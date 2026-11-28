@@ -869,7 +869,7 @@ html[data-theme="dark"] .canvas-workspace{
 .canvas-agent-dock-file-actions button:hover{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-text)}
 .canvas-agent-dock-file-actions button:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 55%,transparent);outline-offset:1px}
 .canvas-agent-dock-message.is-streaming p::after{content:"▍";margin-left:2px;color:var(--accent-text);animation:canvas-agent-dock-caret 1.05s steps(2,end) infinite}
-.canvas-agent-dock-progress{color:var(--accent-text);font-size:9px;line-height:1.4}
+.canvas-agent-dock-progress{color:var(--accent-text);font-size:9px;line-height:1.4}.canvas-agent-dock-run-guidance{display:flex;flex-direction:column;gap:3px;margin:2px 0 4px;padding:7px 9px;border:1px solid color-mix(in srgb,var(--accent) 28%,transparent);border-radius:9px;background:color-mix(in srgb,var(--accent) 8%,transparent);font-size:11px;line-height:1.45}.canvas-agent-dock-run-guidance strong{color:var(--accent-text);font-size:10px}.canvas-agent-dock-run-guidance span{color:var(--text)}
 @keyframes canvas-agent-dock-caret{0%,100%{opacity:1}50%{opacity:0}}
 .canvas-agent-dock-message p{margin:0;white-space:pre-wrap;word-break:break-word;color:var(--text-2);font-size:10px;line-height:1.55}
 .canvas-agent-dock-message.user p{color:var(--text)}

@@ -9,7 +9,7 @@ const dataDir = await mkdtemp(path.join(os.tmpdir(), 'sanmao-agent-assistant-run
 const previousDataDir = process.env.SANMAO_DATA_DIR;
 process.env.SANMAO_DATA_DIR = dataDir;
 const requireTs = createTsRequire(process.cwd());
-const { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun } = requireTs('./apps/api/agent-assistant-runs');
+const { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun, submitAgentAssistantRunGuidance } = requireTs('./apps/api/agent-assistant-runs');
 const owner = 'local-desktop-session';
 
 async function waitForRun(runId, state, timeoutMs = 3_000) {
@@ -83,6 +83,216 @@ test('managed assistant run pauses at the next tool boundary and resumes its exi
   assert.deepEqual(completed.result, { ok: true, message: 'Both reads completed.', evidence: ['first actual read', 'second actual read'] });
   assert.equal(firstCalls, 1);
   assert.equal(secondCalls, 1);
+});
+
+test('waiting-for-input guidance continues the same run once and rejects stale or duplicate answers', async () => {
+  let invocations = 0;
+  const receivedBodies = [];
+  const runId = 'assistant-guidance-08';
+  await startAgentAssistantRun(
+    { body: { messages: [{ role: 'user', content: '帮我检查项目，但我还没说目录。' }] }, signal: new AbortController().signal },
+    runId,
+    owner,
+    async (input, execution) => {
+      invocations += 1;
+      receivedBodies.push(input.body);
+      if (invocations === 1) {
+        return { kind: 'json', body: { ok: true, message: '请告诉我要检查的目录。', needsInput: true } };
+      }
+      return { kind: 'json', body: { ok: true, message: '已检查目录。', deliverable: 'TEXT' } };
+    },
+  );
+
+  const waiting = await waitForRun(runId, 'waiting_for_input');
+  const questionId = waiting.run.inputRequest?.questionId;
+  assert.equal(typeof questionId, 'string');
+  assert.equal(waiting.run.completedToolCalls, 0);
+
+  const accepted = await submitAgentAssistantRunGuidance(owner, runId, questionId, '目录是 C:/projects/sanmao');
+  assert.equal(accepted.ok, true);
+  assert.equal(accepted.reply.run.state, 'running');
+  const completed = await waitForRun(runId, 'succeeded');
+  assert.equal(invocations, 2);
+  assert.equal(completed.run.completedToolCalls, 0);
+  assert.deepEqual(receivedBodies[1].messages.slice(-2), [
+    { role: 'assistant', content: '请告诉我要检查的目录。' },
+    { role: 'user', content: '目录是 C:/projects/sanmao' },
+  ]);
+
+  const duplicate = await submitAgentAssistantRunGuidance(owner, runId, questionId, '再试一次');
+  assert.equal(duplicate.ok, false);
+  assert.equal(duplicate.status, 409);
+  const foreign = await submitAgentAssistantRunGuidance('other-session', runId, questionId, '越权');
+  assert.equal(foreign.ok, false);
+  assert.equal(foreign.status, 404);
+});
+
+test('guidance keeps the original intent and attachments while rotating question IDs', async () => {
+  const receivedBodies = [];
+  const prompts = ['请告诉我要检查哪个目录。', '还需要知道输出格式。'];
+  let invocations = 0;
+  const runId = 'assistant-guidance-chain-09';
+  const references = [{ id: 'reference-1', kind: 'image', url: 'data:image/png;base64,AAAA' }];
+  const files = [{ name: 'brief.txt', content: '原始 brief' }];
+
+  await startAgentAssistantRun(
+    {
+      body: {
+        intentText: '原始意图',
+        deliverable: 'IMAGE',
+        intentReason: '客户端旧分类',
+        creativeRoute: { lane: 'image' },
+        messages: [{ role: 'user', content: '原始任务', references, files }],
+      },
+      signal: new AbortController().signal,
+    },
+    runId,
+    owner,
+    async (input) => {
+      invocations += 1;
+      receivedBodies.push(input.body);
+      if (invocations <= prompts.length) {
+        return { kind: 'json', body: { ok: true, message: prompts[invocations - 1], needsInput: true } };
+      }
+      return { kind: 'json', body: { ok: true, message: '已完成。' } };
+    },
+  );
+
+  const firstWaiting = await waitForRun(runId, 'waiting_for_input');
+  const firstQuestionId = firstWaiting.run.inputRequest.questionId;
+  const firstAnswer = await submitAgentAssistantRunGuidance(owner, runId, firstQuestionId, '目录是 C:/projects/sanmao');
+  assert.equal(firstAnswer.ok, true);
+  const secondWaiting = await waitForRun(runId, 'waiting_for_input');
+  const secondQuestionId = secondWaiting.run.inputRequest.questionId;
+  assert.notEqual(secondQuestionId, firstQuestionId);
+
+  const stale = await submitAgentAssistantRunGuidance(owner, runId, firstQuestionId, '过期回答');
+  assert.equal(stale.ok, false);
+  assert.equal(stale.status, 409);
+
+  const secondAnswer = await submitAgentAssistantRunGuidance(owner, runId, secondQuestionId, '输出 Markdown');
+  assert.equal(secondAnswer.ok, true);
+  await waitForRun(runId, 'succeeded');
+  assert.equal(invocations, 3);
+
+  assert.equal(receivedBodies[0].intentText, '原始意图');
+  assert.equal(receivedBodies[1].intentText, '原始意图\n\n目录是 C:/projects/sanmao');
+  assert.equal(receivedBodies[2].intentText, '原始意图\n\n目录是 C:/projects/sanmao\n\n输出 Markdown');
+  assert.ok(!receivedBodies[1].intentText.includes(prompts[0]));
+  assert.ok(!receivedBodies[2].intentText.includes(prompts[1]));
+  for (const body of receivedBodies.slice(1)) {
+    const latestMessage = body.messages[body.messages.length - 1];
+    assert.deepEqual(latestMessage.references, references);
+    assert.deepEqual(latestMessage.files, files);
+    assert.equal('deliverable' in body, false);
+    assert.equal('intentReason' in body, false);
+    assert.equal('creativeRoute' in body, false);
+  }
+});
+
+test('an unmarked CLARIFY result completes normally instead of entering input wait', async () => {
+  const runId = 'assistant-clarify-without-marker-10';
+  await startAgentAssistantRun(
+    { body: { messages: [{ role: 'user', content: '继续处理' }] }, signal: new AbortController().signal },
+    runId,
+    owner,
+    async () => ({ kind: 'json', body: { ok: true, message: '请补充信息，但这是普通文本。', deliverable: 'CLARIFY' } }),
+  );
+  const completed = await waitForRun(runId, 'succeeded');
+  assert.equal('inputRequest' in completed.run, false);
+});
+
+test('an explicit input request after a completed tool call does not replay the run', async () => {
+  const runId = 'assistant-input-after-tool-11';
+  let invocations = 0;
+  await startAgentAssistantRun(
+    { body: { messages: [{ role: 'user', content: '读取文件并继续' }] }, signal: new AbortController().signal },
+    runId,
+    owner,
+    async (_input, execution) => {
+      invocations += 1;
+      await execution.checkpoint({ completedToolCall: true });
+      return { kind: 'json', body: { ok: true, needsInput: true, message: '工具已经执行，但模型又提出问题。' } };
+    },
+  );
+  const completed = await waitForRun(runId, 'succeeded');
+  assert.equal(invocations, 1);
+  assert.equal(completed.run.completedToolCalls, 1);
+  assert.equal('inputRequest' in completed.run, false);
+});
+
+test('only one concurrent guidance submission can continue a waiting run', async () => {
+  const runId = 'assistant-guidance-concurrent-12';
+  let invocations = 0;
+  await startAgentAssistantRun(
+    { body: { messages: [{ role: 'user', content: '需要补充后执行' }] }, signal: new AbortController().signal },
+    runId,
+    owner,
+    async () => {
+      invocations += 1;
+      return invocations === 1
+        ? { kind: 'json', body: { needsInput: true, message: '请补充目录。' } }
+        : { kind: 'json', body: { ok: true, message: '完成。' } };
+    },
+  );
+  const waiting = await waitForRun(runId, 'waiting_for_input');
+  const questionId = waiting.run.inputRequest.questionId;
+  const outcomes = await Promise.all([
+    submitAgentAssistantRunGuidance(owner, runId, questionId, 'C:/one'),
+    submitAgentAssistantRunGuidance(owner, runId, questionId, 'C:/two'),
+  ]);
+  assert.equal(outcomes.filter((outcome) => outcome.ok).length, 1);
+  assert.equal(outcomes.filter((outcome) => !outcome.ok && outcome.status === 409).length, 1);
+  await waitForRun(runId, 'succeeded');
+  assert.equal(invocations, 2);
+});
+
+test('cancelling while guidance is being submitted wins over the continuation', async () => {
+  const runId = 'assistant-guidance-cancel-race-13';
+  const secondStarted = deferred();
+  const allowSecond = deferred();
+  let invocations = 0;
+  await startAgentAssistantRun(
+    { body: { messages: [{ role: 'user', content: '等待补充后执行' }] }, signal: new AbortController().signal },
+    runId,
+    owner,
+    async (_input, execution) => {
+      invocations += 1;
+      if (invocations === 1) return { kind: 'json', body: { needsInput: true, message: '请补充目录。' } };
+      secondStarted.resolve();
+      await allowSecond.promise;
+      await execution.checkpoint();
+      return { kind: 'json', body: { ok: true, message: '不应覆盖取消状态。' } };
+    },
+  );
+  const waiting = await waitForRun(runId, 'waiting_for_input');
+  const questionId = waiting.run.inputRequest.questionId;
+  const guidancePromise = submitAgentAssistantRunGuidance(owner, runId, questionId, 'C:/cancel-me');
+  const cancelPromise = controlAgentAssistantRun(owner, runId, 'cancel');
+  const [guidance, cancelled] = await Promise.all([guidancePromise, cancelPromise]);
+  assert.ok(guidance.ok || (!guidance.ok && guidance.status === 409));
+  assert.ok(cancelled?.run?.state === 'cancelled' || cancelled?.run?.state === 'cancelling');
+  if (guidance.ok) await secondStarted.promise;
+  allowSecond.resolve();
+  const final = await waitForRun(runId, 'cancelled');
+  assert.equal('inputRequest' in final.run, false);
+  assert.equal(final.run.state, 'cancelled');
+});
+
+test('a non-live process marks active runs interrupted and removes pending questions', async () => {
+  const runId = 'assistant-interrupted-cleans-question-14';
+  await startAgentAssistantRun(
+    { body: { messages: [{ role: 'user', content: '等待目录' }] }, signal: new AbortController().signal },
+    runId,
+    owner,
+    async () => ({ kind: 'json', body: { needsInput: true, message: '请补充目录。' } }),
+  );
+  const waiting = await waitForRun(runId, 'waiting_for_input');
+  assert.equal(typeof waiting.run.inputRequest?.questionId, 'string');
+  const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  const interrupted = await isolatedRuns.readAgentAssistantRun(owner, runId);
+  assert.equal(interrupted.run.state, 'interrupted');
+  assert.equal('inputRequest' in interrupted.run, false);
 });
 
 test('resume during the pausing window restores the running state before the next checkpoint', async () => {
@@ -268,6 +478,13 @@ const transport = createTsRequire(process.cwd(), {
       transportRunState.updatedAt = new Date().toISOString();
       return { run: { ...transportRunState } };
     },
+    submitAgentAssistantRunGuidance: async (ownerHash, runId, questionId, text) => {
+      transportInvocations.push({ kind: 'guidance', ownerHash, runId, questionId, text });
+      if (ownerHash !== transportRunState.owner || runId !== transportRunState.runId) return { ok: false, status: 404, error: 'not found' };
+      transportRunState.state = 'running';
+      transportRunState.updatedAt = new Date().toISOString();
+      return { ok: true, reply: { run: { ...transportRunState } } };
+    },
   },
   '@/lib/agent/progress': {
     normalizeAgentRunId(value) { return typeof value === 'string' && /^[A-Za-z0-9_-]{6,64}$/.test(value) ? value : null; },
@@ -283,7 +500,6 @@ function trustedRequest(url, { method = 'GET', body, cookie = 'admin=test', orig
     headers: {
       cookie,
       ...(body === undefined ? {} : { 'content-type': 'application/json' }),
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       ...(origin ? { origin } : {}),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -335,5 +551,58 @@ test('managed-run transport rejects foreign browser origins and binds status to 
   ), runId);
   assert.equal(crossSite.status, 401);
   assert.equal(transportInvocations.filter((item) => item.kind === 'read').length, 1, 'foreign sessions do not reach the run reader');
+});
+
+test('HTTP guidance enforces origin, session, and JSON body boundaries', async () => {
+  transportInvocations.length = 0;
+  const runId = 'assistant-http-guidance-06';
+  const cookie = 'admin=guidance-session';
+  const launched = await transport.handleAgentHttpRequest(trustedRequest('http://127.0.0.1:3210/api/agent', {
+    method: 'POST', cookie,
+    body: { managedRun: true, runId, messages: [{ role: 'user', content: '等待补充' }] },
+  }));
+  assert.equal(launched.status, 202);
+
+  const crossSite = await transport.handleAgentAssistantRunGuidanceRequest(trustedRequest(
+    `http://127.0.0.1:3210/api/agent/runs/${runId}/guidance`, {
+      method: 'POST', cookie, origin: 'https://attacker.example',
+      body: { questionId: 'q-1', text: '越权' },
+    },
+  ), runId);
+  assert.equal(crossSite.status, 401);
+
+  const foreign = await transport.handleAgentAssistantRunGuidanceRequest(trustedRequest(
+    `http://127.0.0.1:3210/api/agent/runs/${runId}/guidance`, {
+      method: 'POST', cookie: 'admin=other-session',
+      body: { questionId: 'q-1', text: '越权' },
+    },
+  ), runId);
+  assert.equal(foreign.status, 404);
+
+  const nullBody = await transport.handleAgentAssistantRunGuidanceRequest(new Request(
+    `http://127.0.0.1:3210/api/agent/runs/${runId}/guidance`, {
+      method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: 'null',
+    },
+  ), runId);
+  assert.equal(nullBody.status, 400);
+
+  const accepted = await transport.handleAgentAssistantRunGuidanceRequest(trustedRequest(
+    `http://127.0.0.1:3210/api/agent/runs/${runId}/guidance`, {
+      method: 'POST', cookie,
+      body: { questionId: 'q-1', text: '补充内容' },
+    },
+  ), runId);
+  assert.equal(accepted.status, 202);
+  assert.equal(transportInvocations.filter((item) => item.kind === 'guidance').at(-1)?.text, '补充内容');
+});
+
+test('HTTP execution control rejects a JSON null body without throwing', async () => {
+  const runId = 'assistant-http-null-control-07';
+  const response = await transport.handleAgentAssistantRunExecutionRequest(new Request(
+    `http://127.0.0.1:3210/api/agent/runs/${runId}/execution`, {
+      method: 'POST', headers: { cookie: 'admin=test', 'content-type': 'application/json' }, body: 'null',
+    },
+  ), runId);
+  assert.equal(response.status, 400);
 });
 

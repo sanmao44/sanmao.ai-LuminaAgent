@@ -165,6 +165,8 @@ export type AgentResponse = {
   /** 这一轮有操作在等服务端批准：没有它就不算正常回答。 */
   approval?: AgentApproval;
   needsApproval?: boolean;
+  needsInput?: boolean;
+  inputRequest?: AgentAssistantRunStatus['inputRequest'];
   durationSeconds?: number;
   error?: string;
   pending?: boolean;
@@ -433,16 +435,64 @@ export async function requestAgent(
   return data;
 }
 
+export type AgentAssistantRunGuidance = {
+  kind: "working" | "paused" | "waiting_for_input" | "stopping" | "terminal";
+  label: string;
+  detail: string;
+  inputPrompt?: string;
+  inputPlaceholder?: string;
+};
+
+/** Shared user-facing guidance for both the main chat and Canvas Agent. */
+export function assistantRunGuidance(status: AgentAssistantRunStatus): AgentAssistantRunGuidance {
+  if (status.state === "paused") return {
+    kind: "paused",
+    label: "任务已暂停",
+    detail: "当前步骤已经安全停下，可以继续任务。",
+  };
+  if (status.state === "waiting_for_input") {
+    const prompt = typeof status.inputRequest?.prompt === "string" && status.inputRequest.prompt.trim()
+      ? status.inputRequest.prompt.trim()
+      : "请补充必要信息后继续。";
+    return {
+      kind: "waiting_for_input",
+      label: "需要你的补充",
+      detail: prompt,
+      inputPrompt: prompt,
+      ...(typeof status.inputRequest?.placeholder === "string" && status.inputRequest.placeholder.trim()
+        ? { inputPlaceholder: status.inputRequest.placeholder.trim() }
+        : {}),
+    };
+  }
+  if (status.state === "pausing") return {
+    kind: "working",
+    label: "暂停中",
+    detail: "正在等待当前步骤结束。",
+  };
+  if (status.state === "cancelling") return {
+    kind: "stopping",
+    label: "停止中",
+    detail: "正在等待当前步骤结束。",
+  };
+  if (["succeeded", "failed", "cancelled", "interrupted"].includes(status.state)) return {
+    kind: "terminal",
+    label: status.state === "succeeded" ? "任务已完成" : status.state === "interrupted" ? "任务已中断" : "任务已停止",
+    detail: status.error || "这轮任务已经结束。",
+  };
+  return {
+    kind: "working",
+    label: "任务正在运行",
+    detail: "助手正在执行当前任务。",
+  };
+}
+
 export function assistantRunStatusLabel(status: AgentAssistantRunStatus) {
-  if (status.state === "paused") return "任务已暂停";
-  if (status.state === "pausing") return "暂停中，等待当前步骤结束";
-  if (status.state === "cancelling") return "停止中，等待当前步骤结束";
-  return "任务正在运行";
+  return assistantRunGuidance(status).label;
 }
 
 function isAssistantRunStatus(value: AgentAssistantRunStatus | undefined, runId: string): value is AgentAssistantRunStatus {
   return value?.runId === runId && typeof value.updatedAt === "string" && Number.isFinite(value.completedToolCalls)
-    && ["running", "paused", "pausing", "cancelling", "succeeded", "failed", "cancelled", "interrupted"].includes(value.state);
+    && ["running", "paused", "pausing", "waiting_for_input", "cancelling", "succeeded", "failed", "cancelled", "interrupted"].includes(value.state);
 }
 
 export function canControlAssistantRun(status: AgentAssistantRunStatus, action: AgentAssistantRunAction) {
@@ -470,6 +520,26 @@ async function assistantRunRequest(runId: string, signal?: AbortSignal, action?:
 
 export async function controlAssistantRun(runId: string, action: AgentAssistantRunAction, signal?: AbortSignal) {
   return (await assistantRunRequest(runId, signal, action)).run;
+}
+
+export async function sendAssistantRunGuidance(
+  runId: string,
+  questionId: string,
+  text: string,
+  options: { signal?: AbortSignal } = {},
+): Promise<AgentAssistantRunReply> {
+  const response = await fetch('/api/agent/runs/' + encodeURIComponent(runId) + '/guidance', {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    signal: options.signal,
+    body: JSON.stringify({ questionId, text }),
+  });
+  const data = await response.json().catch(() => null) as (AgentAssistantRunReply & { error?: string }) | null;
+  if (!response.ok || !isAssistantRunStatus(data?.run, runId)) {
+    throw Object.assign(new Error(data?.error || ('无法继续助手任务（' + response.status + '）')), { status: response.status });
+  }
+  return data;
 }
 
 function waitForAssistantPoll(delayMs: number, signal?: AbortSignal) {
@@ -517,6 +587,6 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
     if (reply.run.state === "failed" || reply.run.state === "interrupted") {
       throw new Error(reply.run.error || String(reply.result?.error || reply.result?.message || "助手任务未完成。"));
     }
-    await waitForAssistantPoll(reply.run.state === "paused" ? intervalMs * 2 : intervalMs, options.signal);
+    await waitForAssistantPoll(["paused", "waiting_for_input"].includes(reply.run.state) ? intervalMs * 2 : intervalMs, options.signal);
   }
 }

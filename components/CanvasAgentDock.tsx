@@ -18,7 +18,7 @@ import { filterSkills, skillMessageValue, skillSlashQuery, type SkillPickerEntry
 import type { AgentWebMode } from "@/lib/creation/settings";
 import type { AgentApproval, AgentApprovalCall, AgentFilesystemUndo, AgentGeneratedFile, AgentMcpToolUse, AgentResponse } from "@/lib/agent-client";
 import type { AgentAssistantRunAction, AgentAssistantRunStatus } from "@/packages/contracts/agent";
-import { controlAssistantRun, pollAgentProgress, shouldAcceptAssistantRunStatus, waitForAssistantRun } from "@/lib/agent-client";
+import { assistantRunGuidance as getAssistantRunGuidance, controlAssistantRun, pollAgentProgress, sendAssistantRunGuidance, shouldAcceptAssistantRunStatus, waitForAssistantRun } from "@/lib/agent-client";
 import AgentRunPauseButton from "@/components/AgentRunPauseButton";
 import { classifyAgentDeliverable, resolveCreativeRoute } from "@/lib/agent-intent";
 import { generateCanvasAgent, uploadCanvasAsset } from "@/lib/canvas/api";
@@ -645,6 +645,7 @@ export default function CanvasAgentDock({
   const uploadingPastedImagesRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [assistantRunStatus, setAssistantRunStatus] = useState<AgentAssistantRunStatus | null>(null);
+  const runGuidance = assistantRunStatus ? getAssistantRunGuidance(assistantRunStatus) : null;
   const [streamText, setStreamText] = useState("");
   /* 长任务阶段文案：主管线写快照，面板按 runId 轮询到流式响应结算。 */
   const [progressDetail, setProgressDetail] = useState("");
@@ -693,6 +694,7 @@ export default function CanvasAgentDock({
   const attachmentObjectUrlsRef = useRef<Set<string>>(new Set());
   const inputBeforeEditImagesRef = useRef<DraftPastedImage[]>([]);
   const skillMenuFromSlashRef = useRef(false);
+  const guidanceSubmitInFlightRef = useRef(false);
   /* 生成是异步的：收尾时要按「此刻面板开着没有」决定要不要点亮 rail。 */
   const openRef = useRef(open);
 
@@ -1098,13 +1100,17 @@ export default function CanvasAgentDock({
     if (!active || (run && !isCurrentCanvasAssistantRun(active, run))) return;
     if (active.runId !== status.runId || !shouldAcceptAssistantRunStatus(assistantRunStatus || undefined, status)) return;
     setAssistantRunStatus(status);
+    const guidance = getAssistantRunGuidance(status);
     setMessages((current) => current.map((message) => message.id === active.pendingId
       ? {
           ...message,
           // Keep the persisted run marker attachable through terminal status
           // until the corresponding result has been reconciled locally.
           pending: true,
-          activity: { stage: status.state, message: status.state === "paused" ? "任务已暂停" : status.state === "pausing" ? "正在安全暂停…" : status.state === "cancelling" ? "正在停止当前任务…" : status.state === "running" ? "任务已继续" : message.activity?.message || "正在处理…" },
+          activity: {
+            stage: status.state,
+            message: status.state === "running" ? "任务已继续" : guidance.detail,
+          },
         }
       : message));
   }, [assistantRunStatus]);
@@ -1207,6 +1213,37 @@ export default function CanvasAgentDock({
       setBusy(false);
     }
   }, [cancelActiveRun]);
+
+  const submitGuidance = useCallback(async () => {
+    const active = activeRunRef.current;
+    const request = assistantRunStatus?.inputRequest;
+    const text = input.trim();
+    if (!active || active.scopeKey !== sessionScopeKeyRef.current || assistantRunStatus?.state !== "waiting_for_input" || !request) return;
+    if (!text) {
+      notify("\u8bf7\u5148\u8865\u5145 Agent \u9700\u8981\u7684\u4fe1\u606f\u3002", "error");
+      return;
+    }
+    if (guidanceSubmitInFlightRef.current) return;
+    guidanceSubmitInFlightRef.current = true;
+    setProgressDetail("\u6b63\u5728\u63d0\u4ea4\u8865\u5145\u4fe1\u606f\uff0c\u7ee7\u7eed\u539f\u4efb\u52a1\u2026");
+    try {
+      const reply = await sendAssistantRunGuidance(active.runId, request.questionId, text, { signal: active.controller.signal });
+      if (!isCurrentCanvasAssistantRun(activeRunRef.current, active)) return;
+      setMessages((current) => {
+        const pendingIndex = current.findIndex((message) => message.id === active.pendingId);
+        const answer = { id: createId(), role: "user" as const, content: text };
+        if (pendingIndex < 0) return [...current, answer];
+        return [...current.slice(0, pendingIndex), answer, ...current.slice(pendingIndex)];
+      });
+      setInput("");
+      setDraftRestored(false);
+      updateManagedRunStatus(reply.run, active);
+    } catch (error) {
+      if (!active.controller.signal.aborted) notify(error instanceof Error ? error.message : "\u8865\u5145\u4fe1\u606f\u63d0\u4ea4\u5931\u8d25\uff0c\u8bf7\u91cd\u8bd5\u3002", "error");
+    } finally {
+      guidanceSubmitInFlightRef.current = false;
+    }
+  }, [assistantRunStatus, input, notify, updateManagedRunStatus]);
 
   const send = useCallback(
     async (raw?: string, options: {
@@ -2489,9 +2526,15 @@ export default function CanvasAgentDock({
         ))}
         {busy ? (
           <div className="canvas-agent-dock-message assistant is-streaming">
-            {assistantRunStatus ? <AgentRunPauseButton status={assistantRunStatus} busy={assistantRunStatus.state === "pausing" || assistantRunStatus.state === "cancelling"} onAction={(action) => void controlManagedRun(action)} /> : null}
+            {assistantRunStatus ? <AgentRunPauseButton status={assistantRunStatus} busy={assistantRunStatus.state === "pausing" || assistantRunStatus.state === "cancelling"} showGuidanceInput={false} onAction={(action) => void controlManagedRun(action)} /> : null}
+            {runGuidance?.kind === "waiting_for_input" ? (
+              <div className="canvas-agent-dock-run-guidance" role="status" aria-live="polite">
+                <strong>{runGuidance.label}</strong>
+                <span>{runGuidance.inputPrompt || runGuidance.detail}</span>
+              </div>
+            ) : null}
             {progressDetail ? <small className="canvas-agent-dock-progress" role="status" aria-live="off">{progressDetail}</small> : null}
-            {streamText ? <p>{streamText}</p> : !progressDetail ? <p>正在思考…</p> : null}
+            {streamText ? <p>{streamText}</p> : !progressDetail && runGuidance?.kind !== "waiting_for_input" ? <p>正在思考…</p> : null}
           </div>
         ) : null}
         {!atBottom ? (
@@ -2559,7 +2602,8 @@ export default function CanvasAgentDock({
         className="canvas-agent-dock-composer"
         onSubmit={(event) => {
           event.preventDefault();
-          if (busy) stop();
+          if (runGuidance?.kind === "waiting_for_input") void submitGuidance();
+          else if (busy) stop();
           else void send();
         }}
       >
@@ -2593,7 +2637,9 @@ export default function CanvasAgentDock({
           onPaste={addPastedImages}
           menuClassName="canvas-mention-menu canvas-agent-dock-mention-menu"
           ariaLabel="给 Agent 的消息"
-          placeholder="问这只画布的 Agent，Enter 发送 / Shift+Enter 换行；可粘贴图片、输入 @ 引用节点；生成中按 Esc 停止"
+          placeholder={runGuidance?.kind === "waiting_for_input"
+            ? runGuidance.inputPlaceholder || runGuidance.inputPrompt || "补充信息后继续"
+            : "问这只画布的 Agent，Enter 发送 / Shift+Enter 换行；可粘贴图片、输入 @ 引用节点；生成中按 Esc 停止"}
           transformPastedText={(value) => replaceNaturalReferenceLabels(value, mentionOptions).value}
           onChange={(value) => {
             setDraftRestored(false);
@@ -2653,7 +2699,8 @@ export default function CanvasAgentDock({
             if (shouldSubmitCanvasAgentDockEnter(event.nativeEvent)) {
               event.preventDefault();
               /* 生成中回车不再默默吞掉：告诉用户怎么停。 */
-              if (busy) notify("Agent 正在生成，按 Esc 可以停止当前回答");
+              if (runGuidance?.kind === "waiting_for_input") void submitGuidance();
+              else if (busy) notify("Agent 正在生成，按 Esc 可以停止当前回答");
               else void send();
             }
           }}
@@ -2729,7 +2776,7 @@ export default function CanvasAgentDock({
               <span>自动写回</span>
             </label>
             <button type="submit" className={`canvas-agent-dock-send ${busy ? "is-busy" : ""}`} disabled={uploadingPastedImages}>
-              {busy ? "停止" : uploadingPastedImages ? "上传图片…" : "发送"}
+              {runGuidance?.kind === "waiting_for_input" ? "补充并继续" : busy ? "停止" : uploadingPastedImages ? "上传图片…" : "发送"}
             </button>
           </div>
         </div>

@@ -1108,6 +1108,14 @@ test("automatic checkpoint interval batches Agent results until the cooldown exp
   assert.equal(h.bindings.autoCheckpointQueueRef.current.size, 0);
 });
 
+test("canvas Agent exposes explicit guidance when a run is waiting for user input", () => {
+  assert.match(component, /assistantRunGuidance as getAssistantRunGuidance/);
+  assert.match(component, /runGuidance\?\.kind === "waiting_for_input"/);
+  assert.match(component, /runGuidance\.inputPrompt \|\| runGuidance\.detail/);
+  assert.match(component, /补充信息后继续/);
+  assert.match(styles, /canvas-agent-dock-run-guidance/);
+});
+
 test("a waiting approval on the canvas gets the same confirm card as the main chat", () => {
   // 画布里的危险外部操作以前只有一句说明，没有「允许 / 拒绝」；现在复用主对话的确认卡。
   assert.match(component, /import AgentApprovalCard, \{ type AgentApprovalOutcome \} from "@\/components\/AgentApprovalCard";/);

@@ -17,6 +17,29 @@ async function withFetch(handler, callback) {
   try { return await callback(); } finally { globalThis.fetch = original; }
 }
 
+test('shared Agent guidance distinguishes waiting for input from a paused run', () => {
+  const waiting = client.assistantRunGuidance({
+    runId: 'guidance-waiting',
+    state: 'waiting_for_input',
+    completedToolCalls: 2,
+    updatedAt: new Date().toISOString(),
+    inputRequest: { prompt: '请告诉我需要检查的项目目录。', placeholder: '例如：C:\\项目\\sanmao' },
+  });
+  assert.equal(waiting.kind, 'waiting_for_input');
+  assert.equal(waiting.label, '需要你的补充');
+  assert.equal(waiting.inputPrompt, '请告诉我需要检查的项目目录。');
+  assert.equal(waiting.inputPlaceholder, '例如：C:\\项目\\sanmao');
+
+  const paused = client.assistantRunGuidance({
+    runId: 'guidance-paused',
+    state: 'paused',
+    completedToolCalls: 2,
+    updatedAt: new Date().toISOString(),
+  });
+  assert.equal(paused.kind, 'paused');
+  assert.notEqual(paused.kind, waiting.kind);
+});
+
 test('shared Agent client enforces the common context limit and stream contract', async () => {
   let request;
   const intentPreview = { deliverable: 'TEXT', mode: 'execute', reason: '请求文案', confidence: 'high', route: 'text', contextNeed: 'none' };

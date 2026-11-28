@@ -19,3 +19,93 @@
 .button:disabled {
   opacity: 0.55;
 }
+
+.waiting {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  min-width: min(440px, 100%);
+}
+
+.guidance {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.guidancePrompt {
+  max-width: 420px;
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: normal;
+}
+
+.guidanceRow {
+  display: flex;
+  gap: 5px;
+}
+
+.guidanceRow input {
+  min-width: 0;
+  flex: 1 1 auto;
+  min-height: 34px;
+  padding: 0 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  border-radius: 9px;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+}
+
+.guidanceRow input:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 1px;
+}
+
+.guidanceSubmit {
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 0 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.guidanceSubmit:not(:disabled):hover {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.guidanceSubmit:disabled,
+.guidanceRow input:disabled {
+  opacity: 0.55;
+}
+
+.guidanceError {
+  color: var(--danger, #d15b5b);
+  font-size: 10px;
+}
+
+@media (max-width: 700px) {
+  .waiting {
+    min-width: 0;
+    width: 100%;
+    flex-direction: column;
+  }
+
+  .guidanceRow {
+    width: 100%;
+  }
+
+  .waiting > .button {
+    align-self: flex-start;
+  }
+}

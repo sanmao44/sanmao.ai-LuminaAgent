@@ -1215,8 +1215,8 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       const clarification = '我暂时无法可靠判断这句话是要生成图片还是继续讨论。请明确说“用选中素材生成一张海报”或告诉我你想先分析什么。';
       requestedIntentReason = '当前请求含义不明确，需要先确认是生成图片还是继续讨论。';
       return wantsStream
-        ? streamResult(null, { fallback: clarification, images: [], files: [], generations: [], model: agentRuntime.model.displayName })
-        : applicationJson({ ok: true, message: clarification, images: [], files: [], deliverable: 'CLARIFY' });
+        ? streamResult(null, { fallback: clarification, images: [], files: [], generations: [], model: agentRuntime.model.displayName, needsInput: true })
+        : applicationJson({ ok: true, message: clarification, images: [], files: [], deliverable: 'CLARIFY', needsInput: true });
     }
     // Semantic review is allowed to refine ordinary ambiguous turns, but it
     // must not downgrade an explicit public-video download into plain chat.
@@ -1424,8 +1424,8 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       const clarification = '这次要用哪张图片？请选中要引用的图片后再发送，我不会猜测或从其他对话取图。';
       requestedIntentReason = '请求依赖一张参考图片，但当前消息没有提供可用图片。';
       return wantsStream
-        ? streamResult(null, { fallback: clarification, images: [], files: [], generations: [], model: agentRuntime.model.displayName })
-        : applicationJson({ ok: true, message: clarification, images: [], files: [], deliverable: requestedDeliverable });
+        ? streamResult(null, { fallback: clarification, images: [], files: [], generations: [], model: agentRuntime.model.displayName, needsInput: true })
+        : applicationJson({ ok: true, message: clarification, images: [], files: [], deliverable: requestedDeliverable, needsInput: true });
     }
     const previousImageRequest = [...messages.slice(0, -1)].reverse().find((message) => message.role === 'user');
     const previousImageIntent = previousImageRequest ? classifyAgentDeliverable(previousImageRequest.content) : null;
@@ -1438,8 +1438,8 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       const clarification = messages.length === 1 ? '请告诉我要生成什么画面。新对话不会使用其他对话的内容。' : '这次要生成什么画面？当前话题还没有明确的图片要求。';
       requestedIntentReason = '已识别为图片生成请求，但还缺少具体画面内容。';
       return wantsStream
-        ? streamResult(null, { fallback: clarification, images: [], files: [], generations: [], model: agentRuntime.model.displayName })
-        : applicationJson({ ok: true, message: clarification, images: [], files: [], deliverable: 'CLARIFY' });
+        ? streamResult(null, { fallback: clarification, images: [], files: [], generations: [], model: agentRuntime.model.displayName, needsInput: true })
+        : applicationJson({ ok: true, message: clarification, images: [], files: [], deliverable: 'CLARIFY', needsInput: true });
     }
     const routeArtifactRequest = artifactRouteIsGenerated(requestRoute.route);
     const videoDownloadRequest = requestModeAllowsExecution && !isCanvasNodeExecution && !isReversePromptTask && !isOneTakeVideoPromptTask && !isCinematicDirectorTask && !isSmartVariantPlanningTask && !isPromptOptimizationTask && !identityQuestion && videoDownloadCandidate;
