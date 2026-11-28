@@ -72,6 +72,27 @@ test('ToolRuntime executes multiple calls in order and preserves each result', a
   assert.equal(result.stalled, false);
 });
 
+test('ToolRuntime exposes the durable execution position to lifecycle hooks', async () => {
+  const before = [];
+  const after = [];
+  const runtime = new ToolRuntime({
+    context,
+    extraTools: [native],
+    beforeCall: (entry) => before.push({ id: entry.call.id, index: entry.executionContext.callIndex, count: entry.executionContext.stepCalls.length }),
+    execute: async ({ call }) => ({ results: [{ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: true }) }] }),
+    onExecuted: (entry) => after.push({ id: entry.call.id, index: entry.executionContext.callIndex, count: entry.executionContext.stepCalls.length, stalled: Boolean(entry.result.stalled) }),
+  });
+  await runtime.executeCalls([call('read', { n: 1 }), call('read', { n: 2 })]);
+  assert.deepEqual(before, [
+    { id: 'call-read', index: 0, count: 2 },
+    { id: 'call-read', index: 1, count: 2 },
+  ]);
+  assert.deepEqual(after, [
+    { id: 'call-read', index: 0, count: 2, stalled: false },
+    { id: 'call-read', index: 1, count: 2, stalled: false },
+  ]);
+});
+
 test('ToolRuntime stops a batch after a stalled execution and reports the unexecuted tail', async () => {
   const first = { id: 'first', function: { name: 'read', arguments: '{}' } };
   const second = { id: 'second', function: { name: 'read', arguments: '{}' } };

@@ -1,8 +1,20 @@
+export type AgentAssistantCheckpointInput = {
+  phase: 'before_tool' | 'after_tool' | 'waiting' | 'terminal';
+  toolCallId?: string;
+  toolName?: string;
+  idempotencyKey?: string;
+  inputDigest?: string;
+  outputDigest?: string;
+  outcome: 'not_started' | 'completed' | 'failed' | 'deferred' | 'unknown';
+  replay: 'safe' | 'unsafe' | 'manual';
+};
+
 /** Controls a live assistant application run between bounded operations. */
 export type AgentAssistantExecutionControl = {
   signal: AbortSignal;
   checkpoint(options?: {
     completedToolCall?: boolean;
+    checkpoint?: AgentAssistantCheckpointInput;
     beforePause?: () => Promise<void>;
     afterResume?: () => Promise<void>;
   }): Promise<void>;

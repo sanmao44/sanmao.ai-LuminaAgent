@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { AgentAssistantRunAction, AgentAssistantRunInputRequest, AgentAssistantRunReply } from '@/packages/contracts/agent';
+import type { AgentAssistantRunAction, AgentAssistantRunCheckpoint, AgentAssistantRunInputRequest, AgentAssistantRunRecovery, AgentAssistantRunReply } from '@/packages/contracts/agent';
 import { createTaskRepository } from '@/lib/repositories/task-repository';
 import type { AgentApplicationOutput, AgentAssistantExecutionControl } from './agent-application-contract';
 import type { AgentHttpInput } from './agent-http-contract';
@@ -19,6 +19,8 @@ export type AgentAssistantRunExecutionRecord = {
   state: AgentAssistantRunReply['run']['state'];
   completedToolCalls: number;
   updatedAt: string;
+  checkpoint?: AgentAssistantRunCheckpoint;
+  recovery?: AgentAssistantRunRecovery;
   error?: string;
   result?: Record<string, unknown>;
   inputRequest?: AgentAssistantRunInputRequest;
@@ -86,6 +88,8 @@ function replyOf(record: AgentAssistantRunExecutionRecord): AgentAssistantRunRep
       state: record.state,
       completedToolCalls: record.completedToolCalls,
       updatedAt: record.updatedAt,
+      ...(record.checkpoint ? { checkpoint: record.checkpoint } : {}),
+      ...(record.recovery ? { recovery: record.recovery } : {}),
       ...(record.error ? { error: record.error } : {}),
       ...(record.inputRequest ? { inputRequest: record.inputRequest } : {}),
     },
@@ -210,13 +214,19 @@ async function collectOutput(output: AgentApplicationOutput): Promise<{ result: 
 }
 
 async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
+  const recovery: AgentAssistantRunRecovery = !record.checkpoint
+    ? 'cannot_resume'
+    : record.checkpoint.phase === 'after_tool' && record.checkpoint.outcome === 'completed'
+      ? 'safe_to_continue'
+      : 'needs_review';
   const updated = await store.update(record.id, {
     state: 'interrupted',
     error: '服务进程已重启，当前任务无法从原执行位置继续。请检查已有产物后再决定是否重新提交。',
     inputRequest: undefined,
+    recovery,
     updatedAt: nowIso(),
   });
-  return updated || { ...record, state: 'interrupted' as const, inputRequest: undefined };
+  return updated || { ...record, state: 'interrupted' as const, inputRequest: undefined, recovery };
 }
 
 async function findOwnedRecord(owner: string, runId: string) {
@@ -300,8 +310,20 @@ export async function startAgentAssistantRun(
     now: Date.now,
     async checkpoint(options = {}) {
       if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
+      const checkpoint = options.checkpoint
+        ? {
+            ...options.checkpoint,
+            sequence: (live.record.checkpoint?.sequence || 0) + 1,
+            recordedAt: nowIso(),
+          }
+        : undefined;
       if (options.completedToolCall) {
-        await writeRun(live, { completedToolCalls: live.record.completedToolCalls + 1 });
+        await writeRun(live, {
+          completedToolCalls: live.record.completedToolCalls + 1,
+          ...(checkpoint ? { checkpoint } : {}),
+        });
+      } else if (checkpoint) {
+        await writeRun(live, { checkpoint });
       }
       if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
       if (!live.pauseRequested) return;

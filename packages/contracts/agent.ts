@@ -21,12 +21,30 @@ export type AgentAssistantRunInputRequest = {
   askedAt: string;
 };
 
+/** Durable execution position for a managed assistant run. */
+export type AgentAssistantRunCheckpoint = {
+  sequence: number;
+  phase: 'before_tool' | 'after_tool' | 'waiting' | 'terminal';
+  toolCallId?: string;
+  toolName?: string;
+  idempotencyKey?: string;
+  inputDigest?: string;
+  outputDigest?: string;
+  outcome: 'not_started' | 'completed' | 'failed' | 'deferred' | 'unknown';
+  replay: 'safe' | 'unsafe' | 'manual';
+  recordedAt: string;
+};
+
+export type AgentAssistantRunRecovery = 'safe_to_continue' | 'needs_review' | 'cannot_resume';
+
 /** Lifecycle of a user-facing assistant task, separate from tool approval. */
 export type AgentAssistantRunStatus = {
   runId: AgentRunId;
   state: 'running' | 'pausing' | 'paused' | 'waiting_for_input' | 'cancelling' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
   completedToolCalls: number;
   updatedAt: string;
+  checkpoint?: AgentAssistantRunCheckpoint;
+  recovery?: AgentAssistantRunRecovery;
   error?: string;
   inputRequest?: AgentAssistantRunInputRequest;
 };

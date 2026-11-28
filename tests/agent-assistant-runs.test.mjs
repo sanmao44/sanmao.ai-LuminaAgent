@@ -85,6 +85,55 @@ test('managed assistant run pauses at the next tool boundary and resumes its exi
   assert.equal(secondCalls, 1);
 });
 
+test('managed assistant run persists a redacted tool checkpoint and exposes recovery classification', async () => {
+  const runId = 'assistant-checkpoint-15';
+  const hold = deferred();
+  await startAgentAssistantRun(
+    { body: { messages: [{ role: 'user', content: '执行一个检查步骤' }] }, signal: new AbortController().signal },
+    runId,
+    owner,
+    async (_input, execution) => {
+      await execution.checkpoint({ checkpoint: {
+        phase: 'before_tool',
+        toolCallId: 'call-15',
+        toolName: 'read_text_file',
+        inputDigest: 'input-digest',
+        outcome: 'unknown',
+        replay: 'manual',
+      } });
+      await execution.checkpoint({ completedToolCall: true, checkpoint: {
+        phase: 'after_tool',
+        toolCallId: 'call-15',
+        toolName: 'read_text_file',
+        inputDigest: 'input-digest',
+        outputDigest: 'output-digest',
+        outcome: 'completed',
+        replay: 'safe',
+      } });
+      await hold.promise;
+      return { kind: 'json', body: { ok: true, message: '完成。' } };
+    },
+  );
+  const checkpointDeadline = Date.now() + 3_000;
+  while (Date.now() < checkpointDeadline) {
+    const snapshot = await readAgentAssistantRun(owner, runId);
+    if (snapshot?.run?.completedToolCalls === 1 && snapshot.run.checkpoint?.phase === 'after_tool') break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  const interrupted = await isolatedRuns.readAgentAssistantRun(owner, runId);
+  assert.equal(interrupted.run.state, 'interrupted');
+  assert.equal(interrupted.run.recovery, 'safe_to_continue');
+  assert.equal(interrupted.run.checkpoint?.toolName, 'read_text_file');
+  assert.equal(interrupted.run.completedToolCalls, 1);
+  assert.equal('inputDigest' in (interrupted.run.checkpoint || {}), true);
+  assert.equal('outputDigest' in (interrupted.run.checkpoint || {}), true);
+  assert.equal('prompt' in (interrupted.run.checkpoint || {}), false);
+  await controlAgentAssistantRun(owner, runId, 'cancel');
+  hold.resolve();
+  await waitForRun(runId, 'cancelled');
+});
+
 test('waiting-for-input guidance continues the same run once and rejects stale or duplicate answers', async () => {
   let invocations = 0;
   const receivedBodies = [];

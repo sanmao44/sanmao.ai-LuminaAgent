@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { AGENT_BROWSER_EXECUTION_LIMITS, agentStripNativeSearchProcess, createAgentApplicationComposition, type AgentApplicationInfrastructure, type AgentChatContentPart as ChatContentPart, type AgentChatMessage as ChatMessage, type AgentSearchResponse as SearchResponse, type AgentNativeSearchResult as NativeSearchResult, type AgentCompositionRuntime } from '@/apps/api/agent-composition';
 import type { AgentMcpDiscovery } from '@/apps/api/agent-composition';
 import { buildOneTakeVideoPromptInstructions } from '@/lib/one-take-video-prompt';
@@ -52,7 +53,7 @@ import { creativeProjectBriefInstruction } from '@/packages/agent-core/project-b
 import { planAgentRequest } from '@/packages/agent-core/request-planning';
 import { mcpFollowupIncompleteMessage, mcpFollowupPartialMessage, mcpFollowupStopMessage, mcpFollowupSummaryPrompt, runCapabilityFollowups, runMcpCapabilityFollowup } from '@/apps/api/agent-execution';
 import type { AgentHttpInput } from '@/apps/api/agent-http-contract';
-import { applicationJson as createApplicationJson, type AgentAssistantExecutionControl } from '@/apps/api/agent-application-contract';
+import { applicationJson as createApplicationJson, type AgentAssistantCheckpointInput, type AgentAssistantExecutionControl } from '@/apps/api/agent-application-contract';
 import { formatAgentCapabilitySnapshot } from '@/packages/agent-core/capability-snapshot';
 import type { YtDlpDownloadRequest } from '@/lib/yt-dlp-adapter';
 import { is65535ClaudeModelProvider } from '@/lib/providers';
@@ -540,8 +541,20 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
   let streamOwnsRuntimeRequest = false;
   let releaseRuntimeRequest = async () => {};
   let refreshExecutionPolicy: (() => Promise<void>) | undefined;
-  const checkpoint = (completedToolCall = false) => execution?.checkpoint({
+  const digestCheckpointValue = (value: unknown) => createHash('sha256')
+    .update(typeof value === 'string' ? value.slice(0, 64_000) : JSON.stringify(value || '').slice(0, 64_000))
+    .digest('hex');
+  const toolIdempotencyKey = (call: { id?: string; function?: { arguments?: string } }, callIndex: number) => {
+    const args = parseToolArguments(call.function?.arguments || '{}');
+    if (args && typeof args === 'object' && !Array.isArray(args)) {
+      const candidate = (args as Record<string, unknown>).idempotencyKey || (args as Record<string, unknown>).requestId;
+      if (typeof candidate === 'string' && candidate.trim()) return candidate.trim().slice(0, 240);
+    }
+    return `${agentRunId || 'agent'}:${callIndex}:${call.id || 'tool'}`;
+  };
+  const checkpoint = (completedToolCall = false, metadata?: AgentAssistantCheckpointInput) => execution?.checkpoint({
     completedToolCall,
+    ...(metadata ? { checkpoint: metadata } : {}),
     beforePause: () => releaseRuntimeRequest(),
     afterResume: async () => {
       releaseRuntimeRequest = await beginRuntimeRequest('agent');
@@ -2914,7 +2927,19 @@ const auditMcpCall = (
           ? { ...policy, allowed: false, reason: '此工具的服务配置或权限在暂停期间发生变化，当前任务不会执行这一步。' }
           : policy;
       },
-      ...(execution ? { beforeCall: async () => { await checkpoint(); } } : {}),
+      ...(execution ? {
+        beforeCall: async ({ call, executionContext }) => {
+          await checkpoint(false, {
+            phase: 'before_tool',
+            toolCallId: call.id,
+            toolName: String(call.function.name),
+            idempotencyKey: toolIdempotencyKey(call, executionContext.callIndex),
+            inputDigest: digestCheckpointValue(call.function.arguments || '{}'),
+            outcome: 'unknown',
+            replay: 'manual',
+          });
+        },
+      } : {}),
       onPolicyDenied: async ({ policy }) => {
         const meta = policy.tool?.mcp;
         if (meta) { usedMcpTools.push({ server: meta.serverName, name: meta.toolName, readOnly: meta.readOnly, ok: false }); auditMcpCall(meta, { risk: policy.tool?.risk, allowed: false, decision: 'policy', ok: false, summary: policy.reason }); }
@@ -2951,7 +2976,7 @@ const auditMcpCall = (
         return { allow: true, args: editArgs };
       },
       execute: async ({ call, policy, args, executionContext }) => executeToolCallAdapter({ call, policy, args, executionContext }),
-      onExecuted: async ({ call, result }) => {
+      onExecuted: async ({ call, result, executionContext }) => {
         webSearchData = toolExecutionState.webSearchData; webSearchError = toolExecutionState.webSearchError; canvasPatch = toolExecutionState.canvasPatch; mcpToolCallCount = toolExecutionState.mcpToolCallCount; mcpTurnBudget = toolExecutionState.mcpTurnBudget; browserRecoveryNeeded = toolExecutionState.browserRecoveryNeeded; browserDownloadCount = toolExecutionState.browserDownloadCount; stalledMcpReason = toolExecutionState.stalledMcpReason; preparedCaption = toolExecutionState.preparedCaption; skillToolCalls = toolExecutionState.skillToolCalls; skillInstalls = toolExecutionState.skillInstalls; generatedArtifactCount = toolExecutionState.generatedArtifactCount;
         const mcpDefinition = mcpTools.find((candidate) => candidate.name === String(call.function.name));
         const desktopMeta = mcpDefinition?.mcp;
@@ -3039,11 +3064,39 @@ const auditMcpCall = (
              }
            } catch {}
         }
-        if (execution) {
+         if (execution) {
           // The image tool prepares its caption alongside generation. Both
           // operations have to settle before the run can pause.
           await (preparedCaption as Promise<string> | null)?.catch(() => undefined);
-          await checkpoint(!result.deferred);
+           let outcome: 'completed' | 'failed' | 'deferred' | 'unknown' = result.deferred
+             ? 'deferred'
+             : result.stalled
+               ? 'unknown'
+               : 'completed';
+           if (!result.deferred && !result.stalled) {
+             for (const message of result.results) {
+               try {
+                 const parsed = JSON.parse(String(message.content || ''));
+                 if (parsed && typeof parsed === 'object' && parsed.ok === false) {
+                   outcome = 'failed';
+                   break;
+                 }
+               } catch {
+                 // Non-JSON tool output is still a completed tool response.
+               }
+             }
+           }
+           const completed = outcome === 'completed';
+           await checkpoint(completed, {
+             phase: 'after_tool',
+             toolCallId: call.id,
+             toolName: String(call.function.name),
+             idempotencyKey: toolIdempotencyKey(call, (executionContext as { callIndex?: number } | undefined)?.callIndex || 0),
+             inputDigest: digestCheckpointValue(call.function.arguments || '{}'),
+             outputDigest: digestCheckpointValue(result.results.map((message) => message.content).join('\n')),
+             outcome,
+             replay: completed ? 'safe' : 'manual',
+           });
         }
       },
     });
