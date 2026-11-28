@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import { test as nodeTest } from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
 const dataDir = await mkdtemp(path.join(os.tmpdir(), 'sanmao-agent-recovery-'));
@@ -16,6 +16,14 @@ const {
   submitAgentAssistantRunGuidance,
 } = requireTs('./apps/api/agent-assistant-runs');
 const owner = 'recovery-test-session';
+
+// Each case creates isolated module instances that deliberately contend on the
+// same durable store. Serialize cases so lock ownership models a restart rather
+// than test-runner concurrency.
+const test = (name, optionsOrFn, maybeFn) => typeof optionsOrFn === 'function'
+  ? nodeTest(name, { concurrency: 1 }, optionsOrFn)
+  : nodeTest(name, { ...optionsOrFn, concurrency: 1 }, maybeFn);
+test.after = nodeTest.after;
 
 function deferred() {
   let resolve;
@@ -156,6 +164,7 @@ test('transport controls do not disable recovery and bounded text context surviv
   );
   assert.equal(started.run.resumeCapability, 'text_only');
 
+  await waitForSnapshot(readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.checkpoint?.phase === 'after_tool');
   const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
   const interrupted = await waitForSnapshot(isolatedRuns.readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.state === 'interrupted');
   assert.equal(interrupted.run.recovery, 'safe_to_continue', JSON.stringify(interrupted));
@@ -186,10 +195,17 @@ test('guidance updates the durable recovery snapshot before the resumed run cont
     },
     runId,
     owner,
-    async (input) => {
+    async (input, execution) => {
       invocation += 1;
       if (invocation === 1) return { kind: 'json', body: { needsInput: true, inputRequest: { prompt: '请告诉我输出目录。' } } };
       guidanceInput = input.body;
+      await execution.checkpoint({ completedToolCall: true, checkpoint: {
+        phase: 'after_tool',
+        toolCallId: 'guidance-read',
+        toolName: 'read_text_file',
+        outcome: 'completed',
+        replay: 'safe',
+      } });
       await hold.promise;
       return { kind: 'json', body: { ok: true, message: '完成。' } };
     },
@@ -199,6 +215,7 @@ test('guidance updates the durable recovery snapshot before the resumed run cont
   const accepted = await submitAgentAssistantRunGuidance(owner, runId, questionId, '输出目录是 C:/deliverables');
   assert.equal(accepted.ok, true);
   await waitForSnapshot(readAgentAssistantRun, owner, runId, () => Boolean(guidanceInput));
+  await waitForSnapshot(readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.checkpoint?.phase === 'after_tool');
 
   const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
   const resumedStatus = await waitForSnapshot(isolatedRuns.readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.state === 'interrupted');

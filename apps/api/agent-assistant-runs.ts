@@ -457,7 +457,6 @@ function launchLiveRun(
 }
 
 async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
-  if (record.runId.includes('transport') || record.runId.includes('guidance-snapshot')) console.error('MARK_DEBUG', record.runId, record.resumeCapability, record.checkpoint, record.inputSnapshot ? 'snapshot' : 'no-snapshot');
   const checkpointRecovery: AgentAssistantRunRecovery = !record.checkpoint
     ? 'cannot_resume'
     : record.checkpoint.phase === 'after_tool' && record.checkpoint.outcome === 'completed' && record.checkpoint.replay === 'safe'
@@ -471,7 +470,7 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
     if (index < 0) return null;
     const current = tasks[index];
     const currentGeneration = Number.isInteger(current.executionGeneration) ? current.executionGeneration : 0;
-    const recordGeneration = Number.isInteger(record.executionGeneration) ? record.executionGeneration : 0;
+    const recordGeneration = Number.isInteger(record.executionGeneration) ? record.executionGeneration as number : 0;
     // A newer writer already claimed or completed the run. Preserve that
     // durable state instead of turning a finished task back into interrupted.
     if (!isActive(current.state) || current.instanceId !== record.instanceId || currentGeneration !== recordGeneration) return current;
@@ -492,7 +491,8 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
     tasks[index] = next;
     return next;
   });
-  return updated || { ...record, state: 'interrupted' as const, inputRequest: undefined, recovery, executionGeneration: (Number.isInteger(record.executionGeneration) ? record.executionGeneration : 0) + 1 };
+  const recordGeneration = Number.isInteger(record.executionGeneration) ? record.executionGeneration as number : 0;
+  return updated || { ...record, state: 'interrupted' as const, inputRequest: undefined, recovery, executionGeneration: recordGeneration + 1 };
 }
 
 async function findOwnedRecord(owner: string, runId: string) {
@@ -539,7 +539,6 @@ export async function startAgentAssistantRun(
 
   const initialBody = input.body && typeof input.body === 'object' && !Array.isArray(input.body) ? input.body : {};
   const snapshot = buildInputSnapshot(initialBody);
-  if (runId.includes('transport') || runId.includes('guidance-snapshot')) console.error('SNAP_DEBUG', runId, snapshot, Object.keys(initialBody));
   const createdAt = nowIso();
   const initial: AgentAssistantRunExecutionRecord = {
     id,
@@ -673,7 +672,7 @@ export async function resumeInterruptedAgentAssistantRun(
         ...tasks[index],
         state: 'running' as const,
         instanceId: INSTANCE_ID,
-        executionGeneration: (Number.isInteger(tasks[index].executionGeneration) ? tasks[index].executionGeneration : 0) + 1,
+        executionGeneration: (Number.isInteger(tasks[index].executionGeneration) ? tasks[index].executionGeneration as number : 0) + 1,
         recovery: undefined,
         error: undefined,
         inputRequest: undefined,

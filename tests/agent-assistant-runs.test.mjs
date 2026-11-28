@@ -115,11 +115,16 @@ test('managed assistant run persists a redacted tool checkpoint and exposes reco
     },
   );
   const checkpointDeadline = Date.now() + 3_000;
+  let checkpointed = false;
   while (Date.now() < checkpointDeadline) {
     const snapshot = await readAgentAssistantRun(owner, runId);
-    if (snapshot?.run?.completedToolCalls === 1 && snapshot.run.checkpoint?.phase === 'after_tool') break;
+    if (snapshot?.run?.completedToolCalls === 1 && snapshot.run.checkpoint?.phase === 'after_tool') {
+      checkpointed = true;
+      break;
+    }
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
+  assert.equal(checkpointed, true, 'after_tool checkpoint was not durably observed before restart simulation');
   const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
   const interrupted = await isolatedRuns.readAgentAssistantRun(owner, runId);
   assert.equal(interrupted.run.state, 'interrupted');
