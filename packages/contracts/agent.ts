@@ -45,6 +45,8 @@ export type AgentAssistantRunRecovery = 'safe_to_continue' | 'needs_review' | 'c
 export type AgentAssistantRunInputSnapshot = {
   version: 1;
   messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  memory?: string;
+  persona?: string;
   source?: 'agent' | 'canvas';
   executionMode?: 'canvas-node' | 'agent-dock';
   model?: string;

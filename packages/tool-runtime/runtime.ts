@@ -26,11 +26,11 @@ export type ToolRuntimeDependencies = {
 export class ToolRuntime {
   constructor(private readonly dependencies: ToolRuntimeDependencies) {}
   resolve(call: ToolRuntimeCall) { return (this.dependencies.resolvePolicy || resolveExtraToolPolicy)(call.function.name, this.dependencies.context, this.dependencies.extraTools || []); }
-  async execute(call: ToolRuntimeCall, executionContext?: unknown): Promise<ToolRuntimeExecution> {
+  async execute(call: ToolRuntimeCall, executionContext?: unknown, resolvedPolicy?: ToolPolicyDecision): Promise<ToolRuntimeExecution> {
     const startedAt = Date.now();
     const operationId = String(call.id || `tool-${startedAt}`);
     void this.dependencies.observer?.emit({ operationId, kind: 'tool', phase: 'started', at: startedAt, identity: call.function.name });
-    const policy = this.resolve(call);
+    const policy = resolvedPolicy || this.resolve(call);
     if (!policy.allowed) {
       await this.dependencies.onPolicyDenied?.({ call, policy });
       const result: ToolRuntimeExecution = { results: [{ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, error: policy.reason }) }] };
@@ -64,8 +64,9 @@ export class ToolRuntime {
       const call = calls[callIndex];
       const executionContext = { stepCalls: calls, callIndex };
       await this.dependencies.beforeCall?.({ call, executionContext });
-      const result = await this.execute(call, executionContext);
-      await this.dependencies.onExecuted?.({ call, result, policy: this.resolve(call), executionContext });
+      const policy = this.resolve(call);
+      const result = await this.execute(call, executionContext, policy);
+      await this.dependencies.onExecuted?.({ call, result, policy, executionContext });
       results.push(...result.results);
       if (result.deferred) return { results, deferredCalls: calls.slice(callIndex) as ToolRuntimeCall[], stalled: false };
       if (result.stalled) return { results, deferredCalls: [], stalled: true };

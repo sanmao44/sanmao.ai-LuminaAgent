@@ -129,9 +129,13 @@ test('managed assistant run persists a redacted tool checkpoint and exposes reco
   assert.equal('inputDigest' in (interrupted.run.checkpoint || {}), true);
   assert.equal('outputDigest' in (interrupted.run.checkpoint || {}), true);
   assert.equal('prompt' in (interrupted.run.checkpoint || {}), false);
-  await controlAgentAssistantRun(owner, runId, 'cancel');
+  // The old in-memory execution is fenced after the restart observation; its
+  // late result must not replace the durable interrupted state.
   hold.resolve();
-  await waitForRun(runId, 'cancelled');
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const afterLateResult = await readAgentAssistantRun(owner, runId);
+  assert.equal(afterLateResult?.run?.state, 'interrupted');
+  assert.equal(afterLateResult?.result, undefined);
 });
 
 test('waiting-for-input guidance continues the same run once and rejects stale or duplicate answers', async () => {
@@ -406,6 +410,14 @@ test('a text-only interrupted run can be explicitly resumed once from its redact
   assert.equal(completed?.run?.state, 'succeeded');
   assert.deepEqual(completed.result, { ok: true, resumed: true });
   assert.equal(resumedInvocations, 1);
+
+  // The original process may finish after the recovery claim. Its late
+  // terminal write must be fenced out instead of replacing the resumed result.
+  holdOriginal.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const afterLateOriginal = await isolatedRuns.readAgentAssistantRun(owner, runId);
+  assert.equal(afterLateOriginal?.run?.state, 'succeeded');
+  assert.deepEqual(afterLateOriginal.result, { ok: true, resumed: true });
 });
 
 test('an interrupted run with attachments is classified as non-resumable', async () => {

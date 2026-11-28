@@ -13,6 +13,7 @@ const {
   startAgentAssistantRun,
   readAgentAssistantRun,
   resumeInterruptedAgentAssistantRun,
+  submitAgentAssistantRunGuidance,
 } = requireTs('./apps/api/agent-assistant-runs');
 const owner = 'recovery-test-session';
 
@@ -105,7 +106,7 @@ test('text-only interrupted runs can be explicitly reconstructed from the redact
       return { kind: 'json', body: { ok: true, message: '恢复执行完成。' } };
     },
   );
-  assert.equal(resumed.ok, true);
+  assert.equal(resumed.ok, true, JSON.stringify(resumed));
   await waitForSnapshot(
     isolatedRuns.readAgentAssistantRun,
     owner,
@@ -117,6 +118,100 @@ test('text-only interrupted runs can be explicitly reconstructed from the redact
   assert.equal(resumedInput.managedRun, true);
   assert.equal(resumedInput.runId, runId);
 
+  hold.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+});
+
+test('transport controls do not disable recovery and bounded text context survives reconstruction', async () => {
+  const runId = 'recovery-transport-context-01';
+  const hold = deferred();
+  let resumedInput;
+
+  const started = await startAgentAssistantRun(
+    {
+      body: {
+        managedRun: true,
+        runId,
+        stream: false,
+        memory: '用户偏好：简洁、直接。',
+        persona: '你是执行型创作助手。',
+        model: 'auto',
+        messages: [{ role: 'user', content: '继续处理这项文本任务。' }],
+      },
+      signal: new AbortController().signal,
+    },
+    runId,
+    owner,
+    async (_input, execution) => {
+      await execution.checkpoint({ completedToolCall: true, checkpoint: {
+        phase: 'after_tool',
+        toolCallId: 'read-transport-context',
+        toolName: 'read_text_file',
+        outcome: 'completed',
+        replay: 'safe',
+      } });
+      await hold.promise;
+      return { kind: 'json', body: { ok: true, message: '完成。' } };
+    },
+  );
+  assert.equal(started.run.resumeCapability, 'text_only');
+
+  const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  const interrupted = await waitForSnapshot(isolatedRuns.readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.state === 'interrupted');
+  assert.equal(interrupted.run.recovery, 'safe_to_continue', JSON.stringify(interrupted));
+  const resumed = await isolatedRuns.resumeInterruptedAgentAssistantRun(owner, runId, async (input) => {
+    resumedInput = input.body;
+    return { kind: 'json', body: { ok: true, message: '恢复完成。' } };
+  });
+  assert.equal(resumed.ok, true, JSON.stringify(resumed));
+  await waitForSnapshot(isolatedRuns.readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.state === 'succeeded');
+  assert.equal(resumedInput.stream, undefined, 'transport control must not be replayed');
+  assert.equal(resumedInput.memory, '用户偏好：简洁、直接。');
+  assert.equal(resumedInput.persona, '你是执行型创作助手。');
+  hold.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+});
+
+test('guidance updates the durable recovery snapshot before the resumed run continues', async () => {
+  const runId = 'recovery-guidance-snapshot-02';
+  const hold = deferred();
+  let invocation = 0;
+  let guidanceInput;
+  let recoveryInput;
+
+  await startAgentAssistantRun(
+    {
+      body: { stream: false, memory: '保留原始上下文。', messages: [{ role: 'user', content: '先询问我缺什么。' }] },
+      signal: new AbortController().signal,
+    },
+    runId,
+    owner,
+    async (input) => {
+      invocation += 1;
+      if (invocation === 1) return { kind: 'json', body: { needsInput: true, inputRequest: { prompt: '请告诉我输出目录。' } } };
+      guidanceInput = input.body;
+      await hold.promise;
+      return { kind: 'json', body: { ok: true, message: '完成。' } };
+    },
+  );
+  const waiting = await waitForSnapshot(readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.state === 'waiting_for_input');
+  const questionId = waiting.run.inputRequest.questionId;
+  const accepted = await submitAgentAssistantRunGuidance(owner, runId, questionId, '输出目录是 C:/deliverables');
+  assert.equal(accepted.ok, true);
+  await waitForSnapshot(readAgentAssistantRun, owner, runId, () => Boolean(guidanceInput));
+
+  const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  const resumedStatus = await waitForSnapshot(isolatedRuns.readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.state === 'interrupted');
+  assert.equal(resumedStatus.run.resumeCapability, 'text_only');
+  const resumed = await isolatedRuns.resumeInterruptedAgentAssistantRun(owner, runId, async (input) => {
+    recoveryInput = input.body;
+    return { kind: 'json', body: { ok: true, message: '恢复完成。' } };
+  });
+  assert.equal(resumed.ok, true);
+  await waitForSnapshot(isolatedRuns.readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.state === 'succeeded');
+  assert.match(recoveryInput.intentText, /输出目录是 C:\/deliverables/);
+  assert.deepEqual(recoveryInput.messages.at(-1), { role: 'user', content: '输出目录是 C:/deliverables' });
+  assert.equal(recoveryInput.memory, '保留原始上下文。');
   hold.resolve();
   await new Promise((resolve) => setTimeout(resolve, 100));
 });

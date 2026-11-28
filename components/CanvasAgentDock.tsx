@@ -18,7 +18,7 @@ import { filterSkills, skillMessageValue, skillSlashQuery, type SkillPickerEntry
 import type { AgentWebMode } from "@/lib/creation/settings";
 import type { AgentApproval, AgentApprovalCall, AgentFilesystemUndo, AgentGeneratedFile, AgentMcpToolUse, AgentResponse } from "@/lib/agent-client";
 import type { AgentAssistantRunAction, AgentAssistantRunStatus } from "@/packages/contracts/agent";
-import { assistantRunGuidance as getAssistantRunGuidance, controlAssistantRun, pollAgentProgress, sendAssistantRunGuidance, shouldAcceptAssistantRunStatus, waitForAssistantRun } from "@/lib/agent-client";
+import { assistantRunGuidance as getAssistantRunGuidance, canControlAssistantRun, controlAssistantRun, pollAgentProgress, sendAssistantRunGuidance, shouldAcceptAssistantRunStatus, waitForAssistantRun } from "@/lib/agent-client";
 import AgentRunPauseButton from "@/components/AgentRunPauseButton";
 import { classifyAgentDeliverable, resolveCreativeRoute } from "@/lib/agent-intent";
 import { generateCanvasAgent, uploadCanvasAsset } from "@/lib/canvas/api";
@@ -128,6 +128,8 @@ export type CanvasAgentDockMessage = {
   canvasPatchError?: string;
   pending?: boolean;
   activity?: { stage: string; message: string };
+  /** 服务重启后保留的运行状态：安全恢复时显示检查点按钮，需复核时只显示原因。 */
+  agentRunStatus?: AgentAssistantRunStatus;
   assistantRun?: { runId: string; pendingSince: number; prompt: string; autoApply: boolean; scopeKey: string };
 };
 
@@ -581,6 +583,11 @@ function readSession(context: WorkspaceContext): CanvasAgentDockSession | null {
               : {}),
             ...(message.pending === true ? { pending: true } : {}),
             ...(message.activity && typeof message.activity === "object" ? { activity: { stage: String(message.activity.stage || "answering"), message: String(message.activity.message || "正在执行…") } } : {}),
+             ...(message.agentRunStatus && typeof message.agentRunStatus === "object"
+               && typeof message.agentRunStatus.runId === "string"
+               && ["running", "pausing", "paused", "waiting_for_input", "cancelling", "succeeded", "failed", "cancelled", "interrupted"].includes(message.agentRunStatus.state)
+               ? { agentRunStatus: message.agentRunStatus as AgentAssistantRunStatus }
+               : {}),
             ...(message.assistantRun && typeof message.assistantRun === "object" && typeof message.assistantRun.runId === "string" && typeof message.assistantRun.scopeKey === "string"
               ? { assistantRun: { runId: String(message.assistantRun.runId), pendingSince: Number(message.assistantRun.pendingSince) || Date.now(), prompt: String(message.assistantRun.prompt || ""), autoApply: message.assistantRun.autoApply !== false, scopeKey: String(message.assistantRun.scopeKey) } }
               : {}),
@@ -1104,13 +1111,25 @@ export default function CanvasAgentDock({
     setMessages((current) => current.map((message) => message.id === active.pendingId
       ? {
           ...message,
-          // Keep the persisted run marker attachable through terminal status
-          // until the corresponding result has been reconciled locally.
-          pending: true,
-          activity: {
-            stage: status.state,
-            message: status.state === "running" ? "任务已继续" : guidance.detail,
-          },
+          agentRunStatus: status,
+          ...(status.state === "interrupted"
+            ? {
+                // An interrupted run is a durable recovery affordance, not a
+                // fresh prompt. Keep its marker so a reload can offer the
+                // same explicit recovery action without replaying the task.
+                pending: undefined,
+                activity: undefined,
+                interrupted: true,
+              }
+            : {
+                // Keep the persisted run marker attachable through terminal
+                // status until the corresponding result is reconciled locally.
+                pending: true,
+                activity: {
+                  stage: status.state,
+                  message: status.state === "running" ? "任务已继续" : guidance.detail,
+                },
+              }),
         }
       : message));
   }, [assistantRunStatus]);
@@ -1157,6 +1176,8 @@ export default function CanvasAgentDock({
       pending: undefined,
       activity: undefined,
       assistantRun: undefined,
+        agentRunStatus: undefined,
+        interrupted: undefined,
       ...(response.model ? { model: response.model } : {}),
       ...(images.length ? { images } : {}),
       ...(imageNodeIds.length ? { imageNodeIds } : {}),
@@ -1657,7 +1678,21 @@ export default function CanvasAgentDock({
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : "Agent 请求失败";
-        if (message.includes("已停止") || (error instanceof DOMException && error.name === "AbortError")) {
+          const interruptedRun = (error as { agentRunStatus?: AgentAssistantRunStatus } | null)?.agentRunStatus;
+          if (interruptedRun?.state === "interrupted") {
+            const partial = streamTextRef.current.trim();
+            setMessages((value) => value.map((messageItem) => messageItem.id === assistantMessageId ? {
+              ...messageItem,
+              pending: undefined,
+              activity: undefined,
+              content: partial || "任务在服务重启后中断，可从最近检查点继续。",
+              interrupted: true,
+              agentRunStatus: interruptedRun,
+              // Keep assistantRun: the recovery action must address the
+              // existing server run instead of submitting a new prompt.
+              error: undefined,
+            } : messageItem));
+          } else if (message.includes("已停止") || (error instanceof DOMException && error.name === "AbortError")) {
           /* 已经流回来的那半截是继续写的上下文，不能丢。 */
           const partial = streamTextRef.current.trim();
           setMessages((value) => value.map((message) => message.id === assistantMessageId ? {
@@ -1668,7 +1703,7 @@ export default function CanvasAgentDock({
             content: partial || "已停止这一轮回答。",
             interrupted: true,
           } : message));
-        } else {
+          } else {
           const friendly = describeAgentError(message, typeof navigator === "undefined" ? true : navigator.onLine);
           setMessages((value) => value.map((messageItem) => messageItem.id === assistantMessageId ? {
             ...messageItem,
@@ -1738,13 +1773,15 @@ export default function CanvasAgentDock({
     })).catch((error) => {
       if (controller.signal.aborted) return;
       const reason = error instanceof Error ? error.message : "刷新后未能恢复原助手任务。";
+      const interruptedRun = (error as { agentRunStatus?: AgentAssistantRunStatus } | null)?.agentRunStatus;
       setMessages((current) => current.map((message) => message.id === pending.id ? {
         ...message,
         pending: undefined,
         activity: undefined,
-        assistantRun: undefined,
-        content: `原助手任务未能恢复：${reason}`,
-        error: reason,
+        content: interruptedRun?.state === "interrupted"
+          ? "任务在服务重启后中断，可从最近检查点继续。"
+          : `原助手任务未能恢复：${reason}`,
+        ...(interruptedRun?.state === "interrupted" ? { agentRunStatus: interruptedRun, error: undefined } : { error: reason }),
         interrupted: true,
       } : message));
     }).finally(() => {
@@ -1763,6 +1800,78 @@ export default function CanvasAgentDock({
   useEffect(() => {
     attachManagedRun();
   }, [attachManagedRun]);
+
+  const resumeInterruptedManagedRun = useCallback(async (message: CanvasAgentDockMessage) => {
+    const marker = message.assistantRun;
+    const status = message.agentRunStatus;
+    if (!marker || !message.runContext || !status || status.state !== "interrupted" || !canControlAssistantRun(status, "resume_interrupted")) return;
+    if (busy || activeRunRef.current) return;
+
+    const controller = new AbortController();
+    const active: CanvasAssistantRunIdentity = {
+      runId: marker.runId,
+      scopeKey: marker.scopeKey,
+      pendingId: message.id,
+      controller,
+      remoteRequestStarted: true,
+      localExecutionSettled: false,
+      cancelRequested: false,
+      cancelRequestInFlight: false,
+    };
+    activeRunRef.current = active;
+    abortRef.current = controller;
+    setBusy(true);
+    setAssistantRunStatus(status);
+    setMessages((current) => current.map((item) => item.id === message.id
+      ? { ...item, pending: true, interrupted: undefined, error: undefined, activity: { stage: "running", message: "正在从检查点继续…" } }
+      : item));
+
+    try {
+      const next = await controlAssistantRun(marker.runId, "resume_interrupted", controller.signal);
+      if (!isCurrentCanvasAssistantRun(activeRunRef.current, active)) return;
+      updateManagedRunStatus(next, active);
+      await waitForAssistantRun(marker.runId, {
+        signal: controller.signal,
+        onRunStatus: (nextStatus) => updateManagedRunStatus(nextStatus, active),
+        onRunConnectionIssue: (detail) => { if (detail) setProgressDetail(detail); },
+      }).then((response) => reconcileManagedRunResult(response, {
+        runId: marker.runId,
+        scopeKey: marker.scopeKey,
+        pendingId: message.id,
+        runContext: message.runContext!,
+        prompt: marker.prompt,
+        mentionText: marker.prompt,
+        autoApply: marker.autoApply,
+      }));
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const interruptedRun = (error as { agentRunStatus?: AgentAssistantRunStatus } | null)?.agentRunStatus;
+      const nextStatus = interruptedRun?.state === "interrupted" ? interruptedRun : status;
+      setMessages((current) => current.map((item) => item.id === message.id
+        ? {
+            ...item,
+            pending: undefined,
+            activity: undefined,
+            interrupted: true,
+            agentRunStatus: nextStatus,
+            error: undefined,
+            content: interruptedRun?.state === "interrupted"
+              ? "任务再次中断，可检查已有产物后重试。"
+              : `恢复失败：${error instanceof Error ? error.message : "无法继续原任务。"}`,
+          }
+        : item));
+      if (interruptedRun?.state !== "interrupted") notify(error instanceof Error ? error.message : "恢复任务失败，请稍后重试。", "error");
+    } finally {
+      if (activeRunRef.current?.runId === marker.runId) {
+        activeRunRef.current.localExecutionSettled = true;
+        activeRunRef.current = null;
+        setAssistantRunStatus(null);
+        setBusy(false);
+      }
+      if (abortRef.current === controller) abortRef.current = null;
+      setProgressDetail("");
+    }
+  }, [busy, notify, reconcileManagedRunResult, updateManagedRunStatus]);
 
   const controlManagedRun = useCallback(async (action: AgentAssistantRunAction) => {
     const active = activeRunRef.current;
@@ -2483,7 +2592,24 @@ export default function CanvasAgentDock({
                   重新生成
                 </button>
               ) : null}
-              {message.interrupted && message.id === lastAssistantId ? (
+              {message.agentRunStatus?.state === "interrupted" && message.assistantRun?.runId ? (
+                <>
+                  <AgentRunPauseButton
+                    status={message.agentRunStatus}
+                    busy={busy}
+                    showGuidanceInput={false}
+                    onAction={(action) => action === "resume_interrupted"
+                      ? void resumeInterruptedManagedRun(message)
+                      : void controlManagedRun(action)}
+                  />
+                  {!canControlAssistantRun(message.agentRunStatus, "resume_interrupted") ? (
+                    <small className="canvas-agent-dock-run-guidance" role="status">
+                      {getAssistantRunGuidance(message.agentRunStatus).detail}
+                    </small>
+                  ) : null}
+                </>
+              ) : null}
+              {message.interrupted && !message.agentRunStatus && message.id === lastAssistantId ? (
                 <button type="button" disabled={busy} onClick={() => void send("继续")}>
                   继续
                 </button>

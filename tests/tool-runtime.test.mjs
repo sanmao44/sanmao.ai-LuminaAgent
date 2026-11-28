@@ -93,6 +93,37 @@ test('ToolRuntime exposes the durable execution position to lifecycle hooks', as
   ]);
 });
 
+test('ToolRuntime reuses the execution-time policy for completion hooks', async () => {
+  let resolveCount = 0;
+  let executionPolicy;
+  let completedPolicy;
+  const runtime = new ToolRuntime({
+    context,
+    extraTools: [native],
+    resolvePolicy: () => {
+      resolveCount += 1;
+      return {
+        allowed: true,
+        reason: '',
+        name: 'read',
+        source: 'native',
+        permissions: [],
+        tool: native,
+      };
+    },
+    execute: async ({ policy }) => {
+      executionPolicy = policy;
+      return { results: [{ role: 'tool', tool_call_id: 'call-read', content: '{"ok":true}' }] };
+    },
+    onExecuted: ({ policy }) => { completedPolicy = policy; },
+  });
+
+  await runtime.executeCalls([call('read')]);
+
+  assert.equal(resolveCount, 1);
+  assert.strictEqual(completedPolicy, executionPolicy);
+});
+
 test('ToolRuntime stops a batch after a stalled execution and reports the unexecuted tail', async () => {
   const first = { id: 'first', function: { name: 'read', arguments: '{}' } };
   const second = { id: 'second', function: { name: 'read', arguments: '{}' } };

@@ -194,6 +194,8 @@ export type AgentRequestOptions = {
   onRunConnectionIssue?: (message: string) => void;
 };
 
+type AgentInterruptedRunError = Error & { agentRunStatus?: AgentAssistantRunStatus };
+
 function abortError(signal: AbortSignal) {
   return signal.reason instanceof Error
     ? signal.reason
@@ -594,7 +596,9 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
     }
     if (reply.run.state === "cancelled") throw new DOMException("已停止这一轮回答。", "AbortError");
     if (reply.run.state === "failed" || reply.run.state === "interrupted") {
-      throw new Error(reply.run.error || String(reply.result?.error || reply.result?.message || "助手任务未完成。"));
+      const error = new Error(reply.run.error || String(reply.result?.error || reply.result?.message || "助手任务未完成。")) as AgentInterruptedRunError;
+      if (reply.run.state === "interrupted") error.agentRunStatus = reply.run;
+      throw error;
     }
     await waitForAssistantPoll(["paused", "waiting_for_input"].includes(reply.run.state) ? intervalMs * 2 : intervalMs, options.signal);
   }

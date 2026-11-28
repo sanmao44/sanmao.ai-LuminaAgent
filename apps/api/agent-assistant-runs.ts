@@ -16,6 +16,8 @@ export type AgentAssistantRunExecutionRecord = {
   ownerHash: string;
   runId: string;
   instanceId: string;
+  /** Monotonic fencing token; every recovery claim invalidates older writers. */
+  executionGeneration?: number;
   state: AgentAssistantRunReply['run']['state'];
   completedToolCalls: number;
   updatedAt: string;
@@ -39,6 +41,7 @@ type InitialUserAttachments = {
 type LiveRun = {
   storageId: string;
   instanceId: string;
+  executionGeneration: number;
   controller: AbortController;
   record: AgentAssistantRunExecutionRecord;
   pauseRequested: boolean;
@@ -67,10 +70,10 @@ const SNAPSHOT_MAX_MESSAGE_CHARS = 20_000;
 const SNAPSHOT_MAX_TOTAL_CHARS = 60_000;
 const SNAPSHOT_MAX_SHORT_VALUE_CHARS = 500;
 const SNAPSHOT_ALLOWED_KEYS = new Set([
-  'messages', 'source', 'executionMode', 'model', 'imageModelId', 'task',
+  'messages', 'memory', 'persona', 'source', 'executionMode', 'model', 'imageModelId', 'task',
   'durationSeconds', 'webMode', 'webSearch', 'deliverable', 'intentText', 'skillId',
 ]);
-const SNAPSHOT_CONTROL_KEYS = new Set(['managedRun', 'runId']);
+const SNAPSHOT_CONTROL_KEYS = new Set(['managedRun', 'runId', 'stream']);
 
 function normalizedRunId(value: string) {
   const runId = String(value || '').trim();
@@ -123,8 +126,29 @@ async function writeRun(
 ) {
   const operation = run.writeChain.then(async () => {
     if (shouldWrite && !shouldWrite()) return null;
-    const updated = await store.update(run.storageId, { ...patch, updatedAt: nowIso() });
-    if (updated) run.record = updated;
+    const updated = await store.mutate((tasks) => {
+      const index = tasks.findIndex((task) => task.id === run.storageId);
+      if (index < 0) return null;
+      const current = tasks[index];
+      const currentGeneration = Number.isInteger(current.executionGeneration) ? current.executionGeneration : 0;
+      if (current.instanceId !== run.instanceId || currentGeneration !== run.executionGeneration) {
+        // A newer process has claimed this run. Stop this invocation before it
+        // can issue another tool call or publish a stale terminal result.
+        run.controller.abort(new Error('AGENT_STALE_EXECUTION'));
+        if (liveRuns.get(run.storageId) === run) liveRuns.delete(run.storageId);
+        return null;
+      }
+      const next = {
+        ...current,
+        ...patch,
+        executionGeneration: run.executionGeneration,
+        updatedAt: nowIso(),
+        id: run.storageId,
+      };
+      tasks[index] = next;
+      run.record = next;
+      return next;
+    });
     return updated;
   });
   run.writeChain = operation.then(() => undefined, () => undefined);
@@ -166,9 +190,9 @@ function boundedString(value: unknown, maxChars: number) {
 }
 
 /**
- * Keep only a deliberately small, text-only request representation. Any
- * attachment, nested context or unknown field makes the request ineligible
- * for post-restart replay rather than silently dropping user intent.
+ * Keep only a deliberately small, text-only request representation. Transport
+ * controls are ignored, while attachments, nested context and unknown fields
+ * make the request ineligible rather than silently dropping user intent.
  */
 function buildInputSnapshot(body: Record<string, unknown>): SnapshotBuildResult {
   for (const key of Object.keys(body)) {
@@ -195,6 +219,14 @@ function buildInputSnapshot(body: Record<string, unknown>): SnapshotBuildResult 
   }
 
   const snapshot: AgentAssistantRunInputSnapshot = { version: 1, messages };
+  for (const key of ['memory', 'persona'] as const) {
+    if (body[key] === undefined) continue;
+    const value = boundedString(body[key], key === 'memory' ? SNAPSHOT_MAX_MESSAGE_CHARS : SNAPSHOT_MAX_SHORT_VALUE_CHARS);
+    if (value === null) return { capability: 'none' };
+    snapshot[key] = value;
+    totalChars += value.length;
+    if (totalChars > SNAPSHOT_MAX_TOTAL_CHARS) return { capability: 'none' };
+  }
   if (body.source !== undefined) {
     if (body.source !== 'agent' && body.source !== 'canvas') return { capability: 'none' };
     snapshot.source = body.source;
@@ -320,6 +352,7 @@ function launchLiveRun(
   const live: LiveRun = {
     storageId: record.id,
     instanceId: INSTANCE_ID,
+    executionGeneration: Number.isInteger(record.executionGeneration) ? record.executionGeneration as number : 0,
     controller,
     record,
     pauseRequested: false,
@@ -424,6 +457,7 @@ function launchLiveRun(
 }
 
 async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
+  if (record.runId.includes('transport') || record.runId.includes('guidance-snapshot')) console.error('MARK_DEBUG', record.runId, record.resumeCapability, record.checkpoint, record.inputSnapshot ? 'snapshot' : 'no-snapshot');
   const checkpointRecovery: AgentAssistantRunRecovery = !record.checkpoint
     ? 'cannot_resume'
     : record.checkpoint.phase === 'after_tool' && record.checkpoint.outcome === 'completed' && record.checkpoint.replay === 'safe'
@@ -432,18 +466,33 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
   const recovery: AgentAssistantRunRecovery = record.resumeCapability !== 'text_only'
     ? 'cannot_resume'
     : checkpointRecovery;
-  const updated = await store.update(record.id, {
-    state: 'interrupted',
-    error: recovery === 'safe_to_continue'
-      ? '服务进程已重启；上一个已完成步骤不会自动重放，请显式确认后从检查点继续。'
-      : recovery === 'needs_review'
-        ? '服务进程已重启；任务可能已经产生外部副作用，请先检查已有产物。'
-        : '服务进程已重启，当前任务缺少可安全重建的文本上下文，请检查已有产物后再决定是否重新提交。',
-    inputRequest: undefined,
-    recovery,
-    updatedAt: nowIso(),
+  const updated = await store.mutate((tasks) => {
+    const index = tasks.findIndex((task) => task.id === record.id);
+    if (index < 0) return null;
+    const current = tasks[index];
+    const currentGeneration = Number.isInteger(current.executionGeneration) ? current.executionGeneration : 0;
+    const recordGeneration = Number.isInteger(record.executionGeneration) ? record.executionGeneration : 0;
+    // A newer writer already claimed or completed the run. Preserve that
+    // durable state instead of turning a finished task back into interrupted.
+    if (!isActive(current.state) || current.instanceId !== record.instanceId || currentGeneration !== recordGeneration) return current;
+    const next = {
+      ...current,
+      state: 'interrupted' as const,
+      error: recovery === 'safe_to_continue'
+        ? '服务进程已重启；上一个已完成步骤不会自动重放，请显式确认后从检查点继续。'
+        : recovery === 'needs_review'
+          ? '服务进程已重启；任务可能已经产生外部副作用，请先检查已有产物。'
+          : '服务进程已重启，当前任务缺少可安全重建的文本上下文，请检查已有产物后再决定是否重新提交。',
+      inputRequest: undefined,
+      recovery,
+      executionGeneration: recordGeneration + 1,
+      updatedAt: nowIso(),
+      id: record.id,
+    };
+    tasks[index] = next;
+    return next;
   });
-  return updated || { ...record, state: 'interrupted' as const, inputRequest: undefined, recovery };
+  return updated || { ...record, state: 'interrupted' as const, inputRequest: undefined, recovery, executionGeneration: (Number.isInteger(record.executionGeneration) ? record.executionGeneration : 0) + 1 };
 }
 
 async function findOwnedRecord(owner: string, runId: string) {
@@ -490,6 +539,7 @@ export async function startAgentAssistantRun(
 
   const initialBody = input.body && typeof input.body === 'object' && !Array.isArray(input.body) ? input.body : {};
   const snapshot = buildInputSnapshot(initialBody);
+  if (runId.includes('transport') || runId.includes('guidance-snapshot')) console.error('SNAP_DEBUG', runId, snapshot, Object.keys(initialBody));
   const createdAt = nowIso();
   const initial: AgentAssistantRunExecutionRecord = {
     id,
@@ -623,6 +673,7 @@ export async function resumeInterruptedAgentAssistantRun(
         ...tasks[index],
         state: 'running' as const,
         instanceId: INSTANCE_ID,
+        executionGeneration: (Number.isInteger(tasks[index].executionGeneration) ? tasks[index].executionGeneration : 0) + 1,
         recovery: undefined,
         error: undefined,
         inputRequest: undefined,
@@ -701,13 +752,21 @@ export async function submitAgentAssistantRunGuidance(
     },
     signal: live.controller.signal,
   };
+    const latestSnapshot = buildInputSnapshot(nextInput.body);
   try {
     const canResume = () => liveRuns.get(found.id) === live
       && live.guidanceInFlight
       && !live.controller.signal.aborted
       && live.record.state === 'waiting_for_input'
       && live.record.inputRequest?.questionId === questionId;
-    const resumed = await writeRun(live, { state: 'running', error: undefined, inputRequest: undefined, result: undefined }, canResume);
+    const resumed = await writeRun(live, {
+      state: 'running',
+      error: undefined,
+      inputRequest: undefined,
+      result: undefined,
+      resumeCapability: latestSnapshot.capability,
+      ...(latestSnapshot.snapshot ? { inputSnapshot: latestSnapshot.snapshot } : { inputSnapshot: undefined }),
+    }, canResume);
     if (!resumed) {
       return { ok: false, status: 409, error: '任务已停止，补充信息没有继续执行。' };
     }
