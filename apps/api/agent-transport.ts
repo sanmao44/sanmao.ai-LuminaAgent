@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isTrustedAppRequest } from '@/lib/auth';
 import { normalizeAgentRunId } from '@/lib/agent/progress';
-import { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun, submitAgentAssistantRunGuidance } from '@/apps/api/agent-entrypoint';
+import { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun, resumeInterruptedAgentAssistantRun, submitAgentAssistantRunGuidance } from '@/apps/api/agent-entrypoint';
 import { runComposedAgentApplication } from '@/apps/api/agent-entrypoint';
 import { readAgentHttpInput } from '@/apps/api/agent-http-contract';
 import type { AgentApplicationOutput } from '@/apps/api/agent-application-contract';
@@ -39,7 +39,13 @@ export async function handleAgentAssistantRunExecutionRequest(request: Request, 
     return Response.json({ error: '请求内容无效。' }, { status: 400 });
   }
   const body = parsed as { action?: unknown };
-  if (body.action !== 'pause' && body.action !== 'resume' && body.action !== 'cancel') return Response.json({ error: '任务操作无效。' }, { status: 400 });
+  if (body.action !== 'pause' && body.action !== 'resume' && body.action !== 'resume_interrupted' && body.action !== 'cancel') return Response.json({ error: '任务操作无效。' }, { status: 400 });
+  if (body.action === 'resume_interrupted') {
+    const outcome = await resumeInterruptedAgentAssistantRun(owner, runId, (runInput, execution) =>
+      runAgent({ ...runInput, signal: execution.signal, execution }));
+    if (!outcome.ok) return Response.json({ error: outcome.error }, { status: outcome.status, headers: { 'Cache-Control': 'no-store' } });
+    return Response.json(outcome.reply, { status: 202, headers: { 'Cache-Control': 'no-store' } });
+  }
   const run = await controlAgentAssistantRun(owner, runId, body.action);
   return run ? Response.json(run, { headers: { 'Cache-Control': 'no-store' } }) : Response.json({ error: '找不到这个任务。' }, { status: 404 });
 }

@@ -59,6 +59,16 @@ test('interrupted Agent guidance explains whether replay is safe', () => {
   assert.equal(impossible.detail, '服务进程已重启。');
 });
 
+test('the client exposes interrupted recovery only for an explicit text-only action', () => {
+  const safe = {
+    runId: 'recovery-action-safe', state: 'interrupted', completedToolCalls: 1,
+    updatedAt: new Date().toISOString(), recovery: 'safe_to_continue', resumeCapability: 'text_only',
+  };
+  assert.equal(client.canControlAssistantRun(safe, 'resume_interrupted'), true);
+  assert.equal(client.canControlAssistantRun({ ...safe, resumeCapability: 'none' }, 'resume_interrupted'), false);
+  assert.equal(client.canControlAssistantRun({ ...safe, state: 'paused' }, 'resume_interrupted'), false);
+});
+
 test('shared Agent client enforces the common context limit and stream contract', async () => {
   let request;
   const intentPreview = { deliverable: 'TEXT', mode: 'execute', reason: '请求文案', confidence: 'high', route: 'text', contextNeed: 'none' };

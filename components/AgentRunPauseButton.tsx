@@ -82,6 +82,20 @@ export default function AgentRunPauseButton({ status, busy, onAction, showGuidan
       </div>
     );
   }
+  if (status.state === "interrupted") {
+    const resumable = status.recovery === "safe_to_continue" && status.resumeCapability === "text_only";
+    return resumable ? (
+      <button
+        type="button"
+        className={styles.button}
+        disabled={busy}
+        title="从最近一个已确认完成的检查点继续；不会自动重放上一步"
+        onClick={() => onAction("resume_interrupted")}
+      >
+        从检查点继续
+      </button>
+    ) : null;
+  }
   if (status.state !== "running" && status.state !== "paused") return null;
   const paused = status.state === "paused";
   return (

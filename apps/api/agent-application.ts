@@ -1648,6 +1648,18 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       system += `\n\n本地请求路由：${JSON.stringify(routeSummary)}。路由只提供候选信息，用户最新消息优先；若路由为文件交付，必须调用对应文件工具，若路由为浏览器/文件系统，必须真实执行并核验结果。`;
     }
     if (capabilitySnapshot) system += capabilitySnapshot;
+    const recovery = body.agentRecovery && typeof body.agentRecovery === 'object' && !Array.isArray(body.agentRecovery)
+      ? body.agentRecovery as Record<string, unknown>
+      : null;
+    if (recovery && !compactPlainTurn) {
+      const completedToolCalls = Number.isFinite(Number(recovery.completedToolCalls))
+        ? Math.max(0, Math.floor(Number(recovery.completedToolCalls)))
+        : 0;
+      const toolName = typeof recovery.toolName === 'string' ? recovery.toolName.slice(0, 120) : '';
+      const idempotencyKey = typeof recovery.idempotencyKey === 'string' ? recovery.idempotencyKey.slice(0, 240) : '';
+      const outputDigest = typeof recovery.outputDigest === 'string' ? recovery.outputDigest.slice(0, 128) : '';
+      system += `\n\n断点恢复上下文：这是一次显式的进程重启后恢复。此前已确认完成 ${completedToolCalls} 个工具步骤${toolName ? `，最后一个工具是 ${toolName}` : ''}。不要重复调用已完成步骤，也不要因为缺少旧工具回执就重新生成、重写、提交或计费；先使用只读工具核验已有产物或状态，再决定下一步。如果核验不到结果，明确告诉用户需要人工复核，不要猜测成功。${idempotencyKey ? `本次恢复标识为 ${idempotencyKey}。` : ''}${outputDigest ? `上次回执摘要为 ${outputDigest}，仅用于比对，不代表工具输出正文。` : ''}`;
+    }
     const executionInstructions = '\n\n执行规则：只使用当前对话的消息、记忆和素材，不猜测其他对话。理解“出图/继续/这张图/改名”等省略时，优先采用本对话最近确认的目标和实际产物；新指令优先，历史建议不是用户授权。要求操作时必须真实调用工具并核验结果，不能用创作说明代替图片、用承诺代替执行。仅缺少关键对象或权限不足时询问一个必要问题。修改或重命名文件后重新读取目标信息确认，不得仅凭计划说成功。本地图片用 read_media_file 读取，应用会保存并展示图片，不要要求用户手动拖入已能读取的图片。工具调用只使用原生结构，不写进正文。';
     const canvasNodeExecutionInstructions = isCanvasNodeExecution
       ? '\n\n左侧画布 Agent 节点模式：本轮只生成文案、分析或可复制的提示词。禁止调用图片、视频、文件、画布修改、浏览器、文件系统和其他外部执行工具；不要声称已经完成实施。若用户要求实施，只需说明应将结果交给右侧 Agent 助手执行。'
@@ -2976,7 +2988,7 @@ const auditMcpCall = (
         return { allow: true, args: editArgs };
       },
       execute: async ({ call, policy, args, executionContext }) => executeToolCallAdapter({ call, policy, args, executionContext }),
-      onExecuted: async ({ call, result, executionContext }) => {
+      onExecuted: async ({ call, result, policy, executionContext }) => {
         webSearchData = toolExecutionState.webSearchData; webSearchError = toolExecutionState.webSearchError; canvasPatch = toolExecutionState.canvasPatch; mcpToolCallCount = toolExecutionState.mcpToolCallCount; mcpTurnBudget = toolExecutionState.mcpTurnBudget; browserRecoveryNeeded = toolExecutionState.browserRecoveryNeeded; browserDownloadCount = toolExecutionState.browserDownloadCount; stalledMcpReason = toolExecutionState.stalledMcpReason; preparedCaption = toolExecutionState.preparedCaption; skillToolCalls = toolExecutionState.skillToolCalls; skillInstalls = toolExecutionState.skillInstalls; generatedArtifactCount = toolExecutionState.generatedArtifactCount;
         const mcpDefinition = mcpTools.find((candidate) => candidate.name === String(call.function.name));
         const desktopMeta = mcpDefinition?.mcp;
@@ -3087,7 +3099,8 @@ const auditMcpCall = (
              }
            }
            const completed = outcome === 'completed';
-           await checkpoint(completed, {
+            const replay = completed && policy.tool?.risk === 'read' ? 'safe' : 'manual';
+            await checkpoint(completed, {
              phase: 'after_tool',
              toolCallId: call.id,
              toolName: String(call.function.name),
@@ -3095,7 +3108,7 @@ const auditMcpCall = (
              inputDigest: digestCheckpointValue(call.function.arguments || '{}'),
              outputDigest: digestCheckpointValue(result.results.map((message) => message.content).join('\n')),
              outcome,
-             replay: completed ? 'safe' : 'manual',
+              replay,
            });
         }
       },

@@ -480,7 +480,7 @@ export function assistantRunGuidance(status: AgentAssistantRunStatus): AgentAssi
     detail: status.state !== "interrupted"
       ? status.error || "这轮任务已经结束。"
       : status.recovery === "safe_to_continue"
-        ? "上一个工具步骤已确认完成；当前版本不会自动重放，请从下一步继续。"
+        ? "上一个工具步骤已确认完成；不会自动重放，可显式从检查点继续。"
         : status.recovery === "needs_review"
           ? "任务停在可能产生外部副作用的工具步骤；请先检查已有产物，再决定是否重试。"
           : status.error || "任务缺少可重建的执行上下文，请检查已有产物后再决定是否重新提交。",
@@ -504,6 +504,9 @@ function isAssistantRunStatus(value: AgentAssistantRunStatus | undefined, runId:
 export function canControlAssistantRun(status: AgentAssistantRunStatus, action: AgentAssistantRunAction) {
   if (action === "pause") return status.state === "running";
   if (action === "resume") return status.state === "paused";
+  if (action === "resume_interrupted") return status.state === "interrupted"
+    && status.recovery === "safe_to_continue"
+    && status.resumeCapability === "text_only";
   return status.state === "running" || status.state === "pausing" || status.state === "paused";
 }
 

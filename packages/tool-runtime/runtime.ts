@@ -19,7 +19,7 @@ export type ToolRuntimeDependencies = {
   onPolicyDenied?: (input: { call: ToolRuntimeCall; policy: ToolPolicyDecision }) => void | Promise<void>;
   execute: (input: { call: ToolRuntimeCall; policy: ToolPolicyDecision; args: Record<string, unknown>; executionContext?: unknown }) => Promise<ToolRuntimeExecution>;
   beforeCall?: (input: { call: ToolRuntimeCall; executionContext: { stepCalls: readonly ToolRuntimeCall[]; callIndex: number } }) => void | Promise<void>;
-  onExecuted?: (input: { call: ToolRuntimeCall; result: ToolRuntimeExecution; executionContext: { stepCalls: readonly ToolRuntimeCall[]; callIndex: number } }) => void | Promise<void>;
+  onExecuted?: (input: { call: ToolRuntimeCall; result: ToolRuntimeExecution; policy: ToolPolicyDecision; executionContext: { stepCalls: readonly ToolRuntimeCall[]; callIndex: number } }) => void | Promise<void>;
   observer?: RuntimeObserver;
 };
 
@@ -65,7 +65,7 @@ export class ToolRuntime {
       const executionContext = { stepCalls: calls, callIndex };
       await this.dependencies.beforeCall?.({ call, executionContext });
       const result = await this.execute(call, executionContext);
-      await this.dependencies.onExecuted?.({ call, result, executionContext });
+      await this.dependencies.onExecuted?.({ call, result, policy: this.resolve(call), executionContext });
       results.push(...result.results);
       if (result.deferred) return { results, deferredCalls: calls.slice(callIndex) as ToolRuntimeCall[], stalled: false };
       if (result.stalled) return { results, deferredCalls: [], stalled: true };

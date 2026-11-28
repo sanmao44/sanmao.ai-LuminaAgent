@@ -344,6 +344,124 @@ test('a non-live process marks active runs interrupted and removes pending quest
   assert.equal('inputRequest' in interrupted.run, false);
 });
 
+test('a text-only interrupted run can be explicitly resumed once from its redacted snapshot', async () => {
+  const checkpointed = deferred();
+  const holdOriginal = deferred();
+  const resumedStarted = deferred();
+  const allowResumed = deferred();
+  const runId = 'assistant-interrupted-resume-16';
+  let resumedInvocations = 0;
+
+  await startAgentAssistantRun(
+    { body: { source: 'agent', model: 'chat-model', messages: [{ role: 'user', content: '读取配置并给出结论' }] }, signal: new AbortController().signal },
+    runId,
+    owner,
+    async (_input, execution) => {
+      await execution.checkpoint({ checkpoint: {
+        phase: 'after_tool', toolCallId: 'read-1', toolName: 'read_text_file', idempotencyKey: 'step-1', outputDigest: 'digest-1',
+        outcome: 'completed', replay: 'safe',
+      }, completedToolCall: true });
+      checkpointed.resolve();
+      await holdOriginal.promise;
+      return { kind: 'json', body: { ok: true, message: '原进程不应覆盖恢复结果。' } };
+    },
+  );
+  await checkpointed.promise;
+
+  const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  const interrupted = await isolatedRuns.readAgentAssistantRun(owner, runId);
+  assert.equal(interrupted.run.state, 'interrupted');
+  assert.equal(interrupted.run.recovery, 'safe_to_continue');
+  assert.equal(interrupted.run.resumeCapability, 'text_only');
+
+  const invoke = async (input) => {
+    resumedInvocations += 1;
+    assert.deepEqual(input.body.messages, [{ role: 'user', content: '读取配置并给出结论' }]);
+    assert.equal(input.body.managedRun, true);
+    assert.equal(input.body.runId, runId);
+    assert.equal(input.body.agentRecovery.resumed, true);
+    assert.equal(input.body.agentRecovery.completedToolCalls, 1);
+    assert.equal(input.body.agentRecovery.toolName, 'read_text_file');
+    assert.equal(input.body.agentRecovery.idempotencyKey, 'step-1');
+    assert.equal(input.body.agentRecovery.outputDigest, 'digest-1');
+    assert.equal(input.body.agentRecovery.checkpoint.sequence, 1);
+    resumedStarted.resolve();
+    await allowResumed.promise;
+    return { kind: 'json', body: { ok: true, resumed: true } };
+  };
+  const firstResume = isolatedRuns.resumeInterruptedAgentAssistantRun(owner, runId, invoke);
+  await resumedStarted.promise;
+  const secondResume = isolatedRuns.resumeInterruptedAgentAssistantRun(owner, runId, invoke);
+  const [first, second] = await Promise.all([firstResume, secondResume]);
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, false);
+  assert.equal(second.status, 409);
+  allowResumed.resolve();
+  const completedDeadline = Date.now() + 3_000;
+  let completed = await isolatedRuns.readAgentAssistantRun(owner, runId);
+  while (completed?.run?.state !== 'succeeded' && Date.now() < completedDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    completed = await isolatedRuns.readAgentAssistantRun(owner, runId);
+  }
+  assert.equal(completed?.run?.state, 'succeeded');
+  assert.deepEqual(completed.result, { ok: true, resumed: true });
+  assert.equal(resumedInvocations, 1);
+});
+
+test('an interrupted run with attachments is classified as non-resumable', async () => {
+  const hold = deferred();
+  const runId = 'assistant-interrupted-attachment-17';
+  await startAgentAssistantRun(
+    { body: { messages: [{ role: 'user', content: '处理这张图', references: [{ id: 'image-1' }] }] }, signal: new AbortController().signal },
+    runId,
+    owner,
+    async (_input, execution) => {
+      await execution.checkpoint({ checkpoint: {
+        phase: 'after_tool', toolCallId: 'image-1', toolName: 'image_edit',
+        outcome: 'completed', replay: 'safe',
+      }, completedToolCall: true });
+      await hold.promise;
+      return { kind: 'json', body: { ok: true } };
+    },
+  );
+  const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  const interrupted = await isolatedRuns.readAgentAssistantRun(owner, runId);
+  assert.equal(interrupted.run.recovery, 'cannot_resume');
+  assert.equal(interrupted.run.resumeCapability, 'none');
+  const resumed = await isolatedRuns.resumeInterruptedAgentAssistantRun(owner, runId, async () => ({ kind: 'json', body: { ok: true } }));
+  assert.equal(resumed.ok, false);
+  assert.equal(resumed.status, 409);
+  hold.resolve();
+});
+
+test('an interrupted checkpoint with an unknown replay outcome requires review', async () => {
+  const checkpointed = deferred();
+  const hold = deferred();
+  const runId = 'assistant-interrupted-unknown-replay-18';
+  await startAgentAssistantRun(
+    { body: { messages: [{ role: 'user', content: '执行一个可能有副作用的步骤' }] }, signal: new AbortController().signal },
+    runId,
+    owner,
+    async (_input, execution) => {
+      await execution.checkpoint({ checkpoint: {
+        phase: 'after_tool', toolCallId: 'write-1', toolName: 'write_file',
+        outcome: 'completed', replay: 'manual',
+      }, completedToolCall: true });
+      checkpointed.resolve();
+      await hold.promise;
+      return { kind: 'json', body: { ok: true } };
+    },
+  );
+  await checkpointed.promise;
+  const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  const interrupted = await isolatedRuns.readAgentAssistantRun(owner, runId);
+  assert.equal(interrupted.run.recovery, 'needs_review');
+  const resumed = await isolatedRuns.resumeInterruptedAgentAssistantRun(owner, runId, async () => ({ kind: 'json', body: { ok: true } }));
+  assert.equal(resumed.ok, false);
+  assert.equal(resumed.status, 409);
+  hold.resolve();
+});
+
 test('resume during the pausing window restores the running state before the next checkpoint', async () => {
   const invocationStarted = deferred();
   const allowCheckpoint = deferred();

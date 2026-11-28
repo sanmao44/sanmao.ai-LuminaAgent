@@ -11,7 +11,7 @@ export type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, M
 
 export type AgentRunId = string;
 
-export type AgentAssistantRunAction = 'pause' | 'resume' | 'cancel';
+export type AgentAssistantRunAction = 'pause' | 'resume' | 'resume_interrupted' | 'cancel';
 
 /** Information the assistant exposes when it must wait for a user answer. */
 export type AgentAssistantRunInputRequest = {
@@ -37,6 +37,40 @@ export type AgentAssistantRunCheckpoint = {
 
 export type AgentAssistantRunRecovery = 'safe_to_continue' | 'needs_review' | 'cannot_resume';
 
+/**
+ * A bounded, redacted request snapshot used only for an explicit interrupted
+ * run recovery. It deliberately excludes attachments, credentials and
+ * provider/MCP configuration; the original request is never persisted whole.
+ */
+export type AgentAssistantRunInputSnapshot = {
+  version: 1;
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  source?: 'agent' | 'canvas';
+  executionMode?: 'canvas-node' | 'agent-dock';
+  model?: string;
+  imageModelId?: string;
+  task?: string;
+  durationSeconds?: number;
+  webMode?: 'off' | 'auto' | 'always';
+  webSearch?: boolean;
+  deliverable?: string;
+  intentText?: string;
+  skillId?: string;
+};
+
+export type AgentAssistantRunResumeCapability = 'text_only' | 'none';
+
+/** System-owned context passed only to an explicit interrupted-run resume. */
+export type AgentAssistantRunRecoveryContext = {
+  resumed: true;
+  checkpoint: AgentAssistantRunCheckpoint;
+  instruction: string;
+  completedToolCalls?: number;
+  toolName?: string;
+  idempotencyKey?: string;
+  outputDigest?: string;
+};
+
 /** Lifecycle of a user-facing assistant task, separate from tool approval. */
 export type AgentAssistantRunStatus = {
   runId: AgentRunId;
@@ -45,6 +79,7 @@ export type AgentAssistantRunStatus = {
   updatedAt: string;
   checkpoint?: AgentAssistantRunCheckpoint;
   recovery?: AgentAssistantRunRecovery;
+  resumeCapability?: AgentAssistantRunResumeCapability;
   error?: string;
   inputRequest?: AgentAssistantRunInputRequest;
 };
