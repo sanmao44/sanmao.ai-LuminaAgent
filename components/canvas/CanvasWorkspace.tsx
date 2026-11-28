@@ -479,6 +479,11 @@ import {
 import { prepareCanvasVariantGeneration } from "@/lib/canvas/variant-generation";
 import { canvasAngleReference } from "@/lib/canvas/angle-reference";
 import {
+  CANVAS_ANGLE_OWNER_REMOVED,
+  cancelDeletedCanvasAngleGenerations,
+  releaseCanvasAngleGeneration,
+} from "@/lib/canvas/angle-generation-lifecycle";
+import {
   resolveCanvasMentionTokens,
 } from "@/lib/canvas/mention-resolution";
 import {
@@ -4443,6 +4448,8 @@ export default function SuperCanvas() {
   const deleteSelection = useCallback(() => {
     if (!selectedIds.size) return;
     const count = selectedIds.size;
+    if (cancelDeletedCanvasAngleGenerations(selectedIds, angleAbortControllersRef.current, generationKeysRef.current))
+      setGenerationKeys(new Set(generationKeysRef.current));
     commit((value) => removeNodes(value, [...selectedIds]));
     clearSelection();
     notify(`已删除 ${count} 个对象`);
@@ -4455,6 +4462,8 @@ export default function SuperCanvas() {
       notify("当前没有可清理的空内容节点");
       return;
     }
+    if (cancelDeletedCanvasAngleGenerations(ids, angleAbortControllersRef.current, generationKeysRef.current))
+      setGenerationKeys(new Set(generationKeysRef.current));
     commit((value) => removeNodes(value, ids));
     clearSelection();
     notify(`已清理 ${ids.length} 个空内容节点`);
@@ -8501,12 +8510,15 @@ export default function SuperCanvas() {
       const resolution = videoLimits.resolutions.includes(selection.resolution)
         ? selection.resolution
         : videoLimits.resolutions[0] || baseParams.resolution;
-      const modelCapabilities = selectedModel.capabilities || [];
-      const inputMode = modelCapabilities.includes("video-first-frame") || modelCapabilities.includes("video-generate")
-        ? "first-frame" as const
-        : modelCapabilities.includes("video-reference")
-          ? "reference" as const
-          : "first-frame" as const;
+      const inputCapabilities = canvasVideoInputCapabilities(
+        { ...baseParams, model: selectedModel.id },
+        runtime,
+      );
+      const inputMode = preferredCanvasVideoInputModeForImageCount(1, inputCapabilities);
+      if (!inputMode) {
+        notify("所选视频模型不支持将当前图片作为参考输入，请更换兼容模型。", "error");
+        return;
+      }
       const videoParams: VideoCreationSettings = {
         ...baseParams,
         model: selectedModel.id,
@@ -10280,6 +10292,7 @@ export default function SuperCanvas() {
         references,
         signal: controller.signal,
       });
+      if (controller.signal.aborted) throw controller.signal.reason || new Error("角度任务已取消");
       const image = response.images?.[0];
       if (!image?.url) throw new Error("服务端没有返回角度结果图片。");
       const outputPosition = {
@@ -10346,6 +10359,7 @@ export default function SuperCanvas() {
       notify("角度结果已写入画布");
       addLog(`角度控制生成完成：${output.id}`);
     } catch (error) {
+      if (controller.signal.reason === CANVAS_ANGLE_OWNER_REMOVED) return;
       const message = controller.signal.aborted
         ? "角度任务已取消，可重试"
         : error instanceof Error ? error.message : "角度控制生成失败";
@@ -10389,9 +10403,7 @@ export default function SuperCanvas() {
       notify(message, "error");
       addLog(`角度控制生成失败：${message}`);
     } finally {
-      if (angleAbortControllersRef.current.get(nodeId) === controller)
-        angleAbortControllersRef.current.delete(nodeId);
-      generationKeysRef.current.delete(nodeId);
+      releaseCanvasAngleGeneration(nodeId, controller, angleAbortControllersRef.current, generationKeysRef.current);
       setGenerationKeys(new Set(generationKeysRef.current));
     }
   }, [captureProjectTask, addLog, notify, openNodePosition, runTrackedCanvasImageRequest, runtime, updateDoc]);
@@ -10550,6 +10562,7 @@ export default function SuperCanvas() {
         references,
         signal: controller.signal,
       });
+      if (controller.signal.aborted) throw controller.signal.reason || new Error("角度任务已取消");
       const image = response.images?.[0];
       if (!image?.url) throw new Error("服务端没有返回角度结果图片。");
       const outputDraft = createMedia("image", image.url, "角度控制结果", outputPosition, {
@@ -10622,6 +10635,7 @@ export default function SuperCanvas() {
       addLog(`图片节点视角生成完成：${pendingOutputId || "全景工作台"}`);
       options?.onResult?.(image.url);
     } catch (error) {
+      if (controller.signal.reason === CANVAS_ANGLE_OWNER_REMOVED) return;
       const message = controller.signal.aborted
         ? "角度任务已取消，可重试"
         : error instanceof Error ? error.message : "角度控制生成失败";
@@ -10679,11 +10693,7 @@ export default function SuperCanvas() {
       addLog(`图片节点视角生成失败：${pendingOutputId || "全景工作台"}：${message}`);
       options?.onError?.(message);
     } finally {
-      if (angleAbortControllersRef.current.get(generationKey) === controller)
-        angleAbortControllersRef.current.delete(generationKey);
-      if (pendingOutputId && angleAbortControllersRef.current.get(pendingOutputId) === controller)
-        angleAbortControllersRef.current.delete(pendingOutputId);
-      generationKeysRef.current.delete(generationKey);
+      releaseCanvasAngleGeneration(generationKey, controller, angleAbortControllersRef.current, generationKeysRef.current);
       setGenerationKeys(new Set(generationKeysRef.current));
     }
   }, [captureProjectTask, addLog, commit, customImagePresets, notify, openNodePosition, runTrackedCanvasImageRequest, runtime, updateDoc]);

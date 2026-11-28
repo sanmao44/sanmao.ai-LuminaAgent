@@ -491,12 +491,17 @@ export type AgentApplicationInput = AgentHttpInput & { execution?: AgentAssistan
 
 export async function runAgentApplication(input: AgentApplicationInput, infrastructure: AgentApplicationInfrastructure): Promise<AgentApplicationOutput> {
   let buildIntentPreview: (() => AgentIntentPreview) | null = null;
-  const applicationJson = (body: Record<string, unknown>, options?: { status?: number }) => createApplicationJson(
-    buildIntentPreview && typeof body.message === 'string'
+  const applicationJson = (body: Record<string, unknown>, options?: { status?: number }) => {
+    const withIntentPreview = buildIntentPreview && typeof body.message === 'string'
       ? { ...body, intentPreview: buildIntentPreview() }
-      : body,
-    options,
-  );
+      : body;
+    return createApplicationJson(
+      withIntentPreview.deliverable === 'CLARIFY'
+        ? { ...withIntentPreview, needsInput: true }
+        : withIntentPreview,
+      options,
+    );
+  };
   const {
     provider: providerInfrastructure,
     artifacts: artifactInfrastructure,

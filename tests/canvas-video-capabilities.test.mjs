@@ -67,13 +67,46 @@ test('official video profiles govern first frames and media slots for historical
   assert.equal(gemini.supportsFirstFrame, true);
   assert.equal(gemini.supportsFrames, true);
   assert.equal(gemini.supportsAudio, false);
+  assert.equal(gemini.preferReferenceImages, true);
+  const muse = project('mu1-muse-video');
+  assert.equal(muse.supportsReference, true);
+  assert.equal(muse.supportsFirstFrame, true);
+  assert.equal(muse.supportsFrames, true);
+  assert.equal(muse.preferReferenceImages, true);
   const veo = project('veo-3.1-fast');
   assert.equal(veo.supportsReference, false);
   assert.equal(veo.supportsFirstFrame, true);
   assert.equal(veo.supportsFrames, true);
+  assert.equal(veo.preferReferenceImages, false);
   const undocumented = project('unknown-video');
   assert.equal(undocumented.supportsFirstFrame, false);
   assert.equal(undocumented.supportsAudio, false);
+});
+
+test('Cangyuan models supporting reference images prefer the reference wire field', () => {
+  const cangyuanCapabilities = createTsRequire(process.cwd(), {
+    '../creation/settings': {
+      resolveAvailableCreationModel: (settings, runtime) => ({
+        model: runtime?.models?.find((model) => model.id === settings.model) || null,
+      }),
+    },
+  })('./lib/canvas/video-capabilities');
+  const result = cangyuanCapabilities.canvasVideoInputCapabilities(
+    { kind: 'video', model: 'cangyuan-fast' },
+    {
+      models: [{
+        id: 'cangyuan-fast',
+        rawId: 'sd20-seedance-2.0-fast',
+        providerId: 'cangyuan',
+        capabilities: ['video-generate'],
+      }],
+      providers: [{ id: 'cangyuan', platform: 'cangyuan', videoTransport: 'cangyuan-videos' }],
+    },
+  );
+
+  assert.equal(result.supportsReference, true);
+  assert.equal(result.supportsFirstFrame, false);
+  assert.equal(result.preferReferenceImages, true);
 });
 
 test('audio-only reference capability retains the reference-material input mode', () => {

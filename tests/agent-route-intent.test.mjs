@@ -3821,6 +3821,7 @@ test('unresolved image references ask a question instead of generating a guessed
   const agent = harness();
   const data = await agent.post([{ role: 'user', content: '根据第一张图生成海报' }]);
   assert.equal(data.deliverable, 'CLARIFY');
+  assert.equal(data.needsInput, true);
   assert.equal(data.intentPreview.deliverable, 'CLARIFY');
   assert.equal(data.intentPreview.route, 'clarify');
   assert.equal(data.intentPreview.mode, 'ask');

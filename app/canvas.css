@@ -854,6 +854,7 @@ html[data-theme="dark"] .canvas-workspace{
 .canvas-agent-dock-role{display:flex;align-items:center;gap:6px}
 .canvas-agent-dock-role b{color:var(--accent-text);font-size:9px;letter-spacing:.04em}
 .canvas-agent-dock-role small{color:var(--muted);font-size:8px}
+.canvas-agent-dock-role .canvas-agent-dock-needs-input{color:var(--warning);font-weight:700}
 .canvas-agent-dock-mcp{display:flex;flex-wrap:wrap;gap:4px}
 .canvas-agent-dock-mcp span{padding:2px 7px;border:1px solid color-mix(in srgb,var(--accent-2) 30%,var(--line));border-radius:999px;background:color-mix(in srgb,var(--accent-2) 9%,var(--panel));color:var(--text-2);font-size:8px;line-height:1.5}
 .canvas-agent-dock-skills{display:flex;flex-wrap:wrap;gap:4px}

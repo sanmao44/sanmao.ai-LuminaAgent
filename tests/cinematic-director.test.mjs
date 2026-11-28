@@ -66,13 +66,15 @@ test("rejects a director response without an executable prompt", () => {
   assert.throws(() => director.parseCinematicDirectorPlan('{"concept":{}}'), /无法解析|可执行/);
 });
 
-test("one-click cinematic requires an explicit provider and video model", () => {
-  assert.match(cinematicPanel, /videoModelOptions\(runtime\)/);
-  assert.match(cinematicPanel, /请选择服务商/);
-  assert.match(cinematicPanel, /请选择视频模型/);
+test("one-click cinematic uses the shared quick video model picker and submits a concrete model", () => {
+  assert.match(cinematicPanel, /oneClickCinematicVideoModelOptions\(runtime\)/);
+  assert.match(cinematicPanel, /<ModelPicker/);
+  assert.match(cinematicPanel, /capability="video-generate"/);
+  assert.match(cinematicPanel, /resolveOneClickCinematicVideoModel/);
   assert.match(cinematicPanel, /disabled=\{!selectedModel\}/);
   assert.match(cinematicPanel, /providerId: selectedModel\.providerId/);
   assert.match(cinematicPanel, /modelId: selectedModel\.id/);
+  assert.doesNotMatch(cinematicPanel, /videoTransport !== "cangyuan-videos"/);
 
   const runStart = superCanvas.indexOf("const runOneClickCinematic = useCallback");
   const runEnd = superCanvas.indexOf("const editorPromptFor", runStart);
@@ -81,6 +83,9 @@ test("one-click cinematic requires an explicit provider and video model", () => 
   assert.match(superCanvas, /runtime=\{runtime\}/);
   assert.match(superCanvas, /runOneClickCinematic\(source, settings, selection\)/);
   assert.match(runSource, /model: selectedModel\.id/);
+  assert.match(runSource, /canvasVideoInputCapabilities\(/);
+  assert.match(runSource, /preferredCanvasVideoInputModeForImageCount\(1, inputCapabilities\)/);
+  assert.match(runSource, /references: \[\{ url: sourceUrl, name: sourceName \}\]/);
   assert.doesNotMatch(runSource, /model: resolvedModel\.model\?\.id \|\| "auto"/);
 });
 

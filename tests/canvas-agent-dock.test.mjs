@@ -292,6 +292,9 @@ test("text intent distinguishes explicit saves from ordinary, negative, and open
     prompt: "请把结果存为节点",
     runContext,
   }), null);
+  assert.equal(agentDock.canvasAgentDockResponseNeedsInput({ deliverable: "CLARIFY" }), true);
+  assert.equal(agentDock.canvasAgentDockResponseNeedsInput({ needsInput: true, deliverable: "TEXT" }), true);
+  assert.equal(agentDock.canvasAgentDockResponseNeedsInput({ deliverable: "TEXT" }), false);
 });
 
 test("Canvas Patch auto-apply pauses for deletions and ignores empty operations", () => {

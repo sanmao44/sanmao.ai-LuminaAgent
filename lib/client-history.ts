@@ -73,6 +73,8 @@ export type ChatMessageVersion = {
   images?: GalleryItem[];
   files?: ChatFile[];
   interrupted?: boolean;
+  /** The assistant is waiting for a user clarification before execution. */
+  needsInput?: boolean;
   webSearch?: WebSearchMeta;
   webSearchDecision?: WebSearchDecisionMeta;
   createdAt: number;
@@ -97,6 +99,8 @@ export type ChatHistoryMessage = {
   followUp?: ChatFollowUp;
   webSearch?: WebSearchMeta;
   webSearchDecision?: WebSearchDecisionMeta;
+  /** The active assistant response requires user clarification. */
+  needsInput?: boolean;
   /** Link to the active assistant run so this conversation can reconnect after a reload. */
   assistantRun?: { runId: string; retryVersionId?: string; previousVersionIndex?: number; pendingSince: number; task?: string; durationSeconds?: number; deliverable?: string; model?: string; imageModelId?: string };
   /** Transient per-task ASR preference retained so retry can repeat the same subtitle engine. */

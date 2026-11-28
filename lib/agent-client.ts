@@ -145,6 +145,8 @@ export type AgentResponse = {
   providerName?: string;
   fallbackFrom?: string;
   deliverable?: AgentDeliverable;
+  /** Streamed or JSON response requires the user to provide clarification before execution. */
+  needsInput?: boolean;
   intentPreview?: AgentIntentPreview;
   images?: AgentGeneratedImage[];
   batchItems?: Array<{

@@ -35,6 +35,25 @@ function documentFixture() {
   };
 }
 
+test('portable project packages round-trip multi-megabyte image data without stack overflow', () => {
+  const imageByteCount = 6 * 1024 * 1024;
+  const base64 = Buffer.alloc(imageByteCount).toString('base64');
+  const dataUrl = `data:image/png;base64,${base64}`;
+  assert.equal(packageApi.canvasProjectPackageImageByteSize(dataUrl), imageByteCount);
+  assert.equal(packageApi.canvasProjectPackageImageByteSize(`data:image/png;base64,${base64.slice(0, -4)}!!!!`), null);
+  const base = packageApi.canvasProjectPackageFromDocument({ name: '大图项目', document: documentFixture() });
+  const portable = packageApi.embedCanvasProjectPackageImages(base, [{
+    id: 'image-1',
+    name: '大图',
+    sourceUrl: '/api/storage/images?id=image-1',
+    dataUrl,
+  }]);
+  const parsed = packageApi.parseCanvasProjectPackage(JSON.parse(JSON.stringify(portable)));
+  assert.ok(parsed, 'large embedded image remains importable');
+  assert.equal(parsed.embeddedImages[0].dataUrl, dataUrl);
+  assert.equal(parsed.document.nodes[0].data.url, `${packageApi.CANVAS_PROJECT_PACKAGE_IMAGE_REF_PREFIX}image-1`);
+});
+
 test('project package carries brief and a bounded asset provenance index', () => {
   const value = packageApi.canvasProjectPackageFromDocument({
     name: '旅行短片',

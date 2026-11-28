@@ -5,6 +5,8 @@ export type CanvasVideoInputMode = "text" | "first-frame" | "frames" | "referenc
 
 export type CanvasVideoInputCapabilities = {
   supportsReference?: boolean;
+  /** Prefer the provider's reference-image slot when automatic matching is on. */
+  preferReferenceImages?: boolean;
   supportsFirstFrame?: boolean;
   /** Some registries publish a dedicated two-frame capability. */
   supportsFrames?: boolean;
@@ -120,9 +122,14 @@ export function preferredCanvasVideoInputModeForImageCount(
 
   const supportsReference = capabilityValue(capabilities, "reference");
   const supportsFirstFrame = capabilityValue(capabilities, "first-frame");
+  const preferReferenceImages = typeof capabilities === "object" && capabilities !== null && !Array.isArray(capabilities)
+    ? Boolean((capabilities as CanvasVideoInputCapabilities).preferReferenceImages)
+    : false;
   const supportsFrames = typeof capabilities === "object" && capabilities !== null && !Array.isArray(capabilities)
     ? Boolean((capabilities as CanvasVideoInputCapabilities).supportsFrames ?? supportsFirstFrame)
     : supportsFirstFrame;
+
+  if (preferReferenceImages && supportsReference) return "reference";
 
   if (count === 1) {
     if (supportsFirstFrame) return "first-frame";

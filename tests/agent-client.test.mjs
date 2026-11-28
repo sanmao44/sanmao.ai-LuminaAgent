@@ -68,6 +68,15 @@ test('shared Agent client parses split CRLF SSE frames in order', async () => {
 });
 
 
+test('shared Agent client preserves streamed CLARIFY metadata', async () => {
+  const result = await client.readAgentEventStream(new Response(
+    `data: ${JSON.stringify({ type: 'final', message: '请先明确交付物。', deliverable: 'CLARIFY', needsInput: true })}\n\n`,
+    { headers: { 'content-type': 'text/event-stream' } },
+  ));
+
+  assert.equal(result.deliverable, 'CLARIFY');
+  assert.equal(result.needsInput, true);
+});
 test('undo does not claim success when a 200 response has invalid JSON', async () => {
   let request;
   await withFetch(async (input, options) => {

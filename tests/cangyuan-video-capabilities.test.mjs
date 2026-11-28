@@ -285,6 +285,30 @@ test('the newly documented Gemini video line supports first-frame input with its
   assert.throws(() => buildCangyuanVideoPayload(model, { prompt: 'unsupported audio', generateAudio: true }), /不支持或未核实.*generate_audio/);
 });
 
+test('Muse accepts reference images through the reference-image wire field', () => {
+  const model = 'mu1-muse-video';
+  const profile = getCangyuanVideoModelProfile(model);
+  assert.equal(profile.supportsReferenceImages, true);
+  assert.equal(profile.supportsFirstFrame, true);
+
+  assert.deepEqual(buildCangyuanVideoPayload(model, {
+    prompt: 'animate the reference image',
+    referenceImages: ['https://assets.example/reference.png'],
+  }), {
+    model,
+    prompt: 'animate the reference image',
+    reference_image_urls: ['https://assets.example/reference.png'],
+  });
+  assert.deepEqual(buildCangyuanVideoPayload(model, {
+    prompt: 'animate the first frame',
+    firstFrame: 'https://assets.example/first.png',
+  }), {
+    model,
+    prompt: 'animate the first frame',
+    first_image_url: 'https://assets.example/first.png',
+  });
+});
+
 test('documented video enum sets are enforced while recommendation lists remain open', () => {
   assert.throws(() => buildCangyuanVideoPayload('sd19-seedance-2.5', {
     prompt: 'invalid ratio', aspectRatio: 'auto',

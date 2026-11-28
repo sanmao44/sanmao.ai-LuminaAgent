@@ -35,6 +35,7 @@ import {
   canvasAgentDockHasVisualReferences,
   canvasAgentDockAcceptsImages,
   canvasAgentDockRequestsPreviousImageApply,
+  canvasAgentDockResponseNeedsInput,
   canvasAgentDockPatchRequiresConfirmation,
   canvasAgentDockShouldAutoApplyPatch,
   canvasAgentDockTextWritebackRequest,
@@ -123,6 +124,8 @@ export type CanvasAgentDockMessage = {
   mcpTools?: AgentMcpToolUse[];
   /** 这一轮生成的文件产物：只存元数据与取件地址，二进制不进本地会话。 */
   files?: AgentGeneratedFile[];
+  /** The response is waiting for user clarification; it must not auto-write to the canvas. */
+  needsInput?: boolean;
   canvasPatch?: CanvasPatch;
   canvasPatchApplied?: boolean;
   canvasPatchError?: string;
@@ -507,6 +510,7 @@ function readStoredMessageExtras(message: unknown): Partial<CanvasAgentDockMessa
     ...(source.canvasPatchApplied === true ? { canvasPatchApplied: true } : {}),
     ...(typeof source.canvasPatchError === "string" ? { canvasPatchError: source.canvasPatchError.slice(0, 400) } : {}),
     ...(source.approvalResult ? { approvalResult: String(source.approvalResult) } : {}),
+    ...(source.needsInput === true || source.deliverable === "CLARIFY" ? { needsInput: true } : {}),
   };
 }
 
@@ -1128,20 +1132,21 @@ export default function CanvasAgentDock({
     })).filter((image) => Boolean(image.url));
     const targetMatchesCurrentCanvas = run.runContext.creativeProjectId === context.creativeProjectId
       && (!run.runContext.canvasId || run.runContext.canvasId === context.canvasId);
+    const needsInput = canvasAgentDockResponseNeedsInput(response);
     let imageNodeIds: string[] = [];
-    if (targetMatchesCurrentCanvas && run.autoApply && images.length) {
+    if (!needsInput && targetMatchesCurrentCanvas && run.autoApply && images.length) {
       imageNodeIds = onApplyImages(images, { prompt: run.mentionText || run.prompt, model: response.model, runContext: run.runContext });
     }
     const canvasPatch = readStoredCanvasPatch(response.canvasPatch);
     let canvasPatchApplied = false;
     let canvasPatchError: string | undefined;
-    if (targetMatchesCurrentCanvas && run.autoApply && canvasPatch && canvasAgentDockShouldAutoApplyPatch(run.autoApply, canvasPatch)) {
+    if (!needsInput && targetMatchesCurrentCanvas && run.autoApply && canvasPatch && canvasAgentDockShouldAutoApplyPatch(run.autoApply, canvasPatch)) {
       const applied = onApplyCanvasPatch(canvasPatch, run.runContext);
       canvasPatchApplied = !applied.error;
       canvasPatchError = applied.error;
     }
     let textNodeId: string | undefined;
-    if (targetMatchesCurrentCanvas && run.autoApply) {
+    if (!needsInput && targetMatchesCurrentCanvas && run.autoApply) {
       const textWriteback = canvasAgentDockTextWritebackRequest({ enabled: true, sourceText: run.prompt, responseText: String(response.message || ""), prompt: run.mentionText || run.prompt, runContext: run.runContext });
       if (textWriteback) textNodeId = onApplyText(textWriteback.text, textWriteback.meta)[0];
     }
@@ -1152,6 +1157,7 @@ export default function CanvasAgentDock({
       activity: undefined,
       assistantRun: undefined,
       ...(response.model ? { model: response.model } : {}),
+      needsInput: needsInput || undefined,
       ...(images.length ? { images } : {}),
       ...(imageNodeIds.length ? { imageNodeIds } : {}),
       ...(textNodeId ? { textNodeId } : {}),
@@ -1553,14 +1559,15 @@ export default function CanvasAgentDock({
         const mcpTools = readStoredMcpTools(response.mcpTools);
         const files = readStoredFiles(response.files);
         const canvasPatch = readStoredCanvasPatch(response.canvasPatch);
+        const needsInput = canvasAgentDockResponseNeedsInput(response);
         if (approval && !openRef.current) notify("助手有个操作等你确认，展开面板处理。");
-        const shouldAutoApplyPatch = canvasAgentDockShouldAutoApplyPatch(autoApply, canvasPatch);
+        const shouldAutoApplyPatch = !needsInput && canvasAgentDockShouldAutoApplyPatch(autoApply, canvasPatch);
         if (canvasPatch && !shouldAutoApplyPatch && !openRef.current) {
           notify(canvasAgentDockPatchRequiresConfirmation(canvasPatch)
             ? "画布操作包含删除，已暂停自动写回；展开面板核对后确认。"
             : "Agent 提出了一项画布操作，展开面板检查后应用。");
         }
-        const shouldAutoApply = sessionScopeKeyRef.current === runScopeKey && images.length > 0 && autoApply && (!plan || !plan.requiresConfirmation);
+        const shouldAutoApply = !needsInput && sessionScopeKeyRef.current === runScopeKey && images.length > 0 && autoApply && (!plan || !plan.requiresConfirmation);
         let appliedImageIds: string[] = [];
         if (shouldAutoApply) {
           if (plan) {
@@ -1577,6 +1584,7 @@ export default function CanvasAgentDock({
             assistantRun: undefined,
             content,
             model: response.model,
+            needsInput: needsInput || undefined,
             ...(images.length ? { images } : {}),
             ...(Array.isArray(response.batchItems) && response.batchItems.length ? { batchItems: response.batchItems } : {}),
             ...(response.skills?.length
@@ -1603,7 +1611,7 @@ export default function CanvasAgentDock({
           }
         }
         const textWriteback = canvasAgentDockTextWritebackRequest({
-          enabled: autoApply,
+          enabled: !needsInput && autoApply,
           sourceText: text,
           responseText: content,
           prompt: mentionText,
@@ -2191,6 +2199,7 @@ export default function CanvasAgentDock({
                 <AgentOrb state={message.error ? "error" : "idle"} size={14} label="" />
                 <b>Agent</b>
                 {message.model ? <small>{message.model}</small> : null}
+                {message.needsInput ? <small className="canvas-agent-dock-needs-input">等待补充信息</small> : null}
               </div>
             ) : null}
             {message.mcpTools?.length ? (
