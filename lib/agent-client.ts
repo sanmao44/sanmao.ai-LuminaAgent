@@ -477,7 +477,13 @@ export function assistantRunGuidance(status: AgentAssistantRunStatus): AgentAssi
   if (["succeeded", "failed", "cancelled", "interrupted"].includes(status.state)) return {
     kind: "terminal",
     label: status.state === "succeeded" ? "任务已完成" : status.state === "interrupted" ? "任务已中断" : "任务已停止",
-    detail: status.error || "这轮任务已经结束。",
+    detail: status.state !== "interrupted"
+      ? status.error || "这轮任务已经结束。"
+      : status.recovery === "safe_to_continue"
+        ? "上一个工具步骤已确认完成；当前版本不会自动重放，请从下一步继续。"
+        : status.recovery === "needs_review"
+          ? "任务停在可能产生外部副作用的工具步骤；请先检查已有产物，再决定是否重试。"
+          : status.error || "任务缺少可重建的执行上下文，请检查已有产物后再决定是否重新提交。",
   };
   return {
     kind: "working",

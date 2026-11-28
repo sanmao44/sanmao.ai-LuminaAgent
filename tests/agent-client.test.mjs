@@ -40,6 +40,25 @@ test('shared Agent guidance distinguishes waiting for input from a paused run', 
   assert.notEqual(paused.kind, waiting.kind);
 });
 
+test('interrupted Agent guidance explains whether replay is safe', () => {
+  const safe = client.assistantRunGuidance({
+    runId: 'recovery-safe', state: 'interrupted', completedToolCalls: 1,
+    updatedAt: new Date().toISOString(), recovery: 'safe_to_continue',
+  });
+  assert.match(safe.detail, /不会自动重放/);
+  const review = client.assistantRunGuidance({
+    runId: 'recovery-review', state: 'interrupted', completedToolCalls: 0,
+    updatedAt: new Date().toISOString(), recovery: 'needs_review',
+  });
+  assert.match(review.detail, /外部副作用/);
+  const impossible = client.assistantRunGuidance({
+    runId: 'recovery-impossible', state: 'interrupted', completedToolCalls: 0,
+    updatedAt: new Date().toISOString(), recovery: 'cannot_resume',
+    error: '服务进程已重启。',
+  });
+  assert.equal(impossible.detail, '服务进程已重启。');
+});
+
 test('shared Agent client enforces the common context limit and stream contract', async () => {
   let request;
   const intentPreview = { deliverable: 'TEXT', mode: 'execute', reason: '请求文案', confidence: 'high', route: 'text', contextNeed: 'none' };
