@@ -20,7 +20,7 @@ import {
   type SetStateAction,
 } from "react";
 import { useRouter } from "next/navigation";
-import { canRecoverCanvasTaskInBackground, canvasGenerationLogRecoveryStatus, canvasNodeForGenerationLog, canvasNodeHasTask, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, markCanvasTaskObservationEnded, mergeCanvasTaskImages, recoverCanvasTask, recoverCanvasUpscaleTask, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } from "@/lib/canvas/task-recovery";
+import { canvasBackgroundTaskTargets, canvasGenerationLogRecoveryStatus, canvasNodeForGenerationLog, canvasNodeHasCurrentTask, canvasNodeHasTask, canvasNodeTracksTask, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, markCanvasTaskObservationEnded, mergeCanvasTaskImages, recoverCanvasTask, recoverCanvasUpscaleTask, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } from "@/lib/canvas/task-recovery";
 import { canvasAudioGenerationRecoveryDraft, canvasImageGenerationRecoveryDraft, createCanvasAudioRecoveryDraftNode } from "@/lib/canvas/task-context-recovery";
 import { retryCanvasVideoLogs, type CanvasVideoRetryResult } from "@/lib/canvas/batch-video-retry";
 import { retryCanvasUpscaleLogs, type CanvasUpscaleRetryResult } from "@/lib/canvas/batch-upscale-retry";
@@ -942,6 +942,7 @@ export default function SuperCanvas() {
       document.nodes.flatMap((node) => [
         String(node.data.jobId || "").trim(),
         String(node.data.generation?.taskId || "").trim(),
+        ...(node.data.variantStates || []).flatMap((state) => state.taskIds || []),
       ].filter(Boolean)),
     ),
     [document.nodes],
@@ -2323,9 +2324,11 @@ export default function SuperCanvas() {
     const projectTask = captureProjectTask();
     const { updateDoc, readDocument } = projectTask;
     if (!ready || !mountedRef.current) return;
-    const candidates = readDocument().nodes.filter(canRecoverCanvasTaskInBackground);
-    for (const node of candidates) {
-      const taskId = String(node.data.jobId || node.data.generation?.taskId || "").trim();
+    const candidates = canvasBackgroundTaskTargets(readDocument().nodes);
+    for (const candidate of candidates) {
+      const node = nodeById(readDocument(), candidate.nodeId);
+      if (!node) continue;
+      const taskId = candidate.taskId;
       const recoveryKey = `${projectTask.projectId}:${node.id}:${taskId}`;
       if (!taskId || recoveryTasksRef.current.has(recoveryKey)) continue;
       recoveryTasksRef.current.add(recoveryKey);
@@ -2359,7 +2362,11 @@ export default function SuperCanvas() {
         }
         const log = await getCanvasAgentGeneration(taskId);
         if (!log) {
+          const variantState = currentNode.type === "generator"
+            ? currentNode.data.variantStates?.find((state) => state.taskIds?.at(-1) === taskId)
+            : undefined;
           const startedAt = Math.max(
+            Number(variantState?.updatedAt) || 0,
             Number(currentNode.data.taskUpdatedAt) || 0,
             Number(currentNode.data.processingStartedAt) || 0,
             Number(currentNode.data.generation?.updatedAt) || 0,
@@ -2378,7 +2385,11 @@ export default function SuperCanvas() {
           continue;
         }
         const urls = canvasImageTaskOutputUrls(log);
+        const variantState = currentNode.type === "generator"
+          ? currentNode.data.variantStates?.find((state) => state.taskIds?.at(-1) === taskId)
+          : undefined;
         const lastActivityAt = Math.max(
+          Number(variantState?.updatedAt) || 0,
           Number(currentNode.data.taskUpdatedAt) || 0,
           Number(currentNode.data.processingStartedAt) || 0,
           Number(currentNode.data.generation?.updatedAt) || 0,
@@ -2386,10 +2397,11 @@ export default function SuperCanvas() {
           Date.parse(log.createdAt || "") || 0,
         );
         const stale = Date.now() - lastActivityAt >= 15 * 60 * 1000;
-        const status = urls.length ? "success" : stale ? "stalled" : canvasGenerationLogRecoveryStatus(log);
+        const missingVariantOutput = currentNode.type === "generator" && log.status === "success" && !urls.length;
+        const status = urls.length ? "success" : missingVariantOutput ? "error" : stale ? "stalled" : canvasGenerationLogRecoveryStatus(log);
         updateDoc((value) => recoverCanvasTask(value, {
           nodeId: node.id, taskId, status, urls,
-          error: String(stale ? "超过 15 分钟未收到完成回执；远端结果仍未确认" : log.error || "图片生成失败"),
+          error: String(missingVariantOutput ? "任务记录显示成功，但没有可恢复的图片地址" : stale ? "超过 15 分钟未收到完成回执；远端结果仍未确认" : log.error || "图片生成失败"),
           imageParams: readSharedCreationSettings("image", runtime),
         }));
       } finally {
@@ -12556,9 +12568,7 @@ export default function SuperCanvas() {
 
     const canvasId = String(log.canvasId || activeProjectId || "").trim();
     const projectTask = captureProjectTask(canvasId || undefined);
-    const currentNode = projectTask.readDocument().nodes.find((node) =>
-      String(node.data.jobId || node.data.generation?.taskId || "") === taskId,
-    );
+    const currentNode = projectTask.readDocument().nodes.find((node) => canvasNodeTracksTask(node, taskId));
     if (!activeRequest && !currentNode) throw new Error("当前画布中找不到这条仍在等待的任务。");
     await projectTask.updateDoc((document) => stopCanvasTaskTracking(document, {
       nodeId: currentNode?.id || "",
@@ -12584,7 +12594,7 @@ export default function SuperCanvas() {
     }
     const projectTask = captureProjectTask(canvasId);
     const node = canvasNodeForGenerationLog(projectTask.readDocument(), log);
-    if (!node || !canvasNodeHasTask(node, taskId)) {
+    if (!node || !canvasNodeHasCurrentTask(node, taskId)) {
       notify("原任务节点已不在所属画布中，未重新提交任务。", "error");
       return;
     }

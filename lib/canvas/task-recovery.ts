@@ -18,6 +18,40 @@ export function canvasNodeTracksTask(node: CanvasNode | undefined, taskId: strin
     ));
 }
 
+/** Match only the live attempt; prior IDs remain available for logs and recovery history. */
+export function canvasNodeHasCurrentTask(node: CanvasNode | undefined, taskId: string) {
+  const normalizedTaskId = String(taskId || '').trim();
+  if (!node || !normalizedTaskId) return false;
+  if (node.type !== 'generator') return canvasNodeHasTask(node, normalizedTaskId);
+  if (canvasNodeHasTask(node, normalizedTaskId)) return true;
+  return Boolean(node.data.variantStates?.some((state) =>
+    String(state.taskIds?.at(-1) || '').trim() === normalizedTaskId,
+  ));
+}
+
+export type CanvasBackgroundTaskTarget = { nodeId: string; taskId: string };
+
+/** Enumerate persisted task identities that can safely be reconciled after refresh. */
+export function canvasBackgroundTaskTargets(nodes: readonly CanvasNode[]): CanvasBackgroundTaskTarget[] {
+  const targets: CanvasBackgroundTaskTarget[] = [];
+  for (const node of nodes) {
+    if (node.type === 'generator') {
+      if (node.data.kind === 'video') continue;
+      for (const state of node.data.variantStates || []) {
+        const taskId = String(state.taskIds?.at(-1) || '').trim();
+        const recoverable = state.status === 'running'
+          || (state.status === 'failed' && (state.taskTracking === 'stale' || state.taskTracking === 'stopped'));
+        if (taskId && recoverable) targets.push({ nodeId: node.id, taskId });
+      }
+      continue;
+    }
+    if (!canRecoverCanvasTaskInBackground(node)) continue;
+    const taskId = String(node.data.jobId || node.data.generation?.taskId || '').trim();
+    if (taskId) targets.push({ nodeId: node.id, taskId });
+  }
+  return targets;
+}
+
 /** Active videos have their own poller; failed or paused nodes still need late-result checks. */
 export function canRecoverCanvasTaskInBackground(node: CanvasNode) {
   if (node.type === 'upscale') {
@@ -207,6 +241,78 @@ export function recoverCanvasTask(document: CanvasDocument, input: {
   imageParams: CanvasNodeParams;
 }) {
   const current = nodeById(document, input.nodeId);
+  if (current?.type === 'generator') {
+    const normalizedTaskId = String(input.taskId || '').trim();
+    const variantIndex = current.data.variantStates?.findIndex(
+      (state) => String(state.taskIds?.at(-1) || '').trim() === normalizedTaskId,
+    ) ?? -1;
+    if (variantIndex < 0) return document;
+    const state = current.data.variantStates![variantIndex];
+    const updateVariant = (patch: Partial<typeof state>) => {
+      const variantStates = current.data.variantStates!.map((item, index) =>
+        index === variantIndex ? { ...item, ...patch, updatedAt: Date.now() } : item,
+      );
+      const status = canvasVariantBatchStatus(variantStates);
+      const kind = current.data.kind === 'video' ? '视频' : '图片';
+      return {
+        ...document,
+        nodes: document.nodes.map((node) => node.id === current.id
+          ? { ...node, data: { ...node.data, variantStates, status,
+            statusLabel: status === 'completed' ? `${kind}变体生成完成`
+              : status === 'failed' ? `部分${kind}变体失败` : `${kind}变体生成中`,
+            ...(status === 'completed' || status === 'failed' ? { processingStartedAt: undefined } : {}) } }
+          : node),
+      };
+    };
+    if (input.status === 'stalled' || input.status === 'unconfirmed') {
+      if (state.status === 'completed' || state.taskTracking === 'stopped' || state.taskTracking === 'stale') return document;
+      return updateVariant({ status: 'failed', taskTracking: 'stale', progress: undefined, error: input.error || '变体结果待核对' });
+    }
+    if (input.status === 'pending') return document;
+    if (input.status === 'error') {
+      if (state.status === 'completed' || state.taskTracking === 'stopped' || state.taskTracking === 'stale') return document;
+      return updateVariant({ status: 'failed', progress: undefined, error: input.error || '变体生成失败' });
+    }
+    if (input.status !== 'success') return document;
+    const urls = [...new Set(input.urls.filter(Boolean))];
+    if (!urls.length || current.data.kind !== 'image') return document;
+    const existingByUrl = new Map(document.nodes
+      .filter((node) => node.data.generation?.taskId === normalizedTaskId && node.data.url)
+      .map((node) => [String(node.data.url), node]));
+    const baseX = current.x + nodeSize(current).w + 110;
+    const outputs = urls.map((url, index) => existingByUrl.get(url) || createMedia(
+      'image', url, `图片变体 ${variantIndex + 1}-${index + 1}`,
+      { x: baseX + (index % 2) * 400, y: current.y + Math.floor(index / 2) * 300 },
+      { role: '变体结果', generation: {
+        kind: 'image', prompt: String(current.data.generation?.prompt || state.instruction),
+        params: current.data.params || input.imageParams, referenceIds: [], sourceGeneratorId: current.id,
+        variantBatchId: String(current.data.variantBatchId || ''), variantIndex,
+        variantInstruction: state.instruction, taskId: normalizedTaskId, createdAt: state.updatedAt || Date.now(),
+      } },
+    ));
+    const nextNodes = [...document.nodes];
+    const nextEdges = [...document.edges];
+    for (const output of outputs) {
+      if (nextNodes.some((node) => node.id === output.id)) continue;
+      nextNodes.push(output);
+      nextEdges.push({ id: `edge-${normalizedTaskId}-${output.id}`, source: current.id, target: output.id,
+        sourcePort: 'right', targetPort: 'left', kind: 'generated' });
+    }
+    const resultIds = outputs.map((output) => output.id);
+    const variantStates = current.data.variantStates!.map((item, index) => index === variantIndex
+      ? { ...item, status: 'completed' as const, taskTracking: undefined, progress: 100, error: undefined,
+        resultIds: [...new Set([...(item.resultIds || []), ...resultIds])], updatedAt: Date.now() }
+      : item);
+    const status = canvasVariantBatchStatus(variantStates);
+    return {
+      ...document,
+      nodes: nextNodes.map((node) => node.id === current.id ? { ...node, data: { ...node.data, variantStates, status,
+        statusLabel: status === 'completed' ? '图片变体生成完成'
+          : status === 'failed' ? '部分图片变体失败' : '图片变体生成中',
+        ...(status === 'completed' || status === 'failed' ? { processingStartedAt: undefined } : {}) } } : node),
+      edges: nextEdges,
+    };
+  }
   if (!canvasNodeHasTask(current, input.taskId)) return document;
   const node = current!;
   if (input.status === 'stalled') {
@@ -279,6 +385,26 @@ export function markCanvasTaskObservationEnded(document: CanvasDocument, input: 
   if (!taskId && !nodeIds.size) return document;
   let changed = false;
   const nodes = document.nodes.map((node) => {
+    if (node.type === 'generator') {
+      const matchingIndices = (node.data.variantStates || []).flatMap((state, index) => {
+        const currentTaskId = String(state.taskIds?.at(-1) || '').trim();
+        const selectedById = nodeIds.has(node.id) && !taskId;
+        return (taskId ? currentTaskId === taskId : selectedById && state.status === 'running')
+          && state.status !== 'completed' ? [index] : [];
+      });
+      if (!matchingIndices.length) return node;
+      const variantStates = (node.data.variantStates || []).map((state, index) => matchingIndices.includes(index)
+        ? { ...state, status: 'failed' as const, taskTracking: input.tracking, progress: undefined,
+          error: input.statusLabel, updatedAt: Date.now() }
+        : state);
+      const status = canvasVariantBatchStatus(variantStates);
+      changed = true;
+      const kind = node.data.kind === 'video' ? '视频' : '图片';
+      return { ...node, data: { ...node.data, variantStates, status,
+        statusLabel: status === 'completed' ? `${kind}变体生成完成`
+          : status === 'failed' ? `部分${kind}变体失败` : `${kind}变体生成中`,
+        ...(status === 'completed' || status === 'failed' ? { processingStartedAt: undefined } : {}) } };
+    }
     const recordedIds = [node.data.jobId, node.data.generation?.taskId, node.data.upscaleRequestId]
       .map((value) => String(value || '').trim())
       .filter(Boolean);

@@ -1,4 +1,4 @@
-import { canvasGenerationLogRecoveryStatus, canvasNodeHasTask, recoverCanvasTask } from './task-recovery';
+import { canvasGenerationLogRecoveryStatus, canvasNodeHasCurrentTask, recoverCanvasTask } from './task-recovery';
 import type { CanvasDocument, CanvasNodeParams } from './types';
 import { canvasVideoTaskProgress } from './variant-batch';
 
@@ -36,7 +36,11 @@ export async function applyCanvasTaskRecordRecovery(input: {
   if (status !== 'success' && status !== 'pending' && status !== 'unconfirmed') return { kind: 'terminal' };
 
   let changed = false;
+  let matched = false;
   const saved = await input.updateDocument((document) => {
+    const node = document.nodes.find((item) => item.id === input.nodeId);
+    if (!canvasNodeHasCurrentTask(node, input.taskId)) return document;
+    matched = true;
     const next = recoverCanvasTask(document, {
       nodeId: input.nodeId,
       taskId: input.taskId,
@@ -52,7 +56,11 @@ export async function applyCanvasTaskRecordRecovery(input: {
   const taskState = status === 'success' ? 'recovered' : status === 'unconfirmed' ? 'unconfirmed' : 'pending';
   if (!persisted) return { kind: 'save_failed', taskState };
   if (saved === false) return { kind: 'save_failed', taskState };
-  if (!changed) return { kind: 'stale' };
+  if (!matched) return { kind: 'stale' };
+  if (!changed) {
+    if (status === 'success') return { kind: 'recovered', imageCount: urls.length };
+    return status === 'unconfirmed' ? { kind: 'unconfirmed' } : { kind: 'pending' };
+  }
 
   if (status === 'success') {
     input.queueCheckpoint();

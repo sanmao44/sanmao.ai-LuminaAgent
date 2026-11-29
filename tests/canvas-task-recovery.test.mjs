@@ -5,8 +5,9 @@ import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(path.join(process.cwd(), 'lib'));
 const { normalizeDocument, createAngleNode, createMedia, createPrompt, createUpscaleNode } = load('./canvas/model');
-const { canRecoverCanvasTaskInBackground, canvasGenerationLogRecoveryStatus, canvasNodeForGenerationLog, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, markCanvasTaskObservationEnded, recoverCanvasTask, recoverCanvasUpscaleTask, mergeCanvasTaskImages, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } = load('./canvas/task-recovery');
+const { canRecoverCanvasTaskInBackground, canvasBackgroundTaskTargets, canvasGenerationLogRecoveryStatus, canvasNodeForGenerationLog, canvasNodeHasCurrentTask, canvasNodeTracksTask, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, markCanvasTaskObservationEnded, recoverCanvasTask, recoverCanvasUpscaleTask, mergeCanvasTaskImages, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } = load('./canvas/task-recovery');
 const { applyCanvasTaskRecordRecovery, applyCanvasVideoTaskRecovery } = load('./canvas/task-record-recovery');
+const { variantStatesFor } = load('./canvas/node-card');
 const params = { kind: 'image', model: 'test', aspect: '1:1' };
 const input = { nodeId: 'pending', taskId: 'task-a', status: 'success', urls: ['/one.png', '/two.png', '/three.png'], imageParams: params };
 
@@ -33,6 +34,19 @@ test('successful task records require image URLs before updating the canvas or c
   assert.deepEqual(result, { kind: 'missing_output' });
   assert.equal(updated, false);
   assert.equal(checkpointed, false);
+});
+
+test('a still-current variant task record may be pending without being classified as stale', async () => {
+  const generator = load('./canvas/model').createGenerator('image', { x: 40, y: 60 });
+  generator.id = 'variant-generator';
+  generator.data.variantStates = [{ id: 'variant-1', instruction: 'first', status: 'running', resultIds: [], taskIds: ['task-a'] }];
+  const document = normalizeDocument({ nodes: [generator], edges: [], groups: [] });
+  const result = await applyCanvasTaskRecordRecovery({
+    record: { status: 'pending' }, nodeId: 'variant-generator', taskId: 'task-a', imageParams: params,
+    updateDocument: (updater) => updater(document) === document,
+    queueCheckpoint: () => assert.fail('pending results must not create a checkpoint'),
+  });
+  assert.deepEqual(result, { kind: 'pending' });
 });
 
 test('a failed background document save does not queue an automatic checkpoint', async () => {
@@ -380,6 +394,106 @@ test('video recovery updates only its video placeholder', () => {
   assert.equal(result.nodes.length, 1);
   assert.equal(result.nodes[0].data.url, '/video.mp4');
   assert.equal(result.nodes[0].data.kind, 'video');
+});
+
+test('variant task ids survive refresh enumeration and stop only the matching active variant', () => {
+  const generator = load('./canvas/model').createGenerator('image', { x: 40, y: 60 });
+  generator.id = 'variant-generator';
+  generator.data.status = 'running';
+  generator.data.variantBatchId = 'batch-a';
+  generator.data.variantStates = [
+    { id: 'variant-1', instruction: 'first', status: 'running', resultIds: [], taskIds: ['task-a'], updatedAt: 100 },
+    { id: 'variant-2', instruction: 'second', status: 'running', resultIds: [], taskIds: ['task-b'], updatedAt: 200 },
+  ];
+  const document = normalizeDocument({ nodes: [generator], edges: [], groups: [] });
+
+  assert.deepEqual(canvasBackgroundTaskTargets(document.nodes), [
+    { nodeId: 'variant-generator', taskId: 'task-a' },
+    { nodeId: 'variant-generator', taskId: 'task-b' },
+  ]);
+  assert.equal(canvasNodeTracksTask(document.nodes[0], 'task-a'), true);
+  assert.equal(canvasNodeHasCurrentTask(document.nodes[0], 'task-a'), true);
+  assert.equal(canvasNodeHasCurrentTask(document.nodes[0], 'old-task'), false);
+  const stopped = stopCanvasTaskTracking(document, {
+    nodeId: 'variant-generator', taskId: 'task-a', statusLabel: '已停止本机等待，结果待确认',
+  });
+  assert.equal(stopped.nodes[0].data.variantStates[0].status, 'failed');
+  assert.equal(stopped.nodes[0].data.variantStates[0].taskTracking, 'stopped');
+  assert.equal(stopped.nodes[0].data.variantStates[1].status, 'running');
+  assert.deepEqual(canvasBackgroundTaskTargets(stopped.nodes), [
+    { nodeId: 'variant-generator', taskId: 'task-a' },
+    { nodeId: 'variant-generator', taskId: 'task-b' },
+  ]);
+});
+
+test('current generator task matching keeps legacy node-level ids while rejecting old variant attempts', () => {
+  const generator = load('./canvas/model').createGenerator('image', { x: 40, y: 60 });
+  generator.id = 'variant-generator';
+  generator.data.generation = { taskId: 'legacy-current-task' };
+  generator.data.variantStates = [
+    { id: 'variant-1', instruction: 'first', status: 'running', resultIds: [], taskIds: ['old-attempt', 'current-attempt'] },
+  ];
+
+  assert.equal(canvasNodeHasCurrentTask(generator, 'legacy-current-task'), true);
+  assert.equal(canvasNodeHasCurrentTask(generator, 'current-attempt'), true);
+  assert.equal(canvasNodeHasCurrentTask(generator, 'old-attempt'), false);
+});
+
+test('variant presentation preserves the stopped marker after another variant changes', () => {
+  const generator = load('./canvas/model').createGenerator('image', { x: 40, y: 60 });
+  generator.id = 'variant-generator';
+  generator.data.variantRequirements = ['first', 'second'];
+  generator.data.variantStates = [
+    { id: 'variant-1', instruction: 'first', status: 'failed', resultIds: [], taskIds: ['task-a'], taskTracking: 'stopped' },
+    { id: 'variant-2', instruction: 'second', status: 'running', resultIds: [], taskIds: ['task-b'] },
+  ];
+  const visibleStates = variantStatesFor(generator);
+  assert.equal(visibleStates[0].taskTracking, 'stopped');
+  assert.equal(visibleStates[1].taskTracking, undefined);
+});
+
+test('image variant recovery restores only its own output and is idempotent after refresh', () => {
+  const generator = load('./canvas/model').createGenerator('image', { x: 40, y: 60 });
+  generator.id = 'variant-generator';
+  generator.data.status = 'running';
+  generator.data.variantBatchId = 'batch-a';
+  generator.data.params = params;
+  generator.data.variantStates = [
+    { id: 'variant-1', instruction: 'first', status: 'running', resultIds: [], taskIds: ['task-a'], updatedAt: 100 },
+    { id: 'variant-2', instruction: 'second', status: 'running', resultIds: [], taskIds: ['task-b'], updatedAt: 200 },
+  ];
+  const document = normalizeDocument({ nodes: [generator], edges: [], groups: [] });
+  const recovered = recoverCanvasTask(document, {
+    nodeId: 'variant-generator', taskId: 'task-a', status: 'success', urls: ['/variant-a.png'], imageParams: params,
+  });
+
+  assert.equal(recovered.nodes.find((node) => node.id === 'variant-generator').data.variantStates[0].status, 'completed');
+  assert.equal(recovered.nodes.find((node) => node.id === 'variant-generator').data.variantStates[1].status, 'running');
+  const output = recovered.nodes.find((node) => node.data.url === '/variant-a.png');
+  assert.ok(output);
+  assert.equal(output.data.generation.taskId, 'task-a');
+  assert.equal(output.data.generation.variantIndex, 0);
+  assert.deepEqual(recovered.nodes.find((node) => node.id === 'variant-generator').data.variantStates[0].resultIds, [output.id]);
+  assert.equal(recovered.edges.filter((edge) => edge.target === output.id).length, 1);
+
+  const repeated = recoverCanvasTask(recovered, {
+    nodeId: 'variant-generator', taskId: 'task-a', status: 'success', urls: ['/variant-a.png'], imageParams: params,
+  });
+  assert.equal(repeated.nodes.filter((node) => node.data.url === '/variant-a.png').length, 1);
+  assert.equal(repeated.edges.filter((edge) => edge.target === output.id).length, 1);
+});
+
+test('late task from a previous variant retry cannot complete the latest attempt', () => {
+  const generator = load('./canvas/model').createGenerator('image', { x: 40, y: 60 });
+  generator.id = 'variant-generator';
+  generator.data.variantBatchId = 'batch-a';
+  generator.data.variantStates = [{ id: 'variant-1', instruction: 'first', status: 'running', resultIds: [], taskIds: ['task-old', 'task-new'] }];
+  const document = normalizeDocument({ nodes: [generator], edges: [], groups: [] });
+  const result = recoverCanvasTask(document, {
+    nodeId: 'variant-generator', taskId: 'task-old', status: 'success', urls: ['/old.png'], imageParams: params,
+  });
+  assert.equal(result, document);
+  assert.deepEqual(canvasBackgroundTaskTargets(document.nodes), [{ nodeId: 'variant-generator', taskId: 'task-new' }]);
 });
 
 test('late video variant recovery updates its original generator batch but cannot overwrite a newer batch', () => {

@@ -4,7 +4,7 @@ import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "
 import type { GenerationLog } from "@/lib/generation-log";
 import { activityTaskFromGenerationLog } from "@/lib/task-activity/adapters";
 import { deriveCanvasActivityEmptyState, resolveCanvasActivityNavigation, canvasFailureTaskLogs, canvasTaskBelongsToProject, canvasTaskTrackingById, filterCanvasGenerationLogs, generationLogDisplayStatus, generationLogDuration, generationLogKind, generationLogKindLabel, generationLogNeedsAttention, generationLogOutputUrls, generationLogStatusLabel, generationLogTaskWaitNote, generationLogWebSearchRequestLabel } from "@/lib/canvas/activity-log";
-import { canvasNodeForGenerationLog } from "@/lib/canvas/task-recovery";
+import { canvasNodeForGenerationLog, canvasNodeHasCurrentTask } from "@/lib/canvas/task-recovery";
 import { canPreserveCanvasAudioDraft, canRestoreCanvasTaskContext, restorableCanvasTaskLogs } from "@/lib/canvas/task-context-recovery";
 import { deriveCanvasTaskNextAction } from "@/lib/canvas/task-next-action";
 import { deriveCanvasTaskPrimaryAction } from "@/lib/canvas/task-log-actions";
@@ -447,6 +447,7 @@ export default function CanvasActivityDrawer({
               const taskNode = kind === "llm"
                 ? canvasDocument.nodes.find((node) => String(node.data.jobId || node.data.generation?.taskId || "") === taskId)
                 : canvasNodeForGenerationLog(canvasDocument, log);
+              const taskIsCurrent = canvasNodeHasCurrentTask(taskNode, taskId);
               const localTracking = taskTrackingById.get(taskId) || taskNode?.data.taskTracking;
               const stale = generationLogNeedsAttention(log, Date.now(), localTracking);
               const locallyStopped = log.status === "pending" && localTracking === "stopped";
@@ -455,13 +456,13 @@ export default function CanvasActivityDrawer({
               const showPendingSpinner = displayStatus === "pending" && !stale && !locallyStopped;
               const canStopTask = displayStatus === "pending" && !locallyStopped && (
                 kind === "video" || ((kind === "image" || kind === "llm")
-                  && (cancellableCanvasTaskIds.has(taskId) || Boolean(taskNode)))
+                  && (cancellableCanvasTaskIds.has(taskId) || taskIsCurrent))
               );
               const retryTaskId = canvasVideoRetryTaskId(log);
               const canRetryTask = canRetryCanvasVideoLog(log) && (!retryTaskId || !batchRetriedTaskIds.has(retryTaskId));
               const canRestoreTaskContext = canRestoreCanvasTaskContext(log);
               const canContinueTask = log.status === "success" && urls.length > 0 && (kind === "image" || kind === "video");
-              const needsRecordCheck = kind === "image" && (resultUnconfirmed || stale);
+              const needsRecordCheck = kind === "image" && (resultUnconfirmed || stale) && taskIsCurrent;
               const canPreserveAudio = canPreserveCanvasAudioDraft(log);
               const activityTask = activityTaskFromGenerationLog(log);
               const lineage = canvasLineageForTask(canvasDocument, activityTask.sourceId || log.id);
