@@ -533,6 +533,37 @@ test('non-success HTTP application outputs settle as failed assistant runs', asy
   assert.deepEqual(failed.result, { error: 'provider unavailable' });
 });
 
+test('HTTP 200 with an explicit application failure settles as failed', async () => {
+  const runId = 'assistant-http-ok-false-08';
+  await startAgentAssistantRun(
+    { body: { messages: [{ role: 'user', content: 'Run a request that reports an application failure.' }] }, signal: new AbortController().signal },
+    runId,
+    owner,
+    async () => ({ kind: 'json', status: 200, body: { ok: false, error: 'validation failed' } }),
+  );
+
+  const failed = await waitForRun(runId, 'failed');
+  assert.equal(failed.run.error, '助手执行失败，请检查模型或工具连接后重试。');
+  assert.deepEqual(failed.result, { ok: false, error: 'validation failed' });
+});
+
+test('an executor AbortError without a user cancellation settles as failed', async () => {
+  const runId = 'assistant-executor-abort-09';
+  await startAgentAssistantRun(
+    { body: { messages: [{ role: 'user', content: 'Run a request whose executor aborts itself.' }] }, signal: new AbortController().signal },
+    runId,
+    owner,
+    async () => {
+      const error = new Error('executor stopped unexpectedly');
+      error.name = 'AbortError';
+      throw error;
+    },
+  );
+
+  const failed = await waitForRun(runId, 'failed');
+  assert.equal(failed.run.error, '助手执行失败，请检查模型或工具连接后重试。');
+});
+
 test('cancelling a paused assistant task prevents the next tool call', async () => {
   const firstCallStarted = deferred();
   const allowFirstCallToFinish = deferred();

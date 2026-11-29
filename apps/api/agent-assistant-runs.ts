@@ -155,8 +155,7 @@ async function writeRun(
   return operation;
 }
 
-function safeFailureMessage(error: unknown) {
-  if (error instanceof Error && (error.name === 'AbortError' || /AGENT_CANCELLED/u.test(error.message))) return undefined;
+function safeFailureMessage() {
   // Tool/provider errors may echo prompts or request material; persist a stable
   // status message instead of copying opaque error bodies into task history.
   return '助手执行失败，请检查模型或工具连接后重试。';
@@ -418,7 +417,8 @@ function launchLiveRun(
     const canCommit = () => liveRuns.get(record.id) === live && !controller.signal.aborted;
     try {
       const { result, status } = await collectOutput(await invoke(managedInput, execution));
-      const waiting = canCommit() && status < 400 && live.record.completedToolCalls === completedToolCallsAtStart
+      const explicitFailure = status >= 400 || result.ok === false;
+      const waiting = canCommit() && !explicitFailure && live.record.completedToolCalls === completedToolCallsAtStart
         ? inputRequestFromResult(result)
         : null;
       if (waiting) {
@@ -429,7 +429,7 @@ function launchLiveRun(
       }
       live.settling = true;
       const finalResultUnconfirmed = status === 202 || result.pending === true;
-      const terminal = controller.signal.aborted ? 'cancelled' : status >= 400 || finalResultUnconfirmed ? 'failed' : 'succeeded';
+      const terminal = controller.signal.aborted ? 'cancelled' : explicitFailure || finalResultUnconfirmed ? 'failed' : 'succeeded';
       const persisted = await writeRun(live, {
         state: terminal,
         ...(terminal === 'failed' ? {
@@ -443,11 +443,11 @@ function launchLiveRun(
       if (persisted && liveRuns.get(record.id) === live) liveRuns.delete(record.id);
     } catch (error: unknown) {
       live.settling = true;
-      const cancelled = controller.signal.aborted || (error instanceof Error && error.name === 'AbortError');
-      const failureMessage = safeFailureMessage(error);
+      const cancelled = controller.signal.aborted;
+      const failureMessage = safeFailureMessage();
       const persisted = await writeRun(live, {
         state: cancelled ? 'cancelled' : 'failed',
-        ...(failureMessage ? { error: failureMessage } : { error: undefined }),
+        ...(cancelled ? { error: undefined } : { error: failureMessage }),
         inputRequest: undefined,
       }, () => liveRuns.get(record.id) === live);
       if (persisted && liveRuns.get(record.id) === live) liveRuns.delete(record.id);

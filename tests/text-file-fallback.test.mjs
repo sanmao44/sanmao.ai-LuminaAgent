@@ -66,9 +66,14 @@ test('text file fallback classification distinguishes text deliverables from Off
   assert.equal(isTextFileFallbackRequested('画只鹅骑自行车的 SVG 动画，HTML 交付，带交互控件！'), true);
   assert.equal(isTextFileFallbackRequested('生成一个 HTML 网页，命名为 demo.html'), true);
   assert.equal(isTextFileFallbackRequested('生成一个交互网页文件，带按钮和动画'), true);
+  assert.equal(isTextFileFallbackRequested('帮我做个 HTML 动画'), true);
+  assert.equal(isHtmlFileGenerationRequested('帮我做个 HTML 动画'), true);
+  assert.equal(isTextFileFallbackRequested('如何制作 HTML 动画'), false);
+  assert.equal(isTextFileFallbackRequested('不要生成 HTML 文件'), false);
   assert.equal(isTextFileFallbackRequested('生成 Word 文档并导出'), false);
   assert.equal(isTextFileFallbackRequested('请打包成 ZIP，命名为 demo.zip'), false);
   assert.equal(isTextFileFallbackRequested('如何制作 CSV 文件'), false);
+  assert.equal(isHtmlFileGenerationRequested('不要生成 HTML 文件'), false);
 });
 
 test('an HTML page remains an HTML file when its animation uses SVG', () => {

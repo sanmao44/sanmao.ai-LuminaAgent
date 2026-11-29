@@ -429,7 +429,7 @@ export function likelyImageGenerationRequest(input: string) {
 /** Identify an explicit downloadable-file request independently of image routing. */
 export function likelyFileGenerationRequest(input: string) {
   const text = String(input || '').replace(/\s+/g, ' ').trim();
-  if (!text) return false;
+  if (!text || /^(?:如何|怎么|怎样)/i.test(text) || prohibitsFileDelivery(text)) return false;
   const fileDeliveryProhibitionPattern = /(?:(?:不(?:要|用)|别|无需|无须|禁止)(?![^，。！？!?;；]{0,8}(?:忘|漏)).{0,20}(?:创建|生成|导出|下载|保存|写入)|严禁(?:写入|创建|生成|导出|下载|保存)).{0,20}(?:任何|任何一个|任何一份)?(?:文件|附件)/gi;
   const deliveryText = text.replace(fileDeliveryProhibitionPattern, ' ');
   // Keep explicit diff file requests while treating an inline diff as a preview.
@@ -437,7 +437,7 @@ export function likelyFileGenerationRequest(input: string) {
   const clauses = filesystemEditActionPattern.test(text) && filesystemDiffPreviewPattern.test(text) && likelyFilesystemRequest(text)
     ? deliveryText.split(/[，,。！？!?;；]+/).filter((clause) => !filesystemDiffPreviewPattern.test(clause) || diffFileDeliveryPattern.test(clause))
     : [deliveryText];
-  return clauses.some((clause) => /(?:导出|下载|保存|生成|创建|制作|整理).{0,16}(?:文件|附件|csv|tsv|json|markdown|md|txt|html|css|svg|xml|yaml|代码文件|脚本文件|报告文件|文档文件)/i.test(clause)
+  return clauses.some((clause) => /(?:导出|下载|保存|生成|创建|制作|做|整理).{0,16}(?:文件|附件|csv|tsv|json|markdown|md|txt|html|css|svg|xml|yaml|代码文件|脚本文件|报告文件|文档文件)/i.test(clause)
     || /(?:给我|提供|返回).{0,12}(?:一个|一份|可下载的)?.{0,12}(?:csv|tsv|json|markdown|md|txt|html|css|svg|xml|yaml|文件|附件)/i.test(clause)
     || /(?:html?|css|svg|xml|yaml|json|csv|tsv|markdown|md|txt)\s*(?:交付|输出|下载|导出|保存|提供|返回)/i.test(clause));
 }

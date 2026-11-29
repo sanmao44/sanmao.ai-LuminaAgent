@@ -1,6 +1,7 @@
 import {
   chatCompletion,
   intentClassificationCompletion,
+  externalRouteClassificationCompletion,
   chatCompletionStream,
   describeProviderFailure,
   editImage,
@@ -141,6 +142,7 @@ export type AgentApplicationInfrastructure = {
   provider: {
     chatCompletion: typeof chatCompletion;
     intentClassificationCompletion?: typeof intentClassificationCompletion;
+    externalRouteClassificationCompletion?: typeof externalRouteClassificationCompletion;
     chatCompletionStream: typeof chatCompletionStream;
     describeProviderFailure: typeof describeProviderFailure;
     editImage: typeof editImage;
@@ -389,6 +391,7 @@ export type AgentApplicationComposition<TRuntime extends AgentCompositionRuntime
   invokeChatModelStream: (payload: ChatPayload, signal?: AbortSignal) => Promise<StreamResponse>;
   invokeSpecificChatModel: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
   invokeIntentClassifier?: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
+  invokeExternalRouteClassifier: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
   invokeCandidateChatModels: (candidates: readonly TRuntime[], payload: ChatPayload, signal: AbortSignal, timeoutMs?: number) => Promise<ChatResponse>;
 };
 

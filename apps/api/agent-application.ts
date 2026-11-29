@@ -1656,15 +1656,29 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       : null;
     const canvasPatchRequest = !isCanvasNodeExecution && isCanvasSource && Boolean(canvasDocument) && !imageGenerationRequest &&
       /(?:新增|添加|修改|更新|连接|删除|移除|移动|排列|布局|对齐|复制|分组).{0,24}(?:画布|节点|选中)|(?:画布|节点|选中).{0,24}(?:新增|添加|修改|更新|连接|删除|移除|移动|排列|布局|对齐|复制|分组)/.test(latestInstruction);
+    const mcpCatalogPriorities = [
+      ...(browserAutomationRequest && !tabbitAvailable ? ['playwright'] : []),
+      ...(filesystemRequest ? ['filesystem'] : []),
+      ...(requestRoute.desktopAutomation ? ['windows-mcp'] : []),
+    ];
+    const resolveMcpPriorityIds = (servers: ReturnType<typeof listMcpServers>) => mcpCatalogPriorities.flatMap((catalogId) =>
+      servers.filter((server) => server.enabled && (server.catalogId === catalogId || server.id === catalogId)).map((server) => server.id),
+    );
     let discoveredMcpIds: string[] = [];
-    if ((requestRoute.tools.useMcp || (requestRoute.route === 'chat' && intentDecision.mode === 'execute'))
+    const shouldDiscoverMcp = (requestRoute.tools.useMcp || (requestRoute.route === 'chat' && intentDecision.mode === 'execute'))
       && (needsMcpCapabilityDiscovery(intentDecision.mode, latestInstruction,
       isCanvasSource || Boolean(body.task) || imageGenerationRequest || identityQuestion
       || isTextPolishTask || isPromptOptimizationTask || isReversePromptTask
       || isOneTakeVideoPromptTask || isCinematicDirectorTask || isSmartVariantPlanningTask)
         || (requestRoute.tools.useMcp && requestRoute.policy.discoverMcp))
-      && requestRoute.policy.discoverMcp) {
-      const discoveryServers = listMcpServers().filter((server) => server.enabled);
+      && requestRoute.policy.discoverMcp;
+    if (shouldDiscoverMcp) {
+      const enabledMcpServers = listMcpServers().filter((server) => server.enabled);
+      const discoveryText = isCanvasSource
+        ? latestInstruction
+        : modelContextMessages.slice(-4).map((message) => typeof message.content === 'string' ? message.content : '').join('\n').slice(0, 2000);
+      const discoveryPriorityServerIds = resolveMcpPriorityIds(enabledMcpServers);
+      const discoveryServers = mcpServersForTurn(enabledMcpServers, discoveryText, discoveryPriorityServerIds);
       if (discoveryServers.length) {
         reportProgress({ stage: 'tool', message: '正在匹配已接入的 MCP 能力…' });
         const discovery = await safeDiscoverMcpForRequest(discoverMcpForRequest, {
@@ -2113,17 +2127,15 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     const configuredMcpServers = mcpAllowedThisTurn && !toolSelectionIsolated ? listMcpServers() : [];
     // The shared route plan remains the source of truth for whether these
     // priorities are active; keep the existing priority ordering.
-    const priorityServerIds = [
-      ...(browserAutomationRequest ? ['playwright'] : []),
-      ...(filesystemRequest ? ['filesystem'] : []),
-      ...(requestRoute.desktopAutomation
-        ? configuredMcpServers.filter((server) => server.catalogId === 'windows-mcp' || server.id === 'windows-mcp').map((server) => server.id)
-        : []),
-      ...discoveredMcpIds,
-    ];
+    const priorityServerIds = [...new Set([...resolveMcpPriorityIds(configuredMcpServers), ...discoveredMcpIds])];
+    // Discovery narrows execution to the chosen services and any explicitly
+    // routed browser, filesystem or desktop connector.
+    const executionMcpServers = shouldDiscoverMcp
+      ? configuredMcpServers.filter((server) => priorityServerIds.includes(server.id))
+      : configuredMcpServers;
     const mcpTurnText = toolSelectionIsolated ? '' : isCanvasSource ? latestInstruction : recentTurnText;
     const selectedMcpServers = mcpAllowedThisTurn && !toolSelectionIsolated
-      ? mcpServersForTurn(configuredMcpServers, mcpTurnText, priorityServerIds)
+      ? mcpServersForTurn(executionMcpServers, mcpTurnText, priorityServerIds)
       : [];
     if (requestRoute.desktopAutomation || tabbitAvailable) {
       for (let index = selectedMcpServers.length - 1; index >= 0; index -= 1) {

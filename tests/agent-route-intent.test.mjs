@@ -371,7 +371,7 @@ function harness(options = {}) {
     '@/lib/web-search': { planSearch: () => ({ intent: { entities: [] }, queries: [] }) },
     '@/lib/native-web-search': { nativeSearchIsEnabled: () => false },
     '@/lib/mcp/store': { listMcpServers: () => options.mcpServers || [] },
-    '@/lib/mcp/discovery': { discoverMcpForRequest: async () => { discoveryCalls.push(true); return { serverIds: options.discoveredMcpIds ?? (options.mcpServers || []).map((server) => server.id), unavailable: [] }; } },
+    '@/lib/mcp/discovery': { discoverMcpForRequest: async (input) => { discoveryCalls.push(input.servers.map((server) => server.id)); return { serverIds: options.discoveredMcpIds ?? input.servers.map((server) => server.id), unavailable: [] }; } },
     '@/lib/mcp/tools': {
       mcpServersForTurn: (servers, userText, priorityServerIds = []) => {
         const priority = new Set(priorityServerIds);
@@ -701,6 +701,7 @@ test('configured decision model can keep an ordinary executable request away fro
   const data = await agent.post([{ role: 'user', content: '帮我处理一下这个任务' }], { webMode: 'auto' });
   const classifierCalls = agent.modelCalls.filter((call) => call.model === 'route-decider-v1');
   assert.equal(classifierCalls.length, 1);
+  assert.equal(agent.externalRouteClassifierCalls.length, 1);
   assert.equal(classifierCalls[0].payload.tool_choice, 'none');
   assert.equal('tools' in classifierCalls[0].payload, false);
   assert.equal(agent.discoveryCalls.length, 0);
@@ -716,6 +717,7 @@ test('configured decision model also gates ambiguous Canvas Agent turns before M
   });
   await agent.post([{ role: 'user', content: '帮我处理一下这个任务' }], { source: 'canvas', executionMode: 'agent-dock' });
   assert.equal(agent.modelCalls.filter((call) => call.model === 'route-decider-v1').length, 1);
+  assert.equal(agent.externalRouteClassifierCalls.length, 1);
   assert.equal(agent.discoveryCalls.length, 0);
   assert.equal(agent.mcpSelectionCalls.length, 0);
 });
@@ -746,6 +748,23 @@ test('configured decision model enables MCP discovery only when it selects MCP',
   assert.equal(agent.modelCalls.filter((call) => call.model === 'route-decider-v1').length, 1);
   assert.ok(agent.discoveryCalls.length > 0);
   assert.ok(agent.mcpSelectionCalls.length > 0);
+});
+
+test('configured MCP routing loads only the service chosen during capability discovery', async () => {
+  const agent = harness({
+    intentClassifierRuntime: externalRouteClassifierRuntime,
+    mcpServers: [
+      { id: 'repo-service', name: 'Repo', enabled: true, allowWrite: false },
+      { id: 'desktop-service', name: 'Desktop', enabled: true, allowWrite: true },
+    ],
+    discoveredMcpIds: ['desktop-service'],
+    reply: externalRouteReply('mcp'),
+  });
+
+  await agent.post([{ role: 'user', content: '帮我处理一下这个任务' }], { webMode: 'auto' });
+
+  assert.deepEqual(agent.discoveryCalls, [['repo-service', 'desktop-service']]);
+  assert.deepEqual(agent.runtimeLoads[0].servers.map((server) => server.id), ['desktop-service']);
 });
 
 test('configured decision model can route an ambiguous request to web without probing MCP', async () => {
@@ -1517,7 +1536,8 @@ test('English browser follow-ups discover Browser MCP and re-observe after a cli
     { role: 'assistant', content: 'Bilibili is open.' },
     { role: 'user', content: 'Click the first video' },
   ]);
-  assert.ok(agent.discoveryCalls.length > 0);
+  assert.deepEqual(agent.discoveryCalls, [[server.id]], 'browser discovery must resolve the connected service ID from its catalog');
+  assert.deepEqual(agent.runtimeLoads[0].servers.map((candidate) => candidate.id), [server.id]);
   assert.ok(agent.calls.some((call) => call.tools?.some((tool) => tool.function.name === `${server.id}__browser_click`)));
   assert.ok(agent.calls.some((call) => call.messages.some((message) => /Bilibili is open/.test(String(message.content || '')))));
   assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['browser_click', 'browser_snapshot']);

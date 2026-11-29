@@ -2486,6 +2486,7 @@ type IntentSystemOneResponse = {
     mode?: IntentChoiceAnswer;
     deliverable?: IntentChoiceAnswer;
     imageOperation?: IntentChoiceAnswer;
+    route?: IntentChoiceAnswer;
   };
 };
 
