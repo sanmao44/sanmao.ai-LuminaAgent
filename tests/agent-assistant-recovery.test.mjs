@@ -339,3 +339,109 @@ test('an interrupted run with an unconfirmed tool effect requires review and can
   hold.resolve();
   await new Promise((resolve) => setTimeout(resolve, 100));
 });
+
+test('a clarification interrupted by restart keeps its question and accepts an answer on the same run', async () => {
+  const runId = 'recovery-waiting-answer-04';
+  let resumedCalls = 0;
+  let resumedInput;
+
+  await startAgentAssistantRun(
+    {
+      body: { messages: [{ role: 'user', content: '帮我检查项目，但我还没说目录。' }] },
+      signal: new AbortController().signal,
+    },
+    runId,
+    owner,
+    async () => ({ kind: 'json', body: { ok: true, needsInput: true, message: '请告诉我要检查的目录。' } }),
+  );
+
+  const waiting = await waitForSnapshot(
+    readAgentAssistantRun,
+    owner,
+    runId,
+    (snapshot) => snapshot?.run?.state === 'waiting_for_input',
+  );
+  const questionId = waiting.run.inputRequest.questionId;
+  const restartedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  const interrupted = await restartedRuns.readAgentAssistantRun(owner, runId);
+  assert.equal(interrupted.run.state, 'interrupted');
+  assert.equal(interrupted.run.recovery, 'safe_to_continue');
+  assert.equal(interrupted.run.checkpoint.phase, 'waiting');
+  assert.equal(interrupted.run.inputRequest, undefined);
+  assert.equal(interrupted.run.recoveryInputRequest.questionId, questionId);
+
+  const accepted = await restartedRuns.submitAgentAssistantRunGuidance(
+    owner,
+    runId,
+    questionId,
+    '目录是 C:/projects/sanmao',
+    async (input) => {
+      resumedCalls += 1;
+      resumedInput = input.body;
+      return { kind: 'json', body: { ok: true, message: '已检查原目录。' } };
+    },
+  );
+  assert.equal(accepted.ok, true);
+  const completed = await waitForSnapshot(
+    restartedRuns.readAgentAssistantRun,
+    owner,
+    runId,
+    (snapshot) => snapshot?.run?.state === 'succeeded',
+  );
+  assert.equal(resumedCalls, 1);
+  assert.match(resumedInput.intentText, /目录是 C:\/projects\/sanmao/);
+  assert.deepEqual(resumedInput.messages.slice(-2), [
+    { role: 'assistant', content: '请告诉我要检查的目录。' },
+    { role: 'user', content: '目录是 C:/projects/sanmao' },
+  ]);
+  assert.equal(completed.run.runId, runId);
+});
+
+test('a clarification cannot hide a tool checkpoint with an unconfirmed side effect', async () => {
+  const runId = 'recovery-waiting-unknown-effect-05';
+  let toolEffects = 0;
+  let recoveryCalls = 0;
+
+  await startAgentAssistantRun(
+    {
+      body: { messages: [{ role: 'user', content: '生成并检查结果。' }] },
+      signal: new AbortController().signal,
+    },
+    runId,
+    owner,
+    async (_input, execution) => {
+      await execution.checkpoint({ checkpoint: {
+        phase: 'before_tool',
+        toolCallId: 'generate-before-clarification',
+        toolName: 'image_generate',
+        outcome: 'unknown',
+        replay: 'manual',
+      } });
+      toolEffects += 1;
+      return { kind: 'json', body: { ok: true, needsInput: true, message: '请告诉我图片比例。' } };
+    },
+  );
+
+  const waiting = await waitForSnapshot(
+    readAgentAssistantRun,
+    owner,
+    runId,
+    (snapshot) => snapshot?.run?.state === 'waiting_for_input',
+  );
+  assert.equal(waiting.run.completedToolCalls, 0);
+  assert.equal(waiting.run.checkpoint.phase, 'waiting');
+  assert.equal(waiting.run.checkpoint.replay, 'manual');
+
+  const restartedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  const interrupted = await restartedRuns.readAgentAssistantRun(owner, runId);
+  assert.equal(interrupted.run.recovery, 'needs_review');
+  assert.equal(interrupted.run.inputRequest, undefined);
+  const rejected = await restartedRuns.resumeInterruptedAgentAssistantRun(owner, runId, async () => {
+    recoveryCalls += 1;
+    return { kind: 'json', body: { ok: true } };
+  });
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.status, 409);
+  assert.equal(toolEffects, 1);
+  assert.equal(recoveryCalls, 0);
+});

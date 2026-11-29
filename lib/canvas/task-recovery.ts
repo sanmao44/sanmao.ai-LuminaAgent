@@ -300,8 +300,15 @@ export function recoverCanvasTask(document: CanvasDocument, input: {
       };
     };
     if (input.status === 'stalled' || input.status === 'unconfirmed') {
-      if (state.status === 'completed' || state.taskTracking === 'stopped' || state.taskTracking === 'stale') return document;
-      return updateVariant({ status: 'failed', taskTracking: 'stale', progress: undefined, error: input.error || '变体结果待核对' });
+      const statusLabel = input.error || '变体结果待核对';
+      if (state.status === 'completed' || state.taskTracking === 'stopped' || state.taskTracking === 'stale') {
+        return markCanvasTaskMaskUnconfirmed(document, normalizedTaskId, statusLabel);
+      }
+      return markCanvasTaskMaskUnconfirmed(
+        updateVariant({ status: 'failed', taskTracking: 'stale', progress: undefined, error: statusLabel }),
+        normalizedTaskId,
+        statusLabel,
+      );
     }
     if (input.status === 'pending') return document;
     if (input.status === 'error') {
@@ -351,15 +358,19 @@ export function recoverCanvasTask(document: CanvasDocument, input: {
   if (!canvasNodeHasTask(current, input.taskId)) return document;
   const node = current!;
   if (input.status === 'stalled') {
-    if (node.data.url || node.data.status === 'completed' || node.data.taskTracking === 'stopped' || node.data.taskTracking === 'stale') return document;
-    return { ...document, nodes: document.nodes.map((item) => item.id === node.id
-      ? { ...item, data: { ...item.data, status: 'failed' as const, statusLabel: input.error || '长时间未收到回执，结果状态待确认', taskTracking: 'stale' as const, taskUpdatedAt: undefined, progress: undefined, processingStartedAt: undefined } } : item) };
+    const statusLabel = input.error || '长时间未收到回执，结果状态待确认';
+    if (node.data.url || node.data.status === 'completed' || node.data.taskTracking === 'stopped' || node.data.taskTracking === 'stale') {
+      return markCanvasTaskMaskUnconfirmed(document, input.taskId, statusLabel);
+    }
+    return markCanvasTaskMaskUnconfirmed({ ...document, nodes: document.nodes.map((item) => item.id === node.id
+      ? { ...item, data: { ...item.data, status: 'failed' as const, statusLabel, taskTracking: 'stale' as const, taskUpdatedAt: undefined, progress: undefined, processingStartedAt: undefined } } : item) }, input.taskId, statusLabel);
   }
   if (input.status === 'unconfirmed') {
+    const statusLabel = '结果待确认';
     if (node.data.url || node.data.status === 'completed' || node.data.taskTracking === 'stopped'
-      || node.data.taskTracking === 'stale') return document;
-    return { ...document, nodes: document.nodes.map((item) => item.id === node.id
-      ? { ...item, data: { ...item.data, status: 'failed' as const, statusLabel: '结果待确认', taskTracking: 'stale' as const, taskUpdatedAt: undefined, progress: undefined, processingStartedAt: undefined } } : item) };
+      || node.data.taskTracking === 'stale') return markCanvasTaskMaskUnconfirmed(document, input.taskId, statusLabel);
+    return markCanvasTaskMaskUnconfirmed({ ...document, nodes: document.nodes.map((item) => item.id === node.id
+      ? { ...item, data: { ...item.data, status: 'failed' as const, statusLabel, taskTracking: 'stale' as const, taskUpdatedAt: undefined, progress: undefined, processingStartedAt: undefined } } : item) }, input.taskId, statusLabel);
   }
   if (input.status !== 'success') {
     if (node.data.url || node.data.status === 'completed' || !input.status || !['pending', 'error'].includes(input.status)) return document;
@@ -408,6 +419,31 @@ export function recoverCanvasTask(document: CanvasDocument, input: {
     ? { ...item, data: { ...item.data, status: 'completed' as const, statusLabel: 'Agent 已回复', taskTracking: undefined, taskUpdatedAt: undefined, processingStartedAt: undefined } } : item) };
 }
 
+/** Mark an attached local-edit request as no longer actively generating. */
+function markCanvasTaskMaskUnconfirmed(document: CanvasDocument, taskId: string, statusLabel: string) {
+  const normalizedTaskId = String(taskId || '').trim();
+  if (!normalizedTaskId) return document;
+  let changed = false;
+  const nodes = document.nodes.map((node) => {
+    if (node.type !== 'media' || node.data.kind !== 'image'
+      || node.data.mask?.taskId !== normalizedTaskId || node.data.mask.status !== 'running') return node;
+    changed = true;
+    return {
+      ...node,
+      data: {
+        ...node.data,
+        mask: {
+          ...node.data.mask,
+          status: 'unconfirmed' as const,
+          error: statusLabel,
+          updatedAt: Date.now(),
+        },
+      },
+    };
+  });
+  return changed ? { ...document, nodes } : document;
+}
+
 /** End local observation without implying that the remote provider is still running. */
 export function markCanvasTaskObservationEnded(document: CanvasDocument, input: {
   nodeIds?: readonly string[];
@@ -418,8 +454,9 @@ export function markCanvasTaskObservationEnded(document: CanvasDocument, input: 
   const taskId = String(input.taskId || '').trim();
   const nodeIds = new Set(input.nodeIds || []);
   if (!taskId && !nodeIds.size) return document;
-  let changed = false;
-  const nodes = document.nodes.map((node) => {
+  const withMask = markCanvasTaskMaskUnconfirmed(document, taskId, input.statusLabel);
+  let changed = withMask !== document;
+  const nodes = withMask.nodes.map((node) => {
     if (node.type === 'generator') {
       const matchingIndices = (node.data.variantStates || []).flatMap((state, index) => {
         const currentTaskId = String(state.taskIds?.at(-1) || '').trim();
@@ -465,7 +502,7 @@ export function markCanvasTaskObservationEnded(document: CanvasDocument, input: 
       },
     };
   });
-  return changed ? { ...document, nodes } : document;
+  return changed ? { ...withMask, nodes } : withMask;
 }
 
 /** End a deliberately stopped local wait while preserving the original task for late-result recovery. */

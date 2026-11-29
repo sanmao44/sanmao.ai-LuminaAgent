@@ -28,6 +28,8 @@ export type AgentAssistantRunExecutionRecord = {
   error?: string;
   result?: Record<string, unknown>;
   inputRequest?: AgentAssistantRunInputRequest;
+  /** Kept privately across restart so a safe waiting run can accept its original answer. */
+  recoveryInputRequest?: AgentAssistantRunInputRequest;
 };
 
 export type AgentAssistantRunActionOutcome = AgentAssistantRunReply | null;
@@ -99,6 +101,12 @@ function isActive(state: AgentAssistantRunExecutionRecord['state']) {
 }
 
 function replyOf(record: AgentAssistantRunExecutionRecord): AgentAssistantRunReply {
+  const recoveryInputRequest = record.state === 'interrupted'
+    && record.recovery === 'safe_to_continue'
+    && record.checkpoint?.phase === 'waiting'
+    && record.checkpoint.replay === 'safe'
+    ? record.recoveryInputRequest
+    : undefined;
   return {
     run: {
       runId: record.runId,
@@ -110,6 +118,7 @@ function replyOf(record: AgentAssistantRunExecutionRecord): AgentAssistantRunRep
       ...(record.resumeCapability ? { resumeCapability: record.resumeCapability } : {}),
       ...(record.error ? { error: record.error } : {}),
       ...(record.inputRequest ? { inputRequest: record.inputRequest } : {}),
+      ...(recoveryInputRequest ? { recoveryInputRequest } : {}),
     },
     ...(record.result ? { result: record.result } : {}),
   };
@@ -279,10 +288,13 @@ function buildInputSnapshot(body: Record<string, unknown>): SnapshotBuildResult 
 
 function inputFromSnapshot(snapshot: AgentAssistantRunInputSnapshot, checkpoint: AgentAssistantRunCheckpoint, completedToolCalls: number, runId: string, signal: AbortSignal): AgentHttpInput {
   const { version: _version, ...body } = snapshot;
+  const instruction = checkpoint.phase === 'waiting'
+    ? '这是一次显式的进程重启续跑。任务在执行任何新工具前等待用户补充信息，先重新确认仍缺少什么；不要把原问题当成用户回答，也不要重复执行可能已计费的操作。'
+    : '这是一次显式的进程重启续跑。先核验已有产物和上一步结果，不要重复执行已完成工具或重新生成可能已计费的产物；无法核验时停下并报告。';
   const recovery: AgentAssistantRunRecoveryContext = {
     resumed: true,
     checkpoint,
-    instruction: '这是一次显式的进程重启续跑。先核验已有产物和上一步结果，不要重复执行已完成工具或重新生成可能已计费的产物；无法核验时停下并报告。',
+    instruction,
     completedToolCalls,
     ...(checkpoint.toolName ? { toolName: checkpoint.toolName } : {}),
     ...(checkpoint.idempotencyKey ? { idempotencyKey: checkpoint.idempotencyKey } : {}),
@@ -443,7 +455,28 @@ function launchLiveRun(
         : null;
       if (waiting) {
         live.settling = true;
-        const persisted = await writeRun(live, { state: 'waiting_for_input', error: undefined, inputRequest: waiting, result }, canCommit);
+        // A clarification response has no external effect of its own. Record
+        // the boundary explicitly so a process restart can re-enter the same
+        // clarification flow without replaying a tool or generation call.
+        // Once a prior tool has completed, replaying the whole request is no
+        // longer safe: keep the run review-only instead of risking a duplicate.
+        const previousCheckpoint = live.record.checkpoint;
+        const canReplayWaitingRun = live.record.completedToolCalls === 0
+          && (!previousCheckpoint || previousCheckpoint.phase === 'waiting');
+        const waitingCheckpoint: AgentAssistantRunCheckpoint = {
+          sequence: (live.record.checkpoint?.sequence || 0) + 1,
+          phase: 'waiting',
+          outcome: 'deferred',
+          replay: canReplayWaitingRun ? 'safe' : 'manual',
+          recordedAt: nowIso(),
+        };
+        const persisted = await writeRun(live, {
+          state: 'waiting_for_input',
+          error: undefined,
+          checkpoint: waitingCheckpoint,
+          inputRequest: waiting,
+          result,
+        }, canCommit);
         if (!persisted) return;
         return;
       }
@@ -486,7 +519,9 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
   const classifyRecovery = (candidate: AgentAssistantRunExecutionRecord): AgentAssistantRunRecovery => {
     const checkpointRecovery: AgentAssistantRunRecovery = !candidate.checkpoint
       ? 'cannot_resume'
-      : candidate.checkpoint.phase === 'after_tool' && candidate.checkpoint.outcome === 'completed' && candidate.checkpoint.replay === 'safe'
+      : ((candidate.checkpoint.phase === 'after_tool' && candidate.checkpoint.outcome === 'completed')
+        || (candidate.checkpoint.phase === 'waiting' && candidate.checkpoint.outcome === 'deferred'))
+        && candidate.checkpoint.replay === 'safe'
         ? 'safe_to_continue'
         : 'needs_review';
     return candidate.resumeCapability !== 'text_only' ? 'cannot_resume' : checkpointRecovery;
@@ -512,6 +547,9 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
           ? '服务进程已重启；任务可能已经产生外部副作用，请先检查已有产物。'
           : '服务进程已重启，当前任务缺少可安全重建的文本上下文，请检查已有产物后再决定是否重新提交。',
       inputRequest: undefined,
+      recoveryInputRequest: recovery === 'safe_to_continue'
+        ? current.inputRequest || current.recoveryInputRequest
+        : undefined,
       recovery,
       executionGeneration: currentGeneration + 1,
       updatedAt: nowIso(),
@@ -706,6 +744,7 @@ export async function resumeInterruptedAgentAssistantRun(
         recovery: undefined,
         error: undefined,
         inputRequest: undefined,
+        recoveryInputRequest: undefined,
         result: undefined,
         updatedAt: nowIso(),
       };
@@ -738,6 +777,7 @@ export async function submitAgentAssistantRunGuidance(
   runIdValue: string,
   questionIdValue: string,
   textValue: string,
+  invoke?: AgentAssistantRunInvoker,
 ): Promise<AgentAssistantRunGuidanceOutcome> {
   const runId = normalizedRunId(runIdValue);
   const questionId = String(questionIdValue || '').trim();
@@ -747,10 +787,90 @@ export async function submitAgentAssistantRunGuidance(
   const found = await findOwnedRecord(owner, runId);
   if (!found) return { ok: false, status: 404, error: '找不到这个任务。' };
   const live = liveRuns.get(found.id);
-  const record = live?.record || found.record;
+  let record = live?.record || found.record;
   if (!live || record.instanceId !== INSTANCE_ID) {
-    if (isActive(record.state)) await markInterrupted(record);
-    return { ok: false, status: 409, error: '当前任务已无法从原执行位置继续。' };
+    if (isActive(record.state)) record = await markInterrupted(record);
+    const request = record.recoveryInputRequest;
+    if (record.state !== 'interrupted'
+      || record.recovery !== 'safe_to_continue'
+      || record.resumeCapability !== 'text_only'
+      || record.checkpoint?.phase !== 'waiting'
+      || record.checkpoint.outcome !== 'deferred'
+      || record.checkpoint.replay !== 'safe'
+      || record.completedToolCalls !== 0
+      || !record.inputSnapshot
+      || request?.questionId !== questionId) {
+      return { ok: false, status: 409, error: '任务在服务重启后无法安全接收这条补充信息；请先检查已有产物与当前任务状态。' };
+    }
+    if (!invoke) return { ok: false, status: 409, error: '当前执行器未就绪，补充信息没有提交；请刷新任务后重试。' };
+    if (interruptedResumeInFlight.has(found.id)) return { ok: false, status: 409, error: '任务正在恢复，请勿重复提交。' };
+
+    interruptedResumeInFlight.add(found.id);
+    try {
+      const { version: _version, ...snapshotBody } = record.inputSnapshot;
+      const initialText = initialIntentText(snapshotBody);
+      const nextBody = {
+        ...snapshotBody,
+        intentText: [initialText, text].filter(Boolean).join('\n\n'),
+        messages: [
+          ...inputMessages(snapshotBody),
+          { role: 'assistant', content: request.prompt },
+          { role: 'user', content: text },
+        ],
+      };
+      const nextSnapshot = buildInputSnapshot(nextBody);
+      if (nextSnapshot.capability !== 'text_only' || !nextSnapshot.snapshot) {
+        return { ok: false, status: 409, error: '补充信息超出安全恢复快照范围，未提交；请在当前会话重新说明任务。' };
+      }
+
+      const claimed = await store.mutate((tasks) => {
+        const index = tasks.findIndex((task) => task.id === found.id);
+        if (index < 0) return null;
+        const current = tasks[index];
+        if (current.state !== 'interrupted'
+          || current.instanceId !== record.instanceId
+          || current.executionGeneration !== record.executionGeneration
+          || current.recovery !== 'safe_to_continue'
+          || current.recoveryInputRequest?.questionId !== questionId
+          || current.checkpoint?.phase !== 'waiting'
+          || current.checkpoint?.replay !== 'safe'
+          || current.completedToolCalls !== 0) return null;
+        const next = {
+          ...current,
+          state: 'running' as const,
+          instanceId: INSTANCE_ID,
+          executionGeneration: (Number.isInteger(current.executionGeneration) ? current.executionGeneration as number : 0) + 1,
+          inputSnapshot: nextSnapshot.snapshot,
+          recovery: undefined,
+          error: undefined,
+          inputRequest: undefined,
+          recoveryInputRequest: undefined,
+          result: undefined,
+          updatedAt: nowIso(),
+        };
+        tasks[index] = next;
+        return next;
+      });
+      if (!claimed) return { ok: false, status: 409, error: '任务已经被其他恢复请求抢占或已结束。' };
+
+      const controller = new AbortController();
+      const nextInput = inputFromSnapshot(nextSnapshot.snapshot, claimed.checkpoint!, claimed.completedToolCalls, claimed.runId, controller.signal);
+      const recovery = nextInput.body.agentRecovery as AgentAssistantRunRecoveryContext;
+      const resumedInput: AgentHttpInput = {
+        ...nextInput,
+        body: {
+          ...nextInput.body,
+          agentRecovery: {
+            ...recovery,
+            instruction: '这是用户在服务重启后对等待问题作出的补充。把最后一条用户消息作为回答，结合原任务继续；不要重复询问已回答的问题，也不要重复任何已完成或可能已计费的操作。',
+          },
+        },
+      };
+      const resumed = launchLiveRun(claimed, resumedInput, invoke);
+      return { ok: true, reply: replyOf(resumed.record) };
+    } finally {
+      interruptedResumeInFlight.delete(found.id);
+    }
   }
   if (record.state !== 'waiting_for_input') return { ok: false, status: 409, error: '当前任务没有等待补充信息。' };
   if (record.inputRequest?.questionId !== questionId) return { ok: false, status: 409, error: '这条问题已过期，请以任务当前显示的问题为准。' };
@@ -792,6 +912,7 @@ export async function submitAgentAssistantRunGuidance(
       state: 'running',
       error: undefined,
       inputRequest: undefined,
+      recoveryInputRequest: undefined,
       result: undefined,
       resumeCapability: latestSnapshot.capability,
       ...(latestSnapshot.snapshot ? { inputSnapshot: latestSnapshot.snapshot } : { inputSnapshot: undefined }),

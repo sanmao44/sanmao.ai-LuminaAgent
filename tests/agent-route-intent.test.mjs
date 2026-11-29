@@ -448,6 +448,38 @@ function harness(options = {}) {
   };
 }
 
+function recoveryMcpServer({ allowWrite = false } = {}) {
+  return { id: 'recovery-mcp', name: 'Recovery MCP', enabled: true, allowWrite, catalogId: 'github' };
+}
+
+function recoveryMcpTool(server, toolName, { readOnly = true, blocked = false } = {}) {
+  return {
+    id: `mcp:${server.id}:${toolName}`,
+    name: `${server.id}__${toolName}`,
+    source: 'mcp',
+    description: toolName,
+    schema: { type: 'object', properties: { query: { type: 'string' } } },
+    tags: ['mcp'],
+    risk: readOnly ? 'read' : 'external_side_effect',
+    gating: () => true,
+    mcp: {
+      serverId: server.id,
+      serverName: server.name,
+      toolName,
+      readOnly,
+      blocked,
+      ...(blocked ? { blockedReason: 'Recovery MCP 尚未授权本次工具调用。' } : {}),
+    },
+  };
+}
+
+function recoveryMcpCall(tool, id, args) {
+  return {
+    id,
+    type: 'function',
+    function: { name: tool.name, arguments: typeof args === 'string' ? args : JSON.stringify(args) },
+  };
+}
 test('provider acceptance without a final model response is reported as unconfirmed, not running', async () => {
   const agent = harness({
     reply: () => { throw Object.assign(new Error('upstream request timed out'), {
@@ -828,6 +860,162 @@ test('GitHub 仓库只读查询会发现并下发 MCP 工具', async () => {
   assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
 });
 
+test('MCP 只读传输故障只对同一调用重试一次并在恢复后完成', async () => {
+  const server = recoveryMcpServer();
+  const tool = recoveryMcpTool(server, 'read_status');
+  let attempts = 0;
+  const agent = harness({
+    mcpServers: [server],
+    mcpTools: [tool],
+    callMcpTool: async () => {
+      attempts += 1;
+      if (attempts === 1) throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+      return { isError: false, text: 'status: ready' };
+    },
+    reply: (payload, count) => {
+      if (payload.tool_choice === 'none') return { content: '已核验：状态为 ready。' };
+      return { content: null, tool_calls: [recoveryMcpCall(tool, `read-status-${count}`, { query: 'status' })] };
+    },
+  });
+
+  const data = await agent.post([{ role: 'user', content: '请查询 GitHub 仓库当前状态，并说明结果。' }]);
+  assert.equal(data.message, '已核验：状态为 ready。');
+  assert.equal(attempts, 2);
+  assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['read_status', 'read_status']);
+  assert.deepEqual(agent.mcpCalls.map((call) => call.args), [{ query: 'status' }, { query: 'status' }]);
+  const recoveryCall = agent.modelCalls.find((call) => call.payload.tool_choice === 'auto' && call.payload.tools?.length === 1);
+  assert.ok(recoveryCall, 'recovery model call must expose only the failed tool');
+  assert.equal(recoveryCall.payload.tools[0].function.name, tool.name);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
+});
+
+test('MCP 只读传输故障第二次仍失败时停止，不再继续试探', async () => {
+  const server = recoveryMcpServer();
+  const tool = recoveryMcpTool(server, 'read_status');
+  let attempts = 0;
+  const agent = harness({
+    mcpServers: [server],
+    mcpTools: [tool],
+    callMcpTool: async () => {
+      attempts += 1;
+      throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+    },
+    reply: (payload, count) => {
+      if (payload.tool_choice === 'none') return { content: '已确认工具连续失败，任务尚未完成。' };
+      return { content: null, tool_calls: [recoveryMcpCall(tool, `read-status-${count}`, { query: 'status' })] };
+    },
+  });
+
+  const data = await agent.post([{ role: 'user', content: '请查询 GitHub 仓库当前状态，并说明结果。' }]);
+  assert.match(data.message, /任务尚未全部完成|任务未完成|尚未完成|已停止/);
+  assert.equal(attempts, 2);
+  assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['read_status', 'read_status']);
+  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'auto').length, 2);
+  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'none').length, 1);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
+});
+
+test('MCP 初始参数非法时只允许同一只读工具修参一次', async () => {
+  const server = recoveryMcpServer();
+  const tool = recoveryMcpTool(server, 'read_status');
+  const agent = harness({
+    mcpServers: [server],
+    mcpTools: [tool],
+    callMcpTool: async () => ({ isError: false, text: 'status: ready' }),
+    reply: (payload, count) => {
+      if (payload.tool_choice === 'none') return { content: '已核验：参数修正后状态为 ready。' };
+      if (count === 1) return { content: null, tool_calls: [recoveryMcpCall(tool, 'read-status-bad', '{')] };
+      return { content: null, tool_calls: [recoveryMcpCall(tool, 'read-status-fixed', { query: 'status' })] };
+    },
+  });
+
+  const data = await agent.post([{ role: 'user', content: '请查询 GitHub 仓库当前状态，并说明结果。' }]);
+  assert.equal(data.message, '已核验：参数修正后状态为 ready。');
+  assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['read_status']);
+  assert.deepEqual(agent.mcpCalls[0].args, { query: 'status' });
+  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'auto').length, 2);
+  const recoveryCall = agent.modelCalls.find((call) => call.payload.tool_choice === 'auto' && call.payload.tools?.length === 1);
+  assert.ok(recoveryCall);
+  assert.equal(recoveryCall.payload.tools[0].function.name, tool.name);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
+});
+
+test('MCP 参数恢复不能用未执行工具的文字冒充成功', async () => {
+  const server = recoveryMcpServer();
+  const tool = recoveryMcpTool(server, 'read_status');
+  const agent = harness({
+    mcpServers: [server],
+    mcpTools: [tool],
+    callMcpTool: async () => ({ isError: false, text: 'status: ready' }),
+    reply: (payload, count) => {
+      if (payload.tool_choice === 'none') return { content: '现有证据无法确认状态。' };
+      if (count === 1) return { content: null, tool_calls: [recoveryMcpCall(tool, 'read-status-bad', '{')] };
+      return { content: '已完成，状态为 ready。' };
+    },
+  });
+
+  const data = await agent.post([{ role: 'user', content: '请查询 GitHub 仓库当前状态，并说明结果。' }]);
+  assert.notEqual(data.message, '已完成，状态为 ready。');
+  assert.match(data.message, /任务尚未全部完成|任务未完成|尚未完成/);
+  assert.equal(agent.mcpCalls.length, 0);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
+});
+
+test('MCP 写工具和策略拦截都不会因失败进入自动重放', async () => {
+  for (const blocked of [false, true]) {
+    const server = recoveryMcpServer({ allowWrite: !blocked });
+    const tool = recoveryMcpTool(server, blocked ? 'write_blocked' : 'write_status', { readOnly: false, blocked });
+    let attempts = 0;
+    const agent = harness({
+      mcpServers: [server],
+      mcpTools: [tool],
+      callMcpTool: async () => {
+        attempts += 1;
+        throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+      },
+      reply: (payload, count) => payload.tool_choice === 'none'
+        ? { content: '写操作未完成，已停止。' }
+        : { content: null, tool_calls: [recoveryMcpCall(tool, `write-status-${count}`, { query: 'status' })] },
+    });
+
+    const data = await agent.post([{ role: 'user', content: '请查询 GitHub 仓库当前状态，并说明结果。' }]);
+    assert.match(data.message, /任务尚未全部完成|任务未完成|尚未完成|已停止/);
+    assert.equal(attempts, blocked ? 0 : 1);
+    assert.equal(agent.mcpCalls.length, blocked ? 0 : 1);
+    assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'auto').length, 1);
+    assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'none').length, 1);
+    assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
+  }
+});
+
+test('MCP 首轮多个失败不会被误判为单工具成功', async () => {
+  const server = recoveryMcpServer();
+  const first = recoveryMcpTool(server, 'read_status');
+  const second = recoveryMcpTool(server, 'read_profile');
+  let attempts = 0;
+  const agent = harness({
+    mcpServers: [server],
+    mcpTools: [first, second],
+    callMcpTool: async () => {
+      attempts += 1;
+      throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+    },
+    reply: (payload) => payload.tool_choice === 'none'
+      ? { content: '两个工具都失败，任务尚未完成。' }
+      : { content: null, tool_calls: [
+        recoveryMcpCall(first, 'read-status', { query: 'status' }),
+        recoveryMcpCall(second, 'read-profile', { query: 'profile' }),
+      ] },
+  });
+
+  const data = await agent.post([{ role: 'user', content: '请查询 GitHub 仓库当前状态，并说明结果。' }]);
+  assert.match(data.message, /任务尚未全部完成|任务未完成|尚未完成/);
+  assert.equal(attempts, 2);
+  assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['read_status', 'read_profile']);
+  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'auto').length, 1);
+  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'none').length, 1);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
+});
 const filesystemReadTestServer = { id: 'filesystem-test', name: '本地文件', catalogId: 'filesystem', transport: 'stdio', enabled: true, allowWrite: false, lazy: false };
 const filesystemReadTestTools = ['read_text_file', 'list_directory'].map((name) => ({
   id: `mcp:filesystem-test:${name}`, name: `filesystem-test__${name}`, source: 'mcp',

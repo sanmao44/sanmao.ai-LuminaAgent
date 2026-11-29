@@ -40,6 +40,22 @@ test('shared Agent guidance distinguishes waiting for input from a paused run', 
   assert.notEqual(paused.kind, waiting.kind);
 });
 
+test('terminal Agent guidance names failure and cancellation without implying a manual stop', () => {
+  const failed = client.assistantRunGuidance({
+    runId: 'guidance-failed', state: 'failed', completedToolCalls: 1,
+    updatedAt: new Date().toISOString(), error: '模型返回无效结果。',
+  });
+  assert.equal(failed.label, '任务失败');
+  assert.equal(failed.detail, '模型返回无效结果。');
+
+  const cancelled = client.assistantRunGuidance({
+    runId: 'guidance-cancelled', state: 'cancelled', completedToolCalls: 1,
+    updatedAt: new Date().toISOString(),
+  });
+  assert.equal(cancelled.label, '任务已取消');
+  assert.equal(cancelled.detail, '这轮任务已取消。');
+});
+
 test('interrupted Agent guidance explains whether replay is safe', () => {
   const safe = client.assistantRunGuidance({
     runId: 'recovery-safe', state: 'interrupted', completedToolCalls: 1,
@@ -154,4 +170,44 @@ test('undo requires an explicit successful response body', async () => {
       /服务器未确认撤销结果.*请先检查文件/,
     );
   });
+});
+
+
+test('managed run polling exposes a transient connection warning and clears it after recovery', async () => {
+  const notices = [];
+  const statuses = [];
+  let calls = 0;
+  const running = {
+    runId: 'connection-run', state: 'running', completedToolCalls: 1,
+    updatedAt: '2026-11-30T00:00:00.000Z',
+  };
+  const failed = {
+    runId: 'connection-run', state: 'failed', completedToolCalls: 1,
+    updatedAt: '2026-11-30T00:00:03.000Z', error: '执行器失败。',
+  };
+  await withFetch(async () => {
+    calls += 1;
+    if (calls === 2) throw new Error('network down');
+    if (calls === 4) {
+      return new Response(JSON.stringify({ run: failed }), { headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ run: running }), { headers: { 'content-type': 'application/json' } });
+  }, async () => {
+    await assert.rejects(
+      client.waitForAssistantRun('connection-run', {
+        onRunStatus: (status) => statuses.push(status),
+        onRunConnectionIssue: (message) => notices.push(message),
+      }, 0),
+      (error) => {
+        assert.equal(error.name, 'AgentRunFailedError');
+        assert.equal(error.terminalState, 'failed');
+        return true;
+      },
+    );
+  });
+
+  assert.deepEqual(notices, ['暂时无法确认任务状态，正在重新连接…', '']);
+  assert.equal(statuses.some((status) => status.connectionIssue === '暂时无法确认任务状态，正在重新连接…'), true);
+  assert.equal(statuses.at(-1).state, 'failed');
+  assert.equal('connectionIssue' in statuses.at(-1), false);
 });

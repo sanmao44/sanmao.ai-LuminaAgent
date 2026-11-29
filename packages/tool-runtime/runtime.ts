@@ -18,6 +18,9 @@ export type ToolRuntimeFailure = {
   retryable: boolean;
   recovery: ToolFailureRecovery;
   evidence: ToolFailureEvidence[];
+  callId?: string;
+  toolName?: string;
+  readOnly?: boolean;
 };
 export type ToolRuntimeExecution = { results: ToolLoopMessage[]; deferred?: true; stalled?: true; failure?: ToolRuntimeFailure };
 export type ToolRuntimeBatchExecution = {
@@ -42,7 +45,7 @@ export type ToolRuntimeDependencies = {
 
 const ENVIRONMENT_ERROR_CODES = new Set([
   'ECONNABORTED', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH',
-  'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET',
+  'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET', 'MCP_TIMEOUT',
 ]);
 const ARGUMENT_ERROR_CODES = new Set(['INVALID_ARGUMENT', 'INVALID_TOOL_ARGUMENTS', 'VALIDATION_ERROR', 'SCHEMA_VALIDATION_FAILED']);
 
@@ -53,7 +56,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function observedFailure(value: unknown): { message: string; code?: string; status?: number; errorName?: string } {
   const record = isRecord(value) ? value : {};
   const nestedResponse = isRecord(record.response) ? record.response : undefined;
-  const code = typeof record.code === 'string' ? record.code.toUpperCase() : undefined;
+  const rawCode = record.code ?? record.errorCode ?? record.transportErrorCode;
+  const code = typeof rawCode === 'string' ? rawCode.toUpperCase() : undefined;
   const statusValue = record.status ?? record.statusCode ?? nestedResponse?.status;
   const status = typeof statusValue === 'number' && Number.isInteger(statusValue) ? statusValue : undefined;
   const message = value instanceof Error
@@ -93,13 +97,19 @@ export class ToolRuntime {
   }
 
   private attachFailure(call: ToolRuntimeCall, result: ToolRuntimeExecution, failure: ToolRuntimeFailure): ToolRuntimeExecution {
-    if (!result.results.length) return { ...result, results: [this.failureMessage(call, failure)], failure };
+    const identifiedFailure: ToolRuntimeFailure = {
+      ...failure,
+      callId: call.id,
+      toolName: call.function.name,
+      readOnly: failure.category === 'environment' && failure.retryable,
+    };
+    if (!result.results.length) return { ...result, results: [this.failureMessage(call, identifiedFailure)], failure: identifiedFailure };
     const results = result.results.map((message, index) => {
       if (index !== 0) return message;
       try {
         const parsed = JSON.parse(String(message.content || ''));
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          return { ...message, content: JSON.stringify({ ...parsed, failure }) };
+          return { ...message, content: JSON.stringify({ ...parsed, failure: identifiedFailure }) };
         }
       } catch {
         // Preserve non-JSON tool output and add the structured evidence as a
@@ -111,7 +121,7 @@ export class ToolRuntime {
     const hasStructuredFailure = results.some((message) => {
       try { return Boolean(JSON.parse(String(message.content || '')).failure); } catch { return false; }
     });
-    return { ...result, results: hasStructuredFailure ? results : [...results, this.failureMessage(call, failure)], failure };
+    return { ...result, results: hasStructuredFailure ? results : [...results, this.failureMessage(call, identifiedFailure)], failure: identifiedFailure };
   }
 
   private policyFailure(call: ToolRuntimeCall, policy: ToolPolicyDecision): ToolRuntimeFailure {

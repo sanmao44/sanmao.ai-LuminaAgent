@@ -14,6 +14,73 @@ export type CanvasAssistantRunIdentity = {
 
 export type CanvasAssistantRunReference = Pick<CanvasAssistantRunIdentity, "runId" | "scopeKey" | "pendingId">;
 
+export type CanvasAssistantGuidanceTarget = {
+  runId: string;
+  questionId: string;
+  scopeKey: string;
+  pendingId: string;
+};
+
+type CanvasAssistantGuidanceMessage = {
+  id: string;
+  role: string;
+  runContext?: unknown;
+  assistantRun?: { runId?: string; scopeKey?: string };
+  agentRunStatus?: AgentAssistantRunStatus;
+};
+
+/** A durable wait can be answered only by the canvas/run that owns it. */
+export function canvasInterruptedGuidanceTarget(
+  message: CanvasAssistantGuidanceMessage,
+  scopeKey: string,
+): CanvasAssistantGuidanceTarget | null {
+  const status = message.agentRunStatus;
+  const marker = message.assistantRun;
+  const questionId = status?.recoveryInputRequest?.questionId;
+  if (message.role !== "assistant"
+    || !message.runContext
+    || !marker?.runId
+    || marker.runId !== status?.runId
+    || marker.scopeKey !== scopeKey
+    || status?.state !== "interrupted"
+    || status.recovery !== "safe_to_continue"
+    || status.checkpoint?.phase !== "waiting"
+    || status.checkpoint.replay !== "safe"
+    || !questionId) return null;
+  return { runId: marker.runId, questionId, scopeKey, pendingId: message.id };
+}
+
+/** Select the newest durable clarification for the current canvas session. */
+export function latestCanvasInterruptedGuidance<TMessage extends CanvasAssistantGuidanceMessage>(
+  messages: readonly TMessage[],
+  scopeKey: string,
+): { message: TMessage; target: CanvasAssistantGuidanceTarget } | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    const target = canvasInterruptedGuidanceTarget(message, scopeKey);
+    if (target) return { message, target };
+  }
+  return null;
+}
+
+/** Submit the saved question's answer, then observe that same durable run. */
+export async function continueCanvasAssistantRunWithGuidance<TResult>(
+  target: CanvasAssistantGuidanceTarget,
+  text: string,
+  ports: {
+    signal: AbortSignal;
+    submit: (runId: string, questionId: string, text: string, signal: AbortSignal) => Promise<AgentAssistantRunStatus>;
+    onAccepted?: (status: AgentAssistantRunStatus) => void;
+    wait: (runId: string, signal: AbortSignal) => Promise<TResult>;
+  },
+): Promise<TResult> {
+  const answer = text.trim();
+  if (!answer) throw new Error("请先补充 Agent 需要的信息。");
+  const status = await ports.submit(target.runId, target.questionId, answer, ports.signal);
+  ports.onAccepted?.(status);
+  return ports.wait(target.runId, ports.signal);
+}
+
 export function isCurrentCanvasAssistantRun(
   active: CanvasAssistantRunReference | null,
   expected: CanvasAssistantRunReference,

@@ -1,10 +1,15 @@
 import { useEffect, useState } from "react";
 import type { AgentAssistantRunAction, AgentAssistantRunStatus } from "@/packages/contracts/agent";
-import { assistantRunStatusLabel, sendAssistantRunGuidance } from "@/lib/agent-client";
+import { assistantRunGuidance, assistantRunStatusLabel, sendAssistantRunGuidance } from "@/lib/agent-client";
 import styles from "./AgentRunPauseButton.module.css";
 
+type AgentRunPauseStatus = AgentAssistantRunStatus & {
+  /** Read-side warning; the durable run state remains in `state`. */
+  connectionIssue?: string;
+};
+
 export default function AgentRunPauseButton({ status, busy, onAction, showGuidanceInput = true }: {
-  status: AgentAssistantRunStatus;
+  status: AgentRunPauseStatus;
   busy?: boolean;
   onAction: (action: AgentAssistantRunAction) => void;
   /** Canvas renders its own composer, so it can opt out of this shared input. */
@@ -16,6 +21,13 @@ export default function AgentRunPauseButton({ status, busy, onAction, showGuidan
   const waiting = status.state === "waiting_for_input";
   const questionId = status.inputRequest?.questionId || "";
   const submitted = waiting && Boolean(questionId) && submittedQuestionId === questionId;
+  const connectionIssue = typeof status.connectionIssue === "string" ? status.connectionIssue.trim() : "";
+  const connectionNotice = connectionIssue ? (
+    <div className={styles.connection} role="status" aria-live="polite">
+      <span aria-hidden="true">!</span>
+      <span>{connectionIssue}</span>
+    </div>
+  ) : null;
 
   useEffect(() => {
     if (!waiting || submittedQuestionId !== questionId) {
@@ -24,12 +36,13 @@ export default function AgentRunPauseButton({ status, busy, onAction, showGuidan
     }
   }, [questionId, submittedQuestionId, waiting]);
 
-  if (status.state === "pausing" || status.state === "cancelling") return null;
+  if (status.state === "pausing" || status.state === "cancelling") return connectionNotice;
   if (waiting) {
     const prompt = status.inputRequest?.prompt || "请补充必要信息后继续。";
     const placeholder = status.inputRequest?.placeholder || "补充信息后继续";
     return (
       <div className={styles.waiting}>
+        {connectionNotice}
         {showGuidanceInput !== false ? (
           <form
             className={styles.guidance}
@@ -84,21 +97,39 @@ export default function AgentRunPauseButton({ status, busy, onAction, showGuidan
   }
   if (status.state === "interrupted") {
     const resumable = status.recovery === "safe_to_continue" && status.resumeCapability === "text_only";
-    return resumable ? (
-      <button
-        type="button"
-        className={styles.button}
-        disabled={busy}
-        title="从最近一个已确认完成的检查点继续；不会自动重放上一步"
-        onClick={() => onAction("resume_interrupted")}
-      >
-        从检查点继续
-      </button>
-    ) : null;
+    const guidance = assistantRunGuidance(status);
+    return (
+      <div className={styles.terminal} role="status" aria-live="polite">
+        {connectionNotice}
+        <strong>{guidance.label}</strong>
+        <span>{guidance.detail}</span>
+        {resumable ? (
+          <button
+            type="button"
+            className={styles.button}
+            disabled={busy}
+            title="从最近一个已确认完成的检查点继续；不会自动重放上一步"
+            onClick={() => onAction("resume_interrupted")}
+          >
+            从检查点继续
+          </button>
+        ) : null}
+      </div>
+    );
   }
-  if (status.state !== "running" && status.state !== "paused") return null;
+  if (["succeeded", "failed", "cancelled"].includes(status.state)) {
+    const guidance = assistantRunGuidance(status);
+    return (
+      <div className={styles.terminal} role="status" aria-live="polite">
+        {connectionNotice}
+        <strong>{guidance.label}</strong>
+        <span>{guidance.detail}</span>
+      </div>
+    );
+  }
+  if (status.state !== "running" && status.state !== "paused") return connectionNotice;
   const paused = status.state === "paused";
-  return (
+  const button = (
     <button
       type="button"
       className={styles.button}
@@ -109,4 +140,5 @@ export default function AgentRunPauseButton({ status, busy, onAction, showGuidan
       {paused ? "继续任务" : "暂停任务"}
     </button>
   );
+  return connectionNotice ? <div className={styles.controls}>{connectionNotice}{button}</div> : button;
 }

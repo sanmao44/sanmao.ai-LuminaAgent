@@ -1683,7 +1683,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         ? latestInstruction
         : modelContextMessages.slice(-4).map((message) => typeof message.content === 'string' ? message.content : '').join('\n').slice(0, 2000);
       const discoveryPriorityServerIds = resolveMcpPriorityIds(enabledMcpServers);
-      const discoveryServers = mcpServersForTurn(enabledMcpServers, discoveryText, discoveryPriorityServerIds);
+      const discoveryServers = mcpServersForTurn(enabledMcpServers, discoveryText, discoveryPriorityServerIds, { prefilterCatalogCandidates: true });
       if (discoveryServers.length) {
         reportProgress({ stage: 'tool', message: '正在匹配已接入的 MCP 能力…' });
         const discovery = await safeDiscoverMcpForRequest(discoverMcpForRequest, {
@@ -3206,11 +3206,15 @@ const auditMcpCall = (
                      && outcomeMeta.toolName !== 'edit_file'
                        ? { kind: 'blocked-write' as const, path: editPath }
                        : undefined;
+               const failure = outcome.failure && typeof outcome.failure === 'object' ? outcome.failure as { category?: unknown; code?: unknown } : undefined;
                toolOutcomes.push({
                  name: String(call.function.name),
                  key: toolOutcomeKey(String(call.function.name), call.function.arguments, outcome),
+                 callId: String(call.id || ''),
                  ok: outcome.ok,
                  error: outcome.error || (!outcome.ok ? outcome.content : undefined),
+                 ...(typeof failure?.category === 'string' ? { failureCategory: failure.category as ToolOutcome['failureCategory'] } : {}),
+                 ...(typeof failure?.code === 'string' ? { failureCode: failure.code } : {}),
                  ...(filesystemEditRecovery ? { filesystemEditRecovery } : {}),
                  ...(readKind && outcomeMeta ? { filesystemTextRead: { serverId: outcomeMeta.serverId, kind: readKind, path: readPath } } : {}),
                });
@@ -3510,7 +3514,9 @@ const auditMcpCall = (
       : undefined;
     /** 只有生成工具产出的文件才算这一轮已经收尾；浏览器下载出来的文件不该挡住后面的操作。 */
     const generatedDeliveryCount = generatedFiles.length - browserDownloadCount;
-    if (!followupText && !artifactFollowupText && !generated.length && !generatedDeliveryCount && !webSearchData && mcpToolCallCount > 0 && mcpFollowupTools.length) {
+    const failedMcpToolNames = new Set(mcpTools.map((tool) => String(tool.name || '')));
+    const hasInitialMcpFailure = initialExecution.failures.some((failure) => failure.toolName && failedMcpToolNames.has(failure.toolName));
+    if (!followupText && !artifactFollowupText && !generated.length && !generatedDeliveryCount && !webSearchData && (mcpToolCallCount > 0 || hasInitialMcpFailure) && mcpFollowupTools.length) {
       /** 这一步（补轮的一轮）之前的历史、模型回复与已执行结果：撞上确认时要用它们存档。 */
       let stepResults: ChatMessage[] = [];
       const mcpLoop = await runMcpCapabilityFollowup({
@@ -3521,13 +3527,21 @@ const auditMcpCall = (
         maxSteps: mcpFollowupMaxRounds,
         maxCalls: Math.max(1, mcpToolCallLimit - mcpToolCallCount),
         deadlineMs: extendedMcpRequest ? AGENT_BROWSER_EXECUTION_LIMITS.deadlineMs : undefined,
+        failureRecovery: !desktopAutomationRequest && !browserAutomationRequest && filesystemRecoveryTools.length === 0,
+        priorFailures: initialExecution.failures,
+        priorCallCount: executionCalls.length,
         now: activeNow,
         signal: requestController.signal,
-        callModel: async (messages) => {
+        callModel: async (messages, toolMode) => {
+          const callTools = toolMode?.disableTools
+            ? []
+            : toolMode?.toolNames
+              ? mcpFollowupTools.filter((tool) => toolMode.toolNames?.includes(String((tool as { function?: { name?: string } })?.function?.name || '')))
+              : mcpFollowupTools;
           const reply = await trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, {
             messages,
-            tools: mcpFollowupTools,
-            tool_choice: 'auto',
+            tools: callTools,
+            tool_choice: toolMode?.disableTools ? 'none' : 'auto',
           }, requestController.signal).catch((error) => {
             if (requestController.signal.aborted) throw requestController.signal.reason || error;
             if (desktopAutomationRequest) mcpFollowupFailure = error instanceof Error ? error.message : String(error);
@@ -3535,8 +3549,8 @@ const auditMcpCall = (
             return null;
           });
           const rawReply = reply?.choices?.[0]?.message || null;
-          const inlineCalls = rawReply && !(Array.isArray(rawReply.tool_calls) && rawReply.tool_calls.length)
-            ? parseInlineToolCalls(rawReply.content, mcpFollowupTools)
+          const inlineCalls = callTools.length && rawReply && !(Array.isArray(rawReply.tool_calls) && rawReply.tool_calls.length)
+            ? parseInlineToolCalls(rawReply.content, callTools)
             : [];
           return inlineCalls.length
             ? { ...rawReply, content: null, tool_calls: inlineCalls.slice(0, 1) }
@@ -3578,6 +3592,10 @@ const auditMcpCall = (
         allowedToolNames: mcpFollowupAllowedToolNames,
       });
       const { stepMessages, stepReply } = mcpLoop;
+      if (mcpLoop.recoveredFailureCallId && mcpLoop.recoveryCallId) {
+        const recoveredOutcome = toolOutcomes.find((outcome) => outcome.callId === mcpLoop.recoveryCallId);
+        if (recoveredOutcome?.ok) recoveredOutcome.recoveredFailureCallId = mcpLoop.recoveredFailureCallId;
+      }
       mcpFollowupText = mcpLoop.text;
       if (!desktopAutomationRequest && !browserAutomationRequest && mcpLoop.text.trim()) filesystemReadSettlement = 'answer';
       toolTrace.push(...mcpLoop.trace);
@@ -3586,7 +3604,7 @@ const auditMcpCall = (
         if (mcpTurnBudget <= 0) mcpStop = 'deadline';
         else if (mcpToolCallCount >= mcpToolCallLimit) mcpStop = 'max_calls';
       }
-      const mcpLoopHitResponseLimit = ['max_steps', 'max_calls', 'context_budget', 'deadline'].includes(mcpStop);
+      const mcpLoopHitResponseLimit = ['max_steps', 'max_calls', 'context_budget', 'deadline', 'tool_failure'].includes(mcpStop);
       if (!mcpFollowupText && !deferredCalls.length && !desktopAutomationRequest && !browserAutomationRequest && mcpFollowupFailure !== 'provider_error' && mcpLoopHitResponseLimit) {
         try {
           const summaryPrompt = mcpFollowupSummaryPrompt(mcpStop, mcpLoop.trace.length);
@@ -3611,7 +3629,7 @@ const auditMcpCall = (
       if (!mcpFollowupText && !deferredCalls.length && !desktopAutomationRequest && !browserAutomationRequest) {
         mcpFollowupText = mcpFollowupIncompleteMessage(mcpStop, mcpLoop.trace.length, usedMcpTools.length, mcpFollowupFailure === 'provider_error');
       }
-      if (!mcpLoop.text && !deferredCalls.length && !desktopAutomationRequest && !browserAutomationRequest && mcpFollowupText) {
+      if (!mcpLoop.text && !deferredCalls.length && !desktopAutomationRequest && !browserAutomationRequest && mcpFollowupText && !filesystemEditPreviewRecoveryText(toolOutcomes)) {
         const stopReason = mcpFollowupFailure === 'provider_error' ? '模型续轮请求失败' : mcpFollowupStopMessage(mcpStop, mcpLoop.trace.length);
         forcedLlmSettlementError = `任务未完成：${stopReason || '工具续轮未返回最终答案'}`;
         if (toolOutcomes.some((outcome) => outcome.filesystemTextRead && outcome.filesystemTextRead.kind !== 'content')) filesystemReadSettlement = 'stopped';

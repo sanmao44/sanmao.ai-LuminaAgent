@@ -104,8 +104,10 @@ export type ChatHistoryMessage = {
   needsInput?: boolean;
   /** Link to the active assistant run so this conversation can reconnect after a reload. */
   assistantRun?: { runId: string; retryVersionId?: string; previousVersionIndex?: number; pendingSince: number; task?: string; durationSeconds?: number; deliverable?: string; model?: string; imageModelId?: string };
-  /** Latest durable status retained when a managed run is interrupted. */
+  /** Latest durable status retained when a managed Agent run reaches a terminal or interrupted state. */
   agentRunStatus?: AgentAssistantRunStatus;
+  /** Explains that a run could not be reattached, rather than claiming the user stopped it. */
+  agentRunRecoveryIssue?: string;
   /** Transient per-task ASR preference retained so retry can repeat the same subtitle engine. */
   audioTranscriptionModelId?: string;
 };

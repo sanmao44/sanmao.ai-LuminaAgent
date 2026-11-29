@@ -83,7 +83,10 @@ export type AgentAssistantRunStatus = {
   recovery?: AgentAssistantRunRecovery;
   resumeCapability?: AgentAssistantRunResumeCapability;
   error?: string;
+  /** Current live clarification; absent after the run is interrupted. */
   inputRequest?: AgentAssistantRunInputRequest;
+  /** Safe-to-resume clarification retained after a service restart. */
+  recoveryInputRequest?: AgentAssistantRunInputRequest;
 };
 
 export type AgentAssistantRunReply = {

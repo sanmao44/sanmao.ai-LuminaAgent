@@ -188,14 +188,25 @@ export type AgentStreamEvent = AgentResponse & {
   text?: string;
 };
 
+/** Status delivered to UI surfaces, including a transient read-side connection warning.
+ * The warning never changes the durable run state and is cleared by the next
+ * successful status response.
+ */
+export type AgentAssistantRunStatusView = AgentAssistantRunStatus & {
+  connectionIssue?: string;
+};
+
 export type AgentRequestOptions = {
   signal?: AbortSignal;
   onEvent?: (event: AgentStreamEvent) => void;
-  onRunStatus?: (status: AgentAssistantRunStatus) => void;
+  onRunStatus?: (status: AgentAssistantRunStatusView) => void;
   onRunConnectionIssue?: (message: string) => void;
 };
 
-type AgentInterruptedRunError = Error & { agentRunStatus?: AgentAssistantRunStatus };
+type AgentInterruptedRunError = Error & {
+  agentRunStatus?: AgentAssistantRunStatus;
+  terminalState?: AgentAssistantRunStatus['state'];
+};
 
 function abortError(signal: AbortSignal) {
   return signal.reason instanceof Error
@@ -453,17 +464,23 @@ export function assistantRunGuidance(status: AgentAssistantRunStatus): AgentAssi
     label: "任务已暂停",
     detail: "当前步骤已经安全停下，可以继续任务。",
   };
-  if (status.state === "waiting_for_input") {
-    const prompt = typeof status.inputRequest?.prompt === "string" && status.inputRequest.prompt.trim()
-      ? status.inputRequest.prompt.trim()
+  const interruptedInputRequest = status.state === "interrupted" ? status.recoveryInputRequest : undefined;
+  const inputRequest = interruptedInputRequest || status.inputRequest;
+  const interruptedWhileWaiting = status.state === "interrupted"
+    && status.recovery === "safe_to_continue"
+    && status.checkpoint?.phase === "waiting"
+    && Boolean(interruptedInputRequest);
+  if (status.state === "waiting_for_input" || interruptedWhileWaiting) {
+    const prompt = typeof inputRequest?.prompt === "string" && inputRequest.prompt.trim()
+      ? inputRequest.prompt.trim()
       : "请补充必要信息后继续。";
     return {
       kind: "waiting_for_input",
-      label: "需要你的补充",
+      label: interruptedWhileWaiting ? "任务已中断，等待补充" : "需要你的补充",
       detail: prompt,
       inputPrompt: prompt,
-      ...(typeof status.inputRequest?.placeholder === "string" && status.inputRequest.placeholder.trim()
-        ? { inputPlaceholder: status.inputRequest.placeholder.trim() }
+      ...(typeof inputRequest?.placeholder === "string" && inputRequest.placeholder.trim()
+        ? { inputPlaceholder: inputRequest.placeholder.trim() }
         : {}),
     };
   }
@@ -479,14 +496,24 @@ export function assistantRunGuidance(status: AgentAssistantRunStatus): AgentAssi
   };
   if (["succeeded", "failed", "cancelled", "interrupted"].includes(status.state)) return {
     kind: "terminal",
-    label: status.state === "succeeded" ? "任务已完成" : status.state === "interrupted" ? "任务已中断" : "任务已停止",
-    detail: status.state !== "interrupted"
+    label: status.state === "succeeded"
+      ? "任务已完成"
+      : status.state === "failed"
+        ? "任务失败"
+        : status.state === "cancelled"
+          ? "任务已取消"
+          : "任务已中断",
+    detail: status.state === "succeeded"
       ? status.error || "这轮任务已经结束。"
-      : status.recovery === "safe_to_continue"
-        ? "上一个工具步骤已确认完成；不会自动重放，可显式从检查点继续。"
-        : status.recovery === "needs_review"
-          ? "任务停在可能产生外部副作用的工具步骤；请先检查已有产物，再决定是否重试。"
-          : status.error || "任务缺少可重建的执行上下文，请检查已有产物后再决定是否重新提交。",
+      : status.state === "failed"
+        ? status.error || "这轮任务执行失败，未生成可交付结果。"
+        : status.state === "cancelled"
+          ? status.error || "这轮任务已取消。"
+          : status.recovery === "safe_to_continue"
+            ? "上一个工具步骤已确认完成；不会自动重放，可显式从检查点继续。"
+            : status.recovery === "needs_review"
+              ? "任务停在可能产生外部副作用的工具步骤；请先检查已有产物，再决定是否重试。"
+              : status.error || "任务缺少可重建的执行上下文，请检查已有产物后再决定是否重新提交。",
   };
   return {
     kind: "working",
@@ -573,6 +600,7 @@ function waitForAssistantPoll(delayMs: number, signal?: AbortSignal) {
 export async function waitForAssistantRun(runId: string, options: AgentRequestOptions = {}, intervalMs = 900): Promise<AgentResponse> {
   let misses = 0;
   let disconnected = false;
+  let lastStatus: AgentAssistantRunStatus | undefined;
   while (true) {
     if (options.signal?.aborted) throw abortError(options.signal);
     let reply: AgentAssistantRunReply;
@@ -584,12 +612,23 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
     } catch (error) {
       if (options.signal?.aborted) throw abortError(options.signal);
       const status = (error as { status?: number } | null)?.status;
-      if (status === 404 && ++misses >= 4) throw new Error("找不到原助手任务。请检查已有产物或外部操作结果后再决定是否重试。");
-      if (!disconnected) options.onRunConnectionIssue?.("暂时无法读取任务状态，正在重新连接…");
+      if (status === 404 && ++misses >= 4) {
+        const lookupError = new Error("找不到原助手任务。请检查已有产物或外部操作结果后再决定是否重试。") as AgentInterruptedRunError;
+        lookupError.name = "AgentRunLookupError";
+        throw lookupError;
+      }
+      if (!disconnected) {
+        const connectionIssue = "暂时无法确认任务状态，正在重新连接…";
+        options.onRunConnectionIssue?.(connectionIssue);
+        if (lastStatus) options.onRunStatus?.({ ...lastStatus, connectionIssue });
+      }
       disconnected = true;
       await waitForAssistantPoll(intervalMs * 2, options.signal);
       continue;
     }
+    lastStatus = reply.run;
+    // Sending the durable status again intentionally clears any transient
+    // connection warning in the UI after the first successful read.
     options.onRunStatus?.(reply.run);
     if (reply.run.state === "succeeded") {
       if (!reply.result) throw new Error("助手任务已结束，但未能读取交付结果。");
@@ -597,7 +636,9 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
     }
     if (reply.run.state === "cancelled") throw new DOMException("已停止这一轮回答。", "AbortError");
     if (reply.run.state === "failed" || reply.run.state === "interrupted") {
-      const error = new Error(reply.run.error || String(reply.result?.error || reply.result?.message || "助手任务未完成。")) as AgentInterruptedRunError;
+      const error = new Error(reply.run.error || String(reply.result?.error || "助手任务未完成。")) as AgentInterruptedRunError;
+      error.name = reply.run.state === "interrupted" ? "AgentInterruptedError" : "AgentRunFailedError";
+      error.terminalState = reply.run.state;
       if (reply.run.state === "interrupted") error.agentRunStatus = reply.run;
       throw error;
     }

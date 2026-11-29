@@ -370,6 +370,66 @@ test('a non-live process marks active runs interrupted and removes pending quest
   assert.equal('inputRequest' in interrupted.run, false);
 });
 
+test('a waiting text-only run accepts its answer after a process restart without replaying a tool', async () => {
+  const runId = 'assistant-interrupted-guidance-resume-15';
+  let invocations = 0;
+  let resumedInput;
+
+  await startAgentAssistantRun(
+    { body: { messages: [{ role: 'user', content: '帮我检查项目，但还没说目录。' }] }, signal: new AbortController().signal },
+    runId,
+    owner,
+    async (input) => {
+      invocations += 1;
+      if (invocations === 1) return { kind: 'json', body: { needsInput: true, message: '请补充要检查的目录。' } };
+      resumedInput = input.body;
+      return { kind: 'json', body: { ok: true, message: '已检查目录。' } };
+    },
+  );
+
+  const waiting = await waitForRun(runId, 'waiting_for_input');
+  const questionId = waiting.run.inputRequest.questionId;
+  const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  const interrupted = await isolatedRuns.readAgentAssistantRun(owner, runId);
+  assert.equal(interrupted.run.state, 'interrupted');
+  assert.equal(interrupted.run.recovery, 'safe_to_continue');
+  assert.equal(interrupted.run.resumeCapability, 'text_only');
+  assert.equal(interrupted.run.checkpoint?.phase, 'waiting');
+  assert.equal(interrupted.run.checkpoint?.outcome, 'deferred');
+  assert.equal(interrupted.run.checkpoint?.replay, 'safe');
+  assert.equal('inputRequest' in interrupted.run, false);
+
+  const accepted = await isolatedRuns.submitAgentAssistantRunGuidance(
+    owner,
+    runId,
+    questionId,
+    '目录是 C:/projects/sanmao',
+    async (input, execution) => {
+      invocations += 1;
+      resumedInput = input.body;
+      return { kind: 'json', body: { ok: true, message: '已检查目录。' } };
+    },
+  );
+  assert.equal(accepted.ok, true, JSON.stringify(accepted));
+  assert.equal(accepted.reply.run.state, 'running');
+
+  const deadline = Date.now() + 3_000;
+  let completed = await isolatedRuns.readAgentAssistantRun(owner, runId);
+  while (completed?.run?.state !== 'succeeded' && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    completed = await isolatedRuns.readAgentAssistantRun(owner, runId);
+  }
+  assert.equal(completed?.run?.state, 'succeeded', JSON.stringify(completed));
+  assert.equal(invocations, 2);
+  assert.deepEqual(resumedInput.messages.slice(-2), [
+    { role: 'assistant', content: '请补充要检查的目录。' },
+    { role: 'user', content: '目录是 C:/projects/sanmao' },
+  ]);
+  assert.equal(resumedInput.agentRecovery.resumed, true);
+  assert.equal(resumedInput.agentRecovery.checkpoint.phase, 'waiting');
+  assert.match(resumedInput.agentRecovery.instruction, /最后一条用户消息/);
+});
+
 test('a text-only interrupted run can be explicitly resumed once from its redacted snapshot', async () => {
   const checkpointed = deferred();
   const holdOriginal = deferred();

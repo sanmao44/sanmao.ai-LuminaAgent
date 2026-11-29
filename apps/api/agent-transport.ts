@@ -65,6 +65,7 @@ export async function handleAgentAssistantRunGuidanceRequest(request: Request, r
     runId,
     typeof body.questionId === 'string' ? body.questionId : '',
     text,
+    (runInput, execution) => runAgent({ ...runInput, signal: execution.signal, execution }),
   );
   if (!outcome.ok) return Response.json({ error: outcome.error }, { status: outcome.status, headers: { 'Cache-Control': 'no-store' } });
   return Response.json(outcome.reply, { status: 202, headers: { 'Cache-Control': 'no-store' } });

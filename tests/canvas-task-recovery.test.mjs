@@ -418,6 +418,29 @@ test('node task identities include alternate persisted ids and active tracking e
   assert.equal(canvasNodeCanStopTask(node, 'request-task'), false);
 });
 
+test('ending observation marks a matching running local-edit mask as unconfirmed', () => {
+  const source = createMedia('image', '/source.png', 'source', { x: 0, y: 0 });
+  source.id = 'source';
+  source.data.mask = { url: '/mask.png', status: 'running', taskId: 'task-a' };
+  const pending = fixture().nodes[0];
+  const document = normalizeDocument({ nodes: [source, pending], edges: [], groups: [] });
+
+  const stopped = markCanvasTaskObservationEnded(document, {
+    nodeIds: ['pending'], taskId: 'task-a', statusLabel: '已停止画布等待；远端状态仍待确认', tracking: 'stopped',
+  });
+
+  assert.equal(stopped.nodes.find((node) => node.id === 'pending').data.taskTracking, 'stopped');
+  assert.equal(stopped.nodes.find((node) => node.id === 'source').data.mask.status, 'unconfirmed');
+  assert.equal(stopped.nodes.find((node) => node.id === 'source').data.mask.error, '已停止画布等待；远端状态仍待确认');
+
+  const recovered = recoverCanvasTask(document, {
+    nodeId: 'pending', taskId: 'task-a', status: 'stalled', urls: [],
+    error: '超时，结果状态待确认', imageParams: params,
+  });
+  assert.equal(recovered.nodes.find((node) => node.id === 'source').data.mask.status, 'unconfirmed');
+  assert.equal(recovered.nodes.find((node) => node.id === 'source').data.mask.error, '超时，结果状态待确认');
+});
+
 test('variant task ids survive refresh enumeration and stop only the matching active variant', () => {
   const generator = load('./canvas/model').createGenerator('image', { x: 40, y: 60 });
   generator.id = 'variant-generator';

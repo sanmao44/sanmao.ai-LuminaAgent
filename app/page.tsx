@@ -175,6 +175,7 @@ import { buildChatFilePreviewContent, chatFilePreviewKindLabel, chatFileTypeLabe
 import { buildGalleryItems } from '@/lib/creation/gallery-items';
 import { storeImages } from '@/lib/image-storage-client';
 import { applyMessageVersion, messageVersionIndex, messageVersionsFor, normalizeAssistantImageSources, normalizeChatSession } from '@/lib/conversation/session-normalization';
+import { managedAssistantRunOutcome, settleManagedAssistantRunMessage } from '@/lib/conversation/assistant-run-lifecycle';
 import { prepareAgentReferences } from '@/lib/agent/reference-preparation';
 import { historyArtifactFiles } from '@/lib/agent/artifact-references';
 import { chatFileToCreativeReference, createCreativeReferenceFromFile, readAgentChatFile } from '@/lib/agent/attachment-client';
@@ -6776,7 +6777,7 @@ export default function Page() {
     }
     function attachManagedAssistantRun(sessionId, sessionMessages) {
         if (agentRequestsRef.current.has(sessionId)) return;
-        const pendingMessage = sessionMessages.find((message) => message.role === 'assistant' && message.assistantRun?.runId);
+        const pendingMessage = sessionMessages.find((message) => message.role === 'assistant' && message.assistantRun?.runId && message.agentRunStatus?.state !== 'interrupted' && !['failed', 'cancelled', 'succeeded'].includes(message.agentRunStatus?.state));
         const marker = pendingMessage?.assistantRun;
         if (!pendingMessage || !marker?.runId) return;
         const requestId = uid('agent-request');
@@ -6799,17 +6800,28 @@ export default function Page() {
                 await reconcileManagedAssistantResult(sessionId, request, result);
             } catch (error) {
                 if (!isCurrentAgentRequest(sessionId, requestId)) return;
-                const message = error instanceof Error ? error.message : '';
-                const cancelled = request.stopped || request.controller.signal.aborted || error?.name === 'AbortError';
-                request.interruptionMessage = cancelled ? undefined : message || '刷新后未能恢复原助手任务。请检查已有产物后再决定是否重试。';
-                request.stopped = true;
-                await finalizeStoppedAgentRequest(sessionId, request);
+                const outcome = managedAssistantRunOutcome(error, {
+                    userRequestedStop: request.stopped,
+                    signalAborted: request.controller.signal.aborted,
+                    status: request.runStatus,
+                    partialText: request.partialText
+                });
+                const current = pendingChatMessagesRef.current.get(sessionId) || sessionMessages;
+                const settled = current.map((message) => message.id === request.pendingId
+                    ? settleManagedAssistantRunMessage(message, outcome)
+                    : message);
+                pendingChatMessagesRef.current.set(sessionId, settled);
+                if (activeChatIdRef.current === sessionId) setMessages(settled);
+                await persistAgentSession(sessionId, settled).catch(() => undefined);
+                if (outcome.kind === 'failed' || outcome.kind === 'unknown') {
+                    notify(outcome.reason || '刷新后无法确认原助手任务状态。');
+                }
             } finally {
                 if (isCurrentAgentRequest(sessionId, requestId)) {
                     agentRequestsRef.current.delete(sessionId);
                     setChatBusy(sessionId, false);
                 }
-                if (activeChatIdRef.current === sessionId) setActiveAssistantRunStatus(null);
+                if (activeChatIdRef.current === sessionId) setActiveAssistantRunStatus(request.runStatus?.state === 'interrupted' ? request.runStatus : null);
             }
         })();
     }
@@ -6890,9 +6902,80 @@ export default function Page() {
         setChatBusy(sessionId, false);
         await persistAgentSession(sessionId, stoppedMessages).catch(()=>undefined);
     }
+    async function resumeInterruptedManagedAssistantRun(sessionId, message, status) {
+        if (agentRequestsRef.current.has(sessionId) || status?.state !== 'interrupted' || !message.assistantRun?.runId) return;
+        const requestId = uid('agent-request');
+        const request = {
+            requestId,
+            runId: message.assistantRun.runId,
+            controller: new AbortController(),
+            pendingId: message.id,
+            retryVersionId: message.assistantRun.retryVersionId,
+            kind: message.assistantRun.retryVersionId ? 'retry' : 'send',
+            partialText: '',
+            stopped: false,
+            managed: true,
+            submitted: true,
+            accepted: true,
+            runStatus: status
+        };
+        agentRequestsRef.current.set(sessionId, request);
+        const current = pendingChatMessagesRef.current.get(sessionId) || messages;
+        const working = current.map((item) => {
+            if (item.id !== message.id) return item;
+            const { agentRunStatus: _agentRunStatus, agentRunRecoveryIssue: _agentRunRecoveryIssue, ...rest } = item;
+            return { ...rest, pending: true, interrupted: undefined, activity: { stage: 'answering', message: '正在从检查点继续…' } };
+        });
+        pendingChatMessagesRef.current.set(sessionId, working);
+        if (activeChatIdRef.current === sessionId) setMessages(working);
+        setChatBusy(sessionId, true);
+        setActiveAssistantRunStatus(status);
+        try {
+            await persistAgentSession(sessionId, working);
+            const resumed = await controlAssistantRun(request.runId, 'resume_interrupted', request.controller.signal);
+            updateAssistantRunStatus(sessionId, request, resumed);
+            const result = await waitForAssistantRun(request.runId, {
+                signal: request.controller.signal,
+                onRunStatus: (nextStatus) => updateAssistantRunStatus(sessionId, request, nextStatus),
+                onRunConnectionIssue: (detail) => { request.connectionIssue = detail; }
+            });
+            if (isCurrentAgentRequest(sessionId, requestId)) await reconcileManagedAssistantResult(sessionId, request, result);
+        } catch (error) {
+            if (!isCurrentAgentRequest(sessionId, requestId)) return;
+            const outcome = managedAssistantRunOutcome(error, {
+                userRequestedStop: request.stopped,
+                signalAborted: request.controller.signal.aborted,
+                status: request.runStatus,
+                partialText: request.partialText
+            });
+            const latest = pendingChatMessagesRef.current.get(sessionId) || working;
+            const settled = latest.map((item) => item.id === request.pendingId ? settleManagedAssistantRunMessage(item, outcome) : item);
+            pendingChatMessagesRef.current.set(sessionId, settled);
+            if (activeChatIdRef.current === sessionId) setMessages(settled);
+            await persistAgentSession(sessionId, settled).catch(() => undefined);
+            notify(error instanceof Error ? error.message : '无法从检查点继续助手任务');
+        } finally {
+            if (isCurrentAgentRequest(sessionId, requestId)) {
+                agentRequestsRef.current.delete(sessionId);
+                setChatBusy(sessionId, false);
+            }
+            if (activeChatIdRef.current === sessionId) setActiveAssistantRunStatus(request.runStatus?.state === 'interrupted' ? request.runStatus : null);
+        }
+    }
     async function controlActiveAssistantRun(action) {
         const sessionId = activeChatIdRef.current;
         const request = sessionId ? agentRequestsRef.current.get(sessionId) : null;
+        if (action === 'resume_interrupted') {
+            if (request) return;
+            if (!sessionId || activeAssistantRunStatus?.state !== 'interrupted') return;
+            const current = pendingChatMessagesRef.current.get(sessionId) || messages;
+            const interruptedMessage = [...current].reverse().find((message) => message.role === 'assistant'
+                && message.assistantRun?.runId === activeAssistantRunStatus.runId
+                && message.agentRunStatus?.state === 'interrupted');
+            if (!interruptedMessage) return notify('找不到可恢复的助手任务记录。');
+            await resumeInterruptedManagedAssistantRun(sessionId, interruptedMessage, activeAssistantRunStatus);
+            return;
+        }
         if (!request?.runId || !request.managed) return;
         try {
             const status = await controlAssistantRun(request.runId, action, request.controller.signal);
@@ -6989,7 +7072,8 @@ export default function Page() {
         agentPersonaRef.current = session.persona || '';
         setActiveChatId(session.id);
         setMessages(pendingChatMessagesRef.current.get(session.id) || normalized.messages);
-        setActiveAssistantRunStatus(agentRequestsRef.current.get(session.id)?.runStatus || null);
+        const recoveredInterruptedRun = [...normalized.messages].reverse().find((message) => message.role === 'assistant' && message.agentRunStatus?.state === 'interrupted')?.agentRunStatus || null;
+        setActiveAssistantRunStatus(agentRequestsRef.current.get(session.id)?.runStatus || recoveredInterruptedRun);
         if (!agentRequestsRef.current.has(session.id)) attachManagedAssistantRun(session.id, normalized.messages);
         setAgentRefs([]);
         setAgentFiles([]);
@@ -9186,7 +9270,7 @@ export default function Page() {
                                                                          }),
                                                                          message.role === 'assistant' && message.interrupted && /*#__PURE__*/ _jsx("small", {
                                                                              className: "message-interrupted-badge",
-                                                                             children: "已停止"
+                                                                             children: message.agentRunRecoveryIssue ? '状态待核实' : message.agentRunStatus?.state === 'interrupted' ? '任务中断' : message.agentRunStatus?.state === 'cancelled' ? '任务已取消' : '已停止'
                                                                          }),
                                                                          message.role === 'assistant' && !message.pending && (message.webSearch || message.webSearchDecision) && /*#__PURE__*/ _jsxs("small", {
                                                                              className: "message-web-badge",
@@ -9720,6 +9804,7 @@ export default function Page() {
                                                         }),
                                                         activeAssistantRunStatus && /*#__PURE__*/ _jsx(AgentRunPauseButton, {
                                                                     status: activeAssistantRunStatus,
+                                                                    busy: activeAgentBusy,
                                                                     onAction: (action) => void controlActiveAssistantRun(action)
                                                         }),
                                                         /*#__PURE__*/ _jsx(AgentSendButton, {
