@@ -8,6 +8,8 @@ import ModelPicker from "@/components/ModelPicker";
 import { isCanvasAgentDockCompositionEvent, shouldSubmitCanvasAgentDockEnter } from "@/components/canvas/agent-dock-keyboard";
 import SkillManager from "@/components/SkillManager";
 import SkillIcon from "@/components/SkillIcon";
+import PluginMarketManager from "@/components/PluginMarketManager";
+import PluginIcon from "@/components/PluginIcon";
 import AgentSkillMenu from "@/components/AgentSkillMenu";
 import ReferenceMentionEditor from "@/components/ReferenceMentionEditor";
 import AgentMarkdown from "@/components/AgentMarkdown";
@@ -2061,6 +2063,7 @@ export default function CanvasAgentDock({
         </div>
         <div className="canvas-agent-dock-head-actions">
           <SkillManager disabled={busy} icon={<SkillIcon size={14} />} />
+          <PluginMarketManager disabled={busy} icon={<PluginIcon size={14} />} />
           <button
             type="button"
             className={helpOpen ? "is-active" : ""}

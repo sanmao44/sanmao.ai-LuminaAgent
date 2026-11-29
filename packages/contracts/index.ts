@@ -5,6 +5,7 @@ export * from './observability';
 export * from './chat';
 export * from './canvas';
 export * from './mcp';
+export * from './plugin';
 export * from './tool';
 export * from './skill';
 export * from './artifact';

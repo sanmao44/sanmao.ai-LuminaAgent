@@ -5,12 +5,21 @@ import ts from "typescript";
 
 const sourceUrl = new URL("../lib/canvas/minimap-layout.ts", import.meta.url);
 const source = await readFile(sourceUrl, "utf8");
+const viewportUrl = new URL("../lib/canvas/viewport.ts", import.meta.url);
+const viewportSource = await readFile(viewportUrl, "utf8");
+const viewportCompiled = ts.transpileModule(viewportSource, {
+  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  fileName: viewportUrl.pathname,
+}).outputText;
 const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
   fileName: sourceUrl.pathname,
-}).outputText;
+}).outputText.replace(
+  /^\s*import\s+\{\s*CANVAS_MIN_FIT_ZOOM\s*\}\s+from\s+["\']\.\/viewport["\'];?\s*$/m,
+  "",
+);
 const layout = await import(
-  `data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`,
+  `data:text/javascript;base64,${Buffer.from(`${viewportCompiled}\n${compiled}`).toString("base64")}`,
 );
 
 test("minimap keeps world rectangles and viewport mapping in one coordinate space", () => {
@@ -26,6 +35,16 @@ test("minimap keeps world rectangles and viewport mapping in one coordinate spac
   assert.deepEqual(
     layout.canvasMinimapPointFromClient({ x: 80, y: 50 }, { left: 0, top: 0, width: 160, height: 100 }, bounds, map),
     { x: 200, y: 100 },
+  );
+});
+
+test("minimap tracks a fit-all viewport below the normal zoom floor", () => {
+  assert.deepEqual(
+    layout.canvasMinimapVisibleWorld(
+      { x: -20, y: -10, zoom: 0.05 },
+      { width: 100, height: 80 },
+    ),
+    { x: 400, y: 200, w: 2000, h: 1600 },
   );
 });
 

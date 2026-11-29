@@ -422,6 +422,8 @@ import {
   updateCanvasMaskState,
 } from "@/lib/canvas/mask";
 import {
+  CANVAS_MIN_FIT_ZOOM,
+  CANVAS_MIN_INTERACTIVE_ZOOM,
   canvasClientToStagePoint,
   canvasFitCamera,
   canvasStageToWorldPoint,
@@ -3994,7 +3996,7 @@ export default function SuperCanvas() {
   }, []);
 
   const zoomAt = useCallback(
-    (clientX: number, clientY: number, factor: number) => {
+    (clientX: number, clientY: number, factor: number, maxZoom = 3) => {
       const point = stagePoint(clientX, clientY);
       // Disable the related-edge flow animation for the whole zoom gesture
       // (debounced) rather than toggling it every frame, which would flicker.
@@ -4010,7 +4012,16 @@ export default function SuperCanvas() {
       // next frame) instead of a stale render closure, then commit once per
       // animation frame.
       const currentCamera = pendingZoomCameraRef.current || canvasCoreRef.current.document().camera;
-      pendingZoomCameraRef.current = canvasZoomCameraAtPoint(point, currentCamera, factor);
+      const minZoom = currentCamera.zoom < CANVAS_MIN_INTERACTIVE_ZOOM
+        ? CANVAS_MIN_FIT_ZOOM
+        : CANVAS_MIN_INTERACTIVE_ZOOM;
+      pendingZoomCameraRef.current = canvasZoomCameraAtPoint(
+        point,
+        currentCamera,
+        factor,
+        minZoom,
+        maxZoom,
+      );
       if (zoomFrameRef.current !== null) return;
       zoomFrameRef.current = window.requestAnimationFrame(() => {
         zoomFrameRef.current = null;

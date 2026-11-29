@@ -13,7 +13,7 @@ async function loadCanvasPatch() {
     const url = new URL(relative, import.meta.url);
     return { url, source: await readFile(url, 'utf8') };
   };
-  const [model, settings, mask, layers, videoEditor, videoClip, localEdit, patch, cangyuanImage, cangyuanProvider] = await Promise.all([
+  const [model, settings, mask, layers, videoEditor, videoClip, localEdit, patch, cangyuanImage, cangyuanProvider, viewport] = await Promise.all([
     read('../lib/canvas/model.ts'),
     read('../lib/creation/settings.ts'),
     read('../lib/canvas/mask.ts'),
@@ -24,6 +24,7 @@ async function loadCanvasPatch() {
     read('../lib/canvas/patch.ts'),
     read('../lib/cangyuan-image-capabilities.ts'),
     read('../lib/cangyuan-provider.ts'),
+    read('../lib/canvas/viewport.ts'),
   ]);
 
   const localEditRuntime = compile(localEdit.source, localEdit.url.pathname).replace(/\bexport\s+/g, '');
@@ -44,17 +45,19 @@ async function loadCanvasPatch() {
   const layersCompiled = compile(layers.source, layers.url.pathname);
   const videoEditorCompiled = compile(videoEditor.source, videoEditor.url.pathname);
   const videoClipCompiled = compile(videoClip.source, videoClip.url.pathname);
+  const viewportCompiled = compile(viewport.source, viewport.url.pathname);
   const modelCompiled = compile(model.source, model.url.pathname)
+    .replace(/^\s*import\s+\{\s*CANVAS_MIN_FIT_ZOOM\s*\}\s+from\s+["']\.\/viewport["'];?\s*$/m, '')
     .replace(/^\s*import\s+\{\s*normalizeCreationSettings\s*\}\s+from\s+["']\.\.\/creation\/settings["'];?\s*$/m, '')
     .replace(/^\s*import\s+\{\s*normalizeCanvasMaskState\s*\}\s+from\s+["']\.\/mask["'];?\s*$/m, '')
     .replace(/^\s*import\s+\{[\s\S]*?\}\s+from\s+["']\.\/layers["'];?\s*$/m, '')
     .replace(/^\s*import\s+\{[\s\S]*?\}\s+from\s+["']\.\/video-editor["'];?\s*$/m, '')
     .replace(/^\s*import\s+\{[\s\S]*?\}\s+from\s+["']\.\/video-clip["'];?\s*$/m, '');
 
-  const modelModule = await import(`data:text/javascript;base64,${Buffer.from(`${cangyuanImageRuntime}\n${cangyuanProviderRuntime}\n${localEditRuntime}\n${settingsCompiled}\n${maskCompiled}\n${layersCompiled}\n${videoEditorCompiled}\n${videoClipCompiled}\n${modelCompiled}`).toString('base64')}`);
+  const modelModule = await import(`data:text/javascript;base64,${Buffer.from(`${cangyuanImageRuntime}\n${cangyuanProviderRuntime}\n${localEditRuntime}\n${settingsCompiled}\n${maskCompiled}\n${layersCompiled}\n${videoEditorCompiled}\n${videoClipCompiled}\n${viewportCompiled}\n${modelCompiled}`).toString('base64')}`);
   const patchCompiled = compile(patch.source, patch.url.pathname)
     .replace(/^\s*import\s+\{[\s\S]*?\}\s+from\s+["']\.\/model["'];?\s*$/m, '');
-  const patchModule = await import(`data:text/javascript;base64,${Buffer.from(`${cangyuanImageRuntime}\n${cangyuanProviderRuntime}\n${localEditRuntime}\n${settingsCompiled}\n${maskCompiled}\n${layersCompiled}\n${videoEditorCompiled}\n${videoClipCompiled}\n${modelCompiled}\n${patchCompiled}`).toString('base64')}`);
+  const patchModule = await import(`data:text/javascript;base64,${Buffer.from(`${cangyuanImageRuntime}\n${cangyuanProviderRuntime}\n${localEditRuntime}\n${settingsCompiled}\n${maskCompiled}\n${layersCompiled}\n${videoEditorCompiled}\n${videoClipCompiled}\n${viewportCompiled}\n${modelCompiled}\n${patchCompiled}`).toString('base64')}`);
   return { model: modelModule, patch: patchModule };
 }
 

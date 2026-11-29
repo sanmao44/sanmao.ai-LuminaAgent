@@ -322,6 +322,106 @@ test('prioritizes video_id and queries Agnes at /agnesapi with model_name only f
   assert.equal(v20Url, 'https://apihub.agnes-ai.com/agnesapi?video_id=video-v20');
 });
 
+test('extracts Agnes task identifiers from nested provider success envelopes', async () => {
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    if (calls.length === 1) return new Response(JSON.stringify({
+      data: { result: { task: { task_id: 'task-nested', video_id: 'video-nested', status: 'queued' } } },
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+    return new Response(JSON.stringify({ data: { result: { status: 'completed', video_url: 'https://cdn.example/nested.mp4' } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const created = await video.submitRemoteVideo(agnesProvider(), 'agnes-video-2.5-flash', {
+    prompt: 'nested response', seconds: 5, videoMode: 'text',
+  }, 'idem-nested');
+  assert.equal(created.videoId, 'video-nested');
+  assert.equal(created.providerTaskId, 'video-nested');
+
+  const completed = await video.pollRemoteVideo(agnesProvider(), created.providerTaskId, undefined, 'agnes-video-2.5-flash');
+  assert.equal(completed.status, 'done');
+  assert.deepEqual(completed.videos, [{ url: 'https://cdn.example/nested.mp4' }]);
+  assert.equal(new URL(calls[1]).searchParams.get('video_id'), 'video-nested');
+});
+
+test('uses a nested video object id without mistaking model metadata for the task handle', async () => {
+  let requestedUrl = '';
+  globalThis.fetch = async (url) => {
+    requestedUrl = String(url);
+    return new Response(JSON.stringify({ data: { result: { model: { id: 'model-not-task' }, video: { id: 'video-object-id', status: 'processing' } } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const created = await video.submitRemoteVideo(agnesProvider(), 'agnes-video-2.5-flash', {
+    prompt: 'wrapped video', seconds: 5, videoMode: 'text',
+  }, 'idem-video-object');
+  assert.equal(created.videoId, 'video-object-id');
+  assert.equal(created.providerTaskId, 'video-object-id');
+  assert.match(requestedUrl, /\/v1\/videos$/);
+});
+
+test('extracts an Agnes task id from a nested submission object when video_id is omitted', async () => {
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    payload: { submission: { id: 'task-submission-id', status: 'queued' } },
+  }), { status: 202, headers: { 'content-type': 'application/json' } });
+  const created = await video.submitRemoteVideo(agnesProvider(), 'agnes-video-2.5-flash', {
+    prompt: 'submission envelope', seconds: 5, videoMode: 'text',
+  }, 'idem-task-submission');
+  assert.equal(created.videoId, undefined);
+  assert.equal(created.providerTaskId, 'task-submission-id');
+});
+
+test('retains an accepted Agnes response when no task handle can be found', async () => {
+  const providerResponse = { data: { task: { status: 'queued' }, model: { id: 'not-a-task' } } };
+  globalThis.fetch = async () => new Response(JSON.stringify(providerResponse), { status: 202, headers: { 'content-type': 'application/json' } });
+  await assert.rejects(() => video.submitRemoteVideo(agnesProvider(), 'agnes-video-2.5-flash', {
+    prompt: 'preserve accepted response', seconds: 5, videoMode: 'text',
+  }, 'idem-missing-handle'), (error) => {
+    assert.equal(error.code, 'AGNES_VIDEO_ID_MISSING');
+    assert.equal(error.possiblyAccepted, true);
+    assert.deepEqual(error.providerResponse, providerResponse);
+    return true;
+  });
+});
+
+test('classifies an explicit Agnes video queue-full 503 as a rejection, not an accepted task', async () => {
+  const responses = [
+    new Response(JSON.stringify({ error: { code: 'VIDEO_QUERY_FULL', message: 'Video Query is full. Please try again later.' } }), {
+      status: 503, headers: { 'content-type': 'application/json', 'retry-after': '45' },
+    }),
+    new Response('Video Query Full', { status: 503, headers: { 'content-type': 'text/plain' } }),
+  ];
+  for (const response of responses) {
+    globalThis.fetch = async () => response;
+    await assert.rejects(() => video.submitRemoteVideo(agnesProvider(), 'agnes-video-2.5-flash', {
+      prompt: 'queue rejection', seconds: 5, videoMode: 'text',
+    }, 'idem-queue-full'), (error) => {
+      assert.equal(error.status, 503);
+      assert.equal(error.code, 'AGNES_VIDEO_QUEUE_FULL');
+      assert.equal(error.possiblyAccepted, undefined);
+      assert.match(error.message, /明确未接收/);
+      assert.deepEqual(error.providerResponse, { httpStatus: 503, code: 'AGNES_VIDEO_QUEUE_FULL' });
+      return true;
+    });
+  }
+});
+
+test('leaves other ambiguous video 503 submissions unconfirmed', async () => {
+  globalThis.fetch = async () => new Response(JSON.stringify({ error: { message: 'upstream unavailable' } }), {
+    status: 503, headers: { 'content-type': 'application/json' },
+  });
+  const provider = agnesProvider({
+    name: 'Generic video provider', platform: 'custom', videoTransport: 'openai-videos',
+    baseUrl: 'https://video.example/v1', videoBaseUrl: 'https://video.example',
+  });
+  await assert.rejects(() => video.submitRemoteVideo(provider, 'generic-video', {
+    prompt: 'ambiguous upstream failure', seconds: 5,
+  }, 'idem-ambiguous-503'), (error) => {
+    assert.equal(error.status, 503);
+    assert.equal(error.code, undefined);
+    assert.equal(error.possiblyAccepted, true);
+    assert.match(error.message, /HTTP 503/);
+    return true;
+  });
+});
+
 test('accepts documented Agnes completed video URL fields', async () => {
   globalThis.fetch = async () => new Response(JSON.stringify({ status: 'succeeded', remixed_from_video_id: 'https://cdn.example/remixed.mp4' }), { status: 200, headers: { 'content-type': 'application/json' } });
   const completed = await video.pollRemoteVideo(agnesProvider(), 'video-remixed', undefined, 'agnes-video-2.5');

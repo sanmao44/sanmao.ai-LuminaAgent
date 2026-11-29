@@ -20,6 +20,7 @@ import { normalizeCanvasMaskState } from "./mask";
 import { createVideoEditorState, normalizeVideoEditorState } from "./video-editor";
 import { normalizeCanvasVideoClipState, videoClipDurationSeconds } from "./video-clip";
 import { canvasVariantBatchStatus } from "./variant-status";
+import { CANVAS_MIN_FIT_ZOOM } from "./viewport";
 import {
   normalizeCanvasEntityLayers,
   normalizeCanvasNodeLayers,
@@ -126,7 +127,7 @@ export function normalizeCamera(
     x: Number.isFinite(Number(raw.x)) ? Number(raw.x) : fallback.x,
     y: Number.isFinite(Number(raw.y)) ? Number(raw.y) : fallback.y,
     zoom: Math.max(
-      0.12,
+      CANVAS_MIN_FIT_ZOOM,
       Math.min(
         3,
         Number.isFinite(Number(raw.zoom)) ? Number(raw.zoom) : fallback.zoom,

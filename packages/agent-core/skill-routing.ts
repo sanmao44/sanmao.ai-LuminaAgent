@@ -74,6 +74,19 @@ export function routeSkillRequest(input: string, candidates: readonly SkillRoute
 
   if (!text) return none('请求为空。');
 
+  const commandMatches = available.flatMap((candidate) =>
+    (candidate.tags || [])
+      .map(clean)
+      .filter((alias) => alias.startsWith('/') && (text === alias || text.startsWith(alias + ' ')))
+      .map((alias) => ({ candidate, alias })),
+  ).sort((left, right) => right.alias.length - left.alias.length);
+  if (commandMatches.length) {
+    const best = commandMatches[0];
+    const ambiguous = commandMatches.some((match) => match.alias.length === best.alias.length && match.candidate.id !== best.candidate.id);
+    if (ambiguous) return none('多个插件命令使用了同一触发词，请在技能面板中选择对应 Skill。', true);
+    return { enabled: true, matched: true, explicit: true, confidence: 'high', skillId: best.candidate.id, skillName: best.candidate.name, reason: `用户通过插件命令“${best.alias}”显式调用了 Skill。` };
+  }
+
   const explicit = explicitSkillName(input);
   if (explicit) {
     const exact = available.find((candidate) => [candidate.id, candidate.name, ...(candidate.tags || [])].some((value) => clean(value) === explicit));

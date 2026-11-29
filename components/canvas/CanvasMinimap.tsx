@@ -33,6 +33,7 @@ import {
   canvasMinimapVisibleWorld,
   createCanvasMinimapMap,
 } from "@/lib/canvas/minimap-layout";
+import { CANVAS_MIN_FIT_ZOOM } from "@/lib/canvas/viewport";
 
 type Point = { x: number; y: number };
 
@@ -89,7 +90,7 @@ export default function CanvasMinimap({
   selectedIds: Set<string>;
   bounds: { x: number; y: number; w: number; h: number };
   stageSize: { width: number; height: number };
-  zoomAt: (x: number, y: number, factor: number) => void;
+  zoomAt: (x: number, y: number, factor: number, maxZoom?: number) => void;
   fitView: (ids?: string[]) => void;
   onNavigate: (x: number, y: number) => void;
   onMoveNodes: (positions: Record<string, Point>, recordHistory: boolean) => void;
@@ -144,7 +145,7 @@ export default function CanvasMinimap({
     });
   // A uniform scale keeps nodes, edges and the viewport in the same world space.
   const map = createCanvasMinimapMap(bounds);
-  const zoom = Math.max(0.12, document.camera.zoom || 1);
+  const zoom = Math.max(CANVAS_MIN_FIT_ZOOM, document.camera.zoom || 1);
   const mapStyle = (rect: {
     x: number;
     y: number;
@@ -516,7 +517,7 @@ export default function CanvasMinimap({
             type="button"
             className="zoom-value"
             onClick={() =>
-              zoomAt(stageSize.width / 2, stageSize.height / 2, 1 / zoom)
+              zoomAt(stageSize.width / 2, stageSize.height / 2, 1 / zoom, 1)
             }
             title="恢复 100% 缩放"
           >

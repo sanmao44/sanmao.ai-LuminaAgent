@@ -88,64 +88,145 @@ export function canvasTaskBelongsToProject(
   const canvasId = scope.canvasId?.trim();
   const nodeId = String(log.nodeId || "").trim();
   const taskId = String(log.taskId || log.id || "").trim();
-  return Boolean(
-    (projectId && log.projectId === projectId) ||
-    (canvasId && log.canvasId === canvasId) ||
-    (nodeId && scope.nodeIds?.has(nodeId)) ||
-    (taskId && scope.taskIds?.has(taskId)),
-  );
+  if (projectId && log.projectId) return log.projectId === projectId;
+  if (canvasId && log.canvasId) return log.canvasId === canvasId;
+  return Boolean((nodeId && scope.nodeIds?.has(nodeId)) || (taskId && scope.taskIds?.has(taskId)));
 }
 
-/** Project persisted Canvas failures that have no matching server task log. */
+export function canvasTaskBelongsToCanvas(
+  log: Pick<GenerationLog, "id" | "canvasId" | "nodeId" | "taskId">,
+  scope: { canvasId?: string; nodeIds?: ReadonlySet<string>; taskIds?: ReadonlySet<string> },
+) {
+  const canvasId = scope.canvasId?.trim();
+  if (!canvasId) return false;
+  if (log.canvasId) return log.canvasId === canvasId;
+  const nodeId = String(log.nodeId || "").trim();
+  const taskId = String(log.taskId || log.id || "").trim();
+  return Boolean((nodeId && scope.nodeIds?.has(nodeId)) || (taskId && scope.taskIds?.has(taskId)));
+}
+
+function nodeOwnsTaskHistory(node: CanvasNode, taskId: string, nodeId?: string) {
+  if (nodeId && node.id === nodeId && !taskId) return true;
+  if (taskId && [node.data.jobId, node.data.generation?.taskId, node.data.upscaleRequestId]
+    .some((id) => String(id || "").trim() === taskId)) return true;
+  if (taskId && node.data.variantStates?.some((state) => state.taskIds?.some((id) => String(id).trim() === taskId))) return true;
+  if (taskId && node.data.recoveryTaskId === taskId) return true;
+  return false;
+}
+
+export function canvasTaskNodeForHistory(
+  nodes: readonly CanvasNode[],
+  log: Pick<GenerationLog, "id" | "taskId" | "nodeId" | "source">,
+) {
+  const taskId = String(log.taskId || log.id || "").trim();
+  const nodeId = String(log.nodeId || "").trim();
+  return nodes.find((node) => nodeOwnsTaskHistory(node, taskId, nodeId)
+    || (log.source === "canvas" && nodeId === node.id && taskId.startsWith("canvas-node-failure-" + node.id)));
+}
+
+function canvasFailureLog(node: CanvasNode, scope: { projectId?: string; canvasId?: string }, input: {
+  taskId?: string;
+  error?: string;
+  createdAt?: number;
+  unconfirmed?: boolean;
+} = {}): GenerationLog {
+  const data = node.data;
+  const taskId = String(input.taskId || data.generation?.taskId || data.jobId || data.upscaleRequestId || "").trim();
+  const id = taskId || "canvas-node-failure-" + node.id;
+  const createdAtValue = input.createdAt || data.generation?.createdAt || data.speechGeneration?.createdAt || data.processingStartedAt || data.taskUpdatedAt || 0;
+  const createdAt = new Date(Number(createdAtValue) || 0).toISOString();
+  const kind = data.kind === "video" || data.kind === "audio" ? data.kind : node.type === "upscale" ? "image" : data.kind || "image";
+  const mode: GenerationLog["mode"] = node.type === "prompt"
+    ? "agent"
+    : node.type === "upscale" || data.generation?.operation === "upscale"
+      ? "upscale"
+      : kind === "video" || kind === "audio"
+        ? kind
+        : data.generation?.operation === "edit" ? "edit" : "generate";
+  const prompt = String(data.generation?.prompt || data.agentPrompt || data.prompt || data.text || data.name || "").trim();
+  return {
+    id,
+    taskId: id,
+    createdAt,
+    status: "error",
+    ...(input.unconfirmed ? { errorCode: "provider_result_unconfirmed" } : {}),
+    mode,
+    ...(node.type === "prompt" ? { taskKind: "llm" as const } : {}),
+    ...(kind === "image" || kind === "video" || kind === "audio" ? { mediaKind: kind } : {}),
+    source: "canvas",
+    prompt,
+    ...(data.generation?.operation ? { operation: data.generation.operation === "upscale" ? "generate" as const : data.generation.operation } : {}),
+    ...(data.model || data.generation?.params?.model ? { modelName: data.model || data.generation?.params?.model } : {}),
+    ...(data.providerName ? { providerName: data.providerName } : {}),
+    ...(scope.projectId ? { projectId: scope.projectId } : {}),
+    ...(scope.canvasId ? { canvasId: scope.canvasId } : {}),
+    nodeId: node.id,
+    ...(data.generation?.durationMs ? { durationMs: data.generation.durationMs } : {}),
+    error: input.error || data.statusLabel || (input.unconfirmed ? "结果状态待确认" : "画布任务失败"),
+  };
+}
+
+/** Project persisted Canvas failures and uncertain outcomes absent from server logs. */
 export function canvasFailureTaskLogs(
   logs: readonly GenerationLog[],
   nodes: readonly CanvasNode[],
   scope: { projectId?: string; canvasId?: string } = {},
 ): GenerationLog[] {
   const loggedTaskIds = new Set(logs.flatMap((log) => [log.id, log.taskId || ""]));
-  const loggedNodeIds = new Set(logs.map((log) => String(log.nodeId || "").trim()).filter(Boolean));
-
   return nodes.flatMap((node) => {
     const data = node.data;
-    if (data.status !== "failed" || data.taskTracking === "stale" || data.taskTracking === "stopped" || data.url) return [];
-    if (loggedNodeIds.has(node.id)) return [];
-
+    if (node.type === "generator" && node.data.variantStates?.length) {
+      return node.data.variantStates.flatMap((state, index) => {
+        if (state.status !== "failed") return [];
+        const taskIds = [...new Set((state.taskIds || []).map((id) => String(id || "").trim()).filter(Boolean))];
+        const missingTaskIds = taskIds.filter((taskId) => !loggedTaskIds.has(taskId));
+        if (taskIds.length && !missingTaskIds.length) return [];
+        const fallbackIds = missingTaskIds.length ? missingTaskIds : ["canvas-variant-failure-" + node.id + "-" + index];
+        return fallbackIds.map((taskId) => canvasFailureLog(node, scope, {
+          taskId,
+          error: state.error || "第 " + (index + 1) + " 个变体失败",
+          createdAt: state.updatedAt,
+        }));
+      });
+    }
+    if (data.status !== "failed" || data.url) return [];
     const taskId = String(data.generation?.taskId || data.jobId || data.upscaleRequestId || "").trim();
     if (taskId && loggedTaskIds.has(taskId)) return [];
-
-    const id = taskId || `canvas-node-failure-${node.id}`;
-    const createdAtValue = data.generation?.createdAt || data.speechGeneration?.createdAt || data.processingStartedAt || data.taskUpdatedAt || 0;
-    const createdAt = new Date(Number(createdAtValue) || 0).toISOString();
-    const kind = data.kind === "video" || data.kind === "audio" ? data.kind : node.type === "upscale" ? "image" : data.kind || "image";
-    const mode: GenerationLog["mode"] = node.type === "prompt"
-      ? "agent"
-      : node.type === "upscale" || data.generation?.operation === "upscale"
-        ? "upscale"
-        : kind === "video" || kind === "audio"
-          ? kind
-          : data.generation?.operation === "edit" ? "edit" : "generate";
-    const prompt = String(data.generation?.prompt || data.agentPrompt || data.prompt || data.text || data.name || "").trim();
-
-    return [{
-      id,
-      taskId: id,
-      createdAt,
-      status: "error",
-      mode,
-      ...(node.type === "prompt" ? { taskKind: "llm" as const } : {}),
-      ...(kind === "image" || kind === "video" || kind === "audio" ? { mediaKind: kind } : {}),
-      source: "canvas",
-      prompt,
-      ...(data.generation?.operation ? { operation: data.generation.operation === "upscale" ? "generate" as const : data.generation.operation } : {}),
-      ...(data.model || data.generation?.params?.model ? { modelName: data.model || data.generation?.params?.model } : {}),
-      ...(data.providerName ? { providerName: data.providerName } : {}),
-      ...(scope.projectId ? { projectId: scope.projectId } : {}),
-      ...(scope.canvasId ? { canvasId: scope.canvasId } : {}),
-      nodeId: node.id,
-      ...(data.generation?.durationMs ? { durationMs: data.generation.durationMs } : {}),
-      error: data.statusLabel || "画布任务失败",
-    }];
+    const unconfirmed = data.taskTracking === "stale" || data.taskTracking === "stopped";
+    return [canvasFailureLog(node, scope, { taskId, unconfirmed })];
   });
+}
+
+/** Enrich server records from the live canvas, then add missing persisted node failures. */
+export function projectCanvasTaskLogs(
+  logs: readonly GenerationLog[],
+  nodes: readonly CanvasNode[],
+  scope: { projectId?: string; canvasId?: string } = {},
+) {
+  const enriched = logs.map((log) => {
+    const node = canvasTaskNodeForHistory(nodes, log);
+    if (!node) return log;
+    return {
+      ...log,
+      ...(log.projectId || !scope.projectId ? {} : { projectId: scope.projectId }),
+      ...(log.canvasId || !scope.canvasId ? {} : { canvasId: scope.canvasId }),
+      ...(log.nodeId || !node ? {} : { nodeId: node.id }),
+    };
+  });
+  return [...enriched, ...canvasFailureTaskLogs(enriched, nodes, scope)]
+    .sort((left, right) => (Date.parse(right.createdAt) || 0) - (Date.parse(left.createdAt) || 0));
+}
+
+export function canvasTaskIsCurrentFailure(log: GenerationLog, nodes: readonly CanvasNode[]) {
+  if (generationLogDisplayStatus(log) !== "error") return false;
+  const node = canvasTaskNodeForHistory(nodes, log);
+  if (!node || node.data.taskTracking === "stale" || node.data.taskTracking === "stopped") return false;
+  if (node.type === "generator") {
+    const taskId = String(log.taskId || log.id || "").trim();
+    const state = node.data.variantStates?.find((item) => item.taskIds?.some((id) => String(id).trim() === taskId));
+    return state ? state.status === "failed" : node.data.status === "failed";
+  }
+  return node.data.status === "failed";
 }
 
 export function generationLogKind(log: GenerationLog): CanvasGenerationLogKind {

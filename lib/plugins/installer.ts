@@ -1,0 +1,583 @@
+import { isIP } from 'node:net';
+import { unzipSync, type UnzipFileInfo } from 'fflate';
+import { pluginFetch } from '@/lib/plugins/fetch';
+import { installSkillFromDocument, isSkillTextPath, normalizeSkillFilePath } from '@/lib/skills';
+import { upsertMcpServer } from '@/lib/mcp/store';
+import type { PluginCatalogEntry, PluginComponentKind, PluginInstallResult, PluginSourceDescriptor } from '@/packages/contracts/plugin';
+
+const MAX_DOWNLOAD_BYTES = 24 * 1024 * 1024;
+const MAX_ARCHIVE_FILES = 1400;
+const MAX_ARCHIVE_UNPACKED_BYTES = 48 * 1024 * 1024;
+const FETCH_TIMEOUT_MS = 30_000;
+const GITHUB_API_TIMEOUT_MS = 20_000;
+const GITHUB_API_BASE = 'https://api.github.com';
+const ALLOWED_DOWNLOAD_HOSTS = new Set(['codeload.github.com', 'github.com']);
+
+type ArchiveFile = { path: string; data: Uint8Array };
+type PluginPackage = {
+  files: readonly ArchiveFile[];
+  root: string;
+  manifest: Record<string, unknown>;
+  manifestFormat: 'codex' | 'claude' | 'portable';
+};
+type McpServerCandidate = { name: string; value: Record<string, unknown> };
+
+function text(value: unknown, max = 500) {
+  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function safePath(value: string) {
+  const normalized = value.replace(/\\/g, '/').replace(/^\/+/, '').split('/').filter((part) => part && part !== '.').join('/');
+  if (!normalized || normalized.split('/').some((part) => part === '..' || part.includes('\0'))) return '';
+  return normalized;
+}
+
+function archiveRootPrefix(paths: readonly string[]) {
+  const first = paths[0]?.split('/')[0] || '';
+  if (!first || !paths.every((item) => item === first || item.startsWith(first + '/'))) return '';
+  return first + '/';
+}
+
+function stripRoot(value: string, prefix: string) {
+  return prefix && value.startsWith(prefix) ? value.slice(prefix.length) : value;
+}
+
+function parseJson(data: Uint8Array, label: string) {
+  try {
+    const value = JSON.parse(Buffer.from(data).toString('utf8'));
+    return record(value) || {};
+  } catch (error) {
+    throw new Error(`${label} 不是有效 JSON：${error instanceof Error ? error.message : '解析失败'}`);
+  }
+}
+
+function githubArchiveUrl(source: PluginSourceDescriptor) {
+  if (source.kind !== 'github' || !source.owner || !source.repo) throw new Error('这个插件没有可下载的 GitHub 来源');
+  const ref = encodeURIComponent(source.sha || source.ref || 'HEAD');
+  return `https://codeload.github.com/${encodeURIComponent(source.owner)}/${encodeURIComponent(source.repo)}/zip/${ref}`;
+}
+
+async function readBounded(response: Response, maxBytes: number) {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('下载响应没有可读取的内容');
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel('payload size limit exceeded').catch(() => undefined);
+        throw new Error(`内容超过 ${Math.floor(maxBytes / (1024 * 1024))}MB 安全上限`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
+}
+
+async function readResponseBounded(response: Response, maxBytes: number) {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('下载响应没有可读取的内容');
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel('payload size limit exceeded').catch(() => undefined);
+        throw new Error(`内容超过 ${Math.floor(maxBytes / (1024 * 1024))}MB 安全上限`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
+}
+
+async function githubRequest(url: string, maxBytes: number, timeoutMs = GITHUB_API_TIMEOUT_MS, signal?: AbortSignal) {
+  const parsed = new URL(url);
+  if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'api.github.com') throw new Error('插件来源不是 GitHub API');
+  const response = await pluginFetch(url, {
+    headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'sanmao-ai-plugin-market' },
+    cache: 'no-store', redirect: 'error', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
+  });
+  if (!response.ok) throw new Error(`GitHub 插件源返回 HTTP ${response.status}`);
+  const length = Number(response.headers.get('content-length') || 0);
+  if (length > maxBytes) throw new Error('GitHub 插件源响应超过安全上限');
+  return readResponseBounded(response, maxBytes);
+}
+
+function githubContentsUrl(owner: string, repo: string, path: string, ref: string) {
+  const filePath = path.split('/').filter(Boolean).map(encodeURIComponent).join('/');
+  return `${GITHUB_API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${filePath}?ref=${encodeURIComponent(ref)}`;
+}
+
+function githubRawUrl(owner: string, repo: string, ref: string, filePath: string) {
+  const segments = [owner, repo, ...ref.split('/'), ...filePath.split('/')].map(encodeURIComponent);
+  return `https://raw.githubusercontent.com/${segments.join('/')}`;
+}
+
+async function downloadRawGitHubFile(owner: string, repo: string, ref: string, path: string, declaredSize: number, signal?: AbortSignal) {
+  if (declaredSize < 0 || declaredSize > MAX_DOWNLOAD_BYTES) throw new Error(`插件文件 ${path} 超过单文件安全上限`);
+  const url = githubRawUrl(owner, repo, ref, path);
+  const response = await pluginFetch(url, {
+    headers: { accept: 'application/octet-stream', 'user-agent': 'sanmao-ai-plugin-market' },
+    cache: 'no-store', redirect: 'error', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]) : AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  });
+  if (!response.ok) throw new Error(`插件文件下载失败（HTTP ${response.status}）：${path}`);
+  const parsed = new URL(response.url || url);
+  if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'raw.githubusercontent.com') throw new Error('插件文件来源不可信');
+  const data = await readResponseBounded(response, MAX_DOWNLOAD_BYTES);
+  if (declaredSize > 0 && data.byteLength !== declaredSize) throw new Error(`插件文件大小与 GitHub 清单不符：${path}`);
+  return data;
+}
+
+async function downloadGitHubSubdirectory(source: PluginSourceDescriptor, signal?: AbortSignal): Promise<ArchiveFile[]> {
+  if (source.kind !== 'github' || !source.owner || !source.repo || !source.path) throw new Error('插件来源目录不完整');
+  const owner = source.owner;
+  const repo = source.repo;
+  const selectedPath = safePath(source.path);
+  if (!selectedPath) throw new Error('插件来源目录路径无效');
+  let ref = source.sha || source.ref || '';
+  if (!ref || ref === 'HEAD') {
+    const metadata = JSON.parse((await githubRequest(`${GITHUB_API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, 1024 * 1024, GITHUB_API_TIMEOUT_MS, signal)).toString('utf8')) as { default_branch?: unknown };
+    ref = text(metadata.default_branch, 200);
+    if (!ref) throw new Error('GitHub 插件仓库没有可识别的默认分支');
+  }
+  const directories = [selectedPath];
+  const files: Array<{ path: string; size: number }> = [];
+  let totalDeclared = 0;
+  while (directories.length) {
+    const directory = directories.pop()!;
+    const payload = await githubRequest(githubContentsUrl(owner, repo, directory, ref), 2 * 1024 * 1024, GITHUB_API_TIMEOUT_MS, signal);
+    let listing: unknown;
+    try { listing = JSON.parse(payload.toString('utf8')) as unknown; }
+    catch { throw new Error(`GitHub 插件目录不是有效 JSON：${directory}`); }
+    if (!Array.isArray(listing)) throw new Error(`GitHub 插件来源必须是目录：${directory}`);
+    if (listing.length >= 1000) throw new Error(`插件目录 ${directory} 超过 GitHub 单页安全上限，拒绝不完整导入`);
+    for (const value of listing) {
+      const entry = record(value);
+      if (!entry || typeof entry.path !== 'string') continue;
+      const itemPath = safePath(entry.path);
+      if (!itemPath || !(itemPath === selectedPath || itemPath.startsWith(selectedPath + '/'))) continue;
+      if (entry.type === 'dir') {
+        if (directories.length + files.length >= MAX_ARCHIVE_FILES || itemPath.split('/').length > 18) throw new Error('插件目录层级或文件数超过安全上限');
+        directories.push(itemPath);
+        continue;
+      }
+      // Never follow repository symlinks, submodules or other non-regular content.
+      if (entry.type !== 'file') continue;
+      const size = Number(entry.size);
+      if (!Number.isSafeInteger(size) || size < 0 || size > MAX_DOWNLOAD_BYTES || totalDeclared + size > MAX_ARCHIVE_UNPACKED_BYTES) {
+        throw new Error('插件目录未压缩总量超过 48MB 安全上限');
+      }
+      if (files.length >= MAX_ARCHIVE_FILES) throw new Error('插件目录文件数超过安全上限');
+      totalDeclared += size;
+      files.push({ path: itemPath, size });
+    }
+  }
+  if (!files.length) throw new Error('GitHub 插件来源目录为空');
+  const downloaded: ArchiveFile[] = [];
+  for (let offset = 0; offset < files.length; offset += 6) {
+    const batch = files.slice(offset, offset + 6);
+    const values = await Promise.all(batch.map(async (file) => ({
+      path: file.path,
+      data: await downloadRawGitHubFile(owner, repo, ref, file.path, file.size, signal),
+    })));
+    downloaded.push(...values);
+  }
+  return downloaded;
+}
+
+async function downloadPlugin(source: PluginSourceDescriptor, signal?: AbortSignal): Promise<ArchiveFile[]> {
+  if (signal?.aborted) throw signal.reason || new Error('插件安装已取消');
+  if (source.path) return downloadGitHubSubdirectory(source, signal);
+  const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  let url = githubArchiveUrl(source);
+  for (let redirectCount = 0; redirectCount <= 3; redirectCount += 1) {
+    const response = await pluginFetch(url, {
+      headers: { accept: 'application/zip', 'user-agent': 'sanmao-ai-plugin-market' },
+      cache: 'no-store', redirect: 'manual', signal: requestSignal,
+    });
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get('location');
+      if (!location || redirectCount === 3) throw new Error('插件包下载重定向无效或过多');
+      const next = new URL(location, url);
+      if (next.protocol !== 'https:' || !isAllowedDownloadHost(next.hostname)) throw new Error('插件包重定向目标不在 GitHub 下载域名中');
+      url = next.toString();
+      continue;
+    }
+    if (!response.ok) throw new Error(`插件包下载失败（HTTP ${response.status}）`);
+    if (!isAllowedDownloadHost(new URL(response.url || url).hostname)) throw new Error('插件包下载来源不可信');
+    const length = Number(response.headers.get('content-length') || 0);
+    if (length > MAX_DOWNLOAD_BYTES) throw new Error('插件包超过 24MB 安全上限');
+    return unpack(new Uint8Array(await readResponseBounded(response, MAX_DOWNLOAD_BYTES)));
+  }
+  throw new Error('插件包下载失败');
+}
+
+function isAllowedDownloadHost(hostname: string) {
+  const host = hostname.toLowerCase();
+  return ALLOWED_DOWNLOAD_HOSTS.has(host) || host.endsWith('.githubusercontent.com');
+}
+
+function unpack(data: Uint8Array) {
+  if (data.byteLength > MAX_DOWNLOAD_BYTES) throw new Error('插件包超过 24MB 安全上限');
+  let total = 0;
+  let scannedFiles = 0;
+  const unzipped = unzipSync(data, {
+    filter: (file: UnzipFileInfo) => {
+      const relative = safePath(file.name);
+      if (!relative || file.name.endsWith('/')) return false;
+      if (file.originalSize > MAX_DOWNLOAD_BYTES || total + file.originalSize > MAX_ARCHIVE_UNPACKED_BYTES) throw new Error('插件 ZIP 解压内容超过 48MB 安全上限，拒绝不完整导入');
+      if (scannedFiles >= MAX_ARCHIVE_FILES) throw new Error('插件 ZIP 文件数超过 1400 项安全上限，拒绝不完整导入');
+      scannedFiles += 1;
+      total += file.originalSize;
+      return true;
+    },
+  });
+  const entries = Object.entries(unzipped).map(([rawPath, bytes]) => ({ path: safePath(rawPath), data: bytes })).filter((item) => item.path);
+  const prefix = archiveRootPrefix(entries.map((entry) => entry.path));
+  return entries.map((entry) => ({ ...entry, path: stripRoot(entry.path, prefix) }));
+}
+
+function manifestFiles(files: readonly ArchiveFile[], wantedPrefix: string) {
+  const candidates = files.filter((file) => !wantedPrefix || file.path === wantedPrefix || file.path.startsWith(wantedPrefix + '/'));
+  const scoped = candidates.length ? candidates : files;
+  const markers = [
+    { match: /(?:^|\/)\.codex-plugin\/plugin\.json$/i, format: 'codex' as const },
+    { match: /(?:^|\/)\.claude-plugin\/plugin\.json$/i, format: 'claude' as const },
+  ];
+  const standard = markers.flatMap(({ match, format }) => scoped.filter((file) => match.test(file.path)).map((file) => ({ file, format })));
+  const portable = scoped
+    .filter((file) => /(?:^|\/)plugin\.json$/i.test(file.path) && !/(?:^|\/)\.(?:codex-plugin|claude-plugin)\/plugin\.json$/i.test(file.path))
+    .map((file) => ({ file, format: 'portable' as const }));
+  return [...standard, ...portable];
+}
+
+function findPluginPackage(files: readonly ArchiveFile[], source: PluginSourceDescriptor, options: { allowSkillOnly?: boolean } = {}): PluginPackage {
+  const wantedPrefix = safePath(source.path || '').replace(/\/$/, '');
+  const manifests = manifestFiles(files, wantedPrefix);
+  if (manifests.length > 1) {
+    const exact = manifests.filter(({ file }) => wantedPrefix && file.path.startsWith(wantedPrefix + '/'));
+    if (exact.length === 1) manifests.splice(0, manifests.length, ...exact);
+    else throw new Error('压缩包里包含多个插件清单；请为每个插件单独打包后再导入');
+  }
+  const selected = manifests[0];
+  if (!selected) {
+    if (!options.allowSkillOnly) throw new Error('插件包缺少 .codex-plugin/plugin.json、.claude-plugin/plugin.json 或 plugin.json');
+    return { files, root: wantedPrefix, manifest: {}, manifestFormat: 'portable' };
+  }
+  const manifestDirectory = selected.file.path.slice(0, selected.file.path.lastIndexOf('/'));
+  const root = selected.format === 'portable'
+    ? manifestDirectory
+    : (() => {
+      const markerSeparator = manifestDirectory.lastIndexOf('/');
+      const marker = manifestDirectory.slice(markerSeparator + 1);
+      return /^\.(?:codex-plugin|claude-plugin)$/i.test(marker)
+        ? markerSeparator < 0 ? '' : manifestDirectory.slice(0, markerSeparator)
+        : manifestDirectory;
+    })();
+  return {
+    files,
+    root,
+    manifest: parseJson(selected.file.data, selected.file.path),
+    manifestFormat: selected.format,
+  };
+}
+
+function underRoot(filePath: string, root: string) {
+  return !root || filePath === root || filePath.startsWith(root + '/');
+}
+
+function relativeTo(filePath: string, root: string) {
+  return root ? filePath.slice(root.length).replace(/^\//, '') : filePath;
+}
+
+function declaredPaths(value: unknown) {
+  const values = typeof value === 'string' ? [value] : Array.isArray(value) ? value : record(value) ? [value] : [];
+  return values.flatMap((item) => {
+    const pathValue = typeof item === 'string' ? item : text(record(item)?.path);
+    const normalized = safePath(pathValue);
+    return normalized ? [normalized.replace(/\/$/, '')] : [];
+  });
+}
+
+function skillRoots(pkg: PluginPackage) {
+  const skillDocument = `${pkg.root ? pkg.root + '/' : ''}skill.md`.toLowerCase();
+  const roots = pkg.files
+    .filter((file) => underRoot(file.path, pkg.root) && (file.path.toLowerCase() === skillDocument || file.path.toLowerCase().endsWith('/skill.md')))
+    .map((file) => file.path.toLowerCase() === skillDocument ? pkg.root : file.path.slice(0, -'skill.md'.length).replace(/\/$/, ''))
+    .filter((root, index, all) => all.indexOf(root) === index)
+    .sort((a, b) => a.localeCompare(b));
+  const declared = declaredPaths(pkg.manifest.skills);
+  if (!declared.length) return roots;
+  return roots.filter((root) => {
+    const relative = relativeTo(root, pkg.root);
+    return declared.some((item) => relative === item || relative.startsWith(item + '/') || item.startsWith(relative + '/'));
+  });
+}
+
+function commandFiles(pkg: PluginPackage) {
+  const declared = declaredPaths(pkg.manifest.commands);
+  return pkg.files
+    .filter((file) => {
+      if (!underRoot(file.path, pkg.root) || !/\.md$/i.test(file.path)) return false;
+      const relative = relativeTo(file.path, pkg.root);
+      if (/(?:^|\/)(?:readme|agents)\.md$/i.test(relative)) return false;
+      if (declared.length) return declared.some((item) => relative === item || relative.startsWith(item + '/') || item.startsWith(relative));
+      return /^commands\//i.test(relative);
+    })
+    .sort((left, right) => left.path.localeCompare(right.path));
+}
+
+function commandDetails(plugin: PluginCatalogEntry, pkg: PluginPackage, file: ArchiveFile) {
+  const relative = relativeTo(file.path, pkg.root);
+  const commandPath = relative.replace(/^commands\//i, '').replace(/\.md$/i, '') || relative.replace(/\.md$/i, '');
+  const pluginName = text(pkg.manifest.name, 80) || plugin.name;
+  const pluginSlug = pluginName.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'plugin';
+  const commandSlug = commandPath.replace(/\\/g, '/').replace(/\//g, ':');
+  const qualified = `/${pluginSlug}:${commandSlug}`;
+  const short = `/${commandPath.split('/').pop() || 'command'}`;
+  const trigger = qualified.length <= 24 ? qualified : short.slice(0, 24);
+  const suffix = commandPath.slice(-56);
+  const name = `${plugin.displayName.slice(0, Math.max(1, 80 - suffix.length - 3))} · ${suffix}`;
+  const raw = Buffer.from(file.data).toString('utf8').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const frontmatter = /^---\n([\s\S]*?)\n---[ \t]*\n?/.exec(raw);
+  const metadata = frontmatter?.[1] || '';
+  const body = (frontmatter ? raw.slice(frontmatter[0].length) : raw).trim();
+  const argumentHint = /^argument-hint\s*:\s*(.+)$/im.exec(metadata)?.[1]?.trim().replace(/^['"]|['"]$/g, '');
+  const description = argumentHint
+    ? `来自 ${plugin.displayName} 的插件命令 ${commandPath}；参数格式：${argumentHint}`
+    : `来自 ${plugin.displayName} 的插件命令 ${commandPath}，已转换为可审核的 Skill 提示。`;
+  const skillText = [
+    `# ${plugin.displayName} · ${commandPath}`,
+    `使用触发词 ${trigger} 调用此提示模板。${argumentHint ? ` 参数格式：${argumentHint}。` : ''}`,
+    '将触发词后面的用户文本作为命令参数，并据此填写原提示中的 $ARGUMENTS、$1 等占位符。',
+    '此内容只作为提示文本；不会执行原宿主的 Hooks、本机命令或插件脚本。',
+    '## 插件命令提示',
+    body,
+  ].filter(Boolean).join('\n\n');
+  return { name, trigger, description, text: skillText };
+}
+
+function skillFiles(pkg: PluginPackage, root: string) {
+  const documentPath = `${root ? root + '/' : ''}skill.md`.toLowerCase();
+  const document = pkg.files.find((file) => file.path.toLowerCase() === documentPath);
+  if (!document) throw new Error(`技能目录 ${root} 缺少 SKILL.md`);
+  const files = pkg.files.flatMap((file) => {
+    if (!file.path.startsWith(root + '/') || file.path.toLowerCase() === `${root}/skill.md`.toLowerCase()) return [];
+    const relative = normalizeSkillFilePath(file.path.slice(root.length + 1));
+    if (!relative || relative.toLowerCase() === 'skill.md') return [];
+    return [isSkillTextPath(relative) ? { path: relative, text: Buffer.from(file.data).toString('utf8') } : { path: relative, base64: Buffer.from(file.data).toString('base64') }];
+  });
+  return { document: Buffer.from(document.data).toString('utf8'), files };
+}
+
+function mcpConfigFiles(pkg: PluginPackage) {
+  return pkg.files.filter((file) => underRoot(file.path, pkg.root) && /(?:^|\/)(?:\.mcp|mcp)\.json$/i.test(file.path));
+}
+
+function extractMcpServers(data: Uint8Array, label: string): McpServerCandidate[] {
+  const root = parseJson(data, label);
+  const container = record(root.mcpServers || root.servers || root);
+  if (!container) return [];
+  return Object.entries(container).flatMap(([name, value]) => {
+    const entry = record(value);
+    return entry ? [{ name: text(name, 80) || 'plugin-mcp', value: entry }] : [];
+  });
+}
+
+function mcpOAuthConfigured(value: Record<string, unknown>) {
+  return Boolean(value.oauth || value.oauth_resource || value.oauthResource || value.authorizationServer);
+}
+
+function mcpCredentialsConfigured(value: Record<string, unknown>) {
+  if (record(value.headers) || record(value.env)) return true;
+  return Object.keys(value).some((key) => /(?:auth|token|secret|api[_-]?key|credential)/i.test(key));
+}
+
+function manifestMcpServers(pkg: PluginPackage): McpServerCandidate[] {
+  const value = pkg.manifest.mcpServers;
+  const direct = record(value);
+  if (direct) return Object.entries(direct).flatMap(([name, config]) => {
+    const item = record(config);
+    return item ? [{ name: text(name, 80) || 'plugin-mcp', value: item }] : [];
+  });
+  const pathValue = typeof value === 'string' ? safePath(value) : '';
+  if (!pathValue) return [];
+  const file = pkg.files.find((item) => underRoot(item.path, pkg.root) && relativeTo(item.path, pkg.root) === pathValue);
+  return file ? extractMcpServers(file.data, file.path) : [];
+}
+
+function mcpUrl(value: Record<string, unknown>) {
+  const raw = text(value.url || value.serverUrl || value.endpoint, 500);
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' || url.username || url.password) return '';
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const ipVersion = isIP(host);
+    if (ipVersion === 4) {
+      const octets = host.split('.').map(Number);
+      if (octets[0] === 0 || octets[0] === 10 || octets[0] === 127 || octets[0] >= 224
+        || (octets[0] === 169 && octets[1] === 254) || (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31)
+        || (octets[0] === 192 && octets[1] === 168)) return '';
+    }
+    if (ipVersion === 6 && (host === '::1' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:'))) return '';
+    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return '';
+    if ([...url.searchParams.keys()].some((key) => /token|secret|password|api[_-]?key|authorization/i.test(key))) return '';
+    return url.toString();
+  } catch { return ''; }
+}
+
+function declaredUnsupported(pkg: PluginPackage): PluginComponentKind[] {
+  const result = new Set<PluginComponentKind>();
+  const manifest = pkg.manifest;
+  if (manifest.hooks || pkg.files.some((file) => underRoot(file.path, pkg.root) && /(?:^|\/)hooks\//i.test(file.path))) result.add('hooks');
+  if (manifest.agents || pkg.files.some((file) => underRoot(file.path, pkg.root) && /(?:^|\/)agents\//i.test(file.path))) result.add('agents');
+  if (manifest.commands || pkg.files.some((file) => underRoot(file.path, pkg.root) && /(?:^|\/)commands\//i.test(file.path))) result.add('commands');
+  if (manifest.apps || manifest.connectors) result.add('host-app');
+  if (manifest.runtime === 'local' || (manifestMcpServers(pkg).length > 0 && !manifestMcpServers(pkg).some((server) => mcpUrl(server.value)))) result.add('local-runtime');
+  return [...result];
+}
+
+function pluginWithDetectedCapabilities(plugin: PluginCatalogEntry, supported: PluginComponentKind[], unsupported: PluginComponentKind[]) {
+  const capabilities = [...new Set([...supported, ...unsupported])];
+  return { ...plugin, capabilities, supportedCapabilities: supported, unsupportedCapabilities: unsupported };
+}
+
+async function installPluginFiles(plugin: PluginCatalogEntry, files: readonly ArchiveFile[], options: { overwrite?: boolean; allowSkillOnly?: boolean } = {}): Promise<PluginInstallResult> {
+  const pkg = findPluginPackage(files, plugin.source, { allowSkillOnly: options.allowSkillOnly });
+  const sourceUrl = plugin.repositoryUrl || plugin.source.url || '';
+  const installedSkills: string[] = [];
+  const installedCommands: Array<{ name: string; trigger: string }> = [];
+  const installedMcpServers: string[] = [];
+  const skipped: Array<{ component: PluginComponentKind; reason: string }> = [];
+  const warnings: string[] = [];
+  const roots = skillRoots(pkg);
+  for (const root of roots) {
+    try {
+      const parsed = skillFiles(pkg, root);
+      const skill = installSkillFromDocument({ text: parsed.document, files: parsed.files, source: 'zip', sourceUrl, sourceDir: relativeTo(root, pkg.root), installer: { kind: 'import', detail: `${plugin.displayName}（${pkg.manifestFormat} 插件）` }, pending: true, overwrite: options.overwrite === true });
+      installedSkills.push(skill.name);
+    } catch (error) {
+      warnings.push(`技能 ${relativeTo(root, pkg.root)} 安装失败：${error instanceof Error ? error.message : '未知错误'}`);
+    }
+  }
+
+  const availableCommands = commandFiles(pkg);
+  for (const file of availableCommands.slice(0, 100)) {
+    try {
+      const command = commandDetails(plugin, pkg, file);
+      const skill = installSkillFromDocument({
+        text: command.text,
+        name: command.name,
+        tags: [command.trigger],
+        source: 'zip',
+        sourceUrl,
+        sourceDir: relativeTo(file.path, pkg.root),
+        installer: { kind: 'import', detail: `${plugin.displayName}（${pkg.manifestFormat} 命令转 Skill）` },
+        pending: true,
+        overwrite: options.overwrite === true,
+      });
+      installedCommands.push({ name: skill.name, trigger: command.trigger });
+    } catch (error) {
+      warnings.push(`命令 ${relativeTo(file.path, pkg.root)} 转换失败：${error instanceof Error ? error.message : '未知错误'}`);
+    }
+  }
+  if (availableCommands.length > 100) warnings.push(`插件包含 ${availableCommands.length} 个命令，本次最多转换前 100 个。`);
+
+  const mcpCandidates = [
+    ...manifestMcpServers(pkg),
+    ...mcpConfigFiles(pkg).flatMap((file) => {
+      try { return extractMcpServers(file.data, file.path); }
+      catch (error) { warnings.push(`MCP 配置 ${file.path} 解析失败：${error instanceof Error ? error.message : '未知错误'}`); return []; }
+    }),
+  ];
+  const seenMcp = new Set<string>();
+  for (const server of mcpCandidates) {
+    const identity = server.name.toLowerCase();
+    if (seenMcp.has(identity)) continue;
+    seenMcp.add(identity);
+    const url = mcpUrl(server.value);
+    if (!url) {
+      skipped.push({ component: 'local-runtime', reason: `MCP ${server.name} 不是可安全导入的公开 HTTPS 服务；不会从插件包启动本机命令，也不会保存本机/内网地址。` });
+      continue;
+    }
+    try {
+      const saved = upsertMcpServer({ name: `${plugin.displayName} · ${server.name}`, url, enabled: false, allowWrite: false, lazy: true });
+      installedMcpServers.push(saved.name);
+      if (mcpOAuthConfigured(server.value)) {
+        warnings.push(`MCP ${server.name} 需要交互式 OAuth，但 SANMAO 目前尚不支持该授权流程；连接保持关闭。若服务同时支持静态 API Token，可在 MCP 面板单独配置，否则暂不能连接。`);
+      } else if (mcpCredentialsConfigured(server.value)) {
+        warnings.push(`MCP ${server.name} 的凭据未从插件包导入，连接保持关闭；请在 MCP 面板单独配置。`);
+      }
+    } catch (error) {
+      warnings.push(`MCP ${server.name} 配置失败：${error instanceof Error ? error.message : '未知错误'}`);
+    }
+  }
+
+  const supported: PluginComponentKind[] = [];
+  if (installedSkills.length || installedCommands.length) supported.push('skills');
+  if (installedCommands.length) supported.push('commands');
+  if (installedMcpServers.length) supported.push('remote-mcp');
+  const unsupported = [...new Set([...plugin.unsupportedCapabilities, ...declaredUnsupported(pkg)])].filter((component) => !supported.includes(component));
+  for (const component of unsupported) {
+    const reason = component === 'host-app'
+      ? '这是原宿主应用连接器，SANMAO 不会伪造 Codex、Claude 或豆包的专有连接能力。'
+      : component === 'hooks'
+        ? '插件声明了 Hooks；SANMAO 目前不执行第三方生命周期脚本，避免静默运行代码。'
+        : component === 'local-runtime'
+          ? '插件依赖本机运行时/命令；需在独立、受限的插件执行沙箱落地后才能启用。'
+          : component === 'agents'
+            ? '插件声明了专属 Agents；目前仅导入 Skills / Remote MCP，不会覆盖平台 Agent 配置。'
+            : component === 'commands'
+              ? '插件声明了斜杠命令；命令面板接入尚未实现，未将其伪装成可用。'
+              : '当前安装器不支持该组件。';
+    skipped.push({ component, reason });
+  }
+  if (roots.length && !installedSkills.length) skipped.push({ component: 'skills', reason: '发现 Skill 文件，但未能通过平台的技能内容校验或安装限制。' });
+  if (!roots.length && pkg.manifest.skills) skipped.push({ component: 'skills', reason: '清单声明了 Skills，但插件包中没有找到对应的 SKILL.md。' });
+  if (mcpCandidates.length && !installedMcpServers.length && !skipped.some((item) => item.component === 'local-runtime')) {
+    skipped.push({ component: 'remote-mcp', reason: '插件声明了 MCP，但没有发现可安全接入的 Remote HTTPS endpoint。' });
+  }
+
+  const manifestName = text(pkg.manifest.name, 120);
+  const actualPlugin = pluginWithDetectedCapabilities({
+    ...plugin,
+    ...(manifestName ? { name: manifestName, displayName: text(pkg.manifest.displayName, 120) || manifestName } : {}),
+    format: pkg.manifestFormat,
+  }, supported, unsupported);
+  return { plugin: actualPlugin, installedSkills, installedCommands, installedMcpServers, skipped, warnings };
+}
+
+export async function installPluginArchive(plugin: PluginCatalogEntry, archive: Uint8Array, options: { overwrite?: boolean; allowSkillOnly?: boolean } = {}): Promise<PluginInstallResult> {
+  return installPluginFiles(plugin, unpack(archive), options);
+}
+
+export async function installPluginFromCatalogEntry(plugin: PluginCatalogEntry, options: { signal?: AbortSignal; overwrite?: boolean } = {}): Promise<PluginInstallResult> {
+  return installPluginFiles(plugin, await downloadPlugin(plugin.source, options.signal), options);
+}
+
+export function inspectPluginArchive(data: Uint8Array, source: PluginSourceDescriptor, options: { allowSkillOnly?: boolean } = {}) {
+  const pkg = findPluginPackage(unpack(data), source, options);
+  return {
+    root: pkg.root,
+    manifestFormat: pkg.manifestFormat,
+    manifest: pkg.manifest,
+    skills: skillRoots(pkg).map((root) => relativeTo(root, pkg.root)),
+    mcpFiles: mcpConfigFiles(pkg).map((file) => relativeTo(file.path, pkg.root)),
+  };
+}
