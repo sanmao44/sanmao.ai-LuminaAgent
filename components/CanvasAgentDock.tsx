@@ -2609,7 +2609,7 @@ export default function CanvasAgentDock({
                   ) : null}
                 </>
               ) : null}
-              {message.interrupted && !message.agentRunStatus && message.id === lastAssistantId ? (
+              {message.interrupted && message.id === lastAssistantId && !message.agentRunStatus ? (
                 <button type="button" disabled={busy} onClick={() => void send("继续")}>
                   继续
                 </button>
