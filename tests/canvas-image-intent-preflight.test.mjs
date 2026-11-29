@@ -41,7 +41,7 @@ const taskRecovery = await loadTypeScript('../lib/canvas/task-recovery.ts', {
     nodeSize: () => ({ w: 0, h: 0 }),
   },
   './activity-log': {
-    displayGenerationLogStatus: log => log.status === 'error' && log.errorCode === 'provider_result_unconfirmed' ? 'pending' : log.status,
+    displayGenerationLogStatus: log => log.status === 'error' && log.errorCode === 'provider_result_unconfirmed' ? 'unconfirmed' : log.status,
   },
 });
 

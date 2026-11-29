@@ -203,15 +203,15 @@ export function generationLogStatusLabel(status: GenerationLog["status"]) {
 
 export function displayGenerationLogStatus<T extends string>(
   log: { status: T; errorCode?: string },
-): T | "pending";
+): T | "unconfirmed";
 export function displayGenerationLogStatus<T extends string>(
   log: { status?: T; errorCode?: string },
-): T | "pending" | undefined;
+): T | "unconfirmed" | undefined;
 export function displayGenerationLogStatus<T extends string>(
   log: { status?: T; errorCode?: string },
-): T | "pending" | undefined {
+): T | "unconfirmed" | undefined {
   return log.status === "error" && log.errorCode === "provider_result_unconfirmed"
-    ? "pending"
+    ? "unconfirmed"
     : log.status;
 }
 

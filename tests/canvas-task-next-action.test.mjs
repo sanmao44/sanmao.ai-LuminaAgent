@@ -71,7 +71,7 @@ test('task action directs old pending tasks to review instead of implying active
   assert.deepEqual(action, {
     kind: 'stale',
     count: 1,
-    filter: 'pending',
+    filter: 'attention',
     title: '1 个任务长时间没有回执',
     detail: '先核对原任务或停止本机等待；服务商可能仍在处理，重试会创建新任务。',
     buttonLabel: '查看并处理',

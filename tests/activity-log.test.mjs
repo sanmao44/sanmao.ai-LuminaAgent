@@ -68,6 +68,10 @@ test("unconfirmed provider results stay distinct from running and failed tasks",
   assert.equal(activityLog.generationLogDisplayStatus({ status: "success" }), "success");
 });
 
+test("legacy generation status projection also keeps unconfirmed receipts out of running", () => {
+  assert.equal(activityLog.displayGenerationLogStatus({ status: "error", errorCode: "provider_result_unconfirmed" }), "unconfirmed");
+  assert.equal(activityLog.displayGenerationLogStatus({ status: "error", errorCode: "provider_rejected" }), "error");
+});
 test("generation log kind labels describe each output type", () => {
   assert.equal(activityLog.generationLogKindLabel({ mode: "generate" }), "图片");
   assert.equal(activityLog.generationLogKindLabel({ mode: "generate", mediaKind: "video" }), "视频");

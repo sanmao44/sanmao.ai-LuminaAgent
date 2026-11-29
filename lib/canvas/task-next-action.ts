@@ -36,7 +36,7 @@ export function deriveCanvasTaskNextAction(logs: readonly GenerationLog[]): Canv
     return {
       kind: 'stale',
       count: stale.length,
-      filter: 'pending',
+      filter: 'attention',
       title: `${stale.length} 个任务长时间没有回执`,
       detail: '先核对原任务或停止本机等待；服务商可能仍在处理，重试会创建新任务。',
       buttonLabel: '查看并处理',

@@ -3536,7 +3536,7 @@ const auditMcpCall = (
     }
 
     reportProgress({ stage: 'answering', message: '正在整理回复…' });
-    if (imageToolsRequested && !generated.length) {
+    if (imageToolsRequested) {
       const unconfirmedImageResult = toolResults.find((result) => {
         try {
           const outcome = JSON.parse(String(result.content || '')) as { pending?: unknown; errorCode?: unknown };
@@ -3551,11 +3551,13 @@ const auditMcpCall = (
         const providerTaskId = typeof outcome.providerTaskId === 'string' && outcome.providerTaskId.trim()
           ? outcome.providerTaskId.trim()
           : undefined;
-        const hasPartialDeliverable = generatedFiles.length > 0 && (presentationImageGenerationRequest || fileGenerationRequest);
+        const hasPartialDeliverable = generated.length > 0 || generatedFiles.length > 0;
         const message = hasPartialDeliverable
-          ? presentationImageGenerationRequest
-            ? '图片结果未核实；已交付无配图版 PPT。为避免重复计费，本轮没有自动重提图片任务。'
-            : '图片结果未核实；已交付文件。为避免重复计费，本轮没有自动重提图片任务。'
+          ? generated.length > 0
+            ? `已有 ${generated.length} 张图片可交付；另有图片结果未核实。为避免重复计费，本轮没有自动重提，请先核对原任务记录。`
+            : presentationImageGenerationRequest
+              ? '图片结果未核实；已交付无配图版 PPT。为避免重复计费，本轮没有自动重提图片任务。'
+              : '图片结果未核实；已交付文件。为避免重复计费，本轮没有自动重提图片任务。'
           : '图片请求结果未核实，Agent 本轮已结束且没有收到可交付图片。服务商可能已接收请求；为避免重复计费，未自动重提。请先核对原任务记录，确认无结果后再重试。';
         if (hasPartialDeliverable) {
           await settleLlmLog?.({ status: 'success', responseChars: message.length });
@@ -3572,29 +3574,31 @@ const auditMcpCall = (
           ...(providerTaskId ? { providerTaskId } : {}),
           ...(agentRunId ? { agentRunId } : {}),
           message,
-          images: [],
+          images: generated,
           files: generatedFiles,
           generations,
           deliverable: requestedDeliverable,
         }, { status: hasPartialDeliverable ? 200 : 502 });
       }
-      const errors = toolResults.flatMap((result) => {
-        try {
-          const value = JSON.parse(String(result.content || '')) as { ok?: boolean; error?: string };
-          return value.ok === false && value.error ? [value.error] : [];
-        } catch { return []; }
-      });
-      if (presentationImageGenerationRequest) {
-        // The artifact follow-up receives the image error and generates a text-only deck.
-      } else if (fileGenerationRequest && generatedFiles.length) {
-        // A text-file request may share the image lane (for example an SVG
-        // animation). Preserve the verified file delivery even when no image
-        // result was produced; the file is the requested deliverable.
-      } else {
-        const failure = `图片未生成成功：${errors.at(-1) || '未收到有效图片结果'}。`;
-        await settleLlmLog?.({ status: 'error', responseChars: failure.length, error: failure });
-        if (wantsStream) return streamResult(null, { fallback: failure, images: [], files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName });
-        return applicationJson({ ok: false, error: failure, message: failure, images: [], files: generatedFiles, generations, deliverable: requestedDeliverable }, { status: 502 });
+      if (!generated.length) {
+        const errors = toolResults.flatMap((result) => {
+          try {
+            const value = JSON.parse(String(result.content || '')) as { ok?: boolean; error?: string };
+            return value.ok === false && value.error ? [value.error] : [];
+          } catch { return []; }
+        });
+        if (presentationImageGenerationRequest) {
+          // The artifact follow-up receives the image error and generates a text-only deck.
+        } else if (fileGenerationRequest && generatedFiles.length) {
+          // A text-file request may share the image lane (for example an SVG
+          // animation). Preserve the verified file delivery even when no image
+          // result was produced; the file is the requested deliverable.
+        } else {
+          const failure = `图片未生成成功：${errors.at(-1) || '未收到有效图片结果'}。`;
+          await settleLlmLog?.({ status: 'error', responseChars: failure.length, error: failure });
+          if (wantsStream) return streamResult(null, { fallback: failure, images: [], files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName });
+          return applicationJson({ ok: false, error: failure, message: failure, images: [], files: generatedFiles, generations, deliverable: requestedDeliverable }, { status: 502 });
+        }
       }
     }
     if (fileGenerationRequest && !generatedFiles.length) {

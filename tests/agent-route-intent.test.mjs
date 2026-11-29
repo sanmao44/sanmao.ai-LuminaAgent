@@ -311,7 +311,7 @@ function harness(options = {}) {
       generateImage: async (_provider, _model, args) => {
         images.push({ mode: 'generate', ...args });
         imageModelCalls.push(_model);
-        if (options.pendingImage) throw Object.assign(new Error('provider accepted'), { providerPossiblyAccepted: true, providerTaskId: 'provider-task-1' });
+        if (options.pendingImage || options.pendingImagePrompt === args.prompt) throw Object.assign(new Error('provider accepted'), { providerPossiblyAccepted: true, providerTaskId: 'provider-task-1' });
         const imageFailure = options.generateImageError?.(_model);
         if (imageFailure) throw imageFailure;
         const emptyOutput = typeof options.emptyImagesForModel === 'function'
@@ -322,7 +322,7 @@ function harness(options = {}) {
       generateImageWithReferences: async (_provider, _model, args) => {
         images.push({ mode: 'generate', ...args });
         imageModelCalls.push(_model);
-        if (options.pendingImage) throw Object.assign(new Error('provider accepted'), { providerPossiblyAccepted: true, providerTaskId: 'provider-task-1' });
+        if (options.pendingImage || options.pendingImagePrompt === args.prompt) throw Object.assign(new Error('provider accepted'), { providerPossiblyAccepted: true, providerTaskId: 'provider-task-1' });
         const imageFailure = options.generateImageError?.(_model);
         if (imageFailure) throw imageFailure;
         const emptyOutput = typeof options.emptyImagesForModel === 'function'
@@ -2127,6 +2127,27 @@ test('unconfirmed image generation ends the Agent turn and preserves both task i
   const mediaLog = agent.generationLogFinishes.find((entry) => entry.id === 'media-log-1');
   assert.equal(mediaLog.status, 'error');
   assert.equal(mediaLog.errorCode, 'provider_result_unconfirmed');
+});
+
+test('partial image results stay explicitly partial when another provider task is unconfirmed', async () => {
+  const agent = harness({
+    pendingImagePrompt: '第二张需要核对',
+    reply: (payload) => payload.tools
+      ? { tool_calls: [
+        { id: 'image-first', type: 'function', function: { name: 'image_generate', arguments: JSON.stringify({ prompt: '第一张可交付' }) } },
+        { id: 'image-second', type: 'function', function: { name: 'image_generate', arguments: JSON.stringify({ prompt: '第二张需要核对' }) } },
+      ] }
+      : { content: '两张都已完成。' },
+  });
+  const result = await agent.post([{ role: 'user', content: '生成两张原创海报，一张暖色调，一张冷色调' }]);
+
+  assert.equal(result.ok, true);
+  assert.equal(result.resultState, 'partial', JSON.stringify(result));
+  assert.equal(result.imageResultConfirmed, false);
+  assert.equal(result.images.length, 1);
+  assert.equal(result.pending, undefined);
+  assert.match(result.message, /另有图片结果未核实/);
+  assert.doesNotMatch(result.message, /两张都已完成|正在生成/);
 });
 
 test('language model cannot override the system default image model through tool arguments', async () => {
