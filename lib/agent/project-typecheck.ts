@@ -10,7 +10,7 @@ import type {
   AgentProjectTypecheckResult,
   AgentProjectTypecheckSelection,
 } from '@/packages/contracts/agent';
-import { resolveLocalDataDir } from '@/lib/data-paths';
+import { resolveLocalDataDir, resolveMainWorktreeRoot } from '@/lib/data-paths';
 import { filesystemPathProblem } from '@/lib/mcp/filesystem-policy';
 import { listFilesystemRoots } from '@/lib/mcp/filesystem-roots';
 
@@ -143,17 +143,25 @@ function selectDirectory({ instruction, cwd, authorizedRoots }: Parameters<Agent
   return { ok: false, reason: `${reason}${DIRECTORY_HINT}` };
 }
 
-function trustedCompilerPath() {
-  // The Windows and macOS launchers start Node from the app's own directory.
-  const appRoot = realpathSync.native(process.cwd());
+export function trustedCompilerPath(appRoot?: string) {
+  // Linked Git worktrees share the primary checkout's dependency tree. Treat
+  // that canonical checkout as the app root, while still rejecting compiler
+  // links that escape the repository entirely.
+  const processRoot = realpathSync.native(appRoot || process.cwd());
+  appRoot = realpathSync.native(resolveMainWorktreeRoot(processRoot) || processRoot);
   // Next's server bundler cannot statically resolve createRequire() when it
   // receives a runtime path and can rewrite it to an undefined shim. Resolve
   // through Node's built-in module API at runtime instead.
   const moduleApi = process.getBuiltinModule('node:module');
   if (!moduleApi) throw new Error('Node.js module API is unavailable.');
   const appRequire = moduleApi.createRequire(path.join(appRoot, 'package.json'));
-  const compiler = realpathSync.native(appRequire.resolve('typescript/lib/tsc.js'));
-  if (!isPathInside(compiler, appRoot) || !statSync(compiler).isFile()) {
+  const resolvedCompiler = appRequire.resolve('typescript/lib/tsc.js');
+  const appCompilerEntry = path.resolve(appRoot, 'node_modules', 'typescript', 'lib', 'tsc.js');
+  if (!isPathInside(appCompilerEntry, appRoot)) {
+    throw new Error('应用自带的 TypeScript 编译器不可用。');
+  }
+  const compiler = realpathSync.native(appCompilerEntry);
+  if (!isPathInside(compiler, appRoot) || compiler !== realpathSync.native(resolvedCompiler) || !statSync(compiler).isFile()) {
     throw new Error('应用自带的 TypeScript 编译器不可用。');
   }
   return compiler;

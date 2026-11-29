@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
-const { createProjectTypecheckPort } = createTsRequire(process.cwd())('./lib/agent/project-typecheck');
+const { createProjectTypecheckPort, trustedCompilerPath } = createTsRequire(process.cwd())('./lib/agent/project-typecheck');
 
 function fixtureDirectory(t) {
   const parent = realpathSync.native(os.tmpdir());
@@ -118,6 +118,17 @@ test('directory authorization precedes tsconfig inspection and rejects junctions
   assert.match(blocked.error, /不在当前授权/);
 });
 
+test('compiler junctions that resolve outside the app root are rejected', (t) => {
+  const root = fixtureDirectory(t);
+  const appRoot = path.join(root, 'app');
+  const outsideCompiler = path.join(root, 'outside-typescript');
+  mkdirSync(path.join(outsideCompiler, 'lib'), { recursive: true });
+  writeFileSync(path.join(outsideCompiler, 'package.json'), JSON.stringify({ name: 'typescript', main: 'lib/tsc.js' }));
+  writeFileSync(path.join(outsideCompiler, 'lib', 'tsc.js'), '');
+  mkdirSync(path.join(appRoot, 'node_modules'), { recursive: true });
+  symlinkSync(outsideCompiler, path.join(appRoot, 'node_modules', 'typescript'), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.throws(() => trustedCompilerPath(appRoot), /应用自带的 TypeScript 编译器不可用/);
+});
 test('a previously selected project redirected inside the granted root requires new approval', async (t) => {
   const root = fixtureDirectory(t);
   const project = createProject(root, 'project');

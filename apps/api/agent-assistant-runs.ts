@@ -462,14 +462,14 @@ function launchLiveRun(
 }
 
 async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
-  const checkpointRecovery: AgentAssistantRunRecovery = !record.checkpoint
-    ? 'cannot_resume'
-    : record.checkpoint.phase === 'after_tool' && record.checkpoint.outcome === 'completed' && record.checkpoint.replay === 'safe'
-      ? 'safe_to_continue'
-      : 'needs_review';
-  const recovery: AgentAssistantRunRecovery = record.resumeCapability !== 'text_only'
-    ? 'cannot_resume'
-    : checkpointRecovery;
+  const classifyRecovery = (candidate: AgentAssistantRunExecutionRecord): AgentAssistantRunRecovery => {
+    const checkpointRecovery: AgentAssistantRunRecovery = !candidate.checkpoint
+      ? 'cannot_resume'
+      : candidate.checkpoint.phase === 'after_tool' && candidate.checkpoint.outcome === 'completed' && candidate.checkpoint.replay === 'safe'
+        ? 'safe_to_continue'
+        : 'needs_review';
+    return candidate.resumeCapability !== 'text_only' ? 'cannot_resume' : checkpointRecovery;
+  };
   const updated = await store.mutate((tasks) => {
     const index = tasks.findIndex((task) => task.id === record.id);
     if (index < 0) return null;
@@ -477,8 +477,11 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
     const currentGeneration = Number.isInteger(current.executionGeneration) ? current.executionGeneration : 0;
     const recordGeneration = Number.isInteger(record.executionGeneration) ? record.executionGeneration as number : 0;
     // A newer writer already claimed or completed the run. Preserve that
-    // durable state instead of turning a finished task back into interrupted.
+    // durable state instead of turning a finished task back to interrupted.
     if (!isActive(current.state) || current.instanceId !== record.instanceId || currentGeneration !== recordGeneration) return current;
+    // Classify the checkpoint from the same durable revision that is being
+    // transitioned; an earlier read may miss a just-completed tool call.
+    const recovery = classifyRecovery(current);
     const next = {
       ...current,
       state: 'interrupted' as const,
@@ -489,7 +492,7 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
           : '服务进程已重启，当前任务缺少可安全重建的文本上下文，请检查已有产物后再决定是否重新提交。',
       inputRequest: undefined,
       recovery,
-      executionGeneration: recordGeneration + 1,
+      executionGeneration: currentGeneration + 1,
       updatedAt: nowIso(),
       id: record.id,
     };
@@ -497,7 +500,7 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
     return next;
   });
   const recordGeneration = Number.isInteger(record.executionGeneration) ? record.executionGeneration as number : 0;
-  return updated || { ...record, state: 'interrupted' as const, inputRequest: undefined, recovery, executionGeneration: recordGeneration + 1 };
+  return updated || { ...record, state: 'interrupted' as const, inputRequest: undefined, recovery: classifyRecovery(record), executionGeneration: recordGeneration + 1 };
 }
 
 async function findOwnedRecord(owner: string, runId: string) {

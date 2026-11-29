@@ -1531,7 +1531,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
           }
           const inferenceBudget = routeDecisionDeadlineAt - Date.now();
           if (inferenceBudget <= 0) throw Object.assign(new Error('外部能力路由判断已超时'), { name: 'TimeoutError' });
-          const result = await withAgentOperationDeadline(requestController.signal, inferenceBudget, 'external route classification', (classifierSignal) => (composition.invokeIntentClassifier || composition.invokeSpecificChatModel)(classifierRuntime, boundChatPayload(payload, classifierRuntime.model), classifierSignal));
+          const result = await withAgentOperationDeadline(requestController.signal, inferenceBudget, 'external route classification', (classifierSignal) => composition.invokeExternalRouteClassifier(classifierRuntime, boundChatPayload(payload, classifierRuntime.model), classifierSignal));
           recordLlmUsage(result);
           const decision = parseAgentExternalRouteDecision(result?.choices?.[0]?.message?.content);
           externalRouteDecision = decision?.route || 'none';

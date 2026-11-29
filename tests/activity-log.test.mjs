@@ -181,6 +181,27 @@ test("persisted canvas failures fill missing task logs and participate in the pr
   );
 });
 
+test("variant task tracking applies only to the latest attempt id", () => {
+  const tracking = activityLog.canvasTaskTrackingById([
+    {
+      id: "generator-1",
+      type: "generator",
+      data: { variantStates: [{ taskIds: ["old-task", "latest-task"], taskTracking: "stopped" }] },
+    },
+  ]);
+  assert.equal(tracking.get("latest-task"), "stopped");
+  assert.equal(tracking.has("old-task"), false);
+});
+
+test("activity rows explain stopped or stale local waiting states even when server logs remain pending", () => {
+  const log = { status: "pending", mode: "generate", mediaKind: "image", createdAt: new Date().toISOString() };
+  assert.match(activityLog.generationLogTaskWaitNote(log, "stopped"), /已停止画布中的等待/);
+  assert.match(activityLog.generationLogTaskWaitNote(log, "stale"), /本机等待已结束/);
+  assert.equal(activityLog.generationLogTaskWaitNote(log), "正在等待服务商返回结果");
+  assert.equal(activityLog.generationLogTaskWaitNote({ ...log, status: "success" }, "stopped"), undefined);
+  assert.equal(activityLog.generationLogTaskWaitNote({ ...log, status: "error" }, "stale"), undefined);
+});
+
 test("task log filters apply media and search before status counts", () => {
   const tasks = [
     { id: "image-1", mode: "generate", mediaKind: "image", status: "success", prompt: "blue village" },

@@ -6349,6 +6349,8 @@ export default function SuperCanvas() {
                 : "已停止等待图片结果，服务商可能仍在处理；请先核对任务日志再决定是否重试。";
               updateDoc((value) => updateVariantState(value, index, {
                 status: "failed",
+                taskTracking: "stopped",
+                progress: undefined,
                 error: stopMessage,
               }));
               addLog(`图片变体 ${index + 1} 已停止等待：${error.taskId}`);

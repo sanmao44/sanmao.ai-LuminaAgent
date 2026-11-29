@@ -170,10 +170,33 @@ export function canvasTaskTrackingById(nodes: readonly CanvasNode[]) {
       retain(node.data.jobId || node.data.generation?.taskId || node.data.upscaleRequestId, node.data.taskTracking);
     }
     for (const state of node.data.variantStates || []) {
-      for (const taskId of state.taskIds || []) retain(taskId, state.taskTracking);
+      // A variant state describes its latest attempt. Older task IDs remain in
+      // the audit trail, but must not inherit the latest attempt's local state.
+      retain(state.taskIds?.at(-1), state.taskTracking);
     }
   }
   return tracking;
+}
+
+export function generationLogTaskWaitNote(
+  log: GenerationLog,
+  taskTracking?: CanvasTaskTracking,
+  now = Date.now(),
+) {
+  const resultUnconfirmed = log.status === "error" && log.errorCode === "provider_result_unconfirmed";
+  if (log.status !== "pending" && !resultUnconfirmed) return undefined;
+  if (log.status === "pending" && taskTracking === "stopped") return "已停止画布中的等待；服务商状态未知，稍后仍可能收到结果";
+  if (log.status === "pending" && taskTracking === "stale") return "本机等待已结束，结果待核对；服务商可能仍在处理";
+  const kind = generationLogKind(log);
+  if (resultUnconfirmed) {
+    return kind === "image"
+      ? "服务商可能已接收，结果待核对；不会重复提交"
+      : "服务商可能已接收，请先检查音频素材和生成记录，再决定是否重试";
+  }
+  if (log.status !== "pending") return undefined;
+  return generationLogNeedsAttention(log, now)
+    ? generationLogDuration(log, now) + " 未收到完成回执；服务商可能仍在处理"
+    : "正在等待服务商返回结果";
 }
 
 export function filterCanvasGenerationLogs(

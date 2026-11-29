@@ -276,7 +276,7 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
     projectTypecheck: createProjectTypecheckPort({ listAuthorizedRoots: listFilesystemRoots }),
     // Image delivery only checks the saved file. Visual assessment is opt-in through the evaluation path.
     creativeReview: { reviewImageArtifact },
-    provider: { chatCompletion, intentClassificationCompletion, chatCompletionStream, describeProviderFailure, editImage, generateImage, generateImageWithReferences, imageDownloadAuth },
+    provider: { chatCompletion, intentClassificationCompletion, externalRouteClassificationCompletion, chatCompletionStream, describeProviderFailure, editImage, generateImage, generateImageWithReferences, imageDownloadAuth },
     artifacts: { collectArchiveEntries, generateArchiveArtifact, generateDocumentArtifact, generatePresentationArtifact, generateSpreadsheetArtifact, isValidArtifactId, artifactDownloadUrl, getStorageRoots },
     transcription: {
       readArtifact: artifactStore.read,
@@ -452,6 +452,14 @@ export function createAgentApplicationComposition<TRuntime extends AgentComposit
       payload,
       (selectedRuntime, invokeSignal) => isIntentClassifierModel(selectedRuntime.model)
         ? (infrastructure.provider.intentClassificationCompletion || intentClassificationCompletion)(selectedRuntime.provider, selectedRuntime.model.rawId, payload, invokeSignal)
+        : chatCompletion(selectedRuntime.provider, selectedRuntime.model.rawId, payload, invokeSignal),
+      signal,
+    ),
+    invokeExternalRouteClassifier: (runtime, payload, signal) => invoker.invokeSpecificWith(
+      runtime,
+      payload,
+      (selectedRuntime, invokeSignal) => isIntentClassifierModel(selectedRuntime.model)
+        ? (infrastructure.provider.externalRouteClassificationCompletion || externalRouteClassificationCompletion)(selectedRuntime.provider, selectedRuntime.model.rawId, payload, invokeSignal)
         : chatCompletion(selectedRuntime.provider, selectedRuntime.model.rawId, payload, invokeSignal),
       signal,
     ),

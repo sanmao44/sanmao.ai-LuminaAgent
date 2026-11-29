@@ -28,6 +28,7 @@ function harness(options = {}) {
   const imageModelCalls = [];
   const imageRuntimeRequests = [];
   const modelCalls = [];
+  const externalRouteClassifierCalls = [];
   const candidateCalls = [];
   const modelTimeouts = [];
   const bundledSkillInstalls = [];
@@ -284,6 +285,10 @@ function harness(options = {}) {
           invokeChatModelStream: async (payload, signal) => invoker.invokeWith(payload,
             (runtime, callSignal) => (options.invokeProviderStream || ((runtime, payload, signal) => providerApi.chatCompletionStream(runtime.provider, runtime.model.rawId, payload, signal)))(runtime, payload, callSignal), signal),
           invokeSpecificChatModel: invoker.invokeSpecific,
+          invokeExternalRouteClassifier: async (runtime, payload, signal) => {
+            externalRouteClassifierCalls.push({ model: runtime.model.rawId, payload });
+            return invoker.invokeSpecific(runtime, payload, signal);
+          },
           invokeCandidateChatModels: async (candidates, payload, signal, timeoutMs) => {
             candidateCalls.push({ modelIds: candidates.map((candidate) => candidate.model.id), payload, timeoutMs });
             return invoker.invokeCandidates(candidates, payload, signal, timeoutMs);
@@ -425,7 +430,7 @@ function harness(options = {}) {
   const infrastructure = mocks['@/apps/api/agent-composition'].createAgentApplicationInfrastructure();
   const application = createTsRequire(process.cwd(), mocks)('./apps/api/agent-application');
   return {
-	    calls, searchCalls, modelCalls, candidateCalls, modelTimeouts, mcpCalls, mcpAuditCalls, discoveryCalls, mcpSelectionCalls, tabbitCalls, manageCalls, runtimeLoads, images, imageModelCalls, imageRuntimeRequests, bundledSkillInstalls, spreadsheetCalls, presentationCalls, transcriptionCalls, savedSubtitleArtifacts,
+	    calls, searchCalls, modelCalls, externalRouteClassifierCalls, candidateCalls, modelTimeouts, mcpCalls, mcpAuditCalls, discoveryCalls, mcpSelectionCalls, tabbitCalls, manageCalls, runtimeLoads, images, imageModelCalls, imageRuntimeRequests, bundledSkillInstalls, spreadsheetCalls, presentationCalls, transcriptionCalls, savedSubtitleArtifacts,
     generationLogFinishes,
     async post(messages, extra = {}) {
       const request = new Request('http://localhost/api/agent', {
