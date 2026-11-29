@@ -206,6 +206,8 @@ export type CanvasVariantState = {
   status: CanvasVariantStatus;
   resultIds: string[];
   taskIds?: string[];
+  /** Local observation state; it never claims that a remote provider was cancelled. */
+  taskTracking?: CanvasTaskTracking;
   progress?: number;
   error?: string;
   updatedAt?: number;

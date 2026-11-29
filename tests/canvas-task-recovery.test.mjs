@@ -4,8 +4,8 @@ import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(path.join(process.cwd(), 'lib'));
-const { normalizeDocument, createMedia, createPrompt } = load('./canvas/model');
-const { canRecoverCanvasTaskInBackground, canvasGenerationLogRecoveryStatus, canvasNodeForGenerationLog, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, recoverCanvasTask, recoverCanvasUpscaleTask, mergeCanvasTaskImages, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } = load('./canvas/task-recovery');
+const { normalizeDocument, createAngleNode, createMedia, createPrompt, createUpscaleNode } = load('./canvas/model');
+const { canRecoverCanvasTaskInBackground, canvasGenerationLogRecoveryStatus, canvasNodeForGenerationLog, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, markCanvasTaskObservationEnded, recoverCanvasTask, recoverCanvasUpscaleTask, mergeCanvasTaskImages, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } = load('./canvas/task-recovery');
 const { applyCanvasTaskRecordRecovery, applyCanvasVideoTaskRecovery } = load('./canvas/task-record-recovery');
 const params = { kind: 'image', model: 'test', aspect: '1:1' };
 const input = { nodeId: 'pending', taskId: 'task-a', status: 'success', urls: ['/one.png', '/two.png', '/three.png'], imageParams: params };
@@ -205,6 +205,70 @@ test('recovery retains every image, the placeholder identity, and its placement'
   assert.equal(document.edges.length, 2);
 });
 
+test('stale observation ends running UI state, clears timers, and preserves task recovery', () => {
+  const running = fixture();
+  running.nodes[0].data.progress = 45;
+  running.nodes[0].data.processingStartedAt = 100;
+  running.nodes[0].data.taskUpdatedAt = 200;
+  const stale = markCanvasTaskObservationEnded(running, {
+    nodeIds: ['pending'],
+    taskId: 'task-a',
+    statusLabel: '任务结果待核对',
+    tracking: 'stale',
+  });
+
+  assert.equal(stale.nodes[0].data.status, 'failed');
+  assert.equal(stale.nodes[0].data.statusLabel, '任务结果待核对');
+  assert.equal(stale.nodes[0].data.taskTracking, 'stale');
+  assert.equal(stale.nodes[0].data.jobId, 'task-a');
+  assert.equal(stale.nodes[0].data.progress, undefined);
+  assert.equal(stale.nodes[0].data.processingStartedAt, undefined);
+  assert.equal(stale.nodes[0].data.taskUpdatedAt, undefined);
+  assert.equal(canRecoverCanvasTaskInBackground(stale.nodes[0]), true);
+});
+
+test('a late error from an older task cannot overwrite a newer task on the same node', () => {
+  const newer = fixture();
+  newer.nodes[0].data.jobId = 'task-b';
+  newer.nodes[0].data.generation = { taskId: 'task-b' };
+  const result = markCanvasTaskObservationEnded(newer, {
+    nodeIds: ['pending'],
+    taskId: 'task-a',
+    statusLabel: '旧任务结果待核对',
+    tracking: 'stale',
+  });
+
+  assert.equal(result, newer);
+  assert.equal(result.nodes[0].data.status, 'running');
+  assert.equal(result.nodes[0].data.jobId, 'task-b');
+});
+
+test('stale angle and upscale observations retain identifiers for background reconciliation', () => {
+  const angle = createAngleNode();
+  angle.data.jobId = 'angle-task';
+  angle.data.status = 'running';
+  const upscale = createUpscaleNode();
+  upscale.data.jobId = 'upscale-task';
+  upscale.data.upscaleRequestId = 'request-task';
+  upscale.data.status = 'running';
+  const document = normalizeDocument({ nodes: [angle, upscale], edges: [], groups: [] });
+  const stale = markCanvasTaskObservationEnded(document, {
+    nodeIds: [angle.id, upscale.id],
+    statusLabel: '任务结果待核对',
+    tracking: 'stale',
+  });
+
+  for (const node of stale.nodes) {
+    assert.equal(node.data.status, 'failed');
+    assert.equal(node.data.taskTracking, 'stale');
+    assert.equal(canRecoverCanvasTaskInBackground(node), true);
+  }
+  assert.equal(stale.nodes.find((node) => node.id === angle.id).data.jobId, 'angle-task');
+  const recoveredUpscale = stale.nodes.find((node) => node.id === upscale.id);
+  assert.equal(recoveredUpscale.data.jobId, 'upscale-task');
+  assert.equal(recoveredUpscale.data.upscaleRequestId, 'request-task');
+});
+
 test('stale tasks stop showing as running but can still recover a late result', () => {
   const stalled = recoverCanvasTask(fixture(), {
     ...input,
@@ -230,13 +294,18 @@ test('a manually stopped local tracker is not restarted by a pending server snap
   });
   assert.equal(stopped.nodes[0].data.status, 'failed');
   assert.equal(stopped.nodes[0].data.taskTracking, 'stopped');
+  assert.equal(stopped.nodes[0].data.jobId, 'task-a');
+  assert.equal(stopped.nodes[0].data.processingStartedAt, undefined);
+  assert.equal(canRecoverCanvasTaskInBackground(stopped.nodes[0]), true);
   assert.equal(recoverCanvasTask(stopped, { ...input, status: 'pending' }), stopped);
 });
 
 test('a late successful result still fills a manually stopped task node', () => {
-  const stopped = fixture();
-  stopped.nodes[0].data.status = 'failed';
-  stopped.nodes[0].data.taskTracking = 'stopped';
+  const stopped = stopCanvasTaskTracking(fixture(), {
+    nodeId: 'pending',
+    taskId: 'task-a',
+    statusLabel: '已停止等待；结果待核对',
+  });
   const completed = recoverCanvasTask(stopped, input);
   assert.equal(completed.nodes[0].data.status, 'completed');
   assert.equal(completed.nodes[0].data.url, '/one.png');

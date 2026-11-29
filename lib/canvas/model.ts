@@ -544,6 +544,9 @@ function normalizeNode(value: unknown): CanvasNode | null {
           ...(Array.isArray(item.taskIds)
             ? { taskIds: item.taskIds.map(String) }
             : {}),
+          ...(item.taskTracking === "stale" || item.taskTracking === "stopped"
+            ? { taskTracking: item.taskTracking }
+            : {}),
           ...(Number.isFinite(Number(item.progress))
             ? { progress: Number(item.progress) }
             : {}),

@@ -20,7 +20,7 @@ import {
   type SetStateAction,
 } from "react";
 import { useRouter } from "next/navigation";
-import { canRecoverCanvasTaskInBackground, canvasGenerationLogRecoveryStatus, canvasNodeForGenerationLog, canvasNodeHasTask, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, mergeCanvasTaskImages, recoverCanvasTask, recoverCanvasUpscaleTask, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } from "@/lib/canvas/task-recovery";
+import { canRecoverCanvasTaskInBackground, canvasGenerationLogRecoveryStatus, canvasNodeForGenerationLog, canvasNodeHasTask, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, markCanvasTaskObservationEnded, mergeCanvasTaskImages, recoverCanvasTask, recoverCanvasUpscaleTask, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } from "@/lib/canvas/task-recovery";
 import { canvasAudioGenerationRecoveryDraft, canvasImageGenerationRecoveryDraft, createCanvasAudioRecoveryDraftNode } from "@/lib/canvas/task-context-recovery";
 import { retryCanvasVideoLogs, type CanvasVideoRetryResult } from "@/lib/canvas/batch-video-retry";
 import { retryCanvasUpscaleLogs, type CanvasUpscaleRetryResult } from "@/lib/canvas/batch-upscale-retry";
@@ -777,6 +777,12 @@ function isCanvasBackgroundTaskError(error: unknown) {
   return /Agent 请求超时|Agent 流式响应不完整|请求已中断|请求已取消|连接中断|后台处理中|fetch failed|network|timeout|timed out/i.test(message);
 }
 
+function canvasTaskIdFromError(error: unknown) {
+  if (!error || typeof error !== "object") return "";
+  const taskId = (error as { taskId?: unknown }).taskId;
+  return typeof taskId === "string" ? taskId.trim() : "";
+}
+
 function canvasImageIntentSummary(
   decision: CanvasImageIntentSubmission,
   references: readonly { name: string }[],
@@ -899,7 +905,7 @@ export default function SuperCanvas() {
       if (!signal.aborted) throw error;
       if (requestInput.signal?.aborted) throw error;
       const stopped = new Error(
-        "已停止等待图片结果。服务商若已受理请求，仍可能继续生成或计费。",
+        "已停止本机等待；远端结果状态待核对。请先检查原任务记录，再决定是否重试。",
       ) as Error & { canvasWaitStopped: true; taskId: string; generationPending?: true };
       stopped.canvasWaitStopped = true;
       stopped.taskId = taskId;
@@ -6351,11 +6357,13 @@ export default function SuperCanvas() {
             if (isCanvasBackgroundTaskError(error)) {
               updateDoc((value) =>
                 updateVariantState(value, index, {
-                  status: "running",
-                  error: undefined,
+                  status: "failed",
+                  taskTracking: "stale",
+                  progress: undefined,
+                  error: "任务结果待核对；请先核对原任务记录再重试",
                 }),
               );
-              addLog(`${kind === "video" ? "视频" : "图片"}变体 ${index + 1} 已提交，等待服务商结果`);
+              addLog(`${kind === "video" ? "视频" : "图片"}变体 ${index + 1} 结果待核对`);
               continue;
             }
             updateDoc((value) =>
@@ -7069,17 +7077,25 @@ export default function SuperCanvas() {
       addLog(`${source ? "图片续生成" : "恢复任务生成"}完成：${result.images.length} 张`);
     } catch (error) {
       if (isCanvasImageWaitStopped(error)) {
-        updateDoc((value) => ({ ...value, nodes: value.nodes.map((node) => node.id === pendingPositioned.id
-          ? { ...node, data: { ...node.data, status: "running" as const, statusLabel: "已停止等待，服务商可能仍在生成" } }
-          : node) }));
-        notify(error.message);
-        addLog("图片请求已停止等待，服务商仍可能完成任务");
+        updateDoc((value) => markCanvasTaskObservationEnded(value, {
+          nodeIds: [pendingPositioned.id],
+          taskId: error.taskId,
+          statusLabel: "本机已停止等待；任务结果待核对",
+          tracking: "stopped",
+        }));
+        notify("已停止本机等待；远端结果待核对。请先检查原任务记录，再决定是否重试。");
+        addLog("图片请求本机等待已停止，远端结果待核对");
         return;
       }
       if (isCanvasBackgroundTaskError(error)) {
-        updateDoc((value) => ({ ...value, nodes: value.nodes.map((node) => node.id === pendingPositioned.id ? { ...node, data: { ...node.data, status: "running" as const, statusLabel: "服务商已接收，等待结果" } } : node) }));
-        notify("服务商已接收任务，正在生成，请勿重复提交");
-        addLog("图片任务仍在服务商处理中");
+        updateDoc((value) => markCanvasTaskObservationEnded(value, {
+          nodeIds: [pendingPositioned.id],
+          taskId: canvasTaskIdFromError(error),
+          statusLabel: "任务结果待核对；请先核对任务记录再重试",
+          tracking: "stale",
+        }));
+        notify("任务结果尚未确认，请先核对原任务记录再重试");
+        addLog("图片任务等待已结束，结果待核对");
         return;
       }
       const message = error instanceof Error ? error.message : source ? "图片续生成失败" : "图片生成失败";
@@ -7304,14 +7320,14 @@ export default function SuperCanvas() {
     } catch (error) {
       const message = error instanceof Error ? error.message : "视频续生成失败";
       if (isCanvasBackgroundTaskError(error)) {
-        updateDoc((value) => ({
-          ...value,
-          nodes: value.nodes.map((node) => node.id === output.id
-            ? { ...node, data: { ...node.data, status: "running" as const, statusLabel: "服务商已接收，等待结果" } }
-            : node),
+        updateDoc((value) => markCanvasTaskObservationEnded(value, {
+          nodeIds: [output.id],
+          taskId: canvasTaskIdFromError(error),
+          statusLabel: "视频任务结果待核对；请先核对任务记录再重试",
+          tracking: "stale",
         }));
-        notify("服务商已接收视频任务，结果会自动写入画布");
-        addLog("视频续生成任务仍在服务商处理中");
+        notify("视频任务结果尚未确认，请先核对原任务记录再重试");
+        addLog("视频续生成等待已结束，结果待核对");
         return;
       }
       updateDoc((value) => ({
@@ -7717,29 +7733,14 @@ export default function SuperCanvas() {
           const currentNode = nodeById(readDocument(), inputId);
           const currentJobId = String(currentNode?.data.jobId || currentNode?.data.generation?.taskId || "");
           if (currentNode?.data.status === "completed" || (currentJobId && currentJobId !== agentRunId)) return;
-          const pendingTaskId = String((error as { taskId?: unknown }).taskId || "").trim();
-          const recoveryTaskId = pendingTaskId || currentJobId || agentRunId;
-          updateDoc((value) => ({
-            ...value,
-            nodes: value.nodes.map((node) => node.id === inputId
-              ? {
-                  ...node,
-                  data: {
-                    ...node.data,
-                    ...(recoveryTaskId ? { jobId: recoveryTaskId } : {}),
-                    ...(recoveryTaskId && node.data.generation
-                      ? { generation: { ...node.data.generation, taskId: recoveryTaskId } }
-                      : {}),
-                    status: "running" as const,
-                    taskUpdatedAt: Date.now(),
-                    taskTracking: undefined,
-                    statusLabel: "任务仍在后台处理中，请勿重复提交",
-                  },
-                }
-              : node),
+          updateDoc((value) => markCanvasTaskObservationEnded(value, {
+            nodeIds: [inputId],
+            taskId: agentRunId,
+            statusLabel: "Agent 任务状态待核对；原任务未重复提交",
+            tracking: "stale",
           }));
-          notify("任务仍在后台处理中，请勿重复提交");
-          addLog("Agent 任务仍在后台处理中");
+          notify("Agent 任务状态尚未确认；请核对原任务记录后再重试");
+          addLog("Agent 等待已结束，原任务状态待核对");
           return;
         }
         // A late transport/caption failure must not overwrite a newer result
@@ -8376,20 +8377,24 @@ export default function SuperCanvas() {
     } catch (error) {
       const message = error instanceof Error ? error.message : "生成失败";
       if (isCanvasImageWaitStopped(error)) {
-        updateDoc((value) => ({
-          ...value,
-          nodes: value.nodes.map((node) => canvasNodeHasTask(node, error.taskId)
-            ? { ...node, data: { ...node.data, status: "running" as const, statusLabel: "已停止等待，服务商可能仍在生成" } }
-            : node),
+        updateDoc((value) => markCanvasTaskObservationEnded(value, {
+          taskId: error.taskId,
+          statusLabel: "本机已停止等待；任务结果待核对",
+          tracking: "stopped",
         }));
-        notify(message);
-        addLog("图片请求已停止等待，服务商仍可能完成任务");
+        notify("已停止本机等待；远端结果待核对。请先检查原任务记录，再决定是否重试。");
+        addLog("图片请求本机等待已停止，远端结果待核对");
         return;
       }
       if (isCanvasBackgroundTaskError(error)) {
-        updateDoc((value) => ({ ...value, nodes: value.nodes.map((node) => (node.id === sourceNode?.id || node.id === targetId || node.id === pendingImageId) ? { ...node, data: { ...node.data, status: "running" as const, statusLabel: "服务商已接收，等待结果" } } : node) }));
-        notify("服务商已接收任务，正在生成，请勿重复提交");
-        addLog("图片任务仍在服务商处理中");
+        updateDoc((value) => markCanvasTaskObservationEnded(value, {
+          nodeIds: [targetId, pendingImageId],
+          taskId: canvasTaskIdFromError(error),
+          statusLabel: "任务结果待核对；请先核对任务记录再重试",
+          tracking: "stale",
+        }));
+        notify("任务结果尚未确认，请先核对原任务记录再重试");
+        addLog("图片任务等待已结束，结果待核对");
         return;
       }
       const failedMaskOwner = sourceTarget?.type === "media" && sourceTarget.data.kind === "image"
@@ -10350,25 +10355,25 @@ export default function SuperCanvas() {
         ? "角度任务已取消，可重试"
         : error instanceof Error ? error.message : "角度控制生成失败";
       if (isCanvasImageWaitStopped(error)) {
-        updateDoc((value) => ({
-          ...value,
-          nodes: value.nodes.map((node) => node.id === nodeId
-            ? { ...node, data: { ...node.data, status: "running" as const, statusLabel: "已停止等待，服务商可能仍在生成" } }
-            : node),
+        updateDoc((value) => markCanvasTaskObservationEnded(value, {
+          nodeIds: [nodeId],
+          taskId: error.taskId,
+          statusLabel: "本机已停止等待；任务结果待核对",
+          tracking: "stopped",
         }));
         notify(error.message);
         addLog(`角度控制已停止等待：${error.taskId}`);
         return;
       }
       if (isCanvasBackgroundTaskError(error)) {
-        updateDoc((value) => ({
-          ...value,
-          nodes: value.nodes.map((node) => node.id === nodeId
-            ? { ...node, data: { ...node.data, status: "running" as const, statusLabel: "服务商已接收，等待结果" } }
-            : node),
+        updateDoc((value) => markCanvasTaskObservationEnded(value, {
+          nodeIds: [nodeId],
+          taskId: canvasTaskIdFromError(error),
+          statusLabel: "角度任务结果待核对；请先核对任务记录再重试",
+          tracking: "stale",
         }));
-        notify("服务商已接收角度任务，结果会自动写入画布");
-        addLog("角度任务仍在服务商处理中");
+        notify("角度任务结果尚未确认，请先核对原任务记录再重试");
+        addLog("角度任务等待已结束，结果待核对");
         return;
       }
       updateDoc((value) => ({
@@ -10627,11 +10632,11 @@ export default function SuperCanvas() {
         : error instanceof Error ? error.message : "角度控制生成失败";
       if (isCanvasImageWaitStopped(error)) {
         if (pendingOutputId) {
-          updateDoc((value) => ({
-            ...value,
-            nodes: value.nodes.map((node) => node.id === pendingOutputId
-              ? { ...node, data: { ...node.data, status: "running" as const, statusLabel: "已停止等待，服务商可能仍在生成" } }
-              : node),
+          updateDoc((value) => markCanvasTaskObservationEnded(value, {
+            nodeIds: [pendingOutputId],
+            taskId: error.taskId,
+            statusLabel: "本机已停止等待；任务结果待核对",
+            tracking: "stopped",
           }));
         }
         notify(error.message);
@@ -10640,15 +10645,15 @@ export default function SuperCanvas() {
       }
       if (isCanvasBackgroundTaskError(error)) {
         if (pendingOutputId) {
-          updateDoc((value) => ({
-            ...value,
-            nodes: value.nodes.map((node) => node.id === pendingOutputId
-              ? { ...node, data: { ...node.data, status: "running" as const, statusLabel: "服务商已接收，等待结果" } }
-              : node),
+          updateDoc((value) => markCanvasTaskObservationEnded(value, {
+            nodeIds: [pendingOutputId],
+            taskId: canvasTaskIdFromError(error),
+            statusLabel: "角度任务结果待核对；请先核对任务记录再重试",
+            tracking: "stale",
           }));
         }
-        notify("服务商已接收角度任务，结果会自动写入画布");
-        addLog("图片节点视角任务仍在服务商处理中");
+        notify("角度任务结果尚未确认，请先核对原任务记录再重试");
+        addLog("图片节点视角等待已结束，结果待核对");
         return;
       }
       if (pendingOutputId) {
@@ -11677,13 +11682,13 @@ export default function SuperCanvas() {
     } catch (error) {
       const message = error instanceof Error ? error.message : "超分失败";
       if (isCanvasBackgroundTaskError(error)) {
-        updateDoc((value) => ({
-          ...value,
-          nodes: value.nodes.map((item) => item.id === node.id
-            ? { ...item, data: { ...item.data, status: "running" as const, statusLabel: "服务商已接收，等待结果" } }
-            : item),
+        updateDoc((value) => markCanvasTaskObservationEnded(value, {
+          nodeIds: [node.id],
+          taskId: canvasTaskIdFromError(error),
+          statusLabel: "超分任务结果待核对；请先核对任务记录再重试",
+          tracking: "stale",
         }));
-        notify("服务商已接收超分任务，结果会自动写入画布");
+        notify("超分任务结果尚未确认，请先核对原任务记录再重试");
         return;
       }
       updateDoc((value) => ({ ...value, nodes: value.nodes.map((item) => item.id === node.id ? { ...item, data: { ...item.data, status: "failed", statusLabel: message, processingStartedAt: undefined } } : item) }));
@@ -12518,7 +12523,7 @@ export default function SuperCanvas() {
       try {
         const { task } = await stopCanvasVideoTaskTracking(taskId);
         notify(task.status === "cancelled"
-          ? "已停止本地视频任务跟踪；服务商可能仍在生成或计费。"
+          ? "已停止本地视频任务跟踪；远端状态和计费情况待核对。"
           : "视频任务已结束或不可取消，当前状态未更改。");
       } catch (error) {
         if (!isMissingCanvasVideoTaskError(error)) throw error;

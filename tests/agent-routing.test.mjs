@@ -42,6 +42,23 @@ const skillRouting = skillRoutingModule.exports;
 
 const luxunSkill = { id: 'luxun-voice', name: 'luxun-voice', description: '用鲁迅口吻和鲁迅风格写作', tags: ['鲁迅', '口吻', '风格', '模仿'], enabled: true };
 
+test('external route decision parser accepts only bounded, well-formed decisions', () => {
+  assert.deepEqual(routing.parseAgentExternalRouteDecision('{"route":"web","reason":"需要核对当前版本"}'), {
+    route: 'web', reason: '需要核对当前版本',
+  });
+  assert.deepEqual(routing.parseAgentExternalRouteDecision('```json\n{"route":"mcp","reason":"操作已连接服务"}\n```'), {
+    route: 'mcp', reason: '操作已连接服务',
+  });
+  for (const value of [
+    '', 'not json', '[]', '{"route":"shell","reason":"x"}',
+    '{"route":"none","reason":" "}', '{"route":"none"}',
+    JSON.stringify({ route: 'none', reason: 'x'.repeat(801) }),
+  ]) {
+    assert.equal(routing.parseAgentExternalRouteDecision(value), null, String(value).slice(0, 80));
+  }
+  assert.equal(routing.parseAgentExternalRouteDecision(null), null);
+});
+
 test('discovery resolution preserves policy while activating selected desktop tools', () => {
   for (const input of ['打开个性化', '打开网络设置', '打开设备管理器']) {
     const plan = routing.classifyAgentRequest(input);
@@ -63,6 +80,13 @@ test('explicit multi-step desktop command activates MCP but a capability questio
   const question = routing.classifyAgentRequest('你能在记事本里输入文字吗？');
   assert.equal(question.tools.useMcp, false);
   assert.equal(question.policy.allowMcp, false);
+});
+
+test('English app names followed by Chinese “应用” remain eligible desktop targets', () => {
+  const plan = routing.classifyAgentRequest('请打开 prototype 应用');
+  assert.equal(plan.desktopAutomation, true);
+  assert.equal(plan.tools.useMcp, true);
+  assert.equal(plan.policy.discoverMcp, true);
 });
 
 test('Windows system-control requests select desktop MCP and exclude browser automation', () => {

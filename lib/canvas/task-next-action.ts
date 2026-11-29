@@ -1,5 +1,5 @@
 import type { GenerationLog } from '@/lib/generation-log';
-import { generationLogDisplayStatus, generationLogKind, generationLogNeedsAttention } from './activity-log';
+import { generationLogDisplayStatus, generationLogKind, generationLogNeedsAttention, type CanvasTaskTrackingById } from './activity-log';
 import { restorableCanvasTaskLogs } from './task-context-recovery';
 
 export type CanvasTaskNextAction = {
@@ -12,7 +12,7 @@ export type CanvasTaskNextAction = {
 };
 
 /** Summarize the most useful next step without changing task ownership or state. */
-export function deriveCanvasTaskNextAction(logs: readonly GenerationLog[]): CanvasTaskNextAction {
+export function deriveCanvasTaskNextAction(logs: readonly GenerationLog[], taskTrackingById?: CanvasTaskTrackingById): CanvasTaskNextAction {
   const unconfirmedLogs = logs.filter((log) =>
     log.status === 'error' && log.errorCode === 'provider_result_unconfirmed',
   );
@@ -31,7 +31,7 @@ export function deriveCanvasTaskNextAction(logs: readonly GenerationLog[]): Canv
     };
   }
 
-  const stale = logs.filter((log) => generationLogNeedsAttention(log));
+  const stale = logs.filter((log) => generationLogNeedsAttention(log, Date.now(), taskTrackingById?.get(String(log.taskId || log.id || '').trim())));
   if (stale.length) {
     return {
       kind: 'stale',
@@ -55,7 +55,7 @@ export function deriveCanvasTaskNextAction(logs: readonly GenerationLog[]): Canv
     };
   }
 
-  const running = logs.filter((log) => log.status === 'pending').length;
+  const running = logs.filter((log) => generationLogDisplayStatus(log, taskTrackingById?.get(String(log.taskId || log.id || '').trim())) === 'pending').length;
   if (running) {
     return {
       kind: 'running',

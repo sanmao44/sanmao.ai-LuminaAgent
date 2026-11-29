@@ -1,7 +1,8 @@
 import type { GenerationLog } from "@/lib/generation-log";
-import type { CanvasNode } from "@/lib/canvas/types";
+import type { CanvasNode, CanvasTaskTracking } from "@/lib/canvas/types";
 
 export type CanvasGenerationLogKind = "image" | "video" | "audio" | "llm";
+export type CanvasTaskTrackingById = ReadonlyMap<string, CanvasTaskTracking>;
 
 export const CANVAS_TASK_STALE_AFTER_MS = 15 * 60 * 1000;
 
@@ -156,6 +157,25 @@ export function generationLogKind(log: GenerationLog): CanvasGenerationLogKind {
   return "image";
 }
 
+/** Read persisted local observation state for exact task ids, including batch variants. */
+export function canvasTaskTrackingById(nodes: readonly CanvasNode[]) {
+  const tracking = new Map<string, CanvasTaskTracking>();
+  const retain = (taskId: unknown, value: CanvasTaskTracking | undefined) => {
+    const id = String(taskId || "").trim();
+    if (!id || !value) return;
+    tracking.set(id, value);
+  };
+  for (const node of nodes) {
+    if (node.data.taskTracking) {
+      retain(node.data.jobId || node.data.generation?.taskId || node.data.upscaleRequestId, node.data.taskTracking);
+    }
+    for (const state of node.data.variantStates || []) {
+      for (const taskId of state.taskIds || []) retain(taskId, state.taskTracking);
+    }
+  }
+  return tracking;
+}
+
 export function filterCanvasGenerationLogs(
   logs: GenerationLog[],
   filters: {
@@ -163,18 +183,23 @@ export function filterCanvasGenerationLogs(
     media?: "all" | CanvasGenerationLogKind;
     query?: string;
     recoverableTaskIds?: ReadonlySet<string>;
+    taskTrackingById?: CanvasTaskTrackingById;
   },
 ) {
   const normalized = filters.query?.trim().toLowerCase() || "";
   return logs.filter((log) => {
+    const taskId = String(log.taskId || log.id || "").trim();
+    const taskTracking = filters.taskTrackingById?.get(taskId);
+    const displayStatus = generationLogDisplayStatus(log, taskTracking);
+    const needsAttention = generationLogNeedsAttention(log, Date.now(), taskTracking);
     const matchesStatus = !filters.status || filters.status === "all"
       || (filters.status === "recoverable"
         ? filters.recoverableTaskIds?.has(log.id) === true
         : filters.status === "attention"
-          ? generationLogNeedsAttention(log)
+          ? needsAttention
           : filters.status === "pending"
-            ? generationLogDisplayStatus(log) === "pending" && !generationLogNeedsAttention(log)
-          : generationLogDisplayStatus(log) === filters.status);
+            ? displayStatus === "pending" && !needsAttention
+          : displayStatus === filters.status);
     const matchesMedia = !filters.media || filters.media === "all" || generationLogKind(log) === filters.media;
     const matchesQuery = !normalized
       || `${log.prompt} ${log.presetName || ""} ${log.modelName || ""} ${log.providerName || ""}`
@@ -217,7 +242,11 @@ export function displayGenerationLogStatus<T extends string>(
 
 export type GenerationLogDisplayStatus = GenerationLog["status"] | "unconfirmed";
 
-export function generationLogDisplayStatus(log: Pick<GenerationLog, "status" | "errorCode">): GenerationLogDisplayStatus {
+export function generationLogDisplayStatus(
+  log: Pick<GenerationLog, "status" | "errorCode">,
+  taskTracking?: CanvasTaskTracking,
+): GenerationLogDisplayStatus {
+  if (taskTracking && log.status === "pending") return "unconfirmed";
   return log.status === "error" && log.errorCode === "provider_result_unconfirmed"
     ? "unconfirmed"
     : log.status;
@@ -226,7 +255,9 @@ export function generationLogDisplayStatus(log: Pick<GenerationLog, "status" | "
 export function generationLogNeedsAttention(
   log: Pick<GenerationLog, "status" | "errorCode" | "createdAt">,
   now = Date.now(),
+  taskTracking?: CanvasTaskTracking,
 ) {
+  if (taskTracking && log.status === "pending") return true;
   const status = generationLogDisplayStatus(log);
   if (status === "unconfirmed") return true;
   if (status !== "pending") return false;
@@ -234,7 +265,8 @@ export function generationLogNeedsAttention(
   return Number.isFinite(createdAt) && now - createdAt >= CANVAS_TASK_STALE_AFTER_MS;
 }
 
-export function generationLogDuration(log: GenerationLog, now = Date.now()) {
+export function generationLogDuration(log: GenerationLog, now = Date.now(), taskTracking?: CanvasTaskTracking) {
+  if (taskTracking && log.status === "pending") return "未核验";
   if (generationLogDisplayStatus(log) === "pending") {
     if (!generationLogNeedsAttention(log, now)) return "计时中";
     const elapsedSeconds = Math.max(0, Math.floor((now - Date.parse(log.createdAt)) / 1000));

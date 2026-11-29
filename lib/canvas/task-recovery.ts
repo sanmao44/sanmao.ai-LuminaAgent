@@ -1,5 +1,5 @@
 import { addEdge, createMedia, nodeById, nodeSize } from './model';
-import type { CanvasDocument, CanvasNode, CanvasNodeParams } from './types';
+import type { CanvasDocument, CanvasNode, CanvasNodeParams, CanvasTaskTracking } from './types';
 import type { GenerationLog } from '@/lib/generation-log';
 import { CANVAS_TASK_STALE_AFTER_MS } from './activity-log';
 import { canvasVariantBatchStatus } from './variant-status';
@@ -8,12 +8,24 @@ export function canvasNodeHasTask(node: CanvasNode | undefined, taskId: string) 
   return Boolean(node && taskId && String(node.data.jobId || node.data.generation?.taskId || '') === taskId);
 }
 
+/** Match both ordinary node task ids and ids retained on a variant generator. */
+export function canvasNodeTracksTask(node: CanvasNode | undefined, taskId: string) {
+  const normalizedTaskId = String(taskId || '').trim();
+  if (!node || !normalizedTaskId) return false;
+  return canvasNodeHasTask(node, normalizedTaskId)
+    || Boolean(node.data.variantStates?.some((state) =>
+      state.taskIds?.some((id) => String(id || '').trim() === normalizedTaskId),
+    ));
+}
+
 /** Active videos have their own poller; failed or paused nodes still need late-result checks. */
 export function canRecoverCanvasTaskInBackground(node: CanvasNode) {
   if (node.type === 'upscale') {
-    return node.data.status === 'running' && Boolean(node.data.jobId)
-      && Boolean(node.data.upscaleRequestId) && !node.data.url;
+    return (node.data.status === 'running' || node.data.taskTracking === 'stale' || node.data.taskTracking === 'stopped')
+      && Boolean(node.data.jobId) && Boolean(node.data.upscaleRequestId) && !node.data.url;
   }
+  if (node.type === 'angle') return Boolean(node.data.jobId)
+    && (node.data.taskTracking === 'stale' || node.data.taskTracking === 'stopped');
   if (node.type !== 'prompt' && node.type !== 'media') return false;
   const taskId = String(node.data.jobId || node.data.generation?.taskId || '').trim();
   if (!taskId || node.data.url) return false;
@@ -65,7 +77,7 @@ export function canvasGenerationLogRecoveryStatus(log: { status?: string; errorC
 
 export function canvasNodeForGenerationLog(document: CanvasDocument, log: Pick<GenerationLog, 'id' | 'taskId' | 'nodeId' | 'prompt' | 'mode' | 'mediaKind'>) {
   const taskId = String(log.taskId || log.id || '');
-  const taskNode = document.nodes.find((node) => canvasNodeHasTask(node, taskId));
+  const taskNode = document.nodes.find((node) => canvasNodeTracksTask(node, taskId));
   if (taskNode) return taskNode;
   const recoveryNode = document.nodes.find((node) =>
     node.type === 'media' && node.data.kind === 'audio' && node.data.recoveryTaskId === taskId,
@@ -255,31 +267,56 @@ export function recoverCanvasTask(document: CanvasDocument, input: {
     ? { ...item, data: { ...item.data, status: 'completed' as const, statusLabel: 'Agent 已回复', taskTracking: undefined, taskUpdatedAt: undefined, processingStartedAt: undefined } } : item) };
 }
 
-/** End local observation while keeping the task identity for later result recovery. */
+/** End local observation without implying that the remote provider is still running. */
+export function markCanvasTaskObservationEnded(document: CanvasDocument, input: {
+  nodeIds?: readonly string[];
+  taskId?: string;
+  statusLabel: string;
+  tracking: CanvasTaskTracking;
+}) {
+  const taskId = String(input.taskId || '').trim();
+  const nodeIds = new Set(input.nodeIds || []);
+  if (!taskId && !nodeIds.size) return document;
+  let changed = false;
+  const nodes = document.nodes.map((node) => {
+    const recordedIds = [node.data.jobId, node.data.generation?.taskId, node.data.upscaleRequestId]
+      .map((value) => String(value || '').trim())
+      .filter(Boolean);
+    const selected = nodeIds.has(node.id) || Boolean(taskId && recordedIds.includes(taskId));
+    if (!selected || node.data.url || node.data.status === 'completed') return node;
+    // A newer task may already own this node. Never let a late error mark it failed.
+    if (taskId && recordedIds.length && !recordedIds.includes(taskId)) return node;
+    if ((!taskId || !recordedIds.includes(taskId)) && !['queued', 'running'].includes(String(node.data.status || ''))) return node;
+    changed = true;
+    return {
+      ...node,
+      data: {
+        ...node.data,
+        ...(taskId && node.type === 'upscale'
+          ? { upscaleRequestId: node.data.upscaleRequestId || taskId }
+          : taskId ? { jobId: node.data.jobId || taskId } : {}),
+        status: 'failed' as const,
+        statusLabel: input.statusLabel,
+        taskTracking: input.tracking,
+        taskUpdatedAt: undefined,
+        processingStartedAt: undefined,
+        progress: undefined,
+      },
+    };
+  });
+  return changed ? { ...document, nodes } : document;
+}
+
+/** End a deliberately stopped local wait while preserving the original task for late-result recovery. */
 export function stopCanvasTaskTracking(document: CanvasDocument, input: {
   nodeId: string;
   taskId: string;
   statusLabel: string;
 }) {
-  const node = nodeById(document, input.nodeId);
-  if (!node
-    || !canvasNodeHasTask(node, input.taskId)
-    || node.data.url
-    || node.data.status === 'completed'
-    || node.data.taskTracking === 'stopped') return document;
-  return {
-    ...document,
-    nodes: document.nodes.map((item) => item.id === node.id ? {
-      ...item,
-      data: {
-        ...item.data,
-        status: 'failed' as const,
-        statusLabel: input.statusLabel,
-        taskTracking: 'stopped' as const,
-        taskUpdatedAt: undefined,
-        processingStartedAt: undefined,
-        progress: undefined,
-      },
-    } : item),
-  };
+  return markCanvasTaskObservationEnded(document, {
+    nodeIds: [input.nodeId],
+    taskId: input.taskId,
+    statusLabel: input.statusLabel,
+    tracking: 'stopped',
+  });
 }
