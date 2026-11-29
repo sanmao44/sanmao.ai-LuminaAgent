@@ -4,8 +4,18 @@ import type { GenerationLog } from '@/lib/generation-log';
 import { CANVAS_TASK_STALE_AFTER_MS } from './activity-log';
 import { canvasVariantBatchStatus } from './variant-status';
 
+export function canvasNodeTaskIds(node: CanvasNode | undefined) {
+  if (!node) return [];
+  return [...new Set([
+    node.data.jobId,
+    node.data.generation?.taskId,
+    node.data.upscaleRequestId,
+  ].map((value) => String(value || '').trim()).filter(Boolean))];
+}
+
 export function canvasNodeHasTask(node: CanvasNode | undefined, taskId: string) {
-  return Boolean(node && taskId && String(node.data.jobId || node.data.generation?.taskId || '') === taskId);
+  const normalizedTaskId = String(taskId || '').trim();
+  return Boolean(normalizedTaskId && canvasNodeTaskIds(node).includes(normalizedTaskId));
 }
 
 /** Match both ordinary node task ids and ids retained on a variant generator. */
@@ -22,11 +32,35 @@ export function canvasNodeTracksTask(node: CanvasNode | undefined, taskId: strin
 export function canvasNodeHasCurrentTask(node: CanvasNode | undefined, taskId: string) {
   const normalizedTaskId = String(taskId || '').trim();
   if (!node || !normalizedTaskId) return false;
-  if (node.type !== 'generator') return canvasNodeHasTask(node, normalizedTaskId);
-  if (canvasNodeHasTask(node, normalizedTaskId)) return true;
-  return Boolean(node.data.variantStates?.some((state) =>
-    String(state.taskIds?.at(-1) || '').trim() === normalizedTaskId,
-  ));
+  if (node.type === 'generator') {
+    const variantHistory = node.data.variantStates?.filter((state) =>
+      state.taskIds?.some((id) => String(id || '').trim() === normalizedTaskId),
+    ) || [];
+    if (variantHistory.length) {
+      return variantHistory.some((state) => String(state.taskIds?.at(-1) || '').trim() === normalizedTaskId);
+    }
+  }
+  return canvasNodeHasTask(node, normalizedTaskId);
+}
+
+/** Whether a node still represents work being observed by the current canvas. */
+export function canvasNodeIsActivelyTrackingTask(node: CanvasNode | undefined) {
+  if (!node || !canvasNodeTaskIds(node).length || node.data.url
+    || node.data.status === 'completed' || node.data.taskTracking === 'stopped') return false;
+  return node.data.status === 'queued' || node.data.status === 'running'
+    || node.data.taskTracking === 'stale';
+}
+
+export function canvasNodeCanStopTask(node: CanvasNode | undefined, taskId: string) {
+  if (!canvasNodeHasCurrentTask(node, taskId) || !node) return false;
+  if (node.type === 'generator') {
+    const normalizedTaskId = String(taskId || '').trim();
+    const state = node.data.variantStates?.find((item) =>
+      String(item.taskIds?.at(-1) || '').trim() === normalizedTaskId,
+    );
+    if (state) return state.status === 'running' || state.taskTracking === 'stale';
+  }
+  return canvasNodeIsActivelyTrackingTask(node);
 }
 
 export type CanvasBackgroundTaskTarget = { nodeId: string; taskId: string };
@@ -241,6 +275,7 @@ export function recoverCanvasTask(document: CanvasDocument, input: {
   imageParams: CanvasNodeParams;
 }) {
   const current = nodeById(document, input.nodeId);
+  if (!canvasNodeHasCurrentTask(current, input.taskId)) return document;
   if (current?.type === 'generator') {
     const normalizedTaskId = String(input.taskId || '').trim();
     const variantIndex = current.data.variantStates?.findIndex(
@@ -439,6 +474,8 @@ export function stopCanvasTaskTracking(document: CanvasDocument, input: {
   taskId: string;
   statusLabel: string;
 }) {
+  const node = nodeById(document, input.nodeId);
+  if (!node || !canvasNodeCanStopTask(node, input.taskId)) return document;
   return markCanvasTaskObservationEnded(document, {
     nodeIds: [input.nodeId],
     taskId: input.taskId,

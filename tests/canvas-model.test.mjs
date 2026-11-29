@@ -12,6 +12,7 @@ async function loadTypeScript(path) {
     fileName: sourceUrl.pathname,
   }).outputText;
   if (sourceUrl.pathname.endsWith('/lib/canvas/model.ts')) {
+    const viewportUrl = new URL('../lib/canvas/viewport.ts', import.meta.url);
     const settingsUrl = new URL('../lib/creation/settings.ts', import.meta.url);
     const maskUrl = new URL('../lib/canvas/mask.ts', import.meta.url);
     const layersUrl = new URL('../lib/canvas/layers.ts', import.meta.url);
@@ -20,6 +21,11 @@ async function loadTypeScript(path) {
     const localEditUrl = new URL('../lib/local-edit.ts', import.meta.url);
     const cangyuanImageUrl = new URL('../lib/cangyuan-image-capabilities.ts', import.meta.url);
     const cangyuanProviderUrl = new URL('../lib/cangyuan-provider.ts', import.meta.url);
+    const viewportSource = await readFile(viewportUrl, 'utf8');
+    const viewportCompiled = ts.transpileModule(viewportSource, {
+      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+      fileName: viewportUrl.pathname,
+    }).outputText;
     const settingsSource = await readFile(settingsUrl, 'utf8');
     const maskSource = await readFile(maskUrl, 'utf8');
     const layersSource = await readFile(layersUrl, 'utf8');
@@ -62,8 +68,8 @@ async function loadTypeScript(path) {
       /^\s*import\s+\{\s*getCangyuanImageModelProfile\s*\}\s+from\s+["']\.\.\/cangyuan-image-capabilities["'];?\s*$/m,
       '',
     ).replace(
-      /^\s*import\s+\{\s*getCangyuanVideoModelProfile\s*\}\s+from\s+["']\.\.\/cangyuan-video-capabilities["'];?\s*$/m,
-      'const getCangyuanVideoModelProfile = () => null;',
+      /^\s*import\s+\{\s*getCangyuanVideoModelProfile(?:\s*,\s*isCangyuanVideoModelSelectable)?\s*\}\s+from\s+["']\.\.\/cangyuan-video-capabilities["'];?\s*$/m,
+      'const getCangyuanVideoModelProfile = () => null; const isCangyuanVideoModelSelectable = () => false;',
     ).replace(
       /^\s*import\s+\{\s*isCangyuanProvider,\s*usesCangyuanVideoProtocol\s*\}\s+from\s+["']\.\.\/cangyuan-provider["'];?\s*$/m,
       '',
@@ -94,6 +100,9 @@ async function loadTypeScript(path) {
       fileName: videoClipUrl.pathname,
     }).outputText;
     const modelCompiled = compiled.replace(
+      /^\s*import\s+\{\s*CANVAS_MIN_FIT_ZOOM\s*\}\s+from\s+["\']\.\/viewport["\'];?\s*$/m,
+      '',
+    ).replace(
       /^\s*import\s+\{\s*normalizeCreationSettings\s*\}\s+from\s+["']\.\.\/creation\/settings["'];?\s*$/m,
       '',
     ).replace(
@@ -109,7 +118,7 @@ async function loadTypeScript(path) {
       /^\s*import\s+\{[\s\S]*?\}\s+from\s+["']\.\/video-clip["'];?\s*$/m,
       '',
     );
-    return import(`data:text/javascript;base64,${Buffer.from(`${cangyuanImageRuntime}\n${cangyuanProviderRuntime}\n${localEditRuntime}\n${settingsCompiled}\n${maskCompiled}\n${layersCompiled}\n${videoEditorCompiled}\n${videoClipCompiled}\n${modelCompiled}`).toString('base64')}`);
+    return import(`data:text/javascript;base64,${Buffer.from(`${cangyuanImageRuntime}\n${cangyuanProviderRuntime}\n${localEditRuntime}\n${settingsCompiled}\n${maskCompiled}\n${layersCompiled}\n${videoEditorCompiled}\n${videoClipCompiled}\n${viewportCompiled}\n${modelCompiled}`).toString('base64')}`);
   }
   return import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
 }
@@ -265,6 +274,19 @@ test('normalizes NOVA-compatible documents and drops invalid graph references', 
   assert.deepEqual(result.groups[0].nodeIds, ['image-1', 'text-1']);
   assert.equal(result.edges.length, 1);
   assert.equal(result.camera.zoom, 3);
+});
+
+test('fit-all camera zoom survives document normalization and reload', () => {
+  const document = model.normalizeDocument({
+    nodes: [],
+    edges: [],
+    groups: [],
+    camera: { x: -24_000, y: 8_000, zoom: 0.035 },
+  });
+  assert.equal(document.camera.zoom, 0.035);
+  assert.equal(model.normalizeDocument({
+    nodes: [], edges: [], groups: [], camera: { x: 0, y: 0, zoom: 0.001 },
+  }).camera.zoom, 0.005);
 });
 
 test('normalizes custom names and group colors immutably', () => {

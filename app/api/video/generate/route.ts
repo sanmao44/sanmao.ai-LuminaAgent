@@ -8,25 +8,46 @@ import { parseVideoModelParameterValues } from '@/packages/contracts/video-gener
 export const runtime = 'nodejs';
 export const maxDuration = 1800;
 
+function isEmptyMediaAlias(value: unknown) {
+  if (value === undefined || value === null) return true;
+  if (typeof value === 'string') return value.trim() === '';
+  return Array.isArray(value) && value.length === 0;
+}
+
+function mediaAliasValue(raw: Record<string, unknown>, primary: string, alias: string, label: string) {
+  const hasPrimary = Object.prototype.hasOwnProperty.call(raw, primary);
+  const hasAlias = Object.prototype.hasOwnProperty.call(raw, alias);
+  if (!hasPrimary) return raw[alias];
+  if (!hasAlias) return raw[primary];
+  const primaryValue = raw[primary];
+  const aliasValue = raw[alias];
+  if (isEmptyMediaAlias(primaryValue)) return aliasValue;
+  if (isEmptyMediaAlias(aliasValue)) return primaryValue;
+  if (JSON.stringify(primaryValue) === JSON.stringify(aliasValue)) return primaryValue;
+  throw new Error(`视频请求的${label}字段冲突，请只保留一种字段写法。`);
+}
+
 export async function POST(request: Request) {
   if (!isTrustedAppRequest(request)) return Response.json({ error: '需要管理员登录。' }, { status: 401 });
   let releaseRuntimeRequest = async () => {};
   try {
     releaseRuntimeRequest = await beginRuntimeRequest('video-generate');
     const body = await request.json();
-    const raw = body.input && typeof body.input === 'object' ? body.input : body;
-    const input: VideoGenerationInput = {
+    const raw = body.input && typeof body.input === 'object' && !Array.isArray(body.input)
+      ? body.input as Record<string, unknown>
+      : body as Record<string, unknown>;
+    const input = {
       prompt: String(raw.prompt || ''),
       operation: raw.operation,
       seconds: raw.seconds,
       aspectRatio: raw.aspectRatio || raw.aspect_ratio,
       resolution: raw.resolution,
-      firstFrame: raw.firstFrame || raw.first_frame,
-      lastFrame: raw.lastFrame || raw.last_frame,
-      referenceImages: raw.referenceImages || raw.reference_image_urls,
-      referenceVideos: raw.referenceVideos || raw.reference_videos,
-      referenceVideo: raw.referenceVideo || raw.video,
-      audios: raw.audios || raw.audio_urls,
+      firstFrame: mediaAliasValue(raw, 'firstFrame', 'first_frame', '首帧'),
+      lastFrame: mediaAliasValue(raw, 'lastFrame', 'last_frame', '尾帧'),
+      referenceImages: mediaAliasValue(raw, 'referenceImages', 'reference_image_urls', '参考图片'),
+      referenceVideos: mediaAliasValue(raw, 'referenceVideos', 'reference_videos', '参考视频'),
+      referenceVideo: mediaAliasValue(raw, 'referenceVideo', 'video', '源视频'),
+      audios: mediaAliasValue(raw, 'audios', 'audio_urls', '参考音频'),
       audio: raw.audio,
       referenceMode: raw.referenceMode === 'multiframe' || raw.referenceMode === 'multimodal' ? raw.referenceMode : undefined,
       videoMode: raw.videoMode || raw.mode,
@@ -40,7 +61,7 @@ export async function POST(request: Request) {
       requireAudio: raw.requireAudio ?? raw.require_audio,
       generateAudio: raw.generateAudio ?? raw.generate_audio,
       modelParameters: parseVideoModelParameterValues(raw.modelParameters ?? raw.model_parameters),
-    };
+    } as VideoGenerationInput;
     const key = request.headers.get('Idempotency-Key') || String(body.idempotencyKey || '');
     const task = await runVideoGeneration({ modelId: String(body.model || 'auto'), input, idempotencyKey: key, source: normalizeGenerationSource(body.source, 'workspace') });
     if (task?.status === 'failed') {

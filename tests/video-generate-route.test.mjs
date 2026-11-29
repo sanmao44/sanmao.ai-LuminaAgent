@@ -75,3 +75,34 @@ test("video generate route parses and preserves model-specific parameter values"
   assert.equal(response.status, 202);
   assert.deepEqual(received.modelParameters, { camera_movement: "slow orbit", mute_voice: "true" });
 });
+
+test('video generate route preserves snake_case media when camelCase is empty', async () => {
+  const task = { id: 'video-task-pending', status: 'pending' };
+  let received;
+  const { POST } = createGenerateRoute(task, (options) => { received = options.input; });
+
+  const response = await POST(generateRequest({
+    prompt: 'use the reference image',
+    referenceImages: [],
+    reference_image_urls: ['https://assets.example/reference.png'],
+  }));
+
+  assert.equal(response.status, 202);
+  assert.deepEqual(received.referenceImages, ['https://assets.example/reference.png']);
+});
+
+test('video generate route rejects conflicting media aliases instead of dropping one', async () => {
+  const task = { id: 'video-task-pending', status: 'pending' };
+  let called = false;
+  const { POST } = createGenerateRoute(task, () => { called = true; });
+
+  const response = await POST(generateRequest({
+    prompt: 'conflicting references',
+    referenceImages: ['https://assets.example/one.png'],
+    reference_image_urls: ['https://assets.example/two.png'],
+  }));
+
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /参考图片字段冲突/);
+  assert.equal(called, false);
+});

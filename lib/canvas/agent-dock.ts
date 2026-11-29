@@ -284,6 +284,11 @@ export function canvasAgentDockAcceptsImages(deliverable?: string) {
   return deliverable === "IMAGE" || deliverable === "BOTH";
 }
 
+/** A clarification is a display-only response until the user answers it. */
+export function canvasAgentDockResponseNeedsInput(response?: { deliverable?: string; needsInput?: boolean } | null) {
+  return response?.needsInput === true || response?.deliverable === "CLARIFY";
+}
+
 /**
  * Only explicit canvas-directed wording may turn a normal Agent answer into a
  * text node. This keeps "智能落画布" useful without silently filling a board

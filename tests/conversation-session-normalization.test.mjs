@@ -87,6 +87,32 @@ test('applies a version while retaining message-level search metadata', () => {
   assert.deepEqual(result.versions, [version]);
 });
 
+test('persists clarification state per assistant version and clears stale state on retry', () => {
+  const message = {
+    id: 'assistant',
+    role: 'assistant',
+    content: '请补充信息',
+    needsInput: true,
+  };
+  const versions = normalization.messageVersionsFor(message);
+  assert.equal(versions[0].needsInput, true);
+
+  const result = normalization.applyMessageVersion(message, [{
+    id: 'assistant-v2',
+    content: '已完成',
+    needsInput: false,
+    createdAt: 2,
+  }], 0);
+  assert.equal(result.needsInput, false);
+
+  const legacyResult = normalization.applyMessageVersion(message, [{
+    id: 'assistant-v1',
+    content: '旧版本',
+    createdAt: 1,
+  }], 0);
+  assert.equal('needsInput' in legacyResult, false);
+});
+
 test('converts persisted pending messages to interrupted and fills project fallback', () => {
   const result = normalization.normalizeChatSession(session([
     {

@@ -1,5 +1,20 @@
 import type { CanvasGenerationLogKind } from './activity-log';
 
+export function shouldOfferCanvasTaskRecordCheck(input: {
+  kind: CanvasGenerationLogKind;
+  status: string;
+  errorCode?: string;
+  needsAttention: boolean;
+  hasExactTaskNode: boolean;
+  hasActiveOwner: boolean;
+}) {
+  return input.kind === 'image' && input.status === 'pending' && (
+    input.errorCode === 'provider_result_unconfirmed'
+    || input.needsAttention
+    || (!input.hasExactTaskNode && !input.hasActiveOwner)
+  );
+}
+
 export type CanvasTaskPrimaryAction = 'check' | 'preserve-audio' | 'restore' | 'retry' | 'continue' | 'open' | 'focus';
 
 /** Select one useful task-card action while leaving other actions available on demand. */

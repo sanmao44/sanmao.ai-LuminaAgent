@@ -29,6 +29,8 @@ export function canvasVideoInputCapabilities(
     const profile = getCangyuanVideoModelProfile(model.rawId);
     return {
       supportsReference: Boolean(profile?.supportsReferenceImages || profile?.supportsReferenceVideos || profile?.supportsReferenceAudios),
+      supportsReferenceImages: Boolean(profile?.supportsReferenceImages),
+      preferReferenceImages: Boolean(profile?.supportsReferenceImages),
       supportsFirstFrame: Boolean(profile?.supportsFirstFrame && profile.allowsFirstFrameWithoutLastFrame !== false),
       supportsFrames: Boolean(profile?.supportsFirstFrame && profile.supportsLastFrame),
       supportsAudio: Boolean(profile?.supportsReferenceAudios),
@@ -38,16 +40,13 @@ export function canvasVideoInputCapabilities(
   return {
     supportsReference:
       !model ||
-      capabilities.includes("video-reference") ||
-      capabilities.includes("video-generate"),
+      capabilities.includes("video-reference"),
+    supportsReferenceImages: capabilities.includes("video-reference"),
+    preferReferenceImages: capabilities.includes("video-reference"),
     supportsFirstFrame:
       !model ||
-      capabilities.includes("video-first-frame") ||
-      capabilities.includes("video-generate"),
-    supportsFrames:
-      !model ||
-      capabilities.includes("video-first-frame") ||
-      capabilities.includes("video-generate"),
+      capabilities.includes("video-first-frame"),
+    supportsFrames: !model,
     supportsAudio: !model || capabilities.includes("video-audio"),
     model,
   };

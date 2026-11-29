@@ -6819,6 +6819,7 @@ export default function Page() {
         if (!pendingMessage) return;
         const latestUser = [...current].reverse().find((message) => message.role === 'user');
         const references = latestUser?.references || [];
+        const needsInput = data.needsInput === true || data.deliverable === 'CLARIFY';
         let images = [];
         if (Array.isArray(data.images) && data.images.length) {
             const generation = Array.isArray(data.generations) ? data.generations[0] : null;
@@ -6840,7 +6841,7 @@ export default function Page() {
                     ...version, content: data.message || '已完成。', images, files, webSearch: data.webSearch || undefined,
                     webSearchDecision: data.webSearchDecision || undefined, skills: Array.isArray(data.skills) && data.skills.length ? data.skills : undefined,
                     mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined, approval: data.approval || undefined,
-                    deliverable: data.deliverable || 'TEXT', intentPreview: data.intentPreview || undefined
+                    deliverable: data.deliverable || 'TEXT', needsInput, intentPreview: data.intentPreview || undefined
                 } : version);
                 const { assistantRun: _assistantRun, pendingSince: _pendingSince, ...rest } = message;
                 const result = applyMessageVersion({ ...rest, activity: undefined, retrying: false }, versions, versions.findIndex((version) => version.id === request.retryVersionId));
@@ -6852,7 +6853,7 @@ export default function Page() {
                 ...rest, content: data.message || '已完成。', images, files, webSearch: data.webSearch || undefined,
                 webSearchDecision: data.webSearchDecision || undefined, skills: Array.isArray(data.skills) && data.skills.length ? data.skills : undefined,
                 mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined, fallbackFrom: data.fallbackFrom || undefined,
-                approval: data.approval || undefined, deliverable: data.deliverable || message.deliverable || 'TEXT', intentPreview: data.intentPreview || undefined,
+                approval: data.approval || undefined, deliverable: data.deliverable || message.deliverable || 'TEXT', needsInput, intentPreview: data.intentPreview || undefined,
                 ...(message.task ? { task: message.task, durationSeconds: data.durationSeconds || message.durationSeconds } : {})
             };
         });
@@ -7395,6 +7396,7 @@ export default function Page() {
                         mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined,
                         approval: data.approval || undefined,
                         deliverable: data.deliverable || 'TEXT',
+                        needsInput: data.needsInput === true || data.deliverable === 'CLARIFY',
                         intentPreview: data.intentPreview || undefined,
                         ...(message.task === 'one_take_video_prompt' ? { task: message.task, durationSeconds: data.durationSeconds || message.durationSeconds } : {})
                     } : version);
@@ -7740,6 +7742,7 @@ export default function Page() {
                     fallbackFrom: data.fallbackFrom || undefined,
                     approval: data.approval || undefined,
                     deliverable: data.deliverable || selectedDeliverable,
+                     needsInput: data.needsInput === true || data.deliverable === 'CLARIFY',
                     intentPreview: data.intentPreview || undefined,
                     ...(task === 'one_take_video_prompt' ? { task, durationSeconds: data.durationSeconds || oneTakeDuration } : {})
                 }
@@ -9216,6 +9219,10 @@ export default function Page() {
                                                                         }),
                                                                          message.role === 'assistant' && !message.pending && message.intentPreview && /*#__PURE__*/ _jsx(AgentIntentPreview, {
                                                                              preview: message.intentPreview
+                                                                         }),
+                                                                         message.role === 'assistant' && !message.pending && message.needsInput && /*#__PURE__*/ _jsx("small", {
+                                                                             className: "message-needs-input-badge",
+                                                                             children: "等待补充信息"
                                                                          }),
                                                                          message.role === 'assistant' && !message.pending && message.deliverable && !message.intentPreview && /*#__PURE__*/ _jsx("small", {
                                                                              className: `message-deliverable-badge ${String(message.deliverable).toLowerCase()}`,

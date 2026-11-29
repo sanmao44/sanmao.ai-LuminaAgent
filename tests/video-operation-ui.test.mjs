@@ -101,14 +101,14 @@ test('video editor exposes the selected model documented duration range', () => 
   assert.doesNotMatch(markup, /30 秒/);
 });
 
-test('coarse video-generate models render image input modes', () => {
+test('coarse video-generate models do not guess image input modes', () => {
   const markup = renderVideoEditor({
     provider: { id: 'generic', name: 'Generic', platform: 'openai', videoTransport: 'openai-videos' },
     rawId: 'video-model',
   });
 
-  assert.match(markup, /图生视频 · 首帧/);
-  assert.match(markup, /参考图生视频/);
+  assert.doesNotMatch(markup, /图生视频 · 首帧/);
+  assert.doesNotMatch(markup, /参考图生视频/);
 });
 
 test('unverified Cangyuan models show a verification notice while Seedance exposes documented inputs', () => {

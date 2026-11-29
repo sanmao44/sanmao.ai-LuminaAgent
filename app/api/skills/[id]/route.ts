@@ -10,9 +10,11 @@ function decode(value: string) {
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
   if (!isAdminRequest(request)) return Response.json({ error: '需要管理员登录。' }, { status: 401 });
   const { id } = await context.params;
-  const skill = readSkill(decode(id));
-  if (!skill) return Response.json({ error: '技能不存在。' }, { status: 404 });
-  return Response.json({ ok: true, skill });
+  const pending = new URL(request.url).searchParams.get('pending') === '1';
+  // No query flag preserves the original active-first, pending-fallback read behavior.
+  const skill = pending ? readSkill(decode(id), { pending: true }) : readSkill(decode(id));
+  if (!skill) return Response.json({ error: pending ? '待审核技能不存在。' : '技能不存在。' }, { status: 404 });
+  return Response.json({ ok: true, skill: { ...skillSummary(skill), body: skill.body, bodyClipped: skill.bodyClipped } });
 }
 
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {

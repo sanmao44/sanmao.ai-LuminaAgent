@@ -5,8 +5,8 @@ import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(path.join(process.cwd(), 'lib'));
 const { normalizeDocument, createAngleNode, createMedia, createPrompt, createUpscaleNode } = load('./canvas/model');
-const { canRecoverCanvasTaskInBackground, canvasBackgroundTaskTargets, canvasGenerationLogRecoveryStatus, canvasNodeForGenerationLog, canvasNodeHasCurrentTask, canvasNodeTracksTask, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, markCanvasTaskObservationEnded, recoverCanvasTask, recoverCanvasUpscaleTask, mergeCanvasTaskImages, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } = load('./canvas/task-recovery');
-const { applyCanvasTaskRecordRecovery, applyCanvasVideoTaskRecovery } = load('./canvas/task-record-recovery');
+const { canRecoverCanvasTaskInBackground, canvasBackgroundTaskTargets, canvasGenerationLogRecoveryStatus, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasCurrentTask, canvasNodeHasTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds, canvasNodeTracksTask, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, markCanvasTaskObservationEnded, recoverCanvasTask, recoverCanvasUpscaleTask, mergeCanvasTaskImages, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } = load('./canvas/task-recovery');
+const { applyCanvasTaskRecordRecovery, applyCanvasVideoTaskRecovery, inspectCanvasTaskRecord } = load('./canvas/task-record-recovery');
 const { variantStatesFor } = load('./canvas/node-card');
 const params = { kind: 'image', model: 'test', aspect: '1:1' };
 const input = { nodeId: 'pending', taskId: 'task-a', status: 'success', urls: ['/one.png', '/two.png', '/three.png'], imageParams: params };
@@ -17,6 +17,14 @@ test('unconfirmed provider receipts stay distinct from running tasks', () => {
   assert.equal(canvasGenerationLogRecoveryStatus({ status: 'success' }), 'success');
   assert.equal(canvasGenerationLogRecoveryStatus({}), undefined);
   assert.equal(canvasGenerationLogRecoveryStatus({ status: 'queued', errorCode: 'provider_result_unconfirmed' }), 'queued');
+});
+
+test('detached task record inspection distinguishes pending, unconfirmed, usable success, and terminal snapshots', () => {
+  assert.deepEqual(inspectCanvasTaskRecord({ status: 'pending' }), { kind: 'pending' });
+  assert.deepEqual(inspectCanvasTaskRecord({ status: 'error', errorCode: 'provider_result_unconfirmed' }), { kind: 'unconfirmed' });
+  assert.deepEqual(inspectCanvasTaskRecord({ status: 'success', imageUrls: ['/result.png', '/result.png'] }), { kind: 'success', imageCount: 1 });
+  assert.deepEqual(inspectCanvasTaskRecord({ status: 'success', imageUrls: [] }), { kind: 'missing_output' });
+  assert.deepEqual(inspectCanvasTaskRecord({ status: 'error', errorCode: 'provider_rejected' }), { kind: 'terminal' });
 });
 
 test('successful task records require image URLs before updating the canvas or checkpointing', async () => {
@@ -396,6 +404,20 @@ test('video recovery updates only its video placeholder', () => {
   assert.equal(result.nodes[0].data.kind, 'video');
 });
 
+test('node task identities include alternate persisted ids and active tracking excludes stopped work', () => {
+  const node = fixture().nodes[0];
+  node.data.jobId = 'worker-task';
+  node.data.generation = { taskId: 'request-task' };
+  node.data.upscaleRequestId = 'upscale-request';
+  assert.deepEqual(canvasNodeTaskIds(node), ['worker-task', 'request-task', 'upscale-request']);
+  for (const taskId of canvasNodeTaskIds(node)) assert.equal(canvasNodeHasTask(node, taskId), true);
+  assert.equal(canvasNodeIsActivelyTrackingTask(node), true);
+  assert.equal(canvasNodeCanStopTask(node, 'request-task'), true);
+  node.data.taskTracking = 'stopped';
+  assert.equal(canvasNodeIsActivelyTrackingTask(node), false);
+  assert.equal(canvasNodeCanStopTask(node, 'request-task'), false);
+});
+
 test('variant task ids survive refresh enumeration and stop only the matching active variant', () => {
   const generator = load('./canvas/model').createGenerator('image', { x: 40, y: 60 });
   generator.id = 'variant-generator';
@@ -426,7 +448,7 @@ test('variant task ids survive refresh enumeration and stop only the matching ac
   ]);
 });
 
-test('current generator task matching keeps legacy node-level ids while rejecting old variant attempts', () => {
+test('current generator task matching keeps legacy ids without reviving an old variant attempt', () => {
   const generator = load('./canvas/model').createGenerator('image', { x: 40, y: 60 });
   generator.id = 'variant-generator';
   generator.data.generation = { taskId: 'legacy-current-task' };
@@ -436,6 +458,9 @@ test('current generator task matching keeps legacy node-level ids while rejectin
 
   assert.equal(canvasNodeHasCurrentTask(generator, 'legacy-current-task'), true);
   assert.equal(canvasNodeHasCurrentTask(generator, 'current-attempt'), true);
+  assert.equal(canvasNodeHasCurrentTask(generator, 'old-attempt'), false);
+  generator.data.generation.taskId = 'old-attempt';
+  assert.equal(canvasNodeHasTask(generator, 'old-attempt'), true);
   assert.equal(canvasNodeHasCurrentTask(generator, 'old-attempt'), false);
 });
 

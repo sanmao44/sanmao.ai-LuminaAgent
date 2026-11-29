@@ -200,6 +200,23 @@ test('Cangyuan Seedance Fast maps only its documented video fields', async () =>
   assert.equal(result.providerTaskId, 'cangyuan-seedance-task');
 });
 
+test('Cangyuan Gemini reference images stay on the reference-image wire field', async () => {
+  let request;
+  globalThis.fetch = async (url, init) => {
+    request = { url: String(url), init };
+    return new Response(JSON.stringify({ task_id: 'cangyuan-gemini-reference', status: 'queued' }), { status: 202, headers: { 'content-type': 'application/json' } });
+  };
+  await video.submitRemoteVideo(provider({
+    platform: 'cangyuan', videoTransport: 'cangyuan-videos', videoBaseUrl: 'https://api.cangyuan.example/v1',
+  }), 'gf1-gemini-omni-1.2-flash', {
+    prompt: 'preserve the referenced subject', referenceImages: ['https://assets.example/reference.png'],
+  }, 'cangyuan-gemini-reference-idem');
+  assert.equal(request.url, 'https://api.cangyuan.example/v1/videos');
+  const body = JSON.parse(request.init.body);
+  assert.deepEqual(body.reference_image_urls, ['https://assets.example/reference.png']);
+  assert.equal('first_image_url' in body, false);
+});
+
 test('legacy OpenAI transport on a Cangyuan connection submits the documented first-frame fields once', async () => {
   const requests = [];
   globalThis.fetch = async (url, init) => {

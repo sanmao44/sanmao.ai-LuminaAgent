@@ -205,6 +205,7 @@ export function filterCanvasGenerationLogs(
     status?: "all" | GenerationLog["status"] | "recoverable" | "attention";
     media?: "all" | CanvasGenerationLogKind;
     query?: string;
+    activeTaskIds?: ReadonlySet<string>;
     recoverableTaskIds?: ReadonlySet<string>;
     taskTrackingById?: CanvasTaskTrackingById;
   },
@@ -222,6 +223,7 @@ export function filterCanvasGenerationLogs(
           ? needsAttention
           : filters.status === "pending"
             ? displayStatus === "pending" && !needsAttention
+              && (!filters.activeTaskIds || filters.activeTaskIds.has(taskId))
           : displayStatus === filters.status);
     const matchesMedia = !filters.media || filters.media === "all" || generationLogKind(log) === filters.media;
     const matchesQuery = !normalized

@@ -225,7 +225,9 @@ test("task attention filter separates old pending requests from active work", ()
   const tasks = [
     { id: "old", mode: "generate", status: "pending", createdAt: new Date(now - 60 * 60_000).toISOString() },
     { id: "recent", mode: "generate", status: "pending", createdAt: new Date(now - 60_000).toISOString() },
+    { id: "unconfirmed", mode: "generate", status: "error", errorCode: "provider_result_unconfirmed", createdAt: new Date(now - 60_000).toISOString() },
   ];
-  assert.deepEqual(activityLog.filterCanvasGenerationLogs(tasks, { status: "attention" }).map((task) => task.id), ["old"]);
+  assert.deepEqual(activityLog.filterCanvasGenerationLogs(tasks, { status: "attention" }).map((task) => task.id), ["old", "unconfirmed"]);
   assert.deepEqual(activityLog.filterCanvasGenerationLogs(tasks, { status: "pending" }).map((task) => task.id), ["recent"]);
+  assert.deepEqual(activityLog.filterCanvasGenerationLogs(tasks, { status: "pending", activeTaskIds: new Set() }).map((task) => task.id), []);
 });

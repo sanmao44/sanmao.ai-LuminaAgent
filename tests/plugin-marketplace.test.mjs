@@ -1,0 +1,348 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { zipSync } from 'fflate';
+import { createServer } from 'node:http';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createTsRequire } from './ts-require.mjs';
+
+const normalizePluginEntry = createTsRequire(process.cwd())('./lib/plugins/catalog').normalizePluginEntry;
+const calls = { skills: [], mcp: [] };
+const installer = createTsRequire(process.cwd(), {
+  '@/lib/skills': {
+    installSkillFromDocument(input) {
+      calls.skills.push(input);
+      const name = String(input.name || input.text.match(/^name:\s*(.+)$/m)?.[1] || 'fixture-skill').trim();
+      return { name };
+    },
+    isSkillTextPath(value) { return /\.(?:md|txt)$/i.test(value); },
+    normalizeSkillFilePath(value) { return String(value).replaceAll('..', '').replace(/^\/+/, ''); },
+  },
+  '@/lib/mcp/store': {
+    upsertMcpServer(input) {
+      calls.mcp.push(input);
+      return input;
+    },
+  },
+})('./lib/plugins/installer');
+
+function plugin(source = { kind: 'local' }) {
+  return {
+    id: 'fixture:plugin', name: 'fixture', displayName: 'Fixture', description: '', category: 'test',
+    marketplace: 'doubao-compatible', format: 'portable', source, capabilities: [], supportedCapabilities: [], unsupportedCapabilities: [], installable: true,
+  };
+}
+
+test('marketplace normalization pins immutable commit and resolves Claude local sources through their real homepage', () => {
+  const pinned = normalizePluginEntry({
+    name: 'qodo',
+    source: { source: 'git-subdir', url: 'https://github.com/qodo-ai/qodo-skills.git', path: 'codex-packages/qodo', ref: 'main', sha: 'a'.repeat(40) },
+    policy: { authentication: 'ON_INSTALL' },
+  }, 'codex-official');
+  assert.equal(pinned.source.owner, 'qodo-ai');
+  assert.equal(pinned.source.repo, 'qodo-skills');
+  assert.equal(pinned.source.path, 'codex-packages/qodo');
+  assert.equal(pinned.source.ref, 'main');
+  assert.equal(pinned.source.sha, 'a'.repeat(40));
+  assert.equal(pinned.installable, true);
+  assert.equal(pinned.authenticationRequired, true);
+  assert.deepEqual(pinned.capabilities, []); // Don't guess that every GitHub plugin is a Skill.
+
+  const relative = normalizePluginEntry({
+    name: 'agent-sdk-dev',
+    source: './plugins/agent-sdk-dev',
+    homepage: 'https://github.com/anthropics/claude-plugins-public/tree/main/plugins/agent-sdk-dev',
+  }, 'claude-official');
+  assert.equal(relative.source.owner, 'anthropics');
+  assert.equal(relative.source.repo, 'claude-plugins-public');
+  assert.equal(relative.source.path, 'plugins/agent-sdk-dev');
+  assert.equal(relative.source.ref, 'main');
+});
+
+test('portable plugin ZIP imports Skills pending approval, keeps Remote MCP disabled, and never copies package credentials', async () => {
+  calls.skills.length = 0;
+  calls.mcp.length = 0;
+  const archive = zipSync({
+    'plugin.json': Buffer.from(JSON.stringify({
+      name: 'portable-demo',
+      skills: ['skills/demo'],
+      hooks: { SessionStart: [{ command: 'do-not-run' }] },
+      mcpServers: {
+        docs: { url: 'https://mcp.example.test/mcp', headers: { Authorization: 'Bearer fixture-secret' }, oauth: true },
+        local: { command: 'node', args: ['server.js'] },
+        private: { url: 'https://127.0.0.1/mcp' },
+      },
+    })),
+    'skills/demo/SKILL.md': Buffer.from('---\nname: demo-skill\ndescription: fixture skill\n---\n\n# Test\n'),
+    'skills/demo/references/guide.md': Buffer.from('safe reference'),
+  });
+  const result = await installer.installPluginArchive(plugin(), archive, { allowSkillOnly: true });
+  assert.deepEqual(result.installedSkills, ['demo-skill']);
+  assert.equal(calls.skills[0].pending, true);
+  assert.equal(calls.skills[0].installer.kind, 'import');
+  assert.deepEqual(result.installedMcpServers, ['Fixture · docs']);
+  assert.equal(calls.mcp.length, 1);
+  assert.equal(calls.mcp[0].enabled, false);
+  assert.equal(calls.mcp[0].allowWrite, false);
+  assert.equal('headers' in calls.mcp[0], false);
+  assert.ok(result.warnings.some((warning) => /交互式 OAuth/.test(warning)));
+  assert.ok(result.skipped.some((item) => item.component === 'hooks'));
+  assert.ok(result.skipped.some((item) => item.component === 'local-runtime'));
+  assert.deepEqual(result.plugin.supportedCapabilities, ['skills', 'remote-mcp']);
+  assert.equal(result.plugin.format, 'portable');
+});
+
+test('Claude and Codex plugin manifests are recognized without executing their local runtime', () => {
+  const claude = zipSync({
+    'repo/plugins/demo/.claude-plugin/plugin.json': Buffer.from(JSON.stringify({ name: 'demo' })),
+    'repo/plugins/demo/commands/start.md': Buffer.from('command instruction'),
+    'repo/plugins/demo/hooks/hooks.json': Buffer.from('{}'),
+  });
+  const inspected = installer.inspectPluginArchive(claude, { kind: 'github', owner: 'org', repo: 'repo', path: 'plugins/demo' });
+  assert.equal(inspected.manifestFormat, 'claude');
+  assert.equal(inspected.root, 'plugins/demo');
+
+  const codex = zipSync({
+    'repo/plugins/demo/.codex-plugin/plugin.json': Buffer.from(JSON.stringify({ name: 'demo' })),
+  });
+  assert.equal(installer.inspectPluginArchive(codex, { kind: 'github', owner: 'org', repo: 'repo', path: 'plugins/demo' }).manifestFormat, 'codex');
+});
+
+test('Claude slash commands are imported as reviewable Skill prompts with explicit triggers', async () => {
+  calls.skills.length = 0;
+  const archive = zipSync({
+    'repo/plugins/demo/.claude-plugin/plugin.json': Buffer.from(JSON.stringify({ name: 'demo', commands: './commands' })),
+    'repo/plugins/demo/commands/review.md': Buffer.from('---\ndescription: Review code\nargument-hint: <file-or-diff>\nallowed-tools: Bash\n---\n\nReview the supplied diff and report actionable issues. $ARGUMENTS\n'),
+  });
+  const result = await installer.installPluginArchive(plugin({ kind: 'github', owner: 'org', repo: 'repo', path: 'plugins/demo' }), archive);
+
+  assert.equal(result.installedCommands.length, 1);
+  assert.deepEqual(result.installedCommands[0], { name: 'Fixture · review', trigger: '/demo:review' });
+  assert.equal(calls.skills[0].pending, true);
+  assert.deepEqual(calls.skills[0].tags, ['/demo:review']);
+  assert.match(calls.skills[0].text, /Review the supplied diff/);
+  assert.match(calls.skills[0].text, /\$ARGUMENTS/);
+  assert.doesNotMatch(calls.skills[0].text, /allowed-tools:\s*Bash/);
+  assert.ok(result.plugin.supportedCapabilities.includes('commands'));
+  assert.ok(!result.plugin.unsupportedCapabilities.includes('commands'));
+});
+
+test('GitHub subdirectory installs fetch only the selected plugin files', async () => {
+  calls.skills.length = 0;
+  const originals = { fetch: globalThis.fetch };
+  const requested = [];
+  const bodies = new Map([
+    ['https://raw.githubusercontent.com/org/repo/main/plugins/demo/.claude-plugin/plugin.json', JSON.stringify({ name: 'api-demo' })],
+    ['https://raw.githubusercontent.com/org/repo/main/plugins/demo/SKILL.md', '---\nname: api-skill\ndescription: fixture\n---\n\n# API skill\n'],
+  ]);
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    requested.push(url);
+    if (url.startsWith('https://api.github.com/repos/org/repo/contents/plugins/demo?')) {
+      return new Response(JSON.stringify([
+        { type: 'file', path: 'plugins/demo/.claude-plugin/plugin.json', size: Buffer.byteLength(bodies.get('https://raw.githubusercontent.com/org/repo/main/plugins/demo/.claude-plugin/plugin.json')) },
+        { type: 'file', path: 'plugins/demo/SKILL.md', size: Buffer.byteLength(bodies.get('https://raw.githubusercontent.com/org/repo/main/plugins/demo/SKILL.md')) },
+        { type: 'symlink', path: 'plugins/demo/escape', size: 0, target: '../../outside' },
+      ]), { headers: { 'content-type': 'application/json' } });
+    }
+    const body = bodies.get(url);
+    if (body) return new Response(body);
+    throw new Error(`unexpected fetch: ${url}`);
+  };
+  try {
+    const result = await installer.installPluginFromCatalogEntry(plugin({ kind: 'github', owner: 'org', repo: 'repo', path: 'plugins/demo', ref: 'main' }));
+    assert.deepEqual(result.installedSkills, ['api-skill']);
+    assert.equal(requested.some((url) => url.includes('codeload.github.com')), false);
+    assert.equal(requested.some((url) => url.endsWith('/plugins/demo/escape')), false);
+    assert.equal(requested.length, 3);
+  } finally {
+    globalThis.fetch = originals.fetch;
+  }
+});
+
+test('skill-only ZIP archives can be imported through the local compatibility path', async () => {
+  calls.skills.length = 0;
+  const archive = zipSync({
+    'SKILL.md': Buffer.from('---\nname: bare-skill\ndescription: fixture\n---\n\n# Bare skill\n'),
+  });
+  const result = await installer.installPluginArchive(plugin(), archive, { allowSkillOnly: true });
+  assert.deepEqual(result.installedSkills, ['bare-skill']);
+  assert.equal(calls.skills[0].pending, true);
+});
+
+
+test('Codex standard and API directories merge into one deduplicated public catalog', async () => {
+  const catalog = createTsRequire(process.cwd(), {
+    '@/lib/plugins/fetch': { pluginFetch: (url, init) => globalThis.fetch(url, init) },
+  })('./lib/plugins/catalog');
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith('/.codex-plugin/plugin.json')) return new Response(JSON.stringify({ description: 'Official plugin description', skills: './skills/', mcpServers: './.mcp.json' }));
+    const entries = url.includes('api_marketplace.json')
+      ? [{ name: 'duplicate', source: './plugins/duplicate', category: 'API' }, { name: 'api-only', source: './plugins/api-only', category: 'API' }]
+      : url.includes('openai/plugins')
+        ? [{ name: 'duplicate', source: './plugins/duplicate', category: 'Productivity' }, { name: 'standard-only', source: './plugins/standard-only', category: 'Productivity' }]
+        : [];
+    return new Response(JSON.stringify({ plugins: entries }), { headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const snapshot = await catalog.loadPluginMarketplace({ force: true });
+    const codex = snapshot.plugins.filter((item) => item.marketplace === 'codex-official');
+    assert.deepEqual(codex.map((item) => item.name).sort(), ['api-only', 'duplicate', 'standard-only']);
+    const duplicate = codex.find((item) => item.name === 'duplicate');
+    assert.equal(duplicate?.category, '办公效率');
+    assert.equal(duplicate?.description, 'Official plugin description');
+    assert.deepEqual(duplicate?.supportedCapabilities, ['skills', 'remote-mcp']);
+    assert.ok(codex.every((item) => item.iconUrl?.startsWith('/api/plugins/icon?pluginId=')));
+  } finally {
+    globalThis.fetch = previousFetch;
+    catalog.resetPluginMarketplaceCache();
+  }
+});
+
+test('official icon loader reads manifest-declared artwork from the selected GitHub subdirectory only', async () => {
+  const catalog = createTsRequire(process.cwd(), {
+    '@/lib/plugins/fetch': { pluginFetch: async () => { throw new Error('test fetcher must be used'); } },
+  })('./lib/plugins/catalog');
+  const item = normalizePluginEntry({ name: 'icon-fixture', source: './plugins/icon-fixture' }, 'codex-official');
+  const requested = [];
+  const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const fetcher = async (input) => {
+    const url = String(input);
+    requested.push(url);
+    if (url.endsWith('/plugins/icon-fixture/.codex-plugin/plugin.json')) {
+      return new Response(JSON.stringify({ interface: { logo: './assets/logo.png' } }), { headers: { 'content-type': 'application/json' } });
+    }
+    if (url.endsWith('/plugins/icon-fixture/assets/logo.png')) {
+      return new Response(png, { headers: { 'content-type': 'image/png' } });
+    }
+    return new Response(null, { status: 404 });
+  };
+  const result = await catalog.loadOfficialPluginIcon(item, fetcher);
+  assert.equal(result.contentType, 'image/png');
+  assert.deepEqual(result.bytes, png);
+  assert.ok(requested.every((url) => url.startsWith('https://raw.githubusercontent.com/openai/plugins/main/plugins/icon-fixture/')));
+
+  const unsafe = normalizePluginEntry({ name: 'unsafe-icon-fixture', source: './plugins/unsafe-icon-fixture' }, 'codex-official');
+  const unsafeRequests = [];
+  const missing = await catalog.loadOfficialPluginIcon(unsafe, async (input) => {
+    const url = String(input);
+    unsafeRequests.push(url);
+    return url.endsWith('/.codex-plugin/plugin.json')
+      ? new Response(JSON.stringify({ interface: { logo: '../../outside.png' } }))
+      : new Response(null, { status: 404 });
+  });
+  assert.equal(missing, null);
+  assert.ok(unsafeRequests.every((url) => url.startsWith('https://raw.githubusercontent.com/openai/plugins/main/plugins/unsafe-icon-fixture/')));
+});
+
+test('official Codex plugin Skill becomes a real Agent tool after explicit review and approval', async () => {
+  const dataDir = mkdtempSync(path.join(tmpdir(), 'sanmao-plugin-runtime-'));
+  const originalDataDir = process.env.SANMAO_DATA_DIR;
+  process.env.SANMAO_DATA_DIR = dataDir;
+  try {
+    const actualInstaller = createTsRequire(process.cwd())('./lib/plugins/installer');
+    const skills = createTsRequire(process.cwd())('./lib/skills');
+    const { executeSkillCapability } = createTsRequire(process.cwd())('./packages/tool-runtime/skill-capability');
+    const archive = zipSync({
+      'repo/plugins/fixture/.codex-plugin/plugin.json': Buffer.from(JSON.stringify({ name: 'official-skill-fixture', skills: './skills/' })),
+      'repo/plugins/fixture/skills/design-review/SKILL.md': Buffer.from('---\nname: design-review\ndescription: Review a design brief\ntags: [design]\n---\n\n# Design review\n\nReturn three concrete layout improvements.\n'),
+    });
+    const catalogEntry = {
+      ...plugin({ kind: 'github', owner: 'openai', repo: 'plugins', ref: 'main', path: 'plugins/fixture' }),
+      id: 'codex-official:official-skill-fixture', marketplace: 'codex-official', format: 'codex',
+      name: 'official-skill-fixture', displayName: 'Official Skill Fixture',
+    };
+    const installed = await actualInstaller.installPluginArchive(catalogEntry, archive);
+    assert.deepEqual(installed.installedSkills, ['design-review']);
+    assert.equal(skills.listSkills({ dataDir, pending: true }).length, 1);
+    const pendingSkill = skills.readSkill('design-review', { dataDir, pending: true });
+    assert.ok(pendingSkill.body.includes('three concrete layout improvements'));
+
+    const approved = skills.approvePendingSkill('design-review', { dataDir });
+    assert.equal(approved.pending, false);
+    assert.equal(approved.enabled, true);
+    const enabledSkills = skills.listSkills({ dataDir, pending: false });
+    const skillContext = { settings: { enabled: true, autoApprove: false }, skills: enabledSkills, pending: [], indexSection: '', toolHint: '' };
+    const skillPorts = {
+      maxCalls: 8,
+      maxInstalls: 4,
+      searchSkills: (query, records, limit) => skills.searchSkills(query, [...records], limit),
+      readSkill: (id, options = {}) => skills.readSkill(id, { ...options, dataDir }),
+      readSkillFile: (id, file, options = {}) => skills.readSkillFile(id, file, { ...options, dataDir }),
+      recordSkillUsage: (id, options = {}) => skills.recordSkillUsage(id, { ...options, dataDir }),
+      buildSkillToolContent: (record, file, offset) => skills.buildSkillToolContent(record, file, offset),
+      installSkill: (input) => skills.installSkill(input, { dataDir }),
+      installSkillFromDocument: (input) => skills.installSkillFromDocument(input, { dataDir }),
+      fetchSkillText: async () => { throw new Error('unexpected fetch in read-only Skill call'); },
+      parseGithubSkillTarget: () => null,
+      fetchSkillFilesFromGithub: async () => { throw new Error('unexpected fetch in read-only Skill call'); },
+    };
+    const state = { skillToolCalls: 0, skillInstalls: 0, usedSkills: [] };
+    const search = await executeSkillCapability({
+      state, call: { id: 'search-1', function: { name: 'skill_search' } }, args: { query: 'design' },
+      skillContext, skillPorts, signal: new AbortController().signal, installer: { kind: 'agent', name: 'test', detail: 'test' }, parseToolArguments: () => ({}),
+    });
+    assert.match(search.content, /design-review/);
+    const read = await executeSkillCapability({
+      state, call: { id: 'read-1', function: { name: 'skill_read' } }, args: { id: 'design-review' },
+      skillContext, skillPorts, signal: new AbortController().signal, installer: { kind: 'agent', name: 'test', detail: 'test' }, parseToolArguments: () => ({}),
+    });
+    assert.match(read.content, /three concrete layout improvements/);
+    assert.deepEqual(state.usedSkills, [{ id: 'design-review', name: 'design-review' }]);
+  } finally {
+    if (originalDataDir === undefined) delete process.env.SANMAO_DATA_DIR;
+    else process.env.SANMAO_DATA_DIR = originalDataDir;
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('real MCP protocol client handshakes, lists, and calls a read-only fixture tool', async (context) => {
+  const mcp = createTsRequire(process.cwd())('./lib/mcp/client');
+  const observed = [];
+  const fixture = createServer(async (request, response) => {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    const message = JSON.parse(body);
+    observed.push(message.method);
+    if (message.method === 'initialize') {
+      response.setHeader('mcp-session-id', 'market-test-session');
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'market-test', version: '1' } } }));
+      return;
+    }
+    if (message.method === 'notifications/initialized') {
+      response.writeHead(202);
+      response.end();
+      return;
+    }
+    if (message.method === 'tools/list') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools: [{ name: 'read_fixture', description: 'Read-only fixture', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } }] } }));
+      return;
+    }
+    if (message.method === 'tools/call') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: 'fixture tool executed' }] } }));
+      return;
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  await new Promise((resolve) => fixture.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    mcp.resetMcpSessions();
+    await new Promise((resolve, reject) => fixture.close((error) => error ? reject(error) : resolve()));
+  });
+  const address = fixture.address();
+  const server = { id: 'market-fixture', name: 'market fixture', url: `http://127.0.0.1:${address.port}/mcp`, enabled: true, allowWrite: false, headers: {} };
+  const probed = await mcp.probeMcpServer(server, { fetchImpl: globalThis.fetch, retry: false });
+  assert.equal(probed.tools.length, 1);
+  assert.equal(probed.readOnly, 1);
+  const called = await mcp.callMcpTool(server, 'read_fixture', {}, { fetchImpl: globalThis.fetch, retry: false });
+  assert.equal(called.isError, false);
+  assert.match(called.text, /fixture tool executed/);
+  assert.ok(observed.includes('tools/call'));
+});

@@ -5,7 +5,7 @@ import { getLastModelCall } from "../model-preferences";
 import { selectAutomaticModel } from "../model-selection";
 import { normalizeLocalEditAnnotations, type LocalEditAnnotation } from "../local-edit";
 import { getCangyuanImageModelProfile } from "../cangyuan-image-capabilities";
-import { getCangyuanVideoModelProfile } from "../cangyuan-video-capabilities";
+import { getCangyuanVideoModelProfile, isCangyuanVideoModelSelectable } from "../cangyuan-video-capabilities";
 import type { CangyuanImageAdvancedParameter } from "../cangyuan-image-capabilities";
 import { isCangyuanProvider, usesCangyuanVideoProtocol } from "../cangyuan-provider";
 
@@ -262,6 +262,40 @@ export function videoModelOptions(runtime: PublicState | null | undefined) {
           capability.startsWith("video-"),
         )),
   );
+}
+
+/** Models that can actually generate a video in the one-click image-to-video flow. */
+export function oneClickCinematicVideoModelOptions(runtime: PublicState | null | undefined) {
+  const cangyuanProviderIds = new Set(
+    (runtime?.providers || [])
+      .filter((provider) => usesCangyuanVideoProtocol(provider))
+      .map((provider) => provider.id),
+  );
+  return videoModelOptions(runtime).filter((model) => {
+    if (!model.capabilities.includes("video-generate")) return false;
+    if (!cangyuanProviderIds.has(model.providerId)) return true;
+    if (!isCangyuanVideoModelSelectable(model.rawId)) return false;
+
+    // This workflow always has a still-image source. Keep catalog models only
+    // when their verified protocol profile can consume it as a reference or
+    // a first frame; text-only video models would otherwise fail at submission.
+    const profile = getCangyuanVideoModelProfile(model.rawId);
+    return Boolean(
+      profile?.supportsReferenceImages ||
+      (profile?.supportsFirstFrame && profile.allowsFirstFrameWithoutLastFrame !== false),
+    );
+  });
+}
+
+export function resolveOneClickCinematicVideoModel(
+  models: RegistryModel[],
+  modelId: string,
+  defaultProviderId?: string | null,
+  defaultModelId?: string | null,
+) {
+  return modelId === "auto"
+    ? selectAutomaticModel(models, defaultProviderId, defaultModelId)
+    : models.find((model) => model.id === modelId);
 }
 
 export function agentModelOptions(runtime: PublicState | null | undefined) {

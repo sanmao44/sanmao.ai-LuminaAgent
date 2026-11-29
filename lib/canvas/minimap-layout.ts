@@ -1,4 +1,5 @@
 import type { CanvasCamera } from "./types";
+import { CANVAS_MIN_FIT_ZOOM } from "./viewport";
 
 export type CanvasMinimapBounds = { x: number; y: number; w: number; h: number };
 export type CanvasMinimapPoint = { x: number; y: number };
@@ -46,7 +47,7 @@ export function canvasMinimapVisibleWorld(
   camera: CanvasCamera,
   stage: CanvasMinimapStage,
 ) {
-  const zoom = Math.max(0.12, camera.zoom || 1);
+  const zoom = Math.max(CANVAS_MIN_FIT_ZOOM, camera.zoom || 1);
   return {
     x: -camera.x / zoom,
     y: -camera.y / zoom,

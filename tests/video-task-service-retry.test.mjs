@@ -418,6 +418,52 @@ test('refresh never revives a cancelled or genuinely failed provider task', asyn
   }
 });
 
+test('an accepted response without a task handle is retained for diagnosis without reposting', async () => {
+  const harness = createHarness([]);
+  const providerResponse = { data: { result: { status: 'queued', trace: 'provider-accepted' } } };
+  harness.pushSubmissionError(new harness.VideoProviderError('Agnes accepted response without a task id', {
+    code: 'AGNES_VIDEO_ID_MISSING', possiblyAccepted: true, providerResponse,
+  }));
+  const task = await harness.service.createVideoGeneration({
+    modelId: 'model-1', idempotencyKey: 'accepted-response-no-handle', input: { prompt: 'one video only' },
+  });
+  assert.equal(task.status, 'failed');
+  assert.equal(task.errorCode, 'VIDEO_SUBMISSION_UNCONFIRMED');
+  assert.deepEqual(task.providerResponse, providerResponse);
+  assert.equal(harness.submitCount(), 1);
+  await harness.loadService().refreshVideoTask('task-1');
+  assert.equal(harness.submitCount(), 1);
+});
+
+test('a definitive Agnes queue-full rejection stays retryable and never appears unconfirmed', async () => {
+  const harness = createHarness([]);
+  harness.pushSubmissionError(new harness.VideoProviderError('Agnes 视频生成队列已满，服务商明确未接收本次请求。', {
+    status: 503,
+    code: 'AGNES_VIDEO_QUEUE_FULL',
+    retryAfterMs: 20_000,
+    providerResponse: { httpStatus: 503, code: 'AGNES_VIDEO_QUEUE_FULL' },
+  }));
+  const startedAt = Date.now();
+  const task = await harness.service.createVideoGeneration({
+    modelId: 'model-1', idempotencyKey: 'agnes-queue-full', input: { prompt: 'retry after queue frees' },
+  });
+  assert.equal(task.status, 'pending');
+  assert.equal(task.errorCode, 'VIDEO_SUBMISSION_RETRY');
+  assert.match(task.error, /明确未接收/);
+  assert.match(task.error, /自动重试/);
+  assert.deepEqual(task.providerResponse, { httpStatus: 503, code: 'AGNES_VIDEO_QUEUE_FULL' });
+  assert.ok(task.nextPollAt >= startedAt + 60_000);
+  await harness.service.refreshVideoTask(task.id);
+  assert.equal(harness.submitCount(), 1);
+
+  harness.makeRetryEligible();
+  harness.setSubmitHandler(async () => ({ providerTaskId: 'agnes-task-1', videoId: 'agnes-task-1', status: 'pending', videos: [] }));
+  const retried = await harness.service.refreshVideoTask(task.id);
+  assert.equal(harness.submitCount(), 2);
+  assert.equal(retried.providerTaskId, 'agnes-task-1');
+  assert.notEqual(retried.errorCode, 'VIDEO_SUBMISSION_UNCONFIRMED');
+});
+
 test('a lost POST response never causes a second charge through an automatic resubmission', async () => {
   const harness = createHarness([]);
   harness.pushSubmissionError(new harness.VideoProviderError('fetch failed', { possiblyAccepted: true }));
@@ -426,6 +472,8 @@ test('a lost POST response never causes a second charge through an automatic res
   });
   assert.equal(task.status, 'failed');
   assert.equal(task.errorCode, 'VIDEO_SUBMISSION_UNCONFIRMED');
+  assert.match(task.error, /连接中断|无法确认/);
+  assert.doesNotMatch(task.error, /未返回任务编号/);
   assert.equal(harness.submitCount(), 1);
   await harness.loadService().refreshVideoTask('task-1');
   assert.equal(harness.submitCount(), 1);

@@ -263,6 +263,7 @@ test('the newly documented Gemini video line supports first-frame input with its
   assert.equal(isCangyuanVideoModelSelectable(model), true);
   assert.equal(profile.supportsFirstFrame, true);
   assert.equal(profile.supportsLastFrame, false);
+  assert.equal(profile.supportsReferenceImages, true);
   assert.equal(profile.supportsGenerateAudio, false);
   assert.deepEqual([profile.minSeconds, profile.maxSeconds], [3, 15]);
   assert.deepEqual(profile.suggestedAspectRatios, ['16:9', '9:16']);
@@ -275,6 +276,13 @@ test('the newly documented Gemini video line supports first-frame input with its
     model, prompt: 'animate the first frame', duration: 15, aspect_ratio: '9:16', resolution: '1080P',
     first_image_url: 'https://assets.example/first.png',
   });
+  assert.deepEqual(buildCangyuanVideoPayload(model, {
+    prompt: 'animate the reference image', seconds: 15, aspectRatio: '9:16', resolution: '1080p',
+    referenceImages: ['https://assets.example/reference.png'],
+  }), {
+    model, prompt: 'animate the reference image', duration: 15, aspect_ratio: '9:16', resolution: '1080P',
+    reference_image_urls: ['https://assets.example/reference.png'],
+  });
   assert.equal(buildCangyuanVideoPayload(model, { prompt: 'high resolution', resolution: '4k' }).resolution, '4K');
   assert.throws(() => buildCangyuanVideoPayload(model, { prompt: 'invalid ratio', aspectRatio: '1:1' }), /画面比例仅支持 16:9 \/ 9:16/);
   assert.throws(() => buildCangyuanVideoPayload(model, { prompt: 'invalid resolution', resolution: '480p' }), /resolution 仅支持 360P \/ 720P \/ 1080P \/ 4K/);
@@ -283,6 +291,30 @@ test('the newly documented Gemini video line supports first-frame input with its
     prompt: 'mixed inputs', firstFrame: 'https://assets.example/first.png', referenceImages: ['https://assets.example/reference.png'],
   }), /不能与参考图、参考视频或参考音频同时使用/);
   assert.throws(() => buildCangyuanVideoPayload(model, { prompt: 'unsupported audio', generateAudio: true }), /不支持或未核实.*generate_audio/);
+});
+
+test('Muse accepts reference images through the reference-image wire field', () => {
+  const model = 'mu1-muse-video';
+  const profile = getCangyuanVideoModelProfile(model);
+  assert.equal(profile.supportsReferenceImages, true);
+  assert.equal(profile.supportsFirstFrame, true);
+
+  assert.deepEqual(buildCangyuanVideoPayload(model, {
+    prompt: 'animate the reference image',
+    referenceImages: ['https://assets.example/reference.png'],
+  }), {
+    model,
+    prompt: 'animate the reference image',
+    reference_image_urls: ['https://assets.example/reference.png'],
+  });
+  assert.deepEqual(buildCangyuanVideoPayload(model, {
+    prompt: 'animate the first frame',
+    firstFrame: 'https://assets.example/first.png',
+  }), {
+    model,
+    prompt: 'animate the first frame',
+    first_image_url: 'https://assets.example/first.png',
+  });
 });
 
 test('documented video enum sets are enforced while recommendation lists remain open', () => {

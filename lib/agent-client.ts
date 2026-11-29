@@ -145,6 +145,8 @@ export type AgentResponse = {
   providerName?: string;
   fallbackFrom?: string;
   deliverable?: AgentDeliverable;
+  /** Streamed or JSON response requires the user to provide clarification before execution. */
+  needsInput?: boolean;
   intentPreview?: AgentIntentPreview;
   images?: AgentGeneratedImage[];
   batchItems?: Array<{
@@ -165,7 +167,6 @@ export type AgentResponse = {
   /** 这一轮有操作在等服务端批准：没有它就不算正常回答。 */
   approval?: AgentApproval;
   needsApproval?: boolean;
-  needsInput?: boolean;
   inputRequest?: AgentAssistantRunStatus['inputRequest'];
   durationSeconds?: number;
   error?: string;

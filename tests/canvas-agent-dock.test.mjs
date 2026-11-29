@@ -292,6 +292,9 @@ test("text intent distinguishes explicit saves from ordinary, negative, and open
     prompt: "请把结果存为节点",
     runContext,
   }), null);
+  assert.equal(agentDock.canvasAgentDockResponseNeedsInput({ deliverable: "CLARIFY" }), true);
+  assert.equal(agentDock.canvasAgentDockResponseNeedsInput({ needsInput: true, deliverable: "TEXT" }), true);
+  assert.equal(agentDock.canvasAgentDockResponseNeedsInput({ deliverable: "TEXT" }), false);
 });
 
 test("Canvas Patch auto-apply pauses for deletions and ignores empty operations", () => {
@@ -961,7 +964,6 @@ test("focusing a node keeps it clear of the open agent panel", () => {
   // 默认值就是面板当前占位：所有取景入口都自动让位，不会漏掉哪一处。
   assert.ok(canvas.includes("(ids?: string[], rightInset = canvasRightOverlayInset(stageRef.current)) => {"));
   assert.match(viewport, /export function canvasFitCamera\(/);
-  assert.match(viewport, /Math\.max\(\s*0\.12,\s*\n?\s*Math\.min\(\s*\n?\s*1\.25/);
   assert.match(viewport, /if \(!bounds\.length\) \{[\s\S]*?zoom: 1/);
   assert.doesNotMatch(canvas, /agentDockRightInset/);
   // 窄屏下面板是横在底部的一条，它没占右半边时不该让位。

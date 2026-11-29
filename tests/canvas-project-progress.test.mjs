@@ -156,10 +156,15 @@ test('saved edited output remains reviewable and unbuilt projects keep their nex
 test('active tasks take priority and old failures stop blocking after a newer success', () => {
   const failed = { id: 'failed', createdAt: '2026-11-06T10:00:00.000Z', status: 'error', mode: 'video', projectId: 'project-current', error: 'timeout' };
   const pending = { id: 'pending', createdAt: '2026-11-07T10:00:00.000Z', status: 'pending', mode: 'image', projectId: 'project-current' };
-  const running = deriveCanvasProjectProgress(input({ brief: configuredBrief, taskLogs: [failed, pending] }));
+  const runningNode = node('running-node', 'media', { kind: 'image', status: 'running', jobId: 'pending' });
+  const running = deriveCanvasProjectProgress(input({ brief: configuredBrief, taskLogs: [failed, pending], nodes: [runningNode] }));
   assert.equal(running.nextAction.kind, 'review-task');
   assert.equal(running.nextAction.taskId, 'pending');
   assert.equal(running.nextAction.taskStatus, 'pending');
+
+  const detached = deriveCanvasProjectProgress(input({ brief: configuredBrief, taskLogs: [failed, pending] }));
+  assert.notEqual(detached.nextAction.kind, 'review-task');
+  assert.equal(detached.counts.running, 0);
 
   const latestFailure = deriveCanvasProjectProgress(input({ brief: configuredBrief, taskLogs: [failed] }));
   assert.equal(latestFailure.nextAction.taskStatus, 'error');

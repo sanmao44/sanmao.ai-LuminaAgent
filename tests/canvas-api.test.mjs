@@ -638,6 +638,30 @@ test('canvas Cangyuan video generation forwards non-default controls through the
   });
 });
 
+test('canvas Muse reference mode sends its connected image as a reference image', async () => {
+  const mocks = withImageCanvas();
+  try {
+    let payload;
+    await withFetch(async (_input, options) => {
+      payload = JSON.parse(options.body);
+      return jsonResponse({ task: { id: 'muse-reference-video', status: 'pending' } });
+    }, () => api.generateCanvasVideo({
+      prompt: 'animate the connected reference',
+      model: 'cangyuan-muse',
+      modelRawId: 'mu1-muse-video',
+      videoTransport: 'cangyuan-videos',
+      inputMode: 'reference',
+      references: [{ url: 'data:image/png;base64,SOURCE' }],
+    }));
+
+    assert.equal(payload.input.referenceImages.length, 1);
+    assert.equal(payload.input.referenceImages[0], 'data:image/png;base64,SOURCE');
+    assert.equal('firstFrame' in payload.input, false);
+  } finally {
+    mocks.restore();
+  }
+});
+
 test('canvas Cangyuan video generation keeps explicit first and last frame slots', async () => {
   const mocks = withImageCanvas();
   try {

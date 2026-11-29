@@ -466,6 +466,23 @@ test('技能路由按已安装技能元数据匹配自然语言，而不是依�
   assert.equal(ordinaryQuestion.matched, false);
 });
 
+test('插件 slash command 以显式命令触发其待确认 Skill', () => {
+  const commandSkill = {
+    id: 'review-command', name: 'Demo · review', description: '代码审查命令', tags: ['/demo:review'], enabled: true,
+  };
+  const route = skillRouting.routeSkillRequest('/demo:review inspect the auth flow', [commandSkill], { requestMode: 'ask' });
+  assert.equal(route.matched, true);
+  assert.equal(route.explicit, true);
+  assert.equal(route.skillId, 'review-command');
+
+  const ambiguous = skillRouting.routeSkillRequest('/review inspect the auth flow', [
+    { ...commandSkill, tags: ['/review'] },
+    { ...commandSkill, id: 'other-review', name: 'Other · review', tags: ['/review'] },
+  ]);
+  assert.equal(ambiguous.matched, false);
+  assert.equal(ambiguous.explicit, true);
+});
+
 test('结构化技能选择优先于可见文本，不依赖前缀正则', () => {
   const route = skillRouting.routeSkillRequest('写段离职申请', [luxunSkill], { explicitSkillId: 'luxun-voice' });
   assert.equal(route.matched, true);
