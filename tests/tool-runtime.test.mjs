@@ -36,12 +36,91 @@ test('ToolRuntime keeps approval as a deferred execution result', async () => {
   assert.equal(invoked, false);
 });
 
-test('ToolRuntime normalizes adapter failures as tool errors', async () => {
+test('ToolRuntime normalizes adapter failures without inventing environmental evidence', async () => {
   const runtime = new ToolRuntime({ context, extraTools: [native], execute: async () => { throw new Error('adapter failed'); } });
   const result = await runtime.execute(call('read'));
-  assert.deepEqual(JSON.parse(String(result.results[0].content)), { ok: false, error: 'adapter failed' });
+  const payload = JSON.parse(String(result.results[0].content));
+  assert.equal(payload.ok, false);
+  assert.equal(payload.error, 'adapter failed');
+  assert.equal(result.failure.category, 'unclassified');
+  assert.equal(result.failure.retryable, false);
+  assert.equal(result.failure.recovery, 'stop');
+  assert.ok(result.failure.evidence.some((item) => item.signal === 'classification_unknown'));
 });
 
+test('ToolRuntime classifies missing, blocked, malformed, and evidenced environmental failures with recovery actions', async () => {
+  const blocked = { ...native, gating: () => false };
+  const calls = [
+    { runtime: new ToolRuntime({ context, execute: async () => { throw new Error('must not execute'); } }), call: call('missing'), expected: ['capability_missing', 'provide_tool'] },
+    { runtime: new ToolRuntime({ context, extraTools: [blocked], execute: async () => { throw new Error('must not execute'); } }), call: call('read'), expected: ['policy_blocked', 'request_authorization'] },
+    { runtime: new ToolRuntime({ context, extraTools: [native], execute: async () => { throw new Error('must not execute'); } }), call: { id: 'bad-json', function: { name: 'read', arguments: '{bad' } }, expected: ['model_misuse', 'repair_arguments'] },
+    { runtime: new ToolRuntime({ context, extraTools: [native], execute: async () => { throw Object.assign(new Error('connection refused'), { code: 'ECONNREFUSED' }); } }), call: call('read'), expected: ['environment', 'inspect_and_retry'] },
+  ];
+
+  for (const entry of calls) {
+    const result = await entry.runtime.execute(entry.call);
+    assert.deepEqual([result.failure?.category, result.failure?.recovery], entry.expected);
+    const payload = JSON.parse(String(result.results[0].content));
+    assert.deepEqual([payload.failure?.category, payload.failure?.recovery], entry.expected);
+    assert.ok(Array.isArray(payload.failure?.evidence) && payload.failure.evidence.length > 0);
+  }
+
+  const networkFailure = await calls[3].runtime.execute(calls[3].call);
+  const networkEvidence = networkFailure.failure.evidence.find((item) => item.signal === 'network_error_code');
+  assert.deepEqual(networkEvidence, {
+    kind: 'execution',
+    detail: 'tool=read; source=native; risk=read; transport error code=ECONNREFUSED',
+    signal: 'network_error_code',
+    value: 'ECONNREFUSED',
+  });
+});
+
+test('ToolRuntime does not label unverified result errors as environmental failures', async () => {
+  const runtime = new ToolRuntime({ context, extraTools: [native], execute: async () => ({
+    results: [{ role: 'tool', tool_call_id: 'call-read', content: JSON.stringify({ ok: false, error: 'field is invalid' }) }],
+  }) });
+  const result = await runtime.execute(call('read'));
+  assert.equal(result.failure.category, 'unclassified');
+  assert.equal(result.failure.retryable, false);
+  assert.ok(result.failure.evidence.some((item) => item.signal === 'classification_unknown'));
+});
+
+test('ToolRuntime classifies explicit argument validation and does not treat an unverified HTTP status as environmental proof', async () => {
+  const argumentRuntime = new ToolRuntime({ context, extraTools: [native], execute: async () => {
+    throw Object.assign(new Error('invalid query'), { code: 'INVALID_ARGUMENT' });
+  } });
+  const argumentResult = await argumentRuntime.execute(call('read'));
+  assert.equal(argumentResult.failure.category, 'model_misuse');
+  assert.equal(argumentResult.failure.recovery, 'repair_arguments');
+  assert.deepEqual(argumentResult.failure.evidence[0], {
+    kind: 'arguments',
+    detail: 'tool=read; source=native; risk=read; adapter reported argument validation code=INVALID_ARGUMENT',
+    signal: 'validation_code',
+    value: 'INVALID_ARGUMENT',
+  });
+
+  const upstreamRuntime = new ToolRuntime({ context, extraTools: [native], execute: async () => ({
+    results: [{ role: 'tool', tool_call_id: 'call-read', content: JSON.stringify({ ok: false, error: 'service unavailable', status: 503 }) }],
+  }) });
+  const upstreamResult = await upstreamRuntime.execute(call('read'));
+  assert.equal(upstreamResult.failure.category, 'unclassified');
+  assert.equal(upstreamResult.failure.recovery, 'stop');
+  assert.ok(upstreamResult.failure.evidence.some((item) => item.signal === 'classification_unknown' && item.value === 503));
+});
+
+test('ToolRuntime downgrades an environmental failure without verifiable environment evidence', async () => {
+  const runtime = new ToolRuntime({ context, extraTools: [native], execute: async () => ({
+    results: [],
+    failure: {
+      category: 'environment', code: 'TOOL_EXECUTION_FAILED', message: 'failed', retryable: true,
+      recovery: 'inspect_and_retry', evidence: [{ kind: 'execution', detail: 'adapter failed' }],
+    },
+  }) });
+  const result = await runtime.execute(call('read'));
+  assert.equal(result.failure.category, 'unclassified');
+  assert.equal(result.failure.retryable, false);
+  assert.equal(result.failure.recovery, 'stop');
+});
 test('ToolRuntime owns continuation loop behavior', async () => {
   const runtime = new ToolRuntime({ context, extraTools: [native], execute: async () => ({ results: [{ role: 'tool', tool_call_id: 'x', content: JSON.stringify({ ok: true }) }] }) });
   const messages = [];
