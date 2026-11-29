@@ -434,6 +434,13 @@ export function likelyFileGenerationRequest(input: string) {
   const deliveryText = text.replace(fileDeliveryProhibitionPattern, ' ');
   // Keep explicit diff file requests while treating an inline diff as a preview.
   const diffFileDeliveryPattern = /(?:导出|下载|附件)|(?:\bdiff\b|差异报告)\s*文件/i;
+  const localEditPreviewOnly = filesystemEditActionPattern.test(text)
+    && filesystemDiffPreviewPattern.test(text)
+    && likelyFilesystemRequest(text)
+    && /(?:只|仅).{0,4}预览|dry[- ]?run/i.test(text)
+    && /(?:不要|不|无需|无须|禁止|拒绝).{0,8}(?:落盘|写入|保存)/i.test(text)
+    && !diffFileDeliveryPattern.test(deliveryText);
+  if (localEditPreviewOnly) return false;
   const clauses = filesystemEditActionPattern.test(text) && filesystemDiffPreviewPattern.test(text) && likelyFilesystemRequest(text)
     ? deliveryText.split(/[，,。！？!?;；]+/).filter((clause) => !filesystemDiffPreviewPattern.test(clause) || diffFileDeliveryPattern.test(clause))
     : [deliveryText];
