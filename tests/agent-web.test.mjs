@@ -307,6 +307,12 @@ test('keeps prompt-only requests out of the agent tool planner', () => {
 });
 
 
+test('routes colloquial HTML animation requests to file delivery without converting tutorials or prohibitions', () => {
+  assert.equal(web.likelyFileGenerationRequest('帮我做个 HTML 动画'), true);
+  assert.equal(web.likelyFileGenerationRequest('如何制作 HTML 动画'), false);
+  assert.equal(web.likelyFileGenerationRequest('不要生成 HTML 文件'), false);
+});
+
 test('recognizes Office and ZIP delivery requests without firing on ordinary chat', () => {
   for (const input of [
     '帮我生成一份 5 页的 SANMAO.AI 产品介绍 PPT',
