@@ -10,8 +10,8 @@ const { applyCanvasTaskRecordRecovery, applyCanvasVideoTaskRecovery } = load('./
 const params = { kind: 'image', model: 'test', aspect: '1:1' };
 const input = { nodeId: 'pending', taskId: 'task-a', status: 'success', urls: ['/one.png', '/two.png', '/three.png'], imageParams: params };
 
-test('provider receipt timeout remains pending so the canvas does not claim a failure', () => {
-  assert.equal(canvasGenerationLogRecoveryStatus({ status: 'error', errorCode: 'provider_result_unconfirmed' }), 'pending');
+test('unconfirmed provider receipts stay distinct from running tasks', () => {
+  assert.equal(canvasGenerationLogRecoveryStatus({ status: 'error', errorCode: 'provider_result_unconfirmed' }), 'unconfirmed');
   assert.equal(canvasGenerationLogRecoveryStatus({ status: 'error', errorCode: 'provider_rejected' }), 'error');
   assert.equal(canvasGenerationLogRecoveryStatus({ status: 'success' }), 'success');
   assert.equal(canvasGenerationLogRecoveryStatus({}), undefined);
@@ -102,23 +102,26 @@ for (const saved of [true, false]) {
   });
 }
 
-test('unconfirmed task records remain pending and do not create checkpoints', async () => {
+test('unconfirmed task records stop the running indicator but remain eligible for read-only recovery', async () => {
   let checkpointed = false;
-  let updatedStatus;
+  let updatedNode;
   const result = await applyCanvasTaskRecordRecovery({
     record: { status: 'error', errorCode: 'provider_result_unconfirmed' },
     nodeId: 'pending',
     taskId: 'task-a',
     imageParams: params,
     updateDocument: (updater) => {
-      updatedStatus = updater(fixture()).nodes[0].data.status;
+      updatedNode = updater(fixture()).nodes[0];
       return true;
     },
     queueCheckpoint: () => { checkpointed = true; },
   });
 
-  assert.deepEqual(result, { kind: 'pending' });
-  assert.equal(updatedStatus, 'running');
+  assert.deepEqual(result, { kind: 'unconfirmed' });
+  assert.equal(updatedNode.data.status, 'failed');
+  assert.equal(updatedNode.data.statusLabel, '结果待确认');
+  assert.equal(updatedNode.data.taskTracking, 'stale');
+  assert.equal(canRecoverCanvasTaskInBackground(updatedNode), true);
   assert.equal(checkpointed, false);
 });
 

@@ -442,6 +442,29 @@ function harness(options = {}) {
   };
 }
 
+test('provider acceptance without a final model response is reported as unconfirmed, not running', async () => {
+  const agent = harness({
+    reply: () => { throw Object.assign(new Error('upstream request timed out'), {
+      providerPossiblyAccepted: true,
+      providerTaskId: 'provider-chat-task-1',
+    }); },
+  });
+  const output = await agent.postRaw(new Request('http://localhost/api/agent', {
+    method: 'POST',
+    body: JSON.stringify({ messages: [{ role: 'user', content: '生成一个可下载的 HTML 动画页面' }], webMode: 'off', runId: 'agent-unconfirmed-run-1' }),
+  }));
+
+  assert.equal(output.status, 502);
+  assert.equal(output.body.ok, false);
+  assert.equal(output.body.pending, undefined);
+  assert.equal(output.body.resultState, 'unconfirmed');
+  assert.equal(output.body.errorCode, 'provider_result_unconfirmed');
+  assert.equal(output.body.providerTaskId, 'provider-chat-task-1');
+  assert.match(output.body.message, /Agent 已结束本轮/);
+  assert.doesNotMatch(output.body.message, /正在生成/);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
+});
+
 test('always-mode news search calls the search adapter and reports failure without a model denial', async () => {
   const agent = harness({ searchWeb: async () => { throw new Error('外部搜索请求超时'); } });
   const result = await agent.post([{ role: 'user', content: '推送今日军事新闻' }], { webMode: 'always' });
@@ -2044,7 +2067,9 @@ test('an accepted pending image does not block a no-image PPT or lose its task i
   });
   const data = await agent.post([{ role: 'user', content: '请做一个产品介绍 PPT，并自动生成图片配进去' }]);
 
-  assert.equal(data.pending, true);
+  assert.equal(data.pending, undefined);
+  assert.equal(data.resultState, 'partial');
+  assert.equal(data.imageResultConfirmed, false);
   assert.equal(data.generationTaskId, 'ppt-media-log-1');
   assert.equal(agent.presentationCalls.length, 1);
   assert.equal(data.files.length, 1);
@@ -2074,7 +2099,7 @@ test('valid inline tool calls are executed once with their original prompt', asy
   assert.doesNotMatch(data.message, /tool_call/);
 });
 
-test('accepted image generation returns the durable media task id for recovery', async () => {
+test('unconfirmed image generation ends the Agent turn and preserves both task ids for recovery', async () => {
   const agent = harness({
     pendingImage: true,
     mediaLogId: 'media-log-1',
@@ -2082,12 +2107,26 @@ test('accepted image generation returns the durable media task id for recovery',
       ? { content: '<tool_call>{"name":"image_generate","arguments":{"prompt":"异步出图测试"}}</tool_call>' }
       : { content: '图片正在生成。' },
   });
-  const data = await agent.post([{ role: 'user', content: '生成一张异步测试图' }], { runId: 'agent-run-1' });
-  assert.equal(data.pending, true);
+  const output = await agent.postRaw(new Request('http://localhost/api/agent', {
+    method: 'POST',
+    body: JSON.stringify({ messages: [{ role: 'user', content: '生成一张异步测试图' }], webMode: 'off', runId: 'agent-run-1' }),
+  }));
+  assert.equal(output.status, 502);
+  const data = output.body;
+  assert.equal(data.pending, undefined);
+  assert.equal(data.ok, false);
+  assert.equal(data.resultState, 'unconfirmed');
+  assert.equal(data.errorCode, 'provider_result_unconfirmed');
   assert.equal(data.taskId, 'media-log-1');
   assert.equal(data.generationTaskId, 'media-log-1');
   assert.equal(data.mediaLogId, 'media-log-1');
+  assert.equal(data.providerTaskId, 'provider-task-1');
   assert.equal(data.agentRunId, 'agent-run-1');
+  assert.doesNotMatch(data.message, /正在生成/);
+  assert.match(data.message, /Agent 本轮已结束/);
+  const mediaLog = agent.generationLogFinishes.find((entry) => entry.id === 'media-log-1');
+  assert.equal(mediaLog.status, 'error');
+  assert.equal(mediaLog.errorCode, 'provider_result_unconfirmed');
 });
 
 test('language model cannot override the system default image model through tool arguments', async () => {

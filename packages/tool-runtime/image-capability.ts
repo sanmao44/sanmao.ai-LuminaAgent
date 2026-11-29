@@ -295,9 +295,9 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
           if ((error as { providerPossiblyAccepted?: boolean; providerAcceptedTask?: boolean } | null)?.providerPossiblyAccepted
             || (error as { providerAcceptedTask?: boolean } | null)?.providerAcceptedTask) {
             const pendingTaskId = String((error as { providerTaskId?: unknown }).providerTaskId || '') || undefined;
-            const pendingPatch = { status: 'pending' as const, mode: mode as 'generate' | 'edit', operation, taskKind: 'media' as const, source: sourceForLog, prompt, aspectRatio, modelId: selectedImageRuntime.model.id, modelName: selectedImageRuntime.model.displayName, providerName: String((selectedImageRuntime.provider as { name?: unknown }).name || ''), count, durationMs: Date.now() - startedAt, error: '服务商已接收任务，正在生成，请勿重复提交。', ...(pendingTaskId ? { providerTaskId: pendingTaskId } : {}), ...taskContext };
-            if (mediaLogId) await finishGenerationLog(mediaLogId, pendingPatch).catch(() => undefined);
-            else await appendGenerationLog(pendingPatch).catch(() => undefined);
+            const unconfirmedPatch = { status: 'error' as const, mode: mode as 'generate' | 'edit', operation, taskKind: 'media' as const, source: sourceForLog, prompt, aspectRatio, modelId: selectedImageRuntime.model.id, modelName: selectedImageRuntime.model.displayName, providerName: String((selectedImageRuntime.provider as { name?: unknown }).name || ''), count, durationMs: Date.now() - startedAt, errorCode: 'provider_result_unconfirmed', error: '图片生成结果未核验；服务商可能已接收，但没有返回可交付图片。为避免重复计费，本轮没有自动重试。', ...(pendingTaskId ? { providerTaskId: pendingTaskId } : {}), ...taskContext };
+            if (mediaLogId) await finishGenerationLog(mediaLogId, unconfirmedPatch).catch(() => undefined);
+            else await appendGenerationLog(unconfirmedPatch).catch(() => undefined);
           }
           throw error;
         }
@@ -408,8 +408,11 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
         if (requestController.signal.aborted && !possiblyAccepted) {
           if (requestController.signal.aborted) throw requestController.signal.reason || error;
         }
-        const message = possiblyAccepted ? '服务商已接收图片任务，正在生成，请勿重复提交。' : error instanceof Error ? error.message : '图片工具失败';
-        const failurePatch = { status: possiblyAccepted ? 'pending' as const : 'error' as const, mode: mode as 'generate' | 'edit', operation, taskKind: 'media' as const, source: sourceForLog, prompt, aspectRatio, modelId: selectedImageRuntime.model.id, modelName: selectedImageRuntime.model.displayName, providerName: String((selectedImageRuntime.provider as { name?: unknown }).name || ''), count, durationMs: Date.now() - startedAt, error: message, ...(pendingProviderTaskId ? { providerTaskId: pendingProviderTaskId } : {}), ...taskContext };
+        const providerError = error instanceof Error ? error.message : '图片工具失败';
+        const message = possiblyAccepted
+          ? '图片生成结果未核验：' + providerError + '。服务商可能已接收任务；为避免重复计费，本轮没有自动重试。'
+          : providerError;
+        const failurePatch = { status: 'error' as const, mode: mode as 'generate' | 'edit', operation, taskKind: 'media' as const, source: sourceForLog, prompt, aspectRatio, modelId: selectedImageRuntime.model.id, modelName: selectedImageRuntime.model.displayName, providerName: String((selectedImageRuntime.provider as { name?: unknown }).name || ''), count, durationMs: Date.now() - startedAt, error: message, ...(possiblyAccepted ? { errorCode: 'provider_result_unconfirmed' } : {}), ...(pendingProviderTaskId ? { providerTaskId: pendingProviderTaskId } : {}), ...taskContext };
         if (mediaLogId) await finishGenerationLog(mediaLogId, failurePatch).catch(() => undefined);
         else await appendGenerationLog(failurePatch).catch(() => undefined);
         // The media log is the durable task record that the Canvas recovery
@@ -417,8 +420,9 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
         // in taskContext: those ids represent different lifecycles.
         results.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({
           ok: false,
-          pending: possiblyAccepted,
+          pending: false,
           error: message,
+          ...(possiblyAccepted ? { errorCode: 'provider_result_unconfirmed' } : {}),
           ...(possiblyAccepted && mediaLogId ? {
             generationTaskId: mediaLogId,
             mediaLogId,

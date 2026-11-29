@@ -1,4 +1,4 @@
-import { canvasGenerationLogRecoveryStatus, recoverCanvasTask } from './task-recovery';
+import { canvasGenerationLogRecoveryStatus, canvasNodeHasTask, recoverCanvasTask } from './task-recovery';
 import type { CanvasDocument, CanvasNodeParams } from './types';
 import { canvasVideoTaskProgress } from './variant-batch';
 
@@ -12,9 +12,10 @@ export type CanvasTaskRecordSnapshot = {
 export type CanvasTaskRecordRecoveryResult =
   | { kind: 'recovered'; imageCount: number }
   | { kind: 'pending' }
+  | { kind: 'unconfirmed' }
   | { kind: 'missing_output' }
   | { kind: 'terminal' }
-  | { kind: 'save_failed'; taskState: 'recovered' | 'pending' }
+  | { kind: 'save_failed'; taskState: 'recovered' | 'pending' | 'unconfirmed' }
   | { kind: 'stale' };
 
 export async function applyCanvasTaskRecordRecovery(input: {
@@ -32,7 +33,7 @@ export async function applyCanvasTaskRecordRecovery(input: {
   const status = urls.length ? 'success' : canvasGenerationLogRecoveryStatus(input.record);
 
   if (input.record.status === 'success' && !urls.length) return { kind: 'missing_output' };
-  if (status !== 'success' && status !== 'pending') return { kind: 'terminal' };
+  if (status !== 'success' && status !== 'pending' && status !== 'unconfirmed') return { kind: 'terminal' };
 
   let changed = false;
   const saved = await input.updateDocument((document) => {
@@ -48,15 +49,16 @@ export async function applyCanvasTaskRecordRecovery(input: {
     return next;
   });
   const persisted = input.waitForPersistence ? await input.waitForPersistence() : true;
-  if (!persisted) return { kind: 'save_failed', taskState: status === 'success' ? 'recovered' : 'pending' };
-  if (saved === false) return { kind: 'save_failed', taskState: status === 'success' ? 'recovered' : 'pending' };
+  const taskState = status === 'success' ? 'recovered' : status === 'unconfirmed' ? 'unconfirmed' : 'pending';
+  if (!persisted) return { kind: 'save_failed', taskState };
+  if (saved === false) return { kind: 'save_failed', taskState };
   if (!changed) return { kind: 'stale' };
 
   if (status === 'success') {
     input.queueCheckpoint();
     return { kind: 'recovered', imageCount: urls.length };
   }
-  return { kind: 'pending' };
+  return status === 'unconfirmed' ? { kind: 'unconfirmed' } : { kind: 'pending' };
 }
 
 /** Read the existing Worker task and project its result; recovery never submits a generation. */

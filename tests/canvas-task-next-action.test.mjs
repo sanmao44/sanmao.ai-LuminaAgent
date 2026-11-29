@@ -20,7 +20,7 @@ test('task action prioritizes read-only confirmation over other work', () => {
   ]), {
     kind: 'check',
     count: 1,
-    filter: 'pending',
+    filter: 'attention',
     title: '有 1 个结果待核对',
     detail: '只读取原任务记录，确认前不会重复提交。',
     buttonLabel: '查看待确认',
@@ -33,7 +33,7 @@ test('task action explains that an unconfirmed audio request may already be acce
   ]), {
     kind: 'check',
     count: 1,
-    filter: 'pending',
+    filter: 'attention',
     title: '有 1 个结果待核对',
     detail: '服务商可能已接收配音请求；先检查音频节点和记录，再决定是否重试。',
     buttonLabel: '查看待确认',

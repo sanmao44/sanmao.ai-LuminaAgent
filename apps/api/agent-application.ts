@@ -564,7 +564,6 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
   let llmResponseChars = 0;
   let llmFailure = '';
   let forcedLlmSettlementError = '';
-  let preserveLlmLogPending = false;
   let settleLlmLog: ((result: AgentStreamSettlement) => Promise<void>) | null = null;
   let recordProviderUsage: ((usage: unknown) => void) | null = null;
   const abortFromClient = () => requestController.abort(signal.reason || new Error('AGENT_CANCELLED'));
@@ -3538,42 +3537,46 @@ const auditMcpCall = (
 
     reportProgress({ stage: 'answering', message: '正在整理回复…' });
     if (imageToolsRequested && !generated.length) {
-      const pendingImageTaskId = toolResults.reduce<string | undefined>((taskId, result) => {
-        if (taskId) return taskId;
+      const unconfirmedImageResult = toolResults.find((result) => {
         try {
-          const outcome = JSON.parse(String(result.content || '')) as {
-            pending?: unknown;
-            generationTaskId?: unknown;
-            mediaLogId?: unknown;
-          };
-          if (!outcome.pending) return undefined;
-          const candidate = [outcome.generationTaskId, outcome.mediaLogId]
-            .find((value): value is string => typeof value === 'string' && value.trim().length > 0);
-          return candidate?.trim() || undefined;
-        } catch { return undefined; }
-      }, undefined);
-      const pendingImage = toolResults.some((result) => {
-        try { return Boolean((JSON.parse(String(result.content || '')) as { pending?: unknown }).pending); }
-        catch { return false; }
+          const outcome = JSON.parse(String(result.content || '')) as { pending?: unknown; errorCode?: unknown };
+          return outcome.pending === true || outcome.errorCode === 'provider_result_unconfirmed';
+        } catch { return false; }
       });
-      if (pendingImage) {
-        const message = presentationImageGenerationRequest
-          ? generatedFiles.length
-            ? '图片任务仍在处理中；已先生成无配图版 PPT，请勿重复提交图片任务。'
-            : '图片任务仍在处理中，尚未生成 PPT。请勿重复提交图片任务；待图片任务完成后再继续。'
-          : '服务商已接收图片任务，正在生成，请勿重复提交。';
-        preserveLlmLogPending = true;
+      if (unconfirmedImageResult) {
+        let outcome: { generationTaskId?: unknown; mediaLogId?: unknown; providerTaskId?: unknown } = {};
+        try { outcome = JSON.parse(String(unconfirmedImageResult.content || '')) as typeof outcome; } catch {}
+        const recordedTaskId = [outcome.generationTaskId, outcome.mediaLogId]
+          .find((value): value is string => typeof value === 'string' && value.trim().length > 0)?.trim();
+        const providerTaskId = typeof outcome.providerTaskId === 'string' && outcome.providerTaskId.trim()
+          ? outcome.providerTaskId.trim()
+          : undefined;
+        const hasPartialDeliverable = generatedFiles.length > 0 && (presentationImageGenerationRequest || fileGenerationRequest);
+        const message = hasPartialDeliverable
+          ? presentationImageGenerationRequest
+            ? '图片结果未核实；已交付无配图版 PPT。为避免重复计费，本轮没有自动重提图片任务。'
+            : '图片结果未核实；已交付文件。为避免重复计费，本轮没有自动重提图片任务。'
+          : '图片请求结果未核实，Agent 本轮已结束且没有收到可交付图片。服务商可能已接收请求；为避免重复计费，未自动重提。请先核对原任务记录，确认无结果后再重试。';
+        if (hasPartialDeliverable) {
+          await settleLlmLog?.({ status: 'success', responseChars: message.length });
+        } else {
+          llmFailure = message;
+          await settleLlmLog?.({ status: 'error', responseChars: message.length, error: message });
+        }
         return applicationJson({
-          pending: true,
-          taskId: pendingImageTaskId || agentRunId,
-          ...(pendingImageTaskId ? { generationTaskId: pendingImageTaskId, mediaLogId: pendingImageTaskId } : {}),
+          ok: hasPartialDeliverable,
+          resultState: hasPartialDeliverable ? 'partial' : 'unconfirmed',
+          ...(hasPartialDeliverable ? { imageResultConfirmed: false } : { errorCode: 'provider_result_unconfirmed', error: message }),
+          taskId: recordedTaskId || agentRunId,
+          ...(recordedTaskId ? { generationTaskId: recordedTaskId, mediaLogId: recordedTaskId } : {}),
+          ...(providerTaskId ? { providerTaskId } : {}),
           ...(agentRunId ? { agentRunId } : {}),
           message,
           images: [],
           files: generatedFiles,
           generations,
           deliverable: requestedDeliverable,
-        }, { status: 202 });
+        }, { status: hasPartialDeliverable ? 200 : 502 });
       }
       const errors = toolResults.flatMap((result) => {
         try {
@@ -3686,9 +3689,20 @@ const auditMcpCall = (
     llmFailure = describeProviderFailure(error);
     const providerPossiblyAccepted = Boolean((error as { providerPossiblyAccepted?: boolean; providerAcceptedTask?: boolean } | null)?.providerPossiblyAccepted || (error as { providerAcceptedTask?: boolean } | null)?.providerAcceptedTask);
     if (providerPossiblyAccepted) {
-      preserveLlmLogPending = true;
-      const message = '服务商已接收任务，正在生成，请勿重复提交。';
-      return applicationJson({ pending: true, taskId: agentRunId, message }, { status: 202 });
+      const message = '本轮没有收到可核验的服务商响应。请求可能已被服务商接收；Agent 已结束本轮，且未自动重试以避免重复计费。请先核对原任务记录后再决定是否重试。';
+      llmFailure = message;
+      const providerTaskId = String((error as { providerTaskId?: unknown } | null)?.providerTaskId || '').trim();
+      await settleLlmLog?.({ status: 'error', responseChars: message.length, error: message });
+      return applicationJson({
+        ok: false,
+        resultState: 'unconfirmed',
+        errorCode: 'provider_result_unconfirmed',
+        error: message,
+        message,
+        taskId: providerTaskId || agentRunId,
+        ...(providerTaskId ? { providerTaskId } : {}),
+        ...(agentRunId ? { agentRunId } : {}),
+      }, { status: 502 });
     }
     if (!streamOwnsRuntimeRequest) await settleLlmLog?.({ status: 'error', responseChars: llmResponseChars, error: llmFailure });
     if (error instanceof RuntimeDrainingError) return applicationJson({ error: error.message, retryable: true }, { status: 409 });
@@ -3697,7 +3711,7 @@ const auditMcpCall = (
   } finally {
     if (!streamOwnsRuntimeRequest) {
       await finishAgentRun(agentRunId);
-      if (!preserveLlmLogPending && !llmFailure) await settleLlmLog?.({ status: 'success', responseChars: llmResponseChars });
+      if (!llmFailure) await settleLlmLog?.({ status: 'success', responseChars: llmResponseChars });
       await releaseRuntimeRequest();
     }
     // A streaming response may still be consuming the upstream model after

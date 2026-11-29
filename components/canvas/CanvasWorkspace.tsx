@@ -2383,7 +2383,7 @@ export default function SuperCanvas() {
         const status = urls.length ? "success" : stale ? "stalled" : canvasGenerationLogRecoveryStatus(log);
         updateDoc((value) => recoverCanvasTask(value, {
           nodeId: node.id, taskId, status, urls,
-          error: String(stale ? "超过 15 分钟未收到完成回执；服务商可能仍在处理" : log.error || "图片生成失败"),
+          error: String(stale ? "超过 15 分钟未收到完成回执；远端结果仍未确认" : log.error || "图片生成失败"),
           imageParams: readSharedCreationSettings("image", runtime),
         }));
       } finally {
@@ -12605,15 +12605,22 @@ export default function SuperCanvas() {
       notify(`已找回原任务结果 ${recovery.imageCount} 张图片，未重复提交。`, "ok");
       return;
     }
+    if (recovery.kind === "unconfirmed") {
+      await refreshGenerationLogs();
+      notify("原任务结果仍未核实；系统没有重新提交，可稍后再次核对。", "ok");
+      return;
+    }
     if (recovery.kind === "pending") {
       await refreshGenerationLogs();
-      notify("原任务仍未确认，系统没有重新提交；稍后可再次核对。", "ok");
+      notify("原任务记录仍标记为进行中，尚未确认结果；系统没有重新提交，可稍后核对。", "ok");
       return;
     }
     if (recovery.kind === "save_failed") {
       notify(recovery.taskState === "recovered"
         ? "已找到原任务结果，但画布保存冲突，未创建检查点；请重新核对。"
-        : "画布保存冲突，任务状态未更新；请重新核对。", "error");
+        : recovery.taskState === "unconfirmed"
+          ? "画布保存冲突，待确认状态未更新；没有重新提交，请重新核对。"
+          : "画布保存冲突，任务状态未更新；请重新核对。", "error");
       return;
     }
     if (recovery.kind === "stale") {

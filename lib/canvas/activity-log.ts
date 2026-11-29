@@ -215,21 +215,27 @@ export function displayGenerationLogStatus<T extends string>(
     : log.status;
 }
 
-export function generationLogDisplayStatus(log: Pick<GenerationLog, "status" | "errorCode">): GenerationLog["status"] {
-  return displayGenerationLogStatus(log);
+export type GenerationLogDisplayStatus = GenerationLog["status"] | "unconfirmed";
+
+export function generationLogDisplayStatus(log: Pick<GenerationLog, "status" | "errorCode">): GenerationLogDisplayStatus {
+  return log.status === "error" && log.errorCode === "provider_result_unconfirmed"
+    ? "unconfirmed"
+    : log.status;
 }
 
 export function generationLogNeedsAttention(
   log: Pick<GenerationLog, "status" | "errorCode" | "createdAt">,
   now = Date.now(),
 ) {
-  if (displayGenerationLogStatus(log) !== "pending") return false;
+  const status = generationLogDisplayStatus(log);
+  if (status === "unconfirmed") return true;
+  if (status !== "pending") return false;
   const createdAt = Date.parse(log.createdAt);
   return Number.isFinite(createdAt) && now - createdAt >= CANVAS_TASK_STALE_AFTER_MS;
 }
 
 export function generationLogDuration(log: GenerationLog, now = Date.now()) {
-  if (displayGenerationLogStatus(log) === "pending") {
+  if (generationLogDisplayStatus(log) === "pending") {
     if (!generationLogNeedsAttention(log, now)) return "计时中";
     const elapsedSeconds = Math.max(0, Math.floor((now - Date.parse(log.createdAt)) / 1000));
     const hours = Math.floor(elapsedSeconds / 3600);
@@ -240,6 +246,7 @@ export function generationLogDuration(log: GenerationLog, now = Date.now()) {
       : `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
     return `等待 ${elapsed}`;
   }
+  if (generationLogDisplayStatus(log) === "unconfirmed" && log.durationMs == null) return "未核验";
   if (log.durationMs == null) return "未记录";
   return `${(log.durationMs / 1000).toFixed(1)}s`;
 }

@@ -1,7 +1,7 @@
 import { addEdge, createMedia, nodeById, nodeSize } from './model';
 import type { CanvasDocument, CanvasNode, CanvasNodeParams } from './types';
 import type { GenerationLog } from '@/lib/generation-log';
-import { CANVAS_TASK_STALE_AFTER_MS, displayGenerationLogStatus } from './activity-log';
+import { CANVAS_TASK_STALE_AFTER_MS } from './activity-log';
 import { canvasVariantBatchStatus } from './variant-status';
 
 export function canvasNodeHasTask(node: CanvasNode | undefined, taskId: string) {
@@ -56,9 +56,11 @@ export function canvasVideoTaskSnapshotExpired(since: number, now = Date.now()) 
   return Number.isFinite(since) && since > 0 && now - since >= CANVAS_TASK_STALE_AFTER_MS;
 }
 
-/** A provider receipt timeout is still waiting for confirmation, not a failed generation. */
+/** Keep unconfirmed provider receipts distinct from confirmed running tasks. */
 export function canvasGenerationLogRecoveryStatus(log: { status?: string; errorCode?: string }) {
-  return displayGenerationLogStatus(log);
+  return log.status === 'error' && log.errorCode === 'provider_result_unconfirmed'
+    ? 'unconfirmed'
+    : log.status;
 }
 
 export function canvasNodeForGenerationLog(document: CanvasDocument, log: Pick<GenerationLog, 'id' | 'taskId' | 'nodeId' | 'prompt' | 'mode' | 'mediaKind'>) {
@@ -199,6 +201,12 @@ export function recoverCanvasTask(document: CanvasDocument, input: {
     if (node.data.url || node.data.status === 'completed' || node.data.taskTracking === 'stopped' || node.data.taskTracking === 'stale') return document;
     return { ...document, nodes: document.nodes.map((item) => item.id === node.id
       ? { ...item, data: { ...item.data, status: 'failed' as const, statusLabel: input.error || '长时间未收到回执，结果状态待确认', taskTracking: 'stale' as const, taskUpdatedAt: undefined, progress: undefined, processingStartedAt: undefined } } : item) };
+  }
+  if (input.status === 'unconfirmed') {
+    if (node.data.url || node.data.status === 'completed' || node.data.taskTracking === 'stopped'
+      || node.data.taskTracking === 'stale') return document;
+    return { ...document, nodes: document.nodes.map((item) => item.id === node.id
+      ? { ...item, data: { ...item.data, status: 'failed' as const, statusLabel: '结果待确认', taskTracking: 'stale' as const, taskUpdatedAt: undefined, progress: undefined, processingStartedAt: undefined } } : item) };
   }
   if (input.status !== 'success') {
     if (node.data.url || node.data.status === 'completed' || !input.status || !['pending', 'error'].includes(input.status)) return document;

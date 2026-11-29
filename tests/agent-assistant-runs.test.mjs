@@ -36,6 +36,23 @@ test.after(async () => {
   await rm(dataDir, { recursive: true, force: true });
 });
 
+test('managed assistant run does not mark an accepted but unconfirmed result as succeeded', async () => {
+  for (const [runId, output] of [
+    ['assistant-unconfirmed-202', { kind: 'json', status: 202, body: { pending: true, taskId: 'remote-1' } }],
+    ['assistant-unconfirmed-pending', { kind: 'json', body: { pending: true, taskId: 'remote-2' } }],
+  ]) {
+    await startAgentAssistantRun(
+      { body: { messages: [{ role: 'user', content: '生成一张图片' }] }, signal: new AbortController().signal },
+      runId,
+      owner,
+      async () => output,
+    );
+    const failed = await waitForRun(runId, 'failed');
+    assert.equal(failed.result.pending, true);
+    assert.match(failed.run.error, /没有收到可核验的最终结果/);
+  }
+});
+
 test('managed assistant run pauses at the next tool boundary and resumes its existing work exactly once', async () => {
   const firstCallStarted = deferred();
   const allowFirstCallToFinish = deferred();

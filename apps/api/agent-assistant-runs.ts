@@ -428,10 +428,15 @@ function launchLiveRun(
         return;
       }
       live.settling = true;
-      const terminal = controller.signal.aborted ? 'cancelled' : status >= 400 ? 'failed' : 'succeeded';
+      const finalResultUnconfirmed = status === 202 || result.pending === true;
+      const terminal = controller.signal.aborted ? 'cancelled' : status >= 400 || finalResultUnconfirmed ? 'failed' : 'succeeded';
       const persisted = await writeRun(live, {
         state: terminal,
-        ...(terminal === 'failed' ? { error: '助手执行失败，请检查模型或工具连接后重试。' } : { error: undefined }),
+        ...(terminal === 'failed' ? {
+          error: finalResultUnconfirmed
+            ? '本轮没有收到可核验的最终结果；任务已结束。'
+            : '助手执行失败，请检查模型或工具连接后重试。',
+        } : { error: undefined }),
         inputRequest: undefined,
         result,
       }, () => liveRuns.get(record.id) === live && (terminal === 'cancelled' || !controller.signal.aborted));

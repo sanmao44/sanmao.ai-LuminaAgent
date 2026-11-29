@@ -62,8 +62,8 @@ test("activity empty state stays informational when there is no task history", (
   });
 });
 
-test("unconfirmed provider receipts display as pending instead of failed", () => {
-  assert.equal(activityLog.generationLogDisplayStatus({ status: "error", errorCode: "provider_result_unconfirmed" }), "pending");
+test("unconfirmed provider results stay distinct from running and failed tasks", () => {
+  assert.equal(activityLog.generationLogDisplayStatus({ status: "error", errorCode: "provider_result_unconfirmed" }), "unconfirmed");
   assert.equal(activityLog.generationLogDisplayStatus({ status: "error", errorCode: "provider_rejected" }), "error");
   assert.equal(activityLog.generationLogDisplayStatus({ status: "success" }), "success");
 });
@@ -89,7 +89,9 @@ test("audio task logs do not pretend to have image output URLs", () => {
 
 test("generation log duration distinguishes active, missing, and recorded time", () => {
   assert.equal(activityLog.generationLogDuration({ status: "pending" }), "计时中");
-  assert.equal(activityLog.generationLogDuration({ status: "error", errorCode: "provider_result_unconfirmed", durationMs: 1200 }), "计时中");
+  assert.equal(activityLog.generationLogDuration({ status: "error", errorCode: "provider_result_unconfirmed", durationMs: 1200 }), "1.2s");
+  assert.equal(activityLog.generationLogDuration({ status: "error", errorCode: "provider_result_unconfirmed" }), "未核验");
+  assert.equal(activityLog.generationLogNeedsAttention({ status: "error", errorCode: "provider_result_unconfirmed" }), true);
   assert.equal(activityLog.generationLogDuration({ status: "success" }), "未记录");
   assert.equal(activityLog.generationLogDuration({ status: "error", durationMs: 0 }), "0.0s");
   assert.equal(activityLog.generationLogDuration({ status: "success", durationMs: 1250 }), "1.3s");

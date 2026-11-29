@@ -5,7 +5,7 @@ import { restorableCanvasTaskLogs } from './task-context-recovery';
 export type CanvasTaskNextAction = {
   kind: 'check' | 'stale' | 'restore' | 'running' | 'ready';
   count: number;
-  filter: 'pending' | 'error' | 'recoverable' | null;
+  filter: 'pending' | 'attention' | 'error' | 'recoverable' | null;
   title: string;
   detail: string;
   buttonLabel: string;
@@ -14,8 +14,7 @@ export type CanvasTaskNextAction = {
 /** Summarize the most useful next step without changing task ownership or state. */
 export function deriveCanvasTaskNextAction(logs: readonly GenerationLog[]): CanvasTaskNextAction {
   const unconfirmedLogs = logs.filter((log) =>
-    generationLogDisplayStatus(log) === 'pending'
-    && log.errorCode === 'provider_result_unconfirmed',
+    log.status === 'error' && log.errorCode === 'provider_result_unconfirmed',
   );
   const needsCheck = unconfirmedLogs.length;
   if (needsCheck) {
@@ -23,7 +22,7 @@ export function deriveCanvasTaskNextAction(logs: readonly GenerationLog[]): Canv
     return {
       kind: 'check',
       count: needsCheck,
-      filter: 'pending',
+      filter: 'attention',
       title: `有 ${needsCheck} 个结果待核对`,
       detail: hasAudio
         ? '服务商可能已接收配音请求；先检查音频节点和记录，再决定是否重试。'

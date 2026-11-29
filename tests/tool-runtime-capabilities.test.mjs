@@ -230,7 +230,7 @@ test('image capability normalizes ordered prompt batches at the runtime boundary
   assert.equal(result.count, 1);
 });
 
-test('reference image generation submits selected images through the provider image-input port', async () => {
+test('reference image provider acceptance without a confirmed result is not marked as running', async () => {
   const image = load('./packages/tool-runtime/image-capability');
   const accepted = Object.assign(new Error('provider accepted'), {
     providerPossiblyAccepted: true,
@@ -281,11 +281,17 @@ test('reference image generation submits selected images through the provider im
     },
   });
   const payload = JSON.parse(String(result.results[0].content));
-  assert.equal(payload.pending, true);
+  assert.equal(payload.ok, false);
+  assert.equal(payload.pending, false);
+  assert.equal(payload.errorCode, 'provider_result_unconfirmed');
+  assert.equal(payload.providerTaskId, 'provider-task-1');
+  assert.match(payload.error, /结果未核验/);
   assert.equal(payload.generationTaskId, 'media-log-1');
   assert.equal(payload.mediaLogId, 'media-log-1');
   assert.equal(finished[0].started.operation, 'reference-generate');
   assert.equal(finished[1].id, 'media-log-1');
+  assert.equal(finished[1].patch.status, 'error');
+  assert.equal(finished[1].patch.errorCode, 'provider_result_unconfirmed');
   assert.equal(finished[1].patch.providerTaskId, 'provider-task-1');
   assert.equal(finished[1].patch.taskId, 'agent-run-1');
   assert.equal(finished[1].patch.mode, 'generate');
