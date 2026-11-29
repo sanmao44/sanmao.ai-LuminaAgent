@@ -20,11 +20,12 @@ import {
   type SetStateAction,
 } from "react";
 import { useRouter } from "next/navigation";
-import { canRecoverCanvasTaskInBackground, canvasGenerationLogRecoveryStatus, canvasNodeForGenerationLog, canvasNodeHasTask, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, mergeCanvasTaskImages, recoverCanvasTask, recoverCanvasUpscaleTask, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } from "@/lib/canvas/task-recovery";
+import { canRecoverCanvasTaskInBackground, canvasGenerationLogRecoveryStatus, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, mergeCanvasTaskImages, recoverCanvasTask, recoverCanvasUpscaleTask, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } from "@/lib/canvas/task-recovery";
 import { canvasAudioGenerationRecoveryDraft, canvasImageGenerationRecoveryDraft, createCanvasAudioRecoveryDraftNode } from "@/lib/canvas/task-context-recovery";
 import { retryCanvasVideoLogs, type CanvasVideoRetryResult } from "@/lib/canvas/batch-video-retry";
 import { retryCanvasUpscaleLogs, type CanvasUpscaleRetryResult } from "@/lib/canvas/batch-upscale-retry";
-import { applyCanvasTaskRecordRecovery, applyCanvasVideoTaskRecovery } from "@/lib/canvas/task-record-recovery";
+import { applyCanvasTaskRecordRecovery, applyCanvasVideoTaskRecovery, inspectCanvasTaskRecord } from "@/lib/canvas/task-record-recovery";
+import { shouldOfferCanvasTaskRecordCheck } from "@/lib/canvas/task-log-actions";
 import { appendCanvasAudioTranscriptionDocument, canvasAudioSpeechHistory } from "@/lib/canvas/audio-tools";
 import { replaceCanvasMediaFile, withoutCanvasMediaMask } from "@/lib/canvas/media-replacement";
 import {
@@ -566,7 +567,7 @@ import {
 } from "@/lib/creative-projects";
 import { MAX_CREATIVE_PROJECT_REFERENCE_ASSETS, type CreativeProjectBrief } from "@/packages/contracts/creative";
 import type { CanvasAgentRunContext } from "@/lib/canvas/run-context";
-import { CANVAS_TASK_STALE_AFTER_MS, generationLogKind, generationLogNeedsAttention, generationLogOutputUrls } from "@/lib/canvas/activity-log";
+import { CANVAS_TASK_STALE_AFTER_MS, generationLogDisplayStatus, generationLogKind, generationLogNeedsAttention, generationLogOutputUrls } from "@/lib/canvas/activity-log";
 import type { CanvasActivityLog } from "@/lib/canvas/activity-log";
 import { canvasProjectDraftPrompt, seedCanvasProjectIntent } from "@/lib/canvas/project-progress";
 import { projectWorkflowScaffold } from "@/lib/canvas/project-workflow";
@@ -937,12 +938,7 @@ export default function SuperCanvas() {
     [document.nodes],
   );
   const canvasTaskIds = useMemo(
-    () => new Set(
-      document.nodes.flatMap((node) => [
-        String(node.data.jobId || "").trim(),
-        String(node.data.generation?.taskId || "").trim(),
-      ].filter(Boolean)),
-    ),
+    () => new Set(document.nodes.flatMap(canvasNodeTaskIds)),
     [document.nodes],
   );
   const selectedGroupId = canvasSelection.groupId || null;
@@ -12535,14 +12531,23 @@ export default function SuperCanvas() {
         const canvasId = String(log.canvasId || activeProjectId || "").trim();
         const projectTask = captureProjectTask(canvasId || undefined);
         const currentNode = projectTask.readDocument().nodes.find((node) => canvasNodeHasTask(node, taskId));
-        if (currentNode) {
-          await projectTask.updateDoc((document) => stopCanvasTaskTracking(document, {
-            nodeId: currentNode.id,
-            taskId,
-            statusLabel: "已停止本机视频查询；服务商状态待确认",
-          }));
+        let stoppedCanvasTracking = false;
+        if (canvasNodeCanStopTask(currentNode, taskId)) {
+          let changed = false;
+          const saved = await projectTask.updateDoc((document) => {
+            const next = stopCanvasTaskTracking(document, {
+              nodeId: currentNode?.id || "",
+              taskId,
+              statusLabel: "已停止本机视频查询；服务商状态待确认",
+            });
+            changed = next !== document;
+            return next;
+          });
+          stoppedCanvasTracking = changed && saved !== false;
         }
-        notify("后台视频任务记录已不存在；已停止本机查询，服务商状态待确认。", "ok");
+        notify(stoppedCanvasTracking
+          ? "后台视频任务记录已不存在；已停止画布中的本机查询，服务商状态待确认。"
+          : "后台视频任务记录已不存在，画布中也没有可停止的等待；原记录已保留。", "ok");
       }
       await refreshGenerationLogs();
       return;
@@ -12560,40 +12565,77 @@ export default function SuperCanvas() {
     const canvasId = String(log.canvasId || activeProjectId || "").trim();
     const projectTask = captureProjectTask(canvasId || undefined);
     const currentNode = projectTask.readDocument().nodes.find((node) =>
-      String(node.data.jobId || node.data.generation?.taskId || "") === taskId,
+      canvasNodeHasTask(node, taskId),
     );
-    if (!activeRequest && !currentNode) throw new Error("当前画布中找不到这条仍在等待的任务。");
-    await projectTask.updateDoc((document) => stopCanvasTaskTracking(document, {
-      nodeId: currentNode?.id || "",
-      taskId,
-      statusLabel: "已停止画布等待；远端状态仍待确认",
-    }));
+    let stoppedCanvasTracking = false;
+    if (canvasNodeCanStopTask(currentNode, taskId)) {
+      let changed = false;
+      const saved = await projectTask.updateDoc((document) => {
+        const next = stopCanvasTaskTracking(document, {
+          nodeId: currentNode?.id || "",
+          taskId,
+          statusLabel: "已停止画布等待；远端状态仍待确认",
+        });
+        changed = next !== document;
+        return next;
+      });
+      stoppedCanvasTracking = changed && saved !== false;
+    }
+    if (!activeRequest && !stoppedCanvasTracking) {
+      await refreshGenerationLogs();
+      notify("这条任务已经不在画布等待队列中；原记录已保留，未执行停止或重新提交。", "ok");
+      return;
+    }
     await refreshGenerationLogs();
     notify(activeRequest
-      ? "已停止本机等待；服务商若已受理，仍可能继续生成或计费。"
-      : "已停止画布中的等待；服务端任务状态未更改，远端结果仍可能返回。");
+      ? "已尝试停止本机请求等待；结果若已返回会保留，服务商若已受理仍可能继续生成或计费。"
+      : stoppedCanvasTracking
+        ? "已停止画布中的等待；服务端任务状态未更改，远端结果仍可能返回。"
+        : "这条任务已经结束，无需停止；原记录已保留。", "ok");
   }, [activeProjectId, captureProjectTask, notify, refreshGenerationLogs]);
   const checkCanvasTaskRecord = useCallback(async (log: CanvasGenerationLog) => {
     const taskId = String(log.taskId || log.id || "").trim();
-    if (generationLogKind(log) !== "image"
-      || (log.errorCode !== "provider_result_unconfirmed" && !generationLogNeedsAttention(log))
-      || !taskId) {
+    const kind = generationLogKind(log);
+    const canvasId = String(log.canvasId || activeProjectId || "").trim();
+    const initialDocument = canvasId ? captureProjectTask(canvasId).readDocument() : null;
+    const exactTaskNode = initialDocument?.nodes.find((node) => canvasNodeHasTask(node, taskId));
+    const canInspectRecord = shouldOfferCanvasTaskRecordCheck({
+      kind,
+      status: generationLogDisplayStatus(log),
+      errorCode: log.errorCode,
+      needsAttention: generationLogNeedsAttention(log),
+      hasExactTaskNode: Boolean(exactTaskNode),
+      hasActiveOwner: cancellableCanvasTaskIds.has(taskId) || canvasNodeIsActivelyTrackingTask(exactTaskNode),
+    });
+    if (!canInspectRecord || !taskId) {
       throw new Error("当前任务不需要核对原任务记录。");
     }
-    const canvasId = String(log.canvasId || activeProjectId || "").trim();
+    const record = await getCanvasAgentGeneration(taskId).catch(() => null);
+    if (!record) {
+      notify("暂时无法读取原任务记录，未重新提交任务。", "error");
+      return;
+    }
+    const inspection = inspectCanvasTaskRecord(record);
+    const reportDetachedRecord = (reason: string) => {
+      if (inspection.kind === "success") {
+        notify(`${reason}；原任务记录显示已有 ${inspection.imageCount} 张图片。记录已保留，未修改画布或创建检查点。`, "ok");
+      } else if (inspection.kind === "pending") {
+        notify(`${reason}；原任务记录仍待确认。这只是已有服务端记录，不代表服务商实时状态；未修改画布或重新提交。`, "ok");
+      } else if (inspection.kind === "missing_output") {
+        notify(`${reason}；原任务记录显示成功，但没有图片地址。未修改画布或创建检查点。`, "error");
+      } else {
+        notify(`${reason}；原任务记录显示已结束且没有可恢复图片。未修改画布或重新提交。`, "error");
+      }
+    };
     if (!canvasId) {
-      notify("找不到原任务所属画布，未重新提交任务。", "error");
+      reportDetachedRecord("找不到原任务所属画布");
       return;
     }
     const projectTask = captureProjectTask(canvasId);
     const node = canvasNodeForGenerationLog(projectTask.readDocument(), log);
     if (!node || !canvasNodeHasTask(node, taskId)) {
-      notify("原任务节点已不在所属画布中，未重新提交任务。", "error");
-      return;
-    }
-    const record = await getCanvasAgentGeneration(taskId).catch(() => null);
-    if (!record) {
-      notify("暂时无法读取原任务记录，未重新提交任务。", "error");
+      await refreshGenerationLogs();
+      reportDetachedRecord("原任务节点已不在所属画布中");
       return;
     }
     const recovery = await applyCanvasTaskRecordRecovery({
@@ -12635,7 +12677,7 @@ export default function SuperCanvas() {
       return;
     }
     notify("原任务已确认结束但没有可用图片，未重新提交任务。", "error");
-  }, [activeProjectId, captureProjectTask, currentProject?.projectId, notify, queueAutomaticProjectCheckpoint, refreshGenerationLogs, runtime]);
+  }, [activeProjectId, cancellableCanvasTaskIds, captureProjectTask, currentProject?.projectId, notify, queueAutomaticProjectCheckpoint, refreshGenerationLogs, runtime]);
   const retryGenerationLog = useCallback(async (log: CanvasGenerationLog) => {
     const taskId = String(log.taskId || log.id);
     const kind = generationLogKind(log);

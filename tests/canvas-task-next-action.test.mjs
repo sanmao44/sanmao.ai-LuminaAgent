@@ -20,10 +20,10 @@ test('task action prioritizes read-only confirmation over other work', () => {
   ]), {
     kind: 'check',
     count: 1,
-    filter: 'pending',
-    title: '有 1 个结果待核对',
+    filter: 'attention',
+    title: '有 1 条结果待核对',
     detail: '只读取原任务记录，确认前不会重复提交。',
-    buttonLabel: '查看待确认',
+    buttonLabel: '查看待核对',
   });
 });
 
@@ -33,10 +33,10 @@ test('task action explains that an unconfirmed audio request may already be acce
   ]), {
     kind: 'check',
     count: 1,
-    filter: 'pending',
-    title: '有 1 个结果待核对',
+    filter: 'attention',
+    title: '有 1 条结果待核对',
     detail: '服务商可能已接收配音请求；先检查音频节点和记录，再决定是否重试。',
-    buttonLabel: '查看待确认',
+    buttonLabel: '查看待核对',
   });
 });
 
@@ -60,6 +60,10 @@ test('task action reports background work and an idle project clearly', () => {
     image({ id: 'second', status: 'pending' }),
   ]).kind, 'running');
   assert.equal(deriveCanvasTaskNextAction([]).kind, 'ready');
+  assert.equal(deriveCanvasTaskNextAction([image({ status: 'pending' })], {
+    activeTaskIds: new Set(),
+    attachedTaskIds: new Set(),
+  }).kind, 'ready');
 });
 
 test('task action directs old pending tasks to review instead of implying active progress', () => {
@@ -71,9 +75,37 @@ test('task action directs old pending tasks to review instead of implying active
   assert.deepEqual(action, {
     kind: 'stale',
     count: 1,
-    filter: 'pending',
+    filter: 'attention',
     title: '1 个任务长时间没有回执',
     detail: '先核对原任务或停止本机等待；服务商可能仍在处理，重试会创建新任务。',
     buttonLabel: '查看并处理',
   });
+});
+
+test('detached and locally finished pending records do not become active queue tasks', () => {
+  const now = Date.now();
+  const detachedUnconfirmed = image({
+    status: 'error',
+    errorCode: 'provider_result_unconfirmed',
+    createdAt: new Date(now - 60_000).toISOString(),
+  });
+  const action = deriveCanvasTaskNextAction([detachedUnconfirmed], {
+    activeTaskIds: new Set(),
+    attachedTaskIds: new Set(),
+  });
+  assert.equal(action.kind, 'check');
+  assert.equal(action.filter, 'attention');
+  assert.equal(action.title, '有 1 条历史结果待核对');
+  assert.match(action.detail, /不占用画布等待队列/);
+  assert.equal(action.buttonLabel, '查看历史记录');
+
+  const oldPending = image({ status: 'pending', createdAt: new Date(now - 20 * 60_000).toISOString() });
+  const stopped = deriveCanvasTaskNextAction([oldPending], {
+    activeTaskIds: new Set(),
+    attachedTaskIds: new Set([oldPending.id]),
+  });
+  assert.equal(stopped.kind, 'stale');
+  assert.equal(stopped.filter, 'attention');
+  assert.equal(stopped.buttonLabel, '查看待核对');
+  assert.match(stopped.detail, /没有正在等待/);
 });

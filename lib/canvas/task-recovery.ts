@@ -4,8 +4,33 @@ import type { GenerationLog } from '@/lib/generation-log';
 import { CANVAS_TASK_STALE_AFTER_MS, displayGenerationLogStatus } from './activity-log';
 import { canvasVariantBatchStatus } from './variant-status';
 
+export function canvasNodeTaskIds(node: CanvasNode | undefined) {
+  if (!node) return [];
+  return [...new Set([
+    node.data.jobId,
+    node.data.generation?.taskId,
+    node.data.upscaleRequestId,
+  ].map((value) => String(value || '').trim()).filter(Boolean))];
+}
+
 export function canvasNodeHasTask(node: CanvasNode | undefined, taskId: string) {
-  return Boolean(node && taskId && String(node.data.jobId || node.data.generation?.taskId || '') === taskId);
+  const normalizedTaskId = String(taskId || '').trim();
+  return Boolean(normalizedTaskId && canvasNodeTaskIds(node).includes(normalizedTaskId));
+}
+
+export function canvasNodeIsActivelyTrackingTask(node: CanvasNode | undefined) {
+  if (!node || !canvasNodeTaskIds(node).length || node.data.url
+    || node.data.status === 'completed' || node.data.taskTracking === 'stopped') return false;
+  return node.data.status === 'queued' || node.data.status === 'running'
+    || node.data.taskTracking === 'stale';
+}
+
+export function canvasNodeCanStopTask(node: CanvasNode | undefined, taskId: string) {
+  if (!node || !canvasNodeHasTask(node, taskId)) return false;
+  return !node.data.url
+    && node.data.status !== 'completed'
+    && node.data.taskTracking !== 'stopped'
+    && (node.data.status === 'queued' || node.data.status === 'running' || node.data.taskTracking === 'stale');
 }
 
 /** Active videos have their own poller; failed or paused nodes still need late-result checks. */
@@ -254,11 +279,7 @@ export function stopCanvasTaskTracking(document: CanvasDocument, input: {
   statusLabel: string;
 }) {
   const node = nodeById(document, input.nodeId);
-  if (!node
-    || !canvasNodeHasTask(node, input.taskId)
-    || node.data.url
-    || node.data.status === 'completed'
-    || node.data.taskTracking === 'stopped') return document;
+  if (!node || !canvasNodeCanStopTask(node, input.taskId)) return document;
   return {
     ...document,
     nodes: document.nodes.map((item) => item.id === node.id ? {

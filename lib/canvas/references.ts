@@ -5,6 +5,8 @@ export type CanvasVideoInputMode = "text" | "first-frame" | "frames" | "referenc
 
 export type CanvasVideoInputCapabilities = {
   supportsReference?: boolean;
+  /** Exact still-image reference support, distinct from video/audio references. */
+  supportsReferenceImages?: boolean;
   /** Prefer the provider's reference-image slot when automatic matching is on. */
   preferReferenceImages?: boolean;
   supportsFirstFrame?: boolean;
@@ -122,26 +124,28 @@ export function preferredCanvasVideoInputModeForImageCount(
 
   const supportsReference = capabilityValue(capabilities, "reference");
   const supportsFirstFrame = capabilityValue(capabilities, "first-frame");
-  const preferReferenceImages = typeof capabilities === "object" && capabilities !== null && !Array.isArray(capabilities)
-    ? Boolean((capabilities as CanvasVideoInputCapabilities).preferReferenceImages)
-    : false;
+  const inputCapabilities = typeof capabilities === "object" && capabilities !== null && !Array.isArray(capabilities)
+    ? capabilities as CanvasVideoInputCapabilities
+    : undefined;
+  const supportsReferenceImages = inputCapabilities?.supportsReferenceImages ?? supportsReference;
+  const preferReferenceImages = Boolean(inputCapabilities?.preferReferenceImages) || inputCapabilities?.supportsReferenceImages === true;
   const supportsFrames = typeof capabilities === "object" && capabilities !== null && !Array.isArray(capabilities)
     ? Boolean((capabilities as CanvasVideoInputCapabilities).supportsFrames ?? supportsFirstFrame)
     : supportsFirstFrame;
 
-  if (preferReferenceImages && supportsReference) return "reference";
+  if (preferReferenceImages && supportsReferenceImages) return "reference";
 
   if (count === 1) {
     if (supportsFirstFrame) return "first-frame";
-    if (supportsReference) return "reference";
+    if (supportsReferenceImages) return "reference";
     return undefined;
   }
   if (count === 2) {
     if (supportsFrames) return "frames";
-    if (supportsReference) return "reference";
+    if (supportsReferenceImages) return "reference";
     return undefined;
   }
-  return supportsReference ? "reference" : undefined;
+  return supportsReferenceImages ? "reference" : undefined;
 }
 
 /** Infer the persisted role for a normal/legacy edge from its endpoints. */

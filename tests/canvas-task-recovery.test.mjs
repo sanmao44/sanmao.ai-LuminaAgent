@@ -5,8 +5,8 @@ import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(path.join(process.cwd(), 'lib'));
 const { normalizeDocument, createMedia, createPrompt } = load('./canvas/model');
-const { canRecoverCanvasTaskInBackground, canvasGenerationLogRecoveryStatus, canvasNodeForGenerationLog, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, recoverCanvasTask, recoverCanvasUpscaleTask, mergeCanvasTaskImages, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } = load('./canvas/task-recovery');
-const { applyCanvasTaskRecordRecovery, applyCanvasVideoTaskRecovery } = load('./canvas/task-record-recovery');
+const { canRecoverCanvasTaskInBackground, canvasGenerationLogRecoveryStatus, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasTask, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, recoverCanvasTask, recoverCanvasUpscaleTask, mergeCanvasTaskImages, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } = load('./canvas/task-recovery');
+const { applyCanvasTaskRecordRecovery, applyCanvasVideoTaskRecovery, inspectCanvasTaskRecord } = load('./canvas/task-record-recovery');
 const params = { kind: 'image', model: 'test', aspect: '1:1' };
 const input = { nodeId: 'pending', taskId: 'task-a', status: 'success', urls: ['/one.png', '/two.png', '/three.png'], imageParams: params };
 
@@ -16,6 +16,39 @@ test('provider receipt timeout remains pending so the canvas does not claim a fa
   assert.equal(canvasGenerationLogRecoveryStatus({ status: 'success' }), 'success');
   assert.equal(canvasGenerationLogRecoveryStatus({}), undefined);
   assert.equal(canvasGenerationLogRecoveryStatus({ status: 'queued', errorCode: 'provider_result_unconfirmed' }), 'queued');
+});
+
+test('canvas task identity checks every persisted identifier', () => {
+  const node = fixture().nodes[0];
+  node.data.jobId = 'worker-task';
+  node.data.generation = { taskId: 'request-task' };
+  node.data.upscaleRequestId = 'upscale-request';
+
+  for (const taskId of ['worker-task', 'request-task', 'upscale-request']) {
+    assert.equal(canvasNodeHasTask(node, taskId), true, taskId);
+  }
+  assert.equal(canvasNodeHasTask(node, 'unrelated-task'), false);
+});
+
+test('only a live matching canvas task can be stopped', () => {
+  const running = fixture().nodes[0];
+  running.data.jobId = 'worker-task';
+  running.data.generation = { taskId: 'request-task' };
+  assert.equal(canvasNodeCanStopTask(running, 'request-task'), true);
+
+  const completed = { ...running, data: { ...running.data, status: 'completed', url: '/done.png' } };
+  const stopped = { ...running, data: { ...running.data, status: 'failed', taskTracking: 'stopped' } };
+  const unrelated = { ...running, data: { ...running.data, jobId: 'other-task', generation: { taskId: 'other-task' } } };
+  assert.equal(canvasNodeCanStopTask(completed, 'request-task'), false);
+  assert.equal(canvasNodeCanStopTask(stopped, 'request-task'), false);
+  assert.equal(canvasNodeCanStopTask(unrelated, 'request-task'), false);
+});
+
+test('detached task record inspection classifies results without canvas mutations', () => {
+  assert.deepEqual(inspectCanvasTaskRecord({ status: 'pending' }), { kind: 'pending' });
+  assert.deepEqual(inspectCanvasTaskRecord({ status: 'success', imageUrls: ['/result.png'] }), { kind: 'success', imageCount: 1 });
+  assert.deepEqual(inspectCanvasTaskRecord({ status: 'success', imageUrls: [] }), { kind: 'missing_output' });
+  assert.deepEqual(inspectCanvasTaskRecord({ status: 'error', errorCode: 'provider_rejected' }), { kind: 'terminal' });
 });
 
 test('successful task records require image URLs before updating the canvas or checkpointing', async () => {
@@ -228,6 +261,25 @@ test('a manually stopped local tracker is not restarted by a pending server snap
   assert.equal(stopped.nodes[0].data.status, 'failed');
   assert.equal(stopped.nodes[0].data.taskTracking, 'stopped');
   assert.equal(recoverCanvasTask(stopped, { ...input, status: 'pending' }), stopped);
+});
+
+test('stop tracking matches alternate task ids and never changes a finished node', () => {
+  const document = fixture();
+  document.nodes[0].data.jobId = 'worker-task';
+  document.nodes[0].data.generation = { taskId: 'request-task' };
+  const stopped = stopCanvasTaskTracking(document, {
+    nodeId: 'pending',
+    taskId: 'request-task',
+    statusLabel: '已停止等待',
+  });
+  assert.equal(stopped.nodes[0].data.taskTracking, 'stopped');
+
+  const finished = { ...document, nodes: document.nodes.map((node) => ({ ...node, data: { ...node.data, status: 'completed', url: '/done.png' } })) };
+  assert.equal(stopCanvasTaskTracking(finished, {
+    nodeId: 'pending',
+    taskId: 'request-task',
+    statusLabel: '已停止等待',
+  }), finished);
 });
 
 test('a late successful result still fills a manually stopped task node', () => {

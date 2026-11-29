@@ -2,7 +2,7 @@ import type { CanvasTaskNextAction } from "@/lib/canvas/task-next-action";
 import type { CanvasProjectProgressAction } from "@/lib/canvas/project-progress";
 
 export type CanvasWorkspaceRecommendation =
-  | { kind: "task"; title: string; detail: string; buttonLabel: string; filter: "pending" | "error" | "recoverable" }
+  | { kind: "task"; title: string; detail: string; buttonLabel: string; filter: "pending" | "attention" | "error" | "recoverable" }
   | { kind: "project"; title: string; detail: string; action: CanvasProjectProgressAction };
 
 export function deriveCanvasWorkspaceRecommendation(

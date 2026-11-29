@@ -9,12 +9,14 @@ const capabilities = createTsRequire(process.cwd(), {
     }),
   },
 })('./lib/canvas/video-capabilities');
+const canvasReferences = createTsRequire(process.cwd())('./lib/canvas/references');
+const cangyuanVideoCatalog = createTsRequire(process.cwd())('./lib/cangyuan-video-model-catalog.generated');
 
 test("projects model capability names into the canvas input contract", () => {
   const runtime = {
     models: [{
       id: "video-model",
-      capabilities: ["video-generate", "video-audio"],
+      capabilities: ["video-generate", "video-reference", "video-first-frame", "video-audio"],
     }],
   };
   const result = capabilities.canvasVideoInputCapabilities(
@@ -42,6 +44,22 @@ test("keeps unsupported optional capabilities disabled", () => {
   assert.equal(result.supportsFirstFrame, false);
   assert.equal(result.supportsFrames, false);
   assert.equal(result.supportsAudio, false);
+});
+
+test("does not infer media input support from video generation alone", () => {
+  const runtime = {
+    models: [{ id: "text-only-video", capabilities: ["video-generate"] }],
+  };
+  const result = capabilities.canvasVideoInputCapabilities(
+    { kind: "video", model: "text-only-video" },
+    runtime,
+  );
+
+  assert.equal(result.supportsReference, false);
+  assert.equal(result.supportsReferenceImages, false);
+  assert.equal(result.supportsFirstFrame, false);
+  assert.equal(result.supportsFrames, false);
+  assert.equal(canvasReferences.preferredCanvasVideoInputModeForImageCount(1, result), undefined);
 });
 
 test("treats an unavailable model as capability-neutral", () => {
@@ -83,7 +101,7 @@ test('official video profiles govern first frames and media slots for historical
   assert.equal(undocumented.supportsAudio, false);
 });
 
-test('Cangyuan models supporting reference images prefer the reference wire field', () => {
+test('all reference-image-capable Cangyuan models prefer the reference wire field automatically', () => {
   const cangyuanCapabilities = createTsRequire(process.cwd(), {
     '../creation/settings': {
       resolveAvailableCreationModel: (settings, runtime) => ({
@@ -92,11 +110,11 @@ test('Cangyuan models supporting reference images prefer the reference wire fiel
     },
   })('./lib/canvas/video-capabilities');
   const result = cangyuanCapabilities.canvasVideoInputCapabilities(
-    { kind: 'video', model: 'cangyuan-fast' },
+    { kind: 'video', model: 'cangyuan-seedance' },
     {
       models: [{
-        id: 'cangyuan-fast',
-        rawId: 'sd20-seedance-2.0-fast',
+        id: 'cangyuan-seedance',
+        rawId: 'sd10-seedance-2.0',
         providerId: 'cangyuan',
         capabilities: ['video-generate'],
       }],
@@ -106,6 +124,39 @@ test('Cangyuan models supporting reference images prefer the reference wire fiel
 
   assert.equal(result.supportsReference, true);
   assert.equal(result.supportsFirstFrame, false);
+  assert.equal(result.preferReferenceImages, true);
+});
+
+test('every cataloged Cangyuan model with a reference-image wire parameter selects reference mode automatically', () => {
+  const imageModels = cangyuanVideoCatalog.CANGYUAN_VIDEO_MODEL_CATALOG
+    .filter((entry) => entry.spec.params.some((parameter) => parameter.name === 'reference_image_urls'));
+  assert.ok(imageModels.length > 1);
+
+  for (const entry of imageModels) {
+    const result = capabilities.canvasVideoInputCapabilities(
+      { kind: 'video', model: entry.publicModel },
+      {
+        models: [{ id: entry.publicModel, rawId: entry.publicModel, providerId: 'cangyuan', capabilities: ['video-generate'] }],
+        providers: [{ id: 'cangyuan', platform: 'cangyuan', videoTransport: 'cangyuan-videos' }],
+      },
+    );
+    assert.equal(result.preferReferenceImages, true, entry.publicModel);
+    assert.equal(canvasReferences.preferredCanvasVideoInputModeForImageCount(1, result), 'reference', entry.publicModel);
+  }
+});
+
+test('generic models use their declared reference-image capability for automatic image routing', () => {
+  const runtime = {
+    models: [{
+      id: 'reference-video',
+      capabilities: ['video-generate', 'video-reference'],
+    }],
+  };
+  const result = capabilities.canvasVideoInputCapabilities(
+    { kind: 'video', model: 'reference-video' },
+    runtime,
+  );
+
   assert.equal(result.preferReferenceImages, true);
 });
 
@@ -126,4 +177,6 @@ test('audio-only reference capability retains the reference-material input mode'
   assert.equal(result.supportsAudio, true);
   assert.equal(result.supportsFirstFrame, false);
   assert.equal(result.supportsFrames, false);
+  assert.equal(result.supportsReferenceImages, false);
+  assert.equal(canvasReferences.preferredCanvasVideoInputModeForImageCount(1, result), undefined);
 });

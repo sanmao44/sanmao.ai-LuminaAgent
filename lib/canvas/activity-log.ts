@@ -162,6 +162,7 @@ export function filterCanvasGenerationLogs(
     status?: "all" | GenerationLog["status"] | "recoverable" | "attention";
     media?: "all" | CanvasGenerationLogKind;
     query?: string;
+    activeTaskIds?: ReadonlySet<string>;
     recoverableTaskIds?: ReadonlySet<string>;
   },
 ) {
@@ -172,8 +173,12 @@ export function filterCanvasGenerationLogs(
         ? filters.recoverableTaskIds?.has(log.id) === true
         : filters.status === "attention"
           ? generationLogNeedsAttention(log)
+            || (generationLogDisplayStatus(log) === "pending" && log.errorCode === "provider_result_unconfirmed")
           : filters.status === "pending"
-            ? generationLogDisplayStatus(log) === "pending" && !generationLogNeedsAttention(log)
+            ? generationLogDisplayStatus(log) === "pending"
+              && log.errorCode !== "provider_result_unconfirmed"
+              && !generationLogNeedsAttention(log)
+              && (!filters.activeTaskIds || filters.activeTaskIds.has(String(log.taskId || log.id).trim()))
           : generationLogDisplayStatus(log) === filters.status);
     const matchesMedia = !filters.media || filters.media === "all" || generationLogKind(log) === filters.media;
     const matchesQuery = !normalized

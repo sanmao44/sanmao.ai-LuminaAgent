@@ -17,6 +17,23 @@ export type CanvasTaskRecordRecoveryResult =
   | { kind: 'save_failed'; taskState: 'recovered' | 'pending' }
   | { kind: 'stale' };
 
+export type CanvasTaskRecordInspection =
+  | { kind: 'success'; imageCount: number }
+  | { kind: 'pending' }
+  | { kind: 'missing_output' }
+  | { kind: 'terminal' };
+
+export function inspectCanvasTaskRecord(record: CanvasTaskRecordSnapshot): CanvasTaskRecordInspection {
+  const urls = [...new Set((record.imageUrls || [])
+    .map((url) => String(url || '').trim())
+    .filter(Boolean))];
+  const status = urls.length ? 'success' : canvasGenerationLogRecoveryStatus(record);
+  if (record.status === 'success' && !urls.length) return { kind: 'missing_output' };
+  if (status !== 'success' && status !== 'pending') return { kind: 'terminal' };
+  if (status === 'pending') return { kind: 'pending' };
+  return { kind: 'success', imageCount: urls.length };
+}
+
 export async function applyCanvasTaskRecordRecovery(input: {
   record: CanvasTaskRecordSnapshot;
   nodeId: string;
@@ -29,10 +46,9 @@ export async function applyCanvasTaskRecordRecovery(input: {
   const urls = [...new Set((input.record.imageUrls || [])
     .map((url) => String(url || '').trim())
     .filter(Boolean))];
-  const status = urls.length ? 'success' : canvasGenerationLogRecoveryStatus(input.record);
-
-  if (input.record.status === 'success' && !urls.length) return { kind: 'missing_output' };
-  if (status !== 'success' && status !== 'pending') return { kind: 'terminal' };
+  const inspection = inspectCanvasTaskRecord(input.record);
+  if (inspection.kind === 'missing_output' || inspection.kind === 'terminal') return inspection;
+  const status = inspection.kind === 'success' ? 'success' : 'pending';
 
   let changed = false;
   const saved = await input.updateDocument((document) => {
@@ -54,7 +70,7 @@ export async function applyCanvasTaskRecordRecovery(input: {
 
   if (status === 'success') {
     input.queueCheckpoint();
-    return { kind: 'recovered', imageCount: urls.length };
+    return { kind: 'recovered', imageCount: inspection.kind === 'success' ? inspection.imageCount : urls.length };
   }
   return { kind: 'pending' };
 }
