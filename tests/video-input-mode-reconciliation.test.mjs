@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
 const componentStub = { __esModule: true, default: () => null };
-const { reconcileVideoInputMode } = createTsRequire(process.cwd(), {
+const { reconcileVideoInputMode, preferredVideoMediaPrefillMode } = createTsRequire(process.cwd(), {
   './VideoDurationField': componentStub,
   '@/components/SelectMenu': componentStub,
   '@/components/EditableSuggestionField': componentStub,
@@ -78,4 +78,35 @@ test('required-reference models fall back to a supported media mode instead of t
   const result = reconcileVideoInputMode('text', [{ value: 'reference' }], media);
   assert.equal(result.inputMode, 'reference');
   assert.equal(result.didFallback, true);
+});
+
+test('reference-capable models keep prefilled images in reference mode even when first-frame is also available', () => {
+  assert.equal(preferredVideoMediaPrefillMode(1, {
+    supportsReferenceImages: true,
+    supportsFirstFrameAlone: true,
+    supportsFrames: false,
+  }), 'reference');
+  assert.equal(preferredVideoMediaPrefillMode(2, {
+    supportsReferenceImages: true,
+    supportsFirstFrameAlone: true,
+    supportsFrames: true,
+  }), 'reference');
+});
+
+test('prefill only falls back to frame slots when reference images are not explicitly supported', () => {
+  assert.equal(preferredVideoMediaPrefillMode(1, {
+    supportsReferenceImages: false,
+    supportsFirstFrameAlone: true,
+    supportsFrames: false,
+  }), 'first-frame');
+  assert.equal(preferredVideoMediaPrefillMode(2, {
+    supportsReferenceImages: false,
+    supportsFirstFrameAlone: true,
+    supportsFrames: true,
+  }), 'frames');
+  assert.equal(preferredVideoMediaPrefillMode(3, {
+    supportsReferenceImages: false,
+    supportsFirstFrameAlone: true,
+    supportsFrames: true,
+  }), undefined);
 });

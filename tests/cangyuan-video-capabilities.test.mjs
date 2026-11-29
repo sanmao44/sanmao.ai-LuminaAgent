@@ -263,6 +263,7 @@ test('the newly documented Gemini video line supports first-frame input with its
   assert.equal(isCangyuanVideoModelSelectable(model), true);
   assert.equal(profile.supportsFirstFrame, true);
   assert.equal(profile.supportsLastFrame, false);
+  assert.equal(profile.supportsReferenceImages, true);
   assert.equal(profile.supportsGenerateAudio, false);
   assert.deepEqual([profile.minSeconds, profile.maxSeconds], [3, 15]);
   assert.deepEqual(profile.suggestedAspectRatios, ['16:9', '9:16']);
@@ -274,6 +275,13 @@ test('the newly documented Gemini video line supports first-frame input with its
   }), {
     model, prompt: 'animate the first frame', duration: 15, aspect_ratio: '9:16', resolution: '1080P',
     first_image_url: 'https://assets.example/first.png',
+  });
+  assert.deepEqual(buildCangyuanVideoPayload(model, {
+    prompt: 'animate the reference image', seconds: 15, aspectRatio: '9:16', resolution: '1080p',
+    referenceImages: ['https://assets.example/reference.png'],
+  }), {
+    model, prompt: 'animate the reference image', duration: 15, aspect_ratio: '9:16', resolution: '1080P',
+    reference_image_urls: ['https://assets.example/reference.png'],
   });
   assert.equal(buildCangyuanVideoPayload(model, { prompt: 'high resolution', resolution: '4k' }).resolution, '4K');
   assert.throws(() => buildCangyuanVideoPayload(model, { prompt: 'invalid ratio', aspectRatio: '1:1' }), /画面比例仅支持 16:9 \/ 9:16/);

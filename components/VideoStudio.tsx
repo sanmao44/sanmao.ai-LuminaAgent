@@ -103,6 +103,25 @@ export function reconcileVideoInputMode<TSelection extends VideoInputMediaSelect
   };
 }
 
+export function preferredVideoMediaPrefillMode(
+  imageCount: number,
+  capabilities: {
+    supportsReferenceImages: boolean;
+    supportsFirstFrameAlone: boolean;
+    supportsFrames: boolean;
+  },
+): VideoInputMode | undefined {
+  const count = Math.max(0, Math.floor(Number(imageCount) || 0));
+  if (count === 0) return undefined;
+  // A reference-image slot is the faithful representation of user-provided
+  // images. Do not reinterpret a reference image as a first frame merely
+  // because the model exposes both inputs.
+  if (capabilities.supportsReferenceImages) return 'reference';
+  if (count === 1 && capabilities.supportsFirstFrameAlone) return 'first-frame';
+  if (count === 2 && capabilities.supportsFrames) return 'frames';
+  return undefined;
+}
+
 const MAX_65535_INLINE_BYTES = 64 * 1024 * 1024;
 const MAX_VIDEO_IMAGE_EDGE = 2048;
 const MAX_VIDEO_IMAGE_BYTES = 4 * 1024 * 1024;
@@ -310,7 +329,7 @@ function buildVideoRestorePlan(task: VideoTask, models: RegistryModel[], provide
   const supportsExtend = usesCangyuan ? Boolean(cangyuanProfile?.supportsExtend) : can('video-extend');
   const supportsFirst = usesCangyuan
     ? Boolean(cangyuanProfile?.supportsFirstFrame)
-    : can('video-first-frame') || can('video-generate') || uses65535Policy;
+    : can('video-first-frame') || uses65535Policy;
   const supportsFirstAlone = usesCangyuan
     ? Boolean(cangyuanProfile?.supportsFirstFrame && cangyuanProfile.allowsFirstFrameWithoutLastFrame !== false)
     : supportsFirst;
@@ -319,10 +338,10 @@ function buildVideoRestorePlan(task: VideoTask, models: RegistryModel[], provide
     : supportsFirst;
   const supportsReference = usesCangyuan
     ? Boolean(cangyuanProfile?.supportsReferenceImages || cangyuanProfile?.supportsReferenceVideos || cangyuanProfile?.supportsReferenceAudios)
-    : can('video-reference') || can('video-generate') || uses65535Policy;
+    : can('video-reference') || uses65535Policy;
   const supportsAudio = usesCangyuan
     ? Boolean(cangyuanProfile?.supportsReferenceAudios)
-    : !usesAgnesV20 && (can('video-audio') || !uses65535Policy);
+    : !usesAgnesV20 && (can('video-audio') || uses65535Policy);
   const warnings: string[] = [];
 
   if (requestedModelId && requestedModelId !== 'auto' && !targetModel) warnings.push('历史模型已不可用，已切换到当前默认模型');
@@ -479,6 +498,7 @@ function buildVideoRestorePlan(task: VideoTask, models: RegistryModel[], provide
 
 export default function VideoStudio({ models, providers, defaultModelId, promptPrefill, onPromptPrefillConsumed, taskPrefill, onTaskPrefillConsumed, durationPrefill, onDurationPrefillConsumed, mediaPrefill, mediaPrefillToken, onMediaPrefillConsumed, agentAvailable, agentModelId, onOpenModels, onOpenProviders, onNotify }: Props) {
   const explicitPrefillAtMount = useRef(Boolean(promptPrefill?.trim() || taskPrefill || durationPrefill !== undefined && durationPrefill !== null || mediaPrefillToken && mediaPrefill?.length));
+  const appliedMediaPrefillToken = useRef<number | null>(null);
   const [prompt, setPrompt] = useState('');
   const [promptExpanded, setPromptExpanded] = useState(false);
   const [promptOptimizing, setPromptOptimizing] = useState(false);
@@ -760,12 +780,14 @@ export default function VideoStudio({ models, providers, defaultModelId, promptP
   const can = (name: string) => capabilities.includes(name as never);
   const supportsEdit = usesCangyuan ? Boolean(cangyuanProfile?.supportsEdit) : can('video-edit');
   const supportsExtend = usesCangyuan ? Boolean(cangyuanProfile?.supportsExtend) : can('video-extend');
-  // A plain video-generate capability means the provider did not publish
-  // granular input metadata. Keep the common image-to-video controls visible
-  // in that case; only an explicit capability response should narrow them.
+  // A plain video-generate capability only proves that the model can generate
+  // video. It does not prove that any particular media input is accepted.
+  // Input controls must be backed by an explicit capability or the verified
+  // Cangyuan model catalog; otherwise media could be silently submitted as
+  // text-only generation.
   const supportsFirst = usesCangyuan
     ? Boolean(cangyuanProfile?.supportsFirstFrame)
-    : can('video-first-frame') || can('video-generate') || uses65535Policy;
+    : can('video-first-frame') || uses65535Policy;
   const supportsFirstAlone = usesCangyuan
     ? Boolean(cangyuanProfile?.supportsFirstFrame && cangyuanProfile.allowsFirstFrameWithoutLastFrame !== false)
     : supportsFirst;
@@ -774,7 +796,7 @@ export default function VideoStudio({ models, providers, defaultModelId, promptP
     : supportsFirst;
   const supportsReferenceImages = usesCangyuan
     ? Boolean(cangyuanProfile?.supportsReferenceImages)
-    : can('video-reference') || can('video-generate') || uses65535Policy;
+    : can('video-reference') || uses65535Policy;
   const supportsReferenceVideos = usesCangyuan && Boolean(cangyuanProfile?.supportsReferenceVideos);
   const supportsReferenceAudios = usesCangyuan && Boolean(cangyuanProfile?.supportsReferenceAudios);
   const supportsReference = usesCangyuan
@@ -792,7 +814,7 @@ export default function VideoStudio({ models, providers, defaultModelId, promptP
   // other compatible providers keep the existing flexible control.
   const supportsAudio = usesCangyuan
     ? supportsReferenceAudios
-    : !usesAgnesV20 && (can('video-audio') || !uses65535Policy);
+    : !usesAgnesV20 && (can('video-audio') || uses65535Policy);
   const operationOptions = [{ value: 'generate' as const, label: '生成视频', description: '根据提示词和画面输入生成视频' }, ...(supportsEdit ? [{ value: 'edit' as const, label: '视频编辑', description: '参考已有视频进行修改' }] : []), ...(supportsExtend ? [{ value: 'extend' as const, label: '视频扩展', description: '延续已有视频的镜头' }] : [])];
   const showOperationField = operationOptions.length > 1;
   const inputModeOptions = useMemo(() => [
@@ -915,68 +937,67 @@ export default function VideoStudio({ models, providers, defaultModelId, promptP
     if (modelLimits.aspectRatioSource === 'first-reference' && ratio !== 'auto') setRatio('auto');
   }, [modelLimits.aspectRatioSource, ratio]);
 
-  // Consume reference images pushed from the record view and map them to the
-  // best-supported video input mode, degrading gracefully when the selected
-  // model cannot accept the full set.
+  // Consume reference images pushed from the record view without changing
+  // their meaning. A model that exposes both reference-image and first-frame
+  // fields must receive these images through reference_image_urls.
   useEffect(() => {
-    if (!mediaPrefillToken || !mediaPrefill?.length) return;
+    if (!mediaPrefillToken || !mediaPrefill?.length || appliedMediaPrefillToken.current === mediaPrefillToken) return;
+    // Wait for the model library to arrive. Applying a text fallback while the
+    // model is still loading was the source of the old silent t2v downgrade.
+    if (!selectedModel && !models.length) return;
     setDraftHadMedia(false);
     setDraftNoticeVisible(false);
     const images = mediaPrefill.filter((item) => item.kind === 'image');
     if (!images.length) {
+      appliedMediaPrefillToken.current = mediaPrefillToken;
       onMediaPrefillConsumed?.();
       return;
     }
-    const maxReference = modelLimits.maxReferenceImages || images.length;
-    const applyText = () => {
-      setInputMode('text');
-      setFirstFrame(null);
-      setLastFrame(null);
-      setReferenceImages([]);
-      onNotify('当前模型不支持图片输入，已切换到纯文本');
-    };
+    const prefillMode = preferredVideoMediaPrefillMode(images.length, {
+      supportsReferenceImages,
+      supportsFirstFrameAlone: supportsFirstAlone,
+      supportsFrames,
+    });
     const applyFirstFrame = (list: UploadSlot[]) => {
       setInputMode('first-frame');
       setFirstFrame(list[0] || null);
       setLastFrame(null);
-      setReferenceImages([]);
+      setReferenceImages(list.length > 1 ? list.slice(1) : []);
     };
     const applyFrames = (list: UploadSlot[]) => {
       setInputMode('frames');
       setFirstFrame(list[0] || null);
       setLastFrame(list[1] || null);
-      setReferenceImages([]);
+      setReferenceImages(list.length > 2 ? list.slice(2) : []);
     };
     const applyReference = (list: UploadSlot[]) => {
       setInputMode('reference');
+      // Keep the complete selection. Quantity limits are enforced before
+      // submission, never by silently dropping the user's remaining images.
       setReferenceImages(list);
       setFirstFrame(null);
       setLastFrame(null);
     };
 
-    if (images.length === 1) {
-      if (supportsFirst) applyFirstFrame(images);
-      else if (supportsReference) {
-        applyReference(images);
-        onNotify('当前模型不支持首帧，已改用参考图');
-      } else applyText();
-    } else if (images.length === 2) {
-      if (supportsFirst) applyFrames(images);
-      else if (supportsReference) {
-        applyReference(images);
-        onNotify('当前模型不支持首尾帧，已改用参考图');
-      } else applyText();
+    if (prefillMode === 'reference') {
+      applyReference(images);
+    } else if (prefillMode === 'first-frame') {
+      applyFirstFrame(images);
+    } else if (prefillMode === 'frames') {
+      applyFrames(images);
     } else {
-      const capped = images.length > maxReference ? images.slice(0, maxReference) : images;
-      if (capped.length !== images.length) onNotify('已保留前 ' + maxReference + ' 张参考图');
-      if (supportsReference) applyReference(capped);
-      else if (supportsFirst) {
-        applyFrames(capped);
-        onNotify('当前模型不支持多帧参考，已改用首尾帧');
-      } else applyText();
+      // Preserve the images so the user can switch models or remove them. Do
+      // not clear them and then submit a misleading text-only request.
+      setFirstFrame(null);
+      setLastFrame(null);
+      setReferenceImages(images);
+      const fallbackMode = inputModeOptions.some((option) => option.value === 'reference') ? 'reference' : 'text';
+      setInputMode(fallbackMode);
+      onNotify('当前模型未明确声明可用的图片输入，素材已保留；请切换到支持参考图或首帧的模型后再生成。');
     }
+    appliedMediaPrefillToken.current = mediaPrefillToken;
     onMediaPrefillConsumed?.();
-  }, [mediaPrefillToken]);
+  }, [inputModeOptions, mediaPrefill, mediaPrefillToken, modelLimits.maxReferenceImages, models.length, onMediaPrefillConsumed, onNotify, selectedModel, supportsFirstAlone, supportsFrames, supportsReferenceImages]);
 
   async function refreshTasks() {
     try {
@@ -1260,6 +1281,18 @@ export default function VideoStudio({ models, providers, defaultModelId, promptP
     if (prompt.length > promptMaxLength) return onNotify(`当前型号的提示词最多 ${promptMaxLength} 个字符，请精简后再生成。`);
     if (!models.length) return onNotify('请先在模型库启用一个视频模型');
     if (usesCangyuan && (!cangyuanProfile || !cangyuanSpec)) return onNotify('该沧元视频型号缺少完整的官方参数说明，无法安全提交；请在模型列表中选择已核实的型号。');
+    const hasSelectedMedia = Boolean(firstFrame || lastFrame || referenceImages.length || referenceVideo || referenceVideos.length || audios.length);
+    if (inputMode === 'text' && hasSelectedMedia) return onNotify('已添加参考素材，但当前是文生视频模式；为避免素材被忽略，请切换到参考图、首帧或首尾帧模式。');
+    if (inputMode === 'first-frame' && (lastFrame || referenceImages.length || referenceVideos.length || audios.length)) return onNotify('当前首帧模式无法完整使用已选素材，请切换到参考素材模式，或移除多余素材。');
+    if (inputMode === 'frames' && (referenceImages.length || referenceVideos.length || audios.length)) return onNotify('当前首尾帧模式无法完整使用已选素材，请切换到参考素材模式，或移除多余素材。');
+    if (inputMode === 'reference' && (firstFrame || lastFrame)) return onNotify('当前参考素材模式无法同时使用首帧/尾帧字段，请移除首尾帧或切换回对应模式。');
+    if (!usesCangyuan) {
+      if (inputMode === 'first-frame' && !supportsFirstAlone) return onNotify('当前模型未明确声明支持首帧输入，已阻止提交以避免按文生视频发送。');
+      if (inputMode === 'frames' && !supportsFrames) return onNotify('当前模型未明确声明支持首尾帧输入，已阻止提交以避免丢失图片。');
+      if (inputMode === 'reference' && referenceImages.length && !supportsReferenceImages) return onNotify('当前模型未明确声明支持参考图片，已阻止提交以避免按文生视频发送。');
+      if (inputMode === 'reference' && referenceVideos.length && !can('video-reference')) return onNotify('当前模型未明确声明支持参考视频，已阻止提交以避免丢失视频素材。');
+      if (audios.length && !supportsAudio) return onNotify('当前模型未明确声明支持参考音频，已阻止提交以避免丢失音频素材。');
+    }
     if (inputMode === 'first-frame' && !firstFrame) return onNotify('请先添加首帧图片');
     if (inputMode === 'frames' && (!firstFrame || !lastFrame)) return onNotify(`${uses65535Policy ? '双参考图' : '首尾帧'}模式请先添加首帧和尾帧图片`);
     if (inputMode === 'reference' && !referenceImages.length && !referenceVideos.length && !referenceVideo && !audios.length) return onNotify('参考素材模式请先添加图片、视频或音频素材');
@@ -1477,12 +1510,9 @@ export default function VideoStudio({ models, providers, defaultModelId, promptP
           {inputModeOptions.length > 1 && <label className="video-field video-input-mode-field"><span>生成方式</span><SelectMenu value={inputMode} onChange={(value) => {
             setInputMode(value);
             setInputModeFallbackNotice('');
-            if (usesCangyuan) {
-              if (value === 'frames') { setReferenceImages([]); setReferenceVideos([]); setAudios([]); }
-              else if (value === 'first-frame') { setLastFrame(null); setReferenceImages([]); setReferenceVideos([]); setAudios([]); }
-              else if (value === 'reference') { setFirstFrame(null); setLastFrame(null); }
-              else { setFirstFrame(null); setLastFrame(null); setReferenceImages([]); setReferenceVideos([]); setAudios([]); setCangyuanImageUrl(''); setCangyuanVideoUrl(''); setCangyuanAudioUrl(''); }
-            }
+            // Changing the mode must not delete already selected media. The
+            // submit guard explains incompatible combinations instead of
+            // silently turning an image/video request into text generation.
           }} options={inputModeOptions.map((option) => ({ ...option, label: option.value === 'text' ? '文生视频' : option.value === 'first-frame' ? (usesCangyuan ? '首帧' : '图生视频 · 首帧') : option.value === 'frames' ? (uses65535Policy ? '图生视频 · 双参考图' : '图生视频 · 首尾帧') : usesCangyuan ? '参考素材' : '参考图生视频' }))} ariaLabel="生成方式" /></label>}
           </div>
           {inputModeFallbackNotice && <div className="video-model-notice warning" role="status">

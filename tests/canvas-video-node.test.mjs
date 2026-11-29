@@ -218,6 +218,13 @@ test("automatic Muse reference synchronization submits connected images in the p
   assert.equal("first_image_url" in result.payload, false);
 });
 
+test("automatic Gemini reference synchronization does not downgrade an image to first-frame or text", () => {
+  const result = createCangyuanVideoReferenceFixture({ automatic: true, modelRawId: "gf1-gemini-omni-1.2-flash" });
+  assert.equal(result.target.data.params.inputMode, "reference");
+  assert.deepEqual(result.payload.reference_image_urls, ["https://assets.example/reference.png"]);
+  assert.equal("first_image_url" in result.payload, false);
+});
+
 test("manually selected Muse first-frame mode continues to use the provider first-frame field", () => {
   const result = createCangyuanVideoReferenceFixture({ automatic: false, inputMode: "first-frame" });
   assert.equal(result.target.data.params.inputMode, "first-frame");

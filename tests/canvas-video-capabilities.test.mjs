@@ -26,7 +26,8 @@ test("projects model capability names into the canvas input contract", () => {
 
   assert.equal(result.supportsReference, true);
   assert.equal(result.supportsFirstFrame, true);
-  assert.equal(result.supportsFrames, true);
+  // A single-frame capability must not be guessed as two-frame support.
+  assert.equal(result.supportsFrames, false);
   assert.equal(result.supportsAudio, true);
   assert.equal(result.model.id, "video-model");
 });
