@@ -126,3 +126,28 @@ test('normalizes stored versions and keeps a valid project id', () => {
   assert.equal(result.messages[0].activeVersion, 1);
   assert.equal(result.messages[0].images[0].source, 'agent');
 });
+
+test('keeps a recovered interrupted run visible for an explicit checkpoint resume', () => {
+  const status = {
+    runId: 'run-recovered',
+    state: 'interrupted',
+    completedToolCalls: 1,
+    updatedAt: new Date().toISOString(),
+    recovery: 'safe_to_continue',
+    resumeCapability: 'text_only',
+  };
+  const result = normalization.normalizeChatSession(session([
+    {
+      id: 'assistant-recovered',
+      role: 'assistant',
+      content: '任务已中断。',
+      interrupted: true,
+      assistantRun: { runId: status.runId, pendingSince: 10 },
+      agentRunStatus: status,
+    },
+  ]), 'creative-project');
+
+  assert.equal(result.messages[0].pending, undefined);
+  assert.deepEqual(result.messages[0].assistantRun, { runId: status.runId, pendingSince: 10 });
+  assert.deepEqual(result.messages[0].agentRunStatus, status);
+});

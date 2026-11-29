@@ -598,6 +598,36 @@ test('cancelling a paused assistant task prevents the next tool call', async () 
   assert.equal(secondCalls, 0);
 });
 
+test('unresponsive assistant cancellation settles and ignores a late successful result', async () => {
+  const invocationStarted = deferred();
+  const allowInvocationToFinish = deferred();
+  const runId = 'assistant-cancel-timeout-01';
+
+  await startAgentAssistantRun(
+    { body: { messages: [{ role: 'user', content: 'Run a slow external task.' }] }, signal: new AbortController().signal },
+    runId,
+    owner,
+    async () => {
+      invocationStarted.resolve();
+      await allowInvocationToFinish.promise;
+      return { kind: 'json', body: { ok: true, message: 'Late success must not replace cancellation.' } };
+    },
+  );
+
+  await invocationStarted.promise;
+  assert.equal((await controlAgentAssistantRun(owner, runId, 'cancel'))?.run?.state, 'cancelling');
+  const cancelled = await waitForRun(runId, 'cancelled');
+  assert.match(cancelled.run.error, /外部服务是否停止尚未确认/);
+  assert.equal(cancelled.result, undefined);
+
+  allowInvocationToFinish.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const stillCancelled = await readAgentAssistantRun(owner, runId);
+  assert.equal(stillCancelled.run.state, 'cancelled');
+  assert.equal(stillCancelled.run.error, cancelled.run.error);
+  assert.equal(stillCancelled.result, undefined);
+});
+
 // The browser client treats the initial POST as a launch, then attaches to the
 // same run ID. Keep that wire behavior independent of component rendering.
 import { readFile } from 'node:fs/promises';

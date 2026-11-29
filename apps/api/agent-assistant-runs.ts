@@ -55,6 +55,7 @@ type LiveRun = {
   invoke: AgentAssistantRunInvoker;
   execute?: (input: AgentHttpInput) => Promise<void>;
   writeChain: Promise<unknown>;
+  cancelSettlementTimer?: ReturnType<typeof setTimeout>;
 };
 
 const INSTANCE_ID = randomUUID();
@@ -66,6 +67,7 @@ const store = createTaskRepository<AgentAssistantRunExecutionRecord>({
 const liveRuns = new Map<string, LiveRun>();
 const interruptedResumeInFlight = new Set<string>();
 
+const CANCEL_SETTLEMENT_GRACE_MS = 1_500;
 const SNAPSHOT_MAX_MESSAGE_CHARS = 20_000;
 const SNAPSHOT_MAX_TOTAL_CHARS = 60_000;
 const SNAPSHOT_MAX_SHORT_VALUE_CHARS = 500;
@@ -130,6 +132,7 @@ async function writeRun(
       const index = tasks.findIndex((task) => task.id === run.storageId);
       if (index < 0) return null;
       const current = tasks[index];
+      if (current.state === 'succeeded' || current.state === 'failed' || current.state === 'cancelled') return null;
       const currentGeneration = Number.isInteger(current.executionGeneration) ? current.executionGeneration : 0;
       if (current.instanceId !== run.instanceId || currentGeneration !== run.executionGeneration) {
         // A newer process has claimed this run. Stop this invocation before it
@@ -153,6 +156,23 @@ async function writeRun(
   });
   run.writeChain = operation.then(() => undefined, () => undefined);
   return operation;
+}
+
+function scheduleCancellationSettlement(run: LiveRun) {
+  if (run.cancelSettlementTimer || run.record.state !== 'cancelling') return;
+  run.cancelSettlementTimer = setTimeout(() => {
+    run.cancelSettlementTimer = undefined;
+    if (liveRuns.get(run.storageId) !== run || run.record.state !== 'cancelling') return;
+    void writeRun(run, {
+      state: 'cancelled',
+      error: '已停止等待该任务；外部服务是否停止尚未确认。请检查已有产物后再重试，避免重复计费。',
+      inputRequest: undefined,
+    }, () => liveRuns.get(run.storageId) === run && run.record.state === 'cancelling')
+      .then((persisted) => {
+        if (persisted && liveRuns.get(run.storageId) === run) liveRuns.delete(run.storageId);
+      })
+      .catch(() => undefined);
+  }, CANCEL_SETTLEMENT_GRACE_MS);
 }
 
 function safeFailureMessage() {
@@ -453,6 +473,7 @@ function launchLiveRun(
       if (persisted && liveRuns.get(record.id) === live) liveRuns.delete(record.id);
     } finally {
       live.pauseWaiter?.resolve();
+      if (live.cancelSettlementTimer) clearTimeout(live.cancelSettlementTimer);
     }
   };
 
@@ -626,6 +647,7 @@ export async function controlAgentAssistantRun(
       live.controller.abort(new Error('AGENT_CANCELLED'));
       live.pauseWaiter?.resolve();
       record = await writeRun(live, { state: 'cancelling', inputRequest: undefined }) || live.record;
+      scheduleCancellationSettlement(live);
     }
   }
   return replyOf(live.record || record);
