@@ -48,7 +48,9 @@
     ".next-agent-workspace-budget-20261126/types/**/*.ts",
     ".next-agent-workspace-budget-20261126/dev/types/**/*.ts",
     ".next-agent-workspace-ui-20261126/types/**/*.ts",
-    ".next-agent-workspace-ui-20261126/dev/types/**/*.ts"
+    ".next-agent-workspace-ui-20261126/dev/types/**/*.ts",
+    ".next-qa-plugin-market-20261130-d/types/**/*.ts",
+    ".next-qa-plugin-market-20261130-d/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules",

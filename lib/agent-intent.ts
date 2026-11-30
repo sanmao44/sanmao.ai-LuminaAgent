@@ -400,20 +400,58 @@ export function needsSemanticIntent(input: string, decision: AgentIntentDecision
     && !/(?:不要|别|暂不|先不|怎么|如何|为什么|是什么|[?？]$)/.test(input);
 }
 
-export function parseSemanticIntent(content: unknown): AgentIntentDecision | null {
+/**
+ * Ground a paid action in a current executable clause, not a quoted example,
+ * an input noun or future consent. These are policy signals, not a route.
+ */
+export function imageTurnEvidence(input: string, hasReferences: boolean) {
+  const text = clean(input.replace(/\x60{3}[\s\S]*?\x60{3}|\x60[^\x60]*\x60|“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gu, ' '));
+  const mentionsPrompt = promptOnlyPattern.test(text);
+  const visualTopic = imageActionPattern.test(text) || imageTargetPattern.test(text) || imageBatchPattern.test(text);
+  const evidence = { instruction: text, mentionsPrompt, visualTopic };
+  if (!text) return { ...evidence, currentImageAction: false, blocked: false };
+  const clauses = text.split(/[，,。！？!?；;]/u).map((clause) => clause.trim());
+  const defer = /(?:等(?:待)?|待|经过|(?:在|得到|收到)).{0,16}(?:确认|批准|同意)|(?:确认|批准|同意|满意)(?:一下)?(?:后|之后|了再)|(?:如果|假如|要是).{0,24}(?:再|才)(?:生图|出图|生成)|(?:after|until)\s+(?:i|my)\s*(?:approve|confirm|approval|confirmation)/i;
+  const deny = /^(?:请|现在|这次|本轮|先|暂时?)*\s*(?:不要|不需要|无需|不用|别|暂不|先不|不必)\s*(?:(?:再|直接|急着|实际|真的)\s*)*(?:出图|生图|画图|绘图|生成(?:任何|一张|实际|实图|图片|图像|海报|图)|编辑(?:图片|图像)|画(?:一张|一幅)|做(?:图|一张)|generate\s+(?:an?\s+)?(?:image|picture))/i;
+  const blocked = clauses.some((clause) => deny.test(clause)
+    || (!/^(?:不用|无需|不必|不需要)\s*(?:等|确认)/u.test(clause) && defer.test(clause)));
+  let describesPrompt = false;
+  const currentImageAction = clauses.some((clause) => {
+    if (/^(?:如果|假如|要是|除非|if\b|unless\b)/i.test(clause)) return false;
+    const actionLead = clause.replace(/^(?:然后|接着|同时|再|并且|并)\s*/u, '');
+    const action = actionLead.replace(/^(?:(?:请|帮我|麻烦)\s*)?(?:用|使用|按(?:照)?|根据|基于|拿|把|将)\s*[^:：]{0,64}?(?:提示词|\bprompt\b)\s*(?:来|直接)?\s*/iu, '');
+    if (defer.test(action) || deny.test(action)) return false;
+    const directEnglishImage = /^(?:please\s+)?(?:use\b.{1,60}\bprompt\s+to\s+)?(?:generate|draw|create|edit|render)\s+(?:(?:me|an?|the|this|that|one)\s+){0,3}(?:image|picture|poster|illustration)\b/i.test(action.split(/[:：]/u, 1)[0]);
+    if (directEnglishImage) return true;
+    if (promptOnlyPattern.test(action)) {
+      describesPrompt ||= hasPromptRequest(action);
+      return false;
+    }
+    if (!directTaskLeadPattern.test(action) && !taskLeadPattern.test(action) && !contextualTaskPattern.test(action)) return false;
+    // An unqualified edit within a prompt request describes the prompt. A
+    // separate image command must name the action without relying on selection.
+    const candidate = classifyAgentDeliverable(action, { hasReferences: hasReferences && !describesPrompt && action === actionLead });
+    return (candidate.mode === 'execute' || candidate.mode === 'follow_up')
+      && (candidate.deliverable === 'IMAGE' || candidate.deliverable === 'BOTH');
+  });
+  return { ...evidence, currentImageAction, blocked };
+}
+
+export function parseSemanticIntent(content: unknown, requireMode = false): AgentIntentDecision | null {
   if (typeof content !== 'string') return null;
   try {
     const parsed = JSON.parse(content.trim().replace(/^```(?:json)?\s*|\s*```$/g, '')) as Record<string, unknown>;
-    if (!['IMAGE', 'TEXT', 'BOTH', 'CLARIFY', 'OTHER'].includes(String(parsed.deliverable))) return null;
+    if (typeof parsed?.deliverable !== 'string' || !['IMAGE', 'TEXT', 'BOTH', 'CLARIFY', 'OTHER'].includes(parsed.deliverable)) return null;
     if (parsed.confidence !== 'high') return null;
     // A missing mode is tolerated for backwards-compatible classifier output,
     // but an explicitly invalid mode is rejected. Never turn malformed model
     // output into an execution authorization.
     const rawMode = parsed.mode;
+    if (requireMode && rawMode === undefined) return null;
     const mode = rawMode === undefined
       ? (parsed.deliverable === 'OTHER' || parsed.deliverable === 'CLARIFY' ? 'unknown' : 'execute')
-      : ['execute', 'ask', 'discuss', 'follow_up', 'unknown'].includes(String(rawMode))
-        ? String(rawMode) as AgentRequestMode
+      : typeof rawMode === 'string' && ['execute', 'ask', 'discuss', 'follow_up', 'unknown'].includes(rawMode)
+        ? rawMode as AgentRequestMode
         : null;
     if (!mode) return null;
     return result(parsed.deliverable as AgentDeliverable, String(parsed.reason || '结合当前对话理解用户要求。').slice(0, 240), 'high', ['上下文语义判断'], mode);
