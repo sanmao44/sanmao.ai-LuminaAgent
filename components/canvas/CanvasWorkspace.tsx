@@ -5745,16 +5745,9 @@ export default function SuperCanvas() {
         pollAttemptsRef.current.delete(pollKey);
         pollStartedAtRef.current.delete(pollKey);
       };
-      const initialDocument = readDocument();
-      const initialNode = nodeById(initialDocument, nodeId);
-      if (!mountedRef.current || !locallyTracked(initialDocument) || !initialNode) { clearPoll(); return; }
-      const persistedActivityAt = Math.max(
-        Number(initialNode.data.taskUpdatedAt) || 0,
-        Number(initialNode.data.processingStartedAt) || 0,
-        Number(initialNode.data.generation?.updatedAt) || 0,
-        Number(initialNode.data.generation?.createdAt) || 0,
-      );
-      const startedAt = pollStartedAtRef.current.get(pollKey) || persistedActivityAt || Date.now();
+      if (!mountedRef.current || !locallyTracked(readDocument())) { clearPoll(); return; }
+      // Measure how long snapshots have been unreadable during this observation.
+      const startedAt = pollStartedAtRef.current.get(pollKey) ?? Date.now();
       pollStartedAtRef.current.set(pollKey, startedAt);
       const attempts = (pollAttemptsRef.current.get(pollKey) || 0) + 1;
       pollAttemptsRef.current.set(pollKey, attempts);
@@ -5765,7 +5758,7 @@ export default function SuperCanvas() {
         pollStartedAtRef.current.set(pollKey, Date.now());
         const progress = canvasVideoTaskProgress(task);
         updateDoc((value) => {
-          if (!taskMatches(value)) return value;
+          if (!locallyTracked(value)) return value;
           const targetNode = nodeById(value, nodeId);
           const variantIndex = targetNode?.data.generation?.variantIndex;
           const sourceGeneratorId = targetNode?.data.generation
@@ -6069,13 +6062,7 @@ export default function SuperCanvas() {
         value: CanvasDocument,
         targetId: string,
         index: number,
-        task: {
-          status: string;
-          progress?: number;
-          videoUrls?: string[];
-          remoteVideoUrls?: string[];
-          error?: string;
-        },
+        task: Parameters<typeof canvasVideoTaskProgress>[0],
       ) => {
         let next = {
           ...value,

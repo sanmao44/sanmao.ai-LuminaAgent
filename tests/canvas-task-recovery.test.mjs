@@ -203,10 +203,38 @@ test('video task recovery does not turn a temporary read failure or missing outp
   assert.equal(writes, 0);
 });
 
+test('a queued Worker snapshot resumes a stale video node and its result fills that same node', async () => {
+  let document = fixture();
+  Object.assign(document.nodes[0].data, { kind: 'video', status: 'failed', taskTracking: 'stale' });
+  const snapshots = [
+    { status: 'pending', errorCode: 'VIDEO_SUBMISSION_RETRY', providerResponse: { code: 'AGNES_VIDEO_QUEUE_FULL' } },
+    { status: 'done', videoUrls: ['/result.mp4'] },
+  ];
+  const readIds = [];
+  const recover = () => applyCanvasVideoTaskRecovery({
+    nodeId: 'pending', taskId: 'task-a', imageParams: params,
+    readTask: async (id) => { readIds.push(id); return snapshots.shift(); },
+    updateDocument: (updater) => { document = updater(document); },
+  });
+  assert.deepEqual(await recover(), { kind: 'pending' });
+  assert.equal(document.nodes[0].data.status, 'queued');
+  assert.equal(document.nodes[0].data.taskTracking, undefined);
+  assert.match(document.nodes[0].data.statusLabel, /服务商队列已满/);
+  assert.deepEqual(await recover(), { kind: 'recovered' });
+  assert.equal(document.nodes.length, 1);
+  assert.equal(document.nodes[0].id, 'pending');
+  assert.equal(document.nodes[0].data.status, 'completed');
+  assert.equal(document.nodes[0].data.url, '/result.mp4');
+  assert.deepEqual(readIds, ['task-a', 'task-a']);
+});
+
 test('late video output cannot replace a newer task on the same node', async () => {
   const document = fixture();
   document.nodes[0].data.kind = 'video';
   document.nodes[0].data.jobId = 'new-task';
+  document.nodes[0].data.generation = { taskId: 'task-a' };
+  assert.equal(canvasNodeHasTask(document.nodes[0], 'task-a'), true);
+  assert.equal(canvasNodeHasCurrentTask(document.nodes[0], 'task-a'), false);
   let next;
   const result = await applyCanvasVideoTaskRecovery({
     nodeId: 'pending', taskId: 'task-a', imageParams: params,

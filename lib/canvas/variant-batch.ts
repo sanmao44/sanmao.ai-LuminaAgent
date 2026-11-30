@@ -1,7 +1,8 @@
 import type { CanvasNodeData, CanvasVariantState } from "./types";
+import type { VideoTaskSnapshot } from "@/packages/contracts/video-generation";
 import { imageModelParametersFromSettings, type ImageCreationSettings, type VideoCreationSettings } from "../creation/settings";
 import { canvasVariantBatchStatus } from "./variant-status";
-import { videoTaskOutputUrl } from "../video-task-output";
+import { videoTaskOutputUrl, videoTaskWait, videoTaskWaitLabel } from "../video-task-output";
 import { canvasImageRequestOperation } from "./image-reference-request";
 
 export type CanvasVariantBatchMode = "all" | "failed" | "pending";
@@ -91,16 +92,7 @@ export function canvasVariantVideoRequest(input: {
   };
 }
 
-export function canvasVideoTaskProgress(task: {
-  status: string;
-  progress?: number;
-  providerProgress?: number;
-  providerStatus?: string;
-  providerTaskId?: string;
-  videoUrls?: readonly string[];
-  remoteVideoUrls?: readonly string[];
-  error?: string;
-}) {
+export function canvasVideoTaskProgress(task: Omit<VideoTaskSnapshot, "id">, now = Date.now()) {
   const url = videoTaskOutputUrl(task);
   const hasVideoResult = Boolean(url);
   const rawStatus = String(task.status || "").trim().toLowerCase();
@@ -108,9 +100,11 @@ export function canvasVideoTaskProgress(task: {
     || /(?:fail|error|reject|cancel|expire|abort|deny)/.test(rawStatus);
   const completedStatus = /^(?:done|success(?:ful)?|succeed(?:ed)?|completed?|finished|ready)$/.test(rawStatus);
   const terminal = hasVideoResult || failedStatus || completedStatus;
+  const wait = terminal ? undefined : videoTaskWait(task);
+  const waitingToRetry = wait?.phase === "queue-full" || wait?.phase === "retry";
   const providerStatus = String(task.providerStatus || "").trim().toLowerCase();
   const waiting = !terminal && (
-    /^(?:queued|pending|submitted|waiting|accepted|created)$/.test(rawStatus)
+    waitingToRetry || /^(?:queued|pending|submitted|waiting|accepted|created)$/.test(rawStatus)
     || /^(?:queued|pending|submitted|waiting|accepted|created)$/.test(providerStatus)
   );
   const providerAccepted = Boolean(task.providerTaskId)
@@ -126,7 +120,7 @@ export function canvasVideoTaskProgress(task: {
       : terminal
       ? ("failed" as const)
       : ("running" as const);
-  const statusLabel = task.error || (status === "completed"
+  const statusLabel = waitingToRetry ? videoTaskWaitLabel(wait, now) : task.error || (status === "completed"
     ? "视频已完成"
     : status === "failed"
       ? "视频任务已中断"
@@ -158,19 +152,10 @@ export function canvasVariantVideoTaskStatus(
 /** Projects one polled video task into the existing media node data shape. */
 export function canvasVariantVideoTaskData(
   data: CanvasNodeData,
-  task: {
-    status: string;
-    progress?: number;
-    providerProgress?: number;
-    providerStatus?: string;
-    providerTaskId?: string;
-    videoUrls?: readonly string[];
-    remoteVideoUrls?: readonly string[];
-    error?: string;
-  },
+  task: Parameters<typeof canvasVideoTaskProgress>[0],
   now: number,
 ): CanvasNodeData {
-  const progress = canvasVideoTaskProgress(task);
+  const progress = canvasVideoTaskProgress(task, now);
   const generationDurationMs = progress.terminal && data.generation?.createdAt
     ? Math.max(0, now - data.generation.createdAt)
     : undefined;
@@ -199,18 +184,7 @@ export function canvasVariantVideoTaskData(
 }
 
 export function canvasVariantVideoNodeData(input: {
-  task: {
-    id: string;
-    status: string;
-    progress?: number;
-    providerProgress?: number;
-    providerStatus?: string;
-    providerTaskId?: string;
-    videoUrls?: readonly string[];
-    remoteVideoUrls?: readonly string[];
-    error?: string;
-    modelId?: string;
-  };
+  task: VideoTaskSnapshot;
   prompt: string;
   params: VideoCreationSettings;
   linkedIds: readonly string[];
@@ -221,7 +195,7 @@ export function canvasVariantVideoNodeData(input: {
   generationStartedAt: number;
   now: number;
 }): CanvasNodeData {
-  const progress = canvasVideoTaskProgress(input.task);
+  const progress = canvasVideoTaskProgress(input.task, input.now);
   const generationDurationMs = progress.terminal
     ? Math.max(0, input.now - input.generationStartedAt)
     : undefined;

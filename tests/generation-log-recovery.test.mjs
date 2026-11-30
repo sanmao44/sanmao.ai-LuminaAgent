@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFile, mkdtemp, rm } from "node:fs/promises";
+import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -61,4 +61,52 @@ test("generation log pages expose the complete ordered history beyond one page",
   assert.equal(second.hasMore, true);
   assert.deepEqual(second.logs.map((log) => log.id), ["page-2", "page-1"]);
   assert.deepEqual((await listGenerationLogs(2, 4)).map((log) => log.id), ["page-0", "stale-audio-log"]);
+});
+
+test("video logs follow the same Worker task through a long queue wait, acceptance and completion", async () => {
+  const logPath = path.join(dataDir, "generation-logs.jsonl");
+  const now = Date.now();
+  const createdAt = new Date(now - 3 * 60 * 60_000).toISOString();
+  const task = {
+    id: "long-video-task", status: "pending", createdAt,
+    errorCode: "VIDEO_SUBMISSION_RETRY", providerResponse: { httpStatus: 503, code: "AGNES_VIDEO_QUEUE_FULL" },
+    nextPollAt: now + 15 * 60_000, videoUrls: [], remoteVideoUrls: [],
+  };
+  const writeTask = (value) => writeFile(path.join(dataDir, "video-tasks.json"), JSON.stringify([value]));
+  const oldError = { id: task.id, status: "error", error: "任务超时或服务中断，未收到服务商完成回执", durationMs: 7_200_001 };
+  await appendFile(logPath, `${JSON.stringify({ id: task.id, createdAt, status: "pending", mode: "video", prompt: "fixture" })}\n`, "utf8");
+  await writeTask(task);
+  const initialText = await readFile(logPath, "utf8");
+  const listed = (await listGenerationLogsPage(10)).logs.find((log) => log.id === task.id);
+  assert.equal(listed.status, "pending");
+  assert.deepEqual(listed.videoWait, { phase: "queue-full", nextAttemptAt: task.nextPollAt });
+  assert.equal(await readFile(logPath, "utf8"), initialText);
+
+  await appendFile(logPath, `${JSON.stringify(oldError)}\n`, "utf8");
+  const queue = await findGenerationLog(task.id);
+  assert.equal(queue.status, "pending");
+  assert.equal(queue.error, undefined);
+  assert.equal(queue.durationMs, undefined);
+
+  await writeTask({ ...task, startedAt: new Date(now).toISOString(), providerTaskId: "agnes-upstream-1" });
+  const accepted = await findGenerationLog(task.id);
+  assert.equal(accepted.status, "pending");
+  assert.deepEqual(accepted.videoWait, { phase: "accepted" });
+
+  await writeTask({ ...task, status: "done", providerTaskId: "agnes-upstream-1", remoteVideoUrls: ["https://example.test/result.mp4"] });
+  const completed = await findGenerationLog(task.id);
+  assert.equal(completed.status, "success");
+  assert.deepEqual(completed.videoUrls, ["https://example.test/result.mp4"]);
+  assert.equal(completed.videoWait, undefined);
+  assert.equal(completed.error, undefined);
+
+  await writeTask({ ...task, status: "cancelled" });
+  const cancelled = await findGenerationLog(task.id);
+  assert.equal(cancelled.status, "error");
+  assert.equal(cancelled.errorCode, "CANCELLED");
+
+  await writeFile(path.join(dataDir, "video-tasks.json"), "[]");
+  const history = await findGenerationLog(task.id);
+  assert.equal(history.status, "error");
+  assert.equal(history.videoWait, undefined);
 });

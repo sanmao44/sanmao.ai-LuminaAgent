@@ -72,3 +72,14 @@ export function videoTaskWait(task: Pick<VideoTaskSnapshot, 'status' | 'provider
     ...(Number.isFinite(task.nextPollAt) ? { nextAttemptAt: task.nextPollAt } : {}),
   };
 }
+
+export function videoTaskWaitLabel(wait: VideoTaskWait, now = Date.now()) {
+  if (wait.phase === 'accepted') return '服务商已接收，等待结果';
+  if (wait.phase === 'submitting') return '等待服务商接收任务';
+  const reason = wait.phase === 'queue-full' ? '服务商队列已满' : '等待重新提交';
+  if ('nextAttemptAt' in wait && wait.nextAttemptAt && wait.nextAttemptAt > now) {
+    const time = new Date(wait.nextAttemptAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+    return `${reason}，预计 ${time} 自动再试`;
+  }
+  return `${reason}，等待后台自动再试`;
+}

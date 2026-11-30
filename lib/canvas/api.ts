@@ -4,7 +4,7 @@ import type { AgentDeliverable } from "../agent-intent";
 import type { CanvasAgentTarget } from "./run-context";
 import type { CreativeReference } from "../creative-references";
 import { MAX_IMAGE_REFERENCES, parseImageModelParameters, type CanvasImageIntentPreview, type CanvasImageIntentPreviewRequest, type CreativeProjectBrief, type CreativeRoute, type ImageModelParameters, type ImageOutputFormat, type ImageRequestMode, type ImageRequestOperation } from "@/packages/contracts/creative";
-import { parseVideoModelParameterValues, type VideoModelParameterValues } from "@/packages/contracts/video-generation";
+import { parseVideoModelParameterValues, type VideoModelParameterValues, type VideoTaskSnapshot } from "@/packages/contracts/video-generation";
 import type { WorkspaceContext } from "../workspace-context";
 import type { CanvasDocument, CanvasNode } from "./types";
 import { canvasInlineImageUrls, replaceCanvasMediaUrls } from './inline-images';
@@ -344,21 +344,7 @@ export class CanvasApiError extends Error {
   }
 }
 
-type CanvasVideoTaskResponse = {
-  id: string;
-  status: string;
-  progress?: number;
-  providerProgress?: number;
-  providerStatus?: string;
-  providerTaskId?: string;
-  videoUrls?: string[];
-  remoteVideoUrls?: string[];
-  error?: string;
-  errorCode?: string;
-  modelId?: string;
-};
-
-type CanvasVideoGenerateResponse = { task: CanvasVideoTaskResponse };
+type CanvasVideoGenerateResponse = { task: VideoTaskSnapshot };
 
 export function isMissingCanvasVideoTaskError(error: unknown) {
   return error instanceof CanvasApiError
@@ -1105,9 +1091,9 @@ export async function generateCanvasVideo(input: {
     } catch (error) {
       const responseBody = error instanceof CanvasApiError ? error.responseBody : null;
       if (responseBody && typeof responseBody === "object" && "task" in responseBody) {
-        const task = (responseBody as { task?: Partial<CanvasVideoTaskResponse> }).task;
+        const task = (responseBody as { task?: Partial<VideoTaskSnapshot> }).task;
         if (task && typeof task.id === "string" && typeof task.status === "string" && task.status === "failed") {
-          return { task: task as CanvasVideoTaskResponse };
+          return { task: task as VideoTaskSnapshot };
         }
       }
       throw error;
@@ -1357,20 +1343,7 @@ export async function generateCanvasAgent(
 }
 
 export async function getCanvasVideoTask(id: string) {
-  return request<{
-    task: {
-      id: string;
-      status: string;
-      progress?: number;
-      providerProgress?: number;
-      providerStatus?: string;
-      providerTaskId?: string;
-      videoUrls?: string[];
-      remoteVideoUrls?: string[];
-      error?: string;
-      modelId?: string;
-    };
-  }>(`/api/video/tasks/${encodeURIComponent(id)}?refresh=false`);
+  return request<CanvasVideoGenerateResponse>(`/api/video/tasks/${encodeURIComponent(id)}?refresh=false`);
 }
 
 export async function stopCanvasVideoTaskTracking(id: string) {

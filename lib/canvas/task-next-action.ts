@@ -1,5 +1,5 @@
 import type { GenerationLog } from '@/lib/generation-log';
-import { generationLogDisplayStatus, generationLogKind, generationLogNeedsAttention, type CanvasTaskTrackingById } from './activity-log';
+import { filterCanvasGenerationLogs, generationLogKind, type CanvasTaskTrackingById } from './activity-log';
 import { restorableCanvasTaskLogs } from './task-context-recovery';
 
 export type CanvasTaskNextAction = {
@@ -69,12 +69,8 @@ export function deriveCanvasTaskNextAction(
     };
   }
 
-  const now = Date.now();
-  const stale = logs.filter((log) => generationLogNeedsAttention(
-    log,
-    now,
-    taskTrackingById?.get(taskIdFor(log)),
-  ));
+  const statusScope = { taskTrackingById, activeTaskIds: scope.activeTaskIds };
+  const stale = filterCanvasGenerationLogs(logs, { ...statusScope, status: 'attention' });
   if (stale.length) {
     const detachedCount = scope.attachedTaskIds
       ? stale.filter((log) => !scope.attachedTaskIds?.has(taskIdFor(log))).length
@@ -112,11 +108,7 @@ export function deriveCanvasTaskNextAction(
     };
   }
 
-  const running = logs.filter((log) => generationLogDisplayStatus(
-    log,
-    taskTrackingById?.get(taskIdFor(log)),
-  ) === 'pending'
-    && (!scope.activeTaskIds || scope.activeTaskIds.has(taskIdFor(log)))).length;
+  const running = filterCanvasGenerationLogs(logs, { ...statusScope, status: 'pending' }).length;
   if (running) {
     return {
       kind: 'running',

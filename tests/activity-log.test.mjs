@@ -1,15 +1,11 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
-import ts from "typescript";
+import { createTsRequire } from "./ts-require.mjs";
 
-const sourceUrl = new URL("../lib/canvas/activity-log.ts", import.meta.url);
-const source = await readFile(sourceUrl, "utf8");
-const compiled = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-  fileName: sourceUrl.pathname,
-}).outputText;
-const activityLog = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
+const load = createTsRequire(process.cwd());
+const activityLog = load("./lib/canvas/activity-log");
+const { canvasActiveTaskIds } = load("./lib/canvas/task-recovery");
+const { canvasVariantVideoTaskData } = load("./lib/canvas/variant-batch");
 
 test("generation log status labels describe each task state", () => {
   assert.equal(activityLog.generationLogStatusLabel("pending"), "进行中");
@@ -117,6 +113,80 @@ test("long-running records need attention and show elapsed time instead of an en
   assert.equal(activityLog.generationLogNeedsAttention(recent, now), false);
   assert.equal(activityLog.generationLogDuration(stale, now), "等待 1:05:00");
   assert.equal(activityLog.generationLogNeedsAttention({ ...stale, status: "success" }, now), false);
+});
+
+test("the same video remains in progress at 18:35 and its original node receives the result", () => {
+  const now = Date.now();
+  const log = { id: "video", mode: "video", status: "pending", prompt: "fixture", createdAt: new Date(now - 1_115_000).toISOString(), nodeId: "node" };
+  const retryAt = now + 15 * 60_000;
+  const queued = { ...log, videoWait: { phase: "queue-full", nextAttemptAt: retryAt } };
+  const waiting = canvasVariantVideoTaskData({ kind: "video", jobId: log.id }, {
+    status: "pending", errorCode: "VIDEO_SUBMISSION_RETRY", nextPollAt: retryAt,
+    providerResponse: { code: "AGNES_VIDEO_QUEUE_FULL" },
+  }, now);
+  const node = { id: "node", type: "media", data: waiting };
+  const activeTaskIds = canvasActiveTaskIds([node], [queued]);
+  assert.equal(waiting.status, "queued");
+  assert.match(waiting.statusLabel, /服务商队列已满.*再试/);
+  assert.equal(activityLog.generationLogNeedsAttention(queued, now), false);
+  assert.equal(activityLog.generationLogDuration(queued, now), "等待 18:35");
+  assert.equal(activityLog.generationLogTaskWaitNote(queued, undefined, now), waiting.statusLabel);
+  assert.match(activityLog.generationLogTaskWaitNote({ ...log, videoWait: { phase: "accepted" } }), /服务商已接收.*结果/);
+  assert.deepEqual(activityLog.filterCanvasGenerationLogs([queued], { status: "pending", activeTaskIds }), [queued]);
+  assert.deepEqual(activityLog.filterCanvasGenerationLogs([queued], { status: "attention", activeTaskIds }), []);
+
+  const accepted = canvasVariantVideoTaskData(waiting, { status: "running", providerTaskId: "upstream" }, now + 1_000);
+  assert.equal(accepted.status, "running");
+  const done = canvasVariantVideoTaskData(accepted, { status: "done", videoUrls: ["/result.mp4"] }, now + 2_000);
+  assert.equal(done.jobId, log.id);
+  assert.equal(done.status, "completed");
+  assert.equal(done.url, "/result.mp4");
+  const records = activityLog.projectCanvasTaskLogs([queued], [{ ...node, data: done }]);
+  assert.equal(records[0].status, "success");
+  assert.equal(records[0].nodeId, node.id);
+});
+
+test("only an original, attached video can resume a stale local wait", () => {
+  const now = Date.now();
+  const createdAt = new Date(now - 1_115_000).toISOString();
+  const log = { id: "video", mode: "video", status: "pending", prompt: "fixture", createdAt, projectId: "project", canvasId: "canvas", nodeId: "node" };
+  const queued = { ...log, videoWait: { phase: "queue-full" } };
+  const node = { id: "node", type: "media", data: { kind: "video", status: "queued", jobId: log.id, generation: { taskId: log.id } } };
+  assert.deepEqual(activityLog.filterCanvasGenerationLogs([log], {
+    status: "pending", activeTaskIds: canvasActiveTaskIds([node], [log]),
+  }), [log]);
+
+  const stale = { ...node, data: { ...node.data, status: "failed", taskTracking: "stale" } };
+  const staleTracking = activityLog.canvasTaskTrackingById([stale]);
+  assert.equal(activityLog.generationLogNeedsAttention(log, now, "stale"), true);
+  assert.equal(activityLog.generationLogNeedsAttention(queued, now, "stale"), false);
+  assert.equal(activityLog.generationLogTaskWaitNote(queued, "stale", now), "服务商队列已满，等待后台自动再试");
+  assert.deepEqual(activityLog.projectCanvasTaskLogs([queued], [stale]), [queued]);
+  for (const [record, expected] of [[queued, "pending"], [log, "attention"]]) {
+    const filters = { taskTrackingById: staleTracking, activeTaskIds: canvasActiveTaskIds([stale], [record]) };
+    assert.deepEqual(activityLog.filterCanvasGenerationLogs([record], { ...filters, status: expected }), [record]);
+    assert.deepEqual(activityLog.filterCanvasGenerationLogs([record], {
+      ...filters, status: expected === "pending" ? "attention" : "pending",
+    }), []);
+  }
+
+  const stopped = { ...stale, data: { ...stale.data, taskTracking: "stopped" } };
+  const stoppedFilters = { taskTrackingById: activityLog.canvasTaskTrackingById([stopped]), activeTaskIds: canvasActiveTaskIds([stopped], [queued]) };
+  assert.deepEqual(activityLog.filterCanvasGenerationLogs([queued], { ...stoppedFilters, status: "pending" }), []);
+  assert.deepEqual(activityLog.filterCanvasGenerationLogs([queued], { ...stoppedFilters, status: "attention" }), [queued]);
+  assert.match(activityLog.generationLogTaskWaitNote(queued, "stopped", now), /已停止画布中的等待.*服务商队列已满/);
+
+  const replaced = { ...stale, data: { ...stale.data, jobId: "new-task" } };
+  const replacementRunning = { ...replaced, data: { ...replaced.data, status: "running", taskTracking: undefined } };
+  for (const nodes of [[], [replaced], [replacementRunning]]) {
+    assert.equal(canvasActiveTaskIds(nodes, [queued]).has(log.id), false);
+    assert.deepEqual(activityLog.filterCanvasGenerationLogs([queued], {
+      status: "pending", activeTaskIds: canvasActiveTaskIds(nodes, [queued]),
+    }), []);
+  }
+  const detached = { canvasId: "canvas", projectId: "project", nodeIds: new Set(), taskIds: new Set() };
+  assert.deepEqual(activityLog.filterCanvasTaskLogsByScope([queued], "canvas", detached), []);
+  assert.deepEqual(activityLog.filterCanvasTaskLogsByScope([queued], "project", detached), [queued]);
 });
 
 test("canvas task scope matches project, canvas, node, or task lineage", () => {

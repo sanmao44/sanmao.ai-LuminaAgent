@@ -82,6 +82,20 @@ test('task action directs old pending tasks to review instead of implying active
   });
 });
 
+test('task action keeps the Worker-confirmed wait unless the user stopped it', () => {
+  const log = image({ mode: 'video', mediaKind: 'video', status: 'pending', createdAt: new Date(Date.now() - 1_115_000).toISOString(), videoWait: { phase: 'queue-full' } });
+  const ids = new Set([log.id]);
+  const active = { activeTaskIds: ids, attachedTaskIds: ids };
+  assert.equal(deriveCanvasTaskNextAction([log], active).kind, 'running');
+  assert.equal(deriveCanvasTaskNextAction([{ ...log, videoWait: undefined }], active).kind, 'running');
+  assert.equal(deriveCanvasTaskNextAction([log], { activeTaskIds: new Set(), attachedTaskIds: new Set() }).kind, 'ready');
+  const staleTracking = { ...active, taskTrackingById: new Map([[log.id, 'stale']]) };
+  assert.equal(deriveCanvasTaskNextAction([log], staleTracking).kind, 'running');
+  assert.equal(deriveCanvasTaskNextAction([{ ...log, videoWait: undefined }], staleTracking).kind, 'stale');
+  const stoppedTracking = { ...active, activeTaskIds: new Set(), taskTrackingById: new Map([[log.id, 'stopped']]) };
+  assert.equal(deriveCanvasTaskNextAction([log], stoppedTracking).kind, 'stale');
+});
+
 test('detached and locally finished pending records do not become active queue tasks', () => {
   const now = Date.now();
   const detachedUnconfirmed = image({

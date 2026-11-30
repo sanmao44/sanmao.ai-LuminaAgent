@@ -1,5 +1,6 @@
 import type { GenerationLog } from "@/lib/generation-log";
 import type { CanvasNode, CanvasTaskTracking } from "@/lib/canvas/types";
+import { videoTaskWaitLabel } from "../video-task-output";
 
 export type CanvasGenerationLogKind = "image" | "video" | "audio" | "llm";
 export type CanvasTaskTrackingById = ReadonlyMap<string, CanvasTaskTracking>;
@@ -233,7 +234,7 @@ function hasMatchingLog(logs: readonly GenerationLog[], taskIds: readonly string
 }
 
 function canvasNodeFailureForTask(log: GenerationLog, node: CanvasNode) {
-  if (log.errorCode === "provider_result_unconfirmed") return null;
+  if (log.errorCode === "provider_result_unconfirmed" || (log.status === "pending" && log.videoWait)) return null;
   const taskId = taskIdForLog(log);
   const nodeTaskIds = nodeTaskHistoryIds(node);
   const syntheticNodeFailure = log.source === "canvas"
@@ -337,7 +338,7 @@ export function projectCanvasTaskLogs(
 
 export function canvasTaskIsCurrentFailure(log: GenerationLog, nodes: readonly CanvasNode[]) {
   const node = canvasTaskNodeForHistory(nodes, log);
-  if (!node || log.errorCode === "provider_result_unconfirmed") return false;
+  if (!node || log.errorCode === "provider_result_unconfirmed" || (log.status === "pending" && log.videoWait)) return false;
   const taskId = taskIdForLog(log);
   const nodeTaskIds = nodeTaskHistoryIds(node);
   const syntheticNodeFailure = log.source === "canvas"
@@ -389,10 +390,14 @@ export function generationLogTaskWaitNote(
   log: GenerationLog,
   taskTracking?: CanvasTaskTracking,
   now = Date.now(),
+  activeOnCanvas = false,
 ) {
   const resultUnconfirmed = log.status === "error" && log.errorCode === "provider_result_unconfirmed";
   if (log.status !== "pending" && !resultUnconfirmed) return undefined;
-  if (log.status === "pending" && taskTracking === "stopped") return "已停止画布中的等待；服务商状态未知，稍后仍可能收到结果";
+  if (log.status === "pending" && taskTracking === "stopped") return log.videoWait
+    ? `已停止画布中的等待；${videoTaskWaitLabel(log.videoWait, now)}`
+    : "已停止画布中的等待；服务商状态未知，稍后仍可能收到结果";
+  if (log.status === "pending" && log.videoWait) return videoTaskWaitLabel(log.videoWait, now);
   if (log.status === "pending" && taskTracking === "stale") return "本机等待已结束，结果待核对；服务商可能仍在处理";
   const kind = generationLogKind(log);
   if (resultUnconfirmed) {
@@ -400,14 +405,14 @@ export function generationLogTaskWaitNote(
       ? "服务商可能已接收，结果待核对；不会重复提交"
       : "服务商可能已接收，请先检查音频素材和生成记录，再决定是否重试";
   }
-  if (log.status !== "pending") return undefined;
-  return generationLogNeedsAttention(log, now)
+  return generationLogNeedsAttention(log, now, taskTracking, activeOnCanvas)
     ? generationLogDuration(log, now) + " 未收到完成回执；服务商可能仍在处理"
+    : kind === "video" ? "正在查询后台视频任务状态"
     : "正在等待服务商返回结果";
 }
 
 export function filterCanvasGenerationLogs(
-  logs: GenerationLog[],
+  logs: readonly GenerationLog[],
   filters: {
     status?: "all" | GenerationLog["status"] | "recoverable" | "attention";
     media?: "all" | CanvasGenerationLogKind;
@@ -419,11 +424,12 @@ export function filterCanvasGenerationLogs(
   },
 ) {
   const normalized = filters.query?.trim().toLowerCase() || "";
+  const now = Date.now();
   return logs.filter((log) => {
-    const taskId = String(log.taskId || log.id || "").trim();
+    const taskId = taskIdForLog(log);
     const taskTracking = filters.taskTrackingById?.get(taskId);
     const displayStatus = generationLogDisplayStatus(log, taskTracking);
-    const needsAttention = generationLogNeedsAttention(log, Date.now(), taskTracking);
+    const needsAttention = generationLogNeedsAttention(log, now, taskTracking, filters.activeTaskIds?.has(taskId));
     const matchesStatus = !filters.status || filters.status === "all"
       || (filters.status === "recoverable"
         ? filters.recoverableTaskIds?.has(log.id) === true
@@ -480,33 +486,36 @@ export function displayGenerationLogStatus<T extends string>(
 export type GenerationLogDisplayStatus = GenerationLog["status"] | "unconfirmed";
 
 export function generationLogDisplayStatus(
-  log: Pick<GenerationLog, "status" | "errorCode">,
+  log: Pick<GenerationLog, "status" | "errorCode" | "videoWait">,
   taskTracking?: CanvasTaskTracking,
 ): GenerationLogDisplayStatus {
-  if (taskTracking && log.status === "pending") return "unconfirmed";
+  if (log.status === "pending" && taskTracking && (taskTracking === "stopped" || !log.videoWait)) return "unconfirmed";
   return log.status === "error" && log.errorCode === "provider_result_unconfirmed"
     ? "unconfirmed"
     : log.status;
 }
 
 export function generationLogNeedsAttention(
-  log: Pick<GenerationLog, "status" | "errorCode" | "createdAt">,
+  log: Pick<GenerationLog, "status" | "errorCode" | "createdAt" | "videoWait"> & Partial<Pick<GenerationLog, "mode" | "mediaKind">>,
   now = Date.now(),
   taskTracking?: CanvasTaskTracking,
+  activeOnCanvas = false,
 ) {
-  if (taskTracking && log.status === "pending") return true;
-  const status = generationLogDisplayStatus(log);
+  const status = generationLogDisplayStatus(log, taskTracking);
   if (status === "unconfirmed") return true;
   if (status !== "pending") return false;
+  if (log.videoWait || (activeOnCanvas && (log.mode === "video" || log.mediaKind === "video"))) return false;
   const createdAt = Date.parse(log.createdAt);
   return Number.isFinite(createdAt) && now - createdAt >= CANVAS_TASK_STALE_AFTER_MS;
 }
 
 export function generationLogDuration(log: GenerationLog, now = Date.now(), taskTracking?: CanvasTaskTracking) {
-  if (taskTracking && log.status === "pending") return "未核验";
-  if (generationLogDisplayStatus(log) === "pending") {
-    if (!generationLogNeedsAttention(log, now)) return "计时中";
-    const elapsedSeconds = Math.max(0, Math.floor((now - Date.parse(log.createdAt)) / 1000));
+  const status = generationLogDisplayStatus(log, taskTracking);
+  if (status === "unconfirmed" && log.status === "pending") return "未核验";
+  if (status === "pending") {
+    const createdAt = Date.parse(log.createdAt);
+    if (!Number.isFinite(createdAt) || (!log.videoWait && !generationLogNeedsAttention(log, now))) return "计时中";
+    const elapsedSeconds = Math.max(0, Math.floor((now - createdAt) / 1000));
     const hours = Math.floor(elapsedSeconds / 3600);
     const minutes = Math.floor((elapsedSeconds % 3600) / 60);
     const seconds = elapsedSeconds % 60;
@@ -515,7 +524,7 @@ export function generationLogDuration(log: GenerationLog, now = Date.now(), task
       : `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
     return `等待 ${elapsed}`;
   }
-  if (generationLogDisplayStatus(log) === "unconfirmed" && log.durationMs == null) return "未核验";
+  if (status === "unconfirmed" && log.durationMs == null) return "未核验";
   if (log.durationMs == null) return "未记录";
   return `${(log.durationMs / 1000).toFixed(1)}s`;
 }

@@ -22,6 +22,10 @@ function latestVariantTaskId(state: NonNullable<CanvasNode["data"]["variantState
   return (state.taskIds || []).map((value) => String(value || "").trim()).filter(Boolean).at(-1) || "";
 }
 
+function canvasVideoNodeTaskId(node: CanvasNode) {
+  return String(node.data.jobId || node.data.generation?.taskId || '').trim();
+}
+
 export function canvasNodeActiveTaskIds(node: CanvasNode | undefined) {
   if (!node || node.data.url || node.data.taskTracking === 'stale' || node.data.taskTracking === 'stopped') return [];
   const activeStatus = (status: unknown) => status === 'queued' || status === 'running' || status === 'pending';
@@ -34,6 +38,10 @@ export function canvasNodeActiveTaskIds(node: CanvasNode | undefined) {
       .filter(Boolean))];
   }
   if (node.data.status !== 'queued' && node.data.status !== 'running') return [];
+  if (node.type === 'media' && node.data.kind === 'video') {
+    const taskId = canvasVideoNodeTaskId(node);
+    return taskId ? [taskId] : [];
+  }
   return [...new Set([
     node.data.jobId,
     node.data.generation?.taskId,
@@ -42,6 +50,19 @@ export function canvasNodeActiveTaskIds(node: CanvasNode | undefined) {
     ...(node.data.musicTasks || []).filter((task) => activeStatus(task.status)).map((task) => task.id),
     ...(node.data.threeDTask && activeStatus(node.data.threeDTask.status) ? [node.data.threeDTask.id] : []),
   ].map(isActiveId).filter(Boolean))];
+}
+
+/** A Worker snapshot can confirm work after the canvas stopped receiving updates. */
+export function canvasActiveTaskIds(nodes: readonly CanvasNode[], logs: readonly GenerationLog[]) {
+  const activeIds = new Set(nodes.flatMap(canvasNodeActiveTaskIds));
+  const waitingVideos = new Set(logs.filter((log) => log.status === 'pending' && log.videoWait)
+    .map((log) => String(log.taskId || log.id).trim()));
+  for (const node of nodes) {
+    if (node.type !== 'media' || node.data.kind !== 'video' || node.data.url || node.data.taskTracking === 'stopped') continue;
+    const taskId = canvasVideoNodeTaskId(node);
+    if (waitingVideos.has(taskId)) activeIds.add(taskId);
+  }
+  return activeIds;
 }
 
 export function canvasNodeHasTask(node: CanvasNode | undefined, taskId: string) {
@@ -71,6 +92,7 @@ export function canvasNodeHasCurrentTask(node: CanvasNode | undefined, taskId: s
       return variantHistory.some((state) => String(state.taskIds?.at(-1) || '').trim() === normalizedTaskId);
     }
   }
+  if (node.type === 'media' && node.data.kind === 'video') return canvasVideoNodeTaskId(node) === normalizedTaskId;
   return canvasNodeHasTask(node, normalizedTaskId);
 }
 
@@ -138,7 +160,7 @@ export function retainCanvasVideoTaskAfterMissingSnapshot(document: CanvasDocume
   taskId: string;
 }) {
   const node = nodeById(document, input.nodeId);
-  if (!canvasNodeHasTask(node, input.taskId)
+  if (!canvasNodeHasCurrentTask(node, input.taskId)
     || node?.type !== 'media'
     || node.data.kind !== 'video'
     || node.data.url

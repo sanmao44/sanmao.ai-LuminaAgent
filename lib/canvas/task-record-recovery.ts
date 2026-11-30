@@ -1,6 +1,6 @@
 import { canvasGenerationLogRecoveryStatus, canvasNodeHasCurrentTask, recoverCanvasTask } from './task-recovery';
 import type { CanvasDocument, CanvasNodeParams } from './types';
-import { canvasVideoTaskProgress } from './variant-batch';
+import { canvasVariantVideoTaskData, canvasVideoTaskProgress } from './variant-batch';
 
 export type CanvasTaskRecordSnapshot = {
   status?: string;
@@ -103,11 +103,20 @@ export async function applyCanvasVideoTaskRecovery(input: {
 
   let changed = false;
   const saved = await input.updateDocument((document) => {
+    const node = document.nodes.find((item) => item.id === input.nodeId);
+    if (node?.type !== 'media' || node.data.kind !== 'video' || node.data.url
+      || !canvasNodeHasCurrentTask(node, input.taskId)) return document;
+    if (!progress.url) {
+      if (node.data.taskTracking === 'stopped') return document;
+      const data = canvasVariantVideoTaskData({ ...node.data, taskTracking: undefined }, task, Date.now());
+      changed = true;
+      return { ...document, nodes: document.nodes.map((item) => item === node ? { ...item, data } : item) };
+    }
     const next = recoverCanvasTask(document, {
       nodeId: input.nodeId,
       taskId: input.taskId,
-      status: progress.url ? 'success' : 'pending',
-      urls: progress.url ? [progress.url] : [],
+      status: 'success',
+      urls: [progress.url],
       imageParams: input.imageParams,
     });
     changed = next !== document;
