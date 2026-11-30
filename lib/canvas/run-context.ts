@@ -30,6 +30,7 @@ export function canvasAgentImageGenerationIntent(
   const text = String(instruction || "").replace(/\s+/g, " ").trim();
   if (!text || isPromptOnlyRequest(text) || /(?:为什么|怎么|如何|能不能|是否|请问|解释|分析|讨论|评价)/i.test(text)) return false;
   const directVisualDesire = /^(?:(?:我)?(?:要|想要|想看)|给我|来(?:一张|一幅|一个|一只|一条|一套|个|张|只|幅)?)\s*.{1,80}$/i.test(text)
+    && !/(?:建议|意见|方案|思路|说明|提示词|提示语|文案|标题|方向|计划|清单|描述|分析|解释|教程|方法|步骤|策略|文字|内容|回复|答案)/i.test(text)
     && !/^(?:(?:我)?(?:要|想要)(?:知道|了解|确认|询问|问|分析|解释|描述|识别|比较|查看|学习))/i.test(text)
     && !/[?？]/.test(text);
   if (directVisualDesire) return true;
@@ -41,12 +42,19 @@ export function canvasAgentImageGenerationIntent(
   return visualTarget && visualAction && directCommand;
 }
 
+/** A shorthand variant names the subject of the selected image itself. */
+export function canvasAgentReferenceVariantIntent(instruction: string, referenceNames: readonly string[]) {
+  const subject = instruction.match(/^(?:(?:我)?(?:要|想要|想看)|给我)\s*[^，,。.!！？?]{1,24}的\s*([\p{L}\p{N}]{2,24})[。.!！\s]*$/u)?.[1];
+  if (!subject) return false;
+  return referenceNames.some((name) => name.trim().replace(/\.[a-z0-9]{2,5}$/i, '').endsWith(subject));
+}
+
 /** A focused correction to an image is an executable visual task in Canvas
  * when an image is selected or the user explicitly chose an image model. */
 export function canvasAgentImageCorrectionIntent(instruction: string, hasImageContext: boolean) {
   if (!hasImageContext) return false;
   const text = String(instruction || "").replace(/\s+/g, " ").trim();
-  if (!text || isPromptOnlyRequest(text) || /(?:为什么|怎么|如何|能不能|是否|请问|解释|分析|讨论|评价|原因)|[?？]/i.test(text)) return false;
+  if (!text || isPromptOnlyRequest(text) || /(?:为什么|怎么|如何|能不能|是否|请问|解释|分析|讨论|评价|建议|意见|方案|思路|描述|原因)|[?？]/i.test(text)) return false;
   const imageFeedback = /(?:图片|图像|画面|照片|结果).{0,12}(?:不对|不满意|不合适|不符合|不像|偏离|没按|未按)/i.test(text);
   const correctionDirection = /(?:我)?(?:要|想要|希望)(?:的)?是.{1,120}|(?:改成|换成|调整成|更(?:写实|真实|自然|清晰|明亮|暗|电影感))/i.test(text);
   const directVisualAdjustment = /(?:身材|体型|比例|人物|角色|模特|主体|背景|构图|色调|颜色|光线|服装|姿势|动作).{0,24}(?:太.{1,10}(?:了)?|更|高挑|修长|苗条|丰满|健美|大胆|自然|一点|一些)/i.test(text)

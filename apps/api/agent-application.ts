@@ -1131,8 +1131,12 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     const priorUserInstruction = previousUserMessages.findLast((message) => message.role === 'user')?.content || '';
     const contextualImageConfirmation = needsContextualSemanticPlanner && Boolean(priorUserInstruction)
       && imageTurnEvidence(priorUserInstruction, false).visualTopic && !isPromptOnlyRequest(priorUserInstruction);
-    const confirmedVisualContinuation = Boolean((previousImagePlan || continuesImageRequest)
+    const explicitBatchContinuation = Boolean(batchPlanContent) && isImageDeliverable(plannedDeliverable)
+      && requestModeAllowsExecution && isBareImageExecution(latestInstruction);
+    const confirmedVisualContinuation = explicitBatchContinuation || Boolean((previousImagePlan || continuesImageRequest)
       && (isBareImageExecution(latestInstruction) || isImageAspectRatioCorrection(latestInstruction)));
+    const directCanvasImageAction = canvasImageCorrectionRequest
+      || (canvasImageCompositionIntent && !imageEvidence.mentionsPrompt);
     const imageIntentReview = !body.task && !isCanvasNodeExecution && !videoDownloadCandidate
       && !requestRoute.tools.useMcp && !requestRoute.tools.useSkills && requestRoute.artifactKind === 'none'
       && !requestRoute.tools.useNativeArtifact && !directHtmlFileGenerationRequested
@@ -1148,10 +1152,18 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         && !requestRoute.tools.useSkills
         && (requestRoute.policy.lane === 'action' && requestRoute.needsTools || needsContextualSemanticPlanner)));
     let semanticDecision: ReturnType<typeof parseSemanticIntent> = null;
+    // The configured intent model is a single per-turn decision boundary. If
+    // this turn already spent its bounded semantic review (including a timeout
+    // or unavailable result), do not ask the same model again from the later
+    // external-route branch. A second call cannot improve an unknown answer;
+    // it only adds latency and can turn a fail-closed turn into duplicate
+    // provider work.
+    let semanticIntentAttempted = false;
     const shouldReviewLegacyIntent = shouldUseSemanticPlanner && (!isCanvasSource || canvasDockIntentReview)
       && (videoDownloadCandidate || requestedDeliverable === 'OTHER' || requestedDeliverable === 'CLARIFY' || canvasDockIntentReview)
       && (needsSemanticIntent(latestInstruction, intentDecision) || routeNeedsSemanticReview(requestRoute) || videoDownloadCandidate || canvasDockIntentReview);
     if ((imageIntentReview || shouldReviewLegacyIntent) && !body.task && !isModelIdentityQuestion(latestInstruction)) {
+      semanticIntentAttempted = true;
       reportProgress({ stage: 'thinking', message: '正在结合当前对话理解指令…' });
       try {
         const semanticPayload: Parameters<typeof chatCompletion>[2] = {
@@ -1211,15 +1223,10 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         } finally {
           intentClassifierMs = Date.now() - classifierStartedAt;
         }
-        const canFallbackCanvasGeneration = canvasDockIntentReview
-          && canvasTargetOperation === 'generate'
-          && latestReferenceImageCount > 0;
-        // Keep the legacy confirmation path when the decision model is down.
-        // For disputed prompt/image commands, a second model cannot grant consent.
-        if (!decision && !imageEvidence.mentionsPrompt && (contextualImageConfirmation
-          || (!imageIntentReview && (!canvasDockIntentReview || canFallbackCanvasGeneration))
-          || (canFallbackCanvasGeneration && !canvasImageExecutionIntent))) {
-          const planned = await withAgentOperationDeadline(requestController.signal, 2_000, 'fallback intent classification',
+        const fallbackBudget = imageIntentReview ? 2_000 - (Date.now() - classifierStartedAt) : 2_000;
+        if (!decision && fallbackBudget > 0 && !imageEvidence.mentionsPrompt
+          && (contextualImageConfirmation || (!imageIntentReview && !canvasDockIntentReview))) {
+          const planned = await withAgentOperationDeadline(requestController.signal, fallbackBudget, 'fallback intent classification',
             (signal) => trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, semanticPayload, signal));
           decision = parseSemanticIntent(planned?.choices?.[0]?.message?.content);
         }
@@ -1282,7 +1289,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       ? resolveImageTurnIntent({
           local: imageLocalIntent,
           semantic: semanticDecision,
-          directImage: confirmedVisualContinuation || canvasImageExecutionIntent ? {
+          directImage: confirmedVisualContinuation || directCanvasImageAction ? {
             deliverable: isImageDeliverable(plannedDeliverable) ? plannedDeliverable : 'IMAGE',
             mode: confirmedVisualContinuation ? 'follow_up' : 'execute',
             confidence: 'high',
@@ -1293,6 +1300,8 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
           mentionsPrompt: imageEvidence.mentionsPrompt,
           outputBlocked: imageEvidence.blocked || imageLocalIntent.signals.includes('禁止生图'),
           contextConfirmation: contextualImageConfirmation,
+          conversational: imageLocalIntent.mode === 'ask' || imageLocalIntent.mode === 'discuss'
+            || imageLocalIntent.signals.includes('问答/分析'),
         })
       : null;
     if (imageTurnDecision) {
@@ -1514,7 +1523,14 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         ? streamResult(null, { fallback: clarification, images: [], files: [], generations: [], model: agentRuntime.model.displayName })
         : applicationJson({ ok: true, message: clarification, images: [], files: [], deliverable: requestedDeliverable });
     }
-    const routeDecisionCandidate = !imageTurnDecision && requestRoute.route === 'chat' && !requestRoute.tools.useMcp && requestRoute.policy.discoverMcp && intentDecision.mode === 'execute' && !videoDownloadCandidate && needsMcpCapabilityDiscovery(intentDecision.mode, latestInstruction, isCanvasNodeExecution || Boolean(body.task) || imageGenerationRequest || identityQuestion || isTextPolishTask || isPromptOptimizationTask || isReversePromptTask || isOneTakeVideoPromptTask || isCinematicDirectorTask || isSmartVariantPlanningTask);
+    const routeDecisionCandidate = !semanticIntentAttempted
+      && !imageTurnDecision
+      && requestRoute.route === 'chat'
+      && !requestRoute.tools.useMcp
+      && requestRoute.policy.discoverMcp
+      && intentDecision.mode === 'execute'
+      && !videoDownloadCandidate
+      && needsMcpCapabilityDiscovery(intentDecision.mode, latestInstruction, isCanvasNodeExecution || Boolean(body.task) || imageGenerationRequest || identityQuestion || isTextPolishTask || isPromptOptimizationTask || isReversePromptTask || isOneTakeVideoPromptTask || isCinematicDirectorTask || isSmartVariantPlanningTask);
     let externalRouteDecision: AgentExternalRoute | undefined;
     if (routeDecisionCandidate) {
       const classifierStartedAt = Date.now();
