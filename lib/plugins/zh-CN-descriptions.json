@@ -1,0 +1,1506 @@
+{
+  "claude-official:42crunch-api-security-testing": {
+    "sourceHash": "f9edd94bc5ac43f7501d8f6fc6f97b0b7fe3c4ad99422899df9ade7a27b6c7e3",
+    "text": "在 Claude Code 中接入 42Crunch API 安全能力，自动审查 OpenAPI 规范、识别符合 OWASP API 风险的漏洞（含 BOLA/BFLA），并辅助修复；通过“审计—扫描—修复—验证”流程持续把关，满足企业上线前的安全要求。"
+  },
+  "claude-official:auth0": {
+    "sourceHash": "abc3f601c4ce83da87bc7061911355abd1ac6daeeb2981a0e49f0a2c8cd33e54",
+    "text": "为应用添加登录、单点登录（SSO）、多因素认证（MFA）和访问控制，并提供适配具体开发框架的实施指引。"
+  },
+  "claude-official:claude-security": {
+    "sourceHash": "279e1270d8d6ce1219d255b13b14ec3185a723fe13820c4bd27021c9e8dcada8",
+    "text": "用多个智能体梳理代码、排查可利用漏洞并复核发现结果；可分析补丁、辅助应用修复、分流其他扫描器结果、构建威胁模型、通过 GitHub Action 审查拉取请求，并查看托管的 Claude Security 检测结果。"
+  },
+  "codex-official:codex-security": {
+    "sourceHash": "39ccbeab24336350db4b12799c3d194942f06d2e62b6b803d8f8e383f2a65625",
+    "text": "提供可复用的 Codex Security 工作流，用于扫描、分析、验证和调查代码、差异及相关文件。"
+  },
+  "claude-official:crowdsec": {
+    "sourceHash": "2f24cdb51d543890f3d99da25d5ee3350fab513d22e9e7e83f7a809854439723",
+    "text": "协助在裸机、Docker 和 Kubernetes 环境安装、配置、运行及排查 CrowdSec，包括 cscli、LAPI/CAPI、Hub、bouncer 和 WAF/AppSec。"
+  },
+  "claude-official:crowdstrike-falcon-foundry": {
+    "sourceHash": "cb1bbdfd3537394fdd463d3306265bc7c3414d673d3e6207f2a15445a3bb4e12",
+    "text": "用于在 CrowdStrike Falcon 平台上开发网络安全应用，涵盖界面、集合、函数、工作流、API 集成、安全实践及故障排查。"
+  },
+  "claude-official:crowdstrike-falcon-fusion": {
+    "sourceHash": "26d7c1f98061d72f83d22ebf04ea32a18d770d3e47a9626cca5811061d7c477a",
+    "text": "用于编写、部署和执行 Falcon Fusion 工作流，支持发现实时操作、编写并校验 YAML、导入与发布工作流、监控执行，以及查询 Falcon Next-Gen SIEM 文件。"
+  },
+  "claude-official:duende-skills": {
+    "sourceHash": "b2a27fc35e5d022c41a6050b4801826486fd71a5667e2e5fc3e3b00f6c530b9d",
+    "text": "提供 Duende 开发技能与智能体，涵盖 OAuth/OIDC、IdentityServer、令牌管理、ASP.NET Core 认证与授权、BFF 模式及安全身份架构。"
+  },
+  "claude-official:jfrog": {
+    "sourceHash": "73767df7d759c5fa0af5ad433b9788e673e75829f66b4fd7bc26830eb5780a6c",
+    "text": "在 Claude Code 中使用 JFrog Platform：管理 Artifactory 仓库与制品、安全问题和风险、Catalog 组件安全与下载、软件开发生命周期工作流及平台管理。"
+  },
+  "claude-official:security-guidance": {
+    "sourceHash": "74cf4d13f8bd8f73d00742ff42eec0ae2d1c878c517b812011fd250f6aa6178b",
+    "text": "审查 Claude 生成的代码：编辑时按模式提示风险，停止时用大模型复核差异，并以智能体审查提交；可发现注入、XSS、SSRF、硬编码密钥等 25 类以上漏洞。"
+  },
+  "claude-official:semgrep": {
+    "sourceHash": "3d16fa117196e4cdd8406b1e930d27a90c5fb05a98ed30c511d93e1c217e60c7",
+    "text": "使用 Semgrep 实时发现安全漏洞，并在编写代码时引导采用安全做法。"
+  },
+  "claude-official:sonarqube": {
+    "sourceHash": "2ed752e3489390bfd947cc850bf5a1f56459c17a9d0b53bcbcb0a0f6e92dcd4a",
+    "text": "将 SonarQube 代码质量与安全检查接入智能体开发流程，涵盖 7,000 多条规则、密钥扫描、智能分析及 40 多种语言的质量门禁；文件编辑后可自动分析，提交前扫描敏感信息，并按需查询覆盖率、重复代码和依赖风险。包含 SonarQube CLI、MCP 服务、技能、钩子和斜杠命令。"
+  },
+  "claude-official:sonatype-guide": {
+    "sourceHash": "5c65df2a7710c803e3554698806740168bdc2feb5f3c309ee99b4af320b7bb2f",
+    "text": "通过 Sonatype Guide MCP 服务获取软件供应链与依赖安全情报：分析依赖漏洞、获取安全版本建议并检查组件质量指标。"
+  },
+  "claude-official:stackhawk-api": {
+    "sourceHash": "ad6522964e812a1b4a1309d252de674643a027f09d42f4d3cf7622405258d594",
+    "text": "查询 StackHawk 平台 API，用于安全态势报告、发现项分析和应用管理，并指导智能体完成认证、数据读取与结果展示。"
+  },
+  "claude-official:stackhawk-hawkscan": {
+    "sourceHash": "5772d194a1f9b2bbaf6aa5c95213a7aad5783ed7855dcc2a654ab1b8d2f3ca03",
+    "text": "在 Claude Code 中配置、运行并解读 HawkScan DAST 扫描；可生成 stackhawk.yml 配置，通过 CLI 或 Docker 启动扫描，并将安全发现整理为优先级明确的修复任务。"
+  },
+  "claude-official:vanta": {
+    "sourceHash": "b3270ca87ed7e08249f6f27c68fd419d81d3ad3567472d79b12646e300b48741",
+    "text": "通过 Vanta MCP 服务将 Claude Code 接入 Vanta 安全与合规平台，结合针对具体测试的修复建议和本地仓库上下文，更快处理合规问题。"
+  },
+  "claude-official:workos": {
+    "sourceHash": "833b6454a8fcd6ca9d01536020b668a476ae0671acc5f23c5c697068ca6aa7c7",
+    "text": "提供 WorkOS 集成技能，覆盖 AuthKit、SSO、目录同步、RBAC、Vault、审计日志、迁移及 API 参考。"
+  },
+  "claude-official:zscaler": {
+    "sourceHash": "5695de7a53b88f0d8b4da4791c1f7d2004739a073e7bb94ac83fe831f1a895ff",
+    "text": "管理 Zscaler 云安全平台及 ZPA、ZIA、ZDX、ZCC、EASM 等组件；支持创建和管理策略、排查连接故障、审计安全配置，并调查 Zscaler 生态中的事件。"
+  },
+  "claude-official:activecampaign": {
+    "sourceHash": "8d7e17b258dbbfaeb2f00bd83aa4a59ab37feb451956a2659f484e936b97d399",
+    "text": "借助 ActiveCampaign 处理营销自动化、CRM 和邮件营销，管理联系人、营销活动、自动化流程与交易，并获取 AI 营销分析。"
+  },
+  "claude-official:airtable": {
+    "sourceHash": "22ae76fd937788df33a394425e38c4cadcdbbc6bd9ee63a3a854aab8e3739dce",
+    "text": "将 Airtable 用作智能体的数据库与运营工作台：通过表格、看板、日历、图库和时间线共享协作，并与 Jira、Salesforce、Zendesk、Google Drive、Databricks 等同步。可创建数据表与结构、管理记录、共享协作界面；附带官方 Airtable MCP 服务。"
+  },
+  "codex-official:airtable": {
+    "sourceHash": "57a47ba9be2d342644592e7ed6c040fb33b0e9afe0f5b2426c1fd707acfc6de2",
+    "text": "在 ChatGPT 对话中查询、创建、更新和分析 Airtable 记录，并将其中的数据用于当前工作，例如制作落地页；无需离开对话即可快速更新内容。该应用适合在工作时快速查阅结构化内部数据。"
+  },
+  "claude-official:airwallex-agentos": {
+    "sourceHash": "cae6c45419ca0de201df692771c59f9d85745f2254fd00c5320a2ce9fa5b4cd8",
+    "text": "将 Airwallex 全球金融服务接入 Claude，可用自然语言处理账户操作，例如根据采购订单开票、从发票登记供应商，以及查看多币种现金余额。AgentOS 提供预置金融技能、MCP 服务及连接 Airwallex 能力的公开 CLI。"
+  },
+  "claude-official:amazon-selling-partner": {
+    "sourceHash": "e5b37f01ae0985e0da1a8665f0d393791324fd7674a4ff03809345ad9b996db1",
+    "text": "将 Amazon Seller Central 接入 Claude，查询销售、库存和商品表现并获取基于账户数据的建议；执行商品、库存或 FBA 操作前可先审核确认。附带 Amazon Selling Partner MCP 服务，首次使用需通过 Seller Central OAuth 授权；目前处于测试阶段。"
+  },
+  "claude-official:apollo": {
+    "sourceHash": "1c9c3ba6e2e526e9dd0b7d1dd9092fc677baa2c2106dd129bba21f0f44ab601f",
+    "text": "使用 Apollo.io 开发潜在客户、补全线索、加载外联序列并查询销售分析；可一键接入 Claude Code 与 Cowork 的 MCP 服务。"
+  },
+  "claude-official:asana": {
+    "sourceHash": "44ddff25c0abf473a3cab1f194bbda25036452d527f2f8bdc9fb30278c3a5dce",
+    "text": "将 Claude Code 接入 Asana V2 MCP 服务，以创建和管理任务、搜索项目、更新负责人并跟踪进度；首次使用需配置 Asana OAuth 应用，安装后运行 /asana-setup。"
+  },
+  "claude-official:atlassian": {
+    "sourceHash": "5503c62da47fbda7cdee25f0ae270bca6f6530e8dc01a3c767d13d0c5a826744",
+    "text": "接入 Atlassian 产品（包括 Jira 和 Confluence），搜索或创建事项、查阅文档、管理冲刺并融入开发工作流。"
+  },
+  "codex-official:atlassian-rovo": {
+    "sourceHash": "61f22486782963c575545a651e189ce6d1699fcfab9253ddf88423210c4c57ef",
+    "text": "快速管理 Jira 与 Confluence。"
+  },
+  "claude-official:atlassian-twg-cli": {
+    "sourceHash": "8a80da2eeab926f3bfc6bbd06dafc6bba08f5de43b3393964c0c005515b8c7f6",
+    "text": "Teamwork Graph CLI 为智能体提供 Atlassian 工作上下文入口，可访问 Jira 事项、Confluence 页面、Bitbucket 拉取请求及已连接的第三方数据。适用于终端或桌面版 Claude Code，并由 Atlassian 上下文图谱驱动；安装后运行 /twg-setup 完成连接。若在浏览器中使用 Claude Code，请改装 Atlassian Rovo MCP 插件。"
+  },
+  "claude-official:blackrock-advisor-center-plugin": {
+    "sourceHash": "d11516be6bdda6b6bd69acbb3e37d5df4785729e33ae331e7c4e747faa686095",
+    "text": "为财务顾问提供 BlackRock Advisor Center 技能，涵盖投资组合审查、机会与基金健康检查、基准选择、组合构建、财富预测，以及跳转至 Advisor Center 网页工作流。需要 Advisor Center 连接器和账户。"
+  },
+  "claude-official:box": {
+    "sourceHash": "8f63f1ec0d730baa882648d903910a7bfdb21c5933bd771ccbb3773027414cc4",
+    "text": "在 Claude Code 中直接使用 Box：搜索文件、整理文件夹、团队协作，并使用 Box AI 回答问题、总结文档和提取数据。"
+  },
+  "claude-official:carbone-skill": {
+    "sourceHash": "5dd93b87c0df58b8a4345bbb80bdaa815670320dce361331067581ee23d5465e",
+    "text": "Carbone 官方技能，提供完整模板语言参考，涵盖标签、循环、条件、格式化器、聚合器，以及 DOCX、XLSX、PPTX、ODT、HTML、Markdown 和 PDF 等输出格式。"
+  },
+  "claude-official:carta-cap-table": {
+    "sourceHash": "976a24038fdca27078b4cf883e6339e45e5f3ea61b115422c28d0b8f9b1d5912",
+    "text": "通过 Carta Cap Table 插件中的技能与钩子查询股权资本表、授予、SAFE、409A 估值、瀑布分析等信息。"
+  },
+  "claude-official:carta-crm": {
+    "sourceHash": "f9f472948bbaf023b068d309274d443c5d924e81e573765629b28abd124dd8b7",
+    "text": "通过对话使用 Carta CRM MCP 服务，搜索、新增、更新和补全投资者、公司、联系人、交易、备注及募资记录。"
+  },
+  "claude-official:carta-investors": {
+    "sourceHash": "d7413715bc6cd522b169b484950a50526b35420602b3db860616cc206e7307ae",
+    "text": "通过 Carta MCP 服务中的技能查询投资者数据和业绩基准，生成监管报告与股东大会材料，并支持品牌信息提取等工作。"
+  },
+  "claude-official:champion-kit": {
+    "sourceHash": "6333897d82948dce98607364723bdef8f40a5df2160d0e69ad88d797793ac314",
+    "text": "帮助 Claude Code 社区推广者组织黑客松和答疑时间、发现值得分享的实践、推动团队采用 AI，并撰写可分享的 AI 成熟度报告。"
+  },
+  "claude-official:chronograph-gp": {
+    "sourceHash": "2a3f5c44f75be8fb57d6908e40ce68456af16e6d488980ef478dd0b1b8b31b46",
+    "text": "为私募资本 GP 团队提供投资组合监控、估值和分析，包括被投企业概览、基金季度复盘材料、估值变动简报、TVPI 归因及预算对比；需要 Chronograph 账户和连接器。"
+  },
+  "claude-official:chronograph-lp": {
+    "sourceHash": "adbdf34a0d1eb61d70a0bd1fa830027dfa8e6e8fce57dad639fd9cb972225073",
+    "text": "为私募资本 LP 团队提供投资组合监控和分析，包括现金流预测、承诺投资节奏、穿透式敞口扫描及 GP 会谈准备；需要 Chronograph 连接器。"
+  },
+  "claude-official:circleback": {
+    "sourceHash": "778780c5ec2f2af59bc4ac4147615b3a4e7a1af2393b57b5f369fe3a2af48059",
+    "text": "接入 Circleback 对话上下文，可搜索和访问会议、邮件、日历事件等信息。"
+  },
+  "claude-official:claude-code-setup": {
+    "sourceHash": "48df31e1c37282b561ebdd79b1b3edcfc2d0884f3d5d20f648f984bf2d9a95aa",
+    "text": "分析代码库并推荐适合项目的 Claude Code 自动化配置，例如钩子、技能、MCP 服务和子智能体。"
+  },
+  "claude-official:claude-md-management": {
+    "sourceHash": "6d980410df6e158d21cf393821b344979cde216b2fe47a3ed2fd525cbefe3731",
+    "text": "用于维护和改进 CLAUDE.md 文件：检查内容质量、记录会话经验，并保持项目记忆更新。"
+  },
+  "claude-official:clay": {
+    "sourceHash": "6e152de4b1669dfa11e5aecc72a61cbb2161535829f076521d9d8bea610cfe7b",
+    "text": "在 Claude Code 中使用 Clay：设置并登录 clay CLI、查询和分析数据表、搜索 GTM 商业拓展数据库中的人员与公司、管理受众、信号、例程和工作流，并起草与审阅 Sequencer 营销活动。包含用于自动批准该插件自身 clay CLI 调用的钩子及 Clay 技能；需要 Clay 账户。"
+  },
+  "codex-official:clickup": {
+    "sourceHash": "9c015ee45f2f7df71a0744bdb4dcc7f53666c0b43d724d1b5126907eaecee03b",
+    "text": "将 Codex 变成 ClickUp 工作中枢：用自然语言深度搜索工作区内容，并在对话中查找、创建、更新和管理工作事项，无需切换上下文。"
+  },
+  "claude-official:code-review": {
+    "sourceHash": "3f1afaa6b35e7ed8e6e9b7388a8935c34beae3fb36396e546280acfd9bebb062",
+    "text": "使用多个专职智能体自动审查拉取请求，并按置信度给发现项评分，以减少误报。"
+  },
+  "claude-official:code-simplifier": {
+    "sourceHash": "d11179ac3ac073fb7ae02a91e49be5babc3e983a6765d93a5bfcaf19ee8c845e",
+    "text": "智能体会在保持功能不变的前提下，简化并优化近期修改的代码，使其更清晰、一致且易维护。"
+  },
+  "claude-official:coderabbit": {
+    "sourceHash": "70d8a2217b81c723711f2cbb41d4a790388e6976af3160f145e7ffbd9aff9bbb",
+    "text": "将 CodeRabbit 作为代码审查伙伴：通过专门的 AI 架构和 40 多种静态分析器提供独立复核，发现缺陷、安全漏洞、逻辑错误和边界问题。结合 AST 与代码图谱分析上下文，自动遵循 CLAUDE.md 和项目规范，并提供可直接应用的修复建议；适合提交前、复杂或安全敏感改动后的复查。可免费使用。"
+  },
+  "claude-official:commit-commands": {
+    "sourceHash": "d421900081b24c6e2410013adf758ae5ff1fd57268265eea635cfa60698cdd10",
+    "text": "提供 Git 提交工作流命令，用于提交、推送和创建拉取请求。"
+  },
+  "claude-official:cwc-makers": {
+    "sourceHash": "4471854a13e7476148974c0ff10a11281dd3e2c2fd10cc40697840668c66e875",
+    "text": "使用一次 /maker-setup 命令初始化 Code-with-Claude Makers Cardputer：克隆 build-with-claude 仓库、刷入 UIFlow 固件并安装 Claude Buddy 应用包。"
+  },
+  "claude-official:desktop-commander": {
+    "sourceHash": "aeb6276e7f918ccdf6764ecf3254de811dcba1e0775d921792430c5db9868376",
+    "text": "提供 MCP 服务，用于执行终端命令、管理进程和处理文件，支持文本、代码、PDF、DOCX、Excel、图像及结构化数据。"
+  },
+  "claude-official:discord": {
+    "sourceHash": "72fc85bd05feac77ae0eca1db5253382cfd81df6719578683b71f2c15acea9c2",
+    "text": "提供带访问控制的 Discord 消息桥接；可通过 /discord:access 管理配对、允许列表和策略。"
+  },
+  "claude-official:dropbox": {
+    "sourceHash": "7d83623b89471326d075d7d9f9be7e0e72ab00dd9770df1f75d27bd2bf9b4ec8",
+    "text": "将 Claude 直接连接到 Dropbox 文件：可搜索、整理、保存内容并创建共享链接，无需切换工具。遵循用户现有的 Dropbox 权限，Claude 只会访问你已经获准使用的文件。"
+  },
+  "codex-official:dropbox": {
+    "sourceHash": "970cdd9f4649216a71f71b5c80300df6b05eeb3fbd3e7c93a3bf9f74e36e2232",
+    "text": "将 ChatGPT 直接连接到 Dropbox 文件，可访问文件、保存 ChatGPT 生成的内容并创建共享链接，无需切换工具。遵循现有 Dropbox 权限，ChatGPT 只会访问你已获准使用的文件。"
+  },
+  "claude-official:exa": {
+    "sourceHash": "79e56dbd9bdd10e35dc2b989e09ae28be08978ab6fab7b32d39ab9e972ca28cc",
+    "text": "使用 Exa AI 进行网页搜索、深度研究和内容提取；提供 MCP 工具与研究技能，支持全面搜索、人物与企业调查、学术论文检索等。"
+  },
+  "claude-official:gc-ai": {
+    "sourceHash": "b93ace6c21a484812baa76cbe11f792657a97f457df603d1665cfa708f939dcc",
+    "text": "在 Claude 中使用 GC AI 法律知识库：上传文件、运行审查流程，并根据你自己的文件内容提问。"
+  },
+  "claude-official:github": {
+    "sourceHash": "44176fe8e48adb3f8951cd035f16243ef59629b15bc46e763e0290c0540a19ee",
+    "text": "GitHub 官方 MCP 服务，可直接在 Claude Code 中管理仓库：创建问题、管理拉取请求、审查代码、搜索仓库并调用 GitHub API。"
+  },
+  "claude-official:gitlab": {
+    "sourceHash": "ee1458e3a9421ae58aa8242ecaec706d16e0d01eed866c7c5f067929c7f86ab7",
+    "text": "接入 GitLab DevOps 平台，管理仓库、合并请求、CI/CD 流水线、问题和 Wiki，覆盖完整 DevOps 生命周期。"
+  },
+  "codex-official:google-drive": {
+    "sourceHash": "3ce9e3a0dc336e795f1771bf20c401d44a32f497d415e388d6c39f0e239972d4",
+    "text": "通过统一的 Google Drive 文件插件搜索和整理文件、管理共享，并处理 Google Docs、Sheets 和 Slides 工作流。"
+  },
+  "claude-official:govtribe": {
+    "sourceHash": "adcc8345557eddfe472c3da1b3b78a34a4a66d6d654b37bf251e01a1cc4bebd2",
+    "text": "在 Claude 中开展政府合同机会研究与项目跟进，包括机会和销售管线简报、是否投标及竞争对手分析、目标报价和方案准备；由 GovTribe 连接器提供数据。"
+  },
+  "codex-official:granola": {
+    "sourceHash": "2a83ea98cbc4d11e127eed1f8cbd0f2217a6c82013510b6ce996b5247b439936",
+    "text": "通过 Granola MCP 将会议记录接入 Codex，让助手在工作时参考过往讨论。可从会议中提取客户反馈、利益相关方意见和决策以撰写方案；结合研究资料制作演示或报告；补充项目背景与技术决策；并融合会议、文档和数据开展综合分析。"
+  },
+  "claude-official:hookify": {
+    "sourceHash": "b03e13065650f7ca9592de1a8f1c6867030ab1967953a64ec5b648378ecc53f1",
+    "text": "根据对话模式或明确指令，轻松创建用于阻止不希望行为的自定义钩子，并通过简单的 Markdown 文件定义规则。"
+  },
+  "claude-official:hubspot-sales": {
+    "sourceHash": "f100e5d10810e73c14d15261c759fe20793c2ec1dcd260853ad5549adfd59f97",
+    "text": "在 Claude 中直接运行 HubSpot 销售工作流：导入联系人与交易、获取每日重点简报、结合 CRM 信息准备通话、依据交易历史起草跟进消息、记录通话并更新数据，还可检查销售管线中的停滞交易。所有变更会写回 HubSpot。"
+  },
+  "claude-official:hunter": {
+    "sourceHash": "ff9b46af9b5fa012e2e700bc9d1d885cd816d8b46956c2776d0a73ab207b27e5",
+    "text": "直接在 Claude 中查找并验证商务邮箱、按域名搜索联系人，以及补全公司信息。"
+  },
+  "claude-official:imessage": {
+    "sourceHash": "7ca32e2bab12de17df4bba5d843ed6103294a525f421120a5587ec8eb0023c2a",
+    "text": "提供带访问控制的 iMessage 消息桥接；直接读取 chat.db，并通过 AppleScript 发送消息。可用 /imessage:access 管理配对、允许列表和策略。"
+  },
+  "claude-official:intercom": {
+    "sourceHash": "bd2e2aaaf925bc012074aaced03dc2e37106b7a7d9422d0f6becbd169dca77af",
+    "text": "将 Claude Code 接入 Intercom，可搜索对话、分析客服趋势、查找联系人和公司并安装 Intercom Messenger；连接工作区后可实时获取客户数据洞察。"
+  },
+  "claude-official:intuit-quickbooks": {
+    "sourceHash": "bc9a5a52d47ef18d05df5d65d97a5c7e0e08cbe943fb33196a1c947cfa75121e",
+    "text": "提供 QuickBooks 经营分析与操作：损益、现金流、资产负债和应收账款简报、行业基准、薪酬成本分析、逾期发票提醒、根据邮件起草估价单或发票、薪资入职及经确认后的基本工资调整，并提供 QuickBooks Capital 借贷指引。需要 Intuit QuickBooks 连接器。"
+  },
+  "claude-official:leadfeeder": {
+    "sourceHash": "de484139f88a546fd91dafdd05024bc6703fef55018a343a65e9346fe076b390",
+    "text": "通过 Leadfeeder 将网站访客信号转化为销售线索：生成每日访客简报、研究访客企业、发现买家与联系人、起草个性化外联内容，并将公司加入 Leadfeeder 列表。需要 Leadfeeder 账户和连接器。"
+  },
+  "claude-official:legalzoom": {
+    "sourceHash": "f4b96bb92959556756a182391f6cdb778dd2a2ac8e1ddc07185a6299802a1e3e",
+    "text": "提供商业与个人事务的法律指引和工具。AI 文档审查可识别关键风险与重要条款、提示何时应联系律师，并在需要专业协助时转接 LegalZoom 律师网络。"
+  },
+  "claude-official:linear": {
+    "sourceHash": "67231301a2ee7f4696626a16a8c573f547a2c20c0988d77344e5560ee602934e",
+    "text": "接入 Linear 事项跟踪：创建事项、管理项目、更新状态、搜索工作区，并优化软件开发工作流。"
+  },
+  "codex-official:linear": {
+    "sourceHash": "5a6d2f920d266cdf62c59dd0820d278857fe972bf3afbffb5341a0cf89588e15",
+    "text": "在 Codex 中管理 Linear 事项、项目和团队工作流。"
+  },
+  "claude-official:linq-alpha": {
+    "sourceHash": "cd55c3885184d0714b7dd7490e95597b6261257e20b3c21b10b883de1e57e099",
+    "text": "在 Claude 中开展 LinqAlpha 金融研究：引导配置连接器，按需选择基本面、预测、电话会文字稿、申报文件和市场数据等来源；还可自愿设置默认数据源，并随时移除。需要 LinqAlpha 账户。"
+  },
+  "claude-official:lusha": {
+    "sourceHash": "f99fa2b9e3969f29e760fcae9b53a0daa7bb5309482f2e7083ff5321d496b4c4",
+    "text": "使用 Lusha B2B 商业情报平台挖掘潜在客户、补全资料并创建适合电话联系的线索名单，包含已验证电话号码、公司信号和相似客群定位。"
+  },
+  "claude-official:monday-crm": {
+    "sourceHash": "fcd0ad7f604588a3c16b1053aea299edc3bfef9ae2db20ffbd70db39bc2cec75",
+    "text": "用自然语言运行 monday CRM：从零搭建销售管线、获取排序后的每日交易简报、生成预测看板、检查看板状态、批量清理数据，并将会议纪要转为交易更新。技能执行的内容会作为真实更新、文档或看板写回 monday；基于官方 monday MCP 连接器。"
+  },
+  "codex-official:monday-com": {
+    "sourceHash": "9bd9c208ca2ffba73d420a0616fd8d7c4dc849764a56a673b24ca6f072799be0",
+    "text": "将 monday.com 核心能力接入智能体与 AI 助手，可搜索看板、创建或更新事项与列、分配负责人、设置时间线并发布更新。支持团队项目管理和 CRM 场景，例如规划活动、跟踪里程碑与依赖、管理审批和请求、同步项目状态，以及管理线索、联系人和交易。"
+  },
+  "claude-official:netsuite-ai-companion": {
+    "sourceHash": "368ee7779904b547639759a58d29ff249f658182338e8fbdd3261baf1aafed73",
+    "text": "为使用 NetSuite AI Connector 的 AI 助手提供指导，涵盖工具调用顺序、输出格式、NetSuite 业务知识、多子公司与多币种处理，以及 SuiteQL 安全防护。需要 NetSuite AI Connector Service。"
+  },
+  "claude-official:netsuite-finance-analyst": {
+    "sourceHash": "563c4e16a64ebebea427007d2b8cdea619b4462067ed57c7ed84a36a4f2fd322",
+    "text": "基于实时 NetSuite 数据开展管理层级的财务分析，包括财务报告、期末结账、差异、账龄与对账审查、现金报告，以及包含后续行动的董事会材料。需要 NetSuite AI Connector Service。"
+  },
+  "claude-official:notion": {
+    "sourceHash": "0bd0186042090269b06f20f34cd0a7fe404b636e10afb28bc841a7e3690af927",
+    "text": "将 Claude Code 接入 Notion 工作区，搜索页面、创建和更新文档、管理数据库并访问团队知识库。"
+  },
+  "codex-official:notion": {
+    "sourceHash": "a2c593406d08d824f70a6aff9d204f7f64447bc5f53ab3097b31ef2f3da48bbb",
+    "text": "使用 Notion 工作流将规格转为实施计划、把研究整理为结构化文档、结合工作区背景准备会议材料，并将决定或对话沉淀为可持续查阅的知识页面。"
+  },
+  "codex-official:outlook-calendar": {
+    "sourceHash": "b140538b5ffd81e02170c1f0a273f8ba92bd56b87399551c1971d827112de36d",
+    "text": "通过已连接的 Microsoft Outlook 应用总结日程、比较空闲时间、准备会议、解释 Outlook 状态含义，并安排、改期或取消日历事件。"
+  },
+  "claude-official:pendo-analytics": {
+    "sourceHash": "e049043ddf815b455f44665a4db8d070895c1cc84ebc1fa3b2700c5bc1ffc6f3",
+    "text": "将 Pendo 产品分析接入 Claude Code，基于真实使用数据查看账户健康度、功能采用情况、会话回放并进行分流、分析反馈及制定数据驱动的计划。需要 Pendo 连接器和订阅。"
+  },
+  "claude-official:pendo-guides": {
+    "sourceHash": "6eb27bb68876bcbfa56976a1e294111ac19c40d7eccfeaefbf3700211c84aac6",
+    "text": "通过简短需求沟通，使用 Pendo 指南组件生成可用于生产环境的站内引导，包括操作教程、公告、提醒、投票和促销内容，输出 HTML/CSS/JS。"
+  },
+  "claude-official:pendo-orchestrate": {
+    "sourceHash": "58e7e6e078a4ec986ba07a380c965acd3adcb1002b9a698feace6debb83f5ec4",
+    "text": "通过 Pendo 连接器创建、配置和编辑 Pendo Orchestrate 邮件旅程草稿，支持多封邮件和条件分支；旅程保持草稿状态，需在 Orchestrate 界面中手动启用。"
+  },
+  "claude-official:pigment": {
+    "sourceHash": "c6e390b858a1d20fd360effeeab591ea6e7b4ecfe649a7475d0426389629061e",
+    "text": "通过自然语言分析业务数据，并在 Pigment 中构建自定义模型、指标和看板。"
+  },
+  "claude-official:pr-review-toolkit": {
+    "sourceHash": "28bddaf76f232f3ef3bc2ae05971136ebebbc4ff124956b8140aec0c29e298f5",
+    "text": "提供全面的拉取请求审查智能体，专注于评论、测试、错误处理、类型设计、代码质量和代码简化。"
+  },
+  "claude-official:project-artifact": {
+    "sourceHash": "7be68aac7b66e8194b582c74d595d1500d428cb95e397cf2743466a299f88792",
+    "text": "生成并发布可持续更新的项目状态页，展示概览、成功标准、工作流顺序和下一步。页面由项目配置驱动，每次刷新会重新采集实时状态、更新同一链接，并只报告变化。"
+  },
+  "claude-official:receipts": {
+    "sourceHash": "d6a0df5cc541644c60111b9d465dcfe39fd85491750d82d44da0677da129c1b0",
+    "text": "生成个人 Claude Code 使用影响报告，帮助向主管说明成果或用于自我回顾，展示交付内容、所属项目和各项目的使用占比。只读本机 ~/.claude/projects 会话记录及 Git；仅发送统计数量和项目名称用于编写报告，报告保存在本机。"
+  },
+  "claude-official:save-to-spotify": {
+    "sourceHash": "34e6fc73f5807589d705549c7b9208ded1138dc9e2b42be4d0abba5590e5b274",
+    "text": "通过 TTS 配音、丰富时间线和封面图制作完整音频节目，并使用 save-to-spotify CLI 保存到 Spotify。"
+  },
+  "claude-official:session-report": {
+    "sourceHash": "b9b674f9db52cdb878214c45e5fadc9548d97ce381f336b7adc7fb4789bed3ed",
+    "text": "根据本机 ~/.claude/projects 会话记录，生成可交互的 Claude Code 使用情况 HTML 报告，统计令牌、缓存效率、子智能体、技能和成本最高的提示词。"
+  },
+  "codex-official:sharepoint": {
+    "sourceHash": "29c72186d9bc6225c2c6809f05523515d9cbc0350ba5c2103b36d2ecec16b7ef",
+    "text": "通过已连接的 Microsoft SharePoint 应用总结站点、页面和文件，提取负责人及状态，并规划安全的内容更新。"
+  },
+  "claude-official:shippo": {
+    "sourceHash": "b7015cc2b4b7dff763a6b01d2da58c826fa73e7f7716fef4e5cd74315f2609e3",
+    "text": "将 Shippo 接入 Claude，可在对话中完成 USPS、UPS、FedEx、DHL 等 40 多家承运商的端到端寄件流程：比较实时运费、购买并打印国内或国际面单（含海关申报）、标准化地址及跟踪包裹。可用自然语言询价、购买面单、查询配送状态或验证地址。"
+  },
+  "claude-official:slack": {
+    "sourceHash": "b5e1a92d04f08712016cbcc218d651e34643268eb26bae52733a240c09e09645",
+    "text": "接入 Slack 工作区，搜索消息、访问频道和阅读讨论串，帮助编码时及时掌握团队沟通；快速查找相关讨论和背景信息。"
+  },
+  "claude-official:spotify-ads-api": {
+    "sourceHash": "b49ba8e9a6470d00114601aeda300872dc6ab452159f64e238c7def6bbfcde5b",
+    "text": "通过自然语言管理 Spotify 广告活动，包括创建营销活动、广告组和广告、提取报告及处理 OAuth 授权。"
+  },
+  "claude-official:telegram": {
+    "sourceHash": "8c2e9431b36ccd53f0ce3e7a7209c8115e307c431a746d720d437be4cfcd029b",
+    "text": "提供带访问控制的 Telegram 消息桥接；可通过 /telegram:access 管理配对、允许列表和策略。"
+  },
+  "claude-official:vanguard-advisor-tools": {
+    "sourceHash": "1c375319703cb4da60893bf8b13eb2179edb503d62325b4ce9a700c820af0dec",
+    "text": "为金融专业人士提供 Vanguard Advisor Tools：通过 Vanguard 顾问连接器研究并比较行业内的基金和 ETF，准备客户沟通材料。"
+  },
+  "claude-official:vibe-prospecting": {
+    "sourceHash": "c1ae6b04d8a6febf1e1f799477570f6dca1be14a66d7d7bde83a91fbdfacff21",
+    "text": "通过实时 B2B 企业和联系人数据接入 Claude，搜索、匹配、补全、筛选和导出潜在客户；可将自然语言需求转为结构化 GTM 流程，用于获客、CRM 补全、企业研究、高管发现及多步骤销售线索自动化。适用于 Claude Cowork 和 Claude Code。"
+  },
+  "claude-official:windsor-ai": {
+    "sourceHash": "61f15522f16900b3c5934abec621d64b6f5b4f9c6a7e3c2ff4a8d3ee1960b07f",
+    "text": "通过 Windsor.ai 将 Claude Code 连接到 325 多种商业数据源，可在终端查询 Google Ads、Meta、HubSpot、Salesforce、Shopify、Stripe 等平台的营销、销售、CRM、电商、财务和分析数据。"
+  },
+  "claude-official:wingspan": {
+    "sourceHash": "92e200c57297a72d9554a22baa60c671669f821f89123150d58cf23f8dc6753d",
+    "text": "询问 Claude 通过 Wingspan 支付的承包商、应付金额和付款延迟原因；还可登记承包商并以草稿方式记录付款，写入前会先预览。需要 Wingspan 账户；附带的 Wingspan MCP 服务首次使用时需 OAuth 授权。"
+  },
+  "claude-official:youdotcom-agent-skills": {
+    "sourceHash": "c02e39dcb1616339b589c9891fbe2c5a0cc0417169fa7533398d83b4546cba3b",
+    "text": "You.com 智能体技能，支持网页搜索、带引用的研究和内容提取，并提供 Vercel AI SDK、Claude Agent SDK、OpenAI Agents SDK、crewAI、LangChain、Microsoft Teams.ai、REST API 和 Bash CLI 集成指引。"
+  },
+  "claude-official:zapier": {
+    "sourceHash": "64732446b4ad79a2c60491cc52603f3ed990f5f8f55122523b62f44ce0d3a374",
+    "text": "将 8,000 多款应用接入 AI 工作流，可直接在客户端发现、启用和执行 Zapier 操作。"
+  },
+  "claude-official:zocks-advisor": {
+    "sourceHash": "d390e40d8ca4c25e094d7c9483aefb4016ef91a6bbd06761e31a55d9acb35ffe",
+    "text": "为财务顾问提供 7 项基于 Zocks 会议情报的技能：客户行为画像、流失风险排序、外部资产线索、客户旅程档案、家庭客户回顾材料、下一步行动分析和税务机会扫描。需要 Zocks 账户与连接器。"
+  },
+  "claude-official:zoominfo": {
+    "sourceHash": "bd9add63752e48d6f2a93357940d858a0864146737cf1db924993de7321b8fbb",
+    "text": "搜索企业与联系人、补全线索信息、查找相似客户，并获取 AI 排序的联系人建议；预置技能可串联多种 ZoomInfo 工具，完成端到端 B2B 销售流程。"
+  },
+  "claude-official:azure": {
+    "sourceHash": "22192de62694ca633a70031eb6844aea8f72da77e4974bdf91210a42f903adc5",
+    "text": "让 Claude 成为 Azure 助手。集成 Azure MCP 服务及专业技能，可执行真实任务：列出资源、验证部署、诊断基础设施问题，并优化 50 多种 Azure 服务的成本。"
+  },
+  "claude-official:cloudflare": {
+    "sourceHash": "9e0a81a80aa2515aea07e64317eb59e174c321e0b4454b6f00ef5d2b1fcef9bd",
+    "text": "提供 Cloudflare 开发平台相关技能，涵盖 Workers、Durable Objects、Agents SDK、MCP 服务、Wrangler CLI 和 Web 性能。"
+  },
+  "claude-official:deploy-on-aws": {
+    "sourceHash": "c17943e310b73b2a461f1df2aefe21933149a6aa7424625b8adbb3632b3c8125",
+    "text": "协助将应用部署到 AWS，并提供架构建议、成本估算和基础设施即代码（IaC）部署。"
+  },
+  "claude-official:google-cloud-storage": {
+    "sourceHash": "ee183a4ede170552c636590d24477ee821a59fd1114142a970cd7da934ca3375",
+    "text": "Google Cloud Storage（GCS）官方插件，可管理存储桶和对象、传输数据并配置 MCP、FUSE、IAM、安全策略、生命周期规则、签名 URL、Terraform 和 CLI。"
+  },
+  "claude-official:hostinger": {
+    "sourceHash": "8d2c6e3b79c7c50ef382f6d5b48958429c9e858eb591467b02a6b56df8a0be3b",
+    "text": "直接在 Claude Code 中部署、管理和监控 Hostinger 服务。插件连接 Hostinger 远程 MCP 服务，可发布网站与应用、管理域名和 DNS、运行 WordPress 及 VPS，无需在本机安装 Node.js、npm 或服务器。支持一键部署静态站点、Node.js 应用、导入 WordPress 站点以及管理插件和主题；还可搜索与注册域名、编辑 DNS、查看构建日志及管理邮箱等。"
+  },
+  "claude-official:railway": {
+    "sourceHash": "8f4da631c70da33fb0531cb5b816f155369e6b3b9cafc6ec8f6396c9390d760c",
+    "text": "在 Railway 上部署和管理应用、数据库与基础设施，涵盖项目设置、发布、环境配置、网络、故障排查和监控。"
+  },
+  "claude-official:render": {
+    "sourceHash": "fdfb12261596b1677ba324a0d093e2b8766889f74bbdacd39c38eba2218cb2cc",
+    "text": "在 Render 上部署、调试和监控应用，包含技能、智能体、斜杠命令及 render.yaml 校验钩子。"
+  },
+  "claude-official:valtown": {
+    "sourceHash": "5f6f5fc1adeb77d7c6bd1be2a139493c547cb5d42b2fbb9c53bfaecde7dc87d5",
+    "text": "在 Val Town 上构建和部署应用，整合 Val Town MCP 服务及平台技能，包括 HTTP vals、定时任务、SQLite、邮件、OAuth、React 界面、第三方集成和模板。"
+  },
+  "claude-official:vercel": {
+    "sourceHash": "da9d6456ab96a02fbfd6fec655fdc5dc27743f4ba2d368e332cfebce1ae329ed",
+    "text": "将 Vercel 部署平台接入 Claude Code，可管理部署、查看构建状态和日志、配置域名并管理前端基础设施。"
+  },
+  "claude-official:growthbook": {
+    "sourceHash": "795bce3ce0d4b08a7ece2f08239105e754066bb410280cedd112329e0aca1ea5",
+    "text": "提供覆盖 GrowthBook 功能开关与实验全生命周期的一组智能体技能。"
+  },
+  "claude-official:playwright": {
+    "sourceHash": "e27667505204fae70e0445b90894408cb442b1fa5701cb054e86d86e82ddd538",
+    "text": "Microsoft Playwright 浏览器自动化与端到端测试 MCP 服务，可让 Claude 操作网页、截图、填写表单、点击元素并执行自动化浏览器测试。"
+  },
+  "codex-official:adobe": {
+    "sourceHash": "5cc1d26a5d462628b22a418b79d0acd44756cc55d94ec6d64e64583b00a2d69b",
+    "text": "将 Adobe Creative Cloud 与 Acrobat 创作和效率能力带入对话，支持根据自然语言编辑照片、制作 PDF、设计社交媒体素材、调整视频尺寸、搜索 Creative Cloud 资源及生成数据驱动文档。还可批量修图或润色人像，例如调整色彩、光线和色调、移除干扰并生成新元素。"
+  },
+  "codex-official:canva": {
+    "sourceHash": "f7988044c657199fd6488fdbf96b2542c54ac7071121895176957d4f7faad579",
+    "text": "通过自然语言在 Codex 中创建、优化和审阅 Canva 设计。可一键调整 Facebook、Instagram、LinkedIn 等社交媒体尺寸；依据表格和品牌模板批量生成设计；修改文字、媒体和排版；获得视觉层级、布局、易读性、一致性和无障碍方面的反馈；审阅评论并落实修改；还可按 Brand Kit 检查颜色、字体、Logo 和文案。"
+  },
+  "codex-official:chatcut": {
+    "sourceHash": "f6a7ee658b311e5c812e1c99d020681c0c4450b5d81e19140893069d18116c66",
+    "text": "下载、安装、打开、连接或修复正式签名版 ChatCut Desktop，让 Codex 使用本机视频剪辑工具与技能。"
+  },
+  "codex-official:creative-production": {
+    "sourceHash": "6b2d3f568cb3abcde22f26c220eef2981c11e463e45b79bad29878fc8eda9d66",
+    "text": "帮助营销人员将创意简报、产品图或现有素材转化为可供团队评审的视觉方案，可探索营销创意、概念图、情绪板、产品摆放、广告方向、商品列表图、社交帖子及可复用风格。先提交简报或图片，比较方案后，再为目标渠道调整选定方向。"
+  },
+  "codex-official:figma": {
+    "sourceHash": "6f0993b49689fa7994e314942872746b79de8f603c26c02bfc69a636d0dd922d",
+    "text": "提供 Figma 工作流：将设计实现为代码、为已发布组件创建 Code Connect 模板，并生成适用于项目的设计系统规则，以便持续复用。"
+  },
+  "codex-official:higgsfield": {
+    "sourceHash": "df9d7c14d50582909396e65babf0894e35473cfa712c887b37e511d9f1ca1404",
+    "text": "根据文字提示或用户照片生成图像和视频，可将产品图制作为视频广告、重塑照片风格、让静态画面动起来，或制作两分钟的配音解说视频；汇集多种主流图像和视频模型。"
+  },
+  "codex-official:hyperframes": {
+    "sourceHash": "8007d07f405eea5153a09566c96c366482974838a20474c71b0fcf2c6327f628",
+    "text": "使用 HyperFrames 通过 HTML 制作视频：以 HTML、CSS 和 GSAP 编写画面，用 CLI 初始化、预览、渲染、转录和生成语音，安装可复用的注册表区块与组件，并按 GSAP 动画指南工作；也可通过七步网页采集流程将网站转成视频。"
+  },
+  "codex-official:product-design": {
+    "sourceHash": "b0505a87de47cf3bd02540e4b9075df8927ca5064af65a64afd1c2e17bb5334c",
+    "text": "将早期想法转化为团队可评审的原型：探索产品方向、检查用户流程、研究使用障碍、从实时网址制作原型并让静态截图可交互。可从文字简报、网址、截图或现有设计开始，比较视觉方案，再结合浏览器、Figma、Canva、图像生成和托管工具收集参考、制作概念、评审结果并推进协作。"
+  },
+  "codex-official:remotion": {
+    "sourceHash": "2ccc7ee9406eefd86739779768c5b2c30175ff954620111890c97f6f96a63f70",
+    "text": "使用 Remotion 和 React 以编程方式制作视频，涵盖动画、时间编排、音频、字幕、3D、转场、图表和文字效果等。"
+  },
+  "claude-official:amazon-location-service": {
+    "sourceHash": "75104edc9abf9a2164c5406ae3575391d418036c74c8aff804703136fd4568a8",
+    "text": "指导开发者使用 Amazon Location Service 添加地图、地点搜索、地理编码、路线规划等地理空间能力，包含认证配置、SDK 集成和最佳实践。"
+  },
+  "claude-official:mapbox": {
+    "sourceHash": "26f63db740704e42933cd6dec2f3e3e099355c9bacd8d8548cfa15ac9abbcf91",
+    "text": "提供 Mapbox 技能和 MCP 服务，用 AI 构建具备位置能力的应用；包括地理空间工具、样式管理，以及适用于 Web、iOS、Android 和智能体框架的实践模式。"
+  },
+  "codex-official:gmail": {
+    "sourceHash": "83c943b19b1f6a606f91fa7ed8a5e866faf3b56f27fab08ff823802847b72f7b",
+    "text": "通过已连接的 Gmail 应用总结收件箱、起草回复并整理邮件对话。"
+  },
+  "codex-official:outlook-email": {
+    "sourceHash": "a4691e3dc97e9215188cf7675d2bb28c38b4a530ca8d10ced51d8f7114726ae4",
+    "text": "通过已连接的 Microsoft Outlook 应用分拣邮件、总结邮件串、提取待办，并起草回复或转发内容。"
+  },
+  "codex-official:slack": {
+    "sourceHash": "bc7e42611337ad5126738c504e46fbf8c8e8e6faf9e4e37a8ec7e16afc3e785f",
+    "text": "通过已连接的 Slack 集成总结频道内容、起草消息并整理团队对话。"
+  },
+  "codex-official:teams": {
+    "sourceHash": "2d954962e4876d717e8ae5b7d4da2f4cf46350343afa19a1413c98b3e8910e02",
+    "text": "通过已连接的 Microsoft Teams 应用总结聊天、提取待办，并起草频道或会议跟进消息。"
+  },
+  "codex-official:zoom": {
+    "sourceHash": "53cd2d5032bb79271c05e8fbd1a605d3cf1259b500cb7507a5bd49fa92e0ae94",
+    "text": "通过 Zoom 应用连接器将 Zoom 会议上下文带入 Codex，并提供开发工作流，用于规划、构建、调试和审查 Zoom API、SDK、Webhook、WebSocket、机器人及自动化集成。"
+  },
+  "claude-official:explanatory-output-style": {
+    "sourceHash": "de84eff047945f8229fcf839d54fe0d12e87e3d71c65b4e8991af48c8233f348",
+    "text": "为实现方案和代码库模式补充解释性学习提示，模仿已弃用的 Explanatory 输出风格。"
+  },
+  "claude-official:learn-with-coursera": {
+    "sourceHash": "dd73322779afb51ac97ada8f49fbae4b5e4c8f246d210bc5a79d8ffc25c4dfc2",
+    "text": "将学习目标转化为个性化 Coursera 学习体验：先询问主题、熟悉程度和偏好形式，再搜索课程目录并推荐课程、实践项目、短视频或实时角色练习，随后规划学习路径。课程目录工具需要 Coursera 连接器。"
+  },
+  "claude-official:learning-output-style": {
+    "sourceHash": "c6bc66d6981ccfd6532012a6ce44cab1d7fe4a3c245a53f1511065ada3d6a193",
+    "text": "在关键决策点通过交互式学习模式邀请用户贡献有意义的代码，模仿尚未发布的 Learning 输出风格。"
+  },
+  "codex-official:public-equity-investing": {
+    "sourceHash": "fb0ffc9db85918469f6124574153e718fe2dffe46bb6d9ef78c16a18dd252c7a",
+    "text": "面向长期投资者、多空对冲基金、卖方研究团队、ETF/指数研究、事件驱动投资者及行业主题研究，提供上市股票研究流程。分析应指出定价偏差、市场已计入的预期、论点成立或失效的证据、下一步行动和信息缺口。信贷工具、偿债能力、重组、困境债务、回收、利差、收益率、契约及债券分析请使用 Credit Markets。"
+  },
+  "codex-official:stripe": {
+    "sourceHash": "c3025ea19ed3e7c02b31ae87fdec5c8fb5633aa68ca6970c56758b29e27eb0e2",
+    "text": "直接在 ChatGPT 中创建 Stripe 商品、价格和支付链接，加速支付集成开发。还可查询和管理支付、订阅、发票、退款、争议和客户；通过搜索 Stripe 文档并获取集成建议，更快构建和调试支付功能。"
+  },
+  "claude-official:agent-sdk-dev": {
+    "sourceHash": "7ee81fbf5ccc457d1ff718fb9df9587a46e5e39c3c297b774668a6162824f2f7",
+    "text": "提供使用 Claude Agent SDK 的开发工具包与指引。"
+  },
+  "claude-official:agentforce-adlc": {
+    "sourceHash": "9e93a53874071b228452c8af9550933abdd982142c6caf8a246f98af1e10af3e",
+    "text": "覆盖 Agentforce 智能体开发生命周期，可编写、发现、搭建、部署、测试并优化 .agent 文件。"
+  },
+  "claude-official:amd-skills": {
+    "sourceHash": "fd5180b356e52289f791897acee14700c213ea5a9cddfae5b7ad8f5c8d74fb08",
+    "text": "汇集 AMD 验证的智能体技能：在 Ryzen AI 上通过本地 AI 处理图像和音频，在 AMD Instinct GPU 上用 vLLM 部署大语言模型，通过 Hyperloom 优化推理吞吐，并分析 GPU 内核与 PyTorch 跟踪性能。"
+  },
+  "claude-official:apollo-skills": {
+    "sourceHash": "564045b333793088c0f0f164d7ae5646af283b45b0965be573aa33745b70a582",
+    "text": "提供 Apollo GraphQL 智能体技能，涵盖 Claude Code 的 Apollo Client、Server、Federation、Connectors、Router、Rover CLI、iOS、Kotlin 及 Apollo MCP 服务，包括 Schema 设计、查询优化和 GraphQL 最佳实践。"
+  },
+  "claude-official:appwrite": {
+    "sourceHash": "23142df5615b9cdfedc236c54c637783092b21a459e64501600ad0d4d9f45c23",
+    "text": "提供 Claude Code 的 Appwrite 工具，包括 SDK 技能、Appwrite MCP 服务和部署命令。"
+  },
+  "claude-official:astronomer-data-agents": {
+    "sourceHash": "70689b2455c676e8cddc3bc4e93d720b68b805436c19d118ac2d110304d1ac47",
+    "text": "面向 Apache Airflow 和 Astronomer 的数据工程技能：按最佳实践编写 DAG、排查流水线故障、追踪数据血缘、分析表性能、从 Airflow 2 迁移至 3，以及管理本地和云端部署。"
+  },
+  "claude-official:atomic-agents": {
+    "sourceHash": "cfc699998425fa3f31cb5ca4e269713aa9bac3665948a035581ced3e7992acfb",
+    "text": "提供使用 Atomic Agents 框架构建 AI 智能体的完整开发流程，包含 Schema 设计、架构规划、代码审查和工具开发专用智能体，以及引导式流程、渐进式披露技能和最佳实践校验。"
+  },
+  "claude-official:aws-agents": {
+    "sourceHash": "25793a2a8231b0b2dfa3c40ad1d238d0b5479102d052ac36c38bfee3092c39e4",
+    "text": "在 AWS 上构建、部署和运营 AI 智能体，涵盖使用 Amazon Bedrock AgentCore 搭建智能体、连接工具、管理记忆与策略、评估、调试及生产环境加固。"
+  },
+  "claude-official:aws-agents-for-devsecops": {
+    "sourceHash": "47b298de46aef6f101a3889c61ad011a6019730daabe04eb48039d9b5b6069ec",
+    "text": "使用 AWS DevOps Agent 和 AWS Security Agent 调查事件、审查代码并执行发布就绪 UAT、扫描漏洞及开展渗透测试。"
+  },
+  "claude-official:aws-amplify": {
+    "sourceHash": "18e00f809395cc487518309246e747692b725425bbc15a16a45b9044a9dcd091",
+    "text": "通过引导式工作流，使用 AWS Amplify Gen 2 构建全栈应用，涵盖身份认证、数据模型、存储、GraphQL API 和 Lambda 函数。"
+  },
+  "claude-official:aws-core": {
+    "sourceHash": "9a9b1ec227e42c8968fa72bad040322653e791edbde6f484f00298add68912fa",
+    "text": "在 AWS 上构建、部署和运营应用，提供基础设施即代码编写、核心服务使用及常见任务处理技能。"
+  },
+  "claude-official:aws-data-analytics": {
+    "sourceHash": "ce66cfec031e60f00a3cb80e572f20174adc9f85f0384c924c69bfa1fc8fc634",
+    "text": "提供基于 S3 Tables、AWS Glue 和 Athena 的数据湖、分析与 ETL 工作流。"
+  },
+  "claude-official:aws-serverless": {
+    "sourceHash": "10080e6d83ee18b075cb7448e5665392193cc8feb260616894488bf87f99529a",
+    "text": "使用 AWS Serverless 服务设计、构建、部署、测试和调试无服务器应用。"
+  },
+  "claude-official:aws-startup-advisor": {
+    "sourceHash": "a2851fe546779dfa4230dab620d18e9caa0bc8d17c13ed4a8b91e18bd3439530",
+    "text": "基于 35 万多家初创公司的实践，为不同发展阶段提供个性化 AWS 架构、成本和安全建议，从账户初始化到生产环境加固。支持从 Azure、GCP 或 Heroku 迁移至 AWS，发现资源、估算成本并生成 Terraform；可迁移 OpenAI、Azure OpenAI 和 Gemini 代码至 Amazon Bedrock，并规划和原型化 AgentCore 等运行时上的 AI 智能体。还涵盖 AWS Activate 积分资格、60 多项初创优惠及多账户、多区域支持。由 AWS Startup Solutions Architects 构建。"
+  },
+  "claude-official:base44": {
+    "sourceHash": "12b9fcf603041ed2f18834e7a2e173924191e20b493e8003ce42275f2b4edba5",
+    "text": "使用 CLI 项目管理及 JavaScript/TypeScript SDK 开发技能，构建并部署 Base44 全栈应用。"
+  },
+  "claude-official:boltz": {
+    "sourceHash": "deb0c456ddcb6f5c1d8451734531727c12e92e96f03b8d565b5c7c36e9c1904a",
+    "text": "在 Claude Code 中使用 Boltz 预测结构、筛选分子与蛋白质，并设计结合蛋白。"
+  },
+  "codex-official:build-ios-apps": {
+    "sourceHash": "b9e3ea48863701fe120245b1d290fbc46fc4fe2b8c355186cb5b4768432f6637",
+    "text": "用于 iOS 应用开发：设计 App Intents 和 App Shortcuts、构建或重构 SwiftUI 界面、在 Codex 内置浏览器中渲染预览、采用 Liquid Glass 等现代 iOS 模式、审计运行时性能、采集 ETTrace 性能档案、排查内存泄漏，并通过基于 XcodeBuildMCP 的工作流在模拟器中调试。"
+  },
+  "codex-official:build-macos-apps": {
+    "sourceHash": "e17191db7839a762a0b22ac2143d472b56aae3399fec127719f69a32ed082248",
+    "text": "提供 macOS 开发工作流：发现本地项目、构建并运行桌面应用、实现原生 SwiftUI 场景、按需接入 AppKit、添加轻量 Logger 遥测、分析测试失败、检查签名与权限，并调试 macOS 特有的构建或运行时错误。"
+  },
+  "codex-official:build-web-apps": {
+    "sourceHash": "9d8f6b7e2a674a98a55e2589588e57b8b7e49983ba95bb17475b2b592e07c190",
+    "text": "用于使用 Codex 生成的视觉素材构建前端应用界面，通过 Browser 插件和内置应用浏览器验证，组合 shadcn/ui，接入 Stripe 支付，并设计或调优 Supabase/Postgres 数据流程。"
+  },
+  "codex-official:build-web-data-visualization": {
+    "sourceHash": "83a4496055262c49ad23043bff2987b89e03fb058d56288d688a70b637d33736",
+    "text": "帮助选择、设计、实现、测试并导出浏览器可视化作品，包括图表、仪表盘、地图、WebGL/Three.js 场景、Canvas/D3 图形、甘特图、UML/软件架构图、滚动叙事、报告、PDF 和幻灯片。强调数据有来源、布局无障碍且响应式、分析状态可通过 URL 分享，并以概念优先方式制作高级视觉叙事。"
+  },
+  "claude-official:buildkite": {
+    "sourceHash": "02ecde9029889575fc8ed5eacf34dfe5e5c52a2c266377c7ca334e707c3b32a9",
+    "text": "为 Claude Code、Cursor 等 AI 编码智能体提供 Buildkite 官方技能，涵盖流水线、迁移、预检、智能体运行时、CLI 和 API。"
+  },
+  "claude-official:catalyst-by-zoho": {
+    "sourceHash": "39d085b7b06cdab5dd93851b55a8de721a37d913125a5fe8e452308c5f066aa6",
+    "text": "Zoho Catalyst 全栈无服务器云平台的 Claude Code 官方插件，提供覆盖各项服务、SDK、CLI、架构模式、定价和迁移指南的技能，以及基于 Zoho MCP 工具的资源管理。"
+  },
+  "claude-official:cds-mcp": {
+    "sourceHash": "1b50c52527edb9005b4239ede35252f6aa5352254ebad148b094abc1f7534bdd",
+    "text": "通过搜索 CDS 模型和 CAP 文档，辅助开发 SAP Cloud Application Programming Model（CAP）项目。"
+  },
+  "claude-official:chrome-devtools-mcp": {
+    "sourceHash": "eaa32c4310352c82deb5458e6f623e33a3a58dbcaa302e20ae986c38ca0b1e2e",
+    "text": "从编码智能体控制并检查正在运行的 Chrome 浏览器，可录制性能跟踪、分析网络请求、查看带源码映射堆栈的控制台信息，并通过 Puppeteer 自动操作浏览器。"
+  },
+  "claude-official:circle-skills": {
+    "sourceHash": "c916720f19e33f19a57c9fd9544bba27b19b5473bbf436b41c1c70f0009fce86",
+    "text": "加速稳定币应用开发，提供 USDC 支付、跨链转账、钱包和智能合约最佳实践技能，并通过 Circle MCP 服务实时查询 SDK 与文档指引。"
+  },
+  "codex-official:circleci": {
+    "sourceHash": "34e60ef0001887101fa2af127a48e4b2106749b616d8057e4075512c48e7b6cd",
+    "text": "将测试、部署和持续集成最佳实践带入 Codex。"
+  },
+  "claude-official:ckeditor": {
+    "sourceHash": "0560ae4c1d8c0ebff667b549aadfc4c005411b4bb2596d54fc26f6e8076b5f97",
+    "text": "在任意 JavaScript 项目中安装、配置并集成免费或高级版 CKEditor 5。"
+  },
+  "claude-official:clangd-lsp": {
+    "sourceHash": "45ed704f84ab010f8c09c1149961d0ef45026ec268734a3c3cbecca9e86083dd",
+    "text": "为 C/C++ 提供 clangd 语言服务器和代码智能能力。"
+  },
+  "codex-official:cloudflare": {
+    "sourceHash": "d9436c38027f95220bd77022ecc8c6ca8481c19df00380e6fad6bdcc576e5eb8",
+    "text": "将 Cloudflare 平台指引带入 Codex，提供涵盖平台、Wrangler CLI 和 Agents SDK 的精选技能，并接入 Cloudflare 官方 API MCP 服务，以授权方式访问账户实时数据及 Workers、Pages、存储、AI、网络、安全和分析工作流。"
+  },
+  "claude-official:code-modernization": {
+    "sourceHash": "c7c62919dc4fed94585592b575aac3e189024e420809f0474c84ed69083c93d7",
+    "text": "为旧代码库提供引导式现代化流程：运行 /modernize 获取评估、交互式结构图、从代码中提取的业务规则及待审批计划，再选择升级、重写或重建，并以独立验证证明新代码行为与旧版一致。包含安全加固、单页报告、专业智能体及可选实时进度面板（早期体验）。"
+  },
+  "codex-official:coderabbit": {
+    "sourceHash": "62ed98a6ff71163ff110dd1ae8b45153ee1a3842991d6757c3872f79ef2dc6af",
+    "text": "在 Codex 中运行 CodeRabbit 代码审查工作流，检查差异、提出可执行发现，并将审查结果转化为后续修复任务。"
+  },
+  "claude-official:codspeed": {
+    "sourceHash": "a96653a1c75c0d5e6b78428e2141ee5210c60b8dc15e74bee396733e5ec33113",
+    "text": "CodSpeed 一站式性能测试工具包：查看基准测试结果、火焰图和性能对比；通过 CodSpeed MCP 服务为 Claude 提供细粒度剖析上下文，以定位瓶颈并自动迭代优化性能。"
+  },
+  "claude-official:confidence": {
+    "sourceHash": "55b82d31ca5c99c9951284d20aa9a9540b3552e5821d8cd614e55a971acbe43a",
+    "text": "在 Claude Code 中直接访问 Confidence 功能开关、实验和迁移工具。"
+  },
+  "claude-official:context7": {
+    "sourceHash": "aa074f53ccbf060e742d5ed4605f51ec9ce49894132d35da7746c35ddc1ba299",
+    "text": "Upstash Context7 MCP 文档查询服务，可获取最新且匹配版本的文档与代码示例。连接托管的远程 MCP 服务 https://mcp.context7.com/mcp，无需本机安装 Node.js 或 npx；默认可匿名使用，配置 CONTEXT7_API_KEY 可提高速率限制。"
+  },
+  "claude-official:csharp-lsp": {
+    "sourceHash": "3fe0c1b4c083a7ecdb666f4e71b327250c7c2a77a066e9a4acfbc4aa3ab1499d",
+    "text": "提供 C# 语言服务器和代码智能能力。"
+  },
+  "claude-official:data-agent-kit": {
+    "sourceHash": "4f9e64ac3f4de74b6168f463f81a348f1d0d446208580741745262853fbd281a",
+    "text": "为使用 Google Cloud 的数据工程师和数据库从业者提供专业技能。可通过自然语言指令设计复杂数据流水线、使用 dbt 转换数据、编写 Spark 与 BigQuery SQL 笔记本，并编排 GCP 数据生态中的端到端工作流。"
+  },
+  "codex-official:datadog": {
+    "sourceHash": "6b1e361215314c71327ee64d50c6767fcc34614857ba6f7611083fdb9d37238c",
+    "text": "仅面向 US1 区域客户。通过自然语言直接在 ChatGPT 中分析、调查并处理 Datadog 遥测数据；询问生产应用问题、识别并可视化关键服务故障，还可运行智能体循环以持续维护可观测性和服务管理状态。"
+  },
+  "claude-official:datarobot-agent-skills": {
+    "sourceHash": "9e23c0a6b93511a97bc3fbb8c2f2e5837e354f33575a0e89765aaeddc1ab543f",
+    "text": "提供 DataRobot AI/ML 工作流技能，涵盖模型训练、部署、预测、特征工程、监控、可解释性、数据准备、App Framework CI/CD 及外部智能体监控。"
+  },
+  "claude-official:deepeval": {
+    "sourceHash": "e10929d3c5f9948550b5f4cee941e5d45a0a9ea4e57d1bc9e58a3336d98a829e",
+    "text": "提供用于 AI 应用的技能，可添加 DeepEval 评测、追踪、数据集、Confident AI 报告和迭代改进流程。"
+  },
+  "claude-official:dominodatalab": {
+    "sourceHash": "2c160e280ccb5f4324b38958dab9f4299ba0b97ad2151eecf3cb796907401789",
+    "text": "为数据科学团队提供完整 Domino Data Lab 平台支持，涵盖工作区、作业、模型部署、实验跟踪、生成式 AI 追踪、Spark/Ray/Dask 及应用部署。"
+  },
+  "claude-official:expo": {
+    "sourceHash": "b9f1dc6e79ac530ed2cd15d86f5f470bffb2ea9e342e90ebe018b717e288a06b",
+    "text": "Expo 官方技能，支持使用 Expo 构建、部署、升级和调试 React Native 应用。涵盖 Expo Router 界面、SwiftUI 与 Jetpack Compose 组件、Tailwind CSS、API 路由、数据获取、CI/CD、应用商店发布、SDK 升级、DOM 组件和开发客户端分发。"
+  },
+  "codex-official:expo": {
+    "sourceHash": "166d65a6194c968aa4281f93b87384b8c3bdf4661a852b9a29b0af5bc108ee11",
+    "text": "Expo 官方技能，涵盖 Expo Router 界面、API 路由、数据获取与样式配置、原生模块、开发客户端、Expo SDK 升级、Codex 应用运行操作，以及通过 EAS 工作流构建、托管并发布到 TestFlight、App Store 和 Play Store。"
+  },
+  "claude-official:fakechat": {
+    "sourceHash": "59408f3c529b9c6d8d2589b809af587442347cb1a239ec04ee94f8d2f21153cc",
+    "text": "用于测试频道通知流程的本机 Web 聊天页面；不需要令牌，也没有访问控制或第三方服务。"
+  },
+  "claude-official:feature-dev": {
+    "sourceHash": "65cf0b69315a45c70b8d34f9be29cde3b984fea01eafa0b0cded328b5ca1c750",
+    "text": "提供完整的功能开发工作流，配备专职智能体探索代码库、设计架构并进行质量审查。"
+  },
+  "claude-official:firecrawl": {
+    "sourceHash": "a5be6703b3ac8f2768c902b27af05eaffb68196e4e9cbf036fa4132cdbde517b",
+    "text": "使用 Firecrawl 抓取和爬取网页，可将网站转换为适合大语言模型处理的 Markdown 或结构化数据；支持抓取单页、遍历整站、网页搜索和结构化提取。还包含 AI 智能体，可根据需求自主从多个来源搜集、浏览并提取信息。"
+  },
+  "claude-official:forge-skills": {
+    "sourceHash": "01d0aa6682d382ec9ea34884e80f418b361dcb525aa803cd91036c9b4c3b80e9",
+    "text": "提供 Atlassian Forge 专用技能和 MCP 配置：创建脚手架并部署应用、构建供 Rovo Search/Rovo Chat 使用的 Teamwork Graph 连接器、部署前审查和系统化调试；还可通过 MCP 查询 Forge 文档与 Atlassian Design System。"
+  },
+  "claude-official:frontend-design": {
+    "sourceHash": "ac12f0c96f772c918c171b68d45b29395884801d28fa20337b4d4c4590cbc936",
+    "text": "创建有辨识度、可用于生产环境且设计质量高的前端界面，生成精致创意代码，避免千篇一律的 AI 风格。"
+  },
+  "codex-official:game-studio": {
+    "sourceHash": "44d074d85d04cf33ea473598e7dd536a8d224058ebf3379b1f54c970f7848800",
+    "text": "通过引导式工作流规划、原型化和构建浏览器游戏，涵盖玩法系统、界面、素材流水线和 2D/3D 项目试玩测试。"
+  },
+  "codex-official:github": {
+    "sourceHash": "b036ecdc2cd7c280a9187aa391b15a0df831a11e98bb97ff9029a5ae7bd1552d",
+    "text": "通过以连接器为主、必要时定向回退到 CLI 的工作流，使用 GitHub 检查仓库、审查拉取请求、处理反馈、排查 Actions 检查失败并准备代码变更以供评审。"
+  },
+  "claude-official:gitkraken": {
+    "sourceHash": "d7a186f400c4f76c9aaf5f157f77b4ac47720f8683cef28329851cd825e38ba2",
+    "text": "让 Claude 获取真实 Git 与项目上下文，可查看你参与的所有仓库中的提交、分支、拉取请求和问题；支持 GitHub、GitLab、Azure DevOps、Bitbucket 和 Jira。"
+  },
+  "claude-official:gopls-lsp": {
+    "sourceHash": "5feb73d8cb074e2ee8cb67088150277b952a50ed99af32ed851363315ad8c1ec",
+    "text": "提供 Go 语言服务器和代码智能、重构能力。"
+  },
+  "claude-official:greptile": {
+    "sourceHash": "15cd10a4af2ae868d300f975878e9922d53f2ce041ade8e67049df7c067b1583",
+    "text": "面向 GitHub 和 GitLab 的 AI 代码审查智能体。可在 Claude Code 中查看并处理 Greptile 的拉取请求评论、审查当前工作分支，并搜索组织知识库和编码模式。"
+  },
+  "claude-official:huggingface-skills": {
+    "sourceHash": "2c189555c815cf6aaa45577671d2c0e4b78864d1ebb3fc5cd4a4879e6a0fe4cf",
+    "text": "构建、训练、评估和使用开源 AI 模型、数据集与 Spaces。"
+  },
+  "claude-official:idmp-plugin": {
+    "sourceHash": "057c539fa0bef0ddff7d693e9a4352b6b16a027e3ac4653004446654995465ce",
+    "text": "提供 TDengine IDMP 插件及配套技能，用于资源发现、结构检查和安全运维工作流。"
+  },
+  "claude-official:jdtls-lsp": {
+    "sourceHash": "df036d2e12b23248d6fe6d909a3c3487271448584945f87eb206ac3f070a2ec6",
+    "text": "提供 Eclipse JDT.LS Java 语言服务器及代码智能能力。"
+  },
+  "claude-official:kotlin-lsp": {
+    "sourceHash": "2e8fe319efac947084ee32af947499b7634cbc4ef094954687b79a52d0b38c69",
+    "text": "提供 Kotlin 语言服务器和代码智能能力。"
+  },
+  "claude-official:laravel-boost": {
+    "sourceHash": "069884031d13456767acf6f0bfa27ecb9bff7cd3643f9a87132a0fa8002c0ee6",
+    "text": "提供 Laravel 开发工具包 MCP 服务，为 Laravel 应用提供智能辅助，包括 Artisan 命令、Eloquent 查询、路由、迁移和框架专用代码生成。"
+  },
+  "claude-official:liquid-lsp": {
+    "sourceHash": "406c9b392130a5f5b533d39adf3b1f29fc6e3e746a00fd294492f0b8c05d5716",
+    "text": "通过 Shopify CLI 主题语言服务器，为 Shopify Liquid 模板提供 LSP 集成。"
+  },
+  "claude-official:liquid-skills": {
+    "sourceHash": "f78441f9e80725189f31d780e0b5fc9e98e4168549b342225f4977aa4403d451",
+    "text": "提供 Liquid 语言基础、CSS/JS/HTML 编码规范及适用于 Shopify 主题的 WCAG 无障碍实践。"
+  },
+  "claude-official:lovable": {
+    "sourceHash": "62b5e29fea369be56673e3b098b10a4a3a7850202ea5391e6f0a7da6b175de45",
+    "text": "在 Claude Code 中构建、迭代、部署和管理 Lovable 应用。附带 Lovable 官方远程 MCP 服务（OAuth 2.1），并为常见的构建、迭代和数据库工作流提供专用命令，包含额度与发布安全提示。"
+  },
+  "codex-official:lovable": {
+    "sourceHash": "2fbdde22d9ee1b689310e26a5f2f68e9e8267e079dadf98e69226d609678b239",
+    "text": "构建应用和网站。"
+  },
+  "claude-official:lua-lsp": {
+    "sourceHash": "8615eeb2e1e0398d245c90ebf3c00df6bdb9f4a882d87be1a97a4eba46b7ce95",
+    "text": "提供 Lua 语言服务器和代码智能能力。"
+  },
+  "claude-official:lumen": {
+    "sourceHash": "ba37b4f49e5c4f5aaaa81228e5ad2c757b68cbff3a53720e729c2f25129bd999",
+    "text": "通过 MCP 精确搜索本机代码语义。使用 Go AST 解析为代码库建立索引，可通过 Ollama 或 LM Studio 生成向量，并通过 MCP 服务向 Claude 提供向量搜索；无需云服务或 npm。"
+  },
+  "codex-official:magicpath": {
+    "sourceHash": "69804d3667dab1fe92b4bb2c9778394236fbf1c8597cb8dd27f25cf1d6561094",
+    "text": "通过 magicpath-ai CLI 使用 MagicPath：搜索界面组件、检查源码、将 React 和 TypeScript 组件安装到应用中、管理团队项目与主题，并从本地代码创建或编辑画布组件。"
+  },
+  "claude-official:mattpocock-skills": {
+    "sourceHash": "3004067072ca17551e6414c359352acda0266adb3d673f0638371862834f4918",
+    "text": "Matt Pocock 面向真实软件工程的智能体技能，涵盖需求深挖、规格与任务流程、TDD、代码审查和领域建模等；提供即插即用的工程方法，而非随意凭感觉编程。"
+  },
+  "claude-official:mcp-apps": {
+    "sourceHash": "2a9008a3d4348252f0d9622a1e25ab2149b5f1bc2b93b34ac7b786f1ffdc5b21",
+    "text": "提供使用 MCP Apps SDK 创建 MCP 应用的技能。"
+  },
+  "claude-official:mcp-server-dev": {
+    "sourceHash": "cd804615021dbaac691d2b0be7620335600862fe5b283ce9179e129a44edb30d",
+    "text": "提供设计和构建 MCP 服务的技能，指导部署模式（远程 HTTP、MCPB、本地）、工具设计模式、认证和交互式 MCP 应用。"
+  },
+  "claude-official:mcp-tunnels": {
+    "sourceHash": "e5b54112e30b443bffd7c8b747da310e64ad4c1362e1c9db4b0e7c17215dcf22",
+    "text": "通过 Anthropic MCP Tunnel 将 Claude 连接到私有 MCP 服务。/create-docker-mcp-tunnel 命令可完整执行 Docker Compose 快速配置，包括证书、代理配置、cloudflared 和可验证的示例服务。"
+  },
+  "claude-official:mercadopago": {
+    "sourceHash": "bc5399a26a6d9e5f0797d4f9d030af40002fadbcaac0b5d38ff723cf5fccae24",
+    "text": "Mercado Pago 全产品集成工具包。由一个智能体调度四种工作流技能（mp-integrate 向导、mp-webhooks、mp-test-setup、mp-review），并通过 Mercado Pago 官方 MCP 服务实时获取接口、请求负载和代码示例。必须保持 MCP 连接；不支持离线模式。"
+  },
+  "claude-official:mergify": {
+    "sourceHash": "293a6bb73c60a6ddf3c8f8333a29be20486ae312093ed59558ded47f081233f4",
+    "text": "通过终端中的 Mergify CLI 技能管理合并队列、堆叠式拉取请求、测试洞察（不稳定测试与隔离）、合并保护规则和 Mergify 配置。"
+  },
+  "claude-official:microsoft-docs": {
+    "sourceHash": "f0e03c1b79f8448e910d966d0044c357e6f7dcff0fdedc3bc42560f01e1180a4",
+    "text": "访问 Microsoft 官方文档、API 参考和代码示例，涵盖 Azure、.NET、Windows 等产品。"
+  },
+  "claude-official:migration-to-aws": {
+    "sourceHash": "3a7ad9e4d95008a10a30244423bc5bacdf06d085a673876669b903b641e978a2",
+    "text": "规划从 Google Cloud Platform（及 OpenAI/Gemini AI 工作负载）迁移至 AWS。分析 IaC 文件、应用代码和 GCP 账单以发现资源、设计 AWS 架构、估算成本并生成迁移产物，包括将 AI 服务映射到 Amazon Bedrock。处理在本地进行，数据保留在用户环境中。"
+  },
+  "claude-official:mintlify": {
+    "sourceHash": "c5f7ecc7bcc02288c9b112f78b3240db359bed69ddcff41b05b6e98ae06c197b",
+    "text": "使用 Mintlify 构建精美文档网站，将非 Markdown 文件转换为格式规范的 MDX 页面，正确添加或修改内容组件，并自动化文档更新。"
+  },
+  "claude-official:modern-web-guidance": {
+    "sourceHash": "a91cb804076e96e1afab4ea265c5964222cc1064142df14ad6aa125e01688e65",
+    "text": "让编码智能体及时掌握最新 Web 开发最佳实践。"
+  },
+  "claude-official:netlify-skills": {
+    "sourceHash": "40685957218f26d3334c8337f61c0e3283bf1f3f815845ad87ac0a27ccc7869b",
+    "text": "提供 Claude Code 使用 Netlify 平台的技能，涵盖 Functions、Edge Functions、Blobs、数据库、图像 CDN、表单、配置、CLI、框架、缓存、AI Gateway 和部署。"
+  },
+  "claude-official:netsuite-suitecloud": {
+    "sourceHash": "59487f779b7e26119a2aa8e1fc695a4d52da22039e99b1a8dbcf79ed7af086f1",
+    "text": "按照最佳实践开发 NetSuite SuiteCloud 解决方案，涵盖 SuiteScript 记录与升级、SDF 对象、角色和权限、UIF 单页应用、OWASP 安全编码、项目文档及 SAFE Guide。"
+  },
+  "codex-official:nvidia": {
+    "sourceHash": "bd446f5e7eac9efb75b9d7e549ddd7d8cd3a8e6a1af57c6743393b5b1b1f9620",
+    "text": "NVIDIA 生态覆盖 GPU 加速、CUDA、AI 智能体、推理、机器人、Physical AI、Omniverse 和仿真。此插件帮助理解各项技术、选择路线、验证环境并构建实用的 NVIDIA 工作流。"
+  },
+  "claude-official:nvidia-skills": {
+    "sourceHash": "d506aea908cc184250c6deaaecf4d45736dfb6c74166c26c4359644e92748b66",
+    "text": "为 GPU 加速、CUDA、AI 智能体、数据加载、训练、推理、机器人、Physical AI、Omniverse、仿真等 NVIDIA 工作流选择合适技能。"
+  },
+  "codex-official:openai-ads-conversions": {
+    "sourceHash": "15296d8a2567cad3758f36b3b1d2f6864bbe20a2b24451d06a17273e9417baae",
+    "text": "指导 Codex 在代码仓库中接入或扩展 Measurement Pixel 及可选 Conversions API 埋点，并提供本地验证工具；涵盖安全处理密钥、去重、归因上下文和配置报告。"
+  },
+  "codex-official:openai-developers": {
+    "sourceHash": "4a010693bf2a1a8a6dc508e859f6b50af81102a9d69d4eadd9767837fd294b9b",
+    "text": "在 Codex 中使用 OpenAI Developers 构建 AI 应用、智能体和 ChatGPT Apps，涵盖 OpenAI 文档、API、Apps SDK 和 Agents SDK。连接 OpenAI Platform 后，可使用真实 API 密钥运行 Codex 构建的应用；支持通过 Deployment Manager 本地部署 Agents SDK 项目、搭建 ChatGPT Apps 并准备提交材料。"
+  },
+  "claude-official:oracle-ai-data-platform-workbench-databricks-migrator": {
+    "sourceHash": "456fde5f0a019240f940744a4fb01e7996a9c4ac450d0b2eb2008762e448f67c",
+    "text": "通过自然语言驱动 Oracle AI Data Platform（AIDP）Databricks Migration Toolkit，自动规划并执行从 Databricks 迁移到 AIDP 的笔记本、作业、计划和目录 DDL；先改写依赖，再在实时 AIDP 集群上逐单元执行、验证和修复。"
+  },
+  "claude-official:oracle-ai-data-platform-workbench-engineer-agent": {
+    "sourceHash": "f0b6e7968d15db78fcd1aaad8146353f97f2ad438f7eb7872bbc9c75be44f0b6",
+    "text": "Oracle AI Data Platform（AIDP）Workbench 工程智能体，包含 37 项技能，可通过自然语言操作完整 Spark/Delta Lakehouse：发现目录并建立上下文缓存，将需求转为准确的 Spark SQL，执行数据增删改合并、优化、清理和时间点回溯。还可导入文件、分析质量、编写与修复流水线、配置集群、通过 Spark UI 调试，并管理角色、凭据、Delta Sharing 和审计日志；集成 Git、Bundles、MLOps/MLflow，通过 Oracle 官方 aidp CLI 运行。"
+  },
+  "claude-official:oracle-ai-data-platform-workbench-spark-connectors": {
+    "sourceHash": "08ad95458ccd2ba574e70be606f49cff7301409a9ce51b4f87c8ed0e27ec9342",
+    "text": "Oracle AIDP Workbench Spark 连接器插件，含 18 项技能，覆盖常见数据源：Oracle Autonomous DB、ExaCS、Fusion ERP、EPM Cloud、Essbase、OCI Streaming、OCI Object Storage、Iceberg，以及 PostgreSQL、MySQL、SQL Server、Snowflake、Azure ADLS、AWS S3、REST、JDBC 和 Excel。已在 Workbench tpcds 集群的 21 项测试中验证：17 项通过、4 项可直接发布。"
+  },
+  "claude-official:outputai": {
+    "sourceHash": "d757abba99de3f57863d622384943fde58bac758107b57c6ccb166719e6fd0dc",
+    "text": "Output.ai Claude Code 工作流开发工具包：提供 5 类专职智能体（规划、构建、调试、提示词编写和质量审查）、40 多项覆盖脚手架、调试、评估和凭据管理的斜杠命令技能，以及 SessionStart 钩子，可在首次提示前自动加载 Output SDK 规范。"
+  },
+  "claude-official:paypal": {
+    "sourceHash": "7c1be74132a819a268f6e3afcf9bda2d1b9852371fd1353dcf974b49af02f3f5",
+    "text": "Claude 的 PayPal 开发插件，可通过 PayPal API 和 MCP 服务集成支付、订阅、发票、争议处理等功能。"
+  },
+  "claude-official:php-lsp": {
+    "sourceHash": "72d23021289119f2dbadac7746d1948b8f7533b4c292786ab9c9f9e9928d19e8",
+    "text": "提供 Intelephense PHP 语言服务器与代码智能能力。"
+  },
+  "claude-official:pixeltable": {
+    "sourceHash": "f46a6539bc249d25f8878ac8fd7a9400033249fc6e6794a967a04993e0a8a941",
+    "text": "使用 Pixeltable 构建多模态 AI 应用，涵盖数据表、计算列、向量检索、UDF、工具调用智能体及 25 种以上 AI 服务商集成。"
+  },
+  "claude-official:playground": {
+    "sourceHash": "4f780f26c17506efeb66679a8e8f5b27f112ccb516f5eeb749734475bc451c28",
+    "text": "生成交互式 HTML 练习场：单文件自包含探索工具，提供可视化控件、实时预览和可复制的提示词输出；附带设计练习、数据探索、概念图和文档评审模板。"
+  },
+  "codex-official:plugin-eval": {
+    "sourceHash": "07480a0ebf7e4fa6ab0018eb712cd82dcdeb7d2112843e4610c535dd7095e815",
+    "text": "让 Codex 评估插件或技能并提供完整分析，例如分析指定插件、解释评分原因、说明优先修复项和令牌预算、测量实际令牌用量、进行基准测试或建议下一步操作。可先用自然语言提出需求，再使用本地 plugin-eval start 入口或推荐的工作流命令。"
+  },
+  "claude-official:plugin-dev": {
+    "sourceHash": "a979d7a48603e226bf01448f378aaae4b4116f65862f2322322c425d05c3f652",
+    "text": "Claude Code 插件开发工具包，包含 7 项专家技能，覆盖钩子、MCP 集成、命令、智能体和最佳实践，支持 AI 辅助创建与验证插件。"
+  },
+  "claude-official:postman": {
+    "sourceHash": "4b3295f6fa4e6a9fa857706f0a9db7febe26c318dcf015b59e5aac163b1f6bca",
+    "text": "通过智能体使用 Postman：初始化仓库的 Postman 配置、在 API 实现前创建模拟服务、在 CI 中运行集合与治理检查、监控线上接口、部署和调试 Postman Flows，并发布生成的 API 文档。"
+  },
+  "claude-official:preset-cli-skills": {
+    "sourceHash": "086755caefeb88a8a42171461c4cf4b3b4aa3cc48a1d106a3a5fc45ad085af18",
+    "text": "Preset CLI 技能，用于通过 sup CLI（PyPI 包 superset-sup）执行明确的 Shell、脚本和 CI/CD 工作流。仅用于 CLI 场景；不要用于仅需 MCP 的工作，也不要在用户需要 HTTP/SDK 代码时替代直接 API 调用。"
+  },
+  "claude-official:pydantic-ai": {
+    "sourceHash": "7e41b460afeafa8522b640416a323bd7cca6bcaa7903c2818f581ddf7e75650b",
+    "text": "从一开始编写准确的 Pydantic AI 代码，提供最新模式、决策树和常见注意事项，涵盖智能体、工具、结构化输出、流式处理和多智能体应用。"
+  },
+  "claude-official:pyright-lsp": {
+    "sourceHash": "d4398ec417aa40ff03f1dc11b1b05092261b2244af16a30e94d446123979ae87",
+    "text": "提供 Python Pyright 语言服务器，用于类型检查和代码智能。"
+  },
+  "codex-official:qodo": {
+    "sourceHash": "b60002304f177040d26c1821ea3ac615a4832da345269e9616f739aaa9ecdee9",
+    "text": "提供 Qodo 配置、代码智能和代码审查工作流。"
+  },
+  "claude-official:qodo": {
+    "sourceHash": "e9db92a7402ac74c565ff21189c8c5510b89f6d2a376cba3a0d504ed512d960e",
+    "text": "将 Qodo 代码库智能、编码规范与代码审查能力接入编码智能体。"
+  },
+  "claude-official:qodo-standards": {
+    "sourceHash": "0bbf1e09d9a2f2caa2b21b18b4c1ac534f7dff602a59e5ed527a8af5fd4b7af1",
+    "text": "提供可选的 Qodo 规则发现与规范管理工作流。"
+  },
+  "claude-official:qt-development-skills": {
+    "sourceHash": "f58294a0ea345d0245c567daacb63aa35b7c5e72f0b573eee1af9aaa1e582f4d",
+    "text": "提供 Qt 软件开发智能体技能，涵盖 Qt C++/QML 代码审查、QML 编写和 Qt C++/QML 文档编写。"
+  },
+  "claude-official:quarkus-agent": {
+    "sourceHash": "606dd4003eb5094abeb35b21c3d7138e42417a48c61e3adbc0061dab9c686fd4",
+    "text": "面向 AI 编码智能体的 MCP 服务，用于创建、管理和操作 Quarkus 应用；提供项目脚手架、开发模式生命周期、扩展技能、Dev MCP 代理及文档搜索工具。"
+  },
+  "claude-official:ralph-loop": {
+    "sourceHash": "7f9217794f767308091943b03cd213a8288fc1cb93a0be72047c46f73e22d830",
+    "text": "提供交互式自我循环 AI 工作流，采用 Ralph Wiggum 技术，让 Claude 重复处理同一任务并查看之前的成果，直到完成。"
+  },
+  "claude-official:rc": {
+    "sourceHash": "5ebc2c303c37f39550163035f97b43286ffbfedaed465e17bff06cf496ec85dd",
+    "text": "直接在 Claude Code 中配置 RevenueCat 项目、应用、商品、权益和产品方案，无需离开开发工作流即可管理应用内购买后端。"
+  },
+  "claude-official:resend": {
+    "sourceHash": "14ac0d7d7ea6f8631d6fe9920e73d3dafd7874cc919d76dbc708c186afb266ca",
+    "text": "提供使用 Resend 收发邮件的智能体技能，涵盖邮件 API 集成、智能体收件箱、CLI、React Email 组件和投递最佳实践；附带 Resend MCP 服务。"
+  },
+  "claude-official:rill": {
+    "sourceHash": "10d04fef68873cc5edbc6722a18677b646b7d3dca77bc45887c9af52694fb7d0",
+    "text": "提供在 Rill 商业智能平台中开发项目和查询数据的技能。"
+  },
+  "claude-official:ruby-lsp": {
+    "sourceHash": "8b4a0ac33a2cd1b181ad12e9b2a20202bc5e55e6ac97b5d3d664e4115424b202",
+    "text": "提供 Ruby 语言服务器，用于代码智能和分析。"
+  },
+  "claude-official:rust-analyzer-lsp": {
+    "sourceHash": "689d52999df7ddb099a19c5a2edc48bd99d97bd5c18160222a963e0957f4ba95",
+    "text": "提供 Rust 语言服务器，用于代码智能和分析。"
+  },
+  "claude-official:sagemaker-ai": {
+    "sourceHash": "15536966bbef2d118301d279cff8d755ea2b3458750bfbc72ca3695d2e58d354",
+    "text": "将深入的 AWS AI/ML 专业能力带入编码助手，用于构建、训练和部署 AI 模型，覆盖 Amazon SageMaker AI 的各项能力。"
+  },
+  "claude-official:salesforce-development": {
+    "sourceHash": "9268f77dc0453ec4cd098cfb917e7af58bd301802b64e76ad10ce37462f486fc",
+    "text": "使用基础能力块构建 Salesforce 应用与智能体，涵盖元数据、Apex、部署与检索、安全、报告，以及自动发现已安装和可用功能。"
+  },
+  "claude-official:sanity": {
+    "sourceHash": "93bc08100ee6c5f6fa80c70d858e103f2fbb48ccd804b912ccbb9f06855dee9f",
+    "text": "接入 Sanity 内容平台，提供 MCP 服务、智能体技能和斜杠命令；可查询和编写内容、构建及优化 GROQ 查询、设计 Schema 并配置 Visual Editing。"
+  },
+  "claude-official:sap-mdk-server": {
+    "sourceHash": "6fe5b18b7931e6a424e05c376134999a55a093d2ee89f23129ade97f3369b203",
+    "text": "SAP Mobile Development Kit（MDK）MCP 服务，可借助 AI 构建和修改 MDK 应用，包括查询 Schema、校验 Action、编辑规则和搭建项目脚手架。"
+  },
+  "claude-official:sap-ux-fiori-tools": {
+    "sourceHash": "cdbcb3096987d034fcac8c646d3550126e9dda62d26e4a0ae13620e0d59f8cc6",
+    "text": "提供 SAP Fiori 开发 MCP 服务和技能，可借助 AI 构建、修改及测试 SAP Fiori Elements 应用。"
+  },
+  "claude-official:scandit-sdk": {
+    "sourceHash": "1a86bdd7e2c50ac56d1d8e5d719b91173d85163e35a417497e3006fec7283afb",
+    "text": "提供集成 Scandit Data Capture SDK 的 AI 智能体技能，涵盖产品选择、文档和实施指南，用于条码、证件及智能标签识别。"
+  },
+  "codex-official:sentry": {
+    "sourceHash": "ac023328b2a06b94688c4e3a9611adeca745339ecf514deb2fd4c2949121deeb",
+    "text": "通过只读工作流使用 Sentry 技能，查看近期问题、审查事件并总结生产环境错误。"
+  },
+  "claude-official:serena": {
+    "sourceHash": "2a0e3455aae6a8982563514b81182f4c85617fe2bf4dbf079fb54de42802b5cc",
+    "text": "语义代码分析 MCP 服务，通过语言服务器协议理解代码、提供重构建议并导航代码库。"
+  },
+  "claude-official:servicenow-sdk": {
+    "sourceHash": "aefbe876c715382194606543e37a8e24dad2b8dcbba5fc6319e612fd45ff5aa2",
+    "text": "通过 Fluent SDK 和 Claude AI 轻松创建、编辑并部署 ServiceNow 应用。"
+  },
+  "claude-official:setup-agent-analytics": {
+    "sourceHash": "ceabeccaf13294358cbe7addf6495df887a5b553841b165e7102cd800c4d89e6",
+    "text": "识别代码库中的 AI 智能体，并选择合适方式接入 Pendo Agent Analytics：Python SDK、TypeScript SDK、客户端 trackAgent() 或 Conversations API。"
+  },
+  "claude-official:setup-mcp-agent-analytics": {
+    "sourceHash": "b2114663ebaf3f1f5297e42d554e46326521582004a043692ecdf98ba736c255",
+    "text": "识别 MCP 服务使用的语言（Python、TypeScript 或 Go），并接入对应的 Pendo SDK，将 MCP 工具调用数据发送至 Pendo Agent Analytics。"
+  },
+  "claude-official:shopify-ai-toolkit": {
+    "sourceHash": "c0bd31c119cb8deea6b1f8a84be671958b9218d1465478bb9d61a2bcb95dff7d",
+    "text": "Shopify AI Toolkit 提供 18 项 Shopify 平台开发技能，包括文档搜索、API Schema 查询、GraphQL 与 Liquid 代码校验、Hydrogen 店面、Polaris UI 扩展、CLI 店铺管理，以及面向开发者和商家的入门指引。"
+  },
+  "claude-official:skill-creator": {
+    "sourceHash": "896ed21a2ec012727e7113393666c81159c59456f0c2ceb820622f90402107a8",
+    "text": "创建新技能、改进已有技能并测量效果；适用于从零创建、更新或优化技能、运行评测测试技能，以及通过方差分析进行基准测试。"
+  },
+  "claude-official:snowflake-cortex-code": {
+    "sourceHash": "83bcaaf29ca5e87ff6f439586afd11e16b99ea577de3a93e63960bb535e98970",
+    "text": "自动将 Claude Code 中的 Snowflake 提示词转交 Cortex Code 执行，提供代码审查与任务委派斜杠命令，以及路由、运行和配置技能。"
+  },
+  "claude-official:sourcegraph": {
+    "sourceHash": "5c378f29a841de5cda7392870b4545505a9234eb7b059227ba584f94f6353ff8",
+    "text": "跨代码库搜索和理解代码：搜索、阅读和追踪仓库引用，分析重构影响，通过提交和差异搜索调查事件，并执行定向安全扫描。"
+  },
+  "claude-official:streaming-skills-plugin": {
+    "sourceHash": "90b85b655b96c9c5a36e56cecb516a409552bb4dbe70da69b31fbe3128642466",
+    "text": "面向流式应用开发者的技能，涵盖 Kafka 和 Flink 客户端库及 Schema Registry。"
+  },
+  "claude-official:stripe": {
+    "sourceHash": "e751edf07c7b45e02f1886e34a7c89e1a57c9348921f7f5bb1b61fe029beac13",
+    "text": "提供 Stripe 开发插件。"
+  },
+  "claude-official:sumup": {
+    "sourceHash": "7dc9a76a495c2ae2c2043995d8fe8bd03fc0fd436482557642e06b8f8c15f74d",
+    "text": "支持通过 SumUp 构建终端和在线收银支付集成，包括使用 SumUp 读卡器开发 Android/iOS POS 应用、通过服务端 SDK 和收银组件接入在线支付，以及通过 Cloud API 远程控制读卡器。"
+  },
+  "codex-official:supabase": {
+    "sourceHash": "3ed6bf9bce2307e5b01de4e1c4922f505210044880f3c72e21eb17131d5a5490",
+    "text": "Codex 的 Supabase 官方插件，包含 Supabase 开发技能和 Postgres 最佳实践，并集成 MCP 服务，让 Codex 直接管理 Supabase 项目。"
+  },
+  "claude-official:superpowers": {
+    "sourceHash": "1fabe2ed9c13877a41054df3ff71bb1dff58d9945cf387d8bfdb88d25dc1d862",
+    "text": "Superpowers 教会 Claude 头脑风暴、由子智能体驱动并内置代码审查的开发、系统化调试及红绿循环 TDD；也指导 Claude 编写和测试新技能。"
+  },
+  "codex-official:superpowers": {
+    "sourceHash": "6dd2b50c46a5b8a336dd018010de15a81707ed7897296be6a6ceedd393d41f50",
+    "text": "使用 Superpowers 引导智能体完成头脑风暴、实施规划、测试驱动开发、系统化调试、并行执行、代码审查和分支收尾工作流。"
+  },
+  "claude-official:swift-lsp": {
+    "sourceHash": "f78fda1721ea1c9b408db983f206ad97251288bc07746beaa3788644f764f9b6",
+    "text": "提供 SourceKit-LSP Swift 语言服务器和代码智能能力。"
+  },
+  "claude-official:tavily": {
+    "sourceHash": "f404ddb1cbd08e764aee0313e7f6f70cabec4483c6f0d44cc81b92cd7ac4bb2f",
+    "text": "使用 Tavily 搜索、提取、爬取和研究 API，借助实时 Web 数据构建 AI 应用。"
+  },
+  "claude-official:teamcity-cli": {
+    "sourceHash": "d1c9a24505dd707aa6b56b674af35fa992ea8de1f9595aa8d9cec6d4aa5d850d",
+    "text": "通过 teamcity CLI 操作 TeamCity CI/CD 的智能体技能，支持探索构建、查看日志、启动作业及管理队列、智能体等。"
+  },
+  "codex-official:temporal": {
+    "sourceHash": "e8435f9c48a8b8e5c5f3b47951269c5acdd926a1e217a572a38891988151fdab",
+    "text": "提供完整 Temporal 开发指引，涵盖 Python、TypeScript、Go 和 Java SDK 的 Workflow、Activity 与 Worker；通过 Temporal CLI 进行本地开发和运维，管理自托管 Temporal Server，并使用 Temporal Cloud 进行生产部署。"
+  },
+  "claude-official:terraform": {
+    "sourceHash": "39ce2224fe2c10b95e51c65bb42d309521f3d99ce2e532890111f73d84abc08d",
+    "text": "Terraform MCP Server 可无缝接入 Terraform 生态，为基础设施即代码（IaC）开发提供高级自动化与交互能力。"
+  },
+  "codex-official:test-android-apps": {
+    "sourceHash": "083cb357be69fa809fc340f1c217775e7e1463c5c91bf521e327e62c4a08b882",
+    "text": "用于构建和安装 Android 应用变体，通过 adb 输入事件操作已启动的模拟器，检查界面树、截图、采集 logcat，并在复现问题时收集 Simpleperf、Perfetto、gfxinfo 或内存/泄漏证据。"
+  },
+  "claude-official:togetherai-skills": {
+    "sourceHash": "bb28312c5a99e4c0cd2cdb3ce9c36c280c4dc4dbcb2a7038bcaa813301e7982c",
+    "text": "提供 Together AI 平台智能体技能，涵盖推理、训练、嵌入、音频、视频、图像、函数调用和基础设施，包括无服务器对话、媒体生成、微调、批量推理、评估、沙箱、专用端点和 GPU 集群。"
+  },
+  "codex-official:twilio-developer-kit": {
+    "sourceHash": "5341f98552fd666594c47ff9fb612054d9c23c54a01e7146560b9ccd84ebf931",
+    "text": "提供流程化知识，引导 AI 编码智能体为不同需求选择合适 Twilio API，涵盖渠道选择、生产最佳实践、合规要求及常见陷阱，涉及 Messaging、Voice、Verify、SendGrid 等 30 多项产品。技能采用渐进式披露：启动时仅加载轻量元数据，匹配任务后再读取完整指引。"
+  },
+  "claude-official:twilio-developer-kit": {
+    "sourceHash": "5c0054814cbefa9eae61c66c06132b6355fe6a6cff06b586dfc3a9241a8c3b79",
+    "text": "Twilio 技能为 AI 编码智能体提供流程化知识，说明应使用哪些 API、采用何种顺序及应避免的问题，涵盖 SMS、Voice、WhatsApp、Verify、SendGrid、合规和 30 多项产品。"
+  },
+  "claude-official:typescript-lsp": {
+    "sourceHash": "2dca62968d40c3a362caa5c0de3b9453b556f00c6debe889934864042b1d65c7",
+    "text": "提供 TypeScript/JavaScript 语言服务器，增强代码智能能力。"
+  },
+  "claude-official:ui5": {
+    "sourceHash": "73bd99146f69a606aabdd91259e77a2919e199ed57b389c2b33c58473ae0db6b",
+    "text": "面向编码智能体的 SAPUI5/OpenUI5 插件，可创建并校验 UI5 项目、查阅 API 文档、运行 UI5 Linter，并获取开发指南和最佳实践。"
+  },
+  "claude-official:ui5-modernization": {
+    "sourceHash": "bf6d40bee2f8cad72358368f087c2cd690b15376e0cfd6626c92f2bde0dbfd7e",
+    "text": "提供完整的 UI5 现代化工具包，包含工作流和专用修复模式，用于升级 SAPUI5/OpenUI5 应用。"
+  },
+  "claude-official:ui5-typescript-conversion": {
+    "sourceHash": "7ef1bd2877f9e1e62f210fc4554441b6c57e752606e3eff600e730913b426767",
+    "text": "面向编码智能体的 SAPUI5/OpenUI5 插件，用于将基于 JavaScript 的 UI5 项目转换为 TypeScript。"
+  },
+  "claude-official:unity": {
+    "sourceHash": "f3617def48c092323c015e7aafeb909d29d2a16c3c8e983d57c80e0e2fc750a8",
+    "text": "Unity 面向 Claude Code 的官方插件，提供精选技能，用于游戏开发、变现和性能优化。"
+  },
+  "claude-official:unreal-engine-skills-for-claude-code": {
+    "sourceHash": "784b9502b6770f28dcf12f06aa9f1cd01a832a0b95fd71ac22965a57ee4643cd",
+    "text": "通过 MCP 从 Claude Code 直接控制 Unreal Editor。借助 Unreal 的 ToolsetRegistry 提供数百种工具，涵盖 30 多类功能，包括 Actor、蓝图、材质、Niagara、Control Rig、Sequencer、State Tree、Widget、Gameplay Ability System 和自动化测试。"
+  },
+  "codex-official:vercel": {
+    "sourceHash": "4074d17a5093edf6e362668d09e97ed1072147f45faafdd5377c3eccee3c989a",
+    "text": "将 Vercel 生态指引带入 Codex，提供精选技能并接入 Vercel 应用；将上游 vercel/vercel-plugin 的技能、智能体和命令封装在本地 vercel 插件名下。"
+  },
+  "claude-official:wix": {
+    "sourceHash": "cb44d15d5be9a1c58e4420816963a72c4bdf8efa2a8d21f1c44cfecbb497618c",
+    "text": "构建、管理和部署 Wix 网站与应用。提供仪表盘扩展、后端 API、站点小组件和服务插件的 CLI 开发技能，配合 Wix Design System 使用，并附带站点管理 MCP 服务。"
+  },
+  "claude-official:xcode": {
+    "sourceHash": "e4df7ab9898bd8167bb086c41d150a6946269f4343b1665cb55557bf03d0fa77",
+    "text": "在 Claude Code 中处理 Xcode 项目：构建、运行和测试 Scheme、渲染 SwiftUI 预览、操作模拟器与设备、查看构建日志和诊断信息，并搜索 Apple 开发者文档。"
+  },
+  "claude-official:zoom-plugin": {
+    "sourceHash": "fb433e3609eb98c01e84d9284a1b9177c71e32313bbf86a7ffaa8463728f4f0c",
+    "text": "用于规划、构建和调试 Zoom 集成的 Claude 插件，涵盖 REST API、SDK、Webhook、机器人和 MCP 工作流。"
+  },
+  "claude-official:ai-plugins": {
+    "sourceHash": "6ed5f4a34b898a64ee26fdf5e272612971501841fcd119257145558aae184dbb",
+    "text": "配置 endorctl，并使用 Endor Labs 扫描、排序和修复软件供应链中的安全风险。"
+  },
+  "claude-official:aikido": {
+    "sourceHash": "caa9e48e46e5e4d27338a882c9bfac0ffb516450fc76a517cc0c4d9bc82b811a",
+    "text": "通过 Aikido MCP 服务在 Claude Code 中执行安全扫描，检测 SAST 问题、密钥泄露和 IaC 漏洞。"
+  },
+  "claude-official:atlan": {
+    "sourceHash": "6e201b30b3f19dd48aa14c5f8b75d61c06e3063c3125267cb20a4ed0df9e07b6",
+    "text": "Claude Code 的 Atlan 数据目录插件，可通过自然语言搜索、探索、治理和管理数据资产；由 Atlan MCP 服务提供语义搜索、数据血缘追踪、术语表管理、数据质量规则等能力。"
+  },
+  "claude-official:brightdata-plugin": {
+    "sourceHash": "e5ed6bf0ce1ddc4a23085d767095efcd6d6348880a4e70be4c3d94fbea717489",
+    "text": "通过 Bright Data 提供网页抓取、Google 搜索、结构化数据提取和 MCP 服务集成。包含 7 项技能：将网页抓取为 Markdown 并处理反爬与 CAPTCHA、以结构化 JSON 搜索 Google、从 Amazon/LinkedIn/Instagram/TikTok/YouTube 等 40 多个网站提取数据、编排 60 多种 MCP 工具，并提供 Web Unlocker、SERP API、Web Scraper API、Browser API 和 Python SDK 的实践指南。"
+  },
+  "claude-official:build-with-wordpress": {
+    "sourceHash": "e6c2a7bba9a0ccb148bd1881286e457cda1e3dc46373de2bd0652e5faa7abe3b",
+    "text": "构建可投入生产的 WordPress 网站与应用，涵盖主题、插件、电商和部署。"
+  },
+  "claude-official:cloudinary": {
+    "sourceHash": "c054118f25a56c268b38725251ab1ec05bcb483fc5d57f54a79cc9a7c7754c83",
+    "text": "直接在 Claude 中使用 Cloudinary，通过自然语言管理素材、应用变换、优化媒体等。"
+  },
+  "claude-official:fastly-agent-toolkit": {
+    "sourceHash": "d1e8859d4741a1c478714007ca09207bddd2c12787bf4fd0f7ff458ee7c5b558",
+    "text": "提供 Fastly 开发工具和平台技能。"
+  },
+  "claude-official:fiftyone": {
+    "sourceHash": "ab2a1e9a308b83f9e5e4e5e39ee3c4045d1d9beaf651fdd0ece540163c15a491",
+    "text": "构建高质量数据集和计算机视觉模型，可可视化数据集、分析模型、查找重复数据、执行推理、评估预测并开发自定义插件。"
+  },
+  "claude-official:nightvision": {
+    "sourceHash": "75c0f5b80fc4486125b07917e56cab6e4a508159aebd097f62e2b4000a40f6f1",
+    "text": "提供使用 NightVision 的技能；该 DAST 与 API 发现平台可在 Web 应用和 REST API 中查找可利用漏洞。"
+  },
+  "claude-official:nimble": {
+    "sourceHash": "834a06db931027b26a16bd15286226921a3d456b1da46db2a05ec153ae1a9365",
+    "text": "Nimble 网页数据工具包，可搜索、提取、映射和爬取网页，并使用结构化数据智能体。"
+  },
+  "claude-official:postiz": {
+    "sourceHash": "c40574aa94da909dedf51d1aa5e953fa3795856769a5a61aa4a438a1dd2b3c99",
+    "text": "社交媒体自动化 CLI，可在 X、LinkedIn、Reddit、YouTube、TikTok、Instagram 等 28 多个平台安排帖子、管理集成、上传媒体并跟踪分析。"
+  },
+  "claude-official:prisma": {
+    "sourceHash": "297977e0fc93a3ab94d70552f0ca5e54e20539f2417cc36bbb61299b2e3a679e",
+    "text": "通过 Prisma MCP 集成管理 Postgres 数据库、Schema 迁移、SQL 查询和连接字符串；可创建 Prisma Postgres 数据库、运行迁移并直接操作数据。"
+  },
+  "claude-official:remember": {
+    "sourceHash": "3378f5c74eaacb3d22bb62215c7e0a7263937dec3ef63f0a3ef25790eb7ac506",
+    "text": "为 Claude Code 提供持续记忆，将对话提取、总结并压缩为分层每日记录，让 Claude 记住近期工作。"
+  },
+  "claude-official:adobe-for-creativity": {
+    "sourceHash": "90ebaab0683cbc51686d7e847889fda40177434e43c9c005565e4e18dd702f74",
+    "text": "使用 Adobe 创意 AI 工具编辑图像、自动化设计流程并实现创意构想，功能包括背景移除、矢量化和专业修图。"
+  },
+  "claude-official:canva": {
+    "sourceHash": "9038e8db1869caf7758a4f1b0053c0d8d2c83dff80f44b21d777b0b06b386bf6",
+    "text": "通过 Canva MCP 服务创建、编辑、审阅和调整 Canva 设计，并检查品牌规范。"
+  },
+  "claude-official:figma": {
+    "sourceHash": "d1518805fb320386844ffd46455d477210f7aba64b122b2872522d83cefdc5a4",
+    "text": "接入 Figma 设计平台，可访问设计文件、提取组件信息、读取设计令牌并将设计转为代码，衔接设计与开发流程。"
+  },
+  "claude-official:hyperframes": {
+    "sourceHash": "028cf05c579cd689cd126192af26e4202b47ee1d289d07eb58f4c2e0fed13588",
+    "text": "使用 HeyGen 的 HyperFrames 通过 HTML 制作视频，支持编写画面、GSAP 与运行时适配器动画、字幕、配音、音频响应视觉效果及网页转视频采集。"
+  },
+  "claude-official:miro": {
+    "sourceHash": "26019b6b8c178573e2619ffc5cbc6d3af749b38d95e0c1e256965b05fad79fbb",
+    "text": "安全连接 Miro 白板，让 AI 读取白板背景、创建图表并生成代码，提供企业级安全保障。"
+  },
+  "claude-official:runway-api": {
+    "sourceHash": "889cabdae8ebb35486a86ecd787925a571adc2742dd7f404e15460590c9eaf68",
+    "text": "提供通过 Runway API 和官方 SDK 集成视频、图像和音频生成的指引。连接 Runway Dev 账户后，可查看可用模型与任务错误、管理 Model Router 和现有实时虚拟形象，并检查记录的路由决策。"
+  },
+  "claude-official:superdesign": {
+    "sourceHash": "283a57e8e3adab35693caf00eaef6a85535bd108bbccac1c61777ac64e56df8a",
+    "text": "在 Superdesign 无限画布上设计或重做前端界面和营销图形；读取代码库上下文、搭建设计系统并生成可分支的设计草稿供进一步调整。"
+  },
+  "claude-official:theme-examples": {
+    "sourceHash": "f0ab654fb2a9c759e4b8d519ea2c50e91a59478c8887e26abff9c74e12b71817",
+    "text": "用于阅读、复制和修改的示例插件：在 Claude 桌面应用聊天后方提供 38 种动画背景，搭配磨砂玻璃面板，可按项目或会话设置。需要使用支持插件背景绘制的 Claude Desktop 版本。"
+  },
+  "claude-official:ui-theme-designer": {
+    "sourceHash": "b743c597e5ef871740b27326d3f39666ece6b798a0aa47813cdcbe934b7392f9",
+    "text": "为使用 UI Theme Designer 的编码智能体提供插件，包含两项技能：回答 BTP 上 UI Theme Designer 的操作与概念问题，以及 SAP Design System 和 SAP Fiori 设计令牌问题，涵盖 UI5、UI5 Web Components 和 Fundamental Styles 的主题与组件参数。"
+  },
+  "claude-official:aiven": {
+    "sourceHash": "167ad75641f370b716d74800cfa36a606cda64ad5f6ffa1ee083b813314a319f",
+    "text": "快速部署托管版 PostgreSQL、Kafka、OpenSearch、ClickHouse 等数据库、流处理和应用；提供免费层，可在数分钟内启动。"
+  },
+  "claude-official:alloydb": {
+    "sourceHash": "adba6a42b79fb89124078b7f9bffc6af9f6484f5868f7f2718ec3ae1a5ab4341",
+    "text": "创建、连接并操作 AlloyDB for PostgreSQL 数据库及数据。"
+  },
+  "claude-official:alloydb-omni": {
+    "sourceHash": "263cfd0998b1fe5a18eec2e209288bf628a21105d78d33344436872421704fcb",
+    "text": "创建、连接并操作 AlloyDB Omni 数据库及数据。"
+  },
+  "claude-official:altimate-code": {
+    "sourceHash": "718b770e5e69ec4dc18835b3d4aca13fd70488621095e34f599a5453680853cc",
+    "text": "将 dbt 和数仓任务委派给专用 CLI 智能体 altimate-code，配备 100 多种数据工具，支持 SQL 分析、列级血缘、dbt 构建/测试/运行、仓库画像、FinOps，并连接 Snowflake、BigQuery、Redshift、Databricks、Postgres、MySQL 和 DuckDB。"
+  },
+  "claude-official:azure-cosmos-db-assistant": {
+    "sourceHash": "ffec22802093e37c0991bcc1d682f7c3b93f85ad20f7c34cad2ec25759453f48",
+    "text": "Azure Cosmos DB 专家助手，提供数据建模、查询优化、性能调优和最佳实践指引。"
+  },
+  "claude-official:azure-sql-developer": {
+    "sourceHash": "552d9342b2dbf484936f9061aabb7ea58e8abf859290c0314b2e5cfb459fbee2",
+    "text": "面向本地容器中运行的 Azure SQL Database 引擎提供智能体技能，指导启动引擎、连接、迁移、搭建项目、构建 RAG、配置 CI 及本地到云端部署；使用真实的 Private Preview 镜像，而非 SQL Server 镜像。"
+  },
+  "claude-official:bigdata-com": {
+    "sourceHash": "4a045f59467c99bfe70a9ca6be61af3d9ca4e30a4ef8254687d78d85b7fe29c5",
+    "text": "Bigdata.com 官方插件，提供由 Bigdata MCP 驱动的金融研究、分析和情报工具。"
+  },
+  "claude-official:bigquery-data-analytics": {
+    "sourceHash": "af87be2571b3fb792a7be841bb7e9bfc0b5185c788f47c3d105b5d04c67acf23",
+    "text": "连接和查询 BigQuery 数据集，并生成数据洞察。"
+  },
+  "claude-official:clickhouse": {
+    "sourceHash": "6ee6a0d579020f955895778b84151f2faeaa95feb1bd03490015d6a43944d133",
+    "text": "将 Claude 连接到 ClickHouse Cloud 数据库，可浏览组织、服务、数据库和表结构，对数据运行只读 SQL 查询并即时获得分析结果；还能监控服务备份、查看账单费用和检查 ClickPipe 配置，均可通过自然语言操作。"
+  },
+  "claude-official:clickhouse-best-practices": {
+    "sourceHash": "7e0aa203286f6b5fc7a5f0ab3b7e4fc6f4b2d1c6585d2984eb7b19a0d492b0ca",
+    "text": "提供 28 条 ClickHouse 最佳实践，涵盖 Schema 设计、查询优化和数据导入，并按影响程度排序。"
+  },
+  "claude-official:cloud-sql-mysql": {
+    "sourceHash": "b69399757b448d1ac120cdb729862bce76cdc456064bcb36b48d46b4e17d12d3",
+    "text": "连接并操作 Cloud SQL for MySQL 数据库及数据。"
+  },
+  "claude-official:cloud-sql-postgresql": {
+    "sourceHash": "9d33f9b0a0b5dcf101b351abe810a9c5e24d677099267c87a4eb33f14a562f05",
+    "text": "创建、连接并操作 Cloud SQL for PostgreSQL 数据库及数据。"
+  },
+  "claude-official:cloud-sql-sqlserver": {
+    "sourceHash": "5d30e03e444712e86dfff9e6d6a8f61faa9ace115512dc7bd21dcf45e0ff7b0a",
+    "text": "连接 Cloud SQL for SQL Server。"
+  },
+  "claude-official:cockroachdb": {
+    "sourceHash": "0c8c73e4d4bc70c39309d43a65544ba95f2a5e36c1a594e672efc42f14429eb3",
+    "text": "将 Claude Code 直接连接到 CockroachDB 集群，以探索 Schema、编写优化 SQL、调试查询并管理分布式数据库。包含两个 MCP 后端（自托管 MCP Toolbox 和托管 CockroachDB Cloud MCP Server）的 14 种工具、DBA/开发/运维 3 类专用智能体、覆盖 6 个运维领域的 32 项技能及安全钩子。"
+  },
+  "claude-official:convex": {
+    "sourceHash": "41ce896abe1c179291de3f035488a3a879657b4658bb34267d989722c8993884",
+    "text": "Claude Code 的 Convex 官方插件，包含 Convex 技能、负责编写代码的 convex-expert 子智能体、运行时错误监控器，以及用于后端开发的 MCP 接入，涵盖 Schema 设计、实时功能、认证、文件存储、定时作业和 AI 智能体。"
+  },
+  "claude-official:databases-on-aws": {
+    "sourceHash": "a25f037b7bbf15257d78329625cfbd862ae705ec161ec7e500ab3ea0d48bd1bb",
+    "text": "提供 AWS 数据库产品组合的专家指引，协助设计 Schema、执行查询、处理迁移并为工作负载选择合适数据库。"
+  },
+  "claude-official:databricks": {
+    "sourceHash": "ecdd4b61e7ac03d93d42457a1243b65f30abed3d80c6f2ad417eaf2ca0b5ec55",
+    "text": "提供 Databricks 技能，涵盖 CLI、Apps、Lakebase、模型服务、Lakeflow Jobs、Spark 声明式流水线、声明式自动化 Bundles（DAB）及从传统模式迁移到无服务器架构。"
+  },
+  "claude-official:datahub-skills": {
+    "sourceHash": "e1ccefd5cfcc99f8b8f49c492cf2f29fdf6091da7061d4cff00d3b16dc77f023",
+    "text": "提供 DataHub 开发与交互工具包技能，涵盖连接器规划、拉取请求审查、目录搜索、元数据补全、血缘追踪、数据质量管理及连接配置。"
+  },
+  "claude-official:dataproc": {
+    "sourceHash": "04a56f2f95b0bdf57e46f5f700a9d44d3a2f76701d754551956037ad116645cf",
+    "text": "管理 Dataproc 集群和作业。"
+  },
+  "claude-official:dataverse": {
+    "sourceHash": "25b0338884e6c12cf88ec370e49bc8f239027d8171f30a02d5fce8e863fd4fd3",
+    "text": "使用 Dataverse MCP、PAC CLI 和 Python SDK 构建、分析和管理 Microsoft Dataverse 的智能体技能。"
+  },
+  "claude-official:duckdb-skills": {
+    "sourceHash": "610acccd2db42fe8479ab7ce5760eebbe889b4e2e93577184448d7804ba26f82",
+    "text": "基于 DuckDB 的 Claude Code 技能：读取各类数据文件、连接并查询 DuckDB 数据库、搜索 DuckDB/DuckLake 文档和过往会话记录，以及安装或更新 DuckDB 扩展。"
+  },
+  "claude-official:firebase": {
+    "sourceHash": "17a2c50413c3abc5b52a6d72a901eacf89a7d99778bae22a6e666e668d87e6a3",
+    "text": "Google Firebase MCP 集成，可管理 Firestore 数据库、身份认证、云函数、托管和存储，并直接在开发工作流中构建和管理 Firebase 后端。"
+  },
+  "claude-official:firestore-native": {
+    "sourceHash": "7aac21b945ed042c43a9f01e8095bc7bfd65608c0cff5c0f5fdf943b88ed65d7",
+    "text": "连接并操作 Firestore 数据库、集合和文档。"
+  },
+  "claude-official:informatica-for-claude-platform": {
+    "sourceHash": "ea7f17c8a35309ccc80d13c269991f93bba95ab1ad274ccbdc4df697ab616cb8",
+    "text": "为 Informatica Intelligent Data Management Cloud（CDGC）提供受治理的目录发现能力，可在企业目录中查找表、列、文件、术语和策略，检查负责人、认证、敏感度及适用政策，并在查询数据前根据目录元数据提供安全使用指引。需要 Informatica IDMC 租户和 Catalog Discovery 连接器。"
+  },
+  "claude-official:knowledge-catalog": {
+    "sourceHash": "4b15980fcb3069f0c42afc74cca19378ad653cbc52a3ebf9cac0e88c313eed3e",
+    "text": "连接 Knowledge Catalog，在数据平台中发现、管理、监控和治理数据与 AI 资产。"
+  },
+  "claude-official:looker": {
+    "sourceHash": "b96fdfeb3158230cde6b4faaa198094ea689fc1720aac3135c97f82ee3ddf3a8",
+    "text": "连接 Looker，并通过 LookML 与数据交互。"
+  },
+  "claude-official:mongodb": {
+    "sourceHash": "44d22c7c7ed5e535dde02fa814c520c07e224c1cdf572581927204cc4a58f5a4",
+    "text": "MongoDB 官方 Claude 插件，包含 MCP 服务和技能，可连接数据库、探索数据、管理集合、优化查询、生成可靠代码、应用最佳实践并开发高级功能。"
+  },
+  "claude-official:mongodb-atlas": {
+    "sourceHash": "3cd6aa44a05ff169b81dca2264366112dd022a6569c225b5c55dc632698ae56a",
+    "text": "仅通过 Atlas Managed MCP Server 连接 MongoDB Atlas 集群。使用 Atlas 账户登录后，可探索数据、管理集合、优化查询并生成符合 MongoDB 最佳实践的代码；也能管理集群、项目、数据库用户和网络访问。若使用其他 MongoDB 部署或希望运行本地 MCP 服务，请改装 MongoDB（Self-Managed MCP）插件。"
+  },
+  "claude-official:neon": {
+    "sourceHash": "5287244d8deb4a347873c8b5d3c41746cd18af988b7f14ec1b51967a65e2a72c",
+    "text": "通过 neon-postgres 智能体技能和 Neon MCP 服务管理 Neon 项目与数据库。"
+  },
+  "claude-official:oracledb": {
+    "sourceHash": "c66004043530f00d43ad8eb5449da3efdac5fa5d052e37cbe8c88d53b1ad0f43",
+    "text": "连接、查询并操作 Oracle 数据库及其中的数据。"
+  },
+  "claude-official:pinecone": {
+    "sourceHash": "df248b8d90473610d5a1ae4908ef8a3bccd73ba1d36da08ab321322ed83fcdfa",
+    "text": "集成 Pinecone 向量数据库，提供管理向量索引、查询数据和快速原型开发工具。可使用 /quickstart 生成 AGENTS.md 并初始化 Python 项目，使用 /query 快速探索索引；通过 Pinecone MCP 服务创建、描述、写入和查询索引。适合构建语义搜索、RAG、推荐系统及其他向量应用。"
+  },
+  "claude-official:planetscale": {
+    "sourceHash": "a126ae9f527b8f505b8953a31c42ada5360f7f9ae61cac647b0513a5e86866b0",
+    "text": "通过已认证的托管 MCP 服务访问 PlanetScale 组织、数据库、分支、Schema 和 Insights 数据；可查询数据、发现慢查询并查看组织与账户信息。"
+  },
+  "claude-official:qdrant-skills": {
+    "sourceHash": "dc08fa2d0727f7c2aecc4a7274f661914a63cf93490592e8f0570c576fe95615",
+    "text": "提供 Qdrant 向量搜索智能体技能，涵盖扩展、性能优化、搜索质量、监控、部署、模型迁移、版本升级及 Python、TypeScript、Rust、Go、.NET 和 Java SDK。"
+  },
+  "claude-official:redis-development": {
+    "sourceHash": "87fc4f57e2f114a9a32f7cceb44dedf37f5c99fbaeb94e08593e7aa8a67784f6",
+    "text": "Redis 开发最佳实践，涵盖数据结构、查询引擎、向量搜索、缓存和性能优化。"
+  },
+  "claude-official:sap-hana-cli": {
+    "sourceHash": "7d73d58baf04b76e5d92411dca3bd46e5d966168eead2575d22913bc36004c5d",
+    "text": "为 AI 助手提供 150 多种 SAP HANA 数据库工具，可查询表格、导入导出数据、分析数据质量、比较 Schema、管理备份、监控性能等；支持 SAP HANA Cloud 和本地部署。"
+  },
+  "claude-official:spanner": {
+    "sourceHash": "71c390e0c452c0b0ea48db39ab2c375a5c10c56808844338bfc2f1651ddca7a4",
+    "text": "使用自然语言连接并操作 Spanner 数据。"
+  },
+  "claude-official:supabase": {
+    "sourceHash": "9ec51ac64e498af178805a0cb2980a5fa7b9c30a402ff275dc859d59363ef3ea",
+    "text": "Supabase MCP 集成，支持数据库操作、认证、存储和实时订阅；可管理 Supabase 项目、运行 SQL 查询并直接操作后端。"
+  },
+  "claude-official:vsql-extension-builder": {
+    "sourceHash": "e9ca67687d0e0ddce03ff98735c20bc44293c2b7132dfc4d57a0b7a3682d85a0",
+    "text": "通过 7 阶段、角色引导式工作流端到端构建 VillageSQL MySQL 扩展，常用于将 PostgreSQL 扩展移植到 MySQL。"
+  },
+  "claude-official:zilliz": {
+    "sourceHash": "45330d0096295f56a3900c4eb716d46aab96d79bcdc4356a3b83d75ab81bd25d",
+    "text": "Zilliz Cloud 管理插件，包含 14 项技能，涵盖集群生命周期、集合 Schema、向量搜索、索引调优、批量导入、RBAC、备份和监控。"
+  },
+  "claude-official:aws-transform": {
+    "sourceHash": "8a1fd0d1f18fbd98a03a4c2eb094034f8fbcc4524a2f9cc07dc9d1bb1ede606d",
+    "text": "将代码库迁移、现代化并升级至 AWS，支持将 .NET Framework 转至 .NET 8/10、主机 COBOL 转为 Java、VMware 虚拟机迁至 EC2、SQL Server 转至 Aurora，并升级 Java/Python/Node.js 版本与 AWS SDK。AWS Transform 持续现代化功能会分析技术债、安全问题和升级机会并协助修复。"
+  },
+  "claude-official:math-olympiad": {
+    "sourceHash": "ad6559cc73689a21d1d1071ccf67d9b403aea71a23b2a028be4eaa6d586d2f04",
+    "text": "求解 IMO、Putnam、USAMO 等竞赛数学题，使用对抗式验证发现自我检查容易遗漏的问题；独立验证器会针对特定失误模式审查证明，并在不确定时明确弃答，而非虚构答案。"
+  },
+  "claude-official:math-proof": {
+    "sourceHash": "ef1f904eaf8eb48f08b7e65762d66f3c41d9051b67a1459a9d2be3e6c89d4a47",
+    "text": "提供两项高难数学问题技能，最终各生成独立完整的 proof.md：/math-proof:solo 分阶段独立求解并记录笔记；/math-proof:siege 则由评审与求解子智能体多轮合作数小时，并明确说明已证明和未证明的内容。"
+  },
+  "claude-official:amplitude": {
+    "sourceHash": "892cb50f7485103ae113d208fcbdbc55c96abb8727d2be908ded480d9ec25e5f",
+    "text": "将 Amplitude 用作专业分析工具：埋点、发现产品机会、分析图表、创建仪表盘、管理实验并理解用户与账户。"
+  },
+  "claude-official:dash0": {
+    "sourceHash": "221c3270cde23add33e12fdc0f44d62824f80c0e80513640395289c3ea11cf94",
+    "text": "为 Claude Code 会话提供 OpenTelemetry 可观测性，采集工具调用、大语言模型请求、令牌用量和错误并生成 OTel 跟踪；可发送到 Dash0 或任意兼容 OpenTelemetry 的后端。"
+  },
+  "claude-official:datadog": {
+    "sourceHash": "bdfc8613d999e29d62fe9685b53f61dbb09b9680cc690d323365eb1d065b3609",
+    "text": "通过预配置的 Datadog MCP 服务在 Claude Code 中直接使用 Datadog，以自然语言查询日志、指标、跟踪、仪表盘等；目前为预览版。"
+  },
+  "claude-official:dynatrace": {
+    "sourceHash": "60f4209c67fc64c25aaa1a162582be42e07f1d01c9585954f6de2c41ada02d98",
+    "text": "提供 Dynatrace 可观测性技能，涵盖 DQL 查询模式、应用和基础设施监控、日志分析、问题调查及事件响应，并通过 Dynatrace MCP 服务访问实时平台。"
+  },
+  "claude-official:fullstory": {
+    "sourceHash": "38ed023ef3c788e92a83bcf361c79b4470aefbc6d815296856e15deaf84f941f",
+    "text": "将 Claude 连接到 Fullstory，以查询行为分析、会话回放和客户体验洞察。"
+  },
+  "claude-official:grafana-assistant": {
+    "sourceHash": "d3191a683444daf8d5b041dd9375f68eecac67e5eb7932d7d0ebcf0f23780567",
+    "text": "提供开发和使用 Grafana Assistant 应用及 CLI 的技能与规则。"
+  },
+  "claude-official:grafana-cloud-mcp": {
+    "sourceHash": "ff695b70b5459440f20f1357f0fdd9f39cbeb6a238aa19e4da5c052504226be4",
+    "text": "托管 MCP 服务，为 Grafana Cloud 可观测性提供 AI 辅助能力，无需本地安装。"
+  },
+  "claude-official:grafana-mcp": {
+    "sourceHash": "570d8646819cbfb1fee9e510edbc114de29accf6c2d65eaf21a96b8b3d78ae2d",
+    "text": "提供 MCP 服务，以 AI 辅助管理 Grafana 仪表盘、数据源、告警和事件。"
+  },
+  "claude-official:honeycomb": {
+    "sourceHash": "957e65903142a142e3e9377a9262d850cdea744c07a78a48d31af44e2e28ac9b",
+    "text": "提供 Honeycomb 可观测性技能、智能体和工作流，涵盖查询模式、生产问题调查、SLO、OpenTelemetry 埋点及 Beeline 迁移；可与 Honeycomb MCP 服务配合使用。"
+  },
+  "claude-official:incident-io": {
+    "sourceHash": "8e5671042aea57bfa0c43079401abc7e5d979205386017d799ae5f4d824ab543",
+    "text": "在 Claude 中使用 incident.io 响应和调查事件、查看值班表与升级流程，并编写供 incident.io 调查引用的运行手册、技能和架构文档。附带官方 incident.io MCP 服务，首次使用时需 OAuth 授权。"
+  },
+  "claude-official:langfuse": {
+    "sourceHash": "84dfd96111323be0f760dc6ba93504f35f48715bafc7390803e133d44cd86bb7",
+    "text": "提供使用 Langfuse 开源大语言模型工程平台的技能，支持跟踪、提示词管理和评估。"
+  },
+  "claude-official:langfuse-observability": {
+    "sourceHash": "ae50689b5b19e4ce10ec91118e1340cce5ec71c169e840068fd5b6d75f6d8a0a",
+    "text": "Claude Code 的 Langfuse 可观测性插件，可采集并导出跟踪、Span 和会话遥测至 Langfuse，用于大语言模型监控、调试和评估。"
+  },
+  "claude-official:logfire": {
+    "sourceHash": "d728f09831dfb0ebb259018e98a0ca6f891226e97eecbcd42574c872e7208bda",
+    "text": "为 Python 应用接入 Logfire 可观测性，支持 FastAPI、httpx、asyncpg、SQLAlchemy 等自动埋点。"
+  },
+  "claude-official:logrocket": {
+    "sourceHash": "7b46b3945445d0023b7be46028e3c221de43e1a01a114dffd79a9b4b3ca3f144",
+    "text": "将 Claude Code 连接到 LogRocket，通过自然语言查询会话回放、指标、问题和用户行为。"
+  },
+  "claude-official:mlflow": {
+    "sourceHash": "4e3d18bfc581c59aa46bb78af7ea937c34b2afa408d0094e8cfb50651667a475",
+    "text": "提供使用 MLflow 跟踪、评估和改进 AI 智能体的技能，支持完整改进循环：埋点 → 跟踪 → 评估 → 迭代 → 验证。"
+  },
+  "claude-official:newrelic": {
+    "sourceHash": "a8272021e6195bc3279cda1a597fc6dba6391eab0b71437a3c144fe146e0c818",
+    "text": "为 Claude Code 提供 New Relic 可观测性情报，可在终端中使用 New Relic 遥测数据调查 APM 性能、分析云成本、调试 Kubernetes、编写 NRQL 查询并响应告警。"
+  },
+  "claude-official:noibu": {
+    "sourceHash": "7cadf8b0880c7ac6cc2ccffa7649565a92e95f7fc7bb227f54c369b9dfd6c905",
+    "text": "面向电商场景，通过 Noibu 将 Claude 连接到店铺会话、错误和转化数据，并接入营销、客服与商务平台，衔接客户体验与营收分析。除分析之外，还可发现营收损失来源、跨平台采取行动并构建端到端自动化工作流。"
+  },
+  "claude-official:pagerduty": {
+    "sourceHash": "c447e1b0084e4c34395bee71c26db168b651a2c8b4b2d15e83bf2945917cf7dc",
+    "text": "通过 PagerDuty 风险评分和事件关联提升代码质量与安全：将提交前代码差异与历史事件数据对照评分，在发布前提示部署风险。"
+  },
+  "claude-official:posthog": {
+    "sourceHash": "c1d4f9a94a8c7e38cb00074f5751a435858c00790da50bdd7cb41cb8ba463b88",
+    "text": "在 Claude Code 中直接访问 PostHog 分析、功能开关、实验、错误跟踪和洞察。"
+  },
+  "claude-official:rootly": {
+    "sourceHash": "590d9e8475be31700b4d33ddcfcbabdaf7a5da760e30dd5496b84ba945fd1059",
+    "text": "覆盖完整生命周期的事件管理：发布安全、事件响应、值班管理和复盘。"
+  },
+  "claude-official:sentry": {
+    "sourceHash": "23d119dd0038d1f0c71053c62422509f1debbacb0568074b7fae6c12f94fbc42",
+    "text": "集成 Sentry 错误监控，可查看错误报告、分析堆栈跟踪、按指纹搜索问题，并直接从开发环境调试生产错误。"
+  },
+  "claude-official:sentry-cli": {
+    "sourceHash": "49f5fdabe6c6fe4e55cb62b333855c94465db13b4c6a69e146bf6fa8eca922dc",
+    "text": "提供使用 Sentry CLI 从命令行操作 Sentry 的技能。"
+  },
+  "claude-official:browser-use": {
+    "sourceHash": "7d523fce36ccd7e40ca0e965689097ddcd7185ec8e1a0d07ff478b7bbc12ee96",
+    "text": "为 Claude 提供真实浏览器，可连接本机 Chrome 或 Browser Use Cloud。凡是涉及网站或 Web 应用的任务都可使用，包括浏览、抓取和提取数据、填写表单、测试网站、截图及自动化网页工作流。"
+  },
+  "claude-official:synthflow": {
+    "sourceHash": "ef4251fda9bf09e04bc792c56ff9dcfe474dcb8147cfefc5f4b94768d44640b9",
+    "text": "通过托管 MCP 服务将 Claude Code 接入 Synthflow AI 语音智能体平台，提供通话审查、智能体提示词审计技能及文档搜索连接器。"
+  },
+  "claude-official:zyte-web-data": {
+    "sourceHash": "4428fb0d2cc4412a445a329dbd8e89a1e65b6779ef18b0fb63869b0275c95b0c",
+    "text": "由 Zyte API 驱动的 Claude Code 网页抓取技能，可抓取网站、生成并运行 Scrapy 爬虫、定义提取 Schema 并部署到 Scrapy Cloud。"
+  },
+  "codex-official:shopify": {
+    "sourceHash": "60b1e3c124e25cc62c4494ddd4b7bb2330bd8afe425cbbd27bedc213ca0f6146",
+    "text": "通过 ChatGPT 对话轻松创建和管理 Shopify 商店，可连接现有店铺或描述业务创建新店；还能添加商品、调整各地点库存、创建折扣码、查看近期订单与客户信息，并查询店铺业绩分析。"
+  },
+  "codex-official:aws-core": {
+    "sourceHash": "0961f47cae202f08ddf06148302d531f5bbe896844053adf2aa0a78c70fc5fde",
+    "text": "在 AWS 上构建、部署和运营应用。提供基础设施即代码（CDK、CloudFormation）技能，涵盖 Lambda、API Gateway、Step Functions、ECS/Fargate、ECR、IAM、带 Knowledge Bases 与 Guardrails 的 Amazon Bedrock 及 AWS Blocks；还支持 CloudWatch、X-Ray、CloudTrail、ADOT 等可观测性，SQS、SNS、EventBridge、Kinesis、MSK 等消息与流处理，boto3、JS v3、Swift 等 SDK，以及成本优化和 Knowledge Bases 的 OpenSearch Serverless 向量存储。"
+  },
+  "codex-official:data-analytics": {
+    "sourceHash": "dd93a6645eb9c0da66af248786a15238b5c02b8c951122a49c7d69ff640c3966",
+    "text": "将关于产品或业务的问题转化为可靠结论：调查指标变化、识别团队下一步重点、制定 KPI、评估数据集可信度并估算机会规模，再将发现整理为可分享的报告、图表、仪表盘、笔记本和建议。可从已连接的数据仓库、BI/产品分析工具、文档、聊天、表格、上传文件、粘贴结果或明确标注的示例数据开始；并引导合适的分析流程、尽可能校验来源和保留证据。"
+  },
+  "codex-official:mixpanel-headless": {
+    "sourceHash": "2b19e47e89b9fdd1e96b3203b2bacbf16b26445d3cb28c0a332073a56f45c8d1",
+    "text": "使用 Mixpanel Headless 技能安装并认证 mixpanel_headless Python SDK、发现 Mixpanel Schema、执行细分、漏斗、留存、流程和用户画像分析，并通过 Codex 创建或检查 Mixpanel 仪表盘。"
+  },
+  "codex-official:posthog": {
+    "sourceHash": "0202c12358c761e53fd7890d14b1f51383a0585fcb4665ff54a3dbdabbfd9f48",
+    "text": "让 AI 智能体直接访问 PostHog 产品分析、功能开关、实验、错误跟踪、问卷、日志和大语言模型分析。可通过聊天查询数据、创建洞察、切换功能开关、分析错误、搜索文档等。"
+  },
+  "codex-official:consensus": {
+    "sourceHash": "4bd07f69986110d437a8f13f7f007620321ac8bd2aeda2f3e744faed0a0bb095",
+    "text": "面向学术研究的 MCP 服务，可直接搜索 2.2 亿多篇同行评审论文，并在对话中综合资料和生成结构化研究成果。支持文献综述、布尔搜索策略、参考文献整理、研究空白发现和带引用写作；内容基于 PubMed、Semantic Scholar、ArXiv 等研究。内置工作流可快速完成系统综述、课程阅读清单、创新性分析与基金研究及临床证据综合，适合研究人员、学生、教师和临床工作者。"
+  },
+  "codex-official:life-science-research": {
+    "sourceHash": "d9f7fb6679aee3b0d463af3a8d5f2e8ab232156003a15c99aeb7c1de88ca33c6",
+    "text": "提供生命科学研究工作流，帮助 Codex 理解研究问题、规范相关实体、选择合适技能，并从公开资源综合有证据支持的答案。覆盖人类遗传学、功能基因组学、表达、通路、蛋白质结构、化学、药理学、文献、临床证据和公开研究发现；可从研究路由入口处理广泛任务，并在证据来源彼此独立时选择并行子智能体。"
+  },
+  "codex-official:ngs-analysis": {
+    "sourceHash": "8b1925f99e41cf5b839df1690845e075aad7cdfba21388aa049004948efce7b4",
+    "text": "为新一代测序（NGS）工作流提供引导式信息收集、路由和执行。可检查本地测序输入，只询问缺少的实验类型信息，优先选择公开或可免费安装的运行时软件，并在安装前检查现有工具；执行受支持的本地流程并生成验证结果、日志、清单、质控报告和产物索引。包含 BCL 拆分、FASTQ 质控、生殖系/体细胞/UMI panel DNA 变异、bulk RNA-seq 计数与差异表达、ATAC-seq、ChIP-seq/CUT&RUN/CUT&Tag 及计数后的单细胞 RNA-seq 质控等深入技能。"
+  },
+  "codex-official:zotero": {
+    "sourceHash": "023b0a2e7007a50819ff0958728125ddeb436adf79de7db4d4a17d0158b20c12",
+    "text": "将 Codex 连接到 Zotero 桌面文献库，可查找已保存论文、导出 BibTeX、为草稿添加引用键、按需读取已索引附件文本，并在用户批准后将新参考文献导入 Zotero。"
+  },
+  "codex-official:boltz-api-cli": {
+    "sourceHash": "8bb91841cf3b29d5dbf44d65da2781520113dd21891ed0244ce7529dffa06cf3",
+    "text": "在 Codex 中使用 Boltz 开展生物分子建模：预测蛋白质、RNA、DNA 与配体复合物的结构及结合情况；针对靶点筛选小分子或蛋白库；并设计具有结构和置信度指标的新型小分子、肽、抗体、纳米抗体或定制结合蛋白。"
+  },
+  "codex-official:google-calendar": {
+    "sourceHash": "b78bdd11e57b54c057e8402171fa63829851fc312e0bf8f9d3722912e99d45b1",
+    "text": "通过任务指令使用 Google Calendar：总结日程、检查空闲时间、列出日历，并直接创建、更新或删除日历事件。"
+  }
+}

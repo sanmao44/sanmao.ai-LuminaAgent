@@ -282,13 +282,9 @@ function findPluginPackage(files: readonly ArchiveFile[], source: PluginSourceDe
     return { files, root: wantedPrefix, manifest: {}, manifestFormat: 'portable' };
   }
   const manifestSeparator = selected.file.path.lastIndexOf('/');
-<<<<<<< ours
   const manifestDirectory = manifestSeparator < 0
     ? ''
     : selected.file.path.slice(0, manifestSeparator);
-=======
-  const manifestDirectory = manifestSeparator < 0 ? '' : selected.file.path.slice(0, manifestSeparator);
->>>>>>> theirs
   const root = selected.format === 'portable'
     ? manifestDirectory
     : (() => {

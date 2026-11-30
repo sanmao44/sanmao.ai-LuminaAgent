@@ -2,11 +2,8 @@ import type { GenerationLog } from "@/lib/generation-log";
 import type { CanvasNode, CanvasTaskTracking } from "@/lib/canvas/types";
 
 export type CanvasGenerationLogKind = "image" | "video" | "audio" | "llm";
-<<<<<<< ours
 export type CanvasTaskTrackingById = ReadonlyMap<string, CanvasTaskTracking>;
-=======
 export type CanvasTaskLogScope = "canvas" | "project" | "all";
->>>>>>> theirs
 
 export const CANVAS_TASK_STALE_AFTER_MS = 15 * 60 * 1000;
 
@@ -110,9 +107,6 @@ export function canvasTaskBelongsToProject(
   );
 }
 
-<<<<<<< ours
-/** Project persisted Canvas failures that have no matching server task log. */
-=======
 export function canvasTaskBelongsToCanvas(
   log: Pick<GenerationLog, "id" | "canvasId" | "nodeId" | "taskId">,
   scope: { canvasId?: string; nodeIds?: ReadonlySet<string>; taskIds?: ReadonlySet<string> },
@@ -268,58 +262,11 @@ function canvasNodeFailureForTask(log: GenerationLog, node: CanvasNode) {
 }
 
 /** Project persisted Canvas failures and uncertain outcomes absent from server logs. */
->>>>>>> theirs
 export function canvasFailureTaskLogs(
   logs: readonly GenerationLog[],
   nodes: readonly CanvasNode[],
   scope: { projectId?: string; canvasId?: string } = {},
 ): GenerationLog[] {
-<<<<<<< ours
-  const loggedTaskIds = new Set(logs.flatMap((log) => [log.id, log.taskId || ""]));
-  const loggedNodeIds = new Set(logs.map((log) => String(log.nodeId || "").trim()).filter(Boolean));
-
-  return nodes.flatMap((node) => {
-    const data = node.data;
-    if (data.status !== "failed" || data.taskTracking === "stale" || data.taskTracking === "stopped" || data.url) return [];
-    if (loggedNodeIds.has(node.id)) return [];
-
-    const taskId = String(data.generation?.taskId || data.jobId || data.upscaleRequestId || "").trim();
-    if (taskId && loggedTaskIds.has(taskId)) return [];
-
-    const id = taskId || `canvas-node-failure-${node.id}`;
-    const createdAtValue = data.generation?.createdAt || data.speechGeneration?.createdAt || data.processingStartedAt || data.taskUpdatedAt || 0;
-    const createdAt = new Date(Number(createdAtValue) || 0).toISOString();
-    const kind = data.kind === "video" || data.kind === "audio" ? data.kind : node.type === "upscale" ? "image" : data.kind || "image";
-    const mode: GenerationLog["mode"] = node.type === "prompt"
-      ? "agent"
-      : node.type === "upscale" || data.generation?.operation === "upscale"
-        ? "upscale"
-        : kind === "video" || kind === "audio"
-          ? kind
-          : data.generation?.operation === "edit" ? "edit" : "generate";
-    const prompt = String(data.generation?.prompt || data.agentPrompt || data.prompt || data.text || data.name || "").trim();
-
-    return [{
-      id,
-      taskId: id,
-      createdAt,
-      status: "error",
-      mode,
-      ...(node.type === "prompt" ? { taskKind: "llm" as const } : {}),
-      ...(kind === "image" || kind === "video" || kind === "audio" ? { mediaKind: kind } : {}),
-      source: "canvas",
-      prompt,
-      ...(data.generation?.operation ? { operation: data.generation.operation === "upscale" ? "generate" as const : data.generation.operation } : {}),
-      ...(data.model || data.generation?.params?.model ? { modelName: data.model || data.generation?.params?.model } : {}),
-      ...(data.providerName ? { providerName: data.providerName } : {}),
-      ...(scope.projectId ? { projectId: scope.projectId } : {}),
-      ...(scope.canvasId ? { canvasId: scope.canvasId } : {}),
-      nodeId: node.id,
-      ...(data.generation?.durationMs ? { durationMs: data.generation.durationMs } : {}),
-      error: data.statusLabel || "画布任务失败",
-    }];
-  });
-=======
   const projectFailure = (node: CanvasNode, input: Parameters<typeof canvasFailureLog>[2] = {}) => {
     const record = canvasFailureLog(node, scope, input);
     return hasMatchingLog(logs, logKeys(record), generationLogKind(record)) ? [] : [record];
@@ -407,7 +354,6 @@ export function canvasTaskIsCurrentFailure(log: GenerationLog, nodes: readonly C
   }
   return generationLogDisplayStatus(log) === "error"
     || Boolean(canvasNodeFailureForTask(log, node));
->>>>>>> theirs
 }
 
 export function generationLogKind(log: GenerationLog): CanvasGenerationLogKind {
@@ -468,11 +414,8 @@ export function filterCanvasGenerationLogs(
     query?: string;
     activeTaskIds?: ReadonlySet<string>;
     recoverableTaskIds?: ReadonlySet<string>;
-<<<<<<< ours
     taskTrackingById?: CanvasTaskTrackingById;
-=======
     currentFailureLogIds?: ReadonlySet<string>;
->>>>>>> theirs
   },
 ) {
   const normalized = filters.query?.trim().toLowerCase() || "";
@@ -487,18 +430,13 @@ export function filterCanvasGenerationLogs(
         : filters.status === "attention"
           ? needsAttention
           : filters.status === "pending"
-<<<<<<< ours
-            ? displayStatus === "pending" && !needsAttention
+            ? displayStatus === "pending"
+              && !needsAttention
               && (!filters.activeTaskIds || filters.activeTaskIds.has(taskId))
-          : displayStatus === filters.status);
-=======
-            ? generationLogDisplayStatus(log) === "pending"
-              && log.errorCode !== "provider_result_unconfirmed"
-              && !generationLogNeedsAttention(log)
-              && (!filters.activeTaskIds || filters.activeTaskIds.has(String(log.taskId || log.id).trim()))
-          : generationLogDisplayStatus(log) === filters.status
-            && (filters.status !== "error" || !filters.currentFailureLogIds || filters.currentFailureLogIds.has(log.id)));
->>>>>>> theirs
+            : displayStatus === filters.status
+              && (filters.status !== "error"
+                || !filters.currentFailureLogIds
+                || filters.currentFailureLogIds.has(log.id)))
     const matchesMedia = !filters.media || filters.media === "all" || generationLogKind(log) === filters.media;
     const matchesQuery = !normalized
       || `${log.prompt} ${log.presetName || ""} ${log.modelName || ""} ${log.providerName || ""}`

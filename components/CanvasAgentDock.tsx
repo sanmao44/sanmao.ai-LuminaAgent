@@ -11,6 +11,7 @@ import SkillIcon from "@/components/SkillIcon";
 import PluginMarketManager from "@/components/PluginMarketManager";
 import PluginIcon from "@/components/PluginIcon";
 import AgentSkillMenu from "@/components/AgentSkillMenu";
+import AgentLongTextPasteCard from "@/components/AgentLongTextPasteCard";
 import ReferenceMentionEditor from "@/components/ReferenceMentionEditor";
 import AgentMarkdown from "@/components/AgentMarkdown";
 import AgentOrb, { busyOrbState } from "@/components/AgentOrb";
@@ -69,6 +70,7 @@ import type { CanvasDocument } from "@/lib/canvas/types";
 import type { CanvasPatch } from "@/lib/canvas/patch";
 import { filterModelsByActiveProviders } from "@/lib/provider-availability";
 import { memoryContextMessage } from "@/lib/agent-memory";
+import { appendAgentLongPaste, composeAgentDraft, isLongAgentPaste, normalizeAgentPastedText } from "@/lib/agent/long-paste";
 import {
   canvasAgentDockSessionKey,
   normalizeCanvasAgentDockDraft,
@@ -655,6 +657,8 @@ export default function CanvasAgentDock({
 }: Props) {
   const [messages, setMessages] = useState<CanvasAgentDockMessage[]>([]);
   const [input, setInput] = useState("");
+  const [longPaste, setLongPaste] = useState("");
+  const draftInput = composeAgentDraft(input, longPaste);
   const [draftRestored, setDraftRestored] = useState(false);
   const [draftImages, setDraftImages] = useState<DraftPastedImage[]>([]);
   const [uploadingPastedImages, setUploadingPastedImages] = useState(false);
@@ -719,7 +723,7 @@ export default function CanvasAgentDock({
   /* 失败后要能重试，所以留一份最近一次发送的原话。 */
   const lastUserTextRef = useRef("");
   const inputRef = useRef("");
-  inputRef.current = input;
+  inputRef.current = draftInput;
   /* 停止时不能丢掉已经流回来的内容，所以流式文本同时记一份在 ref 里。 */
   const streamTextRef = useRef("");
   /* 一个 token 一次 setState，长回复会把重排堆满主线程；流式文本按帧合并。 */
@@ -747,6 +751,7 @@ export default function CanvasAgentDock({
     const stored = readSession(context);
     setMessages(stored?.messages || []);
     setInput(stored?.draftInput || "");
+    setLongPaste("");
     setDraftRestored(Boolean(stored?.draftInput?.trim()));
     setModel(stored?.model || "auto");
     setImageModelId(stored?.imageModelId || "auto");
@@ -784,8 +789,8 @@ export default function CanvasAgentDock({
         const raw = window.localStorage.getItem(key);
         if (!raw) return;
         const parsed = JSON.parse(raw) as Record<string, unknown>;
-        const draftInput = normalizeCanvasAgentDockDraft(input);
-        if (draftInput) parsed.draftInput = draftInput;
+        const normalizedDraft = normalizeCanvasAgentDockDraft(draftInput);
+        if (normalizedDraft) parsed.draftInput = normalizedDraft;
         else delete parsed.draftInput;
         window.localStorage.setItem(key, JSON.stringify(parsed));
       } catch {
@@ -793,7 +798,7 @@ export default function CanvasAgentDock({
       }
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [context, hydrated, input, loadedScopeKey, sessionScopeKey]);
+  }, [context, draftInput, hydrated, loadedScopeKey, sessionScopeKey]);
 
   // Kept as a named dependency contract for the persistence regression guard.
   // Context-scoped storage is the actual key; this expression makes the
@@ -888,10 +893,10 @@ export default function CanvasAgentDock({
     () => (chipOrder.length ? orderByReferenceIds(selectedNodeIds, chipOrder, (id) => id) : selectedNodeIds),
     [chipOrder, selectedNodeIds],
   );
-  const liveCreativeRoute = useMemo(() => resolveCreativeRoute(input, {
+  const liveCreativeRoute = useMemo(() => resolveCreativeRoute(draftInput, {
     messages: messages.map((message) => ({ role: message.role, content: message.content, images: message.images })),
     hasReferences: canvasAgentDockHasVisualReferences(orderedReferences) || draftImages.length > 0,
-  }), [draftImages.length, input, messages, orderedReferences]);
+  }), [draftImages.length, draftInput, messages, orderedReferences]);
   const hasSelectedCanvasImageReference = orderedReferences.some((reference) =>
     reference.kind === "image" && orderedSelectedNodeIds.includes(reference.nodeId || reference.id),
   );
@@ -1045,6 +1050,7 @@ export default function CanvasAgentDock({
     if (!prompt) return;
     setEditingMessageId(null);
     setDraftImages([]);
+    setLongPaste("");
     setDraftRestored(false);
     setInput(prompt);
     setHelpOpen(false);
@@ -1053,6 +1059,7 @@ export default function CanvasAgentDock({
 
   const applySkill = useCallback(
     (skill: SkillPickerEntry) => {
+      setLongPaste("");
       setInput((value) => skillMessageValue(value, skill.name));
       setDraftRestored(false);
       closeSkillMenu();
@@ -1064,8 +1071,9 @@ export default function CanvasAgentDock({
   /* 编辑自己发过的提问：填回输入框，发送时从那一轮重新问。 */
   const beginEditMessage = useCallback(
     (message: CanvasAgentDockMessage) => {
-      inputBeforeEditRef.current = input;
+      inputBeforeEditRef.current = draftInput;
       inputBeforeEditImagesRef.current = draftImages;
+      setLongPaste("");
       setEditingMessageId(message.id);
       setDraftRestored(false);
       setInput(message.content);
@@ -1074,13 +1082,14 @@ export default function CanvasAgentDock({
         : []));
       focusEditorEnd();
     },
-    [draftImages, focusEditorEnd, input],
+    [draftImages, draftInput, focusEditorEnd],
   );
 
   /* 取消编辑＝放弃这次改写，输入框还原成点「编辑」之前的内容。 */
   const cancelEditMessage = useCallback(() => {
     setEditingMessageId(null);
     setDraftRestored(false);
+    setLongPaste("");
     setInput(inputBeforeEditRef.current);
     setDraftImages(inputBeforeEditImagesRef.current);
     focusEditorEnd();
@@ -1269,7 +1278,7 @@ export default function CanvasAgentDock({
   const submitGuidance = useCallback(async () => {
     const active = activeRunRef.current;
     const request = assistantRunStatus?.inputRequest;
-    const text = input.trim();
+    const text = draftInput.trim();
     if (!active || active.scopeKey !== sessionScopeKeyRef.current || assistantRunStatus?.state !== "waiting_for_input" || !request) return;
     if (!text) {
       notify("\u8bf7\u5148\u8865\u5145 Agent \u9700\u8981\u7684\u4fe1\u606f\u3002", "error");
@@ -1288,6 +1297,7 @@ export default function CanvasAgentDock({
         return [...current.slice(0, pendingIndex), answer, ...current.slice(pendingIndex)];
       });
       setInput("");
+      setLongPaste("");
       setDraftRestored(false);
       updateManagedRunStatus(reply.run, active);
     } catch (error) {
@@ -1295,7 +1305,7 @@ export default function CanvasAgentDock({
     } finally {
       guidanceSubmitInFlightRef.current = false;
     }
-  }, [assistantRunStatus, input, notify, updateManagedRunStatus]);
+  }, [assistantRunStatus, draftInput, notify, updateManagedRunStatus]);
 
   const submitRecoveredGuidance = useCallback(async () => {
     const recovered = recoveredGuidanceTarget;
@@ -1306,7 +1316,7 @@ export default function CanvasAgentDock({
     const target = message
       ? canvasInterruptedGuidanceTarget(message, sessionScopeKeyRef.current)
       : null;
-    const text = input.trim();
+    const text = draftInput.trim();
     if (!recovered || !message || !marker || !runContext || !status || !target
       || target.runId !== recovered.target.runId
       || target.questionId !== recovered.target.questionId
@@ -1355,6 +1365,7 @@ export default function CanvasAgentDock({
             return [...current.slice(0, pendingIndex), answer, ...current.slice(pendingIndex)];
           });
           setInput("");
+          setLongPaste("");
           setDraftRestored(false);
           observeStatus(nextStatus);
         },
@@ -1404,7 +1415,7 @@ export default function CanvasAgentDock({
       guidanceSubmitInFlightRef.current = false;
       setProgressDetail("");
     }
-  }, [busy, input, notify, recoveredGuidanceTarget, reconcileManagedRunResult, updateManagedRunStatus]);
+  }, [busy, draftInput, notify, recoveredGuidanceTarget, reconcileManagedRunResult, updateManagedRunStatus]);
 
   const send = useCallback(
     async (raw?: string, options: {
@@ -1415,7 +1426,7 @@ export default function CanvasAgentDock({
       canvasNodeIds?: string[];
       retry?: boolean;
     } = {}) => {
-      const text = String(raw ?? input).trim();
+      const text = String(raw ?? draftInput).trim();
       const sourceMessageId = options.fromMessageId ?? editingMessageId ?? undefined;
       const sourceMessage = sourceMessageId
         ? messages.find((message) => message.id === sourceMessageId)
@@ -1512,6 +1523,7 @@ export default function CanvasAgentDock({
       setMessages(history);
       if (raw === undefined) {
         setInput("");
+        setLongPaste("");
         setDraftRestored(false);
         attachmentObjectUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
         attachmentObjectUrlsRef.current.clear();
@@ -1879,7 +1891,7 @@ export default function CanvasAgentDock({
         setProgressDetail("");
       }
     },
-    [autoApply, busy, canvasDocument, closeSkillMenu, context, contextBlock, draftImages, editingMessageId, imageModelId, input, messages, model, notify, onApplyCanvasPatch, onApplyImages, onApplyPlan, onApplyText, onFocusNodes, orderedReferences, orderedSelectedNodeIds, runtime?.models, runtime?.providers, selectedTotal, uploadingPastedImages, webMode],
+    [autoApply, busy, canvasDocument, closeSkillMenu, context, contextBlock, draftImages, editingMessageId, imageModelId, draftInput, messages, model, notify, onApplyCanvasPatch, onApplyImages, onApplyPlan, onApplyText, onFocusNodes, orderedReferences, orderedSelectedNodeIds, runtime?.models, runtime?.providers, selectedTotal, uploadingPastedImages, webMode],
   );
 
   const attachManagedRun = useCallback(() => {
@@ -2079,6 +2091,7 @@ export default function CanvasAgentDock({
   const useHelpExample = useCallback(
     (prompt: string) => {
       setDraftRestored(false);
+      setLongPaste("");
       setInput(prompt);
       setHelpOpen(false);
       focusEditorEnd();
@@ -2100,6 +2113,7 @@ export default function CanvasAgentDock({
     setMemory(undefined);
     setDraftRestored(false);
     setInput("");
+    setLongPaste("");
     setStreamText("");
     setExpandedMessages(new Set());
     notify("已开始新的 Agent 对话");
@@ -2854,6 +2868,7 @@ export default function CanvasAgentDock({
             onClick={() => {
               if (action.ids.length) onFocusNodes(action.ids);
               setDraftRestored(false);
+              setLongPaste("");
               setInput(action.prompt);
             }}
             disabled={busy || action.disabled}
@@ -2865,7 +2880,7 @@ export default function CanvasAgentDock({
       {draftRestored && !editingMessageId ? (
         <div className="canvas-agent-dock-draft-status" role="status">
           <span>已恢复未发送内容</span>
-          <button type="button" onClick={() => { setDraftRestored(false); setInput(""); }}>清除</button>
+          <button type="button" onClick={() => { setDraftRestored(false); setInput(""); setLongPaste(""); }}>清除</button>
         </div>
       ) : null}
       {editingMessageId ? (
@@ -2886,6 +2901,18 @@ export default function CanvasAgentDock({
           else void send();
         }}
       >
+        {longPaste ? (
+          <AgentLongTextPasteCard
+            text={longPaste}
+            onReveal={() => {
+              setInput((current) => composeAgentDraft(current, longPaste));
+              setLongPaste("");
+              setDraftRestored(false);
+              focusEditorEnd();
+            }}
+            onRemove={() => setLongPaste("")}
+          />
+        ) : null}
         {draftImages.length ? (
           <div className="canvas-agent-dock-pasted-images" aria-label="待发送图片">
             {draftImages.map((image) => (
@@ -2913,7 +2940,15 @@ export default function CanvasAgentDock({
           references={mentionOptions}
           className="canvas-agent-dock-mention-editor"
           allowRichPaste={false}
-          onPaste={addPastedImages}
+          onPaste={(event) => {
+            addPastedImages(event);
+            if (event.defaultPrevented) return;
+            const pastedText = event.clipboardData.getData("text/plain");
+            if (isLongAgentPaste(pastedText)) {
+              event.preventDefault();
+              setLongPaste((current) => appendAgentLongPaste(current, normalizeAgentPastedText(pastedText)));
+            }
+          }}
           menuClassName="canvas-mention-menu canvas-agent-dock-mention-menu"
           ariaLabel="给 Agent 的消息"
           placeholder={composerGuidance

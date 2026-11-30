@@ -3,13 +3,8 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { GenerationLog } from "@/lib/generation-log";
 import { activityTaskFromGenerationLog } from "@/lib/task-activity/adapters";
-<<<<<<< ours
-import { deriveCanvasActivityEmptyState, resolveCanvasActivityNavigation, canvasFailureTaskLogs, canvasTaskBelongsToProject, canvasTaskTrackingById, filterCanvasGenerationLogs, generationLogDisplayStatus, generationLogDuration, generationLogKind, generationLogKindLabel, generationLogNeedsAttention, generationLogOutputUrls, generationLogStatusLabel, generationLogWebSearchRequestLabel } from "@/lib/canvas/activity-log";
-import { canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasCurrentTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds, canvasNodeTracksTask } from "@/lib/canvas/task-recovery";
-=======
-import { deriveCanvasActivityEmptyState, resolveCanvasActivityNavigation, projectCanvasTaskLogs, filterCanvasTaskLogsByScope, filterCanvasGenerationLogs, canvasTaskIsCurrentFailure, generationLogDisplayStatus, generationLogDuration, generationLogKind, generationLogKindLabel, generationLogNeedsAttention, generationLogOutputUrls, generationLogStatusLabel, generationLogWebSearchRequestLabel } from "@/lib/canvas/activity-log";
-import { canvasNodeActiveTaskIds, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds } from "@/lib/canvas/task-recovery";
->>>>>>> theirs
+import { deriveCanvasActivityEmptyState, resolveCanvasActivityNavigation, canvasFailureTaskLogs, canvasTaskBelongsToProject, canvasTaskTrackingById, projectCanvasTaskLogs, filterCanvasTaskLogsByScope, filterCanvasGenerationLogs, canvasTaskIsCurrentFailure, generationLogDisplayStatus, generationLogDuration, generationLogKind, generationLogKindLabel, generationLogNeedsAttention, generationLogOutputUrls, generationLogStatusLabel, generationLogWebSearchRequestLabel } from "@/lib/canvas/activity-log";
+import { canvasNodeActiveTaskIds, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasTask, canvasNodeHasCurrentTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds, canvasNodeTracksTask } from "@/lib/canvas/task-recovery";
 import { canPreserveCanvasAudioDraft, canRestoreCanvasTaskContext, restorableCanvasTaskLogs } from "@/lib/canvas/task-context-recovery";
 import { deriveCanvasTaskNextAction } from "@/lib/canvas/task-next-action";
 import { deriveCanvasTaskPrimaryAction, shouldOfferCanvasTaskRecordCheck } from "@/lib/canvas/task-log-actions";
@@ -159,24 +154,6 @@ export default function CanvasActivityDrawer({
     ...(node.data.variantStates || []).flatMap((state) => state.taskIds || []),
   ].map((taskId) => String(taskId || "").trim()).filter(Boolean))), [canvasDocument.nodes]);
   const activeTaskIds = useMemo(() => new Set([
-<<<<<<< ours
-    ...canvasDocument.nodes.flatMap((node) => [
-      ...(canvasNodeIsActivelyTrackingTask(node) ? canvasNodeTaskIds(node) : []),
-      ...(node.data.variantStates || [])
-        .filter((state) => state.status === "running" || state.taskTracking === "stale")
-        .map((state) => state.taskIds?.at(-1)),
-    ]),
-    ...cancellableCanvasTaskIds,
-  ].map((taskId) => String(taskId || "").trim()).filter(Boolean)), [cancellableCanvasTaskIds, canvasDocument.nodes]);
-  const scopedTasks = useMemo(() => projectOnly
-    ? taskRecords.filter((log) => canvasTaskBelongsToProject(log, {
-      projectId: creativeProjectId,
-      canvasId,
-      nodeIds: canvasNodeIds,
-      taskIds: canvasTaskIds,
-    }))
-    : taskRecords, [canvasId, canvasNodeIds, canvasTaskIds, creativeProjectId, projectOnly, taskRecords]);
-=======
     ...canvasDocument.nodes.filter(canvasNodeIsActivelyTrackingTask).flatMap(canvasNodeActiveTaskIds),
     ...cancellableCanvasTaskIds,
   ]), [cancellableCanvasTaskIds, canvasDocument.nodes]);
@@ -195,7 +172,6 @@ export default function CanvasActivityDrawer({
   const scopedTasks = useMemo(() => taskScope === "canvas"
     ? currentCanvasTasks
     : taskScope === "project" ? projectTasks : taskRecords, [currentCanvasTasks, projectTasks, taskRecords, taskScope]);
->>>>>>> theirs
   const restorableTaskIds = useMemo(
     () => new Set(restorableCanvasTaskLogs(scopedTasks).map((log) => log.id)),
     [scopedTasks],
@@ -206,24 +182,20 @@ export default function CanvasActivityDrawer({
     [media, query, scopedTasks, taskTrackingById],
   );
   const filteredTasks = useMemo(
-<<<<<<< ours
-    () => filterCanvasGenerationLogs(scopedTasks, { media, query, status, activeTaskIds, recoverableTaskIds: restorableTaskIds, taskTrackingById }),
-    [activeTaskIds, media, query, restorableTaskIds, scopedTasks, status, taskTrackingById],
-=======
     () => filterCanvasGenerationLogs(scopedTasks, {
       media,
       query,
       status,
       activeTaskIds,
       recoverableTaskIds: restorableTaskIds,
+      taskTrackingById,
       ...(taskScope === "canvas" ? { currentFailureLogIds } : {}),
     }),
-    [activeTaskIds, currentFailureLogIds, media, query, restorableTaskIds, scopedTasks, status, taskScope],
+    [activeTaskIds, currentFailureLogIds, media, query, restorableTaskIds, scopedTasks, status, taskScope, taskTrackingById],
   );
   const retryableTasks = useMemo(
     () => taskScope === "canvas" ? filteredTasks.filter((log) => currentFailureLogIds.has(log.id)) : filteredTasks,
     [currentFailureLogIds, filteredTasks, taskScope],
->>>>>>> theirs
   );
   const selected = scopedTasks.find((log) => log.id === selectedId);
   const batchRetryCandidates = useMemo(
@@ -259,11 +231,7 @@ export default function CanvasActivityDrawer({
       error: matchingTasks.filter((log) => generationLogDisplayStatus(log) === "error"
         && (taskScope !== "canvas" || currentFailureLogIds.has(log.id))).length,
     }),
-<<<<<<< ours
-    [activeTaskIds, matchingTasks, scopedTasks, taskTrackingById],
-=======
     [activeTaskIds, currentFailureLogIds, matchingTasks, scopedTasks, taskScope],
->>>>>>> theirs
   );
   const activityEmptyState = deriveCanvasActivityEmptyState(currentCanvasTasks.length, projectTasks.length, taskRecords.length);
   const activeFilterCount = Number(taskScope !== "canvas") + Number(media !== "all") + Number(status !== "all") + Number(Boolean(query.trim()));
@@ -528,7 +496,6 @@ export default function CanvasActivityDrawer({
               const displayStatus = generationLogDisplayStatus(log, localTracking);
               const resultUnconfirmed = displayStatus === "unconfirmed" || log.errorCode === "provider_result_unconfirmed";
               const activeLocalRequest = cancellableCanvasTaskIds.has(taskId);
-<<<<<<< ours
               const currentVariantState = exactTaskNode?.type === "generator"
                 ? exactTaskNode.data.variantStates?.find((state) => String(state.taskIds?.at(-1) || "").trim() === taskId)
                 : undefined;
@@ -544,13 +511,6 @@ export default function CanvasActivityDrawer({
                 && !activeCanvasNode
                 && !independentlyTrackedVideo;
               const detachedPending = pendingWithoutActiveOwner && !attachedTask;
-=======
-              const activeCanvasNode = canvasNodeIsActivelyTrackingTask(exactTaskNode);
-              const pendingWithoutActiveOwner = displayStatus === "pending"
-                && !activeLocalRequest
-                && !activeCanvasNode;
-              const detachedPending = pendingWithoutActiveOwner && !exactTaskNode;
->>>>>>> theirs
               const showPendingSpinner = displayStatus === "pending" && !stale && !locallyStopped && !pendingWithoutActiveOwner;
               const stoppableStatus = displayStatus === "pending" || (displayStatus === "unconfirmed" && localTracking === "stale");
               const canStopTask = stoppableStatus && !locallyStopped && (
@@ -569,13 +529,8 @@ export default function CanvasActivityDrawer({
                 status: displayStatus === "unconfirmed" ? "pending" : displayStatus,
                 errorCode: log.errorCode,
                 needsAttention: stale,
-<<<<<<< ours
                 hasExactTaskNode: taskIsCurrent,
                 hasActiveOwner: activeLocalRequest || activeCanvasNode || independentlyTrackedVideo,
-=======
-                hasExactTaskNode: Boolean(exactTaskNode),
-                hasActiveOwner: activeLocalRequest || activeCanvasNode,
->>>>>>> theirs
               });
               const canPreserveAudio = canPreserveCanvasAudioDraft(log);
               const activityTask = activityTaskFromGenerationLog(log);

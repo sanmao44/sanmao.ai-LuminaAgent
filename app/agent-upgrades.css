@@ -58,3 +58,15 @@
 .message-mcp-detail-list li.is-failed .message-mcp-detail-state{border-color:color-mix(in srgb,var(--danger) 40%,var(--line));background:var(--danger-soft);color:var(--danger)}
 .message-mcp-detail-note{color:var(--muted);font-size:8px;font-weight:650;line-height:1.5}
 @media(max-width:780px){.agent-mcp-detail-dock{margin-top:8px;padding-top:8px}.message-mcp-detail-panel{padding:9px}.message-mcp-detail-list{max-height:180px}}
+
+.agent-long-paste-card{display:flex;align-items:center;gap:10px;width:min(100%,440px);min-width:0;margin:0 0 8px;padding:8px 10px;border:1px solid var(--agent-composer-border);border-radius:12px;background:var(--agent-composer-inner);box-shadow:0 5px 18px color-mix(in srgb,var(--text) 7%,transparent)}
+.agent-long-paste-icon{display:grid;place-items:center;width:38px;height:38px;flex:none;border-radius:10px;background:var(--panel-3);color:var(--accent-text);font-size:9px;font-weight:900;letter-spacing:.04em}
+.agent-long-paste-content{display:grid;gap:4px;min-width:0;flex:1}
+.agent-long-paste-content>strong{overflow:hidden;color:var(--text);font-size:11px;line-height:1.4;text-overflow:ellipsis;white-space:nowrap}
+.agent-long-paste-actions{display:flex;align-items:center;gap:9px;min-width:0}
+.agent-long-paste-actions>small{color:var(--muted);font-size:9px;white-space:nowrap}
+.agent-long-paste-actions>button{padding:0;border:0;background:transparent;color:var(--text-2);font-size:10px;text-decoration:underline;text-underline-offset:2px;white-space:nowrap;cursor:pointer}
+.agent-long-paste-actions>button:hover{color:var(--accent-text)}
+.agent-long-paste-remove{display:grid;place-items:center;width:25px;height:25px;flex:none;border:0;border-radius:50%;background:var(--panel-3);color:var(--text-2);font-size:18px;line-height:1;cursor:pointer}
+.agent-long-paste-remove:hover{background:var(--danger-soft);color:var(--danger)}
+@media(max-width:480px){.agent-long-paste-card{width:100%;gap:8px;padding:7px 8px}.agent-long-paste-actions{gap:6px}.agent-long-paste-actions>small{font-size:8px}}

@@ -189,7 +189,6 @@ test("persisted canvas failures fill missing task logs and participate in the pr
   );
 });
 
-<<<<<<< ours
 test("variant task tracking applies only to the latest attempt id", () => {
   const tracking = activityLog.canvasTaskTrackingById([
     {
@@ -209,7 +208,7 @@ test("activity rows explain stopped or stale local waiting states even when serv
   assert.equal(activityLog.generationLogTaskWaitNote(log), "正在等待服务商返回结果");
   assert.equal(activityLog.generationLogTaskWaitNote({ ...log, status: "success" }, "stopped"), undefined);
   assert.equal(activityLog.generationLogTaskWaitNote({ ...log, status: "error" }, "stale"), undefined);
-=======
+});
 test("current canvas scope excludes deleted nodes while project history retains their task logs", () => {
   const logs = [
     { id: "current-task", taskId: "current-task", projectId: "project-1", canvasId: "canvas-1", nodeId: "current-node", status: "error", mode: "video" },
@@ -273,7 +272,6 @@ test("a retried node keeps the old failure in history without counting it as cur
     activityLog.filterCanvasGenerationLogs(records, { status: "error", currentFailureLogIds: new Set(["old-video-task"]) }).map((record) => record.id),
     ["old-video-task"],
   );
->>>>>>> theirs
 });
 
 test("task log filters apply media and search before status counts", () => {
