@@ -25,6 +25,25 @@ export type AgentRouteCandidate = {
 };
 
 export type AgentRequestDecision = ContractAgentRequestDecision;
+export type AgentExternalRoute = 'none' | 'web' | 'mcp';
+export type AgentExternalRouteDecision = { route: AgentExternalRoute; reason: string };
+
+/** Parse the bounded routing result returned by the configured decision model. */
+export function parseAgentExternalRouteDecision(value: unknown): AgentExternalRouteDecision | null {
+  const text = String(value || '').trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi, '').trim();
+  if (!text || text.length > 800) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const candidate = parsed as Record<string, unknown>;
+  if (candidate.route !== 'none' && candidate.route !== 'web' && candidate.route !== 'mcp') return null;
+  if (typeof candidate.reason !== 'string' || !candidate.reason.trim()) return null;
+  return { route: candidate.route, reason: candidate.reason.trim().slice(0, 160) };
+}
 
 const creationVerbPattern = /(?:生成|制作|创建|导出|下载|保存|整理|整理成|输出|写|准备|打包|压缩|做成|做一份|做一个|来一份|来一个|给我一份|给我一个)/i;
 const wordPattern = /(?:word|docx|文档|报告|方案|合同|简历|周报|日报|月报|纪要|会议记录|报价单|排期表|计划表|预算表|申请表|邀请函|感谢信|演讲稿|发言稿|致辞|问卷|汇报|论文|说明书|手册)/i;

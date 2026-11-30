@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { AgentAssistantRunAction, AgentAssistantRunReply } from '@/packages/contracts/agent';
+import type { AgentAssistantRunAction, AgentAssistantRunCheckpoint, AgentAssistantRunInputRequest, AgentAssistantRunInputSnapshot, AgentAssistantRunRecovery, AgentAssistantRunRecoveryContext, AgentAssistantRunReply, AgentAssistantRunResumeCapability } from '@/packages/contracts/agent';
 import { createTaskRepository } from '@/lib/repositories/task-repository';
 import type { AgentApplicationOutput, AgentAssistantExecutionControl } from './agent-application-contract';
 import type { AgentHttpInput } from './agent-http-contract';
@@ -16,24 +16,48 @@ export type AgentAssistantRunExecutionRecord = {
   ownerHash: string;
   runId: string;
   instanceId: string;
+  /** Monotonic fencing token; every recovery claim invalidates older writers. */
+  executionGeneration?: number;
   state: AgentAssistantRunReply['run']['state'];
   completedToolCalls: number;
   updatedAt: string;
+  checkpoint?: AgentAssistantRunCheckpoint;
+  recovery?: AgentAssistantRunRecovery;
+  resumeCapability?: AgentAssistantRunResumeCapability;
+  inputSnapshot?: AgentAssistantRunInputSnapshot;
   error?: string;
   result?: Record<string, unknown>;
+  inputRequest?: AgentAssistantRunInputRequest;
+  /** Kept privately across restart so a safe waiting run can accept its original answer. */
+  recoveryInputRequest?: AgentAssistantRunInputRequest;
 };
 
 export type AgentAssistantRunActionOutcome = AgentAssistantRunReply | null;
 
 type Deferred = { promise: Promise<void>; resolve: () => void };
+type InputMessage = Record<string, unknown>;
+type InitialUserAttachments = {
+  references?: unknown[];
+  files?: unknown[];
+};
 type LiveRun = {
   storageId: string;
+  instanceId: string;
+  executionGeneration: number;
   controller: AbortController;
   record: AgentAssistantRunExecutionRecord;
   pauseRequested: boolean;
   pauseWaiter: Deferred | null;
   settling: boolean;
+  guidanceInFlight: boolean;
+  input: AgentHttpInput;
+  initialIntentText: string;
+  initialUserAttachments: InitialUserAttachments;
+  guidanceTexts: string[];
+  invoke: AgentAssistantRunInvoker;
+  execute?: (input: AgentHttpInput) => Promise<void>;
   writeChain: Promise<unknown>;
+  cancelSettlementTimer?: ReturnType<typeof setTimeout>;
 };
 
 const INSTANCE_ID = randomUUID();
@@ -43,6 +67,17 @@ const store = createTaskRepository<AgentAssistantRunExecutionRecord>({
   maxList: 500,
 });
 const liveRuns = new Map<string, LiveRun>();
+const interruptedResumeInFlight = new Set<string>();
+
+const CANCEL_SETTLEMENT_GRACE_MS = 1_500;
+const SNAPSHOT_MAX_MESSAGE_CHARS = 20_000;
+const SNAPSHOT_MAX_TOTAL_CHARS = 60_000;
+const SNAPSHOT_MAX_SHORT_VALUE_CHARS = 500;
+const SNAPSHOT_ALLOWED_KEYS = new Set([
+  'messages', 'memory', 'persona', 'source', 'executionMode', 'model', 'imageModelId', 'task',
+  'durationSeconds', 'webMode', 'webSearch', 'deliverable', 'intentText', 'skillId',
+]);
+const SNAPSHOT_CONTROL_KEYS = new Set(['managedRun', 'runId', 'stream']);
 
 function normalizedRunId(value: string) {
   const runId = String(value || '').trim();
@@ -62,17 +97,28 @@ function nowIso() {
 }
 
 function isActive(state: AgentAssistantRunExecutionRecord['state']) {
-  return state === 'running' || state === 'pausing' || state === 'paused' || state === 'cancelling';
+  return state === 'running' || state === 'pausing' || state === 'paused' || state === 'waiting_for_input' || state === 'cancelling';
 }
 
 function replyOf(record: AgentAssistantRunExecutionRecord): AgentAssistantRunReply {
+  const recoveryInputRequest = record.state === 'interrupted'
+    && record.recovery === 'safe_to_continue'
+    && record.checkpoint?.phase === 'waiting'
+    && record.checkpoint.replay === 'safe'
+    ? record.recoveryInputRequest
+    : undefined;
   return {
     run: {
       runId: record.runId,
       state: record.state,
       completedToolCalls: record.completedToolCalls,
       updatedAt: record.updatedAt,
+      ...(record.checkpoint ? { checkpoint: record.checkpoint } : {}),
+      ...(record.recovery ? { recovery: record.recovery } : {}),
+      ...(record.resumeCapability ? { resumeCapability: record.resumeCapability } : {}),
       ...(record.error ? { error: record.error } : {}),
+      ...(record.inputRequest ? { inputRequest: record.inputRequest } : {}),
+      ...(recoveryInputRequest ? { recoveryInputRequest } : {}),
     },
     ...(record.result ? { result: record.result } : {}),
   };
@@ -84,21 +130,202 @@ function deferred(): Deferred {
   return { promise, resolve: resolvePromise };
 }
 
-async function writeRun(run: LiveRun, patch: Partial<AgentAssistantRunExecutionRecord>) {
+async function writeRun(
+  run: LiveRun,
+  patch: Partial<AgentAssistantRunExecutionRecord>,
+  shouldWrite?: () => boolean,
+) {
   const operation = run.writeChain.then(async () => {
-    const updated = await store.update(run.storageId, { ...patch, updatedAt: nowIso() });
-    if (updated) run.record = updated;
+    if (shouldWrite && !shouldWrite()) return null;
+    const updated = await store.mutate((tasks) => {
+      const index = tasks.findIndex((task) => task.id === run.storageId);
+      if (index < 0) return null;
+      const current = tasks[index];
+      if (current.state === 'succeeded' || current.state === 'failed' || current.state === 'cancelled') return null;
+      const currentGeneration = Number.isInteger(current.executionGeneration) ? current.executionGeneration : 0;
+      if (current.instanceId !== run.instanceId || currentGeneration !== run.executionGeneration) {
+        // A newer process has claimed this run. Stop this invocation before it
+        // can issue another tool call or publish a stale terminal result.
+        run.controller.abort(new Error('AGENT_STALE_EXECUTION'));
+        if (liveRuns.get(run.storageId) === run) liveRuns.delete(run.storageId);
+        return null;
+      }
+      const next = {
+        ...current,
+        ...patch,
+        executionGeneration: run.executionGeneration,
+        updatedAt: nowIso(),
+        id: run.storageId,
+      };
+      tasks[index] = next;
+      run.record = next;
+      return next;
+    });
     return updated;
   });
   run.writeChain = operation.then(() => undefined, () => undefined);
   return operation;
 }
 
-function safeFailureMessage(error: unknown) {
-  if (error instanceof Error && (error.name === 'AbortError' || /AGENT_CANCELLED/u.test(error.message))) return undefined;
+function scheduleCancellationSettlement(run: LiveRun) {
+  if (run.cancelSettlementTimer || run.record.state !== 'cancelling') return;
+  run.cancelSettlementTimer = setTimeout(() => {
+    run.cancelSettlementTimer = undefined;
+    if (liveRuns.get(run.storageId) !== run || run.record.state !== 'cancelling') return;
+    void writeRun(run, {
+      state: 'cancelled',
+      error: '已停止等待该任务；外部服务是否停止尚未确认。请检查已有产物后再重试，避免重复计费。',
+      inputRequest: undefined,
+    }, () => liveRuns.get(run.storageId) === run && run.record.state === 'cancelling')
+      .then((persisted) => {
+        if (persisted && liveRuns.get(run.storageId) === run) liveRuns.delete(run.storageId);
+      })
+      .catch(() => undefined);
+  }, CANCEL_SETTLEMENT_GRACE_MS);
+}
+
+function safeFailureMessage() {
   // Tool/provider errors may echo prompts or request material; persist a stable
   // status message instead of copying opaque error bodies into task history.
   return '助手执行失败，请检查模型或工具连接后重试。';
+}
+
+function inputRequestFromResult(result: Record<string, unknown>): AgentAssistantRunInputRequest | null {
+  if (result.needsInput !== true) return null;
+  const raw = result.inputRequest && typeof result.inputRequest === 'object' ? result.inputRequest as Record<string, unknown> : result;
+  const prompt = [raw.prompt, raw.message, raw.error].find((value) => typeof value === 'string' && value.trim()) as string | undefined;
+  if (!prompt) return null;
+  return {
+    questionId: randomUUID(),
+    prompt: prompt.trim().slice(0, 4000),
+    ...(typeof raw.placeholder === 'string' && raw.placeholder.trim() ? { placeholder: raw.placeholder.trim().slice(0, 500) } : {}),
+    askedAt: nowIso(),
+  };
+}
+
+function inputMessages(body: Record<string, unknown>): InputMessage[] {
+  if (!Array.isArray(body.messages)) return [];
+  return body.messages.filter((message): message is InputMessage => Boolean(message) && typeof message === 'object' && !Array.isArray(message));
+}
+
+type SnapshotBuildResult = {
+  capability: AgentAssistantRunResumeCapability;
+  snapshot?: AgentAssistantRunInputSnapshot;
+};
+
+function boundedString(value: unknown, maxChars: number) {
+  return typeof value === 'string' && value.length <= maxChars ? value : null;
+}
+
+/**
+ * Keep only a deliberately small, text-only request representation. Transport
+ * controls are ignored, while attachments, nested context and unknown fields
+ * make the request ineligible rather than silently dropping user intent.
+ */
+function buildInputSnapshot(body: Record<string, unknown>): SnapshotBuildResult {
+  for (const key of Object.keys(body)) {
+    if (!SNAPSHOT_ALLOWED_KEYS.has(key) && !SNAPSHOT_CONTROL_KEYS.has(key)) {
+      return { capability: 'none' };
+    }
+  }
+
+  if (!Array.isArray(body.messages) || body.messages.length === 0 || body.messages.length > 20) {
+    return { capability: 'none' };
+  }
+  let totalChars = 0;
+  const messages: AgentAssistantRunInputSnapshot['messages'] = [];
+  for (const rawMessage of body.messages) {
+    if (!rawMessage || typeof rawMessage !== 'object' || Array.isArray(rawMessage)) return { capability: 'none' };
+    const message = rawMessage as Record<string, unknown>;
+    if (Object.keys(message).some((key) => key !== 'role' && key !== 'content')) return { capability: 'none' };
+    if (message.role !== 'user' && message.role !== 'assistant') return { capability: 'none' };
+    const content = boundedString(message.content, SNAPSHOT_MAX_MESSAGE_CHARS);
+    if (content === null) return { capability: 'none' };
+    totalChars += content.length;
+    if (totalChars > SNAPSHOT_MAX_TOTAL_CHARS) return { capability: 'none' };
+    messages.push({ role: message.role, content });
+  }
+
+  const snapshot: AgentAssistantRunInputSnapshot = { version: 1, messages };
+  for (const key of ['memory', 'persona'] as const) {
+    if (body[key] === undefined) continue;
+    const value = boundedString(body[key], key === 'memory' ? SNAPSHOT_MAX_MESSAGE_CHARS : SNAPSHOT_MAX_SHORT_VALUE_CHARS);
+    if (value === null) return { capability: 'none' };
+    snapshot[key] = value;
+    totalChars += value.length;
+    if (totalChars > SNAPSHOT_MAX_TOTAL_CHARS) return { capability: 'none' };
+  }
+  if (body.source !== undefined) {
+    if (body.source !== 'agent' && body.source !== 'canvas') return { capability: 'none' };
+    snapshot.source = body.source;
+  }
+  if (body.executionMode !== undefined) {
+    if (body.executionMode !== 'canvas-node' && body.executionMode !== 'agent-dock') return { capability: 'none' };
+    snapshot.executionMode = body.executionMode;
+  }
+  for (const key of ['model', 'imageModelId', 'task', 'deliverable', 'intentText', 'skillId'] as const) {
+    if (body[key] === undefined) continue;
+    const value = boundedString(body[key], key === 'intentText' ? SNAPSHOT_MAX_MESSAGE_CHARS : SNAPSHOT_MAX_SHORT_VALUE_CHARS);
+    if (value === null) return { capability: 'none' };
+    snapshot[key] = value;
+    totalChars += value.length;
+    if (totalChars > SNAPSHOT_MAX_TOTAL_CHARS) return { capability: 'none' };
+  }
+  if (body.durationSeconds !== undefined) {
+    if (typeof body.durationSeconds !== 'number' || !Number.isFinite(body.durationSeconds) || body.durationSeconds < 0 || body.durationSeconds > 86_400) return { capability: 'none' };
+    snapshot.durationSeconds = body.durationSeconds;
+  }
+  if (body.webMode !== undefined) {
+    if (body.webMode !== 'off' && body.webMode !== 'auto' && body.webMode !== 'always') return { capability: 'none' };
+    snapshot.webMode = body.webMode;
+  }
+  if (body.webSearch !== undefined) {
+    if (typeof body.webSearch !== 'boolean') return { capability: 'none' };
+    snapshot.webSearch = body.webSearch;
+  }
+  return { capability: 'text_only', snapshot };
+}
+
+function inputFromSnapshot(snapshot: AgentAssistantRunInputSnapshot, checkpoint: AgentAssistantRunCheckpoint, completedToolCalls: number, runId: string, signal: AbortSignal): AgentHttpInput {
+  const { version: _version, ...body } = snapshot;
+  const instruction = checkpoint.phase === 'waiting'
+    ? '这是一次显式的进程重启续跑。任务在执行任何新工具前等待用户补充信息，先重新确认仍缺少什么；不要把原问题当成用户回答，也不要重复执行可能已计费的操作。'
+    : '这是一次显式的进程重启续跑。先核验已有产物和上一步结果，不要重复执行已完成工具或重新生成可能已计费的产物；无法核验时停下并报告。';
+  const recovery: AgentAssistantRunRecoveryContext = {
+    resumed: true,
+    checkpoint,
+    instruction,
+    completedToolCalls,
+    ...(checkpoint.toolName ? { toolName: checkpoint.toolName } : {}),
+    ...(checkpoint.idempotencyKey ? { idempotencyKey: checkpoint.idempotencyKey } : {}),
+    ...(checkpoint.outputDigest ? { outputDigest: checkpoint.outputDigest } : {}),
+  };
+  return { body: { ...body, managedRun: true, runId, agentRecovery: recovery }, signal };
+}
+
+function initialUserMessage(body: Record<string, unknown>) {
+  return inputMessages(body).find((message) => message.role === 'user');
+}
+
+function initialIntentText(body: Record<string, unknown>) {
+  if (typeof body.intentText === 'string' && body.intentText.trim()) return body.intentText.trim();
+  const message = initialUserMessage(body);
+  return typeof message?.content === 'string' ? message.content.trim() : '';
+}
+
+function initialUserAttachments(body: Record<string, unknown>): InitialUserAttachments {
+  const message = initialUserMessage(body);
+  const references = Array.isArray(message?.references) ? [...message.references] : undefined;
+  const files = Array.isArray(message?.files) ? [...message.files] : undefined;
+  return {
+    ...(references ? { references } : {}),
+    ...(files ? { files } : {}),
+  };
+}
+
+function withoutClientClassification(body: Record<string, unknown>) {
+  const { deliverable: _deliverable, intentReason: _intentReason, creativeRoute: _creativeRoute, ...rest } = body;
+  return rest;
 }
 
 async function collectOutput(output: AgentApplicationOutput): Promise<{ result: Record<string, unknown>; status: number }> {
@@ -146,13 +373,193 @@ async function collectOutput(output: AgentApplicationOutput): Promise<{ result: 
   return { result: { ...final, message: String(final.message || streamedText || '') }, status: output.status ?? 200 };
 }
 
+function launchLiveRun(
+  record: AgentAssistantRunExecutionRecord,
+  input: AgentHttpInput,
+  invoke: AgentAssistantRunInvoker,
+): LiveRun {
+  const controller = new AbortController();
+  const initialBody = input.body && typeof input.body === 'object' && !Array.isArray(input.body) ? input.body : {};
+  const live: LiveRun = {
+    storageId: record.id,
+    instanceId: INSTANCE_ID,
+    executionGeneration: Number.isInteger(record.executionGeneration) ? record.executionGeneration as number : 0,
+    controller,
+    record,
+    pauseRequested: false,
+    pauseWaiter: null,
+    settling: false,
+    guidanceInFlight: false,
+    input: { body: initialBody, signal: controller.signal },
+    initialIntentText: initialIntentText(initialBody),
+    initialUserAttachments: initialUserAttachments(initialBody),
+    guidanceTexts: [],
+    invoke,
+    writeChain: Promise.resolve(),
+  };
+  liveRuns.set(record.id, live);
+
+  const execution: AgentAssistantExecutionControl = {
+    signal: controller.signal,
+    now: Date.now,
+    async checkpoint(options = {}) {
+      if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
+      const checkpoint = options.checkpoint
+        ? {
+            ...options.checkpoint,
+            sequence: (live.record.checkpoint?.sequence || 0) + 1,
+            recordedAt: nowIso(),
+          }
+        : undefined;
+      if (options.completedToolCall) {
+        await writeRun(live, {
+          completedToolCalls: live.record.completedToolCalls + 1,
+          ...(checkpoint ? { checkpoint } : {}),
+        });
+      } else if (checkpoint) {
+        await writeRun(live, { checkpoint });
+      }
+      if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
+      if (!live.pauseRequested) return;
+
+      const waiter = deferred();
+      live.pauseWaiter = waiter;
+      await options.beforePause?.();
+      if (!live.pauseRequested) {
+        live.pauseWaiter = null;
+        await options.afterResume?.();
+        if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
+        await writeRun(live, { state: 'running', error: undefined });
+        return;
+      }
+
+      await writeRun(live, { state: 'paused' });
+      await waiter.promise;
+      live.pauseWaiter = null;
+      if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
+      await options.afterResume?.();
+      if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
+      await writeRun(live, { state: 'running', error: undefined });
+    },
+  };
+
+  const execute = async (managedInput: AgentHttpInput) => {
+    live.settling = false;
+    const completedToolCallsAtStart = live.record.completedToolCalls;
+    const canCommit = () => liveRuns.get(record.id) === live && !controller.signal.aborted;
+    try {
+      const { result, status } = await collectOutput(await invoke(managedInput, execution));
+      const explicitFailure = status >= 400 || result.ok === false;
+      const waiting = canCommit() && !explicitFailure && live.record.completedToolCalls === completedToolCallsAtStart
+        ? inputRequestFromResult(result)
+        : null;
+      if (waiting) {
+        live.settling = true;
+        // A clarification response has no external effect of its own. Record
+        // the boundary explicitly so a process restart can re-enter the same
+        // clarification flow without replaying a tool or generation call.
+        // Once a prior tool has completed, replaying the whole request is no
+        // longer safe: keep the run review-only instead of risking a duplicate.
+        const previousCheckpoint = live.record.checkpoint;
+        const canReplayWaitingRun = live.record.completedToolCalls === 0
+          && (!previousCheckpoint || previousCheckpoint.phase === 'waiting');
+        const waitingCheckpoint: AgentAssistantRunCheckpoint = {
+          sequence: (live.record.checkpoint?.sequence || 0) + 1,
+          phase: 'waiting',
+          outcome: 'deferred',
+          replay: canReplayWaitingRun ? 'safe' : 'manual',
+          recordedAt: nowIso(),
+        };
+        const persisted = await writeRun(live, {
+          state: 'waiting_for_input',
+          error: undefined,
+          checkpoint: waitingCheckpoint,
+          inputRequest: waiting,
+          result,
+        }, canCommit);
+        if (!persisted) return;
+        return;
+      }
+      live.settling = true;
+      const finalResultUnconfirmed = status === 202 || result.pending === true;
+      const terminal = controller.signal.aborted ? 'cancelled' : explicitFailure || finalResultUnconfirmed ? 'failed' : 'succeeded';
+      const persisted = await writeRun(live, {
+        state: terminal,
+        ...(terminal === 'failed' ? {
+          error: finalResultUnconfirmed
+            ? '本轮没有收到可核验的最终结果；任务已结束。'
+            : '助手执行失败，请检查模型或工具连接后重试。',
+        } : { error: undefined }),
+        inputRequest: undefined,
+        result,
+      }, () => liveRuns.get(record.id) === live && (terminal === 'cancelled' || !controller.signal.aborted));
+      if (persisted && liveRuns.get(record.id) === live) liveRuns.delete(record.id);
+    } catch (error: unknown) {
+      live.settling = true;
+      const cancelled = controller.signal.aborted;
+      const failureMessage = safeFailureMessage();
+      const persisted = await writeRun(live, {
+        state: cancelled ? 'cancelled' : 'failed',
+        ...(cancelled ? { error: undefined } : { error: failureMessage }),
+        inputRequest: undefined,
+      }, () => liveRuns.get(record.id) === live);
+      if (persisted && liveRuns.get(record.id) === live) liveRuns.delete(record.id);
+    } finally {
+      live.pauseWaiter?.resolve();
+      if (live.cancelSettlementTimer) clearTimeout(live.cancelSettlementTimer);
+    }
+  };
+
+  live.execute = execute;
+  void execute(live.input);
+  return live;
+}
+
 async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
-  const updated = await store.update(record.id, {
-    state: 'interrupted',
-    error: '服务进程已重启，当前任务无法从原执行位置继续。请检查已有产物后再决定是否重新提交。',
-    updatedAt: nowIso(),
+  const classifyRecovery = (candidate: AgentAssistantRunExecutionRecord): AgentAssistantRunRecovery => {
+    const checkpointRecovery: AgentAssistantRunRecovery = !candidate.checkpoint
+      ? 'cannot_resume'
+      : ((candidate.checkpoint.phase === 'after_tool' && candidate.checkpoint.outcome === 'completed')
+        || (candidate.checkpoint.phase === 'waiting' && candidate.checkpoint.outcome === 'deferred'))
+        && candidate.checkpoint.replay === 'safe'
+        ? 'safe_to_continue'
+        : 'needs_review';
+    return candidate.resumeCapability !== 'text_only' ? 'cannot_resume' : checkpointRecovery;
+  };
+  const updated = await store.mutate((tasks) => {
+    const index = tasks.findIndex((task) => task.id === record.id);
+    if (index < 0) return null;
+    const current = tasks[index];
+    const currentGeneration = Number.isInteger(current.executionGeneration) ? current.executionGeneration : 0;
+    const recordGeneration = Number.isInteger(record.executionGeneration) ? record.executionGeneration as number : 0;
+    // A newer writer already claimed or completed the run. Preserve that
+    // durable state instead of turning a finished task back to interrupted.
+    if (!isActive(current.state) || current.instanceId !== record.instanceId || currentGeneration !== recordGeneration) return current;
+    // Classify the checkpoint from the same durable revision that is being
+    // transitioned; an earlier read may miss a just-completed tool call.
+    const recovery = classifyRecovery(current);
+    const next = {
+      ...current,
+      state: 'interrupted' as const,
+      error: recovery === 'safe_to_continue'
+        ? '服务进程已重启；上一个已完成步骤不会自动重放，请显式确认后从检查点继续。'
+        : recovery === 'needs_review'
+          ? '服务进程已重启；任务可能已经产生外部副作用，请先检查已有产物。'
+          : '服务进程已重启，当前任务缺少可安全重建的文本上下文，请检查已有产物后再决定是否重新提交。',
+      inputRequest: undefined,
+      recoveryInputRequest: recovery === 'safe_to_continue'
+        ? current.inputRequest || current.recoveryInputRequest
+        : undefined,
+      recovery,
+      executionGeneration: currentGeneration + 1,
+      updatedAt: nowIso(),
+      id: record.id,
+    };
+    tasks[index] = next;
+    return next;
   });
-  return updated || { ...record, state: 'interrupted' as const };
+  const recordGeneration = Number.isInteger(record.executionGeneration) ? record.executionGeneration as number : 0;
+  return updated || { ...record, state: 'interrupted' as const, inputRequest: undefined, recovery: classifyRecovery(record), executionGeneration: recordGeneration + 1 };
 }
 
 async function findOwnedRecord(owner: string, runId: string) {
@@ -194,13 +601,11 @@ export async function startAgentAssistantRun(
   const existing = await store.find(id);
   if (existing) {
     if (existing.ownerHash !== digest || existing.runId !== runId) return null;
-    const live = liveRuns.get(id);
-    if (isActive(existing.state) && (!live || existing.instanceId !== INSTANCE_ID)) {
-      return replyOf(await markInterrupted(existing));
-    }
-    return replyOf(live?.record || existing);
+    return observeRecord(owner, runId);
   }
 
+  const initialBody = input.body && typeof input.body === 'object' && !Array.isArray(input.body) ? input.body : {};
+  const snapshot = buildInputSnapshot(initialBody);
   const createdAt = nowIso();
   const initial: AgentAssistantRunExecutionRecord = {
     id,
@@ -211,78 +616,16 @@ export async function startAgentAssistantRun(
     state: 'running',
     completedToolCalls: 0,
     updatedAt: createdAt,
+    resumeCapability: snapshot.capability,
+    ...(snapshot.snapshot ? { inputSnapshot: snapshot.snapshot } : {}),
   };
   const inserted = await store.insert({ ...initial, idempotencyKey: id });
   if (!inserted.created) return observeRecord(owner, runId);
-
-  const controller = new AbortController();
-  const live: LiveRun = {
-    storageId: id,
-    controller,
-    record: inserted.task,
-    pauseRequested: false,
-    pauseWaiter: null,
-    settling: false,
-    writeChain: Promise.resolve(),
-  };
-  liveRuns.set(id, live);
-
-  const execution: AgentAssistantExecutionControl = {
-    signal: controller.signal,
-    now: Date.now,
-    async checkpoint(options = {}) {
-      if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
-      if (options.completedToolCall) {
-        await writeRun(live, { completedToolCalls: live.record.completedToolCalls + 1 });
-      }
-      if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
-      if (!live.pauseRequested) return;
-
-      const waiter = deferred();
-      live.pauseWaiter = waiter;
-      await options.beforePause?.();
-      if (!live.pauseRequested) {
-        live.pauseWaiter = null;
-        await options.afterResume?.();
-        if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
-        await writeRun(live, { state: 'running', error: undefined });
-        return;
-      }
-
-      await writeRun(live, { state: 'paused' });
-      await waiter.promise;
-      live.pauseWaiter = null;
-      if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
-      await options.afterResume?.();
-      if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
-      await writeRun(live, { state: 'running', error: undefined });
-    },
-  };
-
-  // A managed execution owns an independent signal so closing the initiating
-  // HTTP connection only detaches the caller; it does not cancel the task.
-  const managedInput: AgentHttpInput = { body: input.body, signal: controller.signal };
-  void Promise.resolve().then(() => invoke(managedInput, execution)).then(collectOutput).then(async ({ result, status }) => {
-    live.settling = true;
-    const terminal = controller.signal.aborted ? 'cancelled' : status >= 400 ? 'failed' : 'succeeded';
-    await writeRun(live, {
-      state: terminal,
-      ...(terminal === 'failed' ? { error: '助手执行失败，请检查模型或工具连接后重试。' } : { error: undefined }),
-      result,
-    });
-  }).catch(async (error: unknown) => {
-    live.settling = true;
-    const cancelled = controller.signal.aborted || (error instanceof Error && error.name === 'AbortError');
-    const failureMessage = safeFailureMessage(error);
-    await writeRun(live, {
-      state: cancelled ? 'cancelled' : 'failed',
-      ...(failureMessage ? { error: failureMessage } : { error: undefined }),
-    });
-  }).finally(() => {
-    liveRuns.delete(id);
-    live.pauseWaiter?.resolve();
-  });
-
+  const live = launchLiveRun(
+    inserted.task,
+    { body: initialBody, signal: input.signal },
+    invoke,
+  );
   return replyOf(live.record);
 }
 
@@ -312,7 +655,7 @@ export async function controlAgentAssistantRun(
     return replyOf(await markInterrupted(record));
   }
   if (!live || !isActive(record.state)) return replyOf(record);
-  if (live.settling) {
+  if (action !== 'cancel' && live.settling && record.state !== 'waiting_for_input') {
     await live.writeChain;
     return replyOf(live.record);
   }
@@ -329,14 +672,259 @@ export async function controlAgentAssistantRun(
       live.pauseWaiter?.resolve();
     }
   } else if (action === 'cancel') {
-    if (record.state !== 'cancelling') {
+    if (record.state === 'waiting_for_input' || live.guidanceInFlight) {
+      live.pauseRequested = false;
+      live.controller.abort(new Error('AGENT_CANCELLED'));
+      live.pauseWaiter?.resolve();
+      record = await writeRun(live, { state: 'cancelled', error: undefined, inputRequest: undefined }, () => liveRuns.get(found.id) === live) || live.record;
+      liveRuns.delete(found.id);
+    } else if (record.state !== 'cancelling') {
       // Abort synchronously before awaiting persistence so completion cannot
       // race ahead and leave a late cancelling state over a finished run.
       live.pauseRequested = false;
       live.controller.abort(new Error('AGENT_CANCELLED'));
       live.pauseWaiter?.resolve();
-      record = await writeRun(live, { state: 'cancelling' }) || live.record;
+      record = await writeRun(live, { state: 'cancelling', inputRequest: undefined }) || live.record;
+      scheduleCancellationSettlement(live);
     }
   }
   return replyOf(live.record || record);
+}
+
+export type AgentAssistantRunResumeOutcome =
+  | { ok: true; reply: AgentAssistantRunReply }
+  | { ok: false; status: 404 | 409; error: string };
+
+/**
+ * Explicitly resumes an interrupted text-only run from its last confirmed
+ * completed checkpoint. This never replays a step whose external effect is
+ * unknown and never resumes a request containing attachments or opaque keys.
+ */
+export async function resumeInterruptedAgentAssistantRun(
+  owner: string,
+  runIdValue: string,
+  invoke: AgentAssistantRunInvoker,
+): Promise<AgentAssistantRunResumeOutcome> {
+  const runId = normalizedRunId(runIdValue);
+  if (!runId || !owner.trim()) return { ok: false, status: 404, error: '找不到这个任务。' };
+  const found = await findOwnedRecord(owner, runId);
+  if (!found) return { ok: false, status: 404, error: '找不到这个任务。' };
+  if (interruptedResumeInFlight.has(found.id)) {
+    return { ok: false, status: 409, error: '任务正在恢复，请勿重复提交。' };
+  }
+  interruptedResumeInFlight.add(found.id);
+  try {
+    const live = liveRuns.get(found.id);
+    let record = live?.record || found.record;
+    if (live && isActive(record.state)) {
+      return { ok: false, status: 409, error: '任务当前仍在运行，请使用暂停或取消。' };
+    }
+    if (record.state !== 'interrupted') {
+      if (isActive(record.state) && (!live || record.instanceId !== INSTANCE_ID)) {
+        record = await markInterrupted(record);
+      } else {
+        return { ok: false, status: 409, error: '只有已中断的任务可以从检查点继续。' };
+      }
+    }
+    const inputSnapshot = record.inputSnapshot;
+    if (record.recovery !== 'safe_to_continue' || record.resumeCapability !== 'text_only' || !inputSnapshot) {
+      return { ok: false, status: 409, error: '当前任务没有可安全重建的文本上下文，不能自动恢复；请检查已有产物后重新提交。' };
+    }
+
+    // Claim the durable record atomically before creating a new live execution.
+    // This closes the double-click race even when two requests arrive together.
+    const claimed = await store.mutate((tasks) => {
+      const index = tasks.findIndex((task) => task.id === found.id);
+      if (index < 0 || tasks[index].state !== 'interrupted') return null;
+      const next = {
+        ...tasks[index],
+        state: 'running' as const,
+        instanceId: INSTANCE_ID,
+        executionGeneration: (Number.isInteger(tasks[index].executionGeneration) ? tasks[index].executionGeneration as number : 0) + 1,
+        recovery: undefined,
+        error: undefined,
+        inputRequest: undefined,
+        recoveryInputRequest: undefined,
+        result: undefined,
+        updatedAt: nowIso(),
+      };
+      tasks[index] = next;
+      return next;
+    });
+    if (!claimed) return { ok: false, status: 409, error: '任务已经被其他恢复请求抢占或已结束。' };
+
+    const liveRun = launchLiveRun(
+      claimed,
+      inputFromSnapshot(inputSnapshot, record.checkpoint!, claimed.completedToolCalls, claimed.runId, new AbortController().signal),
+      invoke,
+    );
+    return { ok: true, reply: replyOf(liveRun.record) };
+  } finally {
+    interruptedResumeInFlight.delete(found.id);
+  }
+}
+
+export type AgentAssistantRunGuidanceOutcome =
+  | { ok: true; reply: AgentAssistantRunReply }
+  | { ok: false; status: 400 | 404 | 409; error: string };
+
+/**
+ * Appends one user answer to the existing AgentRun and continues its live
+ * invocation. The question token is one-time and bound to the run owner.
+ */
+export async function submitAgentAssistantRunGuidance(
+  owner: string,
+  runIdValue: string,
+  questionIdValue: string,
+  textValue: string,
+  invoke?: AgentAssistantRunInvoker,
+): Promise<AgentAssistantRunGuidanceOutcome> {
+  const runId = normalizedRunId(runIdValue);
+  const questionId = String(questionIdValue || '').trim();
+  const text = String(textValue || '').trim();
+  if (!runId || !owner.trim()) return { ok: false, status: 404, error: '找不到这个任务。' };
+  if (!questionId || !text || text.length > 20_000) return { ok: false, status: 400, error: '补充信息无效。' };
+  const found = await findOwnedRecord(owner, runId);
+  if (!found) return { ok: false, status: 404, error: '找不到这个任务。' };
+  const live = liveRuns.get(found.id);
+  let record = live?.record || found.record;
+  if (!live || record.instanceId !== INSTANCE_ID) {
+    if (isActive(record.state)) record = await markInterrupted(record);
+    const request = record.recoveryInputRequest;
+    if (record.state !== 'interrupted'
+      || record.recovery !== 'safe_to_continue'
+      || record.resumeCapability !== 'text_only'
+      || record.checkpoint?.phase !== 'waiting'
+      || record.checkpoint.outcome !== 'deferred'
+      || record.checkpoint.replay !== 'safe'
+      || record.completedToolCalls !== 0
+      || !record.inputSnapshot
+      || request?.questionId !== questionId) {
+      return { ok: false, status: 409, error: '任务在服务重启后无法安全接收这条补充信息；请先检查已有产物与当前任务状态。' };
+    }
+    if (!invoke) return { ok: false, status: 409, error: '当前执行器未就绪，补充信息没有提交；请刷新任务后重试。' };
+    if (interruptedResumeInFlight.has(found.id)) return { ok: false, status: 409, error: '任务正在恢复，请勿重复提交。' };
+
+    interruptedResumeInFlight.add(found.id);
+    try {
+      const { version: _version, ...snapshotBody } = record.inputSnapshot;
+      const initialText = initialIntentText(snapshotBody);
+      const nextBody = {
+        ...snapshotBody,
+        intentText: [initialText, text].filter(Boolean).join('\n\n'),
+        messages: [
+          ...inputMessages(snapshotBody),
+          { role: 'assistant', content: request.prompt },
+          { role: 'user', content: text },
+        ],
+      };
+      const nextSnapshot = buildInputSnapshot(nextBody);
+      if (nextSnapshot.capability !== 'text_only' || !nextSnapshot.snapshot) {
+        return { ok: false, status: 409, error: '补充信息超出安全恢复快照范围，未提交；请在当前会话重新说明任务。' };
+      }
+
+      const claimed = await store.mutate((tasks) => {
+        const index = tasks.findIndex((task) => task.id === found.id);
+        if (index < 0) return null;
+        const current = tasks[index];
+        if (current.state !== 'interrupted'
+          || current.instanceId !== record.instanceId
+          || current.executionGeneration !== record.executionGeneration
+          || current.recovery !== 'safe_to_continue'
+          || current.recoveryInputRequest?.questionId !== questionId
+          || current.checkpoint?.phase !== 'waiting'
+          || current.checkpoint?.replay !== 'safe'
+          || current.completedToolCalls !== 0) return null;
+        const next = {
+          ...current,
+          state: 'running' as const,
+          instanceId: INSTANCE_ID,
+          executionGeneration: (Number.isInteger(current.executionGeneration) ? current.executionGeneration as number : 0) + 1,
+          inputSnapshot: nextSnapshot.snapshot,
+          recovery: undefined,
+          error: undefined,
+          inputRequest: undefined,
+          recoveryInputRequest: undefined,
+          result: undefined,
+          updatedAt: nowIso(),
+        };
+        tasks[index] = next;
+        return next;
+      });
+      if (!claimed) return { ok: false, status: 409, error: '任务已经被其他恢复请求抢占或已结束。' };
+
+      const controller = new AbortController();
+      const nextInput = inputFromSnapshot(nextSnapshot.snapshot, claimed.checkpoint!, claimed.completedToolCalls, claimed.runId, controller.signal);
+      const recovery = nextInput.body.agentRecovery as AgentAssistantRunRecoveryContext;
+      const resumedInput: AgentHttpInput = {
+        ...nextInput,
+        body: {
+          ...nextInput.body,
+          agentRecovery: {
+            ...recovery,
+            instruction: '这是用户在服务重启后对等待问题作出的补充。把最后一条用户消息作为回答，结合原任务继续；不要重复询问已回答的问题，也不要重复任何已完成或可能已计费的操作。',
+          },
+        },
+      };
+      const resumed = launchLiveRun(claimed, resumedInput, invoke);
+      return { ok: true, reply: replyOf(resumed.record) };
+    } finally {
+      interruptedResumeInFlight.delete(found.id);
+    }
+  }
+  if (record.state !== 'waiting_for_input') return { ok: false, status: 409, error: '当前任务没有等待补充信息。' };
+  if (record.inputRequest?.questionId !== questionId) return { ok: false, status: 409, error: '这条问题已过期，请以任务当前显示的问题为准。' };
+  if (live.guidanceInFlight) return { ok: false, status: 409, error: '补充信息正在提交，请勿重复发送。' };
+  if (!live.execute) return { ok: false, status: 409, error: '当前任务没有可恢复的执行上下文。' };
+  live.guidanceInFlight = true;
+
+  const currentMessages = inputMessages(live.input.body);
+  const prompt = record.inputRequest?.prompt || '';
+  const nextGuidanceTexts = [...live.guidanceTexts, text];
+  const latestUserMessage: InputMessage = {
+    role: 'user',
+    content: text,
+    ...live.initialUserAttachments,
+  };
+  const nextBody = withoutClientClassification(live.input.body);
+  const nextInput: AgentHttpInput = {
+    body: {
+      ...nextBody,
+      managedRun: true,
+      runId,
+      intentText: [live.initialIntentText, ...nextGuidanceTexts].filter(Boolean).join('\n\n'),
+      messages: [
+        ...currentMessages,
+        { role: 'assistant', content: prompt },
+        latestUserMessage,
+      ],
+    },
+    signal: live.controller.signal,
+  };
+    const latestSnapshot = buildInputSnapshot(nextInput.body);
+  try {
+    const canResume = () => liveRuns.get(found.id) === live
+      && live.guidanceInFlight
+      && !live.controller.signal.aborted
+      && live.record.state === 'waiting_for_input'
+      && live.record.inputRequest?.questionId === questionId;
+    const resumed = await writeRun(live, {
+      state: 'running',
+      error: undefined,
+      inputRequest: undefined,
+      recoveryInputRequest: undefined,
+      result: undefined,
+      resumeCapability: latestSnapshot.capability,
+      ...(latestSnapshot.snapshot ? { inputSnapshot: latestSnapshot.snapshot } : { inputSnapshot: undefined }),
+    }, canResume);
+    if (!resumed) {
+      return { ok: false, status: 409, error: '任务已停止，补充信息没有继续执行。' };
+    }
+    live.input = nextInput;
+    live.guidanceTexts = nextGuidanceTexts;
+    void live.execute(nextInput);
+    return { ok: true, reply: replyOf(live.record) };
+  } finally {
+    live.guidanceInFlight = false;
+  }
 }

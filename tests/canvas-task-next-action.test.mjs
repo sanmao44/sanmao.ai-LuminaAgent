@@ -109,3 +109,33 @@ test('detached and locally finished pending records do not become active queue t
   assert.equal(stopped.buttonLabel, '查看待核对');
   assert.match(stopped.detail, /没有正在等待/);
 });
+
+test('local tracking state applies only to the matching task and suppresses false active progress', () => {
+  const now = Date.now();
+  const stoppedTask = image({ id: 'stopped-task', status: 'pending', createdAt: new Date(now - 60_000).toISOString() });
+  const currentTask = image({ id: 'current-task', status: 'pending', createdAt: new Date(now - 60_000).toISOString() });
+  const tracking = new Map([['stopped-task', 'stopped']]);
+
+  const action = deriveCanvasTaskNextAction([stoppedTask, currentTask], tracking);
+  assert.equal(action.kind, 'stale');
+  assert.equal(action.count, 1);
+  assert.equal(action.title, '1 个任务长时间没有回执');
+});
+
+test('combined task scopes preserve tracking status while excluding detached history from active work', () => {
+  const now = Date.now();
+  const locallyFinished = image({ id: 'finished-here', status: 'pending', createdAt: new Date(now - 60_000).toISOString() });
+  const active = image({ id: 'active', status: 'pending', createdAt: new Date(now - 60_000).toISOString() });
+  const detached = image({ id: 'detached', status: 'pending', createdAt: new Date(now - 60_000).toISOString() });
+  const tracking = new Map([['finished-here', 'stopped']]);
+
+  const action = deriveCanvasTaskNextAction([locallyFinished, active, detached], {
+    taskTrackingById: tracking,
+    activeTaskIds: new Set(['active']),
+    attachedTaskIds: new Set(['finished-here', 'active']),
+  });
+  assert.equal(action.kind, 'stale');
+  assert.equal(action.count, 1);
+  assert.equal(action.title, '1 条结果记录长时间没有回执');
+  assert.match(action.detail, /没有正在等待/);
+});

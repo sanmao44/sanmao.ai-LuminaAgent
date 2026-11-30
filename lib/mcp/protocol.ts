@@ -80,11 +80,13 @@ export function negotiateMcpProtocolVersion(serverVersion: unknown, requested: s
 
 export class McpError extends Error {
   readonly server: string;
+  readonly code?: string;
 
-  constructor(server: string, message: string) {
+  constructor(server: string, message: string, code?: string) {
     super(message);
     this.name = 'McpError';
     this.server = server;
+    this.code = code;
   }
 }
 

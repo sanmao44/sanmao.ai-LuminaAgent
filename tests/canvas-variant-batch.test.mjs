@@ -335,7 +335,7 @@ test("maps resolved video inputs into the existing generation request shape", ()
 
 test("prepares only requested failed variants and preserves retry results", () => {
   const retained = { id: "variant-1", instruction: "one", status: "completed", resultIds: ["image-1"] };
-  const failed = { id: "variant-2", instruction: "old", status: "failed", resultIds: ["image-2"], taskIds: ["task-2"] };
+  const failed = { id: "variant-2", instruction: "old", status: "failed", resultIds: ["image-2"], taskIds: ["task-2"], taskTracking: "stopped" };
   const result = batch.prepareCanvasVariantBatch(
     ["canonical one", "canonical two", "canonical three"],
     [retained, failed],
@@ -354,6 +354,7 @@ test("prepares only requested failed variants and preserves retry results", () =
     status: "pending",
     resultIds: ["image-2"],
     taskIds: ["task-2"],
+    taskTracking: undefined,
     progress: 0,
     error: undefined,
     updatedAt: 789,

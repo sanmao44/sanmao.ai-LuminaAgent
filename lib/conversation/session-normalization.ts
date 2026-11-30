@@ -111,7 +111,7 @@ export function normalizeChatSession(
 ): ChatSession & { messages: ConversationMessage[] } {
   const messages = normalizeAssistantImageSources(session.messages).map((message) => {
     // Managed runs remain pending while the client reconnects to their server run.
-    if (message.role === 'assistant' && message.assistantRun?.runId) {
+    if (message.role === 'assistant' && message.assistantRun?.runId && message.agentRunStatus?.state !== 'interrupted') {
       return { ...message, pending: true, pendingSince: message.assistantRun.pendingSince, activity: { stage: 'answering', message: '正在连接原助手任务…' } };
     }
     // Pending messages are transient UI state. If one was persisted by an

@@ -173,7 +173,7 @@ export type CanvasConnectionStyle = 'curve' | 'straight' | 'orthogonal';
 export type CanvasGenerationStatus = 'idle' | 'draft' | 'queued' | 'running' | 'completed' | 'failed';
 export type CanvasTaskTracking = 'stale' | 'stopped';
 export type CanvasVariantStatus = 'pending' | 'running' | 'completed' | 'failed';
-export type CanvasMaskStatus = 'pending' | 'running' | 'used' | 'failed';
+export type CanvasMaskStatus = 'pending' | 'running' | 'used' | 'failed' | 'unconfirmed';
 /** Local, non-generative image operations available from an image node. */
 export type CanvasImageOperation = 'outpaint' | 'resize' | 'crop' | 'grid' | 'grid-compose' | 'transform';
 
@@ -206,6 +206,8 @@ export type CanvasVariantState = {
   status: CanvasVariantStatus;
   resultIds: string[];
   taskIds?: string[];
+  /** Local observation state; it never claims that a remote provider was cancelled. */
+  taskTracking?: CanvasTaskTracking;
   progress?: number;
   error?: string;
   updatedAt?: number;

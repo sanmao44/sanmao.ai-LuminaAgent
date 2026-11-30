@@ -1,7 +1,7 @@
 import type { CanvasDocument, CanvasMaskState, CanvasMaskStatus } from './types';
 import { normalizeLocalEditAnnotations } from '../local-edit';
 
-const MASK_STATUSES: CanvasMaskStatus[] = ['pending', 'running', 'used', 'failed'];
+const MASK_STATUSES: CanvasMaskStatus[] = ['pending', 'running', 'used', 'failed', 'unconfirmed'];
 
 function objectValue(value: unknown): Record<string, unknown> {
   if (typeof value === 'string' && value) return { url: value };
@@ -79,7 +79,9 @@ export function canvasMaskStatusLabel(status: CanvasMaskStatus) {
       ? '已使用'
       : status === 'failed'
         ? '生成失败'
-        : '待生成';
+        : status === 'unconfirmed'
+          ? '结果待确认'
+          : '待生成';
 }
 
 export function updateCanvasMaskState(

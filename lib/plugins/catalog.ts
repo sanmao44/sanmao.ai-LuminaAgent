@@ -175,7 +175,7 @@ function componentCapabilities(raw: RawEntry, source: PluginSourceDescriptor): P
   if (raw.agents) result.push('agents');
   if (raw.commands) result.push('commands');
   if (source.kind === 'command' || raw.runtime === 'local') result.push('local-runtime');
-  // Codex/Claude plugin indexes often omit component paths; standard packages still expose skills. 
+  // Codex/Claude plugin indexes often omit component paths; standard packages still expose skills.
   return [...new Set(result)];
 }
 
@@ -597,5 +597,3 @@ export function pluginCapabilityLabel(value: PluginComponentKind) {
 export function pluginFormatLabel(value: PluginManifestFormat) {
   return ({ codex: 'Codex', claude: 'Claude', portable: '通用插件', mcp: 'MCP 连接器', unknown: '通用' } as const)[value];
 }
-
-

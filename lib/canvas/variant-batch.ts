@@ -311,6 +311,7 @@ export function prepareCanvasVariantBatch(
       status: "pending" as const,
       resultIds: isRetry || isResume ? state.resultIds : [],
       taskIds: isRetry || isResume ? state.taskIds : undefined,
+      taskTracking: undefined,
       progress: 0,
       error: undefined,
       updatedAt: now,

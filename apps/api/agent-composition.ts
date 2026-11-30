@@ -1,6 +1,7 @@
 import {
   chatCompletion,
   intentClassificationCompletion,
+  externalRouteClassificationCompletion,
   chatCompletionStream,
   describeProviderFailure,
   editImage,
@@ -141,6 +142,7 @@ export type AgentApplicationInfrastructure = {
   provider: {
     chatCompletion: typeof chatCompletion;
     intentClassificationCompletion?: typeof intentClassificationCompletion;
+    externalRouteClassificationCompletion?: typeof externalRouteClassificationCompletion;
     chatCompletionStream: typeof chatCompletionStream;
     describeProviderFailure: typeof describeProviderFailure;
     editImage: typeof editImage;
@@ -276,7 +278,7 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
     projectTypecheck: createProjectTypecheckPort({ listAuthorizedRoots: listFilesystemRoots }),
     // Image delivery only checks the saved file. Visual assessment is opt-in through the evaluation path.
     creativeReview: { reviewImageArtifact },
-    provider: { chatCompletion, intentClassificationCompletion, chatCompletionStream, describeProviderFailure, editImage, generateImage, generateImageWithReferences, imageDownloadAuth },
+    provider: { chatCompletion, intentClassificationCompletion, externalRouteClassificationCompletion, chatCompletionStream, describeProviderFailure, editImage, generateImage, generateImageWithReferences, imageDownloadAuth },
     artifacts: { collectArchiveEntries, generateArchiveArtifact, generateDocumentArtifact, generatePresentationArtifact, generateSpreadsheetArtifact, isValidArtifactId, artifactDownloadUrl, getStorageRoots },
     transcription: {
       readArtifact: artifactStore.read,
@@ -389,6 +391,7 @@ export type AgentApplicationComposition<TRuntime extends AgentCompositionRuntime
   invokeChatModelStream: (payload: ChatPayload, signal?: AbortSignal) => Promise<StreamResponse>;
   invokeSpecificChatModel: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
   invokeIntentClassifier?: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
+  invokeExternalRouteClassifier: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
   invokeCandidateChatModels: (candidates: readonly TRuntime[], payload: ChatPayload, signal: AbortSignal, timeoutMs?: number) => Promise<ChatResponse>;
 };
 
@@ -452,6 +455,14 @@ export function createAgentApplicationComposition<TRuntime extends AgentComposit
       payload,
       (selectedRuntime, invokeSignal) => isIntentClassifierModel(selectedRuntime.model)
         ? (infrastructure.provider.intentClassificationCompletion || intentClassificationCompletion)(selectedRuntime.provider, selectedRuntime.model.rawId, payload, invokeSignal)
+        : chatCompletion(selectedRuntime.provider, selectedRuntime.model.rawId, payload, invokeSignal),
+      signal,
+    ),
+    invokeExternalRouteClassifier: (runtime, payload, signal) => invoker.invokeSpecificWith(
+      runtime,
+      payload,
+      (selectedRuntime, invokeSignal) => isIntentClassifierModel(selectedRuntime.model)
+        ? (infrastructure.provider.externalRouteClassificationCompletion || externalRouteClassificationCompletion)(selectedRuntime.provider, selectedRuntime.model.rawId, payload, invokeSignal)
         : chatCompletion(selectedRuntime.provider, selectedRuntime.model.rawId, payload, invokeSignal),
       signal,
     ),

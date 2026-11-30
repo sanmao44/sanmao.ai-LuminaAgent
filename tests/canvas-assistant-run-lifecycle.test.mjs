@@ -106,3 +106,57 @@ test("a stale run cannot own or release another canvas run", () => {
   assert.equal(lifecycle.isCurrentCanvasAssistantRun(current, makeRun()), false);
   assert.equal(lifecycle.isCurrentCanvasAssistantRun(current, current), true);
 });
+
+test("a refreshed interrupted canvas run restores its own clarification target", () => {
+  const message = {
+    id: "message-waiting",
+    role: "assistant",
+    content: "任务在服务重启后中断。",
+    runContext: { targetNodeIds: [] },
+    assistantRun: { runId: "run-waiting", scopeKey: "project-a:canvas-a" },
+    agentRunStatus: {
+      runId: "run-waiting",
+      state: "interrupted",
+      recovery: "safe_to_continue",
+      resumeCapability: "text_only",
+      checkpoint: { phase: "waiting", replay: "safe" },
+      recoveryInputRequest: { questionId: "question-7", prompt: "请告诉我输出目录。" },
+    },
+  };
+  const target = lifecycle.canvasInterruptedGuidanceTarget(message, "project-a:canvas-a");
+  assert.deepEqual(target, {
+    runId: "run-waiting",
+    questionId: "question-7",
+    scopeKey: "project-a:canvas-a",
+    pendingId: "message-waiting",
+  });
+  assert.equal(lifecycle.canvasInterruptedGuidanceTarget(message, "project-b:canvas-b"), null);
+  assert.equal(lifecycle.canvasInterruptedGuidanceTarget({ ...message, agentRunStatus: { ...message.agentRunStatus, checkpoint: { phase: "waiting", replay: "manual" } } }, "project-a:canvas-a"), null);
+  const liveOnly = { ...message, agentRunStatus: { ...message.agentRunStatus, recoveryInputRequest: undefined, inputRequest: { questionId: "live", prompt: "live" } } };
+  assert.equal(lifecycle.canvasInterruptedGuidanceTarget(liveOnly, "project-a:canvas-a"), null);
+});
+
+test("recovered guidance submits the saved question before polling the same run", async () => {
+  const target = { runId: "run-waiting", questionId: "question-7", scopeKey: "project-a:canvas-a", pendingId: "message-waiting" };
+  const signal = new AbortController().signal;
+  const events = [];
+  const running = { runId: target.runId, state: "running", completedToolCalls: 3, updatedAt: "2026-11-30T00:00:00.000Z" };
+  const result = await lifecycle.continueCanvasAssistantRunWithGuidance(target, " /exports/final ", {
+    signal,
+    submit: async (runId, questionId, text, requestSignal) => {
+      events.push(["submit", runId, questionId, text, requestSignal]);
+      return running;
+    },
+    onAccepted: (status) => events.push(["accepted", status]),
+    wait: async (runId, requestSignal) => {
+      events.push(["wait", runId, requestSignal]);
+      return { delivered: true };
+    },
+  });
+  assert.deepEqual(result, { delivered: true });
+  assert.deepEqual(events, [
+    ["submit", "run-waiting", "question-7", "/exports/final", signal],
+    ["accepted", running],
+    ["wait", "run-waiting", signal],
+  ]);
+});

@@ -937,6 +937,39 @@ export async function intentClassificationCompletion(provider: RuntimeProvider, 
   return normalizeJevIntentResponse(data, rawModelId);
 }
 
+/** Classify only whether a bounded turn needs web search or an enabled MCP capability. */
+export async function externalRouteClassificationCompletion(provider: RuntimeProvider, rawModelId: string, payload: IntentClassificationPayload, signal?: AbortSignal) {
+  const state = intentState(payload.messages);
+  const data = await requestJevSystemOne(provider, rawModelId, state, {
+    route: {
+      type: 'choice',
+      instructions: '当前请求需要哪种外部能力？只根据用户实际要完成的事情判断，不因提到工具名称而调用。',
+      criteria: {
+        none: '不需要访问外部信息或已连接服务；包括普通问答、解释、写作和创意生成。',
+        web: '需要查询当前信息、外部实时事实或核验公开网页内容。',
+        mcp: '需要通过已连接服务或授权的本机能力读取、修改、创建、发送或查询实际数据。',
+      },
+    },
+  }, signal);
+  const answer = data.answers?.route;
+  const selected = choiceValue(answer);
+  const confidence = choiceConfidence(answer);
+  const route = confidence === 'high' && (selected === 'web' || selected === 'mcp') ? selected : 'none';
+  const reason = confidence !== 'high'
+    ? '决策模型置信度不足，本轮不启用外部能力。'
+    : route === 'web'
+      ? '决策模型判定需要查询外部公开信息。'
+      : route === 'mcp'
+        ? '决策模型判定需要使用已连接服务或授权的本机能力。'
+        : selected === 'none'
+          ? '决策模型判定本轮无需联网或调用 MCP。'
+          : '决策模型输出无效，本轮不启用外部能力。';
+  return {
+    model: String(data.model || rawModelId),
+    choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify({ route, reason }) }, finish_reason: 'stop' }],
+  };
+}
+
 export async function canvasImageIntentCompletion(
   provider: RuntimeProvider,
   rawModelId: string,
@@ -2453,6 +2486,7 @@ type IntentSystemOneResponse = {
     mode?: IntentChoiceAnswer;
     deliverable?: IntentChoiceAnswer;
     imageOperation?: IntentChoiceAnswer;
+    route?: IntentChoiceAnswer;
   };
 };
 

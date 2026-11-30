@@ -74,6 +74,7 @@ test("mask state preserves metadata, clamps coverage and rejects invalid status"
   assert.equal(mask.canvasMaskStatusLabel("running"), "生成中");
   assert.equal(mask.canvasMaskStatusLabel("used"), "已使用");
   assert.equal(mask.canvasMaskStatusLabel("failed"), "生成失败");
+  assert.equal(mask.canvasMaskStatusLabel("unconfirmed"), "结果待确认");
 });
 
 test("mask lifecycle updates pending, running, used, failed and remove independently per image", () => {

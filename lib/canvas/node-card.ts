@@ -42,6 +42,7 @@ export function variantStatesFor(node: CanvasNode): CanvasVariantState[] {
       status: current?.status || "pending",
       resultIds: current?.resultIds || [],
       ...(current?.taskIds ? { taskIds: current.taskIds } : {}),
+      ...(current?.taskTracking ? { taskTracking: current.taskTracking } : {}),
       ...(typeof current?.progress === "number" ? { progress: current.progress } : {}),
       ...(current?.error ? { error: current.error } : {}),
       ...(current?.updatedAt ? { updatedAt: current.updatedAt } : {}),

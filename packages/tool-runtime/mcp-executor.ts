@@ -29,6 +29,12 @@ function errorMessage(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
 }
 
+function transportErrorCode(error: unknown) {
+  if (!error || typeof error !== 'object' || !('code' in error)) return undefined;
+  const code = error.code;
+  return typeof code === 'string' && /^[a-z0-9_]{2,80}$/i.test(code) ? code.toUpperCase() : undefined;
+}
+
 /** The single regular MCP execution primitive used by initial runs and approval resume. */
 export async function executeMcpTool(input: {
   callId?: string;
@@ -97,8 +103,9 @@ export async function executeMcpTool(input: {
     dependencies.onRemoteFailure?.(server, reason);
     dependencies.onAudit?.({ ...base, durationMs, allowed: true, ok: false, summary: reason });
     void dependencies.observer?.emit({ operationId, kind: 'mcp', phase: 'failed', at: Date.now(), durationMs, status: 'failed', identity: `${meta.serverId}:${meta.toolName}`, errorClass: error instanceof Error ? error.name : 'UnknownError' });
+    const observedTransportCode = transportErrorCode(error);
     return {
-      message: { role: 'tool', tool_call_id: input.callId, content: JSON.stringify({ ok: false, error: meta.readOnly ? reason : `${reason}；这次调用是否已经在外部生效无法确认，请先核实结果，再决定是否重试。` }) },
+      message: { role: 'tool', tool_call_id: input.callId, content: JSON.stringify({ ok: false, error: meta.readOnly ? reason : `${reason}；这次调用是否已经在外部生效无法确认，请先核实结果，再决定是否重试。`, ...(observedTransportCode ? { transportErrorCode: observedTransportCode } : {}) }) },
       ok: false,
       text: reason,
       durationMs,

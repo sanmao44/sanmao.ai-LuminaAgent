@@ -45,6 +45,13 @@ type JsonRpcMessage = { jsonrpc?: string; id?: unknown; result?: any; error?: { 
 type McpClientOptions = { fetchImpl?: typeof fetch; now?: () => number; timeouts?: McpTimeouts };
 type McpCallOptions = McpClientOptions & McpRequestOptions;
 
+function transportErrorCode(error: unknown) {
+  if (!error || typeof error !== 'object') return undefined;
+  const record = error as { code?: unknown; cause?: { code?: unknown } };
+  const value = record.code ?? record.cause?.code;
+  return typeof value === 'string' && /^[a-z0-9_]{2,80}$/i.test(value) ? value.toUpperCase() : undefined;
+}
+
 /**
  * Models sometimes turn an application name into a path copied from the
  * current developer checkout. That path is not portable to another user's
@@ -235,9 +242,9 @@ async function post(
     if (error instanceof McpError) throw error;
     if (options.signal?.aborted) throw options.signal.reason || new Error('AGENT_CANCELLED');
     const message = error instanceof Error ? error.message : 'MCP 请求失败';
-    if (message === 'MCP_TIMEOUT') throw new McpError(server.name, 'MCP 服务响应超时');
-    if (message === 'MCP_OVERSIZE') throw new McpError(server.name, 'MCP 返回内容过大，已中断');
-    throw new McpError(server.name, `无法连接 MCP 服务：${message}`);
+    if (message === 'MCP_TIMEOUT') throw new McpError(server.name, 'MCP 服务响应超时', 'MCP_TIMEOUT');
+    if (message === 'MCP_OVERSIZE') throw new McpError(server.name, 'MCP 返回内容过大，已中断', 'MCP_OVERSIZE');
+    throw new McpError(server.name, `无法连接 MCP 服务：${message}`, transportErrorCode(error));
   } finally {
     await disposeDispatcher?.().catch(() => undefined);
     release();

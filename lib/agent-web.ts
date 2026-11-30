@@ -37,7 +37,7 @@ const ENGLISH_BROWSER_NAVIGATION_PATTERN = /^\s*(?:please\s+)?(?:open|visit|go\s
 const ENGLISH_BROWSER_CHAIN_ACTION_PATTERN = /\s*(?:,|and)\s*(?:then\s+)?(?:search|find|look\s+up|click|like|dislike|comment|reply|fill|submit|play|scroll|download|save|export|select|choose|sort|inspect|read)\b[\s\S]*$/i;
 const CHINESE_BROWSER_CHAIN_ACTION_PATTERN = /\s*(?:然后|接着|之后|再|并且|并)\s*(?:搜索|查找|检索|点击|点开|选择|滚动|输入|填写|提交|点赞|评论|回复|播放|下载|保存|导出|查看)[\s\S]*$/i;
 const BROWSER_CONTEXT_PATTERN = /(?:在|用|通过|从)[^，,。！？!?；;]{0,24}(?:浏览器|网页|网站|页面)(?:里|中|上)?|(?:浏览器|网页|网站|页面)(?:里|中|上)|当前(?:网页|页面)|这个(?:网页|页面|网站)/i;
-const DESKTOP_CONTEXT_PATTERN = /(?:windows|电脑|桌面|窗口|本地(?:软件|应用|程序)|软件|应用程序|记事本|计算器)/i;
+const DESKTOP_CONTEXT_PATTERN = /(?:windows|电脑|桌面|窗口|本地(?:软件|应用|程序)|软件|应用(?:程序)?|记事本|计算器)/i;
 const WINDOWS_SYSTEM_TARGET_PATTERN = /(?:防火墙|windows\s*(?:defender|安全中心|更新)|安全中心|系统设置|控制面板|任务管理器|设备管理器|网络设置|网络适配器|个性化|辅助功能|终端|命令提示符|电源选项|蓝牙|音量|服务管理器|事件查看器|注册表|组策略|本地安全策略|系统信息|资源监视器|性能监视器|firewall|settings?|control panel|task manager|device manager|defender|registry|group policy|services?)/i;
 const LOCAL_DESTINATION_PATTERN = /(?:网络设置|设备管理器|个性化|辅助功能|控制面板|任务管理器|终端|命令提示符|文件夹|目录|项目|工作区|剪贴板|计算器|记事本|设置|应用|程序|窗口|菜单|系统|本地|桌面|文件|网络适配器|音量|蓝牙|wifi|wi-?fi|settings?|device manager|task manager|terminal|folder|workspace|clipboard)/i;
 const BROWSER_SEARCH_PATTERN = /(?:搜索|查找|检索|搜一下|搜索一下|find|search|look\s*up)/i;
@@ -429,15 +429,22 @@ export function likelyImageGenerationRequest(input: string) {
 /** Identify an explicit downloadable-file request independently of image routing. */
 export function likelyFileGenerationRequest(input: string) {
   const text = String(input || '').replace(/\s+/g, ' ').trim();
-  if (!text) return false;
+  if (!text || /^(?:如何|怎么|怎样)/i.test(text) || prohibitsFileDelivery(text)) return false;
   const fileDeliveryProhibitionPattern = /(?:(?:不(?:要|用)|别|无需|无须|禁止)(?![^，。！？!?;；]{0,8}(?:忘|漏)).{0,20}(?:创建|生成|导出|下载|保存|写入)|严禁(?:写入|创建|生成|导出|下载|保存)).{0,20}(?:任何|任何一个|任何一份)?(?:文件|附件)/gi;
   const deliveryText = text.replace(fileDeliveryProhibitionPattern, ' ');
   // Keep explicit diff file requests while treating an inline diff as a preview.
   const diffFileDeliveryPattern = /(?:导出|下载|附件)|(?:\bdiff\b|差异报告)\s*文件/i;
+  const localEditPreviewOnly = filesystemEditActionPattern.test(text)
+    && filesystemDiffPreviewPattern.test(text)
+    && likelyFilesystemRequest(text)
+    && /(?:只|仅).{0,4}预览|dry[- ]?run/i.test(text)
+    && /(?:不要|不|无需|无须|禁止|拒绝).{0,8}(?:落盘|写入|保存)/i.test(text)
+    && !diffFileDeliveryPattern.test(deliveryText);
+  if (localEditPreviewOnly) return false;
   const clauses = filesystemEditActionPattern.test(text) && filesystemDiffPreviewPattern.test(text) && likelyFilesystemRequest(text)
     ? deliveryText.split(/[，,。！？!?;；]+/).filter((clause) => !filesystemDiffPreviewPattern.test(clause) || diffFileDeliveryPattern.test(clause))
     : [deliveryText];
-  return clauses.some((clause) => /(?:导出|下载|保存|生成|创建|制作|整理).{0,16}(?:文件|附件|csv|tsv|json|markdown|md|txt|html|css|svg|xml|yaml|代码文件|脚本文件|报告文件|文档文件)/i.test(clause)
+  return clauses.some((clause) => /(?:导出|下载|保存|生成|创建|制作|做|整理).{0,16}(?:文件|附件|csv|tsv|json|markdown|md|txt|html|css|svg|xml|yaml|代码文件|脚本文件|报告文件|文档文件)/i.test(clause)
     || /(?:给我|提供|返回).{0,12}(?:一个|一份|可下载的)?.{0,12}(?:csv|tsv|json|markdown|md|txt|html|css|svg|xml|yaml|文件|附件)/i.test(clause)
     || /(?:html?|css|svg|xml|yaml|json|csv|tsv|markdown|md|txt)\s*(?:交付|输出|下载|导出|保存|提供|返回)/i.test(clause));
 }

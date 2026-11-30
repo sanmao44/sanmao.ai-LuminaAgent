@@ -1,8 +1,12 @@
 export type ToolOutcome = {
   name: string;
   key?: string;
+  callId?: string;
+  recoveredFailureCallId?: string;
   ok: boolean;
   error?: string;
+  failureCategory?: 'capability_missing' | 'policy_blocked' | 'model_misuse' | 'environment' | 'unclassified';
+  failureCode?: string;
   filesystemTextRead?: { serverId: string; kind: 'missing' | 'invalid-range' | 'content'; path?: string };
   filesystemEditRecovery?: { kind: 'blocked-write'; path: string } | { kind: 'preview'; path: string; diff: string };
 };
@@ -70,6 +74,13 @@ export function toolOutcomeText(text: string, outcomes: readonly ToolOutcome[], 
   const finalOutcomes = [...latest.values()];
   const failures = finalOutcomes.filter(({ outcome, index }) => {
     if (outcome.ok) return false;
+    const repairedArguments = outcome.failureCategory === 'model_misuse' && outcome.failureCode === 'INVALID_TOOL_ARGUMENTS'
+      && Boolean(outcome.callId)
+      && finalOutcomes.some((entry) => entry.index > index
+        && entry.outcome.ok
+        && entry.outcome.name === outcome.name
+        && entry.outcome.recoveredFailureCallId === outcome.callId);
+    if (repairedArguments) return false;
     const editRecovery = outcome.filesystemEditRecovery;
     if (editRecovery?.kind === 'blocked-write' && matchingFilesystemPreview(finalOutcomes.map((entry) => entry.outcome), editRecovery)) return false;
     const read = outcome.filesystemTextRead;

@@ -28,6 +28,7 @@ function harness(options = {}) {
   const imageModelCalls = [];
   const imageRuntimeRequests = [];
   const modelCalls = [];
+  const externalRouteClassifierCalls = [];
   const candidateCalls = [];
   const modelTimeouts = [];
   const bundledSkillInstalls = [];
@@ -284,6 +285,10 @@ function harness(options = {}) {
           invokeChatModelStream: async (payload, signal) => invoker.invokeWith(payload,
             (runtime, callSignal) => (options.invokeProviderStream || ((runtime, payload, signal) => providerApi.chatCompletionStream(runtime.provider, runtime.model.rawId, payload, signal)))(runtime, payload, callSignal), signal),
           invokeSpecificChatModel: invoker.invokeSpecific,
+          invokeExternalRouteClassifier: async (runtime, payload, signal) => {
+            externalRouteClassifierCalls.push({ model: runtime.model.rawId, payload });
+            return invoker.invokeSpecific(runtime, payload, signal);
+          },
           invokeCandidateChatModels: async (candidates, payload, signal, timeoutMs) => {
             candidateCalls.push({ modelIds: candidates.map((candidate) => candidate.model.id), payload, timeoutMs });
             return invoker.invokeCandidates(candidates, payload, signal, timeoutMs);
@@ -300,7 +305,8 @@ function harness(options = {}) {
       chatCompletion: async (_provider, _model, payload) => {
         calls.push(payload);
         modelCalls.push({ model: _model, payload });
-        return reply(options.reply?.(payload, calls.length, _model) || { content: '已经完成。' });
+        const response = options.reply?.(payload, calls.length, _model) || { content: '已经完成。' };
+        return Array.isArray(response.choices) ? response : reply(response);
       },
       chatCompletionStream: async (_provider, _model, payload) => {
         if (!options.streamReply) throw new Error('unexpected direct stream');
@@ -311,7 +317,7 @@ function harness(options = {}) {
       generateImage: async (_provider, _model, args) => {
         images.push({ mode: 'generate', ...args });
         imageModelCalls.push(_model);
-        if (options.pendingImage) throw Object.assign(new Error('provider accepted'), { providerPossiblyAccepted: true, providerTaskId: 'provider-task-1' });
+        if (options.pendingImage || options.pendingImagePrompt === args.prompt) throw Object.assign(new Error('provider accepted'), { providerPossiblyAccepted: true, providerTaskId: 'provider-task-1' });
         const imageFailure = options.generateImageError?.(_model);
         if (imageFailure) throw imageFailure;
         const emptyOutput = typeof options.emptyImagesForModel === 'function'
@@ -322,7 +328,7 @@ function harness(options = {}) {
       generateImageWithReferences: async (_provider, _model, args) => {
         images.push({ mode: 'generate', ...args });
         imageModelCalls.push(_model);
-        if (options.pendingImage) throw Object.assign(new Error('provider accepted'), { providerPossiblyAccepted: true, providerTaskId: 'provider-task-1' });
+        if (options.pendingImage || options.pendingImagePrompt === args.prompt) throw Object.assign(new Error('provider accepted'), { providerPossiblyAccepted: true, providerTaskId: 'provider-task-1' });
         const imageFailure = options.generateImageError?.(_model);
         if (imageFailure) throw imageFailure;
         const emptyOutput = typeof options.emptyImagesForModel === 'function'
@@ -365,7 +371,7 @@ function harness(options = {}) {
     '@/lib/web-search': { planSearch: () => ({ intent: { entities: [] }, queries: [] }) },
     '@/lib/native-web-search': { nativeSearchIsEnabled: () => false },
     '@/lib/mcp/store': { listMcpServers: () => options.mcpServers || [] },
-    '@/lib/mcp/discovery': { discoverMcpForRequest: async () => { discoveryCalls.push(true); return { serverIds: options.discoveredMcpIds ?? (options.mcpServers || []).map((server) => server.id), unavailable: [] }; } },
+    '@/lib/mcp/discovery': { discoverMcpForRequest: async (input) => { discoveryCalls.push(input.servers.map((server) => server.id)); return { serverIds: options.discoveredMcpIds ?? input.servers.map((server) => server.id), unavailable: [] }; } },
     '@/lib/mcp/tools': {
       mcpServersForTurn: (servers, userText, priorityServerIds = []) => {
         const priority = new Set(priorityServerIds);
@@ -424,7 +430,7 @@ function harness(options = {}) {
   const infrastructure = mocks['@/apps/api/agent-composition'].createAgentApplicationInfrastructure();
   const application = createTsRequire(process.cwd(), mocks)('./apps/api/agent-application');
   return {
-	    calls, searchCalls, modelCalls, candidateCalls, modelTimeouts, mcpCalls, mcpAuditCalls, discoveryCalls, mcpSelectionCalls, tabbitCalls, manageCalls, runtimeLoads, images, imageModelCalls, imageRuntimeRequests, bundledSkillInstalls, spreadsheetCalls, presentationCalls, transcriptionCalls, savedSubtitleArtifacts,
+	    calls, searchCalls, modelCalls, externalRouteClassifierCalls, candidateCalls, modelTimeouts, mcpCalls, mcpAuditCalls, discoveryCalls, mcpSelectionCalls, tabbitCalls, manageCalls, runtimeLoads, images, imageModelCalls, imageRuntimeRequests, bundledSkillInstalls, spreadsheetCalls, presentationCalls, transcriptionCalls, savedSubtitleArtifacts,
     generationLogFinishes,
     async post(messages, extra = {}) {
       const request = new Request('http://localhost/api/agent', {
@@ -441,6 +447,61 @@ function harness(options = {}) {
     },
   };
 }
+
+function recoveryMcpServer({ allowWrite = false } = {}) {
+  return { id: 'recovery-mcp', name: 'Recovery MCP', enabled: true, allowWrite, catalogId: 'github' };
+}
+
+function recoveryMcpTool(server, toolName, { readOnly = true, blocked = false } = {}) {
+  return {
+    id: `mcp:${server.id}:${toolName}`,
+    name: `${server.id}__${toolName}`,
+    source: 'mcp',
+    description: toolName,
+    schema: { type: 'object', properties: { query: { type: 'string' } } },
+    tags: ['mcp'],
+    risk: readOnly ? 'read' : 'external_side_effect',
+    gating: () => true,
+    mcp: {
+      serverId: server.id,
+      serverName: server.name,
+      toolName,
+      readOnly,
+      blocked,
+      ...(blocked ? { blockedReason: 'Recovery MCP 尚未授权本次工具调用。' } : {}),
+    },
+  };
+}
+
+function recoveryMcpCall(tool, id, args) {
+  return {
+    id,
+    type: 'function',
+    function: { name: tool.name, arguments: typeof args === 'string' ? args : JSON.stringify(args) },
+  };
+}
+test('provider acceptance without a final model response is reported as unconfirmed, not running', async () => {
+  const agent = harness({
+    reply: () => { throw Object.assign(new Error('upstream request timed out'), {
+      providerPossiblyAccepted: true,
+      providerTaskId: 'provider-chat-task-1',
+    }); },
+  });
+  const output = await agent.postRaw(new Request('http://localhost/api/agent', {
+    method: 'POST',
+    body: JSON.stringify({ messages: [{ role: 'user', content: '生成一个可下载的 HTML 动画页面' }], webMode: 'off', runId: 'agent-unconfirmed-run-1' }),
+  }));
+
+  assert.equal(output.status, 502);
+  assert.equal(output.body.ok, false);
+  assert.equal(output.body.pending, undefined);
+  assert.equal(output.body.resultState, 'unconfirmed');
+  assert.equal(output.body.errorCode, 'provider_result_unconfirmed');
+  assert.equal(output.body.providerTaskId, 'provider-chat-task-1');
+  assert.match(output.body.message, /Agent 已结束本轮/);
+  assert.doesNotMatch(output.body.message, /正在生成/);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
+});
 
 test('always-mode news search calls the search adapter and reports failure without a model denial', async () => {
   const agent = harness({ searchWeb: async () => { throw new Error('外部搜索请求超时'); } });
@@ -653,6 +714,116 @@ test('普通问答绕过语义规划和 MCP 能力发现', async () => {
   assert.ok(agent.calls.every((call) => !String(call.messages?.[0]?.content || '').includes('只判断当前用户')));
 });
 
+const externalRouteClassifierRuntime = {
+  model: { id: 'route-decider', rawId: 'route-decider-v1', displayName: '路由决策模型', capabilities: ['chat'], kind: 'chat' },
+  provider: { id: 'route-decider-provider', name: 'Route Decider', platform: 'openai', enabled: true },
+};
+const externalRouteReply = (route) => (payload, _callCount, rawModel) => {
+  if (rawModel === 'route-decider-v1') return { content: JSON.stringify({ route, reason: '根据当前请求判断外部能力需求' }) };
+  if (String(payload.messages?.[0]?.content || '').includes('只做能力路由')) return { content: '[]' };
+  return { content: '已处理。' };
+};
+
+test('configured decision model can keep an ordinary executable request away from MCP', async () => {
+  const agent = harness({
+    intentClassifierRuntime: externalRouteClassifierRuntime,
+    mcpServers: [{ id: 'windows-test', name: 'Windows', enabled: true, allowWrite: true }],
+    reply: externalRouteReply('none'),
+  });
+  const data = await agent.post([{ role: 'user', content: '帮我处理一下这个任务' }], { webMode: 'auto' });
+  const classifierCalls = agent.modelCalls.filter((call) => call.model === 'route-decider-v1');
+  assert.equal(classifierCalls.length, 1);
+  assert.equal(agent.externalRouteClassifierCalls.length, 1);
+  assert.equal(classifierCalls[0].payload.tool_choice, 'none');
+  assert.equal('tools' in classifierCalls[0].payload, false);
+  assert.equal(agent.discoveryCalls.length, 0);
+  assert.equal(agent.mcpSelectionCalls.length, 0);
+  assert.equal(data.message, '已处理。');
+});
+
+test('configured decision model also gates ambiguous Canvas Agent turns before MCP discovery', async () => {
+  const agent = harness({
+    intentClassifierRuntime: externalRouteClassifierRuntime,
+    mcpServers: [{ id: 'windows-test', name: 'Windows', enabled: true, allowWrite: true }],
+    reply: externalRouteReply('none'),
+  });
+  await agent.post([{ role: 'user', content: '帮我处理一下这个任务' }], { source: 'canvas', executionMode: 'agent-dock' });
+  assert.equal(agent.modelCalls.filter((call) => call.model === 'route-decider-v1').length, 1);
+  assert.equal(agent.externalRouteClassifierCalls.length, 1);
+  assert.equal(agent.discoveryCalls.length, 0);
+  assert.equal(agent.mcpSelectionCalls.length, 0);
+});
+
+test('a stalled decision model is bounded by the total route-classification deadline', async () => {
+  const agent = harness({
+    intentClassifierRuntime: externalRouteClassifierRuntime,
+    mcpServers: [{ id: 'windows-test', name: 'Windows', enabled: true, allowWrite: true }],
+    reply: (_payload, _callCount, rawModel) => rawModel === 'route-decider-v1'
+      ? new Promise(() => {})
+      : { content: '已按普通对话回复。' },
+  });
+  const startedAt = Date.now();
+  const data = await agent.post([{ role: 'user', content: '帮我处理一下这个任务' }]);
+  assert.ok(Date.now() - startedAt < 3_000, 'route fallback must not wait for the provider request to settle');
+  assert.equal(data.message, '已按普通对话回复。');
+  assert.equal(agent.discoveryCalls.length, 0);
+  assert.equal(agent.mcpSelectionCalls.length, 0);
+});
+
+test('configured decision model enables MCP discovery only when it selects MCP', async () => {
+  const agent = harness({
+    intentClassifierRuntime: externalRouteClassifierRuntime,
+    mcpServers: [{ id: 'windows-test', name: 'Windows', enabled: true, allowWrite: true }],
+    reply: externalRouteReply('mcp'),
+  });
+  await agent.post([{ role: 'user', content: '帮我处理一下这个任务' }], { webMode: 'auto' });
+  assert.equal(agent.modelCalls.filter((call) => call.model === 'route-decider-v1').length, 1);
+  assert.ok(agent.discoveryCalls.length > 0);
+  assert.ok(agent.mcpSelectionCalls.length > 0);
+});
+
+test('configured MCP routing loads only the service chosen during capability discovery', async () => {
+  const agent = harness({
+    intentClassifierRuntime: externalRouteClassifierRuntime,
+    mcpServers: [
+      { id: 'repo-service', name: 'Repo', enabled: true, allowWrite: false },
+      { id: 'desktop-service', name: 'Desktop', enabled: true, allowWrite: true },
+    ],
+    discoveredMcpIds: ['desktop-service'],
+    reply: externalRouteReply('mcp'),
+  });
+
+  await agent.post([{ role: 'user', content: '帮我处理一下这个任务' }], { webMode: 'auto' });
+
+  assert.deepEqual(agent.discoveryCalls, [['repo-service', 'desktop-service']]);
+  assert.deepEqual(agent.runtimeLoads[0].servers.map((server) => server.id), ['desktop-service']);
+});
+
+test('configured decision model can route an ambiguous request to web without probing MCP', async () => {
+  const agent = harness({
+    intentClassifierRuntime: externalRouteClassifierRuntime,
+    mcpServers: [{ id: 'windows-test', name: 'Windows', enabled: true, allowWrite: true }],
+    reply: externalRouteReply('web'),
+    searchWeb: async (query) => ({ query, intent: { entities: [] }, results: [{ title: '结果', url: 'https://example.test', snippet: '结果内容' }], status: 'ok', resultCount: 1, rounds: 1 }),
+  });
+  await agent.post([{ role: 'user', content: '帮我处理一下这个任务' }], { webMode: 'auto' });
+  assert.equal(agent.searchCalls.length, 1);
+  assert.equal(agent.discoveryCalls.length, 0);
+  assert.equal(agent.mcpSelectionCalls.length, 0);
+});
+
+test('configured decision model cannot override disabled web access', async () => {
+  const agent = harness({
+    intentClassifierRuntime: externalRouteClassifierRuntime,
+    mcpServers: [{ id: 'windows-test', name: 'Windows', enabled: true, allowWrite: true }],
+    reply: externalRouteReply('web'),
+  });
+  await agent.post([{ role: 'user', content: '帮我处理一下这个任务' }]);
+  assert.equal(agent.searchCalls.length, 0);
+  assert.equal(agent.discoveryCalls.length, 0);
+  assert.equal(agent.mcpSelectionCalls.length, 0);
+});
+
 test('自然语言命中已安装技能后会强制读取技能正文并回传真实使用记录', async () => {
   const agent = harness({
     skillRoute: true,
@@ -689,6 +860,162 @@ test('GitHub 仓库只读查询会发现并下发 MCP 工具', async () => {
   assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
 });
 
+test('MCP 只读传输故障只对同一调用重试一次并在恢复后完成', async () => {
+  const server = recoveryMcpServer();
+  const tool = recoveryMcpTool(server, 'read_status');
+  let attempts = 0;
+  const agent = harness({
+    mcpServers: [server],
+    mcpTools: [tool],
+    callMcpTool: async () => {
+      attempts += 1;
+      if (attempts === 1) throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+      return { isError: false, text: 'status: ready' };
+    },
+    reply: (payload, count) => {
+      if (payload.tool_choice === 'none') return { content: '已核验：状态为 ready。' };
+      return { content: null, tool_calls: [recoveryMcpCall(tool, `read-status-${count}`, { query: 'status' })] };
+    },
+  });
+
+  const data = await agent.post([{ role: 'user', content: '请查询 GitHub 仓库当前状态，并说明结果。' }]);
+  assert.equal(data.message, '已核验：状态为 ready。');
+  assert.equal(attempts, 2);
+  assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['read_status', 'read_status']);
+  assert.deepEqual(agent.mcpCalls.map((call) => call.args), [{ query: 'status' }, { query: 'status' }]);
+  const recoveryCall = agent.modelCalls.find((call) => call.payload.tool_choice === 'auto' && call.payload.tools?.length === 1);
+  assert.ok(recoveryCall, 'recovery model call must expose only the failed tool');
+  assert.equal(recoveryCall.payload.tools[0].function.name, tool.name);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
+});
+
+test('MCP 只读传输故障第二次仍失败时停止，不再继续试探', async () => {
+  const server = recoveryMcpServer();
+  const tool = recoveryMcpTool(server, 'read_status');
+  let attempts = 0;
+  const agent = harness({
+    mcpServers: [server],
+    mcpTools: [tool],
+    callMcpTool: async () => {
+      attempts += 1;
+      throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+    },
+    reply: (payload, count) => {
+      if (payload.tool_choice === 'none') return { content: '已确认工具连续失败，任务尚未完成。' };
+      return { content: null, tool_calls: [recoveryMcpCall(tool, `read-status-${count}`, { query: 'status' })] };
+    },
+  });
+
+  const data = await agent.post([{ role: 'user', content: '请查询 GitHub 仓库当前状态，并说明结果。' }]);
+  assert.match(data.message, /任务尚未全部完成|任务未完成|尚未完成|已停止/);
+  assert.equal(attempts, 2);
+  assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['read_status', 'read_status']);
+  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'auto').length, 2);
+  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'none').length, 1);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
+});
+
+test('MCP 初始参数非法时只允许同一只读工具修参一次', async () => {
+  const server = recoveryMcpServer();
+  const tool = recoveryMcpTool(server, 'read_status');
+  const agent = harness({
+    mcpServers: [server],
+    mcpTools: [tool],
+    callMcpTool: async () => ({ isError: false, text: 'status: ready' }),
+    reply: (payload, count) => {
+      if (payload.tool_choice === 'none') return { content: '已核验：参数修正后状态为 ready。' };
+      if (count === 1) return { content: null, tool_calls: [recoveryMcpCall(tool, 'read-status-bad', '{')] };
+      return { content: null, tool_calls: [recoveryMcpCall(tool, 'read-status-fixed', { query: 'status' })] };
+    },
+  });
+
+  const data = await agent.post([{ role: 'user', content: '请查询 GitHub 仓库当前状态，并说明结果。' }]);
+  assert.equal(data.message, '已核验：参数修正后状态为 ready。');
+  assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['read_status']);
+  assert.deepEqual(agent.mcpCalls[0].args, { query: 'status' });
+  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'auto').length, 2);
+  const recoveryCall = agent.modelCalls.find((call) => call.payload.tool_choice === 'auto' && call.payload.tools?.length === 1);
+  assert.ok(recoveryCall);
+  assert.equal(recoveryCall.payload.tools[0].function.name, tool.name);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
+});
+
+test('MCP 参数恢复不能用未执行工具的文字冒充成功', async () => {
+  const server = recoveryMcpServer();
+  const tool = recoveryMcpTool(server, 'read_status');
+  const agent = harness({
+    mcpServers: [server],
+    mcpTools: [tool],
+    callMcpTool: async () => ({ isError: false, text: 'status: ready' }),
+    reply: (payload, count) => {
+      if (payload.tool_choice === 'none') return { content: '现有证据无法确认状态。' };
+      if (count === 1) return { content: null, tool_calls: [recoveryMcpCall(tool, 'read-status-bad', '{')] };
+      return { content: '已完成，状态为 ready。' };
+    },
+  });
+
+  const data = await agent.post([{ role: 'user', content: '请查询 GitHub 仓库当前状态，并说明结果。' }]);
+  assert.notEqual(data.message, '已完成，状态为 ready。');
+  assert.match(data.message, /任务尚未全部完成|任务未完成|尚未完成/);
+  assert.equal(agent.mcpCalls.length, 0);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
+});
+
+test('MCP 写工具和策略拦截都不会因失败进入自动重放', async () => {
+  for (const blocked of [false, true]) {
+    const server = recoveryMcpServer({ allowWrite: !blocked });
+    const tool = recoveryMcpTool(server, blocked ? 'write_blocked' : 'write_status', { readOnly: false, blocked });
+    let attempts = 0;
+    const agent = harness({
+      mcpServers: [server],
+      mcpTools: [tool],
+      callMcpTool: async () => {
+        attempts += 1;
+        throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+      },
+      reply: (payload, count) => payload.tool_choice === 'none'
+        ? { content: '写操作未完成，已停止。' }
+        : { content: null, tool_calls: [recoveryMcpCall(tool, `write-status-${count}`, { query: 'status' })] },
+    });
+
+    const data = await agent.post([{ role: 'user', content: '请查询 GitHub 仓库当前状态，并说明结果。' }]);
+    assert.match(data.message, /任务尚未全部完成|任务未完成|尚未完成|已停止/);
+    assert.equal(attempts, blocked ? 0 : 1);
+    assert.equal(agent.mcpCalls.length, blocked ? 0 : 1);
+    assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'auto').length, 1);
+    assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'none').length, 1);
+    assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
+  }
+});
+
+test('MCP 首轮多个失败不会被误判为单工具成功', async () => {
+  const server = recoveryMcpServer();
+  const first = recoveryMcpTool(server, 'read_status');
+  const second = recoveryMcpTool(server, 'read_profile');
+  let attempts = 0;
+  const agent = harness({
+    mcpServers: [server],
+    mcpTools: [first, second],
+    callMcpTool: async () => {
+      attempts += 1;
+      throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+    },
+    reply: (payload) => payload.tool_choice === 'none'
+      ? { content: '两个工具都失败，任务尚未完成。' }
+      : { content: null, tool_calls: [
+        recoveryMcpCall(first, 'read-status', { query: 'status' }),
+        recoveryMcpCall(second, 'read-profile', { query: 'profile' }),
+      ] },
+  });
+
+  const data = await agent.post([{ role: 'user', content: '请查询 GitHub 仓库当前状态，并说明结果。' }]);
+  assert.match(data.message, /任务尚未全部完成|任务未完成|尚未完成/);
+  assert.equal(attempts, 2);
+  assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['read_status', 'read_profile']);
+  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'auto').length, 1);
+  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'none').length, 1);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
+});
 const filesystemReadTestServer = { id: 'filesystem-test', name: '本地文件', catalogId: 'filesystem', transport: 'stdio', enabled: true, allowWrite: false, lazy: false };
 const filesystemReadTestTools = ['read_text_file', 'list_directory'].map((name) => ({
   id: `mcp:filesystem-test:${name}`, name: `filesystem-test__${name}`, source: 'mcp',
@@ -1397,7 +1724,8 @@ test('English browser follow-ups discover Browser MCP and re-observe after a cli
     { role: 'assistant', content: 'Bilibili is open.' },
     { role: 'user', content: 'Click the first video' },
   ]);
-  assert.ok(agent.discoveryCalls.length > 0);
+  assert.deepEqual(agent.discoveryCalls, [[server.id]], 'browser discovery must resolve the connected service ID from its catalog');
+  assert.deepEqual(agent.runtimeLoads[0].servers.map((candidate) => candidate.id), [server.id]);
   assert.ok(agent.calls.some((call) => call.tools?.some((tool) => tool.function.name === `${server.id}__browser_click`)));
   assert.ok(agent.calls.some((call) => call.messages.some((message) => /Bilibili is open/.test(String(message.content || '')))));
   assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['browser_click', 'browser_snapshot']);
@@ -2044,7 +2372,9 @@ test('an accepted pending image does not block a no-image PPT or lose its task i
   });
   const data = await agent.post([{ role: 'user', content: '请做一个产品介绍 PPT，并自动生成图片配进去' }]);
 
-  assert.equal(data.pending, true);
+  assert.equal(data.pending, undefined);
+  assert.equal(data.resultState, 'partial');
+  assert.equal(data.imageResultConfirmed, false);
   assert.equal(data.generationTaskId, 'ppt-media-log-1');
   assert.equal(agent.presentationCalls.length, 1);
   assert.equal(data.files.length, 1);
@@ -2074,7 +2404,7 @@ test('valid inline tool calls are executed once with their original prompt', asy
   assert.doesNotMatch(data.message, /tool_call/);
 });
 
-test('accepted image generation returns the durable media task id for recovery', async () => {
+test('unconfirmed image generation ends the Agent turn and preserves both task ids for recovery', async () => {
   const agent = harness({
     pendingImage: true,
     mediaLogId: 'media-log-1',
@@ -2082,12 +2412,47 @@ test('accepted image generation returns the durable media task id for recovery',
       ? { content: '<tool_call>{"name":"image_generate","arguments":{"prompt":"异步出图测试"}}</tool_call>' }
       : { content: '图片正在生成。' },
   });
-  const data = await agent.post([{ role: 'user', content: '生成一张异步测试图' }], { runId: 'agent-run-1' });
-  assert.equal(data.pending, true);
+  const output = await agent.postRaw(new Request('http://localhost/api/agent', {
+    method: 'POST',
+    body: JSON.stringify({ messages: [{ role: 'user', content: '生成一张异步测试图' }], webMode: 'off', runId: 'agent-run-1' }),
+  }));
+  assert.equal(output.status, 502);
+  const data = output.body;
+  assert.equal(data.pending, undefined);
+  assert.equal(data.ok, false);
+  assert.equal(data.resultState, 'unconfirmed');
+  assert.equal(data.errorCode, 'provider_result_unconfirmed');
   assert.equal(data.taskId, 'media-log-1');
   assert.equal(data.generationTaskId, 'media-log-1');
   assert.equal(data.mediaLogId, 'media-log-1');
+  assert.equal(data.providerTaskId, 'provider-task-1');
   assert.equal(data.agentRunId, 'agent-run-1');
+  assert.doesNotMatch(data.message, /正在生成/);
+  assert.match(data.message, /Agent 本轮已结束/);
+  const mediaLog = agent.generationLogFinishes.find((entry) => entry.id === 'media-log-1');
+  assert.equal(mediaLog.status, 'error');
+  assert.equal(mediaLog.errorCode, 'provider_result_unconfirmed');
+});
+
+test('partial image results stay explicitly partial when another provider task is unconfirmed', async () => {
+  const agent = harness({
+    pendingImagePrompt: '第二张需要核对',
+    reply: (payload) => payload.tools
+      ? { tool_calls: [
+        { id: 'image-first', type: 'function', function: { name: 'image_generate', arguments: JSON.stringify({ prompt: '第一张可交付' }) } },
+        { id: 'image-second', type: 'function', function: { name: 'image_generate', arguments: JSON.stringify({ prompt: '第二张需要核对' }) } },
+      ] }
+      : { content: '两张都已完成。' },
+  });
+  const result = await agent.post([{ role: 'user', content: '生成两张原创海报，一张暖色调，一张冷色调' }]);
+
+  assert.equal(result.ok, true);
+  assert.equal(result.resultState, 'partial', JSON.stringify(result));
+  assert.equal(result.imageResultConfirmed, false);
+  assert.equal(result.images.length, 1);
+  assert.equal(result.pending, undefined);
+  assert.match(result.message, /另有图片结果未核实/);
+  assert.doesNotMatch(result.message, /两张都已完成|正在生成/);
 });
 
 test('language model cannot override the system default image model through tool arguments', async () => {
@@ -2818,7 +3183,7 @@ test('ordinary chat keeps the standard provider response deadline', async () => 
   assert.equal(agent.modelTimeouts[0].timeoutMs, 60_000);
 });
 
-test('HTML generation rejects a prose-only response without retrying', async () => {
+test('HTML generation rejects a prose-only response without a repair attempt', async () => {
   const agent = harness({
     describeProviderFailure: (error) => error instanceof Error ? error.message : String(error),
     reply: () => ({ content: '保存失败：C:/Users/ADMINI~1/AppData/Local/Temp/sanmao-claude-EfcS6L/pelican-bike.html 写入失败，文件没有生成。' }),
@@ -2826,7 +3191,7 @@ test('HTML generation rejects a prose-only response without retrying', async () 
   const data = await agent.post([{ role: 'user', content: '画只鹅骑自行车的svg动画，html交付，带交互控件！' }]);
   assert.match(data.error, /没有生成可下载文件/);
   assert.equal(data.files?.length || 0, 0);
-  assert.equal(agent.modelCalls.length, 1, 'a prose-only response is not retried as a second full-document generation');
+  assert.equal(agent.modelCalls.length, 1, 'a prose-only response gets no repair attempt');
   assert.deepEqual(agent.modelTimeouts.map((entry) => entry.timeoutMs), [600_000]);
 });
 
@@ -2899,7 +3264,7 @@ test('HTML delivery logs the original timeout when no constrained retry is issue
   assert.equal(agent.generationLogFinishes.at(-1).error, failure.message);
 });
 
-test('HTML delivery rejects invalid direct content without creating a file or retrying', async () => {
+test('HTML delivery rejects invalid direct content without a repair attempt', async () => {
   const agent = harness({
     describeProviderFailure: (error) => error.message,
     reply: () => ({ content: '<html>未闭合' }),
@@ -2909,22 +3274,22 @@ test('HTML delivery rejects invalid direct content without creating a file or re
   assert.equal(agent.modelCalls.length, 1);
   assert.deepEqual(agent.modelTimeouts.map((entry) => entry.timeoutMs), [600_000]);
   assert.equal(data.files?.length || 0, 0);
-  assert.match(data.error, /没有生成可下载文件|未返回可验证的文本文件内容/);
+  assert.match(data.error, /没有生成可下载文件/); assert.match(data.error, /未满足要求/);
   assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
 });
 
-test('HTML delivery preserves a provider failure during the tool-call retry', async () => {
+test('HTML delivery preserves a provider failure during its single targeted repair', async () => {
   const failure = Object.assign(new Error('HTTP 429: retry rate limit (request id: req-retry)'), { providerStatus: 429, providerFailureKind: 'http' });
   const agent = harness({
     describeProviderFailure: (error) => error.message,
     reply: (_payload, count) => {
       if (count > 1) throw failure;
-      return { content: '我会生成 HTML 文件。' };
+      return { content: '<!doctype html><html><body><svg></svg><button>开始</button></body></html>' };
     },
   });
   const data = await agent.post([{ role: 'user', content: '画只鹅骑自行车的svg动画，html交付，带交互控件！' }]);
-  assert.match(data.error, /没有返回可识别的完整 HTML 正文/);
-  assert.equal(agent.modelCalls.length, 1);
+  assert.equal(data.error, failure.message);
+  assert.equal(agent.modelCalls.length, 2);
   assert.equal(data.files?.length || 0, 0);
 });
 
@@ -2946,23 +3311,74 @@ for (const failure of [
   });
 }
 
-test('HTML delivery preserves a provider failure during the tool-call retry', async () => {
+test('HTML delivery preserves a provider failure during its single targeted repair', async () => {
   const failure = Object.assign(new Error('HTTP 429: retry rate limit (request id: req-retry)'), { providerStatus: 429, providerFailureKind: 'http' });
   const agent = harness({
     describeProviderFailure: (error) => error.message,
     reply: (_payload, count) => {
       if (count > 1) throw failure;
-      return { content: '我会生成 HTML 文件。' };
+      return { content: '<!doctype html><html><body><svg></svg><button>开始</button></body></html>' };
     },
   });
   const data = await agent.post([{ role: 'user', content: '画只鹅骑自行车的svg动画，html交付，带交互控件！' }]);
-  assert.match(data.error, /没有返回可识别的完整 HTML 正文/);
-  assert.equal(agent.modelCalls.length, 1);
+  assert.equal(data.error, failure.message);
+  assert.equal(agent.modelCalls.length, 2);
   assert.equal(data.files?.length || 0, 0);
 });
 
+const animatedInteractiveHtml = `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>@keyframes pedal { to { transform: translateX(22px) rotate(3deg); } } .ride { animation: pedal 1.4s ease-in-out infinite alternate; transform-origin: center; } .paused .ride { animation-play-state: paused; }</style></head>
+<body><main><h1>单轮车小丑</h1><svg viewBox="0 0 360 180" role="img" aria-label="小丑骑单轮车">
+<circle cx="180" cy="126" r="35" fill="none" stroke="currentColor" stroke-width="5"><animate attributeName="r" values="34;35;34" dur="1s" repeatCount="indefinite"/></circle>
+<g class="ride"><circle cx="180" cy="126" r="6"/><circle cx="180" cy="62" r="17"/><path d="M180 80L180 120M180 94L160 110M180 94L201 108" fill="none" stroke="currentColor" stroke-width="5"/></g>
+</svg><button id="toggle" type="button">暂停动画</button></main>
+<script>document.querySelector("#toggle").addEventListener("click", () => { document.body.classList.toggle("paused"); });</script></body></html>`;
+
+test('HTML generation performs one targeted repair when requested animation or interaction is missing', async () => {
+  const partial = '<!doctype html><html><body><svg><circle r="20"/></svg><button id="toggle">暂停</button></body></html>';
+  const fence = String.fromCharCode(96).repeat(3);
+  let calls = 0;
+  const agent = harness({
+    reply: (payload) => {
+      calls += 1;
+      assert.equal(payload.tool_choice, 'none');
+      assert.equal(payload.tools, undefined);
+      if (calls === 1) return { content: `${fence}html\n${partial}\n${fence}` };
+      const repairPrompt = payload.messages.at(-1).content;
+      assert.match(repairPrompt, /只补齐下列明确缺失的要求/);
+      assert.match(repairPrompt, /动画实现/);
+      assert.match(repairPrompt, /事件处理逻辑/);
+      return { content: `${fence}html\n${animatedInteractiveHtml}\n${fence}` };
+    },
+  });
+  const data = await agent.post([{ role: 'user', content: '生成一个小丑骑单轮车的 SVG 动画 HTML 交互页面，要求具备交互功能，设计要精致，并加入一些小巧思。' }]);
+  assert.equal(calls, 2);
+  assert.equal(agent.modelCalls.length, 2);
+  assert.deepEqual(agent.modelTimeouts.map((entry) => entry.timeoutMs), [600_000, 600_000]);
+  assert.equal(data.error, undefined, JSON.stringify(data));
+  assert.equal(data.files?.length, 1);
+  assert.equal(data.files[0].content, animatedInteractiveHtml);
+  assert.equal(agent.images.length, 0);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
+});
+
+test('HTML delivery does not repair or publish output explicitly truncated by the model', async () => {
+  const content = `<!doctype html><html><body><svg></svg><button>开始</button><script>addEventListener('load', () => {});</script></body></html>`;
+  const agent = harness({
+    describeProviderFailure: (error) => error.message,
+    reply: () => ({ content, choices: [{ finish_reason: 'length', message: { content } }] }),
+  });
+  const data = await agent.post([{ role: 'user', content: '生成 SVG 动画 HTML 交互页面' }]);
+  assert.equal(agent.modelCalls.length, 1);
+  assert.equal(data.files?.length || 0, 0);
+  assert.match(data.error, /没有生成可下载文件/);
+  assert.match(data.error, /不完整或已被截断/);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
+});
+
 test('HTML delivery returns a downloadable chat file after file_generate succeeds', async () => {
-  const content = '<!doctype html><html><body><svg aria-label="鹅骑自行车"></svg></body></html>';
+  const content = animatedInteractiveHtml;
   const fence = String.fromCharCode(96).repeat(3);
   const agent = harness({
     reply: (payload) => {
@@ -2982,7 +3398,7 @@ test('HTML delivery returns a downloadable chat file after file_generate succeed
 });
 
 test('explicit HTML delivery does not expose the image tool even when the request describes a visual scene', async () => {
-  const content = '<!doctype html><html><body><main>file-only route</main></body></html>';
+  const content = animatedInteractiveHtml;
   const fence = String.fromCharCode(96).repeat(3);
   const agent = harness({
     reply: (payload) => {
@@ -3004,7 +3420,7 @@ test('explicit HTML delivery does not expose the image tool even when the reques
 });
 
 test('HTML interactive page wording stays on the file lane and does not fall into image generation', async () => {
-  const content = '<!doctype html><html><body><button id="go">Go</button></body></html>';
+  const content = animatedInteractiveHtml;
   const fence = String.fromCharCode(96).repeat(3);
   const agent = harness({
     reply: (payload) => {
@@ -3028,7 +3444,7 @@ test('HTML interactive page wording stays on the file lane and does not fall int
 });
 
 test('HTML delivery keeps the file when the optional image lane returns no image', async () => {
-  const content = '<!doctype html><html><body><main>file wins</main></body></html>';
+  const content = animatedInteractiveHtml;
   const fence = String.fromCharCode(96).repeat(3);
   const agent = harness({
     emptyImages: true,
@@ -3044,7 +3460,7 @@ test('HTML delivery keeps the file when the optional image lane returns no image
 });
 
 test('HTML delivery uses a validated tool-free full-document response on its first call', async () => {
-  const content = '<!doctype html><html><body><main>交互演示</main></body></html>';
+  const content = animatedInteractiveHtml;
   const fence = String.fromCharCode(96).repeat(3);
   const agent = harness({
     reply: (payload) => {
@@ -3090,26 +3506,26 @@ test('HTML delivery refuses an invalid tool-free fallback without creating a fil
   assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
 });
 
-test('HTML delivery refuses incomplete file content instead of spending another full generation call', async () => {
+test('HTML delivery refuses content still incomplete without a repair', async () => {
   const agent = harness({ describeProviderFailure: (error) => error.message, reply: () => ({ content: 'not a complete document' }) });
   const data = await agent.post([{ role: 'user', content: '生成 HTML 文件，命名为 page.html' }]);
   assert.equal(agent.modelCalls.length, 1);
   assert.equal(data.files?.length || 0, 0);
-  assert.match(data.error, /没有返回可识别的完整 HTML 正文/);
+  assert.match(data.error, /未满足要求/);
   assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
 });
 
-test('HTML delivery reports the actual incomplete-output error without a repair call', async () => {
+test('HTML delivery reports the incomplete-output error without a repair attempt', async () => {
   const agent = harness({
     describeProviderFailure: (error) => error.message,
     reply: () => ({ content: '' }),
   });
   const data = await agent.post([{ role: 'user', content: '画只鹅骑自行车的svg动画，html交付，带交互控件！' }]);
   assert.equal(agent.modelCalls.length, 1);
-  assert.match(data.error, /没有返回可识别的完整 HTML 正文/);
+  assert.match(data.error, /未满足要求/);
   assert.doesNotMatch(data.error, /切换.*模型|未能发起工具调用/);
   assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
-  assert.match(agent.generationLogFinishes.at(-1).error, /没有返回可识别的完整 HTML 正文/);
+  assert.match(agent.generationLogFinishes.at(-1).error, /未满足要求/);
 });
 
 test('HTML delivery honors the requested target filename without a repair call', async () => {
@@ -3124,7 +3540,7 @@ test('HTML delivery honors the requested target filename without a repair call',
 });
 
 test('a large successfully generated HTML file is delivered without another context-limited call', async () => {
-  const content = '<!doctype html><html><body>' + 'x'.repeat(100_000) + '</body></html>';
+  const content = animatedInteractiveHtml.replace('</body>', `${'x'.repeat(100_000)}</body>`);
   const fence = String.fromCharCode(96).repeat(3);
   const agent = harness({
     reply: () => ({ content: `${fence}html\n${content}\n${fence}` }),
@@ -3147,7 +3563,7 @@ test('complex delivery trims old multibyte history and reserves tools before cal
       assert.ok(payload.messages.some((message) => message.role === 'user' && message.content.includes(latest)));
       assert.ok(!payload.messages.some((message) => message.content === '旧上下文'.repeat(10_000)));
       const fence = String.fromCharCode(96).repeat(3);
-      return { content: `${fence}html\n<!doctype html><html><body>ok</body></html>\n${fence}` };
+      return { content: `${fence}html\n${animatedInteractiveHtml}\n${fence}` };
     },
     describeProviderFailure: (error) => error.message,
   });
@@ -3163,17 +3579,17 @@ test('complex delivery trims old multibyte history and reserves tools before cal
 
 
 
-test('HTML delivery reports the actual incomplete-output error without a repair call', async () => {
+test('HTML delivery reports the incomplete-output error without a repair attempt', async () => {
   const agent = harness({
     describeProviderFailure: (error) => error.message,
     reply: () => ({ content: '' }),
   });
   const data = await agent.post([{ role: 'user', content: '画只鹅骑自行车的svg动画，html交付，带交互控件！' }]);
   assert.equal(agent.modelCalls.length, 1);
-  assert.match(data.error, /没有返回可识别的完整 HTML 正文/);
+  assert.match(data.error, /未满足要求/);
   assert.doesNotMatch(data.error, /切换.*模型|未能发起工具调用/);
   assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
-  assert.match(agent.generationLogFinishes.at(-1).error, /没有返回可识别的完整 HTML 正文/);
+  assert.match(agent.generationLogFinishes.at(-1).error, /未满足要求/);
 });
 
 test('HTML delivery honors the requested target filename without a repair call', async () => {
@@ -3188,7 +3604,7 @@ test('HTML delivery honors the requested target filename without a repair call',
 });
 
 test('a large successfully generated HTML file is delivered without another context-limited call', async () => {
-  const content = '<!doctype html><html><body>' + 'x'.repeat(100_000) + '</body></html>';
+  const content = animatedInteractiveHtml.replace('</body>', `${'x'.repeat(100_000)}</body>`);
   const fence = String.fromCharCode(96).repeat(3);
   const agent = harness({
     reply: () => ({ content: `${fence}html\n${content}\n${fence}` }),
@@ -3211,7 +3627,7 @@ test('complex delivery trims old multibyte history and reserves tools before cal
       assert.ok(payload.messages.some((message) => message.role === 'user' && message.content.includes(latest)));
       assert.ok(!payload.messages.some((message) => message.content === '旧上下文'.repeat(10_000)));
       const fence = String.fromCharCode(96).repeat(3);
-      return { content: `${fence}html\n<!doctype html><html><body>ok</body></html>\n${fence}` };
+      return { content: `${fence}html\n${animatedInteractiveHtml}\n${fence}` };
     },
     describeProviderFailure: (error) => error.message,
   });
@@ -3226,7 +3642,7 @@ test('complex delivery trims old multibyte history and reserves tools before cal
 });
 
 test('HTML generation uses one tool-free full-document call with an extended deadline', async () => {
-  const content = '<!doctype html><html><body><main>小丑独轮车动画</main><svg><circle r="20"/></svg></body></html>';
+  const content = animatedInteractiveHtml;
   const instruction = '生成一个小丑骑单轮车的 SVG 动画 HTML 交互页面，要求具备交互功能，设计要精致，并加入一些小巧思。';
   const fence = String.fromCharCode(96).repeat(3);
   const agent = harness({
@@ -3264,14 +3680,14 @@ test('HTML generation preserves provider failures and never duplicates a timed-o
   assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
 });
 
-test('HTML generation never retries incomplete content or returns a partial file', async () => {
+test('HTML generation rejects truncated output without retrying', async () => {
   const agent = harness({ describeProviderFailure: (error) => error.message, reply: () => ({ content: '<!doctype html><html><body>动画尚未结束' }) });
   const data = await agent.post([{ role: 'user', content: '生成一个 HTML 网页，命名为 incomplete.html' }]);
 
   assert.equal(agent.modelCalls.length, 1);
   assert.equal(data.files?.length || 0, 0);
   assert.match(data.error, /没有生成可下载文件/);
-  assert.match(data.error, /没有返回可识别的完整 HTML 正文/);
+  assert.match(data.error, /未满足要求/);
   assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
 });
 
@@ -3288,20 +3704,20 @@ test('HTML generation preserves upstream 413 and 429 without retrying', async ()
   }
 });
 
-test('HTML generation never retries incomplete content or returns a partial file', async () => {
+test('HTML generation rejects truncated output without retrying to return a partial file', async () => {
   const agent = harness({ describeProviderFailure: (error) => error.message, reply: () => ({ content: '<!doctype html><html><body>动画尚未结束' }) });
   const data = await agent.post([{ role: 'user', content: '生成一个 HTML 网页，命名为 incomplete.html' }]);
 
   assert.equal(agent.modelCalls.length, 1);
   assert.equal(data.files?.length || 0, 0);
   assert.match(data.error, /没有生成可下载文件/);
-  assert.match(data.error, /没有返回可识别的完整 HTML 正文/);
+  assert.match(data.error, /未满足要求/);
   assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
 });
 
 
 test('a large complete HTML page is delivered without a second model call', async () => {
-  const content = '<!doctype html><html><body>' + 'x'.repeat(100_000) + '</body></html>';
+  const content = animatedInteractiveHtml.replace('</body>', `${'x'.repeat(100_000)}</body>`);
   const fence = String.fromCharCode(96).repeat(3);
   const agent = harness({ reply: () => ({ content: `${fence}html\n${content}\n${fence}` }) });
   const data = await agent.post([{ role: 'user', content: '画只鹅骑自行车的 SVG 动画，HTML 交付，带交互控件！' }]);
@@ -3321,7 +3737,7 @@ test('HTML delivery keeps the current instruction without sending unrelated old 
       assert.ok(payload.tools === undefined);
       assert.ok(payload.messages.some((message) => message.role === 'user' && message.content.includes(latest)));
       assert.ok(!payload.messages.some((message) => message.content === '旧上下文'.repeat(10_000)));
-      return { content: '<!doctype html><html><body>ok</body></html>' };
+      return { content: animatedInteractiveHtml };
     },
     describeProviderFailure: (error) => error.message,
   });

@@ -4,49 +4,25 @@ import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(path.join(process.cwd(), 'lib'));
-const { normalizeDocument, createMedia, createPrompt } = load('./canvas/model');
-const { canRecoverCanvasTaskInBackground, canvasGenerationLogRecoveryStatus, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasTask, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, recoverCanvasTask, recoverCanvasUpscaleTask, mergeCanvasTaskImages, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } = load('./canvas/task-recovery');
+const { normalizeDocument, createAngleNode, createMedia, createPrompt, createUpscaleNode } = load('./canvas/model');
+const { canRecoverCanvasTaskInBackground, canvasBackgroundTaskTargets, canvasGenerationLogRecoveryStatus, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasCurrentTask, canvasNodeHasTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds, canvasNodeTracksTask, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, markCanvasTaskObservationEnded, recoverCanvasTask, recoverCanvasUpscaleTask, mergeCanvasTaskImages, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } = load('./canvas/task-recovery');
 const { applyCanvasTaskRecordRecovery, applyCanvasVideoTaskRecovery, inspectCanvasTaskRecord } = load('./canvas/task-record-recovery');
+const { variantStatesFor } = load('./canvas/node-card');
 const params = { kind: 'image', model: 'test', aspect: '1:1' };
 const input = { nodeId: 'pending', taskId: 'task-a', status: 'success', urls: ['/one.png', '/two.png', '/three.png'], imageParams: params };
 
-test('provider receipt timeout remains pending so the canvas does not claim a failure', () => {
-  assert.equal(canvasGenerationLogRecoveryStatus({ status: 'error', errorCode: 'provider_result_unconfirmed' }), 'pending');
+test('unconfirmed provider receipts stay distinct from running tasks', () => {
+  assert.equal(canvasGenerationLogRecoveryStatus({ status: 'error', errorCode: 'provider_result_unconfirmed' }), 'unconfirmed');
   assert.equal(canvasGenerationLogRecoveryStatus({ status: 'error', errorCode: 'provider_rejected' }), 'error');
   assert.equal(canvasGenerationLogRecoveryStatus({ status: 'success' }), 'success');
   assert.equal(canvasGenerationLogRecoveryStatus({}), undefined);
   assert.equal(canvasGenerationLogRecoveryStatus({ status: 'queued', errorCode: 'provider_result_unconfirmed' }), 'queued');
 });
 
-test('canvas task identity checks every persisted identifier', () => {
-  const node = fixture().nodes[0];
-  node.data.jobId = 'worker-task';
-  node.data.generation = { taskId: 'request-task' };
-  node.data.upscaleRequestId = 'upscale-request';
-
-  for (const taskId of ['worker-task', 'request-task', 'upscale-request']) {
-    assert.equal(canvasNodeHasTask(node, taskId), true, taskId);
-  }
-  assert.equal(canvasNodeHasTask(node, 'unrelated-task'), false);
-});
-
-test('only a live matching canvas task can be stopped', () => {
-  const running = fixture().nodes[0];
-  running.data.jobId = 'worker-task';
-  running.data.generation = { taskId: 'request-task' };
-  assert.equal(canvasNodeCanStopTask(running, 'request-task'), true);
-
-  const completed = { ...running, data: { ...running.data, status: 'completed', url: '/done.png' } };
-  const stopped = { ...running, data: { ...running.data, status: 'failed', taskTracking: 'stopped' } };
-  const unrelated = { ...running, data: { ...running.data, jobId: 'other-task', generation: { taskId: 'other-task' } } };
-  assert.equal(canvasNodeCanStopTask(completed, 'request-task'), false);
-  assert.equal(canvasNodeCanStopTask(stopped, 'request-task'), false);
-  assert.equal(canvasNodeCanStopTask(unrelated, 'request-task'), false);
-});
-
-test('detached task record inspection classifies results without canvas mutations', () => {
+test('detached task record inspection distinguishes pending, unconfirmed, usable success, and terminal snapshots', () => {
   assert.deepEqual(inspectCanvasTaskRecord({ status: 'pending' }), { kind: 'pending' });
-  assert.deepEqual(inspectCanvasTaskRecord({ status: 'success', imageUrls: ['/result.png'] }), { kind: 'success', imageCount: 1 });
+  assert.deepEqual(inspectCanvasTaskRecord({ status: 'error', errorCode: 'provider_result_unconfirmed' }), { kind: 'unconfirmed' });
+  assert.deepEqual(inspectCanvasTaskRecord({ status: 'success', imageUrls: ['/result.png', '/result.png'] }), { kind: 'success', imageCount: 1 });
   assert.deepEqual(inspectCanvasTaskRecord({ status: 'success', imageUrls: [] }), { kind: 'missing_output' });
   assert.deepEqual(inspectCanvasTaskRecord({ status: 'error', errorCode: 'provider_rejected' }), { kind: 'terminal' });
 });
@@ -66,6 +42,19 @@ test('successful task records require image URLs before updating the canvas or c
   assert.deepEqual(result, { kind: 'missing_output' });
   assert.equal(updated, false);
   assert.equal(checkpointed, false);
+});
+
+test('a still-current variant task record may be pending without being classified as stale', async () => {
+  const generator = load('./canvas/model').createGenerator('image', { x: 40, y: 60 });
+  generator.id = 'variant-generator';
+  generator.data.variantStates = [{ id: 'variant-1', instruction: 'first', status: 'running', resultIds: [], taskIds: ['task-a'] }];
+  const document = normalizeDocument({ nodes: [generator], edges: [], groups: [] });
+  const result = await applyCanvasTaskRecordRecovery({
+    record: { status: 'pending' }, nodeId: 'variant-generator', taskId: 'task-a', imageParams: params,
+    updateDocument: (updater) => updater(document) === document,
+    queueCheckpoint: () => assert.fail('pending results must not create a checkpoint'),
+  });
+  assert.deepEqual(result, { kind: 'pending' });
 });
 
 test('a failed background document save does not queue an automatic checkpoint', async () => {
@@ -135,23 +124,26 @@ for (const saved of [true, false]) {
   });
 }
 
-test('unconfirmed task records remain pending and do not create checkpoints', async () => {
+test('unconfirmed task records stop the running indicator but remain eligible for read-only recovery', async () => {
   let checkpointed = false;
-  let updatedStatus;
+  let updatedNode;
   const result = await applyCanvasTaskRecordRecovery({
     record: { status: 'error', errorCode: 'provider_result_unconfirmed' },
     nodeId: 'pending',
     taskId: 'task-a',
     imageParams: params,
     updateDocument: (updater) => {
-      updatedStatus = updater(fixture()).nodes[0].data.status;
+      updatedNode = updater(fixture()).nodes[0];
       return true;
     },
     queueCheckpoint: () => { checkpointed = true; },
   });
 
-  assert.deepEqual(result, { kind: 'pending' });
-  assert.equal(updatedStatus, 'running');
+  assert.deepEqual(result, { kind: 'unconfirmed' });
+  assert.equal(updatedNode.data.status, 'failed');
+  assert.equal(updatedNode.data.statusLabel, '结果待确认');
+  assert.equal(updatedNode.data.taskTracking, 'stale');
+  assert.equal(canRecoverCanvasTaskInBackground(updatedNode), true);
   assert.equal(checkpointed, false);
 });
 
@@ -235,6 +227,70 @@ test('recovery retains every image, the placeholder identity, and its placement'
   assert.equal(document.edges.length, 2);
 });
 
+test('stale observation ends running UI state, clears timers, and preserves task recovery', () => {
+  const running = fixture();
+  running.nodes[0].data.progress = 45;
+  running.nodes[0].data.processingStartedAt = 100;
+  running.nodes[0].data.taskUpdatedAt = 200;
+  const stale = markCanvasTaskObservationEnded(running, {
+    nodeIds: ['pending'],
+    taskId: 'task-a',
+    statusLabel: '任务结果待核对',
+    tracking: 'stale',
+  });
+
+  assert.equal(stale.nodes[0].data.status, 'failed');
+  assert.equal(stale.nodes[0].data.statusLabel, '任务结果待核对');
+  assert.equal(stale.nodes[0].data.taskTracking, 'stale');
+  assert.equal(stale.nodes[0].data.jobId, 'task-a');
+  assert.equal(stale.nodes[0].data.progress, undefined);
+  assert.equal(stale.nodes[0].data.processingStartedAt, undefined);
+  assert.equal(stale.nodes[0].data.taskUpdatedAt, undefined);
+  assert.equal(canRecoverCanvasTaskInBackground(stale.nodes[0]), true);
+});
+
+test('a late error from an older task cannot overwrite a newer task on the same node', () => {
+  const newer = fixture();
+  newer.nodes[0].data.jobId = 'task-b';
+  newer.nodes[0].data.generation = { taskId: 'task-b' };
+  const result = markCanvasTaskObservationEnded(newer, {
+    nodeIds: ['pending'],
+    taskId: 'task-a',
+    statusLabel: '旧任务结果待核对',
+    tracking: 'stale',
+  });
+
+  assert.equal(result, newer);
+  assert.equal(result.nodes[0].data.status, 'running');
+  assert.equal(result.nodes[0].data.jobId, 'task-b');
+});
+
+test('stale angle and upscale observations retain identifiers for background reconciliation', () => {
+  const angle = createAngleNode();
+  angle.data.jobId = 'angle-task';
+  angle.data.status = 'running';
+  const upscale = createUpscaleNode();
+  upscale.data.jobId = 'upscale-task';
+  upscale.data.upscaleRequestId = 'request-task';
+  upscale.data.status = 'running';
+  const document = normalizeDocument({ nodes: [angle, upscale], edges: [], groups: [] });
+  const stale = markCanvasTaskObservationEnded(document, {
+    nodeIds: [angle.id, upscale.id],
+    statusLabel: '任务结果待核对',
+    tracking: 'stale',
+  });
+
+  for (const node of stale.nodes) {
+    assert.equal(node.data.status, 'failed');
+    assert.equal(node.data.taskTracking, 'stale');
+    assert.equal(canRecoverCanvasTaskInBackground(node), true);
+  }
+  assert.equal(stale.nodes.find((node) => node.id === angle.id).data.jobId, 'angle-task');
+  const recoveredUpscale = stale.nodes.find((node) => node.id === upscale.id);
+  assert.equal(recoveredUpscale.data.jobId, 'upscale-task');
+  assert.equal(recoveredUpscale.data.upscaleRequestId, 'request-task');
+});
+
 test('stale tasks stop showing as running but can still recover a late result', () => {
   const stalled = recoverCanvasTask(fixture(), {
     ...input,
@@ -260,32 +316,18 @@ test('a manually stopped local tracker is not restarted by a pending server snap
   });
   assert.equal(stopped.nodes[0].data.status, 'failed');
   assert.equal(stopped.nodes[0].data.taskTracking, 'stopped');
+  assert.equal(stopped.nodes[0].data.jobId, 'task-a');
+  assert.equal(stopped.nodes[0].data.processingStartedAt, undefined);
+  assert.equal(canRecoverCanvasTaskInBackground(stopped.nodes[0]), true);
   assert.equal(recoverCanvasTask(stopped, { ...input, status: 'pending' }), stopped);
 });
 
-test('stop tracking matches alternate task ids and never changes a finished node', () => {
-  const document = fixture();
-  document.nodes[0].data.jobId = 'worker-task';
-  document.nodes[0].data.generation = { taskId: 'request-task' };
-  const stopped = stopCanvasTaskTracking(document, {
-    nodeId: 'pending',
-    taskId: 'request-task',
-    statusLabel: '已停止等待',
-  });
-  assert.equal(stopped.nodes[0].data.taskTracking, 'stopped');
-
-  const finished = { ...document, nodes: document.nodes.map((node) => ({ ...node, data: { ...node.data, status: 'completed', url: '/done.png' } })) };
-  assert.equal(stopCanvasTaskTracking(finished, {
-    nodeId: 'pending',
-    taskId: 'request-task',
-    statusLabel: '已停止等待',
-  }), finished);
-});
-
 test('a late successful result still fills a manually stopped task node', () => {
-  const stopped = fixture();
-  stopped.nodes[0].data.status = 'failed';
-  stopped.nodes[0].data.taskTracking = 'stopped';
+  const stopped = stopCanvasTaskTracking(fixture(), {
+    nodeId: 'pending',
+    taskId: 'task-a',
+    statusLabel: '已停止等待；结果待核对',
+  });
   const completed = recoverCanvasTask(stopped, input);
   assert.equal(completed.nodes[0].data.status, 'completed');
   assert.equal(completed.nodes[0].data.url, '/one.png');
@@ -360,6 +402,146 @@ test('video recovery updates only its video placeholder', () => {
   assert.equal(result.nodes.length, 1);
   assert.equal(result.nodes[0].data.url, '/video.mp4');
   assert.equal(result.nodes[0].data.kind, 'video');
+});
+
+test('node task identities include alternate persisted ids and active tracking excludes stopped work', () => {
+  const node = fixture().nodes[0];
+  node.data.jobId = 'worker-task';
+  node.data.generation = { taskId: 'request-task' };
+  node.data.upscaleRequestId = 'upscale-request';
+  assert.deepEqual(canvasNodeTaskIds(node), ['worker-task', 'request-task', 'upscale-request']);
+  for (const taskId of canvasNodeTaskIds(node)) assert.equal(canvasNodeHasTask(node, taskId), true);
+  assert.equal(canvasNodeIsActivelyTrackingTask(node), true);
+  assert.equal(canvasNodeCanStopTask(node, 'request-task'), true);
+  node.data.taskTracking = 'stopped';
+  assert.equal(canvasNodeIsActivelyTrackingTask(node), false);
+  assert.equal(canvasNodeCanStopTask(node, 'request-task'), false);
+});
+
+test('ending observation marks a matching running local-edit mask as unconfirmed', () => {
+  const source = createMedia('image', '/source.png', 'source', { x: 0, y: 0 });
+  source.id = 'source';
+  source.data.mask = { url: '/mask.png', status: 'running', taskId: 'task-a' };
+  const pending = fixture().nodes[0];
+  const document = normalizeDocument({ nodes: [source, pending], edges: [], groups: [] });
+
+  const stopped = markCanvasTaskObservationEnded(document, {
+    nodeIds: ['pending'], taskId: 'task-a', statusLabel: '已停止画布等待；远端状态仍待确认', tracking: 'stopped',
+  });
+
+  assert.equal(stopped.nodes.find((node) => node.id === 'pending').data.taskTracking, 'stopped');
+  assert.equal(stopped.nodes.find((node) => node.id === 'source').data.mask.status, 'unconfirmed');
+  assert.equal(stopped.nodes.find((node) => node.id === 'source').data.mask.error, '已停止画布等待；远端状态仍待确认');
+
+  const recovered = recoverCanvasTask(document, {
+    nodeId: 'pending', taskId: 'task-a', status: 'stalled', urls: [],
+    error: '超时，结果状态待确认', imageParams: params,
+  });
+  assert.equal(recovered.nodes.find((node) => node.id === 'source').data.mask.status, 'unconfirmed');
+  assert.equal(recovered.nodes.find((node) => node.id === 'source').data.mask.error, '超时，结果状态待确认');
+});
+
+test('variant task ids survive refresh enumeration and stop only the matching active variant', () => {
+  const generator = load('./canvas/model').createGenerator('image', { x: 40, y: 60 });
+  generator.id = 'variant-generator';
+  generator.data.status = 'running';
+  generator.data.variantBatchId = 'batch-a';
+  generator.data.variantStates = [
+    { id: 'variant-1', instruction: 'first', status: 'running', resultIds: [], taskIds: ['task-a'], updatedAt: 100 },
+    { id: 'variant-2', instruction: 'second', status: 'running', resultIds: [], taskIds: ['task-b'], updatedAt: 200 },
+  ];
+  const document = normalizeDocument({ nodes: [generator], edges: [], groups: [] });
+
+  assert.deepEqual(canvasBackgroundTaskTargets(document.nodes), [
+    { nodeId: 'variant-generator', taskId: 'task-a' },
+    { nodeId: 'variant-generator', taskId: 'task-b' },
+  ]);
+  assert.equal(canvasNodeTracksTask(document.nodes[0], 'task-a'), true);
+  assert.equal(canvasNodeHasCurrentTask(document.nodes[0], 'task-a'), true);
+  assert.equal(canvasNodeHasCurrentTask(document.nodes[0], 'old-task'), false);
+  const stopped = stopCanvasTaskTracking(document, {
+    nodeId: 'variant-generator', taskId: 'task-a', statusLabel: '已停止本机等待，结果待确认',
+  });
+  assert.equal(stopped.nodes[0].data.variantStates[0].status, 'failed');
+  assert.equal(stopped.nodes[0].data.variantStates[0].taskTracking, 'stopped');
+  assert.equal(stopped.nodes[0].data.variantStates[1].status, 'running');
+  assert.deepEqual(canvasBackgroundTaskTargets(stopped.nodes), [
+    { nodeId: 'variant-generator', taskId: 'task-a' },
+    { nodeId: 'variant-generator', taskId: 'task-b' },
+  ]);
+});
+
+test('current generator task matching keeps legacy ids without reviving an old variant attempt', () => {
+  const generator = load('./canvas/model').createGenerator('image', { x: 40, y: 60 });
+  generator.id = 'variant-generator';
+  generator.data.generation = { taskId: 'legacy-current-task' };
+  generator.data.variantStates = [
+    { id: 'variant-1', instruction: 'first', status: 'running', resultIds: [], taskIds: ['old-attempt', 'current-attempt'] },
+  ];
+
+  assert.equal(canvasNodeHasCurrentTask(generator, 'legacy-current-task'), true);
+  assert.equal(canvasNodeHasCurrentTask(generator, 'current-attempt'), true);
+  assert.equal(canvasNodeHasCurrentTask(generator, 'old-attempt'), false);
+  generator.data.generation.taskId = 'old-attempt';
+  assert.equal(canvasNodeHasTask(generator, 'old-attempt'), true);
+  assert.equal(canvasNodeHasCurrentTask(generator, 'old-attempt'), false);
+});
+
+test('variant presentation preserves the stopped marker after another variant changes', () => {
+  const generator = load('./canvas/model').createGenerator('image', { x: 40, y: 60 });
+  generator.id = 'variant-generator';
+  generator.data.variantRequirements = ['first', 'second'];
+  generator.data.variantStates = [
+    { id: 'variant-1', instruction: 'first', status: 'failed', resultIds: [], taskIds: ['task-a'], taskTracking: 'stopped' },
+    { id: 'variant-2', instruction: 'second', status: 'running', resultIds: [], taskIds: ['task-b'] },
+  ];
+  const visibleStates = variantStatesFor(generator);
+  assert.equal(visibleStates[0].taskTracking, 'stopped');
+  assert.equal(visibleStates[1].taskTracking, undefined);
+});
+
+test('image variant recovery restores only its own output and is idempotent after refresh', () => {
+  const generator = load('./canvas/model').createGenerator('image', { x: 40, y: 60 });
+  generator.id = 'variant-generator';
+  generator.data.status = 'running';
+  generator.data.variantBatchId = 'batch-a';
+  generator.data.params = params;
+  generator.data.variantStates = [
+    { id: 'variant-1', instruction: 'first', status: 'running', resultIds: [], taskIds: ['task-a'], updatedAt: 100 },
+    { id: 'variant-2', instruction: 'second', status: 'running', resultIds: [], taskIds: ['task-b'], updatedAt: 200 },
+  ];
+  const document = normalizeDocument({ nodes: [generator], edges: [], groups: [] });
+  const recovered = recoverCanvasTask(document, {
+    nodeId: 'variant-generator', taskId: 'task-a', status: 'success', urls: ['/variant-a.png'], imageParams: params,
+  });
+
+  assert.equal(recovered.nodes.find((node) => node.id === 'variant-generator').data.variantStates[0].status, 'completed');
+  assert.equal(recovered.nodes.find((node) => node.id === 'variant-generator').data.variantStates[1].status, 'running');
+  const output = recovered.nodes.find((node) => node.data.url === '/variant-a.png');
+  assert.ok(output);
+  assert.equal(output.data.generation.taskId, 'task-a');
+  assert.equal(output.data.generation.variantIndex, 0);
+  assert.deepEqual(recovered.nodes.find((node) => node.id === 'variant-generator').data.variantStates[0].resultIds, [output.id]);
+  assert.equal(recovered.edges.filter((edge) => edge.target === output.id).length, 1);
+
+  const repeated = recoverCanvasTask(recovered, {
+    nodeId: 'variant-generator', taskId: 'task-a', status: 'success', urls: ['/variant-a.png'], imageParams: params,
+  });
+  assert.equal(repeated.nodes.filter((node) => node.data.url === '/variant-a.png').length, 1);
+  assert.equal(repeated.edges.filter((edge) => edge.target === output.id).length, 1);
+});
+
+test('late task from a previous variant retry cannot complete the latest attempt', () => {
+  const generator = load('./canvas/model').createGenerator('image', { x: 40, y: 60 });
+  generator.id = 'variant-generator';
+  generator.data.variantBatchId = 'batch-a';
+  generator.data.variantStates = [{ id: 'variant-1', instruction: 'first', status: 'running', resultIds: [], taskIds: ['task-old', 'task-new'] }];
+  const document = normalizeDocument({ nodes: [generator], edges: [], groups: [] });
+  const result = recoverCanvasTask(document, {
+    nodeId: 'variant-generator', taskId: 'task-old', status: 'success', urls: ['/old.png'], imageParams: params,
+  });
+  assert.equal(result, document);
+  assert.deepEqual(canvasBackgroundTaskTargets(document.nodes), [{ nodeId: 'variant-generator', taskId: 'task-new' }]);
 });
 
 test('late video variant recovery updates its original generator batch but cannot overwrite a newer batch', () => {

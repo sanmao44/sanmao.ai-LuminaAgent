@@ -231,17 +231,17 @@ export function lazyMcpGroupKeywords(
   return keywords;
 }
 
-/** Select lazy connectors before initiating their potentially slow tool discovery. */
+/** Select MCP connectors before initiating their potentially slow tool discovery. */
 export function mcpServersForTurn(
   servers: readonly McpServerConfig[],
   userText: string | undefined,
   priorityServerIds: readonly string[] = [],
+  options: { prefilterCatalogCandidates?: boolean } = {},
 ): McpServerConfig[] {
   const text = String(userText || '').toLowerCase();
   const priority = new Set(priorityServerIds.map((id) => String(id || '').trim()).filter(Boolean));
-  return servers.filter((server) => {
-    if (!server.enabled) return false;
-    if (server.lazy !== true || priority.has(server.id)) return true;
+  const enabled = servers.filter((server) => server.enabled);
+  const matchesTurn = (server: McpServerConfig) => {
     if (!text) return false;
     const catalog = server.catalogId ? findCatalogEntry(server.catalogId) : null;
     // Browser actions are too generic to route by themselves. The route-level
@@ -253,6 +253,21 @@ export function mcpServersForTurn(
       .map((value) => String(value || '').trim().toLowerCase())
       .filter((value) => value.length >= 2);
     return keywords.some((keyword) => text.includes(keyword));
+  };
+  const matchedCatalogIds = options.prefilterCatalogCandidates
+    ? new Set(enabled.filter((server) => server.catalogId && matchesTurn(server)).map((server) => server.id))
+    : new Set<string>();
+  const hasCatalogCandidates = matchedCatalogIds.size > 0;
+  return enabled.filter((server) => {
+    if (priority.has(server.id)) return true;
+    if (server.lazy === true) return matchesTurn(server);
+    // When the request identifies a curated connector, avoid initializing
+    // unrelated curated services. Keep custom connectors and retain the old
+    // broad fallback when no catalog candidate can be identified.
+    if (options.prefilterCatalogCandidates && hasCatalogCandidates && server.catalogId) {
+      return matchedCatalogIds.has(server.id);
+    }
+    return true;
   });
 }
 

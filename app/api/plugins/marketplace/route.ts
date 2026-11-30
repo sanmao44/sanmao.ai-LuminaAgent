@@ -44,4 +44,3 @@ export async function POST(request: Request) {
     return Response.json({ error: error instanceof Error ? error.message : '安装插件失败。' }, { status: 400 });
   }
 }
-
