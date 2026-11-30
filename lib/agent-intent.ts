@@ -52,7 +52,7 @@ const textArtifactPattern = /(?:文案|标题|正文|文章|脚本|口播|广告
 // 「做一个 word 简历模板」这类说法会命中下面的“做一个…”弱信号，必须让文档交付优先。
 const documentDeliverablePattern = /(?:word|docx|excel|xlsx|ppt|pptx|pdf|文档|文件|简历|报告|周报|日报|月报|纪要|会议记录|总结|汇报|方案|合同|论文|说明书|手册|报表|台账|数据表|幻灯片|演示文稿|演示|deck|模板|自我介绍|报价单|排期表|计划表|预算表|申请表|邀请函|感谢信|演讲稿|发言稿|致辞|问卷)/i;
 const textActionPattern = /(?:写|撰写|改写|重写|润色|扩写|缩写|概括|总结|翻译|起|想|生成|整理|提取|反推|解释|分析|比较|输出|提供|列出|优化).{0,48}(?:文案|标题|正文|文章|脚本|口播|广告语|宣传语|配文|简介|描述|提示词|prompt|代码|程序|报告|方案|清单|表格|摘要|文字)/i;
-const promptOnlyPattern = /(?:提示词|prompt)/i;
+const promptOnlyPattern = /(?:提示词|提示语|prompt)/i;
 const promptActionPattern = /(?:写|生成|制作|创建|设计|优化|改写|改成|改为|调整|换成|润色|反推|提取|翻译|解释|给我|提供|输出|返回|整理|补全|扩写|只要|只需|仅需|只输出|仅输出|只提供|仅提供|需要的是)/i;
 const separateCopyPattern = /(?:另外|再|同时|并且|并|以及|配套|附上|额外).{0,36}(?:给我|提供|写|输出|来).{0,20}(?:文案|标题|配文|广告语|宣传语|脚本|文字)/i;
 const embeddedTextPattern = /(?:图上|图片上|海报上|封面上|画面中|带(?:上|有)|加入|写着|写上).{0,28}(?:文字|标题|文案|字样|slogan|口号)/i;
@@ -60,7 +60,7 @@ const embeddedTextPattern = /(?:图上|图片上|海报上|封面上|画面中|�
 const imageTextRemovalPattern = /(?:去掉|删除|移除|擦除).{0,12}(?:画面|图片|海报|图像).{0,8}(?:文字|字样|标题)/i;
 // 视觉名词后面如果紧跟“文案/标题/描述”等文字交付，用户要的是文字，
 // 不是把这些名词重新生成成图片。中间不跨句，避免误伤“做一张海报，再给三条文案”。
-const visualTextArtifactPattern = /(?:图片|图像|海报|封面|插画|插图|漫画|头像|壁纸|宣传图|广告图|主视觉|配图|信息图|概念图|效果图|视觉稿|banner|poster|cover)[^，。！？!?；;]{0,12}(?:文案|标题|描述|说明|提示词|prompt|配文|方案)/i;
+const visualTextArtifactPattern = /(?:图片|图像|海报|封面|插画|插图|漫画|头像|壁纸|宣传图|广告图|主视觉|配图|信息图|概念图|效果图|视觉稿|banner|poster|cover)[^，。！？!?；;]{0,12}(?:文案|标题|描述|说明|提示词|提示语|prompt|配文|方案)/i;
 const writeForVisualPattern = /(?:给|为|帮).{0,10}(?:图片|图像|海报|封面|插画|宣传图|广告图)[^，。！？!?；;]{0,12}(?:写|生成|优化|提供|输出|整理).{0,12}(?:文案|标题|描述|说明|提示词|prompt|配文)/i;
 const questionOrAnalysisPattern = /(?:为什么|怎么做|如何做|教程|步骤|方法|技巧|解释|分析|比较|建议|了解|是什么|是否|能不能|可以吗|吗[？?]?$|[？?]$)/i;
 const imageMetadataQuestionPattern = /(?:这张|这幅|该图|这张图|这幅图|图片|图像|结果|刚才|上一张).{0,36}(?:用什么|哪个|哪种|什么模型|模型名称|模型型号|服务商|供应商|参数|尺寸|比例|来源|生成记录|生成时间|生成信息)/i;
@@ -158,19 +158,39 @@ function clean(value: unknown) {
 
 function hasPromptRequest(value: string) {
   if (!promptOnlyPattern.test(value)) return false;
-  return /(?:写|生成|制作|创建|设计|优化|改写|改成|改为|调整|换成|润色|反推|提取|翻译|解释|给我|提供|输出|返回|整理|补全|扩写|只要|只需|仅需|只输出|仅输出|只提供|仅提供|需要的是).{0,72}(?:提示词|prompt)/i.test(value)
-    || /(?:提示词|prompt).{0,72}(?:怎么|如何|是什么|怎么写|如何写|写|生成|制作|创建|设计|优化|改写|改成|改为|调整|换成|润色|反推|提取|翻译|解释|输出|返回|提供|整理)/i.test(value);
+  return /(?:写|生成|制作|创建|设计|优化|改写|改成|改为|调整|换成|润色|反推|提取|翻译|解释|给我|提供|输出|返回|整理|补全|扩写|只要|只需|仅需|只输出|仅输出|只提供|仅提供|需要的是).{0,72}(?:提示词|提示语|prompt)/i.test(value)
+    || /(?:提示词|提示语|prompt).{0,72}(?:怎么|如何|是什么|怎么写|如何写|写|生成|制作|创建|设计|优化|改写|改成|改为|调整|换成|润色|反推|提取|翻译|解释|输出|返回|提供|整理)/i.test(value);
 }
 
 function rejectsImageOutput(value: string) {
-  return /(?:不要|无需|不用|不需要|别|勿|不要再).{0,32}(?:出图|生图|生成图片|生成图像|图片|图像|画图|绘图|图形)/i.test(value)
-    || /(?:出图|生图|生成图片|生成图像|图片|图像|画图|绘图|图形).{0,32}(?:不要|无需|不用|不需要|别|勿)/i.test(value);
+  return /(?:不要|无需|不用|不需要|别|勿|暂不|先不|不要再)\s*(?:(?:直接|现在|本轮|实际|真的)\s*)*(?:出图|生图|生成(?:[^，。！？!?;；]{0,8})?(?:图片|图像|图|海报|图形)|实际图片|实图|画图|绘图|图片|图像)/i.test(value)
+    || /(?:出图|生图|生成(?:[^，。！？!?;；]{0,8})?(?:图片|图像|图|海报|图形)|画图|绘图|实际图片|实图).{0,32}(?:不要|无需|不用|不需要|别|勿|暂不|先不)/i.test(value);
 }
 
-function hasExplicitPromptAndImageRequest(value: string) {
-  const promptThenImage = /(?:提示词|prompt).{0,64}(?:然后|之后|再|同时|并且|并|接着|顺便|另外|以及|附上|附带|配套|[，,；;]).{0,64}(?:画|绘制|生成|制作|创建|出图|生图|渲染|做图|创作|设计).{0,48}(?:图|图片|图像|海报|封面|插画|配图|视觉|poster|image|picture)/i.test(value);
-  const imageThenPrompt = /(?:画|绘制|生成|制作|创建|出图|生图|渲染|做图|创作|设计).{0,48}(?:图|图片|图像|海报|封面|插画|配图|视觉|poster|image|picture).{0,64}(?:然后|之后|再|同时|并且|并|接着|顺便|另外|以及|附上|附带|配套|[，,；;]).{0,64}(?:提示词|prompt)/i.test(value);
-  return promptThenImage || imageThenPrompt;
+function defersImageOutput(value: string) {
+  return /(?:等(?:我|用户)?(?:确认|批准|同意)|(?:确认|批准|同意|满意)(?:一下)?(?:后|之后|了再)|(?:等我|待我).{0,16}(?:确认|批准|同意).{0,16}(?:再)?(?:出图|生图|生成)|(?:出图|生图|生成(?:图片|图像|图|海报)).{0,16}(?:等我|待我).{0,16}(?:确认|批准|同意)|(?:after|until)\s+(?:i|my)\s*(?:approve|confirm|approval|confirmation))/i.test(value);
+}
+
+function hasImageExecutionAction(value: string) {
+  return imageActionPattern.test(value)
+    || /(?:生成|制作|创建|绘制|画|做|渲染).{0,28}(?:一张|一幅|一个|个|张|幅)?(?:图片|图像|图|海报|封面|插画|配图|视觉|poster|image|picture)/i.test(value);
+}
+
+function hasIndependentPromptAndImageRequest(value: string) {
+  if (!hasPromptRequest(value) || rejectsImageOutput(value) || defersImageOutput(value)) return false;
+  const match = value.match(/(?:提示词|提示语|prompt)/i);
+  if (!match || match.index === undefined) return false;
+  const before = value.slice(0, match.index);
+  const after = value.slice(match.index + match[0].length);
+  const promptContentBefore = /(?:用于|用来|适合|能直接|可直接|直接用于|生图|出图)\s*(?:的)?\s*$/i.test(before);
+  const beforeIsImageAction = !promptContentBefore && hasImageExecutionAction(before);
+  const afterHasConnector = /(?:并(?:且)?|然后|之后|接着|随后|再|同时|顺便|以及|附上|配套|按(?:它|这条|此)|用(?:它|这条|此)).{0,72}(?:出图|生图|生成|制作|创建|绘制|画|做|渲染)/i.test(after);
+  const clauses = value.split(/[，,。！？!?；;]/u).map((clause) => clause.trim()).filter(Boolean);
+  const promptClause = clauses.findIndex((clause) => /(?:提示词|提示语|prompt)/i.test(clause));
+  const independentClauseImage = clauses.some((clause, index) => index !== promptClause
+    && hasImageExecutionAction(clause)
+    && !/^(?:要求|用于|用来|适合|内容(?:是|为)?|描述(?:为)?|意思是|指的是)/i.test(clause));
+  return beforeIsImageAction || afterHasConnector || independentClauseImage;
 }
 
 /**
@@ -182,7 +202,7 @@ function hasExplicitPromptAndImageRequest(value: string) {
 export function isPromptOnlyRequest(input: string) {
   const value = clean(input);
   if (!hasPromptRequest(value)) return false;
-  if (hasExplicitPromptAndImageRequest(value) && !rejectsImageOutput(value)) return false;
+  if (hasIndependentPromptAndImageRequest(value)) return false;
   return true;
 }
 
@@ -247,14 +267,14 @@ function classifyAgentDeliverableCore(input: string, context: AgentIntentContext
     return result('TEXT', '用户要的是对图片内容的文字描述。', 'high', ['图片描述'], requestMode);
   }
 
-  if (/(?:不要|别|不需要|暂不|先不)(?:再)?(?:出图|生图|画图|生成图片|生成图像)/.test(text)) {
+  if (rejectsImageOutput(text)) {
     return result('TEXT', '用户明确要求本轮不生成图片。', 'high', ['禁止生图']);
   }
   if (imageMetadataQuestionPattern.test(text) || /(?:用什么模型|哪个模型|什么服务商|生成参数|图片尺寸|生成尺寸|生成来源|生成记录).{0,24}(?:吗|？|\?|是什么|是哪个)/i.test(text)) {
     return result('OTHER', '用户在询问已有图片的生成元数据，只需文字回答，不应再次生成图片。', 'high', ['图片元数据']);
   }
   const asksForPrompt = hasPromptRequest(text);
-  const asksForPromptAndImage = asksForPrompt && hasExplicitPromptAndImageRequest(text);
+  const asksForPromptAndImage = asksForPrompt && hasIndependentPromptAndImageRequest(text);
   const asksForVisualText = visualTextArtifactPattern.test(text) || writeForVisualPattern.test(text);
   const asksForText = !imageTextRemovalPattern.test(text) && (textActionPattern.test(text) || asksForVisualText || ((textArtifactPattern.test(text) || documentDeliverablePattern.test(text)) && !imageActionPattern.test(text)));
   const asksForImage = !asksForVisualText && (imageActionPattern.test(text) || imageBatchPattern.test(text) || /(?:做|生成|制作|创建|设计|来).{0,12}(?:一张|一幅|一个|个|张|幅|海报|封面|宣传图|图片|插画)/i.test(text)) && (imageTargetPattern.test(text) || imageBatchPattern.test(text) || /(?:出图|生图)/i.test(text));
@@ -405,14 +425,17 @@ export function needsSemanticIntent(input: string, decision: AgentIntentDecision
  * an input noun or future consent. These are policy signals, not a route.
  */
 export function imageTurnEvidence(input: string, hasReferences: boolean) {
-  const text = clean(input.replace(/\x60{3}[\s\S]*?\x60{3}|\x60[^\x60]*\x60|“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gu, ' '));
+  const unquoted = clean(input.replace(/\x60{3}[\s\S]*?\x60{3}|\x60[^\x60]*\x60|“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gu, ' '));
+  // A prompt label introduces content to read or write, including imperatives.
+  const promptLabel = unquoted.match(/^([^：:]{0,160}(?:提示词|\bprompts?\b))\s*[:：]/iu);
+  const text = promptLabel?.[1] || unquoted;
   const mentionsPrompt = promptOnlyPattern.test(text);
-  const visualTopic = imageActionPattern.test(text) || imageTargetPattern.test(text) || imageBatchPattern.test(text);
+  const visualTopic = imageActionPattern.test(unquoted) || imageTargetPattern.test(unquoted) || imageBatchPattern.test(unquoted);
   const evidence = { instruction: text, mentionsPrompt, visualTopic };
   if (!text) return { ...evidence, currentImageAction: false, blocked: false };
   const clauses = text.split(/[，,。！？!?；;]/u).map((clause) => clause.trim());
   const defer = /(?:等(?:待)?|待|经过|(?:在|得到|收到)).{0,16}(?:确认|批准|同意)|(?:确认|批准|同意|满意)(?:一下)?(?:后|之后|了再)|(?:如果|假如|要是).{0,24}(?:再|才)(?:生图|出图|生成)|(?:after|until)\s+(?:i|my)\s*(?:approve|confirm|approval|confirmation)/i;
-  const deny = /^(?:请|现在|这次|本轮|先|暂时?)*\s*(?:不要|不需要|无需|不用|别|暂不|先不|不必)\s*(?:(?:再|直接|急着|实际|真的)\s*)*(?:出图|生图|画图|绘图|生成(?:任何|一张|实际|实图|图片|图像|海报|图)|编辑(?:图片|图像)|画(?:一张|一幅)|做(?:图|一张)|generate\s+(?:an?\s+)?(?:image|picture))/i;
+  const deny = /^(?:请|现在|这次|本轮|先|暂时?)*\s*(?:不(?:要|需要|必)?|无需|不用|别|勿|暂不|先不)\s*(?:(?:再|直接|急着|实际|真的)\s*)*(?:出图|生图|画图|绘图|生成(?:[^，。！？!?;；]{0,8})?(?:图片|图像|图|海报|图形)|编辑(?:图片|图像)|画(?:一张|一幅)|做(?:图|一张)|generate\s+(?:an?\s+)?(?:image|picture))/i;
   const blocked = clauses.some((clause) => deny.test(clause)
     || (!/^(?:不用|无需|不必|不需要)\s*(?:等|确认)/u.test(clause) && defer.test(clause)));
   let describesPrompt = false;

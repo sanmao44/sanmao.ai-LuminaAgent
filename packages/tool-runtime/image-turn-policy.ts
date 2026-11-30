@@ -26,14 +26,15 @@ export function resolveImageTurnIntent(input: {
   mentionsPrompt: boolean;
   outputBlocked: boolean;
   contextConfirmation: boolean;
+  conversational: boolean;
 }): TurnDecision {
-  const { local, semantic, directImage, currentImageAction, imageActionCandidate, mentionsPrompt, outputBlocked, contextConfirmation } = input;
+  const { local, semantic, directImage, currentImageAction, imageActionCandidate, mentionsPrompt, outputBlocked, contextConfirmation, conversational } = input;
   if (outputBlocked) {
     return mentionsPrompt || local.deliverable === 'TEXT'
       ? { deliverable: 'TEXT', mode: 'execute', confidence: 'high', reason: '按当前要求先交付文字；图片暂不执行。' }
       : clarifyImageIntent;
   }
-  const localProtectsText = local.deliverable === 'TEXT' && !currentImageAction;
+  const localProtectsText = conversational || (local.deliverable === 'TEXT' && !currentImageAction);
   const fallback = !localProtectsText && !mentionsPrompt
     ? directImage || (currentImageAction && local.confidence === 'high' && isExecutableImageIntent(local) ? local : null)
     : null;

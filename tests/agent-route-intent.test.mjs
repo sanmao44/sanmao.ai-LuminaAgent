@@ -302,10 +302,10 @@ function harness(options = {}) {
     },
     '@/lib/providers': {
       is65535ClaudeModelProvider: () => false,
-      chatCompletion: async (_provider, _model, payload) => {
+      chatCompletion: async (_provider, _model, payload, signal) => {
         calls.push(payload);
         modelCalls.push({ model: _model, payload });
-        const response = options.reply?.(payload, calls.length, _model) || { content: '已经完成。' };
+        const response = await options.reply?.(payload, calls.length, _model, signal) || { content: '已经完成。' };
         return Array.isArray(response.choices) ? response : reply(response);
       },
       chatCompletionStream: async (_provider, _model, payload) => {
@@ -4356,6 +4356,87 @@ test('creative decision model invalid or low-confidence output does not guess on
     assert.equal(agent.imageRuntimeRequests.length, 0);
     assert.equal(agent.images.length, 0);
   }
+});
+
+test('a prompt body after its label does not authorize actions mentioned inside it', async () => {
+  const agent = harness({
+    intentClassifierRuntime: creativeDecisionModel,
+    reply: (_payload, _number, model) => model === 'jev-1.14'
+      ? creativeDecision('IMAGE') : { content: '可以复制的提示词。', tool_calls: [creativeDecisionImageCall] },
+  });
+  const data = await agent.post([{ role: 'user', content: '给我一条提示词：生成一张海报，生成一张图片' }]);
+  assert.equal(data.deliverable, 'TEXT');
+  assert.equal(data.message, '可以复制的提示词。');
+  assert.equal(creativeDecisionCalls(agent).length, 1);
+  assert.equal(agent.imageRuntimeRequests.length, 0);
+  assert.equal(agent.images.length, 0);
+});
+
+const canvasAdviceRequest = [{ role: 'user', content: '我想要一份修改建议', references: [{
+  id: 'selected', nodeId: 'selected', kind: 'image', name: '绿色青蛙', url: 'https://assets.test/selected.png',
+}] }];
+const canvasAdviceTarget = {
+  source: 'canvas', executionMode: 'agent-dock', deliverable: 'IMAGE',
+  canvasTarget: { nodeIds: ['selected'], kind: 'image', operation: 'generate' },
+};
+
+test('selected Canvas images and stale generation metadata cannot turn edit advice into a paid action', async () => {
+  const agent = harness({
+    intentClassifierRuntime: creativeDecisionModel,
+    reply: (_payload, _number, model) => model === 'jev-1.14'
+      ? creativeDecision('IMAGE') : { content: '建议先调低背景饱和度。', tool_calls: [creativeDecisionImageCall] },
+  });
+  const data = await agent.post(canvasAdviceRequest, canvasAdviceTarget);
+  assert.equal(data.message, '建议先调低背景饱和度。');
+  assert.equal(data.images.length, 0);
+  assert.equal(agent.imageRuntimeRequests.length, 0);
+  assert.equal(agent.images.length, 0);
+});
+
+test('decision model timeout aborts the one review and a vague Canvas request cannot spend', async () => {
+  let classifierSignal;
+  const agent = harness({
+    intentClassifierRuntime: creativeDecisionModel,
+    reply: (_payload, _number, model, signal) => {
+      if (model === 'jev-1.14') {
+        classifierSignal = signal;
+        return new Promise((resolve) => signal.addEventListener('abort', () => resolve(creativeDecision('IMAGE')), { once: true }));
+      }
+      return { content: '建议先调低背景饱和度。', tool_calls: [creativeDecisionImageCall] };
+    },
+  });
+  const data = await agent.post(canvasAdviceRequest, canvasAdviceTarget);
+  assert.equal(classifierSignal?.aborted, true);
+  assert.equal(creativeDecisionCalls(agent).length, 1);
+  assert.equal(agent.modelCalls.filter(({ payload }) => String(payload.messages?.[0]?.content).includes('只判断当前用户')).length, 1);
+  assert.equal(data.images.length, 0);
+  assert.equal(agent.imageRuntimeRequests.length, 0);
+  assert.equal(agent.images.length, 0);
+  const usage = agent.generationLogFinishes.find((entry) => entry.mode === 'llm');
+  assert.equal(usage.intentClassifierStatus, 'fallback');
+  assert.ok(usage.intentClassifierMs >= 1_900);
+});
+
+test('image and prompt stream delivers the actual submitted prompt without another completion', async () => {
+  const agent = harness({
+    intentClassifierRuntime: creativeDecisionModel,
+    reply: (_payload, _number, model) => model === 'jev-1.14'
+      ? creativeDecision('BOTH') : { content: null, tool_calls: [creativeDecisionImageCall] },
+  });
+  const request = new Request('http://localhost/api/agent', {
+    method: 'POST', body: JSON.stringify({
+      messages: [{ role: 'user', content: '画一张猫，顺便给我提示词' }], webMode: 'off', stream: true,
+    }),
+  });
+  const output = await agent.postRaw(request);
+  assert.equal(output.kind, 'stream');
+  const events = (await new Response(output.body).text()).trim().split(/\r?\n\r?\n/)
+    .map((frame) => JSON.parse(frame.replace(/^data:\s*/, '')));
+  const final = events.find((event) => event.type === 'final');
+  assert.equal(final.intentPreview.deliverable, 'BOTH');
+  assert.equal(final.images.length, 1);
+  assert.ok(final.message.includes(agent.images[0].prompt));
+  assert.equal(agent.modelCalls.length, 2, 'one decision and one image tool proposal');
 });
 
 test('a configured image model mentioned in a status report never triggers generation', async () => {
