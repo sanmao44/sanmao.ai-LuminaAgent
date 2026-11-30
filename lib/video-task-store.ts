@@ -121,6 +121,18 @@ export async function createVideoTask(input: Omit<VideoTask, 'id' | 'createdAt' 
 }
 
 export async function findVideoTask(id: string) { return store.find(id); }
+
+/** Read the requested task records in one repository pass, without advancing them. */
+export async function findVideoTasksByIds(ids: ReadonlySet<string>) {
+  if (!ids.size) return [];
+  return (await store.page({
+    page: 1,
+    pageSize: ids.size,
+    maxPageSize: ids.size,
+    matches: (task) => ids.has(task.id),
+  })).tasks;
+}
+
 export async function claimFailedVideoTaskRetry(id: string, now = Date.now(), options: { manualRetry?: boolean } = {}): Promise<VideoTaskRetryClaimResult> {
   return store.mutate((tasks) => {
     const task = tasks.find((item) => item.id === id);
