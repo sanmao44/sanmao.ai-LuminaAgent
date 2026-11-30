@@ -1,4 +1,4 @@
-export type PluginMarketplaceSourceId = 'codex-official' | 'claude-official' | 'doubao-compatible' | 'sanmao-mcp';
+export type PluginMarketplaceSourceId = 'codex-official' | 'codex-community' | 'claude-official' | 'doubao-compatible' | 'sanmao-mcp';
 export type PluginManifestFormat = 'codex' | 'claude' | 'portable' | 'mcp' | 'unknown';
 export type PluginComponentKind = 'skills' | 'remote-mcp' | 'host-app' | 'local-runtime' | 'hooks' | 'agents' | 'commands';
 

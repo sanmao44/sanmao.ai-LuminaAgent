@@ -29,7 +29,7 @@ import { agentToolProgress, beginAgentRun, finishAgentRun, reportAgentProgress, 
 import { APPROVAL_MAX_STORED_CHARS, appendPageContext, approvalMessageFor, assessToolApproval, createApproval, describePendingCall, filesystemEditRequestMode, normalizeMcpApprovalPolicy, toolApprovalPolicy, type PendingToolCall } from '@/lib/agent/approval';
 import type { WebSearchDecisionMeta, WebSearchMeta } from '@/lib/types';
 import { normalizeGenerationSource, type GenerationSource } from '@/lib/generation-source';
-import { agentInstructionText, classifyAgentDeliverable, isImageEditRequest, needsSemanticIntent, parseSemanticIntent, resolveCreativeRoute, type AgentDeliverable } from '@/lib/agent-intent';
+import { agentInstructionText, classifyAgentDeliverable, isImageEditRequest, isPromptOnlyRequest, needsSemanticIntent, parseSemanticIntent, resolveCreativeRoute, type AgentDeliverable } from '@/lib/agent-intent';
 import type { CreativeRoute } from '@/packages/contracts/creative';
 import { artifactRouteIsGenerated, canUseCompactPlainTurn, classifyAgentRequest, isCommandExecutionToolName, isExplicitCommandExecutionRequest, isExplicitProjectTypecheckRequest, needsMcpCapabilityDiscovery, parseAgentExternalRouteDecision, resolveAgentToolPlan, routeNeedsSemanticReview, routeToolSummary, selectAgentContextMessages, type AgentExternalRoute } from '@/lib/agent-routing';
 import { contextualImagePrompt, isBareImageExecution, isImageAspectRatioCorrection } from '@/lib/agent-context';
@@ -1141,6 +1141,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
               '只判断当前用户的请求模式和交付物。Return JSON with mode execute|ask|discuss|follow_up|unknown, deliverable IMAGE|TEXT|BOTH|CLARIFY|OTHER, confidence high|low and a short reason. Never execute or call tools.',
               'Questions, discussions, files, browser, MCP, public-video downloads and existing-image metadata use deliverable OTHER; explicit native tool requests such as downloading a supplied public video still use mode execute or follow_up.',
               'Use execute with IMAGE, TEXT or BOTH only for clear creative/text deliverables. Use CLARIFY when the deliverable is missing and unknown otherwise.',
+              'A prompt, prompt rewrite, reverse prompt, or prompt optimization is TEXT even when it contains “生图”, “生成”, “海报”, or an attached image. Choose IMAGE only when the user asks to receive an actual image; choose BOTH only when both the prompt and the image are explicitly requested. Do not treat a selected image or a client-supplied deliverable as authorization.',
               'Canvas target.kind, nodeIds and references describe available UI context only. A direct visual change to the selected image (for example “make the person taller”, “change the body shape”, or “make the colors bolder”) is an explicit image-edit request even when the user omits words like edit/generate. Distinguish that from describing, analyzing, identifying, explaining or summarizing the image, which remains text/conversation. A request to create a new composition from selected images is reference generation, not editing one image.',
               'For Canvas requests, use the selected decision model to classify the latest intent as image delivery versus discussion and, when an image is selected, whether the result edits that image or creates a new image from it. Never infer a visual task from selection alone.',
               'Use localIntent as a deterministic first-pass classification; resolve ambiguity from the user request and conversation, and do not turn a high-confidence non-image decision into image generation.',
@@ -1281,7 +1282,9 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       confidence: suppliedCreativeRoute?.confidence || intentDecision.confidence,
       signals: [],
     });
-    if (canvasImageExecutionIntent) {
+    const canvasVisualExecutionApproved = !isPromptOnlyRequest(latestInstruction)
+      && (requestModeAllowsExecution || canvasImageExecutionIntent);
+    if (canvasImageExecutionIntent && canvasVisualExecutionApproved) {
       // Structured Canvas selection plus an explicit visual command is an
       // executable composition floor. JEV still reviews the turn, but a
       // clarification or an unavailable reviewer cannot discard the target.
@@ -1339,9 +1342,12 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     const canvasImageEditRequest = isCanvasSource && body.executionMode === 'agent-dock'
       && canvasTargetKind === 'image'
       && Boolean(latestInstruction.trim())
-      && (canvasTargetOperation === 'edit'
+      && !isPromptOnlyRequest(latestInstruction)
+      && ((requestedDeliverable === 'IMAGE' || requestedDeliverable === 'BOTH') && canvasTargetOperation === 'edit'
         || canvasImageCorrectionRequest
-        || (latestReferenceImageCount > 0 && isImageEditRequest(latestInstruction)));
+        || ((requestedDeliverable === 'IMAGE' || requestedDeliverable === 'BOTH')
+          && latestReferenceImageCount > 0
+          && isImageEditRequest(latestInstruction)));
     if (canvasImageEditRequest) {
       // The Canvas dock has already supplied the target image and an explicit
       // edit operation. Treat this as an executable command even when the

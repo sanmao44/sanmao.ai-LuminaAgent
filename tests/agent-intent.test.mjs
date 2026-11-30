@@ -2,6 +2,12 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
+import { createTsRequire } from './ts-require.mjs';
+
+const shared = createTsRequire(process.cwd());
+const { isPromptOnlyRequest } = shared('./lib/agent-intent');
+const canvasIntent = shared('./lib/canvas/run-context');
+const { likelyImageGenerationRequest } = shared('./lib/agent-web');
 
 const sourceUrl = new URL('../lib/agent-intent.ts', import.meta.url);
 const source = await readFile(sourceUrl, 'utf8');
@@ -127,6 +133,31 @@ test('routes prompt and copy requests to text without being fooled by visual nou
   assert.equal(intent.classifyAgentDeliverable('生成海报文案').deliverable, 'TEXT');
   assert.equal(intent.classifyAgentDeliverable('请描述这张图片').deliverable, 'TEXT');
   assert.equal(intent.classifyAgentDeliverable('优化这段文字', { hasReferences: true }).deliverable, 'TEXT');
+});
+
+test('image-generation prompt work stays text-only across main Agent and Canvas routing', () => {
+  for (const input of [
+    '帮我写一段生图提示词',
+    '给我 3 套生图提示词，风格和构图再拉开一点',
+    '把这张图的生图提示词改成电影感，背景换成深蓝',
+    '先给我雾中码头的生图提示词，出图等我确认',
+    '给我月球书店的生图提示词，不用出图',
+  ]) {
+    const context = { hasReferences: true };
+    assert.equal(isPromptOnlyRequest(input), true, input);
+    assert.equal(intent.classifyAgentDeliverable(input, context).deliverable, 'TEXT', input);
+    assert.equal(intent.resolveCreativeRoute(input, context).lane, 'prompt', input);
+    assert.equal(canvasIntent.canvasAgentTargetOperation(input, 'image'), 'none', input);
+    assert.equal(canvasIntent.canvasAgentImageGenerationIntent(input, 'image', 'generate', true), false, input);
+    assert.equal(canvasIntent.canvasAgentImageCorrectionIntent(input, true), false, input);
+    assert.equal(likelyImageGenerationRequest(input), false, input);
+  }
+
+  for (const input of ['先写生图提示词，然后生成一张海报', '生成一张海报，再给我配套提示词']) {
+    assert.equal(isPromptOnlyRequest(input), false, input);
+    assert.equal(intent.classifyAgentDeliverable(input).deliverable, 'BOTH', input);
+  }
+  assert.equal(intent.classifyAgentDeliverable('画一张月球书店海报').deliverable, 'IMAGE');
 });
 
 test('keeps image description requests as text when a reference image is attached', () => {

@@ -2517,6 +2517,46 @@ test('Canvas quantity edits use the selected image model first, then fail over o
   assert.equal(agent.calls.length, 0, 'a recognized Canvas image edit should dispatch without asking chat to decide whether to call a tool');
 });
 
+test('Canvas prompt rewrites ignore selected image edit state and cannot invoke image generation', async () => {
+  const classifierRuntime = {
+    model: { id: 'jev-runtime', rawId: 'jev-1.14', displayName: 'JEV', capabilities: ['chat'], kind: 'chat' },
+    provider: { id: 'jev-provider', name: 'JEV', platform: 'openai', enabled: true },
+  };
+  const agent = harness({
+    intentClassifierRuntime: classifierRuntime,
+    imageCapabilities: ['generate', 'edit'],
+    reply: (_payload, _callNumber, rawModel) => rawModel === 'jev-1.14'
+      ? { content: '{"mode":"execute","deliverable":"IMAGE","confidence":"high","reason":"只看到选中图片，错误提升为出图"}' }
+      : { content: '电影感月球书店：深蓝夜色，暖金灯光……' },
+  });
+  const text = '把这张图的生图提示词改成电影感，背景换成深蓝';
+  const data = await agent.post([{
+    role: 'user',
+    content: text,
+    references: [{ id: 'image-1', nodeId: 'image-1', kind: 'image', name: '选中图片', url: 'data:image/png;base64,dGVzdA==' }],
+  }], {
+    source: 'canvas',
+    executionMode: 'agent-dock',
+    intentText: text,
+    imageModelId: 'test-image',
+    deliverable: 'IMAGE',
+    intentReason: '客户端旧分类：选中了图片',
+    canvasTarget: { nodeIds: ['image-1'], kind: 'image', operation: 'edit' },
+    canvasDocument: {
+      version: 'test', edges: [], groups: [], camera: { x: 0, y: 0, zoom: 1 },
+      nodes: [{ id: 'image-1', type: 'media', x: 0, y: 0, data: { kind: 'image', name: '选中图片', url: 'data:image/png;base64,dGVzdA==' } }],
+    },
+  });
+
+  assert.equal(data.deliverable, 'TEXT');
+  assert.equal(data.images.length, 0);
+  assert.equal(agent.images.length, 0);
+  assert.equal(agent.imageRuntimeRequests.length, 0);
+  assert.equal(agent.modelCalls.filter((call) => call.model === 'jev-1.14').length, 1);
+  assert.equal(agent.modelCalls.filter((call) => call.model === 'test-chat').length, 1);
+  assert.match(data.message, /电影感月球书店/);
+});
+
 test('canvas text target stays a text-only optimization conversation', async () => {
   const agent = harness({ reply: () => ({ content: '白色渐变字，层次清晰，整体画面更有亮点。' }) });
   const data = await agent.post([{

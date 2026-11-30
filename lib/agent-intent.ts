@@ -53,6 +53,7 @@ const textArtifactPattern = /(?:文案|标题|正文|文章|脚本|口播|广告
 const documentDeliverablePattern = /(?:word|docx|excel|xlsx|ppt|pptx|pdf|文档|文件|简历|报告|周报|日报|月报|纪要|会议记录|总结|汇报|方案|合同|论文|说明书|手册|报表|台账|数据表|幻灯片|演示文稿|演示|deck|模板|自我介绍|报价单|排期表|计划表|预算表|申请表|邀请函|感谢信|演讲稿|发言稿|致辞|问卷)/i;
 const textActionPattern = /(?:写|撰写|改写|重写|润色|扩写|缩写|概括|总结|翻译|起|想|生成|整理|提取|反推|解释|分析|比较|输出|提供|列出|优化).{0,48}(?:文案|标题|正文|文章|脚本|口播|广告语|宣传语|配文|简介|描述|提示词|prompt|代码|程序|报告|方案|清单|表格|摘要|文字)/i;
 const promptOnlyPattern = /(?:提示词|prompt)/i;
+const promptActionPattern = /(?:写|生成|制作|创建|设计|优化|改写|改成|改为|调整|换成|润色|反推|提取|翻译|解释|给我|提供|输出|返回|整理|补全|扩写|只要|只需|仅需|只输出|仅输出|只提供|仅提供|需要的是)/i;
 const separateCopyPattern = /(?:另外|再|同时|并且|并|以及|配套|附上|额外).{0,36}(?:给我|提供|写|输出|来).{0,20}(?:文案|标题|配文|广告语|宣传语|脚本|文字)/i;
 const embeddedTextPattern = /(?:图上|图片上|海报上|封面上|画面中|带(?:上|有)|加入|写着|写上).{0,28}(?:文字|标题|文案|字样|slogan|口号)/i;
 // “去掉画面中的文字”是图片编辑动作；不能因为出现“文字”就路由成文字交付。
@@ -155,6 +156,36 @@ function clean(value: unknown) {
   return String(value || '').replace(/\s+/g, ' ').trim();
 }
 
+function hasPromptRequest(value: string) {
+  if (!promptOnlyPattern.test(value)) return false;
+  return /(?:写|生成|制作|创建|设计|优化|改写|改成|改为|调整|换成|润色|反推|提取|翻译|解释|给我|提供|输出|返回|整理|补全|扩写|只要|只需|仅需|只输出|仅输出|只提供|仅提供|需要的是).{0,72}(?:提示词|prompt)/i.test(value)
+    || /(?:提示词|prompt).{0,72}(?:怎么|如何|是什么|怎么写|如何写|写|生成|制作|创建|设计|优化|改写|改成|改为|调整|换成|润色|反推|提取|翻译|解释|输出|返回|提供|整理)/i.test(value);
+}
+
+function rejectsImageOutput(value: string) {
+  return /(?:不要|无需|不用|不需要|别|勿|不要再).{0,32}(?:出图|生图|生成图片|生成图像|图片|图像|画图|绘图|图形)/i.test(value)
+    || /(?:出图|生图|生成图片|生成图像|图片|图像|画图|绘图|图形).{0,32}(?:不要|无需|不用|不需要|别|勿)/i.test(value);
+}
+
+function hasExplicitPromptAndImageRequest(value: string) {
+  const promptThenImage = /(?:提示词|prompt).{0,64}(?:然后|之后|再|同时|并且|并|接着|顺便|另外|以及|附上|附带|配套|[，,；;]).{0,64}(?:画|绘制|生成|制作|创建|出图|生图|渲染|做图|创作|设计).{0,48}(?:图|图片|图像|海报|封面|插画|配图|视觉|poster|image|picture)/i.test(value);
+  const imageThenPrompt = /(?:画|绘制|生成|制作|创建|出图|生图|渲染|做图|创作|设计).{0,48}(?:图|图片|图像|海报|封面|插画|配图|视觉|poster|image|picture).{0,64}(?:然后|之后|再|同时|并且|并|接着|顺便|另外|以及|附上|附带|配套|[，,；;]).{0,64}(?:提示词|prompt)/i.test(value);
+  return promptThenImage || imageThenPrompt;
+}
+
+/**
+ * A prompt is a text deliverable even when it contains image-generation words.
+ * This shared speech-act predicate is consumed by both the Agent router and
+ * Canvas capability gates so a selected image cannot upgrade a prompt rewrite
+ * into an image side effect.
+ */
+export function isPromptOnlyRequest(input: string) {
+  const value = clean(input);
+  if (!hasPromptRequest(value)) return false;
+  if (hasExplicitPromptAndImageRequest(value) && !rejectsImageOutput(value)) return false;
+  return true;
+}
+
 /** Shared visual-edit signal for UI routing and server capability selection. */
 export function isImageEditRequest(input: string) {
   const text = clean(input);
@@ -222,7 +253,8 @@ function classifyAgentDeliverableCore(input: string, context: AgentIntentContext
   if (imageMetadataQuestionPattern.test(text) || /(?:用什么模型|哪个模型|什么服务商|生成参数|图片尺寸|生成尺寸|生成来源|生成记录).{0,24}(?:吗|？|\?|是什么|是哪个)/i.test(text)) {
     return result('OTHER', '用户在询问已有图片的生成元数据，只需文字回答，不应再次生成图片。', 'high', ['图片元数据']);
   }
-  const asksForPrompt = promptOnlyPattern.test(text) && /(?:写|生成|优化|改写|润色|反推|提取|翻译|解释|给我|输出|提供|整理|怎么|如何|只要|仅需)/i.test(text);
+  const asksForPrompt = hasPromptRequest(text);
+  const asksForPromptAndImage = asksForPrompt && hasExplicitPromptAndImageRequest(text);
   const asksForVisualText = visualTextArtifactPattern.test(text) || writeForVisualPattern.test(text);
   const asksForText = !imageTextRemovalPattern.test(text) && (textActionPattern.test(text) || asksForVisualText || ((textArtifactPattern.test(text) || documentDeliverablePattern.test(text)) && !imageActionPattern.test(text)));
   const asksForImage = !asksForVisualText && (imageActionPattern.test(text) || imageBatchPattern.test(text) || /(?:做|生成|制作|创建|设计|来).{0,12}(?:一张|一幅|一个|个|张|幅|海报|封面|宣传图|图片|插画)/i.test(text)) && (imageTargetPattern.test(text) || imageBatchPattern.test(text) || /(?:出图|生图)/i.test(text));
@@ -238,7 +270,10 @@ function classifyAgentDeliverableCore(input: string, context: AgentIntentContext
     && !questionOrAnalysisPattern.test(text)
     && !/(?:描述|分析|解释|总结|提取|识别|比较|建议)/i.test(text);
 
-  if (asksForPrompt && !asksForSeparateCopy && !/(?:然后|之后|再|同时|并且).{0,24}(?:出图|生图|生成图片|画图)/i.test(text)) {
+  if (asksForPromptAndImage && !asksForSeparateCopy) {
+    return result('BOTH', '用户同时要可复制的提示词和实际图片，按两个交付物处理。', 'high', ['提示词交付', '图片交付']);
+  }
+  if (isPromptOnlyRequest(text) && !asksForSeparateCopy) {
     return result('TEXT', '你要的是可复制的提示词，图片只是提示词描述的对象。', 'high', ['提示词交付']);
   }
   if (imageBatchPattern.test(text) && !asksForVisualText && !asksHowToCreateImage) {

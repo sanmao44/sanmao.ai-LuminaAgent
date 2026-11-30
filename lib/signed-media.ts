@@ -9,6 +9,7 @@ import { resolveStoredAudioFileWithFallback } from './audio-storage';
 import { resolveLocalDataDir, resolveProviderConfigDir } from './data-paths';
 import { isSqliteActive } from './database/sqlite';
 import { readAuthoritativeProviderSettings } from './repositories/server-provider-config';
+import { renameWithRetry, withFileLock } from './file-lock';
 
 export const AGNES_PUBLIC_MEDIA_URL_REQUIRED = 'AGNES_PUBLIC_MEDIA_URL_REQUIRED';
 export const AGNES_PUBLIC_MEDIA_URL_INVALID = 'AGNES_PUBLIC_MEDIA_URL_INVALID';
@@ -247,15 +248,21 @@ async function writeManifest(manifest: MediaManifest) {
   await mkdir(mediaDir(), { recursive: true });
   const temporary = `${manifestPath()}.${process.pid}.${Date.now()}.tmp`;
   await writeFile(temporary, `${JSON.stringify(manifest, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-  await rename(temporary, manifestPath());
+  try {
+    await renameWithRetry(temporary, manifestPath());
+  } finally {
+    await rm(temporary, { force: true }).catch(() => undefined);
+  }
 }
 
 async function mutateManifest<T>(fn: (manifest: MediaManifest) => Promise<T> | T) {
   const operation = manifestMutationChain.then(async () => {
-    const manifest = await readManifest();
-    const result = await fn(manifest);
-    await writeManifest(manifest);
-    return result;
+    return withFileLock(manifestPath(), async () => {
+      const manifest = await readManifest();
+      const result = await fn(manifest);
+      await writeManifest(manifest);
+      return result;
+    });
   });
   manifestMutationChain = operation.then(() => undefined, () => undefined);
   return operation;

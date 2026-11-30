@@ -12,6 +12,7 @@ import type {
 
 const OPENAI_MARKETPLACE_URL = 'https://raw.githubusercontent.com/openai/plugins/main/.agents/plugins/marketplace.json';
 const OPENAI_API_MARKETPLACE_URL = 'https://raw.githubusercontent.com/openai/plugins/main/.agents/plugins/api_marketplace.json';
+const OPENAI_COMMUNITY_MARKETPLACE_URL = 'https://raw.githubusercontent.com/openai/community-plugins/main/.agents/plugins/marketplace.json';
 const CLAUDE_MARKETPLACE_URL = 'https://raw.githubusercontent.com/anthropics/claude-plugins-official/main/.claude-plugin/marketplace.json';
 const FETCH_TIMEOUT_MS = 15_000;
 const CACHE_TTL_MS = 5 * 60_000;
@@ -24,7 +25,8 @@ const MAX_PLUGIN_ICON_BYTES = 1024 * 1024;
 const MANIFEST_CACHE_TTL_MS = 5 * 60_000;
 
 export const PLUGIN_MARKETPLACE_SOURCES = [
-  { id: 'codex-official', name: 'Codex 官方', description: 'OpenAI 维护的 Codex 插件目录（标准与 API 插件目录合并去重）。', url: OPENAI_MARKETPLACE_URL, additionalUrls: [OPENAI_API_MARKETPLACE_URL] },
+  { id: 'codex-official', name: 'Codex 官方', description: 'OpenAI 官方精选目录（标准与 API 插件目录合并去重）。', url: OPENAI_MARKETPLACE_URL, additionalUrls: [OPENAI_API_MARKETPLACE_URL] },
+  { id: 'codex-community', name: 'Codex 社区', description: 'OpenAI 社区插件目录；与官方精选分开展示，能力和安装来源逐项标注。', url: OPENAI_COMMUNITY_MARKETPLACE_URL },
   { id: 'claude-official', name: 'Claude 官方', description: 'Anthropic 维护的 Claude 插件目录。', url: CLAUDE_MARKETPLACE_URL },
   { id: 'doubao-compatible', name: '豆包兼容导入', description: '导入公开的 Skill / MCP 插件包；豆包桌面版没有公开可复用的统一市场协议。', url: '' },
   { id: 'sanmao-mcp', name: 'SANMAO 工具连接器', description: '平台精选的 MCP 工具连接器；可直接连接、握手并按只读策略试跑。', url: '' },
@@ -101,8 +103,10 @@ function normalizeSource(raw: unknown, marketplace: PluginMarketplaceSourceId, p
       if (linkedSource) return linkedSource;
       return marketplace === 'codex-official'
         ? { kind: 'github', url: 'https://github.com/openai/plugins', owner: 'openai', repo: 'plugins', ref: 'main', path: source.slice(2) }
-        : marketplace === 'claude-official'
-          ? { kind: 'github', url: 'https://github.com/anthropics/claude-plugins-official', owner: 'anthropics', repo: 'claude-plugins-official', path: source.slice(2) }
+        : marketplace === 'codex-community'
+          ? { kind: 'github', url: 'https://github.com/openai/community-plugins', owner: 'openai', repo: 'community-plugins', ref: 'main', path: source.slice(2) }
+          : marketplace === 'claude-official'
+          ? { kind: 'github', url: 'https://github.com/anthropics/claude-plugins-official', owner: 'anthropics', repo: 'claude-plugins-official', ref: 'main', path: source.slice(2) }
           : { kind: 'local', path: source.slice(2) };
     }
     return { kind: 'url', url: source };
@@ -116,8 +120,10 @@ function normalizeSource(raw: unknown, marketplace: PluginMarketplaceSourceId, p
     if (linkedSource) return linkedSource;
     const base = marketplace === 'codex-official'
       ? { url: 'https://github.com/openai/plugins', owner: 'openai', repo: 'plugins', ref: 'main' }
-      : marketplace === 'claude-official'
-        ? { url: 'https://github.com/anthropics/claude-plugins-official', owner: 'anthropics', repo: 'claude-plugins-official' }
+      : marketplace === 'codex-community'
+        ? { url: 'https://github.com/openai/community-plugins', owner: 'openai', repo: 'community-plugins', ref: 'main' }
+        : marketplace === 'claude-official'
+        ? { url: 'https://github.com/anthropics/claude-plugins-official', owner: 'anthropics', repo: 'claude-plugins-official', ref: 'main' }
         : {};
     return base.owner ? { kind: 'github', ...base, path } : { kind: 'local', path };
   }
@@ -133,7 +139,7 @@ function normalizeSource(raw: unknown, marketplace: PluginMarketplaceSourceId, p
 }
 
 function inferFormat(marketplace: PluginMarketplaceSourceId, raw: RawEntry): PluginManifestFormat {
-  if (marketplace === 'codex-official') return 'codex';
+  if (marketplace === 'codex-official' || marketplace === 'codex-community') return 'codex';
   if (marketplace === 'claude-official') return 'claude';
   if (raw.format === 'portable') return 'portable';
   return 'unknown';
@@ -155,7 +161,7 @@ function normalizedCategory(value: unknown) {
     'business & operations': '商业与运营', business: '商业与运营',
     cloud: '云服务', 'data & analytics': '数据与分析',
     'education & research': '教育与研究', 'scientific research': '科学研究',
-    'project management': '项目管理', 'customer support': '客户支持', 'human resources': '人力资源',
+    'project management': '项目管理', 'customer support': '客户支持', 'human resources': '人力资源', coding: '开发工具', research: '教育科研', 'writing & editing': '写作与编辑',
     'sales & marketing': '销售与营销', 'content & publishing': '内容与出版',
   };
   return raw ? translated[key] || '其他' : '';
@@ -339,7 +345,12 @@ export async function loadPluginMarketplace(options: { signal?: AbortSignal; for
     total: plugins.length,
     fetchedAt: Date.now(),
   };
-  cache = { snapshot, expiresAt: Date.now() + CACHE_TTL_MS };
+  // Do not pin a partially fetched directory for five minutes. A slow or
+  // temporarily rate-limited source should recover on the next open/refresh
+  // instead of making the market look permanently incomplete.
+  if (!sourceResults.some((result) => result.error)) {
+    cache = { snapshot, expiresAt: Date.now() + CACHE_TTL_MS };
+  }
   return snapshot;
 }
 
@@ -434,7 +445,7 @@ function enrichCodexPlugin(plugin: PluginCatalogEntry, manifest: RawEntry | null
 }
 
 async function enrichCodexPlugins(plugins: readonly PluginCatalogEntry[]) {
-  const codex = plugins.filter((plugin) => plugin.marketplace === 'codex-official');
+  const codex = plugins.filter((plugin) => plugin.marketplace === 'codex-official' || plugin.marketplace === 'codex-community');
   const results = new Map<string, PluginCatalogEntry>();
   let cursor = 0;
   const workers = Array.from({ length: Math.min(6, codex.length) }, async () => {
@@ -487,7 +498,10 @@ function safeManifestIcon(value: unknown, plugin: PluginCatalogEntry) {
       if (url.hostname.toLowerCase() === 'github.com') {
         const parts = url.pathname.split('/').filter(Boolean);
         if (parts[0]?.toLowerCase() === plugin.source.owner?.toLowerCase() && parts[1]?.toLowerCase() === plugin.source.repo?.toLowerCase() && parts[2] === 'blob') {
-          return parts.slice(4).join('/');
+          const filePath = parts.slice(4);
+          const pluginPath = (plugin.source.path || '').split('/').filter(Boolean);
+          if (!pluginPath.every((part, index) => filePath[index] === part)) return '';
+          return filePath.slice(pluginPath.length).join('/');
         }
       }
     } catch { return ''; }
@@ -562,7 +576,12 @@ async function readOfficialIcon(plugin: PluginCatalogEntry, fetcher: PluginFetch
 }
 
 async function readGitHubPublisherIcon(plugin: PluginCatalogEntry, fetcher: PluginFetch) {
-  const owner = plugin.source.owner || '';
+  // Codex's catalog is stored in openai/plugins, but many entries are
+  // published by another repository owner (for example HeyGen/HyperFrames).
+  // Prefer the actual repository owner so the fallback avatar is official for
+  // the plugin publisher rather than the catalog host.
+  const repository = githubParts(plugin.repositoryUrl || plugin.homepage || '');
+  const owner = repository?.owner || plugin.source.owner || '';
   if (!/^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?$/i.test(owner)) return null;
   const profile = `https://github.com/${encodeURIComponent(owner)}.png?size=96`;
   let response = await fetcher(profile, { headers: { accept: 'image/png,image/jpeg,image/webp,image/gif', 'user-agent': 'sanmao-ai-plugin-market' }, cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(5000) }).catch(() => null);
