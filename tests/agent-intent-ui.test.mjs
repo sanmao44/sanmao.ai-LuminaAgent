@@ -11,7 +11,7 @@ const AssistantMarkdown = createTsRequire(new URL('..', import.meta.url).pathnam
 const Icon = ({ name }) => createElement('i', { 'data-icon': name });
 
 test('hides ordinary Agent deliverable notices from the composer', () => {
-  assert.ok(page.includes("activeAgentIntent.deliverable === 'CLARIFY' && agentInput.trim()"));
+  assert.ok(page.includes("activeAgentIntent.deliverable === 'CLARIFY' && agentDraftValue.trim()"));
   assert.ok(clarify.includes('className="agent-intent-card clarify-only"'));
   assert.equal(page.includes('Agent 判断 ·'), false);
 });
