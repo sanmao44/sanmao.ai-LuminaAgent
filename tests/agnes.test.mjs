@@ -82,7 +82,8 @@ const signed = await importTypeScript(signedUrl, signedSource
   .replace(/import \{ resolveStoredAudioFileWithFallback \} from '\.\/audio-storage';\r?\n/, 'const resolveStoredAudioFileWithFallback = () => null;\n')
   .replace(/import \{ isSqliteActive \} from '\.\/database\/sqlite';\r?\n/, 'const isSqliteActive = () => false;\n')
   .replace(/import \{ readAuthoritativeProviderSettings \} from '\.\/repositories\/server-provider-config';\r?\n/, 'const readAuthoritativeProviderSettings = () => null;\n')
-  .replace(/import \{ resolveLocalDataDir, resolveProviderConfigDir \} from '\.\/data-paths';\r?\n/, 'const resolveLocalDataDir = () => process.env.SANMAO_DATA_DIR || path.join(process.cwd(), ".data"); const resolveProviderConfigDir = resolveLocalDataDir;\n'));
+  .replace(/import \{ resolveLocalDataDir, resolveProviderConfigDir \} from '\.\/data-paths';\r?\n/, 'const resolveLocalDataDir = () => process.env.SANMAO_DATA_DIR || path.join(process.cwd(), ".data"); const resolveProviderConfigDir = resolveLocalDataDir;\n')
+  .replace(/import \{ renameWithRetry, withFileLock \} from '\.\/file-lock';\r?\n/, 'const withFileLock = async (_filePath, operation) => operation(); const renameWithRetry = async (from, to, renameFile = rename) => renameFile(from, to);\n'));
 delete globalThis.__providerTestSharp;
 
 const originalFetch = globalThis.fetch;

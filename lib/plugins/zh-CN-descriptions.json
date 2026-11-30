@@ -1502,5 +1502,29 @@
   "codex-official:google-calendar": {
     "sourceHash": "b78bdd11e57b54c057e8402171fa63829851fc312e0bf8f9d3722912e99d45b1",
     "text": "通过任务指令使用 Google Calendar：总结日程、检查空闲时间、列出日历，并直接创建、更新或删除日历事件。"
+  },
+  "codex-community:autodesk-fusion": {
+    "sourceHash": "2b8ef616a29433e64e08cbd866ae64ab89c316cb3c30e95f8a0e17233e45b5bf",
+    "text": "为 Autodesk Fusion 提供带类型约束的互操作能力。可检查明确指定的文档、准备绑定到特定状态的 CAD 修改、暂存产物、准备经审核的制造候选方案、对齐企业数据，并提交已批准的云端配方。默认从离线合成示例开始。真实工作流需配置 Autodesk 服务提供方、限定授权范围，并按具体操作完成线上验证；该插件不会控制实体设备。"
+  },
+  "codex-community:grafana-observability": {
+    "sourceHash": "9b8f28bf65c9e03835f98923b24a44c6892c5920bb9773228e676143e4e3ee22",
+    "text": "通过受限工具运行五组经管理员审核的 Grafana 能力包。Grafana 及其数据源均保持只读；插件仅接收别名、时间范围和不透明引用，不接收凭据、查询语句、数据源 ID 或 URL。每次运行只保留插件自身管理的本地证据状态。"
+  },
+  "codex-community:pcba-engineering": {
+    "sourceHash": "ab09b512d8b717b7c1ac7710dc01d4632d18d065068818d2f016e541b0a71054",
+    "text": "核对 PCB 组装数据，预览范围受限的变更，并通过独立的产物回读导出可追溯的离线组装指南。原始视图与组装视图共享同一板级几何信息。物料就绪状态和制造授权状态会明确展示。"
+  },
+  "codex-community:physical-engineering": {
+    "sourceHash": "0000ea5af549b72d358a9f7ad52c864ac1275aae61ebd73f6da11c79ff1602c4",
+    "text": "通过单独安装的文本转 CAD 工具创建机械 CAD 设计研究。保留需求与失败记录，使用独立检查器测量 STEP 和 STL 导出结果，迭代设计并重新生成基于源文件的交付资料。机械零件配置支持自定义单实体模型，并可声明尺寸、孔位、避让区和质量要求。传感器板是入门示例；无人机电池托盘和桥架是可选装配示例，配有专用检查项。几何数字检查不代表强度、可制造性或硬件资格已获验证。"
+  },
+  "codex-community:react-native-to-swiftui": {
+    "sourceHash": "3fc46919cbf67db5f058da61d6689dc9a9eccb79c6518461d23bae4f52d833ca",
+    "text": "以契约优先的有限范围工作流，逐步现代化 React Native 与 Expo 项目。只检查明确声明的源文件，编写行为一致性契约，将一个明确批准的切片移植到指定的 SwiftUI 目标中，让领域逻辑保持纯 Swift，验证确定性行为，并预检 iOS 发布准备情况；不会承诺 App Store 一定审核通过。"
+  },
+  "codex-community:reviewops-auditor-benchmark": {
+    "sourceHash": "508088f3763376d136c9b57be7e91952a618faabd75da8b042ba74b9b3c4c6c0",
+    "text": "读取明确声明且已脱敏的本地导出文件、协议、标签和定价快照；统一规范化运行记录，审核评估有效性，为公平比较通道评分，并输出仅用于影子评估的参考架构建议。可选静态诊断仅作辅助。本版本不联网、不使用凭据、不回写数据，也不重放模型。"
   }
 }

@@ -3,8 +3,8 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { GenerationLog } from "@/lib/generation-log";
 import { activityTaskFromGenerationLog } from "@/lib/task-activity/adapters";
-import { deriveCanvasActivityEmptyState, resolveCanvasActivityNavigation, projectCanvasTaskLogs, filterCanvasTaskLogsByScope, filterCanvasGenerationLogs, canvasTaskIsCurrentFailure, generationLogDisplayStatus, generationLogDuration, generationLogKind, generationLogKindLabel, generationLogNeedsAttention, generationLogOutputUrls, generationLogStatusLabel, generationLogWebSearchRequestLabel } from "@/lib/canvas/activity-log";
-import { canvasNodeActiveTaskIds, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds } from "@/lib/canvas/task-recovery";
+import { deriveCanvasActivityEmptyState, resolveCanvasActivityNavigation, canvasFailureTaskLogs, canvasTaskBelongsToProject, canvasTaskTrackingById, projectCanvasTaskLogs, filterCanvasTaskLogsByScope, filterCanvasGenerationLogs, canvasTaskIsCurrentFailure, generationLogDisplayStatus, generationLogDuration, generationLogKind, generationLogKindLabel, generationLogNeedsAttention, generationLogOutputUrls, generationLogStatusLabel, generationLogWebSearchRequestLabel } from "@/lib/canvas/activity-log";
+import { canvasNodeActiveTaskIds, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasTask, canvasNodeHasCurrentTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds, canvasNodeTracksTask } from "@/lib/canvas/task-recovery";
 import { canPreserveCanvasAudioDraft, canRestoreCanvasTaskContext, restorableCanvasTaskLogs } from "@/lib/canvas/task-context-recovery";
 import { deriveCanvasTaskNextAction } from "@/lib/canvas/task-next-action";
 import { deriveCanvasTaskPrimaryAction, shouldOfferCanvasTaskRecordCheck } from "@/lib/canvas/task-log-actions";
@@ -187,9 +187,10 @@ export default function CanvasActivityDrawer({
       status,
       activeTaskIds,
       recoverableTaskIds: restorableTaskIds,
+      taskTrackingById,
       ...(taskScope === "canvas" ? { currentFailureLogIds } : {}),
     }),
-    [activeTaskIds, currentFailureLogIds, media, query, restorableTaskIds, scopedTasks, status, taskScope],
+    [activeTaskIds, currentFailureLogIds, media, query, restorableTaskIds, scopedTasks, status, taskScope, taskTrackingById],
   );
   const retryableTasks = useMemo(
     () => taskScope === "canvas" ? filteredTasks.filter((log) => currentFailureLogIds.has(log.id)) : filteredTasks,

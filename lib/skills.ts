@@ -700,6 +700,7 @@ export function installSkillFromDocument(input: {
   text?: unknown;
   id?: unknown;
   name?: unknown;
+  description?: unknown;
   tags?: unknown;
   enabled?: boolean;
   source?: SkillSource;
@@ -721,7 +722,7 @@ export function installSkillFromDocument(input: {
   const record = installSkill({
     id: input?.id || name,
     name,
-    description: parsed.description,
+    description: clampText(input?.description, SKILL_DESCRIPTION_MAX) || parsed.description,
     version: parsed.version,
     tags: [...parsed.tags, ...normalizeSkillTags(input?.tags)],
     tools: parsed.tools,

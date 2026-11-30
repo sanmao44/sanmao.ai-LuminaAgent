@@ -247,6 +247,70 @@ test("a retried node keeps the old failure in history without counting it as cur
     ["old-video-task"],
   );
 });
+test("current canvas scope excludes deleted nodes while project history retains their task logs", () => {
+  const logs = [
+    { id: "current-task", taskId: "current-task", projectId: "project-1", canvasId: "canvas-1", nodeId: "current-node", status: "error", mode: "video" },
+    { id: "deleted-task", taskId: "deleted-task", projectId: "project-1", canvasId: "canvas-1", nodeId: "deleted-node", status: "error", mode: "video" },
+    { id: "other-task", taskId: "other-task", projectId: "project-2", canvasId: "canvas-2", nodeId: "other-node", status: "error", mode: "video" },
+  ];
+  const scope = { projectId: "project-1", canvasId: "canvas-1", nodeIds: new Set(["current-node"]), taskIds: new Set(["current-task"]) };
+
+  assert.deepEqual(activityLog.filterCanvasTaskLogsByScope(logs, "canvas", scope).map((log) => log.id), ["current-task"]);
+  assert.deepEqual(activityLog.filterCanvasTaskLogsByScope(logs, "project", scope).map((log) => log.id), ["current-task", "deleted-task"]);
+  assert.deepEqual(activityLog.filterCanvasTaskLogsByScope(logs, "all", scope).map((log) => log.id), ["current-task", "deleted-task", "other-task"]);
+});
+
+test("a failed video node supplies a missing media failure record", () => {
+  const nodes = [{
+    id: "failed-video-node",
+    type: "media",
+    data: {
+      kind: "video",
+      status: "failed",
+      statusLabel: "服务商拒绝请求",
+      jobId: "failed-video-task",
+      generation: { kind: "video", taskId: "failed-video-task", prompt: "night city" },
+    },
+  }];
+  const records = activityLog.projectCanvasTaskLogs([], nodes, { projectId: "project-1", canvasId: "canvas-1" });
+  assert.equal(records.length, 1);
+  assert.equal(records[0].id, "failed-video-task");
+  assert.equal(records[0].mediaKind, "video");
+  assert.equal(records[0].status, "error");
+});
+
+test("a completed canvas node does not count its old media error as a current failure", () => {
+  const node = {
+    id: "video-node",
+    type: "media",
+    data: { kind: "video", status: "completed", url: "/video.mp4", jobId: "video-task", generation: { taskId: "video-task" } },
+  };
+  const [record] = activityLog.projectCanvasTaskLogs([{
+    id: "video-task", taskId: "video-task", status: "error", mode: "video", mediaKind: "video", prompt: "old attempt",
+  }], [node], { projectId: "project-1", canvasId: "canvas-1" });
+  assert.equal(record.status, "success");
+  assert.equal(activityLog.canvasTaskIsCurrentFailure(record, [node]), false);
+});
+
+test("a retried node keeps the old failure in history without counting it as current failure", () => {
+  const node = {
+    id: "video-node",
+    type: "media",
+    data: { kind: "video", status: "completed", url: "/video.mp4", jobId: "new-video-task", generation: { taskId: "new-video-task" } },
+  };
+  const records = activityLog.projectCanvasTaskLogs([{
+    id: "old-video-task", taskId: "old-video-task", nodeId: "video-node", canvasId: "canvas-1", status: "error", mode: "video", mediaKind: "video", prompt: "old attempt",
+  }], [node], { projectId: "project-1", canvasId: "canvas-1" });
+  assert.deepEqual(records.map((record) => record.id), ["old-video-task"]);
+  assert.deepEqual(
+    activityLog.filterCanvasGenerationLogs(records, { status: "error", currentFailureLogIds: new Set() }),
+    [],
+  );
+  assert.deepEqual(
+    activityLog.filterCanvasGenerationLogs(records, { status: "error", currentFailureLogIds: new Set(["old-video-task"]) }).map((record) => record.id),
+    ["old-video-task"],
+  );
+});
 
 test("task log filters apply media and search before status counts", () => {
   const tasks = [

@@ -8,7 +8,7 @@ export const runtime = 'nodejs';
 
 function sourceValue(value: string | null): PluginMarketplaceSourceId | 'all' | undefined {
   if (!value || value === 'all') return value === 'all' ? 'all' : undefined;
-  return value === 'codex-official' || value === 'claude-official' || value === 'doubao-compatible' || value === 'sanmao-mcp' ? value : undefined;
+  return value === 'codex-official' || value === 'codex-community' || value === 'claude-official' || value === 'doubao-compatible' || value === 'sanmao-mcp' ? value : undefined;
 }
 
 export async function GET(request: Request) {
@@ -39,6 +39,16 @@ export async function POST(request: Request) {
     }
     if (!plugin.installable) return Response.json({ error: '这个插件依赖原宿主运行时，当前只能查看，不能直接安装到 SANMAO。' }, { status: 409 });
     const result = await installPluginFromCatalogEntry(plugin, { overwrite: body?.overwrite === true });
+    const hasUsableComponent = result.installedSkills.length > 0 || result.installedCommands.length > 0 || result.installedMcpServers.length > 0;
+    if (!hasUsableComponent) {
+      return Response.json({
+        ok: false,
+        error: result.skipped.length
+          ? '已读取插件，但其中没有 SANMAO 可接管的技能或远程 MCP；原宿主应用、命令和钩子不会被伪装成已安装。'
+          : '插件未导入任何可运行组件；请检查插件包结构或来源。',
+        ...result,
+      }, { status: 409 });
+    }
     return Response.json({ ok: true, ...result });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : '安装插件失败。' }, { status: 400 });

@@ -1,3 +1,5 @@
+import type { VideoTaskSnapshot, VideoTaskWait } from '@/packages/contracts/video-generation';
+
 export type VideoTaskOutput = {
   videoUrls?: readonly unknown[];
   remoteVideoUrls?: readonly unknown[];
@@ -57,4 +59,16 @@ export function videoTaskOutputUrl(task: VideoTaskOutput) {
 /** A provider result is terminal success even when an older task record says otherwise. */
 export function videoTaskStatus(task: VideoTaskOutput & { status: VideoTaskStatus }) {
   return videoTaskOutputUrls(task).length ? 'done' as const : task.status;
+}
+
+export function videoTaskWait(task: Pick<VideoTaskSnapshot, 'status' | 'providerTaskId' | 'errorCode' | 'nextPollAt' | 'providerResponse'>): VideoTaskWait | undefined {
+  if (task.status !== 'pending' && task.status !== 'running') return;
+  if (task.providerTaskId?.trim()) return { phase: 'accepted' };
+  if (task.errorCode !== 'VIDEO_SUBMISSION_RETRY') return { phase: 'submitting' };
+  const queueFull = task.providerResponse && typeof task.providerResponse === 'object'
+    && 'code' in task.providerResponse && task.providerResponse.code === 'AGNES_VIDEO_QUEUE_FULL';
+  return {
+    phase: queueFull ? 'queue-full' : 'retry',
+    ...(Number.isFinite(task.nextPollAt) ? { nextAttemptAt: task.nextPollAt } : {}),
+  };
 }

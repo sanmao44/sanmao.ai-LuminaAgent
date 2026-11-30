@@ -17,6 +17,7 @@ type McpCallTest = { ok: boolean; toolName: string; result?: string; error?: str
 const MARKET_LABELS: Record<PluginMarketplaceSourceId | 'all', string> = {
   all: '全部来源',
   'codex-official': 'Codex 官方',
+  'codex-community': 'Codex 社区',
   'claude-official': 'Claude 官方',
   'doubao-compatible': '豆包兼容导入',
   'sanmao-mcp': 'SANMAO 工具连接器',
@@ -125,6 +126,13 @@ export default function PluginMarketManager({ disabled, icon }: { disabled: bool
       return [plugin.name, plugin.displayName, plugin.description, plugin.category, plugin.author, ...capabilities].filter(Boolean).join('\n').toLocaleLowerCase().includes(needle);
     });
   }, [sourcePlugins, query, category]);
+
+  const hasCatalogFilters = Boolean(query.trim()) || category !== 'all';
+
+  function clearCatalogFilters() {
+    setQuery('');
+    setCategory('all');
+  }
 
   function showInstallResult(result: PluginInstallResult) {
     setLastInstall(result);
@@ -270,7 +278,11 @@ export default function PluginMarketManager({ disabled, icon }: { disabled: bool
         type="button"
         className={styles.trigger}
         disabled={disabled}
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          // 搜索词只属于本次打开市场的临时筛选；避免上次的关键词让目录看起来像“消失”。
+          clearCatalogFilters();
+          setOpen(true);
+        }}
         title="插件市场"
         aria-label="插件市场"
         data-tooltip="插件市场"
@@ -301,18 +313,20 @@ export default function PluginMarketManager({ disabled, icon }: { disabled: bool
           {view === 'catalog' ? (
             <>
               <div className={styles.sourceStrip}>
-                {(['all', 'codex-official', 'claude-official', 'doubao-compatible', 'sanmao-mcp'] as const).map((item) => (
+                {(['all', 'codex-official', 'codex-community', 'claude-official', 'doubao-compatible', 'sanmao-mcp'] as const).map((item) => (
                   <button key={item} type="button" className={source === item ? styles.sourceActive : styles.source} onClick={() => { setSource(item); setCategory('all'); }}>{MARKET_LABELS[item]}</button>
                 ))}
                 <span className={styles.sourceNote}>{plugins.length} 个目录条目 · 不是全部都能直接运行</span>
               </div>
 
-              {source === 'doubao-compatible' ? <p className={styles.warning}>豆包桌面版的专有插件协议没有公开的通用同步入口。这里支持它可导出的、或兼容 Codex / Claude 与 智能体技能格式的 ZIP，以及开放 MCP 服务；专有账号授权仍要服务方提供接口。</p> : null}
+              {source === 'doubao-compatible' ? <p className={styles.warning}>可导入豆包 Agent Plugins 兼容 ZIP（plugin.json、skills/**/SKILL.md、mcp.json）。Skills 先审核；Remote MCP 默认关闭、不会导入包内凭据。豆包专属 app/CLI、桌面授权和商店账号不能直接迁移或代授权。</p> : null}
               <div className={styles.toolbar}>
-                <label className={styles.search}>
+                <div className={styles.search}>
                   <span aria-hidden="true">⌕</span>
-                  <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索名称、用途、能力或作者" aria-label="搜索插件" />
-                </label>
+                  <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索名称、用途、能力或作者" aria-label="搜索插件" autoComplete="off" />
+                  {query ? <button type="button" className={styles.clearSearch} onClick={() => setQuery('')} aria-label="清除搜索词" title="清除搜索词">×</button> : null}
+                </div>
+                {hasCatalogFilters ? <button type="button" className={styles.clearFilters} onClick={clearCatalogFilters}>恢复插件列表</button> : null}
                 <span className={styles.counter}>{visible.length} 个结果</span>
               </div>
 
@@ -353,7 +367,8 @@ export default function PluginMarketManager({ disabled, icon }: { disabled: bool
                   {!busy && !visible.length ? (
                     <div className={styles.empty}>
                       <strong>{source === 'doubao-compatible' ? '没有可直接列出的兼容包' : '没有匹配的插件'}</strong>
-                      <span>{source === 'doubao-compatible' ? '点击“导入 ZIP”接入可移植技能 / MCP 包。豆包桌面版专有授权、钩子、本机命令与私有市场条目不会被伪装成兼容。' : '换个关键词、分类或来源试试。'}</span>
+                      <span>{source === 'doubao-compatible' ? '导入豆包插件 ZIP：可接入 Skills 与 Remote MCP；专属 app/CLI、桌面授权及私有商店项目不会被伪装成已兼容。' : hasCatalogFilters ? `当前筛选词为“${query.trim() || '无关键词'}”，可点击“恢复插件列表”。` : '当前来源暂时没有可显示的插件。'}</span>
+                      {hasCatalogFilters ? <button type="button" className={styles.clearFilters} onClick={clearCatalogFilters}>恢复插件列表</button> : null}
                     </div>
                   ) : null}
                   {visible.map((plugin) => (

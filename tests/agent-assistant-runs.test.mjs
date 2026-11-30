@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -30,10 +30,30 @@ function deferred() {
   return { promise, resolve };
 }
 
+async function removeTestDataDirAfterLateWrites() {
+  let quietAbsenceChecks = 0;
+  for (let attempt = 0; attempt < 20 && quietAbsenceChecks < 4; attempt += 1) {
+    try {
+      await rm(dataDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
+    } catch (error) {
+      if (!['EACCES', 'EBUSY', 'ENOTEMPTY', 'EPERM'].includes(error?.code)) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    try {
+      await access(dataDir);
+      quietAbsenceChecks = 0;
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+      quietAbsenceChecks += 1;
+    }
+  }
+  await rm(dataDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
+}
+
 test.after(async () => {
   if (previousDataDir === undefined) delete process.env.SANMAO_DATA_DIR;
   else process.env.SANMAO_DATA_DIR = previousDataDir;
-  await rm(dataDir, { recursive: true, force: true });
+  await removeTestDataDirAfterLateWrites();
 });
 
 test('managed assistant run does not mark an accepted but unconfirmed result as succeeded', async () => {
@@ -154,9 +174,7 @@ test('managed assistant run persists a redacted tool checkpoint and exposes reco
   // The old in-memory execution is fenced after the restart observation; its
   // late result must not replace the durable interrupted state.
   hold.resolve();
-  await new Promise((resolve) => setTimeout(resolve, 40));
-  const afterLateResult = await readAgentAssistantRun(owner, runId);
-  assert.equal(afterLateResult?.run?.state, 'interrupted');
+  const afterLateResult = await waitForRun(runId, 'interrupted');
   assert.equal(afterLateResult?.result, undefined);
 });
 

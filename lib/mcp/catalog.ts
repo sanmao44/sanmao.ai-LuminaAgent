@@ -522,7 +522,7 @@ export const MCP_CATALOG_ENTRIES: readonly McpCatalogEntry[] = [
       optional: true,
       note: '不填 Key 也能用（匿名额度较低）。',
     },
-    marketplaceVerification: { toolName: 'resolve-library-id', arguments: { libraryName: 'react' }, label: '查找 React 文档库' },
+    marketplaceVerification: { toolName: 'resolve-library-id', arguments: { query: 'React 官方文档', libraryName: 'React' }, label: '查找 React 文档库' },
   },
   {
     id: 'deepwiki',

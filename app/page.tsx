@@ -53,6 +53,8 @@ import SkillIcon from '@/components/SkillIcon';
 import McpManager from '@/components/McpManager';
 import McpIcon from '@/components/McpIcon';
 import AgentSkillMenu from '@/components/AgentSkillMenu';
+import AgentLongTextPasteCard from '@/components/AgentLongTextPasteCard';
+import { appendAgentLongPaste, composeAgentDraft, isLongAgentPaste, normalizeAgentPastedText } from '@/lib/agent/long-paste';
 import AgentOrb from '@/components/AgentOrb';
 import SkillInlineText from '@/components/SkillInlineText';
 import { filterSkills, skillMessageValue, skillSlashQuery } from '@/lib/skill-picker';
@@ -2536,6 +2538,8 @@ export default function Page() {
     const [agentPersonaDraft, setAgentPersonaDraft] = useState('');
     const agentPersonaRef = useRef('');
     const [agentInput, setAgentInput] = useState('');
+    const [agentLongPaste, setAgentLongPaste] = useState('');
+    const agentDraftValue = composeAgentDraft(agentInput, agentLongPaste);
     const [promptOptimizing, setPromptOptimizing] = useState(false);
     const [agentInputBeforeOptimization, setAgentInputBeforeOptimization] = useState(null);
     const [busyChatIds, setBusyChatIds] = useState([]);
@@ -3185,22 +3189,22 @@ export default function Page() {
         messages,
         promptOptimizing
     ]);
-    const liveAgentIntent = useMemo(()=>classifyAgentDeliverable(agentInput, {
+    const liveAgentIntent = useMemo(()=>classifyAgentDeliverable(agentDraftValue, {
         messages,
         hasReferences: agentRefs.length > 0,
         hasFiles: agentFiles.length > 0
     }), [
-        agentInput,
+        agentDraftValue,
         messages,
         agentRefs.length,
         agentFiles.length
     ]);
     const activeAgentIntent = liveAgentIntent;
-    const liveCreativeRoute = useMemo(() => resolveCreativeRoute(agentInput, {
+    const liveCreativeRoute = useMemo(() => resolveCreativeRoute(agentDraftValue, {
         messages,
         hasReferences: agentRefs.length > 0,
         hasFiles: agentFiles.length > 0,
-    }, liveAgentIntent), [agentInput, agentFiles.length, agentRefs.length, liveAgentIntent, messages]);
+    }, liveAgentIntent), [agentDraftValue, agentFiles.length, agentRefs.length, liveAgentIntent, messages]);
     const agentCreativeCapability = liveCreativeRoute.operation === 'edit' ? 'edit' : 'generate';
     const availableAgentImageModels = agentCreativeCapability === 'edit' ? availableEditModels : availableGenerationModels;
     const activeAgentImageModelId = agentImageModelId !== 'auto' && availableAgentImageModels.some((model)=>model.id === agentImageModelId)
@@ -4063,6 +4067,7 @@ export default function Page() {
         }, 3000);
     }
     function selectAgentExample(example, label) {
+        setAgentLongPaste('');
         setAgentInput(example);
         setAgentInputBeforeOptimization(null);
         window.setTimeout(()=>focusContentEditableToEnd(agentInputRef.current), 0);
@@ -6966,6 +6971,7 @@ export default function Page() {
         setAgentFiles([]);
         setAgentSkillId('');
         setAgentInput('');
+        setAgentLongPaste('');
         setAgentInputBeforeOptimization(null);
         setAgentFollowUp(null);
         setAgentPersonaDraft('');
@@ -6986,6 +6992,7 @@ export default function Page() {
         setAgentFiles([]);
         setAgentSkillId('');
         setAgentInput('');
+        setAgentLongPaste('');
         setAgentInputBeforeOptimization(null);
         setAgentFollowUp(null);
         setAgentPersonaDraft(session.persona || '');
@@ -7436,7 +7443,7 @@ export default function Page() {
             }
         }
     }
-    async function sendAgent(text = agentInput, task, overrideRefs, deliverableOverride, durationSeconds) {
+    async function sendAgent(text = agentDraftValue, task, overrideRefs, deliverableOverride, durationSeconds) {
         closeAgentSkillMenu();
         const explicitSkillId = agentSkillId.trim();
         if (agentAudioUpload) return notify('音频正在上传，请完成后再发送');
@@ -7544,6 +7551,7 @@ export default function Page() {
         setActiveAssistantRunStatus(null);
         requestChatScrollAfterCommit();
         setAgentInput('');
+        setAgentLongPaste('');
         setAgentSkillId('');
         setAgentInputBeforeOptimization(null);
         setAgentRefs([]);
@@ -7880,14 +7888,15 @@ export default function Page() {
         void refreshAgentSkills();
     }
     function applyAgentSkill(skill) {
-        setAgentInput(skillMessageValue(agentInput, skill.name));
+        setAgentInput(skillMessageValue(agentDraftValue, skill.name));
+        setAgentLongPaste('');
         setAgentSkillId(skill.id);
         setAgentInputBeforeOptimization(null);
         closeAgentSkillMenu();
         window.setTimeout(()=>focusContentEditableToEnd(agentInputRef.current), 0);
     }
     async function optimizeAgentPrompt() {
-        const original = agentInput;
+        const original = agentDraftValue;
         const source = original.trim();
         if (!source) return notify('请先在输入框写下想润色的文字');
         if (!availableChatModels.length) return notify('还没有可用对话模型，请先去模型库勾选');
@@ -7896,6 +7905,7 @@ export default function Page() {
         try {
             const optimized = await requestPromptOptimization(source, [], activeAgentModelId, 'polish_text');
             setAgentInputBeforeOptimization(original);
+            setAgentLongPaste('');
             setAgentInput(optimized);
             requestAnimationFrame(()=>{
                 focusContentEditableToEnd(agentInputRef.current);
@@ -7909,6 +7919,7 @@ export default function Page() {
     }
     function undoAgentPromptOptimization() {
         if (agentInputBeforeOptimization === null) return;
+        setAgentLongPaste('');
         setAgentInput(agentInputBeforeOptimization);
         setAgentInputBeforeOptimization(null);
         window.setTimeout(()=>focusContentEditableToEnd(agentInputRef.current), 0);
@@ -9523,9 +9534,19 @@ export default function Page() {
                                                     Icon: Icon,
                                                     onClear: ()=>setAgentFollowUp(null)
                                                 }),
-                                                activeAgentIntent.deliverable === 'CLARIFY' && agentInput.trim() && !agentMessageSelectionActive && !promptOptimizing && /*#__PURE__*/ _jsx(AgentIntentClarifyCard, {
+                                                activeAgentIntent.deliverable === 'CLARIFY' && agentDraftValue.trim() && !agentMessageSelectionActive && !promptOptimizing && /*#__PURE__*/ _jsx(AgentIntentClarifyCard, {
                                                     summary: activeAgentIntent.summary,
-                                                    onChoose: (value)=>void sendAgent(agentInput, undefined, undefined, value)
+                                                    onChoose: (value)=>void sendAgent(agentDraftValue, undefined, undefined, value)
+                                                }),
+                                                agentLongPaste && /*#__PURE__*/ _jsx(AgentLongTextPasteCard, {
+                                                    text: agentLongPaste,
+                                                    onReveal: ()=>{
+                                                        setAgentInput((current)=>composeAgentDraft(current, agentLongPaste));
+                                                        setAgentLongPaste('');
+                                                        setAgentInputBeforeOptimization(null);
+                                                        window.setTimeout(()=>focusContentEditableToEnd(agentInputRef.current), 0);
+                                                    },
+                                                    onRemove: ()=>setAgentLongPaste('')
                                                 }),
                                                 /*#__PURE__*/ _jsxs("div", {
                                                     className: "agent-textarea-wrap",
@@ -9559,6 +9580,12 @@ export default function Page() {
                                                         if (files.some((file)=>file.type.startsWith('image/') || file.type.startsWith('video/'))) {
                                                             event.preventDefault();
                                                             void addReferences(files, 'agent');
+                                                            return;
+                                                        }
+                                                        const pastedText = event.clipboardData.getData('text/plain');
+                                                        if (isLongAgentPaste(pastedText)) {
+                                                            event.preventDefault();
+                                                            setAgentLongPaste((current)=>appendAgentLongPaste(current, normalizeAgentPastedText(pastedText)));
                                                         }
                                                     },
                                                     onKeyDown: (event)=>{
@@ -9600,12 +9627,13 @@ export default function Page() {
                                                     onSelect: applyAgentSkill,
                                                     onClose: closeAgentSkillMenu
                                                 }),
-                                                agentInput && !agentMessageSelectionActive && !promptOptimizing && /*#__PURE__*/ _jsx("button", {
+                                                (agentInput || agentLongPaste) && !agentMessageSelectionActive && !promptOptimizing && /*#__PURE__*/ _jsx("button", {
                                                     type: "button",
                                                     className: "agent-input-clear",
                                                     title: "清空输入内容",
                                                     onClick: ()=>{
                                                         setAgentInput('');
+                                                        setAgentLongPaste('');
                                                         setAgentSkillId('');
                                                         setAgentInputBeforeOptimization(null);
                                                     },
@@ -9682,7 +9710,7 @@ export default function Page() {
                                                                     hasReferences: agentRefs.length > 0,
                                                                     referenceCount: agentRefs.length,
                                                                     referencesPending: agentRefs.some((ref)=>ref.pending),
-                                                                    hasInput: Boolean(agentInput.trim()),
+                                                                    hasInput: Boolean(agentDraftValue.trim()),
                                                                     promptCanUndo: agentInputBeforeOptimization !== null,
                                                                     busy: activeAgentBusy,
                                                                     selectionActive: agentMessageSelectionActive,
@@ -9716,7 +9744,7 @@ export default function Page() {
                                                         }),
                                                         /*#__PURE__*/ _jsx(AgentSendButton, {
                                                                     busy: activeAgentBusy,
-                                                                    disabled: activeAgentBusy ? false : !agentInput.trim() && !agentFiles.length && !agentRefs.length || agentMessageSelectionActive || agentRefs.some((ref)=>ref.pending) || agentTranscriptionSelection.requiresSelection,
+                                                                    disabled: activeAgentBusy ? false : !agentDraftValue.trim() && !agentFiles.length && !agentRefs.length || agentMessageSelectionActive || agentRefs.some((ref)=>ref.pending) || agentTranscriptionSelection.requiresSelection,
                                                                     title: activeAgentBusy ? '停止当前回答' : agentMessageSelectionMode ? '请先完成或取消删除选择' : shareSelectionMode ? '请先完成或取消分享选择' : agentRefs.some((ref)=>ref.pending) ? '参考图准备完成后才能发送' : agentTranscriptionSelection.requiresSelection ? '请先选择转写方式' : '发送',
                                                                     Icon: Icon,
                                                                     onSend: ()=>void sendAgent(),

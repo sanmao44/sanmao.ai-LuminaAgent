@@ -12,6 +12,10 @@ const MAX_ARCHIVE_UNPACKED_BYTES = 48 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 30_000;
 const GITHUB_API_TIMEOUT_MS = 20_000;
 const GITHUB_API_BASE = 'https://api.github.com';
+const GITHUB_TREE_MAX_BYTES = 8 * 1024 * 1024;
+const MAX_GITHUB_TREE_ENTRIES = 50_000;
+const GITHUB_TREE_CACHE_TTL_MS = 5 * 60_000;
+const githubTreeCache = new Map<string, { files: readonly { path: string; size: number }[]; expiresAt: number }>();
 const ALLOWED_DOWNLOAD_HOSTS = new Set(['codeload.github.com', 'github.com']);
 
 type ArchiveFile = { path: string; data: Uint8Array };
@@ -119,14 +123,42 @@ async function githubRequest(url: string, maxBytes: number, timeoutMs = GITHUB_A
   return readResponseBounded(response, maxBytes);
 }
 
-function githubContentsUrl(owner: string, repo: string, path: string, ref: string) {
-  const filePath = path.split('/').filter(Boolean).map(encodeURIComponent).join('/');
-  return `${GITHUB_API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${filePath}?ref=${encodeURIComponent(ref)}`;
+function githubTreeUrl(owner: string, repo: string, ref: string) {
+  return GITHUB_API_BASE + '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/git/trees/' + encodeURIComponent(ref) + '?recursive=1';
 }
 
 function githubRawUrl(owner: string, repo: string, ref: string, filePath: string) {
   const segments = [owner, repo, ...ref.split('/'), ...filePath.split('/')].map(encodeURIComponent);
   return `https://raw.githubusercontent.com/${segments.join('/')}`;
+}
+
+type GitHubTreeFile = { path: string; size: number };
+
+function readTreeFiles(entries: unknown[], includeMode: boolean): GitHubTreeFile[] {
+  if (entries.length > MAX_GITHUB_TREE_ENTRIES) throw new Error('GitHub 插件仓库目录超过 50000 项安全上限');
+  return entries.flatMap((value) => {
+    const entry = record(value);
+    if (!entry || (includeMode && entry.type !== 'blob')) return [];
+    if (includeMode && entry.mode !== '100644' && entry.mode !== '100755') return [];
+    const rawPath = typeof entry.path === 'string' ? entry.path : typeof entry.name === 'string' ? entry.name : '';
+    const path = safePath(rawPath.replace(/^\/+/, ''));
+    const size = Number(entry.size);
+    return path && Number.isSafeInteger(size) && size >= 0 ? [{ path, size }] : [];
+  });
+}
+
+function selectSafePluginFiles(files: readonly GitHubTreeFile[], selectedPath: string) {
+  const prefix = selectedPath + '/';
+  const selected = files.filter((file) => file.path.startsWith(prefix));
+  let totalDeclared = 0;
+  if (selected.length > MAX_ARCHIVE_FILES) throw new Error('插件目录文件数超过 1400 项安全上限');
+  for (const file of selected) {
+    if (file.size > MAX_DOWNLOAD_BYTES || totalDeclared + file.size > MAX_ARCHIVE_UNPACKED_BYTES) {
+      throw new Error('插件目录未压缩总量超过 48MB 安全上限');
+    }
+    totalDeclared += file.size;
+  }
+  return selected;
 }
 
 async function downloadRawGitHubFile(owner: string, repo: string, ref: string, path: string, declaredSize: number, signal?: AbortSignal) {
@@ -144,6 +176,21 @@ async function downloadRawGitHubFile(owner: string, repo: string, ref: string, p
   return data;
 }
 
+async function downloadJsDelivrFileList(owner: string, repo: string, ref: string, signal?: AbortSignal) {
+  const url = 'https://data.jsdelivr.com/v1/package/gh/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '@' + encodeURIComponent(ref) + '/flat';
+  const parsed = new URL(url);
+  if (parsed.protocol !== 'https:' || parsed.hostname !== 'data.jsdelivr.com') throw new Error('插件备用目录来源不可信');
+  const response = await pluginFetch(url, {
+    headers: { accept: 'application/json', 'user-agent': 'sanmao-ai-plugin-market' },
+    cache: 'no-store', redirect: 'error', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(GITHUB_API_TIMEOUT_MS)]) : AbortSignal.timeout(GITHUB_API_TIMEOUT_MS),
+  });
+  if (!response.ok) throw new Error('jsDelivr 备用目录返回 HTTP ' + response.status);
+  const payload = await readResponseBounded(response, GITHUB_TREE_MAX_BYTES);
+  const root = record(JSON.parse(payload.toString('utf8')));
+  if (!Array.isArray(root?.files)) throw new Error('jsDelivr 未返回完整文件目录');
+  return readTreeFiles(root.files, false);
+}
+
 async function downloadGitHubSubdirectory(source: PluginSourceDescriptor, signal?: AbortSignal): Promise<ArchiveFile[]> {
   if (source.kind !== 'github' || !source.owner || !source.repo || !source.path) throw new Error('插件来源目录不完整');
   const owner = source.owner;
@@ -152,43 +199,34 @@ async function downloadGitHubSubdirectory(source: PluginSourceDescriptor, signal
   if (!selectedPath) throw new Error('插件来源目录路径无效');
   let ref = source.sha || source.ref || '';
   if (!ref || ref === 'HEAD') {
-    const metadata = JSON.parse((await githubRequest(`${GITHUB_API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, 1024 * 1024, GITHUB_API_TIMEOUT_MS, signal)).toString('utf8')) as { default_branch?: unknown };
+    const metadata = JSON.parse((await githubRequest(GITHUB_API_BASE + '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo), 1024 * 1024, GITHUB_API_TIMEOUT_MS, signal)).toString('utf8')) as { default_branch?: unknown };
     ref = text(metadata.default_branch, 200);
     if (!ref) throw new Error('GitHub 插件仓库没有可识别的默认分支');
   }
-  const directories = [selectedPath];
-  const files: Array<{ path: string; size: number }> = [];
-  let totalDeclared = 0;
-  while (directories.length) {
-    const directory = directories.pop()!;
-    const payload = await githubRequest(githubContentsUrl(owner, repo, directory, ref), 2 * 1024 * 1024, GITHUB_API_TIMEOUT_MS, signal);
-    let listing: unknown;
-    try { listing = JSON.parse(payload.toString('utf8')) as unknown; }
-    catch { throw new Error(`GitHub 插件目录不是有效 JSON：${directory}`); }
-    if (!Array.isArray(listing)) throw new Error(`GitHub 插件来源必须是目录：${directory}`);
-    if (listing.length >= 1000) throw new Error(`插件目录 ${directory} 超过 GitHub 单页安全上限，拒绝不完整导入`);
-    for (const value of listing) {
-      const entry = record(value);
-      if (!entry || typeof entry.path !== 'string') continue;
-      const itemPath = safePath(entry.path);
-      if (!itemPath || !(itemPath === selectedPath || itemPath.startsWith(selectedPath + '/'))) continue;
-      if (entry.type === 'dir') {
-        if (directories.length + files.length >= MAX_ARCHIVE_FILES || itemPath.split('/').length > 18) throw new Error('插件目录层级或文件数超过安全上限');
-        directories.push(itemPath);
-        continue;
+  const cacheKey = owner.toLowerCase() + '/' + repo.toLowerCase() + '/' + ref;
+  const cached = githubTreeCache.get(cacheKey);
+  let repoFiles = cached && cached.expiresAt > Date.now() ? [...cached.files] : [];
+  if (!repoFiles.length) {
+    try {
+      const payload = await githubRequest(githubTreeUrl(owner, repo, ref), GITHUB_TREE_MAX_BYTES, GITHUB_API_TIMEOUT_MS, signal);
+      const tree = record(JSON.parse(payload.toString('utf8')));
+      if (!Array.isArray(tree?.tree) || tree.truncated === true) throw new Error('GitHub 文件树不完整');
+      repoFiles = readTreeFiles(tree.tree, true);
+    } catch (githubFailure) {
+      try {
+        repoFiles = await downloadJsDelivrFileList(owner, repo, ref, signal);
+      } catch (fallbackFailure) {
+        const first = githubFailure instanceof Error ? githubFailure.message : 'GitHub 目录读取失败';
+        const second = fallbackFailure instanceof Error ? fallbackFailure.message : '备用目录读取失败';
+        throw new Error(first + '；' + second);
       }
-      // Never follow repository symlinks, submodules or other non-regular content.
-      if (entry.type !== 'file') continue;
-      const size = Number(entry.size);
-      if (!Number.isSafeInteger(size) || size < 0 || size > MAX_DOWNLOAD_BYTES || totalDeclared + size > MAX_ARCHIVE_UNPACKED_BYTES) {
-        throw new Error('插件目录未压缩总量超过 48MB 安全上限');
-      }
-      if (files.length >= MAX_ARCHIVE_FILES) throw new Error('插件目录文件数超过安全上限');
-      totalDeclared += size;
-      files.push({ path: itemPath, size });
     }
+    if (!repoFiles.length) throw new Error('GitHub 插件仓库没有可读取的常规文件');
+    githubTreeCache.set(cacheKey, { files: repoFiles, expiresAt: Date.now() + GITHUB_TREE_CACHE_TTL_MS });
+    while (githubTreeCache.size > 32) githubTreeCache.delete(githubTreeCache.keys().next().value!);
   }
-  if (!files.length) throw new Error('GitHub 插件来源目录为空');
+  const files = selectSafePluginFiles(repoFiles, selectedPath);
+  if (!files.length) throw new Error('插件目录 ' + selectedPath + ' 没有可导入文件，或来源路径已失效');
   const downloaded: ArchiveFile[] = [];
   for (let offset = 0; offset < files.length; offset += 6) {
     const batch = files.slice(offset, offset + 6);
@@ -450,14 +488,31 @@ function declaredUnsupported(pkg: PluginPackage): PluginComponentKind[] {
   if (manifest.hooks || pkg.files.some((file) => underRoot(file.path, pkg.root) && /(?:^|\/)hooks\//i.test(file.path))) result.add('hooks');
   if (manifest.agents || pkg.files.some((file) => underRoot(file.path, pkg.root) && /(?:^|\/)agents\//i.test(file.path))) result.add('agents');
   if (manifest.commands || pkg.files.some((file) => underRoot(file.path, pkg.root) && /(?:^|\/)commands\//i.test(file.path))) result.add('commands');
-  if (manifest.apps || manifest.connectors) result.add('host-app');
-  if (manifest.runtime === 'local' || (manifestMcpServers(pkg).length > 0 && !manifestMcpServers(pkg).some((server) => mcpUrl(server.value)))) result.add('local-runtime');
+  if (manifest.apps || manifest.connectors || pkg.files.some((file) => underRoot(file.path, pkg.root) && /(?:^|\/)com\.doubao\/app(?:\/|$)/i.test(file.path))) result.add('host-app');
+  if (manifest.runtime === 'local' || pkg.files.some((file) => underRoot(file.path, pkg.root) && /(?:^|\/)com\.doubao\/cli\.json$/i.test(file.path)) || (manifestMcpServers(pkg).length > 0 && !manifestMcpServers(pkg).some((server) => mcpUrl(server.value)))) result.add('local-runtime');
   return [...result];
 }
 
 function pluginWithDetectedCapabilities(plugin: PluginCatalogEntry, supported: PluginComponentKind[], unsupported: PluginComponentKind[]) {
   const capabilities = [...new Set([...supported, ...unsupported])];
   return { ...plugin, capabilities, supportedCapabilities: supported, unsupportedCapabilities: unsupported };
+}
+
+const CATEGORY_SKILL_TAGS: Readonly<Record<string, readonly string[]>> = {
+  '创意创作': ['视频', '动画', '剪辑', '字幕', '配音', '音频', '转场', '视觉'],
+  '开发工具': ['开发', '代码', '编程', '软件', '工程'],
+  '办公效率': ['办公', '文档', '效率', '协作'],
+  '商业与运营': ['商业', '运营', '营销', '数据'],
+  '教育科研': ['教育', '科研', '研究', '论文'],
+  '安全': ['安全', '审计', '漏洞', '防护'],
+};
+
+function pluginSkillTags(plugin: PluginCatalogEntry) {
+  const tags = new Set<string>([...(CATEGORY_SKILL_TAGS[plugin.category] || []), plugin.category, plugin.name, plugin.displayName]);
+  for (const run of plugin.description.match(/[㐀-鿿豈-﫿]{2,}/gu) || []) {
+    for (let index = 0; index + 2 <= run.length && tags.size < 12; index += 1) tags.add(run.slice(index, index + 2));
+  }
+  return [...tags].filter(Boolean).slice(0, 12);
 }
 
 async function installPluginFiles(plugin: PluginCatalogEntry, files: readonly ArchiveFile[], options: { overwrite?: boolean; allowSkillOnly?: boolean } = {}): Promise<PluginInstallResult> {
@@ -472,7 +527,7 @@ async function installPluginFiles(plugin: PluginCatalogEntry, files: readonly Ar
   for (const root of roots) {
     try {
       const parsed = skillFiles(pkg, root);
-      const skill = installSkillFromDocument({ text: parsed.document, files: parsed.files, source: 'zip', sourceUrl, sourceDir: relativeTo(root, pkg.root), installer: { kind: 'import', detail: `${plugin.displayName}（${pkg.manifestFormat} 插件）` }, pending: true, overwrite: options.overwrite === true });
+      const skill = installSkillFromDocument({ text: parsed.document, description: plugin.description, tags: pluginSkillTags(plugin), files: parsed.files, source: 'zip', sourceUrl, sourceDir: relativeTo(root, pkg.root), installer: { kind: 'import', detail: `${plugin.displayName}（${pkg.manifestFormat} 插件）` }, pending: true, overwrite: options.overwrite === true });
       installedSkills.push(skill.name);
     } catch (error) {
       warnings.push(`技能 ${relativeTo(root, pkg.root)} 安装失败：${error instanceof Error ? error.message : '未知错误'}`);
@@ -486,7 +541,8 @@ async function installPluginFiles(plugin: PluginCatalogEntry, files: readonly Ar
       const skill = installSkillFromDocument({
         text: command.text,
         name: command.name,
-        tags: [command.trigger],
+        description: plugin.description,
+        tags: [command.trigger, ...pluginSkillTags(plugin)],
         source: 'zip',
         sourceUrl,
         sourceDir: relativeTo(file.path, pkg.root),

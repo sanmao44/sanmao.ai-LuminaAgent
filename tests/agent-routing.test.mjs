@@ -24,6 +24,7 @@ new Function('require', 'module', 'exports', intentCompiled)((id) => { if (id ==
 const videoDownloadContract = { exports: {} };
 new Function('require', 'module', 'exports', videoDownloadContractCompiled)(() => { throw new Error('Unexpected video download contract dependency'); }, videoDownloadContract, videoDownloadContract.exports);
 new Function('require', 'module', 'exports', webCompiled)((id) => {
+  if (id === './agent-intent') return modules.intent.exports;
   if (id === '@/lib/agent-web') return modules.web.exports;
   if (id === '../packages/contracts/video-download') return videoDownloadContract.exports;
   throw new Error(id);

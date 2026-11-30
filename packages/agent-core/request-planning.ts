@@ -171,14 +171,14 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
   const routeSummary = requestRoute.needsTools || ports.routeNeedsSemanticReview(requestRoute)
     ? ports.routeToolSummary(requestRoute)
     : { route: requestRoute.route, contextNeed: requestRoute.contextNeed, shouldSearch: requestRoute.web.shouldSearch, information: requestRoute.information };
-  const hasExplicitDeliverable = ['IMAGE', 'TEXT', 'BOTH', 'CLARIFY', 'OTHER'].includes(String(body.deliverable));
-  let requestedDeliverable: AgentDeliverable = requestModeAllowsExecution && hasExplicitDeliverable
-    ? body.deliverable as AgentDeliverable
-    : requestRoute.intent.deliverable;
+  // `deliverable` and `intentReason` may be sent by the UI as a preview hint,
+  // but they are not authorization. The server derives the current turn from
+  // the user instruction, conversation context, and the semantic review below;
+  // otherwise a stale client IMAGE value can turn a prompt-only request into a
+  // paid image side effect.
+  let requestedDeliverable: AgentDeliverable = requestRoute.intent.deliverable;
   if ((previousImagePlan || continuesImageRequest) && (ports.isBareImageExecution(latestInstruction) || imageAspectRatioCorrection) && requestModeAllowsExecution) requestedDeliverable = 'IMAGE';
-  let requestedIntentReason = hasExplicitDeliverable && typeof body.intentReason === 'string' && body.intentReason.trim()
-    ? body.intentReason.trim().slice(0, 320)
-    : requestRoute.intent.reason;
+  let requestedIntentReason = requestRoute.intent.reason;
   if (isCanvasNodeExecution) {
     requestedDeliverable = 'TEXT';
     requestedIntentReason = 'canvas node execution is text-only; side effects belong to the Agent dock';

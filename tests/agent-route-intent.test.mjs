@@ -2517,6 +2517,46 @@ test('Canvas quantity edits use the selected image model first, then fail over o
   assert.equal(agent.calls.length, 0, 'a recognized Canvas image edit should dispatch without asking chat to decide whether to call a tool');
 });
 
+test('Canvas prompt rewrites ignore selected image edit state and cannot invoke image generation', async () => {
+  const classifierRuntime = {
+    model: { id: 'jev-runtime', rawId: 'jev-1.14', displayName: 'JEV', capabilities: ['chat'], kind: 'chat' },
+    provider: { id: 'jev-provider', name: 'JEV', platform: 'openai', enabled: true },
+  };
+  const agent = harness({
+    intentClassifierRuntime: classifierRuntime,
+    imageCapabilities: ['generate', 'edit'],
+    reply: (_payload, _callNumber, rawModel) => rawModel === 'jev-1.14'
+      ? { content: '{"mode":"execute","deliverable":"IMAGE","confidence":"high","reason":"只看到选中图片，错误提升为出图"}' }
+      : { content: '电影感月球书店：深蓝夜色，暖金灯光……' },
+  });
+  const text = '把这张图的生图提示词改成电影感，背景换成深蓝';
+  const data = await agent.post([{
+    role: 'user',
+    content: text,
+    references: [{ id: 'image-1', nodeId: 'image-1', kind: 'image', name: '选中图片', url: 'data:image/png;base64,dGVzdA==' }],
+  }], {
+    source: 'canvas',
+    executionMode: 'agent-dock',
+    intentText: text,
+    imageModelId: 'test-image',
+    deliverable: 'IMAGE',
+    intentReason: '客户端旧分类：选中了图片',
+    canvasTarget: { nodeIds: ['image-1'], kind: 'image', operation: 'edit' },
+    canvasDocument: {
+      version: 'test', edges: [], groups: [], camera: { x: 0, y: 0, zoom: 1 },
+      nodes: [{ id: 'image-1', type: 'media', x: 0, y: 0, data: { kind: 'image', name: '选中图片', url: 'data:image/png;base64,dGVzdA==' } }],
+    },
+  });
+
+  assert.equal(data.deliverable, 'TEXT');
+  assert.equal(data.images.length, 0);
+  assert.equal(agent.images.length, 0);
+  assert.equal(agent.imageRuntimeRequests.length, 0);
+  assert.equal(agent.modelCalls.filter((call) => call.model === 'jev-1.14').length, 1);
+  assert.equal(agent.modelCalls.filter((call) => call.model === 'test-chat').length, 1);
+  assert.match(data.message, /电影感月球书店/);
+});
+
 test('canvas text target stays a text-only optimization conversation', async () => {
   const agent = harness({ reply: () => ({ content: '白色渐变字，层次清晰，整体画面更有亮点。' }) });
   const data = await agent.post([{
@@ -4194,6 +4234,128 @@ test('切换话题后只说“安装”不会复用旧历史里的 GitHub 仓库
   assert.equal(agent.manageCalls.length, 0);
   assert.equal(agent.calls.length > 0, true, '缺少当前仓库时应走普通澄清回复，不应走直接安装分支');
   assert.match(data.message, /哪个仓库|仓库地址/);
+});
+
+const creativeDecisionModel = {
+  model: { id: 'jev-runtime', rawId: 'jev-1.14', displayName: 'JEV', capabilities: ['chat'], kind: 'chat' },
+  provider: { id: 'jev-provider', name: 'JEV', platform: 'openai', enabled: true },
+};
+
+function creativeDecision(deliverable, mode = 'execute', confidence = 'high') {
+  return { content: JSON.stringify({ mode, deliverable, confidence, reason: '按本轮用户要收到的产物判定' }) };
+}
+
+function creativeDecisionCalls(agent) {
+  return agent.modelCalls.filter(({ model }) => model === 'jev-1.14');
+}
+
+const creativeDecisionImageCall = {
+  id: 'creative-image', type: 'function',
+  function: { name: 'image_generate', arguments: JSON.stringify({ prompt: '一只橘猫坐在窗台边，柔和的侧光，暖色胶片摄影。' }) },
+};
+
+test('creative decision model distinguishes prompt-as-input, prompt-as-deliverable, and both in the main Agent', async () => {
+  const cases = new Map([
+    ['用这个提示词生成一张图：窗台边的橘猫', 'IMAGE'],
+    ['把这段提示词生成图片：暖光，窗边橘猫', 'IMAGE'],
+    ['帮我出图，提示词你来写，主体是一只橘猫', 'IMAGE'],
+    ['画一张猫，顺便给我提示词', 'BOTH'],
+    ['先给我一条能复用的生图提示词，主题是窗边橘猫', 'TEXT'],
+  ]);
+  const agent = harness({
+    intentClassifierRuntime: creativeDecisionModel,
+    reply: (payload, _number, model) => model === 'jev-1.14'
+      ? creativeDecision(cases.get(JSON.parse(payload.messages[1].content).request))
+      : payload.tools?.some(({ function: { name } }) => name === 'image_generate')
+        ? { content: null, tool_calls: [creativeDecisionImageCall] }
+        : { content: '窗边橘猫的可复制摄影提示词。' },
+  });
+  const prompt = JSON.parse(creativeDecisionImageCall.function.arguments).prompt;
+  for (const [request, expected] of cases) {
+    const previousCalls = creativeDecisionCalls(agent).length;
+    const previousImages = agent.images.length;
+    const previousImageModels = agent.imageRuntimeRequests.length;
+    const data = await agent.post([{ role: 'user', content: request }], { deliverable: expected === 'TEXT' ? 'IMAGE' : 'TEXT' });
+    assert.equal(data.deliverable, expected, request);
+    assert.equal(creativeDecisionCalls(agent).length - previousCalls, 1, request);
+    assert.equal(creativeDecisionCalls(agent).at(-1).payload.tool_choice, 'none', request);
+    assert.equal(creativeDecisionCalls(agent).at(-1).payload.tools, undefined, request);
+    assert.equal(agent.images.length - previousImages, expected === 'TEXT' ? 0 : 1, request);
+    if (expected === 'TEXT') assert.equal(agent.imageRuntimeRequests.length, previousImageModels, request);
+    if (expected === 'BOTH') assert.ok(data.message.includes(prompt), 'deliver the prompt actually used by the image provider');
+  }
+  assert.equal(agent.externalRouteClassifierCalls.length, 0);
+  assert.equal(agent.discoveryCalls.length, 0);
+});
+
+test('creative decision model can demote a Canvas image proposal and deliver both from a reference when asked', async () => {
+  const caption = '先给我看四位角色的海报构图说明，不要直接画。';
+  const both = '用这张图作为参考生成一张海报，顺便把提示词给我';
+  const text = '把这四个角色创作成一张横版海报，先把你的构图思路写出来';
+  const agent = harness({
+    intentClassifierRuntime: creativeDecisionModel,
+    imageCapabilities: ['generate', 'reference'],
+    reply: (payload, _number, model) => model === 'jev-1.14'
+      ? creativeDecision(JSON.parse(payload.messages[1].content).request === both ? 'BOTH' : 'TEXT')
+      : { content: caption, tool_calls: [creativeDecisionImageCall] },
+  });
+  const reference = { id: 'selected', nodeId: 'selected', kind: 'image', name: '角色', url: 'https://assets.test/selected.png' };
+  const extra = {
+    source: 'canvas', executionMode: 'agent-dock', deliverable: 'IMAGE',
+    canvasTarget: { nodeIds: [reference.nodeId], kind: 'image', operation: 'generate' },
+  };
+  const first = await agent.post([{ role: 'user', content: text, references: [reference] }], extra);
+  assert.equal(first.deliverable, 'TEXT');
+  assert.equal(first.message, caption);
+  assert.equal(agent.images.length, 0);
+  assert.equal(agent.imageRuntimeRequests.length, 0);
+  const second = await agent.post([{ role: 'user', content: both, references: [reference] }], extra);
+  assert.equal(second.deliverable, 'BOTH');
+  assert.equal(second.images.length, 1);
+  assert.deepEqual(agent.images[0].references, [reference.url]);
+  assert.ok(second.message.includes(JSON.parse(creativeDecisionImageCall.function.arguments).prompt));
+  assert.equal(creativeDecisionCalls(agent).length, 2);
+});
+
+test('creative decision model and stale UI cannot spend on quoted, deferred, or denied image actions', async () => {
+  const agent = harness({
+    intentClassifierRuntime: creativeDecisionModel,
+    reply: (_payload, _number, model) => model === 'jev-1.14'
+      ? creativeDecision('IMAGE') : { content: '这是本轮的可复制提示词。', tool_calls: [creativeDecisionImageCall] },
+  });
+  const cases = [
+    '先给我提示词，等我确认后再生成一张图',
+    '给我海报提示词，生成实图之前先等我确认',
+    '写一段提示词，把「生成一张海报」这个示例改成电影感',
+    '先不生成图片，给我一套海报生图提示词',
+  ];
+  for (const request of cases) {
+    const data = await agent.post([{ role: 'user', content: request, references: [{
+      id: 'selected', nodeId: 'selected', kind: 'image', name: '旧产物', url: 'https://assets.test/selected.png',
+    }] }], {
+      source: 'canvas', executionMode: 'agent-dock', deliverable: 'BOTH',
+      canvasTarget: { nodeIds: ['selected'], kind: 'image', operation: 'edit' },
+    });
+    assert.equal(data.deliverable, 'TEXT', request);
+    assert.equal(data.images.length, 0, request);
+  }
+  assert.equal(agent.images.length, 0);
+  assert.equal(agent.imageRuntimeRequests.length, 0);
+  assert.equal(agent.discoveryCalls.length, 0);
+});
+
+test('creative decision model invalid or low-confidence output does not guess on prompt and image ambiguity', async () => {
+  for (const answer of [creativeDecision('IMAGE', 'execute', 'low'), { content: 'not valid JSON' }]) {
+    const agent = harness({ intentClassifierRuntime: creativeDecisionModel, reply: (_payload, _number, model) => model === 'jev-1.14'
+      ? answer : { content: '不会自动出图。', tool_calls: [creativeDecisionImageCall] } });
+    const data = await agent.post([{ role: 'user', content: '用这个提示词生成一张图：窗边橘猫' }]);
+    assert.equal(data.deliverable, 'CLARIFY');
+    assert.equal(data.needsInput, true);
+    assert.equal(creativeDecisionCalls(agent).length, 1);
+    assert.equal(agent.modelCalls.length, 1, 'ambiguous spend must not loop through models');
+    assert.equal(agent.imageRuntimeRequests.length, 0);
+    assert.equal(agent.images.length, 0);
+  }
 });
 
 test('a configured image model mentioned in a status report never triggers generation', async () => {

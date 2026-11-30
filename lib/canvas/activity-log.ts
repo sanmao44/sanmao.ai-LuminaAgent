@@ -2,6 +2,7 @@ import type { GenerationLog } from "@/lib/generation-log";
 import type { CanvasNode } from "@/lib/canvas/types";
 
 export type CanvasGenerationLogKind = "image" | "video" | "audio" | "llm";
+export type CanvasTaskTrackingById = ReadonlyMap<string, CanvasTaskTracking>;
 export type CanvasTaskLogScope = "canvas" | "project" | "all";
 
 export const CANVAS_TASK_STALE_AFTER_MS = 15 * 60 * 1000;
@@ -368,6 +369,7 @@ export function filterCanvasGenerationLogs(
     query?: string;
     activeTaskIds?: ReadonlySet<string>;
     recoverableTaskIds?: ReadonlySet<string>;
+    taskTrackingById?: CanvasTaskTrackingById;
     currentFailureLogIds?: ReadonlySet<string>;
   },
 ) {
@@ -380,12 +382,13 @@ export function filterCanvasGenerationLogs(
           ? generationLogNeedsAttention(log)
             || (generationLogDisplayStatus(log) === "pending" && log.errorCode === "provider_result_unconfirmed")
           : filters.status === "pending"
-            ? generationLogDisplayStatus(log) === "pending"
-              && log.errorCode !== "provider_result_unconfirmed"
-              && !generationLogNeedsAttention(log)
-              && (!filters.activeTaskIds || filters.activeTaskIds.has(String(log.taskId || log.id).trim()))
-          : generationLogDisplayStatus(log) === filters.status
-            && (filters.status !== "error" || !filters.currentFailureLogIds || filters.currentFailureLogIds.has(log.id)));
+            ? displayStatus === "pending"
+              && !needsAttention
+              && (!filters.activeTaskIds || filters.activeTaskIds.has(taskId))
+            : displayStatus === filters.status
+              && (filters.status !== "error"
+                || !filters.currentFailureLogIds
+                || filters.currentFailureLogIds.has(log.id)))
     const matchesMedia = !filters.media || filters.media === "all" || generationLogKind(log) === filters.media;
     const matchesQuery = !normalized
       || `${log.prompt} ${log.presetName || ""} ${log.modelName || ""} ${log.providerName || ""}`

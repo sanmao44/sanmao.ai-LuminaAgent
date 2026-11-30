@@ -40,13 +40,26 @@ test('marketplace translations match their exact source text and categories are 
   const source = 'Enterprise-grade auth, easy to implement. Add login, SSO, MFA, and access control to any app with framework-aware guidance.';
   assert.equal(translate('claude-official:auth0', source), '为应用添加登录、单点登录（SSO）、多因素认证（MFA）和访问控制，并提供适配具体开发框架的实施指引。');
   assert.match(translate('claude-official:auth0', 'Updated description'), /中文翻译待同步/u);
-  assert.equal(translate('new:plugin', '未提供描述。'), '未提供描述。');
   assert.equal(translate('codex-official:google-calendar', 'Use Google Calendar to summarize a day, check availability, list calendars, and create, update, or delete events directly from task prompts.'), '通过任务指令使用 Google Calendar：总结日程、检查空闲时间、列出日历，并直接创建、更新或删除日历事件。');
+  assert.equal(translate('new:plugin', '未提供描述。'), '未提供描述。');
 
   const item = normalizePluginEntry({ name: 'github', displayName: 'GitHub', category: 'Business & Operations', description: source }, 'codex-official');
   assert.equal(item.name, 'github');
   assert.equal(item.displayName, 'GitHub');
   assert.equal(item.category, '商业与运营');
+});
+
+test('Codex community plugin descriptions use exact verified Simplified Chinese translations', () => {
+  const translate = createTsRequire(process.cwd())('./lib/plugins/localization').translateMarketplaceDescription;
+  const entries = [
+    ['codex-community:autodesk-fusion', 'A typed interoperability layer for Autodesk Fusion. Inspect explicit documents, prepare state-bound CAD changes, stage artifacts, prepare reviewed manufacturing candidates, reconcile enterprise data, and submit approved cloud recipes. Starts with an offline synthetic fixture. Real workflows require configured Autodesk providers, scoped authorization and operation-specific live qualification; this plugin does not control physical machines.', '为 Autodesk Fusion 提供带类型约束的互操作能力。可检查明确指定的文档、准备绑定到特定状态的 CAD 修改、暂存产物、准备经审核的制造候选方案、对齐企业数据，并提交已批准的云端配方。默认从离线合成示例开始。真实工作流需配置 Autodesk 服务提供方、限定授权范围，并按具体操作完成线上验证；该插件不会控制实体设备。'],
+    ['codex-community:grafana-observability', 'Run five administrator-reviewed Grafana capability packs through bounded tools. Grafana and its datasources remain read-only; the plugin accepts aliases, time windows, and opaque references—not credentials, queries, datasource IDs, or URLs. Pack runs retain only plugin-owned local evidence state.', '通过受限工具运行五组经管理员审核的 Grafana 能力包。Grafana 及其数据源均保持只读；插件仅接收别名、时间范围和不透明引用，不接收凭据、查询语句、数据源 ID 或 URL。每次运行只保留插件自身管理的本地证据状态。'],
+    ['codex-community:pcba-engineering', 'Reconcile PCB assembly data, preview bounded changes, and export a traceable offline assembly guide with independent artifact readback. Source and assembly views share the same board geometry. Material readiness and manufacturing authorization remain explicit.', '核对 PCB 组装数据，预览范围受限的变更，并通过独立的产物回读导出可追溯的离线组装指南。原始视图与组装视图共享同一板级几何信息。物料就绪状态和制造授权状态会明确展示。'],
+    ['codex-community:physical-engineering', 'Create mechanical CAD studies through separately installed Text-to-CAD. Preserve requirements and failed runs, measure STEP and STL exports with an independent checker, revise the design, and rebuild a source-based handoff. The mechanical-part profile accepts custom single-solid models and declared dimensional, bore, keepout and mass requirements. A sensor plate is a starter; the drone battery tray and bridge are an optional assembly example with specialized checks. Digital geometry checks do not establish strength, manufacture or hardware qualification.', '通过单独安装的文本转 CAD 工具创建机械 CAD 设计研究。保留需求与失败记录，使用独立检查器测量 STEP 和 STL 导出结果，迭代设计并重新生成基于源文件的交付资料。机械零件配置支持自定义单实体模型，并可声明尺寸、孔位、避让区和质量要求。传感器板是入门示例；无人机电池托盘和桥架是可选装配示例，配有专用检查项。几何数字检查不代表强度、可制造性或硬件资格已获验证。'],
+    ['codex-community:react-native-to-swiftui', 'A contract-first workflow for bounded React Native and Expo modernization. Inspect only declared source, write a behavioral parity contract, port one explicitly approved slice into a declared SwiftUI target, keep domain logic pure Swift, verify deterministic behavior, and preflight iOS release readiness without promising App Store approval.', '以契约优先的有限范围工作流，逐步现代化 React Native 与 Expo 项目。只检查明确声明的源文件，编写行为一致性契约，将一个明确批准的切片移植到指定的 SwiftUI 目标中，让领域逻辑保持纯 Swift，验证确定性行为，并预检 iOS 发布准备情况；不会承诺 App Store 一定审核通过。'],
+    ['codex-community:reviewops-auditor-benchmark', 'Read explicitly declared sanitized local exports, protocols, labels, and pricing snapshots; normalize runs, audit evaluation validity, score fair comparison lanes, and emit shadow-only reference-architecture guidance. Optional static diagnostics remain secondary. This release uses no network, credentials, writeback, or model replay.', '读取明确声明且已脱敏的本地导出文件、协议、标签和定价快照；统一规范化运行记录，审核评估有效性，为公平比较通道评分，并输出仅用于影子评估的参考架构建议。可选静态诊断仅作辅助。本版本不联网、不使用凭据、不回写数据，也不重放模型。'],
+  ];
+  for (const [id, source, expected] of entries) assert.equal(translate(id, source), expected, id);
 });
 
 test('marketplace normalization pins immutable commit and resolves Claude local sources through their real homepage', () => {
@@ -153,7 +166,8 @@ test('Claude slash commands are imported as reviewable Skill prompts with explic
   assert.equal(result.installedCommands.length, 1);
   assert.deepEqual(result.installedCommands[0], { name: 'Fixture · review', trigger: '/demo:review' });
   assert.equal(calls.skills[0].pending, true);
-  assert.deepEqual(calls.skills[0].tags, ['/demo:review']);
+  assert.equal(calls.skills[0].tags[0], '/demo:review');
+  assert.ok(calls.skills[0].tags.includes('test'));
   assert.match(calls.skills[0].text, /Review the supplied diff/);
   assert.match(calls.skills[0].text, /\$ARGUMENTS/);
   assert.doesNotMatch(calls.skills[0].text, /allowed-tools:\s*Bash/);
@@ -161,7 +175,7 @@ test('Claude slash commands are imported as reviewable Skill prompts with explic
   assert.ok(!result.plugin.unsupportedCapabilities.includes('commands'));
 });
 
-test('GitHub subdirectory installs fetch only the selected plugin files', async () => {
+test('GitHub subdirectory installs use one tree request and fetch only selected regular files', async () => {
   calls.skills.length = 0;
   const originals = { fetch: globalThis.fetch };
   const requested = [];
@@ -172,12 +186,13 @@ test('GitHub subdirectory installs fetch only the selected plugin files', async 
   globalThis.fetch = async (input) => {
     const url = String(input);
     requested.push(url);
-    if (url.startsWith('https://api.github.com/repos/org/repo/contents/plugins/demo?')) {
-      return new Response(JSON.stringify([
-        { type: 'file', path: 'plugins/demo/.claude-plugin/plugin.json', size: Buffer.byteLength(bodies.get('https://raw.githubusercontent.com/org/repo/main/plugins/demo/.claude-plugin/plugin.json')) },
-        { type: 'file', path: 'plugins/demo/SKILL.md', size: Buffer.byteLength(bodies.get('https://raw.githubusercontent.com/org/repo/main/plugins/demo/SKILL.md')) },
-        { type: 'symlink', path: 'plugins/demo/escape', size: 0, target: '../../outside' },
-      ]), { headers: { 'content-type': 'application/json' } });
+    if (url === 'https://api.github.com/repos/org/repo/git/trees/main?recursive=1') {
+      return new Response(JSON.stringify({ tree: [
+        { type: 'blob', mode: '100644', path: 'plugins/demo/.claude-plugin/plugin.json', size: Buffer.byteLength(bodies.get('https://raw.githubusercontent.com/org/repo/main/plugins/demo/.claude-plugin/plugin.json')) },
+        { type: 'blob', mode: '100644', path: 'plugins/demo/SKILL.md', size: Buffer.byteLength(bodies.get('https://raw.githubusercontent.com/org/repo/main/plugins/demo/SKILL.md')) },
+        { type: 'blob', mode: '120000', path: 'plugins/demo/escape', size: 18 },
+        { type: 'blob', mode: '100644', path: 'plugins/other/SKILL.md', size: 20 },
+      ] }), { headers: { 'content-type': 'application/json' } });
     }
     const body = bodies.get(url);
     if (body) return new Response(body);
@@ -188,10 +203,66 @@ test('GitHub subdirectory installs fetch only the selected plugin files', async 
     assert.deepEqual(result.installedSkills, ['api-skill']);
     assert.equal(requested.some((url) => url.includes('codeload.github.com')), false);
     assert.equal(requested.some((url) => url.endsWith('/plugins/demo/escape')), false);
+    assert.equal(requested.some((url) => url.endsWith('/plugins/other/SKILL.md')), false);
     assert.equal(requested.length, 3);
   } finally {
     globalThis.fetch = originals.fetch;
   }
+});
+
+test('GitHub API 403 falls back to jsDelivr for the selected plugin directory', async () => {
+  calls.skills.length = 0;
+  const originals = { fetch: globalThis.fetch };
+  const requested = [];
+  const files = [
+    ['plugins/demo/plugin.json', JSON.stringify({ name: 'doubao-demo' })],
+    ['plugins/demo/skills/brief/SKILL.md', '---\nname: imported-brief\ndescription: fixture\n---\n\n# Make a brief\n'],
+    ['plugins/unselected/SKILL.md', 'must not download'],
+  ];
+  const sizes = Object.fromEntries(files.map(([name, body]) => [name, Buffer.byteLength(body)]));
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    requested.push(url);
+    if (url === 'https://api.github.com/repos/fallback-org/fallback-repo/git/trees/main?recursive=1') return new Response('rate limit', { status: 403 });
+    if (url === 'https://data.jsdelivr.com/v1/package/gh/fallback-org/fallback-repo@main/flat') {
+      return new Response(JSON.stringify({ files: files.map(([name]) => ({ name: `/${name}`, size: sizes[name] })) }));
+    }
+    const found = files.find(([name]) => url === `https://raw.githubusercontent.com/fallback-org/fallback-repo/main/${name}`);
+    if (found) return new Response(found[1]);
+    throw new Error(`unexpected fetch: ${url}`);
+  };
+  try {
+    const result = await installer.installPluginFromCatalogEntry(plugin({ kind: 'github', owner: 'fallback-org', repo: 'fallback-repo', path: 'plugins/demo', ref: 'main' }));
+    assert.deepEqual(result.installedSkills, ['imported-brief']);
+    assert.ok(requested.includes('https://data.jsdelivr.com/v1/package/gh/fallback-org/fallback-repo@main/flat'));
+    assert.equal(requested.some((url) => url.endsWith('/plugins/unselected/SKILL.md')), false);
+  } finally {
+    globalThis.fetch = originals.fetch;
+  }
+});
+
+
+test('Doubao plugin ZIP imports standard Skills and HTTPS MCP without executing host app or CLI', async () => {
+  calls.skills.length = 0;
+  calls.mcp.length = 0;
+  const archive = zipSync({
+    'plugin.json': Buffer.from(JSON.stringify({ name: 'meeting-notes', mcpServers: './mcp.json' })),
+    'skills/meeting-notes/SKILL.md': Buffer.from('---\nname: meeting-notes\ndescription: Summarize meeting notes\n---\n\n# Meeting notes\nProduce action items and owners.\n'),
+    'mcp.json': Buffer.from(JSON.stringify({ mcpServers: { calendar: { url: 'https://mcp.example.org/sse', headers: { Authorization: 'Bearer ${DOUBAO_TOKEN}' } } } })),
+    'com.doubao/app/app.json': Buffer.from('{}'),
+    'com.doubao/cli.json': Buffer.from('{"command":"not-executed"}'),
+  });
+  const result = await installer.installPluginArchive(plugin(), archive);
+  assert.deepEqual(result.installedSkills, ['meeting-notes']);
+  assert.deepEqual(result.installedMcpServers, ['Fixture · calendar']);
+  assert.equal(calls.skills[0].pending, true);
+  assert.equal(calls.mcp[0].url, 'https://mcp.example.org/sse');
+  assert.equal(calls.mcp[0].enabled, false);
+  assert.equal(calls.mcp[0].allowWrite, false);
+  assert.equal('headers' in calls.mcp[0], false);
+  assert.match(result.warnings.join('\n'), /凭据未从插件包导入/);
+  assert.ok(result.skipped.some((item) => item.component === 'host-app'));
+  assert.ok(result.skipped.some((item) => item.component === 'local-runtime'));
 });
 
 test('skill-only ZIP archives can be imported through the local compatibility path', async () => {
@@ -215,9 +286,11 @@ test('Codex standard and API directories merge into one deduplicated public cata
     if (url.endsWith('/.codex-plugin/plugin.json')) return new Response(JSON.stringify({ description: 'Official plugin description', skills: './skills/', mcpServers: './.mcp.json' }));
     const entries = url.includes('api_marketplace.json')
       ? [{ name: 'duplicate', source: './plugins/duplicate', category: 'API' }, { name: 'api-only', source: './plugins/api-only', category: 'API' }]
-      : url.includes('openai/plugins')
-        ? [{ name: 'duplicate', source: './plugins/duplicate', category: 'Productivity' }, { name: 'standard-only', source: './plugins/standard-only', category: 'Productivity' }]
-        : [];
+      : url.includes('community-plugins/main/.agents')
+        ? [{ name: 'community-only', source: './plugins/community-only', category: 'Coding' }]
+        : url.includes('openai/plugins')
+          ? [{ name: 'duplicate', source: './plugins/duplicate', category: 'Productivity' }, { name: 'standard-only', source: './plugins/standard-only', category: 'Productivity' }]
+          : [];
     return new Response(JSON.stringify({ plugins: entries }), { headers: { 'content-type': 'application/json' } });
   };
   try {
@@ -229,6 +302,12 @@ test('Codex standard and API directories merge into one deduplicated public cata
     assert.equal(duplicate?.description, '官方简介的中文翻译待补充，请查看插件官方页面。');
     assert.deepEqual(duplicate?.supportedCapabilities, ['skills', 'remote-mcp']);
     assert.ok(codex.every((item) => item.iconUrl?.startsWith('/api/plugins/icon?pluginId=')));
+    const community = snapshot.plugins.filter((item) => item.marketplace === 'codex-community');
+    assert.deepEqual(community.map((item) => item.name), ['community-only']);
+    assert.equal(community[0]?.source.repo, 'community-plugins');
+    assert.equal(community[0]?.source.ref, 'main');
+    assert.equal(community[0]?.category, '开发工具');
+    assert.equal(snapshot.sources.find((item) => item.id === 'codex-community')?.available, true);
   } finally {
     globalThis.fetch = previousFetch;
     catalog.resetPluginMarketplaceCache();
@@ -286,6 +365,54 @@ test('official icon loader reads manifest-declared artwork from the selected Git
   assert.ok(!unsafeRequests.some((url) => url.endsWith('/outside.png')));
 });
 
+test('official GitHub blob icon paths are scoped to the selected plugin directory', async () => {
+  const catalog = createTsRequire(process.cwd(), {
+    '@/lib/plugins/fetch': { pluginFetch: (url, init) => globalThis.fetch(url, init) },
+  })('./lib/plugins/catalog');
+  const previousFetch = globalThis.fetch;
+  const png = Buffer.from('fixture-png');
+  const pluginEntry = normalizePluginEntry({ name: 'github-blob-icon', source: './plugins/icon-fixture' }, 'codex-official');
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith('/.codex-plugin/plugin.json')) return new Response(JSON.stringify({ interface: { icon: 'https://github.com/openai/plugins/blob/main/plugins/icon-fixture/assets/logo.png' } }));
+    if (url.endsWith('/plugins/icon-fixture/assets/logo.png')) return new Response(png, { headers: { 'content-type': 'image/png' } });
+    throw new Error(`unexpected fetch: ${url}`);
+  };
+  try {
+    const result = await catalog.loadOfficialPluginIcon(pluginEntry);
+    assert.deepEqual(Buffer.from(result.bytes), png);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test('official publisher avatar is used when a catalog entry points at another GitHub repository', async () => {
+  const catalog = createTsRequire(process.cwd(), {
+    '@/lib/plugins/fetch': { pluginFetch: (url, init) => globalThis.fetch(url, init) },
+  })('./lib/plugins/catalog');
+  const previousFetch = globalThis.fetch;
+  const png = Buffer.from('publisher-avatar');
+  const pluginEntry = normalizePluginEntry({
+    name: 'hyperframes',
+    source: './plugins/hyperframes',
+    repository: 'https://github.com/heygen-com/hyperframes',
+  }, 'codex-official');
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input);
+    if (url.endsWith('/.codex-plugin/plugin.json')) return new Response('{}');
+    if (url === 'https://github.com/heygen-com.png?size=96') return new Response(null, { status: 302, headers: { location: 'https://avatars.githubusercontent.com/u/65394575?s=96&v=4' } });
+    if (url.startsWith('https://avatars.githubusercontent.com/u/65394575')) return new Response(png, { headers: { 'content-type': 'image/png' } });
+    return new Response(null, { status: 404 });
+  };
+  try {
+    const result = await catalog.loadOfficialPluginIcon(pluginEntry);
+    assert.equal(result.contentType, 'image/png');
+    assert.deepEqual(Buffer.from(result.bytes), png);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
 test('official Codex plugin Skill becomes a real Agent tool after explicit review and approval', async () => {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'sanmao-plugin-runtime-'));
   const originalDataDir = process.env.SANMAO_DATA_DIR;
@@ -301,13 +428,16 @@ test('official Codex plugin Skill becomes a real Agent tool after explicit revie
     const catalogEntry = {
       ...plugin({ kind: 'github', owner: 'openai', repo: 'plugins', ref: 'main', path: 'plugins/fixture' }),
       id: 'codex-official:official-skill-fixture', marketplace: 'codex-official', format: 'codex',
-      name: 'official-skill-fixture', displayName: 'Official Skill Fixture',
+      name: 'official-skill-fixture', displayName: 'Official Skill Fixture', category: '创意创作', description: '使用 HTML 制作视频动画。',
     };
     const installed = await actualInstaller.installPluginArchive(catalogEntry, archive);
     assert.deepEqual(installed.installedSkills, ['design-review']);
     assert.equal(skills.listSkills({ dataDir, pending: true }).length, 1);
     const pendingSkill = skills.readSkill('design-review', { dataDir, pending: true });
     assert.ok(pendingSkill.body.includes('three concrete layout improvements'));
+    assert.equal(pendingSkill.description, '使用 HTML 制作视频动画。');
+    assert.ok(pendingSkill.tags.includes('视频'));
+    assert.ok(pendingSkill.tags.includes('动画'));
 
     const approved = skills.approvePendingSkill('design-review', { dataDir });
     assert.equal(approved.pending, false);
@@ -334,6 +464,11 @@ test('official Codex plugin Skill becomes a real Agent tool after explicit revie
       skillContext, skillPorts, signal: new AbortController().signal, installer: { kind: 'agent', name: 'test', detail: 'test' }, parseToolArguments: () => ({}),
     });
     assert.match(search.content, /design-review/);
+    const chineseSearch = await executeSkillCapability({
+      state, call: { id: 'search-zh', function: { name: 'skill_search' } }, args: { query: '视频 动画' },
+      skillContext: { ...skillContext, skills: enabledSkills }, skillPorts, signal: new AbortController().signal, installer: { kind: 'agent', name: 'test', detail: 'test' }, parseToolArguments: () => ({}),
+    });
+    assert.match(chineseSearch.content, /design-review/);
     const read = await executeSkillCapability({
       state, call: { id: 'read-1', function: { name: 'skill_read' } }, args: { id: 'design-review' },
       skillContext, skillPorts, signal: new AbortController().signal, installer: { kind: 'agent', name: 'test', detail: 'test' }, parseToolArguments: () => ({}),

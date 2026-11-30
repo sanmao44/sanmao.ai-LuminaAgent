@@ -7,6 +7,7 @@ import ts from 'typescript';
 const MODULES = [
   'lib/data-paths',
   'lib/database/sqlite',
+  'lib/file-lock',
   'packages/task-runtime/runtime',
   'packages/contracts/task',
   'packages/contracts/storage',
