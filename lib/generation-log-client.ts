@@ -1,6 +1,12 @@
 import type { GenerationLog } from "@/lib/generation-log";
 
-export type GenerationLogListResult = { logs: GenerationLog[] };
+export type GenerationLogListResult = {
+  logs: GenerationLog[];
+  total?: number;
+  offset?: number;
+  limit?: number;
+  hasMore?: boolean;
+};
 export type GenerationLogResult = { log: GenerationLog | null };
 export type GenerationLogCleanupResult = { removedLogs?: number; deletedImages?: number; dryRun?: boolean };
 
@@ -11,9 +17,14 @@ async function readJson<T>(response: Response): Promise<T> {
 }
 
 export async function listGenerationLogs(limit = 200): Promise<GenerationLog[]> {
-  const response = await fetch(`/api/generation-logs?limit=${encodeURIComponent(String(limit))}`, { cache: "no-store" });
+  return (await listGenerationLogsPage(limit)).logs;
+}
+
+export async function listGenerationLogsPage(limit = 200, offset = 0): Promise<GenerationLogListResult> {
+  const offsetQuery = offset > 0 ? `&offset=${encodeURIComponent(String(offset))}` : "";
+  const response = await fetch(`/api/generation-logs?limit=${encodeURIComponent(String(limit))}${offsetQuery}`, { cache: "no-store" });
   const data = await readJson<GenerationLogListResult>(response);
-  return Array.isArray(data.logs) ? data.logs : [];
+  return { ...data, logs: Array.isArray(data.logs) ? data.logs : [] };
 }
 
 export async function getGenerationLog(taskId: string, signal?: AbortSignal): Promise<GenerationLog | null> {

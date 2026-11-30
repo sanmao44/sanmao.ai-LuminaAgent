@@ -21,6 +21,7 @@ import {
   type McpTimeouts,
 } from './protocol';
 import { callStdioTool, closeStdioServer, listStdioServerTools, stdioServerStatus } from './stdio';
+import { createPinnedPublicMcpRequest } from './public-remote';
 
 /**
  * 最小 MCP 客户端：只实现 tools/list 与 tools/call 需要的部分
@@ -196,8 +197,8 @@ async function post(
   payload: Record<string, unknown>,
   options: McpClientOptions & { timeoutMs: number; expectReply: boolean; signal?: AbortSignal; protocolVersion?: string },
 ) {
-  const fetchImpl = options.fetchImpl || fetch;
   const { signal, release } = timeoutSignal(options.signal, options.timeoutMs);
+  let disposeDispatcher: (() => Promise<void>) | undefined;
   try {
     const key = sessionKey(server);
     const headers: Record<string, string> = {
@@ -210,7 +211,15 @@ async function post(
     };
       const session = sessions.get(key);
       if (session) headers['mcp-session-id'] = session;
-      const response = await fetchImpl(server.url, { method: 'POST', headers, body: JSON.stringify(payload), signal });
+      const requestInit = { method: 'POST', headers, body: JSON.stringify(payload), signal };
+      let response: Response;
+      if (server.networkPolicy === 'public-https-only' && !options.fetchImpl) {
+        const request = await createPinnedPublicMcpRequest(server.url, requestInit);
+        response = request.response;
+        disposeDispatcher = request.dispose;
+      } else {
+        response = await (options.fetchImpl || fetch)(server.url, requestInit);
+      }
       const issued = response.headers.get('mcp-session-id');
       if (issued) sessions.set(key, issued);
     if (response.status === 401 || response.status === 403) throw new McpError(server.name, `MCP 服务拒绝访问（${response.status}），请检查请求头里的凭据`);
@@ -230,6 +239,7 @@ async function post(
     if (message === 'MCP_OVERSIZE') throw new McpError(server.name, 'MCP 返回内容过大，已中断');
     throw new McpError(server.name, `无法连接 MCP 服务：${message}`);
   } finally {
+    await disposeDispatcher?.().catch(() => undefined);
     release();
   }
 }

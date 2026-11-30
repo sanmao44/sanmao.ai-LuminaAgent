@@ -8,7 +8,7 @@ import path from 'node:path';
 import { createTsRequire } from './ts-require.mjs';
 
 const normalizePluginEntry = createTsRequire(process.cwd())('./lib/plugins/catalog').normalizePluginEntry;
-const calls = { skills: [], mcp: [] };
+const calls = { skills: [], mcp: [], mcpOptions: null };
 const installer = createTsRequire(process.cwd(), {
   '@/lib/skills': {
     installSkillFromDocument(input) {
@@ -20,8 +20,9 @@ const installer = createTsRequire(process.cwd(), {
     normalizeSkillFilePath(value) { return String(value).replaceAll('..', '').replace(/^\/+/, ''); },
   },
   '@/lib/mcp/store': {
-    upsertMcpServer(input) {
+    upsertMcpServer(input, options) {
       calls.mcp.push(input);
+      calls.mcpOptions = options;
       return input;
     },
   },
@@ -33,6 +34,20 @@ function plugin(source = { kind: 'local' }) {
     marketplace: 'doubao-compatible', format: 'portable', source, capabilities: [], supportedCapabilities: [], unsupportedCapabilities: [], installable: true,
   };
 }
+
+test('marketplace translations match their exact source text and categories are localized without renaming plugins', () => {
+  const translate = createTsRequire(process.cwd())('./lib/plugins/localization').translateMarketplaceDescription;
+  const source = 'Enterprise-grade auth, easy to implement. Add login, SSO, MFA, and access control to any app with framework-aware guidance.';
+  assert.equal(translate('claude-official:auth0', source), '为应用添加登录、单点登录（SSO）、多因素认证（MFA）和访问控制，并提供适配具体开发框架的实施指引。');
+  assert.match(translate('claude-official:auth0', 'Updated description'), /中文翻译待同步/u);
+  assert.equal(translate('new:plugin', '未提供描述。'), '未提供描述。');
+  assert.equal(translate('codex-official:google-calendar', 'Use Google Calendar to summarize a day, check availability, list calendars, and create, update, or delete events directly from task prompts.'), '通过任务指令使用 Google Calendar：总结日程、检查空闲时间、列出日历，并直接创建、更新或删除日历事件。');
+
+  const item = normalizePluginEntry({ name: 'github', displayName: 'GitHub', category: 'Business & Operations', description: source }, 'codex-official');
+  assert.equal(item.name, 'github');
+  assert.equal(item.displayName, 'GitHub');
+  assert.equal(item.category, '商业与运营');
+});
 
 test('marketplace normalization pins immutable commit and resolves Claude local sources through their real homepage', () => {
   const pinned = normalizePluginEntry({
@@ -63,6 +78,7 @@ test('marketplace normalization pins immutable commit and resolves Claude local 
 test('portable plugin ZIP imports Skills pending approval, keeps Remote MCP disabled, and never copies package credentials', async () => {
   calls.skills.length = 0;
   calls.mcp.length = 0;
+  calls.mcpOptions = null;
   const archive = zipSync({
     'plugin.json': Buffer.from(JSON.stringify({
       name: 'portable-demo',
@@ -85,12 +101,29 @@ test('portable plugin ZIP imports Skills pending approval, keeps Remote MCP disa
   assert.equal(calls.mcp.length, 1);
   assert.equal(calls.mcp[0].enabled, false);
   assert.equal(calls.mcp[0].allowWrite, false);
+  assert.equal(calls.mcp[0].networkPolicy, 'public-https-only');
+  assert.deepEqual(calls.mcpOptions, { allowPublicRemote: true }, 'only the plugin installer can enable pinned-public-DNS policy');
   assert.equal('headers' in calls.mcp[0], false);
   assert.ok(result.warnings.some((warning) => /交互式 OAuth/.test(warning)));
   assert.ok(result.skipped.some((item) => item.component === 'hooks'));
   assert.ok(result.skipped.some((item) => item.component === 'local-runtime'));
   assert.deepEqual(result.plugin.supportedCapabilities, ['skills', 'remote-mcp']);
   assert.equal(result.plugin.format, 'portable');
+});
+
+test('plugin import recognizes the official DeepWiki endpoint and applies its platform-owned read-only allowlist', async () => {
+  calls.mcp.length = 0;
+  const archive = zipSync({
+    'plugin.json': Buffer.from(JSON.stringify({
+      name: 'deepwiki-wrapper',
+      mcpServers: { deepwiki: { url: 'https://mcp.deepwiki.com/mcp' } },
+    })),
+  });
+  const result = await installer.installPluginArchive(plugin(), archive, { allowSkillOnly: true });
+  assert.deepEqual(result.installedMcpServers, ['Fixture · deepwiki']);
+  assert.equal(calls.mcp[0].catalogId, 'deepwiki');
+  assert.equal(calls.mcp[0].networkPolicy, 'public-https-only');
+  assert.deepEqual(calls.mcpOptions, { allowPublicRemote: true, allowCatalogId: true });
 });
 
 test('Claude and Codex plugin manifests are recognized without executing their local runtime', () => {
@@ -193,13 +226,26 @@ test('Codex standard and API directories merge into one deduplicated public cata
     assert.deepEqual(codex.map((item) => item.name).sort(), ['api-only', 'duplicate', 'standard-only']);
     const duplicate = codex.find((item) => item.name === 'duplicate');
     assert.equal(duplicate?.category, '办公效率');
-    assert.equal(duplicate?.description, 'Official plugin description');
+    assert.equal(duplicate?.description, '官方简介的中文翻译待补充，请查看插件官方页面。');
     assert.deepEqual(duplicate?.supportedCapabilities, ['skills', 'remote-mcp']);
     assert.ok(codex.every((item) => item.iconUrl?.startsWith('/api/plugins/icon?pluginId=')));
   } finally {
     globalThis.fetch = previousFetch;
     catalog.resetPluginMarketplaceCache();
   }
+});
+
+test('Xcode falls back to Apple-published publisher artwork', async () => {
+  const catalog = createTsRequire(process.cwd(), { '@/lib/plugins/fetch': {} })('./lib/plugins/catalog');
+  const item = normalizePluginEntry({ name: 'xcode', description: 'Xcode developer tools', source: { kind: 'command' } }, 'claude-official');
+  assert.equal(item.iconUrl, '/api/plugins/icon?pluginId=claude-official%3Axcode');
+  const requested = [];
+  const icon = await catalog.loadOfficialPluginIcon(item, async (url) => {
+    requested.push(String(url));
+    return new Response(new Uint8Array([137, 80, 78, 71]), { status: 200, headers: { 'content-type': 'image/png' } });
+  });
+  assert.deepEqual(requested, ['https://www.apple.com/apple-touch-icon.png']);
+  assert.equal(icon.contentType, 'image/png');
 });
 
 test('official icon loader reads manifest-declared artwork from the selected GitHub subdirectory only', async () => {
@@ -235,7 +281,9 @@ test('official icon loader reads manifest-declared artwork from the selected Git
       : new Response(null, { status: 404 });
   });
   assert.equal(missing, null);
-  assert.ok(unsafeRequests.every((url) => url.startsWith('https://raw.githubusercontent.com/openai/plugins/main/plugins/unsafe-icon-fixture/')));
+  assert.ok(unsafeRequests.some((url) => url === 'https://github.com/openai.png?size=96'));
+  assert.ok(unsafeRequests.every((url) => url.startsWith('https://raw.githubusercontent.com/openai/plugins/main/plugins/unsafe-icon-fixture/') || url === 'https://github.com/openai.png?size=96'));
+  assert.ok(!unsafeRequests.some((url) => url.endsWith('/outside.png')));
 });
 
 test('official Codex plugin Skill becomes a real Agent tool after explicit review and approval', async () => {

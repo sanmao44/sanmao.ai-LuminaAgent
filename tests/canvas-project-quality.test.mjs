@@ -24,6 +24,7 @@ test('quality check reports actionable project risks', () => {
   const result = deriveCanvasProjectQuality(input({
     nodes: [
       node('video', 'media', { kind: 'video', url: '/cut.mp4', status: 'completed' }),
+      node('failed-video', 'media', { kind: 'video', jobId: 'failed', status: 'failed', statusLabel: '超时', generation: { taskId: 'failed' } }),
       node('generator', 'generator', { kind: 'image', prompt: '', status: 'idle' }),
     ],
     taskLogs: [{ id: 'failed', status: 'error', mode: 'video', projectId: 'project-current', error: '超时' }],

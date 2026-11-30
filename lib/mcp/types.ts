@@ -9,11 +9,14 @@
  */
 
 export type McpServerTransport = 'http' | 'stdio';
+export type McpNetworkPolicy = 'public-https-only';
 
 export type McpServerConfig = {
   id: string;
   name: string;
   url: string;
+  /** Marketplace imports only: resolve DNS and pin public IPs for every request. */
+  networkPolicy?: McpNetworkPolicy;
   /** 默认 http；stdio 只由 curated 目录构造。 */
   transport?: McpServerTransport;
   enabled: boolean;

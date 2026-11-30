@@ -13,11 +13,11 @@ export default function PluginIcon({ size = 16 }: PluginIconProps) {
 }
 
 export const PLUGIN_COMPONENT_LABELS: Record<PluginComponentKind, string> = {
-  skills: 'Skills',
-  'remote-mcp': 'Remote MCP',
+  skills: '技能',
+  'remote-mcp': '远程工具',
   'host-app': '宿主连接器',
   'local-runtime': '本机运行时',
-  hooks: 'Hooks',
-  agents: 'Agents',
-  commands: 'Commands',
+  hooks: '钩子',
+  agents: '智能体',
+  commands: '命令',
 };

@@ -1,5 +1,5 @@
 import type { CreativeProjectBrief, CreativeProjectDeliverable } from "@/packages/contracts/creative";
-import { canvasTaskBelongsToProject } from "@/lib/canvas/activity-log";
+import { canvasTaskBelongsToProject, canvasTaskIsCurrentFailure } from "@/lib/canvas/activity-log";
 import type { CanvasDocument, CanvasNode } from "@/lib/canvas/types";
 import type { GenerationLog } from "@/lib/generation-log";
 import type { CanvasProjectProgressAction } from "./project-progress";
@@ -80,7 +80,7 @@ export function deriveCanvasProjectQuality(input: {
     });
   }
 
-  const failedTask = tasks.slice().reverse().find((task) => task.status === "error");
+  const failedTask = tasks.slice().reverse().find((task) => canvasTaskIsCurrentFailure(task, nodes));
   if (failedTask) {
     checks.push({
       id: "failed-task",

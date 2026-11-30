@@ -183,7 +183,7 @@ test('task scope excludes other projects and LLM errors do not hijack recommenda
     ],
   }));
   assert.equal(progress.counts.tasks, 1);
-  assert.equal(progress.counts.failed, 1);
+  assert.equal(progress.counts.failed, 0);
   assert.equal(progress.nextAction.kind, 'edit-brief');
 });
 

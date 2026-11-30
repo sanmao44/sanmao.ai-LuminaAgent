@@ -1,4 +1,4 @@
-import { cleanupGenerationLogs, findGenerationLog, listGenerationLogs } from '@/lib/generation-log';
+import { cleanupGenerationLogs, findGenerationLog, listGenerationLogsPage } from '@/lib/generation-log';
 import { isTrustedAppRequest } from '@/lib/auth';
 
 export const runtime = 'nodejs';
@@ -9,7 +9,8 @@ export async function GET(request: Request) {
   const taskId = String(search.get('taskId') || '').trim();
   if (taskId) return Response.json({ log: await findGenerationLog(taskId) || null }, { headers: { 'Cache-Control': 'no-store' } });
   const limit = Math.min(500, Math.max(1, Number(search.get('limit') || 200)));
-  return Response.json({ logs: await listGenerationLogs(limit) }, { headers: { 'Cache-Control': 'no-store' } });
+  const offset = Math.max(0, Number(search.get('offset') || 0));
+  return Response.json(await listGenerationLogsPage(limit, offset), { headers: { 'Cache-Control': 'no-store' } });
 }
 
 export async function POST(request: Request) {

@@ -2,7 +2,7 @@ import { unbypassableApprovalReason } from '@/lib/agent/approval';
 import { isAdminRequest } from '@/lib/auth';
 import { probeMcpServer } from '@/lib/mcp/client';
 import { MCP_MAX_TOOLS_PER_SERVER, listMcpServers, normalizeMcpServerId } from '@/lib/mcp/store';
-import { isMcpToolSchemaTooLarge } from '@/lib/mcp/tools';
+import { isMcpToolSchemaTooLarge, mcpToolDefinitions } from '@/lib/mcp/tools';
 
 export const runtime = 'nodejs';
 
@@ -23,6 +23,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   try {
     const result = await probeMcpServer(server, { signal: AbortSignal.timeout(20_000), retry: true });
     const enabledTools = new Set(server.enabledTools || []);
+    const runtimeTools = new Map(mcpToolDefinitions(server, result.tools).map((tool) => [tool.mcp?.toolName, tool.mcp]));
     return Response.json({
       ok: true,
       toolCount: result.tools.length,
@@ -33,7 +34,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         name: tool.name,
         title: String(tool.title || ''),
         description: String(tool.description || '').slice(0, 240),
-        readOnly: tool.annotations?.readOnlyHint === true,
+        readOnly: runtimeTools.get(tool.name)?.readOnly === true,
+        inputSchema: tool.inputSchema && typeof tool.inputSchema === 'object' && !Array.isArray(tool.inputSchema) ? tool.inputSchema : { type: 'object', properties: {} },
         // 参数结构超限的工具不会下发给模型，这里如实标出来，别让用户以为勾了就生效。
         oversized: isMcpToolSchemaTooLarge(tool),
         // 免不掉确认的工具（附理由）：面板据此不给「以后直接允许」，免得勾了一个其实不生效的状态。

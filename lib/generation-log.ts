@@ -182,7 +182,15 @@ function staleGenerationLogPatch(log: GenerationLog, now: number) {
   };
 }
 
-export async function listGenerationLogs(limit = 200): Promise<GenerationLog[]> {
+export type GenerationLogPage = {
+  logs: GenerationLog[];
+  total: number;
+  offset: number;
+  limit: number;
+  hasMore: boolean;
+};
+
+async function normalizedGenerationLogs(): Promise<GenerationLog[]> {
   const logs = (await readAllGenerationLogs()).map(normalizeCompletedMediaLog);
   const now = Date.now();
   const staleLogs = logs.filter((log) => log.status === 'pending' && now - new Date(log.createdAt).getTime() > STALE_PENDING_MS);
@@ -192,9 +200,27 @@ export async function listGenerationLogs(limit = 200): Promise<GenerationLog[]> 
     return logs.map((log): GenerationLog => staleIds.has(log.id) ? {
       ...log,
       ...staleGenerationLogPatch(log, now),
-    } : log).reverse().slice(0, limit);
+    } : log).reverse();
   }
-  return logs.reverse().slice(0, limit);
+  return logs.reverse();
+}
+
+export async function listGenerationLogsPage(limit = 200, offset = 0): Promise<GenerationLogPage> {
+  const pageLimit = Math.max(1, Math.floor(Number(limit) || 200));
+  const pageOffset = Math.max(0, Math.floor(Number(offset) || 0));
+  const logs = await normalizedGenerationLogs();
+  const page = logs.slice(pageOffset, pageOffset + pageLimit);
+  return {
+    logs: page,
+    total: logs.length,
+    offset: pageOffset,
+    limit: pageLimit,
+    hasMore: pageOffset + page.length < logs.length,
+  };
+}
+
+export async function listGenerationLogs(limit = 200, offset = 0): Promise<GenerationLog[]> {
+  return (await listGenerationLogsPage(limit, offset)).logs;
 }
 
 function normalizeCompletedMediaLog(log: GenerationLog): GenerationLog {
@@ -209,7 +235,7 @@ function normalizeCompletedMediaLog(log: GenerationLog): GenerationLog {
 export async function findGenerationLog(taskId: string): Promise<GenerationLog | undefined> {
   const normalized = String(taskId || '').trim();
   if (!normalized) return undefined;
-  const logs = await listGenerationLogs(5000);
+  const logs = await normalizedGenerationLogs();
   const matches = logs.filter((log) => log.id === normalized || log.taskId === normalized || log.providerTaskId === normalized);
   // An Agent run writes one LLM log and one media log with the same taskId.
   // If the stream is interrupted after the provider accepted the image, the

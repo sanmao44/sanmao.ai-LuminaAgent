@@ -29,7 +29,7 @@ async function fakeInstall(dataDir, id = 'playwright') {
 
 test('目录里只有写死的条目，版本固定不用 latest', () => {
   const ids = mcp.MCP_CATALOG_ENTRIES.map((entry) => entry.id);
-  assert.deepEqual(ids, ['windows-mcp', 'playwright', 'filesystem', 'github', 'context7']);
+  assert.deepEqual(ids, ['windows-mcp', 'playwright', 'filesystem', 'github', 'context7', 'deepwiki']);
   for (const entry of mcp.MCP_CATALOG_ENTRIES) {
     assert.ok(entry.name.length > 0, '面板要有中文名');
     assert.ok(entry.publisher.length > 0, '要写清楚是谁维护的');
@@ -55,6 +55,8 @@ test('目录里只有写死的条目，版本固定不用 latest', () => {
   assert.equal(github.setup.requiresAuth, true);
   assert.equal(github.defaultReadOnly, true, 'GitHub 第一版默认只读');
   assert.ok(mcp.findCatalogEntry('context7').auth.optional, 'Context7 允许匿名连接');
+  assert.deepEqual(mcp.findCatalogEntry('deepwiki').readOnlyTools, ['ask_wiki_question', 'read_wiki_contents', 'read_wiki_structure']);
+  assert.equal(mcp.findCatalogEntry('deepwiki').url, 'https://mcp.deepwiki.com/mcp');
 });
 
 test('Windows 桌面目录项固定 FlaUI 版本、平台资产和安全白名单', async () => {

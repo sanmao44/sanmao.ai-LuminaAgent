@@ -62,6 +62,7 @@ const MODULES = [
   'lib/artifacts/sanitize',
   'lib/artifacts/storage',
   'lib/mcp/client',
+  'lib/mcp/public-remote',
   'lib/mcp/stdio',
   'lib/mcp/catalog-runtime',
   'lib/mcp/tools',

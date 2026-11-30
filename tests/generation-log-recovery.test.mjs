@@ -8,7 +8,7 @@ import { createTsRequire } from "./ts-require.mjs";
 const previousDataDir = process.env.SANMAO_DATA_DIR;
 const dataDir = await mkdtemp(path.join(os.tmpdir(), "sanmao-generation-log-recovery-"));
 process.env.SANMAO_DATA_DIR = dataDir;
-const { findGenerationLog, listGenerationLogs } = createTsRequire(process.cwd())("./lib/generation-log");
+const { findGenerationLog, listGenerationLogs, listGenerationLogsPage } = createTsRequire(process.cwd())("./lib/generation-log");
 
 test.after(async () => {
   if (previousDataDir === undefined) delete process.env.SANMAO_DATA_DIR;
@@ -38,4 +38,27 @@ test("stale image logs preserve an unconfirmed provider state instead of implyin
 
   const recovered = await findGenerationLog("edit-client-task");
   assert.equal(recovered.errorCode, "provider_result_unconfirmed");
+});
+
+test("generation log pages expose the complete ordered history beyond one page", async () => {
+  const pageLogs = Array.from({ length: 5 }, (_, index) => ({
+    id: `page-${index}`,
+    createdAt: new Date(Date.now() + index).toISOString(),
+    status: "success",
+    mode: "video",
+    prompt: `page-${index}`,
+  }));
+  await appendFile(path.join(dataDir, "generation-logs.jsonl"), `${pageLogs.map((log) => JSON.stringify(log)).join("\n")}\n`, "utf8");
+
+  const first = await listGenerationLogsPage(2, 0);
+  const second = await listGenerationLogsPage(2, 2);
+  assert.equal(first.total, 8);
+  assert.equal(first.offset, 0);
+  assert.equal(first.limit, 2);
+  assert.equal(first.hasMore, true);
+  assert.deepEqual(first.logs.map((log) => log.id), ["page-4", "page-3"]);
+  assert.equal(second.offset, 2);
+  assert.equal(second.hasMore, true);
+  assert.deepEqual(second.logs.map((log) => log.id), ["page-2", "page-1"]);
+  assert.deepEqual((await listGenerationLogs(2, 4)).map((log) => log.id), ["page-0", "stale-audio-log"]);
 });

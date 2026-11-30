@@ -988,6 +988,24 @@ test('canvas video generation sends explicit reference mode inputs', async () =>
   }
 });
 
+test('canvas video generation preserves an already-created failed task from a 502 response', async () => {
+  const mocks = withImageCanvas();
+  try {
+    const task = { id: 'video-failed-1', status: 'failed', error: '服务商拒绝请求', errorCode: 'VIDEO_PROVIDER_FAILED' };
+    const result = await withFetch(async () => jsonResponse({ ok: false, error: task.error, task }, 502), () => api.generateCanvasVideo({
+      prompt: '失败视频',
+      projectId: 'creative-project-1',
+      canvasId: 'canvas-1',
+      nodeId: 'video-node-1',
+      model: 'video-model',
+    }));
+
+    assert.deepEqual(result, task);
+  } finally {
+    mocks.restore();
+  }
+});
+
 test('canvas video generation does not leak reference video into image-only modes', async () => {
   const mocks = withImageCanvas();
   try {

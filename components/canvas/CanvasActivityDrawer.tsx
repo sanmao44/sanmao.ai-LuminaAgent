@@ -3,8 +3,8 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { GenerationLog } from "@/lib/generation-log";
 import { activityTaskFromGenerationLog } from "@/lib/task-activity/adapters";
-import { deriveCanvasActivityEmptyState, resolveCanvasActivityNavigation, canvasFailureTaskLogs, canvasTaskBelongsToProject, filterCanvasGenerationLogs, generationLogDisplayStatus, generationLogDuration, generationLogKind, generationLogKindLabel, generationLogNeedsAttention, generationLogOutputUrls, generationLogStatusLabel, generationLogWebSearchRequestLabel } from "@/lib/canvas/activity-log";
-import { canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds } from "@/lib/canvas/task-recovery";
+import { deriveCanvasActivityEmptyState, resolveCanvasActivityNavigation, projectCanvasTaskLogs, filterCanvasTaskLogsByScope, filterCanvasGenerationLogs, canvasTaskIsCurrentFailure, generationLogDisplayStatus, generationLogDuration, generationLogKind, generationLogKindLabel, generationLogNeedsAttention, generationLogOutputUrls, generationLogStatusLabel, generationLogWebSearchRequestLabel } from "@/lib/canvas/activity-log";
+import { canvasNodeActiveTaskIds, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds } from "@/lib/canvas/task-recovery";
 import { canPreserveCanvasAudioDraft, canRestoreCanvasTaskContext, restorableCanvasTaskLogs } from "@/lib/canvas/task-context-recovery";
 import { deriveCanvasTaskNextAction } from "@/lib/canvas/task-next-action";
 import { deriveCanvasTaskPrimaryAction, shouldOfferCanvasTaskRecordCheck } from "@/lib/canvas/task-log-actions";
@@ -25,8 +25,9 @@ import type { CreativeProjectBrief } from "@/packages/contracts/creative";
 
 type TaskMediaFilter = "all" | "image" | "video" | "audio" | "llm";
 
-const taskScopeOptions: SelectMenuOption<"project" | "all">[] = [
-  { value: "project", label: "本项目" },
+const taskScopeOptions: SelectMenuOption<"canvas" | "project" | "all">[] = [
+  { value: "canvas", label: "当前画布" },
+  { value: "project", label: "本项目历史" },
   { value: "all", label: "全部项目" },
 ];
 
@@ -118,7 +119,7 @@ export default function CanvasActivityDrawer({
   const [status, setStatus] = useState<"all" | GenerationLog["status"] | "recoverable" | "attention">("all");
   const [media, setMedia] = useState<TaskMediaFilter>("all");
   const [query, setQuery] = useState("");
-  const [projectOnly, setProjectOnly] = useState(true);
+  const [taskScope, setTaskScope] = useState<"canvas" | "project" | "all">("canvas");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [cancellingTaskId, setCancellingTaskId] = useState<string | null>(null);
@@ -145,7 +146,7 @@ export default function CanvasActivityDrawer({
     if (openMedia) onRememberScrollPosition(scrollBodyRef.current?.scrollTop || 0);
   };
   const taskRecords = useMemo(
-    () => [...taskLogs, ...canvasFailureTaskLogs(taskLogs, canvasDocument.nodes, { projectId: creativeProjectId, canvasId })],
+    () => projectCanvasTaskLogs(taskLogs, canvasDocument.nodes, { projectId: creativeProjectId, canvasId }),
     [canvasDocument.nodes, canvasId, creativeProjectId, taskLogs],
   );
   const attachedTaskIds = useMemo(
@@ -153,17 +154,24 @@ export default function CanvasActivityDrawer({
     [canvasDocument.nodes],
   );
   const activeTaskIds = useMemo(() => new Set([
-    ...canvasDocument.nodes.filter(canvasNodeIsActivelyTrackingTask).flatMap(canvasNodeTaskIds),
+    ...canvasDocument.nodes.filter(canvasNodeIsActivelyTrackingTask).flatMap(canvasNodeActiveTaskIds),
     ...cancellableCanvasTaskIds,
   ]), [cancellableCanvasTaskIds, canvasDocument.nodes]);
-  const scopedTasks = useMemo(() => projectOnly
-    ? taskRecords.filter((log) => canvasTaskBelongsToProject(log, {
-      projectId: creativeProjectId,
-      canvasId,
-      nodeIds: canvasNodeIds,
-      taskIds: canvasTaskIds,
-    }))
-    : taskRecords, [canvasId, canvasNodeIds, canvasTaskIds, creativeProjectId, projectOnly, taskRecords]);
+  const taskScopeContext = useMemo(() => ({
+    projectId: creativeProjectId,
+    canvasId,
+    nodeIds: canvasNodeIds,
+    taskIds: canvasTaskIds,
+  }), [canvasId, canvasNodeIds, canvasTaskIds, creativeProjectId]);
+  const currentCanvasTasks = useMemo(() => filterCanvasTaskLogsByScope(taskRecords, "canvas", taskScopeContext), [taskRecords, taskScopeContext]);
+  const projectTasks = useMemo(() => filterCanvasTaskLogsByScope(taskRecords, "project", taskScopeContext), [taskRecords, taskScopeContext]);
+  const currentFailureLogIds = useMemo(
+    () => new Set(currentCanvasTasks.filter((log) => canvasTaskIsCurrentFailure(log, canvasDocument.nodes)).map((log) => log.id)),
+    [canvasDocument.nodes, currentCanvasTasks],
+  );
+  const scopedTasks = useMemo(() => taskScope === "canvas"
+    ? currentCanvasTasks
+    : taskScope === "project" ? projectTasks : taskRecords, [currentCanvasTasks, projectTasks, taskRecords, taskScope]);
   const restorableTaskIds = useMemo(
     () => new Set(restorableCanvasTaskLogs(scopedTasks).map((log) => log.id)),
     [scopedTasks],
@@ -173,17 +181,28 @@ export default function CanvasActivityDrawer({
     [media, query, scopedTasks],
   );
   const filteredTasks = useMemo(
-    () => filterCanvasGenerationLogs(scopedTasks, { media, query, status, activeTaskIds, recoverableTaskIds: restorableTaskIds }),
-    [activeTaskIds, media, query, restorableTaskIds, scopedTasks, status],
+    () => filterCanvasGenerationLogs(scopedTasks, {
+      media,
+      query,
+      status,
+      activeTaskIds,
+      recoverableTaskIds: restorableTaskIds,
+      ...(taskScope === "canvas" ? { currentFailureLogIds } : {}),
+    }),
+    [activeTaskIds, currentFailureLogIds, media, query, restorableTaskIds, scopedTasks, status, taskScope],
+  );
+  const retryableTasks = useMemo(
+    () => taskScope === "canvas" ? filteredTasks.filter((log) => currentFailureLogIds.has(log.id)) : filteredTasks,
+    [currentFailureLogIds, filteredTasks, taskScope],
   );
   const selected = scopedTasks.find((log) => log.id === selectedId);
   const batchRetryCandidates = useMemo(
-    () => retryableCanvasVideoLogs(filteredTasks, batchRetriedTaskIds),
-    [batchRetriedTaskIds, filteredTasks],
+    () => retryableCanvasVideoLogs(retryableTasks, batchRetriedTaskIds),
+    [batchRetriedTaskIds, retryableTasks],
   );
   const batchUpscaleRetryCandidates = useMemo(
-    () => retryableCanvasUpscaleLogs(filteredTasks, batchRetriedTaskIds),
-    [batchRetriedTaskIds, filteredTasks],
+    () => retryableCanvasUpscaleLogs(retryableTasks, batchRetriedTaskIds),
+    [batchRetriedTaskIds, retryableTasks],
   );
   const nextAction = useMemo(() => deriveCanvasTaskNextAction(scopedTasks, {
     activeTaskIds,
@@ -198,12 +217,13 @@ export default function CanvasActivityDrawer({
         && activeTaskIds.has(String(log.taskId || log.id).trim())).length,
       attention: matchingTasks.filter((log) => generationLogNeedsAttention(log)).length,
       success: matchingTasks.filter((log) => generationLogDisplayStatus(log) === "success").length,
-      error: matchingTasks.filter((log) => generationLogDisplayStatus(log) === "error").length,
+      error: matchingTasks.filter((log) => generationLogDisplayStatus(log) === "error"
+        && (taskScope !== "canvas" || currentFailureLogIds.has(log.id))).length,
     }),
-    [activeTaskIds, matchingTasks, scopedTasks],
+    [activeTaskIds, currentFailureLogIds, matchingTasks, scopedTasks, taskScope],
   );
-  const activityEmptyState = deriveCanvasActivityEmptyState(scopedTasks.length, taskRecords.length);
-  const activeFilterCount = Number(!projectOnly) + Number(media !== "all") + Number(status !== "all") + Number(Boolean(query.trim()));
+  const activityEmptyState = deriveCanvasActivityEmptyState(currentCanvasTasks.length, projectTasks.length, taskRecords.length);
+  const activeFilterCount = Number(taskScope !== "canvas") + Number(media !== "all") + Number(status !== "all") + Number(Boolean(query.trim()));
   const progress = useMemo(() => deriveCanvasProjectProgress({
     document: canvasDocument,
     brief: projectBrief,
@@ -229,7 +249,7 @@ export default function CanvasActivityDrawer({
       setTab("tasks");
       setStatus(action.taskStatus);
       setMedia("all");
-      setProjectOnly(true);
+      setTaskScope("project");
       setQuery("");
       setSelectedId(action.taskId);
       return;
@@ -245,7 +265,7 @@ export default function CanvasActivityDrawer({
       setTab("tasks");
       setQuery("");
       setMedia("all");
-      setProjectOnly(true);
+      setTaskScope("project");
       setStatus(recommendation.filter);
       setSelectedId(null);
       return;
@@ -361,9 +381,9 @@ export default function CanvasActivityDrawer({
                   menuClassName="canvas-log-filter-popover"
                   menuWidth={172}
                   ariaLabel="任务范围"
-                  value={projectOnly ? "project" : "all"}
+                  value={taskScope}
                   options={taskScopeOptions}
-                  onChange={(value) => setProjectOnly(value === "project")}
+                  onChange={setTaskScope}
                 />
               </div>
               <div className="canvas-log-filter-control">
@@ -464,16 +484,14 @@ export default function CanvasActivityDrawer({
               const resultUnconfirmed = displayStatus === "pending" && log.errorCode === "provider_result_unconfirmed";
               const activeLocalRequest = cancellableCanvasTaskIds.has(taskId);
               const activeCanvasNode = canvasNodeIsActivelyTrackingTask(exactTaskNode);
-              const independentlyTrackedVideo = kind === "video" && !exactTaskNode;
               const pendingWithoutActiveOwner = displayStatus === "pending"
                 && !activeLocalRequest
-                && !activeCanvasNode
-                && !independentlyTrackedVideo;
+                && !activeCanvasNode;
               const detachedPending = pendingWithoutActiveOwner && !exactTaskNode;
               const showPendingSpinner = displayStatus === "pending" && !stale && !locallyStopped && !pendingWithoutActiveOwner;
               const canStopTask = displayStatus === "pending" && !locallyStopped && (
                 kind === "video"
-                  ? independentlyTrackedVideo || canvasNodeCanStopTask(exactTaskNode, taskId)
+                  ? canvasNodeCanStopTask(exactTaskNode, taskId)
                   : ((kind === "image" || kind === "llm")
                     && (activeLocalRequest || canvasNodeCanStopTask(exactTaskNode, taskId)))
               );
@@ -487,7 +505,7 @@ export default function CanvasActivityDrawer({
                 errorCode: log.errorCode,
                 needsAttention: stale,
                 hasExactTaskNode: Boolean(exactTaskNode),
-                hasActiveOwner: activeLocalRequest || activeCanvasNode || independentlyTrackedVideo,
+                hasActiveOwner: activeLocalRequest || activeCanvasNode,
               });
               const canPreserveAudio = canPreserveCanvasAudioDraft(log);
               const activityTask = activityTaskFromGenerationLog(log);
@@ -606,7 +624,7 @@ export default function CanvasActivityDrawer({
                 {selectedId === log.id && <div className="canvas-task-log-detail" id={`canvas-task-details-${log.id}`}><div><b>任务详情</b><small>{log.id}</small></div><p>{log.prompt || "未填写提示词"}</p>{kind === "audio" && urls[0] && <GenerationLogAudioPlayer src={urls[0]} title="音频结果" />}{kind === "llm" && <small>模型调用：{log.llmCallCount || 0} 次 · 响应：{log.responseChars || 0} 字 · 联网：{log.webSearchStatus || "未检索"}{generationLogWebSearchRequestLabel(log)}</small>}{log.references?.length ? <small>参考图：{log.references.map((reference) => reference.name || "参考素材").join("、")}</small> : null}{log.providerTaskId && <small>服务商任务：{log.providerTaskId}</small>}{log.error && <strong className="error-note">失败原因：{log.error}</strong>}</div>}
                 </article>;
             })}
-          </div> : <div className="canvas-side-empty"><span>▱</span><b>{scopedTasks.length ? "没有符合条件的任务" : projectOnly ? "当前项目还没有任务" : "还没有生成任务"}</b><small>{scopedTasks.length ? "当前筛选针对生成任务记录；画布中的全部素材请从顶部“资产”面板查看。" : projectOnly ? "切换到“全部项目”可查看其它项目的历史任务。" : "从画布生成图片、视频或 Agent 结果后会出现在这里。"}</small></div>}
+          </div> : <div className="canvas-side-empty"><span>▱</span><b>{scopedTasks.length ? "没有符合条件的任务" : taskScope === "canvas" ? "当前画布还没有任务" : taskScope === "project" ? "当前项目还没有任务" : "还没有生成任务"}</b><small>{scopedTasks.length ? "当前筛选针对生成任务记录；画布中的全部素材请从顶部“资产”面板查看。" : taskScope === "canvas" ? "切换到“本项目历史”可查看已从画布移除的任务记录。" : taskScope === "project" ? "切换到“全部项目”可查看其它项目的历史任务。" : "从画布生成图片、视频或 Agent 结果后会出现在这里。"}</small></div>}
         </div>
       ) : (
         <div id="canvas-tabpanel-activity" role="tabpanel" aria-labelledby="canvas-tab-activity" tabIndex={0}>
@@ -623,10 +641,11 @@ export default function CanvasActivityDrawer({
             setStatus("all");
             setMedia("all");
             setQuery("");
-            setProjectOnly(activityEmptyState.taskScope === "project");
+            const nextScope = activityEmptyState.taskScope;
+            if (nextScope) setTaskScope(nextScope);
             setSelectedId(null);
             setTab("tasks");
-          }}>{activityEmptyState.taskScope === "project" ? "查看本项目任务" : "查看全部项目任务"}<span aria-hidden="true">→</span></button>}</div>}
+          }}>{activityEmptyState.taskScope === "canvas" ? "查看当前画布任务" : activityEmptyState.taskScope === "project" ? "查看本项目历史" : "查看全部项目任务"}<span aria-hidden="true">→</span></button>}</div>}
         </div>
       )}
     </CanvasPanelShell>
