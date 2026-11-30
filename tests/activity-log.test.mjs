@@ -70,12 +70,16 @@ test("activity empty state stays informational when there is no task history", (
   });
 });
 
-test("unconfirmed provider receipts display as pending instead of failed", () => {
-  assert.equal(activityLog.generationLogDisplayStatus({ status: "error", errorCode: "provider_result_unconfirmed" }), "pending");
+test("unconfirmed provider results stay distinct from running and failed tasks", () => {
+  assert.equal(activityLog.generationLogDisplayStatus({ status: "error", errorCode: "provider_result_unconfirmed" }), "unconfirmed");
   assert.equal(activityLog.generationLogDisplayStatus({ status: "error", errorCode: "provider_rejected" }), "error");
   assert.equal(activityLog.generationLogDisplayStatus({ status: "success" }), "success");
 });
 
+test("legacy generation status projection also keeps unconfirmed receipts out of running", () => {
+  assert.equal(activityLog.displayGenerationLogStatus({ status: "error", errorCode: "provider_result_unconfirmed" }), "unconfirmed");
+  assert.equal(activityLog.displayGenerationLogStatus({ status: "error", errorCode: "provider_rejected" }), "error");
+});
 test("generation log kind labels describe each output type", () => {
   assert.equal(activityLog.generationLogKindLabel({ mode: "generate" }), "图片");
   assert.equal(activityLog.generationLogKindLabel({ mode: "generate", mediaKind: "video" }), "视频");
@@ -97,7 +101,9 @@ test("audio task logs do not pretend to have image output URLs", () => {
 
 test("generation log duration distinguishes active, missing, and recorded time", () => {
   assert.equal(activityLog.generationLogDuration({ status: "pending" }), "计时中");
-  assert.equal(activityLog.generationLogDuration({ status: "error", errorCode: "provider_result_unconfirmed", durationMs: 1200 }), "计时中");
+  assert.equal(activityLog.generationLogDuration({ status: "error", errorCode: "provider_result_unconfirmed", durationMs: 1200 }), "1.2s");
+  assert.equal(activityLog.generationLogDuration({ status: "error", errorCode: "provider_result_unconfirmed" }), "未核验");
+  assert.equal(activityLog.generationLogNeedsAttention({ status: "error", errorCode: "provider_result_unconfirmed" }), true);
   assert.equal(activityLog.generationLogDuration({ status: "success" }), "未记录");
   assert.equal(activityLog.generationLogDuration({ status: "error", durationMs: 0 }), "0.0s");
   assert.equal(activityLog.generationLogDuration({ status: "success", durationMs: 1250 }), "1.3s");
@@ -183,69 +189,25 @@ test("persisted canvas failures fill missing task logs and participate in the pr
   );
 });
 
-test("current canvas scope excludes deleted nodes while project history retains their task logs", () => {
-  const logs = [
-    { id: "current-task", taskId: "current-task", projectId: "project-1", canvasId: "canvas-1", nodeId: "current-node", status: "error", mode: "video" },
-    { id: "deleted-task", taskId: "deleted-task", projectId: "project-1", canvasId: "canvas-1", nodeId: "deleted-node", status: "error", mode: "video" },
-    { id: "other-task", taskId: "other-task", projectId: "project-2", canvasId: "canvas-2", nodeId: "other-node", status: "error", mode: "video" },
-  ];
-  const scope = { projectId: "project-1", canvasId: "canvas-1", nodeIds: new Set(["current-node"]), taskIds: new Set(["current-task"]) };
-
-  assert.deepEqual(activityLog.filterCanvasTaskLogsByScope(logs, "canvas", scope).map((log) => log.id), ["current-task"]);
-  assert.deepEqual(activityLog.filterCanvasTaskLogsByScope(logs, "project", scope).map((log) => log.id), ["current-task", "deleted-task"]);
-  assert.deepEqual(activityLog.filterCanvasTaskLogsByScope(logs, "all", scope).map((log) => log.id), ["current-task", "deleted-task", "other-task"]);
-});
-
-test("a failed video node supplies a missing media failure record", () => {
-  const nodes = [{
-    id: "failed-video-node",
-    type: "media",
-    data: {
-      kind: "video",
-      status: "failed",
-      statusLabel: "服务商拒绝请求",
-      jobId: "failed-video-task",
-      generation: { kind: "video", taskId: "failed-video-task", prompt: "night city" },
+test("variant task tracking applies only to the latest attempt id", () => {
+  const tracking = activityLog.canvasTaskTrackingById([
+    {
+      id: "generator-1",
+      type: "generator",
+      data: { variantStates: [{ taskIds: ["old-task", "latest-task"], taskTracking: "stopped" }] },
     },
-  }];
-  const records = activityLog.projectCanvasTaskLogs([], nodes, { projectId: "project-1", canvasId: "canvas-1" });
-  assert.equal(records.length, 1);
-  assert.equal(records[0].id, "failed-video-task");
-  assert.equal(records[0].mediaKind, "video");
-  assert.equal(records[0].status, "error");
+  ]);
+  assert.equal(tracking.get("latest-task"), "stopped");
+  assert.equal(tracking.has("old-task"), false);
 });
 
-test("a completed canvas node does not count its old media error as a current failure", () => {
-  const node = {
-    id: "video-node",
-    type: "media",
-    data: { kind: "video", status: "completed", url: "/video.mp4", jobId: "video-task", generation: { taskId: "video-task" } },
-  };
-  const [record] = activityLog.projectCanvasTaskLogs([{
-    id: "video-task", taskId: "video-task", status: "error", mode: "video", mediaKind: "video", prompt: "old attempt",
-  }], [node], { projectId: "project-1", canvasId: "canvas-1" });
-  assert.equal(record.status, "success");
-  assert.equal(activityLog.canvasTaskIsCurrentFailure(record, [node]), false);
-});
-
-test("a retried node keeps the old failure in history without counting it as current failure", () => {
-  const node = {
-    id: "video-node",
-    type: "media",
-    data: { kind: "video", status: "completed", url: "/video.mp4", jobId: "new-video-task", generation: { taskId: "new-video-task" } },
-  };
-  const records = activityLog.projectCanvasTaskLogs([{
-    id: "old-video-task", taskId: "old-video-task", nodeId: "video-node", canvasId: "canvas-1", status: "error", mode: "video", mediaKind: "video", prompt: "old attempt",
-  }], [node], { projectId: "project-1", canvasId: "canvas-1" });
-  assert.deepEqual(records.map((record) => record.id), ["old-video-task"]);
-  assert.deepEqual(
-    activityLog.filterCanvasGenerationLogs(records, { status: "error", currentFailureLogIds: new Set() }),
-    [],
-  );
-  assert.deepEqual(
-    activityLog.filterCanvasGenerationLogs(records, { status: "error", currentFailureLogIds: new Set(["old-video-task"]) }).map((record) => record.id),
-    ["old-video-task"],
-  );
+test("activity rows explain stopped or stale local waiting states even when server logs remain pending", () => {
+  const log = { status: "pending", mode: "generate", mediaKind: "image", createdAt: new Date().toISOString() };
+  assert.match(activityLog.generationLogTaskWaitNote(log, "stopped"), /已停止画布中的等待/);
+  assert.match(activityLog.generationLogTaskWaitNote(log, "stale"), /本机等待已结束/);
+  assert.equal(activityLog.generationLogTaskWaitNote(log), "正在等待服务商返回结果");
+  assert.equal(activityLog.generationLogTaskWaitNote({ ...log, status: "success" }, "stopped"), undefined);
+  assert.equal(activityLog.generationLogTaskWaitNote({ ...log, status: "error" }, "stale"), undefined);
 });
 test("current canvas scope excludes deleted nodes while project history retains their task logs", () => {
   const logs = [
