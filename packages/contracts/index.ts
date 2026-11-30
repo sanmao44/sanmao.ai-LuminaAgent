@@ -13,6 +13,7 @@ export * from './context';
 export * from './creative';
 export * from './creative-review';
 export * from './planning';
+export * from './agent-execution-context';
 export * from './video-download';
 export * from './audio-synthesis';
 export * from './provider-transfer';

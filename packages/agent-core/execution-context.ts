@@ -1,0 +1,136 @@
+import type { AgentExecutionContext, AgentDecisionDepth } from '../contracts/agent-execution-context';
+import type { CreativeProjectBrief } from '../contracts/creative';
+import type { AgentDeliverable, AgentIntentDecision, AgentRequestRoute } from '../contracts/planning';
+import type { GenerationSource } from '../contracts/context';
+
+export type AgentExecutionContextInput = {
+  runId?: string | null;
+  objective: string;
+  acceptanceCriteria?: unknown;
+  source: GenerationSource;
+  executionMode?: unknown;
+  creativeProjectId?: string;
+  chatId?: string;
+  canvasId?: string;
+  projectBrief?: CreativeProjectBrief | null;
+  intent: Pick<AgentIntentDecision, 'mode' | 'deliverable' | 'confidence'>;
+  route: AgentRequestRoute;
+  routeCandidates: readonly string[];
+  model: { id: string; contextWindow?: number; maxOutputTokens?: number };
+  imageReferences: number;
+  videoReferences: number;
+  textReferences: number;
+  files: number;
+  hasPriorConversation: boolean;
+  hasCanvasTarget: boolean;
+};
+
+function boundedText(value: unknown, limit: number) {
+  return String(value ?? '').trim().slice(0, limit);
+}
+
+function redactLocalPaths(value: string) {
+  return value
+    .replace(/[A-Za-z]:\\[^\s"'`]+/g, '[local-path]')
+    .replace(/(?:^|\s)(?:\\\\|\/(?:Users|home|tmp|var|workspace|work|project|projects)\/)[^\s"'`]*/gi, (match) => match.replace(/[^\s]+$/, '[local-path]'));
+}
+
+function boundedCount(value: number) {
+  return Number.isFinite(value) ? Math.max(0, Math.min(64, Math.floor(value))) : 0;
+}
+
+function boundedCriteria(value: unknown) {
+  const values = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/[\r\n]+/) : [];
+  return [...new Set(values
+    .map((item) => redactLocalPaths(boundedText(item, 600)))
+    .filter(Boolean))].slice(0, 12);
+}
+
+function executionTarget(input: AgentExecutionContextInput): AgentExecutionContext['executionTarget'] {
+  if (input.source === 'canvas') return 'canvas';
+  if (input.route === 'filesystem') return 'local-workspace';
+  if (input.route === 'browser' || input.route === 'web' || input.routeCandidates.includes('mcp')) return 'external-service';
+  if (input.creativeProjectId) return 'creative-project';
+  return 'conversation';
+}
+
+function decisionDepth(input: AgentExecutionContextInput): AgentDecisionDepth {
+  const hasProjectConstraints = Boolean(boundedText(input.projectBrief?.constraints, 500));
+  const hasExecutableRoute = input.routeCandidates.some((candidate) => candidate !== 'image-generation');
+  if (input.files > 0 || input.videoReferences > 0 || hasProjectConstraints || hasExecutableRoute) return 'deep';
+  if (input.imageReferences > 0 || input.textReferences > 0 || input.hasPriorConversation || input.hasCanvasTarget) return 'standard';
+  return 'fast';
+}
+
+const decisionOutputBudget: Readonly<Record<AgentDecisionDepth, number>> = {
+  fast: 128,
+  standard: 192,
+  deep: 256,
+};
+
+function boundedBrief(value: CreativeProjectBrief | null | undefined) {
+  if (!value) return undefined;
+  const brief = {
+    ...(value.intent ? { intent: redactLocalPaths(boundedText(value.intent, 1000)) } : {}),
+    ...(value.style ? { style: redactLocalPaths(boundedText(value.style, 500)) } : {}),
+    ...(value.audience ? { audience: redactLocalPaths(boundedText(value.audience, 300)) } : {}),
+    ...(value.constraints ? { constraints: redactLocalPaths(boundedText(value.constraints, 1000)) } : {}),
+    ...(value.deliverable ? { deliverable: value.deliverable } : {}),
+  };
+  return Object.keys(brief).length ? brief : undefined;
+}
+
+/** Builds a deterministic, path-free context. It describes routing candidates, never authority. */
+export function createAgentExecutionContext(input: AgentExecutionContextInput): AgentExecutionContext {
+  const projectId = boundedText(input.creativeProjectId, 300);
+  const depth = decisionDepth(input);
+  const surface = input.source === 'canvas'
+    ? input.executionMode === 'agent-dock' ? 'canvas-dock' : 'canvas-node'
+    : 'agent';
+  const brief = boundedBrief(input.projectBrief);
+  return {
+    version: 1,
+    ...(input.runId ? { runId: boundedText(input.runId, 120) } : {}),
+    objective: redactLocalPaths(boundedText(input.objective, 4000)),
+    acceptanceCriteria: boundedCriteria(input.acceptanceCriteria),
+    surface,
+    executionTarget: executionTarget(input),
+    project: projectId ? {
+      kind: 'creative',
+      projectId,
+      ...(input.chatId ? { chatId: boundedText(input.chatId, 300) } : {}),
+      ...(input.canvasId ? { canvasId: boundedText(input.canvasId, 300) } : {}),
+      ...(brief ? { brief } : {}),
+    } : null,
+    intent: {
+      mode: input.intent.mode,
+      deliverable: input.intent.deliverable,
+      confidence: input.intent.confidence,
+      route: input.route,
+    },
+    inputs: {
+      imageReferences: boundedCount(input.imageReferences),
+      videoReferences: boundedCount(input.videoReferences),
+      textReferences: boundedCount(input.textReferences),
+      files: boundedCount(input.files),
+      hasPriorConversation: input.hasPriorConversation,
+      hasCanvasTarget: input.hasCanvasTarget,
+    },
+    routeCandidates: [...new Set(input.routeCandidates.map((candidate) => boundedText(candidate, 64)).filter(Boolean))].slice(0, 12),
+    decision: { depth, maxOutputTokens: decisionOutputBudget[depth] },
+    authorization: {
+      enforcement: 'tool-runtime',
+      routeCandidatesAreGrants: false,
+      modelMayExpandPermissions: false,
+      filesystemPathsIncluded: false,
+      filesystem: input.route === 'filesystem' ? 'tool-runtime-gated' : input.routeCandidates.includes('filesystem') ? 'candidate' : 'not-requested',
+      externalServices: input.routeCandidates.some((candidate) => ['browser', 'mcp', 'web-search'].includes(candidate)) ? 'tool-runtime-gated' : 'not-requested',
+      shell: input.routeCandidates.includes('command') ? 'controlled-tool-only' : 'unavailable',
+    },
+    model: {
+      id: boundedText(input.model.id, 160),
+      ...(Number.isFinite(input.model.contextWindow) && input.model.contextWindow! > 0 ? { contextWindow: Math.floor(input.model.contextWindow!) } : {}),
+      ...(Number.isFinite(input.model.maxOutputTokens) && input.model.maxOutputTokens! > 0 ? { maxOutputTokens: Math.floor(input.model.maxOutputTokens!) } : {}),
+    },
+  };
+}

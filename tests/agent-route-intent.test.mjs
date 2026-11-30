@@ -4249,6 +4249,34 @@ function creativeDecisionCalls(agent) {
   return agent.modelCalls.filter(({ model }) => model === 'jev-1.14');
 }
 
+test('semantic decision receives the bounded project execution context', async () => {
+  let observed;
+  const agent = harness({
+    intentClassifierRuntime: creativeDecisionModel,
+    reply: (payload, _callCount, model) => {
+      if (model === 'jev-1.14') {
+        observed = JSON.parse(payload.messages[1].content).executionContext;
+        return creativeDecision('TEXT');
+      }
+      return { content: '窗边橘猫的可复制生图提示词。' };
+    },
+  });
+  const data = await agent.post([{ role: 'user', content: '先给我一条能复用的生图提示词，主题是窗边橘猫' }], {
+    context: { creativeProjectId: 'creative-project-1', chatId: 'chat-1' },
+    projectBrief: { intent: '产品海报', constraints: '禁止出现人物' },
+    acceptanceCriteria: ['比例必须是 4:5'],
+  });
+
+  assert.equal(data.deliverable, 'TEXT');
+  assert.equal(observed.project.projectId, 'creative-project-1');
+  assert.equal(observed.objective, '先给我一条能复用的生图提示词，主题是窗边橘猫');
+  assert.deepEqual(observed.acceptanceCriteria, ['比例必须是 4:5']);
+  assert.equal(observed.decision.depth, 'deep');
+  assert.equal(observed.authorization.routeCandidatesAreGrants, false);
+  assert.equal(observed.authorization.modelMayExpandPermissions, false);
+  assert.equal(observed.authorization.shell, 'unavailable');
+});
+
 const creativeDecisionImageCall = {
   id: 'creative-image', type: 'function',
   function: { name: 'image_generate', arguments: JSON.stringify({ prompt: '一只橘猫坐在窗台边，柔和的侧光，暖色胶片摄影。' }) },
