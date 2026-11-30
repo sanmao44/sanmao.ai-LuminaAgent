@@ -6,6 +6,7 @@
  */
 
 import type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
+import type { AgentExecutionContext } from './agent-execution-context';
 
 export type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
 
@@ -45,6 +46,24 @@ export type AgentAssistantRunRecovery = 'safe_to_continue' | 'needs_review' | 'c
 export type AgentAssistantRunInputSnapshot = {
   version: 1;
   messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  /** Non-secret workspace identity needed to resume the same project scope. */
+  context?: {
+    schemaVersion: 1;
+    creativeProjectId: string;
+    chatId?: string;
+    canvasId?: string;
+    selectedNodeIds: string[];
+    assetIds: string[];
+  };
+  /** Bounded project brief; file paths and credentials are never retained. */
+  projectBrief?: {
+    intent?: string;
+    style?: string;
+    audience?: string;
+    constraints?: string;
+    deliverable?: 'auto' | 'video' | 'image' | 'audio' | 'copy' | 'freeform';
+  };
+  acceptanceCriteria?: string[];
   memory?: string;
   persona?: string;
   source?: 'agent' | 'canvas';
@@ -71,6 +90,8 @@ export type AgentAssistantRunRecoveryContext = {
   toolName?: string;
   idempotencyKey?: string;
   outputDigest?: string;
+  /** Previous bounded decision context; current Tool Runtime authorization still wins. */
+  executionContext?: AgentExecutionContext;
 };
 
 /** Lifecycle of a user-facing assistant task, separate from tool approval. */

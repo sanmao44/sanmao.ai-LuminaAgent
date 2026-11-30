@@ -15,6 +15,8 @@ export type AgentAssistantExecutionControl = {
   checkpoint(options?: {
     completedToolCall?: boolean;
     checkpoint?: AgentAssistantCheckpointInput;
+    /** Opaque bounded context; the Agent Application owns its schema. */
+    executionContext?: unknown;
     beforePause?: () => Promise<void>;
     afterResume?: () => Promise<void>;
   }): Promise<void>;

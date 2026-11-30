@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentAssistantRunAction, AgentAssistantRunCheckpoint, AgentAssistantRunInputRequest, AgentAssistantRunInputSnapshot, AgentAssistantRunRecovery, AgentAssistantRunRecoveryContext, AgentAssistantRunReply, AgentAssistantRunResumeCapability } from '@/packages/contracts/agent';
+import type { AgentExecutionContext } from '@/packages/contracts/agent-execution-context';
 import { createTaskRepository } from '@/lib/repositories/task-repository';
 import type { AgentApplicationOutput, AgentAssistantExecutionControl } from './agent-application-contract';
 import type { AgentHttpInput } from './agent-http-contract';
@@ -22,6 +23,8 @@ export type AgentAssistantRunExecutionRecord = {
   completedToolCalls: number;
   updatedAt: string;
   checkpoint?: AgentAssistantRunCheckpoint;
+  /** Last bounded routing context observed at a durable checkpoint. */
+  executionContext?: AgentExecutionContext;
   recovery?: AgentAssistantRunRecovery;
   resumeCapability?: AgentAssistantRunResumeCapability;
   inputSnapshot?: AgentAssistantRunInputSnapshot;
@@ -74,7 +77,7 @@ const SNAPSHOT_MAX_MESSAGE_CHARS = 20_000;
 const SNAPSHOT_MAX_TOTAL_CHARS = 60_000;
 const SNAPSHOT_MAX_SHORT_VALUE_CHARS = 500;
 const SNAPSHOT_ALLOWED_KEYS = new Set([
-  'messages', 'memory', 'persona', 'source', 'executionMode', 'model', 'imageModelId', 'task',
+  'messages', 'context', 'projectBrief', 'acceptanceCriteria', 'memory', 'persona', 'source', 'executionMode', 'model', 'imageModelId', 'task',
   'durationSeconds', 'webMode', 'webSearch', 'deliverable', 'intentText', 'skillId',
 ]);
 const SNAPSHOT_CONTROL_KEYS = new Set(['managedRun', 'runId', 'stream']);
@@ -217,6 +220,90 @@ function boundedString(value: unknown, maxChars: number) {
   return typeof value === 'string' && value.length <= maxChars ? value : null;
 }
 
+function redactSnapshotText(value: string) {
+  return value
+    .replace(/[A-Za-z]:\\[^\s"'`]+/g, '[local-path]')
+    .replace(/(?:^|\s)(?:\\\\|\/(?:Users|home|tmp|var|workspace|work|project|projects)\/)[^\s"'`]*/gi, (match) => match.replace(/[^\s]+$/, '[local-path]'));
+}
+
+function boundedSnapshotText(value: unknown, maxChars: number) {
+  const text = boundedString(value, maxChars);
+  return text === null ? null : redactSnapshotText(text.trim());
+}
+
+function boundedSnapshotId(value: unknown, maxChars = 300) {
+  const text = boundedString(value, maxChars);
+  return text && text.trim() ? text.trim() : null;
+}
+
+function boundedSnapshotList(value: unknown, maxItems: number, maxChars: number) {
+  if (!Array.isArray(value) || value.length > maxItems) return null;
+  const result: string[] = [];
+  for (const item of value) {
+    const text = boundedSnapshotId(item, maxChars);
+    if (!text) return null;
+    result.push(text);
+  }
+  return [...new Set(result)];
+}
+
+function snapshotContext(value: unknown): AgentAssistantRunInputSnapshot['context'] | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const source = value as Record<string, unknown>;
+  if (source.schemaVersion !== 1) return null;
+  const creativeProjectId = boundedSnapshotId(source.creativeProjectId);
+  const selectedNodeIds = boundedSnapshotList(source.selectedNodeIds, 64, 200);
+  const assetIds = boundedSnapshotList(source.assetIds, 64, 200);
+  if (!creativeProjectId || !selectedNodeIds || !assetIds) return null;
+  const chatId = source.chatId === undefined ? null : boundedSnapshotId(source.chatId);
+  const canvasId = source.canvasId === undefined ? null : boundedSnapshotId(source.canvasId);
+  if (source.chatId !== undefined && !chatId) return null;
+  if (source.canvasId !== undefined && !canvasId) return null;
+  return {
+    schemaVersion: 1,
+    creativeProjectId,
+    ...(chatId ? { chatId } : {}),
+    ...(canvasId ? { canvasId } : {}),
+    selectedNodeIds,
+    assetIds,
+  };
+}
+
+function snapshotProjectBrief(value: unknown): AgentAssistantRunInputSnapshot['projectBrief'] | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const source = value as Record<string, unknown>;
+  const allowed = new Set(['intent', 'style', 'audience', 'constraints', 'deliverable']);
+  if (Object.keys(source).some((key) => !allowed.has(key))) return null;
+  const result: NonNullable<AgentAssistantRunInputSnapshot['projectBrief']> = {};
+  for (const [key, maxChars] of [['intent', 1000], ['style', 500], ['audience', 300], ['constraints', 1000]] as const) {
+    if (source[key] === undefined) continue;
+    const text = boundedSnapshotText(source[key], maxChars);
+    if (text === null) return null;
+    if (text) result[key] = text;
+  }
+  if (source.deliverable !== undefined) {
+    if (source.deliverable !== 'auto' && source.deliverable !== 'video' && source.deliverable !== 'image'
+      && source.deliverable !== 'audio' && source.deliverable !== 'copy' && source.deliverable !== 'freeform') return null;
+    result.deliverable = source.deliverable;
+  }
+  return Object.keys(result).length ? result : null;
+}
+
+function snapshotAcceptanceCriteria(value: unknown) {
+  if (typeof value === 'string') {
+    const text = boundedSnapshotText(value, SNAPSHOT_MAX_MESSAGE_CHARS);
+    return text === null ? null : [...new Set(text.split(/[\r\n]+/u).map((item) => item.trim()).filter(Boolean))].slice(0, 12);
+  }
+  if (!Array.isArray(value) || value.length > 12) return null;
+  const result: string[] = [];
+  for (const item of value) {
+    const text = boundedSnapshotText(item, 600);
+    if (text === null) return null;
+    if (text) result.push(text);
+  }
+  return [...new Set(result)];
+}
+
 /**
  * Keep only a deliberately small, text-only request representation. Transport
  * controls are ignored, while attachments, nested context and unknown fields
@@ -247,6 +334,25 @@ function buildInputSnapshot(body: Record<string, unknown>): SnapshotBuildResult 
   }
 
   const snapshot: AgentAssistantRunInputSnapshot = { version: 1, messages };
+  if (body.context !== undefined) {
+    const context = snapshotContext(body.context);
+    if (!context) return { capability: 'none' };
+    snapshot.context = context;
+    totalChars += JSON.stringify(context).length;
+  }
+  if (body.projectBrief !== undefined) {
+    const projectBrief = snapshotProjectBrief(body.projectBrief);
+    if (!projectBrief) return { capability: 'none' };
+    snapshot.projectBrief = projectBrief;
+    totalChars += JSON.stringify(projectBrief).length;
+  }
+  if (body.acceptanceCriteria !== undefined) {
+    const acceptanceCriteria = snapshotAcceptanceCriteria(body.acceptanceCriteria);
+    if (!acceptanceCriteria) return { capability: 'none' };
+    snapshot.acceptanceCriteria = acceptanceCriteria;
+    totalChars += JSON.stringify(acceptanceCriteria).length;
+  }
+  if (totalChars > SNAPSHOT_MAX_TOTAL_CHARS) return { capability: 'none' };
   for (const key of ['memory', 'persona'] as const) {
     if (body[key] === undefined) continue;
     const value = boundedString(body[key], key === 'memory' ? SNAPSHOT_MAX_MESSAGE_CHARS : SNAPSHOT_MAX_SHORT_VALUE_CHARS);
@@ -286,7 +392,7 @@ function buildInputSnapshot(body: Record<string, unknown>): SnapshotBuildResult 
   return { capability: 'text_only', snapshot };
 }
 
-function inputFromSnapshot(snapshot: AgentAssistantRunInputSnapshot, checkpoint: AgentAssistantRunCheckpoint, completedToolCalls: number, runId: string, signal: AbortSignal): AgentHttpInput {
+function inputFromSnapshot(snapshot: AgentAssistantRunInputSnapshot, checkpoint: AgentAssistantRunCheckpoint, completedToolCalls: number, runId: string, signal: AbortSignal, executionContext?: AgentExecutionContext): AgentHttpInput {
   const { version: _version, ...body } = snapshot;
   const instruction = checkpoint.phase === 'waiting'
     ? '这是一次显式的进程重启续跑。任务在执行任何新工具前等待用户补充信息，先重新确认仍缺少什么；不要把原问题当成用户回答，也不要重复执行可能已计费的操作。'
@@ -299,6 +405,7 @@ function inputFromSnapshot(snapshot: AgentAssistantRunInputSnapshot, checkpoint:
     ...(checkpoint.toolName ? { toolName: checkpoint.toolName } : {}),
     ...(checkpoint.idempotencyKey ? { idempotencyKey: checkpoint.idempotencyKey } : {}),
     ...(checkpoint.outputDigest ? { outputDigest: checkpoint.outputDigest } : {}),
+    ...(executionContext ? { executionContext } : {}),
   };
   return { body: { ...body, managedRun: true, runId, agentRecovery: recovery }, signal };
 }
@@ -404,6 +511,9 @@ function launchLiveRun(
     now: Date.now,
     async checkpoint(options = {}) {
       if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
+      const executionContext = options.executionContext && typeof options.executionContext === 'object' && !Array.isArray(options.executionContext)
+        ? options.executionContext as AgentExecutionContext
+        : undefined;
       const checkpoint = options.checkpoint
         ? {
             ...options.checkpoint,
@@ -415,9 +525,12 @@ function launchLiveRun(
         await writeRun(live, {
           completedToolCalls: live.record.completedToolCalls + 1,
           ...(checkpoint ? { checkpoint } : {}),
+          ...(executionContext ? { executionContext } : {}),
         });
       } else if (checkpoint) {
-        await writeRun(live, { checkpoint });
+        await writeRun(live, { checkpoint, ...(executionContext ? { executionContext } : {}) });
+      } else if (executionContext) {
+        await writeRun(live, { executionContext });
       }
       if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
       if (!live.pauseRequested) return;
@@ -755,7 +868,7 @@ export async function resumeInterruptedAgentAssistantRun(
 
     const liveRun = launchLiveRun(
       claimed,
-      inputFromSnapshot(inputSnapshot, record.checkpoint!, claimed.completedToolCalls, claimed.runId, new AbortController().signal),
+      inputFromSnapshot(inputSnapshot, record.checkpoint!, claimed.completedToolCalls, claimed.runId, new AbortController().signal, record.executionContext),
       invoke,
     );
     return { ok: true, reply: replyOf(liveRun.record) };
@@ -854,7 +967,7 @@ export async function submitAgentAssistantRunGuidance(
       if (!claimed) return { ok: false, status: 409, error: '任务已经被其他恢复请求抢占或已结束。' };
 
       const controller = new AbortController();
-      const nextInput = inputFromSnapshot(nextSnapshot.snapshot, claimed.checkpoint!, claimed.completedToolCalls, claimed.runId, controller.signal);
+      const nextInput = inputFromSnapshot(nextSnapshot.snapshot, claimed.checkpoint!, claimed.completedToolCalls, claimed.runId, controller.signal, claimed.executionContext);
       const recovery = nextInput.body.agentRecovery as AgentAssistantRunRecoveryContext;
       const resumedInput: AgentHttpInput = {
         ...nextInput,

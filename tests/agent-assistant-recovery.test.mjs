@@ -130,6 +130,124 @@ test('text-only interrupted runs can be explicitly reconstructed from the redact
   await new Promise((resolve) => setTimeout(resolve, 100));
 });
 
+test('restart recovery preserves bounded project scope, acceptance criteria, and decision context without restoring permissions', async () => {
+  const runId = 'recovery-execution-context-02';
+  const hold = deferred();
+  const executionContext = {
+    version: 1,
+    runId,
+    objective: '检查项目素材并交付结果',
+    acceptanceCriteria: ['比例必须是 4:5', '不得覆盖源目录 [local-path]'],
+    surface: 'agent',
+    executionTarget: 'local-workspace',
+    project: {
+      kind: 'creative',
+      projectId: 'creative-project-recovery',
+      chatId: 'chat-recovery',
+      canvasId: 'canvas-recovery',
+      brief: { intent: '产品海报', constraints: '禁止出现人物' },
+    },
+    intent: { mode: 'execute', deliverable: 'IMAGE', confidence: 'medium', route: 'filesystem' },
+    inputs: { imageReferences: 0, videoReferences: 0, textReferences: 0, files: 0, hasPriorConversation: true, hasCanvasTarget: false },
+    routeCandidates: ['filesystem', 'image-generation'],
+    decision: { depth: 'deep', maxOutputTokens: 256 },
+    authorization: {
+      enforcement: 'tool-runtime',
+      routeCandidatesAreGrants: false,
+      modelMayExpandPermissions: false,
+      filesystemPathsIncluded: false,
+      filesystem: 'tool-runtime-gated',
+      externalServices: 'not-requested',
+      shell: 'unavailable',
+    },
+    model: { id: 'planner-recovery', contextWindow: 131072, maxOutputTokens: 65536 },
+  };
+  let resumedInput;
+
+  await startAgentAssistantRun(
+    {
+      body: {
+        model: 'planner-recovery',
+        context: {
+          schemaVersion: 1,
+          creativeProjectId: 'creative-project-recovery',
+          chatId: 'chat-recovery',
+          canvasId: 'canvas-recovery',
+          selectedNodeIds: ['image-node'],
+          assetIds: ['asset-a'],
+        },
+        projectBrief: { intent: '产品海报', style: '写实', audience: '客户', constraints: '禁止出现人物；不得读取 C:\\Users\\wc103\\private', deliverable: 'image' },
+        acceptanceCriteria: ['比例必须是 4:5', '不得写入 C:\\Users\\wc103\\Desktop\\project\\source'],
+        messages: [{ role: 'user', content: '检查项目素材并交付结果。' }],
+      },
+      signal: new AbortController().signal,
+    },
+    runId,
+    owner,
+    async (_input, execution) => {
+      await execution.checkpoint({
+        executionContext,
+        checkpoint: {
+          phase: 'after_tool',
+          toolCallId: 'read-assets',
+          toolName: 'read_media_file',
+          idempotencyKey: 'recovery-execution-context-02:read-assets',
+          outcome: 'completed',
+          replay: 'safe',
+        },
+        completedToolCall: true,
+      });
+      await hold.promise;
+      return { kind: 'json', body: { ok: true, message: '旧执行完成。' } };
+    },
+  );
+
+  await waitForSnapshot(
+    readAgentAssistantRun,
+    owner,
+    runId,
+    (snapshot) => snapshot?.run?.checkpoint?.phase === 'after_tool',
+  );
+  const restartedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  const interrupted = await waitForSnapshot(
+    restartedRuns.readAgentAssistantRun,
+    owner,
+    runId,
+    (snapshot) => snapshot?.run?.state === 'interrupted',
+  );
+  assert.equal(interrupted.run.recovery, 'safe_to_continue');
+
+  const resumed = await restartedRuns.resumeInterruptedAgentAssistantRun(owner, runId, async (input) => {
+    resumedInput = input;
+    return { kind: 'json', body: { ok: true, message: '恢复执行完成。' } };
+  });
+  assert.equal(resumed.ok, true, JSON.stringify(resumed));
+  await waitForSnapshot(
+    restartedRuns.readAgentAssistantRun,
+    owner,
+    runId,
+    (snapshot) => snapshot?.run?.state === 'succeeded',
+  );
+
+  assert.deepEqual(resumedInput.body.context, {
+    schemaVersion: 1,
+    creativeProjectId: 'creative-project-recovery',
+    chatId: 'chat-recovery',
+    canvasId: 'canvas-recovery',
+    selectedNodeIds: ['image-node'],
+    assetIds: ['asset-a'],
+  });
+  assert.equal(resumedInput.body.projectBrief.constraints, '禁止出现人物；不得读取 [local-path]');
+  assert.deepEqual(resumedInput.body.acceptanceCriteria, ['比例必须是 4:5', '不得写入 [local-path]']);
+  assert.deepEqual(resumedInput.body.agentRecovery.executionContext, executionContext);
+  assert.equal(resumedInput.body.agentRecovery.executionContext.authorization.routeCandidatesAreGrants, false);
+  assert.equal(resumedInput.body.agentRecovery.executionContext.authorization.modelMayExpandPermissions, false);
+  assert.equal(JSON.stringify(resumedInput.body).includes('C:\\Users\\wc103'), false);
+
+  hold.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+});
+
 test('transport controls do not disable recovery and bounded text context survives reconstruction', async () => {
   const runId = 'recovery-transport-context-01';
   const hold = deferred();
