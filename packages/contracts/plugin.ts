@@ -1,5 +1,5 @@
-export type PluginMarketplaceSourceId = 'codex-official' | 'claude-official' | 'doubao-compatible';
-export type PluginManifestFormat = 'codex' | 'claude' | 'portable' | 'unknown';
+export type PluginMarketplaceSourceId = 'codex-official' | 'claude-official' | 'doubao-compatible' | 'sanmao-mcp';
+export type PluginManifestFormat = 'codex' | 'claude' | 'portable' | 'mcp' | 'unknown';
 export type PluginComponentKind = 'skills' | 'remote-mcp' | 'host-app' | 'local-runtime' | 'hooks' | 'agents' | 'commands';
 
 export type PluginSourceDescriptor = {
@@ -18,7 +18,7 @@ export type PluginCatalogEntry = {
   displayName: string;
   description: string;
   category: string;
-  /** Same-origin endpoint; returns only a logo declared by the selected official plugin manifest. */
+  /** Same-origin endpoint for vetted official plugin or connector artwork. */
   iconUrl?: string;
   marketplace: PluginMarketplaceSourceId;
   format: PluginManifestFormat;
@@ -33,6 +33,12 @@ export type PluginCatalogEntry = {
   supportedCapabilities: readonly PluginComponentKind[];
   unsupportedCapabilities: readonly PluginComponentKind[];
   installable: boolean;
+  connector?: {
+    kind: 'mcp-catalog';
+    catalogId: string;
+    transport: 'http' | 'stdio';
+    authentication?: { required: boolean; optional?: boolean; label?: string; helpUrl?: string; note?: string };
+  };
 };
 
 export type PluginMarketplaceSnapshot = {
@@ -44,7 +50,7 @@ export type PluginMarketplaceSnapshot = {
 
 export type PluginInstalledComponents = {
   skills: readonly { id: string; name: string; enabled: boolean; pending: boolean; installer?: { kind?: string; detail?: string } }[];
-  mcpServers: readonly { id: string; name: string; enabled: boolean; hasHeaders: boolean }[];
+  mcpServers: readonly { id: string; name: string; enabled: boolean; hasHeaders: boolean; catalogId?: string }[];
 };
 
 export type PluginInstallResult = {
@@ -54,4 +60,13 @@ export type PluginInstallResult = {
   installedMcpServers: readonly string[];
   skipped: readonly { component: PluginComponentKind; reason: string }[];
   warnings: readonly string[];
+  verification?: {
+    status: 'verified' | 'connected' | 'auth_required' | 'error';
+    kind: 'tool-call' | 'handshake';
+    ok: boolean;
+    message: string;
+    toolName?: string;
+    durationMs?: number;
+    resultPreview?: string;
+  };
 };

@@ -62,7 +62,9 @@ import { IMAGE_QUALITY_OPTIONS } from '@/lib/creation/settings';
 import { requestPromptOptimization } from '@/lib/creation/agent';
 import { acceptedGenerationGalleryItemId, acceptedGenerationTaskIdsForAutoCheck, inspectAcceptedGenerationLogs, isGenerateRetryBlocked, isProviderAcceptanceResponse, projectAcceptedGenerationRecovery } from '@/lib/creation/generation-recovery';
 import { cleanupGenerationLogs, getGenerationLog, listGenerationLogs, previewGenerationLogCleanup } from '@/lib/generation-log-client';
-import { changedTaskResultOutcomes, taskResultOutcomes, type TaskResultOutcome } from '@/lib/task-result-sound';
+import { createTaskResultObserver, type TaskResultOutcome, type TaskResultRecord } from '@/lib/task-result-sound';
+import { readCangyuanTaskResults, readCloneTaskResults, readVideoTaskResults, watchTaskResultSources } from '@/lib/task-result-sources';
+import { setTaskResultSoundEnabled, taskResultSoundEnabled, taskResultSoundPlayer } from '@/lib/task-result-audio';
 import { deleteVideoTask as deleteVideoTaskRequest, listVideoTasksPage, patchVideoTask as patchVideoTaskRequest, saveVideoTaskLocally as saveVideoTaskLocallyRequest } from '@/lib/video-task-client';
 import { videoTaskStatus } from '@/lib/video-task-output';
 import { createManualStorageSnapshot, loadStorageMaintenance, restoreLocalStorageSnapshot } from '@/lib/storage-maintenance-client';
@@ -2362,15 +2364,8 @@ export default function Page() {
     ]);
     const [theme, setTheme] = useState('light');
     const [taskSoundEnabled, setTaskSoundEnabled] = useState(true);
-    const taskSoundEnabledRef = useRef(true);
-    const taskAudioRef = useRef(null);
-    const taskResultStatesRef = useRef(new Map<string, TaskResultOutcome>());
-    const taskResultMonitorReadyRef = useRef(false);
     const generationLogsHydratedRef = useRef(false);
-    const cangyuanTaskResultStatesRef = useRef(new Map<string, TaskResultOutcome>());
-    const cangyuanTaskResultsHydratedRef = useRef(false);
-    const cloneTaskResultStatesRef = useRef(new Map<string, TaskResultOutcome>());
-    const cloneTaskResultsHydratedRef = useRef(false);
+    const taskResultObserverRef = useRef<ReturnType<typeof createTaskResultObserver> | null>(null);
     const [state, setState] = useState(emptyState);
     const [loadingState, setLoadingState] = useState(true);
     const [workspaceSyncStatus, setWorkspaceSyncStatus] = useState<WorkspaceSyncStatus>('idle');
@@ -3311,7 +3306,7 @@ export default function Page() {
             }
             // Task-result sounds are enabled for new installs. Keep an explicit
             // user opt-out from the existing preference key.
-            setTaskSoundEnabled(localStorage.getItem('sanmao-success-sound') !== '0');
+            setTaskSoundEnabled(taskResultSoundEnabled());
             setProviderSetupDismissed(localStorage.getItem(PROVIDER_SETUP_DISMISSED_STORAGE_KEY) === '1');
             const savedWebMode = localStorage.getItem('sanmao-agent-web-mode');
             const savedWebSearch = localStorage.getItem('sanmao-agent-web-search');
@@ -3859,59 +3854,45 @@ export default function Page() {
         section
     ]);
     useEffect(()=>{
-        taskSoundEnabledRef.current = taskSoundEnabled;
-    }, [taskSoundEnabled]);
-    useEffect(()=>{
-        // Browsers only allow an AudioContext to resume after a user gesture.
-        // Prime it on the first interaction so a later background task result
-        // can still announce itself.
-        const unlock = ()=>{
-            if (!taskSoundEnabledRef.current) return;
-            primeTaskSound();
-        };
-        window.addEventListener('pointerdown', unlock, { passive: true });
-        window.addEventListener('keydown', unlock);
+        // A click covers both touch and mouse activation before a background result arrives.
+        const syncPreference = ()=>setTaskSoundEnabled(taskResultSoundEnabled());
+        window.addEventListener('click', primeTaskSound, true);
+        window.addEventListener('keydown', primeTaskSound, true);
+        window.addEventListener('storage', syncPreference);
         return ()=>{
-            window.removeEventListener('pointerdown', unlock);
-            window.removeEventListener('keydown', unlock);
+            window.removeEventListener('click', primeTaskSound, true);
+            window.removeEventListener('keydown', primeTaskSound, true);
+            window.removeEventListener('storage', syncPreference);
         };
     }, []);
     useEffect(()=>{
-        if (!generationLogsHydratedRef.current) return;
-        const current = taskResultOutcomes(generationLogs);
-        if (!taskResultMonitorReadyRef.current) {
-            taskResultStatesRef.current = current;
-            taskResultMonitorReadyRef.current = true;
-            return;
-        }
-        const changes = changedTaskResultOutcomes(taskResultStatesRef.current, current);
-        taskResultStatesRef.current = current;
-        for (const change of changes) playTaskResultSound(change.outcome);
+        if (generationLogsHydratedRef.current) observeTaskResults('generation', generationLogs);
     }, [generationLogs]);
     useEffect(()=>{
-        let refreshing = false;
-        const refreshTaskResults = async ()=>{
-            if (refreshing || document.visibilityState === 'hidden') return;
-            refreshing = true;
-            try {
-                await Promise.all([
-                    refreshGenerationLogs({ syncNotice: false }),
-                    refreshCangyuanTaskResults(),
-                    refreshCloneTaskResults(),
-                ]);
-            } finally {
-                refreshing = false;
-            }
+        if (generateTasksReady) observeTaskResults('local-generation', generateTasks);
+    }, [generateTasks, generateTasksReady]);
+    useEffect(()=>{
+        let disposed = false;
+        const pollCangyuan = async (kind: 'music' | '3d') => {
+            const { initial, latest } = await readCangyuanTaskResults(kind);
+            if (!disposed) observeTaskResults(kind, latest, initial);
         };
-        void refreshTaskResults();
-        const timer = window.setInterval(()=>void refreshTaskResults(), TASK_STATUS_REFRESH_INTERVAL_MS);
-        const refreshOnVisible = ()=>{
-            if (document.visibilityState === 'visible') void refreshTaskResults();
-        };
-        document.addEventListener('visibilitychange', refreshOnVisible);
+        const stop = watchTaskResultSources([
+            ()=>refreshGenerationLogs({ syncNotice: false }),
+            ()=>pollCangyuan('music'),
+            ()=>pollCangyuan('3d'),
+            async ()=>{
+                const jobs = await readCloneTaskResults();
+                if (!disposed) observeTaskResults('clone', jobs);
+            },
+            async ()=>{
+                const snapshot = await readVideoTaskResults();
+                if (!disposed && snapshot) observeTaskResults('video', snapshot.latest, snapshot.initial);
+            },
+        ], TASK_STATUS_REFRESH_INTERVAL_MS);
         return ()=>{
-            window.clearInterval(timer);
-            document.removeEventListener('visibilitychange', refreshOnVisible);
+            disposed = true;
+            stop();
         };
     }, []);
     useEffect(()=>{
@@ -4242,9 +4223,7 @@ export default function Page() {
     }
     function setTaskSoundPreference(enabled) {
         setTaskSoundEnabled(enabled);
-        try {
-            localStorage.setItem('sanmao-success-sound', enabled ? '1' : '0');
-        } catch  {}
+        setTaskResultSoundEnabled(enabled);
         if (enabled) primeTaskSound();
     }
     function setAgentWebModePreference(mode) {
@@ -4256,38 +4235,21 @@ export default function Page() {
             localStorage.setItem('sanmao-agent-web-search', nextMode === 'off' ? '0' : '1');
         } catch  {}
     }
-    function getTaskAudioContext() {
-        if (typeof window === 'undefined' || typeof window.AudioContext === 'undefined') return null;
-        if (!taskAudioRef.current) taskAudioRef.current = new window.AudioContext();
-        return taskAudioRef.current;
-    }
     function primeTaskSound() {
-        const context = getTaskAudioContext();
-        if (context?.state === 'suspended') void context.resume();
+        taskResultSoundPlayer.prime();
+    }
+    function observeTaskResults(source: string, records: readonly TaskResultRecord[], initial?: readonly TaskResultRecord[]) {
+        if (!taskResultObserverRef.current) {
+            taskResultObserverRef.current = createTaskResultObserver((resultSource, id, outcome) => {
+                // The local parent announces the aggregate for an image batch.
+                if (resultSource === 'generation' && generateTasksRef.current.some((task) => id.startsWith(`${task.id}-`))) return;
+                playTaskResultSound(outcome);
+            });
+        }
+        taskResultObserverRef.current(source, records, initial);
     }
     function playTaskResultSound(outcome: TaskResultOutcome = 'success') {
-        if (!taskSoundEnabledRef.current) return;
-        const context = getTaskAudioContext();
-        if (!context) return;
-        const play = ()=>{
-            if (context.state !== 'running') return;
-            const now = context.currentTime;
-            const oscillator = context.createOscillator();
-            const gain = context.createGain();
-            const success = outcome === 'success';
-            oscillator.type = success ? 'sine' : 'triangle';
-            oscillator.frequency.setValueAtTime(success ? 660 : 420, now);
-            oscillator.frequency.exponentialRampToValueAtTime(success ? 990 : 220, now + (success ? 0.16 : 0.2));
-            gain.gain.setValueAtTime(0.0001, now);
-            gain.gain.exponentialRampToValueAtTime(0.12, now + 0.02);
-            gain.gain.exponentialRampToValueAtTime(0.0001, now + (success ? 0.38 : 0.42));
-            oscillator.connect(gain);
-            gain.connect(context.destination);
-            oscillator.start(now);
-            oscillator.stop(now + (success ? 0.4 : 0.44));
-        };
-        if (context.state === 'suspended') void context.resume().then(play).catch(()=>undefined);
-        else play();
+        taskResultSoundPlayer.play(outcome);
     }
     function persistNavNoticeState() {
         if (!navNoticeStateReadyRef.current) return;
@@ -4431,61 +4393,6 @@ export default function Page() {
         } finally {
             if (generationLogsRefreshRef.current === request) generationLogsRefreshRef.current = null;
         }
-    }
-    async function refreshCangyuanTaskResults() {
-        try {
-            const kinds = ['music', '3d'];
-            const listed = await Promise.all(kinds.map(async (kind) => {
-                const response = await fetch(`/api/cangyuan/${kind}?limit=100`, { cache: 'no-store' });
-                if (!response.ok) throw new Error('读取媒体任务失败');
-                const data = await response.json();
-                return {
-                    kind,
-                    tasks: Array.isArray(data.tasks) ? data.tasks : []
-                };
-            }));
-            const tasks = listed.flatMap((entry) => entry.tasks.map((task) => ({ ...task, _kind: entry.kind })));
-            const activeTasks = tasks.filter((task) => ['pending', 'queued', 'running', 'waiting'].includes(String(task.status || ''))).slice(0, 24);
-            const refreshed = await Promise.all(activeTasks.map(async (task) => {
-                const response = await fetch(`/api/cangyuan/${task._kind}/tasks/${encodeURIComponent(String(task.id))}`, { cache: 'no-store' });
-                if (!response.ok) return task;
-                const data = await response.json();
-                return data.task || task;
-            }));
-            const latestById = new Map(tasks.map((task) => [String(task.id), task]));
-            for (const task of refreshed) latestById.set(String(task.id), task);
-            const current = taskResultOutcomes([...latestById.values()]);
-            if (!cangyuanTaskResultsHydratedRef.current) {
-                cangyuanTaskResultStatesRef.current = current;
-                cangyuanTaskResultsHydratedRef.current = true;
-                return;
-            }
-            const changes = changedTaskResultOutcomes(cangyuanTaskResultStatesRef.current, current);
-            cangyuanTaskResultStatesRef.current = current;
-            for (const change of changes) playTaskResultSound(change.outcome);
-        } catch {}
-    }
-    async function refreshCloneTaskResults() {
-        try {
-            const response = await fetch('/api/clone/jobs?limit=30', { cache: 'no-store' });
-            if (!response.ok) throw new Error('读取克隆任务失败');
-            const payload: unknown = await response.json();
-            const jobs = payload && typeof payload === 'object' && Array.isArray((payload as { jobs?: unknown }).jobs)
-                ? (payload as { jobs: unknown[] }).jobs
-                : [];
-            const current = taskResultOutcomes(jobs.map((job) => {
-                const value = job && typeof job === 'object' ? job as Record<string, unknown> : {};
-                return { id: value.id, status: value.stage };
-            }));
-            if (!cloneTaskResultsHydratedRef.current) {
-                cloneTaskResultStatesRef.current = current;
-                cloneTaskResultsHydratedRef.current = true;
-                return;
-            }
-            const changes = changedTaskResultOutcomes(cloneTaskResultStatesRef.current, current);
-            cloneTaskResultStatesRef.current = current;
-            for (const change of changes) playTaskResultSound(change.outcome);
-        } catch {}
     }
     async function refreshVideoTasks(requestedPage = videoPage) {
         const source = historyFilter === 'canvas' ? 'canvas' : historyFilter === 'agent' ? 'agent' : historyFilter === 'generate' ? 'workspace' : historyFilter === 'all' ? 'all' : 'none';

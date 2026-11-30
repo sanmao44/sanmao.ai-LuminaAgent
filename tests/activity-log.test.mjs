@@ -38,16 +38,24 @@ test("activity navigation reports no target when the record is stale", () => {
   );
 });
 
-test("activity empty state links to current project task history when available", () => {
-  assert.deepEqual(activityLog.deriveCanvasActivityEmptyState(3, 8), {
+test("activity empty state links to current canvas task history when available", () => {
+  assert.deepEqual(activityLog.deriveCanvasActivityEmptyState(3, 8, 12), {
     title: "本次会话暂无独立画布操作",
-    detail: "当前项目有 3 条创作任务记录，可在任务视图查看结果与恢复操作。",
+    detail: "当前画布有 3 条创作任务记录，可在任务视图查看结果与恢复操作。",
+    taskScope: "canvas",
+  });
+});
+
+test("activity empty state links to project history when the current canvas is empty", () => {
+  assert.deepEqual(activityLog.deriveCanvasActivityEmptyState(0, 4, 6), {
+    title: "本次会话暂无独立画布操作",
+    detail: "当前项目有 4 条创作任务记录，可在任务视图查看结果与恢复操作。",
     taskScope: "project",
   });
 });
 
-test("activity empty state offers all-project task history when current scope is empty", () => {
-  assert.deepEqual(activityLog.deriveCanvasActivityEmptyState(0, 4), {
+test("activity empty state offers all-project task history when the current project is empty", () => {
+  assert.deepEqual(activityLog.deriveCanvasActivityEmptyState(0, 0, 4), {
     title: "本项目暂无画布操作记录",
     detail: "其他项目有 4 条创作任务记录，可切换范围查看。",
     taskScope: "all",
@@ -168,12 +176,12 @@ test("persisted canvas failures fill missing task logs and participate in the pr
     prompt: "red fox",
   };
   const fallback = activityLog.canvasFailureTaskLogs([log], nodes, { projectId: "project-1", canvasId: "canvas-1" });
-  assert.equal(fallback.length, 0, "an existing task log remains authoritative");
+  assert.deepEqual(fallback.map((item) => item.id).sort(), ["stale-task", "stopped-task"]);
 
   const missing = activityLog.canvasFailureTaskLogs([], nodes, { projectId: "project-1", canvasId: "canvas-1" });
-  assert.equal(missing.length, 1);
-  assert.equal(missing[0].id, "failed-image-task");
-  assert.equal(missing[0].error, "服务商额度不足");
+  assert.equal(missing.length, 3);
+  const failedImage = missing.find((item) => item.id === "failed-image-task");
+  assert.equal(failedImage.error, "服务商额度不足");
   assert.equal(missing[0].projectId, "project-1");
   assert.deepEqual(
     activityLog.filterCanvasGenerationLogs(missing, { status: "error" }).map((task) => task.id),
@@ -181,6 +189,7 @@ test("persisted canvas failures fill missing task logs and participate in the pr
   );
 });
 
+<<<<<<< ours
 test("variant task tracking applies only to the latest attempt id", () => {
   const tracking = activityLog.canvasTaskTrackingById([
     {
@@ -200,6 +209,71 @@ test("activity rows explain stopped or stale local waiting states even when serv
   assert.equal(activityLog.generationLogTaskWaitNote(log), "正在等待服务商返回结果");
   assert.equal(activityLog.generationLogTaskWaitNote({ ...log, status: "success" }, "stopped"), undefined);
   assert.equal(activityLog.generationLogTaskWaitNote({ ...log, status: "error" }, "stale"), undefined);
+=======
+test("current canvas scope excludes deleted nodes while project history retains their task logs", () => {
+  const logs = [
+    { id: "current-task", taskId: "current-task", projectId: "project-1", canvasId: "canvas-1", nodeId: "current-node", status: "error", mode: "video" },
+    { id: "deleted-task", taskId: "deleted-task", projectId: "project-1", canvasId: "canvas-1", nodeId: "deleted-node", status: "error", mode: "video" },
+    { id: "other-task", taskId: "other-task", projectId: "project-2", canvasId: "canvas-2", nodeId: "other-node", status: "error", mode: "video" },
+  ];
+  const scope = { projectId: "project-1", canvasId: "canvas-1", nodeIds: new Set(["current-node"]), taskIds: new Set(["current-task"]) };
+
+  assert.deepEqual(activityLog.filterCanvasTaskLogsByScope(logs, "canvas", scope).map((log) => log.id), ["current-task"]);
+  assert.deepEqual(activityLog.filterCanvasTaskLogsByScope(logs, "project", scope).map((log) => log.id), ["current-task", "deleted-task"]);
+  assert.deepEqual(activityLog.filterCanvasTaskLogsByScope(logs, "all", scope).map((log) => log.id), ["current-task", "deleted-task", "other-task"]);
+});
+
+test("a failed video node supplies a missing media failure record", () => {
+  const nodes = [{
+    id: "failed-video-node",
+    type: "media",
+    data: {
+      kind: "video",
+      status: "failed",
+      statusLabel: "服务商拒绝请求",
+      jobId: "failed-video-task",
+      generation: { kind: "video", taskId: "failed-video-task", prompt: "night city" },
+    },
+  }];
+  const records = activityLog.projectCanvasTaskLogs([], nodes, { projectId: "project-1", canvasId: "canvas-1" });
+  assert.equal(records.length, 1);
+  assert.equal(records[0].id, "failed-video-task");
+  assert.equal(records[0].mediaKind, "video");
+  assert.equal(records[0].status, "error");
+});
+
+test("a completed canvas node does not count its old media error as a current failure", () => {
+  const node = {
+    id: "video-node",
+    type: "media",
+    data: { kind: "video", status: "completed", url: "/video.mp4", jobId: "video-task", generation: { taskId: "video-task" } },
+  };
+  const [record] = activityLog.projectCanvasTaskLogs([{
+    id: "video-task", taskId: "video-task", status: "error", mode: "video", mediaKind: "video", prompt: "old attempt",
+  }], [node], { projectId: "project-1", canvasId: "canvas-1" });
+  assert.equal(record.status, "success");
+  assert.equal(activityLog.canvasTaskIsCurrentFailure(record, [node]), false);
+});
+
+test("a retried node keeps the old failure in history without counting it as current failure", () => {
+  const node = {
+    id: "video-node",
+    type: "media",
+    data: { kind: "video", status: "completed", url: "/video.mp4", jobId: "new-video-task", generation: { taskId: "new-video-task" } },
+  };
+  const records = activityLog.projectCanvasTaskLogs([{
+    id: "old-video-task", taskId: "old-video-task", nodeId: "video-node", canvasId: "canvas-1", status: "error", mode: "video", mediaKind: "video", prompt: "old attempt",
+  }], [node], { projectId: "project-1", canvasId: "canvas-1" });
+  assert.deepEqual(records.map((record) => record.id), ["old-video-task"]);
+  assert.deepEqual(
+    activityLog.filterCanvasGenerationLogs(records, { status: "error", currentFailureLogIds: new Set() }),
+    [],
+  );
+  assert.deepEqual(
+    activityLog.filterCanvasGenerationLogs(records, { status: "error", currentFailureLogIds: new Set(["old-video-task"]) }).map((record) => record.id),
+    ["old-video-task"],
+  );
+>>>>>>> theirs
 });
 
 test("task log filters apply media and search before status counts", () => {

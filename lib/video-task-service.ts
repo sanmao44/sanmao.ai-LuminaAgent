@@ -447,7 +447,7 @@ async function keepVideoSubmissionPending(task: VideoTask, error: unknown, provi
   });
 }
 
-export async function createVideoGeneration(options: { modelId?: string; input: VideoGenerationInput; idempotencyKey?: string; source?: GenerationSource; retryOf?: string }) {
+export async function createVideoGeneration(options: { modelId?: string; input: VideoGenerationInput; idempotencyKey?: string; source?: GenerationSource; retryOf?: string; projectId?: string; canvasId?: string; nodeId?: string }) {
   const runtime = await getRuntimeVideoModel(options.modelId || 'auto');
   if (!runtime) throw new Error('没有可用的视频模型。请先在模型库启用并发布视频模型。');
   const cangyuanVideo = isCangyuanVideoProvider(runtime.provider);
@@ -494,11 +494,14 @@ export async function createVideoGeneration(options: { modelId?: string; input: 
     nextPollAt: Date.now() + VIDEO_TASK_SUBMISSION_TIMEOUT_MS,
     idempotencyKey: key,
     input,
+    ...(options.projectId ? { projectId: options.projectId } : {}),
+    ...(options.canvasId ? { canvasId: options.canvasId } : {}),
+    ...(options.nodeId ? { nodeId: options.nodeId } : {}),
     ...(options.retryOf ? { retryOf: options.retryOf } : {}),
   });
   if (!created.created) return created.task;
   const task = created.task;
-  await startGenerationLog({ mode: 'video', mediaKind: 'video', source: task.source || 'workspace', prompt: input.prompt, modelId: runtime.model.id, modelName: runtime.model.displayName, providerName: runtime.provider.name, operation: input.operation || 'generate', idempotencyKey: key }, task.id);
+  await startGenerationLog({ mode: 'video', mediaKind: 'video', source: task.source || 'workspace', prompt: input.prompt, modelId: runtime.model.id, modelName: runtime.model.displayName, providerName: runtime.provider.name, operation: input.operation || 'generate', idempotencyKey: key, ...(task.projectId ? { projectId: task.projectId } : {}), ...(task.canvasId ? { canvasId: task.canvasId } : {}), ...(task.nodeId ? { nodeId: task.nodeId } : {}) }, task.id);
   try {
     const result = await callSubmit(runtime, input, key);
     if (result.status === 'done' && result.videos.length) return persistResult({ ...task, providerTaskId: result.providerTaskId, videoId: result.videoId, providerModel: result.model || runtime.model.rawId }, result);
@@ -690,6 +693,9 @@ async function retryVideoTaskOnce(id: string) {
   try {
     return await createVideoGeneration({
       modelId: claim.task.modelId, input: claim.task.input, source: claim.task.source, retryOf: claim.task.id,
+      ...(claim.task.projectId ? { projectId: claim.task.projectId } : {}),
+      ...(claim.task.canvasId ? { canvasId: claim.task.canvasId } : {}),
+      ...(claim.task.nodeId ? { nodeId: claim.task.nodeId } : {}),
       idempotencyKey: `manual-video-retry:${id}:${claim.retryAttempt}`,
     });
   } finally {
@@ -706,6 +712,9 @@ export async function retryFailedVideoTask(task: VideoTask, idempotencyKey: stri
     input: task.input,
     source: task.source,
     retryOf: task.id,
+    ...(task.projectId ? { projectId: task.projectId } : {}),
+    ...(task.canvasId ? { canvasId: task.canvasId } : {}),
+    ...(task.nodeId ? { nodeId: task.nodeId } : {}),
     idempotencyKey,
   });
 }

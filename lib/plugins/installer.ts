@@ -2,6 +2,7 @@ import { isIP } from 'node:net';
 import { unzipSync, type UnzipFileInfo } from 'fflate';
 import { pluginFetch } from '@/lib/plugins/fetch';
 import { installSkillFromDocument, isSkillTextPath, normalizeSkillFilePath } from '@/lib/skills';
+import { remoteCatalogEntries } from '@/lib/mcp/catalog';
 import { upsertMcpServer } from '@/lib/mcp/store';
 import type { PluginCatalogEntry, PluginComponentKind, PluginInstallResult, PluginSourceDescriptor } from '@/packages/contracts/plugin';
 
@@ -281,9 +282,13 @@ function findPluginPackage(files: readonly ArchiveFile[], source: PluginSourceDe
     return { files, root: wantedPrefix, manifest: {}, manifestFormat: 'portable' };
   }
   const manifestSeparator = selected.file.path.lastIndexOf('/');
+<<<<<<< ours
   const manifestDirectory = manifestSeparator < 0
     ? ''
     : selected.file.path.slice(0, manifestSeparator);
+=======
+  const manifestDirectory = manifestSeparator < 0 ? '' : selected.file.path.slice(0, manifestSeparator);
+>>>>>>> theirs
   const root = selected.format === 'portable'
     ? manifestDirectory
     : (() => {
@@ -520,7 +525,16 @@ async function installPluginFiles(plugin: PluginCatalogEntry, files: readonly Ar
       continue;
     }
     try {
-      const saved = upsertMcpServer({ name: `${plugin.displayName} · ${server.name}`, url, enabled: false, allowWrite: false, lazy: true });
+      const curatedRemote = remoteCatalogEntries().find((entry) => entry.url === url);
+      const saved = upsertMcpServer({
+        name: `${plugin.displayName} · ${server.name}`,
+        url,
+        ...(curatedRemote ? { catalogId: curatedRemote.id } : {}),
+        networkPolicy: 'public-https-only',
+        enabled: false,
+        allowWrite: false,
+        lazy: true,
+      }, { allowPublicRemote: true, ...(curatedRemote ? { allowCatalogId: true } : {}) });
       installedMcpServers.push(saved.name);
       if (mcpOAuthConfigured(server.value)) {
         warnings.push(`MCP ${server.name} 需要交互式 OAuth，但 SANMAO 目前尚不支持该授权流程；连接保持关闭。若服务同时支持静态 API Token，可在 MCP 面板单独配置，否则暂不能连接。`);

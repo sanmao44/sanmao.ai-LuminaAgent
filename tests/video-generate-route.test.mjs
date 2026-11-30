@@ -51,6 +51,30 @@ test("video generate route still acknowledges a submitted task", async () => {
   assert.deepEqual(await response.json(), { ok: true, task });
 });
 
+test("video generate route forwards canvas ownership context to the worker", async () => {
+  const task = { id: "video-task-pending", status: "pending" };
+  let received;
+  const { POST } = createGenerateRoute(task, (options) => { received = options; });
+
+  const response = await POST(new Request("http://localhost:3210/api/video/generate", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      projectId: "creative-project-1",
+      canvasId: "canvas-1",
+      nodeId: "video-node-1",
+      input: { prompt: "a test video" },
+    }),
+  }));
+
+  assert.equal(response.status, 202);
+  assert.deepEqual({ projectId: received.projectId, canvasId: received.canvasId, nodeId: received.nodeId }, {
+    projectId: "creative-project-1",
+    canvasId: "canvas-1",
+    nodeId: "video-node-1",
+  });
+});
+
 test("video generate route preserves the native audio boolean for the worker", async () => {
   const task = { id: "video-task-pending", status: "pending" };
   let received;

@@ -106,6 +106,7 @@ import {
   shouldRegisterCanvasAsset,
 } from "@/lib/canvas/asset-library";
 import type { GenerationLog } from "@/lib/generation-log";
+import { taskResultSoundPlayer } from "@/lib/task-result-audio";
 import {
   archiveCanvasInlineImages,
   archiveCanvasImages,
@@ -1082,6 +1083,7 @@ export default function SuperCanvas() {
   const [logs, setLogs] = useState<CanvasActivityLog[]>([]);
   const [generationLogs, setGenerationLogs] = useState<CanvasGenerationLog[]>([]);
   const [generationLogsLoading, setGenerationLogsLoading] = useState(false);
+  const generationLogsRefreshRef = useRef<Promise<void> | null>(null);
   const [draggingNodeIds, setDraggingNodeIds] = useState<Set<string>>(
     new Set(),
   );
@@ -2074,23 +2076,49 @@ export default function SuperCanvas() {
     [connectCanvasNodes, notify, referencePicker, reuseDraft, updateCanvasThreeDDraft],
   );
   const refreshGenerationLogs = useCallback(async () => {
-    setGenerationLogsLoading(true);
+    if (generationLogsRefreshRef.current) return generationLogsRefreshRef.current;
+    const request = (async () => {
+      setGenerationLogsLoading(true);
+      try {
+        const pageSize = 500;
+        const logs: CanvasGenerationLog[] = [];
+        const seenLogIds = new Set<string>();
+        let offset = 0;
+        while (true) {
+          const response = await fetch(`/api/generation-logs?limit=${pageSize}&offset=${offset}`, {
+            cache: "no-store",
+          });
+          const body = (await response.json().catch(() => ({}))) as {
+            logs?: CanvasGenerationLog[];
+            hasMore?: boolean;
+          };
+          if (!response.ok) throw new Error("任务日志读取失败");
+          const page = Array.isArray(body.logs) ? body.logs : [];
+          const newPage = page.filter((log) => {
+            const id = String(log.id || "");
+            if (!id || seenLogIds.has(id)) return false;
+            seenLogIds.add(id);
+            return true;
+          });
+          logs.push(...newPage);
+          if (!page.length || !newPage.length || body.hasMore === false || (body.hasMore === undefined && page.length < pageSize)) break;
+          offset += page.length;
+        }
+        setGenerationLogs(logs);
+      } catch (error) {
+        notify(
+          error instanceof Error ? error.message : "任务日志读取失败",
+          "error",
+        );
+      } finally {
+        setGenerationLogsLoading(false);
+      }
+    })();
+    generationLogsRefreshRef.current = request;
     try {
-      const response = await fetch("/api/generation-logs?limit=200", {
-        cache: "no-store",
-      });
-      const body = (await response.json().catch(() => ({}))) as {
-        logs?: CanvasGenerationLog[];
-      };
-      if (!response.ok) throw new Error("任务日志读取失败");
-      setGenerationLogs(Array.isArray(body.logs) ? body.logs : []);
-    } catch (error) {
-      notify(
-        error instanceof Error ? error.message : "任务日志读取失败",
-        "error",
-      );
+      await request;
     } finally {
-      setGenerationLogsLoading(false);
+      if (generationLogsRefreshRef.current === request) generationLogsRefreshRef.current = null;
     }
   }, [notify]);
 
@@ -4837,8 +4865,10 @@ export default function SuperCanvas() {
       URL.revokeObjectURL(url);
       addLog("已导出便携项目包 JSON");
       notify(`项目包已导出，已打包 ${images.length} 张图片${projectVersions.length ? `及 ${projectVersions.length} 个版本` : ""}`);
+      taskResultSoundPlayer.play("success");
     } catch (error) {
       notify(error instanceof Error ? error.message : "项目包导出失败，未生成文件。", "error");
+      taskResultSoundPlayer.play("failure");
     }
   }, [addLog, creativeProjects, currentProject?.name, currentProject?.projectId, document, notify, projectVersions]);
   const importWorkflow = useCallback(
@@ -6268,6 +6298,9 @@ export default function SuperCanvas() {
                   })),
                 }),
                 modelParameters: videoParams.modelParameters,
+                projectId: currentProject?.projectId || projectTask.projectId,
+                canvasId: projectTask.projectId,
+                nodeId: generatorId,
               });
               const targetCreatedAt = Date.now();
               const target = createMedia(
@@ -6392,7 +6425,7 @@ export default function SuperCanvas() {
         setGenerationKeys(new Set(generationKeysRef.current));
       }
     },
-    [captureProjectTask, addLog, mentionCandidates, notify, resolveAvailableCreationModel, runTrackedCanvasImageRequest, runtime, updateDoc],
+    [captureProjectTask, addLog, currentProject?.projectId, mentionCandidates, notify, resolveAvailableCreationModel, runTrackedCanvasImageRequest, runtime, updateDoc],
   );
 
   useEffect(() => {
@@ -7252,6 +7285,9 @@ export default function SuperCanvas() {
       const generationStartedAt = Date.now();
       const task = await generateCanvasVideo({
         prompt,
+        projectId: currentProject?.projectId || projectTask.projectId,
+        canvasId: projectTask.projectId,
+        nodeId: output.id,
         projectBrief,
         model: resolvedVideoModel.model?.id || "auto",
         modelRawId: resolvedVideoModel.model?.rawId,
@@ -7345,7 +7381,7 @@ export default function SuperCanvas() {
       generationKeysRef.current.delete(activeKey);
       setGenerationKeys(new Set(generationKeysRef.current));
     }
-  }, [captureProjectTask, addLog, commit, notify, openNodePosition, pollVideo, runtime, screenToWorld, selectedSingle, updateDoc]);
+  }, [captureProjectTask, addLog, commit, currentProject?.projectId, notify, openNodePosition, pollVideo, runtime, screenToWorld, selectedSingle, updateDoc]);
 
   const runReuseGeneration = useCallback(async (
     draftInput: CanvasReuseDraft,
@@ -8317,6 +8353,9 @@ export default function SuperCanvas() {
             : undefined;
         const task = await generateCanvasVideo({
           prompt,
+          projectId: currentProject?.projectId || projectTask.projectId,
+          canvasId: projectTask.projectId,
+          nodeId: targetId,
           projectBrief,
           model: effectiveParams.model,
           modelRawId: resolvedModel.model?.rawId,
@@ -8461,6 +8500,7 @@ export default function SuperCanvas() {
     screenToWorld,
     selectedNodes,
     selectedSingle,
+    currentProject?.projectId,
     updateDoc,
     reuseDraft,
     runReuseGeneration,
@@ -8677,6 +8717,9 @@ export default function SuperCanvas() {
 
         const task = await generateCanvasVideo({
           prompt: finalPrompt,
+          projectId: currentProject?.projectId || projectTask.projectId,
+          canvasId: projectTask.projectId,
+          nodeId: output.id,
           model: selectedModel.id,
           modelRawId: selectedModel.rawId,
           videoTransport: videoProvider?.videoTransport,
@@ -8740,7 +8783,7 @@ export default function SuperCanvas() {
         setGenerationKeys(new Set(generationKeysRef.current));
       }
     },
-    [captureProjectTask, addLog, commit, notify, pollVideo, runtime, updateDoc],
+    [captureProjectTask, addLog, commit, currentProject?.projectId, notify, pollVideo, runtime, updateDoc],
   );
 
   const editorPromptFor = useCallback(
@@ -11466,10 +11509,12 @@ export default function SuperCanvas() {
         rendered = await renderCanvasVideoEditor(draft, renderSources);
       } catch (error) {
         notify(error instanceof Error ? error.message : "成片导出失败，请重试", "error");
+        taskResultSoundPlayer.play("failure");
         return;
       }
       if (!rendered.blob.size) {
         notify("成片导出没有生成有效文件，请重试", "error");
+        taskResultSoundPlayer.play("failure");
         return;
       }
       let asset: Awaited<ReturnType<typeof uploadCanvasAsset>>;
@@ -11477,6 +11522,7 @@ export default function SuperCanvas() {
         asset = await uploadCanvasAsset(new File([rendered.blob], `${sourceName}-成片.webm`, { type: rendered.mime }));
       } catch (error) {
         notify(error instanceof Error ? error.message : "成片上传失败，请重试", "error");
+        taskResultSoundPlayer.play("failure");
         return;
       }
       const clip: CanvasVideoClipState = {
@@ -11543,6 +11589,7 @@ export default function SuperCanvas() {
       projectTask.ifActive(() => setVideoEditorNodeId(null));
       notify(selected ? "已导出所选片段所在的完整时间线并创建新节点" : "已导出完整时间线并创建新节点");
       addLog(`视频编辑成片已创建：${sourceName}`);
+      taskResultSoundPlayer.play("success");
     })();
   }, [captureProjectTask, addLog, commit, notify, openNodePosition, runtime]);
 

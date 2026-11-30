@@ -1,4 +1,6 @@
 import { pluginFetch } from '@/lib/plugins/fetch';
+import { translateMarketplaceDescription } from '@/lib/plugins/localization';
+import { catalogEntryAvailable, remoteCatalogEntries, type McpRemoteCatalogEntry } from '@/lib/mcp/catalog';
 import type {
   PluginCatalogEntry,
   PluginComponentKind,
@@ -14,6 +16,9 @@ const CLAUDE_MARKETPLACE_URL = 'https://raw.githubusercontent.com/anthropics/cla
 const FETCH_TIMEOUT_MS = 15_000;
 const CACHE_TTL_MS = 5 * 60_000;
 const ICON_CACHE_TTL_MS = 10 * 60_000;
+const CURATED_OFFICIAL_PLUGIN_ICONS: Readonly<Record<string, string>> = {
+  'claude-official:xcode': 'https://www.apple.com/apple-touch-icon.png',
+};
 const MAX_PLUGIN_MANIFEST_BYTES = 512 * 1024;
 const MAX_PLUGIN_ICON_BYTES = 1024 * 1024;
 const MANIFEST_CACHE_TTL_MS = 5 * 60_000;
@@ -22,6 +27,7 @@ export const PLUGIN_MARKETPLACE_SOURCES = [
   { id: 'codex-official', name: 'Codex 官方', description: 'OpenAI 维护的 Codex 插件目录（标准与 API 插件目录合并去重）。', url: OPENAI_MARKETPLACE_URL, additionalUrls: [OPENAI_API_MARKETPLACE_URL] },
   { id: 'claude-official', name: 'Claude 官方', description: 'Anthropic 维护的 Claude 插件目录。', url: CLAUDE_MARKETPLACE_URL },
   { id: 'doubao-compatible', name: '豆包兼容导入', description: '导入公开的 Skill / MCP 插件包；豆包桌面版没有公开可复用的统一市场协议。', url: '' },
+  { id: 'sanmao-mcp', name: 'SANMAO 工具连接器', description: '平台精选的 MCP 工具连接器；可直接连接、握手并按只读策略试跑。', url: '' },
 ] as const satisfies readonly { id: PluginMarketplaceSourceId; name: string; description: string; url: string; additionalUrls?: readonly string[] }[];
 
 type RawEntry = Record<string, unknown>;
@@ -146,8 +152,13 @@ function normalizedCategory(value: unknown) {
     'business operations': '运营管理', database: '数据管理', location: '地理位置', monitoring: '系统监控',
     migration: '数据迁移', deployment: '部署运维', automation: '自动化', learning: '教育科研',
     testing: '测试工具', math: '数学科研',
+    'business & operations': '商业与运营', business: '商业与运营',
+    cloud: '云服务', 'data & analytics': '数据与分析',
+    'education & research': '教育与研究', 'scientific research': '科学研究',
+    'project management': '项目管理', 'customer support': '客户支持', 'human resources': '人力资源',
+    'sales & marketing': '销售与营销', 'content & publishing': '内容与出版',
   };
-  return raw ? translated[key] || raw : '';
+  return raw ? translated[key] || '其他' : '';
 }
 
 function asCapabilities(value: unknown): PluginComponentKind[] {
@@ -208,7 +219,7 @@ export function normalizePluginEntry(rawInput: unknown, marketplace: PluginMarke
     // A marketplace entry only tells us where to inspect the package; component support
     // can be confirmed only after reading its manifest and archive contents.
     installable: source.kind === 'github',
-    ...(source.kind === 'github' ? { iconUrl: `/api/plugins/icon?pluginId=${encodeURIComponent(`${marketplace}:${name}`)}` } : {}),
+    ...(source.kind === 'github' || CURATED_OFFICIAL_PLUGIN_ICONS[`${marketplace}:${name}`] ? { iconUrl: `/api/plugins/icon?pluginId=${encodeURIComponent(`${marketplace}:${name}`)}` } : {}),
   };
 }
 
@@ -216,6 +227,46 @@ function rawPlugins(value: unknown) {
   const root = record(value);
   return Array.isArray(root?.plugins) ? root.plugins : [];
 }
+
+function mcpConnectorPlugin(entry: McpRemoteCatalogEntry): PluginCatalogEntry {
+  const source = githubSource(entry.homepage) || { kind: 'url' as const, url: entry.homepage };
+  return {
+    id: `sanmao-mcp:${entry.id}`,
+    name: entry.id,
+    displayName: entry.name,
+    description: `${entry.summary} 这是 SANMAO 内置连接器，不下载插件包；连接后可在市场中完成握手和安全试跑。`,
+    category: '工具连接器',
+    iconUrl: `/api/plugins/icon?pluginId=${encodeURIComponent(`sanmao-mcp:${entry.id}`)}`,
+    marketplace: 'sanmao-mcp',
+    format: 'mcp',
+    source,
+    repositoryUrl: entry.homepage,
+    homepage: entry.homepage,
+    author: entry.publisher,
+    ...(entry.setup.requiresAuth ? { authenticationRequired: true } : {}),
+    capabilities: ['remote-mcp'],
+    supportedCapabilities: ['remote-mcp'],
+    unsupportedCapabilities: [],
+    installable: catalogEntryAvailable(entry),
+    connector: {
+      kind: 'mcp-catalog',
+      catalogId: entry.id,
+      transport: entry.transport,
+      authentication: {
+        required: entry.setup.requiresAuth,
+        ...(entry.auth?.optional ? { optional: true } : {}),
+        ...(entry.auth?.label ? { label: entry.auth.label } : {}),
+        ...(entry.auth?.helpUrl ? { helpUrl: entry.auth.helpUrl } : {}),
+        ...(entry.auth?.note ? { note: entry.auth.note } : {}),
+      },
+    },
+  };
+}
+
+export function mcpConnectorPluginEntries() {
+  return remoteCatalogEntries().map(mcpConnectorPlugin);
+}
+
 
 function pluginSourceKey(plugin: PluginCatalogEntry) {
   const source = plugin.source;
@@ -262,7 +313,10 @@ async function fetchJson(url: string, signal?: AbortSignal) {
 export async function loadPluginMarketplace(options: { signal?: AbortSignal; force?: boolean } = {}): Promise<PluginMarketplaceSnapshot> {
   if (!options.force && cache && cache.expiresAt > Date.now()) return cache.snapshot;
   const sourceResults = await Promise.all(PLUGIN_MARKETPLACE_SOURCES.map(async (source) => {
-    if (!source.url) return { source, entries: [] as PluginCatalogEntry[], error: undefined };
+    if (!source.url) {
+      const entries = source.id === 'sanmao-mcp' ? mcpConnectorPluginEntries() : [];
+      return { source, entries, error: undefined };
+    }
     const entries: PluginCatalogEntry[] = [];
     const errors: string[] = [];
     const extraUrls = 'additionalUrls' in source ? source.additionalUrls : [];
@@ -277,6 +331,7 @@ export async function loadPluginMarketplace(options: { signal?: AbortSignal; for
     return { source, entries: mergePluginCatalogEntries(entries), ...(errors.length ? { error: [...new Set(errors)].join('；') } : {}) };
   }));
   const plugins = (await enrichCodexPlugins(sourceResults.flatMap((result) => result.entries)))
+    .map((plugin) => ({ ...plugin, description: translateMarketplaceDescription(plugin.id, plugin.description) }))
     .sort((a, b) => a.category.localeCompare(b.category) || a.displayName.localeCompare(b.displayName));
   const snapshot: PluginMarketplaceSnapshot = {
     sources: sourceResults.map(({ source, entries, error }) => ({ id: source.id, name: source.name, description: source.description, available: entries.length > 0, ...(error ? { error } : {}) })),
@@ -294,7 +349,7 @@ export function filterPluginMarketplace(snapshot: PluginMarketplaceSnapshot, opt
     if (options.marketplace && options.marketplace !== 'all' && plugin.marketplace !== options.marketplace) return false;
     if (options.category && options.category !== 'all' && plugin.category !== options.category) return false;
     if (!query) return true;
-    return [plugin.name, plugin.displayName, plugin.description, plugin.category, plugin.author, plugin.repositoryUrl].filter(Boolean).join('\n').toLocaleLowerCase().includes(query);
+    return [plugin.name, plugin.displayName, plugin.description, plugin.category, plugin.author, plugin.repositoryUrl, ...plugin.capabilities].filter(Boolean).join('\n').toLocaleLowerCase().includes(query);
   });
 }
 
@@ -443,26 +498,87 @@ function safeManifestIcon(value: unknown, plugin: PluginCatalogEntry) {
   return safe;
 }
 
-async function readOfficialIcon(plugin: PluginCatalogEntry, fetcher: PluginFetch) {
-  if (plugin.source.kind !== 'github' || !plugin.source.owner || !plugin.source.repo || !plugin.source.path) return null;
-  const manifest = await fetchOfficialPluginManifest(plugin, fetcher);
-  if (!manifest) return null;
-  const request = async (filePath: string) => {
-    const url = sourceRawUrl(plugin, filePath);
-    if (!url) return null;
-    const response = await fetcher(url, { headers: { accept: 'image/png,image/jpeg,image/webp,image/gif,image/svg+xml', 'user-agent': 'sanmao-ai-plugin-market' }, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000) });
-    return response.ok ? response : null;
-  };
-  const ui = record(manifest.interface);
-  const logo = safeManifestIcon(ui?.logoDark, plugin) || safeManifestIcon(ui?.logo, plugin)
-    || safeManifestIcon(ui?.composerIcon, plugin) || safeManifestIcon(ui?.icon, plugin)
-    || safeManifestIcon(manifest.logo, plugin) || safeManifestIcon(manifest.icon, plugin);
-  if (!logo) return null;
-  const image = await request(logo);
-  if (!image) return null;
-  const contentType = (image.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+const CONNECTOR_ICON_URLS: Readonly<Record<string, string>> = {
+  github: 'https://github.com/github.png?size=96',
+  context7: 'https://context7.com/favicon.ico',
+  deepwiki: 'https://devin.ai/favicon.ico',
+};
+
+async function readCuratedConnectorIcon(plugin: PluginCatalogEntry, fetcher: PluginFetch) {
+  const catalogId = plugin.connector?.catalogId || '';
+  const source = CONNECTOR_ICON_URLS[catalogId];
+  if (!source) return null;
+  let response = await fetcher(source, { headers: { accept: 'image/png,image/jpeg,image/webp,image/gif,image/svg+xml,image/x-icon,image/vnd.microsoft.icon', 'user-agent': 'sanmao-ai-plugin-market' }, cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(5000) });
+  if ([301, 302, 303, 307, 308].includes(response.status)) {
+    if (catalogId !== 'github') return null;
+    const location = response.headers.get('location');
+    if (!location) return null;
+    let target: URL;
+    try { target = new URL(location, source); } catch { return null; }
+    if (target.protocol !== 'https:' || target.hostname.toLowerCase() !== 'avatars.githubusercontent.com' || !/^\/u\/\d+$/.test(target.pathname)) return null;
+    response = await fetcher(target.toString(), { headers: { accept: 'image/png,image/jpeg,image/webp,image/gif,image/svg+xml,image/x-icon,image/vnd.microsoft.icon', 'user-agent': 'sanmao-ai-plugin-market' }, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000) });
+  }
+  if (!response.ok) return null;
+  const contentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml', 'image/x-icon', 'image/vnd.microsoft.icon'].includes(contentType)) return null;
+  const imageBytes = await boundedBody(response, MAX_PLUGIN_ICON_BYTES);
+  return imageBytes?.byteLength ? { bytes: new Uint8Array(imageBytes), contentType } : null;
+}
+async function readCuratedOfficialPluginIcon(plugin: PluginCatalogEntry, fetcher: PluginFetch) {
+  const url = CURATED_OFFICIAL_PLUGIN_ICONS[plugin.id];
+  if (!url) return null;
+  const response = await fetcher(url, { headers: { accept: 'image/png,image/jpeg,image/webp,image/gif,image/svg+xml', 'user-agent': 'sanmao-ai-plugin-market' }, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000) }).catch(() => null);
+  if (!response?.ok) return null;
+  const contentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
   if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml'].includes(contentType)) return null;
-  const imageBytes = await boundedBody(image, MAX_PLUGIN_ICON_BYTES);
+  const imageBytes = await boundedBody(response, MAX_PLUGIN_ICON_BYTES);
+  return imageBytes?.byteLength ? { bytes: new Uint8Array(imageBytes), contentType } : null;
+}
+
+async function readOfficialIcon(plugin: PluginCatalogEntry, fetcher: PluginFetch) {
+  if (plugin.connector?.kind === 'mcp-catalog') return readCuratedConnectorIcon(plugin, fetcher);
+  const curated = await readCuratedOfficialPluginIcon(plugin, fetcher);
+  if (curated) return curated;
+  if (plugin.source.kind !== 'github' || !plugin.source.owner || !plugin.source.repo) return null;
+  const manifest = await fetchOfficialPluginManifest(plugin, fetcher);
+  if (manifest && plugin.source.path) {
+    const ui = record(manifest.interface);
+    const logo = safeManifestIcon(ui?.logoDark, plugin) || safeManifestIcon(ui?.logo, plugin)
+      || safeManifestIcon(ui?.composerIcon, plugin) || safeManifestIcon(ui?.icon, plugin)
+      || safeManifestIcon(manifest.logo, plugin) || safeManifestIcon(manifest.icon, plugin);
+    const url = logo ? sourceRawUrl(plugin, logo) : '';
+    if (url) {
+      const image = await fetcher(url, { headers: { accept: 'image/png,image/jpeg,image/webp,image/gif,image/svg+xml', 'user-agent': 'sanmao-ai-plugin-market' }, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000) }).catch(() => null);
+      if (image?.ok) {
+        const contentType = (image.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+        if (['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml'].includes(contentType)) {
+          const imageBytes = await boundedBody(image, MAX_PLUGIN_ICON_BYTES);
+          if (imageBytes?.byteLength) return { bytes: new Uint8Array(imageBytes), contentType };
+        }
+      }
+    }
+  }
+  return readGitHubPublisherIcon(plugin, fetcher);
+}
+
+async function readGitHubPublisherIcon(plugin: PluginCatalogEntry, fetcher: PluginFetch) {
+  const owner = plugin.source.owner || '';
+  if (!/^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?$/i.test(owner)) return null;
+  const profile = `https://github.com/${encodeURIComponent(owner)}.png?size=96`;
+  let response = await fetcher(profile, { headers: { accept: 'image/png,image/jpeg,image/webp,image/gif', 'user-agent': 'sanmao-ai-plugin-market' }, cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(5000) }).catch(() => null);
+  if (!response) return null;
+  if ([301, 302, 303, 307, 308].includes(response.status)) {
+    const location = response.headers.get('location');
+    if (!location) return null;
+    let target: URL;
+    try { target = new URL(location, profile); } catch { return null; }
+    if (target.protocol !== 'https:' || target.hostname.toLowerCase() !== 'avatars.githubusercontent.com' || !/^\/u\/\d+$/.test(target.pathname)) return null;
+    response = await fetcher(target.toString(), { headers: { accept: 'image/png,image/jpeg,image/webp,image/gif', 'user-agent': 'sanmao-ai-plugin-market' }, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000) }).catch(() => null);
+  }
+  if (!response?.ok) return null;
+  const contentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(contentType)) return null;
+  const imageBytes = await boundedBody(response, MAX_PLUGIN_ICON_BYTES);
   return imageBytes?.byteLength ? { bytes: new Uint8Array(imageBytes), contentType } : null;
 }
 
@@ -475,9 +591,9 @@ export async function loadOfficialPluginIcon(plugin: PluginCatalogEntry, fetcher
 }
 
 export function pluginCapabilityLabel(value: PluginComponentKind) {
-  return ({ skills: 'Skills', 'remote-mcp': 'Remote MCP', 'host-app': '宿主连接器', 'local-runtime': '本机运行时', hooks: 'Hooks', agents: 'Agents', commands: 'Commands' } as const)[value];
+  return ({ skills: '技能', 'remote-mcp': '远程工具', 'host-app': '宿主连接器', 'local-runtime': '本机运行时', hooks: '钩子', agents: '智能体', commands: '命令' } as const)[value];
 }
 
 export function pluginFormatLabel(value: PluginManifestFormat) {
-  return ({ codex: 'Codex', claude: 'Claude', portable: 'Portable', unknown: '通用' } as const)[value];
+  return ({ codex: 'Codex', claude: 'Claude', portable: '通用插件', mcp: 'MCP 连接器', unknown: '通用' } as const)[value];
 }

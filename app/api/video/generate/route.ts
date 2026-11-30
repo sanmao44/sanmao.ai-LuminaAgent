@@ -63,7 +63,15 @@ export async function POST(request: Request) {
       modelParameters: parseVideoModelParameterValues(raw.modelParameters ?? raw.model_parameters),
     } as VideoGenerationInput;
     const key = request.headers.get('Idempotency-Key') || String(body.idempotencyKey || '');
-    const task = await runVideoGeneration({ modelId: String(body.model || 'auto'), input, idempotencyKey: key, source: normalizeGenerationSource(body.source, 'workspace') });
+    const task = await runVideoGeneration({
+      modelId: String(body.model || 'auto'),
+      input,
+      idempotencyKey: key,
+      source: normalizeGenerationSource(body.source, 'workspace'),
+      ...(typeof body.projectId === 'string' && body.projectId.trim() ? { projectId: body.projectId.trim() } : {}),
+      ...(typeof body.canvasId === 'string' && body.canvasId.trim() ? { canvasId: body.canvasId.trim() } : {}),
+      ...(typeof body.nodeId === 'string' && body.nodeId.trim() ? { nodeId: body.nodeId.trim() } : {}),
+    });
     if (task?.status === 'failed') {
       return Response.json({ ok: false, error: task.error || '视频生成失败', task }, { status: 502 });
     }

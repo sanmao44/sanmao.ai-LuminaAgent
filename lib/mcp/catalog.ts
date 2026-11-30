@@ -148,6 +148,8 @@ export type McpCatalogEntry = {
   toolsets?: readonly McpCatalogToolset[];
   /** 远端专用：任何开关都打不开的操作（任务书 §22），命中的写工具一律拒绝。 */
   forbiddenTools?: readonly string[];
+  /** 插件市场连接后可自动执行的、平台定义的只读冒烟测试。 */
+  marketplaceVerification?: { toolName: string; arguments: Readonly<Record<string, unknown>>; label: string };
   /** 仅允许在这些 Node 平台上安装和启动；缺省表示所有平台。 */
   platforms?: readonly string[];
   /** 对混合读写工具的安全子集。关闭写入时只下发这些工具。 */
@@ -505,6 +507,7 @@ export const MCP_CATALOG_ENTRIES: readonly McpCatalogEntry[] = [
     capabilities: ['库文档', 'API 用法', '版本差异'],
     permissions: ['network'],
     allowedTools: CONTEXT7_TOOLS,
+    readOnlyTools: CONTEXT7_TOOLS,
     defaultReadOnly: true,
     defaultEnabled: false,
     setup: { requiresAuth: false, requiresLocalRuntime: false, supportsOAuth: false },
@@ -519,6 +522,30 @@ export const MCP_CATALOG_ENTRIES: readonly McpCatalogEntry[] = [
       optional: true,
       note: '不填 Key 也能用（匿名额度较低）。',
     },
+    marketplaceVerification: { toolName: 'resolve-library-id', arguments: { libraryName: 'react' }, label: '查找 React 文档库' },
+  },
+  {
+    id: 'deepwiki',
+    intentKeywords: ['DeepWiki', 'GitHub 仓库文档', '开源仓库说明', 'repo wiki', 'read repository wiki'],
+    examples: ['查看 openai/plugins 的目录结构', '解释 facebook/react 的协调器模块'],
+    name: 'DeepWiki',
+    summary: '查询公开 GitHub 仓库生成的 Wiki 结构、内容和问答；平台固定只读工具白名单。',
+    publisher: 'DeepWiki',
+    homepage: 'https://docs.devin.ai/work-with-devin/deepwiki-mcp',
+    transport: 'http',
+    installMode: 'remote',
+    trust: 'trusted-official',
+    capabilities: ['公开仓库 Wiki', '代码库问答'],
+    permissions: ['network'],
+    allowedTools: ['ask_wiki_question', 'read_wiki_contents', 'read_wiki_structure'],
+    readOnlyTools: ['ask_wiki_question', 'read_wiki_contents', 'read_wiki_structure'],
+    marketplaceVerification: { toolName: 'read_wiki_structure', arguments: { repoName: 'openai/plugins' }, label: '读取 openai/plugins Wiki 结构' },
+    defaultReadOnly: true,
+    defaultEnabled: false,
+    setup: { requiresAuth: false, requiresLocalRuntime: false },
+    toolSelection: { mode: 'allowlist', defaultTools: ['ask_wiki_question', 'read_wiki_contents', 'read_wiki_structure'], lazy: true },
+    url: 'https://mcp.deepwiki.com/mcp',
+    auth: { kind: 'none' },
   },
 ];
 

@@ -10,7 +10,38 @@ export function canvasNodeTaskIds(node: CanvasNode | undefined) {
     node.data.jobId,
     node.data.generation?.taskId,
     node.data.upscaleRequestId,
+    node.data.recoveryTaskId,
+    node.data.musicTask?.id,
+    ...(node.data.musicTasks || []).map((task) => task.id),
+    node.data.threeDTask?.id,
+    ...(node.data.variantStates || []).flatMap((state) => state.taskIds || []),
   ].map((value) => String(value || '').trim()).filter(Boolean))];
+}
+
+function latestVariantTaskId(state: NonNullable<CanvasNode["data"]["variantStates"]>[number]) {
+  return (state.taskIds || []).map((value) => String(value || "").trim()).filter(Boolean).at(-1) || "";
+}
+
+export function canvasNodeActiveTaskIds(node: CanvasNode | undefined) {
+  if (!node || node.data.url || node.data.taskTracking === 'stale' || node.data.taskTracking === 'stopped') return [];
+  const activeStatus = (status: unknown) => status === 'queued' || status === 'running' || status === 'pending';
+  const isActiveId = (value: unknown) => String(value || '').trim();
+  if (node.type === 'generator' && node.data.variantStates?.length) {
+    return [...new Set(node.data.variantStates
+      .filter((state) => activeStatus(state.status))
+      .map(latestVariantTaskId)
+      .map(isActiveId)
+      .filter(Boolean))];
+  }
+  if (node.data.status !== 'queued' && node.data.status !== 'running') return [];
+  return [...new Set([
+    node.data.jobId,
+    node.data.generation?.taskId,
+    node.data.upscaleRequestId,
+    ...(node.data.musicTask && activeStatus(node.data.musicTask.status) ? [node.data.musicTask.id] : []),
+    ...(node.data.musicTasks || []).filter((task) => activeStatus(task.status)).map((task) => task.id),
+    ...(node.data.threeDTask && activeStatus(node.data.threeDTask.status) ? [node.data.threeDTask.id] : []),
+  ].map(isActiveId).filter(Boolean))];
 }
 
 export function canvasNodeHasTask(node: CanvasNode | undefined, taskId: string) {
@@ -45,13 +76,11 @@ export function canvasNodeHasCurrentTask(node: CanvasNode | undefined, taskId: s
 
 /** Whether a node still represents work being observed by the current canvas. */
 export function canvasNodeIsActivelyTrackingTask(node: CanvasNode | undefined) {
-  if (!node || !canvasNodeTaskIds(node).length || node.data.url
-    || node.data.status === 'completed' || node.data.taskTracking === 'stopped') return false;
-  return node.data.status === 'queued' || node.data.status === 'running'
-    || node.data.taskTracking === 'stale';
+  return canvasNodeActiveTaskIds(node).length > 0;
 }
 
 export function canvasNodeCanStopTask(node: CanvasNode | undefined, taskId: string) {
+<<<<<<< ours
   if (!canvasNodeHasCurrentTask(node, taskId) || !node) return false;
   if (node.type === 'generator') {
     const normalizedTaskId = String(taskId || '').trim();
@@ -84,6 +113,20 @@ export function canvasBackgroundTaskTargets(nodes: readonly CanvasNode[]): Canva
     if (taskId) targets.push({ nodeId: node.id, taskId });
   }
   return targets;
+=======
+  const normalizedTaskId = String(taskId || "").trim();
+  if (!node || !normalizedTaskId || !canvasNodeHasTask(node, normalizedTaskId)
+    || node.data.taskTracking === "stale" || node.data.taskTracking === "stopped") return false;
+  if (node.type === "generator" && node.data.variantStates?.length) {
+    const state = node.data.variantStates.find((item) => item.taskIds?.some((id) => String(id || "").trim() === normalizedTaskId));
+    if (state) return latestVariantTaskId(state) === normalizedTaskId
+      && (state.status === "pending" || state.status === "running");
+  }
+  return !node.data.url
+    && node.data.status !== 'completed'
+    && node.data.taskTracking !== 'stopped'
+    && (node.data.status === 'queued' || node.data.status === 'running' || node.data.taskTracking === 'stale');
+>>>>>>> theirs
 }
 
 /** Active videos have their own poller; failed or paused nodes still need late-result checks. */
@@ -451,6 +494,7 @@ export function markCanvasTaskObservationEnded(document: CanvasDocument, input: 
   statusLabel: string;
   tracking: CanvasTaskTracking;
 }) {
+<<<<<<< ours
   const taskId = String(input.taskId || '').trim();
   const nodeIds = new Set(input.nodeIds || []);
   if (!taskId && !nodeIds.size) return document;
@@ -488,6 +532,31 @@ export function markCanvasTaskObservationEnded(document: CanvasDocument, input: 
     changed = true;
     return {
       ...node,
+=======
+  const node = nodeById(document, input.nodeId);
+  if (!node || !canvasNodeCanStopTask(node, input.taskId)) return document;
+  if (node.type === "generator" && node.data.variantStates?.length) {
+    const taskId = String(input.taskId || "").trim();
+    const variantStates = node.data.variantStates.map((state) => latestVariantTaskId(state) === taskId
+      ? { ...state, status: "failed" as const, error: input.statusLabel, progress: undefined, updatedAt: Date.now() }
+      : state);
+    const status = canvasVariantBatchStatus(variantStates);
+    const statusLabel = status === "running" ? "变体生成中"
+      : status === "completed" ? "变体生成完成"
+        : status === "queued" ? "变体等待中" : "部分变体失败";
+    return {
+      ...document,
+      nodes: document.nodes.map((item) => item.id === node.id ? {
+        ...item,
+        data: { ...item.data, variantStates, status, statusLabel, progress: undefined, taskUpdatedAt: Date.now() },
+      } : item),
+    };
+  }
+  return {
+    ...document,
+    nodes: document.nodes.map((item) => item.id === node.id ? {
+      ...item,
+>>>>>>> theirs
       data: {
         ...node.data,
         ...(taskId && node.type === 'upscale'

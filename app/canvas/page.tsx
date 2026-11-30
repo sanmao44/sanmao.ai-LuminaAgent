@@ -1,5 +1,6 @@
 import AdminAccessGate from '@/components/AdminAccessGate';
 import SuperCanvas from '@/components/SuperCanvas';
+import CanvasTaskResultSoundMonitor from '@/components/canvas/CanvasTaskResultSoundMonitor';
 import { adminProtectionEnabled } from '@/lib/auth';
 
 /**
@@ -10,7 +11,10 @@ import { adminProtectionEnabled } from '@/lib/auth';
 export default function CanvasPage() {
   return (
     <AdminAccessGate initialRequired={adminProtectionEnabled()}>
-      <SuperCanvas />
+      <>
+        <CanvasTaskResultSoundMonitor />
+        <SuperCanvas />
+      </>
     </AdminAccessGate>
   );
 }

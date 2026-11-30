@@ -1,9 +1,9 @@
 import type { CreativeProjectBrief, CreativeProjectDeliverable } from "@/packages/contracts/creative";
-import { canvasTaskBelongsToProject } from "@/lib/canvas/activity-log";
+import { canvasTaskBelongsToProject, canvasTaskIsCurrentFailure } from "@/lib/canvas/activity-log";
 import type { CanvasDocument, CanvasNode, CanvasNodeCreationKind } from "@/lib/canvas/types";
 import type { GenerationLog } from "@/lib/generation-log";
 import { projectWorkflowScaffold } from "@/lib/canvas/project-workflow";
-import { canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds } from "@/lib/canvas/task-recovery";
+import { canvasNodeActiveTaskIds, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds } from "@/lib/canvas/task-recovery";
 
 export type CanvasProjectProgressAction =
   | { kind: "review-task"; taskId: string; taskStatus: "pending" | "error"; label: string; detail: string }
@@ -136,7 +136,7 @@ export function deriveCanvasProjectProgress(input: {
   const mediaTasks = scopedTasks.filter((log) => log.mode !== "llm" && log.taskKind !== "llm");
   const activeTaskIds = new Set(document.nodes
     .filter(canvasNodeIsActivelyTrackingTask)
-    .flatMap(canvasNodeTaskIds));
+    .flatMap(canvasNodeActiveTaskIds));
   const activeTask = mostRecentTask(mediaTasks.filter((log) => log.status === "pending"
     && activeTaskIds.has(String(log.taskId || log.id).trim())));
   const latestTask = mostRecentTask(mediaTasks);
@@ -327,7 +327,7 @@ export function deriveCanvasProjectProgress(input: {
       tasks: scopedTasks.length,
       running: scopedTasks.filter((log) => log.status === "pending"
         && activeTaskIds.has(String(log.taskId || log.id).trim())).length,
-      failed: scopedTasks.filter((log) => log.status === "error").length,
+      failed: scopedTasks.filter((log) => canvasTaskIsCurrentFailure(log, document.nodes)).length,
       versions: input.versionCount,
     },
     stages,

@@ -338,11 +338,27 @@ export async function optimizeCanvasUploadFile(
 }
 
 export class CanvasApiError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly responseBody?: unknown) {
     super(message);
     this.name = "CanvasApiError";
   }
 }
+
+type CanvasVideoTaskResponse = {
+  id: string;
+  status: string;
+  progress?: number;
+  providerProgress?: number;
+  providerStatus?: string;
+  providerTaskId?: string;
+  videoUrls?: string[];
+  remoteVideoUrls?: string[];
+  error?: string;
+  errorCode?: string;
+  modelId?: string;
+};
+
+type CanvasVideoGenerateResponse = { task: CanvasVideoTaskResponse };
 
 export function isMissingCanvasVideoTaskError(error: unknown) {
   return error instanceof CanvasApiError
@@ -366,7 +382,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
               (body as { message?: unknown }).message,
           )
         : `请求失败：${response.status}`;
-    throw new CanvasApiError(message, response.status);
+    throw new CanvasApiError(message, response.status, body);
   }
   return body as T;
 }
@@ -913,6 +929,9 @@ export async function generateCanvasImage(input: {
 
 export async function generateCanvasVideo(input: {
   prompt: string;
+  projectId?: string;
+  canvasId?: string;
+  nodeId?: string;
   projectBrief?: CreativeProjectBrief | null;
   idempotencyKey?: string;
   model?: string;
@@ -1018,20 +1037,9 @@ export async function generateCanvasVideo(input: {
     : undefined;
   const idempotencyKey = input.idempotencyKey || crypto.randomUUID();
   const prompt = appendCreativeProjectBrief(input.prompt, input.projectBrief, "视频");
-  const submit = () => request<{
-    task: {
-      id: string;
-      status: string;
-      progress?: number;
-      providerProgress?: number;
-      providerStatus?: string;
-      providerTaskId?: string;
-      videoUrls?: string[];
-      remoteVideoUrls?: string[];
-      error?: string;
-      modelId?: string;
-    };
-  }>("/api/video/generate", {
+  const submit = async () => {
+    try {
+      return await request<CanvasVideoGenerateResponse>("/api/video/generate", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -1039,6 +1047,9 @@ export async function generateCanvasVideo(input: {
     },
     body: JSON.stringify({
       source: "canvas",
+      ...(input.projectId ? { projectId: input.projectId } : {}),
+      ...(input.canvasId ? { canvasId: input.canvasId } : {}),
+      ...(input.nodeId ? { nodeId: input.nodeId } : {}),
       model: input.model || "auto",
       operation: input.operation || "generate",
       input: {
@@ -1090,7 +1101,18 @@ export async function generateCanvasVideo(input: {
         ...(cangyuanParameters && Object.keys(cangyuanParameters).length ? { modelParameters: cangyuanParameters } : {}),
       },
     }),
-  });
+      });
+    } catch (error) {
+      const responseBody = error instanceof CanvasApiError ? error.responseBody : null;
+      if (responseBody && typeof responseBody === "object" && "task" in responseBody) {
+        const task = (responseBody as { task?: Partial<CanvasVideoTaskResponse> }).task;
+        if (task && typeof task.id === "string" && typeof task.status === "string" && task.status === "failed") {
+          return { task: task as CanvasVideoTaskResponse };
+        }
+      }
+      throw error;
+    }
+  };
   try {
     return (await submit()).task;
   } catch (error) {

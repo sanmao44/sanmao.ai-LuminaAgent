@@ -10,7 +10,15 @@ import type { createVideoGeneration } from '../../lib/video-task-service';
 import { runTaskLifecycle } from './task-lifecycle';
 
 export type VideoTaskRunner = (taskId: string) => Promise<VideoTask | null>;
-export type VideoGenerationOptions = { modelId?: string; input: VideoGenerationInput; idempotencyKey?: string; source?: GenerationSource };
+export type VideoGenerationOptions = {
+  modelId?: string;
+  input: VideoGenerationInput;
+  idempotencyKey?: string;
+  source?: GenerationSource;
+  projectId?: string;
+  canvasId?: string;
+  nodeId?: string;
+};
 export type VideoGenerationResult = Awaited<ReturnType<typeof createVideoGeneration>>;
 export type VideoGenerationRunner = (options: VideoGenerationOptions) => Promise<VideoGenerationResult>;
 
