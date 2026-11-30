@@ -149,10 +149,10 @@ export default function CanvasActivityDrawer({
     () => projectCanvasTaskLogs(taskLogs, canvasDocument.nodes, { projectId: creativeProjectId, canvasId }),
     [canvasDocument.nodes, canvasId, creativeProjectId, taskLogs],
   );
-  const attachedTaskIds = useMemo(
-    () => new Set(canvasDocument.nodes.flatMap(canvasNodeTaskIds)),
-    [canvasDocument.nodes],
-  );
+  const attachedTaskIds = useMemo(() => new Set(canvasDocument.nodes.flatMap((node) => [
+    ...canvasNodeTaskIds(node),
+    ...(node.data.variantStates || []).flatMap((state) => state.taskIds || []),
+  ].map((taskId) => String(taskId || "").trim()).filter(Boolean))), [canvasDocument.nodes]);
   const activeTaskIds = useMemo(() => new Set([
     ...canvasDocument.nodes.filter(canvasNodeIsActivelyTrackingTask).flatMap(canvasNodeActiveTaskIds),
     ...cancellableCanvasTaskIds,
@@ -176,9 +176,10 @@ export default function CanvasActivityDrawer({
     () => new Set(restorableCanvasTaskLogs(scopedTasks).map((log) => log.id)),
     [scopedTasks],
   );
+  const taskTrackingById = useMemo(() => canvasTaskTrackingById(canvasDocument.nodes), [canvasDocument.nodes]);
   const matchingTasks = useMemo(
-    () => filterCanvasGenerationLogs(scopedTasks, { media, query }),
-    [media, query, scopedTasks],
+    () => filterCanvasGenerationLogs(scopedTasks, { media, query, taskTrackingById }),
+    [media, query, scopedTasks, taskTrackingById],
   );
   const filteredTasks = useMemo(
     () => filterCanvasGenerationLogs(scopedTasks, {
@@ -208,15 +209,24 @@ export default function CanvasActivityDrawer({
   const nextAction = useMemo(() => deriveCanvasTaskNextAction(scopedTasks, {
     activeTaskIds,
     attachedTaskIds,
-  }), [activeTaskIds, attachedTaskIds, scopedTasks]);
+    taskTrackingById,
+  }), [activeTaskIds, attachedTaskIds, scopedTasks, taskTrackingById]);
   const summary = useMemo(
     () => ({
       total: scopedTasks.length,
       matching: matchingTasks.length,
-      pending: matchingTasks.filter((log) => generationLogDisplayStatus(log) === "pending"
-        && !generationLogNeedsAttention(log)
-        && activeTaskIds.has(String(log.taskId || log.id).trim())).length,
-      attention: matchingTasks.filter((log) => generationLogNeedsAttention(log)).length,
+      pending: matchingTasks.filter((log) => {
+        const taskId = String(log.taskId || log.id || "").trim();
+        const tracking = taskTrackingById.get(taskId);
+        return generationLogDisplayStatus(log, tracking) === "pending"
+          && !generationLogNeedsAttention(log, Date.now(), tracking)
+          && activeTaskIds.has(taskId);
+      }).length,
+      attention: matchingTasks.filter((log) => generationLogNeedsAttention(
+        log,
+        Date.now(),
+        taskTrackingById.get(String(log.taskId || log.id || "").trim()),
+      )).length,
       success: matchingTasks.filter((log) => generationLogDisplayStatus(log) === "success").length,
       error: matchingTasks.filter((log) => generationLogDisplayStatus(log) === "error"
         && (taskScope !== "canvas" || currentFailureLogIds.has(log.id))).length,
@@ -474,27 +484,41 @@ export default function CanvasActivityDrawer({
               const urls = generationLogOutputUrls(log);
               const kind = generationLogKind(log);
               const taskId = String(log.taskId || log.id);
-              // The fallback node is useful for focusing/recovery, but it must not
-              // make an old log look like a live cancellable canvas task. Stopping
-              // requires either an active local request or an exact task-id match.
-              const exactTaskNode = canvasDocument.nodes.find((node) => canvasNodeHasTask(node, taskId));
-              const taskNode = exactTaskNode || (kind === "llm" ? undefined : canvasNodeForGenerationLog(canvasDocument, log));
-              const stale = generationLogNeedsAttention(log);
-              const locallyStopped = exactTaskNode?.data.taskTracking === "stopped";
-              const displayStatus = generationLogDisplayStatus(log);
-              const resultUnconfirmed = displayStatus === "pending" && log.errorCode === "provider_result_unconfirmed";
+              // Historical task matches remain useful for focus and read-only checks.
+              // Only the exact current attempt may stop or update its canvas node.
+              const exactTaskNode = canvasDocument.nodes.find((node) => canvasNodeHasCurrentTask(node, taskId));
+              const historicalTaskNode = exactTaskNode || canvasDocument.nodes.find((node) => canvasNodeTracksTask(node, taskId));
+              const taskNode = exactTaskNode || historicalTaskNode || (kind === "llm" ? undefined : canvasNodeForGenerationLog(canvasDocument, log));
+              const taskIsCurrent = Boolean(exactTaskNode);
+              const localTracking = taskTrackingById.get(taskId) || (taskIsCurrent ? exactTaskNode?.data.taskTracking : undefined);
+              const stale = generationLogNeedsAttention(log, Date.now(), localTracking);
+              const locallyStopped = log.status === "pending" && localTracking === "stopped";
+              const displayStatus = generationLogDisplayStatus(log, localTracking);
+              const resultUnconfirmed = displayStatus === "unconfirmed" || log.errorCode === "provider_result_unconfirmed";
               const activeLocalRequest = cancellableCanvasTaskIds.has(taskId);
-              const activeCanvasNode = canvasNodeIsActivelyTrackingTask(exactTaskNode);
+              const currentVariantState = exactTaskNode?.type === "generator"
+                ? exactTaskNode.data.variantStates?.find((state) => String(state.taskIds?.at(-1) || "").trim() === taskId)
+                : undefined;
+              const activeCanvasNode = Boolean(exactTaskNode && (
+                canvasNodeIsActivelyTrackingTask(exactTaskNode)
+                || currentVariantState?.status === "running"
+                || currentVariantState?.taskTracking === "stale"
+              ));
+              const independentlyTrackedVideo = kind === "video" && !exactTaskNode;
+              const attachedTask = attachedTaskIds.has(taskId);
               const pendingWithoutActiveOwner = displayStatus === "pending"
                 && !activeLocalRequest
-                && !activeCanvasNode;
-              const detachedPending = pendingWithoutActiveOwner && !exactTaskNode;
+                && !activeCanvasNode
+                && !independentlyTrackedVideo;
+              const detachedPending = pendingWithoutActiveOwner && !attachedTask;
               const showPendingSpinner = displayStatus === "pending" && !stale && !locallyStopped && !pendingWithoutActiveOwner;
-              const canStopTask = displayStatus === "pending" && !locallyStopped && (
+              const stoppableStatus = displayStatus === "pending" || (displayStatus === "unconfirmed" && localTracking === "stale");
+              const canStopTask = stoppableStatus && !locallyStopped && (
                 kind === "video"
                   ? canvasNodeCanStopTask(exactTaskNode, taskId)
                   : ((kind === "image" || kind === "llm")
-                    && (activeLocalRequest || canvasNodeCanStopTask(exactTaskNode, taskId)))
+                    && (activeLocalRequest || canvasNodeCanStopTask(exactTaskNode, taskId)
+                      || Boolean(currentVariantState && (currentVariantState.status === "running" || currentVariantState.taskTracking === "stale"))))
               );
               const retryTaskId = canvasVideoRetryTaskId(log);
               const canRetryTask = canRetryCanvasVideoLog(log) && (!retryTaskId || !batchRetriedTaskIds.has(retryTaskId));
@@ -502,11 +526,11 @@ export default function CanvasActivityDrawer({
               const canContinueTask = log.status === "success" && urls.length > 0 && (kind === "image" || kind === "video");
               const needsRecordCheck = shouldOfferCanvasTaskRecordCheck({
                 kind,
-                status: displayStatus,
+                status: displayStatus === "unconfirmed" ? "pending" : displayStatus,
                 errorCode: log.errorCode,
                 needsAttention: stale,
-                hasExactTaskNode: Boolean(exactTaskNode),
-                hasActiveOwner: activeLocalRequest || activeCanvasNode,
+                hasExactTaskNode: taskIsCurrent,
+                hasActiveOwner: activeLocalRequest || activeCanvasNode || independentlyTrackedVideo,
               });
               const canPreserveAudio = canPreserveCanvasAudioDraft(log);
               const activityTask = activityTaskFromGenerationLog(log);
@@ -604,8 +628,8 @@ export default function CanvasActivityDrawer({
                         : <span className={showPendingSpinner ? "loading" : "placeholder"}>{showPendingSpinner ? "◌" : kind === "video" ? "▶" : "▣"}</span>}
                 </div>
                 <div className="canvas-task-log-status">{locallyStopped ? "已停止等待" : detachedPending ? "已脱离画布" : resultUnconfirmed || stale ? "结果待确认" : pendingWithoutActiveOwner ? "画布等待已结束" : generationLogStatusLabel(log.status)}</div>
-                <div className="canvas-task-log-main"><strong>{log.prompt || "未填写提示词"}</strong><small>{log.presetName ? `预设：${log.presetName} · ` : ""}{log.source === "agent" ? "Agent" : "画布生成"} · <GenerationModelBadge modelId={log.modelId} requestedModelId={log.requestedModelId} modelName={log.modelName} providerName={log.providerName} /> · {log.providerName || (pendingWithoutActiveOwner ? "服务商状态待确认" : "等待服务商响应")}</small>{displayStatus === "pending" && <small className="pending-note">{detachedPending ? "画布中已无对应任务，仅保留原记录供核对；不会继续占用画布等待" : locallyStopped ? "已停止画布中的等待；服务商状态未知，稍后仍可能收到结果" : pendingWithoutActiveOwner ? "画布等待已结束；原记录仍保留，可核对结果但不会继续占用队列" : resultUnconfirmed ? kind === "image" ? "服务商可能已接收，结果待核对；不会重复提交" : "服务商可能已接收，请先检查音频素材和生成记录，再决定是否重试" : stale ? `${generationLogDuration(log)} 未收到完成回执；服务商可能仍在处理` : "正在等待服务商返回结果"}</small>}{log.error && !pendingWithoutActiveOwner && !resultUnconfirmed && !stale && <small className="error-note">{log.error}</small>}</div>
-                <div className="canvas-task-log-meta"><span className="canvas-task-log-meta-count">{kind === "llm" ? `${log.llmCallCount || 0} 次调用` : kind === "video" ? `${urls.length || (log.status === "pending" ? 1 : 0)} 段视频` : kind === "audio" ? "1 条音频" : `${log.status === "pending" ? log.count || 1 : log.imageCount || urls.length} 张`}</span><span className="canvas-task-log-meta-duration">{pendingWithoutActiveOwner ? "队列已结束" : generationLogDuration(log)}</span><span className="canvas-task-log-meta-size">{kind === "llm" ? `${log.task || "普通对话"} · ${log.responseChars || 0} 字响应 · 联网 ${log.webSearchStatus || "未检索"}${generationLogWebSearchRequestLabel(log)}` : kind === "video" ? `${log.operation === "edit" ? "编辑" : log.operation === "extend" ? "扩展" : "生成"} · ${log.resolution || "自动"}` : kind === "audio" ? "配音" : `${log.outputSize || "自动尺寸"} · ${log.aspectRatio || "自动比例"}`}</span><time>{new Date(log.createdAt).toLocaleString("zh-CN", { hour12: false })}</time></div>
+                <div className="canvas-task-log-main"><strong>{log.prompt || "未填写提示词"}</strong><small>{log.presetName ? `预设：${log.presetName} · ` : ""}{log.source === "agent" ? "Agent" : "画布生成"} · <GenerationModelBadge modelId={log.modelId} requestedModelId={log.requestedModelId} modelName={log.modelName} providerName={log.providerName} /> · {log.providerName || (pendingWithoutActiveOwner ? "服务商状态待确认" : "等待服务商响应")}</small>{(displayStatus === "pending" || displayStatus === "unconfirmed") && <small className="pending-note">{detachedPending ? "画布中已无对应任务，仅保留原记录供核对；不会继续占用画布等待" : locallyStopped ? "已停止画布中的等待；服务商状态未知，稍后仍可能收到结果" : pendingWithoutActiveOwner ? "画布等待已结束；原记录仍保留，可核对结果但不会继续占用队列" : resultUnconfirmed ? kind === "image" ? "服务商可能已接收，结果待核对；不会重复提交" : "服务商可能已接收，请先检查音频素材和生成记录，再决定是否重试" : stale ? `${generationLogDuration(log, Date.now(), localTracking)} 未收到完成回执；服务商可能仍在处理` : "正在等待服务商返回结果"}</small>}{log.error && !pendingWithoutActiveOwner && !resultUnconfirmed && !stale && <small className="error-note">{log.error}</small>}</div>
+                <div className="canvas-task-log-meta"><span className="canvas-task-log-meta-count">{kind === "llm" ? `${log.llmCallCount || 0} 次调用` : kind === "video" ? `${urls.length || (log.status === "pending" ? 1 : 0)} 段视频` : kind === "audio" ? "1 条音频" : `${log.status === "pending" ? log.count || 1 : log.imageCount || urls.length} 张`}</span><span className="canvas-task-log-meta-duration">{pendingWithoutActiveOwner ? "队列已结束" : generationLogDuration(log, Date.now(), localTracking)}</span><span className="canvas-task-log-meta-size">{kind === "llm" ? `${log.task || "普通对话"} · ${log.responseChars || 0} 字响应 · 联网 ${log.webSearchStatus || "未检索"}${generationLogWebSearchRequestLabel(log)}` : kind === "video" ? `${log.operation === "edit" ? "编辑" : log.operation === "extend" ? "扩展" : "生成"} · ${log.resolution || "自动"}` : kind === "audio" ? "配音" : `${log.outputSize || "自动尺寸"} · ${log.aspectRatio || "自动比例"}`}</span><time>{new Date(log.createdAt).toLocaleString("zh-CN", { hour12: false })}</time></div>
                 <div className="canvas-task-log-actions">
                   <button type="button" className="canvas-task-log-details-toggle" aria-expanded={selectedId === log.id} onClick={toggleDetails}>{selectedId === log.id ? "收起详情" : "查看详情"}</button>
                   {primaryActionLabel && <button type="button" className="primary" disabled={(primaryAction === "check" && checkingTaskId === log.id) || (primaryAction === "retry" && (batchRetryConfirm !== null || batchRetryRunning || retryingTaskId === log.id))} onClick={runPrimaryAction}>{primaryActionLabel}</button>}
