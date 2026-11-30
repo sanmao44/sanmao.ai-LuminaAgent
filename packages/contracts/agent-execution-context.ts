@@ -1,6 +1,7 @@
 import type { AgentDeliverable, AgentRequestMode, AgentRequestRoute } from './planning';
 import type { CreativeProjectBrief } from './creative';
 import type { GenerationSource } from './context';
+import type { AgentExecutionPlan } from './agent-plan';
 
 export type AgentDecisionDepth = 'fast' | 'standard' | 'deep';
 
@@ -34,6 +35,7 @@ export type AgentExecutionContext = {
     hasCanvasTarget: boolean;
   };
   routeCandidates: string[];
+  plan: AgentExecutionPlan;
   decision: {
     depth: AgentDecisionDepth;
     maxOutputTokens: number;

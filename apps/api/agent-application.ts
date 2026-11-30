@@ -45,12 +45,13 @@ import { validateCanvasPatch, type CanvasPatch } from '@/lib/canvas/patch';
 import { normalizeDocument } from '@/lib/canvas/model';
 import { canvasAgentImageCapability, canvasAgentImageCorrectionIntent, canvasAgentImageGenerationIntent, canvasAgentNeedsSemanticReview } from '@/lib/canvas/run-context';
 import { runPlainAgentTurn } from '@/apps/api/agent-entry';
-import type { AgentExecutionContext, AgentMessage, ModelDescriptor } from '@/packages/contracts';
+import type { AgentExecutionContext, AgentMessage, AgentPlanToolEvent, ModelDescriptor } from '@/packages/contracts';
 import { createLegacyChatModelRuntime } from '@/packages/model-runtime/legacy-chat-adapter';
 import { noteAgentModelFailure, noteAgentModelSuccess, orderAgentModelCandidates } from '@/lib/agent/model-health';
 import { prepareAgentRequestContext } from '@/packages/agent-core/request-context';
 import { creativeProjectBriefInstruction } from '@/packages/agent-core/project-brief';
 import { createAgentExecutionContext } from '@/packages/agent-core/execution-context';
+import { applyAgentPlanToolEvent, createAgentExecutionPlan, replanAgentExecutionPlan } from '@/packages/agent-core/execution-plan';
 import { planAgentRequest } from '@/packages/agent-core/request-planning';
 import { isExecutableImageIntent, isImageDeliverable, resolveImageTurnIntent } from '@/packages/tool-runtime/image-turn-policy';
 import { mcpFollowupIncompleteMessage, mcpFollowupPartialMessage, mcpFollowupStopMessage, mcpFollowupSummaryPrompt, runCapabilityFollowups, runMcpCapabilityFollowup } from '@/apps/api/agent-execution';
@@ -1159,6 +1160,22 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       ...(requestedDeliverable === 'IMAGE' || requestedDeliverable === 'BOTH' ? ['image-generation'] : []),
     ];
     let routeCandidates = buildRouteCandidates();
+    const planAcceptanceCriteria = Array.isArray(body.acceptanceCriteria)
+      ? body.acceptanceCriteria.filter((value): value is string => typeof value === 'string')
+      : typeof body.acceptanceCriteria === 'string'
+        ? body.acceptanceCriteria.split(/[\r\n]+/).filter(Boolean)
+        : undefined;
+    let agentPlan = createAgentExecutionPlan({
+      objective: latestInstruction,
+      acceptanceCriteria: planAcceptanceCriteria,
+      route: requestRoute.route,
+      deliverable: requestedDeliverable,
+      mode: intentPreviewMode,
+      routeCandidates,
+      imageReferences: latestRefs.filter((reference) => reference.kind === 'image').length,
+      videoReferences: latestRefs.filter((reference) => reference.kind === 'video').length,
+      files: latest?.files?.length || 0,
+    });
     const buildAgentExecutionContext = () => createAgentExecutionContext({
       runId: agentRunId,
       objective: latestInstruction,
@@ -1172,6 +1189,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       intent: intentDecision,
       route: requestRoute.route,
       routeCandidates,
+      plan: agentPlan,
       model: {
         id: agentRuntime.model.id,
         contextWindow: agentRuntime.model.contextWindow,
@@ -1303,6 +1321,21 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
               && decision.deliverable !== 'OTHER'
               && decision.deliverable !== 'CLARIFY';
           }
+          routeCandidates = buildRouteCandidates();
+          agentPlan = replanAgentExecutionPlan(agentPlan, {
+            objective: latestInstruction,
+            acceptanceCriteria: planAcceptanceCriteria,
+            route: requestRoute.route,
+            deliverable: requestedDeliverable,
+            mode: intentPreviewMode,
+            routeCandidates,
+            imageReferences: latestRefs.filter((reference) => reference.kind === 'image').length,
+            videoReferences: latestRefs.filter((reference) => reference.kind === 'video').length,
+            files: latest?.files?.length || 0,
+            reason: 'semantic-intent-review',
+          });
+          agentExecutionContext = buildAgentExecutionContext();
+          if (execution) await checkpoint();
         }
       } catch (error) {
         if (requestController.signal.aborted) throw requestController.signal.reason || error;
@@ -1656,6 +1689,18 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       }
       Object.assign(routeSummary, { externalDecision: { route: externalRouteDecision, reason: routeDecisionReason } });
       routeCandidates = buildRouteCandidates();
+      agentPlan = replanAgentExecutionPlan(agentPlan, {
+        objective: latestInstruction,
+        acceptanceCriteria: planAcceptanceCriteria,
+        route: requestRoute.route,
+        deliverable: requestedDeliverable,
+        mode: intentPreviewMode,
+        routeCandidates,
+        imageReferences: latestRefs.filter((reference) => reference.kind === 'image').length,
+        videoReferences: latestRefs.filter((reference) => reference.kind === 'video').length,
+        files: latest?.files?.length || 0,
+        reason: `external-route-${externalRouteDecision}`,
+      });
       agentExecutionContext = buildAgentExecutionContext();
       if (execution) await checkpoint();
     }
@@ -3015,6 +3060,18 @@ const auditMcpCall = (
     let mcpTurnBudget = mcpTurnBudgetLimit;
 
     const executionCalls = [...toolCalls].sort((left: any, right: any) => Number(isArchiveToolCall(left)) - Number(isArchiveToolCall(right)));
+    let continuationMessages: ChatMessage[] | null = null;
+    const refreshExecutionPlanMessage = () => {
+      if (!continuationMessages?.length || !agentExecutionContext) return;
+      const first = continuationMessages[0];
+      if (first?.role !== 'system' || typeof first.content !== 'string') return;
+      const marker = '\n\n执行计划实时状态：';
+      const stableContent = first.content.split(marker, 1)[0];
+      continuationMessages[0] = {
+        ...first,
+        content: `${stableContent}${marker}${JSON.stringify(agentExecutionContext.plan)}。只按当前授权和工具结果继续；如果计划步骤失败，先调整计划或诚实交回，不要声称完成。`,
+      };
+    };
 
     let recentPageText = '';
     let deferredCalls: any[] = [];
@@ -3154,6 +3211,12 @@ const auditMcpCall = (
       },
       ...(execution ? {
         beforeCall: async ({ call, executionContext }) => {
+          agentPlan = applyAgentPlanToolEvent(agentPlan, {
+            phase: 'started',
+            toolName: String(call.function.name),
+          });
+          agentExecutionContext = buildAgentExecutionContext();
+          refreshExecutionPlanMessage();
           await checkpoint(false, {
             phase: 'before_tool',
             toolCallId: call.id,
@@ -3316,6 +3379,15 @@ const auditMcpCall = (
              }
            }
            const completed = outcome === 'completed';
+            const planEvent: AgentPlanToolEvent = {
+              phase: 'completed',
+              toolName: String(call.function.name),
+              ok: completed,
+              ...(completed ? {} : { failure: outcome === 'deferred' ? '等待授权或用户确认' : outcome === 'unknown' ? '工具结果未确认' : '工具返回失败' }),
+            };
+            agentPlan = applyAgentPlanToolEvent(agentPlan, planEvent);
+            agentExecutionContext = buildAgentExecutionContext();
+            refreshExecutionPlanMessage();
             const replay = completed && policy.tool?.risk === 'read' ? 'safe' : 'manual';
             await checkpoint(completed, {
              phase: 'after_tool',
@@ -3513,6 +3585,8 @@ const auditMcpCall = (
     const carriedAssistantFields = typeof toolCallMessage?.reasoning_content === 'string' && toolCallMessage.reasoning_content ? { reasoning_content: toolCallMessage.reasoning_content } : {};
     const carriedServerToolFields = Array.isArray(toolCallMessage?.server_tool_calls) ? { server_tool_calls: toolCallMessage.server_tool_calls } : {};
     const secondMessages: ChatMessage[] = [...llmMessages, { role: 'assistant', content: toolCallMessage?.content || null, tool_calls: toolCalls, ...carriedAssistantFields, ...carriedServerToolFields }, ...toolResults];
+    continuationMessages = secondMessages;
+    refreshExecutionPlanMessage();
     // 技能工具经常需要链式调用（先检索再读取、安装后再核对）。如果后续轮次完全
     // 不给工具，模型会把调用写成文本标记（如 DSML），既不执行也会显示成乱码。
     // 这里只为技能工具补最多两轮原生调用，其余工具仍保持单轮，控制成本与副作用。

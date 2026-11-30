@@ -2,6 +2,8 @@ import type { AgentExecutionContext, AgentDecisionDepth } from '../contracts/age
 import type { CreativeProjectBrief } from '../contracts/creative';
 import type { AgentDeliverable, AgentIntentDecision, AgentRequestRoute } from '../contracts/planning';
 import type { GenerationSource } from '../contracts/context';
+import type { AgentExecutionPlan } from '../contracts/agent-plan';
+import { createAgentExecutionPlan } from './execution-plan';
 
 export type AgentExecutionContextInput = {
   runId?: string | null;
@@ -16,6 +18,7 @@ export type AgentExecutionContextInput = {
   intent: Pick<AgentIntentDecision, 'mode' | 'deliverable' | 'confidence'>;
   route: AgentRequestRoute;
   routeCandidates: readonly string[];
+  plan?: AgentExecutionPlan;
   model: { id: string; contextWindow?: number; maxOutputTokens?: number };
   imageReferences: number;
   videoReferences: number;
@@ -117,6 +120,17 @@ export function createAgentExecutionContext(input: AgentExecutionContextInput): 
       hasCanvasTarget: input.hasCanvasTarget,
     },
     routeCandidates: [...new Set(input.routeCandidates.map((candidate) => boundedText(candidate, 64)).filter(Boolean))].slice(0, 12),
+    plan: input.plan || createAgentExecutionPlan({
+      objective: input.objective,
+      acceptanceCriteria: boundedCriteria(input.acceptanceCriteria),
+      route: input.route,
+      deliverable: input.intent.deliverable,
+      mode: input.intent.mode,
+      routeCandidates: input.routeCandidates,
+      imageReferences: input.imageReferences,
+      videoReferences: input.videoReferences,
+      files: input.files,
+    }),
     decision: { depth, maxOutputTokens: decisionOutputBudget[depth] },
     authorization: {
       enforcement: 'tool-runtime',

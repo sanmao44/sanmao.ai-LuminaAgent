@@ -61,6 +61,9 @@ test('execution context carries project goal, acceptance criteria, model limits 
   assert.equal(context.authorization.filesystem, 'tool-runtime-gated');
   assert.equal(context.authorization.externalServices, 'not-requested');
   assert.equal(context.authorization.routeCandidatesAreGrants, false);
+  assert.equal(context.plan.version, 1);
+  assert.equal(context.plan.budget.estimatedCostUsd, null);
+  assert.doesNotMatch(JSON.stringify(context.plan), /C:\\Users\\wc103/);
   assert.doesNotMatch(JSON.stringify(context), /C:\\Users\\wc103/);
 });
 

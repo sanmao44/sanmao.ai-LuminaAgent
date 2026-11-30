@@ -4272,6 +4272,9 @@ test('semantic decision receives the bounded project execution context', async (
   assert.equal(observed.objective, '先给我一条能复用的生图提示词，主题是窗边橘猫');
   assert.deepEqual(observed.acceptanceCriteria, ['比例必须是 4:5']);
   assert.equal(observed.decision.depth, 'deep');
+  assert.equal(observed.plan.version, 1);
+  assert.equal(observed.plan.steps[0].id, 'interpret');
+  assert.equal(observed.plan.budget.estimatedCostUsd, null);
   assert.equal(observed.authorization.routeCandidatesAreGrants, false);
   assert.equal(observed.authorization.modelMayExpandPermissions, false);
   assert.equal(observed.authorization.shell, 'unavailable');
