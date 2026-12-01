@@ -7,7 +7,6 @@ import {
   PRESENTATION_MAX_SLIDES,
   PRESENTATION_MAX_TABLE_COLUMNS,
   PRESENTATION_MAX_TABLE_ROWS,
-  PRESENTATION_MAX_TEXT_CHARS,
 } from './limits';
 import { forceArtifactExtension } from './sanitize';
 import { emWidthFor, textWidthEm, wrapText } from './typography';
@@ -119,11 +118,9 @@ function themeFor(name: unknown) {
   return THEMES[key] || THEMES['sanmao-dark'];
 }
 
-function clip(text: unknown, warnings: string[], context: string, max = PRESENTATION_MAX_TEXT_CHARS) {
-  const value = String(text ?? '').replace(/\s+/g, ' ').trim();
-  if (value.length <= max) return value;
-  warnings.push(`${context}文字过长，已截断`);
-  return `${value.slice(0, max - 1)}…`;
+/** 只做类型和首尾空白归一化，绝不为了排版删除正文。 */
+function clip(text: unknown, _warnings: string[], _context: string, _max?: number) {
+  return String(text ?? '').trim();
 }
 
 function lineHeightIn(fontSize: number) {
@@ -143,8 +140,7 @@ function headerMetrics(title: string, theme: DeckTheme) {
       break;
     }
   }
-  if (lines.length > 2) lines = lines.slice(0, 2);
-  const titleHeight = Math.max(0.68, lines.length * lineHeightIn(fontSize) + 0.12);
+  const titleHeight = Math.min(1.12, Math.max(0.68, lines.length * lineHeightIn(fontSize) + 0.12));
   const ruleY = HEADER_Y + titleHeight + 0.04;
   return { text: lines.join('\n'), fontSize, titleHeight, ruleY, bodyTop: ruleY + 0.3 };
 }
@@ -154,7 +150,7 @@ function drawHeader(slide: PptxGenJS.Slide, theme: DeckTheme, title: string) {
   slide.addText(metrics.text, {
     x: MARGIN, y: HEADER_Y, w: CONTENT_WIDTH, h: metrics.titleHeight,
     fontSize: metrics.fontSize, bold: true, color: theme.title, fontFace: theme.font,
-    valign: 'middle', margin: 0, lineSpacing: metrics.fontSize * LINE_HEIGHT_FACTOR,
+    valign: 'middle', margin: 0, fit: 'shrink', lineSpacing: metrics.fontSize * LINE_HEIGHT_FACTOR,
   });
   slide.addShape('rect', { x: MARGIN, y: metrics.ruleY, w: 1.1, h: 0.055, fill: { color: theme.accent } });
   return metrics.bodyTop;
@@ -236,8 +232,7 @@ function drawCards(slide: PptxGenJS.Slide, theme: DeckTheme, items: string[], bo
 
 /** KPI 页只展示模型明确提供的数字，不从自然语言中猜值或正负含义。 */
 function drawMetrics(slide: PptxGenJS.Slide, theme: DeckTheme, rawMetrics: PresentationMetricInput[], warnings: string[], context: string, bodyTop: number) {
-  if (rawMetrics.length > 4) warnings.push(`${context}指标超过 4 项，已截断`);
-  const metrics = rawMetrics.slice(0, 4).flatMap((metric, index) => {
+  const metrics = rawMetrics.flatMap((metric, index) => {
     const label = clip(metric?.label, warnings, `${context}指标名称`, 32);
     const value = clip(metric?.value, warnings, `${context}指标值`, 32);
     const note = clip(metric?.context, warnings, `${context}指标说明`, 72);
@@ -274,11 +269,11 @@ function drawMetrics(slide: PptxGenJS.Slide, theme: DeckTheme, rawMetrics: Prese
     const labelLines = wrapText(metric.label, emWidthFor(innerWidth, labelSize));
     const valueLines = wrapText(metric.value, emWidthFor(innerWidth, valueSize));
     const wrappedNotes = metric.note ? wrapText(metric.note, emWidthFor(innerWidth, 11)) : [];
-    const noteLines = wrappedNotes.slice(0, 2);
-    if (wrappedNotes.length > 2) {
-      noteLines[1] = wrapText(noteLines[1], emWidthFor(innerWidth, 11) - 1)[0] + '…';
-      warnings.push(context + '指标「' + metric.label + '」说明超出卡片容量，已省略部分内容');
-    }
+     const noteLines = wrappedNotes;
+     const noteHeight = Math.max(0.32, height - 2.02);
+     const noteSize = [11, 10, 9, 8, 7, 6].find((size) => (
+       noteLines.length * lineHeightIn(size) <= noteHeight
+     )) || 6;
 
     slide.addShape('roundRect', {
       x, y: top, w: width, h: height, rectRadius: 0.06,
@@ -288,18 +283,18 @@ function drawMetrics(slide: PptxGenJS.Slide, theme: DeckTheme, rawMetrics: Prese
     slide.addText(labelLines.join('\n'), {
       x: x + 0.22, y: top + 0.38, w: innerWidth, h: 0.46,
       fontSize: labelSize, color: theme.body, fontFace: theme.font, valign: 'middle', margin: 0,
-      lineSpacing: labelSize * LINE_HEIGHT_FACTOR,
+       fit: 'shrink', lineSpacing: labelSize * LINE_HEIGHT_FACTOR,
     });
     slide.addText(valueLines.join('\n'), {
       x: x + 0.22, y: top + 0.9, w: innerWidth, h: valueHeight,
       fontSize: valueSize, bold: true, color, fontFace: theme.font, valign: 'middle', margin: 0,
-      lineSpacing: valueSize * LINE_HEIGHT_FACTOR,
+       fit: 'shrink', lineSpacing: valueSize * LINE_HEIGHT_FACTOR,
     });
     if (noteLines.length) {
       slide.addText(noteLines.join('\n'), {
-        x: x + 0.22, y: top + height - 0.7, w: innerWidth, h: 0.48,
-        fontSize: 11, color: theme.body, fontFace: theme.font, valign: 'middle', margin: 0,
-        lineSpacing: 11 * LINE_HEIGHT_FACTOR,
+         x: x + 0.22, y: top + height - noteHeight - 0.18, w: innerWidth, h: noteHeight,
+         fontSize: noteSize, color: theme.body, fontFace: theme.font, valign: 'middle', margin: 0,
+         fit: 'shrink', lineSpacing: noteSize * LINE_HEIGHT_FACTOR,
       });
     }
   });
@@ -332,24 +327,27 @@ function drawColumns(
   const innerWidth = column.width - 0.52;
   let y = panelTop + 0.2;
   if (column.title) {
-    slide.addText(wrapText(column.title, emWidthFor(innerWidth, 15)).slice(0, 2).join('\n'), {
+    slide.addText(wrapText(column.title, emWidthFor(innerWidth, 15)).join('\n'), {
       x: innerX, y, w: innerWidth, h: 0.42, fontSize: 15, bold: true, color: theme.accent,
-      fontFace: theme.font, valign: 'middle', margin: 0,
+      fontFace: theme.font, valign: 'middle', margin: 0, fit: 'shrink',
     });
     y += 0.5;
   }
   const lineSpacing = fontSize * LINE_HEIGHT_FACTOR;
-  let first = true;
+  const gap = 0.1;
+  const available = Math.max(0.28, panelHeight - (y - panelTop) - 0.2);
+  const itemHeight = column.bullets.length
+    ? Math.max(0.24, (available - gap * Math.max(0, column.bullets.length - 1)) / column.bullets.length)
+    : 0;
   for (const bullet of column.bullets) {
     const lines = wrapText(bullet, emWidthFor(innerWidth - 0.22, fontSize));
-    const height = lines.length * lineHeightIn(fontSize) + 0.1;
+    const height = itemHeight;
     slide.addShape('rect', { x: innerX, y: y + 0.09, w: 0.07, h: 0.07, fill: { color: theme.accent } });
     slide.addText(lines.join('\n'), {
       x: innerX + 0.2, y, w: innerWidth - 0.2, h: height,
-      fontSize, color: theme.body, fontFace: theme.font, valign: 'top', margin: 0, lineSpacing,
+      fontSize, color: theme.body, fontFace: theme.font, valign: 'top', margin: 0, fit: 'shrink', lineSpacing,
     });
-    y += height + (first ? 0.06 : 0.1);
-    first = false;
+    y += height + gap;
   }
 }
 

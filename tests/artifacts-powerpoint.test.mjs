@@ -294,7 +294,7 @@ test('PPT 四指标卡的长金额和中文名称保持完整，并放得进文�
       assert.ok(neededHeight <= height + 0.001, theme + ' 文字高度不得超出文本框');
     }
     assert.ok(result.warnings.some((warning) => warning.includes('说明超出卡片容量')));
-    assert.ok(xml.includes('…'), '说明过长时必须显示省略标记');
+    assert.ok(!xml.includes('…'), '生成器不应为排版自动写入省略号');
   }
 });
 

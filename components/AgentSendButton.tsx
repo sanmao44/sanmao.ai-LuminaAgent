@@ -9,18 +9,43 @@ type AgentSendButtonProps = {
   onStop: () => void;
 };
 
-/** Send/stop affordance; busy transitions and validation remain page-owned. */
+/** Keep sending available while the current run has its own stop control. */
 export default function AgentSendButton({ busy, disabled, title, Icon, onSend, onStop }: AgentSendButtonProps) {
+  if (busy) {
+    return (
+      <div className="agent-send-actions" role="group" aria-label="助手任务控制">
+        <button
+          type="button"
+          className="send-button queue-button"
+          disabled={disabled}
+          onClick={onSend}
+          title={title}
+          aria-label="排队发送"
+        >
+          <Icon name="send" size={18} />
+        </button>
+        <button
+          type="button"
+          className="send-button stop-button"
+          onClick={onStop}
+          title="停止当前回答"
+          aria-label="停止当前回答"
+        >
+          <Icon name="stop" size={18} />
+        </button>
+      </div>
+    );
+  }
   return (
     <button
       type="button"
-      className={`send-button ${busy ? 'stop-button' : ''}`}
+      className="send-button"
       disabled={disabled}
-      onClick={busy ? onStop : onSend}
+      onClick={onSend}
       title={title}
-      aria-label={busy ? '停止当前回答' : '发送'}
+      aria-label="发送"
     >
-      <Icon name={busy ? 'stop' : 'send'} size={18} />
+      <Icon name="send" size={18} />
     </button>
   );
 }

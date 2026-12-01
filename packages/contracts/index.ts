@@ -23,3 +23,5 @@ export * from './provider-transfer';
 export * from './cangyuan-media';
 export * from './model-library';
 export * from './model-classification';
+
+export * from './agent-queue';
