@@ -68,6 +68,7 @@ import type { AudioTranscriptionModelSelection } from '@/packages/contracts/audi
 import { transcribeWithSelectedModel } from './audio-transcription-composition';
 import { BufferedRuntimeObserver, CompositeRuntimeObserver, type RuntimeObserver } from '@/packages/contracts/observability';
 import type { SkillCapabilityPorts } from '@/packages/contracts/skill';
+import type { AgentAssetDiscoveryPort } from '@/packages/contracts/asset-discovery';
 import { FileRuntimeObserver } from '@/packages/observability/index';
 import { createProviderCoordinator, type ProviderRuntime } from '@/packages/model-runtime/provider-coordinator';
 import { createAgentModelInvoker } from '@/packages/model-runtime/agent-invoker';
@@ -93,6 +94,8 @@ import { isIntentClassifierModel } from '@/lib/intent-classifier';
 import { downloadWithYtDlp } from '@/lib/yt-dlp-adapter';
 import { getDefaultVideoStoragePath } from '@/lib/video-storage';
 import { resolveFfmpeg } from '@/lib/video-trim-service';
+import { probeMediaSeconds } from '@/lib/clone/media';
+import { createAssetDiscoveryPort } from '@/lib/asset-discovery';
 import { routeSkillRequest as routeSkillRequestFromMetadata } from '@/packages/agent-core/skill-routing';
 import type { SkillRouteDecision, SkillRouteOptions } from '@/packages/contracts/skill';
 import type { AgentProjectTypecheckPort } from '@/packages/contracts/agent';
@@ -141,6 +144,7 @@ export type AgentMcpDiscovery = typeof discoverMcpForRequest;
 export type AgentApplicationInfrastructure = {
   projectTypecheck: AgentProjectTypecheckPort;
   projectCommand: AgentProjectCommandPort;
+  assetDiscovery: AgentAssetDiscoveryPort;
   creativeReview: { reviewImageArtifact: typeof reviewImageArtifact };
   provider: {
     chatCompletion: typeof chatCompletion;
@@ -280,6 +284,16 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
   return {
     projectTypecheck: createProjectTypecheckPort({ listAuthorizedRoots: listFilesystemRoots }),
     projectCommand: createProjectCommandPort({ listAuthorizedRoots: listFilesystemRoots }),
+    assetDiscovery: createAssetDiscoveryPort({
+      listAuthorizedRoots: listFilesystemRoots,
+      dataDir: resolveLocalDataDir(),
+      probeVideo: async (filePath, signal) => {
+        if (signal.aborted) throw signal.reason || new Error('素材盘点已取消。');
+        const durationSeconds = await probeMediaSeconds(filePath);
+        if (signal.aborted) throw signal.reason || new Error('素材盘点已取消。');
+        return durationSeconds === null ? null : { durationSeconds };
+      },
+    }),
     // Image delivery only checks the saved file. Visual assessment is opt-in through the evaluation path.
     creativeReview: { reviewImageArtifact },
     provider: { chatCompletion, intentClassificationCompletion, externalRouteClassificationCompletion, chatCompletionStream, describeProviderFailure, editImage, generateImage, generateImageWithReferences, imageDownloadAuth },

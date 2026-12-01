@@ -8,7 +8,7 @@ export type ToolFailureRecovery = 'provide_tool' | 'request_authorization' | 're
 export type ToolFailureEvidence = {
   kind: 'policy' | 'arguments' | 'execution' | 'result';
   detail: string;
-  signal?: 'policy_decision' | 'authorization_decision' | 'json_parse' | 'network_error_code' | 'http_status' | 'validation_code' | 'classification_unknown';
+  signal?: 'policy_decision' | 'authorization_decision' | 'json_parse' | 'network_error_code' | 'environment_error_code' | 'http_status' | 'validation_code' | 'classification_unknown';
   value?: string | number;
 };
 export type ToolRuntimeFailure = {
@@ -47,10 +47,13 @@ const ENVIRONMENT_ERROR_CODES = new Set([
   'ECONNABORTED', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH',
   'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET', 'MCP_TIMEOUT',
   'PROCESS_NOT_FOUND', 'PROCESS_ACCESS_DENIED', 'PROCESS_START_FAILED', 'COMMAND_TIMEOUT',
+  'ASSET_DIRECTORY_NOT_FOUND', 'ASSET_DIRECTORY_READ_FAILED',
 ]);
 const ARGUMENT_ERROR_CODES = new Set(['INVALID_ARGUMENT', 'INVALID_TOOL_ARGUMENTS', 'VALIDATION_ERROR', 'SCHEMA_VALIDATION_FAILED']);
 const PROJECT_COMMAND_POLICY_CODES = new Set(['PROJECT_PATH_REJECTED', 'PROJECT_PATH_CHANGED']);
 const PROJECT_COMMAND_CAPABILITY_CODES = new Set(['CAPABILITY_MISSING', 'PROJECT_MANIFEST_INVALID', 'PROJECT_SCRIPT_NOT_FOUND', 'PROJECT_PACKAGE_MANAGER_NOT_FOUND']);
+const ASSET_DIRECTORY_POLICY_CODES = new Set(['ASSET_DIRECTORY_REJECTED']);
+const ASSET_DIRECTORY_ARGUMENT_CODES = new Set(['ASSET_DIRECTORY_AMBIGUOUS']);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
@@ -80,7 +83,9 @@ function observedFailure(value: unknown): { message: string; code?: string; stat
 
 function hasEnvironmentTransportEvidence(failure: ToolRuntimeFailure): boolean {
   const hasTransportSignal = failure.evidence.some((item) =>
-    item.signal === 'network_error_code' && typeof item.value === 'string' && ENVIRONMENT_ERROR_CODES.has(item.value));
+    (item.signal === 'network_error_code' || item.signal === 'environment_error_code')
+      && typeof item.value === 'string'
+      && ENVIRONMENT_ERROR_CODES.has(item.value));
   const hasPolicyPass = failure.evidence.some((item) => item.kind === 'policy' && item.signal === 'policy_decision' && item.value === 'allowed');
   const hasObjectArguments = failure.evidence.some((item) => item.kind === 'arguments' && item.signal === 'json_parse' && item.value === 'valid_object');
   const authorizationNotDenied = failure.evidence.some((item) => item.kind === 'policy' && item.signal === 'authorization_decision' && item.value === 'not_denied');
@@ -173,19 +178,29 @@ export class ToolRuntime {
     const identity = `tool=${call.function.name}; source=${policy.source || 'unknown'}; risk=${policy.tool?.risk || 'unknown'}`;
     const retryable = policy.tool?.risk === 'read';
     if (observed.code && ENVIRONMENT_ERROR_CODES.has(observed.code)) {
+      const signal = observed.code.startsWith('ASSET_DIRECTORY_')
+        ? 'environment_error_code'
+        : 'network_error_code';
       if (!hasEnvironmentTransportEvidence({ category: 'environment', code: 'evidence-check', message, retryable, recovery: retryable ? 'inspect_and_retry' : 'stop', evidence: [
         ...boundaryEvidence,
-        { kind, detail: identity, signal: 'network_error_code', value: observed.code },
+        { kind, detail: identity, signal, value: observed.code },
       ] })) {
         return this.unclassifiedFailure(call, policy, message, kind, observed, boundaryEvidence);
       }
       return {
         category: 'environment',
-        code: kind === 'result' ? 'TOOL_TRANSPORT_FAILURE' : 'TOOL_EXECUTION_FAILED',
+        code: observed.code.startsWith('ASSET_DIRECTORY_')
+          ? observed.code
+          : kind === 'result' ? 'TOOL_TRANSPORT_FAILURE' : 'TOOL_EXECUTION_FAILED',
         message,
         retryable,
         recovery: retryable ? 'inspect_and_retry' : 'stop',
-        evidence: [...boundaryEvidence, { kind, detail: `${identity}; transport error code=${observed.code}`, signal: 'network_error_code', value: observed.code }],
+        evidence: [...boundaryEvidence, {
+          kind,
+          detail: `${identity}; ${signal === 'network_error_code' ? 'transport' : 'environment'} error code=${observed.code}`,
+          signal,
+          value: observed.code,
+        }],
       };
     }
     if (observed.code && ARGUMENT_ERROR_CODES.has(observed.code)) {
@@ -229,7 +244,9 @@ export class ToolRuntime {
     if (result.failure) {
       if (result.failure.category === 'environment') {
         const environmentSignal = result.failure.evidence.find((item) =>
-          item.signal === 'network_error_code' && typeof item.value === 'string' && ENVIRONMENT_ERROR_CODES.has(item.value));
+          (item.signal === 'network_error_code' || item.signal === 'environment_error_code')
+            && typeof item.value === 'string'
+            && ENVIRONMENT_ERROR_CODES.has(item.value));
         const observed = environmentSignal
           ? { message: result.failure.message, code: String(environmentSignal.value) }
           : { message: result.failure.message };
@@ -257,7 +274,13 @@ export class ToolRuntime {
           if (PROJECT_COMMAND_POLICY_CODES.has(code)) {
             return { category: 'policy_blocked', code, message: messageText, retryable: false, recovery: 'request_authorization', evidence: [...boundaryEvidence, { kind: 'result', detail: messageText, signal: 'validation_code', value: code }] } as ToolRuntimeFailure;
           }
+          if (ASSET_DIRECTORY_POLICY_CODES.has(code)) {
+            return { category: 'policy_blocked', code, message: messageText, retryable: false, recovery: 'request_authorization', evidence: [...boundaryEvidence, { kind: 'result', detail: messageText, signal: 'validation_code', value: code }] } as ToolRuntimeFailure;
+          }
           if (code === 'PROJECT_PATH_AMBIGUOUS') {
+            return { category: 'model_misuse', code, message: messageText, retryable: false, recovery: 'repair_arguments', evidence: [...boundaryEvidence, { kind: 'arguments', detail: messageText, signal: 'validation_code', value: code }] } as ToolRuntimeFailure;
+          }
+          if (ASSET_DIRECTORY_ARGUMENT_CODES.has(code)) {
             return { category: 'model_misuse', code, message: messageText, retryable: false, recovery: 'repair_arguments', evidence: [...boundaryEvidence, { kind: 'arguments', detail: messageText, signal: 'validation_code', value: code }] } as ToolRuntimeFailure;
           }
           if (PROJECT_COMMAND_CAPABILITY_CODES.has(code)) {

@@ -397,6 +397,7 @@ export type CompactPlainTurnInput = {
   needsWebSearch: boolean;
   browserAutomationRequest: boolean;
   filesystemRequest: boolean;
+  assetDiscoveryRequest?: boolean;
   imageGenerationRequest: boolean;
   fileGenerationRequest: boolean;
   artifactGenerationRequest: boolean;
@@ -424,6 +425,7 @@ export function canUseCompactPlainTurn(input: CompactPlainTurnInput) {
     && !input.needsWebSearch
     && !input.browserAutomationRequest
     && !input.filesystemRequest
+    && !input.assetDiscoveryRequest
     && !input.identityQuestion
     && !input.imageGenerationRequest
     && !input.fileGenerationRequest

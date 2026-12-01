@@ -428,6 +428,8 @@ function harness(options = {}) {
     '@/lib/artifacts': { isValidArtifactId: () => false },
   };
   const infrastructure = mocks['@/apps/api/agent-composition'].createAgentApplicationInfrastructure();
+
+  if (options.assetDiscoveryPort) infrastructure.assetDiscovery = options.assetDiscoveryPort;
   const application = createTsRequire(process.cwd(), mocks)('./apps/api/agent-application');
   return {
 	    calls, searchCalls, modelCalls, externalRouteClassifierCalls, candidateCalls, modelTimeouts, mcpCalls, mcpAuditCalls, discoveryCalls, mcpSelectionCalls, tabbitCalls, manageCalls, runtimeLoads, images, imageModelCalls, imageRuntimeRequests, bundledSkillInstalls, spreadsheetCalls, presentationCalls, transcriptionCalls, savedSubtitleArtifacts,
@@ -4726,4 +4728,53 @@ test('Canvas streamed image delivery reports delivery instead of creative sugges
   assert.equal(status.message, '图片已生成，正在返回结果…');
   assert.match(final.message, /不是对原图的直接编辑/);
   assert.doesNotMatch(JSON.stringify(events), /创作建议|产物评审|未评估/);
+});
+
+
+test('main Agent scopes native asset discovery to explicit inventory requests', async () => {
+  const scanCalls = [];
+  const assetDiscoveryPort = {
+    listAuthorizedRoots: () => ['C:\\Temp\\repo'],
+    selectDirectory: ({ authorizedRoots }) => ({ ok: true, directory: authorizedRoots[0] }),
+    scan: async ({ directory }) => {
+      scanCalls.push(directory);
+      return {
+        ok: true,
+        directory,
+        selected: [{ path: directory + '\\hero.png', relativePath: 'hero.png', name: 'hero.png', entryKind: 'file', kind: 'image', width: 16, height: 9, metadataStatus: 'complete', reason: { code: 'IMAGE_DECODED', message: 'decoded' } }],
+        excluded: [], unknown: [], scannedFiles: 1, scannedDirectories: 1, bytesInspected: 8, truncated: false, cancelled: false,
+      };
+    },
+  };
+  const agent = harness({
+    filesystemRoots: ['C:\\Temp\\repo'],
+    assetDiscoveryPort,
+    reply: (payload) => {
+      const toolResultExists = payload.messages.some((message) => message.role === 'tool' && message.tool_call_id);
+      const assetToolExists = payload.tools?.some((tool) => tool.function.name === 'asset_discovery');
+      if (!toolResultExists && assetToolExists) {
+        return { tool_calls: [{ id: 'asset-call-1', type: 'function', function: { name: 'asset_discovery', arguments: '{}' } }] };
+      }
+      return { content: '已盘点素材；hero.png 是可用图片，尺寸 16×9。' };
+    },
+  });
+  const result = await agent.post([{ role: 'user', content: '\u76d8\u70b9\u8fd9\u4e2a\u7d20\u6750\u76ee\u5f55\uff0c\u6311\u51fa\u53ef\u7528\u56fe\u7247\u5e76\u8bf4\u660e\u6392\u9664\u539f\u56e0' }]);
+  assert.equal(result.error, undefined);
+  assert.deepEqual(scanCalls, ['C:\\Temp\\repo']);
+  const offered = agent.modelCalls.flatMap((call) => (call.payload.tools || []).map((tool) => tool.function.name));
+  assert.ok(offered.includes('asset_discovery'));
+  assert.ok(!offered.includes('image_generate'));
+  assert.equal(agent.images.length, 0);
+
+  const promptOnlyScans = [];
+  const promptOnly = harness({
+    filesystemRoots: ['C:\\Temp\\repo'],
+    assetDiscoveryPort: { ...assetDiscoveryPort, scan: async (input) => { promptOnlyScans.push(input); throw new Error('prompt-only request must not scan'); } },
+    reply: () => ({ content: '\u4ee5\u4e0b\u662f\u53ef\u590d\u5236\u7684\u751f\u56fe\u63d0\u793a\u8bcd\u3002' }),
+  });
+  const promptResult = await promptOnly.post([{ role: 'user', content: '\u5e2e\u6211\u5199\u4e00\u7ec4\u751f\u56fe\u63d0\u793a\u8bcd' }]);
+  assert.equal(promptResult.deliverable, 'TEXT');
+  assert.deepEqual(promptOnlyScans, []);
+  assert.equal(promptOnly.images.length, 0);
+  assert.ok(promptOnly.modelCalls.every((call) => !(call.payload.tools || []).some((tool) => tool.function.name === 'asset_discovery')));
 });

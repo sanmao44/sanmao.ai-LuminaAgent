@@ -52,6 +52,10 @@ const contextualImageQuantityEditPattern = /(?:画面|图中|图片|图像|照�
  */
 const colloquialImageEditPattern = /(?:换(?:个|一个|一位|一套)|改(?:个|一个)|换用)[^，。！？?!]{0,20}(?:角色|人物|主体|色调|色彩|颜色|配色|风格|背景|构图|姿势|动作|服装|衣服|发型|场景|镜头|光线|氛围|材质|布局)/i;
 const textArtifactPattern = /(?:文案|标题|正文|文章|脚本|口播|广告语|宣传语|配文|简介|描述|提示词|prompt|代码|程序|报告|方案|清单|表格|摘要|总结|翻译|邮件|回复|文字|方向|创意|灵感|思路|markdown|json|csv|html|css)/i;
+const assetDiscoveryActionPattern = /(?:扫描|盘点|清点|遍历|筛选|挑选|挑出|选出|找出|列出|查看|分析|识别|整理|检查|扫描|inventory|catalog|inspect|filter|select)/i;
+const assetDiscoveryTargetPattern = /(?:素材|媒体|图片|图像|照片|视频|音频|片段|asset|media|image|video)/i;
+const assetDiscoveryLocationPattern = /(?:目录|文件夹|路径|本地文件|本地素材|素材盘|文件系统|工作区|workspace|folder|directory|local\s+files?)/i;
+const assetDiscoverySelectionPattern = /(?:可用|能用|有效|合适|适合|排除|挑选|筛选|说明.{0,12}(?:原因|理由)|为什么.{0,12}排除)/i;
 // Office / 可下载文档类交付物。出现这些词时用户要的是一份文档，而不是一张图：
 // 「做一个 word 简历模板」这类说法会命中下面的“做一个…”弱信号，必须让文档交付优先。
 const documentDeliverablePattern = /(?:word|docx|excel|xlsx|ppt|pptx|pdf|文档|文件|简历|报告|周报|日报|月报|纪要|会议记录|总结|汇报|方案|合同|论文|说明书|手册|报表|台账|数据表|幻灯片|演示文稿|演示|deck|模板|自我介绍|报价单|排期表|计划表|预算表|申请表|邀请函|感谢信|演讲稿|发言稿|致辞|问卷)/i;
@@ -208,6 +212,22 @@ export function isPromptOnlyRequest(input: string) {
   if (!hasPromptRequest(value)) return false;
   if (hasIndependentPromptAndImageRequest(value)) return false;
   return true;
+}
+
+/**
+ * Detect an explicit request to inspect an authorized local asset directory.
+ * This is deliberately stricter than the image classifier: mentioning
+ * "生图" or "图片" is content, not permission to read a directory.
+ */
+export function likelyAssetDiscoveryRequest(input: string) {
+  const text = clean(input);
+  if (!text || isNonExecutableStatement(text)) return false;
+  const mode = inferAgentRequestMode(text);
+  if (mode === 'ask' || mode === 'discuss') return false;
+  if (isPromptOnlyRequest(text)) return false;
+  if (/(?:写|撰写|生成|创建|实现|提供).{0,28}(?:脚本|代码|程序|工具)/i.test(text)) return false;
+  if (!assetDiscoveryActionPattern.test(text) || !assetDiscoveryTargetPattern.test(text)) return false;
+  return assetDiscoveryLocationPattern.test(text) || assetDiscoverySelectionPattern.test(text);
 }
 
 /** Shared visual-edit signal for UI routing and server capability selection. */

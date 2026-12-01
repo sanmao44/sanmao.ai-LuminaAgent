@@ -60,6 +60,8 @@ export type ToolGatingContext = {
   commandExecution?: boolean;
   /** The current request explicitly asks to download a public video URL. */
   videoDownload?: boolean;
+  /** 本轮明确要求盘点已授权的本地素材目录。 */
+  assetDiscovery?: boolean;
 };
 
 export type ToolDefinition = {
@@ -102,6 +104,8 @@ export const TOOL_GATE = {
   delivery: (context: ToolGatingContext) => context.deliveryRequest,
   /** 只有本轮明确允许图片操作时下发。 */
   image: (context: ToolGatingContext) => context.imageAllowed,
+  /** 只有本轮明确要求盘点本地素材目录时下发。 */
+  assetDiscovery: (context: ToolGatingContext) => Boolean(context.assetDiscovery),
   /** 只有技能功能启用时下发。 */
   skills: (context: ToolGatingContext) => context.skillsEnabled,
   /** 只有本轮在谈 MCP 服务管理时下发。 */
