@@ -408,6 +408,12 @@ export type AgentApplicationComposition<TRuntime extends AgentCompositionRuntime
   invokeChatModel: (payload: ChatPayload, signal?: AbortSignal) => Promise<ChatResponse>;
   invokeChatModelStream: (payload: ChatPayload, signal?: AbortSignal) => Promise<StreamResponse>;
   invokeSpecificChatModel: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
+  invokeSpecificChatModelStream<TResult>(
+    runtime: TRuntime,
+    payload: ChatPayload,
+    signal: AbortSignal,
+    consume: (response: StreamResponse, signal: AbortSignal) => Promise<TResult>,
+  ): Promise<TResult>;
   invokeIntentClassifier?: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
   invokeExternalRouteClassifier: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
   invokeCandidateChatModels: (candidates: readonly TRuntime[], payload: ChatPayload, signal: AbortSignal, timeoutMs?: number) => Promise<ChatResponse>;
@@ -466,6 +472,15 @@ export function createAgentApplicationComposition<TRuntime extends AgentComposit
       runtime,
       payload,
       (selectedRuntime, callSignal) => (options.invokeProvider || ((selected, body, invokeSignal) => chatCompletion(selected.provider, selected.model.rawId, body, invokeSignal)))(selectedRuntime, payload, callSignal),
+      signal,
+    ),
+    invokeSpecificChatModelStream: (runtime, payload, signal, consume) => invoker.invokeSpecificWith(
+      runtime,
+      payload,
+      async (selectedRuntime, callSignal) => {
+        const response = await (options.invokeProviderStream || ((selected, body, streamSignal) => chatCompletionStream(selected.provider, selected.model.rawId, body, streamSignal)))(selectedRuntime, payload, callSignal);
+        return consume(response, callSignal);
+      },
       signal,
     ),
     invokeIntentClassifier: (runtime, payload, signal) => invoker.invokeSpecificWith(

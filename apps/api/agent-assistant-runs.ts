@@ -594,14 +594,17 @@ function launchLiveRun(
         return;
       }
       live.settling = true;
-      const finalResultUnconfirmed = status === 202 || result.pending === true;
+      const providerResultUnconfirmed = result.resultState === 'unconfirmed' || result.errorCode === 'provider_result_unconfirmed';
+      const finalResultUnconfirmed = status === 202 || result.pending === true || providerResultUnconfirmed;
       const terminal = controller.signal.aborted ? 'cancelled' : explicitFailure || finalResultUnconfirmed ? 'failed' : 'succeeded';
       const persisted = await writeRun(live, {
         state: terminal,
         ...(terminal === 'failed' ? {
-          error: finalResultUnconfirmed
-            ? '本轮没有收到可核验的最终结果；任务已结束。'
-            : '助手执行失败，请检查模型或工具连接后重试。',
+          error: providerResultUnconfirmed
+            ? '本轮没有收到可核验的服务商响应。请求可能已被服务商接收；Agent 已结束本轮，且未自动重试以避免重复计费。请先核对原任务记录后再决定是否重试。'
+            : finalResultUnconfirmed
+              ? '本轮没有收到可核验的最终结果；任务已结束。'
+              : '助手执行失败，请检查模型或工具连接后重试。',
         } : { error: undefined }),
         inputRequest: undefined,
         result,

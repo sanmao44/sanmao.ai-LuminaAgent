@@ -3940,9 +3940,10 @@ async function fetchStreamingResponse(url: string, init: RequestInit, timeout: n
 
 export { fetchStreamingResponse };
 
-export async function chatCompletionStream(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none'; reasoningEffort?: DeepSeekReasoningEffort; maxOutputTokens?: number; temperature?: number; topP?: number; topLogprobs?: number; text?: Record<string, unknown>; safetyCheck?: DeepSeekSafetyCheck; title?: DeepSeekResponseTitle; user?: string }, signal?: AbortSignal) {
+export async function chatCompletionStream(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none'; reasoningEffort?: DeepSeekReasoningEffort; maxOutputTokens?: number; temperature?: number; topP?: number; topLogprobs?: number; text?: Record<string, unknown>; safetyCheck?: DeepSeekSafetyCheck; title?: DeepSeekResponseTitle; user?: string }, signal?: AbortSignal, options: { timeoutMs?: number } = {}) {
+  const requestTimeoutMs = Math.max(1_000, Math.min(600_000, Math.trunc(options.timeoutMs || 180_000)));
   if (is65535ClaudeModelProvider(provider, rawModelId)) {
-    const data = await chatCompletion(provider, rawModelId, payload, signal);
+    const data = await chatCompletion(provider, rawModelId, payload, signal, { timeoutMs: requestTimeoutMs });
     const encoder = new TextEncoder();
     const message = data?.choices?.[0]?.message;
     const chunks: unknown[] = [];
@@ -3979,18 +3980,18 @@ export async function chatCompletionStream(provider: RuntimeProvider, rawModelId
       safetyCheck: payload.safetyCheck,
       title: payload.title,
       user: payload.user,
-    }, signal);
+    }, signal, requestTimeoutMs);
     return normalizeDeepSeekChatStream(response as Response, rawModelId);
   }
   if (isAgnesProvider(provider) && agnesTextProtocol(provider) !== 'chat-completions') {
-    const data = await chatCompletion(provider, rawModelId, payload, signal);
+    const data = await chatCompletion(provider, rawModelId, payload, signal, { timeoutMs: requestTimeoutMs });
     const encoder = new TextEncoder();
     const chunk = { model: data?.model || rawModelId, choices: [{ delta: { content: data?.choices?.[0]?.message?.content || '' }, index: 0 }] };
     return new Response(new ReadableStream({ start(controller) { controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`)); controller.close(); } }), { headers: { 'Content-Type': 'text/event-stream' } });
   }
   if (isAgnesProvider(provider)) {
     const request = await agnesChatRequest(provider, rawModelId, payload, { stream: true });
-    return fetchStreamingResponse(request.endpoint, { method: 'POST', headers: { ...agnesTextHeaders(provider, request.protocol), 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' }, body: JSON.stringify(request.body) }, 180000, signal);
+    return fetchStreamingResponse(request.endpoint, { method: 'POST', headers: { ...agnesTextHeaders(provider, request.protocol), 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' }, body: JSON.stringify(request.body) }, requestTimeoutMs, signal);
   }
   const messages = await prepareProviderChatMessages(payload.messages, preparePublicMediaUrl, { prepareDataUrls: false });
   return fetchStreamingResponse(providerEndpoint(provider, provider.chatPath, '/chat/completions'), {
@@ -4002,5 +4003,5 @@ export async function chatCompletionStream(provider: RuntimeProvider, rawModelId
       stream: true,
       ...(payload.tools?.length ? { tools: payload.tools, tool_choice: payload.tool_choice || 'auto' } : {}),
     }),
-  }, 180000, signal);
+  }, requestTimeoutMs, signal);
 }

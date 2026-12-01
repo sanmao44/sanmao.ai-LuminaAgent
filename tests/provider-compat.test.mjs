@@ -2662,3 +2662,27 @@ test('manual model dialog does not close from backdrop clicks', () => {
   const dialog = pageSource.slice(start, end);
   assert.doesNotMatch(dialog, /className: "dialog-backdrop manual-model-dialog-backdrop",\s*onClick:/);
 });
+
+test('chat completion stream forwards the caller deadline to provider header wait', async () => {
+  const previousFetch = globalThis.fetch;
+  const previousSetTimeout = globalThis.setTimeout;
+  const scheduledTimeouts = [];
+  globalThis.setTimeout = (callback, delay, ...args) => {
+    scheduledTimeouts.push(delay);
+    return previousSetTimeout(callback, delay, ...args);
+  };
+  globalThis.fetch = async () => new Response('data: [DONE]\n\n', {
+    headers: { 'content-type': 'text/event-stream' },
+  });
+  try {
+    const response = await providers.chatCompletionStream({
+      id: 'timeout-test', name: 'Timeout test', type: 'openai-compatible', platform: 'custom',
+      baseUrl: 'https://provider.example/v1', apiKey: 'test-key',
+    }, 'test-model', { messages: [{ role: 'user', content: 'Generate a file.' }] }, undefined, { timeoutMs: 600_000 });
+    await response.body.cancel();
+    assert.ok(scheduledTimeouts.includes(600_000), '600s HTML deadline reaches the actual provider transport');
+  } finally {
+    globalThis.fetch = previousFetch;
+    globalThis.setTimeout = previousSetTimeout;
+  }
+});

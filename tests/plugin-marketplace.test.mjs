@@ -242,6 +242,55 @@ test('GitHub API 403 falls back to jsDelivr for the selected plugin directory', 
 });
 
 
+test('incomplete jsDelivr inventories are not cached and omitted GitHub plugin subtrees use targeted reads', async () => {
+  calls.skills.length = 0;
+  const originals = { fetch: globalThis.fetch };
+  const requested = [];
+  const bodies = new Map([
+    ['plugins/first/plugin.json', JSON.stringify({ name: 'first', skills: ['skills/first'] })],
+    ['plugins/first/skills/first/SKILL.md', '---\nname: first-skill\ndescription: fixture\n---\n\n# First skill\n'],
+    ['plugins/demo/plugin.json', JSON.stringify({ name: 'demo', skills: ['skills/brief'] })],
+    ['plugins/demo/skills/brief/SKILL.md', '---\nname: targeted-brief\ndescription: fixture\n---\n\n# Targeted skill\n'],
+  ]);
+  const sized = (file) => Buffer.byteLength(bodies.get(file));
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    requested.push(url);
+    if (url === 'https://api.github.com/repos/fallback-cache-org/fallback-cache-repo/git/trees/main?recursive=1') return new Response('rate limit', { status: 403 });
+    if (url === 'https://data.jsdelivr.com/v1/package/gh/fallback-cache-org/fallback-cache-repo@main/flat') {
+      return new Response(JSON.stringify({ files: [
+        'plugins/first/plugin.json',
+        'plugins/first/skills/first/SKILL.md',
+      ].map((name) => ({ name: `/${name}`, size: sized(name) })) }));
+    }
+    if (url === 'https://api.github.com/repos/fallback-cache-org/fallback-cache-repo/contents/plugins/demo?ref=main') {
+      return new Response(JSON.stringify([
+        { path: 'plugins/demo/plugin.json', type: 'file', mode: '100644', size: sized('plugins/demo/plugin.json') },
+        { path: 'plugins/demo/skills', type: 'dir', sha: 'a'.repeat(40) },
+      ]));
+    }
+    if (url === `https://api.github.com/repos/fallback-cache-org/fallback-cache-repo/git/trees/${'a'.repeat(40)}?recursive=1`) {
+      return new Response(JSON.stringify({ tree: [{ type: 'blob', mode: '100644', path: 'brief/SKILL.md', size: sized('plugins/demo/skills/brief/SKILL.md') }] }));
+    }
+    const rawPrefix = 'https://raw.githubusercontent.com/fallback-cache-org/fallback-cache-repo/main/';
+    if (url.startsWith(rawPrefix)) {
+      const body = bodies.get(url.slice(rawPrefix.length));
+      if (body) return new Response(body);
+    }
+    throw new Error(`unexpected fetch: ${url}`);
+  };
+  try {
+    const first = await installer.installPluginFromCatalogEntry(plugin({ kind: 'github', owner: 'fallback-cache-org', repo: 'fallback-cache-repo', path: 'plugins/first', ref: 'main' }));
+    assert.deepEqual(first.installedSkills, ['first-skill']);
+
+    const second = await installer.installPluginFromCatalogEntry(plugin({ kind: 'github', owner: 'fallback-cache-org', repo: 'fallback-cache-repo', path: 'plugins/demo', ref: 'main' }));
+    assert.deepEqual(second.installedSkills, ['targeted-brief']);
+    assert.ok(requested.includes('https://api.github.com/repos/fallback-cache-org/fallback-cache-repo/contents/plugins/demo?ref=main'));
+    assert.ok(requested.some((url) => url.includes(`/git/trees/${'a'.repeat(40)}?recursive=1`)));
+  } finally {
+    globalThis.fetch = originals.fetch;
+  }
+});
 test('Doubao plugin ZIP imports standard Skills and HTTPS MCP without executing host app or CLI', async () => {
   calls.skills.length = 0;
   calls.mcp.length = 0;

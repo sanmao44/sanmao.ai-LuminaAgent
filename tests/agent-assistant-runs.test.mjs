@@ -611,6 +611,27 @@ test('non-success HTTP application outputs settle as failed assistant runs', asy
   assert.deepEqual(failed.result, { error: 'provider unavailable' });
 });
 
+test('unconfirmed provider results remain visible in the durable assistant task status', async () => {
+  const runId = 'assistant-provider-unconfirmed-11';
+  const result = {
+    ok: false,
+    resultState: 'unconfirmed',
+    errorCode: 'provider_result_unconfirmed',
+    error: '本轮没有收到可核验的服务商响应。',
+  };
+  await startAgentAssistantRun(
+    { body: { messages: [{ role: 'user', content: 'Generate a large HTML file.' }] }, signal: new AbortController().signal },
+    runId,
+    owner,
+    async () => ({ kind: 'json', status: 502, body: result }),
+  );
+
+  const failed = await waitForRun(runId, 'failed');
+  assert.match(failed.run.error, /可能已被服务商接收/);
+  assert.match(failed.run.error, /未自动重试以避免重复计费/);
+  assert.deepEqual(failed.result, result);
+});
+
 test('HTTP 200 with an explicit application failure settles as failed', async () => {
   const runId = 'assistant-http-ok-false-08';
   await startAgentAssistantRun(

@@ -36,6 +36,41 @@ function sourceName(id: PluginMarketplaceSourceId) {
   return MARKET_LABELS[id] || id;
 }
 
+const SEARCH_AUTOFILL = ':is(:autofill, :-webkit-autofill)';
+
+export function PluginMarketSearch({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  return (
+    <form className={styles.search} role="search" autoComplete="off" onSubmit={(event) => event.preventDefault()}>
+      <span aria-hidden="true">⌕</span>
+      <input
+        type="search"
+        name="plugin-market-query"
+        value={value}
+        placeholder="搜索名称、用途、能力或作者"
+        aria-label="搜索插件"
+        autoComplete="off"
+        onChange={(event) => {
+          const field = event.currentTarget;
+          // Autofill can write before focus or fire a change even though the user did not edit this field.
+          if (field.ownerDocument.activeElement !== field || !event.nativeEvent.isTrusted || field.matches(SEARCH_AUTOFILL)) {
+            field.value = value;
+            return;
+          }
+          onChange(field.value);
+        }}
+        onFocus={({ currentTarget: field }) => {
+          if (field.value !== value) field.value = value;
+        }}
+        onAnimationStart={({ currentTarget: field }) => {
+          // Restore the controlled value even if the browser autofills without a change event.
+          if (field.matches(SEARCH_AUTOFILL)) field.value = value;
+        }}
+      />
+      {value ? <button type="button" className={styles.clearSearch} onClick={() => onChange('')} aria-label="清除搜索词" title="清除搜索词">×</button> : null}
+    </form>
+  );
+}
+
 export default function PluginMarketManager({ disabled, icon }: { disabled: boolean; icon: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<MarketView>('catalog');
@@ -321,11 +356,7 @@ export default function PluginMarketManager({ disabled, icon }: { disabled: bool
 
               {source === 'doubao-compatible' ? <p className={styles.warning}>可导入豆包 Agent Plugins 兼容 ZIP（plugin.json、skills/**/SKILL.md、mcp.json）。Skills 先审核；Remote MCP 默认关闭、不会导入包内凭据。豆包专属 app/CLI、桌面授权和商店账号不能直接迁移或代授权。</p> : null}
               <div className={styles.toolbar}>
-                <div className={styles.search}>
-                  <span aria-hidden="true">⌕</span>
-                  <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索名称、用途、能力或作者" aria-label="搜索插件" autoComplete="off" />
-                  {query ? <button type="button" className={styles.clearSearch} onClick={() => setQuery('')} aria-label="清除搜索词" title="清除搜索词">×</button> : null}
-                </div>
+                <PluginMarketSearch value={query} onChange={setQuery} />
                 {hasCatalogFilters ? <button type="button" className={styles.clearFilters} onClick={clearCatalogFilters}>恢复插件列表</button> : null}
                 <span className={styles.counter}>{visible.length} 个结果</span>
               </div>

@@ -30,7 +30,7 @@ export type ImageCapabilityPorts = {
   generateImage: (provider: unknown, model: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<RuntimeImage[]>;
   generateImageWithReferences: (provider: unknown, model: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<RuntimeImage[]>;
   persistGenerationResult: (options: Record<string, unknown>) => Promise<{ images: RuntimeImage[] }>;
-  reviewImageArtifact?: (input: { artifactRef: string; expectedAspectRatio?: string; storagePath?: string; brief?: string; generationPrompt?: string; signal?: AbortSignal }) => Promise<CreativeReviewReport>;
+  reviewImageArtifact?: (input: { artifactRef: string; expectedAspectRatio?: string; storagePath?: string; brief?: string; generationPrompt?: string; autoCorrectAspectRatio?: boolean; signal?: AbortSignal }) => Promise<CreativeReviewReport>;
   imageDownloadAuth: (provider: unknown) => unknown;
   finishGenerationLog: (id: string, patch: Record<string, unknown>) => Promise<void>;
   latestInstruction?: string;
@@ -359,8 +359,7 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
         });
         generated.push(...generatedImageOutputs);
         generations.push({ prompt, aspectRatio, modelId: selectedImageRuntime.model.id, modelName: selectedImageRuntime.model.displayName, providerName: String((selectedImageRuntime.provider as { name?: unknown }).name || ''), mode });
-        // 把本地引用回给模型：它是后面把这些图放进 Word / PPT 的唯一合法 ref。
-        const storedRefs = stored.images.map((image) => String(image?.url || '')).filter(Boolean);
+        // The original saved image remains untouched; an accepted local ratio correction is a separate derived artifact.
         const creativeReviews = reviewImageArtifact
           ? await Promise.all(stored.images.map((image, index) => reviewImageArtifact({
             artifactRef: String(image?.url || ''),
@@ -368,20 +367,36 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
             storagePath: executionPublicState.settings.imageStoragePath,
             brief: String(latestInstruction || '').slice(0, 4000),
             generationPrompt: String(images[index]?.batchPrompt || prompt).slice(0, 4000),
+            autoCorrectAspectRatio: true,
             signal: requestController.signal,
           })))
           : [];
-        if (mediaLogId && creativeReviews.length) {
-          await finishGenerationLog(mediaLogId, { creativeReview: creativeReviews }).catch(() => undefined);
-        }
         creativeReviews.forEach((report, index) => {
-          if (generatedImageOutputs[index] && hasCreativeReviewFailure(report)) generatedImageOutputs[index].creativeReview = report;
+          if (!generatedImageOutputs[index]) return;
+          const hasCorrection = report.capability.evidence.some((item) => item.dimension === 'aspect_ratio_correction' && item.status === 'pass');
+          if (hasCreativeReviewFailure(report) || hasCorrection) generatedImageOutputs[index].creativeReview = report;
+          const correction = report.capability.evidence.find((item) => item.dimension === 'aspect_ratio_correction' && item.status === 'pass');
+          if (correction && report.artifactRef !== String(stored.images[index]?.url || '')) {
+            generatedImageOutputs[index].url = report.artifactRef;
+          }
         });
+        if (mediaLogId && creativeReviews.length) {
+          await finishGenerationLog(mediaLogId, {
+            creativeReview: creativeReviews,
+            imageUrls: generatedImageOutputs.map((image) => String(image.url || '')).filter(Boolean),
+          }).catch(() => undefined);
+        }
+        // Return the verified corrected ref only when the adapter recorded its explicit correction evidence.
+        const storedRefs = generatedImageOutputs.map((image) => String(image.url || '')).filter(Boolean);
         // The full report remains available to the validator-backed UI and internal log.
         // Only the model-facing tool result gets a failure-only projection.
         const confirmedCreativeReviewFindings = creativeReviews
           .filter(hasCreativeReviewFailure)
           .map(projectConfirmedCreativeReview);
+        const confirmedCreativeReviewCorrections = creativeReviews.flatMap((report) => {
+          const correction = report.capability.evidence.find((item) => item.dimension === 'aspect_ratio_correction' && item.status === 'pass');
+          return correction ? [{ artifactRef: report.artifactRef, correction }] : [];
+        });
         results.push({
           role: 'tool',
           tool_call_id: call.id,
@@ -395,6 +410,7 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
               ? {
                 images: storedRefs.map((ref: string) => ({ ref })),
                 ...(confirmedCreativeReviewFindings.length ? { creativeReviewFindings: confirmedCreativeReviewFindings } : {}),
+                ...(confirmedCreativeReviewCorrections.length ? { creativeReviewCorrections: confirmedCreativeReviewCorrections } : {}),
                 instruction: '要把这些图放进 Word/PPT 时，把 ref 原样传给 document_generate 或 presentation_generate，不要自己编 ref。',
               }
               : {}),

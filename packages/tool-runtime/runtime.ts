@@ -178,7 +178,7 @@ export class ToolRuntime {
     const identity = `tool=${call.function.name}; source=${policy.source || 'unknown'}; risk=${policy.tool?.risk || 'unknown'}`;
     const retryable = policy.tool?.risk === 'read';
     if (observed.code && ENVIRONMENT_ERROR_CODES.has(observed.code)) {
-      const signal = observed.code.startsWith('ASSET_DIRECTORY_')
+      const signal = observed.code.startsWith('ASSET_DIRECTORY_') || observed.code.startsWith('PROCESS_') || observed.code === 'COMMAND_TIMEOUT'
         ? 'environment_error_code'
         : 'network_error_code';
       if (!hasEnvironmentTransportEvidence({ category: 'environment', code: 'evidence-check', message, retryable, recovery: retryable ? 'inspect_and_retry' : 'stop', evidence: [

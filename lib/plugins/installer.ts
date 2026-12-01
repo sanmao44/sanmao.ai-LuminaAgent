@@ -191,6 +191,44 @@ async function downloadJsDelivrFileList(owner: string, repo: string, ref: string
   return readTreeFiles(root.files, false);
 }
 
+async function downloadGitHubSubdirectoryFromContents(owner: string, repo: string, ref: string, selectedPath: string, signal?: AbortSignal): Promise<GitHubTreeFile[]> {
+  const encodedPath = selectedPath.split('/').map(encodeURIComponent).join('/');
+  const contentsUrl = new URL(`${GITHUB_API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}`);
+  contentsUrl.searchParams.set('ref', ref);
+  const payload = JSON.parse((await githubRequest(contentsUrl.toString(), GITHUB_TREE_MAX_BYTES, GITHUB_API_TIMEOUT_MS, signal)).toString('utf8')) as unknown;
+  const entries = Array.isArray(payload) ? payload : [payload];
+  if (!entries.length || entries.length > MAX_GITHUB_TREE_ENTRIES) throw new Error('GitHub 未返回有效的插件目录清单');
+
+  const directFiles: GitHubTreeFile[] = [];
+  const directories: Array<{ path: string; sha: string }> = [];
+  for (const value of entries) {
+    const entry = record(value);
+    if (!entry) continue;
+    const path = safePath(typeof entry.path === 'string' ? entry.path : '');
+    if (!path || (path !== selectedPath && !path.startsWith(`${selectedPath}/`))) continue;
+    if (entry.type === 'file' && entry.mode !== '120000' && entry.mode !== '160000') {
+      const size = Number(entry.size);
+      if (Number.isSafeInteger(size) && size >= 0) directFiles.push({ path, size });
+    } else if (entry.type === 'dir' && typeof entry.sha === 'string' && /^[a-f\d]{40}$/i.test(entry.sha)) {
+      directories.push({ path, sha: entry.sha });
+    }
+  }
+  if (directories.length > 64) throw new Error('插件目录子目录过多，超过 64 项定向读取安全上限');
+
+  const nestedFiles: GitHubTreeFile[] = [];
+  for (let offset = 0; offset < directories.length; offset += 6) {
+    const batch = directories.slice(offset, offset + 6);
+    const trees = await Promise.all(batch.map(async (directory) => {
+      const treeBytes = await githubRequest(githubTreeUrl(owner, repo, directory.sha), GITHUB_TREE_MAX_BYTES, GITHUB_API_TIMEOUT_MS, signal);
+      const tree = record(JSON.parse(treeBytes.toString('utf8')));
+      if (!Array.isArray(tree?.tree) || tree.truncated === true) throw new Error(`GitHub 插件子目录文件树不完整：${directory.path}`);
+      return readTreeFiles(tree.tree, true).map((file) => ({ ...file, path: `${directory.path}/${file.path}` }));
+    }));
+    nestedFiles.push(...trees.flat());
+    if (directFiles.length + nestedFiles.length > MAX_GITHUB_TREE_ENTRIES) throw new Error('GitHub 插件目录超过 50000 项安全上限');
+  }
+  return [...directFiles, ...nestedFiles];
+}
 async function downloadGitHubSubdirectory(source: PluginSourceDescriptor, signal?: AbortSignal): Promise<ArchiveFile[]> {
   if (source.kind !== 'github' || !source.owner || !source.repo || !source.path) throw new Error('插件来源目录不完整');
   const owner = source.owner;
@@ -206,12 +244,14 @@ async function downloadGitHubSubdirectory(source: PluginSourceDescriptor, signal
   const cacheKey = owner.toLowerCase() + '/' + repo.toLowerCase() + '/' + ref;
   const cached = githubTreeCache.get(cacheKey);
   let repoFiles = cached && cached.expiresAt > Date.now() ? [...cached.files] : [];
+  let completeGitHubTree = Boolean(repoFiles.length);
   if (!repoFiles.length) {
     try {
       const payload = await githubRequest(githubTreeUrl(owner, repo, ref), GITHUB_TREE_MAX_BYTES, GITHUB_API_TIMEOUT_MS, signal);
       const tree = record(JSON.parse(payload.toString('utf8')));
       if (!Array.isArray(tree?.tree) || tree.truncated === true) throw new Error('GitHub 文件树不完整');
       repoFiles = readTreeFiles(tree.tree, true);
+      completeGitHubTree = true;
     } catch (githubFailure) {
       try {
         repoFiles = await downloadJsDelivrFileList(owner, repo, ref, signal);
@@ -222,11 +262,23 @@ async function downloadGitHubSubdirectory(source: PluginSourceDescriptor, signal
       }
     }
     if (!repoFiles.length) throw new Error('GitHub 插件仓库没有可读取的常规文件');
-    githubTreeCache.set(cacheKey, { files: repoFiles, expiresAt: Date.now() + GITHUB_TREE_CACHE_TTL_MS });
-    while (githubTreeCache.size > 32) githubTreeCache.delete(githubTreeCache.keys().next().value!);
+    // jsDelivr's flat endpoint can lag or omit files. Never cache its partial inventory.
+    if (completeGitHubTree) {
+      githubTreeCache.set(cacheKey, { files: repoFiles, expiresAt: Date.now() + GITHUB_TREE_CACHE_TTL_MS });
+      while (githubTreeCache.size > 32) githubTreeCache.delete(githubTreeCache.keys().next().value!);
+    }
   }
-  const files = selectSafePluginFiles(repoFiles, selectedPath);
-  if (!files.length) throw new Error('插件目录 ' + selectedPath + ' 没有可导入文件，或来源路径已失效');
+  let files = selectSafePluginFiles(repoFiles, selectedPath);
+  if (!files.length && !completeGitHubTree) {
+    try {
+      const targetedFiles = await downloadGitHubSubdirectoryFromContents(owner, repo, ref, selectedPath, signal);
+      files = selectSafePluginFiles(targetedFiles, selectedPath);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : '未知错误';
+      throw new Error(`备用目录未包含 ${selectedPath}；GitHub 定向读取 ${owner}/${repo}@${ref} 失败：${reason}`);
+    }
+  }
+  if (!files.length) throw new Error(`插件目录 ${selectedPath}（${owner}/${repo}@${ref}）没有可导入文件，或来源路径已失效`);
   const downloaded: ArchiveFile[] = [];
   for (let offset = 0; offset < files.length; offset += 6) {
     const batch = files.slice(offset, offset + 6);

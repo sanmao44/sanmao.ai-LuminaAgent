@@ -42,6 +42,7 @@ import { normalizeWorkspaceContext } from '@/lib/workspace-context';
 import { filesystemEditPreviewRecoveryText, toolOutcomeKey, toolOutcomeText, type ToolOutcome } from '@/lib/agent/tool-outcome';
 import { artifactFallbackKindFor, artifactInputHasContent, makeArtifactFallbackCall } from '@/lib/agent/artifact-fallback';
 import { formatHtmlFileRequirementIssues, isHtmlFileGenerationRequested, isRepairableHtmlDraft, isTextFileFallbackRequested, makeTextFileFallbackCall, textFileFallbackRepairUserPrompt, textFileFallbackSystemPrompt, textFileFallbackUserPrompt, isToolSchemaProviderFailure, isTextFileContextSizeFailure, isCompleteTextFileContent } from '@/lib/agent/text-file-fallback';
+import { readChatCompletionStream } from '@/lib/agent/html-generation-stream';
 import { ARTIFACT_MAX_PER_TURN } from '@/lib/artifacts/limits';
 import { validateCanvasPatch, type CanvasPatch } from '@/lib/canvas/patch';
 import { normalizeDocument } from '@/lib/canvas/model';
@@ -806,6 +807,9 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       ),
       invokeProviderStream: (runtime, payload, signal) => chatCompletionStream(
         runtime.provider, runtime.model.rawId, boundChatPayload(payload, runtime.model), signal,
+        directHtmlFileGenerationRequested && textFileFallbackInProgress
+          ? { timeoutMs: AGENT_HTML_FILE_GENERATION_TIMEOUT_MS }
+          : undefined,
       ),
     });
     runtimeObserver = composition.observer;
@@ -1072,6 +1076,20 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     ) => {
       if (execution) await checkpoint();
       const response = await composition.invokeSpecificChatModel(agentRuntime, payload, signal);
+      recordLlmUsage(response);
+      return response;
+    };
+    const trackedSelectedChatCompletionStream = async (
+      payload: Parameters<typeof chatCompletionStream>[2],
+      signal: Parameters<typeof chatCompletionStream>[3] = requestController.signal,
+    ) => {
+      if (execution) await checkpoint();
+      const response = await composition.invokeSpecificChatModelStream(
+        agentRuntime,
+        payload,
+        signal,
+        (stream, streamSignal) => readChatCompletionStream(stream, streamSignal),
+      );
       recordLlmUsage(response);
       return response;
     };
@@ -2655,7 +2673,7 @@ const auditMcpCall = (
     const requestTextFileFallback = async (primaryHtmlGeneration = false) => {
       textFileFallbackInProgress = true;
       try {
-        reportProgress({ stage: 'tool', message: primaryHtmlGeneration ? '正在生成完整 HTML 文件，并检查要求是否齐全…' : '模型未能调用文件工具，正在通过文本生成补救交付…' });
+        reportProgress({ stage: 'tool', message: primaryHtmlGeneration ? '正在流式生成完整 HTML 文件，并检查要求是否齐全…' : '模型未能调用文件工具，正在通过文本生成补救交付…' });
         const htmlDeadlineAt = primaryHtmlGeneration ? Date.now() + AGENT_HTML_TOTAL_TIMEOUT_MS : 0;
         const invokeTextFileModel = (userPrompt: string) => {
           const payload: Parameters<typeof chatCompletion>[2] = {
@@ -2672,7 +2690,7 @@ const auditMcpCall = (
           if (remainingMs <= 0) {
             throw Object.assign(new Error('HTML 文件生成已超过本轮总等待上限'), { name: 'TimeoutError', providerFailureKind: 'timeout' as const });
           }
-          return withAgentOperationDeadline(requestController.signal, remainingMs, 'HTML 文件生成', (signal) => trackedSelectedChatCompletion(payload, signal));
+          return withAgentOperationDeadline(requestController.signal, remainingMs, 'HTML 文件生成', (signal) => trackedSelectedChatCompletionStream(payload, signal));
         };
         const isTruncatedResponse = (response: unknown) => {
           if (!response || typeof response !== 'object') return false;

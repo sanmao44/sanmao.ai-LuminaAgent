@@ -816,3 +816,56 @@ test('skill capability executes search through the runtime port', async () => {
   assert.equal(payload.skills[0].id, 'runtime');
   assert.equal(state.skillToolCalls, 1);
 });
+
+test('image capability returns a reviewed aspect-ratio correction without generating a second image', async () => {
+  const image = load('./packages/tool-runtime/image-capability');
+  const originalRef = '/api/storage/file?name=original-square.png';
+  const correctedRef = '/api/storage/file?name=corrected-wide.png';
+  let generatedCount = 0;
+  let reviewInput;
+  let logPatch;
+  const generated = [];
+  const review = {
+    version: 'p1', mediaKind: 'image', artifactRef: correctedRef, checkedAt: '2026-12-01T00:00:00.000Z',
+    capability: { status: 'unknown', evidence: [
+      { dimension: 'requested_aspect_ratio', status: 'pass', criterion: '2% tolerance', observed: '1600×900', expected: '16:9', reason: 'measured target ratio passes', source: 'rule' },
+      { dimension: 'aspect_ratio_correction', status: 'pass', criterion: 'local deterministic crop', observed: originalRef + ' → ' + correctedRef, expected: '16:9', reason: 'original retained; no second generation', source: 'rule' },
+      { dimension: 'brief_visual_compliance', status: 'unknown', criterion: 'visual review required', reason: 'not calibrated', source: 'vision' },
+    ] },
+    safety: { status: 'unknown', evidence: [{ dimension: 'content_safety', status: 'unknown', criterion: 'calibrated review required', reason: 'not calibrated', source: 'vision' }] },
+  };
+  const result = await image.executeImageCapability({
+    state: { generated, batchItems: [], generations: [] },
+    call: { id: 'image-ratio-correction', function: { name: 'image_generate' } },
+    args: { prompt: 'wide coffee product photo', aspectRatio: '16:9' },
+    results: [],
+    ports: {
+      requestController: new AbortController(), imageToolsAllowed: true,
+      isBareImageExecution: () => false, extractBatchPrompts: () => [], fallbackImagePrompt: 'fallback',
+      latestRefs: [], trackedChatCompletion: async () => ({ choices: [{ message: { content: '' } }] }),
+      agentRuntime: { provider: { name: 'chat' }, model: { rawId: 'chat-model' } },
+      requestedAgentImageModelId: 'auto',
+      getRuntimeImageGenerationModel: async () => ({ provider: { name: 'image-provider' }, model: { id: 'image-model', rawId: 'image-raw', displayName: 'Image' } }),
+      getRuntimeImageModelForCapability: async () => null,
+      appendGenerationLog: async () => {}, sourceForLog: 'agent', taskContext: {},
+      startGenerationLog: async () => 'media-log-ratio-correction', referenceRecords: [],
+      getRuntimeImageModelCandidates: () => [], editImage: async () => [],
+      generateImage: async () => { generatedCount += 1; return [{ url: 'data:image/png;base64,ZmFrZQ==' }]; },
+      generateImageWithReferences: async () => { throw new Error('unexpected reference generation'); },
+      persistGenerationResult: async () => ({ images: [{ url: originalRef }] }),
+      reviewImageArtifact: async (input) => { reviewInput = input; return review; },
+      imageDownloadAuth: () => undefined,
+      finishGenerationLog: async (_id, patch) => { logPatch = patch; },
+      latestInstruction: '请生成 16:9 咖啡产品图', skipCaption: true,
+      executionPublicState: { settings: { imageStoragePath: 'C:\authorized-images' } },
+    },
+  });
+  const payload = JSON.parse(String(result.results[0].content));
+  assert.equal(reviewInput.autoCorrectAspectRatio, true);
+  assert.equal(generatedCount, 1, 'the ratio fix must not call image generation a second time');
+  assert.deepEqual(payload.images.map((item) => item.ref), [correctedRef]);
+  assert.equal(payload.creativeReviewCorrections[0].artifactRef, correctedRef);
+  assert.equal(generated[0].url, correctedRef);
+  assert.equal(generated[0].creativeReview.artifactRef, correctedRef);
+  assert.deepEqual(logPatch.imageUrls, [correctedRef], 'durable task recovery points to the corrected verified deliverable');
+});
