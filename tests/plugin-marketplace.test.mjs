@@ -291,6 +291,41 @@ test('incomplete jsDelivr inventories are not cached and omitted GitHub plugin s
     globalThis.fetch = originals.fetch;
   }
 });
+test('catalog entries fall back to the publisher repository when the index path is stale', async () => {
+  calls.skills.length = 0;
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  const files = new Map([
+    ['plugin.json', JSON.stringify({ name: 'hyperframes', skills: './skills/' })],
+    ['skills/hyperframes/SKILL.md', '---\nname: hyperframes\ndescription: Build a video\n---\n\n# HyperFrames\n'],
+    ['skills/hyperframes/references/video.md', '# Video reference\n'],
+  ]);
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    requests.push(url);
+    if (url === 'https://api.github.com/repos/openai/plugins/git/trees/main?recursive=1') return new Response('rate limit', { status: 403 });
+    if (url === 'https://data.jsdelivr.com/v1/package/gh/openai/plugins@main/flat') return new Response(JSON.stringify({ files: [{ name: '/plugins/other/SKILL.md', size: 1 }] }));
+    if (url === 'https://api.github.com/repos/openai/plugins/contents/plugins/hyperframes?ref=main') return new Response('rate limit', { status: 403 });
+    if (url === 'https://data.jsdelivr.com/v1/package/gh/heygen-com/hyperframes@main/flat') return new Response(JSON.stringify({ files: [...files].map(([name, body]) => ({ name: `/${name}`, size: Buffer.byteLength(body) })) }));
+    const prefix = 'https://raw.githubusercontent.com/heygen-com/hyperframes/main/';
+    if (url.startsWith(prefix) && files.has(url.slice(prefix.length))) return new Response(files.get(url.slice(prefix.length)));
+    throw new Error(`unexpected fetch: ${url}`);
+  };
+  try {
+    const result = await installer.installPluginFromCatalogEntry({
+      ...plugin({ kind: 'github', owner: 'openai', repo: 'plugins', ref: 'main', path: 'plugins/hyperframes' }),
+      id: 'codex-official:hyperframes', marketplace: 'codex-official', format: 'codex',
+      repositoryUrl: 'https://github.com/heygen-com/hyperframes', displayName: 'HyperFrames by HeyGen',
+    });
+    assert.deepEqual(result.installedSkills, ['hyperframes']);
+    assert.equal(calls.skills[0].sourceDir, 'skills/hyperframes');
+    assert.ok(calls.skills[0].files.some((file) => file.path === 'references/video.md'));
+    assert.ok(requests.includes('https://data.jsdelivr.com/v1/package/gh/heygen-com/hyperframes@main/flat'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('Doubao plugin ZIP imports standard Skills and HTTPS MCP without executing host app or CLI', async () => {
   calls.skills.length = 0;
   calls.mcp.length = 0;

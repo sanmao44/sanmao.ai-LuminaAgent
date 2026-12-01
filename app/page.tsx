@@ -55,6 +55,7 @@ import McpIcon from '@/components/McpIcon';
 import AgentSkillMenu from '@/components/AgentSkillMenu';
 import AgentLongTextPasteCard from '@/components/AgentLongTextPasteCard';
 import { appendAgentLongPaste, composeAgentDraft, isLongAgentPaste, normalizeAgentPastedText } from '@/lib/agent/long-paste';
+import { enqueueAgentTurn, firstQueuedAgentTurn, normalizeAgentQueuedTurns, removeQueuedAgentTurn } from '@/lib/agent/turn-queue';
 import AgentOrb from '@/components/AgentOrb';
 import SkillInlineText from '@/components/SkillInlineText';
 import { filterSkills, skillMessageValue, skillSlashQuery } from '@/lib/skill-picker';
@@ -2543,6 +2544,7 @@ export default function Page() {
     const [promptOptimizing, setPromptOptimizing] = useState(false);
     const [agentInputBeforeOptimization, setAgentInputBeforeOptimization] = useState(null);
     const [busyChatIds, setBusyChatIds] = useState([]);
+    const [queuedTurnCounts, setQueuedTurnCounts] = useState({});
     const [agentRefs, setAgentRefs] = useState([]);
     const [messageReferencePreview, setMessageReferencePreview] = useState(null);
     const [chatFilePreview, setChatFilePreview] = useState(null);
@@ -2615,6 +2617,8 @@ export default function Page() {
     const busyChatIdsRef = useRef(new Set());
     const pendingChatMessagesRef = useRef(new Map());
     const agentRequestsRef = useRef(new Map());
+    const queuedTurnsBySessionRef = useRef(new Map());
+    const queuedDrainRef = useRef(new Set());
     const chatSaveQueuesRef = useRef(new Map());
     useEffect(()=>{
         if (!messageReferencePreview) return;
@@ -4890,6 +4894,9 @@ export default function Page() {
             const fallbackProjectId = readWorkspaceContext().creativeProjectId;
             const sessions = rawSessions.map((session)=>normalizeChatSession(session, fallbackProjectId));
             chatMemoryRef.current = new Map(sessions.map((session)=>[session.id, validConversationMemory(session.memory, session.messages)]));
+            const queueMap = new Map(sessions.filter((session)=>session.queuedTurns?.length).map((session)=>[session.id, normalizeAgentQueuedTurns(session.queuedTurns)]));
+            queuedTurnsBySessionRef.current = queueMap;
+            setQueuedTurnCounts(Object.fromEntries([...queueMap.entries()].map(([id, queue])=>[id, queue.length])));
             setChatSessions(sessions);
             // Persist the one-time migration so a stale pending marker cannot
             // return after the next reload or workspace reconciliation.
@@ -6641,7 +6648,8 @@ export default function Page() {
             updatedAt: now,
             messages: storedMessages,
             persona: id === activeChatIdRef.current ? (agentPersonaRef.current || existing?.persona || agentPersonaDraft) : existing?.persona || '',
-            memory: validConversationMemory(chatMemoryRef.current.get(id), storedMessages)
+            memory: validConversationMemory(chatMemoryRef.current.get(id), storedMessages),
+            queuedTurns: normalizeAgentQueuedTurns(queuedTurnsBySessionRef.current.get(id))
         };
         await queueChatSave(id, async ()=>{
             const persisted = await conversationRepository.get(id);
@@ -6669,6 +6677,45 @@ export default function Page() {
         setBusyChatIds([
             ...next
         ]);
+    }
+    function setQueuedTurns(sessionId, queue) {
+        const normalized = normalizeAgentQueuedTurns(queue);
+        if (normalized.length) queuedTurnsBySessionRef.current.set(sessionId, normalized);
+        else queuedTurnsBySessionRef.current.delete(sessionId);
+        setQueuedTurnCounts((current) => ({ ...current, [sessionId]: normalized.length }));
+    }
+    function queuedTurnsForSession(sessionId) {
+        return normalizeAgentQueuedTurns(queuedTurnsBySessionRef.current.get(sessionId));
+    }
+    async function startNextQueuedAgentTurn(sessionId) {
+        if (agentRequestsRef.current.has(sessionId) || queuedDrainRef.current.has(sessionId)) return;
+        const next = firstQueuedAgentTurn(queuedTurnsForSession(sessionId));
+        if (!next) return;
+        queuedDrainRef.current.add(sessionId);
+        const current = pendingChatMessagesRef.current.get(sessionId) || (activeChatIdRef.current === sessionId ? messages : []);
+        const queuedMessage = current.find((message) => message.queueItemId === next.id);
+        const withoutQueuedMessage = current.filter((message) => message.queueItemId !== next.id);
+        setQueuedTurns(sessionId, removeQueuedAgentTurn(queuedTurnsForSession(sessionId), next.id));
+        pendingChatMessagesRef.current.set(sessionId, withoutQueuedMessage);
+        if (activeChatIdRef.current === sessionId) setMessages(withoutQueuedMessage);
+        try {
+            await persistAgentSession(sessionId, withoutQueuedMessage);
+            await sendAgent(next.content, next.task, next.references, next.deliverable, next.durationSeconds, next);
+        } catch (error) {
+            const restoredMessage = queuedMessage ? { ...queuedMessage, queued: true } : {
+                id: uid('msg'), role: 'user', content: next.content, references: next.references, files: next.files,
+                queued: true, queueItemId: next.id, queuedAt: next.createdAt,
+            };
+            const latest = pendingChatMessagesRef.current.get(sessionId) || withoutQueuedMessage;
+            const restored = [...latest, restoredMessage];
+            setQueuedTurns(sessionId, enqueueAgentTurn(queuedTurnsForSession(sessionId), next));
+            pendingChatMessagesRef.current.set(sessionId, restored);
+            if (activeChatIdRef.current === sessionId) setMessages(restored);
+            await persistAgentSession(sessionId, restored).catch(() => undefined);
+            notify(error instanceof Error ? error.message : '排队消息启动失败，已保留在队列中');
+        } finally {
+            queuedDrainRef.current.delete(sessionId);
+        }
     }
     function isCurrentAgentRequest(sessionId, requestId) {
         return agentRequestsRef.current.get(sessionId)?.requestId === requestId;
@@ -7443,9 +7490,9 @@ export default function Page() {
             }
         }
     }
-    async function sendAgent(text = agentDraftValue, task, overrideRefs, deliverableOverride, durationSeconds) {
+    async function sendAgent(text = agentDraftValue, task, overrideRefs, deliverableOverride, durationSeconds, queuedTurn) {
         closeAgentSkillMenu();
-        const explicitSkillId = agentSkillId.trim();
+        const explicitSkillId = queuedTurn?.skillId || agentSkillId.trim();
         if (agentAudioUpload) return notify('音频正在上传，请完成后再发送');
         if (agentMessageSelectionMode) return notify('请先完成或取消删除选择');
         if (shareSelectionMode) return notify('请先完成或取消分享选择');
@@ -7454,10 +7501,9 @@ export default function Page() {
         const hasAudioAttachment = agentFiles.some((file)=>isAgentAudioAttachment(file));
         if (!availableChatModels.length && !hasAudioAttachment) return notify('还没有可用对话模型，请先去模型库勾选');
         const sessionId = activeChatId || uid('chat');
-        if (busyChatIdsRef.current.has(sessionId)) return notify('当前对话正在回答，可点击左侧“新对话”并行进行');
         const currentSessionMessages = pendingChatMessagesRef.current.get(sessionId) || messages;
-        const availableReferences = overrideRefs ? [...overrideRefs] : [...agentRefs];
-        const naturalReferenceReplacement = overrideRefs
+        const availableReferences = overrideRefs ? [...overrideRefs] : queuedTurn?.references ? [...queuedTurn.references] : [...agentRefs];
+        const naturalReferenceReplacement = overrideRefs || queuedTurn
             ? { value: rawContent, unresolved: [] }
             : replaceNaturalReferenceLabels(rawContent, availableReferences);
         const content = naturalReferenceReplacement.value;
@@ -7477,16 +7523,68 @@ export default function Page() {
             }
         }
         if (refs.some((reference)=>reference.pending)) return notify('引用素材正在准备，请稍候片刻再发送');
-        const files = overrideRefs ? [] : agentFiles.filter((file)=>isAgentAudioAttachment(file) || refs.some((reference)=>reference.id === file.id && reference.kind !== 'text'));
+        const files = queuedTurn ? [...queuedTurn.files] : overrideRefs ? [] : agentFiles.filter((file)=>isAgentAudioAttachment(file) || refs.some((reference)=>reference.id === file.id && reference.kind !== 'text'));
         const audioFile = files.find((file)=>isAgentAudioAttachment(file));
         const transcriptionSelection = resolveAgentTranscriptionModelSelection(agentTranscriptionSelection.options, agentTranscriptionSelection.modelId);
-        const subtitleRequested = Boolean(audioFile && agentTranscriptionSelection.subtitleRequested);
-        if (subtitleRequested && agentTranscriptionSelection.requiresSelection) return notify('请先选择转写方式');
-        const oneTakeDuration = task === 'one_take_video_prompt'
-            ? normalizeOneTakeDuration(durationSeconds)
+        const subtitleRequested = Boolean(audioFile && (queuedTurn?.audioTask === 'subtitle' || agentTranscriptionSelection.subtitleRequested));
+        if (subtitleRequested && !queuedTurn && agentTranscriptionSelection.requiresSelection) return notify('请先选择转写方式');
+        const requestTask = queuedTurn?.task || task;
+        const requestDeliverable = queuedTurn?.deliverable || deliverableOverride;
+        const requestModelId = queuedTurn?.model || activeAgentModelId;
+        const requestImageModelId = queuedTurn?.imageModelId || activeAgentImageModelId;
+        const requestWebMode = queuedTurn?.webMode || agentWebMode;
+        const oneTakeDuration = requestTask === 'one_take_video_prompt'
+            ? (queuedTurn?.durationSeconds || normalizeOneTakeDuration(durationSeconds))
             : undefined;
-        const followUp = overrideRefs ? null : agentFollowUp;
+        const followUp = queuedTurn ? (queuedTurn.followUp || null) : overrideRefs ? null : agentFollowUp;
             const requestContent = content || '请分析我上传的文件和参考图';
+            if (queuedTurn && !availableChatModels.length && !hasAudioAttachment) throw new Error('排队消息启动时没有可用对话模型，消息已保留在队列中');
+            if (!queuedTurn && busyChatIdsRef.current.has(sessionId)) {
+                const queueItem = {
+                    id: uid('queued-turn'),
+                    content: requestContent,
+                    references: refs.map((reference) => ({ ...reference, pending: undefined, error: undefined })),
+                    files: files.map((file) => ({ ...file })),
+                    ...(task ? { task } : {}),
+                    ...(deliverableOverride ? { deliverable: deliverableOverride } : {}),
+                    ...(oneTakeDuration !== undefined ? { durationSeconds: oneTakeDuration } : {}),
+                    ...(followUp ? { followUp } : {}),
+                    ...(explicitSkillId ? { skillId: explicitSkillId } : {}),
+                    ...(subtitleRequested ? { audioTask: 'subtitle' } : {}),
+                    ...(subtitleRequested && transcriptionSelection.modelId ? { audioTranscriptionModelId: transcriptionSelection.modelId } : {}),
+                    model: requestModelId,
+                    imageModelId: requestImageModelId,
+                    webMode: agentWebMode,
+                    createdAt: Date.now(),
+                };
+                const nextQueue = enqueueAgentTurn(queuedTurnsForSession(sessionId), queueItem);
+                if (!nextQueue.some((item) => item.id === queueItem.id)) return notify('排队已满，请等当前任务完成后再发送');
+                const queuedUser = {
+                    id: uid('msg'),
+                    role: 'user',
+                    content: requestContent,
+                    references: refs,
+                    files,
+                    ...(followUp ? { followUp } : {}),
+                    queued: true,
+                    queueItemId: queueItem.id,
+                    queuedAt: queueItem.createdAt,
+                };
+                const queuedMessages = [...currentSessionMessages, queuedUser];
+                setQueuedTurns(sessionId, nextQueue);
+                pendingChatMessagesRef.current.set(sessionId, queuedMessages);
+                if (activeChatIdRef.current === sessionId) setMessages(queuedMessages);
+                setAgentInput('');
+                setAgentLongPaste('');
+                setAgentSkillId('');
+                setAgentInputBeforeOptimization(null);
+                setAgentRefs([]);
+                setAgentFiles([]);
+                setAgentFollowUp(null);
+                void persistAgentSession(sessionId, queuedMessages).catch(() => notify('排队消息保存失败，请不要刷新页面'));
+                notify('已排队，第 ' + nextQueue.length + ' 条消息将在当前回答完成后自动执行');
+                return;
+            }
             const previousGithubInstallAssistant = [...currentSessionMessages].reverse().find((message)=>message.role === 'assistant')?.content || '';
             const githubInstallHandoff = isGithubMcpInstallHandoff(requestContent, previousGithubInstallAssistant);
             const githubInstallRepo = isGithubMcpInstallFollowUp(requestContent)
@@ -7498,19 +7596,19 @@ export default function Page() {
             hasReferences: refs.length > 0,
             hasFiles: files.length > 0
         });
-        const selectedDeliverable = deliverableOverride || requestIntent.deliverable;
+        const selectedDeliverable = requestDeliverable || requestIntent.deliverable;
             const creativeRoute = resolveCreativeRoute(requestContent, {
                 messages: currentSessionMessages,
                 hasReferences: refs.length > 0,
                 hasFiles: files.length > 0,
-                ...(task ? { task } : {}),
+                ...(requestTask ? { task: requestTask } : {}),
             }, requestIntent);
-        const likelyImageRequest = !task && (selectedDeliverable === 'IMAGE' || selectedDeliverable === 'BOTH');
+        const likelyImageRequest = !requestTask && (selectedDeliverable === 'IMAGE' || selectedDeliverable === 'BOTH');
         const user = {
             id: uid('msg'),
             role: 'user',
             content: requestContent,
-            imageModelId: activeAgentImageModelId,
+            imageModelId: requestImageModelId,
             references: refs,
             files,
             ...(subtitleRequested ? { audioTask: 'subtitle' as const } : {}),
@@ -7525,7 +7623,7 @@ export default function Page() {
             role: 'assistant',
             content: likelyImageRequest ? '正在构思画面…' : '正在准备回答…',
             pending: true,
-            assistantRun: { runId: progressRunId, pendingSince, task, durationSeconds: oneTakeDuration, deliverable: selectedDeliverable, model: activeAgentModelId, imageModelId: activeAgentImageModelId },
+            assistantRun: { runId: progressRunId, pendingSince, task: requestTask, durationSeconds: oneTakeDuration, deliverable: selectedDeliverable, model: requestModelId, imageModelId: requestImageModelId },
             pendingSince,
             activity: likelyImageRequest ? { stage: 'image_planning', message: '正在构思画面…', imageFlow: true } : { stage: 'answering', message: '正在准备回答…' }
         };
@@ -7550,13 +7648,15 @@ export default function Page() {
         ]);
         setActiveAssistantRunStatus(null);
         requestChatScrollAfterCommit();
-        setAgentInput('');
-        setAgentLongPaste('');
-        setAgentSkillId('');
-        setAgentInputBeforeOptimization(null);
-        setAgentRefs([]);
-        setAgentFiles([]);
-        setAgentFollowUp(null);
+        if (!queuedTurn) {
+            setAgentInput('');
+            setAgentLongPaste('');
+            setAgentSkillId('');
+            setAgentInputBeforeOptimization(null);
+            setAgentRefs([]);
+            setAgentFiles([]);
+            setAgentFollowUp(null);
+        }
         setChatBusy(sessionId, true);
         const isCurrentRequest = ()=>isCurrentAgentRequest(sessionId, requestId);
         void persistAgentSession(sessionId, [...nextMessages, pending]).catch(()=>undefined);
@@ -7602,7 +7702,7 @@ export default function Page() {
             const [referencesForRequest, referenceRecords, memory] = await Promise.all([
                 prepareAgentReferences(referenceSource?.references || [], compressReferenceDataUrl),
                 persistReferenceImages(referenceSource?.references || []),
-                prepareAgentMemory(sessionId, nextMessages, activeAgentModelId, requestController.signal),
+                prepareAgentMemory(sessionId, nextMessages, requestModelId, requestController.signal),
             ]);
             if (requestController.signal.aborted || !isCurrentRequest()) return;
             const selectedContextMessages = selectRelevantConversationMessages(nextMessages, requestContent);
@@ -7657,10 +7757,10 @@ export default function Page() {
                     model: activeAgentModelId,
                     ...(subtitleRequested && transcriptionSelection.modelId ? { audioTranscription: audioTranscriptionSelectionForChoice(transcriptionSelection.modelId) } : {}),
                     imageModelId: activeAgentImageModelId,
-                    task,
+                    task: requestTask,
                     ...(oneTakeDuration !== undefined ? { durationSeconds: oneTakeDuration } : {}),
-                    webMode: agentWebMode,
-                    webSearch: agentWebMode !== 'off',
+                    webMode: requestWebMode,
+                    webSearch: requestWebMode !== 'off',
                     deliverable: selectedDeliverable,
                     intentReason: requestIntent.reason,
                     ...(explicitSkillId ? { skillId: explicitSkillId } : {}),
@@ -7689,10 +7789,10 @@ export default function Page() {
             if (requestController.signal.aborted || !isCurrentRequest()) return;
             void refreshGenerationLogs();
             void refreshAgentModelHealth();
-            const submittedChatModel = activeAgentModelId !== 'auto' ? availableChatModels.find((model)=>model.id === activeAgentModelId) : undefined;
+            const submittedChatModel = requestModelId !== 'auto' ? availableChatModels.find((model)=>model.id === requestModelId) : undefined;
             const actualChatModelId = submittedChatModel?.id || data.modelId || (Array.isArray(data.generations) ? data.generations[0]?.modelId : undefined);
             const actualChatModel = actualChatModelId ? state.models.find((model)=>model.id === actualChatModelId) : undefined;
-            const usedChatModel = submittedChatModel || actualChatModel || (activeAgentModelId === 'auto' ? activeAgentChatModel : undefined);
+            const usedChatModel = submittedChatModel || actualChatModel || (requestModelId === 'auto' ? activeAgentChatModel : undefined);
             recordModelCall({
                 context: 'agent',
                 mode: submittedChatModel ? 'manual' : 'auto',
@@ -7743,7 +7843,7 @@ export default function Page() {
                     deliverable: data.deliverable || selectedDeliverable,
                      needsInput: data.needsInput === true || data.deliverable === 'CLARIFY',
                     intentPreview: data.intentPreview || undefined,
-                    ...(task === 'one_take_video_prompt' ? { task, durationSeconds: data.durationSeconds || oneTakeDuration } : {})
+                    ...(requestTask === 'one_take_video_prompt' ? { task: requestTask, durationSeconds: data.durationSeconds || oneTakeDuration } : {})
                 }
             ];
             if (!isCurrentRequest()) return;
@@ -7772,7 +7872,7 @@ export default function Page() {
                     role: 'assistant',
                     content: `请求失败：${error instanceof Error ? error.message : '未知错误'}`,
                     agentError: true,
-                    agentErrorModelId: activeAgentModelId
+                    agentErrorModelId: requestModelId
                 }
             ];
             pendingChatMessagesRef.current.delete(sessionId);
@@ -9186,6 +9286,10 @@ export default function Page() {
                                                                          message.role === 'assistant' && !message.pending && /*#__PURE__*/ _jsx("small", {
                                                                              children: "选中文字可一键推送生图或下载文件"
                                                                          }),
+                                                                          message.role === 'user' && message.queued && /*#__PURE__*/ _jsx("small", {
+                                                                              className: "message-queued-badge",
+                                                                              children: "排队中"
+                                                                          }),
                                                                          message.role === 'assistant' && message.interrupted && /*#__PURE__*/ _jsx("small", {
                                                                              className: "message-interrupted-badge",
                                                                              children: message.agentRunRecoveryIssue ? '状态待核实' : message.agentRunStatus?.state === 'interrupted' ? '任务中断' : message.agentRunStatus?.state === 'cancelled' ? '任务已取消' : '已停止'
@@ -9614,7 +9718,7 @@ export default function Page() {
                                                             // While an IME is composing, Enter confirms the candidate instead of sending.
                                                             if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                                                             event.preventDefault();
-                                                            if (!activeAgentBusy) void sendAgent();
+                                                            void sendAgent();
                                                         }
                                                     }
                                                 }),
@@ -9744,8 +9848,8 @@ export default function Page() {
                                                         }),
                                                         /*#__PURE__*/ _jsx(AgentSendButton, {
                                                                     busy: activeAgentBusy,
-                                                                    disabled: activeAgentBusy ? false : !agentDraftValue.trim() && !agentFiles.length && !agentRefs.length || agentMessageSelectionActive || agentRefs.some((ref)=>ref.pending) || agentTranscriptionSelection.requiresSelection,
-                                                                    title: activeAgentBusy ? '停止当前回答' : agentMessageSelectionMode ? '请先完成或取消删除选择' : shareSelectionMode ? '请先完成或取消分享选择' : agentRefs.some((ref)=>ref.pending) ? '参考图准备完成后才能发送' : agentTranscriptionSelection.requiresSelection ? '请先选择转写方式' : '发送',
+                                                                    disabled: !agentDraftValue.trim() && !agentFiles.length && !agentRefs.length || agentMessageSelectionActive || agentRefs.some((ref)=>ref.pending) || agentTranscriptionSelection.requiresSelection,
+                                                                    title: activeAgentBusy ? '排队发送' : agentMessageSelectionMode ? '请先完成或取消删除选择' : shareSelectionMode ? '请先完成或取消分享选择' : agentRefs.some((ref)=>ref.pending) ? '参考图准备完成后才能发送' : agentTranscriptionSelection.requiresSelection ? '请先选择转写方式' : '发送',
                                                                     Icon: Icon,
                                                                     onSend: ()=>void sendAgent(),
                                                                     onStop: ()=>void stopAgent()
