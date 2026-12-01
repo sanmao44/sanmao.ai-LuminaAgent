@@ -31,6 +31,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       // A trusted in-app approval is the explicit capability grant for the fixed local check.
       // The request signal is included so a closed client cannot leave tsc running.
       allowLocalProjectTypecheck: true,
+      allowLocalProjectCommand: true,
       signal: AbortSignal.any([request.signal, AbortSignal.timeout(RESUME_TIMEOUT_MS)]),
     });
     return Response.json(outcome.body, { status: outcome.status });

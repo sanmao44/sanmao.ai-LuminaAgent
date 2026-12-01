@@ -15,6 +15,7 @@ export * from './creative-review';
 export * from './planning';
 export * from './agent-execution-context';
 export * from './agent-plan';
+export * from './project-command';
 export * from './video-download';
 export * from './audio-synthesis';
 export * from './provider-transfer';

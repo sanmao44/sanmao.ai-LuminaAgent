@@ -31,7 +31,7 @@ import type { WebSearchDecisionMeta, WebSearchMeta } from '@/lib/types';
 import { normalizeGenerationSource, type GenerationSource } from '@/lib/generation-source';
 import { agentInstructionText, classifyAgentDeliverable, imageTurnEvidence, isImageEditRequest, isPromptOnlyRequest, needsSemanticIntent, parseSemanticIntent, resolveCreativeRoute, type AgentDeliverable } from '@/lib/agent-intent';
 import type { CreativeRoute } from '@/packages/contracts/creative';
-import { artifactRouteIsGenerated, canUseCompactPlainTurn, classifyAgentRequest, isCommandExecutionToolName, isExplicitCommandExecutionRequest, isExplicitProjectTypecheckRequest, needsMcpCapabilityDiscovery, parseAgentExternalRouteDecision, resolveAgentToolPlan, routeNeedsSemanticReview, routeToolSummary, selectAgentContextMessages, type AgentExternalRoute } from '@/lib/agent-routing';
+import { artifactRouteIsGenerated, canUseCompactPlainTurn, classifyAgentRequest, isCommandExecutionToolName, isExplicitControlledCommandExecutionRequest, isExplicitProjectTypecheckRequest, isSupportedProjectCommandExecutionRequest, needsMcpCapabilityDiscovery, parseAgentExternalRouteDecision, resolveAgentToolPlan, routeNeedsSemanticReview, routeToolSummary, selectAgentContextMessages, type AgentExternalRoute } from '@/lib/agent-routing';
 import { contextualImagePrompt, isBareImageExecution, isImageAspectRatioCorrection } from '@/lib/agent-context';
 import { normalizeCreativeReferences, type CreativeReference } from '@/lib/creative-references';
 import { memoryContextMessage } from '@/lib/agent-memory';
@@ -45,6 +45,8 @@ import { validateCanvasPatch, type CanvasPatch } from '@/lib/canvas/patch';
 import { normalizeDocument } from '@/lib/canvas/model';
 import { canvasAgentImageCapability, canvasAgentImageCorrectionIntent, canvasAgentImageGenerationIntent, canvasAgentNeedsSemanticReview } from '@/lib/canvas/run-context';
 import { runPlainAgentTurn } from '@/apps/api/agent-entry';
+import { isAgentProjectCommandId } from '@/packages/contracts/project-command';
+import { projectCommandTool } from '@/lib/tools/command';
 import type { AgentExecutionContext, AgentMessage, AgentPlanToolEvent, ModelDescriptor } from '@/packages/contracts';
 import { createLegacyChatModelRuntime } from '@/packages/model-runtime/legacy-chat-adapter';
 import { noteAgentModelFailure, noteAgentModelSuccess, orderAgentModelCandidates } from '@/lib/agent/model-health';
@@ -528,6 +530,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     video: videoInfrastructure,
     transcription: transcriptionInfrastructure,
     projectTypecheck,
+    projectCommand,
     creativeReview,
   } = infrastructure;
   const { chatCompletion, chatCompletionStream, describeProviderFailure, editImage, generateImage, generateImageWithReferences, imageDownloadAuth } = providerInfrastructure;
@@ -895,6 +898,10 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     const projectTypecheckRequest = requestModeAllowsExecution
       && !isCanvasNodeExecution
       && isExplicitProjectTypecheckRequest(latestInstruction);
+    const commandExecutionRequest = requestModeAllowsExecution
+      && !isCanvasNodeExecution
+      && !projectTypecheckRequest
+      && (isSupportedProjectCommandExecutionRequest(latestInstruction) || isExplicitControlledCommandExecutionRequest(latestInstruction));
     let intentPreviewMode: AgentRequestMode = intentDecision.mode;
     let intentPreviewConfidence = intentDecision.confidence;
     buildIntentPreview = () => {
@@ -1586,7 +1593,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     // do not let the generic URL + download browser heuristic load Playwright.
     const browserAutomationRequest = !videoDownloadRequest && !isCanvasNodeExecution && requestRoute.browserAutomation;
     const tabbitAvailable = browserAutomationRequest && isTabbitCliAvailable();
-    const filesystemRequest = !projectTypecheckRequest && !isCanvasNodeExecution && (requestRoute.filesystem || likelyFilesystemRequest(latestInstruction, previousAssistantText));
+    const filesystemRequest = !projectTypecheckRequest && !commandExecutionRequest && !isCanvasNodeExecution && (requestRoute.filesystem || likelyFilesystemRequest(latestInstruction, previousAssistantText));
     const filesystemActionRequest = !projectTypecheckRequest && filesystemRequest && !/(?:可以吗|能不能|怎么|如何|[?？]$)/.test(latestInstruction);
     const requestedFilesystemRoots = filesystemActionRequest ? listFilesystemRoots() : [];
     if (requestModeAllowsExecution && filesystemActionRequest && !requestedFilesystemRoots.length) {
@@ -2210,6 +2217,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       imageAllowed: imageToolsAllowed,
       mcpAdmin: mcpAdminRequest,
       canvas: canvasPatchRequest,
+      commandExecution: commandExecutionRequest,
       videoDownload: videoDownloadRequest,
     };
     const mcpAllowedThisTurn = !videoDownloadRequest && requestModeAllowsExecution && requestRoute.policy.allowMcp
@@ -2224,7 +2232,8 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       || filesystemRequest
       || mcpAllowedThisTurn
       || skillsAvailableThisTurn
-      || canvasPatchRequest;
+      || canvasPatchRequest
+      || commandExecutionRequest;
     const publicState = needsExecutionResources ? await ensurePublicState() : null;
     // The early plain/search paths return before any executor-only code. Keep
     // a narrowed view for the deferred tool closures without forcing public
@@ -2285,6 +2294,10 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     //   ...(priorityServerIds.length ? { priorityServerIds } : {}),
     // }).catch(() => ({ servers: [], tools: [] }));
     const mcpTools = tabbitAvailable ? [...mcpRuntime.tools, tabbitBrowserTool] : mcpRuntime.tools;
+    const requestNativeTools = commandExecutionRequest && isSupportedProjectCommandExecutionRequest(latestInstruction)
+      ? [projectCommandTool]
+      : [];
+    const requestToolDefinitions = [...mcpTools, ...requestNativeTools];
     const desktopAutomationRequest = mcpExecutionRequest && mcpRuntime.servers.some((server) => server.catalogId === 'windows-mcp');
     const desktopInstructionPolicy = classifyDesktopInstruction(latestInstruction);
     const desktopInputRequested = desktopInstructionPolicy.inputRequested;
@@ -2361,7 +2374,7 @@ const auditMcpCall = (
     // 面板给某个服务打开「按需下发」后，它的工具只在提到这个服务时才挂上；没打开的仍然全量下发。
     const lazyGroupKeywords = lazyMcpGroupKeywords(mcpRuntime.servers, mcpTools);
     const toolSelectionText = toolSelectionIsolated ? '' : `${mcpTurnText}\n${priorityServerIds.join(' ')}`;
-    const callableTools = toolSchemasFor(gatingContext, mcpTools, toolSelectionText, lazyGroupKeywords);
+    const callableTools = toolSchemasFor(gatingContext, requestToolDefinitions, toolSelectionText, lazyGroupKeywords);
     if (isCanvasNodeExecution) callableTools.splice(0, callableTools.length);
     // Text/code delivery is a hard file lane.  Do not expose Office or archive
     // tools for an HTML/SVG/JSON/etc. request: a visual description inside an
@@ -2391,10 +2404,6 @@ const auditMcpCall = (
         ? streamResult(null, { fallback: clarification, images: [], files: [], generations: [], model: agentRuntime.model.displayName })
         : applicationJson({ ok: true, message: clarification, images: [], files: [], deliverable: requestedDeliverable });
     }
-    const commandExecutionRequest = requestModeAllowsExecution
-      && !isCanvasNodeExecution
-      && !projectTypecheckRequest
-      && isExplicitCommandExecutionRequest(latestInstruction);
     const commandExecutionToolAvailable = initialCallableTools.some((tool) => isCommandExecutionToolName(tool?.function?.name));
     if (projectTypecheckRequest) {
       const selection = projectTypecheck.selectDirectory({
@@ -2665,7 +2674,7 @@ const auditMcpCall = (
       }
       return looksLikeSearchRefusal(answer) ? sourceBackedSearchFallback(searchData) : answer;
     };
-    const nativeNeedsContinuation = imageToolsRequested || videoDownloadRequest || fileGenerationRequest || artifactGenerationRequest || filesystemRequest || callableTools.some((tool) => toolExecutionKind(tool.function.name, mcpTools) === 'mcp');
+    const nativeNeedsContinuation = imageToolsRequested || videoDownloadRequest || fileGenerationRequest || artifactGenerationRequest || filesystemRequest || callableTools.some((tool) => toolExecutionKind(tool.function.name, requestToolDefinitions) === 'mcp');
     if (nativeSearchData && !nativeNeedsContinuation) {
       const nativeSearch = nativeSearchData;
       const nativeMeta = searchMetadata();
@@ -2983,7 +2992,7 @@ const auditMcpCall = (
         if (artifactGenerationRequest) {
           throw new Error('本轮没有生成可下载文件。请重试，或切换到支持文件工具的对话模型。');
         }
-        const operationWasNotExecuted = filesystemActionRequest || browserAutomationRequest || mcpExecutionRequest || artifactGenerationRequest || hasInlineToolCallMarkup(plainMessage);
+        const operationWasNotExecuted = commandExecutionRequest || filesystemActionRequest || browserAutomationRequest || mcpExecutionRequest || artifactGenerationRequest || hasInlineToolCallMarkup(plainMessage);
         if (operationWasNotExecuted) {
           const failure = commandExecutionRequest
             ? '命令未执行：本轮已提供命令执行工具，但模型没有调用它；没有真实退出码、stdout 或 stderr。'
@@ -3117,7 +3126,7 @@ const auditMcpCall = (
     const executeToolCallAdapter = createToolExecutionAdapter(({
       state: toolExecutionState,
       observer: runtimeObserver,
-      toolExecutionKind, mcpTools, reportToolProgress, agentToolProgress, webDecision, latest, requestController, searchWeb, formatWebSearchContext, normalizeGeneratedFile, skillContext, skillPorts, skillInstaller: { kind: 'agent', name: '画布助手', detail: 'agent' }, canvasDocument, parseToolArguments, validateCanvasPatch, agentRunId, MCP_MANAGE_LABELS, isMcpRuntimeAction, runMcpRuntimeAction, latestInstruction, runMcpManageAction, executionPublicState, runTabbitBrowserAction, mcpToolCallLimit, browserMetrics, auditMcpCall, mcpServerById, isBrowserMutationTool, browserToolName, browserMutationBatches, mcpTurnBudgetLimit, mcpFilesystemRoots, localDataDir, persistImageBuffer, mcpRepeatTracker, agentTurnStartedAt, ARTIFACT_MAX_PER_TURN, appendPageContext, reportProgress, videoDownload: async (request: YtDlpDownloadRequest) => { const ffmpeg = resolveFfmpeg ? await resolveFfmpeg() : undefined; const result = await downloadWithYtDlp({ ...request, ...(ffmpeg ? { ffmpegPath: ffmpeg.command } : {}) }); return { filePath: result.filePath, bytes: result.bytes }; }, videoStoragePath: executionPublicState.settings.videoStoragePath || getDefaultVideoStoragePath(), imagePorts: {
+      toolExecutionKind, mcpTools, toolDefinitions: requestToolDefinitions, reportToolProgress, agentToolProgress, webDecision, latest, requestController, searchWeb, formatWebSearchContext, normalizeGeneratedFile, skillContext, skillPorts, skillInstaller: { kind: 'agent', name: '画布助手', detail: 'agent' }, canvasDocument, parseToolArguments, validateCanvasPatch, agentRunId, projectCommand, MCP_MANAGE_LABELS, isMcpRuntimeAction, runMcpRuntimeAction, latestInstruction, runMcpManageAction, executionPublicState, runTabbitBrowserAction, mcpToolCallLimit, browserMetrics, auditMcpCall, mcpServerById, isBrowserMutationTool, browserToolName, browserMutationBatches, mcpTurnBudgetLimit, mcpFilesystemRoots, localDataDir, persistImageBuffer, mcpRepeatTracker, agentTurnStartedAt, ARTIFACT_MAX_PER_TURN, appendPageContext, reportProgress, videoDownload: async (request: YtDlpDownloadRequest) => { const ffmpeg = resolveFfmpeg ? await resolveFfmpeg() : undefined; const result = await downloadWithYtDlp({ ...request, ...(ffmpeg ? { ffmpegPath: ffmpeg.command } : {}) }); return { filePath: result.filePath, bytes: result.bytes }; }, videoStoragePath: executionPublicState.settings.videoStoragePath || getDefaultVideoStoragePath(), imagePorts: {
         observer: runtimeObserver,
         latest,
         requestController,
@@ -3202,7 +3211,7 @@ const auditMcpCall = (
     const toolRuntime = new ToolRuntime({
       context: gatingContext,
       observer: runtimeObserver,
-      extraTools: mcpTools,
+      extraTools: requestToolDefinitions,
       resolvePolicy: (name, context, tools) => {
         const policy = resolveToolPolicy(name, context, tools);
         return toolsRevokedDuringPause.has(String(name))
@@ -3234,6 +3243,7 @@ const auditMcpCall = (
       },
       authorize: async ({ call, policy, args }) => {
         const meta = policy.tool?.mcp;
+        if (policy.tool?.tags.includes('command')) return 'defer';
         if (!meta) return 'allow';
         const server = mcpServerById.get(meta.serverId);
         if (server?.catalogId === 'windows-mcp') {
@@ -3437,13 +3447,51 @@ const auditMcpCall = (
         // 服务可能在等待期间被改过，批准前必须重新走一次同一道权限判断。
         const deferredPolicy = toolRuntime.resolve(call as Parameters<typeof toolRuntime.resolve>[0]);
         const deferredMeta = deferredPolicy.tool?.mcp;
-        if (!deferredPolicy.allowed || !deferredMeta || !deferredPolicy.tool) {
+        const deferredCommand = deferredPolicy.tool?.tags.includes('command') === true;
+        if (!deferredPolicy.allowed || (!deferredMeta && !deferredCommand) || !deferredPolicy.tool) {
           push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, error: deferredPolicy.reason || '这一步不能执行。' }) });
           settled.add(call.id);
           continue;
         }
         let deferredArgs: any = {};
         deferredArgs = parseToolArguments(call.function.arguments);
+        if (deferredCommand) {
+          const commandId = typeof deferredArgs?.commandId === 'string' ? deferredArgs.commandId : '';
+          const requestedDirectory = typeof deferredArgs?.directory === 'string' ? deferredArgs.directory.trim() : '';
+          if (!isAgentProjectCommandId(commandId)) {
+            push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, error: '只允许固定项目脚本 test、lint、build 或 check。', errorCode: 'INVALID_COMMAND_ID' }) });
+            settled.add(call.id);
+            continue;
+          }
+          const selection = requestedDirectory
+            ? projectCommand.validateDirectory(requestedDirectory, projectCommand.listAuthorizedRoots())
+            : projectCommand.selectDirectory({ instruction: latestInstruction, cwd: process.cwd(), authorizedRoots: projectCommand.listAuthorizedRoots() });
+          if (!selection.ok) {
+            push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, error: selection.reason, errorCode: /多个|无法确定/u.test(selection.reason) ? 'PROJECT_PATH_AMBIGUOUS' : 'PROJECT_PATH_REJECTED' }) });
+            settled.add(call.id);
+            continue;
+          }
+          const directory = selection.directory;
+          pending.push({
+            callId: call.id,
+            name: deferredPolicy.tool.name,
+            toolId: deferredPolicy.tool.id,
+            serverId: 'native:project-command',
+            serverName: '本地项目命令',
+            toolName: '固定项目脚本 ' + commandId,
+            readOnly: false,
+            risk: deferredPolicy.tool.risk,
+            reason: '命令只会在该授权项目目录中运行固定脚本；不会接受额外参数、管道、重定向或其他目录。',
+            args: { ...deferredArgs, directory },
+            projectCommand: { commandId, directory },
+          });
+          continue;
+        }
+        if (!deferredMeta) {
+          push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, error: '本次工具调用缺少 MCP 元数据，已拒绝执行。' }) });
+          settled.add(call.id);
+          continue;
+        }
         // 等待期间用户可能改过授权目录，这里按同一套规则重算一遍再入队。
         const deferredGuard = guardMcpCall(deferredMeta, deferredArgs);
         if (!deferredGuard.ok) {
@@ -3639,7 +3687,7 @@ const auditMcpCall = (
     let mcpFollowupText = '';
     let filesystemReadSettlement: 'answer' | 'stopped' | undefined;
     let mcpFollowupFailure = '';
-    const allMcpFollowupTools = callableTools.filter((tool: any) => ['mcp', 'tabbit'].includes(toolExecutionKind(tool?.function?.name, mcpTools) || ''));
+    const allMcpFollowupTools = callableTools.filter((tool: any) => ['mcp', 'tabbit'].includes(toolExecutionKind(tool?.function?.name, requestToolDefinitions) || ''));
     const filesystemRecoveryRequested = toolOutcomes.some((outcome) => outcome.ok === false
       && (outcome.filesystemTextRead?.kind === 'missing' || outcome.filesystemTextRead?.kind === 'invalid-range'))
       && !toolOutcomes.some((outcome) => outcome.filesystemTextRead?.kind === 'content');

@@ -26,6 +26,8 @@ import { guardMcpServerCall } from '@/lib/mcp/filesystem-policy';
 import { callFilesystemEdit, isFilesystemEditCall, undoFilesystemEdit } from '@/lib/mcp/filesystem-edit';
 import { listMcpServers } from '@/lib/mcp/store';
 import type { AgentFilesystemUndo, AgentProjectTypecheckResult } from '@/packages/contracts/agent';
+import { isAgentProjectCommandId, type AgentProjectCommandId, type AgentProjectCommandResult } from '@/packages/contracts/project-command';
+import { createProjectCommandPort } from '@/lib/agent/project-command';
 import { listFilesystemRoots, listFilesystemWriteRoots } from '@/lib/mcp/filesystem-roots';
 import { recordMcpCall, type McpAuditDecision } from '@/lib/mcp/audit';
 import { resolveLocalDataDir } from '@/lib/data-paths';
@@ -48,6 +50,69 @@ export type AgentResumeMcpToolUse = { server: string; name: string; readOnly: bo
 
 const PROJECT_TYPECHECK_TOOL_ID = 'native:project-typecheck';
 const PROJECT_TYPECHECK_NAME = 'project_typecheck';
+const PROJECT_COMMAND_TOOL_ID = 'native:project_command';
+const PROJECT_COMMAND_NAME = 'project_command';
+
+function projectCommandResult(commandId: AgentProjectCommandId, directory: string, fields: Partial<AgentProjectCommandResult> = {}): AgentProjectCommandResult {
+  return {
+    commandId,
+    directory,
+    executable: '',
+    args: [],
+    exitCode: null,
+    stdout: '',
+    stderr: '',
+    durationMs: 0,
+    timedOut: false,
+    cancelled: false,
+    outputTruncated: false,
+    ...fields,
+  };
+}
+
+function projectCommandMessage(result: AgentProjectCommandResult) {
+  const status = result.cancelled
+    ? '本次项目命令已取消。'
+    : result.timedOut
+      ? '本次项目命令超时，进程已终止。'
+      : result.error && result.exitCode === null
+        ? '本次项目命令未执行：' + result.error
+        : result.exitCode === 0
+          ? '本次项目命令通过。'
+          : '本次项目命令失败（真实退出码：' + (result.exitCode === null ? '无' : result.exitCode) + '）。';
+  return [
+    status,
+    '命令：' + result.commandId,
+    '项目目录：' + result.directory,
+    '执行器：' + (result.executable || '无'),
+    '真实退出码：' + (result.exitCode === null ? '无（未正常退出）' : result.exitCode),
+    '耗时：' + result.durationMs + ' ms',
+    'stdout:\n' + (result.stdout || '（无 stdout 输出）'),
+    'stderr:\n' + (result.stderr || '（无 stderr 输出）'),
+    ...(result.outputTruncated ? ['诊断输出已达到上限，以上内容已截断。'] : []),
+  ].join('\n\n');
+}
+
+function isProjectCommandPending(pending: PendingToolCall) {
+  return pending.toolId === PROJECT_COMMAND_TOOL_ID
+    || pending.serverId === PROJECT_COMMAND_TOOL_ID
+    || pending.name === PROJECT_COMMAND_NAME
+    || Boolean(pending.projectCommand);
+}
+
+function auditProjectCommand(approvalId: string, result: AgentProjectCommandResult, decision: McpAuditDecision, allowed: boolean) {
+  recordMcpCall({
+    serverId: PROJECT_COMMAND_TOOL_ID,
+    serverName: '本地项目命令',
+    tool: PROJECT_COMMAND_NAME,
+    risk: 'dangerous',
+    allowed,
+    decision,
+    ok: allowed && result.exitCode === 0 && !result.error && !result.cancelled && !result.timedOut,
+    durationMs: result.durationMs,
+    summary: 'approvalId=' + approvalId + '; commandId=' + result.commandId + '; exitCode=' + (result.exitCode === null ? 'null' : result.exitCode) + '; cancelled=' + result.cancelled + '; timedOut=' + result.timedOut,
+  });
+}
 
 function projectTypecheckResult(
   directory: string,
@@ -213,6 +278,58 @@ async function resumeProjectTypecheck(input: {
   };
 }
 
+async function resumeProjectCommand(input: {
+  approvalId: string;
+  pending: readonly PendingToolCall[];
+  action: 'approve' | 'reject';
+  signal?: AbortSignal;
+  allowLocalProjectCommand?: boolean;
+}): Promise<AgentResumeOutcome> {
+  const stored = input.pending.length === 1 ? input.pending[0].projectCommand : undefined;
+  const commandId = isAgentProjectCommandId(stored?.commandId) ? stored.commandId : undefined;
+  const directory = stored?.directory ? String(stored.directory) : '';
+  const fallback = projectCommandResult(commandId || 'check', directory);
+  if (input.action === 'reject') {
+    const result = projectCommandResult(commandId || 'check', directory, { error: '用户拒绝了这次本地项目命令。' });
+    auditProjectCommand(input.approvalId, result, 'rejected', false);
+    return { status: 200, body: { ok: true, rejected: true, message: '已取消这次本地项目命令，没有执行。', projectCommandResult: result } };
+  }
+  if (input.allowLocalProjectCommand !== true) {
+    const result = { ...fallback, error: '当前续跑请求没有获得本地项目命令执行授权。' };
+    auditProjectCommand(input.approvalId, result, 'policy', false);
+    return { status: 200, body: { ok: false, message: projectCommandMessage(result), projectCommandResult: result } };
+  }
+  if (
+    input.pending.length !== 1
+    || input.pending[0].toolId !== PROJECT_COMMAND_TOOL_ID
+    || input.pending[0].name !== PROJECT_COMMAND_NAME
+    || input.pending[0].serverId !== PROJECT_COMMAND_TOOL_ID
+    || !input.pending[0].projectCommand
+    || !commandId
+    || !directory
+  ) {
+    const result = { ...fallback, error: '审批记录中的本地项目命令请求无效，已拒绝执行。' };
+    auditProjectCommand(input.approvalId, result, 'guard', false);
+    return { status: 200, body: { ok: false, message: projectCommandMessage(result), projectCommandResult: result } };
+  }
+  const port = createProjectCommandPort();
+  const current = port.validateDirectory(directory, port.listAuthorizedRoots());
+  if (!current.ok || current.directory !== directory) {
+    const error = !current.ok ? current.reason : '项目目录在等待确认期间发生变化，当前路径不是审批时核对过的目录。';
+    const result = projectCommandResult(commandId, directory, { error, errorCode: 'PROJECT_PATH_REJECTED' });
+    auditProjectCommand(input.approvalId, result, 'guard', false);
+    return { status: 200, body: { ok: false, message: projectCommandMessage(result), projectCommandResult: result } };
+  }
+  let result: AgentProjectCommandResult;
+  try {
+    result = await port.run({ commandId, directory }, { signal: input.signal });
+  } catch (error) {
+    result = projectCommandResult(commandId, directory, { error: error instanceof Error ? error.message : '本地项目命令执行失败。', errorCode: 'PROCESS_START_FAILED' });
+  }
+  auditProjectCommand(input.approvalId, result, 'approval', true);
+  return { status: 200, body: { ok: result.exitCode === 0 && !result.error && !result.cancelled && !result.timedOut, message: projectCommandMessage(result), projectCommandResult: result } };
+}
+
 function toolFailure(call: PendingToolCall, error: string): ChatMessage {
   return { role: 'tool', tool_call_id: call.callId, content: JSON.stringify({ ok: false, error }) };
 }
@@ -287,6 +404,7 @@ export async function resumeAgentRun(input: {
   action: unknown;
   signal?: AbortSignal;
   allowLocalProjectTypecheck?: boolean;
+  allowLocalProjectCommand?: boolean;
 }): Promise<AgentResumeOutcome> {
   if (input.action === 'undo') return resumeFilesystemUndo(input.id, input.signal);
   const action = input.action === 'approve' ? 'approve' : input.action === 'reject' ? 'reject' : null;
@@ -306,6 +424,15 @@ export async function resumeAgentRun(input: {
       action,
       signal: input.signal,
       allowLocalProjectTypecheck: input.allowLocalProjectTypecheck,
+    });
+  }
+  if (record.pending.some(isProjectCommandPending)) {
+    return resumeProjectCommand({
+      approvalId: record.id,
+      pending: record.pending,
+      action,
+      signal: input.signal,
+      allowLocalProjectCommand: input.allowLocalProjectCommand,
     });
   }
 

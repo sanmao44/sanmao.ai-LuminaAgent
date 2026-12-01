@@ -46,8 +46,11 @@ export type ToolRuntimeDependencies = {
 const ENVIRONMENT_ERROR_CODES = new Set([
   'ECONNABORTED', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH',
   'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET', 'MCP_TIMEOUT',
+  'PROCESS_NOT_FOUND', 'PROCESS_ACCESS_DENIED', 'PROCESS_START_FAILED', 'COMMAND_TIMEOUT',
 ]);
 const ARGUMENT_ERROR_CODES = new Set(['INVALID_ARGUMENT', 'INVALID_TOOL_ARGUMENTS', 'VALIDATION_ERROR', 'SCHEMA_VALIDATION_FAILED']);
+const PROJECT_COMMAND_POLICY_CODES = new Set(['PROJECT_PATH_REJECTED', 'PROJECT_PATH_CHANGED']);
+const PROJECT_COMMAND_CAPABILITY_CODES = new Set(['CAPABILITY_MISSING', 'PROJECT_MANIFEST_INVALID', 'PROJECT_SCRIPT_NOT_FOUND', 'PROJECT_PACKAGE_MANAGER_NOT_FOUND']);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
@@ -245,7 +248,26 @@ export class ToolRuntime {
     for (const message of result.results) {
       try {
         const parsed = JSON.parse(String(message.content || ''));
-        if (isRecord(parsed) && parsed.ok === false) return this.executionFailure(call, policy, parsed, 'result', boundaryEvidence);
+        if (isRecord(parsed) && parsed.ok === false) {
+          const code = typeof parsed.errorCode === 'string' ? parsed.errorCode : '';
+          const messageText = typeof parsed.error === 'string' ? parsed.error : '工具 ' + call.function.name + ' 执行失败';
+          if (code === 'INVALID_TOOL_ARGUMENTS') {
+            return { category: 'model_misuse', code, message: messageText, retryable: false, recovery: 'repair_arguments', evidence: [...boundaryEvidence, { kind: 'arguments', detail: messageText, signal: 'validation_code', value: code }] } as ToolRuntimeFailure;
+          }
+          if (PROJECT_COMMAND_POLICY_CODES.has(code)) {
+            return { category: 'policy_blocked', code, message: messageText, retryable: false, recovery: 'request_authorization', evidence: [...boundaryEvidence, { kind: 'result', detail: messageText, signal: 'validation_code', value: code }] } as ToolRuntimeFailure;
+          }
+          if (code === 'PROJECT_PATH_AMBIGUOUS') {
+            return { category: 'model_misuse', code, message: messageText, retryable: false, recovery: 'repair_arguments', evidence: [...boundaryEvidence, { kind: 'arguments', detail: messageText, signal: 'validation_code', value: code }] } as ToolRuntimeFailure;
+          }
+          if (PROJECT_COMMAND_CAPABILITY_CODES.has(code)) {
+            return { category: 'capability_missing', code, message: messageText, retryable: false, recovery: 'provide_tool', evidence: [...boundaryEvidence, { kind: 'result', detail: messageText, signal: 'validation_code', value: code }] } as ToolRuntimeFailure;
+          }
+          if (code === 'PROJECT_COMMAND_EXITED_NONZERO') {
+            return { category: 'unclassified', code, message: messageText, retryable: false, recovery: 'stop', evidence: [...boundaryEvidence, { kind: 'result', detail: messageText, signal: 'classification_unknown', value: code }] } as ToolRuntimeFailure;
+          }
+          return this.executionFailure(call, policy, parsed, 'result', boundaryEvidence);
+        }
       } catch {
         // A non-JSON tool response is a completed response, not evidence of a
         // failure by itself.

@@ -48,7 +48,7 @@ function normalizedRoots(roots: readonly string[]) {
   });
 }
 
-function validateProjectDirectory(directory: string, roots: readonly AuthorizedRoot[]): AgentProjectTypecheckSelection {
+function validateAuthorizedDirectoryWithRoots(directory: string, roots: readonly AuthorizedRoot[], requireTsConfig = true): AgentProjectTypecheckSelection {
   const raw = typeof directory === 'string' ? directory.trim() : '';
   if (!raw || !fullyQualified(raw)) return { ok: false, reason: DIRECTORY_HINT };
   if (!roots.length) return { ok: false, reason: '还没有授权任何项目文件夹。请先在「本地文件」工具中授权项目目录。' };
@@ -74,6 +74,7 @@ function validateProjectDirectory(directory: string, roots: readonly AuthorizedR
 
   try {
     if (!statSync(resolved).isDirectory()) return { ok: false, reason: '项目路径不是文件夹。' };
+    if (!requireTsConfig) return { ok: true, directory: resolved };
     const config = realpathSync.native(path.join(resolved, 'tsconfig.json'));
     if (!isPathInside(config, resolved)) return { ok: false, reason: '项目 tsconfig.json 指向了项目目录之外，已拒绝执行。' };
     if (!statSync(config).isFile() || filesystemPathProblem(config, scope)) {
@@ -85,13 +86,21 @@ function validateProjectDirectory(directory: string, roots: readonly AuthorizedR
   }
 }
 
+function validateProjectDirectory(directory: string, roots: readonly AuthorizedRoot[]): AgentProjectTypecheckSelection {
+  return validateAuthorizedDirectoryWithRoots(directory, roots, true);
+}
+
+export function validateAuthorizedDirectory(directory: string, authorizedRoots: readonly string[]) {
+  return validateAuthorizedDirectoryWithRoots(directory, normalizedRoots(authorizedRoots), false);
+}
+
 const QUOTED_TEXT = /"[^"\r\n]+"|(?<![\w])'[^'\r\n]+'|`[^`\r\n]+`|“[^”\r\n]+”|‘[^’\r\n]+’|「[^」\r\n]+」|『[^』\r\n]+』/gu;
 const BARE_PATH = /(?<![\w.\/\\:@%+-])(?:[a-z]:|(?:\.{1,2}|~)?[\\/])[^\s"'`“”‘’「」『』<>|?*，。；：！？、（）【】,;!?()[\]{}]*/giu;
 const PATH_LIKE = /^(?:[a-z]:|[\\/]|(?:\.{1,2}|~)(?:[\\/]|$))|^[^\s]+[\\/][^\s]+$/iu;
 const AFTER_BARE_PATH = /^\s*(?:$|[，。；：！？、,;()\]】]|[!?](?=\s|$)|(?:中|里|内)?(?:执行|运行|请求|跑|做|目录|文件夹|仓库|工作区)|(?:run|execute|typecheck|once|please)\b|and\s+(?:return|report|show|print)\b)/iu;
 const IMPLICIT_SCOPE = /^(?:(?:这[个里]|此|本|该|当前|目前|默认|(?:当前)?(?:已)?授权|(?:已)?选[中择])(?:的)?\s*)?(?:工作区|工作目录|项目(?:根)?目录|文件夹|目录|项目|仓库)$|^(?:这里|当前|(?:the\s+)?(?:(?:current|authorized|selected|local|default)\s+)?(?:project|workspace|working directory|directory|folder|repository)|here)$/iu;
 
-function requestedDirectory(instruction: string): { directory?: string; reason?: string } {
+export function requestedProjectDirectory(instruction: string): { directory?: string; reason?: string } {
   const quoted: string[] = [];
   const prose = instruction.replace(QUOTED_TEXT, (text) => {
     const value = text.slice(1, -1).trim();
@@ -127,7 +136,7 @@ function requestedDirectory(instruction: string): { directory?: string; reason?:
 }
 
 function selectDirectory({ instruction, cwd, authorizedRoots }: Parameters<AgentProjectTypecheckPort['selectDirectory']>[0]): AgentProjectTypecheckSelection {
-  const requested = requestedDirectory(instruction);
+  const requested = requestedProjectDirectory(instruction);
   if (requested.reason) return { ok: false, reason: requested.reason };
   const roots = normalizedRoots(authorizedRoots);
   if (requested.directory !== undefined) return validateProjectDirectory(requested.directory, roots);

@@ -97,6 +97,8 @@ import { routeSkillRequest as routeSkillRequestFromMetadata } from '@/packages/a
 import type { SkillRouteDecision, SkillRouteOptions } from '@/packages/contracts/skill';
 import type { AgentProjectTypecheckPort } from '@/packages/contracts/agent';
 import { createProjectTypecheckPort } from '@/lib/agent/project-typecheck';
+import type { AgentProjectCommandPort } from '@/packages/contracts/project-command';
+import { createProjectCommandPort } from '@/lib/agent/project-command';
 import { reviewImageArtifact } from '@/lib/creative-review/image';
 
 export type AgentCompositionRuntime = ProviderRuntime & {
@@ -138,6 +140,7 @@ export type AgentMcpDiscovery = typeof discoverMcpForRequest;
 /** Concrete infrastructure is assembled here and injected into the application. */
 export type AgentApplicationInfrastructure = {
   projectTypecheck: AgentProjectTypecheckPort;
+  projectCommand: AgentProjectCommandPort;
   creativeReview: { reviewImageArtifact: typeof reviewImageArtifact };
   provider: {
     chatCompletion: typeof chatCompletion;
@@ -276,6 +279,7 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
   });
   return {
     projectTypecheck: createProjectTypecheckPort({ listAuthorizedRoots: listFilesystemRoots }),
+    projectCommand: createProjectCommandPort({ listAuthorizedRoots: listFilesystemRoots }),
     // Image delivery only checks the saved file. Visual assessment is opt-in through the evaluation path.
     creativeReview: { reviewImageArtifact },
     provider: { chatCompletion, intentClassificationCompletion, externalRouteClassificationCompletion, chatCompletionStream, describeProviderFailure, editImage, generateImage, generateImageWithReferences, imageDownloadAuth },

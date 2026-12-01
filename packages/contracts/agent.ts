@@ -7,6 +7,7 @@
 
 import type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
 import type { AgentExecutionContext } from './agent-execution-context';
+import type { AgentProjectCommandRequest } from './project-command';
 
 export type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
 
@@ -195,8 +196,9 @@ export type AgentApprovalCall = {
   argsPreview?: string;
   filesystemDiff?: string;
   operation?: {
-    type: 'project-typecheck';
+    type: 'project-typecheck' | 'project-command';
     directory: string;
+    commandId?: AgentProjectCommandRequest['commandId'];
   };
 };
 

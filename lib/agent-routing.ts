@@ -125,7 +125,7 @@ function candidate(route: AgentRequestRoute, score: number, ...signals: string[]
 /** Detect an explicit command execution request, not discussion of a command. */
 export function isExplicitCommandExecutionRequest(input: string) {
   const text = String(input || '').replace(/\s+/g, ' ').trim();
-  const command = /(?:`[^`]*(?:npm|pnpm|yarn|bun|node|npx|python|git|tsc|typecheck|lint|build|test)[^`]*`|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+[\w:-]+|(?:test|lint|build|install|typecheck|check)\b)|\b(?:node|npx|python(?:3)?|git|tsc|bash|powershell|cmd(?:\.exe)?)\s+\S+|\b(?:typecheck|type-check|lint|build|test)\b)/i.exec(text);
+  const command = /(?:`[^`]*(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|check|typecheck)\b[^`]*`|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|check|typecheck)\b|\b(?:typecheck|type-check|lint|build|test|check)\b)/i.exec(text);
   if (!command) return false;
 
   const match = command;
@@ -136,6 +136,20 @@ export function isExplicitCommandExecutionRequest(input: string) {
   const beforeAction = beforeMatch.slice(0, action.index);
   return !/(?:不要|别|禁止|不必|无需|don't|do not|never)\s*$/i.test(beforeAction)
     && !/(?:怎么|如何|怎样|为什么|解释|介绍|说明|教我|告诉我)\s*$/i.test(beforeAction);
+}
+
+/** Only expose the fixed project-command tool for commands this tool can really run. */
+export function isSupportedProjectCommandExecutionRequest(input: string) {
+  const text = String(input || '').replace(/\s+/g, ' ').trim();
+  if (!isExplicitCommandExecutionRequest(text)) return false;
+  return /(?:`[^`]*(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|check)\b[^`]*`|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|check)\b|\b(?:test|lint|build|check)\b)/i.test(text);
+}
+
+/** A capability-test phrase may intentionally request a generic executor; it still must not widen the fixed native tool. */
+export function isExplicitControlledCommandExecutionRequest(input: string) {
+  const text = String(input || '').replace(/\s+/g, ' ').trim();
+  return isExplicitCommandExecutionRequest(text)
+    && /(?:受控\s*(?:shell|命令|终端|执行器)|命令执行(?:能力|器|测试)|command\s+(?:executor|runner)|\bshell\b|\bterminal\b)/i.test(text);
 }
 
 /** Match the one built-in, fixed-argument project check; this is not a shell detector. */
