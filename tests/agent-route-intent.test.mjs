@@ -285,6 +285,15 @@ function harness(options = {}) {
           invokeChatModelStream: async (payload, signal) => invoker.invokeWith(payload,
             (runtime, callSignal) => (options.invokeProviderStream || ((runtime, payload, signal) => providerApi.chatCompletionStream(runtime.provider, runtime.model.rawId, payload, signal)))(runtime, payload, callSignal), signal),
           invokeSpecificChatModel: invoker.invokeSpecific,
+          invokeSpecificChatModelStream: (runtime, payload, signal, consume) => invoker.invokeSpecificWith(
+            runtime,
+            payload,
+            async (selectedRuntime, callSignal) => {
+              const response = await (options.invokeProviderStream || ((selected, body, streamSignal) => providerApi.chatCompletionStream(selected.provider, selected.model.rawId, body, streamSignal)))(selectedRuntime, payload, callSignal);
+              return consume(response, callSignal);
+            },
+            signal,
+          ),
           invokeExternalRouteClassifier: async (runtime, payload, signal) => {
             externalRouteClassifierCalls.push({ model: runtime.model.rawId, payload });
             return invoker.invokeSpecific(runtime, payload, signal);
@@ -308,10 +317,34 @@ function harness(options = {}) {
         const response = await options.reply?.(payload, calls.length, _model, signal) || { content: '已经完成。' };
         return Array.isArray(response.choices) ? response : reply(response);
       },
-      chatCompletionStream: async (_provider, _model, payload) => {
-        if (!options.streamReply) throw new Error('unexpected direct stream');
-        modelCalls.push({ model: _model, payload, stream: true });
-        return options.streamReply(payload, _model);
+      chatCompletionStream: async (_provider, _model, payload, signal, transportOptions) => {
+        if (options.streamReply) {
+          modelCalls.push({ model: _model, payload, stream: true });
+          return options.streamReply(payload, _model);
+        }
+        const isCompleteFileLane = payload.messages.some((message) =>
+          message.role === 'system' && typeof message.content === 'string'
+          && message.content.includes('只根据最近一条用户请求生成完整、可直接保存的文件内容'));
+        if (!isCompleteFileLane) throw new Error('unexpected direct stream');
+        calls.push(payload);
+        modelCalls.push({ model: _model, payload, stream: true, transportOptions });
+        if (options.htmlStreamResponse) {
+          return typeof options.htmlStreamResponse === 'function'
+            ? options.htmlStreamResponse(payload, _model, signal)
+            : options.htmlStreamResponse;
+        }
+        const generated = await options.reply?.(payload, calls.length, _model, signal) || { content: '已经完成。' };
+        const completion = Array.isArray(generated.choices) ? generated : reply(generated);
+        const choice = completion.choices[0];
+        const message = choice?.message || {};
+        const chunk = {
+          model: completion.model || _model,
+          choices: [{ index: 0, delta: { content: typeof message.content === 'string' ? message.content : '' }, finish_reason: choice?.finish_reason || 'stop' }],
+        };
+        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
       },
       describeProviderFailure: options.describeProviderFailure || (() => 'provider failure'),
       generateImage: async (_provider, _model, args) => {
@@ -3765,6 +3798,23 @@ test('a large complete HTML page is delivered without a second model call', asyn
   assert.equal(data.error, undefined);
   assert.equal(data.files[0].content, content);
   assert.equal(agent.modelCalls.length, 1);
+  assert.deepEqual(agent.modelTimeouts.map((entry) => entry.timeoutMs), [600_000]);
+  assert.equal(agent.modelCalls[0].transportOptions.timeoutMs, 600_000);
+});
+
+test('an incomplete HTML provider stream is not saved or submitted again', async () => {
+  const partialStream = new Response(
+    'data: {"choices":[{"delta":{"content":"<!doctype html><html><body>partial"},"finish_reason":null}]}\n\n',
+    { headers: { 'content-type': 'text/event-stream' } },
+  );
+  const agent = harness({ htmlStreamResponse: partialStream });
+  const data = await agent.post([{ role: 'user', content: '生成一个 HTML 网页，命名为 interrupted.html' }]);
+
+  assert.equal(agent.modelCalls.length, 1);
+  assert.equal(data.errorCode, 'provider_result_unconfirmed');
+  assert.equal(data.files?.length || 0, 0);
+  assert.match(data.error, /未自动重试以避免重复计费/);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
 });
 
 test('HTML delivery keeps the current instruction without sending unrelated old context or tools', async () => {
