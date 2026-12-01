@@ -4,6 +4,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import type { ClipboardEvent as ReactClipboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import AgentApprovalCard, { type AgentApprovalOutcome } from "@/components/AgentApprovalCard";
 import AgentApprovalResult from "@/components/AgentApprovalResult";
+import AgentReasoningControl from "@/components/AgentReasoningControl";
 import ModelPicker from "@/components/ModelPicker";
 import { isCanvasAgentDockCompositionEvent, shouldSubmitCanvasAgentDockEnter } from "@/components/canvas/agent-dock-keyboard";
 import SkillManager from "@/components/SkillManager";
@@ -21,6 +22,7 @@ import { filterSkills, skillMessageValue, skillSlashQuery, type SkillPickerEntry
 import type { AgentWebMode } from "@/lib/creation/settings";
 import type { AgentApproval, AgentApprovalCall, AgentFilesystemUndo, AgentGeneratedFile, AgentMcpToolUse, AgentResponse } from "@/lib/agent-client";
 import type { AgentAssistantRunAction, AgentAssistantRunStatus } from "@/packages/contracts/agent";
+import { isAgentReasoningEffort, type AgentReasoningEffort, type AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
 import { assistantRunGuidance as getAssistantRunGuidance, canControlAssistantRun, controlAssistantRun, pollAgentProgress, sendAssistantRunGuidance, shouldAcceptAssistantRunStatus, waitForAssistantRun } from "@/lib/agent-client";
 import AgentRunPauseButton from "@/components/AgentRunPauseButton";
 import { classifyAgentDeliverable, resolveCreativeRoute } from "@/lib/agent-intent";
@@ -155,7 +157,7 @@ export type CanvasAgentDockMessage = {
   queueReleased?: boolean;
 };
 
-type CanvasAgentDockSession = {
+type CanvasAgentDockSession = AgentReasoningOptions & {
   model: string;
   imageModelId?: string;
   webMode: AgentWebMode;
@@ -632,6 +634,7 @@ function readSession(context: WorkspaceContext): CanvasAgentDockSession | null {
       model: typeof parsed.model === "string" && parsed.model ? parsed.model : "auto",
       imageModelId: typeof parsed.imageModelId === "string" && parsed.imageModelId ? parsed.imageModelId : "auto",
       webMode: parsed.webMode === "auto" || parsed.webMode === "always" ? parsed.webMode : "off",
+      ...(isAgentReasoningEffort(parsed.reasoningEffort) ? { reasoningEffort: parsed.reasoningEffort } : {}),
       autoApply: parsed.autoApply !== false,
       messages,
       queuedTurns: readCanvasQueuedTurns(parsed.queuedTurns),
@@ -693,6 +696,11 @@ export default function CanvasAgentDock({
   const [model, setModel] = useState("auto");
   const [imageModelId, setImageModelId] = useState("auto");
   const [webMode, setWebMode] = useState<AgentWebMode>("off");
+  const [reasoningEffort, setReasoningEffort] = useState<AgentReasoningEffort>("auto");
+  const reasoningAvailable = Boolean(runtime?.models.some((item) =>
+    item.id === model && item.enabled && item.published && item.agentReasoningEffortSupported,
+  ));
+  const draftReasoningEffort = reasoningAvailable ? reasoningEffort : "auto";
   const [autoApply, setAutoApply] = useState(true);
   const [memory, setMemory] = useState<CanvasAgentDockMemory | undefined>();
   const sessionScopeKey = `${context.creativeProjectId || "default"}:${context.canvasId || "default"}`;
@@ -784,6 +792,7 @@ export default function CanvasAgentDock({
     setModel(stored?.model || "auto");
     setImageModelId(stored?.imageModelId || "auto");
     setWebMode(stored?.webMode || "off");
+    setReasoningEffort(stored?.reasoningEffort || "auto");
     setAutoApply(stored?.autoApply !== false);
     setMemory(stored?.memory);
     setLoadedScopeKey(sessionScopeKey);
@@ -797,7 +806,7 @@ export default function CanvasAgentDock({
     try {
       const draftInput = normalizeCanvasAgentDockDraft(draft);
       window.localStorage.setItem(canvasAgentDockSessionKey(context), JSON.stringify({
-        model, imageModelId, webMode, autoApply,
+        model, imageModelId, webMode, reasoningEffort, autoApply,
         messages: transcript.slice(-MESSAGE_LIMIT),
         ...(queue.length ? { queuedTurns: queue } : {}),
         ...(draftInput ? { draftInput } : {}),
@@ -807,7 +816,7 @@ export default function CanvasAgentDock({
     } catch {
       return false;
     }
-  }, [autoApply, context, hydrated, imageModelId, loadedScopeKey, memory, model, sessionScopeKey, webMode]);
+  }, [autoApply, context, hydrated, imageModelId, loadedScopeKey, memory, model, reasoningEffort, sessionScopeKey, webMode]);
 
   useEffect(() => {
     persistSession(messages);
@@ -1506,7 +1515,7 @@ export default function CanvasAgentDock({
         references: orderedReferences,
         pastedReferences: await uploadPastedReferences(draftImages),
         canvasNodeIds: orderedSelectedNodeIds,
-        contextBlock, model, imageModelId, webMode, autoApply, projectBrief: projectBrief ?? null,
+        contextBlock, model, imageModelId, webMode, reasoningEffort: draftReasoningEffort, autoApply, projectBrief: projectBrief ?? null,
       }, archiveCanvasImages);
       if (!mountedRef.current || sessionScopeKeyRef.current !== sessionScopeKey) return;
       const remainingDraft = inputRef.current === draftInput ? "" : inputRef.current;
@@ -1526,7 +1535,7 @@ export default function CanvasAgentDock({
       uploadingPastedImagesRef.current = false;
       setUploadingPastedImages(false);
     }
-  }, [autoApply, clearSubmittedDraft, closeSkillMenu, contextBlock, draftImages, draftInput, editingMessageId, hydrated, imageModelId, loadedScopeKey, model, notify, orderedReferences, orderedSelectedNodeIds, saveQueue, sessionScopeKey, uploadPastedReferences, webMode]);
+  }, [autoApply, clearSubmittedDraft, closeSkillMenu, contextBlock, draftImages, draftInput, draftReasoningEffort, editingMessageId, hydrated, imageModelId, loadedScopeKey, model, notify, orderedReferences, orderedSelectedNodeIds, saveQueue, sessionScopeKey, uploadPastedReferences, webMode]);
 
   const removeQueuedTurn = useCallback((id: string) => {
     const next = queueRef.current.filter((turn) => turn.id !== id);
@@ -1612,6 +1621,7 @@ export default function CanvasAgentDock({
       const turnReferences = [...turnNodeReferences, ...pastedReferences].slice(0, 16);
       const turnNodeIds = canvasNodeIds;
       const turnModel = queued?.model ?? model;
+      const turnReasoningEffort = queued ? queued.reasoningEffort ?? "auto" : draftReasoningEffort;
       const turnWebMode = queued?.webMode ?? webMode;
       const turnAutoApply = queued?.autoApply ?? autoApply;
       const turnSelectedTotal = queued ? turnNodeIds.length : selectedTotal;
@@ -1856,6 +1866,7 @@ export default function CanvasAgentDock({
             messages: outbound,
             memory: requestMemory?.summary,
             model: turnModel,
+            reasoningEffort: turnReasoningEffort,
             imageModelId: requestCreativeModel,
             executionMode: "agent-dock",
             webMode: turnWebMode,
@@ -2056,7 +2067,7 @@ export default function CanvasAgentDock({
         }
       }
     },
-    [autoApply, busy, canvasDocument, clearSubmittedDraft, closeSkillMenu, context, contextBlock, draftImages, draftInput, editingMessageId, imageModelId, loadedScopeKey, memory, messages, model, notify, onApplyCanvasPatch, onApplyImages, onApplyPlan, onApplyText, onFocusNodes, orderedReferences, orderedSelectedNodeIds, projectBrief, queueBarrier, saveQueue, selectedTotal, sessionScopeKey, updateManagedRunStatus, uploadPastedReferences, webMode],
+    [autoApply, busy, canvasDocument, clearSubmittedDraft, closeSkillMenu, context, contextBlock, draftImages, draftInput, draftReasoningEffort, editingMessageId, imageModelId, loadedScopeKey, memory, messages, model, notify, onApplyCanvasPatch, onApplyImages, onApplyPlan, onApplyText, onFocusNodes, orderedReferences, orderedSelectedNodeIds, projectBrief, queueBarrier, saveQueue, selectedTotal, sessionScopeKey, updateManagedRunStatus, uploadPastedReferences, webMode],
   );
 
   const submitComposer = useCallback(() => {
@@ -3297,7 +3308,10 @@ export default function CanvasAgentDock({
                 defaultModelId={runtime?.settings.agentModelId}
                 triggerLabelMode="model"
                 placeholder="选择对话模型"
-                onChange={setModel}
+                onChange={(next) => {
+                  if (next !== model) setReasoningEffort("auto");
+                  setModel(next);
+                }}
                 className="canvas-agent-dock-model"
               />
             </div>
@@ -3330,7 +3344,8 @@ export default function CanvasAgentDock({
               {WEB_MODE_LABELS[webMode]}
             </button>
           </div>
-          <div className="canvas-agent-dock-composer-actions" role="group" aria-label="结果处理与发送">
+          <div className="canvas-agent-dock-composer-actions" role="group" aria-label="推理强度、结果处理与发送">
+            <AgentReasoningControl value={reasoningEffort} available={reasoningAvailable} onChange={setReasoningEffort} />
             <label className="canvas-agent-dock-auto" title="开启后，图片和不含删除的 Patch 会自动写入；删除操作与复杂画布计划始终需要确认。明确要求保存时，文字回复也会创建节点。">
               <input
                 type="checkbox"

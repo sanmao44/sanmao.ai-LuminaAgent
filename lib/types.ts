@@ -3,6 +3,7 @@ import type { AgentModelHealthRecord } from '@/lib/agent/model-health';
 import type { VideoModelParameterValues } from '@/packages/contracts/video-generation';
 import type { ProviderCreativeTaskProtocol } from '@/packages/contracts/provider-creative-task';
 import type { AudioModelClassification } from '@/packages/contracts/model-classification';
+import type { AgentReasoningModelCapability } from '@/packages/contracts/agent-reasoning';
 
 export type { ProviderCreativeTaskProtocol } from '@/packages/contracts/provider-creative-task';
 
@@ -203,7 +204,7 @@ export type AppSettings = {
 
 export type PublicState = {
   providers: ProviderConnection[];
-  models: RegistryModel[];
+  models: Array<RegistryModel & AgentReasoningModelCapability>;
   agentHealth?: AgentModelHealthRecord[];
   settings: AppSettings;
   upscaleConnections: UpscaleConnection[];

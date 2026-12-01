@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentAssistantRunAction, AgentAssistantRunCheckpoint, AgentAssistantRunInputRequest, AgentAssistantRunInputSnapshot, AgentAssistantRunRecovery, AgentAssistantRunRecoveryContext, AgentAssistantRunReply, AgentAssistantRunResumeCapability } from '@/packages/contracts/agent';
 import type { AgentExecutionContext } from '@/packages/contracts/agent-execution-context';
+import { isAgentReasoningEffort, type AgentAssistantRunReasoningSnapshot } from '@/packages/contracts/agent-reasoning';
 import { createTaskRepository } from '@/lib/repositories/task-repository';
 import type { AgentApplicationOutput, AgentAssistantExecutionControl } from './agent-application-contract';
 import type { AgentHttpInput } from './agent-http-contract';
@@ -27,7 +28,7 @@ export type AgentAssistantRunExecutionRecord = {
   executionContext?: AgentExecutionContext;
   recovery?: AgentAssistantRunRecovery;
   resumeCapability?: AgentAssistantRunResumeCapability;
-  inputSnapshot?: AgentAssistantRunInputSnapshot;
+  inputSnapshot?: AgentAssistantRunReasoningSnapshot;
   error?: string;
   result?: Record<string, unknown>;
   inputRequest?: AgentAssistantRunInputRequest;
@@ -78,7 +79,7 @@ const SNAPSHOT_MAX_TOTAL_CHARS = 60_000;
 const SNAPSHOT_MAX_SHORT_VALUE_CHARS = 500;
 const SNAPSHOT_ALLOWED_KEYS = new Set([
   'messages', 'context', 'projectBrief', 'acceptanceCriteria', 'memory', 'persona', 'source', 'executionMode', 'model', 'imageModelId', 'task',
-  'durationSeconds', 'webMode', 'webSearch', 'deliverable', 'intentText', 'skillId',
+  'durationSeconds', 'webMode', 'webSearch', 'deliverable', 'intentText', 'skillId', 'reasoningEffort',
 ]);
 const SNAPSHOT_CONTROL_KEYS = new Set(['managedRun', 'runId', 'stream']);
 
@@ -213,7 +214,7 @@ function inputMessages(body: Record<string, unknown>): InputMessage[] {
 
 type SnapshotBuildResult = {
   capability: AgentAssistantRunResumeCapability;
-  snapshot?: AgentAssistantRunInputSnapshot;
+  snapshot?: AgentAssistantRunReasoningSnapshot;
 };
 
 function boundedString(value: unknown, maxChars: number) {
@@ -333,7 +334,11 @@ function buildInputSnapshot(body: Record<string, unknown>): SnapshotBuildResult 
     messages.push({ role: message.role, content });
   }
 
-  const snapshot: AgentAssistantRunInputSnapshot = { version: 1, messages };
+  const snapshot: AgentAssistantRunReasoningSnapshot = { version: 1, messages };
+  if (body.reasoningEffort !== undefined) {
+    if (!isAgentReasoningEffort(body.reasoningEffort)) return { capability: 'none' };
+    snapshot.reasoningEffort = body.reasoningEffort;
+  }
   if (body.context !== undefined) {
     const context = snapshotContext(body.context);
     if (!context) return { capability: 'none' };
@@ -392,7 +397,7 @@ function buildInputSnapshot(body: Record<string, unknown>): SnapshotBuildResult 
   return { capability: 'text_only', snapshot };
 }
 
-function inputFromSnapshot(snapshot: AgentAssistantRunInputSnapshot, checkpoint: AgentAssistantRunCheckpoint, completedToolCalls: number, runId: string, signal: AbortSignal, executionContext?: AgentExecutionContext): AgentHttpInput {
+function inputFromSnapshot(snapshot: AgentAssistantRunReasoningSnapshot, checkpoint: AgentAssistantRunCheckpoint, completedToolCalls: number, runId: string, signal: AbortSignal, executionContext?: AgentExecutionContext): AgentHttpInput {
   const { version: _version, ...body } = snapshot;
   const instruction = checkpoint.phase === 'waiting'
     ? '这是一次显式的进程重启续跑。任务在执行任何新工具前等待用户补充信息，先重新确认仍缺少什么；不要把原问题当成用户回答，也不要重复执行可能已计费的操作。'

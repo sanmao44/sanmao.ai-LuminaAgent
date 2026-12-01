@@ -1,6 +1,7 @@
 "use client";
 
 import type { AgentDeliverable } from "./agent-intent";
+import type { AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
 import type { AgentApprovalCall, AgentAssistantRunAction, AgentAssistantRunReply, AgentAssistantRunStatus, AgentFilesystemUndo, AgentProjectTypecheckResult } from "@/packages/contracts/agent";
 import type { CreativeRoute } from "@/packages/contracts/creative";
 import type { CreativeReviewReport } from "@/packages/contracts/creative-review";
@@ -41,7 +42,7 @@ export type AgentClientMessage = {
   audioTranscriptionModelId?: string;
 };
 
-export type AgentRequestPayload = {
+export type AgentRequestPayload = AgentReasoningOptions & {
   memory?: string;
   persona?: string;
   source?: "agent" | "canvas";

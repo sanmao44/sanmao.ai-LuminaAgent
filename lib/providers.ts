@@ -3761,10 +3761,21 @@ async function agnesChatRequest(provider: RuntimeProvider, rawModelId: string, p
   return { protocol, body, endpoint: agnesTextEndpoint(provider, protocol) };
 }
 
-function supportsDeepSeekResponsesInput(provider: RuntimeProvider, rawModelId: string, messages: ChatMessage[]) {
+function supportsDeepSeekResponsesInput(provider: Pick<RuntimeProvider, 'platform'>, rawModelId: string, messages: readonly ChatMessage[]) {
   return provider.platform === 'deepseek'
     && Boolean(deepSeekResponsesModel(rawModelId))
     && !messages.some((message) => Array.isArray(message.content) && message.content.some((part) => part.type === 'video_url'));
+}
+
+/** Capability projection for the existing chat adapters. Does not select a provider. */
+export function supportsChatReasoningEffort(
+  provider: Pick<RuntimeProvider, 'platform' | 'baseUrl' | 'videoBaseUrl'>,
+  rawModelId: string,
+  messages: readonly ChatMessage[] = [],
+) {
+  return supportsDeepSeekResponsesInput(provider, rawModelId, messages)
+    && !isAgnesProvider(provider)
+    && !is65535ClaudeModelProvider(provider, rawModelId);
 }
 
 function deepSeekMessagesContainImage(messages: readonly DeepSeekResponsesMessage[]) {
