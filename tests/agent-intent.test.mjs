@@ -222,6 +222,52 @@ test('metadata questions about an existing image stay text-only', () => {
   assert.equal(intent.classifyAgentDeliverable('用这个风格生成一张图片').deliverable, 'IMAGE');
 });
 
+test('semantic intent normalizes a bounded decision record without granting access', () => {
+  const decision = intent.parseSemanticIntent(JSON.stringify({
+    mode: 'execute',
+    deliverable: 'IMAGE',
+    operation: 'generate',
+    toolExecutionRequired: true,
+    requiredCapabilities: ['image-generation', 'project-command', 'not-a-capability'],
+    requestedScope: { target: 'creative-project', projectId: 'creative-project-1' },
+    constraints: ['比例 4:5'],
+    acceptanceCriteria: ['不得出现人物'],
+    budgetProfile: 'minimal',
+    ambiguities: [],
+    confidence: 'high',
+    reason: '用户要实际图片',
+  }), false, {
+    objective: '生成产品海报',
+    route: 'image',
+    executionTarget: 'creative-project',
+    projectId: 'creative-project-1',
+    acceptanceCriteria: ['不得出现人物'],
+  });
+
+  assert.equal(decision?.structured?.operation, 'generate');
+  assert.equal(decision?.structured?.toolExecutionRequired, true);
+  assert.deepEqual(decision?.structured?.requiredCapabilities, ['image-generation', 'project-command']);
+  assert.equal(decision?.structured?.requestedScope.projectId, 'creative-project-1');
+  assert.equal(decision?.structured?.budgetProfile, 'minimal');
+  assert.deepEqual(decision?.structured?.acceptanceCriteria, ['不得出现人物']);
+  assert.equal(decision?.toolExecutionRequired, true);
+});
+
+test('prompt-only semantic decisions cannot authorize an image tool', () => {
+  const decision = intent.parseSemanticIntent(JSON.stringify({
+    mode: 'execute',
+    deliverable: 'IMAGE',
+    operation: 'generate',
+    toolExecutionRequired: false,
+    confidence: 'high',
+    reason: '用户只要可复制提示词',
+  }));
+  const { isExecutableImageIntent } = shared('./packages/tool-runtime/image-turn-policy');
+
+  assert.equal(decision?.toolExecutionRequired, false);
+  assert.equal(isExecutableImageIntent({ ...decision, reason: decision.reason }), false);
+});
+
 test('canvas context cannot turn a plain request into a tool-producing image turn', () => {
   const canvasContext = [
     '[画布上下文]',

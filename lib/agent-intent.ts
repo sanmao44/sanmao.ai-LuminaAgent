@@ -1,6 +1,8 @@
 export type AgentDeliverable = 'IMAGE' | 'TEXT' | 'BOTH' | 'CLARIFY' | 'OTHER';
 export type AgentRequestMode = 'execute' | 'ask' | 'discuss' | 'follow_up' | 'unknown';
 import type { CreativeRoute } from '@/packages/contracts/creative';
+import type { AgentRequestRoute } from '@/packages/contracts/planning';
+import type { AgentBudgetProfile, AgentDecisionCapability, AgentDecisionOperation, AgentExecutionTarget, AgentStructuredDecision } from '@/packages/contracts/agent-decision';
 
 export type AgentIntentMessage = {
   role?: 'user' | 'assistant' | string;
@@ -22,6 +24,8 @@ export type AgentIntentDecision = {
   reason: string;
   confidence: 'high' | 'medium' | 'low';
   signals: string[];
+  toolExecutionRequired?: boolean;
+  structured?: AgentStructuredDecision;
 };
 
 const imageLabel = '图片产物';
@@ -460,7 +464,94 @@ export function imageTurnEvidence(input: string, hasReferences: boolean) {
   return { ...evidence, currentImageAction, blocked };
 }
 
-export function parseSemanticIntent(content: unknown, requireMode = false): AgentIntentDecision | null {
+export type AgentSemanticDecisionContext = {
+  objective?: string;
+  route?: AgentRequestRoute;
+  executionTarget?: AgentExecutionTarget;
+  projectId?: string;
+  chatId?: string;
+  canvasId?: string;
+  acceptanceCriteria?: readonly string[];
+};
+
+const decisionOperations = new Set<AgentDecisionOperation>(['answer', 'inspect', 'search', 'generate', 'edit', 'execute', 'export', 'clarify', 'none']);
+const decisionCapabilities = new Set<AgentDecisionCapability>(['image-generation', 'image-edit', 'artifact-generation', 'filesystem-read', 'filesystem-write', 'project-command', 'browser', 'web-search', 'mcp', 'canvas']);
+const decisionTargets = new Set<AgentExecutionTarget>(['conversation', 'creative-project', 'canvas', 'local-workspace', 'external-service']);
+const budgetProfiles = new Set<AgentBudgetProfile>(['minimal', 'balanced', 'quality']);
+
+function boundedDecisionText(value: unknown, maxChars: number) {
+  return String(value ?? '').trim().slice(0, maxChars);
+}
+
+function boundedDecisionList(value: unknown, fallback: readonly string[] = [], maxItems = 12) {
+  const source = Array.isArray(value) ? value : fallback;
+  return [...new Set(source
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => boundedDecisionText(item, 600))
+    .filter(Boolean))].slice(0, maxItems);
+}
+
+function inferredDecisionOperation(deliverable: AgentDeliverable, mode: AgentRequestMode) {
+  if (deliverable === 'IMAGE' || deliverable === 'BOTH') return 'generate' as const;
+  if (deliverable === 'TEXT') return 'answer' as const;
+  if (deliverable === 'CLARIFY') return 'clarify' as const;
+  return mode === 'execute' || mode === 'follow_up' ? 'execute' as const : 'answer' as const;
+}
+
+function structuredDecisionFromModel(parsed: Record<string, unknown>, decision: AgentIntentDecision, context: AgentSemanticDecisionContext): AgentStructuredDecision {
+  const rawOperation = typeof parsed.operation === 'string' && decisionOperations.has(parsed.operation as AgentDecisionOperation)
+    ? parsed.operation as AgentDecisionOperation
+    : inferredDecisionOperation(decision.deliverable, decision.mode);
+  const rawScope = parsed.requestedScope && typeof parsed.requestedScope === 'object' && !Array.isArray(parsed.requestedScope)
+    ? parsed.requestedScope as Record<string, unknown>
+    : {};
+  const target = typeof rawScope.target === 'string' && decisionTargets.has(rawScope.target as AgentExecutionTarget)
+    ? rawScope.target as AgentExecutionTarget
+    : context.executionTarget || 'conversation';
+  const rawCapabilities = Array.isArray(parsed.requiredCapabilities)
+    ? parsed.requiredCapabilities.filter((value): value is AgentDecisionCapability => typeof value === 'string' && decisionCapabilities.has(value as AgentDecisionCapability))
+    : [];
+  const requiredCapabilities = rawCapabilities.length ? [...new Set(rawCapabilities)].slice(0, 12) : (
+    rawOperation === 'generate' ? ['image-generation' as const]
+      : rawOperation === 'edit' ? ['image-edit' as const]
+        : rawOperation === 'search' ? ['web-search' as const]
+          : []
+  );
+  const requestedToolExecution = typeof parsed.toolExecutionRequired === 'boolean'
+    ? parsed.toolExecutionRequired
+    : !['answer', 'clarify', 'none'].includes(rawOperation);
+  const toolExecutionRequired = requestedToolExecution
+    && (decision.mode === 'execute' || decision.mode === 'follow_up')
+    && !['answer', 'clarify', 'none'].includes(rawOperation);
+  const budgetProfile = typeof parsed.budgetProfile === 'string' && budgetProfiles.has(parsed.budgetProfile as AgentBudgetProfile)
+    ? parsed.budgetProfile as AgentBudgetProfile
+    : 'balanced';
+  const ambiguities = boundedDecisionList(parsed.ambiguities);
+  return {
+    version: 1,
+    objective: boundedDecisionText(parsed.objective || context.objective || '', 4000),
+    mode: decision.mode,
+    deliverable: decision.deliverable,
+    operation: rawOperation,
+    toolExecutionRequired,
+    requiredCapabilities,
+    requestedScope: {
+      target,
+      ...(boundedDecisionText(rawScope.projectId || context.projectId, 300) ? { projectId: boundedDecisionText(rawScope.projectId || context.projectId, 300) } : {}),
+      ...(boundedDecisionText(rawScope.chatId || context.chatId, 300) ? { chatId: boundedDecisionText(rawScope.chatId || context.chatId, 300) } : {}),
+      ...(boundedDecisionText(rawScope.canvasId || context.canvasId, 300) ? { canvasId: boundedDecisionText(rawScope.canvasId || context.canvasId, 300) } : {}),
+    },
+    constraints: boundedDecisionList(parsed.constraints, context.acceptanceCriteria || []),
+    acceptanceCriteria: boundedDecisionList(parsed.acceptanceCriteria, context.acceptanceCriteria || []),
+    budgetProfile,
+    confidence: decision.confidence,
+    ambiguities,
+    reason: boundedDecisionText(parsed.reason || decision.reason, 500),
+    route: context.route || 'chat',
+  };
+}
+
+export function parseSemanticIntent(content: unknown, requireMode = false, context: AgentSemanticDecisionContext = {}): AgentIntentDecision | null {
   if (typeof content !== 'string') return null;
   try {
     const parsed = JSON.parse(content.trim().replace(/^```(?:json)?\s*|\s*```$/g, '')) as Record<string, unknown>;
@@ -477,7 +568,9 @@ export function parseSemanticIntent(content: unknown, requireMode = false): Agen
         ? rawMode as AgentRequestMode
         : null;
     if (!mode) return null;
-    return result(parsed.deliverable as AgentDeliverable, String(parsed.reason || '结合当前对话理解用户要求。').slice(0, 240), 'high', ['上下文语义判断'], mode);
+    const decision = result(parsed.deliverable as AgentDeliverable, String(parsed.reason || '结合当前对话理解用户要求。').slice(0, 240), 'high', ['上下文语义判断'], mode);
+    const structured = structuredDecisionFromModel(parsed, decision, context);
+    return { ...decision, toolExecutionRequired: structured.toolExecutionRequired, structured };
   } catch { return null; }
 }
 

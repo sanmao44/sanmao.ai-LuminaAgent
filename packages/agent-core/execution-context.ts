@@ -3,6 +3,7 @@ import type { CreativeProjectBrief } from '../contracts/creative';
 import type { AgentDeliverable, AgentIntentDecision, AgentRequestRoute } from '../contracts/planning';
 import type { GenerationSource } from '../contracts/context';
 import type { AgentExecutionPlan } from '../contracts/agent-plan';
+import type { AgentStructuredDecision } from '../contracts/agent-decision';
 import { createAgentExecutionPlan } from './execution-plan';
 
 export type AgentExecutionContextInput = {
@@ -26,6 +27,7 @@ export type AgentExecutionContextInput = {
   files: number;
   hasPriorConversation: boolean;
   hasCanvasTarget: boolean;
+  structuredDecision?: AgentStructuredDecision;
 };
 
 function boundedText(value: unknown, limit: number) {
@@ -83,6 +85,32 @@ function boundedBrief(value: CreativeProjectBrief | null | undefined) {
   return Object.keys(brief).length ? brief : undefined;
 }
 
+function boundedStructuredDecision(value: AgentStructuredDecision | undefined): AgentStructuredDecision | undefined {
+  if (!value) return undefined;
+  return {
+    version: 1,
+    objective: redactLocalPaths(boundedText(value.objective, 4000)),
+    mode: value.mode,
+    deliverable: value.deliverable,
+    operation: value.operation,
+    toolExecutionRequired: value.toolExecutionRequired === true,
+    requiredCapabilities: [...new Set(value.requiredCapabilities)].slice(0, 12),
+    requestedScope: {
+      target: value.requestedScope.target,
+      ...(value.requestedScope.projectId ? { projectId: boundedText(value.requestedScope.projectId, 300) } : {}),
+      ...(value.requestedScope.chatId ? { chatId: boundedText(value.requestedScope.chatId, 300) } : {}),
+      ...(value.requestedScope.canvasId ? { canvasId: boundedText(value.requestedScope.canvasId, 300) } : {}),
+    },
+    constraints: boundedCriteria(value.constraints),
+    acceptanceCriteria: boundedCriteria(value.acceptanceCriteria),
+    budgetProfile: value.budgetProfile,
+    confidence: value.confidence,
+    ambiguities: boundedCriteria(value.ambiguities),
+    reason: redactLocalPaths(boundedText(value.reason, 500)),
+    route: value.route,
+  };
+}
+
 /** Builds a deterministic, path-free context. It describes routing candidates, never authority. */
 export function createAgentExecutionContext(input: AgentExecutionContextInput): AgentExecutionContext {
   const projectId = boundedText(input.creativeProjectId, 300);
@@ -91,6 +119,7 @@ export function createAgentExecutionContext(input: AgentExecutionContextInput): 
     ? input.executionMode === 'agent-dock' ? 'canvas-dock' : 'canvas-node'
     : 'agent';
   const brief = boundedBrief(input.projectBrief);
+  const structuredDecision = boundedStructuredDecision(input.structuredDecision);
   return {
     version: 1,
     ...(input.runId ? { runId: boundedText(input.runId, 120) } : {}),
@@ -110,6 +139,7 @@ export function createAgentExecutionContext(input: AgentExecutionContextInput): 
       deliverable: input.intent.deliverable,
       confidence: input.intent.confidence,
       route: input.route,
+      ...(structuredDecision ? { structured: structuredDecision } : {}),
     },
     inputs: {
       imageReferences: boundedCount(input.imageReferences),

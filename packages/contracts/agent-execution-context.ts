@@ -2,6 +2,7 @@ import type { AgentDeliverable, AgentRequestMode, AgentRequestRoute } from './pl
 import type { CreativeProjectBrief } from './creative';
 import type { GenerationSource } from './context';
 import type { AgentExecutionPlan } from './agent-plan';
+import type { AgentExecutionTarget, AgentStructuredDecision } from './agent-decision';
 
 export type AgentDecisionDepth = 'fast' | 'standard' | 'deep';
 
@@ -12,7 +13,7 @@ export type AgentExecutionContext = {
   objective: string;
   acceptanceCriteria: string[];
   surface: 'agent' | 'canvas-node' | 'canvas-dock';
-  executionTarget: 'conversation' | 'creative-project' | 'canvas' | 'local-workspace' | 'external-service';
+  executionTarget: AgentExecutionTarget;
   project: {
     kind: 'creative';
     projectId: string;
@@ -25,6 +26,7 @@ export type AgentExecutionContext = {
     deliverable: AgentDeliverable;
     confidence: 'high' | 'medium' | 'low';
     route: AgentRequestRoute;
+    structured?: AgentStructuredDecision;
   };
   inputs: {
     imageReferences: number;
