@@ -951,6 +951,20 @@ html[data-theme="dark"] .canvas-workspace{
 .canvas-agent-dock-draft-status{display:flex;align-items:center;justify-content:space-between;gap:6px;flex:none;padding:5px 8px;border:1px solid color-mix(in srgb,var(--warning) 34%,var(--line));border-radius:10px;background:color-mix(in srgb,var(--warning) 8%,var(--panel));color:var(--warning);font-size:9px}
 .canvas-agent-dock-draft-status button{height:20px;padding:0 8px;border:1px solid color-mix(in srgb,var(--warning) 44%,var(--line));border-radius:6px;background:var(--panel);color:var(--text-2);font-size:8px;cursor:pointer}
 .canvas-agent-dock-draft-status button:hover{border-color:var(--warning);color:var(--warning)}
+.canvas-agent-dock-queue-storage-error{flex:none;padding:7px 9px;border:1px solid color-mix(in srgb,var(--danger) 38%,var(--line));border-radius:10px;background:color-mix(in srgb,var(--danger) 8%,var(--panel));color:var(--danger);font-size:9px;line-height:1.5}
+.canvas-agent-dock-queue{display:grid;gap:5px;flex:none;min-width:0;padding:7px 9px;border:1px solid color-mix(in srgb,var(--accent) 32%,var(--line));border-radius:12px;background:color-mix(in srgb,var(--accent) 5%,var(--panel));color:var(--text-2);font-size:9px}
+.canvas-agent-dock-queue>header{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.canvas-agent-dock-queue>header strong{color:var(--accent-text);font-size:10px;white-space:nowrap}
+.canvas-agent-dock-queue>header span{min-width:0;overflow:hidden;text-align:right;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
+.canvas-agent-dock-queue ol{display:grid;gap:3px;max-height:94px;overflow:auto;margin:0;padding:0;list-style:none;scrollbar-width:thin}
+.canvas-agent-dock-queue li{display:flex;align-items:center;gap:8px;min-width:0;padding:3px 0;border-top:1px solid color-mix(in srgb,var(--line) 70%,transparent)}
+.canvas-agent-dock-queue li>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.canvas-agent-dock-queue li button,.canvas-agent-dock-queue-release{flex:none;padding:3px 7px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--text-2);font-size:9px;cursor:pointer}
+.canvas-agent-dock-queue li button:hover:not(:disabled),.canvas-agent-dock-queue-release:hover{border-color:var(--accent);color:var(--accent-text)}
+.canvas-agent-dock-queue li button:disabled{opacity:.45;cursor:not-allowed}
+.canvas-agent-dock-queue-release{justify-self:start;border-color:color-mix(in srgb,var(--warning) 38%,var(--line));color:var(--warning)}
+.canvas-agent-dock-stop{flex:none;height:38px;padding:0 10px;border:1px solid color-mix(in srgb,var(--danger) 42%,var(--line));border-radius:11px;background:color-mix(in srgb,var(--danger) 8%,var(--panel));color:var(--danger);font-size:10px;font-weight:750;cursor:pointer}
+.canvas-agent-dock-stop:hover{background:color-mix(in srgb,var(--danger) 15%,var(--panel))}
 .canvas-agent-dock-composer{position:relative;display:grid;gap:7px;flex:none;padding:8px;border:1px solid var(--line);border-radius:16px;background:color-mix(in srgb,var(--panel-2) 90%,transparent);transition:border-color .16s,box-shadow .16s}
 .canvas-agent-dock-composer:focus-within{border-color:color-mix(in srgb,var(--accent) 62%,var(--line));box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}
 /* 输入框是 @ 引用编辑器（内容可编辑），高度自适应到上限后才在内部滚动。 */

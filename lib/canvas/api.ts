@@ -1228,6 +1228,7 @@ export async function generateCanvasAgent(
     canvasTarget?: CanvasAgentTarget;
     signal?: AbortSignal;
     managedRun?: boolean;
+    onManagedRunDispatch?: () => void;
     onRunStatus?: (status: import('@/packages/contracts/agent').AgentAssistantRunStatus) => void;
     onRunConnectionIssue?: (message: string) => void;
   },
@@ -1258,6 +1259,8 @@ export async function generateCanvasAgent(
       files: [],
     }));
     try {
+      controller.signal.throwIfAborted();
+      if (input.managedRun) input.onManagedRunDispatch?.();
       return await requestAgent(
         {
           source: "canvas",
@@ -1286,6 +1289,7 @@ export async function generateCanvasAgent(
       );
     } catch (error) {
       if (input.signal?.aborted) throw input.signal.reason || error;
+      if (input.managedRun) throw error;
       const pendingTaskId = String((error as { agentPending?: boolean; taskId?: unknown } | null)?.agentPending ? (error as { taskId?: unknown }).taskId || input.runId || "" : "").trim();
       const transportPending = timedOut || /Agent 流式响应不完整|连接中断|fetch failed/i.test(String((error as Error)?.message || error));
       let recoverTaskId = pendingTaskId || (transportPending ? String(input.runId || "").trim() : "");
@@ -1329,6 +1333,7 @@ export async function generateCanvasAgent(
       throw pending;
     }
   } catch (error) {
+    if (input.managedRun) throw error;
     if (timedOut || /Agent 流式响应不完整|连接中断|fetch failed/i.test(String((error as Error)?.message || error))) {
       const pending = new Error("任务仍在后台处理中，请勿重复提交") as Error & { agentPending?: boolean; taskId?: string };
       pending.agentPending = true;

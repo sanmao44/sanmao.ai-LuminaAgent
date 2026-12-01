@@ -19,6 +19,13 @@ const turn = (id, content, extra = {}) => ({
   ...extra,
 });
 
+const canvasQueue = createTsRequire(process.cwd())('./lib/canvas/agent-turn-queue');
+const canvasTurn = (id, content = id, extra = {}) => ({
+  id, content, createdAt: 100, references: [], pastedReferences: [], canvasNodeIds: [],
+  contextBlock: 'canvas snapshot', model: 'chat', imageModelId: 'image', webMode: 'off', autoApply: true, projectBrief: null,
+  ...extra,
+});
+
 test('queued turns preserve order and duplicate submission IDs are idempotent', () => {
   const first = turn('q-1', '先检查项目');
   const second = turn('q-2', '再运行测试');
@@ -52,4 +59,66 @@ test('removing a queue item leaves the remaining durable order intact', () => {
   const queued = [turn('q-1', 'a'), turn('q-2', 'b'), turn('q-3', 'c')];
   assert.deepEqual(removeQueuedAgentTurn(queued, 'q-2').map((item) => item.id), ['q-1', 'q-3']);
   assert.equal(firstQueuedAgentTurn(removeQueuedAgentTurn(queued, 'q-1'))?.id, 'q-2');
+});
+
+
+test('canvas queue keeps FIFO snapshots isolated from later selection changes', async () => {
+  const first = canvasTurn('canvas-1', '先分析这张图', {
+    references: [{ id: 'r1', kind: 'image', name: '参考图', url: 'https://assets.test/ref.png', nodeId: 'node-1' }],
+    canvasNodeIds: ['node-1'],
+    contextBlock: 'enqueue-time canvas context',
+    model: 'model-at-enqueue',
+    projectBrief: { intent: '做活动主视觉', style: '简洁', audience: '年轻人', constraints: '不要人物', deliverable: 'image' },
+  });
+  const archived = await canvasQueue.snapshotCanvasQueuedTurn(first, async (urls) => new Map([[urls[0], '/api/storage/file?name=ref.png']]));
+  const second = canvasTurn('canvas-2', '然后执行测试');
+  assert.equal(archived.references[0].url, '/api/storage/file?name=ref.png');
+  assert.equal(archived.contextBlock, 'enqueue-time canvas context');
+  assert.equal(archived.canvasNodeIds[0], 'node-1');
+  assert.deepEqual([archived, second].map((item) => item.id), ['canvas-1', 'canvas-2']);
+  assert.equal(archived.model, 'model-at-enqueue');
+  assert.deepEqual(archived.projectBrief, first.projectBrief);
+  assert.equal(canvasQueue.readCanvasQueuedTurns([{ ...archived, projectBrief: undefined }])[0].projectBrief, null);
+});
+
+test('canvas queue pauses at clarification, approval and unconfirmed outcomes', () => {
+  const turns = [canvasTurn('canvas-1')];
+  assert.equal(canvasQueue.nextCanvasQueuedTurn(turns, {
+    scopeKey: 'p:c', loadedScopeKey: 'p:c', occupied: false, messages: [{ needsInput: true }],
+  }), undefined);
+  assert.equal(canvasQueue.nextCanvasQueuedTurn(turns, {
+    scopeKey: 'p:c', loadedScopeKey: 'p:c', occupied: false, messages: [{ approval: { action: 'write' } }],
+  }), undefined);
+  assert.equal(canvasQueue.nextCanvasQueuedTurn(turns, {
+    scopeKey: 'p:c', loadedScopeKey: 'p:c', occupied: false,
+    messages: [{ assistantRun: { runId: 'run-1', scopeKey: 'p:c' }, outcomeUnconfirmed: true }],
+  }), undefined);
+  assert.equal(canvasQueue.nextCanvasQueuedTurn(turns, {
+    scopeKey: 'p:c', loadedScopeKey: 'other', occupied: false, messages: [],
+  }), undefined);
+  assert.equal(canvasQueue.nextCanvasQueuedTurn(turns, {
+    scopeKey: 'p:c', loadedScopeKey: 'p:c', occupied: false, messages: [],
+  })?.id, 'canvas-1');
+});
+
+test('canvas queue handoff persists queue removal with the durable pending run', () => {
+  const turns = [canvasTurn('run-1'), canvasTurn('run-2')];
+  const transcript = [{ role: 'user', content: 'first' }, {
+    role: 'assistant', pending: true, assistantRun: { runId: 'run-1', scopeKey: 'p:c' },
+  }];
+  let persisted;
+  const handedOff = canvasQueue.handoffCanvasQueuedTurn(turns, transcript, 'p:c', (remaining, messages) => {
+    persisted = { remaining, messages };
+    return true;
+  });
+  assert.equal(handedOff, true);
+  assert.deepEqual(persisted.remaining.map((item) => item.id), ['run-2']);
+  assert.equal(persisted.messages.at(-1).assistantRun.runId, 'run-1');
+  assert.equal(canvasQueue.handoffCanvasQueuedTurn(turns, [{ role: 'assistant', pending: false }], 'p:c', () => true), false);
+});
+
+test('only ambiguous dispatched runs require manual review', () => {
+  assert.equal(canvasQueue.canvasRunOutcomeUnconfirmed(new Error('network lost'), true), true);
+  assert.equal(canvasQueue.canvasRunOutcomeUnconfirmed(Object.assign(new Error('failed'), { terminalState: 'failed' }), true), false);
+  assert.equal(canvasQueue.canvasRunOutcomeUnconfirmed(new Error('before dispatch'), false), false);
 });
