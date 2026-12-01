@@ -206,6 +206,7 @@ export type AgentRequestOptions = {
 type AgentInterruptedRunError = Error & {
   agentRunStatus?: AgentAssistantRunStatus;
   terminalState?: AgentAssistantRunStatus['state'];
+  resultUnconfirmed?: boolean;
 };
 
 function abortError(signal: AbortSignal) {
@@ -432,7 +433,7 @@ export async function requestAgent(
   } else {
     data = (await response.json().catch(() => ({}))) as AgentResponse;
   }
-  if (payload.managedRun && payload.runId && response.ok) {
+  if (payload.managedRun && payload.runId && (response.ok || response.status >= 500)) {
     const initial = data.runControl as AgentAssistantRunStatus | undefined;
     if (isAssistantRunStatus(initial, payload.runId)) options.onRunStatus?.(initial);
     return waitForAssistantRun(payload.runId, options);
@@ -444,7 +445,7 @@ export async function requestAgent(
     throw pendingError;
   }
   if (!response.ok) {
-    throw new Error(String(data.error || data.message || `Agent 请求失败：${response.status}`));
+    throw Object.assign(new Error(String(data.error || data.message || `Agent 请求失败：${response.status}`)), { status: response.status });
   }
   return data;
 }
@@ -634,11 +635,15 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
       if (!reply.result) throw new Error("助手任务已结束，但未能读取交付结果。");
       return reply.result as AgentResponse;
     }
-    if (reply.run.state === "cancelled") throw new DOMException("已停止这一轮回答。", "AbortError");
+    if (reply.run.state === "cancelled") {
+      throw Object.assign(new DOMException("已停止这一轮回答。", "AbortError"), { terminalState: "cancelled" });
+    }
     if (reply.run.state === "failed" || reply.run.state === "interrupted") {
       const error = new Error(reply.run.error || String(reply.result?.error || "助手任务未完成。")) as AgentInterruptedRunError;
       error.name = reply.run.state === "interrupted" ? "AgentInterruptedError" : "AgentRunFailedError";
       error.terminalState = reply.run.state;
+      error.resultUnconfirmed = reply.result?.pending === true || reply.result?.resultState === "unconfirmed"
+        || reply.result?.errorCode === "provider_result_unconfirmed" || reply.result?.imageResultConfirmed === false;
       if (reply.run.state === "interrupted") error.agentRunStatus = reply.run;
       throw error;
     }

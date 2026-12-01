@@ -211,3 +211,39 @@ test('managed run polling exposes a transient connection warning and clears it a
   assert.equal(statuses.at(-1).state, 'failed');
   assert.equal('connectionIssue' in statuses.at(-1), false);
 });
+
+
+test('managed run HTTP failure polls its original run without resubmitting work', async () => {
+  let submissions = 0;
+  let statusReads = 0;
+  const runId = 'dispatch-response-lost';
+  const result = await withFetch(async (input, options) => {
+    const url = String(input);
+    if (url === '/api/agent') {
+      submissions += 1;
+      assert.equal(options.method, 'POST');
+      return new Response(JSON.stringify({ error: 'proxy response was lost' }), {
+        status: 502, headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url === '/api/agent/runs/' + runId + '/execution') {
+      statusReads += 1;
+      return new Response(JSON.stringify({
+        run: { runId, state: 'succeeded', completedToolCalls: 2, updatedAt: new Date().toISOString() },
+        result: { ok: true, message: '原任务已完成。' },
+      }), { headers: { 'content-type': 'application/json' } });
+    }
+    throw new Error('unexpected request: ' + url);
+  }, () => client.requestAgent({
+    managedRun: true,
+    runId,
+    source: 'canvas',
+    messages: [{ role: 'user', content: '执行一次，不重复计费' }],
+    model: 'auto',
+    deliverable: 'TEXT',
+  }));
+
+  assert.equal(submissions, 1);
+  assert.equal(statusReads, 1);
+  assert.equal(result.message, '原任务已完成。');
+});
