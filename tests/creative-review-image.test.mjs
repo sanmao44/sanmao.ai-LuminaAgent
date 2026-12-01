@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -229,7 +229,7 @@ test('does not correct a ratio when another review dimension also fails', async 
     const sourceBytes = await sharp({ create: { width: 1000, height: 1000, channels: 3, background: '#fff' } }).png().toBuffer();
     const artifactRef = await save(root, sourceBytes);
     const report = await review.reviewImageArtifact({
-      artifactRef, expectedAspectRatio: '16:9', storagePath: root, autoCorrectAspectRatio: true,
+      artifactRef, expectedAspectRatio: '16:9', storagePath: root, autoCorrectAspectRatio: true, brief: '咖啡产品图',
       visualReviewer: async () => ({
         dimension: 'brief_alignment', status: 'fail', criterion: '必须满足画面 brief',
         observed: '不满足', expected: '满足', reason: '测试中的独立视觉失败。', source: 'vision',
