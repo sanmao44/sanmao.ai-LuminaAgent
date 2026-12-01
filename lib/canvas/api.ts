@@ -15,6 +15,7 @@ import {
   type AgentResponse,
   type AgentStreamEvent,
 } from "../agent-client";
+import type { AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
 import { videoTaskOutputUrl } from "../video-task-output";
 import { getCangyuanVideoModelProfile } from "../cangyuan-video-capabilities";
 
@@ -1207,7 +1208,7 @@ export async function waitForCanvasAgentGeneration(taskId: string, maxWaitMs = 3
 }
 
 export async function generateCanvasAgent(
-  input: {
+  input: AgentReasoningOptions & {
     messages: Array<{ role: "user" | "assistant"; content: string; references?: Array<Pick<CreativeReference, "id" | "kind" | "name" | "url" | "text" | "mimeType" | "nodeId">> }>;
     memory?: string;
     model?: string;
@@ -1268,6 +1269,7 @@ export async function generateCanvasAgent(
           messages,
           ...(input.memory ? { memory: input.memory } : {}),
           model: input.model || "auto",
+          ...(input.reasoningEffort && input.reasoningEffort !== "auto" ? { reasoningEffort: input.reasoningEffort } : {}),
           ...(input.imageModelId ? { imageModelId: input.imageModelId } : {}),
           ...(input.task ? { task: input.task } : {}),
           ...(input.durationSeconds !== undefined ? { durationSeconds: input.durationSeconds } : {}),

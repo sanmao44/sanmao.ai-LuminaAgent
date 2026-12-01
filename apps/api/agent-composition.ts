@@ -3,6 +3,7 @@ import {
   intentClassificationCompletion,
   externalRouteClassificationCompletion,
   chatCompletionStream,
+  supportsChatReasoningEffort,
   describeProviderFailure,
   editImage,
   generateImage,
@@ -151,6 +152,7 @@ export type AgentApplicationInfrastructure = {
     intentClassificationCompletion?: typeof intentClassificationCompletion;
     externalRouteClassificationCompletion?: typeof externalRouteClassificationCompletion;
     chatCompletionStream: typeof chatCompletionStream;
+    supportsChatReasoningEffort: typeof supportsChatReasoningEffort;
     describeProviderFailure: typeof describeProviderFailure;
     editImage: typeof editImage;
     generateImage: typeof generateImage;
@@ -296,7 +298,7 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
     }),
     // Image delivery only checks the saved file. Visual assessment is opt-in through the evaluation path.
     creativeReview: { reviewImageArtifact },
-    provider: { chatCompletion, intentClassificationCompletion, externalRouteClassificationCompletion, chatCompletionStream, describeProviderFailure, editImage, generateImage, generateImageWithReferences, imageDownloadAuth },
+    provider: { chatCompletion, intentClassificationCompletion, externalRouteClassificationCompletion, chatCompletionStream, supportsChatReasoningEffort, describeProviderFailure, editImage, generateImage, generateImageWithReferences, imageDownloadAuth },
     artifacts: { collectArchiveEntries, generateArchiveArtifact, generateDocumentArtifact, generatePresentationArtifact, generateSpreadsheetArtifact, isValidArtifactId, artifactDownloadUrl, getStorageRoots },
     transcription: {
       readArtifact: artifactStore.read,

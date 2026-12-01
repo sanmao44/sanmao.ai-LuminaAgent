@@ -81,6 +81,15 @@ test('canvas queue keeps FIFO snapshots isolated from later selection changes', 
   assert.equal(canvasQueue.readCanvasQueuedTurns([{ ...archived, projectBrief: undefined }])[0].projectBrief, null);
 });
 
+
+test('Canvas queue restores the saved reasoning setting from a JSON round trip', async () => {
+  const queued = await canvasQueue.snapshotCanvasQueuedTurn(canvasTurn('q-reasoning', '准备创意方案', { reasoningEffort: 'max' }));
+  const [restored, legacy] = canvasQueue.readCanvasQueuedTurns(JSON.parse(JSON.stringify([queued, canvasTurn('q-legacy')])));
+  assert.equal(restored.reasoningEffort, 'max');
+  assert.equal(legacy.reasoningEffort, undefined);
+  assert.deepEqual(canvasQueue.readCanvasQueuedTurns([{ ...queued, reasoningEffort: 'unsupported' }]), []);
+});
+
 test('canvas queue pauses at clarification, approval and unconfirmed outcomes', () => {
   const turns = [canvasTurn('canvas-1')];
   assert.equal(canvasQueue.nextCanvasQueuedTurn(turns, {

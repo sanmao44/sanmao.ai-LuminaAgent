@@ -76,6 +76,7 @@ function harness(options = {}) {
           provider: {
             chatCompletion: providerApi.chatCompletion,
             chatCompletionStream: providerApi.chatCompletionStream,
+            supportsChatReasoningEffort: options.supportsChatReasoningEffort || (() => false),
             describeProviderFailure: providerApi.describeProviderFailure,
             editImage: providerApi.editImage,
             generateImage: providerApi.generateImage,
@@ -758,6 +759,62 @@ const externalRouteReply = (route) => (payload, _callCount, rawModel) => {
   if (String(payload.messages?.[0]?.content || '').includes('只做能力路由')) return { content: '[]' };
   return { content: '已处理。' };
 };
+
+
+test('explicit reasoning effort reaches the task model but not the external route classifier', async () => {
+  const agent = harness({
+    supportsChatReasoningEffort: () => true,
+    intentClassifierRuntime: externalRouteClassifierRuntime,
+    mcpServers: [{ id: 'windows-test', name: 'Windows', enabled: true }],
+    reply: externalRouteReply('none'),
+  });
+  const data = await agent.post([{ role: 'user', content: '帮我处理一下这个任务' }], {
+    model: 'test-chat', webMode: 'auto', reasoningEffort: 'high',
+  });
+  assert.equal(data.message, '已处理。');
+  assert.equal(agent.externalRouteClassifierCalls.length, 1);
+  assert.equal(agent.externalRouteClassifierCalls[0].payload.reasoningEffort, undefined);
+  assert.equal(agent.modelCalls.find((call) => call.model === 'test-chat').payload.reasoningEffort, 'high');
+  assert.equal(agent.discoveryCalls.length, 0);
+});
+
+test('streamed task gets the explicit reasoning effort and auto omits it', async () => {
+  const agent = harness({
+    supportsChatReasoningEffort: () => true,
+    streamReply: () => new Response('data: {"choices":[{"delta":{"content":"配色建议"}}]}\n\ndata: [DONE]\n\n', {
+      headers: { 'Content-Type': 'text/event-stream' },
+    }),
+  });
+  for (const [reasoningEffort, expected] of [['low', 'low'], ['auto', undefined]]) {
+    const output = await agent.postRaw(new Request('http://localhost/api/agent', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'test-chat', stream: true, webMode: 'off', reasoningEffort, messages: [{ role: 'user', content: '解释互补色的概念。' }] }),
+    }));
+    assert.equal(output.kind, 'stream');
+    assert.match(await new Response(output.body).text(), /配色建议/);
+    assert.equal(agent.modelCalls.at(-1).stream, true);
+    assert.equal(agent.modelCalls.at(-1).payload.reasoningEffort, expected);
+  }
+});
+
+test('an invalid effort, auto model, or unsupported explicit model is refused before inference', async () => {
+  const agent = harness({ intentClassifierRuntime: externalRouteClassifierRuntime });
+  for (const [model, reasoningEffort, error] of [
+    ['test-chat', 'maximum', /推理强度必须/],
+    ['auto', 'high', /先选择支持推理强度/],
+    ['test-chat', 'max', /所选对话模型不支持/],
+  ]) {
+    const output = await agent.postRaw(new Request('http://localhost/api/agent', {
+      method: 'POST',
+      body: JSON.stringify({ model, reasoningEffort, messages: [{ role: 'user', content: '直接生成一张图' }] }),
+    }));
+    assert.equal(output.kind, 'json');
+    assert.equal(output.status, 400);
+    assert.match(output.body.error, error);
+  }
+  assert.equal(agent.modelCalls.length, 0);
+  assert.equal(agent.images.length, 0);
+});
 
 test('configured decision model can keep an ordinary executable request away from MCP', async () => {
   const agent = harness({
