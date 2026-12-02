@@ -103,7 +103,10 @@ import type { AgentProjectTypecheckPort } from '@/packages/contracts/agent';
 import { createProjectTypecheckPort } from '@/lib/agent/project-typecheck';
 import type { AgentProjectCommandPort } from '@/packages/contracts/project-command';
 import { createProjectCommandPort } from '@/lib/agent/project-command';
-import { reviewImageArtifact, verifySavedAgentImage } from '@/lib/creative-review/image';
+import { createAgentImageReviewer, verifySavedAgentImage } from '@/lib/creative-review/image';
+import { reviewCreativeVisualsLocally } from '@/lib/creative-review/local-vision';
+import { reviewImageConsistencyLocally } from '@/lib/creative-review/local-image-consistency';
+import type { CreativeImageReviewer } from '@/packages/contracts/creative-review-image';
 import type { AgentSavedImageDelivery } from '@/packages/contracts/agent-image-delivery';
 import { deliverSavedAgentImage } from '@/packages/tool-runtime/image-delivery-capability';
 import { beginRuntimeRequest } from '@/lib/runtime-operation';
@@ -150,7 +153,7 @@ export type AgentApplicationInfrastructure = {
   projectTypecheck: AgentProjectTypecheckPort;
   projectCommand: AgentProjectCommandPort;
   assetDiscovery: AgentAssetDiscoveryPort;
-  creativeReview: { reviewImageArtifact: typeof reviewImageArtifact };
+  creativeReview: { reviewImageArtifact: CreativeImageReviewer };
   provider: {
     chatCompletion: typeof chatCompletion;
     intentClassificationCompletion?: typeof intentClassificationCompletion;
@@ -312,8 +315,9 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
         return durationSeconds === null ? null : { durationSeconds };
       },
     }),
-    // Image delivery only checks the saved file. Visual assessment is opt-in through the evaluation path.
-    creativeReview: { reviewImageArtifact },
+    creativeReview: { reviewImageArtifact: createAgentImageReviewer({
+      visualReviewer: reviewCreativeVisualsLocally, consistencyReviewer: reviewImageConsistencyLocally,
+    }) },
     provider: { chatCompletion, intentClassificationCompletion, externalRouteClassificationCompletion, chatCompletionStream, supportsChatReasoningEffort, describeProviderFailure, editImage, generateImage, generateImageWithReferences, imageDownloadAuth },
     artifacts: { collectArchiveEntries, generateArchiveArtifact, generateDocumentArtifact, generatePresentationArtifact, generateSpreadsheetArtifact, isValidArtifactId, artifactDownloadUrl, getStorageRoots },
     transcription: {

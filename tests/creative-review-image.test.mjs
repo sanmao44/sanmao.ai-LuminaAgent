@@ -168,6 +168,78 @@ test('ordinary Agent image delivery keeps technical checks without running visua
   });
 });
 
+
+test('local consistency scoring separates identical layout from a shifted tile', () => {
+  const { scoreImageConsistency } = createTsRequire(process.cwd())('./packages/tool-runtime/image-consistency-capability');
+  const tokenCount = (16 * 16 + 1) * 384;
+  const reference = { model: 'fixture', grid: 16, width: 384, tokens: new Float32Array(tokenCount).fill(1) };
+  const shiftedTokens = new Float32Array(reference.tokens);
+  shiftedTokens.fill(1, 0, 384);
+  shiftedTokens.fill(-1, 11 * 384, 12 * 384);
+  const identical = scoreImageConsistency(reference, reference);
+  const shifted = scoreImageConsistency(reference, { ...reference, tokens: shiftedTokens });
+  assert.equal(identical.find((item) => item.dimension === 'reference_subject_similarity')?.observed, 1);
+  assert.equal(identical.find((item) => item.dimension === 'reference_layout_similarity')?.observed, 1);
+  assert.equal(shifted.find((item) => item.dimension === 'reference_subject_similarity')?.observed, 1);
+  assert.ok(Number(shifted.find((item) => item.dimension === 'reference_layout_similarity')?.observed) < 1);
+  assert.ok(shifted.find((item) => item.dimension === 'reference_layout_similarity')?.location?.includes('最低相似区域'));
+  assert.ok(shifted.every((item) => item.status === 'unknown'), 'uncalibrated signals must not become an acceptance decision');
+});
+
+test('single local edit review compares the saved artifact with the exact edit source', async () => {
+  await withImageRoot(async (root) => {
+    const artifactBytes = await sharp({ create: { width: 64, height: 48, channels: 3, background: '#1d4ed8' } }).png().toBuffer();
+    const referenceBytes = await sharp({ create: { width: 64, height: 48, channels: 3, background: '#dc2626' } }).png().toBuffer();
+    const artifactRef = await save(root, artifactBytes);
+    const referenceRef = await save(root, referenceBytes);
+    const visualFrames = [];
+    const consistencyCalls = [];
+    const reviewer = review.createAgentImageReviewer({
+      visualReviewer: async (input) => {
+        visualFrames.push(...input.frames);
+        return { dimension: 'brief_visual_compliance', source: 'vision', status: 'unknown', criterion: 'fixture', observed: 'fixture', reason: 'fixture' };
+      },
+      consistencyReviewer: async (input) => {
+        consistencyCalls.push(input);
+        return [{ dimension: 'reference_subject_similarity', source: 'embedding', status: 'unknown', criterion: 'fixture', observed: 0.91, expected: 0.8, reason: 'fixture' }];
+      },
+    });
+    const report = await reviewer({
+      artifactRef, storagePath: root, expectedAspectRatio: '4:3', brief: '保持商品主体和构图。',
+      localReview: { edit: true, editReference: referenceRef },
+    });
+    assert.equal(consistencyCalls.length, 1);
+    assert.deepEqual(Buffer.from(consistencyCalls[0].reference), referenceBytes);
+    assert.deepEqual(Buffer.from(consistencyCalls[0].artifact), artifactBytes);
+    assert.deepEqual(visualFrames.map((frame) => frame.location), ['第 1 帧：待验收产物', '第 2 帧：原始编辑底图，仅用于对比']);
+    assert.equal(report.capability.evidence.find((item) => item.dimension === 'review_reference_sha256')?.status, 'pass');
+    assert.equal(report.capability.evidence.find((item) => item.dimension === 'reference_subject_similarity')?.observed, 0.91);
+  });
+});
+
+test('edit review reports missing source evidence without inventing a comparison', async () => {
+  await withImageRoot(async (root) => {
+    const bytes = await sharp({ create: { width: 64, height: 48, channels: 3, background: '#fff' } }).png().toBuffer();
+    const artifactRef = await save(root, bytes);
+    let visualCalls = 0;
+    let consistencyCalls = 0;
+    const reviewer = review.createAgentImageReviewer({
+      visualReviewer: async () => { visualCalls += 1; return { dimension: 'brief_visual_compliance', source: 'vision', status: 'pass', criterion: 'fixture', observed: 'fixture', reason: 'fixture' }; },
+      consistencyReviewer: async () => { consistencyCalls += 1; return []; },
+    });
+    const report = await reviewer({
+      artifactRef, storagePath: root, brief: '编辑这张图',
+      localReview: { edit: true, editReference: 'https://example.invalid/reference.png' },
+    });
+    assert.equal(visualCalls, 0);
+    assert.equal(consistencyCalls, 0);
+    const semantic = report.capability.evidence.find((item) => item.dimension === 'brief_visual_compliance');
+    assert.equal(semantic?.status, 'unknown');
+    assert.match(String(semantic?.reason), /唯一编辑底图/);
+    assert.equal(report.capability.evidence.some((item) => item.dimension === 'reference_subject_similarity' && item.status === 'unknown'), true);
+  });
+});
+
 test('image review sends one resized JPEG and the original brief to an injected reviewer', async () => {
   await withImageRoot(async (root) => {
     const original = await sharp({ create: { width: 1200, height: 800, channels: 3, background: '#fff' } }).png().toBuffer();

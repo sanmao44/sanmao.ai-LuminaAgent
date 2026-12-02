@@ -3336,6 +3336,7 @@ const auditMcpCall = (
         generateImageWithReferences,
         persistGenerationResult,
         reviewImageArtifact: creativeReview?.reviewImageArtifact,
+        localReviewEnabled: canvasImageDeliveryRequest,
         onSavedImageDelivery: saveImageDeliveryCheckpoint
           ? (callId: string, receipt: AgentSavedImageDelivery) => { savedImageDelivery = { callId, receipt }; }
           : undefined,

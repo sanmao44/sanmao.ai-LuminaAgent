@@ -15,6 +15,8 @@ const DIMENSION_LABELS: Record<string, string> = {
   local_artifact_read: '本地文件读取',
   pixel_dimensions: '图片尺寸',
   requested_aspect_ratio: '目标画面比例',
+  reference_subject_similarity: '主体相似线索（整图）',
+  reference_layout_similarity: '同位置构图相似度',
   requested_duration: '目标时长',
   video_decode: '视频完整解码',
   video_decoder: '本地视频解码器',
@@ -24,11 +26,16 @@ const DIMENSION_LABELS: Record<string, string> = {
   visual_quality: '视觉质量',
 };
 
+function isMeasuredReferenceSignal(evidence: CreativeReviewEvidence) {
+  return evidence.source === 'embedding' && typeof evidence.observed === 'number'
+    && (evidence.dimension === 'reference_subject_similarity' || evidence.dimension === 'reference_layout_similarity');
+}
 function statusLabel(evidence: CreativeReviewEvidence) {
-  return evidence.status === 'fail' ? '发现问题' : '需要关注';
+  return isMeasuredReferenceSignal(evidence) && evidence.status === 'unknown' ? '参考分，未标定'
+    : evidence.status === 'fail' ? '发现问题' : '需要关注';
 }
 function sourceLabel(evidence: CreativeReviewEvidence) {
-  if (evidence.status === 'unknown') return null;
+  if (evidence.status === 'unknown' && !isMeasuredReferenceSignal(evidence)) return null;
   if (evidence.source === 'rule') return '规则检查';
   return evidence.source === 'embedding' ? '图像向量' : '视觉模型';
 }
@@ -51,6 +58,7 @@ function ReviewEvidence({ evidence }: { evidence: CreativeReviewEvidence }) {
       {observed !== null && <div><dt>实测</dt><dd>{observed}</dd></div>}
       {expected !== null && <div><dt>标准</dt><dd>{expected}</dd></div>}
     </dl>}
+    {isMeasuredReferenceSignal(evidence) && evidence.location && <small>{evidence.location}</small>}
     {source && <small className="creative-review-source">依据：{source}</small>}
   </li>;
 }
@@ -64,12 +72,15 @@ export default function CreativeReviewPanel({ reports }: Props) {
     findings: [report.capability, report.safety].flatMap((section) => section.evidence.filter((evidence) => evidence.status === 'fail')),
   })).filter((entry) => entry.findings.length > 0);
   const issues = actionableReports.reduce((count, entry) => count + entry.findings.length, 0);
-  if (!actionableReports.length) return null;
+  const referenceReports = reports.map((report, index) => ({
+    index, ref: report.artifactRef, signals: report.capability.evidence.filter(isMeasuredReferenceSignal),
+  })).filter((report) => report.signals.length > 0);
+  if (!actionableReports.length && !referenceReports.length) return null;
 
   const findingLabels = [...new Set(actionableReports.flatMap((entry) => entry.findings)
     .map((evidence) => DIMENSION_LABELS[evidence.dimension] || evidence.dimension.replaceAll('_', ' ')))];
 
-  return <details className="creative-review-panel">
+  return <>{actionableReports.length > 0 && <details className="creative-review-panel">
     <summary>
       查看问题
       <span className="creative-review-status fail">发现 {issues} 项问题</span>
@@ -89,5 +100,16 @@ export default function CreativeReviewPanel({ reports }: Props) {
         </article>;
       })}
     </div>
-  </details>;
+  </details>}
+    {referenceReports.length > 0 && <details className="creative-review-panel">
+      <summary>查看参考图一致性</summary>
+      <div className="creative-review-panel-content">
+        <p className="creative-review-note">分数用于定位偏移，尚未标定为验收阈值，不用于判断人物身份或内容安全。</p>
+        {referenceReports.map(({ ref, index, signals }) => <article className="creative-review-report" key={ref + '-' + index}>
+          {reports.length > 1 && <h4>第 {index + 1} 张图片</h4>}
+          <ul>{signals.map((evidence) => <ReviewEvidence key={evidence.dimension} evidence={evidence} />)}</ul>
+        </article>)}
+      </div>
+    </details>}
+  </>;
 }

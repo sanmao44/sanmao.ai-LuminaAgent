@@ -869,3 +869,49 @@ test('image capability returns a reviewed aspect-ratio correction without genera
   assert.equal(generated[0].creativeReview.artifactRef, correctedRef);
   assert.deepEqual(logPatch.imageUrls, [correctedRef], 'durable task recovery points to the corrected verified deliverable');
 });
+
+
+test('Canvas self-review failure preserves the image and evidence without submitting another generation', async () => {
+  const { executeImageCapability } = load('./packages/tool-runtime/image-capability');
+  const ref = '/api/storage/file?name=self-review-failed.png';
+  const evidence = { dimension: 'brief_visual_compliance', source: 'vision', status: 'fail',
+    criterion: '全部 brief 要求必须逐项满足', expected: '画面不要出现人物', observed: '画面右侧出现人物', reason: '人物约束不满足。' };
+  const review = { version: 'p1', mediaKind: 'image', artifactRef: ref, checkedAt: '2026-12-02T00:00:00.000Z',
+    capability: { status: 'fail', evidence: [evidence] },
+    safety: { status: 'unknown', evidence: [{ ...evidence, dimension: 'content_safety', status: 'unknown', reason: '未标定' }] } };
+  const state = { generated: [], batchItems: [], generations: [] };
+  let calls = 0;
+  let receipts = 0;
+  let patch;
+  let reviewInput;
+  const result = await executeImageCapability({ state, call: { id: 'review-fail', function: { name: 'image_generate' } },
+    args: { prompt: '无人物海报', aspectRatio: '16:9' }, results: [], ports: {
+      requestController: new AbortController(), imageToolsAllowed: true, localReviewEnabled: true, skipCaption: true,
+      isBareImageExecution: () => false, extractBatchPrompts: () => [], fallbackImagePrompt: '无人物海报', latestRefs: [],
+      trackedChatCompletion: async () => { throw new Error('no caption model call expected'); },
+      agentRuntime: { provider: {}, model: { rawId: 'chat' } }, requestedAgentImageModelId: 'auto',
+      getRuntimeImageGenerationModel: async () => ({ provider: { name: 'fixture' }, model: { id: 'image', rawId: 'image', displayName: 'Fixture' } }),
+      getRuntimeImageModelForCapability: async () => null, appendGenerationLog: async () => {}, sourceForLog: 'canvas', taskContext: {},
+      startGenerationLog: async () => 'review-fail-log', referenceRecords: [], getRuntimeImageModelCandidates: () => [],
+      editImage: async () => { throw new Error('no edit requested'); }, generateImageWithReferences: async () => { throw new Error('no reference requested'); },
+      generateImage: async () => { calls += 1; return [{ url: 'data:image/png;base64,ZmFrZQ==' }]; },
+      persistGenerationResult: async () => ({ images: [{ url: ref }] }),
+      reviewImageArtifact: async (input) => { reviewInput = input; return review; }, imageDownloadAuth: () => undefined,
+      finishGenerationLog: async (_id, value) => { patch = value; }, onSavedImageDelivery: () => { receipts += 1; },
+      latestInstruction: '生成无人物海报', executionPublicState: { settings: {} },
+    } });
+  const payload = JSON.parse(result.results[0].content);
+  assert.equal(payload.ok, true, 'execution completion means a saved artifact, not acceptance');
+  assert.equal(calls, 1);
+  assert.equal(receipts, 0, 'failed review must not create a safe replay receipt');
+  assert.deepEqual(reviewInput.localReview, { edit: false });
+  assert.equal(state.generated[0].url, ref);
+  assert.deepEqual(state.generated[0].creativeReview, review);
+  assert.deepEqual(patch.creativeReview, [review]);
+  assert.deepEqual(payload.creativeReviewFindings[0].findings, [evidence]);
+  assert.match(await state.preparedCaption, /自检发现问题.*不能标为验收通过.*本轮未重新生成/u);
+  const html = renderToStaticMarkup(createElement(CreativeReviewPanel, { reports: [state.generated[0].creativeReview] }));
+  assert.match(html, /画面右侧出现人物/u);
+  assert.match(html, /画面不要出现人物/u);
+  assert.match(html, /发现 1 项问题/u);
+});

@@ -27,6 +27,11 @@ const imageDir = join(fixture, 'images');
 const logPath = join(dataDir, 'generation-logs.jsonl');
 const appLog = createWriteStream(join(fixture, 'next-start.log'));
 const png = await sharp({ create: { width: 320, height: 320, channels: 3, background: '#976449' } }).png().toBuffer();
+const localReviewQa = Boolean(process.env.SANMAO_CREATIVE_REVIEW_EMBEDDING_MODEL_DIR && process.env.SANMAO_CREATIVE_REVIEW_MODEL_DIR);
+const square = async (color) => sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320"><rect width="320" height="320" fill="white"/><rect x="80" y="80" width="160" height="160" fill="' + color + '"/></svg>')).png().toBuffer();
+const editSource = localReviewQa ? await square('red') : null;
+const editOutput = localReviewQa ? await square('blue') : null;
+const editBrief = '把红色方块改成蓝色方块。';
 const promptOnly = '我只要用于生图的咖啡馆海报提示词，不要生图。';
 const brief = '请现在生成一张 16:9 的咖啡馆活动海报，只交付图片。';
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -48,15 +53,21 @@ const provider = createServer(async (request, response) => {
     if (request.url === '/images/generations') {
       assert.equal(body.n, 1);
       held.push(() => send(response, { data: [{ b64_json: png.toString('base64') }] }));
+    } else if (request.url === '/images/edits') {
+      assert.ok(localReviewQa, 'edit endpoint is only used for the explicit local-review QA');
+      assert.ok(JSON.stringify(body).includes(editSource.toString('base64')), 'provider must receive the reference pixels');
+      send(response, { data: [{ b64_json: editOutput.toString('base64') }] });
     } else {
       assert.equal(request.url, '/responses');
       const incoming = JSON.stringify(body.input);
       let output;
-      if (body.tools?.some((tool) => tool.name === 'image_generate')) {
+      if (body.tools?.some((tool) => tool.name === 'image_edit') && incoming.includes(editBrief)) {
+        output = [{ type: 'function_call', id: 'fc_edit_loopback', call_id: 'call_edit_loopback', name: 'image_edit', arguments: JSON.stringify({ prompt: editBrief, aspectRatio: '1:1', count: 1 }) }];
+      } else if (body.tools?.some((tool) => tool.name === 'image_generate')) {
         output = [{ type: 'function_call', id: 'fc_generate_loopback', call_id: 'call_generate_loopback', name: 'image_generate', arguments: JSON.stringify({ prompt: 'coffee shop event poster', aspectRatio: '16:9', count: 1 }) }];
       } else if (incoming.includes('只判断当前用户的请求模式')) {
         const textOnly = incoming.includes('不要生图');
-        output = [textElement(JSON.stringify({ mode: 'execute', deliverable: textOnly ? 'TEXT' : 'IMAGE', operation: textOnly ? 'answer' : 'generate', toolExecutionRequired: !textOnly, requiredCapabilities: textOnly ? [] : ['image-generation'], requestedScope: { target: 'canvas' }, constraints: [], acceptanceCriteria: textOnly ? [] : ['16:9'], budgetProfile: 'balanced', ambiguities: [], confidence: 'high', reason: 'fixture' }))];
+        output = [textElement(JSON.stringify({ mode: 'execute', deliverable: textOnly ? 'TEXT' : 'IMAGE', operation: textOnly ? 'answer' : incoming.includes(editBrief) ? 'edit' : 'generate', toolExecutionRequired: !textOnly, requiredCapabilities: textOnly ? [] : ['image-generation'], requestedScope: { target: 'canvas' }, constraints: [], acceptanceCriteria: textOnly ? [] : ['16:9'], budgetProfile: 'balanced', ambiguities: [], confidence: 'high', reason: 'fixture' }))];
       } else {
         output = [textElement('咖啡馆活动，暖色窗光，简洁的海报布局。')];
       }
@@ -131,7 +142,7 @@ let { child, done } = startApp();
 try {
   assert.equal((await ready()).providers.length, 0, 'must not load user providers');
   const chat = await http('/api/providers', { platform: 'deepseek', name: 'Loopback Chat', baseUrl: providerUrl, responsesPath: providerUrl + '/responses', apiKey: 'local-fixture' });
-  const media = await http('/api/providers', { platform: 'custom', name: 'Loopback Image', baseUrl: providerUrl, imageGenerationPath: providerUrl + '/images/generations', apiKey: 'local-fixture' });
+  const media = await http('/api/providers', { platform: 'custom', name: 'Loopback Image', baseUrl: providerUrl, imageGenerationPath: providerUrl + '/images/generations', imageEditPath: providerUrl + '/images/edits', apiKey: 'local-fixture' });
   assert.equal(chat.state.providers.find(({ id }) => id === chat.id)?.responsesPath, providerUrl + '/responses');
   assert.equal(media.state.providers.find(({ id }) => id === media.id)?.imageGenerationPath, providerUrl + '/images/generations');
   const { model } = await http(`/api/providers/${chat.id}/models`, { rawId: 'deepseek-flash', kind: 'chat', displayName: 'Fixture Chat' });
@@ -147,6 +158,41 @@ try {
   assert.equal(noImage.images?.length || 0, 0);
   assert.match(noImage.message || '', /暖色窗光/u);
   console.log('PROMPT_ONLY_HTTP=200 image_provider_calls=0 images=0 text_delivered=true');
+
+  if (localReviewQa) {
+    const editId = 'image-local-review-three-layers';
+    const references = [{ kind: 'image', url: 'data:image/png;base64,' + editSource.toString('base64'), mimeType: 'image/png' }];
+    const beforeEdit = received.length;
+    await http('/api/agent', { ...base, runId: editId, intentText: editBrief, managedRun: true,
+      canvasTarget: { nodeIds: ['fixture-square'], kind: 'image', operation: 'edit' }, references,
+      messages: [{ role: 'user', content: editBrief, references }] }, 202);
+    const delivered = await poll(() => http(runPath(editId)), (value) => ['succeeded', 'failed'].includes(value.run.state), 'local review did not settle', 90_000);
+    assert.equal(delivered.run.state, 'succeeded');
+    assert.equal(delivered.result.images.length, 1);
+    const output = delivered.result.images[0];
+    const report = output.creativeReview;
+    assert.ok(report, 'Canvas result must retain the complete review');
+    const evidence = (name) => report.capability.evidence.find((item) => item.dimension === name);
+    const fileBytes = await readFile(localFile(output.url));
+    assert.equal(digest(fileBytes), digest(editOutput));
+    assert.equal(evidence('artifact_sha256').observed, digest(fileBytes));
+    assert.equal(evidence('review_reference_sha256').observed, digest(editSource));
+    for (const name of ['reference_subject_similarity', 'reference_layout_similarity']) {
+      assert.equal(typeof evidence(name)?.observed, 'number', 'real local embeddings must be measured');
+      assert.equal(evidence(name).status, 'unknown', 'uncalibrated embeddings cannot pass or fail acceptance');
+    }
+    assert.equal(evidence('reference_face_consistency').status, 'unknown');
+    assert.equal(report.safety.status, 'unknown');
+    const visual = evidence('brief_visual_compliance');
+    assert.ok(visual.criterion && visual.observed && visual.reason);
+    assert.match(visual.location, /第 1 帧.*第 2 帧/u);
+    assert.doesNotMatch(visual.reason, /没有找到固定版本|加载、画面读取或视觉推理失败/u);
+    const editLog = mediaRecord(await readFile(logPath), editId);
+    assert.deepEqual(editLog.creativeReview[0], report, 'durable report must describe the delivered bytes');
+    assert.equal(received.slice(beforeEdit).filter((url) => url === '/images/edits').length, 1);
+    assert.equal(received.slice(beforeEdit).filter((url) => url === '/images/generations').length, 0);
+    console.log('LOCAL_IMAGE_REVIEW=' + JSON.stringify({ image_edit_calls: 1, image_generate_calls: 0, artifact_sha256: digest(fileBytes), reference_sha256: digest(editSource), safety: report.safety.status, evidence: report.capability.evidence }));
+  }
 
   async function startHeldImage(runId, shouldComplete) {
     const before = imageCount();
@@ -241,6 +287,7 @@ try {
   console.log('REPLACED_ARTIFACT status=failed error_code=saved_image_unverifiable images=0 file_unchanged=true');
   console.log('RESTART_DELTAS provider_calls=0 generation_log_writes=0 QA_RESULT=PASS');
 } finally {
+  console.log('OWNED_NEXT_EXIT_BEFORE_CLEANUP=' + JSON.stringify({ exitCode: child.exitCode, signalCode: child.signalCode }));
   if (child.exitCode === null && child.signalCode === null) child.kill();
   await Promise.race([done, wait(3_000, null, { ref: false })]);
   provider.closeAllConnections();

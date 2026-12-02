@@ -107,3 +107,17 @@ test('does not leak inconclusive or unevaluated checks alongside a failure', () 
   assert.doesNotMatch(html, /本次未启用视觉评审器|视觉评审超时|视觉评审器返回了无法识别的判定|视觉质量<\/strong>|内容安全<\/strong>/);
   assert.doesNotMatch(html, /依据：(图像向量|视觉模型)/);
 });
+
+
+test('measured uncalibrated embeddings are displayed as reference signals, never as acceptance or safety', () => {
+  const html = renderToStaticMarkup(createElement(CreativeReviewPanel, { reports: [report({ mediaKind: 'image',
+    capability: { status: 'unknown', evidence: [evidence({ dimension: 'reference_layout_similarity', status: 'unknown', source: 'embedding',
+      observed: 0.7134, expected: 0.8, criterion: '候选参考线，未标定', reason: '不能单独区分预期改动和构图偏移，不触发重绘。',
+      location: '最低相似区域：第 2 行、第 3 列' })] } })] }));
+  assert.match(html, /查看参考图一致性/u);
+  assert.match(html, /参考分，未标定/u);
+  assert.match(html, /0.7134/u);
+  assert.match(html, /0.8/u);
+  assert.match(html, /第 2 行、第 3 列/u);
+  assert.doesNotMatch(html, /发现问题|发现 \d+ 项问题|验收通过|综合分|总分/u);
+});

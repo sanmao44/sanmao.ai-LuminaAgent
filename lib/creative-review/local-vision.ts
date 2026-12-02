@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { RawImage, Tensor } from '@huggingface/transformers';
 import { createReadStream, existsSync, lstatSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -57,13 +58,42 @@ function findModelDirectory() {
 }
 
 async function loadRuntime(modelDirectory: string): Promise<LocalRuntime> {
-  const { AutoProcessor, AutoModelForImageTextToText, RawImage } = await import('@huggingface/transformers');
+  const { AutoProcessor, AutoModelForImageTextToText, RawImage, cat } = await import('@huggingface/transformers');
   const processor = await AutoProcessor.from_pretrained(modelDirectory, { local_files_only: true });
   const model = await AutoModelForImageTextToText.from_pretrained(modelDirectory, {
     local_files_only: true, dtype: 'q4', device: 'cpu',
   });
+  // The installed Qwen image processor treats an array as temporal frames and
+  // emits one grid. Independent images need one grid each, in prompt order.
+  const prepare = async (text: string, images: unknown[]) => {
+    if (images.length === 1) return processor(text, images);
+    const imageProcessor = processor.image_processor;
+    const tokenizer = processor.tokenizer;
+    const merge = imageProcessor && 'merge_size' in imageProcessor.config ? Number(imageProcessor.config.merge_size) ** 2 : NaN;
+    if (!imageProcessor || !tokenizer || !Number.isInteger(merge) || merge < 1) throw new Error('Invalid local Qwen processor');
+    const parts: Array<{ pixel_values: Tensor; image_grid_thw: Tensor }> = [];
+    try {
+      for (const image of images) parts.push(await imageProcessor(image as RawImage) as { pixel_values: Tensor; image_grid_thw: Tensor });
+      let index = 0;
+      const expanded = text.replaceAll('<|image_pad|>', () => {
+        const part = parts[index++];
+        if (!part || part.image_grid_thw.dims.join(',') !== '1,3') throw new Error('Image/grid count mismatch');
+        const grid = part.image_grid_thw.tolist()[0] as bigint[];
+        const count = Number(grid.reduce((a, b) => a * b, 1n)) / merge;
+        if (!Number.isInteger(count) || count < 1 || count > 4096) throw new Error('Invalid local image token count');
+        return '<|image_pad|>'.repeat(count);
+      });
+      if (index !== images.length) throw new Error('Image/token count mismatch');
+      return { ...tokenizer(expanded), pixel_values: cat(parts.map((part) => part.pixel_values), 0),
+        image_grid_thw: cat(parts.map((part) => part.image_grid_thw), 0) };
+    } finally {
+      for (const part of parts) { part.pixel_values.dispose(); part.image_grid_thw.dispose(); }
+    }
+  };
   return {
-    processor: processor as unknown as LocalProcessor,
+    processor: Object.assign(prepare, {
+      apply_chat_template: processor.apply_chat_template.bind(processor), decode: processor.decode.bind(processor),
+    }) as unknown as LocalProcessor,
     model: model as unknown as LocalModel,
     readImage: (image) => RawImage.read(image),
   };
@@ -417,6 +447,8 @@ export function createLocalCreativeVisualReviewer(options: { loadRuntime?: Runti
           '所有原文要求均逐项覆盖且每项可从给定帧确认时 coverage 才为 complete；无法确认的项必须为 uncertain；没有可核对要求时不能判 complete。',
           `原文要求清单（JSON 字符串数组，必须逐项照抄 requirement）：${JSON.stringify(requirements)}`,
           `媒体类型：${input.mediaKind}。帧位置：${input.frames.map((frame) => frame.location).join('、')}。`,
+          ...(input.mediaKind === 'image' && input.frames.length === 2
+            ? ['只验收第 1 帧交付图；第 2 帧只作为编辑前的参照，不能用底图本身来满足对交付图的要求。'] : []),
           `用户 brief（JSON 字符串）：${JSON.stringify(input.brief)}`,
         ].join('\n');
         const content: Array<{ type: 'image' } | { type: 'text'; text: string }> = [
