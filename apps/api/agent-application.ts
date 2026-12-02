@@ -1158,26 +1158,12 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     const trackedSelectedChatCompletionStream = async (
       payload: Parameters<typeof chatCompletionStream>[2],
       signal: Parameters<typeof chatCompletionStream>[3] = requestController.signal,
-    ) => {
-      if (execution) await checkpoint();
-      const response = await composition.invokeSpecificChatModelStream(
-        agentRuntime,
-        taskChatPayload(payload),
-        signal,
-        (stream, streamSignal) => readChatCompletionStream(stream, streamSignal),
-      );
-      recordLlmUsage(response);
-      return response;
-    };
-    const trackedSelectedChatCompletionStream = async (
-      payload: Parameters<typeof chatCompletionStream>[2],
-      signal: Parameters<typeof chatCompletionStream>[3] = requestController.signal,
       onFirstContent?: () => void,
     ) => {
       if (execution) await checkpoint();
       const response = await composition.invokeSpecificChatModelStream(
         agentRuntime,
-        payload,
+        taskChatPayload(payload),
         signal,
         (stream, streamSignal) => readChatCompletionStream(stream, streamSignal, onFirstContent),
       );
