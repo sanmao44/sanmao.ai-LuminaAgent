@@ -165,18 +165,41 @@ function clean(value: unknown) {
   return String(value || '').replace(/\s+/g, ' ').trim();
 }
 
-const explicitLongTextImageRequestPattern = /(?:^|\n)\s*(?:(?:请|帮我|麻烦)\s*)?(?:(?:根据|基于|按照|用|把|将)[\s\S]{0,80})?(?:生成|制作|创建|绘制|画|出图|生图|改图|修图|重绘|渲染)[\s\S]{0,80}(?:图片|图像|海报|封面|插画|效果图|配图|image|picture|poster|illustration)/i;
-
-/**
- * A pasted script, code block, HTML/SVG document, or other long text is
- * content to process. It must not become a paid image action just because
- * the text contains words such as “生成” or “画面”.
- */
-export function isLongTextArtifactInput(input: string) {
+/** Scope routing to a request outside the pasted material; keep its body for the model. */
+export function inspectLongTextArtifact(input: string) {
   const text = String(input || '').replace(/\r\n?/g, '\n').trim();
-  if (text.length < 1000 || !longTextArtifactPattern.test(text)) return false;
-  const commandWindow = `${text.slice(0, 240)}\n${text.slice(-320)}`;
-  return !explicitLongTextImageRequestPattern.test(commandWindow);
+  if (text.length < 1000 && text.split('\n', 19).length <= 18) return null;
+  if (!longTextArtifactPattern.test(text) && !/^ {0,3}(?:#{1,6}\s|>|\||~~~)/mu.test(text)) return null;
+
+  const lines = text.split('\n');
+  const leading = lines[0].split(/(?<!\d)[:：]/u, 1)[0].trim();
+  // A single detailed imperative is not a pasted document by length alone.
+  if (lines.length === 1 && leading.length > 240 && (taskLeadPattern.test(leading) || directTaskLeadPattern.test(leading))) return null;
+  const last = lines.at(-1)?.trim() || '';
+  const outside = [leading];
+  if (last.length <= 240 && lines.length > 2 && !lines.at(-2)?.trim()) {
+    // An unfinished fence or HTML/SVG document still owns its final line.
+    const materialLines = lines.slice(0, -1);
+    let fence = '';
+    for (const line of materialLines) {
+      const marker = /^ {0,3}(\x60{3,}|~{3,})(.*)$/u.exec(line);
+      if (!marker) continue;
+      if (!fence) fence = marker[1];
+      else if (marker[1].startsWith(fence) && !marker[2].trim()) fence = '';
+    }
+    const material = materialLines.join('\n').trimEnd();
+    if (!fence && (!/^\s*<(?:!doctype|html|svg|\?xml)\b/imu.test(material) || /<\/(?:html|svg)>\s*$/iu.test(material))) outside.push(last);
+  }
+  // A verb somewhere inside a paragraph isn't enough to make it a request.
+  // Reuse the existing speech-act leads only at these short outer boundaries.
+  const candidates = outside.filter((line) => line && line.length <= 240).map((line) => ({ line, image: imageTurnEvidence(line, false) }));
+  const instruction = candidates.filter(({ line, image }) => image.currentImageAction || image.blocked
+    || (!isNonExecutableStatement(line) && (taskLeadPattern.test(line) || directTaskLeadPattern.test(line)
+      || contextualTaskPattern.test(line) || delegatedTaskPattern.test(line) || englishBrowserTaskLeadPattern.test(line)
+      || /^(?:please\s+)?(?:summari[sz]e|translate|rewrite|explain|analy[sz]e|convert|export|save|create|generate|write)\s+\S/i.test(line))))
+    .map(({ line }) => line).join('；');
+  const imageInstruction = candidates.some(({ image }) => image.blocked) ? '' : candidates.find(({ image }) => image.currentImageAction)?.line || '';
+  return { text, instruction, imageInstruction };
 }
 
 function isPromptInputForImage(value: string) {
@@ -333,9 +356,6 @@ function classifyAgentDeliverableCore(input: string, context: AgentIntentContext
   if (imageMetadataQuestionPattern.test(text) || /(?:用什么模型|哪个模型|什么服务商|生成参数|图片尺寸|生成尺寸|生成来源|生成记录).{0,24}(?:吗|？|\?|是什么|是哪个)/i.test(text)) {
     return result('OTHER', '用户在询问已有图片的生成元数据，只需文字回答，不应再次生成图片。', 'high', ['图片元数据']);
   }
-  if (isLongTextArtifactInput(text)) {
-    return result('TEXT', '检测到长文本脚本、代码或文档内容，本轮按文字任务处理，不自动生成图片。', 'high', ['长文本', '文字内容']);
-  }
   const asksForPrompt = hasPromptRequest(text);
   const asksForPromptAndImage = asksForPrompt && hasIndependentPromptAndImageRequest(text);
   const asksForVisualText = visualTextArtifactPattern.test(text) || writeForVisualPattern.test(text);
@@ -406,8 +426,13 @@ function classifyAgentDeliverableCore(input: string, context: AgentIntentContext
  * caller receives the same execution/ask/discuss decision.
  */
 export function classifyAgentDeliverable(input: string, context: AgentIntentContext = {}): AgentIntentDecision {
-  const decision = classifyAgentDeliverableCore(input, context);
-  const mode = inferAgentRequestMode(input);
+  const artifact = inspectLongTextArtifact(input);
+  if (artifact && !artifact.instruction) {
+    return result('TEXT', '本轮只有长文本素材，没有素材之外的任务指令，先按文字处理。', 'high', ['长文本', '文字内容'], 'discuss');
+  }
+  const instruction = artifact?.instruction ?? input;
+  const decision = classifyAgentDeliverableCore(instruction, context);
+  const mode = inferAgentRequestMode(instruction);
   // A high-confidence local deliverable classification is enough to preserve
   // a direct creative/document command whose wording does not start with a
   // typical imperative (for example “画一只猫” or “做一份周报”). It never
@@ -430,8 +455,8 @@ export function resolveCreativeRoute(
   context: AgentIntentContext & { task?: string } = {},
   supplied?: AgentIntentDecision,
 ): CreativeRoute {
-  const text = clean(input);
-  const decision = supplied || classifyAgentDeliverable(text, context);
+  const text = agentInstructionText(undefined, input);
+  const decision = supplied || classifyAgentDeliverable(input, context);
   const hasReference = Boolean(context.hasReferences);
   const promptRequest = /(?:提示词|prompt|反推|提取提示|优化.*(?:提示词|prompt)|只要.*(?:提示词|prompt))/i.test(text)
     || context.task === 'optimize_prompt'
@@ -471,11 +496,12 @@ export function resolveCreativeRoute(
 /**
  * 画布等调用方会把系统上下文（节点摘要、提示词等）拼在用户消息末尾，这些内容不是
  * 用户指令：一旦参与意图判断，"画布 / 图片 / 渲染"等词会把普通提问误判成生图请求。
- * 调用方可以把用户原话单独传进来，这里只做取值和兜底。
+ * 调用方可以把用户原话单独传进来。对长文只提取外层指令；没有指令就不参与工具路由。
  */
 export function agentInstructionText(intentText: unknown, fallback: unknown) {
-  const value = clean(intentText);
-  return (value || clean(fallback)).slice(0, 4000);
+  const value = String(intentText || '').trim() || String(fallback || '').trim();
+  const artifact = inspectLongTextArtifact(value);
+  return (artifact?.instruction ?? clean(value)).slice(0, 4000);
 }
 
 /** Ambiguous commands get one semantic planning pass, not a paid tool guess. */

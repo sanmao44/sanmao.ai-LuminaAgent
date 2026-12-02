@@ -1,14 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
+import { previewAgentLongPaste } from "@/lib/agent/long-paste";
 import AgentLongTextDialog from "./AgentLongTextDialog";
-
-function previewText(text: string, maxChars = 520, maxLines = 12) {
-  const lines = text.replace(/\r/g, "").split("\n");
-  const preview = lines.slice(0, maxLines).join("\n");
-  if (preview.length <= maxChars && lines.length <= maxLines) return preview;
-  return `${preview.slice(0, maxChars).trimEnd()}…`;
-}
 
 type AgentLongTextMessageProps = {
   text: string;
@@ -17,35 +11,31 @@ type AgentLongTextMessageProps = {
 
 export default function AgentLongTextMessage({ text, onNotify }: AgentLongTextMessageProps) {
   const [open, setOpen] = useState(false);
-  const preview = previewText(text);
-  const openDialog = () => setOpen(true);
+  const fullTextId = useId();
+  const toggle = useRef<HTMLButtonElement>(null);
+  function collapse() {
+    setOpen(false);
+    toggle.current?.focus();
+  }
   return (
     <>
-      <div
+      <button
+        ref={toggle}
+        type="button"
         className="agent-long-text-message-preview"
-        role="button"
-        tabIndex={0}
-        aria-label="打开长文本全文"
-        onClick={openDialog}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            openDialog();
-          }
-        }}
+        aria-expanded={open}
+        aria-controls={open ? fullTextId : undefined}
+        aria-label={open ? "收起长文本" : "展开长文本全文"}
+        onClick={() => open ? collapse() : setOpen(true)}
       >
-        <p className="agent-long-text-message-preview-copy">{preview}</p>
-        <span className="agent-long-text-message-preview-hint">点击查看完整内容 · {text.length.toLocaleString()} 字</span>
-      </div>
-      <AgentLongTextDialog
-        open={open}
-        title="你的长文本"
-        content={text}
-        onClose={() => setOpen(false)}
-        onNotify={onNotify}
-      >
-        <pre className="agent-long-text-dialog-plain">{text}</pre>
-      </AgentLongTextDialog>
+        {!open && <span className="agent-long-text-message-preview-copy">{previewAgentLongPaste(text, 120)}</span>}
+        <span className="agent-long-text-message-preview-hint">{open ? "收起全文" : `查看全文 · ${text.length.toLocaleString()} 字`}</span>
+      </button>
+      {open && (
+        <AgentLongTextDialog id={fullTextId} title="你的长文本" content={text} onClose={collapse} onNotify={onNotify}>
+          <pre className="agent-long-text-inline-plain">{text}</pre>
+        </AgentLongTextDialog>
+      )}
     </>
   );
 }

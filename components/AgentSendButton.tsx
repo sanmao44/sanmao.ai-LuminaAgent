@@ -13,7 +13,7 @@ type AgentSendButtonProps = {
 export default function AgentSendButton({ busy, disabled, title, Icon, onSend, onStop }: AgentSendButtonProps) {
   if (busy) {
     return (
-      <div className="agent-send-actions" role="group" aria-label="助手任务控制">
+      <div className="agent-send-actions" role="group" aria-label={busy ? "停止当前回答" : "发送"}>
         <button
           type="button"
           className="send-button queue-button"
@@ -26,7 +26,7 @@ export default function AgentSendButton({ busy, disabled, title, Icon, onSend, o
         </button>
         <button
           type="button"
-          className="send-button stop-button"
+          className={`send-button ${busy ? 'stop-button' : ''}`}
           onClick={onStop}
           title="停止当前回答"
           aria-label="停止当前回答"

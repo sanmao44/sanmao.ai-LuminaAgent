@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
-import type { AgentAssistantRunAction, AgentAssistantRunStatus } from "@/packages/contracts/agent";
-import { assistantRunGuidance, assistantRunStatusLabel, sendAssistantRunGuidance } from "@/lib/agent-client";
+import { useId, useRef, useState } from "react";
+import type { AgentAssistantRunAction, AgentAssistantRunInputRequest, AgentAssistantRunStatus } from "@/packages/contracts/agent";
+import { assistantRunGuidance, assistantRunStatusLabel } from "@/lib/agent-client";
 import styles from "./AgentRunPauseButton.module.css";
 
 type AgentRunPauseStatus = AgentAssistantRunStatus & {
@@ -8,19 +8,74 @@ type AgentRunPauseStatus = AgentAssistantRunStatus & {
   connectionIssue?: string;
 };
 
-export default function AgentRunPauseButton({ status, busy, onAction, showGuidanceInput = true }: {
+type SubmitGuidance = (runId: string, questionId: string, text: string) => Promise<void>;
+
+function AssistantGuidanceForm({ runId, request, onSubmitGuidance }: {
+  runId: string;
+  request?: AgentAssistantRunInputRequest;
+  onSubmitGuidance: SubmitGuidance;
+}) {
+  const inputId = useId();
+  const submitted = useRef(false);
+  const [guidance, setGuidance] = useState("");
+  const [error, setError] = useState("");
+  const [submission, setSubmission] = useState<"idle" | "sending" | "accepted">("idle");
+  const questionId = request?.questionId;
+
+  return (
+    <form
+      className={styles.guidance}
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (!questionId || submitted.current) return;
+        const text = guidance.trim();
+        if (!text) {
+          setError("请先补充信息。");
+          return;
+        }
+        submitted.current = true;
+        setError("");
+        setSubmission("sending");
+        try {
+          await onSubmitGuidance(runId, questionId, text);
+          setSubmission("accepted");
+        } catch (error: unknown) {
+          submitted.current = false;
+          setSubmission("idle");
+          setError(error instanceof Error ? error.message : "补充信息提交失败，请重试。");
+        }
+      }}
+    >
+      <label htmlFor={inputId} className={styles.guidancePrompt}>{request?.prompt || "请补充必要信息后继续。"}</label>
+      <div className={styles.guidanceRow}>
+        <input
+          id={inputId}
+          type="text"
+          value={guidance}
+          disabled={submission !== "idle"}
+          placeholder={request?.placeholder || "补充信息后继续"}
+          onChange={(event) => {
+            setGuidance(event.target.value);
+            if (error) setError("");
+          }}
+        />
+        <button type="submit" className={styles.guidanceSubmit} disabled={!questionId || submission !== "idle"}>
+          {submission === "sending" ? "提交中…" : submission === "accepted" ? "已提交" : "补充并继续"}
+        </button>
+      </div>
+      {error ? <span className={styles.guidanceError} role="alert">{error}</span> : null}
+    </form>
+  );
+}
+
+export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGuidance, showWaitingStop = true }: {
   status: AgentRunPauseStatus;
   busy?: boolean;
   onAction: (action: AgentAssistantRunAction) => void;
-  /** Canvas renders its own composer, so it can opt out of this shared input. */
-  showGuidanceInput?: boolean;
+  /** Omit when the surface handles answers in its own composer. */
+  onSubmitGuidance?: SubmitGuidance;
+  showWaitingStop?: boolean;
 }) {
-  const [guidance, setGuidance] = useState("");
-  const [guidanceError, setGuidanceError] = useState("");
-  const [submittedQuestionId, setSubmittedQuestionId] = useState<string | null>(null);
-  const waiting = status.state === "waiting_for_input";
-  const questionId = status.inputRequest?.questionId || "";
-  const submitted = waiting && Boolean(questionId) && submittedQuestionId === questionId;
   const connectionIssue = typeof status.connectionIssue === "string" ? status.connectionIssue.trim() : "";
   const connectionNotice = connectionIssue ? (
     <div className={styles.connection} role="status" aria-live="polite">
@@ -29,68 +84,24 @@ export default function AgentRunPauseButton({ status, busy, onAction, showGuidan
     </div>
   ) : null;
 
-  useEffect(() => {
-    if (!waiting || submittedQuestionId !== questionId) {
-      setSubmittedQuestionId(null);
-      setGuidanceError("");
-    }
-  }, [questionId, submittedQuestionId, waiting]);
-
   if (status.state === "pausing" || status.state === "cancelling") return connectionNotice;
-  if (waiting) {
-    const prompt = status.inputRequest?.prompt || "请补充必要信息后继续。";
-    const placeholder = status.inputRequest?.placeholder || "补充信息后继续";
+  if (status.state === "waiting_for_input") {
     return (
-      <div className={styles.waiting}>
+      <div className={onSubmitGuidance ? styles.waitingPanel : styles.waiting}>
         {connectionNotice}
-        {showGuidanceInput !== false ? (
-          <form
-            className={styles.guidance}
-            onSubmit={(event) => {
-              event.preventDefault();
-              const text = guidance.trim();
-              if (!questionId || !text || submitted) {
-                if (!text) setGuidanceError("请先补充信息。");
-                return;
-              }
-              setGuidanceError("");
-              setSubmittedQuestionId(questionId);
-              void sendAssistantRunGuidance(status.runId, questionId, text)
-                .then(() => setGuidance(""))
-                .catch((error: unknown) => {
-                  setSubmittedQuestionId(null);
-                  setGuidanceError(error instanceof Error ? error.message : "补充信息提交失败，请重试。");
-                });
-            }}
-          >
-            <span className={styles.guidancePrompt}>{prompt}</span>
-            <div className={styles.guidanceRow}>
-              <input
-                type="text"
-                value={guidance}
-                disabled={submitted}
-                placeholder={placeholder}
-                aria-label="补充 Agent 需要的信息"
-                onChange={(event) => {
-                  setGuidance(event.target.value);
-                  if (guidanceError) setGuidanceError("");
-                }}
-              />
-              <button type="submit" className={styles.guidanceSubmit} disabled={submitted}>
-                {submitted ? "已提交" : "补充并继续"}
-              </button>
-            </div>
-            {guidanceError ? <span className={styles.guidanceError} role="alert">{guidanceError}</span> : null}
-          </form>
-        ) : null}
-        <button
-          type="button"
-          className={styles.button}
-          title="放弃这次等待中的任务"
-          onClick={() => onAction("cancel")}
-        >
-          停止任务
-        </button>
+        {onSubmitGuidance && (
+          <AssistantGuidanceForm
+            key={status.runId + ":" + (status.inputRequest?.questionId || "")}
+            runId={status.runId}
+            request={status.inputRequest}
+            onSubmitGuidance={onSubmitGuidance}
+          />
+        )}
+        {showWaitingStop && (
+          <button type="button" className={styles.button} title="放弃这次等待中的任务" onClick={() => onAction("cancel")}>
+            停止任务
+          </button>
+        )}
       </div>
     );
   }
