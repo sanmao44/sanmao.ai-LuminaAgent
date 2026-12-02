@@ -1,4 +1,5 @@
-﻿import type {
+import { normalizeAgentQueuedTurns } from '@/lib/agent/turn-queue';
+import type {
   ChatHistoryMessage,
   ChatMessageVersion,
   ChatSession,
@@ -140,5 +141,5 @@ export function normalizeChatSession(
   const projectId = typeof session.projectId === 'string' && session.projectId.trim()
     ? session.projectId.trim()
     : fallbackProjectId;
-  return { ...session, projectId, messages };
+  return { ...session, projectId, messages, queuedTurns: normalizeAgentQueuedTurns(session.queuedTurns) };
 }

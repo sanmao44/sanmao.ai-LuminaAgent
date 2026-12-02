@@ -1,0 +1,62 @@
+export const AGENT_PROJECT_COMMAND_IDS = ['test', 'lint', 'build', 'check'] as const;
+
+export type AgentProjectCommandId = typeof AGENT_PROJECT_COMMAND_IDS[number];
+
+export type AgentProjectCommandErrorCode =
+  | 'INVALID_COMMAND_ID'
+  | 'INVALID_TOOL_ARGUMENTS'
+  | 'PROJECT_PATH_REJECTED'
+  | 'PROJECT_PATH_CHANGED'
+  | 'PROJECT_PATH_AMBIGUOUS'
+  | 'PROJECT_MANIFEST_INVALID'
+  | 'PROJECT_SCRIPT_NOT_FOUND'
+  | 'PROJECT_PACKAGE_MANAGER_NOT_FOUND'
+  | 'PROJECT_COMMAND_EXITED_NONZERO'
+  | 'PROCESS_NOT_FOUND'
+  | 'PROCESS_ACCESS_DENIED'
+  | 'PROCESS_START_FAILED'
+  | 'PROCESS_TERMINATED'
+  | 'COMMAND_TIMEOUT'
+  | 'COMMAND_CANCELLED';
+
+export function isAgentProjectCommandId(value: unknown): value is AgentProjectCommandId {
+  return typeof value === 'string'
+    && (AGENT_PROJECT_COMMAND_IDS as readonly string[]).includes(value);
+}
+
+export type AgentProjectCommandRequest = {
+  commandId: AgentProjectCommandId;
+  directory: string;
+};
+
+export type AgentProjectCommandSelection =
+  | { ok: true; directory: string }
+  | { ok: false; reason: string };
+
+export type AgentProjectCommandResult = {
+  commandId: AgentProjectCommandId;
+  directory: string;
+  executable: string;
+  args: readonly string[];
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  timedOut: boolean;
+  cancelled: boolean;
+  outputTruncated: boolean;
+  error?: string;
+  errorCode?: AgentProjectCommandErrorCode;
+};
+
+/** Fixed project-script execution port; callers cannot supply shell text or arguments. */
+export interface AgentProjectCommandPort {
+  listAuthorizedRoots(): readonly string[];
+  selectDirectory(input: {
+    instruction: string;
+    cwd: string;
+    authorizedRoots: readonly string[];
+  }): AgentProjectCommandSelection;
+  validateDirectory(directory: string, authorizedRoots: readonly string[]): AgentProjectCommandSelection;
+  run(input: AgentProjectCommandRequest, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<AgentProjectCommandResult>;
+}

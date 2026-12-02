@@ -14,6 +14,7 @@ import path from 'node:path';
 import { resolveLocalDataDir } from '@/lib/data-paths';
 import type { ToolDefinition, ToolGatingContext, ToolRisk } from '@/lib/tools/registry';
 import type { AgentApprovalCall, AgentFilesystemUndo, AgentProjectTypecheckRequest } from '@/packages/contracts/agent';
+import type { AgentProjectCommandRequest } from '@/packages/contracts/project-command';
 import type { FilesystemEditApproval, FilesystemEditUndo } from '@/packages/contracts/mcp';
 
 /** 审批有效期：过期就作废，免得几天后一个旧请求突然被执行。 */
@@ -115,6 +116,7 @@ export type PendingToolCall = {
   args: unknown;
   filesystemEdit?: FilesystemEditApproval;
   projectTypecheck?: AgentProjectTypecheckRequest;
+  projectCommand?: AgentProjectCommandRequest;
 };
 
 /**
@@ -540,6 +542,7 @@ export function approvalMessageFor(pending: readonly PendingToolCall[]) {
   if (pending.length === 1) {
     const [call] = pending;
     if (call.projectTypecheck) return `请确认在本机运行一次固定 TypeScript 检查：${call.projectTypecheck.directory}。`;
+    if (call.projectCommand) return '请确认在本机项目目录运行固定脚本 ' + call.projectCommand.commandId + '：' + call.projectCommand.directory + '。';
     if (call.filesystemEdit) return '请核对文件差异，确认后写入。';
     const lead = call.readOnly ? '这一步要读取本机文件，确认后我再继续' : '这一步会改动外部数据，确认后我再继续';
     return `${lead}：${call.serverName} · ${call.toolName}（${call.reason}）。`;
@@ -562,5 +565,6 @@ export function describePendingCall(call: PendingToolCall): AgentApprovalCall {
     argsPreview: call.filesystemEdit || argsPreview === '{}' ? '' : argsPreview,
     ...(call.filesystemEdit ? { filesystemDiff: call.filesystemEdit.diff } : {}),
     ...(call.projectTypecheck ? { operation: { type: 'project-typecheck', directory: call.projectTypecheck.directory } } : {}),
+    ...(call.projectCommand ? { operation: { type: 'project-command', commandId: call.projectCommand.commandId, directory: call.projectCommand.directory } } : {}),
   };
 }

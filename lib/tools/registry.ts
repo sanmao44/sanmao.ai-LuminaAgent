@@ -23,7 +23,7 @@ export type ToolPermissions =
 export type ToolSource = 'native' | 'mcp' | 'plugin';
 
 /** 能力标签：供 Agent 侧做行为分支，不参与下发判断。 */
-export type ToolTag = 'artifact' | 'archive' | 'image' | 'file' | 'video' | 'web' | 'skill' | 'tabbit' | 'mcp' | 'mcp-admin' | 'canvas';
+export type ToolTag = 'artifact' | 'archive' | 'image' | 'file' | 'video' | 'web' | 'skill' | 'tabbit' | 'mcp' | 'mcp-admin' | 'canvas' | 'command';
 
 /**
  * 工具风险等级，口径按任务书 §9：
@@ -56,8 +56,13 @@ export type ToolGatingContext = {
   /** 本轮用户明确在说 MCP 服务的接入、查看或开关。 */
   mcpAdmin: boolean;
   canvas: boolean;
+  /** 本轮用户明确要求执行一个固定项目命令。 */
+  commandExecution?: boolean;
   /** The current request explicitly asks to download a public video URL. */
   videoDownload?: boolean;
+  /** 本轮明确要求盘点已授权的本地素材目录。 */
+  assetDiscovery?: boolean;
+  parallelReview?: boolean;
 };
 
 export type ToolDefinition = {
@@ -100,12 +105,17 @@ export const TOOL_GATE = {
   delivery: (context: ToolGatingContext) => context.deliveryRequest,
   /** 只有本轮明确允许图片操作时下发。 */
   image: (context: ToolGatingContext) => context.imageAllowed,
+  /** 只有本轮明确要求盘点本地素材目录时下发。 */
+  assetDiscovery: (context: ToolGatingContext) => Boolean(context.assetDiscovery),
+  parallelReview: (context: ToolGatingContext) => context.parallelReview === true,
   /** 只有技能功能启用时下发。 */
   skills: (context: ToolGatingContext) => context.skillsEnabled,
   /** 只有本轮在谈 MCP 服务管理时下发。 */
   mcpAdmin: (context: ToolGatingContext) => context.mcpAdmin,
   /** Only Canvas requests may propose local Canvas patches. */
   canvas: (context: ToolGatingContext) => context.canvas,
+  /** 只有明确要求的固定项目命令才下发。 */
+  command: (context: ToolGatingContext) => Boolean(context.commandExecution),
   video: (context: ToolGatingContext) => Boolean(context.videoDownload),
 } satisfies Record<string, (context: ToolGatingContext) => boolean>;
 

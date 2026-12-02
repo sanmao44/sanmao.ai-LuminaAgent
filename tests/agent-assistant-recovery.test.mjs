@@ -130,6 +130,35 @@ test('text-only interrupted runs can be explicitly reconstructed from the redact
   await new Promise((resolve) => setTimeout(resolve, 100));
 });
 
+test('interrupted text run reconstructs an explicit reasoning effort with the selected model', async (t) => {
+  const runId = 'recovery-reasoning-01';
+  const hold = deferred();
+  t.after(() => hold.resolve());
+  const started = await startAgentAssistantRun({
+    body: { model: 'selected-model', reasoningEffort: 'high', messages: [{ role: 'user', content: '继续整理资料。' }] },
+    signal: new AbortController().signal,
+  }, runId, owner, async (_input, execution) => {
+    await execution.checkpoint({ completedToolCall: true, checkpoint: {
+      phase: 'after_tool', toolCallId: 'read-reasoning', toolName: 'read_text_file', outcome: 'completed', replay: 'safe',
+    } });
+    await hold.promise;
+    return { kind: 'json', body: { ok: true, message: '初次运行。' } };
+  });
+  assert.equal(started.run.resumeCapability, 'text_only');
+  await waitForSnapshot(readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.checkpoint?.phase === 'after_tool');
+  const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  await waitForSnapshot(isolatedRuns.readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.state === 'interrupted');
+  let resumedBody;
+  const resumed = await isolatedRuns.resumeInterruptedAgentAssistantRun(owner, runId, async (input) => {
+    resumedBody = input.body;
+    return { kind: 'json', body: { ok: true, message: '已继续。' } };
+  });
+  assert.equal(resumed.ok, true);
+  await waitForSnapshot(isolatedRuns.readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.state === 'succeeded');
+  assert.equal(resumedBody.model, 'selected-model');
+  assert.equal(resumedBody.reasoningEffort, 'high');
+});
+
 test('restart recovery preserves bounded project scope, acceptance criteria, and decision context without restoring permissions', async () => {
   const runId = 'recovery-execution-context-02';
   const hold = deferred();
@@ -562,4 +591,37 @@ test('a clarification cannot hide a tool checkpoint with an unconfirmed side eff
   assert.equal(rejected.status, 409);
   assert.equal(toolEffects, 1);
   assert.equal(recoveryCalls, 0);
+});
+
+
+test('interrupted parallel review checkpoints cannot submit a second paid group', async () => {
+  const hold = deferred();
+  try {
+    for (const phase of ['before_tool', 'after_tool']) {
+      const runId = 'parallel-review-' + phase;
+      const initial = await startAgentAssistantRun({
+        body: { model: 'test-chat', reasoningEffort: 'max', parallelReview: true, messages: [{ role: 'user', content: '策划冬季活动。' }] },
+        signal: new AbortController().signal,
+      }, runId, owner, async (_input, execution) => {
+        await execution.checkpoint({ completedToolCall: phase === 'after_tool', checkpoint: {
+          phase, toolName: 'agent_parallel_review', replay: 'manual', outcome: phase === 'after_tool' ? 'completed' : 'unknown',
+        } });
+        await hold.promise;
+        return { kind: 'json', body: { ok: true } };
+      });
+      assert.equal(initial.run.resumeCapability, 'text_only');
+      await waitForSnapshot(readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.checkpoint?.phase === phase);
+      const isolated = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+      const interrupted = await waitForSnapshot(isolated.readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run.state === 'interrupted');
+      assert.equal(interrupted.run.recovery, 'needs_review');
+      let duplicates = 0;
+      const attempt = await isolated.resumeInterruptedAgentAssistantRun(owner, runId, async () => { duplicates += 1; });
+      assert.equal(attempt.status, 409);
+      assert.equal(duplicates, 0);
+    }
+  } finally {
+    hold.resolve();
+    // Let the fenced old instances finish their asynchronous store attempts before teardown.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
 });

@@ -1,6 +1,8 @@
 import type { AgentIntentPreview } from '../contracts/planning';
 
-type TurnDecision = Pick<AgentIntentPreview, 'deliverable' | 'mode' | 'confidence' | 'reason'>;
+type TurnDecision = Pick<AgentIntentPreview, 'deliverable' | 'mode' | 'confidence' | 'reason'> & {
+  toolExecutionRequired?: boolean;
+};
 
 export function isImageDeliverable(deliverable: TurnDecision['deliverable']) {
   return deliverable === 'IMAGE' || deliverable === 'BOTH';
@@ -8,6 +10,7 @@ export function isImageDeliverable(deliverable: TurnDecision['deliverable']) {
 
 export function isExecutableImageIntent(decision: TurnDecision) {
   return isImageDeliverable(decision.deliverable)
+    && decision.toolExecutionRequired !== false
     && (decision.mode === 'execute' || decision.mode === 'follow_up');
 }
 

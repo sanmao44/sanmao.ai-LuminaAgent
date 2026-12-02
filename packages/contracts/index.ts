@@ -15,9 +15,13 @@ export * from './creative-review';
 export * from './planning';
 export * from './agent-execution-context';
 export * from './agent-plan';
+export * from './agent-decision';
+export * from './project-command';
 export * from './video-download';
 export * from './audio-synthesis';
 export * from './provider-transfer';
 export * from './cangyuan-media';
 export * from './model-library';
 export * from './model-classification';
+
+export * from './agent-queue';

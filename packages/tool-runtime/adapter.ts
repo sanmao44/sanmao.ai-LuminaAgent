@@ -11,10 +11,16 @@ import type { VideoDownloadBrowserSession } from '../contracts/video-download';
 import { executeImageCapability, type ImageCapabilityPorts } from './image-capability';
 import { executeSkillCapability } from './skill-capability';
 import { executeArtifactCapability, type ArtifactCapabilityInfrastructure } from './artifact-capability';
+import { executeProjectCommandCapability } from './project-command-capability';
+import type { AgentProjectCommandPort } from '../contracts/project-command';
+import { executeAssetDiscoveryCapability } from './asset-discovery-capability';
+import type { AgentAssetDiscoveryPort } from '../contracts/asset-discovery';
 export interface ToolExecutionAdapterBindings {
   observer?: RuntimeObserver;
   toolExecutionKind(name: unknown, tools: readonly unknown[]): string | null;
   mcpTools: readonly unknown[];
+  /** All definitions exposed in this request, including request-local native tools. */
+  toolDefinitions?: readonly unknown[];
   reportToolProgress(patch: unknown): void;
   agentToolProgress(kind: unknown, name: string): unknown;
   webDecision: { query?: string };
@@ -36,11 +42,13 @@ export interface ToolExecutionAdapterBindings {
   executionPublicState: { settings: { imageStoragePath?: string } };
   videoDownload?: (input: { url: string; outputDirectory: string; format?: 'best' | 'bestvideo+bestaudio/best'; cookiesFromBrowser?: VideoDownloadBrowserSession; signal: AbortSignal; onProgress?: (line: string) => void }) => Promise<{ filePath: string; bytes: number }>;
   videoStoragePath?: string;
+  projectCommand?: AgentProjectCommandPort;
+  assetDiscovery?: AgentAssetDiscoveryPort;
 }
 export type ToolCallRun = { results: ChatMessage[]; deferred?: true; stalled?: true };
 export type ToolExecutionAdapterDependencies = ToolExecutionAdapterBindings & { state: ToolRuntimeState };
 export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDependencies) {
-  const { state, observer, toolExecutionKind, mcpTools, reportToolProgress, agentToolProgress, webDecision, latest, requestController, searchWeb, formatWebSearchContext, normalizeGeneratedFile, skillContext, skillPorts, skillInstaller, canvasDocument, parseToolArguments, validateCanvasPatch, imagePorts, mcpPorts, artifactInfrastructure, agentRunId, executionPublicState, videoDownload, videoStoragePath } = dependencies;
+  const { state, observer, toolExecutionKind, mcpTools, toolDefinitions = mcpTools, reportToolProgress, agentToolProgress, webDecision, latest, requestController, searchWeb, formatWebSearchContext, normalizeGeneratedFile, skillContext, skillPorts, skillInstaller, canvasDocument, parseToolArguments, validateCanvasPatch, imagePorts, mcpPorts, artifactInfrastructure, agentRunId, executionPublicState, videoDownload, videoStoragePath, projectCommand, assetDiscovery } = dependencies;
   return async (input: { call: ToolRuntimeCall; policy: ToolPolicyDecision; args: Record<string, unknown>; executionContext?: unknown }): Promise<ToolCallRun> => {
     const { call, policy, args } = input;
     const executionContext = input.executionContext as { stepCalls: readonly ToolCall[]; callIndex: number } | undefined;
@@ -48,7 +56,7 @@ export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDep
     const callIndex = executionContext?.callIndex || 0;
     let { webSearchData, webSearchError, generatedFiles, canvasPatch, mcpToolCallCount, mcpTurnBudget, usedMcpTools, browserUses, browserRecoveryNeeded, generated, browserDownloadCount, stalledMcpReason, preparedCaption, batchItems, generations, recentPageText } = state;
     const results: ChatMessage[] = [];
-      const kind = toolExecutionKind(call?.function?.name, mcpTools);
+      const kind = toolExecutionKind(call?.function?.name, toolDefinitions);
       reportToolProgress(agentToolProgress(kind, String(call?.function?.name || '')));
       if (kind === 'web') {
         const execution = await executeWebCapability({
@@ -118,6 +126,30 @@ export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDep
         return executeImageCapability({
           state, call, args, results, ports: imagePorts,
         });
+      }
+      if (kind === 'command') {
+        const execution = await executeProjectCommandCapability({
+          call,
+          args,
+          signal: requestController.signal,
+          port: projectCommand,
+          instruction: typeof latest?.content === 'string' ? latest.content : '',
+          cwd: process.cwd(),
+        });
+        results.push(execution.message);
+        return { results };
+      }
+      if (kind === 'asset-discovery') {
+        const execution = await executeAssetDiscoveryCapability({
+          call,
+          args,
+          signal: requestController.signal,
+          port: assetDiscovery,
+          instruction: typeof latest?.content === 'string' ? latest.content : '',
+          cwd: process.cwd(),
+        });
+        results.push(execution.message);
+        return { results };
       }
       Object.assign(state, { webSearchData, webSearchError, generatedFiles, canvasPatch, mcpToolCallCount, mcpTurnBudget, usedMcpTools, browserUses, browserRecoveryNeeded, generated, browserDownloadCount, stalledMcpReason, preparedCaption, batchItems, generations, recentPageText });
       return { results };

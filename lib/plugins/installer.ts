@@ -149,7 +149,11 @@ function readTreeFiles(entries: unknown[], includeMode: boolean): GitHubTreeFile
 
 function selectSafePluginFiles(files: readonly GitHubTreeFile[], selectedPath: string) {
   const prefix = selectedPath + '/';
-  const selected = files.filter((file) => file.path.startsWith(prefix));
+  const selected = selectedPath ? files.filter((file) => file.path.startsWith(prefix)) : files;
+  return validateSafePluginFiles(selected);
+}
+
+function validateSafePluginFiles(selected: readonly GitHubTreeFile[]) {
   let totalDeclared = 0;
   if (selected.length > MAX_ARCHIVE_FILES) throw new Error('插件目录文件数超过 1400 项安全上限');
   for (const file of selected) {
@@ -159,6 +163,12 @@ function selectSafePluginFiles(files: readonly GitHubTreeFile[], selectedPath: s
     totalDeclared += file.size;
   }
   return selected;
+}
+
+function selectSafePluginFilesByRoots(files: readonly GitHubTreeFile[], roots: readonly string[]) {
+  const normalizedRoots = [...new Set(roots.map((root) => safePath(root)).filter(Boolean))];
+  const selected = files.filter((file) => normalizedRoots.some((root) => file.path === root || file.path.startsWith(root + '/')));
+  return validateSafePluginFiles(selected);
 }
 
 async function downloadRawGitHubFile(owner: string, repo: string, ref: string, path: string, declaredSize: number, signal?: AbortSignal) {
@@ -191,6 +201,44 @@ async function downloadJsDelivrFileList(owner: string, repo: string, ref: string
   return readTreeFiles(root.files, false);
 }
 
+async function downloadGitHubSubdirectoryFromContents(owner: string, repo: string, ref: string, selectedPath: string, signal?: AbortSignal): Promise<GitHubTreeFile[]> {
+  const encodedPath = selectedPath.split('/').map(encodeURIComponent).join('/');
+  const contentsUrl = new URL(`${GITHUB_API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}`);
+  contentsUrl.searchParams.set('ref', ref);
+  const payload = JSON.parse((await githubRequest(contentsUrl.toString(), GITHUB_TREE_MAX_BYTES, GITHUB_API_TIMEOUT_MS, signal)).toString('utf8')) as unknown;
+  const entries = Array.isArray(payload) ? payload : [payload];
+  if (!entries.length || entries.length > MAX_GITHUB_TREE_ENTRIES) throw new Error('GitHub 未返回有效的插件目录清单');
+
+  const directFiles: GitHubTreeFile[] = [];
+  const directories: Array<{ path: string; sha: string }> = [];
+  for (const value of entries) {
+    const entry = record(value);
+    if (!entry) continue;
+    const path = safePath(typeof entry.path === 'string' ? entry.path : '');
+    if (!path || (path !== selectedPath && !path.startsWith(`${selectedPath}/`))) continue;
+    if (entry.type === 'file' && entry.mode !== '120000' && entry.mode !== '160000') {
+      const size = Number(entry.size);
+      if (Number.isSafeInteger(size) && size >= 0) directFiles.push({ path, size });
+    } else if (entry.type === 'dir' && typeof entry.sha === 'string' && /^[a-f\d]{40}$/i.test(entry.sha)) {
+      directories.push({ path, sha: entry.sha });
+    }
+  }
+  if (directories.length > 64) throw new Error('插件目录子目录过多，超过 64 项定向读取安全上限');
+
+  const nestedFiles: GitHubTreeFile[] = [];
+  for (let offset = 0; offset < directories.length; offset += 6) {
+    const batch = directories.slice(offset, offset + 6);
+    const trees = await Promise.all(batch.map(async (directory) => {
+      const treeBytes = await githubRequest(githubTreeUrl(owner, repo, directory.sha), GITHUB_TREE_MAX_BYTES, GITHUB_API_TIMEOUT_MS, signal);
+      const tree = record(JSON.parse(treeBytes.toString('utf8')));
+      if (!Array.isArray(tree?.tree) || tree.truncated === true) throw new Error(`GitHub 插件子目录文件树不完整：${directory.path}`);
+      return readTreeFiles(tree.tree, true).map((file) => ({ ...file, path: `${directory.path}/${file.path}` }));
+    }));
+    nestedFiles.push(...trees.flat());
+    if (directFiles.length + nestedFiles.length > MAX_GITHUB_TREE_ENTRIES) throw new Error('GitHub 插件目录超过 50000 项安全上限');
+  }
+  return [...directFiles, ...nestedFiles];
+}
 async function downloadGitHubSubdirectory(source: PluginSourceDescriptor, signal?: AbortSignal): Promise<ArchiveFile[]> {
   if (source.kind !== 'github' || !source.owner || !source.repo || !source.path) throw new Error('插件来源目录不完整');
   const owner = source.owner;
@@ -206,12 +254,14 @@ async function downloadGitHubSubdirectory(source: PluginSourceDescriptor, signal
   const cacheKey = owner.toLowerCase() + '/' + repo.toLowerCase() + '/' + ref;
   const cached = githubTreeCache.get(cacheKey);
   let repoFiles = cached && cached.expiresAt > Date.now() ? [...cached.files] : [];
+  let completeGitHubTree = Boolean(repoFiles.length);
   if (!repoFiles.length) {
     try {
       const payload = await githubRequest(githubTreeUrl(owner, repo, ref), GITHUB_TREE_MAX_BYTES, GITHUB_API_TIMEOUT_MS, signal);
       const tree = record(JSON.parse(payload.toString('utf8')));
       if (!Array.isArray(tree?.tree) || tree.truncated === true) throw new Error('GitHub 文件树不完整');
       repoFiles = readTreeFiles(tree.tree, true);
+      completeGitHubTree = true;
     } catch (githubFailure) {
       try {
         repoFiles = await downloadJsDelivrFileList(owner, repo, ref, signal);
@@ -222,11 +272,23 @@ async function downloadGitHubSubdirectory(source: PluginSourceDescriptor, signal
       }
     }
     if (!repoFiles.length) throw new Error('GitHub 插件仓库没有可读取的常规文件');
-    githubTreeCache.set(cacheKey, { files: repoFiles, expiresAt: Date.now() + GITHUB_TREE_CACHE_TTL_MS });
-    while (githubTreeCache.size > 32) githubTreeCache.delete(githubTreeCache.keys().next().value!);
+    // jsDelivr's flat endpoint can lag or omit files. Never cache its partial inventory.
+    if (completeGitHubTree) {
+      githubTreeCache.set(cacheKey, { files: repoFiles, expiresAt: Date.now() + GITHUB_TREE_CACHE_TTL_MS });
+      while (githubTreeCache.size > 32) githubTreeCache.delete(githubTreeCache.keys().next().value!);
+    }
   }
-  const files = selectSafePluginFiles(repoFiles, selectedPath);
-  if (!files.length) throw new Error('插件目录 ' + selectedPath + ' 没有可导入文件，或来源路径已失效');
+  let files = selectSafePluginFiles(repoFiles, selectedPath);
+  if (!files.length && !completeGitHubTree) {
+    try {
+      const targetedFiles = await downloadGitHubSubdirectoryFromContents(owner, repo, ref, selectedPath, signal);
+      files = selectSafePluginFiles(targetedFiles, selectedPath);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : '未知错误';
+      throw new Error(`备用目录未包含 ${selectedPath}；GitHub 定向读取 ${owner}/${repo}@${ref} 失败：${reason}`);
+    }
+  }
+  if (!files.length) throw new Error(`插件目录 ${selectedPath}（${owner}/${repo}@${ref}）没有可导入文件，或来源路径已失效`);
   const downloaded: ArchiveFile[] = [];
   for (let offset = 0; offset < files.length; offset += 6) {
     const batch = files.slice(offset, offset + 6);
@@ -237,6 +299,97 @@ async function downloadGitHubSubdirectory(source: PluginSourceDescriptor, signal
     downloaded.push(...values);
   }
   return downloaded;
+}
+
+function githubRepositoryParts(value: string) {
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'github.com') return null;
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    if (parts.length < 2) return null;
+    return { owner: parts[0], repo: parts[1].replace(/\.git$/i, '') };
+  } catch {
+    return null;
+  }
+}
+
+function packageRootFromManifestPath(manifestPath: string) {
+  const normalized = safePath(manifestPath);
+  const separator = normalized.lastIndexOf('/');
+  if (separator < 0) return '';
+  const directory = normalized.slice(0, separator);
+  const markerSeparator = directory.lastIndexOf('/');
+  const marker = directory.slice(markerSeparator + 1);
+  return /^(?:\.codex-plugin|\.claude-plugin)$/i.test(marker)
+    ? markerSeparator < 0 ? '' : directory.slice(0, markerSeparator)
+    : directory;
+}
+
+function repositoryManifestRoots(manifest: Record<string, unknown>, manifestPath: string) {
+  const packageRoot = packageRootFromManifestPath(manifestPath);
+  const declared = [
+    ...declaredPaths(manifest.skills),
+    ...declaredPaths(manifest.skill),
+    ...declaredPaths(manifest.commands),
+    ...declaredPaths(manifest.agents),
+    ...declaredPaths(manifest.hooks),
+    ...declaredPaths(manifest.mcpServers),
+    ...declaredPaths(manifest.mcp),
+  ];
+  const roots = [manifestPath];
+  for (const value of declared) {
+    const resolved = safePath([packageRoot, value].filter(Boolean).join('/'));
+    if (resolved) roots.push(resolved);
+  }
+  if (!declared.length) {
+    const skillPrefix = packageRoot ? packageRoot + '/' : '';
+    roots.push(...[manifestPath].filter(Boolean));
+    return { packageRoot, roots: [...new Set(roots)], skillPrefix };
+  }
+  return { packageRoot, roots: [...new Set(roots)], skillPrefix: packageRoot ? packageRoot + '/' : '' };
+}
+
+async function downloadGitHubRepositoryPlugin(plugin: PluginCatalogEntry, signal?: AbortSignal) {
+  const repository = githubRepositoryParts(plugin.repositoryUrl || plugin.homepage || '');
+  if (!repository) throw new Error('插件没有可回读的 GitHub 发布仓库');
+  const refs = [...new Set([plugin.source.ref || 'main', 'main', 'master'])];
+  let lastError: unknown;
+  for (const ref of refs) {
+    try {
+      const inventory = await downloadJsDelivrFileList(repository.owner, repository.repo, ref, signal);
+      const manifestPath = ['.codex-plugin/plugin.json', '.claude-plugin/plugin.json', 'plugin.json']
+        .map((candidate) => safePath(candidate))
+        .find((candidate) => inventory.some((file) => file.path === candidate));
+      if (!manifestPath) throw new Error('发布仓库没有可识别的插件清单');
+      const manifestFile = inventory.find((file) => file.path === manifestPath)!;
+      const manifestBytes = await downloadRawGitHubFile(repository.owner, repository.repo, ref, manifestPath, manifestFile.size, signal);
+      const manifest = parseJson(manifestBytes, manifestPath);
+      const { roots } = repositoryManifestRoots(manifest, manifestPath);
+      const files = selectSafePluginFilesByRoots(inventory, roots);
+      if (!files.some((file) => file.path === manifestPath)) throw new Error('发布仓库清单不在可导入文件范围内');
+      const downloaded: ArchiveFile[] = [];
+      for (let offset = 0; offset < files.length; offset += 6) {
+        const batch = files.slice(offset, offset + 6);
+        const values = await Promise.all(batch.map(async (file) => ({
+          path: file.path,
+          data: file.path === manifestPath ? manifestBytes : await downloadRawGitHubFile(repository.owner, repository.repo, ref, file.path, file.size, signal),
+        })));
+        downloaded.push(...values);
+      }
+      return { source: { kind: 'github' as const, url: `https://github.com/${repository.owner}/${repository.repo}`, owner: repository.owner, repo: repository.repo, ref }, files: downloaded };
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('发布仓库读取失败');
+}
+
+function canFallbackToRepository(plugin: PluginCatalogEntry, error: unknown) {
+  if (plugin.source.kind !== 'github' || !plugin.repositoryUrl) return false;
+  const repository = githubRepositoryParts(plugin.repositoryUrl);
+  if (!repository || repository.owner.toLowerCase() === plugin.source.owner?.toLowerCase() && repository.repo.toLowerCase() === plugin.source.repo?.toLowerCase()) return false;
+  const message = error instanceof Error ? error.message : String(error);
+  return /没有可导入文件|来源路径已失效|备用目录|GitHub .*目录|GitHub .*文件树|jsDelivr|插件清单/.test(message);
 }
 
 async function downloadPlugin(source: PluginSourceDescriptor, signal?: AbortSignal): Promise<ArchiveFile[]> {
@@ -635,7 +788,13 @@ export async function installPluginArchive(plugin: PluginCatalogEntry, archive: 
 }
 
 export async function installPluginFromCatalogEntry(plugin: PluginCatalogEntry, options: { signal?: AbortSignal; overwrite?: boolean } = {}): Promise<PluginInstallResult> {
-  return installPluginFiles(plugin, await downloadPlugin(plugin.source, options.signal), options);
+  try {
+    return installPluginFiles(plugin, await downloadPlugin(plugin.source, options.signal), options);
+  } catch (error) {
+    if (!canFallbackToRepository(plugin, error)) throw error;
+    const fallback = await downloadGitHubRepositoryPlugin(plugin, options.signal);
+    return installPluginFiles({ ...plugin, source: fallback.source }, fallback.files, options);
+  }
 }
 
 export function inspectPluginArchive(data: Uint8Array, source: PluginSourceDescriptor, options: { allowSkillOnly?: boolean } = {}) {

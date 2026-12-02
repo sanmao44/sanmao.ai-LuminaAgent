@@ -1,6 +1,8 @@
 export type AgentDeliverable = 'IMAGE' | 'TEXT' | 'BOTH' | 'CLARIFY' | 'OTHER';
 export type AgentRequestMode = 'execute' | 'ask' | 'discuss' | 'follow_up' | 'unknown';
 import type { CreativeRoute } from '@/packages/contracts/creative';
+import type { AgentRequestRoute } from '@/packages/contracts/planning';
+import type { AgentBudgetProfile, AgentDecisionCapability, AgentDecisionOperation, AgentExecutionTarget, AgentStructuredDecision } from '@/packages/contracts/agent-decision';
 
 export type AgentIntentMessage = {
   role?: 'user' | 'assistant' | string;
@@ -22,6 +24,8 @@ export type AgentIntentDecision = {
   reason: string;
   confidence: 'high' | 'medium' | 'low';
   signals: string[];
+  toolExecutionRequired?: boolean;
+  structured?: AgentStructuredDecision;
 };
 
 const imageLabel = '图片产物';
@@ -34,7 +38,7 @@ const otherLabel = '通用对话';
 // for requests such as "描述一下这个画面", especially when a reference image
 // is attached: the requested deliverable is text, not a new image.
 // 「画布 / 画板 / 画框」同理是名词：画布上下文里到处是"画布"，不能当成"画"这个动作。
-const imageActionPattern = /(?:画(?!面|布|板|框|纸|册|廊)|绘制|描绘|涂鸦|出图|生图|生成图片|生成图像|制作海报|做海报|做封面图|做宣传图|生成海报|生成封面|生成插画|生成效果图|改图|修图|重绘|换背景|扩图|抠图|配图|配(?:一|两|几|\d+)?张|渲染|可视化|视觉化|image|picture|poster|illustration|render|visualize)/i;
+const imageActionPattern = /(?:画(?!面|布|板|框|纸|册|廊)|绘制|描绘|涂鸦|出图|生图|生成图片|生成图像|生成图(?!表|片|像)|制作海报|做海报|做封面图|做宣传图|生成海报|生成封面|生成插画|生成效果图|改图|修图|重绘|换背景|扩图|抠图|配图|配(?:一|两|几|\d+)?张|渲染|可视化|视觉化|image|picture|poster|illustration|render|visualize)/i;
 const imageBatchPattern = /(?:套图|详情图|商品详情(?:页)?图|批量生图|批量出图|一套图|一组图|系列图|多张图|多张图片|组图|batch)/i;
 const imageTargetPattern = /(?:图片|图像|画面|海报|封面图|封面|插画|插图|漫画|头像|壁纸|表情包|图标|logo|banner|配图|信息图|概念图|效果图|宣传图|广告图|主视觉|场景图|吉祥物|IP形象|设计稿|设计图|mascot|image|picture|poster|cover|illustration|avatar|wallpaper|icon)/i;
 const imageEditPattern = /(?:修改|调整|改一下|改成|改为|换成|替换为|替换|变成|变为|变作|重绘|重制|修图|换背景|去掉|加上|增加|减少|保持主体|延续|继续|再来|更高级|更年轻|更简洁|优化构图|强化光线|调整色彩)/i;
@@ -48,6 +52,10 @@ const contextualImageQuantityEditPattern = /(?:画面|图中|图片|图像|照�
  */
 const colloquialImageEditPattern = /(?:换(?:个|一个|一位|一套)|改(?:个|一个)|换用)[^，。！？?!]{0,20}(?:角色|人物|主体|色调|色彩|颜色|配色|风格|背景|构图|姿势|动作|服装|衣服|发型|场景|镜头|光线|氛围|材质|布局)/i;
 const textArtifactPattern = /(?:文案|标题|正文|文章|脚本|口播|广告语|宣传语|配文|简介|描述|提示词|prompt|代码|程序|报告|方案|清单|表格|摘要|总结|翻译|邮件|回复|文字|方向|创意|灵感|思路|markdown|json|csv|html|css)/i;
+const assetDiscoveryActionPattern = /(?:扫描|盘点|清点|遍历|筛选|挑选|挑出|选出|找出|列出|查看|分析|识别|整理|检查|扫描|inventory|catalog|inspect|filter|select)/i;
+const assetDiscoveryTargetPattern = /(?:素材|媒体|图片|图像|照片|视频|音频|片段|asset|media|image|video)/i;
+const assetDiscoveryLocationPattern = /(?:目录|文件夹|路径|本地文件|本地素材|素材盘|文件系统|工作区|workspace|folder|directory|local\s+files?)/i;
+const assetDiscoverySelectionPattern = /(?:可用|能用|有效|合适|适合|排除|挑选|筛选|说明.{0,12}(?:原因|理由)|为什么.{0,12}排除)/i;
 // Office / 可下载文档类交付物。出现这些词时用户要的是一份文档，而不是一张图：
 // 「做一个 word 简历模板」这类说法会命中下面的“做一个…”弱信号，必须让文档交付优先。
 const documentDeliverablePattern = /(?:word|docx|excel|xlsx|ppt|pptx|pdf|文档|文件|简历|报告|周报|日报|月报|纪要|会议记录|总结|汇报|方案|合同|论文|说明书|手册|报表|台账|数据表|幻灯片|演示文稿|演示|deck|模板|自我介绍|报价单|排期表|计划表|预算表|申请表|邀请函|感谢信|演讲稿|发言稿|致辞|问卷)/i;
@@ -156,10 +164,30 @@ function clean(value: unknown) {
   return String(value || '').replace(/\s+/g, ' ').trim();
 }
 
+function isPromptInputForImage(value: string) {
+  const prompt = value.search(promptOnlyPattern);
+  const promptMatch = prompt >= 0 ? value.slice(prompt).match(promptOnlyPattern) : null;
+  if (prompt < 0 || !promptMatch) return false;
+  const beforePrompt = value.slice(0, prompt);
+  const afterPrompt = value.slice(prompt + promptMatch[0].length);
+  return /(?:用|使用|按照|根据|基于|拿|把|将).{0,40}$/i.test(beforePrompt)
+    && /^\s*(?:来|直接)?\s*(?:(?:生成|制作|创建|绘制|画|渲染).{0,32}(?:图片|图像|图|海报|封面|插画|配图|poster|image|picture)|出图|生图)/i.test(afterPrompt);
+}
+
 function hasPromptRequest(value: string) {
   if (!promptOnlyPattern.test(value)) return false;
-  return /(?:写|生成|制作|创建|设计|优化|改写|改成|改为|调整|换成|润色|反推|提取|翻译|解释|给我|提供|输出|返回|整理|补全|扩写|只要|只需|仅需|只输出|仅输出|只提供|仅提供|需要的是).{0,72}(?:提示词|提示语|prompt)/i.test(value)
-    || /(?:提示词|提示语|prompt).{0,72}(?:怎么|如何|是什么|怎么写|如何写|写|生成|制作|创建|设计|优化|改写|改成|改为|调整|换成|润色|反推|提取|翻译|解释|输出|返回|提供|整理)/i.test(value);
+  const prompt = value.search(promptOnlyPattern);
+  const promptMatch = prompt >= 0 ? value.slice(prompt).match(promptOnlyPattern) : null;
+  const beforePrompt = prompt >= 0 ? value.slice(0, prompt) : '';
+  const afterPrompt = prompt >= 0 ? value.slice(prompt + (promptMatch?.[0].length || 0)) : '';
+  const asksForPromptBeforeNoun = /(?:写|生成|制作|创建|设计|优化|改写|改成|改为|调整|换成|润色|反推|提取|翻译|解释|给我|提供|输出|返回|整理|补全|扩写|只要|只需|仅需|只输出|仅输出|只提供|仅提供|需要的是|我(?:只是)?(?:要|想要|需要)|帮我(?:出|写|生成|制作|整理|优化|改写|提供|输出|来)).{0,72}$/i.test(beforePrompt);
+  if (asksForPromptBeforeNoun) return true;
+
+  // “用这个提示词生成图片” uses the prompt as an input; it does not ask
+  // for prompt text. Do not let the verb after “提示词” reverse the object.
+  if (isPromptInputForImage(value)) return false;
+
+  return /^(?:\s*(?:怎么|如何|是什么|怎么写|如何写|写|生成|制作|创建|设计|优化|改写|改成|改为|调整|换成|润色|反推|提取|翻译|解释|输出|返回|提供|整理)|.{0,24}(?:给我|发我|写出来|输出|提供|就行|即可))/i.test(afterPrompt);
 }
 
 function rejectsImageOutput(value: string) {
@@ -183,7 +211,8 @@ function hasIndependentPromptAndImageRequest(value: string) {
   const before = value.slice(0, match.index);
   const after = value.slice(match.index + match[0].length);
   const promptContentBefore = /(?:用于|用来|适合|能直接|可直接|直接用于|生图|出图)\s*(?:的)?\s*$/i.test(before);
-  const beforeIsImageAction = !promptContentBefore && hasImageExecutionAction(before);
+  const promptDescribesImage = /(?:生图|出图|图片|图像|海报|封面|插画|配图)(?:生成)?(?:使用的|用的|的)?\s*$/i.test(before);
+  const beforeIsImageAction = !promptContentBefore && !promptDescribesImage && hasImageExecutionAction(before);
   const afterHasConnector = /(?:并(?:且)?|然后|之后|接着|随后|再|同时|顺便|以及|附上|配套|按(?:它|这条|此)|用(?:它|这条|此)).{0,72}(?:出图|生图|生成|制作|创建|绘制|画|做|渲染)/i.test(after);
   const clauses = value.split(/[，,。！？!?；;]/u).map((clause) => clause.trim()).filter(Boolean);
   const promptClause = clauses.findIndex((clause) => /(?:提示词|提示语|prompt)/i.test(clause));
@@ -204,6 +233,22 @@ export function isPromptOnlyRequest(input: string) {
   if (!hasPromptRequest(value)) return false;
   if (hasIndependentPromptAndImageRequest(value)) return false;
   return true;
+}
+
+/**
+ * Detect an explicit request to inspect an authorized local asset directory.
+ * This is deliberately stricter than the image classifier: mentioning
+ * "生图" or "图片" is content, not permission to read a directory.
+ */
+export function likelyAssetDiscoveryRequest(input: string) {
+  const text = clean(input);
+  if (!text || isNonExecutableStatement(text)) return false;
+  const mode = inferAgentRequestMode(text);
+  if (mode === 'ask' || mode === 'discuss') return false;
+  if (isPromptOnlyRequest(text)) return false;
+  if (/(?:写|撰写|生成|创建|实现|提供).{0,28}(?:脚本|代码|程序|工具)/i.test(text)) return false;
+  if (!assetDiscoveryActionPattern.test(text) || !assetDiscoveryTargetPattern.test(text)) return false;
+  return assetDiscoveryLocationPattern.test(text) || assetDiscoverySelectionPattern.test(text);
 }
 
 /** Shared visual-edit signal for UI routing and server capability selection. */
@@ -276,11 +321,12 @@ function classifyAgentDeliverableCore(input: string, context: AgentIntentContext
   const asksForPrompt = hasPromptRequest(text);
   const asksForPromptAndImage = asksForPrompt && hasIndependentPromptAndImageRequest(text);
   const asksForVisualText = visualTextArtifactPattern.test(text) || writeForVisualPattern.test(text);
-  const asksForText = !imageTextRemovalPattern.test(text) && (textActionPattern.test(text) || asksForVisualText || ((textArtifactPattern.test(text) || documentDeliverablePattern.test(text)) && !imageActionPattern.test(text)));
-  const asksForImage = !asksForVisualText && (imageActionPattern.test(text) || imageBatchPattern.test(text) || /(?:做|生成|制作|创建|设计|来).{0,12}(?:一张|一幅|一个|个|张|幅|海报|封面|宣传图|图片|插画)/i.test(text)) && (imageTargetPattern.test(text) || imageBatchPattern.test(text) || /(?:出图|生图)/i.test(text));
+  const promptIsImageInput = isPromptInputForImage(text);
+  const asksForText = !promptIsImageInput && !imageTextRemovalPattern.test(text) && (textActionPattern.test(text) || asksForVisualText || ((textArtifactPattern.test(text) || documentDeliverablePattern.test(text)) && !imageActionPattern.test(text)));
+  const asksForImage = !asksForVisualText && (imageActionPattern.test(text) || imageBatchPattern.test(text) || /(?:做|生成|制作|创建|设计|来).{0,12}(?:一张|一幅|一个|个|张|幅|海报|封面|宣传图|图片|插画)/i.test(text)) && (imageTargetPattern.test(text) || imageBatchPattern.test(text) || /(?:出图|生图|生成图(?!表|片|像))/i.test(text));
   // 口语里经常省略“一”（例如“画只猫”“画条鱼”）。这类请求虽然没有
   // “图片 / 海报”等目标名词，仍然是在明确索要视觉产物。
-  const asksForImageWithoutTarget = !asksForVisualText && (/(?:画(?:个|一?只|一个|一张|一幅|一?条|一?头|一?匹|一?朵|一?辆|一?艘|一?座|一?棵|一?位)|画出|出图|生图|生成一张|生成一个|做一张|来一张).{1,80}/i.test(text) || imageBatchPattern.test(text)) && !documentDeliverablePattern.test(text) && (!textArtifactPattern.test(text) || embeddedTextPattern.test(text));
+  const asksForImageWithoutTarget = !asksForVisualText && (/(?:画(?:个|一?只|一个|一张|一幅|一?条|一?头|一?匹|一?朵|一?辆|一?艘|一?座|一?棵|一?位)|画出|出图|生图|生成一张|生成一个|生成图(?!表)|做一张|来一张).{1,80}/i.test(text) || imageBatchPattern.test(text)) && !documentDeliverablePattern.test(text) && (!textArtifactPattern.test(text) || embeddedTextPattern.test(text) || promptIsImageInput);
   const asksHowToCreateImage = /(?:怎么|如何|教我|教程|步骤|方法|技巧).{0,24}(?:画|绘制|生成图片|做图)/i.test(text);
   const asksForSeparateCopy = separateCopyPattern.test(text) || /(?:图片|海报|封面|宣传图).{0,30}(?:另外|再|同时|并且|以及).{0,30}(?:文案|标题|配文)/i.test(text);
   const textInsideImage = embeddedTextPattern.test(text) && (asksForImage || asksForImageWithoutTarget);
@@ -433,7 +479,7 @@ export function imageTurnEvidence(input: string, hasReferences: boolean) {
   const visualTopic = imageActionPattern.test(unquoted) || imageTargetPattern.test(unquoted) || imageBatchPattern.test(unquoted);
   const evidence = { instruction: text, mentionsPrompt, visualTopic };
   if (!text) return { ...evidence, currentImageAction: false, blocked: false };
-  const clauses = text.split(/[，,。！？!?；;]/u).map((clause) => clause.trim());
+  const clauses = text.split(/[，,。！？!?；;]|然后|接着|随后|并且|顺便|同时|再(?=(?:按|用|根据|生成|制作|创建|出图|生图|画|绘制))/u).map((clause) => clause.trim());
   const defer = /(?:等(?:待)?|待|经过|(?:在|得到|收到)).{0,16}(?:确认|批准|同意)|(?:确认|批准|同意|满意)(?:一下)?(?:后|之后|了再)|(?:如果|假如|要是).{0,24}(?:再|才)(?:生图|出图|生成)|(?:after|until)\s+(?:i|my)\s*(?:approve|confirm|approval|confirmation)/i;
   const deny = /^(?:请|现在|这次|本轮|先|暂时?)*\s*(?:不(?:要|需要|必)?|无需|不用|别|勿|暂不|先不)\s*(?:(?:再|直接|急着|实际|真的)\s*)*(?:出图|生图|画图|绘图|生成(?:[^，。！？!?;；]{0,8})?(?:图片|图像|图|海报|图形)|编辑(?:图片|图像)|画(?:一张|一幅)|做(?:图|一张)|generate\s+(?:an?\s+)?(?:image|picture))/i;
   const blocked = clauses.some((clause) => deny.test(clause)
@@ -446,7 +492,7 @@ export function imageTurnEvidence(input: string, hasReferences: boolean) {
     if (defer.test(action) || deny.test(action)) return false;
     const directEnglishImage = /^(?:please\s+)?(?:use\b.{1,60}\bprompt\s+to\s+)?(?:generate|draw|create|edit|render)\s+(?:(?:me|an?|the|this|that|one)\s+){0,3}(?:image|picture|poster|illustration)\b/i.test(action.split(/[:：]/u, 1)[0]);
     if (directEnglishImage) return true;
-    if (promptOnlyPattern.test(action)) {
+    if (promptOnlyPattern.test(action) && !isPromptInputForImage(action)) {
       describesPrompt ||= hasPromptRequest(action);
       return false;
     }
@@ -460,7 +506,94 @@ export function imageTurnEvidence(input: string, hasReferences: boolean) {
   return { ...evidence, currentImageAction, blocked };
 }
 
-export function parseSemanticIntent(content: unknown, requireMode = false): AgentIntentDecision | null {
+export type AgentSemanticDecisionContext = {
+  objective?: string;
+  route?: AgentRequestRoute;
+  executionTarget?: AgentExecutionTarget;
+  projectId?: string;
+  chatId?: string;
+  canvasId?: string;
+  acceptanceCriteria?: readonly string[];
+};
+
+const decisionOperations = new Set<AgentDecisionOperation>(['answer', 'inspect', 'search', 'generate', 'edit', 'execute', 'export', 'clarify', 'none']);
+const decisionCapabilities = new Set<AgentDecisionCapability>(['image-generation', 'image-edit', 'artifact-generation', 'filesystem-read', 'filesystem-write', 'project-command', 'browser', 'web-search', 'mcp', 'canvas']);
+const decisionTargets = new Set<AgentExecutionTarget>(['conversation', 'creative-project', 'canvas', 'local-workspace', 'external-service']);
+const budgetProfiles = new Set<AgentBudgetProfile>(['minimal', 'balanced', 'quality']);
+
+function boundedDecisionText(value: unknown, maxChars: number) {
+  return String(value ?? '').trim().slice(0, maxChars);
+}
+
+function boundedDecisionList(value: unknown, fallback: readonly string[] = [], maxItems = 12) {
+  const source = Array.isArray(value) ? value : fallback;
+  return [...new Set(source
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => boundedDecisionText(item, 600))
+    .filter(Boolean))].slice(0, maxItems);
+}
+
+function inferredDecisionOperation(deliverable: AgentDeliverable, mode: AgentRequestMode) {
+  if (deliverable === 'IMAGE' || deliverable === 'BOTH') return 'generate' as const;
+  if (deliverable === 'TEXT') return 'answer' as const;
+  if (deliverable === 'CLARIFY') return 'clarify' as const;
+  return mode === 'execute' || mode === 'follow_up' ? 'execute' as const : 'answer' as const;
+}
+
+function structuredDecisionFromModel(parsed: Record<string, unknown>, decision: AgentIntentDecision, context: AgentSemanticDecisionContext): AgentStructuredDecision {
+  const rawOperation = typeof parsed.operation === 'string' && decisionOperations.has(parsed.operation as AgentDecisionOperation)
+    ? parsed.operation as AgentDecisionOperation
+    : inferredDecisionOperation(decision.deliverable, decision.mode);
+  const rawScope = parsed.requestedScope && typeof parsed.requestedScope === 'object' && !Array.isArray(parsed.requestedScope)
+    ? parsed.requestedScope as Record<string, unknown>
+    : {};
+  const target = typeof rawScope.target === 'string' && decisionTargets.has(rawScope.target as AgentExecutionTarget)
+    ? rawScope.target as AgentExecutionTarget
+    : context.executionTarget || 'conversation';
+  const rawCapabilities = Array.isArray(parsed.requiredCapabilities)
+    ? parsed.requiredCapabilities.filter((value): value is AgentDecisionCapability => typeof value === 'string' && decisionCapabilities.has(value as AgentDecisionCapability))
+    : [];
+  const requiredCapabilities = rawCapabilities.length ? [...new Set(rawCapabilities)].slice(0, 12) : (
+    rawOperation === 'generate' ? ['image-generation' as const]
+      : rawOperation === 'edit' ? ['image-edit' as const]
+        : rawOperation === 'search' ? ['web-search' as const]
+          : []
+  );
+  const requestedToolExecution = typeof parsed.toolExecutionRequired === 'boolean'
+    ? parsed.toolExecutionRequired
+    : !['answer', 'clarify', 'none'].includes(rawOperation);
+  const toolExecutionRequired = requestedToolExecution
+    && (decision.mode === 'execute' || decision.mode === 'follow_up')
+    && !['answer', 'clarify', 'none'].includes(rawOperation);
+  const budgetProfile = typeof parsed.budgetProfile === 'string' && budgetProfiles.has(parsed.budgetProfile as AgentBudgetProfile)
+    ? parsed.budgetProfile as AgentBudgetProfile
+    : 'balanced';
+  const ambiguities = boundedDecisionList(parsed.ambiguities);
+  return {
+    version: 1,
+    objective: boundedDecisionText(parsed.objective || context.objective || '', 4000),
+    mode: decision.mode,
+    deliverable: decision.deliverable,
+    operation: rawOperation,
+    toolExecutionRequired,
+    requiredCapabilities,
+    requestedScope: {
+      target,
+      ...(boundedDecisionText(rawScope.projectId || context.projectId, 300) ? { projectId: boundedDecisionText(rawScope.projectId || context.projectId, 300) } : {}),
+      ...(boundedDecisionText(rawScope.chatId || context.chatId, 300) ? { chatId: boundedDecisionText(rawScope.chatId || context.chatId, 300) } : {}),
+      ...(boundedDecisionText(rawScope.canvasId || context.canvasId, 300) ? { canvasId: boundedDecisionText(rawScope.canvasId || context.canvasId, 300) } : {}),
+    },
+    constraints: boundedDecisionList(parsed.constraints, context.acceptanceCriteria || []),
+    acceptanceCriteria: boundedDecisionList(parsed.acceptanceCriteria, context.acceptanceCriteria || []),
+    budgetProfile,
+    confidence: decision.confidence,
+    ambiguities,
+    reason: boundedDecisionText(parsed.reason || decision.reason, 500),
+    route: context.route || 'chat',
+  };
+}
+
+export function parseSemanticIntent(content: unknown, requireMode = false, context: AgentSemanticDecisionContext = {}): AgentIntentDecision | null {
   if (typeof content !== 'string') return null;
   try {
     const parsed = JSON.parse(content.trim().replace(/^```(?:json)?\s*|\s*```$/g, '')) as Record<string, unknown>;
@@ -477,7 +610,9 @@ export function parseSemanticIntent(content: unknown, requireMode = false): Agen
         ? rawMode as AgentRequestMode
         : null;
     if (!mode) return null;
-    return result(parsed.deliverable as AgentDeliverable, String(parsed.reason || '结合当前对话理解用户要求。').slice(0, 240), 'high', ['上下文语义判断'], mode);
+    const decision = result(parsed.deliverable as AgentDeliverable, String(parsed.reason || '结合当前对话理解用户要求。').slice(0, 240), 'high', ['上下文语义判断'], mode);
+    const structured = structuredDecisionFromModel(parsed, decision, context);
+    return { ...decision, toolExecutionRequired: structured.toolExecutionRequired, structured };
   } catch { return null; }
 }
 

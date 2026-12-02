@@ -265,6 +265,8 @@ test('explicit command execution is distinct from filesystem discovery and comma
     'typecheck 是什么？',
     '不要运行 npm run typecheck。',
     '怎么运行 npm run typecheck？',
+    '请在项目目录运行 npm install。',
+    '请执行 node scripts/migrate.mjs。',
   ]) {
     assert.equal(routing.isExplicitCommandExecutionRequest(input), false, input);
   }
@@ -278,6 +280,12 @@ test('explicit command execution is distinct from filesystem discovery and comma
   assert.equal(routing.isExplicitProjectTypecheckRequest('不要修改任何文件后运行 typecheck'), true);
   assert.equal(routing.isExplicitProjectTypecheckRequest('先运行 typecheck，然后修复错误'), false);
   assert.equal(routing.isExplicitProjectTypecheckRequest('请使用受控命令执行器运行 npm run typecheck'), false);
+  assert.equal(routing.isSupportedProjectCommandExecutionRequest('请在项目目录运行 npm test'), true);
+  assert.equal(routing.isSupportedProjectCommandExecutionRequest('请在项目目录运行 npm run check'), true);
+  assert.equal(routing.isSupportedProjectCommandExecutionRequest('请在项目目录运行 npm install'), false);
+  assert.equal(routing.isSupportedProjectCommandExecutionRequest('请执行 node scripts/migrate.mjs'), false);
+  assert.equal(routing.isExplicitControlledCommandExecutionRequest('请使用受控命令执行器运行 npm run typecheck'), true);
+  assert.equal(routing.isExplicitControlledCommandExecutionRequest('怎么运行 npm run typecheck？'), false);
 });
 
 test('keeps local file preview requests out of downloadable-file generation', () => {

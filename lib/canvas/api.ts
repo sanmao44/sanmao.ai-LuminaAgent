@@ -15,6 +15,8 @@ import {
   type AgentResponse,
   type AgentStreamEvent,
 } from "../agent-client";
+import type { AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
+import type { AgentParallelReviewOptions } from "@/packages/contracts/agent-parallel-review";
 import { videoTaskOutputUrl } from "../video-task-output";
 import { getCangyuanVideoModelProfile } from "../cangyuan-video-capabilities";
 
@@ -1207,7 +1209,7 @@ export async function waitForCanvasAgentGeneration(taskId: string, maxWaitMs = 3
 }
 
 export async function generateCanvasAgent(
-  input: {
+  input: AgentReasoningOptions & AgentParallelReviewOptions & {
     messages: Array<{ role: "user" | "assistant"; content: string; references?: Array<Pick<CreativeReference, "id" | "kind" | "name" | "url" | "text" | "mimeType" | "nodeId">> }>;
     memory?: string;
     model?: string;
@@ -1228,6 +1230,7 @@ export async function generateCanvasAgent(
     canvasTarget?: CanvasAgentTarget;
     signal?: AbortSignal;
     managedRun?: boolean;
+    onManagedRunDispatch?: () => void;
     onRunStatus?: (status: import('@/packages/contracts/agent').AgentAssistantRunStatus) => void;
     onRunConnectionIssue?: (message: string) => void;
   },
@@ -1258,6 +1261,8 @@ export async function generateCanvasAgent(
       files: [],
     }));
     try {
+      controller.signal.throwIfAborted();
+      if (input.managedRun) input.onManagedRunDispatch?.();
       return await requestAgent(
         {
           source: "canvas",
@@ -1265,6 +1270,8 @@ export async function generateCanvasAgent(
           messages,
           ...(input.memory ? { memory: input.memory } : {}),
           model: input.model || "auto",
+          ...(input.reasoningEffort && input.reasoningEffort !== "auto" ? { reasoningEffort: input.reasoningEffort } : {}),
+          ...(input.reasoningEffort === "max" && input.parallelReview === true ? { parallelReview: true } : {}),
           ...(input.imageModelId ? { imageModelId: input.imageModelId } : {}),
           ...(input.task ? { task: input.task } : {}),
           ...(input.durationSeconds !== undefined ? { durationSeconds: input.durationSeconds } : {}),
@@ -1286,6 +1293,7 @@ export async function generateCanvasAgent(
       );
     } catch (error) {
       if (input.signal?.aborted) throw input.signal.reason || error;
+      if (input.managedRun) throw error;
       const pendingTaskId = String((error as { agentPending?: boolean; taskId?: unknown } | null)?.agentPending ? (error as { taskId?: unknown }).taskId || input.runId || "" : "").trim();
       const transportPending = timedOut || /Agent 流式响应不完整|连接中断|fetch failed/i.test(String((error as Error)?.message || error));
       let recoverTaskId = pendingTaskId || (transportPending ? String(input.runId || "").trim() : "");
@@ -1329,6 +1337,7 @@ export async function generateCanvasAgent(
       throw pending;
     }
   } catch (error) {
+    if (input.managedRun) throw error;
     if (timedOut || /Agent 流式响应不完整|连接中断|fetch failed/i.test(String((error as Error)?.message || error))) {
       const pending = new Error("任务仍在后台处理中，请勿重复提交") as Error & { agentPending?: boolean; taskId?: string };
       pending.agentPending = true;

@@ -91,3 +91,43 @@ test('decision depth rises for multimodal work without granting shell access', (
   assert.equal(context.authorization.externalServices, 'tool-runtime-gated');
   assert.equal(context.authorization.shell, 'unavailable');
 });
+
+test('execution context carries the structured decision separately from authorization', () => {
+  const { createAgentExecutionContext } = load('./packages/agent-core/execution-context');
+  const context = createAgentExecutionContext({
+    objective: '先写提示词，不要生成图片',
+    source: 'agent',
+    intent: { mode: 'execute', deliverable: 'TEXT', confidence: 'high' },
+    route: 'text',
+    routeCandidates: ['image-generation'],
+    structuredDecision: {
+      version: 1,
+      objective: '先写提示词，不要生成图片',
+      mode: 'execute',
+      deliverable: 'TEXT',
+      operation: 'answer',
+      toolExecutionRequired: false,
+      requiredCapabilities: [],
+      requestedScope: { target: 'creative-project', projectId: 'creative-project-1' },
+      constraints: ['不要生成图片'],
+      acceptanceCriteria: ['返回可复制提示词'],
+      budgetProfile: 'minimal',
+      confidence: 'high',
+      ambiguities: [],
+      reason: '交付物是提示词文本',
+      route: 'text',
+    },
+    model: { id: 'planner', contextWindow: 32768, maxOutputTokens: 4096 },
+    imageReferences: 0,
+    videoReferences: 0,
+    textReferences: 0,
+    files: 0,
+    hasPriorConversation: false,
+    hasCanvasTarget: false,
+  });
+
+  assert.equal(context.intent.structured?.toolExecutionRequired, false);
+  assert.equal(context.intent.structured?.requestedScope.projectId, 'creative-project-1');
+  assert.equal(context.authorization.routeCandidatesAreGrants, false);
+  assert.equal(context.authorization.modelMayExpandPermissions, false);
+});
