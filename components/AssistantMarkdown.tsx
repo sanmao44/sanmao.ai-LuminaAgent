@@ -173,6 +173,11 @@ export default function AssistantMarkdown({ content, Icon, onNotify, directionPi
       {preview.some((line) => line.trim()) && (
         <div className="assistant-markdown-preview assistant-markdown-content">{renderAssistantBlocks(preview, Icon, onNotify)}</div>
       )}
+      {open && (
+        <section id={fullTextId} className="assistant-markdown assistant-markdown-content" aria-label="回复全文">
+          {renderAssistantBlocks(lines, Icon, onNotify, directionPicker)}
+        </section>
+      )}
       <button
         ref={toggle}
         type="button"
@@ -183,11 +188,6 @@ export default function AssistantMarkdown({ content, Icon, onNotify, directionPi
       >
         {open ? "收起全文" : `查看全文 · ${content.length.toLocaleString()} 字`}
       </button>
-      {open && (
-        <section id={fullTextId} className="assistant-markdown assistant-markdown-content" aria-label="回复全文">
-          {renderAssistantBlocks(lines, Icon, onNotify, directionPicker)}
-        </section>
-      )}
     </div>
   );
 }

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createTsRequire } from "./ts-require.mjs";
 
 const AssistantMarkdown = createTsRequire(new URL("..", import.meta.url).pathname)("./components/AssistantMarkdown").default;
+const nodeRequire = createRequire(import.meta.url);
 const Icon = ({ name }) => createElement("i", { "data-icon": name });
 
 test("assistant markdown renders headings, lists, links and block code", () => {
@@ -62,6 +64,26 @@ test("a long reply offers an independent full-text button without copying a part
   const markup = renderToStaticMarkup(createElement(AssistantMarkdown, { content, Icon, onNotify() {} }));
   assert.match(markup, /<h2>附录说明<\/h2>/);
   assert.match(markup, /<button[^>]*aria-expanded="false"[^>]*>查看全文/);
+  assert.ok(markup.indexOf("assistant-markdown-preview") < markup.indexOf(">查看全文"), "折叠预览应先于查看全文按钮");
   assert.doesNotMatch(markup, /aria-haspopup|<dialog|role="dialog"/);
   assert.doesNotMatch(markup, /const value|全文末尾|assistant-code-block/);
+});
+
+test("expanded long replies place the collapse action after the full text", () => {
+  const actualReact = nodeRequire("react");
+  const ExpandedAssistantMarkdown = createTsRequire(new URL("..", import.meta.url).pathname, {
+    react: {
+      ...actualReact,
+      useId: () => "assistant-full-text-test",
+      useRef: () => ({ current: null }),
+      useState: () => [true, () => {}],
+    },
+  })("./components/AssistantMarkdown").default;
+  const content = ["## 全文标题", ...Array.from({ length: 40 }, (_, index) => `第 ${index + 1} 段内容`)].join("\n\n");
+  const markup = renderToStaticMarkup(createElement(ExpandedAssistantMarkdown, { content, Icon, onNotify() {} }));
+  const fullTextIndex = markup.indexOf('aria-label="回复全文"');
+  const collapseIndex = markup.indexOf(">收起全文</button>");
+  assert.ok(fullTextIndex >= 0, "展开态应渲染回复全文区域");
+  assert.ok(collapseIndex > fullTextIndex, "收起全文按钮应位于全文末尾");
+  assert.match(markup, /<button[^>]*aria-expanded="true"[^>]*>收起全文/);
 });
