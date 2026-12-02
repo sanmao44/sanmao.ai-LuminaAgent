@@ -84,7 +84,7 @@ function harness(options = {}) {
           },
           artifacts: {
             collectArchiveEntries: async () => [],
-            generateArchiveArtifact: async () => ({ files: [] }),
+            generateArchiveArtifact: options.generateArchiveArtifact || (async () => ({ files: [] })),
             generateDocumentArtifact: async () => ({ files: [] }),
             generatePresentationArtifact: async (input) => {
               presentationCalls.push(input);
@@ -399,7 +399,7 @@ function harness(options = {}) {
     '@/lib/runtime-operation': { beginRuntimeRequest: async () => noOp, RuntimeDrainingError: class extends Error {} },
     '@/lib/generation-log': { startGenerationLog: async () => options.mediaLogId || 'test', finishGenerationLog: async (id, patch) => { generationLogFinishes.push({ id, ...patch }); }, appendGenerationLog: noOp },
     '@/lib/generation-persistence': { persistGenerationResult: async ({ images: result }) => ({ images: result }) },
-    '@/lib/agent/progress': { beginAgentRun: async (runId) => runId ? { runId: String(runId) } : null, finishAgentRun: noOp, reportAgentProgress: noOp, agentToolProgress: () => null },
+    '@/lib/agent/progress': options.progress || { beginAgentRun: async (runId) => runId ? { runId: String(runId) } : null, finishAgentRun: noOp, reportAgentProgress: noOp, agentToolProgress: () => null },
     '@/lib/reference-images': { referenceRecordsForLog: () => [] },
     '@/lib/web-search': { planSearch: () => ({ intent: { entities: [] }, queries: [] }) },
     '@/lib/native-web-search': { nativeSearchIsEnabled: () => false },
@@ -3408,11 +3408,113 @@ const animatedInteractiveHtml = `<!doctype html>
 </svg><button id="toggle" type="button">暂停动画</button></main>
 <script>document.querySelector("#toggle").addEventListener("click", () => { document.body.classList.toggle("paused"); });</script></body></html>`;
 
+function htmlProgressFixture(onStage = () => {}) {
+  const records = [];
+  const progress = createTsRequire(process.cwd(), {
+    '@/lib/repositories/task-repository': {
+      createTaskRepository: () => ({
+        mutate: async (mutation) => mutation(records),
+        find: async (id) => records.find((record) => record.id === id) || null,
+      }),
+    },
+  })('./lib/agent/progress');
+  return {
+    ...progress,
+    async reportAgentProgress(runId, patch) {
+      const written = await progress.reportAgentProgress(runId, patch);
+      onStage(patch.stage);
+      return written;
+    },
+  };
+}
+
+const requestedHtml = [{ role: 'user', content: '生成一个带动画与交互的 SVG HTML 页面，文件命名为 页面.html' }];
+
+test('HTML delivery reports real progress before completion and packages the same bytes without another model call', { timeout: 20_000 }, async (t) => {
+  const runId = 'run-html-zip-ok';
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-html-zip-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { createArtifactStore, generateArchiveArtifact, readArchiveEntries } = requireTs('./artifacts/index');
+  const store = createArtifactStore({ root, cleanup: false });
+  const receiving = Promise.withResolvers();
+  const allowCompletion = Promise.withResolvers();
+  const progress = htmlProgressFixture((stage) => {
+    if (stage === 'html_receiving') receiving.resolve();
+  });
+  const agent = harness({
+    progress,
+    generateArchiveArtifact: (input) => generateArchiveArtifact(input, store),
+    htmlStreamResponse: () => {
+      const encoder = new TextEncoder();
+      const chunk = (content, finishReason) => encoder.encode('data: ' + JSON.stringify({ choices: [{ delta: { content }, finish_reason: finishReason }] }) + '\n\n');
+      return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(chunk(animatedInteractiveHtml.slice(0, 125), null)); },
+        async pull(controller) {
+          await allowCompletion.promise;
+          controller.enqueue(chunk(animatedInteractiveHtml.slice(125), 'stop'));
+          controller.close();
+        },
+      }), { headers: { 'content-type': 'text/event-stream' } });
+    },
+  });
+  const post = agent.post(requestedHtml, { runId });
+  try {
+    await Promise.race([receiving.promise, post.then(() => { throw new Error('Expected a visible stage before the reply'); })]);
+    const live = await progress.readAgentProgress(runId);
+    assert.equal(live.done, false);
+    assert.equal(live.stage, 'html_receiving');
+    assert.deepEqual(live.steps.filter((step) => step.stage.startsWith('html_')).map((step) => step.status), ['completed', 'completed', 'active']);
+    assert.doesNotMatch(JSON.stringify(live), /<!doctype/);
+  } finally {
+    allowCompletion.resolve();
+  }
+  const result = await post;
+  assert.equal(result.ok, true);
+  assert.equal(agent.modelCalls.length, 1);
+  assert.deepEqual(result.progressSteps.map(({ stage, status }) => [stage, status]), [
+    ['html_preparation', 'completed'], ['html_generation', 'completed'], ['html_receiving', 'completed'],
+    ['html_validation', 'completed'], ['html_packaging', 'completed'], ['html_delivery', 'completed'],
+  ]);
+  assert.equal((await progress.readAgentProgress(runId)).done, true);
+  assert.equal(result.files.length, 2);
+  const [html, zip] = result.files;
+  assert.equal(html.name, '页面.html');
+  assert.equal(html.content, animatedInteractiveHtml);
+  assert.equal(zip.name, '页面-交付包.zip');
+  assert.equal(zip.mimeType, 'application/zip');
+  assert.equal(zip.downloadUrl, '/api/artifacts/' + zip.artifactId);
+  assert.equal(zip.content, undefined, 'ZIP payload does not enter the chat result');
+  const stored = await store.read(zip.artifactId);
+  const entries = readArchiveEntries(readFileSync(stored.filePath));
+  assert.deepEqual(Object.keys(entries), [html.name]);
+  assert.deepEqual(Buffer.from(entries[html.name]), Buffer.from(html.content, 'utf8'));
+});
+
+test('ZIP failure leaves validated HTML downloadable and marks only packing as unsuccessful', async () => {
+  const progress = htmlProgressFixture();
+  const agent = harness({
+    progress,
+    reply: () => ({ content: animatedInteractiveHtml }),
+    generateArchiveArtifact: async () => { throw new Error('ZIP storage unavailable'); },
+  });
+  const result = await agent.post(requestedHtml, { runId: 'run-html-zip-partial' });
+  assert.equal(result.ok, true);
+  assert.equal(result.resultState, 'partial');
+  assert.match(result.message, /仍可预览和下载原文件/);
+  assert.equal(result.files.length, 1);
+  assert.equal(result.files[0].content, animatedInteractiveHtml);
+  assert.equal(agent.modelCalls.length, 1);
+  assert.deepEqual(result.progressSteps.slice(-2).map(({ stage, status }) => [stage, status]), [
+    ['html_packaging', 'failed'], ['html_delivery', 'completed'],
+  ]);
+});
+
 test('HTML generation performs one targeted repair when requested animation or interaction is missing', async () => {
   const partial = '<!doctype html><html><body><svg><circle r="20"/></svg><button id="toggle">暂停</button></body></html>';
   const fence = String.fromCharCode(96).repeat(3);
   let calls = 0;
   const agent = harness({
+    progress: htmlProgressFixture(),
     reply: (payload) => {
       calls += 1;
       assert.equal(payload.tool_choice, 'none');
@@ -3425,7 +3527,10 @@ test('HTML generation performs one targeted repair when requested animation or i
       return { content: `${fence}html\n${animatedInteractiveHtml}\n${fence}` };
     },
   });
-  const data = await agent.post([{ role: 'user', content: '生成一个小丑骑单轮车的 SVG 动画 HTML 交互页面，要求具备交互功能，设计要精致，并加入一些小巧思。' }]);
+  const data = await agent.post([{ role: 'user', content: '生成一个小丑骑单轮车的 SVG 动画 HTML 交互页面，要求具备交互功能，设计要精致，并加入一些小巧思。' }], { runId: 'run-html-repair' });
+  assert.deepEqual(data.progressSteps.filter(({ stage }) => stage === 'html_validation' || stage === 'html_repair').map(({ stage, status }) => [stage, status]), [
+    ['html_validation', 'failed'], ['html_repair', 'completed'], ['html_validation', 'completed'],
+  ]);
   assert.equal(calls, 2);
   assert.equal(agent.modelCalls.length, 2);
   assert.deepEqual(agent.modelTimeouts.map((entry) => entry.timeoutMs), [600_000, 600_000]);

@@ -31,6 +31,12 @@ function session(messages, extra = {}) {
   };
 }
 
+test('legacy conversations default to automatic routing while explicit model choices persist', () => {
+  assert.equal(normalization.normalizeAgentModelId(undefined), 'auto');
+  assert.equal(normalization.normalizeAgentModelId('  '), 'auto');
+  assert.equal(normalization.normalizeAgentModelId('provider/model-a'), 'provider/model-a');
+});
+
 test('normalizes assistant images and preserves already-marked sources', () => {
   const result = normalization.normalizeAssistantImageSources([
     { id: 'user', role: 'user', content: 'hi', images: [image] },
@@ -176,4 +182,15 @@ test('keeps a recovered interrupted run visible for an explicit checkpoint resum
   assert.equal(result.messages[0].pending, undefined);
   assert.deepEqual(result.messages[0].assistantRun, { runId: status.runId, pendingSince: 10 });
   assert.deepEqual(result.messages[0].agentRunStatus, status);
+});
+
+test('reply history only shows the progress of the selected version', () => {
+  const progressSteps = [{ stage: 'html_delivery', message: 'HTML 已交付', status: 'completed' }];
+  const message = { id: 'assistant', role: 'assistant', content: '交付文件', progressSteps };
+  const versions = [normalization.messageVersionsFor(message)[0], { id: 'text', content: '仅文字', createdAt: 1 }];
+  const text = normalization.applyMessageVersion(message, versions, 1);
+  assert.equal(text.progressSteps, undefined);
+  const html = normalization.applyMessageVersion(text, versions, 0);
+  assert.deepEqual(html.progressSteps, progressSteps);
+  assert.deepEqual(normalization.normalizeChatSession(session([html]), 'project').messages[0].progressSteps, progressSteps);
 });

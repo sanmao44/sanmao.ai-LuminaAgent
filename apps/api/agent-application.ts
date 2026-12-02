@@ -25,7 +25,9 @@ import { AGENT_INLINE_TEXT_MAX_CHARS, AgentContextBudgetExceededError, boundAgen
 import { createBrowserMetricsCollector } from '@/lib/agent/browser-metrics';
 import { browserMutationObservationGap, browserToolName, isBrowserMutationTool } from '@/lib/agent/browser-freshness';
 import { hasInlineToolCallMarkup, parseInlineToolCalls } from '@/lib/agent/inline-tool-calls';
-import { agentToolProgress, beginAgentRun, finishAgentRun, reportAgentProgress, type AgentProgressStage } from '@/lib/agent/progress';
+import { agentToolProgress, beginAgentRun, finishAgentRun, reportAgentProgress, type AgentProgressPatch } from '@/lib/agent/progress';
+import { htmlGenerationSteps, type AgentProgressOutcome } from '@/packages/contracts/agent';
+import { packageAgentHtml } from './agent-html-bundle';
 import { APPROVAL_MAX_STORED_CHARS, appendPageContext, approvalMessageFor, assessToolApproval, createApproval, describePendingCall, filesystemEditRequestMode, normalizeMcpApprovalPolicy, toolApprovalPolicy, type PendingToolCall } from '@/lib/agent/approval';
 import type { WebSearchDecisionMeta, WebSearchMeta } from '@/lib/types';
 import { normalizeGenerationSource, type GenerationSource } from '@/lib/generation-source';
@@ -172,6 +174,16 @@ function normalizeGeneratedFile(raw: any, index: number): GeneratedFile | null {
   const size = encoding === 'base64' ? Math.floor(content.replace(/\s/g, '').length * 0.75) : new TextEncoder().encode(content).length;
   return { name: safeName, mimeType, content, encoding, size };
 }
+
+const HTML_PROGRESS_MESSAGES = {
+  html_preparation: '准备 HTML 生成要求',
+  html_generation: '等待模型输出 HTML',
+  html_receiving: '接收 HTML 正文',
+  html_validation: '校验 HTML 完整性和生成要求',
+  html_repair: '定向修复 HTML（本轮仅一次）',
+  html_packaging: '生成并校验 ZIP 下载包',
+  html_delivery: '准备预览及下载',
+} as const;
 
 /** Office/ZIP 只回传元数据与下载地址，二进制永远不进 SSE 和聊天历史。 */
 /** 技能工具一样需要链式调用，补轮上限和交付物保持一致。 */
@@ -594,11 +606,20 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
   let agentRunId: string | null = null;
   let runtimeObserver: RuntimeObserver;
   let progressToolCalls = 0;
-  const reportProgress = (patch: { stage: AgentProgressStage; message: string }) => {
-    if (!agentRunId) return;
+  let showHtmlProgress = false;
+  const reportProgress = (patch: AgentProgressPatch) => {
+    if (!agentRunId || (showHtmlProgress && !patch.stage.startsWith('html_'))) return;
     void reportAgentProgress(agentRunId, { ...patch, toolCalls: progressToolCalls });
   };
-  const reportToolProgress = (patch: { stage: AgentProgressStage; message: string } | null) => {
+  const reportHtmlProgress = (stage: keyof typeof HTML_PROGRESS_MESSAGES, previousOutcome?: AgentProgressOutcome) => {
+    if (showHtmlProgress) reportProgress({ stage, message: HTML_PROGRESS_MESSAGES[stage], previousOutcome });
+  };
+  const finishHtmlProgress = async (outcome: AgentProgressOutcome) => {
+    if (!showHtmlProgress) return {};
+    const steps = htmlGenerationSteps((await finishAgentRun(agentRunId, { outcome }))?.steps);
+    return steps.length ? { progressSteps: steps } : {};
+  };
+  const reportToolProgress = (patch: AgentProgressPatch | null) => {
     if (!patch) return;
     progressToolCalls += 1;
     reportProgress(patch);
@@ -1069,13 +1090,14 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     const trackedSelectedChatCompletionStream = async (
       payload: Parameters<typeof chatCompletionStream>[2],
       signal: Parameters<typeof chatCompletionStream>[3] = requestController.signal,
+      onFirstContent?: () => void,
     ) => {
       if (execution) await checkpoint();
       const response = await composition.invokeSpecificChatModelStream(
         agentRuntime,
         payload,
         signal,
-        (stream, streamSignal) => readChatCompletionStream(stream, streamSignal),
+        (stream, streamSignal) => readChatCompletionStream(stream, streamSignal, onFirstContent),
       );
       recordLlmUsage(response);
       return response;
@@ -2567,9 +2589,11 @@ const auditMcpCall = (
     const requestTextFileFallback = async (primaryHtmlGeneration = false) => {
       textFileFallbackInProgress = true;
       try {
-        reportProgress({ stage: 'tool', message: primaryHtmlGeneration ? '正在流式生成完整 HTML 文件，并检查要求是否齐全…' : '模型未能调用文件工具，正在通过文本生成补救交付…' });
+        showHtmlProgress = primaryHtmlGeneration && !isCanvasSource;
+        reportHtmlProgress('html_preparation');
+        if (!showHtmlProgress) reportProgress({ stage: 'tool', message: primaryHtmlGeneration ? '正在流式生成完整 HTML 文件，并检查要求是否齐全…' : '模型未能调用文件工具，正在通过文本生成补救交付…' });
         const htmlDeadlineAt = primaryHtmlGeneration ? Date.now() + AGENT_HTML_TOTAL_TIMEOUT_MS : 0;
-        const invokeTextFileModel = (userPrompt: string) => {
+        const invokeTextFileModel = (userPrompt: string, repairing = false) => {
           const payload: Parameters<typeof chatCompletion>[2] = {
             messages: [
               { role: 'system', content: textFileFallbackSystemPrompt() },
@@ -2584,7 +2608,10 @@ const auditMcpCall = (
           if (remainingMs <= 0) {
             throw Object.assign(new Error('HTML 文件生成已超过本轮总等待上限'), { name: 'TimeoutError', providerFailureKind: 'timeout' as const });
           }
-          return withAgentOperationDeadline(requestController.signal, remainingMs, 'HTML 文件生成', (signal) => trackedSelectedChatCompletionStream(payload, signal));
+          reportHtmlProgress(repairing ? 'html_repair' : 'html_generation', repairing ? 'failed' : undefined);
+          return withAgentOperationDeadline(requestController.signal, remainingMs, 'HTML 文件生成', (signal) => trackedSelectedChatCompletionStream(
+            payload, signal, repairing ? undefined : () => reportHtmlProgress('html_receiving'),
+          ));
         };
         const isTruncatedResponse = (response: unknown) => {
           if (!response || typeof response !== 'object') return false;
@@ -2594,6 +2621,7 @@ const auditMcpCall = (
           return ['length', 'max_tokens', 'max_output_tokens', 'incomplete'].includes(finishReason);
         };
         const firstResponse = await invokeTextFileModel(textFileFallbackUserPrompt(latestInstruction));
+        reportHtmlProgress('html_validation');
         let content = responseContent(firstResponse);
         let truncated = isTruncatedResponse(firstResponse);
         let generated = truncated
@@ -2606,7 +2634,8 @@ const auditMcpCall = (
         if (!truncated && !generated.ok && directHtmlFileGenerationRequested && generated.htmlIssues?.length && isRepairableHtmlDraft(latestInstruction, content, generated.htmlIssues)) {
           reportProgress({ stage: 'tool', message: '检查发现 HTML 缺少用户要求的内容，正在做最后一次定向修复…' });
           const repairPrompt = textFileFallbackRepairUserPrompt(latestInstruction, content, generated.htmlIssues);
-          const repairResponse = await invokeTextFileModel(repairPrompt);
+          const repairResponse = await invokeTextFileModel(repairPrompt, true);
+          reportHtmlProgress('html_validation');
           content = responseContent(repairResponse);
           truncated = isTruncatedResponse(repairResponse);
           generated = truncated
@@ -3925,6 +3954,27 @@ const auditMcpCall = (
         }
       }
     }
+    if (showHtmlProgress && generatedFiles.length) {
+      reportHtmlProgress('html_packaging');
+      let message = 'HTML 已生成，可预览、下载原文件或下载 ZIP 交付包。';
+      let partial = false;
+      try {
+        const source = generatedFiles.find((file) => /\.html?$/i.test(file.name) && typeof file.content === 'string');
+        if (!source) throw new Error('没有找到可打包的 HTML 正文');
+        generatedFiles.push(await packageAgentHtml(source, generateArchiveArtifact));
+      } catch {
+        // The validated HTML remains a valid result when the optional ZIP
+        // packaging lane fails. Never turn it into a model failure.
+        partial = true;
+        message = `已完成 ${generatedFiles.length} 个文件。HTML 仍可预览和下载原文件；本次未能创建 ZIP 交付包。`;
+      }
+      reportHtmlProgress('html_delivery', partial ? 'failed' : undefined);
+      const progress = await finishHtmlProgress('completed');
+      llmResponseChars = message.length;
+      const delivery = { images: generated, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName, toolTrace, ...progress, ...(partial ? { resultState: 'partial' as const } : {}) };
+      if (wantsStream) return streamResult(null, { fallback: message, ...delivery });
+      return applicationJson({ ok: true, ...delivery, message, deliverable: requestedDeliverable, toolSupport: true });
+    }
     if (fileGenerationRequest && !generatedFiles.length) {
       const failure = toolOutcomeText('', toolOutcomes);
       throw new Error(failure || '本轮没有生成可下载文件。请重试，或切换到支持文件工具的对话模型。');
@@ -4035,15 +4085,16 @@ const auditMcpCall = (
         taskId: providerTaskId || agentRunId,
         ...(providerTaskId ? { providerTaskId } : {}),
         ...(agentRunId ? { agentRunId } : {}),
+        ...await finishHtmlProgress('failed'),
       }, { status: 502 });
     }
     if (!streamOwnsRuntimeRequest) await settleLlmLog?.({ status: 'error', responseChars: llmResponseChars, error: llmFailure });
     if (error instanceof RuntimeDrainingError) return applicationJson({ error: error.message, retryable: true }, { status: 409 });
     const cancelled = requestController.signal.aborted || (error instanceof Error && error.message === 'AGENT_CANCELLED');
-    return applicationJson({ error: cancelled ? '本轮 Agent 已停止。' : describeProviderFailure(error), cancelled }, { status: cancelled ? 499 : 502 });
+    return applicationJson({ error: cancelled ? '本轮 Agent 已停止。' : describeProviderFailure(error), cancelled, ...await finishHtmlProgress(cancelled ? 'cancelled' : 'failed') }, { status: cancelled ? 499 : 502 });
   } finally {
     if (!streamOwnsRuntimeRequest) {
-      await finishAgentRun(agentRunId);
+      await finishAgentRun(agentRunId, { outcome: requestController.signal.aborted ? 'cancelled' : llmFailure ? 'failed' : 'completed' });
       if (!llmFailure) await settleLlmLog?.({ status: 'success', responseChars: llmResponseChars });
       await releaseRuntimeRequest();
     }

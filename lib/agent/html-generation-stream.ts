@@ -62,7 +62,11 @@ function normalizeJsonCompletion(value: unknown): StreamedCompletion {
 }
 
 /** Read an OpenAI-compatible chat stream into one verifiable completion. */
-export async function readChatCompletionStream(response: Response, signal?: AbortSignal): Promise<StreamedCompletion> {
+export async function readChatCompletionStream(
+  response: Response,
+  signal?: AbortSignal,
+  onFirstContent?: () => void,
+): Promise<StreamedCompletion> {
   if (!response.ok) {
     const error = providerStreamError({ status: response.status });
     try { await response.body?.cancel(error); } catch { /* body may already be closed */ }
@@ -79,7 +83,9 @@ export async function readChatCompletionStream(response: Response, signal?: Abor
       if (error && typeof error === 'object' && 'providerFailureKind' in error) throw error;
       throw interruptedStreamError('服务商未返回可识别的流式或 JSON 响应。', error);
     }
-    return normalizeJsonCompletion(data);
+    const completion = normalizeJsonCompletion(data);
+    if (completion.choices[0].message.content) onFirstContent?.();
+    return completion;
   }
 
   if (!response.body) throw interruptedStreamError('服务商流式响应缺少正文。');
@@ -120,8 +126,11 @@ export async function readChatCompletionStream(response: Response, signal?: Abor
     const choice = Array.isArray(chunk.choices) ? record(chunk.choices[0]) : null;
     const delta = record(choice?.delta);
     const message = record(choice?.message);
-    if (typeof delta?.content === 'string') content.push(delta.content);
-    else if (typeof message?.content === 'string') content.push(message.content);
+    const text = delta?.content ?? message?.content;
+    if (typeof text === 'string' && text.length) {
+      content.push(text);
+      if (content.length === 1) onFirstContent?.();
+    }
     if (choice?.finish_reason !== undefined && choice.finish_reason !== null) finishReason = String(choice.finish_reason);
   };
 
