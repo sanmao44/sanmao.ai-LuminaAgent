@@ -4026,8 +4026,17 @@ html[data-theme="dark"] .models-page .model-kind-tabs button.active b{
 
 /* A running reply shows a spinner and a live clock so a slow model never looks frozen. */
 .message-pending{display:flex;align-items:flex-start;gap:9px}
-.message-pending>p{margin:0;min-width:0;flex:1;font-size:13px;line-height:1.8;white-space:pre-wrap;color:var(--message-support,var(--muted))}
 .message-pending>.mini-loader{width:13px;height:13px;border-width:2px;margin-top:5px;flex:none}
+.message-pending-body{min-width:0;flex:1}
+.message-pending-body>p{margin:0;min-width:0;font-size:13px;line-height:1.8;white-space:pre-wrap;color:var(--message-support,var(--muted))}
+.agent-progress-steps{display:grid;gap:5px;margin:7px 0 0;padding:0;list-style:none;color:var(--muted);font-size:12px;line-height:1.5}
+.agent-progress-steps li{display:flex;align-items:flex-start;gap:7px;min-width:0}
+.agent-progress-step-mark{display:inline-grid;place-items:center;width:15px;height:15px;flex:none;border-radius:50%;background:var(--success-soft);color:var(--success);font-size:10px;font-weight:800}
+.agent-progress-steps li[data-status="failed"] .agent-progress-step-mark{background:var(--danger-soft);color:var(--danger)}
+.agent-progress-steps li[data-status="cancelled"] .agent-progress-step-mark{background:var(--panel-3);color:var(--muted)}
+.agent-progress-summary{margin:9px 0 0;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);color:var(--muted);font-size:12px}
+.agent-progress-summary summary{cursor:pointer;padding:8px 10px;color:var(--accent-text);font-weight:750}
+.agent-progress-summary .agent-progress-steps{margin:0;padding:0 10px 10px 26px}
 .message-pending-clock{flex:none;margin-top:1px;padding:2px 8px;border:1px solid color-mix(in srgb,var(--accent) 32%,var(--line));border-radius:999px;background:var(--accent-soft);color:var(--accent-text);font-size:9px;font-weight:850;font-variant-numeric:tabular-nums}
 
 .agent-skill-menu-head{display:flex;align-items:center;gap:6px;min-width:0}

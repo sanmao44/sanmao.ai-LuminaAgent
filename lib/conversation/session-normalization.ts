@@ -22,6 +22,11 @@ type ConversationMessage = Omit<ChatHistoryMessage, 'versions'> & {
 
 type ConversationVersion = ChatMessageVersion & ConversationVersionFields;
 
+/** Missing legacy preference means this conversation uses automatic routing. */
+export function normalizeAgentModelId(value: unknown): string {
+  return typeof value === 'string' && value.trim() ? value.trim() : 'auto';
+}
+
 /** Restore the agent-owned image source marker used by the conversation UI. */
 export function normalizeAssistantImageSources(
   inputMessages: readonly ConversationMessage[],
@@ -57,6 +62,7 @@ export function messageVersionsFor(message: ConversationMessage): ConversationVe
       content: message.content,
       images: message.images,
       files: message.files,
+      ...(message.progressSteps?.length ? { progressSteps: message.progressSteps } : {}),
       interrupted: message.interrupted,
       ...(message.needsInput !== undefined ? { needsInput: message.needsInput } : {}),
       webSearch: message.webSearch,
@@ -86,12 +92,13 @@ export function applyMessageVersion(
   retrying = false,
 ): ConversationMessage {
   const version = versions[activeVersion];
-  const { needsInput: _messageNeedsInput, ...messageWithoutNeedsInput } = message;
+  const { needsInput: _messageNeedsInput, progressSteps: _oldProgressSteps, ...messageWithoutVersionFields } = message;
   return {
-    ...messageWithoutNeedsInput,
+    ...messageWithoutVersionFields,
     content: version.content,
     images: version.images,
     files: version.files,
+    ...(version.progressSteps?.length ? { progressSteps: version.progressSteps } : {}),
     interrupted: version.interrupted,
     ...(Object.prototype.hasOwnProperty.call(version, 'needsInput') ? { needsInput: version.needsInput } : {}),
     webSearch: version.webSearch ?? message.webSearch,

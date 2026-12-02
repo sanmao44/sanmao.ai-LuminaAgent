@@ -26,7 +26,7 @@ export function buildZipArchive(entries: readonly ArchiveEntryInput[]): Artifact
   if (!Object.keys(payload).length) throw new Error('ZIP 内容为空：所有文件都没有可用内容');
   const buffer = Buffer.from(zipSync(payload, { level: 6 }));
   if (buffer.length > ARCHIVE_MAX_BYTES) throw new Error(`打包结果超过 ${Math.round(ARCHIVE_MAX_BYTES / 1024 / 1024)}MB 上限`);
-  assertArchiveParts(buffer, [Object.keys(payload)[0]], 'ZIP 压缩包');
+  assertArchiveParts(buffer, Object.keys(payload), 'ZIP 压缩包');
   return { buffer, warnings };
 }
 

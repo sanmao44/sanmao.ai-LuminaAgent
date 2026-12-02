@@ -159,6 +159,9 @@ export type AgentResponse = {
     imageCount?: number;
   }>;
   files?: AgentGeneratedFile[];
+  /** 可展开查看的固定阶段摘要；不包含模型思考内容。 */
+  progressSteps?: AgentProgressStep[];
+  resultState?: "partial";
   generations?: Array<Record<string, unknown>>;
   webSearch?: Record<string, unknown> | null;
   webSearchDecision?: Record<string, unknown>;
@@ -206,6 +209,7 @@ export type AgentRequestOptions = {
 type AgentInterruptedRunError = Error & {
   agentRunStatus?: AgentAssistantRunStatus;
   terminalState?: AgentAssistantRunStatus['state'];
+  progressSteps?: AgentProgressStep[];
 };
 
 function abortError(signal: AbortSignal) {
@@ -313,8 +317,8 @@ export async function resumeAgentRun(
   return data;
 }
 
-import type { AgentProgressSnapshot, AgentProgressStage } from "@/lib/agent/progress";
-export type { AgentProgressSnapshot, AgentProgressStage };
+import type { AgentProgressSnapshot, AgentProgressStage, AgentProgressStep } from "@/packages/contracts/agent";
+export type { AgentProgressSnapshot, AgentProgressStage, AgentProgressStep };
 
 
 /**
@@ -348,7 +352,7 @@ export function pollAgentProgress(
   runId: string,
   options: {
     signal?: AbortSignal;
-    onProgress: (progress: { stage: AgentProgressStage; message: string }) => void;
+    onProgress: (progress: { stage: AgentProgressStage; message: string; steps: AgentProgressStep[] }) => void;
     intervalMs?: number;
     maxPolls?: number;
   },
@@ -364,6 +368,7 @@ export function pollAgentProgress(
   let startedAt = 0;
   let stage: AgentProgressStage = "thinking";
   let message = "";
+  let steps: AgentProgressStep[] = [];
   let elapsed = 0;
   const stop = () => {
     stopped = true;
@@ -376,19 +381,20 @@ export function pollAgentProgress(
     const snapshot = await readAgentProgress(runId, options.signal);
     if (stopped) return;
     if (snapshot) {
-      if (snapshot.updatedAt !== updatedAt) {
+      if (snapshot.updatedAt !== updatedAt || snapshot.stage !== stage || snapshot.message !== message || snapshot.done) {
         updatedAt = snapshot.updatedAt;
         startedAt = snapshot.startedAt;
         stage = snapshot.stage;
         message = snapshot.message;
+        steps = Array.isArray(snapshot.steps) ? snapshot.steps.map((step) => ({ ...step })) : [];
         elapsed = 0;
-        options.onProgress({ stage, message });
+        options.onProgress({ stage, message, steps });
       } else {
         /* 秒表只在整秒变化时刷新：同一步骤里也要看得出还在走。 */
         const seconds = Math.floor((Date.now() - startedAt) / 1000);
         if (seconds >= 3 && seconds !== elapsed) {
           elapsed = seconds;
-          options.onProgress({ stage, message: `${message}（本轮已 ${seconds}s）` });
+          options.onProgress({ stage, message: `${message}（本轮已 ${seconds}s）`, steps });
         }
       }
     }
@@ -444,7 +450,9 @@ export async function requestAgent(
     throw pendingError;
   }
   if (!response.ok) {
-    throw new Error(String(data.error || data.message || `Agent 请求失败：${response.status}`));
+    const error = new Error(String(data.error || data.message || `Agent 请求失败：${response.status}`)) as AgentInterruptedRunError;
+    if (Array.isArray(data.progressSteps)) error.progressSteps = data.progressSteps;
+    throw error;
   }
   return data;
 }
@@ -639,6 +647,7 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
       const error = new Error(reply.run.error || String(reply.result?.error || "助手任务未完成。")) as AgentInterruptedRunError;
       error.name = reply.run.state === "interrupted" ? "AgentInterruptedError" : "AgentRunFailedError";
       error.terminalState = reply.run.state;
+      if (Array.isArray(reply.result?.progressSteps)) error.progressSteps = reply.result.progressSteps as AgentProgressStep[];
       if (reply.run.state === "interrupted") error.agentRunStatus = reply.run;
       throw error;
     }

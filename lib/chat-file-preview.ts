@@ -9,10 +9,14 @@ export function isVideoChatFile(file: ChatFile | null | undefined) {
   return mimeType.startsWith("video/") || VIDEO_EXTENSION_PATTERN.test(name);
 }
 
-export function isPreviewableChatFile(file: ChatFile | null | undefined) {
+export function isHtmlChatFile(file: ChatFile | null | undefined) {
   const mimeType = String(file?.mimeType || "").split(";", 1)[0].trim().toLowerCase();
   const name = String(file?.name || "").trim().toLowerCase();
-  if (mimeType === "text/html" || mimeType === "application/xhtml+xml" || name.endsWith(".html") || name.endsWith(".htm")) return true;
+  return mimeType === "text/html" || mimeType === "application/xhtml+xml" || name.endsWith(".html") || name.endsWith(".htm");
+}
+
+export function isPreviewableChatFile(file: ChatFile | null | undefined) {
+  if (isHtmlChatFile(file)) return true;
   if (isVideoChatFile(file)) return Boolean(file?.downloadUrl || file?.content);
   return isOfficeArtifactChatFile(file);
 }

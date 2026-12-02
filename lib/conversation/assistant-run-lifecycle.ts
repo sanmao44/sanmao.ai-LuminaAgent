@@ -1,15 +1,17 @@
-import type { AgentAssistantRunStatus } from "@/packages/contracts/agent";
+import type { AgentAssistantRunStatus, AgentProgressStep } from "@/packages/contracts/agent";
 
 type AssistantRunMessageVersion = {
   id: string;
   content: string;
   interrupted?: boolean;
+  progressSteps?: AgentProgressStep[];
 };
 
 type AssistantRunMessage = {
   content: string;
   pending?: boolean;
   pendingSince?: number;
+  progressSteps?: AgentProgressStep[];
   activity?: unknown;
   interrupted?: boolean;
   retrying?: boolean;
@@ -31,6 +33,7 @@ export type ManagedAssistantRunOutcome = {
   status?: AgentAssistantRunStatus;
   reason?: string;
   partialText?: string;
+  progressSteps?: AgentProgressStep[];
 };
 
 /**
@@ -60,10 +63,12 @@ export function settleManagedAssistantRunMessage<T extends AssistantRunMessage>(
         : partial || reason || message.content.trim() || "原助手任务状态无法确认。请检查已有产物后再决定是否重试。";
 
   result.content = nextContent;
+  if (outcome.progressSteps?.length) result.progressSteps = outcome.progressSteps;
+  else delete result.progressSteps;
   if (retryVersionId && message.versions?.length) {
     const activeVersion = message.versions.findIndex((version) => version.id === retryVersionId);
     result.versions = message.versions.map((version) => version.id === retryVersionId
-      ? { ...version, content: nextContent, interrupted: outcome.kind === "interrupted" || outcome.kind === "cancelled" || outcome.kind === "unknown" ? true : undefined }
+      ? { ...version, content: nextContent, ...(outcome.progressSteps?.length ? { progressSteps: outcome.progressSteps } : {}), interrupted: outcome.kind === "interrupted" || outcome.kind === "cancelled" || outcome.kind === "unknown" ? true : undefined }
       : version);
     if (activeVersion >= 0) result.activeVersion = activeVersion;
   }
@@ -111,6 +116,7 @@ export function managedAssistantRunOutcome(
     message?: unknown;
     name?: unknown;
     terminalState?: unknown;
+    progressSteps?: AgentProgressStep[];
     agentRunStatus?: AgentAssistantRunStatus;
   } : {};
   const status = candidate.agentRunStatus || options.status;
@@ -123,6 +129,7 @@ export function managedAssistantRunOutcome(
     return {
       kind: "failed",
       status,
+      ...(candidate.progressSteps?.length ? { progressSteps: candidate.progressSteps } : {}),
       reason: reason || (terminal === "succeeded" ? "助手任务已结束，但未能读取交付结果。" : status?.error),
       partialText: options.partialText,
     };
