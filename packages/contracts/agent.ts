@@ -111,6 +111,35 @@ export type AgentAssistantRunStatus = {
   recoveryInputRequest?: AgentAssistantRunInputRequest;
 };
 
+/** User-visible execution stages. These records contain status labels only. */
+export type AgentProgressStage =
+  | 'thinking' | 'web_search' | 'tool' | 'artifact' | 'skill' | 'mcp' | 'image' | 'answering'
+  | 'html_preparation' | 'html_generation' | 'html_receiving' | 'html_validation' | 'html_repair' | 'html_packaging' | 'html_delivery';
+
+export type AgentProgressOutcome = 'completed' | 'failed' | 'cancelled';
+
+export type AgentProgressStep = {
+  stage: AgentProgressStage;
+  message: string;
+  status: 'active' | AgentProgressOutcome;
+};
+
+export type AgentProgressSnapshot = {
+  runId: string;
+  stage: AgentProgressStage;
+  message: string;
+  toolCalls: number;
+  startedAt: number;
+  updatedAt: number;
+  /** Older processes may return only the current stage. */
+  steps?: AgentProgressStep[];
+  done: boolean;
+};
+
+export function htmlGenerationSteps(steps?: readonly AgentProgressStep[]): AgentProgressStep[] {
+  return steps?.filter((step) => step.stage.startsWith('html_')) ?? [];
+}
+
 export type AgentAssistantRunReply = {
   run: AgentAssistantRunStatus;
   result?: Record<string, unknown>;
