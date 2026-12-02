@@ -445,8 +445,8 @@ function withoutClientClassification(body: Record<string, unknown>) {
   return rest;
 }
 
-async function collectOutput(output: AgentApplicationOutput): Promise<{ result: Record<string, unknown>; status: number }> {
-  if (output.kind === 'json') return { result: output.body, status: output.status ?? 200 };
+async function collectOutput(output: AgentApplicationOutput): Promise<{ result: Record<string, unknown>; status: number; publicError?: string }> {
+  if (output.kind === 'json') return { result: output.body, status: output.status ?? 200, publicError: output.publicError };
   const reader = output.body.getReader();
   const decoder = new TextDecoder();
   let text = '';
@@ -571,7 +571,7 @@ function launchLiveRun(
     const completedToolCallsAtStart = live.record.completedToolCalls;
     const canCommit = () => liveRuns.get(record.id) === live && !controller.signal.aborted;
     try {
-      const { result, status } = await collectOutput(await invoke(managedInput, execution));
+      const { result, status, publicError } = await collectOutput(await invoke(managedInput, execution));
       const explicitFailure = status >= 400 || result.ok === false;
       const waiting = canCommit() && !explicitFailure && live.record.completedToolCalls === completedToolCallsAtStart
         ? inputRequestFromResult(result)
@@ -614,7 +614,7 @@ function launchLiveRun(
             ? '本轮没有收到可核验的服务商响应。请求可能已被服务商接收；Agent 已结束本轮，且未自动重试以避免重复计费。请先核对原任务记录后再决定是否重试。'
             : finalResultUnconfirmed
               ? '本轮没有收到可核验的最终结果；任务已结束。'
-              : '助手执行失败，请检查模型或工具连接后重试。',
+              : publicError ?? safeFailureMessage(),
         } : { error: undefined }),
         inputRequest: undefined,
         result,

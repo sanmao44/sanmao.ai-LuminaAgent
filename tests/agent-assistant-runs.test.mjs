@@ -10,6 +10,7 @@ const previousDataDir = process.env.SANMAO_DATA_DIR;
 process.env.SANMAO_DATA_DIR = dataDir;
 const requireTs = createTsRequire(process.cwd());
 const { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun, submitAgentAssistantRunGuidance } = requireTs('./apps/api/agent-assistant-runs');
+const { runAgentOfficePdfExport } = requireTs('./apps/api/agent-office-pdf');
 const owner = 'local-desktop-session';
 
 async function waitForRun(runId, state, timeoutMs = 3_000) {
@@ -609,6 +610,33 @@ test('non-success HTTP application outputs settle as failed assistant runs', asy
   const failed = await waitForRun(runId, 'failed');
   assert.equal(failed.run.error, '助手执行失败，请检查模型或工具连接后重试。');
   assert.deepEqual(failed.result, { error: 'provider unavailable' });
+});
+
+test('missing LibreOffice settles as failed with the Office install hint in the chat-facing status', async () => {
+  const runId = 'assistant-office-engine-missing';
+  const artifactId = '716b1af5-20fd-4bdb-a2b2-407439662af1';
+  await startAgentAssistantRun(
+    { body: { messages: [{ role: 'user', content: '把《材料.docx》转成 PDF' }] }, signal: new AbortController().signal },
+    runId,
+    owner,
+    async (_input, execution) => runAgentOfficePdfExport({
+      target: '材料.docx',
+      submittedSources: [{ artifactId, name: '材料.docx' }],
+      messages: [],
+      exportPdf: async () => ({ ok: false, errorCode: 'CAPABILITY_MISSING', error: 'private adapter diagnostic', durationMs: 1 }),
+      signal: execution.signal,
+      observer: { emit() {} },
+      runId,
+      onProgress() {},
+    }),
+  );
+  const failed = await waitForRun(runId, 'failed');
+  assert.match(failed.run.error, /运行 SANMAO.AI 的电脑未找到 LibreOffice/);
+  assert.match(failed.run.error, /SANMAO_LIBREOFFICE_PATH/);
+  assert.equal(failed.result.error, failed.run.error);
+  assert.equal(failed.result.errorCode, 'CAPABILITY_MISSING');
+  assert.deepEqual(failed.result.files, []);
+  assert.doesNotMatch(JSON.stringify(failed), /private adapter diagnostic/);
 });
 
 test('unconfirmed provider results remain visible in the durable assistant task status', async () => {

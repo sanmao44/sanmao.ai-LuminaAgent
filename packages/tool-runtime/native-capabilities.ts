@@ -1,3 +1,4 @@
+import { TEXT_FILE_MAX_PER_CALL } from '../contracts/artifact';
 import type { CanvasPatch } from '../contracts/canvas';
 import type { ChatMessage } from '../contracts/chat';
 import { isVideoDownloadBrowserSession, type VideoDownloadBrowserSession } from '../contracts/video-download';
@@ -67,11 +68,15 @@ export async function executeWebCapability(input: NativeCapabilityInput): Promis
 
 export function executeFileCapability(input: NativeCapabilityInput): NativeCapabilityResult {
   const entries = Array.isArray(input.args.files) ? input.args.files : [input.args];
-  const files = entries
-    .map((entry, index) => input.normalizeGeneratedFile?.(entry, index) || null)
-    .filter((file): file is { name: string; size: number; [key: string]: unknown } => Boolean(file))
-    .slice(0, 8);
-  if (!files.length) return { message: toolMessage(input.callId, { ok: false, error: '没有收到有效的文件内容' }) };
+  const fail = (error: string) => ({ message: toolMessage(input.callId, { ok: false, error }) });
+  if (!entries.length) return fail('没有收到有效的文件内容');
+  if (entries.length > TEXT_FILE_MAX_PER_CALL) return fail(`一次最多交付 ${TEXT_FILE_MAX_PER_CALL} 个文本文件，请分批生成`);
+  const files: NonNullable<NativeCapabilityResult['files']> = [];
+  for (const [index, entry] of entries.entries()) {
+    const file = input.normalizeGeneratedFile?.(entry, index);
+    if (!file) return fail(`第 ${index + 1} 个文件的内容无效、不完整或超出上限，未交付部分文件`);
+    files.push(file);
+  }
   return { message: toolMessage(input.callId, { ok: true, count: files.length, files: files.map((file) => ({ name: file.name, size: file.size })) }), files };
 }
 

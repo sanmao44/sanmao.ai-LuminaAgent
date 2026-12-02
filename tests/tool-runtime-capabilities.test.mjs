@@ -869,3 +869,16 @@ test('image capability returns a reviewed aspect-ratio correction without genera
   assert.equal(generated[0].creativeReview.artifactRef, correctedRef);
   assert.deepEqual(logPatch.imageUrls, [correctedRef], 'durable task recovery points to the corrected verified deliverable');
 });
+
+test('native file capability rejects a batch that would otherwise deliver only part of the requested files', () => {
+  const valid = { name: 'a.txt', content: '完整文本…', size: 15 };
+  for (const [files, message] of [[[valid, null], /第 2 个文件/], [Array(9).fill(valid), /最多交付 8 个/]]) {
+    const result = capabilities.executeFileCapability({
+      args: { files }, signal: new AbortController().signal, normalizeGeneratedFile: (file) => file,
+    });
+    assert.equal(result.files, undefined);
+    const payload = JSON.parse(result.message.content);
+    assert.equal(payload.ok, false);
+    assert.match(payload.error, message);
+  }
+});

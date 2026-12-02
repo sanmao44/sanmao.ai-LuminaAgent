@@ -456,3 +456,12 @@ test('pptx 预览把演讲者备注排成备注块，备注里的标签只当文
     assert.equal((html.match(/class="slide-notes"/g) || []).length, 1, '没有备注的幻灯片不要输出空备注块');
   });
 });
+
+test('Excel 预览达到行数上限时提示下载，下载文件仍保留最后一行', async () => {
+  const rows = Array.from({ length: 405 }, (_, index) => [`数据第${index + 1}行`]);
+  const { buffer } = await artifacts.buildSpreadsheet({ sheets: [{ columns: [{ key: 'text', header: '标题' }], rows }] });
+  const html = await artifacts.buildArtifactPreviewHtml({ kind: 'spreadsheet', name: '长表.xlsx', data: buffer });
+  assert.match(html, /预览已截断；下载后可查看完整内容/);
+  assert.doesNotMatch(html, /数据第405行/);
+  assert.ok(artifacts.readArchiveText(buffer, 'xl/sharedStrings.xml').includes('数据第405行'));
+});

@@ -144,3 +144,12 @@ test('text file fallback only retries a context-size 413, not a bare request-siz
   assert.equal(isTextFileContextSizeFailure(Object.assign(new Error('body too large'), { providerStatus: 413 })), false);
   assert.equal(isTextFileContextSizeFailure(Object.assign(new Error('rate limit'), { providerStatus: 429 })), false);
 });
+
+test('text file fallback keeps long HTML and TXT bodies intact, including intentional ellipses', () => {
+  const source = `${'完整文本内容。'.repeat(800)}原文…和... 最后一句`;
+  for (const [filename, content] of [['full.txt', source], ['full.html', `<!doctype html><html><body><p>${source}</p></body></html>`]]) {
+    const result = makeTextFileFallbackCall({ response: JSON.stringify({ filename, content }), instruction: `生成文件，命名为 ${filename}`, callId: 'complete-text' });
+    assert.equal(result.ok, true);
+    assert.equal(JSON.parse(result.call.function.arguments).files[0].content, content);
+  }
+});

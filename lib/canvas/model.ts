@@ -162,11 +162,14 @@ export function isCanvasMentionableNode(node: CanvasNode | undefined) {
     || (node.type === "generator" && Boolean(String(node.data.prompt || "").trim()))));
 }
 
-/** Only completed image outputs can feed the dedicated upscale input. */
-export function isCanvasReadyImageSource(node: CanvasNode | undefined) {
+/** Image assets and upscale results can be used once their output is available. */
+export function isCanvasReadyImageSource(
+  node: CanvasNode | undefined,
+): node is CanvasReferenceableNode & { data: { kind: "image" } } {
   if (!node || !isCanvasReferenceableNode(node)) return false;
   return (
     node.data.kind === "image" &&
+    typeof node.data.url === "string" && Boolean(node.data.url.trim()) &&
     !["queued", "running", "failed"].includes(node.data.status || "")
   );
 }

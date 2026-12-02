@@ -1,15 +1,11 @@
 import path from 'node:path';
+export { isValidArtifactId } from '../../packages/contracts/artifact';
 
 const WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
 const INVALID_FILE_CHARS = /[<>:"/\\|?*]/g;
 const INVALID_SHEET_CHARS = /[\\/?*[\]:]/g;
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_FILE_NAME_LENGTH = 120;
-
-export function isValidArtifactId(value: unknown): value is string {
-  return typeof value === 'string' && UUID_PATTERN.test(value.trim());
-}
 
 /** 只取基名并剔除控制字符、路径分隔符和 Windows 保留名，防止越界写盘。 */
 export function sanitizeArtifactFileName(rawName: unknown, fallback = 'artifact', allowedExtensions: readonly string[] = []) {

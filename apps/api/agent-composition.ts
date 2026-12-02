@@ -18,6 +18,7 @@ import {
   generateDocumentArtifact,
   generatePresentationArtifact,
   generateSpreadsheetArtifact,
+  exportOfficeArtifactToPdf,
   isValidArtifactId,
   artifactDownloadUrl,
   artifactStore,
@@ -165,6 +166,7 @@ export type AgentApplicationInfrastructure = {
     generateDocumentArtifact: typeof generateDocumentArtifact;
     generatePresentationArtifact: typeof generatePresentationArtifact;
     generateSpreadsheetArtifact: typeof generateSpreadsheetArtifact;
+    exportOfficeArtifactToPdf: import('@/packages/contracts/artifact').OfficePdfExportPort;
     isValidArtifactId: typeof isValidArtifactId;
     artifactDownloadUrl: typeof artifactDownloadUrl;
     getStorageRoots: typeof getStorageRoots;
@@ -299,7 +301,7 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
     // Image delivery only checks the saved file. Visual assessment is opt-in through the evaluation path.
     creativeReview: { reviewImageArtifact },
     provider: { chatCompletion, intentClassificationCompletion, externalRouteClassificationCompletion, chatCompletionStream, supportsChatReasoningEffort, describeProviderFailure, editImage, generateImage, generateImageWithReferences, imageDownloadAuth },
-    artifacts: { collectArchiveEntries, generateArchiveArtifact, generateDocumentArtifact, generatePresentationArtifact, generateSpreadsheetArtifact, isValidArtifactId, artifactDownloadUrl, getStorageRoots },
+    artifacts: { collectArchiveEntries, generateArchiveArtifact, generateDocumentArtifact, generatePresentationArtifact, generateSpreadsheetArtifact, exportOfficeArtifactToPdf, isValidArtifactId, artifactDownloadUrl, getStorageRoots },
     transcription: {
       readArtifact: artifactStore.read,
       saveArtifact: artifactStore.save,
@@ -421,6 +423,13 @@ export type AgentApplicationComposition<TRuntime extends AgentCompositionRuntime
   invokeCandidateChatModels: (candidates: readonly TRuntime[], payload: ChatPayload, signal: AbortSignal, timeoutMs?: number) => Promise<ChatResponse>;
 };
 
+export function createAgentRuntimeObserver(): RuntimeObserver {
+  return new CompositeRuntimeObserver([
+    new BufferedRuntimeObserver(256),
+    new FileRuntimeObserver({ directory: path.join(resolveLocalDataDir(), 'runtime-events') }),
+  ]);
+}
+
 /**
  * Composition root for the Agent application. Concrete provider transports,
  * health persistence callbacks and operational observers are assembled here;
@@ -430,10 +439,7 @@ export function createAgentApplicationComposition<TRuntime extends AgentComposit
   options: AgentApplicationCompositionOptions<TRuntime>,
 ): AgentApplicationComposition<TRuntime> {
   const infrastructure = options.infrastructure || createAgentApplicationInfrastructure();
-  const observer = new CompositeRuntimeObserver([
-    new BufferedRuntimeObserver(256),
-    new FileRuntimeObserver({ directory: path.join(resolveLocalDataDir(), 'runtime-events') }),
-  ]);
+  const observer = createAgentRuntimeObserver();
   const coordinator = createProviderCoordinator({
     requestedModelId: options.requestedModelId,
     candidates: options.candidates,

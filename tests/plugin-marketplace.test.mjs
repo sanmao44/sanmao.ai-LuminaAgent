@@ -2,14 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { zipSync } from 'fflate';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createTsRequire } from './ts-require.mjs';
 
 const normalizePluginEntry = createTsRequire(process.cwd())('./lib/plugins/catalog').normalizePluginEntry;
+const { readGitPluginSubtree } = createTsRequire(process.cwd())('./lib/plugins/github-git');
 const calls = { skills: [], mcp: [], mcpOptions: null };
-const installer = createTsRequire(process.cwd(), {
+const installerOverrides = {
   '@/lib/skills': {
     installSkillFromDocument(input) {
       calls.skills.push(input);
@@ -26,7 +29,16 @@ const installer = createTsRequire(process.cwd(), {
       return input;
     },
   },
-})('./lib/plugins/installer');
+};
+
+function createInstaller(gitAdapter = { downloadGitHubPluginSubtree: async () => { throw new Error('fixture Git fallback unavailable'); } }) {
+  return createTsRequire(process.cwd(), {
+    ...installerOverrides,
+    '@/lib/plugins/github-git': gitAdapter,
+  })('./lib/plugins/installer');
+}
+
+const installer = createInstaller();
 
 function plugin(source = { kind: 'local' }) {
   return {
@@ -175,155 +187,316 @@ test('Claude slash commands are imported as reviewable Skill prompts with explic
   assert.ok(!result.plugin.unsupportedCapabilities.includes('commands'));
 });
 
-test('GitHub subdirectory installs use one tree request and fetch only selected regular files', async () => {
-  calls.skills.length = 0;
-  const originals = { fetch: globalThis.fetch };
-  const requested = [];
-  const bodies = new Map([
-    ['https://raw.githubusercontent.com/org/repo/main/plugins/demo/.claude-plugin/plugin.json', JSON.stringify({ name: 'api-demo' })],
-    ['https://raw.githubusercontent.com/org/repo/main/plugins/demo/SKILL.md', '---\nname: api-skill\ndescription: fixture\n---\n\n# API skill\n'],
-  ]);
-  globalThis.fetch = async (input) => {
-    const url = String(input);
-    requested.push(url);
-    if (url === 'https://api.github.com/repos/org/repo/git/trees/main?recursive=1') {
-      return new Response(JSON.stringify({ tree: [
-        { type: 'blob', mode: '100644', path: 'plugins/demo/.claude-plugin/plugin.json', size: Buffer.byteLength(bodies.get('https://raw.githubusercontent.com/org/repo/main/plugins/demo/.claude-plugin/plugin.json')) },
-        { type: 'blob', mode: '100644', path: 'plugins/demo/SKILL.md', size: Buffer.byteLength(bodies.get('https://raw.githubusercontent.com/org/repo/main/plugins/demo/SKILL.md')) },
-        { type: 'blob', mode: '120000', path: 'plugins/demo/escape', size: 18 },
-        { type: 'blob', mode: '100644', path: 'plugins/other/SKILL.md', size: 20 },
-      ] }), { headers: { 'content-type': 'application/json' } });
-    }
-    const body = bodies.get(url);
-    if (body) return new Response(body);
-    throw new Error(`unexpected fetch: ${url}`);
+const pluginCommit = 'a'.repeat(40);
+const publisherCommit = 'b'.repeat(40);
+const pluginDir = 'plugins/demo';
+const pluginFiles = {
+  'plugin.json': JSON.stringify({ name: 'fixture', version: '1.2.0', skills: './skills' }),
+  'skills/brief/SKILL.md': '---\nname: imported-brief\ndescription: fixture\n---\n\n# Make a brief\n',
+  'skills/brief/references/video.md': '# Video reference\n',
+};
+
+function gitBlob(path, body) {
+  const size = Buffer.byteLength(body);
+  const sha = createHash('sha1').update(`blob ${size}\0`).update(body).digest('hex');
+  return { path, size, sha, type: 'blob', mode: '100644' };
+}
+
+function jsDelivrFile(name, body) {
+  return { name: `/${name}`, size: Buffer.byteLength(body), hash: createHash('sha256').update(body).digest('base64') };
+}
+
+function gitApi(repo, route) {
+  return `https://api.github.com/repos/${repo}/${route}`;
+}
+
+test('the lightweight Git reader returns exact, SHA-verified files from a local plugin tree', async (context) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'sanmao-plugin-git-test-'));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync('git', ['init', '--quiet'], { cwd: root, stdio: 'ignore' });
+  const content = {
+    'plugins/demo/.codex-plugin/plugin.json': JSON.stringify({ name: 'fixture', version: '1.2.0' }),
+    'plugins/demo/skills/brief/SKILL.md': '---\nname: imported-brief\n---\n\n# Brief\n',
+    'plugins/demo/data.bin': Buffer.from([0, 255, 4, 128]),
   };
-  try {
-    const result = await installer.installPluginFromCatalogEntry(plugin({ kind: 'github', owner: 'org', repo: 'repo', path: 'plugins/demo', ref: 'main' }));
-    assert.deepEqual(result.installedSkills, ['api-skill']);
-    assert.equal(requested.some((url) => url.includes('codeload.github.com')), false);
-    assert.equal(requested.some((url) => url.endsWith('/plugins/demo/escape')), false);
-    assert.equal(requested.some((url) => url.endsWith('/plugins/other/SKILL.md')), false);
-    assert.equal(requested.length, 3);
-  } finally {
-    globalThis.fetch = originals.fetch;
+  for (const [name, bytes] of Object.entries(content)) {
+    const filename = path.join(root, name);
+    mkdirSync(path.dirname(filename), { recursive: true });
+    writeFileSync(filename, bytes);
   }
+  execFileSync('git', ['add', '--all'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'fixture'], { cwd: root, stdio: 'ignore' });
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+  const files = await readGitPluginSubtree(root, sha, 'plugins/demo', { files: 10, fileBytes: 1024, unpackedBytes: 2048 });
+  assert.deepEqual(files.map((file) => file.path).sort(), ['.codex-plugin/plugin.json', 'data.bin', 'skills/brief/SKILL.md']);
+  assert.deepEqual(files.find((file) => file.path === 'data.bin').data, content['plugins/demo/data.bin']);
+  assert.equal(files.find((file) => file.path === '.codex-plugin/plugin.json').data.toString('utf8'), content['plugins/demo/.codex-plugin/plugin.json']);
+  await assert.rejects(readGitPluginSubtree(root, sha, 'plugins/demo', { files: 2, fileBytes: 1024, unpackedBytes: 2048 }), /文件数超过安全上限/);
 });
 
-test('GitHub API 403 falls back to jsDelivr for the selected plugin directory', async () => {
+function subtreeUrl(repo, commit, path) {
+  return gitApi(repo, `git/trees/${encodeURIComponent(`${commit}:${path}`)}?recursive=1`);
+}
+
+function withPluginFetch(context, fetcher) {
+  const original = globalThis.fetch;
+  globalThis.fetch = (url) => fetcher(String(url));
+  context.after(() => { globalThis.fetch = original; });
   calls.skills.length = 0;
-  const originals = { fetch: globalThis.fetch };
+}
+
+function catalogPlugin(repo, options = {}) {
+  const [owner, name] = repo.split('/');
+  return {
+    ...plugin({ kind: 'github', owner, repo: name, ref: 'main', path: pluginDir, ...(options.sha ? { sha: options.sha } : {}) }),
+    name: 'fixture',
+    marketplace: 'codex-official',
+    version: '1.2.0',
+    ...(options.repositoryUrl ? { repositoryUrl: options.repositoryUrl } : {}),
+  };
+}
+
+test('GitHub subdirectory installs pin the commit, scope to regular files, and recover from raw HTTP 429', async (context) => {
+  const repo = 'org/repo';
   const requested = [];
-  const files = [
-    ['plugins/demo/plugin.json', JSON.stringify({ name: 'doubao-demo' })],
-    ['plugins/demo/skills/brief/SKILL.md', '---\nname: imported-brief\ndescription: fixture\n---\n\n# Make a brief\n'],
-    ['plugins/unselected/SKILL.md', 'must not download'],
+  const rawPrefix = `https://raw.githubusercontent.com/${repo}/${pluginCommit}/${pluginDir}/`;
+  const cdnPrefix = `https://cdn.jsdelivr.net/gh/${repo}@${pluginCommit}/${pluginDir}/`;
+  const reference = 'skills/brief/references/video.md';
+  withPluginFetch(context, async (url) => {
+    requested.push(url);
+    if (url === gitApi(repo, 'commits/main')) return Response.json({ sha: pluginCommit });
+    if (url === subtreeUrl(repo, pluginCommit, pluginDir)) {
+      return Response.json({ sha: 'c'.repeat(40), tree: [
+        ...Object.entries(pluginFiles).map(([path, body]) => gitBlob(path, body)),
+        { ...gitBlob('escape', 'not a regular file'), mode: '120000' },
+      ] });
+    }
+    if (url === rawPrefix + reference) return new Response(null, { status: 429 });
+    if (url === cdnPrefix + reference) return new Response(pluginFiles[reference]);
+    if (url.startsWith(rawPrefix) && Object.hasOwn(pluginFiles, url.slice(rawPrefix.length))) return new Response(pluginFiles[url.slice(rawPrefix.length)]);
+    assert.fail(`unexpected fetch: ${url}`);
+  });
+  const result = await installer.installPluginFromCatalogEntry(catalogPlugin(repo));
+  assert.deepEqual(result.installedSkills, ['imported-brief']);
+  assert.equal(result.plugin.source.sha, pluginCommit);
+  assert.equal(calls.skills[0].pending, true);
+  assert.ok(calls.skills[0].files.some((file) => file.path === 'references/video.md'));
+  assert.deepEqual(requested.slice(0, 2), [gitApi(repo, 'commits/main'), subtreeUrl(repo, pluginCommit, pluginDir)]);
+  assert.ok(requested.includes(cdnPrefix + reference));
+  assert.equal(requested.some((url) => url.endsWith('/escape') || url.includes('codeload.github.com')), false);
+});
+
+test('GitHub API 403 falls back to the matching jsDelivr file inventory', async (context) => {
+  const repo = 'fallback-org/fallback-repo';
+  const prefix = `https://cdn.jsdelivr.net/gh/${repo}@main/${pluginDir}/`;
+  const requested = [];
+  withPluginFetch(context, async (url) => {
+    requested.push(url);
+    if (url === gitApi(repo, 'commits/main')) return new Response(null, { status: 403 });
+    if (url === `https://data.jsdelivr.com/v1/package/gh/${repo}@main/flat`) {
+      return Response.json({ files: [
+        ...Object.entries(pluginFiles).map(([path, body]) => jsDelivrFile(`${pluginDir}/${path}`, body)),
+        jsDelivrFile('plugins/other/SKILL.md', 'must not download'),
+      ] });
+    }
+    if (url.startsWith(prefix) && Object.hasOwn(pluginFiles, url.slice(prefix.length))) return new Response(pluginFiles[url.slice(prefix.length)]);
+    assert.fail(`unexpected fetch: ${url}`);
+  });
+  const result = await installer.installPluginFromCatalogEntry(catalogPlugin(repo));
+  assert.deepEqual(result.installedSkills, ['imported-brief']);
+  assert.equal(requested.length, 2 + Object.keys(pluginFiles).length);
+  assert.equal(requested.some((url) => url.includes('/other/')), false);
+});
+
+function gitRefPacket(line) {
+  return `${(Buffer.byteLength(line) + 4).toString(16).padStart(4, '0')}${line}`;
+}
+
+function gitRefAdvertisement() {
+  return '001e# service=git-upload-pack\n0000' + gitRefPacket(`${publisherCommit} HEAD\0multi_ack\n`)
+    + gitRefPacket(`${pluginCommit} refs/heads/main\n`) + '0000';
+}
+
+function pinnedPluginZip(repo, files = pluginFiles, comment = pluginCommit, extra = {}) {
+  const root = `${repo.split('/')[1]}-${pluginCommit}`;
+  const entries = Object.fromEntries(Object.entries(files).map(([name, body]) => [`${root}/${pluginDir}/${name}`, Buffer.from(body)]));
+  for (const [name, body] of Object.entries(extra)) entries[`${root}/${name}`] = Buffer.from(body);
+  const zip = Buffer.from(zipSync(entries, { level: 0 }));
+  zip.writeUInt16LE(Buffer.byteLength(comment), zip.length - 2);
+  return Buffer.concat([zip, Buffer.from(comment)]);
+}
+
+test('403 and a stale mirror import only the requested directory from the exact GitHub ZIP fallback', async (context) => {
+  const repo = 'archive-org/archive-repo';
+  const requested = [];
+  const extras = Object.fromEntries(Array.from({ length: 1401 }, (_, i) => [`plugins/other/assets/file-${i}.txt`, 'outside scope']));
+  extras[`${pluginDir}-other/.codex-plugin/plugin.json`] = '{"name":"unrelated-plugin"}';
+  extras[`${pluginDir}-other/skills/stranger/SKILL.md`] = '---\nname: unrelated-skill\n---\nNO';
+  const staleMirror = `https://data.jsdelivr.com/v1/package/gh/${repo}@main/flat`;
+  const refs = `https://github.com/${repo}.git/info/refs?service=git-upload-pack`;
+  const zipUrl = `https://codeload.github.com/${repo}/zip/${pluginCommit}`;
+  withPluginFetch(context, async (url) => {
+    requested.push(url);
+    if (url === gitApi(repo, 'commits/main')) return new Response(null, { status: 403 });
+    if (url === staleMirror) return Response.json({ files: [jsDelivrFile('plugins/other/SKILL.md', 'unrelated')] });
+    if (url === refs) return new Response(gitRefAdvertisement());
+    if (url === zipUrl) return new Response(pinnedPluginZip(repo, pluginFiles, pluginCommit, extras));
+    assert.fail(`unexpected fetch: ${url}`);
+  });
+  const result = await installer.installPluginFromCatalogEntry(catalogPlugin(repo, { repositoryUrl: 'https://github.com/publisher/repo' }));
+  assert.equal(result.plugin.source.sha, pluginCommit);
+  assert.deepEqual(result.installedSkills, ['imported-brief']);
+  assert.equal(calls.skills.length, 1);
+  assert.equal(calls.skills[0].pending, true);
+  assert.equal(calls.skills[0].overwrite, false);
+  assert.ok(calls.skills[0].files.some((file) => file.path === 'references/video.md'));
+  assert.deepEqual(requested, [gitApi(repo, 'commits/main'), staleMirror, refs, zipUrl]);
+});
+
+test('GitHub API 403 and a stale mirror install from the exact lightweight Git tree', async (context) => {
+  const repo = 'fallback-org/git-tree-repo';
+  const requested = [];
+  const staleMirror = `https://data.jsdelivr.com/v1/package/gh/${repo}@main/flat`;
+  const lightweightInstaller = createInstaller({
+    async downloadGitHubPluginSubtree(owner, name, ref, selectedPath) {
+      assert.equal(owner, 'fallback-org');
+      assert.equal(name, 'git-tree-repo');
+      assert.equal(ref, 'main');
+      assert.equal(selectedPath, pluginDir);
+      return {
+        sha: pluginCommit,
+        files: Object.entries(pluginFiles).map(([name, body]) => ({ path: `${pluginDir}/${name}`, data: Buffer.from(body) })),
+      };
+    },
+  });
+  withPluginFetch(context, async (url) => {
+    requested.push(url);
+    if (url === gitApi(repo, 'commits/main')) return new Response(null, { status: 403 });
+    if (url === staleMirror) return Response.json({ files: [jsDelivrFile('plugins/other/SKILL.md', 'unrelated')] });
+    assert.fail(`unexpected fetch: ${url}`);
+  });
+  const result = await lightweightInstaller.installPluginFromCatalogEntry(catalogPlugin(repo));
+  assert.equal(result.plugin.source.sha, pluginCommit);
+  assert.deepEqual(result.installedSkills, ['imported-brief']);
+  assert.equal(calls.skills.at(-1).pending, true);
+  assert.deepEqual(requested, [gitApi(repo, 'commits/main'), staleMirror]);
+});
+
+test('a wrong commit, different plugin version or damaged GitHub archive writes no components', async (context) => {
+  const repo = 'archive-org/invalid-archive';
+  const archiveUrl = `https://codeload.github.com/${repo}/zip/${pluginCommit}`;
+  const corrupt = pinnedPluginZip(repo);
+  const offset = corrupt.indexOf('# Video reference\n');
+  assert.notEqual(offset, -1);
+  corrupt[offset + 2] = 'B'.charCodeAt(0);
+  const cases = [
+    [pinnedPluginZip(repo, pluginFiles, publisherCommit), /归档的提交或目录校验失败/],
+    [pinnedPluginZip(repo, { ...pluginFiles, 'plugin.json': pluginFiles['plugin.json'].replace('1.2.0', '1.3.0') }), /官方归档插件版本与市场目录不符/],
+    [corrupt, /官方归档文件校验失败：plugins\/demo\/skills\/brief\/references\/video\.md/],
   ];
-  const sizes = Object.fromEntries(files.map(([name, body]) => [name, Buffer.byteLength(body)]));
-  globalThis.fetch = async (input) => {
-    const url = String(input);
-    requested.push(url);
-    if (url === 'https://api.github.com/repos/fallback-org/fallback-repo/git/trees/main?recursive=1') return new Response('rate limit', { status: 403 });
-    if (url === 'https://data.jsdelivr.com/v1/package/gh/fallback-org/fallback-repo@main/flat') {
-      return new Response(JSON.stringify({ files: files.map(([name]) => ({ name: `/${name}`, size: sizes[name] })) }));
-    }
-    const found = files.find(([name]) => url === `https://raw.githubusercontent.com/fallback-org/fallback-repo/main/${name}`);
-    if (found) return new Response(found[1]);
-    throw new Error(`unexpected fetch: ${url}`);
-  };
-  try {
-    const result = await installer.installPluginFromCatalogEntry(plugin({ kind: 'github', owner: 'fallback-org', repo: 'fallback-repo', path: 'plugins/demo', ref: 'main' }));
-    assert.deepEqual(result.installedSkills, ['imported-brief']);
-    assert.ok(requested.includes('https://data.jsdelivr.com/v1/package/gh/fallback-org/fallback-repo@main/flat'));
-    assert.equal(requested.some((url) => url.endsWith('/plugins/unselected/SKILL.md')), false);
-  } finally {
-    globalThis.fetch = originals.fetch;
+  let zip;
+  calls.mcp.length = 0;
+  withPluginFetch(context, async (url) => {
+    if (url === subtreeUrl(repo, pluginCommit, pluginDir)) return new Response(null, { status: 403 });
+    if (url === `https://data.jsdelivr.com/v1/package/gh/${repo}@${pluginCommit}/flat`) return new Response(null, { status: 403 });
+    if (url === archiveUrl) return new Response(zip);
+    assert.fail(`unexpected fetch: ${url}`);
+  });
+  for (const [archive, error] of cases) {
+    zip = archive;
+    await assert.rejects(installer.installPluginFromCatalogEntry(catalogPlugin(repo, { sha: pluginCommit })), error);
+    assert.deepEqual(calls.skills, []);
+    assert.deepEqual(calls.mcp, []);
   }
 });
 
+test('files of the same size from a different commit are rejected before any components are imported', async (context) => {
+  const repo = 'mixed-org/mixed-repo';
+  const path = 'skills/brief/references/video.md';
+  calls.mcp.length = 0;
+  withPluginFetch(context, async (url) => {
+    if (url === subtreeUrl(repo, pluginCommit, pluginDir)) return Response.json({ tree: Object.entries(pluginFiles).map(([path, body]) => gitBlob(path, body)) });
+    const relative = url.split(`/${pluginDir}/`)[1];
+    if (relative === path) {
+      if (url.startsWith('https://raw.githubusercontent.com/')) return new Response(pluginFiles[path].replace('Video', 'Audio'));
+      return new Response(null, { status: 404 });
+    }
+    if (Object.hasOwn(pluginFiles, relative)) return new Response(pluginFiles[relative]);
+    assert.fail(`unexpected fetch: ${url}`);
+  });
+  await assert.rejects(installer.installPluginFromCatalogEntry(catalogPlugin(repo, { sha: pluginCommit, repositoryUrl: 'https://github.com/publisher/repo' })), /references\/video\.md.*文件内容与清单校验值不符.*HTTP 404/);
+  assert.deepEqual(calls.skills, []);
+  assert.deepEqual(calls.mcp, []);
+});
 
-test('incomplete jsDelivr inventories are not cached and omitted GitHub plugin subtrees use targeted reads', async () => {
-  calls.skills.length = 0;
-  const originals = { fetch: globalThis.fetch };
+test('GitHub 403 and a stale mirror do not switch to a different publisher repository', async (context) => {
+  const repo = 'official-org/official-plugin-index';
+  const publisher = 'publisher/different-release-repo';
   const requested = [];
-  const bodies = new Map([
-    ['plugins/first/plugin.json', JSON.stringify({ name: 'first', skills: ['skills/first'] })],
-    ['plugins/first/skills/first/SKILL.md', '---\nname: first-skill\ndescription: fixture\n---\n\n# First skill\n'],
-    ['plugins/demo/plugin.json', JSON.stringify({ name: 'demo', skills: ['skills/brief'] })],
-    ['plugins/demo/skills/brief/SKILL.md', '---\nname: targeted-brief\ndescription: fixture\n---\n\n# Targeted skill\n'],
-  ]);
-  const sized = (file) => Buffer.byteLength(bodies.get(file));
-  globalThis.fetch = async (input) => {
-    const url = String(input);
+  const emptyMirrorUrl = `https://data.jsdelivr.com/v1/package/gh/${repo}@${pluginCommit}/flat`;
+  const archiveUrl = `https://codeload.github.com/${repo}/zip/${pluginCommit}`;
+  const installerWithFailedGit = createInstaller({
+    async downloadGitHubPluginSubtree(owner, name, ref, selectedPath) {
+      assert.equal(owner, 'official-org');
+      assert.equal(name, 'official-plugin-index');
+      assert.equal(ref, pluginCommit);
+      assert.equal(selectedPath, pluginDir);
+      throw new Error('系统 Git 无法读取该 GitHub 提交');
+    },
+  });
+  withPluginFetch(context, async (url) => {
     requested.push(url);
-    if (url === 'https://api.github.com/repos/fallback-cache-org/fallback-cache-repo/git/trees/main?recursive=1') return new Response('rate limit', { status: 403 });
-    if (url === 'https://data.jsdelivr.com/v1/package/gh/fallback-cache-org/fallback-cache-repo@main/flat') {
-      return new Response(JSON.stringify({ files: [
-        'plugins/first/plugin.json',
-        'plugins/first/skills/first/SKILL.md',
-      ].map((name) => ({ name: `/${name}`, size: sized(name) })) }));
-    }
-    if (url === 'https://api.github.com/repos/fallback-cache-org/fallback-cache-repo/contents/plugins/demo?ref=main') {
-      return new Response(JSON.stringify([
-        { path: 'plugins/demo/plugin.json', type: 'file', mode: '100644', size: sized('plugins/demo/plugin.json') },
-        { path: 'plugins/demo/skills', type: 'dir', sha: 'a'.repeat(40) },
-      ]));
-    }
-    if (url === `https://api.github.com/repos/fallback-cache-org/fallback-cache-repo/git/trees/${'a'.repeat(40)}?recursive=1`) {
-      return new Response(JSON.stringify({ tree: [{ type: 'blob', mode: '100644', path: 'brief/SKILL.md', size: sized('plugins/demo/skills/brief/SKILL.md') }] }));
-    }
-    const rawPrefix = 'https://raw.githubusercontent.com/fallback-cache-org/fallback-cache-repo/main/';
-    if (url.startsWith(rawPrefix)) {
-      const body = bodies.get(url.slice(rawPrefix.length));
-      if (body) return new Response(body);
-    }
-    throw new Error(`unexpected fetch: ${url}`);
-  };
-  try {
-    const first = await installer.installPluginFromCatalogEntry(plugin({ kind: 'github', owner: 'fallback-cache-org', repo: 'fallback-cache-repo', path: 'plugins/first', ref: 'main' }));
-    assert.deepEqual(first.installedSkills, ['first-skill']);
-
-    const second = await installer.installPluginFromCatalogEntry(plugin({ kind: 'github', owner: 'fallback-cache-org', repo: 'fallback-cache-repo', path: 'plugins/demo', ref: 'main' }));
-    assert.deepEqual(second.installedSkills, ['targeted-brief']);
-    assert.ok(requested.includes('https://api.github.com/repos/fallback-cache-org/fallback-cache-repo/contents/plugins/demo?ref=main'));
-    assert.ok(requested.some((url) => url.includes(`/git/trees/${'a'.repeat(40)}?recursive=1`)));
-  } finally {
-    globalThis.fetch = originals.fetch;
-  }
+    if (url === gitApi(repo, 'commits/main')) return Response.json({ sha: pluginCommit });
+    if (url === subtreeUrl(repo, pluginCommit, pluginDir)) return new Response(null, { status: 403 });
+    if (url === emptyMirrorUrl) return Response.json({ files: [jsDelivrFile('plugins/other/SKILL.md', 'unrelated')] });
+    if (url === archiveUrl) return new Response(null, { status: 404 });
+    assert.fail(`unexpected fetch: ${url}`);
+  });
+  await assert.rejects(
+    installerWithFailedGit.installPluginFromCatalogEntry(catalogPlugin(repo, { repositoryUrl: `https://github.com/${publisher}` })),
+    /HTTP 403.*备用目录未包含该插件.*GitHub 轻量回退失败.*官方归档回退失败/,
+  );
+  assert.ok(requested.every((url) => !url.includes(publisher)));
+  assert.deepEqual(calls.skills, []);
+  assert.deepEqual(calls.mcp, []);
 });
-test('catalog entries fall back to the publisher repository when the index path is stale', async () => {
-  calls.skills.length = 0;
-  const originalFetch = globalThis.fetch;
-  const requests = [];
-  const files = new Map([
-    ['plugin.json', JSON.stringify({ name: 'hyperframes', skills: './skills/' })],
-    ['skills/hyperframes/SKILL.md', '---\nname: hyperframes\ndescription: Build a video\n---\n\n# HyperFrames\n'],
-    ['skills/hyperframes/references/video.md', '# Video reference\n'],
-  ]);
-  globalThis.fetch = async (input) => {
-    const url = String(input);
-    requests.push(url);
-    if (url === 'https://api.github.com/repos/openai/plugins/git/trees/main?recursive=1') return new Response('rate limit', { status: 403 });
-    if (url === 'https://data.jsdelivr.com/v1/package/gh/openai/plugins@main/flat') return new Response(JSON.stringify({ files: [{ name: '/plugins/other/SKILL.md', size: 1 }] }));
-    if (url === 'https://api.github.com/repos/openai/plugins/contents/plugins/hyperframes?ref=main') return new Response('rate limit', { status: 403 });
-    if (url === 'https://data.jsdelivr.com/v1/package/gh/heygen-com/hyperframes@main/flat') return new Response(JSON.stringify({ files: [...files].map(([name, body]) => ({ name: `/${name}`, size: Buffer.byteLength(body) })) }));
-    const prefix = 'https://raw.githubusercontent.com/heygen-com/hyperframes/main/';
-    if (url.startsWith(prefix) && files.has(url.slice(prefix.length))) return new Response(files.get(url.slice(prefix.length)));
-    throw new Error(`unexpected fetch: ${url}`);
-  };
-  try {
-    const result = await installer.installPluginFromCatalogEntry({
-      ...plugin({ kind: 'github', owner: 'openai', repo: 'plugins', ref: 'main', path: 'plugins/hyperframes' }),
-      id: 'codex-official:hyperframes', marketplace: 'codex-official', format: 'codex',
-      repositoryUrl: 'https://github.com/heygen-com/hyperframes', displayName: 'HyperFrames by HeyGen',
-    });
-    assert.deepEqual(result.installedSkills, ['hyperframes']);
-    assert.equal(calls.skills[0].sourceDir, 'skills/hyperframes');
-    assert.ok(calls.skills[0].files.some((file) => file.path === 'references/video.md'));
-    assert.ok(requests.includes('https://data.jsdelivr.com/v1/package/gh/heygen-com/hyperframes@main/flat'));
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+
+test('a missing official directory can use the publisher only at the listed version and preserves the original error', async (context) => {
+  const repo = 'index-org/index-repo';
+  const publisher = 'publisher/pinned-repo';
+  const requested = [];
+  let manifest = pluginFiles['plugin.json'];
+  const emptyMirrorUrl = `https://data.jsdelivr.com/v1/package/gh/${repo}@${pluginCommit}/flat`;
+  const rawPrefix = `https://raw.githubusercontent.com/${publisher}/${publisherCommit}/`;
+  withPluginFetch(context, async (url) => {
+    requested.push(url);
+    if (url === gitApi(repo, 'commits/main')) return Response.json({ sha: pluginCommit });
+    if (url === subtreeUrl(repo, pluginCommit, pluginDir)) return new Response(null, { status: 404 });
+    if (url === emptyMirrorUrl) return Response.json({ files: [jsDelivrFile('plugins/other/SKILL.md', 'not the requested plugin')] });
+    if (url === `https://codeload.github.com/${repo}/zip/${pluginCommit}`) return new Response(null, { status: 404 });
+    if (url === gitApi(publisher, 'commits/HEAD')) return Response.json({ sha: publisherCommit });
+    if (url === gitApi(publisher, `git/trees/${publisherCommit}?recursive=1`)) {
+      return Response.json({ tree: Object.entries({ ...pluginFiles, 'plugin.json': manifest }).map(([path, body]) => gitBlob(path, body)) });
+    }
+    if (url === rawPrefix + 'plugin.json') return new Response(manifest);
+    if (url.startsWith(rawPrefix) && Object.hasOwn(pluginFiles, url.slice(rawPrefix.length))) return new Response(pluginFiles[url.slice(rawPrefix.length)]);
+    assert.fail(`unexpected fetch: ${url}`);
+  });
+  const entry = catalogPlugin(repo, { repositoryUrl: `https://github.com/${publisher}` });
+  await assert.rejects(installer.installPluginFromCatalogEntry({ ...entry, source: { ...entry.source, sha: pluginCommit } }), /HTTP 404.*备用目录未包含该插件/);
+  assert.ok(requested.every((url) => !url.includes(publisher)));
+  assert.deepEqual(calls.skills, []);
+
+  manifest = manifest.replace('1.2.0', '1.3.0');
+  await assert.rejects(installer.installPluginFromCatalogEntry(entry), /HTTP 404.*备用目录未包含该插件.*发布仓库插件版本与市场目录不符/);
+  assert.deepEqual(calls.skills, []);
+
+  manifest = pluginFiles['plugin.json'];
+  const result = await installer.installPluginFromCatalogEntry(entry);
+  assert.deepEqual(result.installedSkills, ['imported-brief']);
+  assert.equal(result.plugin.source.sha, publisherCommit);
+  assert.ok(calls.skills[0].files.some((file) => file.path === 'references/video.md'));
+  assert.equal(requested.some((url) => url.includes('/master')), false);
 });
 
 test('Doubao plugin ZIP imports standard Skills and HTTPS MCP without executing host app or CLI', async () => {

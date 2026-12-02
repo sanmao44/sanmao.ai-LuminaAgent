@@ -20,3 +20,25 @@ export async function pluginFetch(input: string | URL, init: RequestInit = {}) {
   const dispatcher = await proxyDispatcher();
   return fetch(input, dispatcher ? { ...init, dispatcher } as PluginFetchInit : init);
 }
+
+export async function readResponseBounded(response: Response, maxBytes: number) {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('下载响应没有可读取的内容');
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel('payload size limit exceeded').catch(() => undefined);
+        throw new Error(`内容超过 ${Math.floor(maxBytes / (1024 * 1024))}MB 安全上限`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
+}

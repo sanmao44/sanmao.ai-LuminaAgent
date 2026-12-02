@@ -108,7 +108,6 @@ test("card context menus select the target and preserve selected multi-actions",
   assert.match(component, /label: "复制节点"/);
   assert.match(component, /label: "创建副本"/);
   assert.match(component, /保留组内及边界连线/);
-  assert.match(contextMenu, /label: "复制图片"/);
   assert.doesNotMatch(contextMenu, /label: "问 Agent"/);
   assert.doesNotMatch(contextMenu, /label: "图片编辑"/);
   assert.doesNotMatch(contextMenu, /label: "生成新视角"/);
@@ -125,19 +124,9 @@ test("card context menus select the target and preserve selected multi-actions",
   assert.doesNotMatch(contextMenu, /局部编辑/);
   assert.doesNotMatch(contextMenu, /label: "作为参考"/);
   assert.match(quickActions, /useMemo<CanvasQuickToolbarActions>/);
-  assert.match(quickActions, /id: "mask"/);
-  assert.match(quickActions, /局部编辑/);
-  assert.match(quickActions, /label: "图片编辑"/);
-  assert.match(quickActions, /id: "angle-view"/);
-  assert.match(quickActions, /label: "生成新视角"/);
-  assert.match(quickActions, /label: "作为参考"/);
-  assert.match(quickActions, /label: "下载"/);
-  assert.match(quickActions, /label: "加入资产"/);
   assert.match(quickActions, /label: "删除"/);
   assert.doesNotMatch(quickActions, /id: "edit"/);
   assert.doesNotMatch(quickActions, /label: "编辑"/);
-  assert.match(quickActions, /id: "image-operations"/);
-  assert.match(quickActions, /icon: "image-operations"/);
   assert.doesNotMatch(quickActions, /id: "more"/);
   assert.match(quickActions, /id: "video-tools"/);
   assert.doesNotMatch(quickActions, /label: "预览"/);

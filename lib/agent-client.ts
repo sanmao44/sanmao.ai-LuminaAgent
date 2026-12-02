@@ -14,6 +14,7 @@ import type { CanvasDocument } from "./canvas/types";
 import type { CanvasPatch } from "./canvas/patch";
 import type { CanvasAgentTarget } from "./canvas/run-context";
 import type { AudioTranscriptionModelSelection } from "@/packages/contracts/audio-transcription";
+import type { OfficePdfSource } from "@/packages/contracts/artifact";
 
 export type { AgentApprovalCall, AgentFilesystemUndo } from "@/packages/contracts/agent";
 
@@ -50,6 +51,7 @@ export type AgentRequestPayload = AgentReasoningOptions & AgentParallelReviewOpt
   /** Canvas Agent nodes are text-only; the right-side dock is the executor. */
   executionMode?: AgentExecutionMode;
   messages: AgentClientMessage[];
+  officePdfSources?: OfficePdfSource[];
   referenceImages?: Array<Record<string, unknown>>;
   references?: CreativeReference[];
   model?: string;

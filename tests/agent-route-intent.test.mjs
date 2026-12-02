@@ -34,6 +34,8 @@ function harness(options = {}) {
   const bundledSkillInstalls = [];
   const spreadsheetCalls = [];
   const presentationCalls = [];
+  const officePdfCalls = [];
+  const officePdfEvents = [];
   const transcriptionCalls = [];
   const savedSubtitleArtifacts = [];
   const generationLogFinishes = [];
@@ -87,6 +89,16 @@ function harness(options = {}) {
             collectArchiveEntries: async () => [],
             generateArchiveArtifact: async () => ({ files: [] }),
             generateDocumentArtifact: async () => ({ files: [] }),
+            exportOfficeArtifactToPdf: async (input, signal) => {
+              officePdfCalls.push(input);
+              return options.exportOfficePdf?.(input, signal) ?? {
+                ok: true,
+                artifact: { id: 'ed5716fb-c47b-46ee-93d3-94f97775eb7c', kind: 'file', name: '交付文件.pdf', mimeType: 'application/pdf', size: 128, downloadUrl: '/api/artifacts/ed5716fb-c47b-46ee-93d3-94f97775eb7c', createdAt: 1 },
+                durationMs: 25,
+                backend: { name: 'LibreOffice', version: 'test' },
+                warnings: [],
+              };
+            },
             generatePresentationArtifact: async (input) => {
               presentationCalls.push(input);
               if (typeof options.generatePresentationArtifact === 'function') return options.generatePresentationArtifact(input);
@@ -259,6 +271,7 @@ function harness(options = {}) {
           },
         };
       },
+      createAgentRuntimeObserver: () => ({ emit: (event) => officePdfEvents.push(event) }),
       createAgentApplicationComposition: (options) => {
         const providerApi = mocks['@/lib/providers'];
         const invoke = options.invokeProvider || ((runtime, payload, signal) => providerApi.chatCompletion(runtime.provider, runtime.model.rawId, payload, signal));
@@ -468,6 +481,7 @@ function harness(options = {}) {
   return {
 	    calls, searchCalls, modelCalls, externalRouteClassifierCalls, candidateCalls, modelTimeouts, mcpCalls, mcpAuditCalls, discoveryCalls, mcpSelectionCalls, tabbitCalls, manageCalls, runtimeLoads, images, imageModelCalls, imageRuntimeRequests, bundledSkillInstalls, spreadsheetCalls, presentationCalls, transcriptionCalls, savedSubtitleArtifacts,
     generationLogFinishes,
+    officePdfCalls, officePdfEvents,
     async post(messages, extra = {}) {
       const request = new Request('http://localhost/api/agent', {
         method: 'POST',
@@ -483,6 +497,83 @@ function harness(options = {}) {
     },
   };
 }
+
+const pdfOfficeSource = (name, number = '1') => ({ name, artifactId: `716b1af5-20fd-4bdb-a2b2-407439662af${number}` });
+
+test('主 Agent 用当前会话文件记录确定 PDF 转换输入，不调用对话模型、网页或 MCP', async () => {
+  const h = harness({ noChatModel: true });
+  const ppt = pdfOfficeSource('季度复盘.pptx');
+  const xlsx = pdfOfficeSource('预算表.xlsx', '2');
+  const data = await h.post([
+    { role: 'assistant', content: '已生成演示和表格', files: [ppt, xlsx] },
+    { role: 'user', content: '把刚才的 PPT 转成 PDF' },
+  ], { webMode: 'always' });
+  assert.deepEqual(h.officePdfCalls, [{ artifactId: ppt.artifactId }]);
+  assert.deepEqual(h.modelCalls, []);
+  assert.deepEqual(h.searchCalls, []);
+  assert.deepEqual(h.runtimeLoads, []);
+  assert.equal(data.files.length, 1);
+  assert.equal(data.files[0].name, '交付文件.pdf');
+  assert.match(data.message, /已导出/);
+  assert.equal(data.files[0].content, undefined);
+  assert.deepEqual(h.officePdfEvents.map((event) => [event.identity, event.phase]), [['office_pdf_export', 'started'], ['office_pdf_export', 'completed']]);
+});
+
+test('明确文件名可以引用未进入模型历史窗口的文件，重试使用同一份记录', async () => {
+  const h = harness({ noChatModel: true });
+  const source = pdfOfficeSource('原始预算表.xlsx');
+  for (let n = 0; n < 2; n++) {
+    const data = await h.post([{ role: 'user', content: '把《原始预算表.xlsx》转成 PDF' }], { officePdfSources: [source] });
+    assert.equal(data.files.length, 1);
+  }
+  assert.deepEqual(h.officePdfCalls, [{ artifactId: source.artifactId }, { artifactId: source.artifactId }]);
+  assert.deepEqual(h.modelCalls, []);
+});
+
+test('并列、同名、无源、未提交 ID 都不调用 Office 转换', async () => {
+  const h = harness({ noChatModel: true });
+  const doc = pdfOfficeSource('财务.docx');
+  const other = pdfOfficeSource('复盘.pptx', '2');
+  const sameName = pdfOfficeSource(doc.name, '3');
+  const absent = pdfOfficeSource('未提交.docx', '4');
+  for (const [content, officePdfSources, expected] of [
+    ['导出 PDF', [doc, other], /多份符合/],
+    ['把《财务.docx》转成 PDF', [doc, sameName], /同名/],
+    ['导出 PDF', [], /没有可用/],
+    ['把《未提交.docx》转成 PDF', [doc, { ...absent, name: '../未提交.docx' }], /没找到/],
+    [`把《${absent.artifactId}》转成 PDF`, [doc], /没找到/],
+  ]) {
+    const data = await h.post([{ role: 'user', content }], { officePdfSources, artifactId: absent.artifactId });
+    assert.deepEqual(data.files, []);
+    assert.match(data.message, expected);
+  }
+  assert.deepEqual(h.officePdfCalls, []);
+  assert.deepEqual(h.modelCalls, []);
+});
+
+test('询问、否定、已完成陈述、新建 PDF 报告和超级画布不会启动聊天 Office 转换', async () => {
+  const h = harness();
+  const source = pdfOfficeSource('复盘.pptx');
+  for (const content of ['能把 PPT 转成 PDF 吗？', '不要导出 PDF', '我已经把 PPT 转成 PDF', '如何把 PPT 转成 PDF', '生成一份 PDF 报告', '示例：“把 PPT 转成 PDF”']) {
+    await h.post([{ role: 'assistant', content: '已生成', files: [source] }, { role: 'user', content }]);
+  }
+  await h.post([{ role: 'user', content: '把 PPT 转成 PDF' }], { source: 'canvas', executionMode: 'agent-dock', officePdfSources: [source] });
+  assert.deepEqual(h.officePdfCalls, []);
+  assert.ok(h.calls.every(({ tools }) => !tools?.some((tool) => tool.function?.name === 'office_pdf_export')));
+});
+
+test('缺转换引擎时直接返回能力错误，不走生成兜底', async () => {
+  const h = harness({ noChatModel: true, exportOfficePdf: async () => ({ ok: false, errorCode: 'CAPABILITY_MISSING', error: '宿主机未找到 LibreOffice。', durationMs: 10 }) });
+  const request = new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
+    messages: [{ role: 'user', content: '导出 PDF' }], officePdfSources: [pdfOfficeSource('材料.docx')],
+  }) });
+  const result = await h.postRaw(request);
+  assert.equal(result.status, 503);
+  assert.equal(result.body.errorCode, 'CAPABILITY_MISSING');
+  assert.deepEqual(result.body.files, []);
+  assert.equal(h.officePdfCalls.length, 1);
+  assert.deepEqual(h.modelCalls, []);
+});
 
 function recoveryMcpServer({ allowWrite = false } = {}) {
   return { id: 'recovery-mcp', name: 'Recovery MCP', enabled: true, allowWrite, catalogId: 'github' };

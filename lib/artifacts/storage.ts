@@ -28,12 +28,13 @@ export type ArtifactSaveInput = {
   name: string;
   data: Buffer;
   mimeType?: string;
+  signal?: AbortSignal;
 };
 
 export type ArtifactStore = {
   root: string;
   save: (input: ArtifactSaveInput) => Promise<ArtifactDescriptor>;
-  read: (id: string) => Promise<ArtifactStored | null>;
+  read: (id: string, options?: { requireMetadata?: boolean }) => Promise<ArtifactStored | null>;
   list: (ids: readonly string[]) => Promise<ArtifactStored[]>;
   usage: () => Promise<{ files: number; bytes: number }>;
   cleanup: (options?: { maxAgeMs?: number; maxTotalBytes?: number; protect?: readonly string[] }) => Promise<{ removed: number; removedBytes: number; files: number; bytes: number }>;
@@ -119,14 +120,15 @@ export function createArtifactStore(options: { root?: string; cleanup?: boolean;
     return dirs;
   }
 
-  async function readDirectory(dir: string): Promise<ArtifactStored | null> {
+  async function readDirectory(dir: string, requireMetadata = false): Promise<ArtifactStored | null> {
     const dirName = path.basename(dir);
     const meta = await readJson<ArtifactMeta>(path.join(dir, metaFileName()));
-    if (meta && isValidArtifactId(meta.id)) {
+    if (meta && isValidArtifactId(meta.id) && (!requireMetadata || meta.id === dirName)) {
       const filePath = path.join(dir, sanitizeArtifactFileName(meta.name, 'artifact', [ARTIFACT_EXTENSIONS[meta.kind]]));
       const info = await stat(filePath).catch(() => null);
       if (info?.isFile()) return { descriptor: toDescriptor(meta), filePath };
     }
+    if (requireMetadata) return null;
     // meta.json 缺失时按目录里唯一的文件兜底，避免半成品记录直接丢件。
     const entries = await readDirectoryNames(dir);
     const files = entries.filter((entry) => entry.isFile() && entry.name !== metaFileName());
@@ -181,7 +183,7 @@ export function createArtifactStore(options: { root?: string; cleanup?: boolean;
     return { removed, removedBytes, files: survivors.length, bytes };
   }
 
-  async function readStored(id: string): Promise<ArtifactStored | null> {
+  async function readStored(id: string, options?: { requireMetadata?: boolean }): Promise<ArtifactStored | null> {
     if (!isValidArtifactId(id)) return null;
     const trimmed = id.trim();
     const names = await readDirectoryNames(root);
@@ -191,7 +193,7 @@ export function createArtifactStore(options: { root?: string; cleanup?: boolean;
     }
     candidates.push(path.join(root, trimmed));
     for (const candidate of candidates) {
-      const stored = await readDirectory(candidate);
+      const stored = await readDirectory(candidate, options?.requireMetadata);
       if (stored) return stored;
     }
     return null;
@@ -200,6 +202,7 @@ export function createArtifactStore(options: { root?: string; cleanup?: boolean;
   return {
     root,
     async save(input) {
+      input.signal?.throwIfAborted();
       const limit = input.kind === 'archive' ? ARCHIVE_MAX_BYTES : ARTIFACT_MAX_BYTES;
       if (!input.data || input.data.length === 0) throw new Error('生成内容为空，已取消写入');
       if (input.data.length > limit) throw new Error(`生成文件超过 ${Math.round(limit / 1024 / 1024)}MB 上限，请减少内容后重试`);
@@ -212,6 +215,7 @@ export function createArtifactStore(options: { root?: string; cleanup?: boolean;
         await mkdir(dir, { recursive: true });
         const filePath = resolveArtifactChild(dir, name);
         await writeAtomic(filePath, input.data);
+        input.signal?.throwIfAborted();
         const meta: ArtifactMeta = {
           id,
           kind: input.kind,
@@ -221,6 +225,7 @@ export function createArtifactStore(options: { root?: string; cleanup?: boolean;
           createdAt,
         };
         await writeAtomic(path.join(dir, metaFileName()), Buffer.from(JSON.stringify(meta, null, 2), 'utf8'));
+        input.signal?.throwIfAborted();
         if (cleanupEnabled && now() - lastCleanupAt > CLEANUP_INTERVAL_MS) {
           lastCleanupAt = now();
           void cleanup({ protect: [id] }).catch(() => undefined);

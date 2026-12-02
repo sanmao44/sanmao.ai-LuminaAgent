@@ -2,16 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import ts from "typescript";
-
-async function loadReuse() {
-  const sourceUrl = new URL("../lib/canvas/reuse.ts", import.meta.url);
-  const source = await readFile(sourceUrl, "utf8");
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-    fileName: sourceUrl.pathname,
-  }).outputText;
-  return import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
-}
+import { createTsRequire } from "./ts-require.mjs";
 
 async function loadReferenceDrafts() {
   const sourceUrl = new URL("../lib/canvas/reference-drafts.ts", import.meta.url);
@@ -26,7 +17,7 @@ async function loadReferenceDrafts() {
   return import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 }
 
-const reuse = await loadReuse();
+const reuse = createTsRequire(process.cwd())("./lib/canvas/reuse");
 const referenceDrafts = await loadReferenceDrafts();
 
 function reference(id, url = `data:image/png;base64,${id}`) {
@@ -147,6 +138,58 @@ test("creates a reuse draft for an uploaded media node using fallback parameters
   assert.equal(draft.params.aspect, "16:9");
   assert.equal(draft.params.count, 2);
   assert.equal(draft.prompt, "");
+});
+
+test("creates a normal image-generation draft from a completed upscale result", () => {
+  const node = {
+    id: "upscale-1",
+    type: "upscale",
+    x: 0,
+    y: 0,
+    data: { kind: "image", url: "/upscaled.png", status: "completed", params: { kind: "upscale", scale: 4 } },
+  };
+  const fallback = {
+    kind: "image",
+    model: "image-model",
+    aspect: "1:1",
+    sizeMode: "system",
+    resolution: "2K",
+    width: 1024,
+    height: 1024,
+    count: 1,
+    quality: "high",
+    outputFormat: "png",
+    backgroundMode: "auto",
+    mask: { url: "/stale-mask.png" },
+  };
+
+  const draft = reuse.reuseDraftFromNode(node, [], fallback);
+
+  assert.equal(draft.sourceNodeId, "upscale-1");
+  assert.equal(draft.kind, "image");
+  assert.equal(draft.operation, "generate");
+  assert.deepEqual(draft.references, []);
+  assert.equal(draft.params.model, "image-model");
+  assert.equal(draft.params.mask, undefined);
+  assert.equal(reuse.canvasReuseUsesSourceImage(draft), false);
+  assert.equal(reuse.canvasReuseUsesSourceImage({ ...draft, operation: "edit" }), true);
+  assert.equal(reuse.canvasReuseUsesSourceImage({ ...draft, operation: "edit" }, false), false);
+  assert.equal(reuse.canvasReuseUsesSourceImage(draft, true), true);
+});
+
+test("does not create an image draft from a running or failed upscale result", () => {
+  const makeNode = (status) => ({
+    id: `upscale-${status}`,
+    type: "upscale",
+    x: 0,
+    y: 0,
+    data: { kind: "image", url: "/stale-output.png", status },
+  });
+  const fallback = { kind: "image", model: "auto" };
+
+  assert.equal(reuse.reuseDraftFromNode(makeNode("running"), [], fallback), null);
+  assert.equal(reuse.reuseDraftFromNode(makeNode("failed"), [], fallback), null);
+  assert.equal(reuse.reuseDraftFromNode(makeNode("completed"), [], { kind: "video" }), null);
 });
 
 test("ignores invalid source nodes instead of creating a destructive partial draft", () => {
