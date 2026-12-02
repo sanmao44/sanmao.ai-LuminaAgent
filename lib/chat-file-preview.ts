@@ -67,7 +67,47 @@ export function getChatFilePreviewContent(file: ChatFile | null | undefined) {
 
 export function buildChatFilePreviewContent(content: unknown) {
   const source = String(content || "").replace(/prefers-reduced-motion\s*:\s*reduce/gi, "prefers-reduced-motion: no-preference");
-  const bootstrap = "<script data-sanmao-preview-motion>(function(){try{var nativeMatchMedia=window.matchMedia&&window.matchMedia.bind(window);window.matchMedia=function(query){var text=String(query);if(/prefers-reduced-motion/i.test(text))return{media:text,matches:false,onchange:null,addListener:function(){},removeListener:function(){},addEventListener:function(){},removeEventListener:function(){},dispatchEvent:function(){return false}};return nativeMatchMedia?nativeMatchMedia(text):{media:text,matches:false,onchange:null,addListener:function(){},removeListener:function(){},addEventListener:function(){},removeEventListener:function(){},dispatchEvent:function(){return false}}};}catch(e){}})();</script>";
+  // Each opaque-origin preview gets its own temporary storage when native storage is blocked.
+  const storageBootstrap = `<script data-sanmao-preview-storage>
+    (() => {
+      for (const name of ["localStorage", "sessionStorage"]) {
+        try {
+          window[name].getItem("");
+          continue;
+        } catch {
+          // An opaque origin cannot use the native storage getter.
+        }
+
+        const entries = new Map();
+        const storage = {
+          get length() {
+            return entries.size;
+          },
+          getItem(key) {
+            return entries.get(String(key)) ?? null;
+          },
+          setItem(key, value) {
+            entries.set(String(key), String(value));
+          },
+          removeItem(key) {
+            entries.delete(String(key));
+          },
+          clear() {
+            entries.clear();
+          },
+          key(index) {
+            return Array.from(entries.keys())[index >>> 0] ?? null;
+          }
+        };
+        try {
+          Object.defineProperty(window, name, { configurable: true, value: storage });
+        } catch {
+          // Continue if the browser does not allow replacing this binding.
+        }
+      }
+    })();
+  </script>`;
+  const bootstrap = storageBootstrap + "<script data-sanmao-preview-motion>(function(){try{var nativeMatchMedia=window.matchMedia&&window.matchMedia.bind(window);window.matchMedia=function(query){var text=String(query);if(/prefers-reduced-motion/i.test(text))return{media:text,matches:false,onchange:null,addListener:function(){},removeListener:function(){},addEventListener:function(){},removeEventListener:function(){},dispatchEvent:function(){return false}};return nativeMatchMedia?nativeMatchMedia(text):{media:text,matches:false,onchange:null,addListener:function(){},removeListener:function(){},addEventListener:function(){},removeEventListener:function(){},dispatchEvent:function(){return false}}};}catch(e){}})();</script>";
   const head = source.match(/<head\b[^>]*>/i);
   if (head) return source.replace(head[0], `${head[0]}${bootstrap}`);
   const doctype = source.match(/^\s*<!doctype\b[^>]*>\s*/i);

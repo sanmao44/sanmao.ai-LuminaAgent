@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { createContext, runInContext } from "node:vm";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createTsRequire } from "./ts-require.mjs";
@@ -62,6 +63,54 @@ test("renders HTML through srcDoc in a script-sandboxed iframe", () => {
   assert.match(preview.buildChatFilePreviewContent("<html><head></head><body></body></html>"), /data-sanmao-preview-motion/);
   assert.match(preview.buildChatFilePreviewContent("prefers-reduced-motion: reduce"), /prefers-reduced-motion: no-preference/);
   assert.match(page, /buildChatFilePreviewContent\(getChatFilePreviewContent\(file\)\)/);
+});
+
+test("keeps HTML interactions working when the sandbox blocks browser storage", () => {
+  const html = preview.buildChatFilePreviewContent(`<!doctype html><html><head>
+    <script>
+      window.score = Number(window.localStorage.getItem("score") || 0);
+      window.addEventListener("start", () => {
+        localStorage.setItem("score", ++window.score);
+        sessionStorage.setItem("started", true);
+      });
+    </script>
+  </head><body></body></html>`);
+
+  function openPreview() {
+    const listeners = new Map();
+    const window = { addEventListener: (type, listener) => listeners.set(type, listener) };
+    window.window = window;
+    for (const name of ["localStorage", "sessionStorage"]) {
+      Object.defineProperty(window, name, {
+        configurable: true,
+        get() { throw new DOMException("Sandboxed origin", "SecurityError"); },
+      });
+    }
+    const context = createContext(window);
+    for (const [, script] of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) {
+      runInContext(script, context);
+    }
+    return { window, start: listeners.get("start") };
+  }
+
+  const previewWindow = openPreview();
+  previewWindow.start();
+  const { localStorage, sessionStorage } = previewWindow.window;
+  assert.equal(previewWindow.window.score, 1);
+  assert.equal(localStorage.getItem("score"), "1");
+  assert.equal(sessionStorage.getItem("started"), "true");
+  assert.equal(sessionStorage.getItem("score"), null);
+  assert.equal(localStorage.length, 1);
+  assert.equal(localStorage.key(0), "score");
+  assert.equal(localStorage.key(1), null);
+
+  const reopened = openPreview().window;
+  assert.equal(reopened.score, 0);
+  assert.equal(reopened.sessionStorage.getItem("started"), null);
+  localStorage.removeItem("score");
+  sessionStorage.clear();
+  assert.equal(localStorage.length, 0);
+  assert.equal(sessionStorage.getItem("started"), null);
 });
 
 test("keeps the download path and provides multiple close paths", () => {
