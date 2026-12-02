@@ -399,7 +399,6 @@ export function likelyImageGenerationRequest(input: string) {
   return drawRequest.test(text) || actionWithVisualTarget.test(text) || visualTransformation.test(text) || illustrationRequest || visualNeedRequest || hasVisualAction || objectGeneration;
 }
 
-/** Identify an explicit downloadable-file request independently of image routing. */
 export function likelyFileGenerationRequest(input: string) {
   const text = String(input || '').replace(/\s+/g, ' ').trim();
   if (!text || /^(?:如何|怎么|怎样)/i.test(text) || prohibitsFileDelivery(text)) return false;

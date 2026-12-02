@@ -1,3 +1,4 @@
+import { TEXT_FILE_MAX_PER_CALL } from '../../packages/contracts/artifact';
 import { defineTool, nativeToolId, TOOL_GATE } from './registry';
 
 export const fileGenerateTool = defineTool({
@@ -12,7 +13,7 @@ export const fileGenerateTool = defineTool({
   schema: {
     type: 'object', properties: {
       files: {
-        type: 'array', maximum: 8, items: {
+        type: 'array', maxItems: TEXT_FILE_MAX_PER_CALL, items: {
           type: 'object', properties: {
             filename: { type: 'string' },
             mimeType: { type: 'string' },

@@ -79,6 +79,8 @@ const MIN_COLUMN_WIDTH = 9;
 const MAX_COLUMN_WIDTH = 60;
 const BODY_ROW_HEIGHT = 19;
 const LINE_HEIGHT = 17;
+const MAX_ROW_HEIGHT = 409;
+const MAX_CELL_LINE_FEEDS = 253;
 
 function isFormulaCell(value: unknown): value is FormulaCell {
   return Boolean(value) && typeof value === 'object' && typeof (value as FormulaCell).formula === 'string';
@@ -91,7 +93,7 @@ function isHyperlinkCell(value: unknown): value is HyperlinkCell {
 function normalizeCells(row: SpreadsheetRow, keys: string[]) {
   if (Array.isArray(row)) return keys.map((_, index) => row[index] ?? null);
   if (!row || typeof row !== 'object') return keys.map(() => null);
-  return keys.map((key) => (row as Record<string, SpreadsheetCellValue>)[key] ?? null);
+  return keys.map((key) => Object.hasOwn(row, key) ? row[key] ?? null : null);
 }
 
 /** 列 key 必须唯一，否则行列映射会错位；重复的 key 自动补序号。 */
@@ -130,33 +132,37 @@ function uniqueSheetName(rawName: unknown, index: number, used: Set<string>) {
   return fallback;
 }
 
+function checkedCellText(value: string, location: string) {
+  if (value.length > SPREADSHEET_MAX_CELL_CHARS) {
+    throw new Error(`${location}的文本超过 Excel 单元格 ${SPREADSHEET_MAX_CELL_CHARS} 字符上限，请先拆分内容`);
+  }
+  if (value.split(/\r\n?|\n/).length > MAX_CELL_LINE_FEEDS + 1) {
+    throw new Error(`${location}的换行超过 Excel 单元格 ${MAX_CELL_LINE_FEEDS} 个上限，请先拆分内容`);
+  }
+  return value;
+}
+
 /** 只有显式 { formula } 才当公式，普通文本永远不会被自动求值。 */
-function toCellValue(value: SpreadsheetCellValue, warnings: string[], sheetName: string): ExcelJS.CellValue {
+function toCellValue(value: SpreadsheetCellValue, warnings: string[], location: string): ExcelJS.CellValue {
   if (value === null || value === undefined) return null;
   if (isFormulaCell(value)) {
     const formula = value.formula.trim().replace(/^=/, '');
     if (!formula || formula.length > MAX_FORMULA_CHARS || /[\r\n]/.test(formula)) {
-      warnings.push(`${sheetName}：已忽略一条无效公式`);
+      warnings.push(`${location}：已忽略一条无效公式`);
       return null;
     }
     return { formula, result: undefined } as ExcelJS.CellValue;
   }
   if (isHyperlinkCell(value)) {
+    const text = checkedCellText(String(value.text || value.url), location);
     if (!/^https?:\/\//i.test(value.url)) {
-      warnings.push(`${sheetName}：已忽略一个非 http(s) 链接`);
-      return String(value.text || value.url).slice(0, SPREADSHEET_MAX_CELL_CHARS);
+      warnings.push(`${location}：非 http(s) 链接按纯文本保存`);
+      return text;
     }
-    return { text: String(value.text || value.url).slice(0, SPREADSHEET_MAX_CELL_CHARS), hyperlink: value.url } as ExcelJS.CellValue;
-  }
-  if (typeof value === 'string') {
-    if (value.length > SPREADSHEET_MAX_CELL_CHARS) {
-      warnings.push(`${sheetName}：存在超长文本单元格，已截断`);
-      return value.slice(0, SPREADSHEET_MAX_CELL_CHARS);
-    }
-    return value;
+    return { text, hyperlink: value.url };
   }
   if (typeof value === 'number' || typeof value === 'boolean') return value;
-  return String(value).slice(0, SPREADSHEET_MAX_CELL_CHARS);
+  return checkedCellText(String(value), location);
 }
 
 function cellText(value: ExcelJS.CellValue) {
@@ -186,12 +192,20 @@ function displayText(value: ExcelJS.CellValue, format?: string) {
   return cellText(value);
 }
 
-/** 列宽按内容测量（全角按两个字符宽度），保证文字不会被截断成“####”或半个字。 */
+function lineWidths(text: string) {
+  return text.split(/\r\n?|\n/).map(spreadsheetWidth);
+}
+
+function wrappedCellLines(text: string, width: number) {
+  return lineWidths(text).reduce((sum, line) => sum + Math.max(1, Math.ceil(line / Math.max(4, width - 1))), 0);
+}
+
+/** 列宽按最长一行测量，超出最大列宽的文本另用换行和行高容纳。 */
 function measureColumnWidth(header: string, values: string[], explicit?: number) {
   if (Number.isFinite(explicit) && Number(explicit) > 0) {
     return Math.min(MAX_COLUMN_WIDTH, Math.max(MIN_COLUMN_WIDTH, Number(explicit)));
   }
-  const longest = values.reduce((max, value) => Math.max(max, spreadsheetWidth(value)), spreadsheetWidth(header));
+  const longest = values.reduce((max, value) => Math.max(max, ...lineWidths(value)), Math.max(...lineWidths(header)));
   return Math.min(MAX_COLUMN_WIDTH, Math.max(MIN_COLUMN_WIDTH, longest + 3));
 }
 
@@ -282,8 +296,7 @@ function validationFormula(options: unknown, warnings: string[], sheetName: stri
     }
     if (values.includes(option)) continue;
     if (values.length >= MAX_VALIDATION_OPTIONS || chars + option.length > MAX_VALIDATION_CHARS) {
-      warnings.push(`${sheetName}：「${header}」下拉候选值过多，已截断`);
-      break;
+      throw new Error(`工作表「${sheetName}」的「${header}」下拉候选值超过 ${MAX_VALIDATION_OPTIONS} 项或 ${MAX_VALIDATION_CHARS} 字符，请调整后重新生成`);
     }
     values.push(option);
     chars += option.length + 1;
@@ -332,7 +345,7 @@ export async function buildSpreadsheet(input: SpreadsheetInput): Promise<Artifac
   const warnings: string[] = [];
   const sheetInputs = Array.isArray(input.sheets) ? input.sheets : [];
   if (!sheetInputs.length) throw new Error('Excel 内容为空：请至少提供一个 sheet');
-  if (sheetInputs.length > SPREADSHEET_MAX_SHEETS) warnings.push(`工作表超过 ${SPREADSHEET_MAX_SHEETS} 个，已截断`);
+  if (sheetInputs.length > SPREADSHEET_MAX_SHEETS) throw new Error(`工作表超过 ${SPREADSHEET_MAX_SHEETS} 个上限，请拆分工作簿后重新生成`);
 
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'SANMAO.AI';
@@ -340,18 +353,36 @@ export async function buildSpreadsheet(input: SpreadsheetInput): Promise<Artifac
   let totalCells = 0;
   const usedNames = new Set<string>();
 
-  for (const [sheetIndex, sheetInput] of sheetInputs.slice(0, SPREADSHEET_MAX_SHEETS).entries()) {
+  for (const [sheetIndex, sheetInput] of sheetInputs.entries()) {
     const name = uniqueSheetName(sheetInput.name, sheetIndex, usedNames);
-    const rawColumns = Array.isArray(sheetInput.columns) ? sheetInput.columns.slice(0, SPREADSHEET_MAX_COLUMNS) : [];
+    const rawColumns = Array.isArray(sheetInput.columns) ? sheetInput.columns : [];
     const rows = Array.isArray(sheetInput.rows) ? sheetInput.rows : [];
-    const keys = uniqueColumnKeys(rawColumns.length
-      ? rawColumns.map((column, index) => String(column.key || `col${index + 1}`))
-      : Object.keys((rows.find((row) => row && !Array.isArray(row) && typeof row === 'object') as Record<string, unknown>) || {}).slice(0, SPREADSHEET_MAX_COLUMNS));
-    const headers = rawColumns.length
-      ? rawColumns.map((column, index) => String(column.header ?? '').trim() || `列 ${index + 1}`)
-      : keys;
-    if (!keys.length) throw new Error(`工作表「${name}」缺少列定义或数据行`);
-    if (rows.length > SPREADSHEET_MAX_ROWS_PER_SHEET) warnings.push(`工作表「${name}」超过 ${SPREADSHEET_MAX_ROWS_PER_SHEET} 行，已截断`);
+    if (rows.length > SPREADSHEET_MAX_ROWS_PER_SHEET) throw new Error(`工作表「${name}」超过 ${SPREADSHEET_MAX_ROWS_PER_SHEET} 行上限，请拆分后重新生成`);
+
+    const rowKeys = new Set<string>();
+    let arrayColumns = 0;
+    for (const row of rows) {
+      if (Array.isArray(row)) arrayColumns = Math.max(arrayColumns, row.length);
+      else if (row && typeof row === 'object') for (const key of Object.keys(row)) rowKeys.add(key);
+    }
+    const columnCount = rawColumns.length || Math.max(arrayColumns, rowKeys.size);
+    if (Math.max(columnCount, arrayColumns, rowKeys.size) > SPREADSHEET_MAX_COLUMNS) {
+      throw new Error(`工作表「${name}」超过 ${SPREADSHEET_MAX_COLUMNS} 列上限，请拆分后重新生成`);
+    }
+    if (!columnCount) throw new Error(`工作表「${name}」缺少列定义或数据行`);
+    const inferred = [...rowKeys];
+    const keys = uniqueColumnKeys(Array.from({ length: columnCount }, (_, index) => (
+      (rawColumns.length ? rawColumns[index]?.key : inferred[index]) || `col${index + 1}`
+    )));
+    if (rawColumns.length && (arrayColumns > keys.length || [...rowKeys].some((key) => !keys.includes(key)))) {
+      throw new Error(`工作表「${name}」有数据未匹配列定义，请补齐 columns 或检查列 key`);
+    }
+    const headers = keys.map((_, index) => checkedCellText(
+      String(rawColumns.length ? rawColumns[index]?.header ?? '' : inferred[index] ?? '').trim() || `列 ${index + 1}`,
+      `工作表「${name}」第 ${index + 1} 列表头`,
+    ));
+    totalCells += rows.length * keys.length;
+    if (totalCells > SPREADSHEET_MAX_CELLS) throw new Error(`表格总单元格数超过 ${SPREADSHEET_MAX_CELLS} 上限，请拆分后重新生成`);
 
     const freezeHeader = sheetInput.freezeHeader !== false;
     const worksheet = workbook.addWorksheet(name, {
@@ -369,16 +400,9 @@ export async function buildSpreadsheet(input: SpreadsheetInput): Promise<Artifac
       },
     });
 
-    const limitedRows = rows.slice(0, SPREADSHEET_MAX_ROWS_PER_SHEET);
-    const cellMatrix: ExcelJS.CellValue[][] = [];
-    for (const row of limitedRows) {
-      if (totalCells + keys.length > SPREADSHEET_MAX_CELLS) {
-        warnings.push(`表格总单元格数超过 ${SPREADSHEET_MAX_CELLS}，后续行已截断`);
-        break;
-      }
-      totalCells += keys.length;
-      cellMatrix.push(normalizeCells(row, keys).map((value) => toCellValue(value, warnings, name)));
-    }
+    const cellMatrix = rows.map((row, offset) => normalizeCells(row, keys).map((value, col) => (
+      toCellValue(value, warnings, `工作表「${name}」${columnLetter(col)}${offset + 2}`)
+    )));
 
     const columnFormats = keys.map((_, index) => inferNumberFormat(
       headers[index],
@@ -399,11 +423,17 @@ export async function buildSpreadsheet(input: SpreadsheetInput): Promise<Artifac
       style: { alignment: { vertical: 'middle', horizontal: typeof cellMatrix[0]?.[index] === 'number' ? 'right' : 'left' } },
     }));
 
+    let heightLimited = false;
+    function rowHeight(lines: number, minimum: number) {
+      const needed = Math.max(minimum, lines * LINE_HEIGHT);
+      if (needed > MAX_ROW_HEIGHT) heightLimited = true;
+      return Math.min(needed, MAX_ROW_HEIGHT);
+    }
     const headerRow = worksheet.getRow(1);
-    headerRow.height = 24;
+    headerRow.height = rowHeight(Math.max(...headers.map((header, index) => wrappedCellLines(header, columnWidths[index]))), 24);
     headerRow.font = { bold: true, color: { argb: HEADER_FONT }, size: 11, name: '微软雅黑' };
     headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: HEADER_FILL } };
-    headerRow.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    headerRow.alignment = { vertical: headerRow.height === MAX_ROW_HEIGHT ? 'top' : 'middle', horizontal: 'center', wrapText: true };
     headerRow.eachCell((cell) => {
       cell.border = {
         top: { style: 'thin', color: { argb: BORDER_COLOR } },
@@ -416,13 +446,16 @@ export async function buildSpreadsheet(input: SpreadsheetInput): Promise<Artifac
 
     cellMatrix.forEach((cells, rowOffset) => {
       const row = worksheet.getRow(rowOffset + 2);
+      const lineCounts = cells.map((value, index) => typeof value === 'number' ? 1 : wrappedCellLines(textMatrix[rowOffset][index], columnWidths[index]));
+      row.height = rowHeight(Math.max(...lineCounts), BODY_ROW_HEIGHT);
       cells.forEach((value, index) => {
         const cell = row.getCell(index + 1);
         cell.value = value;
-        const width = columnWidths[index];
-        const text = textMatrix[rowOffset][index] || '';
-        const needsWrap = typeof value !== 'number' && spreadsheetWidth(text) > width - 1;
-        cell.alignment = { vertical: 'middle', wrapText: needsWrap, horizontal: typeof value === 'number' ? 'right' : 'left' };
+        cell.alignment = {
+          vertical: row.height === MAX_ROW_HEIGHT ? 'top' : 'middle',
+          wrapText: lineCounts[index] > 1,
+          horizontal: typeof value === 'number' ? 'right' : 'left',
+        };
         cell.font = { name: '微软雅黑', size: 10.5, color: { argb: 'FF1F2937' } };
         cell.border = {
           top: { style: 'thin', color: { argb: BORDER_COLOR } },
@@ -433,15 +466,9 @@ export async function buildSpreadsheet(input: SpreadsheetInput): Promise<Artifac
         if (rowOffset % 2 === 1) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ZEBRA_FILL } };
         if (columnFormats[index]) cell.numFmt = columnFormats[index];
       });
-      const lines = cells.reduce<number>((max, _value, index) => {
-        const text = textMatrix[rowOffset][index] || '';
-        const width = columnWidths[index];
-        if (spreadsheetWidth(text) <= width - 1) return max;
-        return Math.max(max, Math.ceil(spreadsheetWidth(text) / Math.max(4, width - 1)));
-      }, 1);
-      row.height = lines > 1 ? Math.max(BODY_ROW_HEIGHT, lines * LINE_HEIGHT) : BODY_ROW_HEIGHT;
       row.commit();
     });
+    if (heightLimited) warnings.push(`工作表「${name}」部分单元格超过可显示行高，原文已完整保存，可在预览或 Excel 编辑栏查看`);
 
     // 合计行只在有数据时出现；标签放在第一个没有合计的列，避免覆盖真实求和。
     const firstDataRow = 2;
@@ -462,44 +489,42 @@ export async function buildSpreadsheet(input: SpreadsheetInput): Promise<Artifac
     const labelIndex = columnTotals.findIndex((kind) => !kind);
     const totalsRowNumber = hasData && columnTotals.some(Boolean) ? lastDataRow + 1 : 0;
     if (totalsRowNumber) {
-      if (labelIndex < 0) warnings.push(`${name}：合计行没有可放标签的列，已省略合计`);
       if (totalCells + keys.length > SPREADSHEET_MAX_CELLS) {
-        warnings.push(`表格总单元格数超过 ${SPREADSHEET_MAX_CELLS}，合计行已省略`);
-      } else {
-        totalCells += keys.length;
-        const totals = keys.map((_key, index) => {
-          const kind = columnTotals[index];
-          if (!kind || index === labelIndex) return null;
-          const numbers = cellMatrix.map((cells) => cells[index]).filter((value): value is number => typeof value === 'number');
-          const value = roundTotal(totalValue(kind, numbers));
-          return { kind, value, text: displayText(value, columnFormats[index]) };
-        });
-        const row = worksheet.getRow(totalsRowNumber);
-        keys.forEach((_key, index) => {
-          const cell = row.getCell(index + 1);
-          const total = totals[index];
-          if (index === labelIndex) cell.value = TOTAL_LABEL;
-          else if (total) {
-            const letter = columnLetter(index);
-            cell.value = { formula: totalRange(total.kind, letter, firstDataRow, lastDataRow), result: total.value } as ExcelJS.CellValue;
-            // 合计往往比明细更长，列宽不够会显示成 ####，这里按合计值补一次。
-            const needed = spreadsheetWidth(total.text) + 3;
-            if (needed > columnWidths[index]) worksheet.getColumn(index + 1).width = Math.min(MAX_COLUMN_WIDTH, Math.max(MIN_COLUMN_WIDTH, needed));
-          }
-          cell.alignment = { vertical: 'middle', horizontal: total ? 'right' : 'left' };
-          cell.font = { name: '微软雅黑', size: 10.5, bold: true, color: { argb: 'FF1F2937' } };
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: TOTAL_FILL } };
-          cell.border = {
-            top: { style: 'double', color: { argb: BORDER_COLOR } },
-            left: { style: 'thin', color: { argb: BORDER_COLOR } },
-            bottom: { style: 'thin', color: { argb: BORDER_COLOR } },
-            right: { style: 'thin', color: { argb: BORDER_COLOR } },
-          };
-          if (columnFormats[index]) cell.numFmt = columnFormats[index];
-        });
-        row.height = BODY_ROW_HEIGHT;
-        row.commit();
+        throw new Error(`表格总单元格数超过 ${SPREADSHEET_MAX_CELLS} 上限（含合计行），请拆分后重新生成`);
       }
+      totalCells += keys.length;
+      const totals = keys.map((_key, index) => {
+        const kind = columnTotals[index];
+        if (!kind || index === labelIndex) return null;
+        const numbers = cellMatrix.map((cells) => cells[index]).filter((value): value is number => typeof value === 'number');
+        const value = roundTotal(totalValue(kind, numbers));
+        return { kind, value, text: displayText(value, columnFormats[index]) };
+      });
+      const row = worksheet.getRow(totalsRowNumber);
+      keys.forEach((_key, index) => {
+        const cell = row.getCell(index + 1);
+        const total = totals[index];
+        if (index === labelIndex) cell.value = TOTAL_LABEL;
+        else if (total) {
+          const letter = columnLetter(index);
+          cell.value = { formula: totalRange(total.kind, letter, firstDataRow, lastDataRow), result: total.value } as ExcelJS.CellValue;
+          // 合计往往比明细更长，列宽不够会显示成 ####，这里按合计值补一次。
+          const needed = spreadsheetWidth(total.text) + 3;
+          if (needed > columnWidths[index]) worksheet.getColumn(index + 1).width = Math.min(MAX_COLUMN_WIDTH, Math.max(MIN_COLUMN_WIDTH, needed));
+        }
+        cell.alignment = { vertical: 'middle', horizontal: total ? 'right' : 'left' };
+        cell.font = { name: '微软雅黑', size: 10.5, bold: true, color: { argb: 'FF1F2937' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: TOTAL_FILL } };
+        cell.border = {
+          top: { style: 'double', color: { argb: BORDER_COLOR } },
+          left: { style: 'thin', color: { argb: BORDER_COLOR } },
+          bottom: { style: 'thin', color: { argb: BORDER_COLOR } },
+          right: { style: 'thin', color: { argb: BORDER_COLOR } },
+        };
+        if (columnFormats[index]) cell.numFmt = columnFormats[index];
+      });
+      row.height = BODY_ROW_HEIGHT;
+      row.commit();
     }
 
     // 下拉与条件格式只覆盖数据区，表头和合计行不参与。

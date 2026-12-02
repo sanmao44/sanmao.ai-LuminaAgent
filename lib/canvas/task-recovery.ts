@@ -278,6 +278,7 @@ export function recoverCanvasUpscaleTask(document: CanvasDocument, input: {
           ...node.data,
           kind: 'image' as const,
           url: imageUrl,
+          ...(node.data.mask && node.data.url !== imageUrl ? { mask: undefined } : {}),
           role: '超分结果',
           resultSource: 'upscale-node' as const,
           ...(input.modelName ? { model: input.modelName } : {}),

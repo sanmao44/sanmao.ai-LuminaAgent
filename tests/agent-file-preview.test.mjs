@@ -79,3 +79,20 @@ test("keeps the download path and provides multiple close paths", () => {
   assert.match(styles, /\.chat-file-preview-frame\{display:block;width:100%;height:100%/);
   assert.match(styles, /@media\(max-width:780px\)\{\.chat-file-preview-backdrop\{padding:0\}/);
 });
+
+test("opens the same inline PDF in a new tab and keeps its download", () => {
+  const artifactId = "c4698a94-2029-4428-b603-305000b3a771";
+  const render = (id) => renderToStaticMarkup(createElement(ChatFilePreviewDialog, {
+    file: { id: "file-1", artifactId: id, name: "季度复盘.pdf", mimeType: "application/pdf", downloadUrl: "https://example.invalid/pdf" },
+    kind: "pdf",
+    Icon: ({ name }) => createElement("i", { "data-icon": name }),
+    onClose: () => {},
+  }));
+  const markup = render(artifactId);
+  const path = `/api/artifacts/${artifactId}`;
+  assert.ok(markup.includes(`src="${path}?inline=1"`));
+  assert.ok(markup.includes(`href="${path}?inline=1" target="_blank" rel="noopener noreferrer">在新标签页打开</a>`));
+  assert.ok(markup.includes(`href="${path}" download="季度复盘.pdf"`));
+  assert.doesNotMatch(markup, /example\.invalid/);
+  assert.doesNotMatch(render(".."), /在新标签页打开|下载 PDF/);
+});

@@ -68,7 +68,7 @@ export default function AgentRunPauseButton({ status, busy, onAction, showGuidan
               <input
                 type="text"
                 value={guidance}
-                disabled={Boolean(busy) || submitted}
+                disabled={submitted}
                 placeholder={placeholder}
                 aria-label="补充 Agent 需要的信息"
                 onChange={(event) => {
@@ -76,7 +76,7 @@ export default function AgentRunPauseButton({ status, busy, onAction, showGuidan
                   if (guidanceError) setGuidanceError("");
                 }}
               />
-              <button type="submit" className={styles.guidanceSubmit} disabled={Boolean(busy) || submitted}>
+              <button type="submit" className={styles.guidanceSubmit} disabled={submitted}>
                 {submitted ? "已提交" : "补充并继续"}
               </button>
             </div>
@@ -86,7 +86,6 @@ export default function AgentRunPauseButton({ status, busy, onAction, showGuidan
         <button
           type="button"
           className={styles.button}
-          disabled={busy}
           title="放弃这次等待中的任务"
           onClick={() => onAction("cancel")}
         >
@@ -117,7 +116,8 @@ export default function AgentRunPauseButton({ status, busy, onAction, showGuidan
       </div>
     );
   }
-  if (["succeeded", "failed", "cancelled"].includes(status.state)) {
+  if (status.state === "succeeded") return connectionNotice;
+  if (["failed", "cancelled"].includes(status.state)) {
     const guidance = assistantRunGuidance(status);
     return (
       <div className={styles.terminal} role="status" aria-live="polite">

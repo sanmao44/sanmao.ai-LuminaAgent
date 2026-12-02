@@ -12,6 +12,7 @@ const MODULES = [
   'packages/contracts/task',
   'packages/contracts/storage',
   'packages/contracts/tool',
+  'packages/contracts/artifact',
   'packages/contracts/project-command',
   'packages/contracts/video-download',
   'lib/skills',

@@ -7,7 +7,6 @@ import { createTsRequire } from './ts-require.mjs';
 
 const artifactTools = await readFile(new URL('../lib/tools/artifacts.ts', import.meta.url), 'utf8');
 const fileTools = await readFile(new URL('../lib/tools/file.ts', import.meta.url), 'utf8');
-const downloadRoute = await readFile(new URL('../app/api/artifacts/[id]/route.ts', import.meta.url), 'utf8');
 const page = await readFile(new URL('../app/page.tsx', import.meta.url), 'utf8');
 const clientTypes = await readFile(new URL('../lib/agent-client.ts', import.meta.url), 'utf8');
 const historyTypes = await readFile(new URL('../lib/client-history.ts', import.meta.url), 'utf8');
@@ -124,10 +123,34 @@ test('Word 和 PPT 在模型只返回拒绝文案时仍能形成可执行的 Off
   assert.match(presentationArgs.filename, /\.pptx$/i);
 });
 
-test('artifact download is authenticated and addressed by artifact id', () => {
-  assert.match(downloadRoute, /isTrustedAppRequest\(request\)/);
-  assert.match(downloadRoute, /buildArtifactResponse\(String\(id \|\| ''\)\)/);
-  assert.doesNotMatch(downloadRoute, /searchParams\.get\('path'\)/);
+test('artifact route authorizes access and downloads only the selected id; PDF may opt into inline display', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-artifact-route-'));
+  try {
+    const store = artifacts.createArtifactStore({ root, cleanup: false });
+    const loadRoute = createTsRequire(process.cwd(), {
+      [path.resolve('lib/artifacts/storage')]: { artifactStore: store },
+    });
+    const { GET } = loadRoute('./app/api/artifacts/[id]/route');
+    const pdf = await store.save({ kind: 'file', name: 'report.pdf', mimeType: 'application/pdf', data: Buffer.from('%PDF-1.7') });
+    const doc = await store.save({ kind: 'document', name: 'report.docx', data: Buffer.from('Word content') });
+    function get(id, query = '', headers) {
+      return GET(new Request(`http://127.0.0.1/api/artifacts/${id}${query}`, { headers }), { params: Promise.resolve({ id }) });
+    }
+
+    assert.equal((await get(pdf.id, '', { 'sec-fetch-site': 'cross-site' })).status, 401);
+    assert.equal((await get('invalid', `?path=${encodeURIComponent(pdf.name)}`)).status, 400);
+    assert.equal((await get('f62946c2-fea9-40fb-9102-b896f8a8ea5b')).status, 404);
+    const download = await get(pdf.id, `?path=${encodeURIComponent(doc.name)}`);
+    assert.equal(download.status, 200);
+    assert.match(download.headers.get('content-disposition'), /^attachment;/);
+    assert.equal(await download.text(), '%PDF-1.7');
+    assert.match((await get(pdf.id, '?inline=1')).headers.get('content-disposition'), /^inline;/);
+    const office = await get(doc.id, '?inline=1');
+    assert.match(office.headers.get('content-disposition'), /^attachment;/);
+    assert.equal(await office.text(), 'Word content');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test('client and history contracts preserve artifact references for later turns', () => {
@@ -148,4 +171,39 @@ test('client and history contracts preserve artifact references for later turns'
     size: 42,
   }]);
   assert.doesNotMatch(page, /function historyArtifactFiles\(message\)/);
+});
+
+test('Excel 兜底保留第 500 行之后的数据', () => {
+  const content = Array.from({ length: 520 }, (_, index) => `要交付的明细第${index + 1}行`).join('\n');
+  const call = artifactFallback.makeArtifactFallbackCall({ kind: 'spreadsheet', content, fallbackContent: '请生成 Excel 文件' });
+  const args = JSON.parse(call.function.arguments);
+  assert.equal(args.sheets[0].rows.length, 520);
+  assert.equal(args.sheets[0].rows.at(-1).content, '要交付的明细第520行');
+});
+
+test('打包工具遇到缺件时不写入部分 ZIP', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-artifact-missing-'));
+  try {
+    const store = artifacts.createArtifactStore({ root, cleanup: false });
+    const existing = await store.save({ kind: 'document', name: 'existing.docx', data: Buffer.from('fixture') });
+    const state = { generatedFiles: [], generatedArtifactCount: 0 };
+    const message = await load('./packages/tool-runtime/artifact-capability').executeArtifactCapability({
+      state,
+      call: { id: 'incomplete-archive', function: { name: 'archive_generate' } },
+      args: { artifactIds: [existing.id, 'f62946c2-fea9-40fb-9102-b896f8a8ea5b'] },
+      signal: new AbortController().signal,
+      infrastructure: {
+        ...artifactInfrastructure,
+        collectArchiveEntries: (ids) => artifacts.collectArchiveEntries(ids, store),
+        generateArchiveArtifact: (input) => artifacts.generateArchiveArtifact(input, store),
+      },
+    });
+    const payload = JSON.parse(message.content);
+    assert.equal(payload.ok, false);
+    assert.match(payload.error, /未生成不完整的 ZIP/);
+    assert.deepEqual(state.generatedFiles, []);
+    assert.equal((await store.usage()).files, 1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

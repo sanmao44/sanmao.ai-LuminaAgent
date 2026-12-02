@@ -52,6 +52,7 @@ const contextualImageQuantityEditPattern = /(?:画面|图中|图片|图像|照�
  */
 const colloquialImageEditPattern = /(?:换(?:个|一个|一位|一套)|改(?:个|一个)|换用)[^，。！？?!]{0,20}(?:角色|人物|主体|色调|色彩|颜色|配色|风格|背景|构图|姿势|动作|服装|衣服|发型|场景|镜头|光线|氛围|材质|布局)/i;
 const textArtifactPattern = /(?:文案|标题|正文|文章|脚本|口播|广告语|宣传语|配文|简介|描述|提示词|prompt|代码|程序|报告|方案|清单|表格|摘要|总结|翻译|邮件|回复|文字|方向|创意|灵感|思路|markdown|json|csv|html|css)/i;
+const longTextArtifactPattern = /(?:脚本|分镜|镜头|对白|音效|场景调度|章节|正文|故事|报告|方案|清单|markdown|json|csv|html|css|svg|javascript|typescript|代码|程序|代码块|<!doctype|<svg|<html|```)/i;
 const assetDiscoveryActionPattern = /(?:扫描|盘点|清点|遍历|筛选|挑选|挑出|选出|找出|列出|查看|分析|识别|整理|检查|扫描|inventory|catalog|inspect|filter|select)/i;
 const assetDiscoveryTargetPattern = /(?:素材|媒体|图片|图像|照片|视频|音频|片段|asset|media|image|video)/i;
 const assetDiscoveryLocationPattern = /(?:目录|文件夹|路径|本地文件|本地素材|素材盘|文件系统|工作区|workspace|folder|directory|local\s+files?)/i;
@@ -162,6 +163,20 @@ export function inferAgentRequestMode(input: string): AgentRequestMode {
 
 function clean(value: unknown) {
   return String(value || '').replace(/\s+/g, ' ').trim();
+}
+
+const explicitLongTextImageRequestPattern = /(?:^|\n)\s*(?:(?:请|帮我|麻烦)\s*)?(?:(?:根据|基于|按照|用|把|将)[\s\S]{0,80})?(?:生成|制作|创建|绘制|画|出图|生图|改图|修图|重绘|渲染)[\s\S]{0,80}(?:图片|图像|海报|封面|插画|效果图|配图|image|picture|poster|illustration)/i;
+
+/**
+ * A pasted script, code block, HTML/SVG document, or other long text is
+ * content to process. It must not become a paid image action just because
+ * the text contains words such as “生成” or “画面”.
+ */
+export function isLongTextArtifactInput(input: string) {
+  const text = String(input || '').replace(/\r\n?/g, '\n').trim();
+  if (text.length < 1000 || !longTextArtifactPattern.test(text)) return false;
+  const commandWindow = `${text.slice(0, 240)}\n${text.slice(-320)}`;
+  return !explicitLongTextImageRequestPattern.test(commandWindow);
 }
 
 function isPromptInputForImage(value: string) {
@@ -317,6 +332,9 @@ function classifyAgentDeliverableCore(input: string, context: AgentIntentContext
   }
   if (imageMetadataQuestionPattern.test(text) || /(?:用什么模型|哪个模型|什么服务商|生成参数|图片尺寸|生成尺寸|生成来源|生成记录).{0,24}(?:吗|？|\?|是什么|是哪个)/i.test(text)) {
     return result('OTHER', '用户在询问已有图片的生成元数据，只需文字回答，不应再次生成图片。', 'high', ['图片元数据']);
+  }
+  if (isLongTextArtifactInput(text)) {
+    return result('TEXT', '检测到长文本脚本、代码或文档内容，本轮按文字任务处理，不自动生成图片。', 'high', ['长文本', '文字内容']);
   }
   const asksForPrompt = hasPromptRequest(text);
   const asksForPromptAndImage = asksForPrompt && hasIndependentPromptAndImageRequest(text);
