@@ -1,5 +1,6 @@
 import type { AgentClientFile } from '../agent-client';
 import type { ChatHistoryMessage } from '../client-history';
+import { collectOfficePdfSources } from '../../packages/agent-core/office-pdf';
 
 export type AgentArtifactReference = Pick<
   AgentClientFile,
@@ -20,4 +21,11 @@ export function historyArtifactFiles(
       artifactId: file.artifactId,
       size: file.size,
     }));
+}
+
+/** File-only context excludes chat text and is independent of the model history window. */
+export function officePdfSourcesForHistory(messages: ReadonlyArray<Pick<ChatHistoryMessage, 'files'>>) {
+  return collectOfficePdfSources(function* () {
+    for (let index = messages.length - 1; index >= 0; index--) yield* messages[index].files || [];
+  }());
 }

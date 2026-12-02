@@ -57,13 +57,15 @@ test('zip-slip 与重名条目会被清洗去重', async () => {
   assert.ok(names.includes('hosts'));
 });
 
-test('空内容与超限条目给出明确错误或 warning', async () => {
+test('空文件保留，超限条目给出明确错误', async () => {
   assert.throws(() => artifacts.buildZipArchive([]), /内容为空/);
-  assert.throws(() => artifacts.buildZipArchive([{ name: 'empty.txt', data: new Uint8Array(0) }]), /内容为空/);
+  const empty = artifacts.buildZipArchive([{ name: 'empty.txt', data: new Uint8Array(0) }]);
+  const emptyEntries = artifacts.readArchiveEntries(empty.buffer);
+  assert.deepEqual(Object.keys(emptyEntries), ['empty.txt']);
+  assert.equal(emptyEntries['empty.txt'].length, 0, '合法空文件必须保留为 ZIP 条目');
+
   const many = Array.from({ length: 70 }, (_, index) => ({ name: `f${index}.txt`, data: new Uint8Array([index]) }));
-  const result = artifacts.buildZipArchive(many);
-  assert.equal(Object.keys(artifacts.readArchiveEntries(result.buffer)).length, 64);
-  assert.ok(result.warnings.some((warning) => warning.includes('64')));
+  assert.throws(() => artifacts.buildZipArchive(many), /64/);
 });
 
 test('zip 扩展名由服务端强制', () => {

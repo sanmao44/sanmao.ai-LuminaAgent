@@ -261,3 +261,15 @@ test('markdown 顺序不乱、章节也不白切：列表后的正文另起一�
     assert.deepEqual(trailing[0].tables?.[0]?.columns, ['A', 'B']);
   });
 });
+
+test('Word 长正文、列表、跨页表格和目录标题均不裁掉末尾', async () => {
+  const large = '这是必须完整交付的正文。'.repeat(760);
+  const heading = `${'阶段回顾'.repeat(40)} 目录尾标`;
+  const content = `# ${heading}\n\n${large} 正文尾标\n\n- ${large} 列表尾标\n\n## 复核\n\n| 项目 | 内容 |\n| --- | --- |\n| 1 | ${large} 表格尾标 |\n\n原文里的…与...`;
+  const { buffer, warnings } = await artifacts.buildWordDocument({ markdown: content, toc: true });
+  const xml = artifacts.readArchiveText(buffer, 'word/document.xml');
+  assert.deepEqual(warnings, []);
+  for (const tail of ['正文尾标', '列表尾标', '表格尾标']) assert.ok(xml.includes(`${large} ${tail}`), tail);
+  assert.equal(xml.split(heading).length - 1, 2, '完整标题同时写入目录和正文');
+  assert.match(xml, /原文里的…与\.\.\./);
+});

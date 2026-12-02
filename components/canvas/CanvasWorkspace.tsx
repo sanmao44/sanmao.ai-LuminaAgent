@@ -276,6 +276,7 @@ import CanvasTextLightbox from "@/components/canvas/CanvasTextLightbox";
 import CanvasQuickToolbar from "@/components/canvas/CanvasQuickToolbar";
 import CanvasSelectionToolbar from "@/components/canvas/CanvasSelectionToolbar";
 import { appendCanvasAgentAction, projectCanvasGroupContextMenuGroups, type CanvasContextMenuGroup, type CanvasQuickAction, type CanvasQuickToolbarActions } from "@/components/canvas/CanvasContextMenu";
+import { createCanvasCopyImageAction, projectCanvasImageQuickActions, projectCanvasMediaSupportingActions } from "@/lib/canvas/menu-actions";
 import { canvasRightOverlayInset, canvasVisibleStageWidth } from "@/lib/canvas/menu-layout";
 import { canvasVideoTargetHasImageReference, variantRequirementsFor } from "@/lib/canvas/node-editor";
 import { canvasUpscaleSource, maskStateForNode, nodeStatus, progressValue, variantStatesFor } from "@/lib/canvas/node-card";
@@ -418,8 +419,8 @@ import {
 } from "@/lib/canvas/image-operations";
 import {
   canvasMaskStateFromParams,
-  canvasMaskStatusLabel,
   normalizeCanvasMaskState,
+  setCanvasUpscaleResultMask,
   updateCanvasMaskState,
 } from "@/lib/canvas/mask";
 import {
@@ -440,6 +441,7 @@ import {
 import {
   CANVAS_MAX_REFERENCES,
   addReferenceDrafts,
+  canvasReuseUsesSourceImage,
   cloneReuseDraft,
   dedupeReferenceDrafts,
   removeReferenceDraft,
@@ -1182,6 +1184,7 @@ export default function SuperCanvas() {
   );
   const openCanvasMaskEditor = useCallback(
     (nodeId: string) => {
+      if (!isCanvasReadyImageSource(nodeById(canvasCoreRef.current.document(), nodeId))) return;
       closeCanvasOverlayConflicts();
       setMaskNodeId(nodeId);
     },
@@ -6447,24 +6450,25 @@ export default function SuperCanvas() {
         includeSourceReference?: boolean;
       },
     ) => {
-      if (source.type !== "media" || !source.data.kind || source.data.kind === "audio" || source.data.kind === "3d" || !source.data.url) {
+      const isUpscaleResult = source.type === "upscale" && isCanvasReadyImageSource(source);
+      if (!isUpscaleResult && (source.type !== "media" || (source.data.kind !== "image" && source.data.kind !== "video") || !source.data.url)) {
         notify("只有已完成的图片或视频节点可以复用参数。", "error");
         return;
       }
-      const sourceReferences = source.data.kind === "image"
-        ? canvasImageReferencesForContinuation(canvasCoreRef.current.document(), source.id)
-        : incomingReferences(canvasCoreRef.current.document(), source.id);
+      const sourceReferences = isUpscaleResult
+        ? []
+        : source.data.kind === "image"
+          ? canvasImageReferencesForContinuation(canvasCoreRef.current.document(), source.id)
+          : incomingReferences(canvasCoreRef.current.document(), source.id);
       const linkedReferences = sourceReferences
         .map((node) => createCanvasReferenceDraft(node))
         .filter((reference): reference is CanvasReferenceDraft => Boolean(reference));
       const draft = reuseDraftFromNode(
         source,
         linkedReferences,
-        copyCanvasGenerationParams(
-          source.data.generation?.params || source.data.params,
-          source.data.kind || "image",
-          runtime,
-        ),
+        isUpscaleResult
+          ? defaultCanvasGenerationParams("image", runtime)
+          : copyCanvasGenerationParams(source.data.generation?.params || source.data.params, source.data.kind === "video" ? "video" : "image", runtime),
       );
       if (!draft) {
         notify("当前节点没有完整的生成参数，无法复用。", "error");
@@ -6490,7 +6494,7 @@ export default function SuperCanvas() {
       setSelectedIds(new Set([source.id]));
       setSelectedGroupId(null);
       setLightbox(null);
-      notify("已复制完整参数和参考图，可在节点下方生成新分支");
+      notify(isUpscaleResult ? "已添加超分结果作为参考图" : "已复制完整参数和参考图，可在节点下方生成新分支");
     },
     [notify, runtime],
   );
@@ -6715,7 +6719,7 @@ export default function SuperCanvas() {
     const { updateDoc, commit, readDocument, setSelectedIds, setSelectedGroupId, setReuseDraft } = projectTask;
     const draft = cloneReuseDraft(draftInput);
     if (draft.kind !== "image") return;
-    const useCurrentImageAsReference = options?.useCurrentImageAsReference === true && Boolean(draft.sourceNodeId);
+    const useCurrentImageAsReference = canvasReuseUsesSourceImage(draft, options?.useCurrentImageAsReference);
     const presetId = draft.presetId;
     const presetName = draft.presetName;
     const userPrompt = visibleImagePresetPrompt(draft.prompt, presetId, customImagePresets);
@@ -6737,8 +6741,11 @@ export default function SuperCanvas() {
     const source = draft.sourceNodeId
       ? nodeById(readDocument(), draft.sourceNodeId)
       : undefined;
-    if (draft.sourceNodeId && (!source || source.type !== "media" || source.data.kind !== "image" || !source.data.url)) {
+    if (draft.sourceNodeId && !isCanvasReadyImageSource(source)) {
       return notify("图片续生成需要一个已完成的图片节点。", "error");
+    }
+    if (source?.type === "upscale" && draft.operation === "edit" && (!paramsWithMask.mask || paramsWithMask.mask.url !== source.data.mask?.url)) {
+      return notify("局部编辑范围已变化，请重新指定编辑范围。", "error");
     }
     const activeKey = `reuse:${source?.id || draft.kind}`;
     if (generationKeysRef.current.has(activeKey)) {
@@ -6857,11 +6864,11 @@ export default function SuperCanvas() {
         }
         continue;
       }
-      const existingUrl = existing?.type === "media" ? String(existing.data.url || "") : "";
-      const url = existingUrl || reference.url || "";
-      const name = existing?.type === "media"
-        ? String(existing.data.name || reference.name || "参考图片")
-        : reference.name;
+      const existingImage = isCanvasReadyImageSource(existing) ? existing : undefined;
+      if (existing?.type === "upscale" && !existingImage)
+        return notify("参考的超分图片尚未就绪，请等待完成后再生成。", "error");
+      const url = existingImage?.data.url || reference.url || "";
+      const name = existingImage?.data.name || reference.name;
       const normalizedUrl = url.trim();
       if (normalizedUrl && referenceKeys.has(`url:${normalizedUrl}`)) continue;
       if (resolvedReferenceIds.length >= CANVAS_MAX_REFERENCES) {
@@ -6869,8 +6876,8 @@ export default function SuperCanvas() {
         continue;
       }
       const beforeCount = resolvedReferenceIds.length;
-      if (existing?.type === "media" && existing.data.kind === "image" && existing.data.url) {
-        addReference(existing.id, url, name);
+      if (existingImage) {
+        addReference(existingImage.id, url, name);
       } else if (url.trim()) {
         const materialized = createMedia(
           "image",
@@ -6912,7 +6919,6 @@ export default function SuperCanvas() {
     }
     if (imageIntent.intentPreview) notify(canvasImageIntentSummary(imageIntent, apiReferences));
 
-    const actualUsesCurrentImageAsReference = useCurrentImageAsReference;
     let actualImageOperation = imageIntent.operation;
     const createOutput = (
       url: string,
@@ -6937,13 +6943,13 @@ export default function SuperCanvas() {
           ...(presetId ? { presetId } : {}),
           ...(presetName ? { presetName } : {}),
           operation: actualImageOperation,
-          referenceIds: [...(actualUsesCurrentImageAsReference ? resolvedReferenceIds : resolvedReferenceIds.filter((id) => id !== source?.id))],
+          referenceIds: [...resolvedReferenceIds],
           ...(source ? { parentNodeId: source.id, reuseSourceNodeId: source.id } : {}),
           taskId,
           createdAt,
           ...(durationMs !== undefined ? { durationMs } : {}),
         },
-      referenceOrder: [...(actualUsesCurrentImageAsReference ? resolvedReferenceIds : resolvedReferenceIds.filter((id) => id !== source?.id))],
+        referenceOrder: [...resolvedReferenceIds],
       }),
       ...outputSize,
     });
@@ -9909,10 +9915,6 @@ export default function SuperCanvas() {
         notify("音频节点是独立素材输入，请将它连接到视频节点后生成。", "error");
         return;
       }
-      if (node.type === "upscale") {
-        void runUpscaleNodeRef.current?.(node);
-        return;
-      }
       const currentNode = nodeById(canvasCoreRef.current.document(), node.id) || node;
       const inPlaceVideo = canvasVideoTargetHasImageReference(canvasCoreRef.current.document(), currentNode);
       if (reuseDraft?.sourceNodeId === currentNode.id && !inPlaceVideo) {
@@ -9920,6 +9922,10 @@ export default function SuperCanvas() {
         setExpandedEditorId(null);
         setReuseDraft(null);
         void runReuseGeneration(draft, options);
+        return;
+      }
+      if (currentNode.type === "upscale") {
+        void runUpscaleNodeRef.current?.(currentNode);
         return;
       }
       if (inPlaceVideo)
@@ -10028,27 +10034,23 @@ export default function SuperCanvas() {
       const node = maskNodeId
         ? nodeById(readDocument(), maskNodeId)
         : undefined;
-      if (!node || node.type !== "media" || node.data.kind !== "image") {
+      if (!isCanvasReadyImageSource(node)) {
         projectTask.ifActive(() => setMaskNodeId(null));
         return;
       }
+      const isUpscaleResult = node.type === "upscale";
       try {
         const existingDraft =
           reuseDraft?.sourceNodeId === node.id
             ? cloneReuseDraft(reuseDraft)
             : reuseDraftFromNode(
                 node,
-                canvasImageReferencesForContinuation(readDocument(), node.id)
+                isUpscaleResult ? [] : canvasImageReferencesForContinuation(readDocument(), node.id)
                   .map((node) => createCanvasReferenceDraft(node))
-                  .filter(
-                    (reference): reference is CanvasReferenceDraft =>
-                      Boolean(reference),
-                  ),
-                copyCanvasGenerationParams(
-                  node.data.generation?.params || node.data.params,
-                  "image",
-                  runtime,
-                ),
+                  .filter((reference): reference is CanvasReferenceDraft => Boolean(reference)),
+                isUpscaleResult
+                  ? defaultCanvasGenerationParams("image", runtime)
+                  : copyCanvasGenerationParams(node.data.generation?.params || node.data.params, "image", runtime),
               );
         if (!existingDraft)
           throw new Error("当前节点没有完整生成参数，无法使用局部编辑。");
@@ -10058,7 +10060,11 @@ export default function SuperCanvas() {
         const moveSourceMask = moveSourceMaskDataUrl
           ? await uploadCanvasAsset(canvasFileFromDataUrl(moveSourceMaskDataUrl, `move-source-mask-${node.id}.png`))
           : undefined;
-        const liveDraft = editorDrafts[node.id];
+        const currentNode = nodeById(readDocument(), node.id);
+        if (!isCanvasReadyImageSource(currentNode) || currentNode.data.url !== node.data.url) {
+          throw new Error("当前图片已变化，请重新打开局部编辑。");
+        }
+        const liveDraft = isUpscaleResult ? undefined : editorDrafts[node.id];
         const settings = copyCanvasGenerationParams(
           liveDraft?.params || existingDraft.params,
           "image",
@@ -10091,14 +10097,14 @@ export default function SuperCanvas() {
           createdAt: node.data.mask?.createdAt || Date.now(),
           updatedAt: Date.now(),
         };
-        updateDoc((value) => ({
+        updateDoc((value) => isUpscaleResult ? setCanvasUpscaleResultMask(value, node.id, mask) : ({
           ...value,
           nodes: value.nodes.map((item) =>
             item.id === node.id
               ? {
                   ...item,
                   data: {
-                  ...item.data,
+                    ...item.data,
                     prompt: nextPrompt,
                     mask,
                     params: clone(params),
@@ -10118,21 +10124,26 @@ export default function SuperCanvas() {
               : item,
           ),
         }));
-        projectTask.ifActive(() => setEditorDrafts((current) => ({
-          ...current,
-          [node.id]: {
-            ...current[node.id],
-            prompt: nextPrompt,
-            params: clone(params),
-            dirty: true,
-          },
-        })));
-        projectTask.ifActive(() => setCurrentImageReferenceByNode((current) =>
-          current[node.id] === true ? current : { ...current, [node.id]: true },
-        ));
-        setReuseDraft((current) => current?.sourceNodeId === node.id
-          ? { ...current, prompt: nextPrompt, params: clone(params), dirty: true }
-          : current);
+        if (isUpscaleResult) {
+          setReuseDraft({ ...existingDraft, operation: "edit", prompt: nextPrompt, params, dirty: true });
+          projectTask.ifActive(() => setMode("image"));
+        } else {
+          projectTask.ifActive(() => setEditorDrafts((current) => ({
+            ...current,
+            [node.id]: {
+              ...current[node.id],
+              prompt: nextPrompt,
+              params: clone(params),
+              dirty: true,
+            },
+          })));
+          projectTask.ifActive(() => setCurrentImageReferenceByNode((current) =>
+            current[node.id] === true ? current : { ...current, [node.id]: true },
+          ));
+          setReuseDraft((current) => current?.sourceNodeId === node.id
+            ? { ...current, prompt: nextPrompt, params: clone(params), dirty: true }
+            : current);
+        }
         // Return to the image dock so the saved mask can be submitted immediately.
         projectTask.ifActive(() => setExpandedEditorId(node.id));
         setSelectedIds(new Set([node.id]));
@@ -10150,13 +10161,29 @@ export default function SuperCanvas() {
         );
       }
     },
-    [captureProjectTask, editorDrafts, maskNodeId, notify, reuseDraft, runtime, updateDoc],
+    [captureProjectTask, editorDrafts, maskNodeId, notify, reuseDraft, runtime],
   );
 
   const removeCanvasMask = useCallback(
     (node: CanvasNode) => {
-      if (node.type !== "media" || node.data.kind !== "image") return;
-       const cleanedParams = canvasImageParamsWithoutMask(
+      if (node.data.kind !== "image") return;
+      if (node.type === "upscale") {
+        updateDoc((value) => setCanvasUpscaleResultMask(value, node.id, undefined));
+        const reference = createCanvasReferenceDraft(node);
+        setReuseDraft((current) => current?.sourceNodeId === node.id && current.operation === "edit"
+          ? {
+              ...current,
+              operation: "generate",
+              params: canvasImageParamsWithoutMask(current.params, runtime),
+              references: reference ? addReferenceDrafts(current.references, [reference]).references : current.references,
+              dirty: true,
+            }
+          : current);
+        notify("局部编辑范围已移除，下一次生成不会再携带局部编辑");
+        return;
+      }
+      if (node.type !== "media") return;
+      const cleanedParams = canvasImageParamsWithoutMask(
         editorDrafts[node.id]?.params ||
           node.data.generation?.params ||
           node.data.params,
@@ -11664,6 +11691,7 @@ export default function SuperCanvas() {
           ...item.data,
           kind: "image",
           url: resultUrl,
+          ...(item.data.mask && item.data.url !== resultUrl ? { mask: undefined } : {}),
           name: `${source.data.name || "图片"} · 超分结果`,
           role: "超分结果",
            resultSource: "upscale-node",
@@ -12195,13 +12223,7 @@ export default function SuperCanvas() {
     : generationKeys.has(canvasGenerationKey(deck));
   const deckModelState = resolveAvailableCreationModel(reuseDraft ? reuseDraft.params : deck.params, runtime);
   const maskNode = maskNodeId ? nodeById(document, maskNodeId) : undefined;
-  const maskSettings = maskNode
-    ? (copyCanvasGenerationParams(
-        maskNode.data.generation?.params || maskNode.data.params,
-        "image",
-        runtime,
-      ) as ImageCreationSettings)
-    : undefined;
+  const localEditMask = maskNode ? maskStateForNode(maskNode) : undefined;
   const references = reuseDraft
     ? reuseDraft.references
         .map((reference) => reference.nodeId ? nodeById(document, reference.nodeId) : undefined)
@@ -12507,13 +12529,9 @@ export default function SuperCanvas() {
       setBatchDownloading(false);
     }
   }, [batchDownloading, notify, selectedImageDownloads]);
-  const copyCanvasImage = useCallback(async (node: CanvasNode) => {
-    if (node.type !== "media" || node.data.kind !== "image" || !node.data.url) {
-      notify("当前节点没有可复制的图片。", "error");
-      return;
-    }
+  const copyCanvasImage = useCallback(async (url: string) => {
     try {
-      await copyCanvasImageToClipboard(String(node.data.url));
+      await copyCanvasImageToClipboard(url);
       notify("图片已复制到系统剪贴板");
     } catch (error) {
       notify(error instanceof Error ? error.message : "复制图片失败，请检查浏览器的剪贴板权限。", "error");
@@ -13224,29 +13242,20 @@ export default function SuperCanvas() {
   const quickActions = useMemo<CanvasQuickToolbarActions>(() => {
     const node = selectedSingle;
     if (!node || selectedGroupId || selectedNodes.length !== 1) return { primaryActions: [], menuGroups: [] };
-    const supportingActions = (hasMedia: boolean, canAddAsset: boolean): CanvasQuickAction[] => [
-        {
-          id: "reference",
-          icon: "reference",
-          label: "作为参考",
-          disabled: !hasMedia,
-          onClick: () => addCurrentNodeToReuse(node),
-        },
-        {
-          id: "download",
-          icon: "download",
-          label: "下载",
-          disabled: !hasMedia,
-          onClick: () => downloadCanvasNode(node),
-        },
-        {
-          id: "asset",
-          icon: "asset",
-          label: "加入资产",
-          disabled: !canAddAsset,
-          onClick: () => openAssetCollectionPicker(node),
-        },
-      ];
+    const mediaHandlers = {
+      onReference: addCurrentNodeToReuse,
+      onDownload: downloadCanvasNode,
+      onAddAsset: openAssetCollectionPicker,
+    };
+    const imageActions = projectCanvasImageQuickActions(node, {
+      ...mediaHandlers,
+      onCinematic: openOneClickCinematic,
+      onAngle: openImageAngleConsole,
+      onMask: openCanvasMaskEditor,
+      onImageOperations: openImageOperations,
+      onDelete: deleteSelection,
+    });
+    if (imageActions) return imageActions;
     if (node.type === "media" && node.data.kind === "audio") {
       const hasMedia = Boolean(node.data.url);
       const canAddAsset = canAddCanvasAsset(node);
@@ -13261,59 +13270,8 @@ export default function SuperCanvas() {
         dangerAction: { id: "delete-audio", icon: "delete", label: "删除", danger: true, onClick: deleteSelection },
       };
     }
-    if (node.type === "media" && node.data.kind === "image") {
-      const hasMedia = Boolean(node.data.url);
-      const canAddAsset = canAddCanvasAsset(node);
-      return {
-        primaryActions: [
-          {
-            id: "one-click-cinematic",
-            icon: "cinematic",
-            label: "一键成片",
-            title: "打开设置并选择服务商与视频模型",
-            disabled: !isCanvasReadyImageSource(node),
-            onClick: () => openOneClickCinematic(node.id),
-          },
-          {
-            id: "angle-view",
-            icon: "angle",
-            label: "生成新视角",
-            title: "基于当前图片打开视角与光影工作台",
-            disabled: !isCanvasReadyImageSource(node),
-            onClick: () => openImageAngleConsole(node.id),
-          },
-          {
-            id: "mask",
-            icon: "mask",
-            label: node.data.mask ? "查看局部编辑" : "局部编辑",
-            title: node.data.mask
-              ? `局部编辑 · ${canvasMaskStatusLabel(node.data.mask.status)}`
-              : "为当前图片指定局部编辑范围",
-            disabled: !hasMedia,
-            onClick: () => openCanvasMaskEditor(node.id),
-          },
-          {
-            id: "image-operations",
-            icon: "image-operations",
-            label: "图片编辑",
-            disabled: !hasMedia,
-            onClick: () => openImageOperations(node),
-          },
-          ...supportingActions(hasMedia, canAddAsset),
-        ],
-        menuGroups: [],
-        dangerAction: {
-          id: "delete",
-          icon: "delete",
-          label: "删除",
-          danger: true,
-          onClick: deleteSelection,
-        },
-      };
-    }
     if (node.type === "media" && node.data.kind === "video") {
       const hasMedia = Boolean(node.data.url);
-      const canAddAsset = canAddCanvasAsset(node);
       return {
         primaryActions: [
           {
@@ -13330,7 +13288,7 @@ export default function SuperCanvas() {
             disabled: !hasMedia,
             onClick: () => continueFromMedia(node),
           },
-          ...supportingActions(hasMedia, canAddAsset),
+          ...projectCanvasMediaSupportingActions(node, mediaHandlers),
         ],
         menuGroups: [{
           id: "video-tools",
@@ -13380,54 +13338,6 @@ export default function SuperCanvas() {
           },
         ],
         menuGroups: [],
-      };
-    }
-    if (node.type === "upscale") {
-      const hasResult = Boolean(node.data.url);
-      const canAddAsset = canAddCanvasAsset(node);
-      return {
-        primaryActions: [
-          {
-            id: "mask",
-            icon: "mask",
-            label: node.data.mask ? "查看局部编辑" : "局部编辑",
-            title: node.data.mask
-              ? `局部编辑 · ${canvasMaskStatusLabel(node.data.mask.status)}`
-              : "为当前超分结果指定局部编辑范围",
-            disabled: !hasResult,
-            onClick: () => openCanvasMaskEditor(node.id),
-          },
-          {
-            id: "image-operations",
-            icon: "image-operations",
-            label: "图片编辑",
-            disabled: !hasResult,
-            onClick: () => openImageOperations(node),
-          },
-          {
-            id: "download",
-            icon: "download",
-            label: "下载",
-            title: "下载超分节点生成的图片",
-            disabled: !hasResult,
-            onClick: () => downloadCanvasNode(node),
-          },
-          {
-            id: "asset",
-            icon: "asset",
-            label: "加入资产",
-            disabled: !canAddAsset,
-            onClick: () => openAssetCollectionPicker(node),
-          },
-        ],
-        menuGroups: [],
-        dangerAction: {
-          id: "delete",
-          icon: "delete",
-          label: "删除",
-          danger: true,
-          onClick: deleteSelection,
-        },
       };
     }
     if (node.type === "video-editor") {
@@ -13864,20 +13774,8 @@ export default function SuperCanvas() {
       },
     ];
     const layerGroup: CanvasContextMenuGroup = { label: "层级", actions: layerActions };
-    if (node.type === "media" && node.data.kind === "image") {
-      const copyImageAction: CanvasQuickAction = {
-        id: "copy-image",
-        icon: "▣",
-        label: "复制图片",
-        title: "将图片复制到系统图片剪贴板",
-        disabled: !node.data.url,
-        onClick: close(() => void copyCanvasImage(node)),
-      };
-      return [
-        { label: "复制与整理", actions: [...canvasActions, copyImageAction] },
-        layerGroup,
-      ];
-    }
+    const copyImageAction = createCanvasCopyImageAction(node, (url) => void copyCanvasImage(url));
+    if (copyImageAction) canvasActions.push({ ...copyImageAction, onClick: close(copyImageAction.onClick) });
     return [
       { label: "复制与整理", actions: canvasActions },
       layerGroup,
@@ -15255,14 +15153,14 @@ export default function SuperCanvas() {
           onUseAsVideoPrompt={createVideoBranchFromText}
         />
       )}
-      {maskNode?.data.url && (
+      {isCanvasReadyImageSource(maskNode) && (
         <LocalEditEditor
-          imageUrl={String(maskNode.data.url)}
-          initialMaskDataUrl={maskNode.data.mask?.url || maskSettings?.mask?.url}
-          initialPrompt={editorPromptFor(maskNode)}
-          initialAnnotations={maskNode.data.mask?.annotations || maskSettings?.mask?.annotations || []}
-          initialFeather={maskNode.data.mask?.feather ?? maskSettings?.mask?.feather ?? 0}
-          initialMoveGuide={Boolean(maskNode.data.mask?.sourceUrl || maskSettings?.mask?.sourceUrl)}
+          imageUrl={maskNode.data.url}
+          initialMaskDataUrl={localEditMask?.url}
+          initialPrompt={reuseDraft?.sourceNodeId === maskNode.id ? reuseDraft.prompt : maskNode.type === "upscale" ? "" : editorPromptFor(maskNode)}
+          initialAnnotations={localEditMask?.annotations || []}
+          initialFeather={localEditMask?.feather ?? 0}
+          initialMoveGuide={Boolean(localEditMask?.sourceUrl)}
           onApply={(value, coverage, prompt, annotations, feather, moveSourceMaskDataUrl) => applyCanvasMask(value, coverage, prompt, annotations, feather, moveSourceMaskDataUrl)}
           onCancel={() => setMaskNodeId(null)}
         />

@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { AGENT_BROWSER_EXECUTION_LIMITS, agentStripNativeSearchProcess, createAgentApplicationComposition, type AgentApplicationInfrastructure, type AgentChatContentPart as ChatContentPart, type AgentChatMessage as ChatMessage, type AgentSearchResponse as SearchResponse, type AgentNativeSearchResult as NativeSearchResult, type AgentCompositionRuntime } from '@/apps/api/agent-composition';
+import { AGENT_BROWSER_EXECUTION_LIMITS, agentStripNativeSearchProcess, createAgentApplicationComposition, createAgentRuntimeObserver, type AgentApplicationInfrastructure, type AgentChatContentPart as ChatContentPart, type AgentChatMessage as ChatMessage, type AgentSearchResponse as SearchResponse, type AgentNativeSearchResult as NativeSearchResult, type AgentCompositionRuntime } from '@/apps/api/agent-composition';
+import { runAgentOfficePdfExport } from '@/apps/api/agent-office-pdf';
+import { parseOfficePdfRequest } from '@/packages/agent-core/office-pdf';
 import type { AgentMcpDiscovery } from '@/apps/api/agent-composition';
 import { buildOneTakeVideoPromptInstructions } from '@/lib/one-take-video-prompt';
 
@@ -31,7 +33,7 @@ import { agentToolProgress, beginAgentRun, finishAgentRun, reportAgentProgress, 
 import { APPROVAL_MAX_STORED_CHARS, appendPageContext, approvalMessageFor, assessToolApproval, createApproval, describePendingCall, filesystemEditRequestMode, normalizeMcpApprovalPolicy, toolApprovalPolicy, type PendingToolCall } from '@/lib/agent/approval';
 import type { WebSearchDecisionMeta, WebSearchMeta } from '@/lib/types';
 import { normalizeGenerationSource, type GenerationSource } from '@/lib/generation-source';
-import { agentInstructionText, classifyAgentDeliverable, imageTurnEvidence, isImageEditRequest, isPromptOnlyRequest, likelyAssetDiscoveryRequest, needsSemanticIntent, parseSemanticIntent, resolveCreativeRoute, type AgentDeliverable } from '@/lib/agent-intent';
+import { agentInstructionText, classifyAgentDeliverable, imageTurnEvidence, isImageEditRequest, isLongTextArtifactInput, isPromptOnlyRequest, likelyAssetDiscoveryRequest, needsSemanticIntent, parseSemanticIntent, resolveCreativeRoute, type AgentDeliverable } from '@/lib/agent-intent';
 import type { CreativeRoute } from '@/packages/contracts/creative';
 import { artifactRouteIsGenerated, canUseCompactPlainTurn, classifyAgentRequest, isCommandExecutionToolName, isExplicitControlledCommandExecutionRequest, isExplicitProjectTypecheckRequest, isSupportedProjectCommandExecutionRequest, needsMcpCapabilityDiscovery, parseAgentExternalRouteDecision, resolveAgentToolPlan, routeNeedsSemanticReview, routeToolSummary, selectAgentContextMessages, type AgentExternalRoute } from '@/lib/agent-routing';
 import { contextualImagePrompt, isBareImageExecution, isImageAspectRatioCorrection } from '@/lib/agent-context';
@@ -657,6 +659,24 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     if (!messages.length) return applicationJson({ error: '消息不能为空。' }, { status: 400 });
 
     const latestMessage = latestUser(messages);
+    const officePdfRequest = latestMessage && !isCanvasSource && !isCanvasNodeExecution && !body.task && !body.skillId
+      ? parseOfficePdfRequest(typeof body.intentText === 'string' && body.intentText.trim() ? body.intentText : latestMessage.content)
+      : null;
+    if (officePdfRequest) {
+      wantsStream = false; // Local action returns a single result; the client also supports JSON.
+      if (body.agentRecovery) return applicationJson({ error: '转换任务已中断，请核对原文件后重新发起导出。' }, { status: 409 });
+      return await runAgentOfficePdfExport({
+        target: officePdfRequest.target,
+        submittedSources: body.officePdfSources,
+        messages,
+        exportPdf: artifactInfrastructure.exportOfficeArtifactToPdf,
+        signal: requestController.signal,
+        observer: createAgentRuntimeObserver(),
+        runId: agentRunId,
+        onProgress: () => reportToolProgress({ stage: 'artifact', message: '正在用本地 LibreOffice 转换 PDF…' }),
+        ...(execution ? { checkpoint: async (completed, metadata) => { await checkpoint(completed, metadata); } } : {}),
+      });
+    }
     let fileDeliveryDeadlineRequested = likelyFileGenerationRequest(String(latestMessage?.content || ''));
     let directHtmlFileGenerationRequested = false;
     // File recovery is still a single full-document response. Give it the same
@@ -1173,6 +1193,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     const directCanvasImageAction = canvasImageCorrectionRequest
       || (canvasImageCompositionIntent && !imageEvidence.mentionsPrompt);
     const imageIntentReview = !body.task && !isCanvasNodeExecution && !videoDownloadCandidate
+      && !isLongTextArtifactInput(latestInstruction)
       && !requestRoute.tools.useMcp && !requestRoute.tools.useSkills && requestRoute.artifactKind === 'none'
       && !requestRoute.tools.useNativeArtifact && !directHtmlFileGenerationRequested
       && (isImageDeliverable(plannedDeliverable) || confirmedVisualContinuation || canvasImageExecutionIntent
@@ -1514,7 +1535,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     const presentationImageGenerationRequest = requestModeAllowsExecution
       && requestRoute.artifactKind === 'ppt'
       && !/(?:不要|不需要|无需|不用).{0,6}(?:图片|配图|插图)/i.test(latestInstruction);
-    const imageGenerationRequest = !presentationImageGenerationRequest && requestRoute.route !== 'file' && requestRoute.artifactKind !== 'file' && requestModeAllowsExecution && creativeRoute.lane === 'image' && creativeRoute.execution === 'run' && !isCanvasNodeExecution && !isReversePromptTask && !isOneTakeVideoPromptTask && !isCinematicDirectorTask && !isSmartVariantPlanningTask && !isPromptOptimizationTask && !identityQuestion
+    const imageGenerationRequest = !isLongTextArtifactInput(latestInstruction) && !presentationImageGenerationRequest && requestRoute.route !== 'file' && requestRoute.artifactKind !== 'file' && requestModeAllowsExecution && creativeRoute.lane === 'image' && creativeRoute.execution === 'run' && !isCanvasNodeExecution && !isReversePromptTask && !isOneTakeVideoPromptTask && !isCinematicDirectorTask && !isSmartVariantPlanningTask && !isPromptOptimizationTask && !identityQuestion
       && (imageTurnDecision ? isExecutableImageIntent(imageTurnDecision) : isImageDeliverable(requestedDeliverable));
     const canvasImageDeliveryRequest = isCanvasSource && body.executionMode === 'agent-dock' && imageGenerationRequest;
     const canvasImageEditRequest = canvasImageDeliveryRequest && canvasTargetKind === 'image' && creativeRoute.operation === 'edit';

@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import ExcelJS from 'exceljs';
 import { buildArtifactsModule } from './artifacts-build.mjs';
 
 const artifacts = await buildArtifactsModule();
@@ -70,7 +71,7 @@ test('只有显式 formula 字段才写公式，普通文本不会被当作公�
   });
 });
 
-test('非法工作表名被清洗去重，超限内容给出 warning 而不是损坏文件', async () => {
+test('非法工作表名被清洗并去重', async () => {
   await withStore(async (store) => {
     const result = await artifacts.generateSpreadsheetArtifact({
       sheets: [
@@ -187,4 +188,19 @@ test('options 写下拉验证，highlight 写条件格式并跳过无数值列',
     assert.ok(!sheet.includes('conditionalFormatting sqref="A2:A3"'), '无数值列不应写条件格式');
     assert.equal(result.warnings.filter((warning) => warning.includes('没有数值，已跳过条件格式')).length, 1);
   });
+});
+
+test('Excel 保留整个长单元格，超过格式限制报错而不是保存半截', async () => {
+  const tail = '原文…和... 末尾';
+  const atLimit = '甲'.repeat(32_767 - tail.length) + tail;
+  const input = (text) => ({ sheets: [{ name: '数据', columns: [{ key: 'text', header: '正文' }], rows: [{ text }] }] });
+  const { buffer, warnings } = await artifacts.buildSpreadsheet(input(atLimit));
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(buffer);
+  assert.equal(workbook.getWorksheet('数据').getCell('A2').value, atLimit);
+  assert.equal(workbook.getWorksheet('数据').getRow(2).height, 409);
+  assert.ok(warnings.some((warning) => warning.includes('编辑栏查看')));
+  const html = await artifacts.buildArtifactPreviewHtml({ kind: 'spreadsheet', name: '长内容.xlsx', data: buffer });
+  assert.ok(html.includes(atLimit));
+  await assert.rejects(artifacts.buildSpreadsheet(input(`${atLimit}字`)), /A2.*32767/);
 });

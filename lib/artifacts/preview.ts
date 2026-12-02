@@ -177,6 +177,7 @@ table.sticky-head th { position:sticky; top:0; z-index:1; }
 .slide { border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin:0 0 14px; background:var(--panel); }
 .slide-index { color:inherit; opacity:.65; font-size:12px; margin-bottom:6px; }
 .slide-title { font-size:16px; font-weight:700; margin:0 0 8px; }
+.slide-title, .slide-col-title, .slide-notes { overflow-wrap:anywhere; }
 .empty { color:var(--muted); padding:26px 4px; }
 .theme-dark .doc-anchor, .theme-dark .doc-link { color:#93c5fd; }
 .theme-dark .doc-fg { color:color-mix(in srgb, var(--doc-fg) 30%, #ffffff 70%); }
@@ -571,7 +572,7 @@ async function spreadsheetPreview(data: Buffer) {
   const blocks: string[] = [];
   let truncated = sheets.length > PREVIEW_MAX_SHEETS;
   for (const sheet of sheets.slice(0, PREVIEW_MAX_SHEETS)) {
-    const totalRows = sheet.actualRowCount || 0;
+    const totalRows = sheet.rowCount;
     const totalColumns = sheet.columnCount || 1;
     const rowCount = Math.min(totalRows, PREVIEW_MAX_ROWS);
     const columnCount = Math.min(Math.max(totalColumns, 1), PREVIEW_MAX_COLUMNS);
@@ -616,7 +617,7 @@ async function spreadsheetPreview(data: Buffer) {
       blocks.push('<thead><tr>');
       for (const [index, cell] of head.entries()) {
         const values = options.get(index + 1);
-        const marker = values?.length ? `<span class="dd" title="下拉候选：${escapeHtml(values.slice(0, 8).join('、'))}">▾</span>` : '';
+        const marker = values?.length ? `<span class="dd" title="下拉候选：${escapeHtml(values.join('、'))}">▾</span>` : '';
         blocks.push(`<th${styleAttribute(cell.style)}>${escapeHtml(cell.text)}${marker}</th>`);
       }
       blocks.push('</tr></thead>');
@@ -834,11 +835,11 @@ function wordPreview(data: Buffer) {
     return block.html;
   }).join('');
   const truncated = blocks.length >= PREVIEW_MAX_BLOCKS;
-  const mediaNote = budget.skipped ? noteBlock(`${budget.skipped} 张插图过大或过多，未在预览中显示。`) : '';
+  const mediaNote = budget.skipped ? noteBlock(`${budget.skipped} 张插图过大或过多，未在预览中显示，请下载查看。`) : '';
   return `${html}${mediaNote}${truncated ? noteBlock(TRUNCATED_NOTE) : ''}`;
 }
 
-type SlideShape = { lines: string[]; size: number; left: number | null; top: number | null; placeholderTitle: boolean };
+type SlideShape = { lines: string[]; size: number; left: number | null; top: number | null; placeholderTitle: boolean; decoration: boolean };
 
 function slideShapes(xml: string): SlideShape[] {
   const shapes: SlideShape[] = [];
@@ -862,6 +863,7 @@ function slideShapes(xml: string): SlideShape[] {
       left: left ? Number(left) : null,
       top: top ? Number(top) : null,
       placeholderTitle: /<p:ph\b[^>]*type="(?:title|ctrTitle)"/.test(shape),
+      decoration: /<p:cNvPr\b[^>]*\bname="SANMAO_(?:BRAND|PAGE_NUMBER)"/.test(shape),
     });
   }
   return shapes;
@@ -899,21 +901,14 @@ function slideTitleShape(shapes: SlideShape[], heightEmu: number) {
   return largest && largest.size > 0 ? largest : shapes[0] || null;
 }
 
-/**
- * 底部约 15% 是品牌页脚与页码、顶部约 12% 是标题页的品牌行，都不属于要点；
- * 生成器写出的幻灯片没有占位符类型，只能按位置与字号判断。
- */
-function slideContentLines(shapes: SlideShape[], titleShape: SlideShape | null, heightEmu: number) {
-  const titleLines = new Set(titleShape?.lines || []);
-  return slideContentShapes(shapes, titleShape, heightEmu)
-    .flatMap((shape) => shape.lines)
-    .filter((line) => !titleLines.has(line));
-}
-
-function slideContentShapes(shapes: SlideShape[], titleShape: SlideShape | null, heightEmu: number) {
-  return shapes
-    .filter((shape) => shape !== titleShape)
-    .filter((shape) => shape.top === null || (shape.top < heightEmu * 0.85 && shape.top >= heightEmu * 0.12));
+/** 旧文件无形状标记，只在品牌/页码同时匹配原位置和字号时隐藏，不按页底区域过滤正文。 */
+function isSlideDecoration(shape: SlideShape, heightEmu: number) {
+  if (shape.decoration) return true;
+  if (shape.top === null || shape.lines.length !== 1) return false;
+  const position = shape.top / heightEmu;
+  const [label] = shape.lines;
+  return (shape.size === 1000 && Math.abs(position - 6.9 / 7.5) < 0.002 && (label === 'SANMAO.AI' || /^\d+\s*\/\s*\d+$/.test(label)))
+    || (shape.size === 1300 && Math.abs(position - 0.62 / 7.5) < 0.002 && label === 'SANMAO.AI');
 }
 
 /**
@@ -1136,17 +1131,19 @@ function chartSvg(data: ChartData) {
 
 /** 画出来的图形是示意，缓存数据点仍按原样列出，方便核对具体数值。 */
 function chartHtml(data: ChartData) {
-  const series = data.series;
+  const totalRows = data.series.reduce((max, entry) => Math.max(max, entry.values.length), data.categories.length);
+  const series = data.series.slice(0, PREVIEW_MAX_COLUMNS);
+  const truncated = totalRows > PREVIEW_MAX_ROWS || series.length < data.series.length;
   const head = `<tr>${data.categories.length ? '<th>类别</th>' : ''}${series.map((entry) => `<th>${escapeHtml(entry.name)}</th>`).join('')}</tr>`;
-  const rowCount = Math.min(Math.max(data.categories.length, ...series.map((entry) => entry.values.length)), PREVIEW_MAX_ROWS);
+  const rowCount = Math.min(totalRows, PREVIEW_MAX_ROWS);
   const rows = Array.from({ length: rowCount }, (_value, index) => {
     const label = data.categories.length ? `<td>${escapeHtml(data.categories[index] ?? '')}</td>` : '';
     const cells = series.map((entry) => `<td class="num">${escapeHtml(entry.values[index] ?? '')}</td>`).join('');
     return `<tr>${label}${cells}</tr>`;
   }).join('');
-  const svg = chartSvg(data);
+  const svg = truncated ? '' : chartSvg(data);
   const title = data.title ? `<h4 class="chart-title">${escapeHtml(data.title)}</h4>` : '';
-  return `${title}${svg ? `<figure class="chart-figure">${svg}</figure>` : ''}<table class="chart-table">${head}${rows}</table>`;
+  return { html: `${title}${svg ? `<figure class="chart-figure">${svg}</figure>` : ''}<table class="chart-table">${head}${rows}</table>`, truncated };
 }
 
 /** 演讲者备注存在 notesSlides 部件里，只有这一页自己的 rels 才知道对应哪一份。 */
@@ -1192,24 +1189,32 @@ function presentationPreview(data: Buffer) {
   slideNames.slice(0, PREVIEW_MAX_BLOCKS).forEach((name, index) => {
     const xml = strFromU8(entries[name]);
     const rels = partRelationships(entries, name);
-    const shapes = slideShapes(xml);
+    const shapes = slideShapes(xml).filter((shape) => !isSlideDecoration(shape, heightEmu));
     const titleShape = slideTitleShape(shapes, heightEmu);
-    const title = titleShape ? titleShape.lines.join('') : '';
-    const lines = slideContentLines(shapes, titleShape, heightEmu);
-    const bands = slideColumnGroups(slideContentShapes(shapes, titleShape, heightEmu), widthEmu);
+    const title = titleShape?.lines.join(' ') || '';
+    const contentShapes = shapes.filter((shape) => shape !== titleShape);
+    const lines = contentShapes.flatMap((shape) => shape.lines);
+    const bands = slideColumnGroups(contentShapes, widthEmu);
     const background = slideBackground(xml, masterXml);
     blocks.push(`<section class="slide"${background ? ` style="background-color:${background};color:${readableTextOn(background)}"` : ''}>`);
     blocks.push(`<div class="slide-index">第 ${index + 1} 页</div>`);
     if (title) blocks.push(`<div class="slide-title">${escapeHtml(title)}</div>`);
     for (const chartId of slideChartIds(xml)) {
-      if (charts >= PREVIEW_MAX_CHARTS) break;
+      if (charts >= PREVIEW_MAX_CHARTS) {
+        truncated = true;
+        break;
+      }
       const target = rels.get(chartId);
       const data = target ? chartData(readPart(entries, target) || '') : null;
       if (!data?.series.length) continue;
       charts += 1;
-      blocks.push(chartHtml(data));
+      const chart = chartHtml(data);
+      if (chart.truncated) truncated = true;
+      blocks.push(chart.html);
     }
-    for (const rows of slideTables(xml).slice(0, PREVIEW_MAX_TABLES)) blocks.push(slideTableHtml(rows));
+    const tables = slideTables(xml);
+    if (tables.length > PREVIEW_MAX_TABLES) truncated = true;
+    for (const rows of tables.slice(0, PREVIEW_MAX_TABLES)) blocks.push(slideTableHtml(rows));
     if (bands) blocks.push(slideColumnsHtml(bands));
     else if (lines.length) blocks.push(`<ul>${lines.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`);
     const images = slidePictureIds(xml)
@@ -1226,7 +1231,7 @@ function presentationPreview(data: Buffer) {
     if (notes) blocks.push(`<div class="slide-notes"><span class="slide-notes-label">备注</span>${escapeHtml(notes)}</div>`);
     blocks.push('</section>');
   });
-  if (budget.skipped) blocks.push(noteBlock(`${budget.skipped} 张插图过大或过多，未在预览中显示。`));
+  if (budget.skipped) blocks.push(noteBlock(`${budget.skipped} 张插图过大或过多，未在预览中显示，请下载查看。`));
   if (truncated) blocks.push(noteBlock(TRUNCATED_NOTE));
   return blocks.join('');
 }

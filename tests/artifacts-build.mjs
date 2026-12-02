@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 
 const MODULES = [
+  'packages/contracts/artifact',
   'lib/data-paths',
   'lib/media-paths',
   'lib/svg-image',
@@ -20,6 +21,8 @@ const MODULES = [
   'lib/artifacts/excel',
   'lib/artifacts/powerpoint',
   'lib/artifacts/archive',
+  'lib/artifacts/libreoffice-process',
+  'lib/artifacts/office-pdf',
   'lib/artifacts/index',
   'lib/artifacts/download',
   'lib/artifacts/preview',

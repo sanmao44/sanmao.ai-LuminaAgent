@@ -3,7 +3,9 @@ import { canvasMaskStateFromParams, normalizeCanvasMaskState } from "@/lib/canva
 import type { CanvasDocument, CanvasNode, CanvasVariantState } from "@/lib/canvas/types";
 
 export function maskStateForNode(node: CanvasNode) {
-  if (node.type !== "media" || node.data.kind !== "image") return undefined;
+  if (node.data.kind !== "image") return undefined;
+  if (node.type === "upscale") return normalizeCanvasMaskState(node.data.mask);
+  if (node.type !== "media") return undefined;
   const legacyMask = canvasMaskStateFromParams(node.data.generation?.params) || canvasMaskStateFromParams(node.data.params);
   return normalizeCanvasMaskState(node.data.mask, legacyMask);
 }

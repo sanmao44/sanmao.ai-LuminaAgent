@@ -629,6 +629,25 @@ test('upscale task snapshots update the existing node only after a retained outp
   }), completed);
 });
 
+test('a replacement upscale result cannot reuse the previous result mask', () => {
+  const upscale = load('./canvas/model').createUpscaleNode();
+  upscale.id = 'upscale-node';
+  upscale.data.status = 'running';
+  upscale.data.jobId = 'worker-task';
+  upscale.data.upscaleRequestId = 'request-key';
+  upscale.data.url = '/previous.png';
+  upscale.data.mask = { url: '/previous-mask.png', status: 'pending' };
+  const document = normalizeDocument({ nodes: [upscale], edges: [], groups: [] });
+  const output = { nodeId: upscale.id, taskId: 'worker-task', requestId: 'request-key', status: 'succeeded' };
+
+  const same = recoverCanvasUpscaleTask(document, { ...output, imageUrl: '/previous.png' });
+  assert.equal(same.nodes[0].data.mask.url, '/previous-mask.png');
+  const replaced = recoverCanvasUpscaleTask(document, { ...output, imageUrl: '/replacement.png' });
+  assert.equal(replaced.nodes[0].data.url, '/replacement.png');
+  assert.equal(replaced.nodes[0].data.mask, undefined);
+  assert.deepEqual(replaced.nodes[0].data.params, document.nodes[0].data.params);
+});
+
 test('upscale failures preserve the node and stale task snapshots are ignored', () => {
   const upscale = load('./canvas/model').createUpscaleNode();
   upscale.id = 'upscale-node';

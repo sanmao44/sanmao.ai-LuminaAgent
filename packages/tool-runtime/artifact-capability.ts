@@ -22,7 +22,7 @@ export type ArtifactCapabilityInfrastructure = {
   generateArchiveArtifact: (input: { filename?: unknown; entries: readonly { name: string; data: Uint8Array }[] }) => Promise<{ artifact: ArtifactDescriptor; warnings: string[] }>;
 };
 
-function generatedFileFromArtifact(artifact: ArtifactDescriptor): GeneratedFile {
+export function generatedFileFromArtifact(artifact: ArtifactDescriptor): GeneratedFile {
   return { name: artifact.name, mimeType: artifact.mimeType, size: artifact.size, artifactId: artifact.id, downloadUrl: artifact.downloadUrl };
 }
 
@@ -58,17 +58,25 @@ export async function executeArtifactCapability(input: ArtifactCapabilityInput):
       state.generatedFiles.push(file);
       return { role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: true, file, warnings: result.warnings }) };
     }
-    const requestedIds = (Array.isArray(args.artifactIds) ? args.artifactIds : []).filter((id: unknown) => infrastructure.isValidArtifactId(id)).map(String);
+    const requestedIds = Array.isArray(args.artifactIds) ? args.artifactIds : [];
+    if (requestedIds.some((id: unknown) => !infrastructure.isValidArtifactId(id))) {
+      return artifactToolError(call, '存在无效的文件 ID，已取消打包。');
+    }
     const thisTurnIds = args.includeGeneratedThisTurn === false ? [] : state.generatedFiles.map((file) => file.artifactId).filter((id): id is string => typeof id === 'string');
-    const ids = Array.from(new Set([...thisTurnIds, ...requestedIds]));
+    const ids = Array.from(new Set([...thisTurnIds, ...requestedIds.map(String)]));
     if (!ids.length) return artifactToolError(call, '没有可打包的文件：请先生成文件，或提供有效的 artifactIds。');
     const collected = await infrastructure.collectArchiveEntries(ids);
-    if (!collected.entries.length) return artifactToolError(call, '指定的文件已过期或被清理，请重新生成后再打包。');
+    if (!collected.entries.length) {
+      return artifactToolError(call, '没有读到任何指定文件，可能是指定的文件已过期或被清理，或者无法读取。请重新生成后再打包。');
+    }
+    if (collected.missing.length) {
+      return artifactToolError(call, '部分指定文件不存在或无法读取，未生成不完整的 ZIP。请重新生成缺失文件后再打包。');
+    }
     const result = await infrastructure.generateArchiveArtifact({ filename: args.filename, entries: collected.entries });
     state.generatedArtifactCount += 1;
     const file = generatedFileFromArtifact(result.artifact);
     state.generatedFiles.push(file);
-    return { role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: true, file, included: collected.entries.length, skipped: collected.missing.length ? collected.missing : undefined, warnings: result.warnings }) };
+    return { role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: true, file, included: collected.entries.length, warnings: result.warnings }) };
   } catch (error) {
     if (signal.aborted) throw signal.reason || error;
     return artifactToolError(call, error);
