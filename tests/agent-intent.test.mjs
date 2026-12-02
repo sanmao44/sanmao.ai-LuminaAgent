@@ -2,6 +2,12 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
+import { createTsRequire } from './ts-require.mjs';
+
+const shared = createTsRequire(process.cwd());
+const { isPromptOnlyRequest } = shared('./lib/agent-intent');
+const canvasIntent = shared('./lib/canvas/run-context');
+const { likelyImageGenerationRequest } = shared('./lib/agent-web');
 
 const sourceUrl = new URL('../lib/agent-intent.ts', import.meta.url);
 const source = await readFile(sourceUrl, 'utf8');
@@ -18,6 +24,17 @@ test('routes explicit visual requests to an image deliverable', () => {
   assert.equal(intent.classifyAgentDeliverable('画只猫').deliverable, 'IMAGE');
   assert.equal(intent.classifyAgentDeliverable('画条鱼').deliverable, 'IMAGE');
   assert.notEqual(intent.classifyAgentDeliverable('怎么画只猫').deliverable, 'IMAGE');
+});
+
+test('routes a contextual image quantity change as an edit when an image is selected', () => {
+  const text = '画面上多几只骆驼。';
+  const decision = intent.classifyAgentDeliverable(text, { hasReferences: true });
+  const route = intent.resolveCreativeRoute(text, { hasReferences: true });
+
+  assert.equal(decision.deliverable, 'IMAGE');
+  assert.equal(route.lane, 'image');
+  assert.equal(route.operation, 'edit');
+  assert.equal(route.execution, 'run');
 });
 
 test('treats perspective and role-voice questions as creative execution', () => {
@@ -118,6 +135,58 @@ test('routes prompt and copy requests to text without being fooled by visual nou
   assert.equal(intent.classifyAgentDeliverable('优化这段文字', { hasReferences: true }).deliverable, 'TEXT');
 });
 
+test('image-generation prompt work stays text-only across main Agent and Canvas routing', () => {
+  for (const input of [
+    '帮我写一段生图提示词',
+    '给我 3 套生图提示词，风格和构图再拉开一点',
+    '把这张图的生图提示词改成电影感，背景换成深蓝',
+    '先给我雾中码头的生图提示词，出图等我确认',
+    '给我月球书店的生图提示词，不用出图',
+  ]) {
+    const context = { hasReferences: true };
+    assert.equal(isPromptOnlyRequest(input), true, input);
+    assert.equal(intent.classifyAgentDeliverable(input, context).deliverable, 'TEXT', input);
+    assert.equal(intent.resolveCreativeRoute(input, context).lane, 'prompt', input);
+    assert.equal(canvasIntent.canvasAgentTargetOperation(input, 'image'), 'none', input);
+    assert.equal(canvasIntent.canvasAgentImageGenerationIntent(input, 'image', 'generate', true), false, input);
+    assert.equal(canvasIntent.canvasAgentImageCorrectionIntent(input, true), false, input);
+    assert.equal(likelyImageGenerationRequest(input), false, input);
+  }
+
+  for (const input of ['先写生图提示词，然后生成一张海报', '生成一张海报，再给我配套提示词']) {
+    assert.equal(isPromptOnlyRequest(input), false, input);
+    assert.equal(intent.classifyAgentDeliverable(input).deliverable, 'BOTH', input);
+  }
+  assert.equal(intent.classifyAgentDeliverable('画一张月球书店海报').deliverable, 'IMAGE');
+});
+
+test('understands prompt requests as text while preserving prompt-as-input generation', () => {
+  for (const input of [
+    '我要一段生图提示词',
+    '给我生图用的提示词',
+    '帮我出一个生图提示词，主题是猫',
+    '我只是想要生图提示词',
+    '把生成图片的提示词写出来',
+  ]) {
+    assert.equal(isPromptOnlyRequest(input), true, input);
+    assert.equal(intent.classifyAgentDeliverable(input).deliverable, 'TEXT', input);
+    assert.equal(intent.imageTurnEvidence(input, false).currentImageAction, false, input);
+  }
+
+  for (const input of [
+    '用这个提示词生成一张图：窗边橘猫',
+    '把这段提示词生成图片：暖光，窗边橘猫',
+  ]) {
+    assert.equal(isPromptOnlyRequest(input), false, input);
+    assert.equal(intent.classifyAgentDeliverable(input).deliverable, 'IMAGE', input);
+    assert.equal(intent.imageTurnEvidence(input, false).currentImageAction, true, input);
+  }
+
+  const combined = '先给我一条生图提示词，然后按它生成图';
+  assert.equal(intent.classifyAgentDeliverable(combined).deliverable, 'BOTH');
+  assert.equal(intent.imageTurnEvidence(combined, false).currentImageAction, true);
+});
+
 test('keeps image description requests as text when a reference image is attached', () => {
   for (const input of ['描述下这个画面', '描述一下这个画面', '请描述一下这张图片', '请描述图片']) {
     assert.equal(intent.classifyAgentDeliverable(input, { hasReferences: true }).deliverable, 'TEXT', input);
@@ -178,6 +247,52 @@ test('metadata questions about an existing image stay text-only', () => {
     assert.equal(intent.classifyAgentDeliverable(input, { hasReferences: true }).deliverable, 'OTHER', input);
   }
   assert.equal(intent.classifyAgentDeliverable('用这个风格生成一张图片').deliverable, 'IMAGE');
+});
+
+test('semantic intent normalizes a bounded decision record without granting access', () => {
+  const decision = intent.parseSemanticIntent(JSON.stringify({
+    mode: 'execute',
+    deliverable: 'IMAGE',
+    operation: 'generate',
+    toolExecutionRequired: true,
+    requiredCapabilities: ['image-generation', 'project-command', 'not-a-capability'],
+    requestedScope: { target: 'creative-project', projectId: 'creative-project-1' },
+    constraints: ['比例 4:5'],
+    acceptanceCriteria: ['不得出现人物'],
+    budgetProfile: 'minimal',
+    ambiguities: [],
+    confidence: 'high',
+    reason: '用户要实际图片',
+  }), false, {
+    objective: '生成产品海报',
+    route: 'image',
+    executionTarget: 'creative-project',
+    projectId: 'creative-project-1',
+    acceptanceCriteria: ['不得出现人物'],
+  });
+
+  assert.equal(decision?.structured?.operation, 'generate');
+  assert.equal(decision?.structured?.toolExecutionRequired, true);
+  assert.deepEqual(decision?.structured?.requiredCapabilities, ['image-generation', 'project-command']);
+  assert.equal(decision?.structured?.requestedScope.projectId, 'creative-project-1');
+  assert.equal(decision?.structured?.budgetProfile, 'minimal');
+  assert.deepEqual(decision?.structured?.acceptanceCriteria, ['不得出现人物']);
+  assert.equal(decision?.toolExecutionRequired, true);
+});
+
+test('prompt-only semantic decisions cannot authorize an image tool', () => {
+  const decision = intent.parseSemanticIntent(JSON.stringify({
+    mode: 'execute',
+    deliverable: 'IMAGE',
+    operation: 'generate',
+    toolExecutionRequired: false,
+    confidence: 'high',
+    reason: '用户只要可复制提示词',
+  }));
+  const { isExecutableImageIntent } = shared('./packages/tool-runtime/image-turn-policy');
+
+  assert.equal(decision?.toolExecutionRequired, false);
+  assert.equal(isExecutableImageIntent({ ...decision, reason: decision.reason }), false);
 });
 
 test('canvas context cannot turn a plain request into a tool-producing image turn', () => {

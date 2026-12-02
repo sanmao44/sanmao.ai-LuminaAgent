@@ -15,6 +15,20 @@ test('streamed answers post-process accumulated text before final delivery', asy
   assert.match(body, /draft finalized/);
 });
 
+test('stream final event preserves CLARIFY and marks input as required', async () => {
+  const { streamAgentResult } = load('./apps/api/agent-stream');
+  const response = streamAgentResult(null, {
+    images: [], files: [], generations: [], model: 'test', deliverable: 'CLARIFY',
+    fallback: '请明确你要生成图片还是继续讨论。',
+  });
+  const events = (await response.text())
+    .split('\n\n')
+    .filter(Boolean)
+    .map((frame) => JSON.parse(frame.replace(/^data: /, '')));
+  const final = events.find((event) => event.type === 'final');
+  assert.equal(final.deliverable, 'CLARIFY');
+  assert.equal(final.needsInput, true);
+});
 test('stream final event carries the server-authoritative intent preview', async () => {
   const { streamAgentResult } = load('./apps/api/agent-stream');
   const preview = {

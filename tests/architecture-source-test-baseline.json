@@ -30,7 +30,6 @@
   "agent-routing.test.mjs",
   "agent-runs.test.mjs",
   "agent-runtime.test.mjs",
-  "agent-send-button.test.mjs",
   "agent-web-mode.test.mjs",
   "agent-welcome.test.mjs",
   "agnes.test.mjs",

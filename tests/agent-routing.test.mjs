@@ -24,6 +24,7 @@ new Function('require', 'module', 'exports', intentCompiled)((id) => { if (id ==
 const videoDownloadContract = { exports: {} };
 new Function('require', 'module', 'exports', videoDownloadContractCompiled)(() => { throw new Error('Unexpected video download contract dependency'); }, videoDownloadContract, videoDownloadContract.exports);
 new Function('require', 'module', 'exports', webCompiled)((id) => {
+  if (id === './agent-intent') return modules.intent.exports;
   if (id === '@/lib/agent-web') return modules.web.exports;
   if (id === '../packages/contracts/video-download') return videoDownloadContract.exports;
   throw new Error(id);
@@ -41,6 +42,23 @@ new Function('require', 'module', 'exports', skillRoutingCompiled)(() => ({}), s
 const skillRouting = skillRoutingModule.exports;
 
 const luxunSkill = { id: 'luxun-voice', name: 'luxun-voice', description: '用鲁迅口吻和鲁迅风格写作', tags: ['鲁迅', '口吻', '风格', '模仿'], enabled: true };
+
+test('external route decision parser accepts only bounded, well-formed decisions', () => {
+  assert.deepEqual(routing.parseAgentExternalRouteDecision('{"route":"web","reason":"需要核对当前版本"}'), {
+    route: 'web', reason: '需要核对当前版本',
+  });
+  assert.deepEqual(routing.parseAgentExternalRouteDecision('```json\n{"route":"mcp","reason":"操作已连接服务"}\n```'), {
+    route: 'mcp', reason: '操作已连接服务',
+  });
+  for (const value of [
+    '', 'not json', '[]', '{"route":"shell","reason":"x"}',
+    '{"route":"none","reason":" "}', '{"route":"none"}',
+    JSON.stringify({ route: 'none', reason: 'x'.repeat(801) }),
+  ]) {
+    assert.equal(routing.parseAgentExternalRouteDecision(value), null, String(value).slice(0, 80));
+  }
+  assert.equal(routing.parseAgentExternalRouteDecision(null), null);
+});
 
 test('discovery resolution preserves policy while activating selected desktop tools', () => {
   for (const input of ['打开个性化', '打开网络设置', '打开设备管理器']) {
@@ -63,6 +81,13 @@ test('explicit multi-step desktop command activates MCP but a capability questio
   const question = routing.classifyAgentRequest('你能在记事本里输入文字吗？');
   assert.equal(question.tools.useMcp, false);
   assert.equal(question.policy.allowMcp, false);
+});
+
+test('English app names followed by Chinese “应用” remain eligible desktop targets', () => {
+  const plan = routing.classifyAgentRequest('请打开 prototype 应用');
+  assert.equal(plan.desktopAutomation, true);
+  assert.equal(plan.tools.useMcp, true);
+  assert.equal(plan.policy.discoverMcp, true);
 });
 
 test('Windows system-control requests select desktop MCP and exclude browser automation', () => {
@@ -240,6 +265,8 @@ test('explicit command execution is distinct from filesystem discovery and comma
     'typecheck 是什么？',
     '不要运行 npm run typecheck。',
     '怎么运行 npm run typecheck？',
+    '请在项目目录运行 npm install。',
+    '请执行 node scripts/migrate.mjs。',
   ]) {
     assert.equal(routing.isExplicitCommandExecutionRequest(input), false, input);
   }
@@ -253,6 +280,12 @@ test('explicit command execution is distinct from filesystem discovery and comma
   assert.equal(routing.isExplicitProjectTypecheckRequest('不要修改任何文件后运行 typecheck'), true);
   assert.equal(routing.isExplicitProjectTypecheckRequest('先运行 typecheck，然后修复错误'), false);
   assert.equal(routing.isExplicitProjectTypecheckRequest('请使用受控命令执行器运行 npm run typecheck'), false);
+  assert.equal(routing.isSupportedProjectCommandExecutionRequest('请在项目目录运行 npm test'), true);
+  assert.equal(routing.isSupportedProjectCommandExecutionRequest('请在项目目录运行 npm run check'), true);
+  assert.equal(routing.isSupportedProjectCommandExecutionRequest('请在项目目录运行 npm install'), false);
+  assert.equal(routing.isSupportedProjectCommandExecutionRequest('请执行 node scripts/migrate.mjs'), false);
+  assert.equal(routing.isExplicitControlledCommandExecutionRequest('请使用受控命令执行器运行 npm run typecheck'), true);
+  assert.equal(routing.isExplicitControlledCommandExecutionRequest('怎么运行 npm run typecheck？'), false);
 });
 
 test('keeps local file preview requests out of downloadable-file generation', () => {
@@ -375,6 +408,21 @@ test('limits context and separates web intent from local execution', () => {
   assert.equal(routing.classifyAgentRequest('在浏览器里搜索商品并点击第一个结果', {}, { webMode: 'auto' }).route, 'browser');
 });
 
+test('a directory supplied after a filesystem clarification resumes the same file route', () => {
+  const messages = [
+    { role: 'user', content: '请检查项目代码并追踪 update.json 的调用链' },
+    { role: 'assistant', content: '请提供项目目录或授权文件夹，我才能继续读取文件。' },
+  ];
+  const resumed = routing.classifyAgentRequest('从草稿目录继续', { messages }, { webMode: 'off' });
+  assert.equal(resumed.route, 'filesystem');
+  assert.equal(resumed.filesystem, true);
+  assert.equal(resumed.tools.useFilesystemMcp, true);
+  assert.equal(resumed.contextNeed, 'required');
+
+  const ordinary = routing.classifyAgentRequest('继续', { messages }, { webMode: 'off' });
+  assert.notEqual(ordinary.route, 'filesystem');
+  assert.equal(ordinary.filesystem, false);
+});
 test('reuses a supplied intent and keeps the newest prior turn for web follow-ups', () => {
   const supplied = routing.classifyAgentRequest('写一段产品文案', {}, { webMode: 'off' }).intent;
   const history = [{ role: 'user', content: 'OpenAI 最新 API 变更' }];
@@ -425,6 +473,23 @@ test('技能路由按已安装技能元数据匹配自然语言，而不是依�
 
   const ordinaryQuestion = skillRouting.routeSkillRequest('鲁迅看到这张图会怎么说？', [luxunSkill]);
   assert.equal(ordinaryQuestion.matched, false);
+});
+
+test('插件 slash command 以显式命令触发其待确认 Skill', () => {
+  const commandSkill = {
+    id: 'review-command', name: 'Demo · review', description: '代码审查命令', tags: ['/demo:review'], enabled: true,
+  };
+  const route = skillRouting.routeSkillRequest('/demo:review inspect the auth flow', [commandSkill], { requestMode: 'ask' });
+  assert.equal(route.matched, true);
+  assert.equal(route.explicit, true);
+  assert.equal(route.skillId, 'review-command');
+
+  const ambiguous = skillRouting.routeSkillRequest('/review inspect the auth flow', [
+    { ...commandSkill, tags: ['/review'] },
+    { ...commandSkill, id: 'other-review', name: 'Other · review', tags: ['/review'] },
+  ]);
+  assert.equal(ambiguous.matched, false);
+  assert.equal(ambiguous.explicit, true);
 });
 
 test('结构化技能选择优先于可见文本，不依赖前缀正则', () => {

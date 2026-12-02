@@ -200,8 +200,15 @@ function mapPackageDocuments<T extends CanvasProjectPackage>(packageValue: T, ur
 
 export function canvasProjectPackageImageByteSize(dataUrl: string) {
   const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1).replace(/\s/g, "");
-  if (!base64 || base64.length % 4 !== 0 || !/^(?:[a-z0-9+/]{4})*(?:[a-z0-9+/]{2}==|[a-z0-9+/]{3}=)?$/i.test(base64)) return null;
+  if (!base64 || base64.length % 4 !== 0) return null;
   const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
+  const contentLength = base64.length - padding;
+  for (let index = 0; index < contentLength; index += 1) {
+    const code = base64.charCodeAt(index);
+    const isLetter = (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+    const isDigit = code >= 48 && code <= 57;
+    if (!isLetter && !isDigit && code !== 43 && code !== 47) return null;
+  }
   return (base64.length / 4) * 3 - padding;
 }
 

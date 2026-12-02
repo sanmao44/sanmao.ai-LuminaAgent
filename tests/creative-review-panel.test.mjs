@@ -24,33 +24,30 @@ function report(overrides = {}) {
     artifactRef: 'task-1:1',
     checkedAt: '2026-11-27T00:00:00.000Z',
     capability: { status: 'fail', evidence: [evidence()] },
-    safety: { status: 'unknown', evidence: [evidence({ dimension: 'content_safety', status: 'unknown', observed: undefined, expected: undefined, reason: '没有经校准的安全评审器。', source: 'vision' })] },
+    safety: { status: 'unknown', evidence: [evidence({ dimension: 'content_safety', status: 'unknown', observed: undefined, expected: undefined, reason: '本地文件和比例检查不分析画面语义；当前不能确认图片安全。', source: 'vision' })] },
     ...overrides,
   };
 }
 
-test('renders reviewer evidence in separate capability and safety sections without a combined score', () => {
+test('shows only confirmed failures and hides unevaluated checks', () => {
   const html = renderToStaticMarkup(createElement(CreativeReviewPanel, { reports: [report()] }));
-  assert.match(html, /能力检查/);
-  assert.match(html, /安全判断/);
-  assert.match(html, /发现问题/);
-  assert.match(html, /未评估/);
-  assert.match(html, /目标画面比例/);
+  const summary = html.match(/<summary>(.*?)<\/summary>/)?.[1];
+  assert.equal(summary, '查看问题<span class="creative-review-status fail">发现 1 项问题</span><span class="creative-review-summary-findings">目标画面比例</span>');
+  assert.match(html, /需要关注/);
+  assert.match(html, /没有结论的检查不会被当作失败/);
+  assert.doesNotMatch(html, /能力检查|安全判断|未评估|未得出结论|没有可用的对应评审器/);
   assert.match(html, /1:1 \(1\.0000:1\)/);
   assert.match(html, /9:16 \(0\.5625:1\)/);
-  assert.match(html, /没有经校准的安全评审器/);
-  assert.match(html, /未评估的项目暂无通过或失败结论/);
   assert.doesNotMatch(html, /综合分|总分|score/i);
 });
 
-test('states explicitly when an older task has no saved review record', () => {
+test('does not add review noise when an older task has no saved review record', () => {
   const html = renderToStaticMarkup(createElement(CreativeReviewPanel, {}));
-  assert.match(html, /没有已保存的评审记录/);
-  assert.doesNotMatch(html, /已检查项符合/);
+  assert.equal(html, '');
 });
 
 
-test('labels multiple image reports as images and keeps unknown visual judgment explicit', () => {
+test('labels multiple image reports and keeps unknown checks hidden', () => {
   const html = renderToStaticMarkup(createElement(CreativeReviewPanel, {
     reports: [report({ mediaKind: 'image' }), report({ mediaKind: 'image', artifactRef: 'image-2' })],
   }));
@@ -59,10 +56,11 @@ test('labels multiple image reports as images and keeps unknown visual judgment 
   assert.doesNotMatch(html, /第 \d+ 个视频/);
 });
 
-test('keeps findings visible while the native disclosure is closed by default', () => {
+test('keeps the problem summary visible while both detail layers are closed by default', () => {
   const html = renderToStaticMarkup(createElement(CreativeReviewPanel, { reports: [report()] }));
-  assert.match(html, /^<details\b(?![^>]*\bopen(?:\s|=|>))[^>]*><summary>产物检查明细<span[^>]*>发现 1 项问题<\/span><\/summary>/);
-  assert.match(html, /<\/summary>.*能力检查.*目标画面比例/);
+  assert.match(html, /^<details class="creative-review-panel"(?![^>]*\bopen(?:\s|=|>))[^>]*><summary>查看问题<span[^>]*>发现 1 项问题<\/span><span[^>]*>目标画面比例<\/span><\/summary>/);
+  assert.doesNotMatch(html, /<details class="(?:creative-review-panel|creative-review-additional)"[^>]*\bopen/u);
+  assert.match(html, /<\/summary>.*需要关注.*目标画面比例/);
 });
 
 test('does not show an entry when no check found a problem', () => {
@@ -79,7 +77,7 @@ test('does not show an entry when no check found a problem', () => {
   assert.equal(html, '');
 });
 
-test('keeps inconclusive brief checks and unevaluated quality and safety distinct', () => {
+test('does not leak inconclusive or unevaluated checks alongside a failure', () => {
   const html = renderToStaticMarkup(createElement(CreativeReviewPanel, {
     reports: [report({
       mediaKind: 'image',
@@ -87,17 +85,25 @@ test('keeps inconclusive brief checks and unevaluated quality and safety distinc
         status: 'fail',
         evidence: [
           evidence(),
-          evidence({ dimension: 'brief_visual_compliance', status: 'unknown', source: 'vision', reason: '视觉评审超时。' }),
-          evidence({ dimension: 'visual_quality', status: 'unknown', source: 'embedding', reason: '没有经校准的图像向量模型。' }),
+          evidence({
+            dimension: 'brief_visual_compliance', status: 'unknown', source: 'vision',
+            observed: '本地视觉评审没有生成可验证的逐项结论', reason: '视觉评审超时。',
+          }),
+          evidence({
+            dimension: 'brief_alignment', status: 'unknown', source: 'vision',
+            observed: undefined, reason: '本次未启用视觉评审器。',
+          }),
+          evidence({
+            dimension: 'brief_alignment', status: 'unknown', source: 'vision',
+            observed: '视觉评审器已调用，但未形成可复核结论。', reason: '视觉评审器返回了无法识别的判定。',
+          }),
+          evidence({ dimension: 'visual_quality', status: 'unknown', observed: undefined, expected: undefined, source: 'embedding', reason: '没有经校准的图像向量模型。' }),
         ],
       },
     })],
   }));
   const summary = html.match(/<summary>(.*?)<\/summary>/)?.[1];
-  assert.equal(summary, '产物检查明细<span class="creative-review-status fail">发现 1 项问题</span>');
-  assert.match(html, /画面与需求一致性<\/strong><span[^>]*>未得出结论<\/span>/);
-  assert.match(html, /视觉评审超时/);
-  assert.match(html, /视觉质量<\/strong><span[^>]*>未评估<\/span>/);
-  assert.match(html, /内容安全<\/strong><span[^>]*>未评估<\/span>/);
+  assert.equal(summary, '查看问题<span class="creative-review-status fail">发现 1 项问题</span><span class="creative-review-summary-findings">目标画面比例</span>');
+  assert.doesNotMatch(html, /本次未启用视觉评审器|视觉评审超时|视觉评审器返回了无法识别的判定|视觉质量<\/strong>|内容安全<\/strong>/);
   assert.doesNotMatch(html, /依据：(图像向量|视觉模型)/);
 });

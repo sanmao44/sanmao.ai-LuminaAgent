@@ -69,6 +69,9 @@ test("zoom keeps the anchored world point stable and clamps the zoom", () => {
   );
   assert.equal(viewport.canvasZoomCameraAtPoint(anchor, camera, 100).zoom, 3);
   assert.equal(viewport.canvasZoomCameraAtPoint(anchor, camera, 0).zoom, 0.12);
+  const fittedCamera = { x: 12, y: -8, zoom: 0.04 };
+  const zoomedOut = viewport.canvasZoomCameraAtPoint(anchor, fittedCamera, 0.8, 0.005);
+  assert.equal(zoomedOut.zoom, 0.032);
 });
 
 test("fit camera centers bounds in the visible stage and respects the inset", () => {
@@ -84,6 +87,21 @@ test("fit camera centers bounds in the visible stage and respects the inset", ()
   );
 });
 
+test("fit camera zooms below the interactive floor to include large boards", () => {
+  const bounds = { x: -12_000, y: 5_000, w: 16_000, h: 20_000 };
+  const camera = viewport.canvasFitCamera([bounds], { width: 1200, height: 760 });
+
+  assert.ok(camera.zoom < 0.12);
+  assert.ok(camera.zoom >= 0.005);
+  const topLeft = viewport.canvasWorldToStagePoint({ x: bounds.x, y: bounds.y }, camera);
+  const bottomRight = viewport.canvasWorldToStagePoint(
+    { x: bounds.x + bounds.w, y: bounds.y + bounds.h },
+    camera,
+  );
+  assert.ok(topLeft.x >= 90 && bottomRight.x <= 1110);
+  assert.ok(topLeft.y >= 60 && bottomRight.y <= 580);
+});
+
 test("fit camera recovers content positioned far from the world origin", () => {
   const bounds = { x: -18_000, y: 22_000, w: 440, h: 260 };
   const camera = viewport.canvasFitCamera([bounds], { width: 1200, height: 760 });
@@ -93,5 +111,5 @@ test("fit camera recovers content positioned far from the world origin", () => {
   );
 
   assert.deepEqual(center, { x: 600, y: 320 });
-  assert.ok(camera.zoom >= 0.12 && camera.zoom <= 1.25);
+  assert.ok(camera.zoom >= 0.005 && camera.zoom <= 1.25);
 });

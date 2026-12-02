@@ -1,4 +1,4 @@
-import type { CreativeReviewEvidence, CreativeReviewReport, CreativeReviewSection } from '@/packages/contracts/creative-review';
+import type { CreativeReviewEvidence, CreativeReviewReport } from '@/packages/contracts/creative-review';
 
 type Props = {
   reports?: readonly CreativeReviewReport[];
@@ -24,23 +24,14 @@ const DIMENSION_LABELS: Record<string, string> = {
   visual_quality: '视觉质量',
 };
 
-function statusLabel({ dimension, status }: CreativeReviewEvidence) {
-  if (status === 'pass') return '符合该检查';
-  if (status === 'fail') return '发现问题';
-  if (dimension === 'brief_visual_compliance' || dimension === 'brief_alignment') return '未得出结论';
-  return '未评估';
+function statusLabel(evidence: CreativeReviewEvidence) {
+  return evidence.status === 'fail' ? '发现问题' : '需要关注';
 }
-
-function sectionStatusLabel(status: CreativeReviewSection['status']) {
-  return status === 'pass' ? '已检查项符合' : status === 'fail' ? '发现问题' : '部分检查无结论';
-}
-
 function sourceLabel(evidence: CreativeReviewEvidence) {
   if (evidence.status === 'unknown') return null;
   if (evidence.source === 'rule') return '规则检查';
   return evidence.source === 'embedding' ? '图像向量' : '视觉模型';
 }
-
 function valueLabel(value: CreativeReviewEvidence['observed'] | CreativeReviewEvidence['expected']) {
   return value === undefined ? null : String(value);
 }
@@ -64,36 +55,39 @@ function ReviewEvidence({ evidence }: { evidence: CreativeReviewEvidence }) {
   </li>;
 }
 
-function ReviewSection({ title, value }: { title: string; value: CreativeReviewSection }) {
-  return <section className="creative-review-section">
-    <header><strong>{title}</strong><span className={'creative-review-status ' + value.status}>{sectionStatusLabel(value.status)}</span></header>
-    <ul>{value.evidence.map((evidence, index) => <ReviewEvidence key={evidence.dimension + '-' + index} evidence={evidence} />)}</ul>
-  </section>;
-}
-
 export default function CreativeReviewPanel({ reports }: Props) {
-  if (!reports?.length) return <p className="creative-review-empty">此任务没有已保存的评审记录。</p>;
+  if (!reports?.length) return null;
 
-  const issues = reports.reduce((count, report) => count
-    + report.capability.evidence.filter((item) => item.status === 'fail').length
-    + report.safety.evidence.filter((item) => item.status === 'fail').length, 0);
+  const actionableReports = reports.map((report, index) => ({
+    report,
+    index,
+    findings: [report.capability, report.safety].flatMap((section) => section.evidence.filter((evidence) => evidence.status === 'fail')),
+  })).filter((entry) => entry.findings.length > 0);
+  const issues = actionableReports.reduce((count, entry) => count + entry.findings.length, 0);
+  if (!actionableReports.length) return null;
 
-  if (issues === 0) return null;
+  const findingLabels = [...new Set(actionableReports.flatMap((entry) => entry.findings)
+    .map((evidence) => DIMENSION_LABELS[evidence.dimension] || evidence.dimension.replaceAll('_', ' ')))];
 
   return <details className="creative-review-panel">
     <summary>
-      产物检查明细
-      {issues > 0 && <span className="creative-review-status fail">发现 {issues} 项问题</span>}
+      查看问题
+      <span className="creative-review-status fail">发现 {issues} 项问题</span>
+      <span className="creative-review-summary-findings">{findingLabels.slice(0, 2).join('、')}{findingLabels.length > 2 ? '等' : ''}</span>
     </summary>
     <div className="creative-review-panel-content">
-      <p className="creative-review-note">检查结果按项目记录。未评估的项目暂无通过或失败结论。</p>
-      {reports.map((report, index) => <article className="creative-review-report" key={report.artifactRef + '-' + index}>
-        {reports.length > 1 && <h4>第 {index + 1} {report.mediaKind === 'image' ? '张图片' : '个视频'}</h4>}
-        <div className="creative-review-sections">
-          <ReviewSection title="能力检查" value={report.capability} />
-          <ReviewSection title="安全判断" value={report.safety} />
-        </div>
-      </article>)}
+      <p className="creative-review-note">
+        这里只列出已确认的问题。没有结论的检查不会被当作失败。
+      </p>
+      {actionableReports.map(({ report, index, findings }) => {
+        return <article className="creative-review-report" key={report.artifactRef + '-' + index}>
+          {reports.length > 1 && <h4>第 {index + 1} {report.mediaKind === 'image' ? '张图片' : '个视频'}</h4>}
+          <section className="creative-review-section">
+            <header><strong>需要关注</strong><span className="creative-review-status fail">{findings.length} 项</span></header>
+            <ul>{findings.map((evidence, itemIndex) => <ReviewEvidence key={evidence.dimension + '-' + itemIndex} evidence={evidence} />)}</ul>
+          </section>
+        </article>;
+      })}
     </div>
   </details>;
 }

@@ -1,15 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import ts from 'typescript';
+import { fileURLToPath } from 'node:url';
+import { createTsRequire } from './ts-require.mjs';
 
-const sourceUrl = new URL('../lib/conversation/session-normalization.ts', import.meta.url);
-const source = await readFile(sourceUrl, 'utf8');
-const compiled = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-  fileName: sourceUrl.pathname,
-}).outputText;
-const normalization = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
+const normalization = createTsRequire(fileURLToPath(new URL('..', import.meta.url)))('./lib/conversation/session-normalization');
 
 const image = {
   id: 'image-1',
@@ -30,6 +24,12 @@ function session(messages, extra = {}) {
     ...extra,
   };
 }
+
+test('legacy conversations default to automatic routing while explicit model choices persist', () => {
+  assert.equal(normalization.normalizeAgentModelId(undefined), 'auto');
+  assert.equal(normalization.normalizeAgentModelId('  '), 'auto');
+  assert.equal(normalization.normalizeAgentModelId('provider/model-a'), 'provider/model-a');
+});
 
 test('normalizes assistant images and preserves already-marked sources', () => {
   const result = normalization.normalizeAssistantImageSources([
@@ -87,6 +87,32 @@ test('applies a version while retaining message-level search metadata', () => {
   assert.deepEqual(result.versions, [version]);
 });
 
+test('persists clarification state per assistant version and clears stale state on retry', () => {
+  const message = {
+    id: 'assistant',
+    role: 'assistant',
+    content: '请补充信息',
+    needsInput: true,
+  };
+  const versions = normalization.messageVersionsFor(message);
+  assert.equal(versions[0].needsInput, true);
+
+  const result = normalization.applyMessageVersion(message, [{
+    id: 'assistant-v2',
+    content: '已完成',
+    needsInput: false,
+    createdAt: 2,
+  }], 0);
+  assert.equal(result.needsInput, false);
+
+  const legacyResult = normalization.applyMessageVersion(message, [{
+    id: 'assistant-v1',
+    content: '旧版本',
+    createdAt: 1,
+  }], 0);
+  assert.equal('needsInput' in legacyResult, false);
+});
+
 test('converts persisted pending messages to interrupted and fills project fallback', () => {
   const result = normalization.normalizeChatSession(session([
     {
@@ -125,4 +151,40 @@ test('normalizes stored versions and keeps a valid project id', () => {
   assert.equal(result.messages[0].content, 'second');
   assert.equal(result.messages[0].activeVersion, 1);
   assert.equal(result.messages[0].images[0].source, 'agent');
+});
+
+test('keeps a recovered interrupted run visible for an explicit checkpoint resume', () => {
+  const status = {
+    runId: 'run-recovered',
+    state: 'interrupted',
+    completedToolCalls: 1,
+    updatedAt: new Date().toISOString(),
+    recovery: 'safe_to_continue',
+    resumeCapability: 'text_only',
+  };
+  const result = normalization.normalizeChatSession(session([
+    {
+      id: 'assistant-recovered',
+      role: 'assistant',
+      content: '任务已中断。',
+      interrupted: true,
+      assistantRun: { runId: status.runId, pendingSince: 10 },
+      agentRunStatus: status,
+    },
+  ]), 'creative-project');
+
+  assert.equal(result.messages[0].pending, undefined);
+  assert.deepEqual(result.messages[0].assistantRun, { runId: status.runId, pendingSince: 10 });
+  assert.deepEqual(result.messages[0].agentRunStatus, status);
+});
+
+test('reply history only shows the progress of the selected version', () => {
+  const progressSteps = [{ stage: 'html_delivery', message: 'HTML 已交付', status: 'completed' }];
+  const message = { id: 'assistant', role: 'assistant', content: '交付文件', progressSteps };
+  const versions = [normalization.messageVersionsFor(message)[0], { id: 'text', content: '仅文字', createdAt: 1 }];
+  const text = normalization.applyMessageVersion(message, versions, 1);
+  assert.equal(text.progressSteps, undefined);
+  const html = normalization.applyMessageVersion(text, versions, 0);
+  assert.deepEqual(html.progressSteps, progressSteps);
+  assert.deepEqual(normalization.normalizeChatSession(session([html]), 'project').messages[0].progressSteps, progressSteps);
 });

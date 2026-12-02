@@ -1,7 +1,7 @@
 import type { CanvasDocument, CanvasMaskState, CanvasMaskStatus } from './types';
 import { normalizeLocalEditAnnotations } from '../local-edit';
 
-const MASK_STATUSES: CanvasMaskStatus[] = ['pending', 'running', 'used', 'failed'];
+const MASK_STATUSES: CanvasMaskStatus[] = ['pending', 'running', 'used', 'failed', 'unconfirmed'];
 
 function objectValue(value: unknown): Record<string, unknown> {
   if (typeof value === 'string' && value) return { url: value };
@@ -79,7 +79,22 @@ export function canvasMaskStatusLabel(status: CanvasMaskStatus) {
       ? '已使用'
       : status === 'failed'
         ? '生成失败'
-        : '待生成';
+        : status === 'unconfirmed'
+          ? '结果待确认'
+          : '待生成';
+}
+
+export function setCanvasUpscaleResultMask(
+  document: CanvasDocument,
+  nodeId: string,
+  mask: CanvasMaskState | undefined,
+) {
+  return {
+    ...document,
+    nodes: document.nodes.map((node) => node.id === nodeId && node.type === 'upscale' && node.data.kind === 'image'
+      ? { ...node, data: { ...node.data, mask } }
+      : node),
+  };
 }
 
 export function updateCanvasMaskState(
@@ -90,7 +105,7 @@ export function updateCanvasMaskState(
   return {
     ...document,
     nodes: document.nodes.map((node) => {
-      if (node.id !== nodeId || node.type !== 'media' || node.data.kind !== 'image') return node;
+      if (node.id !== nodeId || (node.type !== 'media' && node.type !== 'upscale') || node.data.kind !== 'image') return node;
       const generationParams = node.data.generation?.params;
       const paramsMask =
         node.data.params && typeof node.data.params === 'object'

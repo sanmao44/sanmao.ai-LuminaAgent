@@ -35,6 +35,7 @@ test("按 runId 记账：阶段与工具计数累计，收尾之后只读不回�
   assert.equal(begun.stage, "thinking");
   assert.equal(begun.toolCalls, 0);
   assert.equal(begun.done, false);
+  assert.deepEqual(begun.steps, [{ stage: "thinking", message: "正在整理对话上下文…", status: "active" }]);
 
   assert.equal(
     await progress.reportAgentProgress("run-flow-1", { stage: "artifact", message: "正在生成PPT 演示文稿…", toolCalls: 3 }, 1010),
@@ -46,8 +47,12 @@ test("按 runId 记账：阶段与工具计数累计，收尾之后只读不回�
   assert.equal(mid.toolCalls, 3);
   assert.equal(mid.updatedAt, 1010);
   assert.equal(mid.startedAt, 1000);
+  assert.deepEqual(mid.steps, [
+    { stage: "thinking", message: "正在整理对话上下文…", status: "completed" },
+    { stage: "artifact", message: "正在生成PPT 演示文稿…", status: "active" },
+  ]);
 
-  await progress.finishAgentRun("run-flow-1", 1030);
+  await progress.finishAgentRun("run-flow-1", { now: 1030 });
   assert.equal((await progress.readAgentProgress("run-flow-1", 1040)).done, true);
   assert.equal(
     await progress.reportAgentProgress("run-flow-1", { stage: "answering", message: "正在整理回复…" }, 1050),
@@ -69,7 +74,7 @@ test("快照只认固定字段：调用方多塞的东西不会进账本", async
     2010,
   );
   const record = readRecords().find((item) => item.id === "run-shape-1");
-  assert.deepEqual(Object.keys(record).sort(), ["createdAt", "done", "id", "message", "stage", "startedAt", "toolCalls", "updatedAt"]);
+  assert.deepEqual(Object.keys(record).sort(), ["createdAt", "done", "id", "message", "stage", "startedAt", "steps", "toolCalls", "updatedAt"]);
   assert.doesNotMatch(readFileSync(progressFile, "utf8"), /不该落盘|用户原话/);
 });
 
@@ -91,6 +96,20 @@ test("换一个进程写进来的快照照样能读到", async () => {
   assert.equal(snapshot.stage, "artifact");
   assert.equal(snapshot.message, "正在生成Excel 表格…");
   assert.equal(snapshot.toolCalls, 2);
+  assert.deepEqual(snapshot.steps, [{ stage: "artifact", message: "正在生成Excel 表格…", status: "active" }]);
+});
+
+test("阶段重复上报不会制造重复步骤，收尾会完成当前步骤", async () => {
+  const runId = "run-steps-1";
+  await progress.beginAgentRun(runId, 5000);
+  await progress.reportAgentProgress(runId, { stage: "validation", message: "正在校验生成文件内容…" }, 5010);
+  await progress.reportAgentProgress(runId, { stage: "validation", message: "正在校验生成文件内容…" }, 5020);
+  await progress.finishAgentRun(runId, { now: 5030 });
+  const snapshot = await progress.readAgentProgress(runId, 5040);
+  assert.deepEqual(snapshot.steps, [
+    { stage: "thinking", message: "正在整理对话上下文…", status: "completed" },
+    { stage: "validation", message: "正在校验生成文件内容…", status: "completed" },
+  ]);
 });
 
 test("没登记过的 runId 读出来是空的，不会凭空造一条", async () => {
@@ -174,7 +193,7 @@ test("progress contract covers capability stages and closes after completion", a
   assert.equal(skill.stage, "skill");
   assert.equal(artifact.stage, "artifact");
   assert.equal(await progress.reportAgentProgress(runId, skill, now + 10), true);
-  await progress.finishAgentRun(runId, now + 20);
+  await progress.finishAgentRun(runId, { now: now + 20 });
   assert.equal(await progress.reportAgentProgress(runId, artifact, now + 30), false);
   assert.equal((await progress.readAgentProgress(runId, now + 40)).stage, "skill");
 });
@@ -208,6 +227,7 @@ test("正文开始后进度仍持续更新，并在 done 快照后停止", async
   assert.equal(ticks[0].message, "正在生成PPT 演示文稿…");
   assert.ok(ticks.some((tick) => tick.message === "正在整理回复…"));
   assert.equal(ticks[ticks.length - 1].stage, "answering");
+  assert.ok(ticks.some((tick) => Array.isArray(tick.steps)), "轮询应把阶段列表传给 UI");
 });
 test("Agent progress polling remains active beyond the old 400-poll cutoff", async () => {
   const originalWindow = globalThis.window;

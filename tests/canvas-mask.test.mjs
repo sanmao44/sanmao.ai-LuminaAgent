@@ -74,6 +74,7 @@ test("mask state preserves metadata, clamps coverage and rejects invalid status"
   assert.equal(mask.canvasMaskStatusLabel("running"), "生成中");
   assert.equal(mask.canvasMaskStatusLabel("used"), "已使用");
   assert.equal(mask.canvasMaskStatusLabel("failed"), "生成失败");
+  assert.equal(mask.canvasMaskStatusLabel("unconfirmed"), "结果待确认");
 });
 
 test("mask lifecycle updates pending, running, used, failed and remove independently per image", () => {
@@ -117,6 +118,33 @@ test("mask lifecycle updates pending, running, used, failed and remove independe
   };
   assert.equal(removed.nodes[0].data.mask, undefined);
   assert.equal(removed.nodes[1].data.mask.status, "pending");
+});
+
+test("upscale result masks stay on the result node without overwriting upscale parameters", () => {
+  const upscale = {
+    id: "upscale-result",
+    type: "upscale",
+    x: 40,
+    y: 60,
+    data: {
+      kind: "image",
+      url: "/upscaled.png",
+      params: { kind: "upscale", scale: 4, target: "4K", algorithm: "lanczos" },
+      generation: { kind: "image", params: { kind: "upscale", scale: 4, target: "4K", algorithm: "lanczos" } },
+    },
+  };
+  const initialMask = { url: "/mask.png", status: "pending", coverage: 0.3 };
+  let document = mask.setCanvasUpscaleResultMask(documentWith(upscale), upscale.id, initialMask);
+  document = mask.updateCanvasMaskState(document, upscale.id, { status: "running", taskId: "mask-task" });
+
+  assert.equal(document.nodes[0].data.mask.url, "/mask.png");
+  assert.equal(document.nodes[0].data.mask.taskId, "mask-task");
+  assert.deepEqual(document.nodes[0].data.params, upscale.data.params);
+  assert.deepEqual(document.nodes[0].data.generation.params, upscale.data.generation.params);
+
+  document = mask.setCanvasUpscaleResultMask(document, upscale.id, undefined);
+  assert.equal(document.nodes[0].data.mask, undefined);
+  assert.deepEqual(document.nodes[0].data.params, upscale.data.params);
 });
 
 test("canvasMaskStateFromParams keeps legacy request data compatible", () => {

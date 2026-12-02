@@ -46,3 +46,21 @@ test('workspace recommendation uses the project action when no task needs attent
     action: projectAction,
   });
 });
+test('workspace recommendation routes stale tasks to the attention list', () => {
+  const taskAction = {
+    kind: 'stale',
+    count: 1,
+    filter: 'attention',
+    title: '1 个任务长时间没有回执',
+    detail: '先核对原任务或停止本机等待；服务商可能仍在处理，重试会创建新任务。',
+    buttonLabel: '查看并处理',
+  };
+
+  assert.deepEqual(deriveCanvasWorkspaceRecommendation(projectAction, taskAction), {
+    kind: 'task',
+    title: taskAction.title,
+    detail: taskAction.detail,
+    buttonLabel: taskAction.buttonLabel,
+    filter: 'attention',
+  });
+});

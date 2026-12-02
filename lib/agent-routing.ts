@@ -25,6 +25,25 @@ export type AgentRouteCandidate = {
 };
 
 export type AgentRequestDecision = ContractAgentRequestDecision;
+export type AgentExternalRoute = 'none' | 'web' | 'mcp';
+export type AgentExternalRouteDecision = { route: AgentExternalRoute; reason: string };
+
+/** Parse the bounded routing result returned by the configured decision model. */
+export function parseAgentExternalRouteDecision(value: unknown): AgentExternalRouteDecision | null {
+  const text = String(value || '').trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi, '').trim();
+  if (!text || text.length > 800) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const candidate = parsed as Record<string, unknown>;
+  if (candidate.route !== 'none' && candidate.route !== 'web' && candidate.route !== 'mcp') return null;
+  if (typeof candidate.reason !== 'string' || !candidate.reason.trim()) return null;
+  return { route: candidate.route, reason: candidate.reason.trim().slice(0, 160) };
+}
 
 const creationVerbPattern = /(?:生成|制作|创建|导出|下载|保存|整理|整理成|输出|写|准备|打包|压缩|做成|做一份|做一个|来一份|来一个|给我一份|给我一个)/i;
 const wordPattern = /(?:word|docx|文档|报告|方案|合同|简历|周报|日报|月报|纪要|会议记录|报价单|排期表|计划表|预算表|申请表|邀请函|感谢信|演讲稿|发言稿|致辞|问卷|汇报|论文|说明书|手册)/i;
@@ -106,7 +125,7 @@ function candidate(route: AgentRequestRoute, score: number, ...signals: string[]
 /** Detect an explicit command execution request, not discussion of a command. */
 export function isExplicitCommandExecutionRequest(input: string) {
   const text = String(input || '').replace(/\s+/g, ' ').trim();
-  const command = /(?:`[^`]*(?:npm|pnpm|yarn|bun|node|npx|python|git|tsc|typecheck|lint|build|test)[^`]*`|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+[\w:-]+|(?:test|lint|build|install|typecheck|check)\b)|\b(?:node|npx|python(?:3)?|git|tsc|bash|powershell|cmd(?:\.exe)?)\s+\S+|\b(?:typecheck|type-check|lint|build|test)\b)/i.exec(text);
+  const command = /(?:`[^`]*(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|check|typecheck)\b[^`]*`|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|check|typecheck)\b|\b(?:typecheck|type-check|lint|build|test|check)\b)/i.exec(text);
   if (!command) return false;
 
   const match = command;
@@ -117,6 +136,20 @@ export function isExplicitCommandExecutionRequest(input: string) {
   const beforeAction = beforeMatch.slice(0, action.index);
   return !/(?:不要|别|禁止|不必|无需|don't|do not|never)\s*$/i.test(beforeAction)
     && !/(?:怎么|如何|怎样|为什么|解释|介绍|说明|教我|告诉我)\s*$/i.test(beforeAction);
+}
+
+/** Only expose the fixed project-command tool for commands this tool can really run. */
+export function isSupportedProjectCommandExecutionRequest(input: string) {
+  const text = String(input || '').replace(/\s+/g, ' ').trim();
+  if (!isExplicitCommandExecutionRequest(text)) return false;
+  return /(?:`[^`]*(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|check)\b[^`]*`|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|check)\b|\b(?:test|lint|build|check)\b)/i.test(text);
+}
+
+/** A capability-test phrase may intentionally request a generic executor; it still must not widen the fixed native tool. */
+export function isExplicitControlledCommandExecutionRequest(input: string) {
+  const text = String(input || '').replace(/\s+/g, ' ').trim();
+  return isExplicitCommandExecutionRequest(text)
+    && /(?:受控\s*(?:shell|命令|终端|执行器)|命令执行(?:能力|器|测试)|command\s+(?:executor|runner)|\bshell\b|\bterminal\b)/i.test(text);
 }
 
 /** Match the one built-in, fixed-argument project check; this is not a shell detector. */
@@ -147,6 +180,19 @@ export function isCommandExecutionToolName(value: unknown) {
  * It does not require a local model; ambiguous requests can still use the
  * already configured cloud model as a semantic tie-breaker.
  */
+function isFilesystemLocationContinuation(input: string, messages: AgentIntentMessage[]) {
+  const text = String(input || '').replace(/\s+/g, ' ').trim();
+  if (!text || /[?？]\s*$/.test(text)) return false;
+  const history = Array.isArray(messages) ? messages : [];
+  const last = history.at(-1);
+  if (last?.role !== 'assistant') return false;
+  const assistantText = String(last.content || '');
+  const askedForLocation = /(?:请|麻烦|需要|请你|能否)?[^。！？?!]{0,24}(?:提供|告诉|发(?:给)?我|给(?:我)?|选择|指定|补充)[^。！？?!]{0,24}(?:本地)?(?:项目)?(?:文件夹|目录|路径|工作区|位置)|(?:文件夹|目录|路径|工作区).{0,20}(?:在哪|是什么|请提供|请告诉|发给我)/i.test(assistantText);
+  if (!askedForLocation) return false;
+  const priorUser = [...history].reverse().find((message) => message.role === 'user');
+  if (!priorUser || !likelyFilesystemRequest(String(priorUser.content || ''), assistantText)) return false;
+  return /(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+|(?:^|\s)(?:\.{1,2}[\\/]|~[\\/])|(?:目录|文件夹|路径|工作区|草稿|项目根|桌面|下载|documents|workspace))/i.test(text);
+}
 export function classifyAgentRequest(input: string, context: AgentIntentContext = {}, options: { webMode?: AgentWebMode; previousAssistant?: string; intent?: AgentIntentDecision; skillRoute?: SkillRouteDecision } = {}): AgentRequestDecision {
   const text = String(input || '').replace(/\s+/g, ' ').trim();
   const messages = Array.isArray(context.messages) ? context.messages : [];
@@ -156,7 +202,8 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   const intent = options.intent || classifyAgentDeliverable(text, context);
   const requestMode = intent.mode || inferAgentRequestMode(text);
   const browserContinuation = recentBrowserContinuation(text, messages);
-  const executable = requestMode === 'execute' || requestMode === 'follow_up' || Boolean(browserContinuation);
+  const filesystemContinuation = isFilesystemLocationContinuation(text, messages);
+  const executable = requestMode === 'execute' || requestMode === 'follow_up' || Boolean(browserContinuation) || filesystemContinuation;
   const fileDeliveryRequested = likelyFileGenerationRequest(text);
   const artifactKindCandidate = artifactKindFor(text, fileDeliveryRequested);
   const desktopIntent = classifyDesktopAutomation(text);
@@ -175,10 +222,12 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   const artifactKind = skillInstallation ? 'none' as const : artifactKindCandidate;
   const desktopAutomation = executable && !skillInstallation && desktopIntent.shouldAutomate;
   const browserAutomation = executable && !skillInstallation && !desktopAutomation && browserIntent.shouldAutomate;
-  const filesystem = executable && !skillInstallation && likelyFilesystemRequest(text, options.previousAssistant || '');
+  const filesystem = executable && !skillInstallation && (filesystemContinuation || likelyFilesystemRequest(text, options.previousAssistant || ''));
   const contextInfo = browserContinuation
     ? { need: 'required' as const, reason: '本轮是最近已成功浏览器任务的明确页面操作，需承接站点和页面上下文。' }
-    : contextDecision(text, messages);
+    : filesystemContinuation
+      ? { need: 'required' as const, reason: '本轮是上一项本地文件任务的目录补充，需承接原任务并重新应用文件授权策略。' }
+      : contextDecision(text, messages);
   // `context.messages` is the prior conversation for callers from the Agent
   // route, so do not drop its newest item a second time. That item is often
   // exactly the topic needed to resolve a short web follow-up.
@@ -348,6 +397,7 @@ export type CompactPlainTurnInput = {
   needsWebSearch: boolean;
   browserAutomationRequest: boolean;
   filesystemRequest: boolean;
+  assetDiscoveryRequest?: boolean;
   imageGenerationRequest: boolean;
   fileGenerationRequest: boolean;
   artifactGenerationRequest: boolean;
@@ -375,6 +425,7 @@ export function canUseCompactPlainTurn(input: CompactPlainTurnInput) {
     && !input.needsWebSearch
     && !input.browserAutomationRequest
     && !input.filesystemRequest
+    && !input.assetDiscoveryRequest
     && !input.identityQuestion
     && !input.imageGenerationRequest
     && !input.fileGenerationRequest

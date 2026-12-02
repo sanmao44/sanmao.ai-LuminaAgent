@@ -381,8 +381,15 @@ async function failTask(task: VideoTask, error: unknown, code?: string, provider
   return updated;
 }
 
-function failUnconfirmedVideoSubmission(task: VideoTask) {
-  return failTask(task, '服务商可能已接收视频任务，但未返回任务编号。为避免重复计费，平台已停止自动重新提交；请先核对服务商任务记录。', 'VIDEO_SUBMISSION_UNCONFIRMED');
+function failUnconfirmedVideoSubmission(task: VideoTask, error?: unknown) {
+  const providerError = error instanceof VideoProviderError ? error : undefined;
+  const message = providerError?.code === 'AGNES_VIDEO_ID_MISSING'
+    ? '服务商已返回响应，但响应中没有可查询的任务编号。为避免重复计费，平台已停止自动重新提交；请先核对服务商任务记录。'
+    : providerError?.status
+      ? `视频服务商返回 HTTP ${providerError.status}，但提交结果无法确认。为避免重复计费，平台已停止自动重新提交；请先核对服务商任务记录。`
+      : '视频提交后连接中断，无法确认服务商是否已接收任务。为避免重复计费，平台已停止自动重新提交；请先核对服务商任务记录。';
+  const providerResponse = providerError?.providerResponse;
+  return failTask(task, message, 'VIDEO_SUBMISSION_UNCONFIRMED', providerResponse);
 }
 
 function isRetryableVideoProviderError(error: unknown) {
@@ -400,6 +407,9 @@ function videoErrorCode(error: unknown) {
 }
 
 function isRetryableVideoSubmissionFailure(error: unknown) {
+  // Agnes explicitly rejects queue-full requests before creating a task; retry
+  // the same platform task with backoff instead of marking it unconfirmed.
+  if (videoErrorCode(error) === 'AGNES_VIDEO_QUEUE_FULL') return true;
   // Missing relay configuration cannot recover through another submission.
   if (videoErrorCode(error) === 'AGNES_MEDIA_RELAY_REQUIRED') return false;
   const message = error instanceof Error ? error.message : String(error || '');
@@ -413,10 +423,13 @@ function retryableVideoErrorMessage(error: unknown) {
 
 function submissionRetryDelayMs(task: Pick<VideoTask, 'pollCount'>, error: unknown) {
   const providerError = error instanceof VideoProviderError ? error : undefined;
+  const attempt = Math.min(4, Math.max(0, Number(task.pollCount) || 0));
+  if (providerError?.code === 'AGNES_VIDEO_QUEUE_FULL') {
+    return Math.min(15 * 60_000, Math.max(60_000, providerError.retryAfterMs || 60_000 * (2 ** attempt)));
+  }
   if (providerError?.retryAfterMs && Number.isFinite(providerError.retryAfterMs)) {
     return Math.min(15 * 60_000, Math.max(30_000, providerError.retryAfterMs));
   }
-  const attempt = Math.min(4, Math.max(0, Number(task.pollCount) || 0));
   return Math.min(5 * 60_000, 30_000 * (2 ** attempt));
 }
 
@@ -429,12 +442,12 @@ async function keepVideoSubmissionPending(task: VideoTask, error: unknown, provi
     providerStatus: providerStatus || (providerError?.status ? `HTTP ${providerError.status}` : 'submission_retry'),
     errorCode: 'VIDEO_SUBMISSION_RETRY',
     error: retryableVideoErrorMessage(error),
-    ...(providerResponse !== undefined ? { providerResponse } : {}),
+    ...(providerResponse !== undefined ? { providerResponse } : providerError?.providerResponse !== undefined ? { providerResponse: providerError.providerResponse } : {}),
     completedAt: undefined,
   });
 }
 
-export async function createVideoGeneration(options: { modelId?: string; input: VideoGenerationInput; idempotencyKey?: string; source?: GenerationSource; retryOf?: string }) {
+export async function createVideoGeneration(options: { modelId?: string; input: VideoGenerationInput; idempotencyKey?: string; source?: GenerationSource; retryOf?: string; projectId?: string; canvasId?: string; nodeId?: string }) {
   const runtime = await getRuntimeVideoModel(options.modelId || 'auto');
   if (!runtime) throw new Error('没有可用的视频模型。请先在模型库启用并发布视频模型。');
   const cangyuanVideo = isCangyuanVideoProvider(runtime.provider);
@@ -481,11 +494,14 @@ export async function createVideoGeneration(options: { modelId?: string; input: 
     nextPollAt: Date.now() + VIDEO_TASK_SUBMISSION_TIMEOUT_MS,
     idempotencyKey: key,
     input,
+    ...(options.projectId ? { projectId: options.projectId } : {}),
+    ...(options.canvasId ? { canvasId: options.canvasId } : {}),
+    ...(options.nodeId ? { nodeId: options.nodeId } : {}),
     ...(options.retryOf ? { retryOf: options.retryOf } : {}),
   });
   if (!created.created) return created.task;
   const task = created.task;
-  await startGenerationLog({ mode: 'video', mediaKind: 'video', source: task.source || 'workspace', prompt: input.prompt, modelId: runtime.model.id, modelName: runtime.model.displayName, providerName: runtime.provider.name, operation: input.operation || 'generate', idempotencyKey: key }, task.id);
+  await startGenerationLog({ mode: 'video', mediaKind: 'video', source: task.source || 'workspace', prompt: input.prompt, modelId: runtime.model.id, modelName: runtime.model.displayName, providerName: runtime.provider.name, operation: input.operation || 'generate', idempotencyKey: key, ...(task.projectId ? { projectId: task.projectId } : {}), ...(task.canvasId ? { canvasId: task.canvasId } : {}), ...(task.nodeId ? { nodeId: task.nodeId } : {}) }, task.id);
   try {
     const result = await callSubmit(runtime, input, key);
     if (result.status === 'done' && result.videos.length) return persistResult({ ...task, providerTaskId: result.providerTaskId, videoId: result.videoId, providerModel: result.model || runtime.model.rawId }, result);
@@ -504,7 +520,7 @@ export async function createVideoGeneration(options: { modelId?: string; input: 
       if (isCangyuanVideoProvider(runtime.provider)) {
         return failTask(task, cangyuanUnconfirmedSubmissionMessage(), 'CANGYUAN_SUBMISSION_UNCONFIRMED');
       }
-      return failUnconfirmedVideoSubmission(task);
+      return failUnconfirmedVideoSubmission(task, error);
     }
     if (isRetryableVideoProviderError(error) || isRetryableVideoSubmissionFailure(error)) {
       return keepVideoSubmissionPending(task, error);
@@ -594,8 +610,9 @@ async function refreshVideoTaskOnce(id: string) {
       if (error instanceof VideoProviderError && error.possiblyAccepted) {
         return isCangyuanVideoProvider(runtime.provider)
           ? failTask(task, cangyuanUnconfirmedSubmissionMessage(), 'CANGYUAN_SUBMISSION_UNCONFIRMED')
-          : failUnconfirmedVideoSubmission(task);
+          : failUnconfirmedVideoSubmission(task, error);
       }
+      if (isRetryableVideoSubmissionFailure(error)) return keepVideoSubmissionPending(task, error);
       if (isRetryableVideoProviderError(error)) {
         const providerError = error as VideoProviderError;
         return applyProviderUpdate(id, {
@@ -606,7 +623,6 @@ async function refreshVideoTaskOnce(id: string) {
           error: undefined,
         });
       }
-      if (isRetryableVideoSubmissionFailure(error)) return keepVideoSubmissionPending(task, error);
       return failTask(task, error, videoErrorCode(error));
     }
   }
@@ -677,6 +693,9 @@ async function retryVideoTaskOnce(id: string) {
   try {
     return await createVideoGeneration({
       modelId: claim.task.modelId, input: claim.task.input, source: claim.task.source, retryOf: claim.task.id,
+      ...(claim.task.projectId ? { projectId: claim.task.projectId } : {}),
+      ...(claim.task.canvasId ? { canvasId: claim.task.canvasId } : {}),
+      ...(claim.task.nodeId ? { nodeId: claim.task.nodeId } : {}),
       idempotencyKey: `manual-video-retry:${id}:${claim.retryAttempt}`,
     });
   } finally {
@@ -693,6 +712,9 @@ export async function retryFailedVideoTask(task: VideoTask, idempotencyKey: stri
     input: task.input,
     source: task.source,
     retryOf: task.id,
+    ...(task.projectId ? { projectId: task.projectId } : {}),
+    ...(task.canvasId ? { canvasId: task.canvasId } : {}),
+    ...(task.nodeId ? { nodeId: task.nodeId } : {}),
     idempotencyKey,
   });
 }

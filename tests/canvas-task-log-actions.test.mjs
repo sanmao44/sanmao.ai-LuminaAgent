@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
-const { deriveCanvasTaskPrimaryAction } = createTsRequire(process.cwd())('./lib/canvas/task-log-actions');
+const { deriveCanvasTaskPrimaryAction, shouldOfferCanvasTaskRecordCheck } = createTsRequire(process.cwd())('./lib/canvas/task-log-actions');
 
 const action = (overrides = {}) => deriveCanvasTaskPrimaryAction({
   kind: 'image',
@@ -18,6 +18,22 @@ const action = (overrides = {}) => deriveCanvasTaskPrimaryAction({
 test('task-card primary action prioritizes read-only confirmation and local draft recovery', () => {
   assert.equal(action({ needsRecordCheck: true, canRetryTask: true }), 'check');
   assert.equal(action({ kind: 'audio', canPreserveAudio: true, canRetryTask: true }), 'preserve-audio');
+});
+
+test('only detached pending image logs expose immediate record inspection', () => {
+  const base = {
+    kind: 'image',
+    status: 'pending',
+    needsAttention: false,
+    hasExactTaskNode: false,
+    hasActiveOwner: false,
+  };
+
+  assert.equal(shouldOfferCanvasTaskRecordCheck(base), true);
+  assert.equal(shouldOfferCanvasTaskRecordCheck({ ...base, status: 'success', errorCode: 'provider_result_unconfirmed' }), false);
+  assert.equal(shouldOfferCanvasTaskRecordCheck({ ...base, hasActiveOwner: true }), false);
+  assert.equal(shouldOfferCanvasTaskRecordCheck({ ...base, hasExactTaskNode: true }), false);
+  assert.equal(shouldOfferCanvasTaskRecordCheck({ ...base, errorCode: 'provider_result_unconfirmed', hasActiveOwner: true }), true);
 });
 
 test('task-card primary action prefers recovery, retry, then continuing a successful result', () => {

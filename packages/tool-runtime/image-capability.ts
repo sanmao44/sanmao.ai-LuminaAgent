@@ -1,7 +1,7 @@
 import type { ChatMessage } from '../contracts/chat';
 import type { ToolCall, RuntimeImage, ToolRuntimeState } from './capability-state';
 import type { RuntimeObserver } from '../contracts/observability';
-import type { CreativeReviewReport } from '../contracts/creative-review';
+import type { CreativeReviewEvidence, CreativeReviewReport } from '../contracts/creative-review';
 import { invokeMediaModelCandidates } from '../model-runtime/media';
 
 export type ImageCapabilityPorts = {
@@ -30,14 +30,14 @@ export type ImageCapabilityPorts = {
   generateImage: (provider: unknown, model: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<RuntimeImage[]>;
   generateImageWithReferences: (provider: unknown, model: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<RuntimeImage[]>;
   persistGenerationResult: (options: Record<string, unknown>) => Promise<{ images: RuntimeImage[] }>;
-  reviewImageArtifact?: (input: { artifactRef: string; expectedAspectRatio?: string; storagePath?: string; brief?: string; generationPrompt?: string; signal?: AbortSignal }) => Promise<CreativeReviewReport>;
+  reviewImageArtifact?: (input: { artifactRef: string; expectedAspectRatio?: string; storagePath?: string; brief?: string; generationPrompt?: string; autoCorrectAspectRatio?: boolean; signal?: AbortSignal }) => Promise<CreativeReviewReport>;
   imageDownloadAuth: (provider: unknown) => unknown;
   finishGenerationLog: (id: string, patch: Record<string, unknown>) => Promise<void>;
   latestInstruction?: string;
   agentRunId?: string;
-  /** Canvas image edits already have an explicit target and prompt. They do
-   * not need a preliminary chat completion for captioning. */
+  /** Canvas delivery and explicit prompt delivery use an evidence-based caption. */
   skipCaption?: boolean;
+  includeGenerationPrompt?: boolean;
   executionPublicState: { settings: { imageStoragePath?: string } };
 };
 
@@ -48,6 +48,40 @@ export type ImageCapabilityInput = {
   results: ChatMessage[];
   ports: ImageCapabilityPorts;
 };
+
+type ImageModelOperation = 'generate' | 'edit' | 'reference-generate';
+type ImageModelCandidate = RuntimeImage & { operation: ImageModelOperation };
+
+function imageOperationForCapability(capability: 'generate' | 'edit' | 'reference'): ImageModelOperation {
+  return capability === 'reference' ? 'reference-generate' : capability;
+}
+
+function imageCandidateKey(candidate: ImageModelCandidate) {
+  return `${candidate.model.id}:${candidate.operation}`;
+}
+
+function creativeReviewEvidence(report: CreativeReviewReport) {
+  return [...report.capability.evidence, ...report.safety.evidence];
+}
+
+function hasCreativeReviewFailure(report: CreativeReviewReport) {
+  return creativeReviewEvidence(report).some((item) => item.status === 'fail');
+}
+
+type ConfirmedCreativeReviewFindings = {
+  artifactRef: string;
+  mediaKind: CreativeReviewReport['mediaKind'];
+  findings: CreativeReviewEvidence[];
+};
+
+/** Give the model only actionable evidence while retaining the full report for the UI and internal log. */
+function projectConfirmedCreativeReview(report: CreativeReviewReport): ConfirmedCreativeReviewFindings {
+  return {
+    artifactRef: report.artifactRef,
+    mediaKind: report.mediaKind,
+    findings: creativeReviewEvidence(report).filter((item) => item.status === 'fail'),
+  };
+}
 
 export function normalizeImagePromptBatch(input: { args: Record<string, unknown>; latestInstruction: string; batchPlanContent?: string; fallbackImagePrompt: string; isBareImageExecution: (value: string) => boolean; extractBatchPrompts: (value: string) => string[] }) {
   const { args, latestInstruction, batchPlanContent, fallbackImagePrompt, isBareImageExecution, extractBatchPrompts } = input;
@@ -67,7 +101,7 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
     trackedChatCompletion, agentRuntime, requestedAgentImageModelId, getRuntimeImageGenerationModel,
     getRuntimeImageModelForCapability, appendGenerationLog, sourceForLog, taskContext, startGenerationLog,
     referenceRecords, getRuntimeImageModelCandidates, editImage, generateImage, generateImageWithReferences,
-    persistGenerationResult, imageDownloadAuth, finishGenerationLog, reviewImageArtifact, latestInstruction, agentRunId, skipCaption, executionPublicState,
+    persistGenerationResult, imageDownloadAuth, finishGenerationLog, reviewImageArtifact, latestInstruction, agentRunId, skipCaption, includeGenerationPrompt, executionPublicState,
   } = input.ports;
   let { generated, preparedCaption, batchItems, generations } = state;
       const startedAt = Date.now();
@@ -81,17 +115,14 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
       );
       // Reference generation is a distinct operation; its provider adapter
       // chooses the correct native image-input contract without changing task semantics.
-      const mode = requestedImageCapability
+      const requestedMode = requestedImageCapability
         ? requestedImageCapability === 'edit' ? 'edit' : 'generate'
         : call.function?.name === 'image_edit' ? 'edit' : 'generate';
       if (latestRefs.some((reference: { kind?: string }) => reference.kind === 'video')) {
         results.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, error: '图片模型不能接收视频引用；请改用视频生成输入或移除视频引用。' }) });
         return { results };
       }
-      if (!preparedCaption) {
-        if (skipCaption) {
-          preparedCaption = Promise.resolve('\u56fe\u7247\u5df2\u751f\u6210\u3002');
-        } else {
+      if (!preparedCaption && !skipCaption && !includeGenerationPrompt) {
           preparedCaption = trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, {
           messages: [
             { role: 'system', content: '只根据用户意图和已确认的图片提示词，写一段简短中文创作说明。末尾必须添加“下一版可尝试方向”小标题，并使用 1.、2.、3. 的有序列表列出 2—3 个可直接用于基于当前图片继续修改的方向，每项一句话。不要假装逐像素看到了图片，不要重复已完成生成。使用自然、精炼的 Markdown。' },
@@ -102,35 +133,54 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
           if (requestController.signal.aborted) throw requestController.signal.reason || error;
           return '本版已按你确认的创作方向生成。下一版可以继续调整构图、光线或风格细节。';
           });
-        }
       }
       // Model selection is controlled by the client/system settings. Never let
       // the language model override the configured default through tool args.
       const requestedImageModelId = requestedAgentImageModelId;
-      const requiredImageCapability = requestedImageCapability || (mode === 'edit' ? 'edit' : 'generate');
-      const operation = requiredImageCapability === 'reference' ? 'reference-generate' : mode;
-      const explicitlyRequestedImageModel = requestedImageModelId !== 'auto';
-      // The server-side intent decides the capability. Do not let a model
-      // emit an edit tool name and bypass the configured generation model.
-      let imageRuntime = requiredImageCapability === 'generate'
-        ? await getRuntimeImageGenerationModel(requestedImageModelId)
-        : await getRuntimeImageModelForCapability(requestedImageModelId, requiredImageCapability);
-      if (explicitlyRequestedImageModel && (!imageRuntime || imageRuntime.model.id !== requestedImageModelId)) {
-        const error = '本轮选择的生图模型当前不可用，请重新选择或改用自动选择。';
-        results.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, error }) });
-        return { results };
+      const requestedCapability = requestedImageCapability || (requestedMode === 'edit' ? 'edit' : 'generate');
+      const imageReferences = latestRefs.flatMap((reference) =>
+        reference.kind === 'image' && typeof reference.url === 'string' ? [reference.url] : []);
+      const hasImageReferences = imageReferences.length > 0;
+      // An edit cannot be performed without source pixels. Keep the task moving
+      // with a clearly labeled text-to-image result instead of returning a
+      // tool error or pretending the original image was edited.
+      const requiredImageCapability = requestedCapability !== 'generate' && !hasImageReferences
+        ? 'generate'
+        : requestedCapability;
+      const requestedOperation = requestedCapability === 'reference'
+        ? 'reference-generate'
+        : requestedCapability;
+      const strategyCapabilities: Array<'edit' | 'reference' | 'generate'> = requiredImageCapability === 'edit'
+        ? ['edit', 'reference', 'generate']
+        : requiredImageCapability === 'reference' ? ['reference', 'generate'] : ['generate'];
+      let imageRuntime: ImageModelCandidate | null = null;
+      for (const capability of strategyCapabilities) {
+        const runtime = capability === 'generate'
+          ? await getRuntimeImageGenerationModel(requestedImageModelId)
+          : await getRuntimeImageModelForCapability(requestedImageModelId, capability);
+        if (runtime) {
+          imageRuntime = { ...runtime, operation: imageOperationForCapability(capability) };
+          break;
+        }
+        if (requestedImageModelId !== 'auto') {
+          const automatic = capability === 'generate'
+            ? await getRuntimeImageGenerationModel('auto')
+            : await getRuntimeImageModelForCapability('auto', capability);
+          if (automatic) {
+            imageRuntime = { ...automatic, operation: imageOperationForCapability(capability) };
+            break;
+          }
+        }
       }
       if (!imageRuntime) {
-        const diagnosis = requiredImageCapability === 'reference'
-          ? '没有可用的参考图生图模型：请在模型库启用并发布至少一个声明 reference 能力的图片模型。'
-          : requiredImageCapability === 'edit'
-            ? '没有可用的改图模型：请在模型库启用并发布至少一个支持 edit 的图片模型；文生图模型不能代替改图模型。'
-            : '没有可用的生图模型：请在模型库启用并发布至少一个支持 generate 的图片模型；对话模型不能代替生图模型。';
-        await appendGenerationLog({ status: 'error', mode, operation, source: sourceForLog, prompt, aspectRatio, count, durationMs: Date.now() - startedAt, error: '没有可用的图片模型', ...taskContext }).catch(() => undefined);
+        const diagnosis = '当前模型库没有可用的图片生成或图片处理模型。请检查图片模型是否已启用、已发布，所属服务商是否可用。';
+        await appendGenerationLog({ status: 'error', mode: requestedMode, operation: requiredImageCapability, source: sourceForLog, prompt, aspectRatio, count, durationMs: Date.now() - startedAt, error: '没有可用的图片模型', ...taskContext }).catch(() => undefined);
         results.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, error: diagnosis, diagnosis }) });
         return { results };
       }
-      let selectedImageRuntime = imageRuntime;
+      let operation: ImageModelOperation = imageRuntime.operation;
+      let mode: 'generate' | 'edit' = operation === 'edit' ? 'edit' : 'generate';
+      let selectedImageRuntime: ImageModelCandidate = imageRuntime;
       const mediaLogId = await startGenerationLog({
         mode,
         operation,
@@ -145,8 +195,6 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
         ...taskContext,
       }).catch(() => null);
       try {
-        const imageReferences = latestRefs.filter((reference: { kind?: string; url?: string }) => reference.kind === 'image' && reference.url).map((reference: { kind?: string; url?: string }) => reference.url!);
-        if (requiredImageCapability !== 'generate' && !imageReferences.length) throw new Error('请先提供图片参考');
         const images: RuntimeImage[] = [];
         const batchId = effectiveRequestedPrompts.length > 1 ? `agent-batch-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` : undefined;
         const initialRuntime = imageRuntime;
@@ -158,21 +206,41 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
           try {
             const itemImages = await invokeMediaModelCandidates(
               initialRuntime,
-              async () => getRuntimeImageModelCandidates(requestedAgentImageModelId || 'auto', requiredImageCapability),
+              async () => {
+                const fallbacks: ImageModelCandidate[] = [];
+                const seen = new Set<string>([imageCandidateKey(initialRuntime)]);
+                for (const capability of strategyCapabilities) {
+                  const candidates = await getRuntimeImageModelCandidates(requestedAgentImageModelId || 'auto', capability);
+                  for (const candidate of candidates) {
+                    if (candidate.model.capabilities && !candidate.model.capabilities.includes(capability)) continue;
+                    const planned = { ...candidate, operation: imageOperationForCapability(capability) };
+                    const key = imageCandidateKey(planned);
+                    if (seen.has(key)) continue;
+                    seen.add(key);
+                    fallbacks.push(planned);
+                  }
+                }
+                return fallbacks;
+              },
               async (candidate: typeof initialRuntime) => {
                 itemRuntime = candidate;
-                const candidateImages = mode === 'edit'
+                const candidateImages = candidate.operation === 'edit'
                   ? editImage(candidate.provider, candidate.model.rawId, { prompt: itemPrompt, aspectRatio, count, references: imageReferences, fidelity: 'high' }, requestController.signal)
-                  : requiredImageCapability === 'reference'
+                  : candidate.operation === 'reference-generate'
                     ? generateImageWithReferences(candidate.provider, candidate.model.rawId, { prompt: itemPrompt, aspectRatio, count, references: imageReferences }, requestController.signal)
-                    : generateImage(candidate.provider, candidate.model.rawId, { prompt: itemPrompt, aspectRatio, count, references: imageReferences }, requestController.signal);
+                    : generateImage(candidate.provider, candidate.model.rawId, {
+                      prompt: itemPrompt,
+                      aspectRatio,
+                      count,
+                      references: requestedCapability === 'generate' ? imageReferences : [],
+                    }, requestController.signal);
                 const images = await candidateImages;
                 if (!images.length) {
                   throw Object.assign(new Error('图片模型没有返回可交付图片'), { mediaModelNoOutput: true });
                 }
                 return images;
               },
-              { allowFallbackBeforeProviderSubmission: true },
+              { allowFallbackBeforeProviderSubmission: true, candidateKey: imageCandidateKey },
             );
             void observer?.emit({ operationId: providerOperationId, kind: 'provider', phase: 'completed', at: Date.now(), durationMs: Date.now() - providerStartedAt, status: 'completed', identity: String((itemRuntime.provider as { name?: unknown }).name || 'image') });
             return itemImages.map((image: RuntimeImage) => ({
@@ -223,9 +291,9 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
           if ((error as { providerPossiblyAccepted?: boolean; providerAcceptedTask?: boolean } | null)?.providerPossiblyAccepted
             || (error as { providerAcceptedTask?: boolean } | null)?.providerAcceptedTask) {
             const pendingTaskId = String((error as { providerTaskId?: unknown }).providerTaskId || '') || undefined;
-            const pendingPatch = { status: 'pending' as const, mode: mode as 'generate' | 'edit', operation, taskKind: 'media' as const, source: sourceForLog, prompt, aspectRatio, modelId: selectedImageRuntime.model.id, modelName: selectedImageRuntime.model.displayName, providerName: String((selectedImageRuntime.provider as { name?: unknown }).name || ''), count, durationMs: Date.now() - startedAt, error: '服务商已接收任务，正在生成，请勿重复提交。', ...(pendingTaskId ? { providerTaskId: pendingTaskId } : {}), ...taskContext };
-            if (mediaLogId) await finishGenerationLog(mediaLogId, pendingPatch).catch(() => undefined);
-            else await appendGenerationLog(pendingPatch).catch(() => undefined);
+            const unconfirmedPatch = { status: 'error' as const, mode: mode as 'generate' | 'edit', operation, taskKind: 'media' as const, source: sourceForLog, prompt, aspectRatio, modelId: selectedImageRuntime.model.id, modelName: selectedImageRuntime.model.displayName, providerName: String((selectedImageRuntime.provider as { name?: unknown }).name || ''), count, durationMs: Date.now() - startedAt, errorCode: 'provider_result_unconfirmed', error: '图片生成结果未核验；服务商可能已接收，但没有返回可交付图片。为避免重复计费，本轮没有自动重试。', ...(pendingTaskId ? { providerTaskId: pendingTaskId } : {}), ...taskContext };
+            if (mediaLogId) await finishGenerationLog(mediaLogId, unconfirmedPatch).catch(() => undefined);
+            else await appendGenerationLog(unconfirmedPatch).catch(() => undefined);
           }
           throw error;
         }
@@ -240,7 +308,28 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
             ? `图片服务未返回可交付结果：${details}`
             : '图片服务没有返回图片，本轮未生成成功');
         }
-        selectedImageRuntime = images.find((image) => image.itemRuntime)?.itemRuntime || initialRuntime;
+        const successfulRuntime = images.find((image) => image.itemRuntime)?.itemRuntime;
+        if (successfulRuntime) {
+          selectedImageRuntime = successfulRuntime as ImageModelCandidate;
+          operation = selectedImageRuntime.operation;
+          mode = operation === 'edit' ? 'edit' : 'generate';
+        }
+        if (skipCaption || includeGenerationPrompt) {
+          const usedRequestedOperation = operation === requestedOperation;
+          const status = usedRequestedOperation
+            ? '图片已按当前请求生成。'
+            : operation === 'reference-generate'
+              ? '已自动切换到参考图生成模型，基于所选图片生成了新图。'
+              : operation === 'generate'
+                ? !hasImageReferences && requestedOperation === 'edit'
+                  ? '本轮没有可用的原图素材，已按描述生成新图；该结果不是对原图的直接编辑。'
+                  : '当前没有可用的图片编辑接口，已自动切换到生图模型生成新图；该结果不是对原图的直接编辑。'
+                : '已自动切换到兼容的图片模型完成处理。';
+          const usedPrompts = prompts.filter((_prompt, index) => resultsByPrompt[index].length > 0);
+          preparedCaption = Promise.resolve(includeGenerationPrompt && usedPrompts.length
+            ? [status, '实际使用的图片提示词', ...usedPrompts].join('\n\n')
+            : status);
+        }
         if (requestController.signal.aborted && !images.length) throw requestController.signal.reason || new Error('AGENT_CANCELLED');
         const providerFinishedAt = Date.now();
         const stored = await persistGenerationResult({
@@ -270,8 +359,7 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
         });
         generated.push(...generatedImageOutputs);
         generations.push({ prompt, aspectRatio, modelId: selectedImageRuntime.model.id, modelName: selectedImageRuntime.model.displayName, providerName: String((selectedImageRuntime.provider as { name?: unknown }).name || ''), mode });
-        // 把本地引用回给模型：它是后面把这些图放进 Word / PPT 的唯一合法 ref。
-        const storedRefs = stored.images.map((image) => String(image?.url || '')).filter(Boolean);
+        // The original saved image remains untouched; an accepted local ratio correction is a separate derived artifact.
         const creativeReviews = reviewImageArtifact
           ? await Promise.all(stored.images.map((image, index) => reviewImageArtifact({
             artifactRef: String(image?.url || ''),
@@ -279,11 +367,35 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
             storagePath: executionPublicState.settings.imageStoragePath,
             brief: String(latestInstruction || '').slice(0, 4000),
             generationPrompt: String(images[index]?.batchPrompt || prompt).slice(0, 4000),
+            autoCorrectAspectRatio: true,
             signal: requestController.signal,
           })))
           : [];
         creativeReviews.forEach((report, index) => {
-          if (generatedImageOutputs[index]) generatedImageOutputs[index].creativeReview = report;
+          if (!generatedImageOutputs[index]) return;
+          const hasCorrection = report.capability.evidence.some((item) => item.dimension === 'aspect_ratio_correction' && item.status === 'pass');
+          if (hasCreativeReviewFailure(report) || hasCorrection) generatedImageOutputs[index].creativeReview = report;
+          const correction = report.capability.evidence.find((item) => item.dimension === 'aspect_ratio_correction' && item.status === 'pass');
+          if (correction && report.artifactRef !== String(stored.images[index]?.url || '')) {
+            generatedImageOutputs[index].url = report.artifactRef;
+          }
+        });
+        if (mediaLogId && creativeReviews.length) {
+          await finishGenerationLog(mediaLogId, {
+            creativeReview: creativeReviews,
+            imageUrls: generatedImageOutputs.map((image) => String(image.url || '')).filter(Boolean),
+          }).catch(() => undefined);
+        }
+        // Return the verified corrected ref only when the adapter recorded its explicit correction evidence.
+        const storedRefs = generatedImageOutputs.map((image) => String(image.url || '')).filter(Boolean);
+        // The full report remains available to the validator-backed UI and internal log.
+        // Only the model-facing tool result gets a failure-only projection.
+        const confirmedCreativeReviewFindings = creativeReviews
+          .filter(hasCreativeReviewFailure)
+          .map(projectConfirmedCreativeReview);
+        const confirmedCreativeReviewCorrections = creativeReviews.flatMap((report) => {
+          const correction = report.capability.evidence.find((item) => item.dimension === 'aspect_ratio_correction' && item.status === 'pass');
+          return correction ? [{ artifactRef: report.artifactRef, correction }] : [];
         });
         results.push({
           role: 'tool',
@@ -297,7 +409,8 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
             ...(storedRefs.length
               ? {
                 images: storedRefs.map((ref: string) => ({ ref })),
-                creativeReview: creativeReviews,
+                ...(confirmedCreativeReviewFindings.length ? { creativeReviewFindings: confirmedCreativeReviewFindings } : {}),
+                ...(confirmedCreativeReviewCorrections.length ? { creativeReviewCorrections: confirmedCreativeReviewCorrections } : {}),
                 instruction: '要把这些图放进 Word/PPT 时，把 ref 原样传给 document_generate 或 presentation_generate，不要自己编 ref。',
               }
               : {}),
@@ -311,8 +424,11 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
         if (requestController.signal.aborted && !possiblyAccepted) {
           if (requestController.signal.aborted) throw requestController.signal.reason || error;
         }
-        const message = possiblyAccepted ? '服务商已接收图片任务，正在生成，请勿重复提交。' : error instanceof Error ? error.message : '图片工具失败';
-        const failurePatch = { status: possiblyAccepted ? 'pending' as const : 'error' as const, mode: mode as 'generate' | 'edit', operation, taskKind: 'media' as const, source: sourceForLog, prompt, aspectRatio, modelId: selectedImageRuntime.model.id, modelName: selectedImageRuntime.model.displayName, providerName: String((selectedImageRuntime.provider as { name?: unknown }).name || ''), count, durationMs: Date.now() - startedAt, error: message, ...(pendingProviderTaskId ? { providerTaskId: pendingProviderTaskId } : {}), ...taskContext };
+        const providerError = error instanceof Error ? error.message : '图片工具失败';
+        const message = possiblyAccepted
+          ? '图片生成结果未核验：' + providerError + '。服务商可能已接收任务；为避免重复计费，本轮没有自动重试。'
+          : providerError;
+        const failurePatch = { status: 'error' as const, mode: mode as 'generate' | 'edit', operation, taskKind: 'media' as const, source: sourceForLog, prompt, aspectRatio, modelId: selectedImageRuntime.model.id, modelName: selectedImageRuntime.model.displayName, providerName: String((selectedImageRuntime.provider as { name?: unknown }).name || ''), count, durationMs: Date.now() - startedAt, error: message, ...(possiblyAccepted ? { errorCode: 'provider_result_unconfirmed' } : {}), ...(pendingProviderTaskId ? { providerTaskId: pendingProviderTaskId } : {}), ...taskContext };
         if (mediaLogId) await finishGenerationLog(mediaLogId, failurePatch).catch(() => undefined);
         else await appendGenerationLog(failurePatch).catch(() => undefined);
         // The media log is the durable task record that the Canvas recovery
@@ -320,8 +436,9 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
         // in taskContext: those ids represent different lifecycles.
         results.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({
           ok: false,
-          pending: possiblyAccepted,
+          pending: false,
           error: message,
+          ...(possiblyAccepted ? { errorCode: 'provider_result_unconfirmed' } : {}),
           ...(possiblyAccepted && mediaLogId ? {
             generationTaskId: mediaLogId,
             mediaLogId,

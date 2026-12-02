@@ -6,10 +6,144 @@
  */
 
 import type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
+import type { AgentExecutionContext } from './agent-execution-context';
+import type { AgentProjectCommandRequest } from './project-command';
 
 export type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
 
 export type AgentRunId = string;
+
+export type AgentAssistantRunAction = 'pause' | 'resume' | 'resume_interrupted' | 'cancel';
+
+/** Information the assistant exposes when it must wait for a user answer. */
+export type AgentAssistantRunInputRequest = {
+  questionId: string;
+  prompt: string;
+  placeholder?: string;
+  askedAt: string;
+};
+
+/** Durable execution position for a managed assistant run. */
+export type AgentAssistantRunCheckpoint = {
+  sequence: number;
+  phase: 'before_tool' | 'after_tool' | 'waiting' | 'terminal';
+  toolCallId?: string;
+  toolName?: string;
+  idempotencyKey?: string;
+  inputDigest?: string;
+  outputDigest?: string;
+  outcome: 'not_started' | 'completed' | 'failed' | 'deferred' | 'unknown';
+  replay: 'safe' | 'unsafe' | 'manual';
+  recordedAt: string;
+};
+
+export type AgentAssistantRunRecovery = 'safe_to_continue' | 'needs_review' | 'cannot_resume';
+
+/**
+ * A bounded, redacted request snapshot used only for an explicit interrupted
+ * run recovery. It deliberately excludes attachments, credentials and
+ * provider/MCP configuration; the original request is never persisted whole.
+ */
+export type AgentAssistantRunInputSnapshot = {
+  version: 1;
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  /** Non-secret workspace identity needed to resume the same project scope. */
+  context?: {
+    schemaVersion: 1;
+    creativeProjectId: string;
+    chatId?: string;
+    canvasId?: string;
+    selectedNodeIds: string[];
+    assetIds: string[];
+  };
+  /** Bounded project brief; file paths and credentials are never retained. */
+  projectBrief?: {
+    intent?: string;
+    style?: string;
+    audience?: string;
+    constraints?: string;
+    deliverable?: 'auto' | 'video' | 'image' | 'audio' | 'copy' | 'freeform';
+  };
+  acceptanceCriteria?: string[];
+  memory?: string;
+  persona?: string;
+  source?: 'agent' | 'canvas';
+  executionMode?: 'canvas-node' | 'agent-dock';
+  model?: string;
+  imageModelId?: string;
+  task?: string;
+  durationSeconds?: number;
+  webMode?: 'off' | 'auto' | 'always';
+  webSearch?: boolean;
+  deliverable?: string;
+  intentText?: string;
+  skillId?: string;
+};
+
+export type AgentAssistantRunResumeCapability = 'text_only' | 'none';
+
+/** System-owned context passed only to an explicit interrupted-run resume. */
+export type AgentAssistantRunRecoveryContext = {
+  resumed: true;
+  checkpoint: AgentAssistantRunCheckpoint;
+  instruction: string;
+  completedToolCalls?: number;
+  toolName?: string;
+  idempotencyKey?: string;
+  outputDigest?: string;
+  /** Previous bounded decision context; current Tool Runtime authorization still wins. */
+  executionContext?: AgentExecutionContext;
+};
+
+/** Lifecycle of a user-facing assistant task, separate from tool approval. */
+export type AgentAssistantRunStatus = {
+  runId: AgentRunId;
+  state: 'running' | 'pausing' | 'paused' | 'waiting_for_input' | 'cancelling' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
+  completedToolCalls: number;
+  updatedAt: string;
+  checkpoint?: AgentAssistantRunCheckpoint;
+  recovery?: AgentAssistantRunRecovery;
+  resumeCapability?: AgentAssistantRunResumeCapability;
+  error?: string;
+  /** Current live clarification; absent after the run is interrupted. */
+  inputRequest?: AgentAssistantRunInputRequest;
+  /** Safe-to-resume clarification retained after a service restart. */
+  recoveryInputRequest?: AgentAssistantRunInputRequest;
+};
+
+/** User-visible execution stages. These records contain status labels only. */
+export type AgentProgressStage =
+  | 'thinking' | 'web_search' | 'tool' | 'artifact' | 'skill' | 'mcp' | 'image' | 'answering'
+  | 'html_preparation' | 'html_generation' | 'html_receiving' | 'html_validation' | 'html_repair' | 'html_packaging' | 'html_delivery';
+
+export type AgentProgressOutcome = 'completed' | 'failed' | 'cancelled';
+
+export type AgentProgressStep = {
+  stage: AgentProgressStage;
+  message: string;
+  status: 'active' | AgentProgressOutcome;
+};
+
+export type AgentProgressSnapshot = {
+  runId: string;
+  stage: AgentProgressStage;
+  message: string;
+  toolCalls: number;
+  startedAt: number;
+  updatedAt: number;
+  /** Older processes may return only the current stage. */
+  steps?: AgentProgressStep[];
+  done: boolean;
+};
+
+export function htmlGenerationSteps(steps?: readonly AgentProgressStep[]): AgentProgressStep[] {
+  return steps?.filter((step) => step.stage.startsWith('html_')) ?? [];
+}
+
+export type AgentAssistantRunReply = {
+  run: AgentAssistantRunStatus;
+  result?: Record<string, unknown>;
+};
 
 export type AgentRunState =
   | 'created'
@@ -91,8 +225,9 @@ export type AgentApprovalCall = {
   argsPreview?: string;
   filesystemDiff?: string;
   operation?: {
-    type: 'project-typecheck';
+    type: 'project-typecheck' | 'project-command';
     directory: string;
+    commandId?: AgentProjectCommandRequest['commandId'];
   };
 };
 

@@ -259,16 +259,19 @@ function CanvasNodeEditorPopover({
   const data = node.data;
   const audioNode = node.type === "media" && data.kind === "audio";
   const threeDNode = node.type === "media" && data.kind === "3d";
+  const isUpscaleNode = node.type === "upscale";
+  const isUpscaleResultDraft = isUpscaleNode
+    && branchDraft?.sourceNodeId === node.id
+    && isCanvasReadyImageSource(node);
   useEffect(() => {
     setPromptExpanded(false);
   }, [audioNode, node.id]);
-  const isImageNode = !audioNode && !threeDNode && node.type !== "prompt" && node.type !== "upscale" && data.kind !== "video";
+  const isImageNode = !audioNode && !threeDNode && node.type !== "prompt" && (!isUpscaleNode || isUpscaleResultDraft) && data.kind !== "video";
   const isVariantGenerator = node.type === "generator" && data.kind === "video";
   const isDockNode = isImageNode || isVariantGenerator;
   const stackedEditor = !promptExpanded && !audioNode && !isDockNode;
   const isVideoNode = data.kind === "video";
   const isAgentNode = node.type === "prompt";
-  const isUpscaleNode = node.type === "upscale";
   const editorChatAvailable = Boolean(
     runtime?.models?.some(
       (model) => model.kind === "chat" && model.enabled !== false && model.published !== false,
@@ -276,7 +279,7 @@ function CanvasNodeEditorPopover({
   );
   const size = nodeSize(node);
   const pending = data.status === "queued" || data.status === "running";
-  const upscaleMissingInput = node.type === "upscale" && !upscaleSourceUrl;
+  const upscaleMissingInput = isUpscaleNode && !isUpscaleResultDraft && !upscaleSourceUrl;
   const editorReferences = node.type === "media" && data.kind === "image"
     ? canvasImageReferencesForContinuation(document, node.id)
     : incomingReferences(document, node.id);
@@ -380,10 +383,10 @@ function CanvasNodeEditorPopover({
         ? `当前选择的图片模型不支持${imageRequiredCapabilities.map((capability) => capability === "generate" ? "生图" : capability === "edit" ? "改图" : capability === "reference" ? "参考图" : capability).join("、")}能力，请切换自动或选择兼容模型。`
         : null
     : null;
-  const referenceFileAccept = isUpscaleNode
+  const referenceFileAccept = isUpscaleNode && !isUpscaleResultDraft
     ? "image/png,image/jpeg,image/webp,.txt,.md,.markdown,.json,.csv,.tsv,.html,.htm,.css,.js,.jsx,.ts,.tsx,.py,.java,.sql,.xml,.svg,.yaml,.yml,.sh,.ps1"
     : "image/*,video/*,audio/*,.txt,.md,.markdown,.json,.csv,.tsv,.html,.htm,.css,.js,.jsx,.ts,.tsx,.py,.java,.sql,.xml,.svg,.yaml,.yml,.sh,.ps1";
-  const dockHint = isUpscaleNode
+  const dockHint = isUpscaleNode && !isUpscaleResultDraft
     ? (upscaleMissingInput ? "请连接一张已完成的图片" : "连接图片后提交超分")
     : isAgentNode
       ? "Enter 发送 · Shift + Enter 换行"
@@ -391,7 +394,7 @@ function CanvasNodeEditorPopover({
         ? "引用图片 · 生成新视频"
         : isVideoNode
           ? "右侧生成新视频"
-          : node.type === "media" && data.kind === "image" && data.url
+          : (node.type === "media" && data.kind === "image" && data.url) || isUpscaleResultDraft
             ? "当前图片作参考 · 右侧生成新图"
             : node.type === "generator"
               ? "共同提示词 + 逐条编辑、回车新增"
@@ -408,8 +411,10 @@ function CanvasNodeEditorPopover({
       : "@ 引用节点 · Ctrl/Cmd + Enter 生成";
   const generateLabel = pending
     ? "处理中…"
-    : isUpscaleNode
+    : isUpscaleNode && !isUpscaleResultDraft
       ? "提交超分"
+      : isUpscaleResultDraft
+        ? "生成新图"
       : isAgentNode
         ? "发送"
         : inPlaceVideo
@@ -445,7 +450,7 @@ function CanvasNodeEditorPopover({
   };
 
   const hasPresetReferenceImage = canUseCurrentImageAsReference || Boolean(branchDraft?.sourceNodeId && data.url) || editorReferences.some(isCanvasReadyImageSource) || branchReferences.some((reference) => reference.kind === "image" && Boolean(reference.url));
-  const supportsImagePresets = canvasNodeSupportsImagePresets(node);
+  const supportsImagePresets = isUpscaleResultDraft || canvasNodeSupportsImagePresets(node);
   const imagePresetEnabled = supportsImagePresets && !pending;
   const chooseImagePreset = (preset: ImagePreset | CustomImagePreset) => {
     setSelectedPresetId(preset.id);
@@ -572,9 +577,9 @@ function CanvasNodeEditorPopover({
           ? "音频素材"
           : threeDNode
             ? "三维模型"
-          : node.type === "upscale"
+          : isUpscaleNode && !isUpscaleResultDraft
             ? (upscaleMissingInput ? "超分节点 · 请连接一张已完成的图片" : "超分节点 · 已连接图片")
-            : node.type === "media" && data.kind === "image" && data.url
+            : (node.type === "media" && data.kind === "image" && data.url) || isUpscaleResultDraft
               ? "当前图片作参考 · 右侧生成新图"
               : "图片节点";
 
@@ -960,7 +965,7 @@ function CanvasNodeEditorPopover({
                         onLocalEditRemove();
                       }}
                     >
-                      <span aria-hidden="true">×</span>
+                      <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="m4 4 8 8m0-8-8 8" /></svg>
                     </button>
                   )}
                 </div>
@@ -1040,7 +1045,7 @@ function CanvasNodeEditorPopover({
               projectDefaultsMode={projectDefaultsMode}
               modeNote={projectDefaultsModeNote}
             />}
-            {!isUpscaleNode && (
+            {(!isUpscaleNode || isUpscaleResultDraft) && (
             <div className="canvas-node-editor-prompt-wrap">
               <div className="canvas-node-editor-prompt-label">
                 <span>{isAgentNode ? "Agent 任务" : "提示词"}</span>
@@ -1086,7 +1091,7 @@ function CanvasNodeEditorPopover({
                 onPreview={onDraftReferencePreview}
                 emptyLabel="添加画布参考"
               />
-            ) : isUpscaleNode ? (
+            ) : isUpscaleNode && !isUpscaleResultDraft ? (
               <div className="canvas-upscale-input-note">
                 <span>输入：{upscaleSourceUrl ? "已连接一张图片" : "未连接图片"}</span>
                 {onPickFromCanvas && <button type="button" onClick={() => onPickFromCanvas()}>⌁ 画布点选</button>}
@@ -1140,7 +1145,7 @@ function CanvasNodeEditorPopover({
                       <button type="button" aria-label="关闭参数" onClick={() => setImageDockPanel(null)}>×</button>
                     </div>
                     <div className="canvas-node-editor-dock-drawer-body">
-                    {isUpscaleNode && upscaleParams && onUpscaleParamsChange ? (
+                    {isUpscaleNode && !isUpscaleResultDraft && upscaleParams && onUpscaleParamsChange ? (
                       <CanvasUpscaleSettingsPanel params={upscaleParams} runtime={runtime} sourceUrl={upscaleSourceUrl} portalZIndex={CANVAS_Z_INDEX.modalPopover} onChange={onUpscaleParamsChange} />
                     ) : editorParams ? (
                       <CreationParameterEditor
@@ -1209,7 +1214,7 @@ function CanvasNodeEditorPopover({
                 ).value}
               />
             </div>
-            {node.type === "media" && node.data.kind === "image" && node.data.url && onLocalEdit && maskState && (
+            {isCanvasReadyImageSource(node) && onLocalEdit && maskState && (
               <CanvasMaskSummary
                 mask={maskState}
                 onEdit={onLocalEdit}
@@ -1228,7 +1233,7 @@ function CanvasNodeEditorPopover({
                 onPreview={onDraftReferencePreview}
                 emptyLabel="添加画布参考"
               />
-            ) : node.type === "upscale" ? (
+            ) : isUpscaleNode && !isUpscaleResultDraft ? (
               <div className="canvas-upscale-input-note">
                 <span>输入：{upscaleSourceUrl ? "已连接一张图片" : "未连接图片"}</span>
                 {onPickFromCanvas && <button type="button" onClick={() => onPickFromCanvas()}>⌁ 画布点选</button>}
@@ -1272,7 +1277,7 @@ function CanvasNodeEditorPopover({
               />
             </div>
             )}
-            {node.type === "upscale" && upscaleParams && onUpscaleParamsChange ? (
+            {isUpscaleNode && !isUpscaleResultDraft && upscaleParams && onUpscaleParamsChange ? (
               <CanvasUpscaleSettingsPanel params={upscaleParams} runtime={runtime} sourceUrl={upscaleSourceUrl} portalZIndex={CANVAS_Z_INDEX.modalPopover} onChange={onUpscaleParamsChange} />
             ) : editorParams && (
               <CreationParameterEditor
@@ -1293,7 +1298,7 @@ function CanvasNodeEditorPopover({
          </div>}
        </div>
         {!audioNode && !threeDNode && (promptExpanded || !isDockNode) && <div className="canvas-node-editor-actions">
-          <span>{promptExpanded ? "编辑完成后点击保存" : node.type === "upscale" ? "连接图片后提交超分" : node.type === "prompt" ? "Enter 发送 · Shift + Enter 换行" : inPlaceVideo ? "引用图片 · 生成新视频" : node.type === "media" && data.kind === "image" && data.url ? "当前图片作参考 · 右侧生成新图" : "Ctrl/Cmd + Enter 生成"}</span>
+          <span>{promptExpanded ? "编辑完成后点击保存" : isUpscaleNode && !isUpscaleResultDraft ? "连接图片后提交超分" : node.type === "prompt" ? "Enter 发送 · Shift + Enter 换行" : inPlaceVideo ? "引用图片 · 生成新视频" : (node.type === "media" && data.kind === "image" && data.url) || isUpscaleResultDraft ? "当前图片作参考 · 右侧生成新图" : "Ctrl/Cmd + Enter 生成"}</span>
           <div className="canvas-node-editor-action-buttons">
             {isAgentNode && !promptExpanded && readyOneTakeReferences.length >= 2 && (
               <div className="one-take-duration-control canvas-agent-one-take-control">

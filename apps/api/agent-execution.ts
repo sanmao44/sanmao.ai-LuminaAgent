@@ -3,7 +3,8 @@ import { isArchiveToolCall } from '@/lib/tools';
 import { SKILL_TOOL_MAX_CALLS } from '@/lib/skills';
 import { stripToolCallMarkup } from '@/lib/skills';
 import type { ToolLoopTraceStep, ToolLoopCall, ToolLoopMessage, ToolLoopReply } from '@/packages/tool-runtime/tool-loop';
-import type { ToolRuntime, ToolRuntimeCall } from '@/packages/tool-runtime/runtime';
+import type { ToolRuntime, ToolRuntimeCall, ToolRuntimeFailure } from '@/packages/tool-runtime/runtime';
+import { planAgentToolFailureRecovery, type AgentToolFailureRecord, type AgentToolRecoveryPlan } from '@/lib/agent/tool-recovery';
 
 type ToolReply = { content?: unknown; tool_calls?: unknown; reasoning_content?: unknown } | null;
 
@@ -11,6 +12,7 @@ export type CapabilityFollowupOptions = {
   messages: ChatMessage[];
   contextMaxChars?: number;
   signal: AbortSignal;
+  now?: () => number;
   toolRuntime: Pick<ToolRuntime, 'runLoop' | 'executeCalls'>;
   boundAgentContext?: (messages: ToolLoopMessage[], maxChars: number) => ToolLoopMessage[];
   boundToolResult: (content: string) => string;
@@ -58,6 +60,7 @@ export type McpCapabilityFollowupOptions = {
   messages: ChatMessage[];
   contextMaxChars?: number;
   signal: AbortSignal;
+  now?: () => number;
   toolRuntime: Pick<ToolRuntime, 'runLoop' | 'executeCalls'>;
   boundAgentContext?: (messages: ToolLoopMessage[], maxChars: number) => ToolLoopMessage[];
   boundToolResult: (content: string) => string;
@@ -65,11 +68,16 @@ export type McpCapabilityFollowupOptions = {
   maxSteps: number;
   maxCalls: number;
   deadlineMs?: number;
-  callModel: (messages: ChatMessage[]) => Promise<ToolLoopReply | null>;
+  callModel: (messages: ChatMessage[], options?: { toolNames?: readonly string[]; disableTools?: boolean }) => Promise<ToolLoopReply | null>;
+  failureRecovery?: boolean;
+  priorFailures?: readonly ToolRuntimeFailure[];
+  priorCallCount?: number;
   shouldContinue: () => boolean;
   continueOnEmpty?: () => string | false;
   continueOnText?: (input: { text: string }) => string | false;
   setDeferredCalls?: (calls: ToolRuntimeCall[]) => void;
+  onExecutedResults?: (results: ToolLoopMessage[]) => void;
+  allowedToolNames?: readonly string[];
 };
 
 export type McpCapabilityFollowupResult = {
@@ -79,6 +87,8 @@ export type McpCapabilityFollowupResult = {
   stepMessages: ChatMessage[];
   stepReply: ToolLoopReply | null;
   deferredCalls: ToolRuntimeCall[];
+  recoveredFailureCallId?: string;
+  recoveryCallId?: string;
 };
 
 /**
@@ -95,6 +105,7 @@ export function mcpFollowupStopMessage(stopReason: string, steps: number) {
     stopped: '工具续轮被提前停止',
     signal: '工具续轮已取消',
     no_tool_calls: '模型停止调用工具但未提供最终文字答复',
+    tool_failure: '工具调用失败后已停止自动重试',
   }[stopReason];
   return reason || '';
 }
@@ -163,6 +174,7 @@ export async function runCapabilityFollowups(options: CapabilityFollowupOptions)
       boundToolResult: options.boundToolResult,
       maxSteps: 2,
       signal: options.signal,
+      now: options.now,
       callModel: async ({ step, messages }) => options.callModel({ step, messages: messages as ChatMessage[], tools: [...options.skillTools] }),
       runCalls: async (calls) => runCalls(calls, options.skillTools),
       shouldContinue: () => skillToolCalls < SKILL_TOOL_MAX_CALLS,
@@ -191,6 +203,7 @@ export async function runCapabilityFollowups(options: CapabilityFollowupOptions)
       boundToolResult: options.boundToolResult,
       maxSteps: repairFileOnly ? 1 : 2,
       signal: options.signal,
+      now: options.now,
       callModel: async ({ step, messages }) => options.callModel({ step, messages: messages as ChatMessage[], tools: [...followupArtifactTools] }),
       runCalls: async (calls) => runCalls(calls, followupArtifactTools),
       orderCalls: (calls) => [...calls].sort((left, right) => Number(isArchiveToolCall(left)) - Number(isArchiveToolCall(right))),
@@ -209,6 +222,22 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
   let stepMessages: ChatMessage[] = [];
   let stepReply: ToolLoopReply | null = null;
   let deferredCalls: ToolRuntimeCall[] = [];
+  let recoveryFailures: AgentToolFailureRecord[] = [...(options.priorFailures || [])];
+  let recoveryPlan: AgentToolRecoveryPlan | null = null;
+  let recoveryState: 'none' | 'repairing' | 'finalizing' | 'stopped' = 'none';
+  let pendingRecoveryPrompt = '';
+  let recoveredFailureCallId: string | undefined;
+  let recoveryCallId: string | undefined;
+  if (options.failureRecovery && recoveryFailures.length) {
+    recoveryPlan = options.priorCallCount === 1 && recoveryFailures.length === 1
+      ? planAgentToolFailureRecovery(recoveryFailures)
+      : null;
+    recoveryState = recoveryPlan && recoveryPlan.action !== 'stop' ? 'repairing' : 'stopped';
+    pendingRecoveryPrompt = recoveryPlan?.instruction || '上一步工具执行出现一个或多个失败。不要继续调用工具或声称操作成功；只概括已确认的结果、失败证据和未完成事项。';
+  }
+  if (options.failureRecovery && recoveryState === 'stopped') {
+    return { text: '', trace: [], stopReason: 'tool_failure', stepMessages, stepReply, deferredCalls };
+  }
   const outcome = await options.toolRuntime.runLoop({
     messages: options.messages,
     contextMaxChars: options.contextMaxChars,
@@ -218,24 +247,112 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
     maxCalls: options.maxCalls,
     deadlineMs: options.deadlineMs,
     signal: options.signal,
+    now: options.now,
     callModel: async ({ messages }) => {
+      if (pendingRecoveryPrompt) {
+        (messages as ChatMessage[]).push({ role: 'user', content: pendingRecoveryPrompt });
+        pendingRecoveryPrompt = '';
+      }
+      const toolOptions = recoveryState === 'repairing' && recoveryPlan
+        ? { toolNames: recoveryPlan.toolNames }
+        : recoveryState === 'finalizing' || recoveryState === 'stopped'
+          ? { disableTools: true }
+          : undefined;
       stepMessages = [...(messages as ChatMessage[])];
-      stepReply = await options.callModel(messages as ChatMessage[]);
+      stepReply = await options.callModel(messages as ChatMessage[], toolOptions);
       return stepReply;
     },
     runCalls: async (calls) => {
-      const runtimeCalls = calls.filter((call): call is ToolRuntimeCall => Boolean(call?.function?.name));
+      const allowedNames = options.allowedToolNames ? new Set(options.allowedToolNames) : null;
+      const recoveryNames = recoveryState === 'repairing' && recoveryPlan ? new Set(recoveryPlan.toolNames) : null;
+      const acceptedCalls = calls.filter((call) => {
+        const name = String(call?.function?.name || '');
+        return (!allowedNames || allowedNames.has(name)) && (!recoveryNames || recoveryNames.has(name));
+      });
+      const rejectedCalls = calls.filter((call) => !acceptedCalls.includes(call));
+      if (options.failureRecovery && (recoveryState === 'finalizing' || recoveryState === 'stopped')) {
+        recoveryState = 'stopped';
+        return calls.map(rejectedToolResult);
+      }
+      if (options.failureRecovery && recoveryState === 'repairing' && (calls.length !== 1 || acceptedCalls.length !== 1)) {
+        recoveryState = 'stopped';
+        return calls.map(rejectedToolResult);
+      }
+      const runtimeCalls = acceptedCalls.filter((call): call is ToolRuntimeCall => Boolean(call?.function?.name));
       const execution = await options.toolRuntime.executeCalls(runtimeCalls);
+      if (options.failureRecovery && execution.failures.length) {
+        const scopedFailures = execution.failures.map((failure, index) => ({
+          ...failure,
+          toolName: failure.toolName || runtimeCalls.find((call) => call.id === failure.callId)?.function.name || runtimeCalls[index]?.function.name,
+          readOnly: failure.readOnly === true,
+        }));
+        recoveryFailures.push(...scopedFailures);
+        if (recoveryState === 'repairing' || runtimeCalls.length !== 1 || scopedFailures.length !== 1) {
+          recoveryState = 'stopped';
+        } else {
+          recoveryPlan = planAgentToolFailureRecovery(scopedFailures);
+          recoveryState = recoveryPlan && recoveryPlan.action !== 'stop' ? 'repairing' : 'stopped';
+          pendingRecoveryPrompt = recoveryPlan?.instruction || '工具执行失败且缺少安全恢复证据。停止调用工具，只概括已确认事实和失败原因。';
+        }
+      } else if (options.failureRecovery && recoveryState === 'repairing') {
+        const recoveryCall = runtimeCalls.length === 1 ? runtimeCalls[0] : undefined;
+        const matchingReceipts = recoveryCall
+          ? execution.results.filter((result) => result.tool_call_id === recoveryCall.id)
+          : [];
+        let receiptOk = false;
+        if (recoveryCall && execution.results.length === 1 && matchingReceipts.length === 1) {
+          try {
+            const receipt = JSON.parse(String(matchingReceipts[0].content || ''));
+            receiptOk = Boolean(receipt && typeof receipt === 'object' && !Array.isArray(receipt) && receipt.ok === true);
+          } catch {
+            receiptOk = false;
+          }
+        }
+        const recoverySucceeded = !execution.failures.length
+          && !execution.deferredCalls.length
+          && !execution.stalled
+          && receiptOk;
+        if (recoverySucceeded) {
+          recoveredFailureCallId = recoveryFailures[0]?.callId;
+          recoveryCallId = recoveryCall?.id;
+          recoveryState = 'finalizing';
+          pendingRecoveryPrompt = '一次受限恢复调用已返回匹配的成功回执。请只根据工具返回内容回答用户，不要再调用工具。';
+        } else {
+          recoveryState = 'stopped';
+          pendingRecoveryPrompt = '恢复工具没有返回与本次调用 ID 匹配的明确成功回执。停止执行，列出已确认的工具结果和未完成事项，不要声称恢复成功。';
+        }
+      }
       if (execution.deferredCalls.length) {
         deferredCalls = execution.deferredCalls;
         options.setDeferredCalls?.(deferredCalls);
       }
-      return execution.results as ToolLoopMessage[];
+      if (execution.results.length) options.onExecutedResults?.(execution.results as ToolLoopMessage[]);
+      return [...rejectedCalls.map(rejectedToolResult), ...execution.results] as ToolLoopMessage[];
     },
-    shouldContinue: () => options.shouldContinue(),
+    shouldContinue: () => {
+      if (options.failureRecovery && recoveryState === 'stopped') return false;
+      if (options.failureRecovery && recoveryState === 'finalizing') return true;
+      return options.shouldContinue();
+    },
     continueOnEmpty: () => options.continueOnEmpty?.() || false,
     continueOnText: ({ text }) => options.continueOnText?.({ text }) || false,
     finalText: (reply) => stripToolCallMarkup(String(reply?.content || '')).trim(),
   });
-  return { text: outcome.text, trace: outcome.trace, stopReason: outcome.stopReason, stepMessages, stepReply, deferredCalls };
+  // A recovery turn that answers in prose, reaches its budget, or otherwise
+  // stops without executing its one permitted tool call is still a failure.
+  // Never expose the recovery model's unsupported text as a completed result.
+  if (options.failureRecovery && recoveryState === 'repairing') recoveryState = 'stopped';
+  const stopReason = options.failureRecovery && recoveryState === 'stopped' && recoveryFailures.length && !deferredCalls.length
+    ? 'tool_failure'
+    : outcome.stopReason;
+  return {
+    text: recoveryState === 'stopped' ? '' : outcome.text,
+    trace: outcome.trace,
+    stopReason,
+    stepMessages,
+    stepReply,
+    deferredCalls,
+    ...(recoveredFailureCallId ? { recoveredFailureCallId } : {}),
+    ...(recoveryCallId ? { recoveryCallId } : {}),
+  };
 }

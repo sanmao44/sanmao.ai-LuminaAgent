@@ -21,6 +21,7 @@ import {
   type McpTimeouts,
 } from './protocol';
 import { callStdioTool, closeStdioServer, listStdioServerTools, stdioServerStatus } from './stdio';
+import { createPinnedPublicMcpRequest } from './public-remote';
 
 /**
  * 最小 MCP 客户端：只实现 tools/list 与 tools/call 需要的部分
@@ -43,6 +44,13 @@ export const MCP_TURN_TIME_BUDGET_MS = 180_000;
 type JsonRpcMessage = { jsonrpc?: string; id?: unknown; result?: any; error?: { code?: number; message?: string }; method?: string };
 type McpClientOptions = { fetchImpl?: typeof fetch; now?: () => number; timeouts?: McpTimeouts };
 type McpCallOptions = McpClientOptions & McpRequestOptions;
+
+function transportErrorCode(error: unknown) {
+  if (!error || typeof error !== 'object') return undefined;
+  const record = error as { code?: unknown; cause?: { code?: unknown } };
+  const value = record.code ?? record.cause?.code;
+  return typeof value === 'string' && /^[a-z0-9_]{2,80}$/i.test(value) ? value.toUpperCase() : undefined;
+}
 
 /**
  * Models sometimes turn an application name into a path copied from the
@@ -196,8 +204,8 @@ async function post(
   payload: Record<string, unknown>,
   options: McpClientOptions & { timeoutMs: number; expectReply: boolean; signal?: AbortSignal; protocolVersion?: string },
 ) {
-  const fetchImpl = options.fetchImpl || fetch;
   const { signal, release } = timeoutSignal(options.signal, options.timeoutMs);
+  let disposeDispatcher: (() => Promise<void>) | undefined;
   try {
     const key = sessionKey(server);
     const headers: Record<string, string> = {
@@ -210,7 +218,15 @@ async function post(
     };
       const session = sessions.get(key);
       if (session) headers['mcp-session-id'] = session;
-      const response = await fetchImpl(server.url, { method: 'POST', headers, body: JSON.stringify(payload), signal });
+      const requestInit = { method: 'POST', headers, body: JSON.stringify(payload), signal };
+      let response: Response;
+      if (server.networkPolicy === 'public-https-only' && !options.fetchImpl) {
+        const request = await createPinnedPublicMcpRequest(server.url, requestInit);
+        response = request.response;
+        disposeDispatcher = request.dispose;
+      } else {
+        response = await (options.fetchImpl || fetch)(server.url, requestInit);
+      }
       const issued = response.headers.get('mcp-session-id');
       if (issued) sessions.set(key, issued);
     if (response.status === 401 || response.status === 403) throw new McpError(server.name, `MCP 服务拒绝访问（${response.status}），请检查请求头里的凭据`);
@@ -226,10 +242,11 @@ async function post(
     if (error instanceof McpError) throw error;
     if (options.signal?.aborted) throw options.signal.reason || new Error('AGENT_CANCELLED');
     const message = error instanceof Error ? error.message : 'MCP 请求失败';
-    if (message === 'MCP_TIMEOUT') throw new McpError(server.name, 'MCP 服务响应超时');
-    if (message === 'MCP_OVERSIZE') throw new McpError(server.name, 'MCP 返回内容过大，已中断');
-    throw new McpError(server.name, `无法连接 MCP 服务：${message}`);
+    if (message === 'MCP_TIMEOUT') throw new McpError(server.name, 'MCP 服务响应超时', 'MCP_TIMEOUT');
+    if (message === 'MCP_OVERSIZE') throw new McpError(server.name, 'MCP 返回内容过大，已中断', 'MCP_OVERSIZE');
+    throw new McpError(server.name, `无法连接 MCP 服务：${message}`, transportErrorCode(error));
   } finally {
+    await disposeDispatcher?.().catch(() => undefined);
     release();
   }
 }

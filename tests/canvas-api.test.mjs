@@ -638,6 +638,30 @@ test('canvas Cangyuan video generation forwards non-default controls through the
   });
 });
 
+test('canvas Muse reference mode sends its connected image as a reference image', async () => {
+  const mocks = withImageCanvas();
+  try {
+    let payload;
+    await withFetch(async (_input, options) => {
+      payload = JSON.parse(options.body);
+      return jsonResponse({ task: { id: 'muse-reference-video', status: 'pending' } });
+    }, () => api.generateCanvasVideo({
+      prompt: 'animate the connected reference',
+      model: 'cangyuan-muse',
+      modelRawId: 'mu1-muse-video',
+      videoTransport: 'cangyuan-videos',
+      inputMode: 'reference',
+      references: [{ url: 'data:image/png;base64,SOURCE' }],
+    }));
+
+    assert.equal(payload.input.referenceImages.length, 1);
+    assert.equal(payload.input.referenceImages[0], 'data:image/png;base64,SOURCE');
+    assert.equal('firstFrame' in payload.input, false);
+  } finally {
+    mocks.restore();
+  }
+});
+
 test('canvas Cangyuan video generation keeps explicit first and last frame slots', async () => {
   const mocks = withImageCanvas();
   try {
@@ -959,6 +983,24 @@ test('canvas video generation sends explicit reference mode inputs', async () =>
     assert.deepEqual(payload.input.referenceImages, ['data:image/png;base64,one', 'data:image/png;base64,two']);
     assert.equal('firstFrame' in payload.input, false);
     assert.equal('lastFrame' in payload.input, false);
+  } finally {
+    mocks.restore();
+  }
+});
+
+test('canvas video generation preserves an already-created failed task from a 502 response', async () => {
+  const mocks = withImageCanvas();
+  try {
+    const task = { id: 'video-failed-1', status: 'failed', error: '服务商拒绝请求', errorCode: 'VIDEO_PROVIDER_FAILED' };
+    const result = await withFetch(async () => jsonResponse({ ok: false, error: task.error, task }, 502), () => api.generateCanvasVideo({
+      prompt: '失败视频',
+      projectId: 'creative-project-1',
+      canvasId: 'canvas-1',
+      nodeId: 'video-node-1',
+      model: 'video-model',
+    }));
+
+    assert.deepEqual(result, task);
   } finally {
     mocks.restore();
   }

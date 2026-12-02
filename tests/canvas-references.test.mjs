@@ -168,6 +168,23 @@ test("automatically selects video mode from connected image count with capabilit
   assert.equal(references.preferredCanvasVideoInputModeForImageCount(2, ["video-first-frame", "video-reference"]), "frames");
 });
 
+test("automatic matching can prefer reference-image slots without changing explicit frame support", () => {
+  const cangyuan = {
+    supportsReference: true,
+    preferReferenceImages: true,
+    supportsFirstFrame: true,
+    supportsFrames: true,
+  };
+
+  assert.equal(references.preferredCanvasVideoInputModeForImageCount(1, cangyuan), "reference");
+  assert.equal(references.preferredCanvasVideoInputModeForImageCount(2, cangyuan), "reference");
+  assert.equal(references.preferredCanvasVideoInputModeForImageCount(3, cangyuan), "reference");
+  assert.equal(references.preferredCanvasVideoInputModeForImageCount(1, {
+    supportsReference: true,
+    supportsFirstFrame: true,
+  }), "first-frame");
+});
+
 test("uses a connected still image as an in-place video generation target", () => {
   const image = node("image", "media", "image");
   const video = node("video", "media", "video");

@@ -1,17 +1,8 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
-import ts from "typescript";
+import { createTsRequire } from "./ts-require.mjs";
 
-const sourceUrl = new URL("../lib/canvas/menu-actions.ts", import.meta.url);
-const source = await readFile(sourceUrl, "utf8");
-const compiled = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-  fileName: sourceUrl.pathname,
-}).outputText;
-const menuActions = await import(
-  `data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`,
-);
+const menuActions = createTsRequire(process.cwd())("./lib/canvas/menu-actions");
 
 test("appends the Agent action without changing existing quick action order", () => {
   const calls = [];
@@ -62,4 +53,96 @@ test("projects only unique group context actions with close wrappers", () => {
   result[1].actions[0].onClick();
   result[2].actions[0].onClick();
   assert.deepEqual(calls, ["close", "copy", "close", "raise", "close", "delete"]);
+});
+
+test("upscale results expose the same ready image actions as ordinary image nodes", () => {
+  const calls = [];
+  const handlers = {
+    onReference: (node) => calls.push(["reference", node.id]),
+    onDownload: (node) => calls.push(["download", node.id]),
+    onAddAsset: (node) => calls.push(["asset", node.id]),
+    onCinematic: (nodeId) => calls.push(["cinematic", nodeId]),
+    onAngle: (nodeId) => calls.push(["angle", nodeId]),
+    onMask: (nodeId) => calls.push(["mask", nodeId]),
+    onImageOperations: (node) => calls.push(["image-operations", node.id]),
+    onDelete: () => calls.push(["delete"]),
+  };
+  const media = {
+    id: "media-image",
+    type: "media",
+    data: { kind: "image", url: "/media.png", status: "completed" },
+  };
+  const upscale = {
+    id: "upscale-image",
+    type: "upscale",
+    data: { kind: "image", url: "/upscale.png", status: "completed" },
+  };
+
+  const mediaActions = menuActions.projectCanvasImageQuickActions(media, handlers);
+  const upscaleActions = menuActions.projectCanvasImageQuickActions(upscale, handlers);
+
+  assert.deepEqual(
+    upscaleActions.primaryActions.map((action) => action.id),
+    mediaActions.primaryActions.map((action) => action.id),
+  );
+  assert.deepEqual(
+    upscaleActions.primaryActions.map((action) => action.disabled),
+    mediaActions.primaryActions.map((action) => action.disabled),
+  );
+  upscaleActions.primaryActions.forEach((action) => action.onClick());
+  upscaleActions.dangerAction.onClick();
+  assert.deepEqual(calls, [
+    ["cinematic", "upscale-image"],
+    ["angle", "upscale-image"],
+    ["mask", "upscale-image"],
+    ["image-operations", "upscale-image"],
+    ["reference", "upscale-image"],
+    ["download", "upscale-image"],
+    ["asset", "upscale-image"],
+    ["delete"],
+  ]);
+});
+
+test("unavailable upscale outputs disable image actions and clipboard copy", () => {
+  const unavailable = [
+    { id: "empty", type: "upscale", data: { kind: "image" } },
+    { id: "blank", type: "upscale", data: { kind: "image", url: " " } },
+    { id: "running", type: "upscale", data: { kind: "image", url: "/old.png", status: "running" } },
+    { id: "failed", type: "upscale", data: { kind: "image", url: "/failed.png", status: "failed" } },
+  ];
+  const handlers = {
+    onReference() {},
+    onDownload() {},
+    onAddAsset() {},
+    onCinematic() {},
+    onAngle() {},
+    onMask() {},
+    onImageOperations() {},
+    onDelete() {},
+  };
+
+  for (const node of unavailable) {
+    const actions = menuActions.projectCanvasImageQuickActions(node, handlers);
+    assert.ok(actions.primaryActions.every((action) => action.disabled), `${node.id} should not expose active image actions`);
+    const copyAction = menuActions.createCanvasCopyImageAction(node, () => assert.fail("unavailable output must not be copied"));
+    assert.equal(copyAction.disabled, true);
+    copyAction.onClick();
+  }
+});
+
+test("ordinary images and upscale results both copy their ready output from the context menu", () => {
+  const copied = [];
+  const nodes = [
+    { id: "media", type: "media", data: { kind: "image", url: "/media.png", status: "completed" } },
+    { id: "upscale", type: "upscale", data: { kind: "image", url: "/upscale.png", status: "completed" } },
+  ];
+
+  for (const node of nodes) {
+    const action = menuActions.createCanvasCopyImageAction(node, (url) => copied.push(url));
+    assert.equal(action.id, "copy-image");
+    assert.equal(action.disabled, false);
+    action.onClick();
+  }
+
+  assert.deepEqual(copied, ["/media.png", "/upscale.png"]);
 });

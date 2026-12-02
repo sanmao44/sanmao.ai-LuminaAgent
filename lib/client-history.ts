@@ -2,6 +2,8 @@ import type { ClientReferenceImage, ReferenceImageRecord, WebSearchDecisionMeta,
 import type { AngleCameraState } from './angle-control';
 import { emitWorkspaceChange, emitWorkspaceMutation } from './workspace-events';
 import type { StorageWriteGuard } from '@/packages/contracts';
+import type { AgentAssistantRunStatus, AgentProgressStep } from '@/packages/contracts/agent';
+import type { AgentQueuedTurn } from '@/packages/contracts/agent-queue';
 import type { UpscaleOutputFormat } from './types';
 import type { LocalEditAnnotation } from './local-edit';
 import type { ConversationMemory } from './agent-memory';
@@ -72,7 +74,10 @@ export type ChatMessageVersion = {
   content: string;
   images?: GalleryItem[];
   files?: ChatFile[];
+  progressSteps?: AgentProgressStep[];
   interrupted?: boolean;
+  /** The assistant is waiting for a user clarification before execution. */
+  needsInput?: boolean;
   webSearch?: WebSearchMeta;
   webSearchDecision?: WebSearchDecisionMeta;
   createdAt: number;
@@ -90,6 +95,7 @@ export type ChatHistoryMessage = {
   content: string;
   images?: GalleryItem[];
   files?: ChatFile[];
+  progressSteps?: AgentProgressStep[];
   references?: ClientReferenceImage[];
   interrupted?: boolean;
   versions?: ChatMessageVersion[];
@@ -97,6 +103,18 @@ export type ChatHistoryMessage = {
   followUp?: ChatFollowUp;
   webSearch?: WebSearchMeta;
   webSearchDecision?: WebSearchDecisionMeta;
+  /** The active assistant response requires user clarification. */
+  needsInput?: boolean;
+  /** Link to the active assistant run so this conversation can reconnect after a reload. */
+  assistantRun?: { runId: string; retryVersionId?: string; previousVersionIndex?: number; pendingSince: number; task?: string; durationSeconds?: number; deliverable?: string; model?: string; imageModelId?: string };
+  /** Latest durable status retained when a managed Agent run reaches a terminal or interrupted state. */
+  agentRunStatus?: AgentAssistantRunStatus;
+  /** True while this user turn is accepted but waiting for the active Agent run. */
+  queued?: boolean;
+  queueItemId?: string;
+  queuedAt?: number;
+  /** Explains that a run could not be reattached, rather than claiming the user stopped it. */
+  agentRunRecoveryIssue?: string;
   /** Transient per-task ASR preference retained so retry can repeat the same subtitle engine. */
   audioTranscriptionModelId?: string;
 };
@@ -111,6 +129,10 @@ export type ChatSession = {
   messages: ChatHistoryMessage[];
   memory?: ConversationMemory;
   persona?: string;
+  /** Durable future Agent turns accepted while this conversation is busy. */
+  queuedTurns?: AgentQueuedTurn[];
+  /** Each Agent conversation keeps its own explicit model choice. */
+  agentModelId?: string;
 };
 
 export type AssetIndexItem = {

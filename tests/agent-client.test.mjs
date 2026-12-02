@@ -17,6 +17,74 @@ async function withFetch(handler, callback) {
   try { return await callback(); } finally { globalThis.fetch = original; }
 }
 
+test('shared Agent guidance distinguishes waiting for input from a paused run', () => {
+  const waiting = client.assistantRunGuidance({
+    runId: 'guidance-waiting',
+    state: 'waiting_for_input',
+    completedToolCalls: 2,
+    updatedAt: new Date().toISOString(),
+    inputRequest: { prompt: '请告诉我需要检查的项目目录。', placeholder: '例如：C:\\项目\\sanmao' },
+  });
+  assert.equal(waiting.kind, 'waiting_for_input');
+  assert.equal(waiting.label, '需要你的补充');
+  assert.equal(waiting.inputPrompt, '请告诉我需要检查的项目目录。');
+  assert.equal(waiting.inputPlaceholder, '例如：C:\\项目\\sanmao');
+
+  const paused = client.assistantRunGuidance({
+    runId: 'guidance-paused',
+    state: 'paused',
+    completedToolCalls: 2,
+    updatedAt: new Date().toISOString(),
+  });
+  assert.equal(paused.kind, 'paused');
+  assert.notEqual(paused.kind, waiting.kind);
+});
+
+test('terminal Agent guidance names failure and cancellation without implying a manual stop', () => {
+  const failed = client.assistantRunGuidance({
+    runId: 'guidance-failed', state: 'failed', completedToolCalls: 1,
+    updatedAt: new Date().toISOString(), error: '模型返回无效结果。',
+  });
+  assert.equal(failed.label, '任务失败');
+  assert.equal(failed.detail, '模型返回无效结果。');
+
+  const cancelled = client.assistantRunGuidance({
+    runId: 'guidance-cancelled', state: 'cancelled', completedToolCalls: 1,
+    updatedAt: new Date().toISOString(),
+  });
+  assert.equal(cancelled.label, '任务已取消');
+  assert.equal(cancelled.detail, '这轮任务已取消。');
+});
+
+test('interrupted Agent guidance explains whether replay is safe', () => {
+  const safe = client.assistantRunGuidance({
+    runId: 'recovery-safe', state: 'interrupted', completedToolCalls: 1,
+    updatedAt: new Date().toISOString(), recovery: 'safe_to_continue',
+  });
+  assert.match(safe.detail, /不会自动重放/);
+  const review = client.assistantRunGuidance({
+    runId: 'recovery-review', state: 'interrupted', completedToolCalls: 0,
+    updatedAt: new Date().toISOString(), recovery: 'needs_review',
+  });
+  assert.match(review.detail, /外部副作用/);
+  const impossible = client.assistantRunGuidance({
+    runId: 'recovery-impossible', state: 'interrupted', completedToolCalls: 0,
+    updatedAt: new Date().toISOString(), recovery: 'cannot_resume',
+    error: '服务进程已重启。',
+  });
+  assert.equal(impossible.detail, '服务进程已重启。');
+});
+
+test('the client exposes interrupted recovery only for an explicit text-only action', () => {
+  const safe = {
+    runId: 'recovery-action-safe', state: 'interrupted', completedToolCalls: 1,
+    updatedAt: new Date().toISOString(), recovery: 'safe_to_continue', resumeCapability: 'text_only',
+  };
+  assert.equal(client.canControlAssistantRun(safe, 'resume_interrupted'), true);
+  assert.equal(client.canControlAssistantRun({ ...safe, resumeCapability: 'none' }, 'resume_interrupted'), false);
+  assert.equal(client.canControlAssistantRun({ ...safe, state: 'paused' }, 'resume_interrupted'), false);
+});
+
 test('shared Agent client enforces the common context limit and stream contract', async () => {
   let request;
   const intentPreview = { deliverable: 'TEXT', mode: 'execute', reason: '请求文案', confidence: 'high', route: 'text', contextNeed: 'none' };
@@ -68,6 +136,15 @@ test('shared Agent client parses split CRLF SSE frames in order', async () => {
 });
 
 
+test('shared Agent client preserves streamed CLARIFY metadata', async () => {
+  const result = await client.readAgentEventStream(new Response(
+    `data: ${JSON.stringify({ type: 'final', message: '请先明确交付物。', deliverable: 'CLARIFY', needsInput: true })}\n\n`,
+    { headers: { 'content-type': 'text/event-stream' } },
+  ));
+
+  assert.equal(result.deliverable, 'CLARIFY');
+  assert.equal(result.needsInput, true);
+});
 test('undo does not claim success when a 200 response has invalid JSON', async () => {
   let request;
   await withFetch(async (input, options) => {
@@ -93,4 +170,80 @@ test('undo requires an explicit successful response body', async () => {
       /服务器未确认撤销结果.*请先检查文件/,
     );
   });
+});
+
+
+test('managed run polling exposes a transient connection warning and clears it after recovery', async () => {
+  const notices = [];
+  const statuses = [];
+  let calls = 0;
+  const running = {
+    runId: 'connection-run', state: 'running', completedToolCalls: 1,
+    updatedAt: '2026-11-30T00:00:00.000Z',
+  };
+  const failed = {
+    runId: 'connection-run', state: 'failed', completedToolCalls: 1,
+    updatedAt: '2026-11-30T00:00:03.000Z', error: '执行器失败。',
+  };
+  await withFetch(async () => {
+    calls += 1;
+    if (calls === 2) throw new Error('network down');
+    if (calls === 4) {
+      return new Response(JSON.stringify({ run: failed }), { headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ run: running }), { headers: { 'content-type': 'application/json' } });
+  }, async () => {
+    await assert.rejects(
+      client.waitForAssistantRun('connection-run', {
+        onRunStatus: (status) => statuses.push(status),
+        onRunConnectionIssue: (message) => notices.push(message),
+      }, 0),
+      (error) => {
+        assert.equal(error.name, 'AgentRunFailedError');
+        assert.equal(error.terminalState, 'failed');
+        return true;
+      },
+    );
+  });
+
+  assert.deepEqual(notices, ['暂时无法确认任务状态，正在重新连接…', '']);
+  assert.equal(statuses.some((status) => status.connectionIssue === '暂时无法确认任务状态，正在重新连接…'), true);
+  assert.equal(statuses.at(-1).state, 'failed');
+  assert.equal('connectionIssue' in statuses.at(-1), false);
+});
+
+
+test('managed run HTTP failure polls its original run without resubmitting work', async () => {
+  let submissions = 0;
+  let statusReads = 0;
+  const runId = 'dispatch-response-lost';
+  const result = await withFetch(async (input, options) => {
+    const url = String(input);
+    if (url === '/api/agent') {
+      submissions += 1;
+      assert.equal(options.method, 'POST');
+      return new Response(JSON.stringify({ error: 'proxy response was lost' }), {
+        status: 502, headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url === '/api/agent/runs/' + runId + '/execution') {
+      statusReads += 1;
+      return new Response(JSON.stringify({
+        run: { runId, state: 'succeeded', completedToolCalls: 2, updatedAt: new Date().toISOString() },
+        result: { ok: true, message: '原任务已完成。' },
+      }), { headers: { 'content-type': 'application/json' } });
+    }
+    throw new Error('unexpected request: ' + url);
+  }, () => client.requestAgent({
+    managedRun: true,
+    runId,
+    source: 'canvas',
+    messages: [{ role: 'user', content: '执行一次，不重复计费' }],
+    model: 'auto',
+    deliverable: 'TEXT',
+  }));
+
+  assert.equal(submissions, 1);
+  assert.equal(statusReads, 1);
+  assert.equal(result.message, '原任务已完成。');
 });

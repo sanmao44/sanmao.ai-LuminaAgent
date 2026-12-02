@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import ts from 'typescript';
+
+const sourceUrl = new URL('../lib/conversation/assistant-run-lifecycle.ts', import.meta.url);
+const source = await readFile(sourceUrl, 'utf8');
+const compiled = ts.transpileModule(source, {
+  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  fileName: sourceUrl.pathname,
+}).outputText;
+const lifecycle = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
+
+const status = (state, extra = {}) => ({
+  runId: 'run-1', state, completedToolCalls: 2, updatedAt: '2026-11-30T00:00:00.000Z', ...extra,
+});
+
+test('managed Agent failure remains a failure with its real reason and retry affordance', () => {
+  const failedStatus = status('failed', { error: 'typecheck 返回退出码 1。' });
+  const outcome = lifecycle.managedAssistantRunOutcome(Object.assign(new Error(failedStatus.error), { terminalState: 'failed' }), { status: failedStatus });
+  const message = lifecycle.settleManagedAssistantRunMessage({
+    content: '正在连接原助手任务…', pending: true, pendingSince: 10, activity: { stage: 'answering' },
+    assistantRun: { runId: failedStatus.runId, model: 'model-a' },
+  }, outcome);
+
+  assert.equal(message.content, '请求失败：typecheck 返回退出码 1。');
+  assert.equal(message.agentError, true);
+  assert.equal(message.agentErrorModelId, 'model-a');
+  assert.deepEqual(message.agentRunStatus, failedStatus);
+  assert.equal(message.interrupted, undefined);
+  assert.equal(message.assistantRun, undefined);
+  assert.equal(message.pending, undefined);
+  assert.equal(message.activity, undefined);
+});
+
+test('managed interruption keeps the checkpoint marker and durable recovery status without pending UI state', () => {
+  const interruptedStatus = status('interrupted', { recovery: 'safe_to_continue', resumeCapability: 'text_only' });
+  const outcome = lifecycle.managedAssistantRunOutcome(new Error('执行进程退出。'), { status: interruptedStatus });
+  const runMarker = { runId: interruptedStatus.runId, pendingSince: 10 };
+  const message = lifecycle.settleManagedAssistantRunMessage({
+    content: '', pending: true, activity: { stage: 'answering' }, assistantRun: runMarker,
+  }, outcome);
+
+  assert.equal(message.interrupted, true);
+  assert.equal(message.agentRunStatus, interruptedStatus);
+  assert.equal(message.assistantRun, runMarker);
+  assert.equal(message.pending, undefined);
+  assert.equal(message.activity, undefined);
+  assert.equal(message.content, '执行进程退出。');
+});
+
+test('a local stop does not overwrite a durable server failure', () => {
+  const failedStatus = status('failed', { error: '模型执行失败。' });
+  const outcome = lifecycle.managedAssistantRunOutcome(new Error('cancel request raced'), {
+    userRequestedStop: true, status: failedStatus,
+  });
+  assert.equal(outcome.kind, 'failed');
+  assert.equal(outcome.status, failedStatus);
+});
+
+test('unknown or explicitly cancelled runs clear reconnect markers and do not stay generating', () => {
+  const unknown = lifecycle.settleManagedAssistantRunMessage({
+    content: '', pending: true, pendingSince: 10, activity: {}, assistantRun: { runId: 'missing' },
+  }, lifecycle.managedAssistantRunOutcome(new Error('找不到原助手任务。')));
+  assert.equal(unknown.content, '找不到原助手任务。');
+  assert.equal(unknown.agentRunRecoveryIssue, '找不到原助手任务。');
+  assert.equal(unknown.pending, undefined);
+  assert.equal(unknown.assistantRun, undefined);
+  assert.equal(unknown.interrupted, true);
+
+  const cancelled = lifecycle.settleManagedAssistantRunMessage({ content: '', pending: true, assistantRun: { runId: 'cancelled' } }, {
+    kind: 'cancelled', status: status('cancelled'),
+  });
+  assert.equal(cancelled.content, '本轮回答已停止。');
+  assert.equal(cancelled.pending, undefined);
+  assert.equal(cancelled.assistantRun, undefined);
+  assert.equal(cancelled.interrupted, true);
+});
+
+test('retry settlement updates only the in-flight version and retains earlier versions', () => {
+  const failedStatus = status('failed', { error: '工具执行失败。' });
+  const message = lifecycle.settleManagedAssistantRunMessage({
+    content: 'new version',
+    assistantRun: { runId: failedStatus.runId, retryVersionId: 'v2', model: 'model-b' },
+    versions: [
+      { id: 'v1', content: 'previous answer' },
+      { id: 'v2', content: 'in flight' },
+    ],
+    activeVersion: 1,
+  }, { kind: 'failed', status: failedStatus, reason: failedStatus.error });
+
+  assert.deepEqual(message.versions, [
+    { id: 'v1', content: 'previous answer' },
+    { id: 'v2', content: '请求失败：工具执行失败。', interrupted: undefined },
+  ]);
+  assert.equal(message.activeVersion, 1);
+  assert.equal(message.content, '请求失败：工具执行失败。');
+  assert.equal(message.agentError, true);
+});

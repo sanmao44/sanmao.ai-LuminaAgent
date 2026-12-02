@@ -1,4 +1,5 @@
-﻿import type {
+import { normalizeAgentQueuedTurns } from '@/lib/agent/turn-queue';
+import type {
   ChatHistoryMessage,
   ChatMessageVersion,
   ChatSession,
@@ -21,6 +22,11 @@ type ConversationMessage = Omit<ChatHistoryMessage, 'versions'> & {
 };
 
 type ConversationVersion = ChatMessageVersion & ConversationVersionFields;
+
+/** Missing legacy preference means this conversation uses automatic routing. */
+export function normalizeAgentModelId(value: unknown): string {
+  return typeof value === 'string' && value.trim() ? value.trim() : 'auto';
+}
 
 /** Restore the agent-owned image source marker used by the conversation UI. */
 export function normalizeAssistantImageSources(
@@ -57,7 +63,9 @@ export function messageVersionsFor(message: ConversationMessage): ConversationVe
       content: message.content,
       images: message.images,
       files: message.files,
+      ...(message.progressSteps?.length ? { progressSteps: message.progressSteps } : {}),
       interrupted: message.interrupted,
+      ...(message.needsInput !== undefined ? { needsInput: message.needsInput } : {}),
       webSearch: message.webSearch,
       webSearchDecision: message.webSearchDecision,
       task: message.task,
@@ -85,12 +93,15 @@ export function applyMessageVersion(
   retrying = false,
 ): ConversationMessage {
   const version = versions[activeVersion];
+  const { needsInput: _messageNeedsInput, progressSteps: _oldProgressSteps, ...messageWithoutVersionFields } = message;
   return {
-    ...message,
+    ...messageWithoutVersionFields,
     content: version.content,
     images: version.images,
     files: version.files,
+    ...(version.progressSteps?.length ? { progressSteps: version.progressSteps } : {}),
     interrupted: version.interrupted,
+    ...(Object.prototype.hasOwnProperty.call(version, 'needsInput') ? { needsInput: version.needsInput } : {}),
     webSearch: version.webSearch ?? message.webSearch,
     webSearchDecision: version.webSearchDecision ?? message.webSearchDecision,
     task: version.task ?? message.task,
@@ -107,6 +118,10 @@ export function normalizeChatSession(
   fallbackProjectId: string,
 ): ChatSession & { messages: ConversationMessage[] } {
   const messages = normalizeAssistantImageSources(session.messages).map((message) => {
+    // Managed runs remain pending while the client reconnects to their server run.
+    if (message.role === 'assistant' && message.assistantRun?.runId && message.agentRunStatus?.state !== 'interrupted') {
+      return { ...message, pending: true, pendingSince: message.assistantRun.pendingSince, activity: { stage: 'answering', message: '正在连接原助手任务…' } };
+    }
     // Pending messages are transient UI state. If one was persisted by an
     // older build or restored after a crash, make it explicitly interrupted.
     if (message.pending) {
@@ -133,5 +148,5 @@ export function normalizeChatSession(
   const projectId = typeof session.projectId === 'string' && session.projectId.trim()
     ? session.projectId.trim()
     : fallbackProjectId;
-  return { ...session, projectId, messages };
+  return { ...session, projectId, messages, queuedTurns: normalizeAgentQueuedTurns(session.queuedTurns) };
 }

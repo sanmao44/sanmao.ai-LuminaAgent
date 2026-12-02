@@ -1,7 +1,9 @@
 import {
   chatCompletion,
   intentClassificationCompletion,
+  externalRouteClassificationCompletion,
   chatCompletionStream,
+  supportsChatReasoningEffort,
   describeProviderFailure,
   editImage,
   generateImage,
@@ -16,6 +18,7 @@ import {
   generateDocumentArtifact,
   generatePresentationArtifact,
   generateSpreadsheetArtifact,
+  exportOfficeArtifactToPdf,
   isValidArtifactId,
   artifactDownloadUrl,
   artifactStore,
@@ -67,6 +70,7 @@ import type { AudioTranscriptionModelSelection } from '@/packages/contracts/audi
 import { transcribeWithSelectedModel } from './audio-transcription-composition';
 import { BufferedRuntimeObserver, CompositeRuntimeObserver, type RuntimeObserver } from '@/packages/contracts/observability';
 import type { SkillCapabilityPorts } from '@/packages/contracts/skill';
+import type { AgentAssetDiscoveryPort } from '@/packages/contracts/asset-discovery';
 import { FileRuntimeObserver } from '@/packages/observability/index';
 import { createProviderCoordinator, type ProviderRuntime } from '@/packages/model-runtime/provider-coordinator';
 import { createAgentModelInvoker } from '@/packages/model-runtime/agent-invoker';
@@ -92,10 +96,14 @@ import { isIntentClassifierModel } from '@/lib/intent-classifier';
 import { downloadWithYtDlp } from '@/lib/yt-dlp-adapter';
 import { getDefaultVideoStoragePath } from '@/lib/video-storage';
 import { resolveFfmpeg } from '@/lib/video-trim-service';
+import { probeMediaSeconds } from '@/lib/clone/media';
+import { createAssetDiscoveryPort } from '@/lib/asset-discovery';
 import { routeSkillRequest as routeSkillRequestFromMetadata } from '@/packages/agent-core/skill-routing';
 import type { SkillRouteDecision, SkillRouteOptions } from '@/packages/contracts/skill';
 import type { AgentProjectTypecheckPort } from '@/packages/contracts/agent';
 import { createProjectTypecheckPort } from '@/lib/agent/project-typecheck';
+import type { AgentProjectCommandPort } from '@/packages/contracts/project-command';
+import { createProjectCommandPort } from '@/lib/agent/project-command';
 import { reviewImageArtifact } from '@/lib/creative-review/image';
 
 export type AgentCompositionRuntime = ProviderRuntime & {
@@ -137,11 +145,15 @@ export type AgentMcpDiscovery = typeof discoverMcpForRequest;
 /** Concrete infrastructure is assembled here and injected into the application. */
 export type AgentApplicationInfrastructure = {
   projectTypecheck: AgentProjectTypecheckPort;
+  projectCommand: AgentProjectCommandPort;
+  assetDiscovery: AgentAssetDiscoveryPort;
   creativeReview: { reviewImageArtifact: typeof reviewImageArtifact };
   provider: {
     chatCompletion: typeof chatCompletion;
     intentClassificationCompletion?: typeof intentClassificationCompletion;
+    externalRouteClassificationCompletion?: typeof externalRouteClassificationCompletion;
     chatCompletionStream: typeof chatCompletionStream;
+    supportsChatReasoningEffort: typeof supportsChatReasoningEffort;
     describeProviderFailure: typeof describeProviderFailure;
     editImage: typeof editImage;
     generateImage: typeof generateImage;
@@ -154,6 +166,7 @@ export type AgentApplicationInfrastructure = {
     generateDocumentArtifact: typeof generateDocumentArtifact;
     generatePresentationArtifact: typeof generatePresentationArtifact;
     generateSpreadsheetArtifact: typeof generateSpreadsheetArtifact;
+    exportOfficeArtifactToPdf: import('@/packages/contracts/artifact').OfficePdfExportPort;
     isValidArtifactId: typeof isValidArtifactId;
     artifactDownloadUrl: typeof artifactDownloadUrl;
     getStorageRoots: typeof getStorageRoots;
@@ -274,10 +287,21 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
   });
   return {
     projectTypecheck: createProjectTypecheckPort({ listAuthorizedRoots: listFilesystemRoots }),
+    projectCommand: createProjectCommandPort({ listAuthorizedRoots: listFilesystemRoots }),
+    assetDiscovery: createAssetDiscoveryPort({
+      listAuthorizedRoots: listFilesystemRoots,
+      dataDir: resolveLocalDataDir(),
+      probeVideo: async (filePath, signal) => {
+        if (signal.aborted) throw signal.reason || new Error('素材盘点已取消。');
+        const durationSeconds = await probeMediaSeconds(filePath);
+        if (signal.aborted) throw signal.reason || new Error('素材盘点已取消。');
+        return durationSeconds === null ? null : { durationSeconds };
+      },
+    }),
     // Image delivery only checks the saved file. Visual assessment is opt-in through the evaluation path.
     creativeReview: { reviewImageArtifact },
-    provider: { chatCompletion, intentClassificationCompletion, chatCompletionStream, describeProviderFailure, editImage, generateImage, generateImageWithReferences, imageDownloadAuth },
-    artifacts: { collectArchiveEntries, generateArchiveArtifact, generateDocumentArtifact, generatePresentationArtifact, generateSpreadsheetArtifact, isValidArtifactId, artifactDownloadUrl, getStorageRoots },
+    provider: { chatCompletion, intentClassificationCompletion, externalRouteClassificationCompletion, chatCompletionStream, supportsChatReasoningEffort, describeProviderFailure, editImage, generateImage, generateImageWithReferences, imageDownloadAuth },
+    artifacts: { collectArchiveEntries, generateArchiveArtifact, generateDocumentArtifact, generatePresentationArtifact, generateSpreadsheetArtifact, exportOfficeArtifactToPdf, isValidArtifactId, artifactDownloadUrl, getStorageRoots },
     transcription: {
       readArtifact: artifactStore.read,
       saveArtifact: artifactStore.save,
@@ -388,9 +412,23 @@ export type AgentApplicationComposition<TRuntime extends AgentCompositionRuntime
   invokeChatModel: (payload: ChatPayload, signal?: AbortSignal) => Promise<ChatResponse>;
   invokeChatModelStream: (payload: ChatPayload, signal?: AbortSignal) => Promise<StreamResponse>;
   invokeSpecificChatModel: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
+  invokeSpecificChatModelStream<TResult>(
+    runtime: TRuntime,
+    payload: ChatPayload,
+    signal: AbortSignal,
+    consume: (response: StreamResponse, signal: AbortSignal) => Promise<TResult>,
+  ): Promise<TResult>;
   invokeIntentClassifier?: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
+  invokeExternalRouteClassifier: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
   invokeCandidateChatModels: (candidates: readonly TRuntime[], payload: ChatPayload, signal: AbortSignal, timeoutMs?: number) => Promise<ChatResponse>;
 };
+
+export function createAgentRuntimeObserver(): RuntimeObserver {
+  return new CompositeRuntimeObserver([
+    new BufferedRuntimeObserver(256),
+    new FileRuntimeObserver({ directory: path.join(resolveLocalDataDir(), 'runtime-events') }),
+  ]);
+}
 
 /**
  * Composition root for the Agent application. Concrete provider transports,
@@ -401,10 +439,7 @@ export function createAgentApplicationComposition<TRuntime extends AgentComposit
   options: AgentApplicationCompositionOptions<TRuntime>,
 ): AgentApplicationComposition<TRuntime> {
   const infrastructure = options.infrastructure || createAgentApplicationInfrastructure();
-  const observer = new CompositeRuntimeObserver([
-    new BufferedRuntimeObserver(256),
-    new FileRuntimeObserver({ directory: path.join(resolveLocalDataDir(), 'runtime-events') }),
-  ]);
+  const observer = createAgentRuntimeObserver();
   const coordinator = createProviderCoordinator({
     requestedModelId: options.requestedModelId,
     candidates: options.candidates,
@@ -447,11 +482,28 @@ export function createAgentApplicationComposition<TRuntime extends AgentComposit
       (selectedRuntime, callSignal) => (options.invokeProvider || ((selected, body, invokeSignal) => chatCompletion(selected.provider, selected.model.rawId, body, invokeSignal)))(selectedRuntime, payload, callSignal),
       signal,
     ),
+    invokeSpecificChatModelStream: (runtime, payload, signal, consume) => invoker.invokeSpecificWith(
+      runtime,
+      payload,
+      async (selectedRuntime, callSignal) => {
+        const response = await (options.invokeProviderStream || ((selected, body, streamSignal) => chatCompletionStream(selected.provider, selected.model.rawId, body, streamSignal)))(selectedRuntime, payload, callSignal);
+        return consume(response, callSignal);
+      },
+      signal,
+    ),
     invokeIntentClassifier: (runtime, payload, signal) => invoker.invokeSpecificWith(
       runtime,
       payload,
       (selectedRuntime, invokeSignal) => isIntentClassifierModel(selectedRuntime.model)
         ? (infrastructure.provider.intentClassificationCompletion || intentClassificationCompletion)(selectedRuntime.provider, selectedRuntime.model.rawId, payload, invokeSignal)
+        : chatCompletion(selectedRuntime.provider, selectedRuntime.model.rawId, payload, invokeSignal),
+      signal,
+    ),
+    invokeExternalRouteClassifier: (runtime, payload, signal) => invoker.invokeSpecificWith(
+      runtime,
+      payload,
+      (selectedRuntime, invokeSignal) => isIntentClassifierModel(selectedRuntime.model)
+        ? (infrastructure.provider.externalRouteClassificationCompletion || externalRouteClassificationCompletion)(selectedRuntime.provider, selectedRuntime.model.rawId, payload, invokeSignal)
         : chatCompletion(selectedRuntime.provider, selectedRuntime.model.rawId, payload, invokeSignal),
       signal,
     ),

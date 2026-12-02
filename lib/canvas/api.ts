@@ -4,7 +4,7 @@ import type { AgentDeliverable } from "../agent-intent";
 import type { CanvasAgentTarget } from "./run-context";
 import type { CreativeReference } from "../creative-references";
 import { MAX_IMAGE_REFERENCES, parseImageModelParameters, type CanvasImageIntentPreview, type CanvasImageIntentPreviewRequest, type CreativeProjectBrief, type CreativeRoute, type ImageModelParameters, type ImageOutputFormat, type ImageRequestMode, type ImageRequestOperation } from "@/packages/contracts/creative";
-import { parseVideoModelParameterValues, type VideoModelParameterValues } from "@/packages/contracts/video-generation";
+import { parseVideoModelParameterValues, type VideoModelParameterValues, type VideoTaskSnapshot } from "@/packages/contracts/video-generation";
 import type { WorkspaceContext } from "../workspace-context";
 import type { CanvasDocument, CanvasNode } from "./types";
 import { canvasInlineImageUrls, replaceCanvasMediaUrls } from './inline-images';
@@ -15,6 +15,8 @@ import {
   type AgentResponse,
   type AgentStreamEvent,
 } from "../agent-client";
+import type { AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
+import type { AgentParallelReviewOptions } from "@/packages/contracts/agent-parallel-review";
 import { videoTaskOutputUrl } from "../video-task-output";
 import { getCangyuanVideoModelProfile } from "../cangyuan-video-capabilities";
 
@@ -338,11 +340,13 @@ export async function optimizeCanvasUploadFile(
 }
 
 export class CanvasApiError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly responseBody?: unknown) {
     super(message);
     this.name = "CanvasApiError";
   }
 }
+
+type CanvasVideoGenerateResponse = { task: VideoTaskSnapshot };
 
 export function isMissingCanvasVideoTaskError(error: unknown) {
   return error instanceof CanvasApiError
@@ -366,7 +370,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
               (body as { message?: unknown }).message,
           )
         : `请求失败：${response.status}`;
-    throw new CanvasApiError(message, response.status);
+    throw new CanvasApiError(message, response.status, body);
   }
   return body as T;
 }
@@ -913,6 +917,9 @@ export async function generateCanvasImage(input: {
 
 export async function generateCanvasVideo(input: {
   prompt: string;
+  projectId?: string;
+  canvasId?: string;
+  nodeId?: string;
   projectBrief?: CreativeProjectBrief | null;
   idempotencyKey?: string;
   model?: string;
@@ -1018,20 +1025,9 @@ export async function generateCanvasVideo(input: {
     : undefined;
   const idempotencyKey = input.idempotencyKey || crypto.randomUUID();
   const prompt = appendCreativeProjectBrief(input.prompt, input.projectBrief, "视频");
-  const submit = () => request<{
-    task: {
-      id: string;
-      status: string;
-      progress?: number;
-      providerProgress?: number;
-      providerStatus?: string;
-      providerTaskId?: string;
-      videoUrls?: string[];
-      remoteVideoUrls?: string[];
-      error?: string;
-      modelId?: string;
-    };
-  }>("/api/video/generate", {
+  const submit = async () => {
+    try {
+      return await request<CanvasVideoGenerateResponse>("/api/video/generate", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -1039,6 +1035,9 @@ export async function generateCanvasVideo(input: {
     },
     body: JSON.stringify({
       source: "canvas",
+      ...(input.projectId ? { projectId: input.projectId } : {}),
+      ...(input.canvasId ? { canvasId: input.canvasId } : {}),
+      ...(input.nodeId ? { nodeId: input.nodeId } : {}),
       model: input.model || "auto",
       operation: input.operation || "generate",
       input: {
@@ -1090,7 +1089,18 @@ export async function generateCanvasVideo(input: {
         ...(cangyuanParameters && Object.keys(cangyuanParameters).length ? { modelParameters: cangyuanParameters } : {}),
       },
     }),
-  });
+      });
+    } catch (error) {
+      const responseBody = error instanceof CanvasApiError ? error.responseBody : null;
+      if (responseBody && typeof responseBody === "object" && "task" in responseBody) {
+        const task = (responseBody as { task?: Partial<VideoTaskSnapshot> }).task;
+        if (task && typeof task.id === "string" && typeof task.status === "string" && task.status === "failed") {
+          return { task: task as VideoTaskSnapshot };
+        }
+      }
+      throw error;
+    }
+  };
   try {
     return (await submit()).task;
   } catch (error) {
@@ -1199,7 +1209,7 @@ export async function waitForCanvasAgentGeneration(taskId: string, maxWaitMs = 3
 }
 
 export async function generateCanvasAgent(
-  input: {
+  input: AgentReasoningOptions & AgentParallelReviewOptions & {
     messages: Array<{ role: "user" | "assistant"; content: string; references?: Array<Pick<CreativeReference, "id" | "kind" | "name" | "url" | "text" | "mimeType" | "nodeId">> }>;
     memory?: string;
     model?: string;
@@ -1219,6 +1229,10 @@ export async function generateCanvasAgent(
     canvasDocument?: CanvasDocument;
     canvasTarget?: CanvasAgentTarget;
     signal?: AbortSignal;
+    managedRun?: boolean;
+    onManagedRunDispatch?: () => void;
+    onRunStatus?: (status: import('@/packages/contracts/agent').AgentAssistantRunStatus) => void;
+    onRunConnectionIssue?: (message: string) => void;
   },
   onEvent?: (event: CanvasAgentStreamEvent) => void,
 ): Promise<AgentResponse> {
@@ -1227,7 +1241,7 @@ export async function generateCanvasAgent(
   const abortFromCaller = () => controller.abort(input.signal?.reason);
   if (input.signal?.aborted) abortFromCaller();
   else input.signal?.addEventListener("abort", abortFromCaller, { once: true });
-  const timeout = setTimeout(() => {
+  const timeout = input.managedRun ? null : setTimeout(() => {
     timedOut = true;
     controller.abort(new Error("Agent 请求超时，请重试。"));
   }, CANVAS_AGENT_MAX_WAIT_MS);
@@ -1247,6 +1261,8 @@ export async function generateCanvasAgent(
       files: [],
     }));
     try {
+      controller.signal.throwIfAborted();
+      if (input.managedRun) input.onManagedRunDispatch?.();
       return await requestAgent(
         {
           source: "canvas",
@@ -1254,6 +1270,8 @@ export async function generateCanvasAgent(
           messages,
           ...(input.memory ? { memory: input.memory } : {}),
           model: input.model || "auto",
+          ...(input.reasoningEffort && input.reasoningEffort !== "auto" ? { reasoningEffort: input.reasoningEffort } : {}),
+          ...(input.reasoningEffort === "max" && input.parallelReview === true ? { parallelReview: true } : {}),
           ...(input.imageModelId ? { imageModelId: input.imageModelId } : {}),
           ...(input.task ? { task: input.task } : {}),
           ...(input.durationSeconds !== undefined ? { durationSeconds: input.durationSeconds } : {}),
@@ -1265,15 +1283,17 @@ export async function generateCanvasAgent(
           ...(input.creativeRoute ? { creativeRoute: input.creativeRoute } : {}),
           ...(input.intentText ? { intentText: input.intentText } : {}),
           ...(input.runId ? { runId: input.runId } : {}),
+          ...(input.managedRun ? { managedRun: true } : {}),
           ...(input.context ? { context: input.context } : {}),
           ...(input.projectBrief ? { projectBrief: input.projectBrief } : {}),
           ...(input.canvasDocument ? { canvasDocument: input.canvasDocument } : {}),
           ...(input.canvasTarget ? { canvasTarget: input.canvasTarget } : {}),
         },
-        { signal: controller.signal, onEvent },
+        { signal: controller.signal, onEvent, onRunStatus: input.onRunStatus, onRunConnectionIssue: input.onRunConnectionIssue },
       );
     } catch (error) {
       if (input.signal?.aborted) throw input.signal.reason || error;
+      if (input.managedRun) throw error;
       const pendingTaskId = String((error as { agentPending?: boolean; taskId?: unknown } | null)?.agentPending ? (error as { taskId?: unknown }).taskId || input.runId || "" : "").trim();
       const transportPending = timedOut || /Agent 流式响应不完整|连接中断|fetch failed/i.test(String((error as Error)?.message || error));
       let recoverTaskId = pendingTaskId || (transportPending ? String(input.runId || "").trim() : "");
@@ -1317,6 +1337,7 @@ export async function generateCanvasAgent(
       throw pending;
     }
   } catch (error) {
+    if (input.managedRun) throw error;
     if (timedOut || /Agent 流式响应不完整|连接中断|fetch failed/i.test(String((error as Error)?.message || error))) {
       const pending = new Error("任务仍在后台处理中，请勿重复提交") as Error & { agentPending?: boolean; taskId?: string };
       pending.agentPending = true;
@@ -1325,26 +1346,13 @@ export async function generateCanvasAgent(
     }
     throw error;
   } finally {
-    clearTimeout(timeout);
+    if (timeout) clearTimeout(timeout);
     input.signal?.removeEventListener("abort", abortFromCaller);
   }
 }
 
 export async function getCanvasVideoTask(id: string) {
-  return request<{
-    task: {
-      id: string;
-      status: string;
-      progress?: number;
-      providerProgress?: number;
-      providerStatus?: string;
-      providerTaskId?: string;
-      videoUrls?: string[];
-      remoteVideoUrls?: string[];
-      error?: string;
-      modelId?: string;
-    };
-  }>(`/api/video/tasks/${encodeURIComponent(id)}?refresh=false`);
+  return request<CanvasVideoGenerateResponse>(`/api/video/tasks/${encodeURIComponent(id)}?refresh=false`);
 }
 
 export async function stopCanvasVideoTaskTracking(id: string) {

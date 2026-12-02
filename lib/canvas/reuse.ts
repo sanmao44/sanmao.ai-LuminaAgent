@@ -1,3 +1,4 @@
+import { isCanvasReadyImageSource } from "./model";
 import type {
   CanvasGenerationParams,
   CanvasReferenceMediaKind,
@@ -124,6 +125,19 @@ export function reuseDraftFromNode(
   references: CanvasReferenceDraft[],
   fallbackParams?: CanvasGenerationParams,
 ): CanvasReuseDraft | null {
+  if (node.type === "upscale") {
+    if (!isCanvasReadyImageSource(node) || fallbackParams?.kind !== "image") return null;
+    const { mask: _mask, ...params } = fallbackParams;
+    return {
+      sourceNodeId: node.id,
+      kind: "image",
+      prompt: "",
+      params,
+      references: [],
+      operation: "generate",
+      dirty: false,
+    };
+  }
   if (node.type !== "media" || !node.data.kind || node.data.kind === "3d") return null;
   // Uploaded media has no generation snapshot. Use the caller's current
   // defaults so it can still be used as the source of a new branch.
@@ -143,6 +157,10 @@ export function reuseDraftFromNode(
     ...(node.data.generation?.presetId ? { presetId: node.data.generation.presetId } : {}),
     ...(node.data.generation?.presetName ? { presetName: node.data.generation.presetName } : {}),
   };
+}
+
+export function canvasReuseUsesSourceImage(draft: CanvasReuseDraft, preference?: boolean) {
+  return draft.kind === "image" && Boolean(draft.sourceNodeId) && (preference ?? draft.operation === "edit");
 }
 
 export function referenceIdsForDraft(references: CanvasReferenceDraft[]) {

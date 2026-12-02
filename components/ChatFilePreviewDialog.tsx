@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type ComponentType } from "react";
 import type { ChatFile } from "@/lib/client-history";
+import { pdfChatFileUrl } from "@/lib/chat-file-preview";
 
 export type ChatFilePreview = ChatFile & { label?: string };
 
@@ -10,15 +11,18 @@ type ChatFilePreviewDialogProps = {
   Icon: ComponentType<{ name: string; size?: number }>;
   onClose: () => void;
   /** The page owns file classification; keep the dialog presentation-only. */
-  kind?: "video" | "html";
+  kind?: "video" | "pdf" | "html";
 };
 
 export default function ChatFilePreviewDialog({ file, Icon, onClose, kind = "html" }: ChatFilePreviewDialogProps) {
   const [previewUrl, setPreviewUrl] = useState("");
   const video = kind === "video";
+  const pdf = kind === "pdf";
+  const pdfUrl = pdf ? pdfChatFileUrl(file) : "";
+  const pdfInlineUrl = pdf ? pdfChatFileUrl(file, true) : "";
 
   useEffect(() => {
-    if (video) return;
+    if (video || pdf) return;
     let url = "";
     try {
       if (typeof URL !== "undefined" && typeof Blob !== "undefined") {
@@ -31,7 +35,7 @@ export default function ChatFilePreviewDialog({ file, Icon, onClose, kind = "htm
     return () => {
       if (url) URL.revokeObjectURL(url);
     };
-  }, [file.content, video]);
+  }, [file.content, video, pdf]);
 
   return (
     <div
@@ -44,7 +48,7 @@ export default function ChatFilePreviewDialog({ file, Icon, onClose, kind = "htm
       <section className="chat-file-preview-modal" role="dialog" aria-modal="true" aria-labelledby="chat-file-preview-title">
         <header className="chat-file-preview-head">
           <div>
-            <small>{file.label || (video ? "视频预览" : "HTML 预览")}</small>
+            <small>{file.label || (video ? "视频预览" : pdf ? "PDF 预览" : "HTML 预览")}</small>
             <h2 id="chat-file-preview-title" title={file.name}>{file.name}</h2>
           </div>
           <button type="button" className="chat-file-preview-close" onClick={onClose} aria-label="关闭预览" title="关闭预览">
@@ -60,6 +64,14 @@ export default function ChatFilePreviewDialog({ file, Icon, onClose, kind = "htm
               playsInline
               preload="metadata"
               aria-label={`${file.name} 视频预览`}
+            />
+          ) : pdfInlineUrl ? (
+            <iframe
+              className="chat-file-preview-frame"
+              title={`${file.name} PDF 预览`}
+              src={pdfInlineUrl}
+              loading="eager"
+              referrerPolicy="no-referrer"
             />
           ) : file.content ? (
             <iframe
@@ -79,6 +91,14 @@ export default function ChatFilePreviewDialog({ file, Icon, onClose, kind = "htm
           )}
         </div>
         <footer className="chat-file-preview-foot">
+          {pdfInlineUrl ? (
+            <a className="secondary-action compact" href={pdfInlineUrl} target="_blank" rel="noopener noreferrer">
+              在新标签页打开
+            </a>
+          ) : null}
+          {pdfUrl ? <a className="secondary-action compact" href={pdfUrl} download={file.name}>
+            <Icon name="download" size={14} />下载 PDF
+          </a> : null}
           <button type="button" className="secondary-action compact" onClick={onClose}>关闭</button>
         </footer>
       </section>

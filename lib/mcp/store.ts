@@ -11,7 +11,7 @@ export const MCP_MAX_HEADERS = 12;
 export const MCP_MAX_HEADER_CHARS = 2000;
 export const MCP_MAX_TOOLS_PER_SERVER = 60;
 
-type McpStoreOptions = { dataDir?: string; /** 只有目录条目自己的连接流程能写 catalogId，接口层不接受用户传这个字段。 */ allowCatalogId?: boolean; /** 仅从本机持久配置恢复已安装的仓库元数据。 */ allowManagedRepo?: boolean; /** Filesystem 条目的授权目录；不传就用本地存的授权清单。 */ roots?: readonly string[] };
+type McpStoreOptions = { dataDir?: string; /** 只有目录条目自己的连接流程能写 catalogId，接口层不接受用户传这个字段。 */ allowCatalogId?: boolean; /** 仅从本机持久配置恢复已安装的仓库元数据。 */ allowManagedRepo?: boolean; /** 插件安装器首次导入时才能设置；本地仓库配置可以恢复。 */ allowPublicRemote?: boolean; /** Filesystem 条目的授权目录；不传就用本地存的授权清单。 */ roots?: readonly string[] };
 
 /** 服务 id 命不命中目录条目：面板据此认出「这条是官方连接器」。 */
 function catalogIdOf(value: unknown, options: { allowCatalogId?: boolean } = {}) {
@@ -109,7 +109,7 @@ export function normalizeMcpServerUrl(value: unknown) {
 }
 
 /** 校验并归一化一条服务配置；非法输入抛错，避免半截配置写进文件。 */
-export function normalizeMcpServerInput(raw: unknown, options: { existingId?: string; usedIds?: Set<string>; allowCatalogId?: boolean; allowManagedRepo?: boolean } = {}): McpServerConfig {
+export function normalizeMcpServerInput(raw: unknown, options: { existingId?: string; usedIds?: Set<string>; allowCatalogId?: boolean; allowManagedRepo?: boolean; allowPublicRemote?: boolean } = {}): McpServerConfig {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('MCP 服务配置必须是对象');
   const input = raw as Record<string, unknown>;
   const name = String(input.name ?? '').trim().slice(0, 60);
@@ -121,6 +121,7 @@ export function normalizeMcpServerInput(raw: unknown, options: { existingId?: st
   const headers = normalizeHeaders(input.headers);
   const enabledTools = normalizeEnabledTools(input.enabledTools);
   const catalogId = catalogIdOf(input.catalogId, options);
+  const networkPolicy = options.allowPublicRemote && input.networkPolicy === 'public-https-only' ? 'public-https-only' as const : undefined;
   const managedRepo = options.allowManagedRepo && input.managedRepo && typeof input.managedRepo === 'object' && !Array.isArray(input.managedRepo)
     ? input.managedRepo as Record<string, unknown>
     : null;
@@ -135,6 +136,7 @@ export function normalizeMcpServerInput(raw: unknown, options: { existingId?: st
     id,
     name,
     url: transport === 'stdio' ? `stdio://${id}` : normalizeMcpServerUrl(input.url),
+    ...(networkPolicy ? { networkPolicy } : {}),
     enabled: input.enabled === undefined ? true : Boolean(input.enabled),
     allowWrite: Boolean(input.allowWrite),
     ...(headers ? { headers } : {}),
@@ -243,7 +245,7 @@ function readUserMcpServers(options: McpStoreOptions = {}): McpServerConfig[] {
         try {
           // 读自己的配置文件时可以带回 catalogId：写入侧（app/api/mcp）不接受这个字段，
           // 所以只有目录条目自己的连接流程（lib/mcp/catalog-remote.ts）能写进来。
-          return normalizeMcpServerInput(item, { existingId: (item as { id?: string })?.id, allowCatalogId: true, allowManagedRepo: true });
+      return normalizeMcpServerInput(item, { existingId: (item as { id?: string })?.id, allowCatalogId: true, allowManagedRepo: true, allowPublicRemote: true });
         } catch {
           return null;
         }
@@ -262,7 +264,7 @@ export function upsertMcpServer(input: unknown, options: McpStoreOptions = {}) {
   const index = id ? servers.findIndex((server) => server.id === normalizeMcpServerId(id)) : -1;
   const usedIds = new Set(servers.filter((_server, position) => position !== index).map((server) => server.id));
   if (index < 0 && servers.length >= MCP_MAX_SERVERS) throw new Error(`最多添加 ${MCP_MAX_SERVERS} 个 MCP 服务`);
-  const next = normalizeMcpServerInput(input, { existingId: index >= 0 ? servers[index].id : '', usedIds, allowCatalogId: options.allowCatalogId === true });
+  const next = normalizeMcpServerInput(input, { existingId: index >= 0 ? servers[index].id : '', usedIds, allowCatalogId: options.allowCatalogId === true, allowPublicRemote: options.allowPublicRemote === true });
   const merged: McpServerConfig = index >= 0 ? { ...servers[index], ...next, id: servers[index].id } : next;
   const updated = index >= 0 ? servers.map((server, position) => (position === index ? merged : server)) : [...servers, merged];
   saveMcpServers(updated, options);

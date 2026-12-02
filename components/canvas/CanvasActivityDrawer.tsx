@@ -3,11 +3,11 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { GenerationLog } from "@/lib/generation-log";
 import { activityTaskFromGenerationLog } from "@/lib/task-activity/adapters";
-import { deriveCanvasActivityEmptyState, resolveCanvasActivityNavigation, canvasFailureTaskLogs, canvasTaskBelongsToProject, filterCanvasGenerationLogs, generationLogDisplayStatus, generationLogDuration, generationLogKind, generationLogKindLabel, generationLogNeedsAttention, generationLogOutputUrls, generationLogStatusLabel, generationLogWebSearchRequestLabel } from "@/lib/canvas/activity-log";
-import { canvasNodeForGenerationLog } from "@/lib/canvas/task-recovery";
+import { deriveCanvasActivityEmptyState, resolveCanvasActivityNavigation, canvasFailureTaskLogs, canvasTaskBelongsToProject, canvasTaskTrackingById, projectCanvasTaskLogs, filterCanvasTaskLogsByScope, filterCanvasGenerationLogs, canvasTaskIsCurrentFailure, generationLogDisplayStatus, generationLogDuration, generationLogKind, generationLogKindLabel, generationLogNeedsAttention, generationLogOutputUrls, generationLogStatusLabel, generationLogTaskWaitNote, generationLogWebSearchRequestLabel } from "@/lib/canvas/activity-log";
+import { canvasActiveTaskIds, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasCurrentTask, canvasNodeTaskIds, canvasNodeTracksTask } from "@/lib/canvas/task-recovery";
 import { canPreserveCanvasAudioDraft, canRestoreCanvasTaskContext, restorableCanvasTaskLogs } from "@/lib/canvas/task-context-recovery";
 import { deriveCanvasTaskNextAction } from "@/lib/canvas/task-next-action";
-import { deriveCanvasTaskPrimaryAction } from "@/lib/canvas/task-log-actions";
+import { deriveCanvasTaskPrimaryAction, shouldOfferCanvasTaskRecordCheck } from "@/lib/canvas/task-log-actions";
 import { canRetryCanvasVideoLog, canvasVideoRetryTaskId, retryableCanvasVideoLogs, type CanvasVideoRetryResult } from "@/lib/canvas/batch-video-retry";
 import { canvasUpscaleRetryTaskId, retryableCanvasUpscaleLogs, type CanvasUpscaleRetryResult } from "@/lib/canvas/batch-upscale-retry";
 import type { CanvasActivityLog } from "@/lib/canvas/activity-log";
@@ -25,8 +25,9 @@ import type { CreativeProjectBrief } from "@/packages/contracts/creative";
 
 type TaskMediaFilter = "all" | "image" | "video" | "audio" | "llm";
 
-const taskScopeOptions: SelectMenuOption<"project" | "all">[] = [
-  { value: "project", label: "本项目" },
+const taskScopeOptions: SelectMenuOption<"canvas" | "project" | "all">[] = [
+  { value: "canvas", label: "当前画布" },
+  { value: "project", label: "本项目历史" },
   { value: "all", label: "全部项目" },
 ];
 
@@ -118,7 +119,7 @@ export default function CanvasActivityDrawer({
   const [status, setStatus] = useState<"all" | GenerationLog["status"] | "recoverable" | "attention">("all");
   const [media, setMedia] = useState<TaskMediaFilter>("all");
   const [query, setQuery] = useState("");
-  const [projectOnly, setProjectOnly] = useState(true);
+  const [taskScope, setTaskScope] = useState<"canvas" | "project" | "all">("canvas");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [cancellingTaskId, setCancellingTaskId] = useState<string | null>(null);
@@ -145,52 +146,85 @@ export default function CanvasActivityDrawer({
     if (openMedia) onRememberScrollPosition(scrollBodyRef.current?.scrollTop || 0);
   };
   const taskRecords = useMemo(
-    () => [...taskLogs, ...canvasFailureTaskLogs(taskLogs, canvasDocument.nodes, { projectId: creativeProjectId, canvasId })],
+    () => projectCanvasTaskLogs(taskLogs, canvasDocument.nodes, { projectId: creativeProjectId, canvasId }),
     [canvasDocument.nodes, canvasId, creativeProjectId, taskLogs],
   );
-  const scopedTasks = useMemo(() => projectOnly
-    ? taskRecords.filter((log) => canvasTaskBelongsToProject(log, {
-      projectId: creativeProjectId,
-      canvasId,
-      nodeIds: canvasNodeIds,
-      taskIds: canvasTaskIds,
-    }))
-    : taskRecords, [canvasId, canvasNodeIds, canvasTaskIds, creativeProjectId, projectOnly, taskRecords]);
+  const attachedTaskIds = useMemo(() => new Set(canvasDocument.nodes.flatMap((node) => [
+    ...canvasNodeTaskIds(node),
+    ...(node.data.variantStates || []).flatMap((state) => state.taskIds || []),
+  ].map((taskId) => String(taskId || "").trim()).filter(Boolean))), [canvasDocument.nodes]);
+  const activeTaskIds = useMemo(() => new Set([
+    ...canvasActiveTaskIds(canvasDocument.nodes, taskRecords),
+    ...cancellableCanvasTaskIds,
+  ]), [cancellableCanvasTaskIds, canvasDocument.nodes, taskRecords]);
+  const taskScopeContext = useMemo(() => ({
+    projectId: creativeProjectId,
+    canvasId,
+    nodeIds: canvasNodeIds,
+    taskIds: canvasTaskIds,
+  }), [canvasId, canvasNodeIds, canvasTaskIds, creativeProjectId]);
+  const currentCanvasTasks = useMemo(() => filterCanvasTaskLogsByScope(taskRecords, "canvas", taskScopeContext), [taskRecords, taskScopeContext]);
+  const projectTasks = useMemo(() => filterCanvasTaskLogsByScope(taskRecords, "project", taskScopeContext), [taskRecords, taskScopeContext]);
+  const currentFailureLogIds = useMemo(
+    () => new Set(currentCanvasTasks.filter((log) => canvasTaskIsCurrentFailure(log, canvasDocument.nodes)).map((log) => log.id)),
+    [canvasDocument.nodes, currentCanvasTasks],
+  );
+  const scopedTasks = useMemo(() => taskScope === "canvas"
+    ? currentCanvasTasks
+    : taskScope === "project" ? projectTasks : taskRecords, [currentCanvasTasks, projectTasks, taskRecords, taskScope]);
   const restorableTaskIds = useMemo(
     () => new Set(restorableCanvasTaskLogs(scopedTasks).map((log) => log.id)),
     [scopedTasks],
   );
+  const taskTrackingById = useMemo(() => canvasTaskTrackingById(canvasDocument.nodes), [canvasDocument.nodes]);
   const matchingTasks = useMemo(
-    () => filterCanvasGenerationLogs(scopedTasks, { media, query }),
-    [media, query, scopedTasks],
+    () => filterCanvasGenerationLogs(scopedTasks, { media, query, taskTrackingById }),
+    [media, query, scopedTasks, taskTrackingById],
   );
   const filteredTasks = useMemo(
-    () => filterCanvasGenerationLogs(scopedTasks, { media, query, status, recoverableTaskIds: restorableTaskIds }),
-    [media, query, restorableTaskIds, scopedTasks, status],
+    () => filterCanvasGenerationLogs(scopedTasks, {
+      media,
+      query,
+      status,
+      activeTaskIds,
+      recoverableTaskIds: restorableTaskIds,
+      taskTrackingById,
+      ...(taskScope === "canvas" ? { currentFailureLogIds } : {}),
+    }),
+    [activeTaskIds, currentFailureLogIds, media, query, restorableTaskIds, scopedTasks, status, taskScope, taskTrackingById],
+  );
+  const retryableTasks = useMemo(
+    () => taskScope === "canvas" ? filteredTasks.filter((log) => currentFailureLogIds.has(log.id)) : filteredTasks,
+    [currentFailureLogIds, filteredTasks, taskScope],
   );
   const selected = scopedTasks.find((log) => log.id === selectedId);
   const batchRetryCandidates = useMemo(
-    () => retryableCanvasVideoLogs(filteredTasks, batchRetriedTaskIds),
-    [batchRetriedTaskIds, filteredTasks],
+    () => retryableCanvasVideoLogs(retryableTasks, batchRetriedTaskIds),
+    [batchRetriedTaskIds, retryableTasks],
   );
   const batchUpscaleRetryCandidates = useMemo(
-    () => retryableCanvasUpscaleLogs(filteredTasks, batchRetriedTaskIds),
-    [batchRetriedTaskIds, filteredTasks],
+    () => retryableCanvasUpscaleLogs(retryableTasks, batchRetriedTaskIds),
+    [batchRetriedTaskIds, retryableTasks],
   );
-  const nextAction = useMemo(() => deriveCanvasTaskNextAction(scopedTasks), [scopedTasks]);
+  const nextAction = useMemo(() => deriveCanvasTaskNextAction(scopedTasks, {
+    activeTaskIds,
+    attachedTaskIds,
+    taskTrackingById,
+  }), [activeTaskIds, attachedTaskIds, scopedTasks, taskTrackingById]);
   const summary = useMemo(
     () => ({
       total: scopedTasks.length,
       matching: matchingTasks.length,
-      pending: matchingTasks.filter((log) => generationLogDisplayStatus(log) === "pending" && !generationLogNeedsAttention(log)).length,
-      attention: matchingTasks.filter((log) => generationLogNeedsAttention(log)).length,
+      pending: filterCanvasGenerationLogs(matchingTasks, { status: "pending", activeTaskIds, taskTrackingById }).length,
+      attention: filterCanvasGenerationLogs(matchingTasks, { status: "attention", activeTaskIds, taskTrackingById }).length,
       success: matchingTasks.filter((log) => generationLogDisplayStatus(log) === "success").length,
-      error: matchingTasks.filter((log) => generationLogDisplayStatus(log) === "error").length,
+      error: matchingTasks.filter((log) => generationLogDisplayStatus(log) === "error"
+        && (taskScope !== "canvas" || currentFailureLogIds.has(log.id))).length,
     }),
-    [matchingTasks, scopedTasks],
+    [activeTaskIds, currentFailureLogIds, matchingTasks, scopedTasks, taskScope, taskTrackingById],
   );
-  const activityEmptyState = deriveCanvasActivityEmptyState(scopedTasks.length, taskRecords.length);
-  const activeFilterCount = Number(!projectOnly) + Number(media !== "all") + Number(status !== "all") + Number(Boolean(query.trim()));
+  const activityEmptyState = deriveCanvasActivityEmptyState(currentCanvasTasks.length, projectTasks.length, taskRecords.length);
+  const activeFilterCount = Number(taskScope !== "canvas") + Number(media !== "all") + Number(status !== "all") + Number(Boolean(query.trim()));
   const progress = useMemo(() => deriveCanvasProjectProgress({
     document: canvasDocument,
     brief: projectBrief,
@@ -216,7 +250,7 @@ export default function CanvasActivityDrawer({
       setTab("tasks");
       setStatus(action.taskStatus);
       setMedia("all");
-      setProjectOnly(true);
+      setTaskScope("project");
       setQuery("");
       setSelectedId(action.taskId);
       return;
@@ -232,7 +266,7 @@ export default function CanvasActivityDrawer({
       setTab("tasks");
       setQuery("");
       setMedia("all");
-      setProjectOnly(true);
+      setTaskScope("project");
       setStatus(recommendation.filter);
       setSelectedId(null);
       return;
@@ -322,14 +356,14 @@ export default function CanvasActivityDrawer({
       <div className="canvas-log-sticky-header">
         <div className="canvas-log-tabs" role="tablist" aria-label="项目工作台视图">
           <button ref={(element) => { tabButtonRefs.current[0] = element; }} id="canvas-tab-project" type="button" role="tab" aria-selected={tab === "project"} aria-controls="canvas-tabpanel-project" tabIndex={tab === "project" ? 0 : -1} className={tab === "project" ? "active" : ""} onClick={() => setTab("project")} onKeyDown={handleTabKeyDown}>进度</button>
-          <button ref={(element) => { tabButtonRefs.current[1] = element; }} id="canvas-tab-tasks" type="button" role="tab" aria-selected={tab === "tasks"} aria-controls="canvas-tabpanel-tasks" tabIndex={tab === "tasks" ? 0 : -1} className={tab === "tasks" ? "active" : ""} onClick={() => setTab("tasks")} onKeyDown={handleTabKeyDown}>任务 <b>{summary.total}</b></button>
+          <button ref={(element) => { tabButtonRefs.current[1] = element; }} id="canvas-tab-tasks" type="button" role="tab" aria-selected={tab === "tasks"} aria-controls="canvas-tabpanel-tasks" tabIndex={tab === "tasks" ? 0 : -1} className={tab === "tasks" ? "active" : ""} onClick={() => setTab("tasks")} onKeyDown={handleTabKeyDown}>任务记录 <b>{summary.total}</b></button>
           <button ref={(element) => { tabButtonRefs.current[2] = element; }} id="canvas-tab-activity" type="button" role="tab" aria-selected={tab === "activity"} aria-controls="canvas-tabpanel-activity" tabIndex={tab === "activity" ? 0 : -1} className={tab === "activity" ? "active" : ""} onClick={() => setTab("activity")} onKeyDown={handleTabKeyDown}>活动 <b>{activityLogs.length}</b></button>
         </div>
         {tab === "tasks" && <>
           <div className="canvas-log-summary-grid">
             <button type="button" className={status === "all" ? "active" : ""} onClick={() => setStatus("all")}><b>{summary.matching}</b><small>{media === "all" && !query.trim() ? "全部" : "筛选结果"}</small></button>
-            <button type="button" className={status === "pending" ? "active pending" : "pending"} onClick={() => setStatus("pending")}><b>{summary.pending}</b><small>进行中</small></button>
-            <button type="button" className={status === "attention" ? "active attention" : "attention"} onClick={() => setStatus("attention")}><b>{summary.attention}</b><small>待确认</small></button>
+            <button type="button" className={status === "pending" ? "active pending" : "pending"} onClick={() => setStatus("pending")}><b>{summary.pending}</b><small>画布进行中</small></button>
+            <button type="button" className={status === "attention" ? "active attention" : "attention"} onClick={() => setStatus("attention")}><b>{summary.attention}</b><small>待核对记录</small></button>
             <button type="button" className={status === "success" ? "active success" : "success"} onClick={() => setStatus("success")}><b>{summary.success}</b><small>成功</small></button>
             <button type="button" className={status === "error" ? "active error" : "error"} onClick={() => setStatus("error")}><b>{summary.error}</b><small>失败</small></button>
           </div>
@@ -348,9 +382,9 @@ export default function CanvasActivityDrawer({
                   menuClassName="canvas-log-filter-popover"
                   menuWidth={172}
                   ariaLabel="任务范围"
-                  value={projectOnly ? "project" : "all"}
+                  value={taskScope}
                   options={taskScopeOptions}
-                  onChange={(value) => setProjectOnly(value === "project")}
+                  onChange={setTaskScope}
                 />
               </div>
               <div className="canvas-log-filter-control">
@@ -440,23 +474,52 @@ export default function CanvasActivityDrawer({
               const urls = generationLogOutputUrls(log);
               const kind = generationLogKind(log);
               const taskId = String(log.taskId || log.id);
-              const taskNode = canvasDocument.nodes.find((node) =>
-                String(node.data.jobId || node.data.generation?.taskId || "") === taskId,
-              ) || (kind === "llm" ? undefined : canvasNodeForGenerationLog(canvasDocument, log));
-              const stale = generationLogNeedsAttention(log);
-              const locallyStopped = taskNode?.data.taskTracking === "stopped";
-              const displayStatus = generationLogDisplayStatus(log);
-              const resultUnconfirmed = displayStatus === "pending" && log.errorCode === "provider_result_unconfirmed";
-              const showPendingSpinner = displayStatus === "pending" && !stale && !locallyStopped;
-              const canStopTask = displayStatus === "pending" && !locallyStopped && (
-                kind === "video" || ((kind === "image" || kind === "llm")
-                  && (cancellableCanvasTaskIds.has(taskId) || Boolean(taskNode)))
+              // Historical task matches remain useful for focus and read-only checks.
+              // Only the exact current attempt may stop or update its canvas node.
+              const exactTaskNode = canvasDocument.nodes.find((node) => canvasNodeHasCurrentTask(node, taskId));
+              const historicalTaskNode = exactTaskNode || canvasDocument.nodes.find((node) => canvasNodeTracksTask(node, taskId));
+              const taskNode = exactTaskNode || historicalTaskNode || (kind === "llm" ? undefined : canvasNodeForGenerationLog(canvasDocument, log));
+              const taskIsCurrent = Boolean(exactTaskNode);
+              const localTracking = taskTrackingById.get(taskId);
+              const activeOnCanvas = activeTaskIds.has(taskId);
+              const now = Date.now();
+              const stale = generationLogNeedsAttention(log, now, localTracking, activeOnCanvas);
+              const locallyStopped = log.status === "pending" && localTracking === "stopped";
+              const displayStatus = generationLogDisplayStatus(log, localTracking);
+              const resultUnconfirmed = displayStatus === "unconfirmed" || log.errorCode === "provider_result_unconfirmed";
+              const activeLocalRequest = cancellableCanvasTaskIds.has(taskId);
+              const currentVariantState = exactTaskNode?.type === "generator"
+                ? exactTaskNode.data.variantStates?.find((state) => String(state.taskIds?.at(-1) || "").trim() === taskId)
+                : undefined;
+              const attachedTask = attachedTaskIds.has(taskId);
+              const pendingWithoutActiveOwner = displayStatus === "pending" && !activeOnCanvas;
+              const detachedPending = pendingWithoutActiveOwner && !attachedTask;
+              const showPendingSpinner = displayStatus === "pending" && !stale && !locallyStopped && !pendingWithoutActiveOwner;
+              const waitNote = pendingWithoutActiveOwner
+                ? log.videoWait
+                  ? `后台仍在跟踪原任务。${generationLogTaskWaitNote(log, localTracking, now)}`
+                  : detachedPending ? "对应节点已不在当前画布，原记录保留供核对" : "画布等待已结束，原记录保留供核对"
+                : generationLogTaskWaitNote(log, localTracking, now, activeOnCanvas);
+              const stoppableStatus = displayStatus === "pending" || (displayStatus === "unconfirmed" && localTracking === "stale");
+              const canStopTask = stoppableStatus && !locallyStopped && (
+                kind === "video"
+                  ? canvasNodeCanStopTask(exactTaskNode, taskId) || Boolean(log.videoWait && taskIsCurrent && activeOnCanvas)
+                  : ((kind === "image" || kind === "llm")
+                    && (activeLocalRequest || canvasNodeCanStopTask(exactTaskNode, taskId)
+                      || Boolean(currentVariantState && (currentVariantState.status === "running" || currentVariantState.taskTracking === "stale"))))
               );
               const retryTaskId = canvasVideoRetryTaskId(log);
               const canRetryTask = canRetryCanvasVideoLog(log) && (!retryTaskId || !batchRetriedTaskIds.has(retryTaskId));
               const canRestoreTaskContext = canRestoreCanvasTaskContext(log);
               const canContinueTask = log.status === "success" && urls.length > 0 && (kind === "image" || kind === "video");
-              const needsRecordCheck = kind === "image" && (resultUnconfirmed || stale);
+              const needsRecordCheck = shouldOfferCanvasTaskRecordCheck({
+                kind,
+                status: displayStatus === "unconfirmed" ? "pending" : displayStatus,
+                errorCode: log.errorCode,
+                needsAttention: stale,
+                hasExactTaskNode: taskIsCurrent,
+                hasActiveOwner: activeOnCanvas,
+              });
               const canPreserveAudio = canPreserveCanvasAudioDraft(log);
               const activityTask = activityTaskFromGenerationLog(log);
               const lineage = canvasLineageForTask(canvasDocument, activityTask.sourceId || log.id);
@@ -534,7 +597,7 @@ export default function CanvasActivityDrawer({
                 else if (primaryAction === "continue") onContinueTask(log);
                 else if (primaryAction === "open" || primaryAction === "focus") focusTask();
               };
-              return <article className={`canvas-task-log-card ${displayStatus} ${selectedId === log.id ? "selected" : ""}`} key={log.id}>
+              return <article className={`canvas-task-log-card ${pendingWithoutActiveOwner ? "history" : displayStatus} ${selectedId === log.id ? "selected" : ""}`} key={log.id}>
                 {lineage.length > 0 && <div className="canvas-task-log-detail canvas-task-log-lineage" onClick={(event) => event.stopPropagation()}>
                   <div><b>结果与来源</b><small>统一活动：{activityTask.kind} · {activityTask.status} · {activityTask.sourceId || log.id}{log.projectId ? ` · 项目 ${log.projectId}` : ""}{log.chatId ? ` · 对话 ${log.chatId}` : ""}</small></div>
                   {lineage.map((record: CanvasLineageRecord) => <div key={record.resultNodeId} className="canvas-task-log-lineage-row canvas-task-log-actions" style={{ justifyContent: "flex-start", flexWrap: "wrap" }}>
@@ -552,9 +615,9 @@ export default function CanvasActivityDrawer({
                         ? <div className="canvas-task-log-images">{urls.slice(0, 3).map((url, index) => <img key={`${url}-${index}`} src={url} alt={`${generationLogKindLabel(log)}结果 ${index + 1}`} />)}</div>
                         : <span className={showPendingSpinner ? "loading" : "placeholder"}>{showPendingSpinner ? "◌" : kind === "video" ? "▶" : "▣"}</span>}
                 </div>
-                <div className="canvas-task-log-status">{locallyStopped ? "已停止等待" : resultUnconfirmed || stale ? "结果待确认" : generationLogStatusLabel(log.status)}</div>
-                <div className="canvas-task-log-main"><strong>{log.prompt || "未填写提示词"}</strong><small>{log.presetName ? `预设：${log.presetName} · ` : ""}{log.source === "agent" ? "Agent" : "画布生成"} · <GenerationModelBadge modelId={log.modelId} requestedModelId={log.requestedModelId} modelName={log.modelName} providerName={log.providerName} /> · {log.providerName || "等待服务商响应"}</small>{displayStatus === "pending" && <small className="pending-note">{locallyStopped ? "已停止画布中的等待；服务商状态未知，稍后仍可能收到结果" : resultUnconfirmed ? kind === "image" ? "服务商可能已接收，结果待核对；不会重复提交" : "服务商可能已接收，请先检查音频素材和生成记录，再决定是否重试" : stale ? `${generationLogDuration(log)} 未收到完成回执；服务商可能仍在处理` : "正在等待服务商返回结果"}</small>}{log.error && !resultUnconfirmed && !stale && <small className="error-note">{log.error}</small>}</div>
-                <div className="canvas-task-log-meta"><span className="canvas-task-log-meta-count">{kind === "llm" ? `${log.llmCallCount || 0} 次调用` : kind === "video" ? `${urls.length || (log.status === "pending" ? 1 : 0)} 段视频` : kind === "audio" ? "1 条音频" : `${log.status === "pending" ? log.count || 1 : log.imageCount || urls.length} 张`}</span><span className="canvas-task-log-meta-duration">{generationLogDuration(log)}</span><span className="canvas-task-log-meta-size">{kind === "llm" ? `${log.task || "普通对话"} · ${log.responseChars || 0} 字响应 · 联网 ${log.webSearchStatus || "未检索"}${generationLogWebSearchRequestLabel(log)}` : kind === "video" ? `${log.operation === "edit" ? "编辑" : log.operation === "extend" ? "扩展" : "生成"} · ${log.resolution || "自动"}` : kind === "audio" ? "配音" : `${log.outputSize || "自动尺寸"} · ${log.aspectRatio || "自动比例"}`}</span><time>{new Date(log.createdAt).toLocaleString("zh-CN", { hour12: false })}</time></div>
+                <div className="canvas-task-log-status">{locallyStopped ? "已停止等待" : detachedPending ? "已脱离画布" : resultUnconfirmed || stale ? "结果待确认" : pendingWithoutActiveOwner ? "画布等待已结束" : generationLogStatusLabel(log.status)}</div>
+                <div className="canvas-task-log-main"><strong>{log.prompt || "未填写提示词"}</strong><small>{log.presetName ? `预设：${log.presetName} · ` : ""}{log.source === "agent" ? "Agent" : "画布生成"} · <GenerationModelBadge modelId={log.modelId} requestedModelId={log.requestedModelId} modelName={log.modelName} providerName={log.providerName} /> · {log.providerName || (pendingWithoutActiveOwner ? "服务商状态待确认" : "等待服务商响应")}</small>{waitNote && <small className="pending-note">{waitNote}</small>}{log.error && !pendingWithoutActiveOwner && !resultUnconfirmed && !stale && <small className="error-note">{log.error}</small>}</div>
+                <div className="canvas-task-log-meta"><span className="canvas-task-log-meta-count">{kind === "llm" ? `${log.llmCallCount || 0} 次调用` : kind === "video" ? `${urls.length || (log.status === "pending" ? 1 : 0)} 段视频` : kind === "audio" ? "1 条音频" : `${log.status === "pending" ? log.count || 1 : log.imageCount || urls.length} 张`}</span><span className="canvas-task-log-meta-duration">{pendingWithoutActiveOwner ? "队列已结束" : generationLogDuration(log, Date.now(), localTracking)}</span><span className="canvas-task-log-meta-size">{kind === "llm" ? `${log.task || "普通对话"} · ${log.responseChars || 0} 字响应 · 联网 ${log.webSearchStatus || "未检索"}${generationLogWebSearchRequestLabel(log)}` : kind === "video" ? `${log.operation === "edit" ? "编辑" : log.operation === "extend" ? "扩展" : "生成"} · ${log.resolution || "自动"}` : kind === "audio" ? "配音" : `${log.outputSize || "自动尺寸"} · ${log.aspectRatio || "自动比例"}`}</span><time>{new Date(log.createdAt).toLocaleString("zh-CN", { hour12: false })}</time></div>
                 <div className="canvas-task-log-actions">
                   <button type="button" className="canvas-task-log-details-toggle" aria-expanded={selectedId === log.id} onClick={toggleDetails}>{selectedId === log.id ? "收起详情" : "查看详情"}</button>
                   {primaryActionLabel && <button type="button" className="primary" disabled={(primaryAction === "check" && checkingTaskId === log.id) || (primaryAction === "retry" && (batchRetryConfirm !== null || batchRetryRunning || retryingTaskId === log.id))} onClick={runPrimaryAction}>{primaryActionLabel}</button>}
@@ -574,7 +637,7 @@ export default function CanvasActivityDrawer({
                 {selectedId === log.id && <div className="canvas-task-log-detail" id={`canvas-task-details-${log.id}`}><div><b>任务详情</b><small>{log.id}</small></div><p>{log.prompt || "未填写提示词"}</p>{kind === "audio" && urls[0] && <GenerationLogAudioPlayer src={urls[0]} title="音频结果" />}{kind === "llm" && <small>模型调用：{log.llmCallCount || 0} 次 · 响应：{log.responseChars || 0} 字 · 联网：{log.webSearchStatus || "未检索"}{generationLogWebSearchRequestLabel(log)}</small>}{log.references?.length ? <small>参考图：{log.references.map((reference) => reference.name || "参考素材").join("、")}</small> : null}{log.providerTaskId && <small>服务商任务：{log.providerTaskId}</small>}{log.error && <strong className="error-note">失败原因：{log.error}</strong>}</div>}
                 </article>;
             })}
-          </div> : <div className="canvas-side-empty"><span>▱</span><b>{scopedTasks.length ? "没有符合条件的任务" : projectOnly ? "当前项目还没有任务" : "还没有生成任务"}</b><small>{scopedTasks.length ? "当前筛选针对生成任务记录；画布中的全部素材请从顶部“资产”面板查看。" : projectOnly ? "切换到“全部项目”可查看其它项目的历史任务。" : "从画布生成图片、视频或 Agent 结果后会出现在这里。"}</small></div>}
+          </div> : <div className="canvas-side-empty"><span>▱</span><b>{scopedTasks.length ? "没有符合条件的任务" : taskScope === "canvas" ? "当前画布还没有任务" : taskScope === "project" ? "当前项目还没有任务" : "还没有生成任务"}</b><small>{scopedTasks.length ? "当前筛选针对生成任务记录；画布中的全部素材请从顶部“资产”面板查看。" : taskScope === "canvas" ? "切换到“本项目历史”可查看已从画布移除的任务记录。" : taskScope === "project" ? "切换到“全部项目”可查看其它项目的历史任务。" : "从画布生成图片、视频或 Agent 结果后会出现在这里。"}</small></div>}
         </div>
       ) : (
         <div id="canvas-tabpanel-activity" role="tabpanel" aria-labelledby="canvas-tab-activity" tabIndex={0}>
@@ -591,10 +654,11 @@ export default function CanvasActivityDrawer({
             setStatus("all");
             setMedia("all");
             setQuery("");
-            setProjectOnly(activityEmptyState.taskScope === "project");
+            const nextScope = activityEmptyState.taskScope;
+            if (nextScope) setTaskScope(nextScope);
             setSelectedId(null);
             setTab("tasks");
-          }}>{activityEmptyState.taskScope === "project" ? "查看本项目任务" : "查看全部项目任务"}<span aria-hidden="true">→</span></button>}</div>}
+          }}>{activityEmptyState.taskScope === "canvas" ? "查看当前画布任务" : activityEmptyState.taskScope === "project" ? "查看本项目历史" : "查看全部项目任务"}<span aria-hidden="true">→</span></button>}</div>}
         </div>
       )}
     </CanvasPanelShell>

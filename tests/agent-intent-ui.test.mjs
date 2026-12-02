@@ -7,11 +7,13 @@ import { createTsRequire } from './ts-require.mjs';
 
 const page = await readFile(new URL('../app/page.tsx', import.meta.url), 'utf8');
 const clarify = await readFile(new URL('../components/AgentIntentClarifyCard.tsx', import.meta.url), 'utf8');
-const AssistantMarkdown = createTsRequire(new URL('..', import.meta.url).pathname)('./components/AssistantMarkdown').default;
+const load = createTsRequire(new URL('..', import.meta.url).pathname);
+const AssistantMarkdown = load('./components/AssistantMarkdown').default;
+const { isImageDeliverable } = load('./packages/tool-runtime/image-turn-policy');
 const Icon = ({ name }) => createElement('i', { 'data-icon': name });
 
 test('hides ordinary Agent deliverable notices from the composer', () => {
-  assert.ok(page.includes("activeAgentIntent.deliverable === 'CLARIFY' && agentInput.trim()"));
+  assert.ok(page.includes("activeAgentIntent.deliverable === 'CLARIFY' && agentDraftValue.trim()"));
   assert.ok(clarify.includes('className="agent-intent-card clarify-only"'));
   assert.equal(page.includes('Agent 判断 ·'), false);
 });
@@ -23,7 +25,8 @@ test('keeps the compact clarification choices available', () => {
 });
 
 test('uses the shared deliverable as the only main Agent image-loading route', () => {
-  assert.ok(page.includes("const likelyImageRequest = !task && (selectedDeliverable === 'IMAGE' || selectedDeliverable === 'BOTH');"));
+  for (const deliverable of ['IMAGE', 'BOTH']) assert.equal(isImageDeliverable(deliverable), true);
+  for (const deliverable of ['TEXT', 'CLARIFY', 'OTHER']) assert.equal(isImageDeliverable(deliverable), false);
   assert.equal(page.includes('likelyImageGenerationRequest(requestContent)'), false);
 });
 

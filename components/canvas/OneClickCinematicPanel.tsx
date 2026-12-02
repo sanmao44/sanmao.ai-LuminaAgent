@@ -9,10 +9,13 @@ import {
   AGNES_V20_DEFAULT_PARAMS,
   AGNES_V20_DIMENSION_PRESETS,
   AGNES_V20_DURATION_PRESETS,
-  videoModelOptions,
+  oneClickCinematicVideoModelOptions,
+  resolveOneClickCinematicVideoModel,
 } from "@/lib/creation/settings";
 import type { CanvasRuntimeState } from "@/lib/canvas/types";
 import SelectMenu from "@/components/SelectMenu";
+import ModelPicker from "@/components/ModelPicker";
+import { CANVAS_Z_INDEX } from "@/lib/canvas/layers";
 import { allRatios, getVideoModelLimits } from "@/lib/video-model-limits";
 
 const WOW_LABELS = ["克制", "高级", "炫酷", "惊艳", "极限"] as const;
@@ -44,8 +47,7 @@ export default function OneClickCinematicPanel({
   ) => void;
 }) {
   const [settings, setSettings] = useState(DEFAULT_CINEMATIC_OPENING_SETTINGS);
-  const [providerId, setProviderId] = useState("");
-  const [modelId, setModelId] = useState("");
+  const [modelId, setModelId] = useState("auto");
   const [resolution, setResolution] = useState("720p");
   const [agnesWidth, setAgnesWidth] = useState<number>(AGNES_V20_DEFAULT_PARAMS.width);
   const [agnesHeight, setAgnesHeight] = useState<number>(AGNES_V20_DEFAULT_PARAMS.height);
@@ -53,29 +55,19 @@ export default function OneClickCinematicPanel({
   const [agnesFrameRate, setAgnesFrameRate] = useState<number>(AGNES_V20_DEFAULT_PARAMS.frameRate);
   const [selectionError, setSelectionError] = useState("");
   const availableModels = useMemo(
-    () => videoModelOptions(runtime).filter((model) =>
-      runtime?.providers.find((provider) => provider.id === model.providerId)?.videoTransport !== "cangyuan-videos",
-    ),
+    () => oneClickCinematicVideoModelOptions(runtime),
     [runtime],
   );
-  const providerOptions = useMemo(() => {
-    const providers = new Map<string, { id: string; name: string; count: number }>();
-    for (const model of availableModels) {
-      const current = providers.get(model.providerId);
-      providers.set(model.providerId, {
-        id: model.providerId,
-        name: model.providerName,
-        count: (current?.count || 0) + 1,
-      });
-    }
-    return [...providers.values()].sort((left, right) => left.name.localeCompare(right.name, "zh-CN"));
-  }, [availableModels]);
-  const providerModels = useMemo(
-    () => availableModels.filter((model) => model.providerId === providerId),
-    [availableModels, providerId],
+  const selectedModel = resolveOneClickCinematicVideoModel(
+    availableModels,
+    modelId,
+    runtime?.settings.defaultProviderId,
+    runtime?.settings.defaultVideoModelId,
   );
-  const selectedModel = providerModels.find((model) => model.id === modelId);
   const selectedProvider = runtime?.providers.find((provider) => provider.id === selectedModel?.providerId);
+  const defaultProviderName = runtime?.providers.find(
+    (provider) => provider.id === runtime?.settings.defaultProviderId,
+  )?.name;
   const modelLimits = useMemo(
     () => getVideoModelLimits(selectedModel, selectedProvider),
     [selectedModel?.displayName, selectedModel?.rawId, selectedProvider?.id, selectedProvider?.platform, selectedProvider?.videoTransport],
@@ -109,13 +101,10 @@ export default function OneClickCinematicPanel({
   }, [resolution, resolutionOptions]);
 
   useEffect(() => {
-    if (providerId && !providerOptions.some((provider) => provider.id === providerId)) {
-      setProviderId("");
-      setModelId("");
-      return;
+    if (modelId !== "auto" && !availableModels.some((model) => model.id === modelId)) {
+      setModelId("auto");
     }
-    if (modelId && !providerModels.some((model) => model.id === modelId)) setModelId("");
-  }, [modelId, providerId, providerModels, providerOptions]);
+  }, [availableModels, modelId]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -130,8 +119,8 @@ export default function OneClickCinematicPanel({
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedModel || selectedModel.providerId !== providerId) {
-      setSelectionError("请先选择服务商和视频模型，再生成样片。");
+    if (!selectedModel) {
+      setSelectionError("当前没有可用的视频生成模型，请在模型库启用兼容模型后重试。");
       return;
     }
     setSelectionError("");
@@ -186,44 +175,30 @@ export default function OneClickCinematicPanel({
             <div className="canvas-one-click-model-head">
               <div>
                 <b id="canvas-one-click-model-title">出片引擎</b>
-                <small>请明确选择服务商和视频模型，确认后才会提交视频任务。</small>
+                <small>自动选择或手动指定视频模型；可搜索、收藏，并浏览全部可用模型。</small>
               </div>
-              <span>必选</span>
+              <span>自动 / 手动</span>
             </div>
             <div className="canvas-one-click-model-grid">
               <label className="canvas-one-click-model-field">
-                <span>服务商</span>
-                <SelectMenu
-                  value={providerId}
-                  ariaLabel="一键成片服务商"
-                  disabled={!providerOptions.length}
-                  menuWidth={320}
-                  options={[
-                    { value: "", label: "请选择服务商" },
-                    ...providerOptions.map((provider) => ({ value: provider.id, label: provider.name, description: `${provider.count} 个视频模型` })),
-                  ]}
-                  onChange={(value) => {
-                    setProviderId(String(value));
-                    setModelId("");
-                    setSelectionError("");
-                  }}
-                />
-              </label>
-              <label className="canvas-one-click-model-field">
                 <span>视频模型</span>
-                <SelectMenu
+                <ModelPicker
+                  models={availableModels}
                   value={modelId}
-                  ariaLabel="一键成片视频模型"
-                  disabled={!providerId || !providerModels.length}
-                  menuWidth={380}
-                  options={[
-                    { value: "", label: providerId ? "请选择视频模型" : "请先选择服务商" },
-                    ...providerModels.map((model) => ({ value: model.id, label: model.displayName, description: model.rawId })),
-                  ]}
                   onChange={(value) => {
-                    setModelId(String(value));
+                    setModelId(value);
                     setSelectionError("");
                   }}
+                  capability="video-generate"
+                  defaultProviderId={runtime?.settings.defaultProviderId}
+                  defaultProviderName={defaultProviderName}
+                  defaultModelId={runtime?.settings.defaultVideoModelId}
+                  automaticHint="使用默认视频模型；未配置时按模型库顺序选择"
+                  placeholder="选择视频生成模型"
+                  disabled={!availableModels.length}
+                  className="canvas-one-click-model-picker"
+                  portalZIndex={CANVAS_Z_INDEX.modalPopover}
+                  dialogPortalZIndex={CANVAS_Z_INDEX.modalPopover}
                 />
               </label>
             </div>
@@ -232,7 +207,7 @@ export default function OneClickCinematicPanel({
             ) : (
               <small className="canvas-one-click-model-hint">
                 {!availableModels.length
-                  ? runtime ? "暂无可用于图片参考的一键成片模型；仅支持提示词的视频模型可在视频工作台使用。" : "正在读取视频模型列表…"
+                  ? runtime ? "暂无可用的视频生成模型；请在模型库启用视频生成模型。" : "正在读取视频模型列表…"
                   : "仅显示模型库中已启用且已发布的视频模型。"}
               </small>
             )}

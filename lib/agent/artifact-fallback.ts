@@ -102,7 +102,10 @@ function markdownTable(text: string): TableData | null {
     for (let rowIndex = index + 2; rowIndex < lines.length && lines[rowIndex].includes('|'); rowIndex += 1) {
       if (isTableSeparator(lines[rowIndex])) continue;
       const cells = splitTableRow(lines[rowIndex]);
-      if (cells.some(Boolean)) rows.push(headers.map((_, cellIndex) => cells[cellIndex] || ''));
+      if (cells.some(Boolean)) {
+        while (headers.length < cells.length) headers.push(`列${headers.length + 1}`);
+        rows.push(cells);
+      }
     }
     return { headers, rows };
   }
@@ -138,8 +141,7 @@ function instructionColumns(text: string): string[] {
     .replace(/[。！？!?].*$/u, '')
     .split(/、|,|，|;|；|\||\/|和|及|以及/u)
     .map((value) => value.trim().replace(/^(?:等|等等)$/, ''))
-    .filter((value) => value.length > 0 && value.length <= 24)
-    .slice(0, 24);
+    .filter(Boolean);
   return values.length >= 2 ? values : [];
 }
 
@@ -201,11 +203,7 @@ function spreadsheetFromText(text: string, filename: string): Record<string, unk
       const rows = Array.isArray(sheet.rows) ? sheet.rows : [];
       const columns = Array.isArray(sheet.columns) && sheet.columns.length
         ? sheet.columns
-        : rows[0] && !Array.isArray(rows[0]) && typeof rows[0] === 'object'
-          ? Object.keys(rows[0] as Record<string, unknown>).map((key) => ({ key, header: key }))
-          : rows[0] && Array.isArray(rows[0])
-            ? (rows[0] as unknown[]).map((_, columnIndex) => ({ key: `column_${columnIndex + 1}`, header: `列${columnIndex + 1}` }))
-            : templateColumns(text);
+        : rows.length ? undefined : templateColumns(text);
       return {
         ...sheet,
         name: typeof sheet.name === 'string' && sheet.name.trim() ? sheet.name : index === 0 ? '数据表' : `数据表${index + 1}`,
@@ -240,8 +238,7 @@ function spreadsheetFromText(text: string, filename: string): Record<string, unk
 
   const lines = text.split(/\r?\n/)
     .map((line) => line.replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+)/, '').trim())
-    .filter((line) => line && !/^[-_]{3,}$/.test(line))
-    .slice(0, 500);
+    .filter((line) => line && !/^[-_]{3,}$/.test(line));
   const looksLikeRequestOnly = lines.length <= 3 && /(?:生成|制作|创建|导出|下载|保存|整理|excel|xlsx|表格|报表|台账|清单)/i.test(text);
   if (looksLikeRequestOnly) {
     const columns = templateColumns(text);
@@ -297,7 +294,7 @@ export function artifactInputHasContent(kind: ArtifactFallbackKind, value: unkno
       const item = sheet as Record<string, unknown>;
       const columns = Array.isArray(item.columns) ? item.columns : [];
       const rows = Array.isArray(item.rows) ? item.rows : [];
-      return columns.length > 0 || rows.some((row) => Boolean(row && typeof row === 'object' && !Array.isArray(row) && Object.keys(row).length));
+      return columns.length > 0 || rows.some((row) => Boolean(row && typeof row === 'object' && Object.keys(row).length));
     });
   }
   return (typeof record.markdown === 'string' && record.markdown.trim().length > 0)

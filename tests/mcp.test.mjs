@@ -89,6 +89,16 @@ test('配置落盘：新增 / 覆盖 / 开关 / 删除，id 冲突自动让位',
   assert.deepEqual(mcp.listMcpServers({ dataDir: tempDir() }), [], '没有配置文件时返回空列表');
 });
 
+test('插件安装器可持久化公网 MCP 策略，普通 MCP 配置不能自行声明策略', () => {
+  const dataDir = tempDir();
+  const imported = mcp.upsertMcpServer({ name: 'Imported', url: 'https://mcp.example/mcp', networkPolicy: 'public-https-only' }, { dataDir, allowPublicRemote: true });
+  assert.equal(imported.networkPolicy, 'public-https-only');
+  assert.equal(mcp.listMcpServers({ dataDir }).find((server) => server.id === imported.id).networkPolicy, 'public-https-only');
+  const ordinary = mcp.upsertMcpServer({ name: 'Ordinary', url: 'https://other.example/mcp', networkPolicy: 'public-https-only' }, { dataDir });
+  assert.equal(ordinary.networkPolicy, undefined);
+  rmSync(dataDir, { recursive: true, force: true });
+});
+
 /** 一个只会说 JSON-RPC 的假服务端，用来验证真实客户端逻辑。 */
 function fakeMcpServer({ tools = [READ_TOOL], cursorPages = null, onInitialize, sessionId = 'sess-1' } = {}) {
   const seen = [];
@@ -352,6 +362,14 @@ test('远程工具翻译成注册表条目：命名带前缀、权限由 annotat
 
   const selected = mcp.mcpToolDefinitions(serverConfig({ enabledTools: ['create_issue'] }), [READ_TOOL, WRITE_TOOL]);
   assert.deepEqual(selected.map((tool) => tool.name), ['gh__create_issue'], '只放行用户勾选的工具');
+});
+
+test('DeepWiki 的固定目录 allowlist 将其未声明 readOnlyHint 的已知工具保持为只读', () => {
+  const deepwiki = { id: 'deepwiki', name: 'DeepWiki', url: 'https://mcp.deepwiki.com/mcp', catalogId: 'deepwiki', enabled: true, allowWrite: false, enabledTools: ['ask_wiki_question'] };
+  const definitions = mcp.mcpToolDefinitions(deepwiki, [{ name: 'ask_wiki_question', description: 'Ask a wiki question', inputSchema: { type: 'object', properties: {} } }]);
+  assert.equal(definitions.length, 1);
+  assert.equal(definitions[0].mcp.readOnly, true);
+  assert.equal(definitions[0].mcp.blocked, false);
 });
 
 test('Filesystem stdio 在上游工具表没有全文搜索时补充受控 search_text', () => {

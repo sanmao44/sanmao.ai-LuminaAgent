@@ -1,5 +1,9 @@
 import type { CanvasCamera } from "./types";
 
+/** Normal zoom keeps nodes usable; fit-all may go lower for large boards. */
+export const CANVAS_MIN_INTERACTIVE_ZOOM = 0.12;
+export const CANVAS_MIN_FIT_ZOOM = 0.005;
+
 /** A point in either the stage or world coordinate space. */
 export type CanvasViewportPoint = { x: number; y: number };
 export type CanvasViewportBounds = {
@@ -81,7 +85,7 @@ export function canvasZoomCameraAtPoint(
   stagePoint: CanvasViewportPoint,
   camera: CanvasCamera,
   factor: number,
-  minZoom = 0.12,
+  minZoom = CANVAS_MIN_INTERACTIVE_ZOOM,
   maxZoom = 3,
 ): CanvasCamera {
   const worldPoint = canvasStageToWorldPoint(stagePoint, camera);
@@ -93,7 +97,7 @@ export function canvasZoomCameraAtPoint(
   };
 }
 
-/** Fit world bounds into the visible stage while preserving the canvas limits. */
+/** Fit world bounds into the visible stage, including large boards. */
 export function canvasFitCamera(
   bounds: readonly CanvasViewportBounds[],
   stage: { width: number; height: number },
@@ -111,7 +115,7 @@ export function canvasFitCamera(
   const maxX = Math.max(...bounds.map((item) => item.x + item.w));
   const maxY = Math.max(...bounds.map((item) => item.y + item.h));
   const zoom = Math.max(
-    0.12,
+    CANVAS_MIN_FIT_ZOOM,
     Math.min(
       1.25,
       (viewWidth - 180) / Math.max(1, maxX - minX),

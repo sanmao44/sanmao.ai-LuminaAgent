@@ -6,7 +6,11 @@ import type { MediaKind, ReferenceImageRecord } from './types';
 import type { GenerationSource } from './generation-source';
 import { resolveLocalDataDir } from './data-paths';
 import { projectResultStatus } from './task-result-projection';
+import { videoTaskOutputUrls, videoTaskWait } from './video-task-output';
+import { findVideoTasksByIds, type VideoTask } from './video-task-store';
 import type { UpscaleRetryDisposition } from './upscale-task-retry-policy';
+import type { CreativeReviewReport } from '@/packages/contracts/creative-review';
+import type { VideoTaskWait } from '@/packages/contracts/video-generation';
 
 export type GenerationLog = {
   id: string;
@@ -42,6 +46,8 @@ export type GenerationLog = {
   storageDurationMs?: number;
   imageCount?: number;
   imageUrls?: string[];
+  /** Internal artifact evidence; chat responses should expose only actionable failures. */
+  creativeReview?: CreativeReviewReport[];
   audioUrl?: string;
   /** Text returned by synchronous speech recognition. */
   textResult?: string;
@@ -59,6 +65,8 @@ export type GenerationLog = {
   videoUrls?: string[];
   videoPath?: string;
   providerTaskId?: string;
+  /** Read projection only. The video task repository owns the lifecycle. */
+  videoWait?: VideoTaskWait;
   idempotencyKey?: string;
   costUsd?: number;
   errorCode?: string;
@@ -179,19 +187,74 @@ function staleGenerationLogPatch(log: GenerationLog, now: number) {
   };
 }
 
-export async function listGenerationLogs(limit = 200): Promise<GenerationLog[]> {
+export type GenerationLogPage = {
+  logs: GenerationLog[];
+  total: number;
+  offset: number;
+  limit: number;
+  hasMore: boolean;
+};
+
+async function normalizedGenerationLogs(): Promise<GenerationLog[]> {
   const logs = (await readAllGenerationLogs()).map(normalizeCompletedMediaLog);
   const now = Date.now();
-  const staleLogs = logs.filter((log) => log.status === 'pending' && now - new Date(log.createdAt).getTime() > STALE_PENDING_MS);
+  const staleLogs = logs.filter((log) => !isVideoLog(log) && log.status === 'pending' && now - Date.parse(log.createdAt) > STALE_PENDING_MS);
   if (staleLogs.length) {
     await Promise.all(staleLogs.map((log) => finishGenerationLog(log.id, staleGenerationLogPatch(log, now)).catch(() => undefined)));
     const staleIds = new Set(staleLogs.map((log) => log.id));
     return logs.map((log): GenerationLog => staleIds.has(log.id) ? {
       ...log,
       ...staleGenerationLogPatch(log, now),
-    } : log).reverse().slice(0, limit);
+    } : log).reverse();
   }
-  return logs.reverse().slice(0, limit);
+  return logs.reverse();
+}
+
+function isVideoLog(log: GenerationLog) {
+  return log.mode === 'video' || log.mediaKind === 'video';
+}
+
+function projectVideoGenerationLog(log: GenerationLog, task: VideoTask): GenerationLog {
+  const providerTaskId = task.providerTaskId || log.providerTaskId;
+  const urls = videoTaskOutputUrls(task);
+  if (urls.length) return { ...log, providerTaskId, status: 'success', videoUrls: urls, error: undefined, errorCode: undefined };
+  if (log.status === 'success') return log;
+  const videoWait = videoTaskWait(task);
+  if (videoWait) return { ...log, providerTaskId, status: 'pending', videoWait, durationMs: undefined, error: undefined, errorCode: undefined };
+  if (task.status === 'cancelled') return { ...log, providerTaskId, status: 'error', errorCode: 'CANCELLED', error: '用户已取消' };
+  if (task.status === 'failed') {
+    return { ...log, providerTaskId, status: 'error', error: task.error || log.error, errorCode: task.errorCode || log.errorCode };
+  }
+  return log;
+}
+
+async function withVideoTaskSnapshots(logs: GenerationLog[]) {
+  const taskKey = (log: GenerationLog) => log.taskId || log.id;
+  const ids = new Set(logs.filter(isVideoLog).map(taskKey));
+  const tasks = await findVideoTasksByIds(ids).catch(() => []);
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  return logs.map((log) => {
+    const task = isVideoLog(log) ? byId.get(taskKey(log)) : undefined;
+    return task ? projectVideoGenerationLog(log, task) : log;
+  });
+}
+
+export async function listGenerationLogsPage(limit = 200, offset = 0): Promise<GenerationLogPage> {
+  const pageLimit = Math.max(1, Math.floor(Number(limit) || 200));
+  const pageOffset = Math.max(0, Math.floor(Number(offset) || 0));
+  const logs = await normalizedGenerationLogs();
+  const page = await withVideoTaskSnapshots(logs.slice(pageOffset, pageOffset + pageLimit));
+  return {
+    logs: page,
+    total: logs.length,
+    offset: pageOffset,
+    limit: pageLimit,
+    hasMore: pageOffset + page.length < logs.length,
+  };
+}
+
+export async function listGenerationLogs(limit = 200, offset = 0): Promise<GenerationLog[]> {
+  return (await listGenerationLogsPage(limit, offset)).logs;
 }
 
 function normalizeCompletedMediaLog(log: GenerationLog): GenerationLog {
@@ -206,8 +269,8 @@ function normalizeCompletedMediaLog(log: GenerationLog): GenerationLog {
 export async function findGenerationLog(taskId: string): Promise<GenerationLog | undefined> {
   const normalized = String(taskId || '').trim();
   if (!normalized) return undefined;
-  const logs = await listGenerationLogs(5000);
-  const matches = logs.filter((log) => log.id === normalized || log.taskId === normalized || log.providerTaskId === normalized);
+  const logs = await normalizedGenerationLogs();
+  const matches = await withVideoTaskSnapshots(logs.filter((log) => log.id === normalized || log.taskId === normalized || log.providerTaskId === normalized));
   // An Agent run writes one LLM log and one media log with the same taskId.
   // If the stream is interrupted after the provider accepted the image, the
   // LLM log may become `error` before the media log is finalized. Returning

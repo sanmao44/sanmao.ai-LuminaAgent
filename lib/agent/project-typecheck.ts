@@ -10,7 +10,7 @@ import type {
   AgentProjectTypecheckResult,
   AgentProjectTypecheckSelection,
 } from '@/packages/contracts/agent';
-import { resolveLocalDataDir } from '@/lib/data-paths';
+import { resolveLocalDataDir, resolveMainWorktreeRoot } from '@/lib/data-paths';
 import { filesystemPathProblem } from '@/lib/mcp/filesystem-policy';
 import { listFilesystemRoots } from '@/lib/mcp/filesystem-roots';
 
@@ -48,7 +48,7 @@ function normalizedRoots(roots: readonly string[]) {
   });
 }
 
-function validateProjectDirectory(directory: string, roots: readonly AuthorizedRoot[]): AgentProjectTypecheckSelection {
+function validateAuthorizedDirectoryWithRoots(directory: string, roots: readonly AuthorizedRoot[], requireTsConfig = true): AgentProjectTypecheckSelection {
   const raw = typeof directory === 'string' ? directory.trim() : '';
   if (!raw || !fullyQualified(raw)) return { ok: false, reason: DIRECTORY_HINT };
   if (!roots.length) return { ok: false, reason: '还没有授权任何项目文件夹。请先在「本地文件」工具中授权项目目录。' };
@@ -74,6 +74,7 @@ function validateProjectDirectory(directory: string, roots: readonly AuthorizedR
 
   try {
     if (!statSync(resolved).isDirectory()) return { ok: false, reason: '项目路径不是文件夹。' };
+    if (!requireTsConfig) return { ok: true, directory: resolved };
     const config = realpathSync.native(path.join(resolved, 'tsconfig.json'));
     if (!isPathInside(config, resolved)) return { ok: false, reason: '项目 tsconfig.json 指向了项目目录之外，已拒绝执行。' };
     if (!statSync(config).isFile() || filesystemPathProblem(config, scope)) {
@@ -85,13 +86,21 @@ function validateProjectDirectory(directory: string, roots: readonly AuthorizedR
   }
 }
 
+function validateProjectDirectory(directory: string, roots: readonly AuthorizedRoot[]): AgentProjectTypecheckSelection {
+  return validateAuthorizedDirectoryWithRoots(directory, roots, true);
+}
+
+export function validateAuthorizedDirectory(directory: string, authorizedRoots: readonly string[]) {
+  return validateAuthorizedDirectoryWithRoots(directory, normalizedRoots(authorizedRoots), false);
+}
+
 const QUOTED_TEXT = /"[^"\r\n]+"|(?<![\w])'[^'\r\n]+'|`[^`\r\n]+`|“[^”\r\n]+”|‘[^’\r\n]+’|「[^」\r\n]+」|『[^』\r\n]+』/gu;
 const BARE_PATH = /(?<![\w.\/\\:@%+-])(?:[a-z]:|(?:\.{1,2}|~)?[\\/])[^\s"'`“”‘’「」『』<>|?*，。；：！？、（）【】,;!?()[\]{}]*/giu;
 const PATH_LIKE = /^(?:[a-z]:|[\\/]|(?:\.{1,2}|~)(?:[\\/]|$))|^[^\s]+[\\/][^\s]+$/iu;
 const AFTER_BARE_PATH = /^\s*(?:$|[，。；：！？、,;()\]】]|[!?](?=\s|$)|(?:中|里|内)?(?:执行|运行|请求|跑|做|目录|文件夹|仓库|工作区)|(?:run|execute|typecheck|once|please)\b|and\s+(?:return|report|show|print)\b)/iu;
 const IMPLICIT_SCOPE = /^(?:(?:这[个里]|此|本|该|当前|目前|默认|(?:当前)?(?:已)?授权|(?:已)?选[中择])(?:的)?\s*)?(?:工作区|工作目录|项目(?:根)?目录|文件夹|目录|项目|仓库)$|^(?:这里|当前|(?:the\s+)?(?:(?:current|authorized|selected|local|default)\s+)?(?:project|workspace|working directory|directory|folder|repository)|here)$/iu;
 
-function requestedDirectory(instruction: string): { directory?: string; reason?: string } {
+export function requestedProjectDirectory(instruction: string): { directory?: string; reason?: string } {
   const quoted: string[] = [];
   const prose = instruction.replace(QUOTED_TEXT, (text) => {
     const value = text.slice(1, -1).trim();
@@ -127,7 +136,7 @@ function requestedDirectory(instruction: string): { directory?: string; reason?:
 }
 
 function selectDirectory({ instruction, cwd, authorizedRoots }: Parameters<AgentProjectTypecheckPort['selectDirectory']>[0]): AgentProjectTypecheckSelection {
-  const requested = requestedDirectory(instruction);
+  const requested = requestedProjectDirectory(instruction);
   if (requested.reason) return { ok: false, reason: requested.reason };
   const roots = normalizedRoots(authorizedRoots);
   if (requested.directory !== undefined) return validateProjectDirectory(requested.directory, roots);
@@ -143,17 +152,25 @@ function selectDirectory({ instruction, cwd, authorizedRoots }: Parameters<Agent
   return { ok: false, reason: `${reason}${DIRECTORY_HINT}` };
 }
 
-function trustedCompilerPath() {
-  // The Windows and macOS launchers start Node from the app's own directory.
-  const appRoot = realpathSync.native(process.cwd());
+export function trustedCompilerPath(appRoot?: string) {
+  // Linked Git worktrees share the primary checkout's dependency tree. Treat
+  // that canonical checkout as the app root, while still rejecting compiler
+  // links that escape the repository entirely.
+  const processRoot = realpathSync.native(appRoot || process.cwd());
+  appRoot = realpathSync.native(resolveMainWorktreeRoot(processRoot) || processRoot);
   // Next's server bundler cannot statically resolve createRequire() when it
   // receives a runtime path and can rewrite it to an undefined shim. Resolve
   // through Node's built-in module API at runtime instead.
   const moduleApi = process.getBuiltinModule('node:module');
   if (!moduleApi) throw new Error('Node.js module API is unavailable.');
   const appRequire = moduleApi.createRequire(path.join(appRoot, 'package.json'));
-  const compiler = realpathSync.native(appRequire.resolve('typescript/lib/tsc.js'));
-  if (!isPathInside(compiler, appRoot) || !statSync(compiler).isFile()) {
+  const resolvedCompiler = appRequire.resolve('typescript/lib/tsc.js');
+  const appCompilerEntry = path.resolve(appRoot, 'node_modules', 'typescript', 'lib', 'tsc.js');
+  if (!isPathInside(appCompilerEntry, appRoot)) {
+    throw new Error('应用自带的 TypeScript 编译器不可用。');
+  }
+  const compiler = realpathSync.native(appCompilerEntry);
+  if (!isPathInside(compiler, appRoot) || compiler !== realpathSync.native(resolvedCompiler) || !statSync(compiler).isFile()) {
     throw new Error('应用自带的 TypeScript 编译器不可用。');
   }
   return compiler;

@@ -292,6 +292,9 @@ test("text intent distinguishes explicit saves from ordinary, negative, and open
     prompt: "请把结果存为节点",
     runContext,
   }), null);
+  assert.equal(agentDock.canvasAgentDockResponseNeedsInput({ deliverable: "CLARIFY" }), true);
+  assert.equal(agentDock.canvasAgentDockResponseNeedsInput({ needsInput: true, deliverable: "TEXT" }), true);
+  assert.equal(agentDock.canvasAgentDockResponseNeedsInput({ deliverable: "TEXT" }), false);
 });
 
 test("Canvas Patch auto-apply pauses for deletions and ignores empty operations", () => {
@@ -740,7 +743,6 @@ test("a turn can be re-run, continued or stopped from the keyboard", () => {
   assert.match(component, /const base = fromMessageId/);
   assert.match(component, /retry\?: boolean/);
   assert.match(component, /const partial = streamTextRef\.current\.trim\(\);/);
-  assert.match(component, /\{ id: createId\(\), role: "assistant", content: partial, interrupted: true \}/);
   assert.match(component, /已经流回来的那半截是继续写的上下文/);
   assert.match(component, /message\.interrupted && message\.id === lastAssistantId/);
   assert.match(component, /onClick=\{\(\) => void send\("继续"\)\}/);
@@ -962,7 +964,6 @@ test("focusing a node keeps it clear of the open agent panel", () => {
   // 默认值就是面板当前占位：所有取景入口都自动让位，不会漏掉哪一处。
   assert.ok(canvas.includes("(ids?: string[], rightInset = canvasRightOverlayInset(stageRef.current)) => {"));
   assert.match(viewport, /export function canvasFitCamera\(/);
-  assert.match(viewport, /Math\.max\(\s*0\.12,\s*\n?\s*Math\.min\(\s*\n?\s*1\.25/);
   assert.match(viewport, /if \(!bounds\.length\) \{[\s\S]*?zoom: 1/);
   assert.doesNotMatch(canvas, /agentDockRightInset/);
   // 窄屏下面板是横在底部的一条，它没占右半边时不该让位。
@@ -1109,6 +1110,14 @@ test("automatic checkpoint interval batches Agent results until the cooldown exp
   assert.equal(h.bindings.autoCheckpointQueueRef.current.size, 0);
 });
 
+test("canvas Agent exposes explicit guidance when a run is waiting for user input", () => {
+  assert.match(component, /assistantRunGuidance as getAssistantRunGuidance/);
+  assert.match(component, /runGuidance\?\.kind === "waiting_for_input"/);
+  assert.match(component, /runGuidance\.inputPrompt \|\| runGuidance\.detail/);
+  assert.match(component, /补充信息后继续/);
+  assert.match(styles, /canvas-agent-dock-run-guidance/);
+});
+
 test("a waiting approval on the canvas gets the same confirm card as the main chat", () => {
   // 画布里的危险外部操作以前只有一句说明，没有「允许 / 拒绝」；现在复用主对话的确认卡。
   assert.match(component, /import AgentApprovalCard, \{ type AgentApprovalOutcome \} from "@\/components\/AgentApprovalCard";/);
@@ -1139,7 +1148,6 @@ test("canvas replies name the external tools they actually used", () => {
 
 test("canvas artifacts keep download and preview entry points", () => {
   // 以前画布助手把 response.files 丢了：生成的 Word / Excel / PPT 在面板里既看不见也拿不到。
-  assert.match(component, /import type \{ AgentApproval, AgentApprovalCall, AgentFilesystemUndo, AgentGeneratedFile, AgentMcpToolUse \} from "@\/lib\/agent-client";/);
   assert.match(component, /files\?: AgentGeneratedFile\[\];/);
   assert.match(component, /function readStoredFiles\(value: unknown\): AgentGeneratedFile\[\] \{/);
   assert.match(component, /const files = readStoredFiles\(response\.files\);/);

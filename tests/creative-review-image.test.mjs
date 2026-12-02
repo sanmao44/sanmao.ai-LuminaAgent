@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import test from 'node:test';
 import { buildLibModules } from './lib-build.mjs';
+import { createTsRequire } from './ts-require.mjs';
+
+const { isCreativeReviewReport } = createTsRequire(process.cwd())('./packages/contracts/creative-review');
 
 const { main: review } = await buildLibModules(
   ['lib/image-storage', 'lib/media-paths', 'lib/creative-review/visual-evidence', 'lib/creative-review/image'],
@@ -100,6 +103,8 @@ test('external URLs and path-shaped references are rejected without fetching', a
   assert.match(external.capability.evidence[0].reason, /不会请求外部 URL/);
   const traversal = await review.reviewImageArtifact({ artifactRef: '/api/storage/file?name=..%2Foutside.png' });
   assert.equal(traversal.capability.status, 'fail');
+  assert.equal(isCreativeReviewReport(external), true, 'Canvas can display the rejected URL finding');
+  assert.equal(isCreativeReviewReport(traversal), true, 'Canvas can display the rejected path finding');
   assert.equal(traversal.safety.status, 'unknown');
   assert.equal(traversal.artifactRef, 'unavailable');
 });
@@ -137,6 +142,32 @@ test('missing local images return unknown and never block the generated artifact
 });
 
 
+test('ordinary Agent image delivery keeps technical checks without running visual inference', async () => {
+  let visualCalls = 0;
+  const load = createTsRequire(process.cwd(), {
+    '@/lib/creative-review/local-vision': {
+      reviewCreativeVisualsLocally: async () => {
+        visualCalls++;
+        return { status: 'pass', observed: 'fixture', reason: 'fixture' };
+      },
+    },
+  });
+  const { createAgentApplicationInfrastructure } = load('./apps/api/agent-composition');
+  await withImageRoot(async (root) => {
+    const bytes = await sharp({ create: { width: 64, height: 48, channels: 3, background: '#fff' } }).png().toBuffer();
+    const artifactRef = await save(root, bytes);
+    const report = await createAgentApplicationInfrastructure().creativeReview.reviewImageArtifact({
+      artifactRef, storagePath: root, expectedAspectRatio: '4:3', brief: '画一张白底商品图。',
+    });
+    assert.equal(visualCalls, 0);
+    assert.equal(isCreativeReviewReport(report), true);
+    assert.equal(report.capability.evidence.find((item) => item.dimension === 'image_decode')?.status, 'pass');
+    assert.equal(report.capability.evidence.find((item) => item.dimension === 'requested_aspect_ratio')?.status, 'pass');
+    assert.equal(report.capability.evidence.find((item) => item.dimension === 'brief_visual_compliance')?.status, 'unknown');
+    assert.equal(report.safety.status, 'unknown');
+  });
+});
+
 test('image review sends one resized JPEG and the original brief to an injected reviewer', async () => {
   await withImageRoot(async (root) => {
     const original = await sharp({ create: { width: 1200, height: 800, channels: 3, background: '#fff' } }).png().toBuffer();
@@ -162,5 +193,52 @@ test('image review sends one resized JPEG and the original brief to an injected 
     assert.equal(metadata.format, 'jpeg');
     assert.ok(metadata.width <= 512 && metadata.height <= 512);
     assert.equal(report.capability.evidence.find((item) => item.dimension === 'brief_visual_compliance')?.status, 'pass');
+  });
+});
+
+test('corrects a sole requested aspect-ratio failure into a new verified file and preserves the source', async () => {
+  await withImageRoot(async (root) => {
+    const sourceBytes = await sharp({ create: { width: 1000, height: 1000, channels: 3, background: '#fff' } }).png().toBuffer();
+    const artifactRef = await save(root, sourceBytes);
+    const sourceName = artifactRef.match(/name=([^&]+)/)[1];
+    const originalOnDisk = await readFile(path.join(root, sourceName));
+    const report = await review.reviewImageArtifact({
+      artifactRef, expectedAspectRatio: '16:9', storagePath: root, autoCorrectAspectRatio: true,
+    });
+
+    assert.notEqual(report.artifactRef, artifactRef, 'the corrected result is a separate stored artifact');
+    const ratio = report.capability.evidence.find((item) => item.dimension === 'requested_aspect_ratio');
+    assert.equal(ratio.status, 'pass');
+    assert.equal(ratio.expected, '16:9 (1.7778:1)');
+    const correction = report.capability.evidence.find((item) => item.dimension === 'aspect_ratio_correction');
+    assert.equal(correction.status, 'pass');
+    assert.ok(correction.observed.includes(artifactRef));
+    assert.ok(correction.observed.includes(report.artifactRef));
+    const correctedName = report.artifactRef.match(/name=([^&]+)/)[1];
+    const correctedPath = path.join(root, correctedName);
+    const dimensions = await sharp(correctedPath).metadata();
+    assert.equal(dimensions.width, 1000);
+    assert.equal(dimensions.height, 563);
+    assert.deepEqual(await readFile(path.join(root, sourceName)), originalOnDisk, 'the original file bytes are unchanged');
+    assert.equal(report.safety.status, 'unknown', 'geometric correction does not claim semantic safety');
+  });
+});
+
+test('does not correct a ratio when another review dimension also fails', async () => {
+  await withImageRoot(async (root) => {
+    const sourceBytes = await sharp({ create: { width: 1000, height: 1000, channels: 3, background: '#fff' } }).png().toBuffer();
+    const artifactRef = await save(root, sourceBytes);
+    const report = await review.reviewImageArtifact({
+      artifactRef, expectedAspectRatio: '16:9', storagePath: root, autoCorrectAspectRatio: true, brief: '咖啡产品图',
+      visualReviewer: async () => ({
+        dimension: 'brief_alignment', status: 'fail', criterion: '必须满足画面 brief',
+        observed: '不满足', expected: '满足', reason: '测试中的独立视觉失败。', source: 'vision',
+      }),
+    });
+    assert.equal(report.artifactRef, artifactRef, 'the unmodified source remains the only result when other dimensions fail');
+    assert.equal(report.capability.evidence.find((item) => item.dimension === 'requested_aspect_ratio').status, 'fail');
+    assert.equal(report.capability.evidence.find((item) => item.dimension === 'brief_visual_compliance').status, 'fail');
+    assert.equal(report.capability.evidence.some((item) => item.dimension === 'aspect_ratio_correction'), false);
+    assert.equal((await readdir(root)).length, 1, 'no derived file is written');
   });
 });

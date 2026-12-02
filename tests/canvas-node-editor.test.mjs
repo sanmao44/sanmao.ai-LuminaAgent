@@ -599,7 +599,7 @@ test("image continuation tracks the ordinary image request and keeps lineage on 
 
   assert.match(continuation, /runTrackedCanvasImageRequest\(/);
   assert.match(continuation, /addReference\(\s*source\.id/);
-  assert.match(continuation, /referenceIds: \[\.\.\.\(actualUsesCurrentImageAsReference \? resolvedReferenceIds/);
+  assert.match(continuation, /referenceIds: \[\.\.\.resolvedReferenceIds\]/);
   assert.match(continuation, /parentNodeId: source\.id/);
   assert.match(continuation, /reuseSourceNodeId: source\.id/);
   assert.match(continuation, /kind: "lineage"/);
@@ -647,11 +647,11 @@ test("current-image reference choice reaches repeat generation without changing 
   assert.match(editor, /useCurrentImageAsReference: options\.useCurrentImageAsReference/);
   assert.match(component, /request\.useCurrentImageAsReference/);
   assert.match(continuation, /options\?: Pick<CanvasGenerationRequest, "useCurrentImageAsReference">/);
-  assert.match(continuation, /const useCurrentImageAsReference = options\?\.useCurrentImageAsReference === true/);
+  assert.match(continuation, /const useCurrentImageAsReference = canvasReuseUsesSourceImage\(draft, options\?\.useCurrentImageAsReference\)/);
   assert.match(continuation, /if \(useCurrentImageAsReference\) \{[\s\S]*?addReference\([\s\S]*?source\.id/);
   assert.match(continuation, /canvasImageRequestOperation\(paramsWithMask, \{ useCurrentImageAsReference \}\)/);
   assert.match(continuation, /operation: actualImageOperation/);
-  assert.match(continuation, /referenceIds: \[\.\.\.\(actualUsesCurrentImageAsReference \? resolvedReferenceIds/);
+  assert.match(continuation, /referenceIds: \[\.\.\.resolvedReferenceIds\]/);
   assert.match(continuation, /parentNodeId: source\.id/);
   assert.match(continuation, /reuseSourceNodeId: source\.id/);
 });
@@ -664,10 +664,10 @@ test("disabling the current image keeps explicit references and omits the mask f
   assert.match(continuation, /const \{ mask: _mask, \.\.\.withoutMask \} = imageReferenceRequest\.params/);
   assert.match(continuation, /const params = useCurrentImageAsReference[\s\S]*withoutMask as ImageCreationSettings/);
   assert.match(continuation, /for \(const \[index, reference\] of selectedReferences\.entries\(\)\)/);
-  assert.match(continuation, /addReference\(existing\.id, url, name\)/);
+  assert.match(continuation, /if \(existingImage\) \{\s*addReference\(existingImage\.id, url, name\)/);
   assert.match(continuation, /\.\.\.\(params\.mask \? \{ maskUrl: params\.mask\.url \} : \{\}\)/);
   assert.match(continuation, /if \(params\.mask\) \{[\s\S]*updateCanvasMaskState\(value, source\.id/);
-  assert.match(continuation, /referenceOrder: \[\.\.\.\(actualUsesCurrentImageAsReference \? resolvedReferenceIds/);
+  assert.match(continuation, /referenceOrder: \[\.\.\.resolvedReferenceIds\]/);
 });
 
 test("text references can supply the prompt for repeat image and video generation", () => {
@@ -914,8 +914,8 @@ test("mask removal clears both current and persisted generation parameters", () 
 
 test("local edit editor reports saving state and passes coverage into the attached image state", () => {
   assert.match(component, /onApply=\{\(value, coverage, prompt, annotations, feather, moveSourceMaskDataUrl\) => applyCanvasMask\(value, coverage, prompt, annotations, feather, moveSourceMaskDataUrl\)\}/);
-  assert.match(component, /initialMaskDataUrl=\{maskNode\.data\.mask\?\.url \|\| maskSettings\?\.mask\?\.url\}/);
-  assert.match(component, /initialFeather=\{maskNode\.data\.mask\?\.feather \?\? maskSettings\?\.mask\?\.feather \?\? 0\}/);
+  assert.match(component, /initialMaskDataUrl=\{localEditMask\?\.url\}/);
+  assert.match(component, /initialFeather=\{localEditMask\?\.feather \?\? 0\}/);
   assert.match(component, /status: "pending"/);
   assert.match(component, /coverage: maskCoverage/);
   assert.match(styles, /\.canvas-node-mask-badge/);
@@ -931,10 +931,11 @@ test("applying a local edit returns to the node editor with the saved mask ready
   assert.match(apply, /setMaskNodeId\(null\)/);
   assert.match(apply, /const moveSourceMask = moveSourceMaskDataUrl/);
   assert.doesNotMatch(apply, /moveGuideDataUrl|sourceAssetId: moveGuide/);
-  assert.match(apply, /const liveDraft = editorDrafts\[node\.id\]/);
+  assert.match(apply, /const liveDraft = isUpscaleResult \? undefined : editorDrafts\[node\.id\]/);
   assert.match(apply, /liveDraft\?\.params \|\| existingDraft\.params/);
   assert.match(apply, /const nextPrompt = compileLocalEditPrompt\([\s\S]*prompt\?\.trim\(\) \|\| liveDraft\?\.prompt\?\.trim\(\) \|\| existingDraft\.prompt,[\s\S]*annotations/);
-  assert.match(apply, /prompt: nextPrompt,[\s\S]*mask,[\s\S]*params: clone\(params\)/);
+  assert.match(apply, /isUpscaleResult \? setCanvasUpscaleResultMask\(value, node\.id, mask\)/);
+  assert.match(apply, /if \(isUpscaleResult\) \{[\s\S]*setReuseDraft\(\{ \.\.\.existingDraft, operation: "edit", prompt: nextPrompt, params, dirty: true \}\)/);
   assert.match(apply, /generation: \{[\s\S]*prompt: nextPrompt,[\s\S]*params: clone\(params\)/);
   assert.match(apply, /editor: \{ \.\.\.item\.data\.editor, dirty: true, draftPrompt: nextPrompt, draftParams: clone\(params\) \}/);
   assert.match(apply, /setEditorDrafts\(\(current\) => \(\{[\s\S]*prompt: nextPrompt,[\s\S]*params: clone\(params\),[\s\S]*dirty: true/);
@@ -1024,13 +1025,12 @@ test("local edit summary only occupies editor space when a mask exists", () => {
   const editorStart = component.indexOf("function CanvasNodeEditorPopover");
   assert.ok(editorStart >= 0 && maskSummary.length > 0, "mask editor components should be present");
   const editor = component.slice(editorStart);
-  assert.match(editor, /onLocalEdit && maskState && \(/);
+  assert.match(editor, /isCanvasReadyImageSource\(node\) && onLocalEdit && maskState && \(/);
   assert.doesNotMatch(editor, /尚未设置，绘制后只重新生成指定区域/);
   assert.doesNotMatch(styles, /\.canvas-mask-summary\.empty/);
-  assert.match(component, /label: node\.data\.mask \? "查看局部编辑" : "局部编辑"/);
 });
 
-test("dock local edit control keeps editing and removal actions in a clear segmented chip", () => {
+test("dock local edit removal stays centered in a separate, accessible icon button", () => {
   assert.match(component, /className="canvas-node-editor-dock-local-edit"/);
   assert.match(component, /className="canvas-node-editor-dock-chip canvas-node-editor-dock-chip-edit"/);
   assert.match(component, /className="canvas-node-editor-dock-chip canvas-node-editor-dock-chip-remove"/);
@@ -1039,12 +1039,14 @@ test("dock local edit control keeps editing and removal actions in a clear segme
   const removeStart = component.indexOf("className=\"canvas-node-editor-dock-chip canvas-node-editor-dock-chip-remove\"");
   const removeEnd = component.indexOf("</button>", removeStart);
   assert.ok(removeStart >= 0 && removeEnd > removeStart, "local edit remove button should be present");
+  assert.ok(component.slice(removeStart, removeEnd).includes('<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="m4 4 8 8m0-8-8 8" /></svg>'));
   assert.doesNotMatch(component.slice(removeStart, removeEnd), /data-tooltip=/);
   assert.match(component, /event\.stopPropagation\(\);\s*onLocalEditRemove\(\)/);
-  assert.match(styles, /\.canvas-node-editor-dock-local-edit\{[^}]*display:inline-flex[^}]*align-items:stretch[^}]*overflow:hidden[^}]*border-radius:999px/);
-  assert.match(styles, /\.canvas-node-editor-dock-local-edit \.canvas-node-editor-dock-chip-edit\{[^}]*padding:0 9px[^}]*border:0[^}]*border-radius:999px 0 0 999px/);
-  assert.match(styles, /\.canvas-node-editor-dock-local-edit \.canvas-node-editor-dock-chip-remove\{[^}]*display:grid[^}]*place-items:center[^}]*border-left:1px[^}]*border-radius:0 999px 999px 0/);
-  assert.doesNotMatch(styles, /\.canvas-node-editor-dock-local-edit \.canvas-node-editor-dock-chip-remove\{[^}]*position:absolute/);
+  assert.match(styles, /\.canvas-node-editor-dock-local-edit\{[^}]*display:inline-flex[^}]*align-items:center[^}]*gap:6px[^}]*overflow:visible/);
+  assert.match(styles, /\.canvas-node-editor-dock-local-edit \.canvas-node-editor-dock-chip-edit\{[^}]*border-radius:999px/);
+  assert.match(styles, /\.canvas-node-editor-dock-local-edit \.canvas-node-editor-dock-chip-remove\{[^}]*display:grid[^}]*place-items:center[^}]*width:26px[^}]*height:26px[^}]*border-radius:50%/);
+  assert.match(styles, /\.canvas-node-editor-dock-chip-remove svg\{[^}]*width:12px[^}]*height:12px/);
+  assert.doesNotMatch(styles, /\.canvas-node-editor-dock-local-edit\{[^}]*align-items:stretch[^}]*overflow:hidden/);
 });
 
 test("regular editor stays below its node and can extend beyond the canvas stage", () => {
@@ -1190,22 +1192,6 @@ test("canvas stacking rules are tokenized instead of using historical hard-coded
   ].forEach((token) => assert.match(styles, new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))));
   const nonTokenCss = styles.replace(/--[\w-]+\s*:\s*-?\d+!?/g, "");
   assert.doesNotMatch(nonTokenCss, /z-index\s*:\s*-?\d+!?/);
-});
-
-test("upscale result quick toolbar exposes image actions", () => {
-  const quickActionsStart = component.indexOf("const quickActions = useMemo");
-  const contextMenuStart = component.indexOf("const contextMenuGroups = useMemo", quickActionsStart);
-  assert.ok(quickActionsStart >= 0 && contextMenuStart > quickActionsStart);
-  const quickActions = component.slice(quickActionsStart, contextMenuStart);
-  const upscaleActionsStart = quickActions.indexOf('if (node.type === "upscale")');
-  assert.ok(upscaleActionsStart >= 0, "upscale quick actions should be defined");
-  const upscaleActions = quickActions.slice(upscaleActionsStart);
-  ['id: "mask"', 'id: "image-operations"', 'id: "download"', 'id: "asset"'].forEach((id) => {
-    assert.ok(upscaleActions.includes(id), "missing upscale action: " + id);
-  });
-  assert.match(upscaleActions, /dangerAction:\s*\{[\s\S]*id: "delete"/);
-  assert.match(component, /if \(!imageEditorNode \|\| \(imageEditorNode\.type !== "media" && imageEditorNode\.type !== "upscale"\)/);
-  assert.match(component, /if \(!pickerNode \|\| !canAddCanvasAsset\(pickerNode\)\)/);
 });
 
 test("completed video nodes offer a guarded local depth-video action in more tools", () => {

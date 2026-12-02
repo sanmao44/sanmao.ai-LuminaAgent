@@ -1,10 +1,11 @@
 import { defineTool, nativeToolId, TOOL_GATE } from './registry';
+import { OFFICE_PDF_EXPORT_TOOL } from '../../packages/contracts/artifact';
 
 export const documentGenerateTool = defineTool({
   id: nativeToolId('document_generate'),
   risk: 'write',
   name: 'document_generate',
-  description: '用户要生成、导出 Word 文档（.docx、Word、文档、报告、方案、合同、简历、说明书）时调用。内容要么用 markdown 直接写（推荐），要么用 sections 结构化提供；多章节的长文档需要目录时传 toc=true。不要用 file_generate 生成 .docx。',
+  description: '用户要生成、导出 Word 文档（.docx、Word、文档、报告、方案、合同、简历、说明书）时调用。内容要么用 markdown 直接写（推荐），要么用 sections 结构化提供；多章节的长文档需要目录时传 toc=true。传入完整正文和表格，不要用省略号替代要求交付的内容。不要用 file_generate 生成 .docx。',
   permissions: ['artifact:write'],
   tags: ['artifact'],
   source: 'native',
@@ -65,7 +66,7 @@ export const spreadsheetGenerateTool = defineTool({
   id: nativeToolId('spreadsheet_generate'),
   risk: 'write',
   name: 'spreadsheet_generate',
-  description: '用户要生成、导出 Excel 表格（.xlsx、Excel、表格、销售数据、报表、台账）时调用。报表类需求建议打开 totals 自动合计，并给状态列加 options 下拉、给关键数值列加 highlight 条件格式。不要用 file_generate 生成 .xlsx。',
+  description: '用户要生成、导出 Excel 表格（.xlsx、Excel、表格、销售数据、报表、台账）时调用。报表类需求建议打开 totals 自动合计，并给状态列加 options 下拉、给关键数值列加 highlight 条件格式。传入完整数据，不要用省略号替代行、列或单元格文本。不要用 file_generate 生成 .xlsx。',
   permissions: ['artifact:write'],
   tags: ['artifact'],
   source: 'native',
@@ -116,7 +117,7 @@ export const presentationGenerateTool = defineTool({
   id: nativeToolId('presentation_generate'),
   risk: 'write',
   name: 'presentation_generate',
-  description: '用户要生成、导出 PPT / 演示文稿 / 幻灯片（.pptx、PPT、deck）时调用。经营汇报中有 2-4 个明确数字时优先用 layout=metrics 与 metrics 数组；不要从文字猜测数字或趋势。图文同页使用 layout=image-content，image.ref 必须来自图片工具，subtitle 放一段简短引导语，bullets 放 2-4 条要点；主视觉独立页使用 layout=image。需要图表时用 layout=chart，在 chart 里给数值数据。不要用 file_generate 生成 .pptx。',
+  description: '用户要生成、导出 PPT / 演示文稿 / 幻灯片（.pptx、PPT、deck）时调用。经营汇报中有 2-4 个明确数字时优先用 layout=metrics 与 metrics 数组；不要从文字猜测数字或趋势。图文同页使用 layout=image-content，image.ref 必须来自图片工具，subtitle 放一段简短引导语，bullets 放 2-4 条要点；主视觉独立页使用 layout=image。需要图表时用 layout=chart，在 chart 里给数值数据。传入完整文字和数据，版面放不下会自动续页；不要用省略号代替应交付的内容。不要用 file_generate 生成 .pptx。',
   permissions: ['artifact:write'],
   tags: ['artifact'],
   source: 'native',
@@ -137,7 +138,7 @@ export const presentationGenerateTool = defineTool({
             layout: { type: 'string', enum: ['title', 'section', 'bullets', 'two-column', 'table', 'chart', 'image', 'image-content', 'metrics'] },
             title: { type: 'string' },
             subtitle: { type: 'string' },
-            bullets: { type: 'array', items: { type: 'string' }, description: '普通页建议不超过 6 条；layout=image-content 限 2-4 条简短要点。' },
+            bullets: { type: 'array', items: { type: 'string' }, description: '普通页建议 2–6 条，图文页建议 2–4 条；更多或更长内容会续页，无需截短。' },
             leftTitle: { type: 'string' },
             leftBullets: { type: 'array', items: { type: 'string' } },
             rightTitle: { type: 'string' },
@@ -149,10 +150,10 @@ export const presentationGenerateTool = defineTool({
               description: 'layout=chart 时的图表数据，只给数值，不需要图片。',
               properties: {
                 type: { type: 'string', enum: ['bar', 'line', 'pie', 'doughnut', 'area'], description: '默认 bar。' },
-                categories: { type: 'array', items: { type: ['string', 'number'] }, description: '横轴或分片标签，最多 24 个；不给则自动编号。' },
+                categories: { type: 'array', items: { type: ['string', 'number'] }, description: '横轴或分片标签；不给则自动编号。饼图和环图每组保留全部类别，其他图表类别较多时会续页。' },
                 series: {
                   type: 'array',
-                  description: '数据系列，最多 6 组；饼图只用第一组。',
+                  description: '数据系列；饼图和环形图每组单独成图，其他图表系列较多时会续页。',
                   items: {
                     type: 'object',
                     properties: {
@@ -167,7 +168,7 @@ export const presentationGenerateTool = defineTool({
             },
             metrics: {
               type: 'array',
-              description: 'layout=metrics 时使用；每页 2-4 个真实指标，只放明确提供的标签、数值与说明。',
+              description: 'layout=metrics 时使用；每页最多 4 个真实指标，较长说明会续页。只放明确提供的标签、数值与说明。',
               items: {
                 type: 'object',
                 properties: {
@@ -183,6 +184,7 @@ export const presentationGenerateTool = defineTool({
               description: 'layout=image 或 image-content 时的插图；ref 必须来自图片工具返回的 ref。',
               properties: {
                 ref: { type: 'string', description: '图片工具返回的 ref，例如 /api/storage/file?name=xxx.png。' },
+                caption: { type: 'string', description: '可选图注；较长内容会续页。' },
               },
               required: ['ref'],
             },
@@ -192,6 +194,26 @@ export const presentationGenerateTool = defineTool({
       },
     },
     required: [],
+  },
+});
+
+/** Request-local tool registered only by the deterministic Office export action. */
+export const officePdfExportTool = defineTool({
+  id: nativeToolId(OFFICE_PDF_EXPORT_TOOL),
+  risk: 'write',
+  name: OFFICE_PDF_EXPORT_TOOL,
+  description: '将本轮应用层选中且已保存的 DOCX、XLSX 或 PPTX 文件导出为 PDF。',
+  permissions: ['artifact:read', 'artifact:write', 'process'],
+  tags: ['artifact'],
+  source: 'native',
+  gating: () => true,
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      artifactId: { type: 'string', format: 'uuid', description: '当前对话文件卡片或此前工具结果中返回的真实 artifactId。' },
+    },
+    required: ['artifactId'],
   },
 });
 

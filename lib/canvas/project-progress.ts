@@ -1,8 +1,9 @@
 import type { CreativeProjectBrief, CreativeProjectDeliverable } from "@/packages/contracts/creative";
-import { canvasTaskBelongsToProject } from "@/lib/canvas/activity-log";
+import { canvasTaskBelongsToProject, canvasTaskIsCurrentFailure } from "@/lib/canvas/activity-log";
 import type { CanvasDocument, CanvasNode, CanvasNodeCreationKind } from "@/lib/canvas/types";
 import type { GenerationLog } from "@/lib/generation-log";
 import { projectWorkflowScaffold } from "@/lib/canvas/project-workflow";
+import { canvasActiveTaskIds, canvasNodeTaskIds } from "@/lib/canvas/task-recovery";
 
 export type CanvasProjectProgressAction =
   | { kind: "review-task"; taskId: string; taskStatus: "pending" | "error"; label: string; detail: string }
@@ -130,13 +131,12 @@ export function deriveCanvasProjectProgress(input: {
     projectId: input.projectId,
     canvasId: input.canvasId,
     nodeIds: new Set(document.nodes.map((node) => node.id)),
-    taskIds: new Set(document.nodes.flatMap((node) => [
-      String(node.data.jobId || "").trim(),
-      String(node.data.generation?.taskId || "").trim(),
-    ].filter(Boolean))),
+    taskIds: new Set(document.nodes.flatMap(canvasNodeTaskIds)),
   }));
   const mediaTasks = scopedTasks.filter((log) => log.mode !== "llm" && log.taskKind !== "llm");
-  const activeTask = mostRecentTask(mediaTasks.filter((log) => log.status === "pending"));
+  const activeTaskIds = canvasActiveTaskIds(document.nodes, scopedTasks);
+  const activeTask = mostRecentTask(mediaTasks.filter((log) => log.status === "pending"
+    && activeTaskIds.has(String(log.taskId || log.id).trim())));
   const latestTask = mostRecentTask(mediaTasks);
   const prompts = document.nodes.filter((node) => node.type === "prompt" && Boolean(
     String(node.data.text || node.data.agentResponse || node.data.agentPrompt || "").trim(),
@@ -323,8 +323,9 @@ export function deriveCanvasProjectProgress(input: {
       videos: videos.length,
       audio: audio.length,
       tasks: scopedTasks.length,
-      running: scopedTasks.filter((log) => log.status === "pending").length,
-      failed: scopedTasks.filter((log) => log.status === "error").length,
+      running: scopedTasks.filter((log) => log.status === "pending"
+        && activeTaskIds.has(String(log.taskId || log.id).trim())).length,
+      failed: scopedTasks.filter((log) => canvasTaskIsCurrentFailure(log, document.nodes)).length,
       versions: input.versionCount,
     },
     stages,

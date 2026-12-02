@@ -2,6 +2,28 @@
 export type VideoModelParameterValue = string | number | boolean | string[];
 export type VideoModelParameterValues = Record<string, VideoModelParameterValue>;
 
+/** Observation of an active video task, derived from the existing Worker record. */
+export type VideoTaskWait =
+  | { phase: 'submitting' | 'accepted' }
+  | { phase: 'queue-full' | 'retry'; nextAttemptAt?: number };
+
+/** Fields consumed when projecting a submitted or polled video task onto Canvas. */
+export type VideoTaskSnapshot = {
+  id: string;
+  status: string;
+  progress?: number;
+  providerProgress?: number;
+  providerStatus?: string;
+  providerTaskId?: string;
+  providerResponse?: unknown;
+  nextPollAt?: number;
+  videoUrls?: readonly string[];
+  remoteVideoUrls?: readonly string[];
+  error?: string;
+  errorCode?: string;
+  modelId?: string;
+};
+
 export type CangyuanVideoParameterSpec = {
   name: string;
   description?: string;

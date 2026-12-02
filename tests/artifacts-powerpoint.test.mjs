@@ -272,6 +272,13 @@ test('PPT 四指标卡的长金额和中文名称保持完整，并放得进文�
       theme, slides: [{ layout: 'metrics', title: '经营指标', metrics: metricInputs }],
     });
     const xml = artifacts.readArchiveText(result.buffer, 'ppt/slides/slide1.xml');
+    const entries = artifacts.readArchiveEntries(result.buffer);
+    const slideXml = Object.keys(entries)
+      .filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
+      .sort()
+      .map((name) => artifacts.readArchiveText(result.buffer, name))
+      .join('\n');
+    const allText = [...slideXml.matchAll(/<a:t>([\s\S]*?)<\/a:t>/g)].map((match) => match[1]).join('');
     const shapes = [...xml.matchAll(/<p:sp>[\s\S]*?<\/p:sp>/g)].map((match) => match[0]);
     const textShapes = shapes.filter((shape) => shape.includes('<a:t>'));
     const texts = textShapes.map((shape) => [...shape.matchAll(/<a:t>([\s\S]*?)<\/a:t>/g)].map((match) => match[1]).join('').replace(/\s/g, ''));
@@ -293,12 +300,15 @@ test('PPT 四指标卡的长金额和中文名称保持完整，并放得进文�
       }
       assert.ok(neededHeight <= height + 0.001, theme + ' 文字高度不得超出文本框');
     }
-    assert.ok(result.warnings.some((warning) => warning.includes('说明超出卡片容量')));
-    assert.ok(xml.includes('…'), '说明过长时必须显示省略标记');
+    for (const metric of metricInputs) {
+      if (metric.context) assert.ok(allText.includes(metric.context), theme + ' 指标说明必须完整');
+    }
+    assert.deepEqual(result.warnings, [], theme + ' 指标排版不应静默丢弃内容');
+    assert.ok(!xml.includes('…'), '生成器不应为排版自动写入省略号');
   }
 });
 
-test('PPT 输出修复孤立母版声明、notes 顺序和图表子元素顺序', async () => {
+test('PPT 输出修复孤立母版声明、独立备注主题和图表子元素顺序', async () => {
   await withStore(async (store) => {
     const result = await artifacts.generatePresentationArtifact({
       filename: 'OOXML-结构.pptx',
@@ -317,6 +327,14 @@ test('PPT 输出修复孤立母版声明、notes 顺序和图表子元素顺序'
 
     const presentation = Buffer.from(entries['ppt/presentation.xml']).toString('utf8');
     assert.ok(presentation.indexOf('<p:notesMasterIdLst') < presentation.indexOf('<p:sldIdLst'), 'notesMasterIdLst 必须在 sldIdLst 前');
+    const notesRels = Buffer.from(entries['ppt/notesMasters/_rels/notesMaster1.xml.rels']).toString('utf8');
+    const masterRels = Buffer.from(entries['ppt/slideMasters/_rels/slideMaster1.xml.rels']).toString('utf8');
+    const target = (xml) => xml.match(/Target="\.\.\/(theme\/theme\d+\.xml)"/)?.[1];
+    const notesTheme = target(notesRels);
+    assert.ok(notesTheme && entries[`ppt/${notesTheme}`], '备注主题必须有独立的文件');
+    assert.notEqual(notesTheme, target(masterRels), 'PowerPoint 不支持备注和幻灯片母版共享主题部件');
+    assert.ok(contentTypes.includes(`PartName="/ppt/${notesTheme}" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"`));
+    assert.ok(Buffer.from(entries['ppt/notesSlides/notesSlide1.xml']).toString('utf8').includes('按季度统计'));
     const chartPart = Object.keys(entries).find((name) => /^ppt\/charts\/chart\d+\.xml$/.test(name));
     assert.ok(chartPart, `应生成图表部件：${Object.keys(entries).filter((name) => name.includes('chart')).join(', ')}`);
     const chartXml = Buffer.from(entries[chartPart]).toString('utf8');
@@ -328,7 +346,7 @@ test('PPT 输出修复孤立母版声明、notes 顺序和图表子元素顺序'
   });
 });
 
-test('图表数据不合法时降级提示而不是整份失败，饼图只用第一组', async () => {
+test('图表数据不合法时降级提示而不是整份失败，饼图逐系列完整输出', async () => {
   await withStore(async (store) => {
     const result = await artifacts.generatePresentationArtifact({
       filename: '异常图表.pptx',
@@ -349,14 +367,73 @@ test('图表数据不合法时降级提示而不是整份失败，饼图只用�
     const entries = artifacts.readArchiveEntries(buffer);
 
     assert.ok(result.warnings.some((warning) => warning.includes('图表缺少有效数据')), '空数据应给出提示');
-    assert.ok(result.warnings.some((warning) => warning.includes('饼图')), '多系列饼图应收敛为第一组');
+    assert.ok(!result.warnings.some((warning) => /饼图|第一组|第二组/.test(warning)), '多系列饼图不应静默丢弃系列');
 
     const charts = Object.keys(entries).filter((name) => /^ppt\/charts\/chart\d+\.xml$/.test(name));
-    assert.equal(charts.length, 1, '空图表不应产出图表部件');
-    const chartXml = artifacts.readArchiveText(buffer, charts[0]);
-    assert.ok(chartXml.includes('第一组'));
-    assert.ok(!chartXml.includes('第二组'));
+    assert.equal(charts.length, 2, '空图表不应产出图表部件，多系列饼图应逐系列完整输出');
+    const chartXml = charts.map((name) => artifacts.readArchiveText(buffer, name));
+    assert.ok(chartXml.some((xml) => xml.includes('第一组') && xml.includes('<c:v>1</c:v>') && xml.includes('<c:v>2</c:v>')));
+    assert.ok(chartXml.some((xml) => xml.includes('第二组') && xml.includes('<c:v>3</c:v>') && xml.includes('<c:v>4</c:v>')));
     const emptySlide = artifacts.readArchiveText(buffer, 'ppt/slides/slide1.xml');
     assert.ok(emptySlide.includes('图表数据为空'));
   });
+});
+
+test('PPT 长标题、单条超长要点和版式附带正文保留到末尾', async () => {
+  const text = '问卷数据已经复核，以下内容需要完整交付。';
+  const { buffer, warnings } = await artifacts.buildPresentation({ slides: [
+    { layout: 'title', title: `${text.repeat(40)} 封面尾标`, subtitle: `${text.repeat(24)} 副标题尾标` },
+    { title: `${text.repeat(35)} 正文标题尾标`, bullets: [`${text.repeat(200)} 原文…和... 要点尾标`] },
+    { layout: 'table', title: '表格', columns: ['项目'], rows: [['第一项']], bullets: ['表格备注尾标'] },
+    { layout: 'metrics', title: '指标', metrics: [{ label: '数量', value: 42, context: `${text.repeat(190)} 指标说明尾标` }] },
+  ] });
+  const texts = Object.keys(artifacts.readArchiveEntries(buffer))
+    .filter((part) => /^ppt\/slides\/slide\d+\.xml$/.test(part))
+    .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
+    .flatMap((part) => [...artifacts.readArchiveText(buffer, part).matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((match) => match[1]));
+  assert.deepEqual(warnings, []);
+  const rendered = texts.join('');
+  for (const tail of ['封面尾标', '副标题尾标', '正文标题尾标', '要点尾标', '表格备注尾标', '指标说明尾标']) assert.ok(rendered.includes(tail), tail);
+  assert.equal(rendered.match(/问/g)?.length, 40 + 24 + 35 + 200 + 190);
+  assert.equal(rendered.match(/…/g)?.length, 1, '只保留原文的省略号');
+  assert.equal(rendered.match(/\.\.\./g)?.length, 1, '只保留原文的三个点');
+});
+
+test('PPT 宽表、长表和超高单元格续页后数据完整且重复表头', async () => {
+  const columns = Array.from({ length: 10 }, (_, col) => `表头_${col + 1}`);
+  const rows = Array.from({ length: 23 }, (_, row) => columns.map((_, col) => `R${row + 1}C${col + 1}X`));
+  rows[22][9] += ` ${'详细内容'.repeat(950)} 单元格结束`;
+  const { buffer } = await artifacts.buildPresentation({ slides: [{ layout: 'table', title: '分页数据', columns, rows }] });
+  const slides = Object.keys(artifacts.readArchiveEntries(buffer))
+    .filter((part) => /^ppt\/slides\/slide\d+\.xml$/.test(part))
+    .map((part) => artifacts.readArchiveText(buffer, part));
+  const rendered = slides.flatMap((xml) => [...xml.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((match) => match[1])).join('');
+  for (const [row, values] of rows.entries()) {
+    values.forEach((_, col) => assert.ok(rendered.includes(`R${row + 1}C${col + 1}X`), `第 ${row + 1} 行第 ${col + 1} 列丢失`));
+  }
+  assert.equal(rendered.match(/详/g)?.length, 950);
+  assert.ok(rendered.includes('单元格结束'));
+  assert.ok(slides.filter((xml) => xml.includes('表头_10')).length > 1);
+  assert.ok(!rendered.includes('…'));
+});
+
+test('PPT 图表将所有系列与类别的数据点写进原生图表，超出 60 页明确拒绝', async () => {
+  const categories = Array.from({ length: 27 }, (_, index) => `C${index + 1}`);
+  const series = Array.from({ length: 8 }, (_, index) => ({ name: `S${index + 1}`, values: categories.map((_, col) => (index + 1) * 100 + col) }));
+  const { buffer } = await artifacts.buildPresentation({ slides: [{ layout: 'chart', title: '跨页图表', chart: { type: 'bar', categories, series } }] });
+  const charts = Object.keys(artifacts.readArchiveEntries(buffer)).filter((part) => /^ppt\/charts\/chart\d+\.xml$/.test(part));
+  const seen = new Map();
+  for (const part of charts) {
+    const xml = artifacts.readArchiveText(buffer, part);
+    for (const [entry] of xml.matchAll(/<c:ser>[\s\S]*?<\/c:ser>/g)) {
+      const name = /<c:tx>[\s\S]*?<c:v>(S\d+)<\/c:v>/.exec(entry)?.[1];
+      const labels = [...entry.matchAll(/<c:v>(C\d+)<\/c:v>/g)].map((match) => match[1]);
+      const points = [...entry.matchAll(/<c:v>(\d+)<\/c:v>/g)].map((match) => Number(match[1]));
+      assert.equal(labels.length, points.length);
+      for (const [index, label] of labels.entries()) seen.set(`${name}/${label}`, points[index]);
+    }
+  }
+  assert.equal(seen.size, categories.length * series.length);
+  for (const { name, values } of series) categories.forEach((label, index) => assert.equal(seen.get(`${name}/${label}`), values[index]));
+  await assert.rejects(artifacts.buildPresentation({ slides: Array.from({ length: 61 }, () => ({ title: '要完整保留' })) }), /超过 60 页上限/);
 });

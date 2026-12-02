@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SpeechModelProfile } from '@/packages/contracts/audio-synthesis';
+import { taskResultSoundPlayer } from '@/lib/task-result-audio';
 import './SpeechVoiceRegistration.css';
 
 type RegisteredVoice = {
@@ -155,6 +156,7 @@ export default function SpeechVoiceRegistration({ profile, modelId, value, onCha
           setRetryConfirmed(false);
           setUnconfirmedVoiceName('');
           setNotice('已在音色列表中找到刚才登记的音色，并自动选中。');
+          taskResultSoundPlayer.play('success');
         } else {
           setRetryConfirmationRequired(true);
           setRetryConfirmed(false);
@@ -216,6 +218,7 @@ export default function SpeechVoiceRegistration({ profile, modelId, value, onCha
     setNotice('');
     setRetryConfirmationRequired(false);
     setRetryConfirmed(false);
+    let resultUnconfirmed = true;
     try {
       let response: Response;
       try {
@@ -225,29 +228,21 @@ export default function SpeechVoiceRegistration({ profile, modelId, value, onCha
           body: JSON.stringify({ modelId: activeModelId, registrationModel: registrationModelId, name: submittedName, url: recordingUrl, consent: true }),
         });
       } catch {
-        setRegistrationUnconfirmed(true);
-        setUnconfirmedVoiceName(submittedName);
         throw new Error('登记连接中断，结果尚未确认。请先查询音色列表，避免重复登记或扣费。');
       }
       const result = await response.json().catch(() => ({})) as ApiResponse;
       if (!response.ok) {
-        if (result.resultUnconfirmed === true) {
-          setRegistrationUnconfirmed(true);
-          setUnconfirmedVoiceName(submittedName);
-        }
+        resultUnconfirmed = result.resultUnconfirmed === true;
         throw new Error(responseError(result, response.status));
       }
       if (!result.voice || typeof result.voice !== 'object') {
-        setRegistrationUnconfirmed(true);
-        setUnconfirmedVoiceName(submittedName);
         throw new Error('登记已响应，但返回内容不完整。请先查询音色列表，避免重复登记或扣费。');
       }
       const voice = result.voice as RegisteredVoice;
       if (typeof voice.voiceId !== 'string' || typeof voice.name !== 'string') {
-        setRegistrationUnconfirmed(true);
-        setUnconfirmedVoiceName(submittedName);
         throw new Error('登记已响应，但缺少音色编号。请先查询音色列表，避免重复登记或扣费。');
       }
+      resultUnconfirmed = false;
       onChange(voice.voiceId);
       setVoices((current) => [voice, ...current.filter((item) => item.voiceId !== voice.voiceId)]);
       setRegistrationUnconfirmed(false);
@@ -261,7 +256,14 @@ export default function SpeechVoiceRegistration({ profile, modelId, value, onCha
       setDuration(null);
       setConsented(false);
       setNotice('登记完成，已选中新音色。');
+      taskResultSoundPlayer.play('success');
     } catch (cause) {
+      if (resultUnconfirmed) {
+        setRegistrationUnconfirmed(true);
+        setUnconfirmedVoiceName(submittedName);
+      } else {
+        taskResultSoundPlayer.play('failure');
+      }
       setError(cause instanceof Error ? cause.message : '登记请求失败。若结果未确认，请先查询登记列表。');
     } finally {
       setRegistering(false);

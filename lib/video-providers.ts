@@ -32,7 +32,8 @@ export class VideoProviderError extends Error {
   code?: string;
   retryAfterMs?: number;
   possiblyAccepted?: boolean;
-  constructor(message: string, options: { status?: number; code?: string; retryAfterMs?: number; possiblyAccepted?: boolean } = {}) {
+  providerResponse?: unknown;
+  constructor(message: string, options: { status?: number; code?: string; retryAfterMs?: number; possiblyAccepted?: boolean; providerResponse?: unknown } = {}) {
     super(message);
     this.name = 'VideoProviderError';
     Object.assign(this, options);
@@ -192,8 +193,23 @@ function cangyuanVideosFrom(value: unknown): GeneratedVideo[] {
 }
 
 function errorFrom(data: any, fallback: string) {
+  if (typeof data === 'string') return data.trim().slice(0, 900) || fallback;
   const value = data?.error?.message || data?.error_message || data?.error || data?.message || data?.detail;
   return typeof value === 'string' ? value.slice(0, 900) : value ? JSON.stringify(value).slice(0, 900) : fallback;
+}
+
+function isAgnesVideoQueueFull(data: unknown, message: string) {
+  const details = [message];
+  const visit = (value: unknown, depth = 0) => {
+    if (depth > 6 || value === null || typeof value !== 'object') return;
+    if (Array.isArray(value)) return value.forEach((item) => visit(item, depth + 1));
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      if (/^(?:code|type|error_code|message|detail)$/i.test(key) && typeof item === 'string') details.push(item);
+      visit(item, depth + 1);
+    }
+  };
+  visit(data);
+  return /(?:video[\s_-]+query[\s_-]+(?:is[\s_-]+)?full|video[\s_-]+queue[\s_-]+full|queue[\s_-]*(?:is[\s_-]*)?full)/i.test(details.join(' '));
 }
 
 function jimengErrorCode(value: unknown) {
@@ -215,7 +231,7 @@ function jimengErrorMessage(value: unknown, fallback: string) {
   return text.slice(0, 900) || fallback;
 }
 
-async function requestJson(url: string, init: RequestInit, signal?: AbortSignal) {
+async function requestJson(url: string, init: RequestInit, signal?: AbortSignal, options: { agnesVideo?: boolean } = {}) {
   const submission = String(init.method || 'GET').toUpperCase() === 'POST';
   let response: Response;
   try {
@@ -224,10 +240,10 @@ async function requestJson(url: string, init: RequestInit, signal?: AbortSignal)
     throw new VideoProviderError(error instanceof Error ? error.message : '视频服务商连接失败', {
       // A POST can reach the provider even when its response is lost. Keep the
       // uncertainty explicit so callers do not create another billable task.
+      code: submission ? 'VIDEO_SUBMISSION_RESPONSE_LOST' : undefined,
       possiblyAccepted: submission || undefined,
     });
   }
-  const possiblyAccepted = submission && (response.ok || response.status === 408 || response.status >= 500);
   const contentType = response.headers.get('content-type') || '';
   let bytes: Uint8Array;
   try {
@@ -235,23 +251,33 @@ async function requestJson(url: string, init: RequestInit, signal?: AbortSignal)
   } catch (error) {
     throw new VideoProviderError(error instanceof Error ? error.message : '视频服务商响应读取失败', {
       status: response.status,
-      possiblyAccepted: possiblyAccepted || undefined,
+      code: 'VIDEO_RESPONSE_READ_FAILED',
+      possiblyAccepted: submission && (response.ok || response.status === 408 || response.status >= 500) || undefined,
     });
   }
   if (!response.ok) {
-    let data: any = {};
-    try { data = JSON.parse(Buffer.from(bytes).toString('utf8')); } catch {}
+    const bodyText = Buffer.from(bytes).toString('utf8').trim();
+    let data: unknown = {};
+    try { data = bodyText ? JSON.parse(bodyText) : {}; } catch { data = bodyText.startsWith('<') ? {} : bodyText; }
+    const fallback = `视频服务商返回 HTTP ${response.status}`;
+    const providerMessage = errorFrom(data, fallback);
+    const queueFull = options.agnesVideo === true && response.status === 503 && isAgnesVideoQueueFull(data, providerMessage);
+    const possiblyAccepted = submission && !queueFull && (response.status === 408 || response.status >= 500);
     const retryAfter = Number(response.headers.get('retry-after') || 0);
-    throw new VideoProviderError(errorFrom(data, `视频服务商返回 HTTP ${response.status}`), {
+    throw new VideoProviderError(queueFull
+      ? 'Agnes 视频生成队列已满，服务商明确未接收本次请求。'
+      : submission && response.status >= 500 ? fallback : providerMessage, {
       status: response.status,
+      code: queueFull ? 'AGNES_VIDEO_QUEUE_FULL' : undefined,
       retryAfterMs: retryAfter > 0 ? retryAfter * 1000 : undefined,
       possiblyAccepted: possiblyAccepted || undefined,
+      providerResponse: submission ? { httpStatus: response.status, ...(queueFull ? { code: 'AGNES_VIDEO_QUEUE_FULL' } : {}) } : undefined,
     });
   }
   if (/^video\//i.test(contentType) && bytes.byteLength <= 64 * 1024 * 1024) return { data: `data:${contentType.split(';', 1)[0]};base64,${Buffer.from(bytes).toString('base64')}` };
   const text = Buffer.from(bytes).toString('utf8');
   try { return { data: text ? JSON.parse(text) : {} }; } catch {
-    throw new VideoProviderError('视频服务商返回了无法解析的结果', { possiblyAccepted: possiblyAccepted || undefined });
+    throw new VideoProviderError('视频服务商返回了无法解析的结果', { status: response.status, code: 'VIDEO_RESPONSE_INVALID', possiblyAccepted: submission || undefined });
   }
 }
 
@@ -290,10 +316,10 @@ function videoRateLimitMessage(error: VideoProviderError) {
  * enforces one video request per minute, so a short exponential retry only
  * creates more rejected requests and hides the real cause from the user.
  */
-async function requestJsonWithRateLimitRetry(url: string, init: RequestInit, signal?: AbortSignal, options: { retry429?: boolean } = {}) {
+async function requestJsonWithRateLimitRetry(url: string, init: RequestInit, signal?: AbortSignal, options: { retry429?: boolean; agnesVideo?: boolean } = {}) {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await requestJson(url, init, signal);
+      return await requestJson(url, init, signal, options);
     } catch (error) {
       const providerError = error instanceof VideoProviderError ? error : null;
       if (!providerError || providerError.status !== 429) throw error;
@@ -511,21 +537,57 @@ export function buildAgnesVideoPayload(rawModelId: string, input: VideoGeneratio
   };
 }
 
-function agnesResponseValue(data: any, key: string) {
-  return data?.[key]
-    ?? data?.data?.[key]
-    ?? data?.result?.[key]
-    ?? data?.data?.result?.[key]
-    ?? data?.result?.data?.[key];
+type AgnesResponseRecord = { record: Record<string, unknown>; path: string[] };
+
+function agnesResponseRecords(data: unknown): AgnesResponseRecord[] {
+  const records: AgnesResponseRecord[] = [];
+  const visit = (value: unknown, path: string[] = [], depth = 0): void => {
+    if (depth > 10 || value === null || typeof value !== 'object') return;
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => visit(item, [...path, String(index)], depth + 1));
+      return;
+    }
+    const record = value as Record<string, unknown>;
+    records.push({ record, path });
+    for (const [key, item] of Object.entries(record)) visit(item, [...path, key], depth + 1);
+  };
+  visit(data);
+  return records;
 }
 
-function agnesVideoIdFrom(data: any) {
-  const candidates = [
-    agnesResponseValue(data, 'video_id'),
-    agnesResponseValue(data, 'task_id'),
-    agnesResponseValue(data, 'id'),
-  ];
-  return String(candidates.find((value) => value !== undefined && value !== null && String(value).trim()) || '').trim();
+function agnesResponseValue(data: unknown, key: string) {
+  const ignoredPath = /^(?:error|model|usage)$/i;
+  for (const { record, path } of agnesResponseRecords(data)) {
+    if (path.some((part) => ignoredPath.test(part))) continue;
+    const value = record[key];
+    if (value !== undefined && value !== null && (typeof value !== 'string' || value.trim())) return value;
+  }
+  return undefined;
+}
+
+function agnesIdentifier(data: unknown, keys: readonly string[], idPath: (path: string[]) => boolean) {
+  const ignoredPath = /^(?:error|model|usage)$/i;
+  const records = agnesResponseRecords(data);
+  for (const key of keys) {
+    for (const { record, path } of records) {
+      if (path.some((part) => ignoredPath.test(part))) continue;
+      const actualKey = Object.keys(record).find((candidate) => candidate.toLowerCase() === key.toLowerCase());
+      const value = actualKey ? record[actualKey] : undefined;
+      if ((typeof value === 'string' || typeof value === 'number') && String(value).trim()
+        && (key.toLowerCase() !== 'id' || idPath(path))) return String(value).trim();
+    }
+  }
+  return '';
+}
+
+function agnesVideoIdFrom(data: unknown) {
+  return agnesIdentifier(data, ['video_id', 'videoId', 'id'], (path) => path.some((part) => /^(?:video|videos)$/i.test(part)));
+}
+
+function agnesTaskIdFrom(data: unknown) {
+  return agnesIdentifier(data, ['task_id', 'taskId', 'submit_id', 'submitId', 'request_id', 'requestId', 'id'], (path) =>
+    path.length === 0 || path.every((part) => /^(?:data|result|response|payload|task|job|submission|request|\d+)$/i.test(part)),
+  );
 }
 
 function agnesStatusFrom(data: any): VideoProviderTask['status'] {
@@ -593,21 +655,22 @@ async function submitAgnesVideo(provider: RuntimeProvider, rawModelId: string, i
     audios: await Promise.all(audioValues(input).map((url) => preparePublicMediaUrl(provider, url, 'audio'))),
   };
   const body = buildAgnesVideoPayload(rawModelId, input, media);
-  const response = await requestJsonWithRateLimitRetry(agnesGenerationUrl(provider), { method: 'POST', headers: headers(provider, idempotencyKey), body: JSON.stringify(body) }, signal, { retry429: false });
+  const response = await requestJsonWithRateLimitRetry(agnesGenerationUrl(provider), { method: 'POST', headers: headers(provider, idempotencyKey), body: JSON.stringify(body) }, signal, { retry429: false, agnesVideo: true });
   const data = response.data;
   const videoId = agnesVideoIdFrom(data);
+  const providerTaskId = videoId || agnesTaskIdFrom(data);
   const providerStatus = String(agnesResponseValue(data, 'status') || '').trim() || undefined;
   const statusFromResponse = agnesStatusFrom(data);
   const videos = statusFromResponse === 'failed' ? [] : agnesVideosFrom(data);
   const status = videos.length ? 'done' : statusFromResponse;
   const progress = agnesProgressFrom(data);
   if (status === 'failed') return { providerTaskId: videoId || undefined, videoId: videoId || undefined, model: rawModelId, providerStatus, progress, status, videos, raw: data, error: agnesErrorFrom(data), errorCode: 'AGNES_VIDEO_FAILED' };
-  if (!videos.length && !videoId) throw new VideoProviderError('Agnes 视频接口已响应，但没有返回 video_id、task_id 或 id。', { code: 'AGNES_VIDEO_ID_MISSING', possiblyAccepted: true });
-  return { providerTaskId: videoId || undefined, videoId: videoId || undefined, model: rawModelId, providerStatus, progress, status, videos, raw: data };
+  if (!videos.length && !providerTaskId) throw new VideoProviderError('Agnes 视频接口已响应，但没有返回 video_id、task_id 或 id。', { code: 'AGNES_VIDEO_ID_MISSING', possiblyAccepted: true, providerResponse: data });
+  return { providerTaskId: providerTaskId || undefined, videoId: videoId || undefined, model: rawModelId, providerStatus, progress, status, videos, raw: data };
 }
 
 async function pollAgnesVideo(provider: RuntimeProvider, videoId: string, rawModelId?: string, signal?: AbortSignal): Promise<VideoProviderTask> {
-  const response = await requestJson(agnesQueryUrl(provider, videoId, rawModelId), { method: 'GET', headers: headers(provider) }, signal);
+  const response = await requestJson(agnesQueryUrl(provider, videoId, rawModelId), { method: 'GET', headers: headers(provider) }, signal, { agnesVideo: true });
   const data = response.data;
   const providerStatus = String(agnesResponseValue(data, 'status') || '').trim() || undefined;
   const statusFromResponse = agnesStatusFrom(data);

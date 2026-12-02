@@ -351,3 +351,236 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
     transform: none !important;
   }
 }
+
+
+/* Long conversation content stays compact until the user opens it. */
+.agent-long-text-message-preview,
+.assistant-markdown-preview {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.agent-long-text-message-preview:focus-visible,
+.assistant-markdown-preview:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 62%, transparent);
+  outline-offset: 4px;
+  border-radius: 8px;
+}
+.agent-long-text-message-preview-copy {
+  display: -webkit-box;
+  max-height: 14.8em;
+  margin: 0;
+  overflow: hidden;
+  color: var(--message-body);
+  line-height: 1.85;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 8;
+}
+.agent-long-text-message-preview-hint,
+.assistant-markdown-preview-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 10px;
+  color: var(--accent-text);
+  font-size: 10px;
+  font-weight: 750;
+}
+.agent-long-text-message-preview:hover .agent-long-text-message-preview-hint,
+.assistant-markdown-preview:hover .assistant-markdown-preview-hint {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.assistant-markdown-long .assistant-markdown-preview {
+  max-height: 360px;
+  overflow: hidden;
+  position: relative;
+  padding-bottom: 2px;
+}
+.assistant-markdown-long .assistant-markdown-preview::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 27px;
+  left: 0;
+  height: 64px;
+  pointer-events: none;
+  background: linear-gradient(180deg, transparent, var(--message-assistant-bg));
+}
+.assistant-markdown-long .assistant-markdown-preview-hint {
+  position: relative;
+  z-index: 1;
+}
+.agent-long-text-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 260;
+  display: grid;
+  place-items: center;
+  padding: clamp(12px, 3vw, 28px);
+  background: color-mix(in srgb, var(--overlay) 88%, #000 12%);
+  backdrop-filter: blur(12px);
+}
+.agent-long-text-dialog {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  width: min(980px, 100%);
+  max-height: min(88vh, 920px);
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 18px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+.agent-long-text-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 15px 18px;
+  border-bottom: 1px solid var(--line);
+}
+.agent-long-text-dialog-head h2 {
+  margin: 0;
+  color: var(--message-heading);
+  font-size: 16px;
+  line-height: 1.4;
+}
+.agent-long-text-dialog-head small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.agent-long-text-dialog-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+}
+.agent-long-text-dialog-actions button {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+.agent-long-text-dialog-actions button:hover {
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+.agent-long-text-dialog-actions button:last-child {
+  width: 32px;
+  padding: 0;
+  font-size: 20px;
+  line-height: 1;
+}
+.agent-long-text-dialog-body {
+  min-height: 0;
+  overflow: auto;
+  padding: 20px;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.agent-long-text-dialog-plain {
+  margin: 0;
+  color: var(--message-body);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.85;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.assistant-markdown-dialog-content {
+  max-width: 100%;
+}
+.assistant-markdown-table-wrap {
+  width: 100%;
+  margin: 16px 0 18px;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-gutter: stable;
+}
+.assistant-markdown table {
+  width: 100%;
+  min-width: 680px;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.assistant-markdown th,
+.assistant-markdown td {
+  padding: 10px 12px;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.assistant-markdown th:first-child,
+.assistant-markdown td:first-child { border-left: 1px solid var(--line); }
+.assistant-markdown thead th {
+  border-top: 1px solid var(--line);
+  background: var(--message-meta-bg);
+  color: var(--message-heading);
+  font-weight: 850;
+}
+.assistant-markdown thead th:first-child { border-radius: 9px 0 0 0; }
+.assistant-markdown thead th:last-child { border-radius: 0 9px 0 0; }
+.assistant-markdown tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--message-meta-bg) 44%, transparent); }
+.assistant-markdown .assistant-script-line {
+  margin: 0 0 9px;
+  padding: 7px 10px;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 48%, transparent);
+  border-radius: 0 7px 7px 0;
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+}
+.assistant-markdown .assistant-script-line:last-child { margin-bottom: 0; }
+.composer-footer { align-items: center; }
+.composer-state-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 0 1 560px;
+}
+.composer-state-group .agent-orb-status { flex: 0 0 auto; margin-left: 0; }
+.composer-state-group .waiting { flex: 1 1 0; min-width: 0; width: min(520px, 100%); align-items: center; }
+.composer-state-group .guidance { min-width: 0; }
+
+@media (max-width: 780px) {
+  .agent-long-text-dialog-backdrop { padding: 10px; }
+  .agent-long-text-dialog { max-height: calc(100vh - 20px); border-radius: 14px; }
+  .agent-long-text-dialog-head { padding: 13px 14px; }
+  .agent-long-text-dialog-body { padding: 14px; }
+  .agent-long-text-dialog-plain { font-size: 13px; }
+  .assistant-markdown table { min-width: 580px; }
+  .composer-state-group {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    width: 100%;
+    flex: 1 1 100%;
+    align-items: stretch;
+  }
+  .composer-state-group .waiting { width: 100%; }
+  .agent-composer .composer-footer > .agent-send-actions,
+  .agent-composer .composer-footer > .send-button {
+    grid-column: 2;
+    grid-row: 4;
+    justify-self: end;
+  }
+}

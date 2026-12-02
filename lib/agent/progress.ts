@@ -10,22 +10,17 @@
  */
 import { createTaskRepository } from '@/lib/repositories/task-repository';
 import { TaskRuntime } from '@/packages/task-runtime/runtime';
+import type { AgentProgressOutcome, AgentProgressSnapshot, AgentProgressStage, AgentProgressStep } from '@/packages/contracts/agent';
 
-export type AgentProgressStage = "thinking" | "web_search" | "tool" | "artifact" | "skill" | "mcp" | "image" | "answering";
+export type { AgentProgressSnapshot, AgentProgressStage, AgentProgressStep } from '@/packages/contracts/agent';
 
-export type AgentProgressSnapshot = {
-  runId: string;
+export type AgentProgressPatch = {
   stage: AgentProgressStage;
   message: string;
-  /** 已经执行过几次工具调用：让用户知道长任务确实在往前走。 */
-  toolCalls: number;
-  startedAt: number;
-  updatedAt: number;
-  /** 主管线已经完成流式响应结算：前端可以停止轮询。 */
-  done: boolean;
+  toolCalls?: number;
+  /** The previous stage defaults to completed unless its work did not finish successfully. */
+  previousOutcome?: AgentProgressOutcome;
 };
-
-export type AgentProgressPatch = { stage: AgentProgressStage; message: string; toolCalls?: number };
 
 type AgentProgressRecord = {
   id: string;
@@ -36,6 +31,8 @@ type AgentProgressRecord = {
   startedAt: number;
   updatedAt: number;
   done: boolean;
+  /** Optional so snapshots written by an older process remain readable. */
+  steps?: AgentProgressStep[];
 };
 
 type AgentProgressStatus = AgentProgressStage | 'done';
@@ -47,6 +44,7 @@ const agentProgressRuntime = new TaskRuntime<AgentProgressStatus>((status) => st
 const RUN_ID_PATTERN = /^[A-Za-z0-9_-]{6,64}$/;
 const PROGRESS_TTL_MS = 10 * 60 * 1000;
 const MAX_RUNS = 32;
+const MAX_STEPS = 16;
 const INITIAL_MESSAGE = '正在整理对话上下文…';
 
 const store = createTaskRepository<AgentProgressRecord>({ fileName: 'agent-progress.json', maxList: MAX_RUNS });
@@ -68,6 +66,9 @@ async function safeCall<T>(run: () => Promise<T>, fallback: T): Promise<T> {
 
 function snapshotOf(record: AgentProgressRecord): AgentProgressSnapshot {
   /* 显式列字段：账本里只有固定文案，不会有调用方多塞进来的东西。 */
+  const steps: AgentProgressStep[] = Array.isArray(record.steps) && record.steps.length
+    ? record.steps.map((step) => ({ ...step }))
+    : [{ stage: record.stage, message: record.message, status: record.done ? "completed" : "active" }];
   return {
     runId: record.id,
     stage: record.stage,
@@ -75,8 +76,20 @@ function snapshotOf(record: AgentProgressRecord): AgentProgressSnapshot {
     toolCalls: record.toolCalls,
     startedAt: record.startedAt,
     updatedAt: record.updatedAt,
+    steps,
     done: record.done,
   };
+}
+
+function advanceSteps(record: AgentProgressRecord, patch: AgentProgressPatch) {
+  const steps = Array.isArray(record.steps) ? record.steps : [];
+  const last = steps[steps.length - 1];
+  if (last?.stage === patch.stage && last.message === patch.message) {
+    last.status = "active";
+    return;
+  }
+  if (last) last.status = patch.previousOutcome ?? "completed";
+  record.steps = [...steps, { stage: patch.stage, message: patch.message, status: "active" as const }].slice(-MAX_STEPS);
 }
 
 /** 先按 TTL 清掉没人再看的，再按更新时间只留最近 MAX_RUNS 条。 */
@@ -98,6 +111,7 @@ export async function beginAgentRun(runId: unknown, now = Date.now()): Promise<A
     startedAt: now,
     updatedAt: now,
     done: false,
+    steps: [{ stage: "thinking", message: INITIAL_MESSAGE, status: "active" }],
   };
   await safeCall(() => store.mutate((records) => {
     /* 新记录一起参与淘汰：账本上限是总数，不是"除它之外"。 */
@@ -116,6 +130,7 @@ export async function reportAgentProgress(runId: unknown, patch: AgentProgressPa
     if (!record || !agentProgressRuntime.isActive(record.done ? 'done' : record.stage)) return false;
     record.stage = patch.stage;
     record.message = patch.message;
+    advanceSteps(record, patch);
     if (typeof patch.toolCalls === "number" && Number.isFinite(patch.toolCalls)) record.toolCalls = Math.max(0, Math.trunc(patch.toolCalls));
     record.updatedAt = now;
     return true;
@@ -123,14 +138,21 @@ export async function reportAgentProgress(runId: unknown, patch: AgentProgressPa
 }
 
 /** 响应结算后收尾：前端看到 done 就停止轮询，不会一直问下去。 */
-export async function finishAgentRun(runId: unknown, now = Date.now()): Promise<void> {
+export async function finishAgentRun(
+  runId: unknown,
+  { outcome = 'completed', now = Date.now() }: { outcome?: AgentProgressOutcome; now?: number } = {},
+): Promise<AgentProgressSnapshot | undefined> {
   const id = normalizeAgentRunId(runId);
   if (!id) return;
-  await safeCall(() => store.mutate((records) => {
+  return safeCall(() => store.mutate((records) => {
     const record = records.find((item) => item.id === id);
     if (!record) return;
-    record.done = true;
-    record.updatedAt = now;
+    if (!record.done) {
+      record.steps = snapshotOf(record).steps?.map((step) => step.status === 'active' ? { ...step, status: outcome } : step);
+      record.done = true;
+      record.updatedAt = now;
+    }
+    return snapshotOf(record);
   }), undefined);
 }
 

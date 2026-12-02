@@ -28,7 +28,6 @@ import {
   DOCUMENT_MAX_SECTIONS,
   DOCUMENT_MAX_TABLE_COLUMNS,
   DOCUMENT_MAX_TABLE_ROWS,
-  DOCUMENT_MAX_TEXT_CHARS,
 } from './limits';
 import { forceArtifactExtension } from './sanitize';
 import { textWidthEm } from './typography';
@@ -177,9 +176,10 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       blocks.push({ type: 'code', text: code.join('\n') });
       continue;
     }
-    const heading = trimmed.match(/^(#{1,3})\s+(.*)$/);
+    const heading = trimmed.match(/^(#{1,6})\s+(.*)$/);
     if (heading) {
-      blocks.push({ type: 'heading', level: heading[1].length as 1 | 2 | 3, text: heading[2].trim() });
+      const level = Math.min(heading[1].length, 3) as 1 | 2 | 3;
+      blocks.push({ type: 'heading', level, text: heading[2].trim() });
       index += 1;
       continue;
     }
@@ -217,6 +217,11 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       const current = lines[index].trim();
       if (!current || current.startsWith('#') || current.startsWith('```') || current.startsWith('![') || /^[-*+]\s+/.test(current) || /^\d+[.)]\s+/.test(current) || current.startsWith('|')) break;
       paragraph.push(current);
+      index += 1;
+    }
+    // 未识别的 Markdown 前缀当纯文本保留，确保解析向前推进。
+    if (!paragraph.length) {
+      paragraph.push(trimmed);
       index += 1;
     }
     blocks.push({ type: 'paragraph', text: paragraph.join('\n') });
@@ -312,13 +317,6 @@ function parseInline(text: string): InlineRun[] {
   return runs.length ? runs : [{ text }];
 }
 
-function clipText(text: string, warnings: string[], context: string) {
-  const value = String(text ?? '');
-  if (value.length <= DOCUMENT_MAX_TEXT_CHARS) return value;
-  warnings.push(`${context}内容过长，已截断到 ${DOCUMENT_MAX_TEXT_CHARS} 字`);
-  return value.slice(0, DOCUMENT_MAX_TEXT_CHARS);
-}
-
 /**
  * 把内联片段转成 Word 子节点。链接必须是 ExternalHyperlink，否则只会得到一段普通文字。
  * `styleCode` 只在正文里给代码片段上色，表格里保持与单元格一致的朴素样式。
@@ -341,12 +339,12 @@ function inlineChildren(runs: InlineRun[], bold: boolean, styleCode: boolean): A
   });
 }
 
-function textRuns(text: string, warnings: string[], context: string) {
-  return inlineChildren(parseInline(clipText(text, warnings, context)), false, true);
+function textRuns(text: string) {
+  return inlineChildren(parseInline(String(text ?? '')), false, true);
 }
 
-function cellRuns(text: string, warnings: string[], context: string, bold = false) {
-  return inlineChildren(parseInline(clipText(text, warnings, context)), bold, false);
+function cellRuns(text: string, bold = false) {
+  return inlineChildren(parseInline(String(text ?? '')), bold, false);
 }
 
 /** 单元格左右内边距合计（dxa）；测量列宽时必须算进去，否则长表头会被迫折行。 */
@@ -364,7 +362,7 @@ const TABLE_EM_DXA = (TABLE_FONT_HALF_POINTS / 2 / 72) * 1440 * 1.12;
  * 这样内容放得下时所有单元格都是单行；放不下才等比收缩。总和严格等于正文宽度，永不出框。
  */
 export function distributeTableWidths(matrix: string[][], columnCount: number) {
-  const floor = Math.floor(A4_CONTENT_WIDTH_DXA * 0.078);
+  const floor = Math.floor(A4_CONTENT_WIDTH_DXA * Math.min(0.078, 1 / Math.max(1, columnCount)));
   const longestOf = (index: number) => matrix.reduce((max, row) => Math.max(max, textWidthEm(row[index] ?? '')), 0);
   const needs = Array.from({ length: columnCount }, (_, index) => (
     Math.max(floor, Math.round(longestOf(index) * TABLE_EM_DXA) + CELL_MARGIN_DXA)
@@ -391,15 +389,15 @@ export function distributeTableWidths(matrix: string[][], columnCount: number) {
 }
 
 function buildTable(spec: DocumentTableInput, warnings: string[]): Table {
-  const maxColumns = Math.max(
-    1,
-    Math.min(DOCUMENT_MAX_TABLE_COLUMNS, Math.max(spec.columns?.length || 0, ...spec.rows.map((row) => row.length), 1)),
-  );
-  const rows = spec.rows.slice(0, DOCUMENT_MAX_TABLE_ROWS);
-  if (spec.rows.length > DOCUMENT_MAX_TABLE_ROWS) warnings.push(`表格超过 ${DOCUMENT_MAX_TABLE_ROWS} 行，已截断`);
+  const rows = spec.rows;
+  if (rows.length > DOCUMENT_MAX_TABLE_ROWS) throw new Error(`Word 表格超过 ${DOCUMENT_MAX_TABLE_ROWS} 行，请拆分表格后重新生成`);
+  const maxColumns = rows.reduce((max, row) => Math.max(max, row.length), Math.max(1, spec.columns?.length ?? 0));
+  if (maxColumns > DOCUMENT_MAX_TABLE_COLUMNS) throw new Error(`Word 表格超过 ${DOCUMENT_MAX_TABLE_COLUMNS} 列，请拆分表格后重新生成`);
   if (maxColumns > 8) warnings.push('表格列数较多，建议拆分以免过于拥挤');
 
-  const headerTexts = (spec.columns || []).slice(0, maxColumns).map((column) => String(column ?? '').trim() || ' ');
+  const headerTexts = spec.columns?.length
+    ? Array.from({ length: maxColumns }, (_, index) => String(spec.columns?.[index] ?? '').trim() || ' ')
+    : [];
   const bodyTexts = rows.map((row) => Array.from({ length: maxColumns }, (_, index) => String(row[index] ?? '')));
   const widths = distributeTableWidths([headerTexts, ...bodyTexts], maxColumns);
 
@@ -413,16 +411,16 @@ function buildTable(spec: DocumentTableInput, warnings: string[]): Table {
     children: [new Paragraph({
       spacing: { before: 20, after: 20 },
       alignment: options.header ? AlignmentType.CENTER : AlignmentType.LEFT,
-      children: cellRuns(text, warnings, options.header ? '表头' : '单元格', options.header),
+      children: cellRuns(text, options.header),
     })],
   }));
 
   const tableRows: TableRow[] = [];
   if (headerTexts.length) {
-    tableRows.push(new TableRow({ tableHeader: true, cantSplit: true, children: cells(headerTexts, { header: true }) }));
+    tableRows.push(new TableRow({ tableHeader: true, children: cells(headerTexts, { header: true }) }));
   }
   bodyTexts.forEach((texts, index) => {
-    tableRows.push(new TableRow({ cantSplit: true, children: cells(texts, { zebra: index % 2 === 1 }) }));
+    tableRows.push(new TableRow({ children: cells(texts, { zebra: index % 2 === 1 }) }));
   });
 
   return new Table({
@@ -447,8 +445,8 @@ function headingLevel(level: number) {
   return HeadingLevel.HEADING_3;
 }
 
-function headingParagraph(level: 1 | 2 | 3, text: string, warnings: string[], bookmarkId?: string, bookmarkNumber?: number) {
-  const runs = textRuns(text, warnings, '小标题');
+function headingParagraph(level: 1 | 2 | 3, text: string, bookmarkId?: string, bookmarkNumber?: number) {
+  const runs = textRuns(text);
   return new Paragraph({
     heading: headingLevel(level),
     spacing: { before: level === 1 ? 320 : 260, after: level === 1 ? 160 : 120 },
@@ -462,7 +460,7 @@ function headingParagraph(level: 1 | 2 | 3, text: string, warnings: string[], bo
   });
 }
 
-function codeParagraph(text: string, warnings: string[]) {
+function codeParagraph(text: string) {
   return new Paragraph({
     // 不显式左对齐时，WPS 会按中文两端对齐把代码里的空格拉开。
     alignment: AlignmentType.LEFT,
@@ -470,7 +468,7 @@ function codeParagraph(text: string, warnings: string[]) {
     shading: { type: ShadingType.CLEAR, fill: 'F6F8FB' },
     indent: { left: 120, right: 120 },
     children: [
-      new TextRun({ text: clipText(text, warnings, '代码'), font: MONO_FONT, size: 19, color: '334155' }),
+      new TextRun({ text, font: MONO_FONT, size: 19, color: '334155' }),
     ],
   });
 }
@@ -501,20 +499,20 @@ function imageParagraphs(images: ArtifactImage[]): Paragraph[] {
   return paragraphs;
 }
 
-function titleBlock(input: DocumentInput, warnings: string[]) {
+function titleBlock(input: DocumentInput) {
   const children: Paragraph[] = [];
   if (input.title?.trim()) {
     children.push(new Paragraph({
       alignment: AlignmentType.CENTER,
       spacing: { before: 240, after: 120 },
-      children: [new TextRun({ text: clipText(input.title.trim(), warnings, '标题'), bold: true, size: 44, color: COLOR_TITLE })],
+      children: [new TextRun({ text: input.title.trim(), bold: true, size: 44, color: COLOR_TITLE })],
     }));
   }
   if (input.subtitle?.trim()) {
     children.push(new Paragraph({
       alignment: AlignmentType.CENTER,
       spacing: { after: 120 },
-      children: [new TextRun({ text: clipText(input.subtitle.trim(), warnings, '副标题'), size: 24, color: COLOR_SUBTITLE })],
+      children: [new TextRun({ text: input.subtitle.trim(), size: 24, color: COLOR_SUBTITLE })],
     }));
   }
   if (children.length) {
@@ -559,44 +557,51 @@ export async function buildWordDocument(input: DocumentInput, options: ArtifactG
   const sections = normalizeSections(input.sections);
   if (typeof input.markdown === 'string' && input.markdown.trim()) sections.push(...markdownToSections(input.markdown));
   const sectionCount = sections.length;
-  const titleChildren = titleBlock(input, warnings);
+  const titleChildren = titleBlock(input);
   const children: Array<Paragraph | Table> = [];
   const tocEntries: TocEntry[] = [];
-  for (const [sectionIndex, section] of sections.slice(0, DOCUMENT_MAX_SECTIONS).entries()) {
+  if (sections.length > DOCUMENT_MAX_SECTIONS) throw new Error(`Word 超过 ${DOCUMENT_MAX_SECTIONS} 个章节，请拆分文档后重新生成`);
+  for (const [sectionIndex, section] of sections.entries()) {
+    if (Math.max(section.paragraphs?.length ?? 0, section.code?.length ?? 0) > DOCUMENT_MAX_PARAGRAPHS_PER_SECTION) {
+      throw new Error(`Word 第 ${sectionIndex + 1} 个章节的正文或代码块超过 ${DOCUMENT_MAX_PARAGRAPHS_PER_SECTION} 段，请拆分章节`);
+    }
+    if (Math.max(section.bullets?.length ?? 0, section.orderedBullets?.length ?? 0) > DOCUMENT_MAX_BULLETS_PER_SECTION) {
+      throw new Error(`Word 第 ${sectionIndex + 1} 个章节的列表超过 ${DOCUMENT_MAX_BULLETS_PER_SECTION} 项，请拆分章节`);
+    }
     if (section.heading?.trim()) {
       const level = section.level === 1 || section.level === 2 || section.level === 3 ? section.level : 1;
       const bookmarkId = `sanmao-h-${sectionIndex + 1}`;
-      children.push(headingParagraph(level, section.heading, warnings, input.toc ? bookmarkId : undefined, sectionIndex + 1));
-      if (input.toc) tocEntries.push({ title: section.heading.trim().slice(0, 120), level, href: bookmarkId });
+      children.push(headingParagraph(level, section.heading, input.toc ? bookmarkId : undefined, sectionIndex + 1));
+      if (input.toc) tocEntries.push({ title: section.heading.trim(), level, href: bookmarkId });
     }
-    for (const paragraph of (section.paragraphs || []).slice(0, DOCUMENT_MAX_PARAGRAPHS_PER_SECTION)) {
+    for (const paragraph of (section.paragraphs || [])) {
       const lines = String(paragraph).split('\n');
       const isCode = lines.length > 1 && /^\s{2,}|\t/.test(lines[1] || '');
       if (isCode) {
-        children.push(codeParagraph(String(paragraph), warnings));
+        children.push(codeParagraph(String(paragraph)));
         continue;
       }
       for (const line of lines) {
-        children.push(new Paragraph({ alignment: AlignmentType.LEFT, spacing: { after: 120 }, children: textRuns(line, warnings, '正文') }));
+        children.push(new Paragraph({ alignment: AlignmentType.LEFT, spacing: { after: 120 }, children: textRuns(line) }));
       }
     }
-    for (const block of (section.code || []).slice(0, DOCUMENT_MAX_PARAGRAPHS_PER_SECTION)) {
-      children.push(codeParagraph(String(block), warnings));
+    for (const block of (section.code || [])) {
+      children.push(codeParagraph(String(block)));
     }
-    for (const bullet of (section.bullets || []).slice(0, DOCUMENT_MAX_BULLETS_PER_SECTION)) {
+    for (const bullet of (section.bullets || [])) {
       children.push(new Paragraph({
         bullet: { level: 0 },
         alignment: AlignmentType.LEFT,
         spacing: { after: 80 },
-        children: textRuns(bullet, warnings, '列表'),
+        children: textRuns(bullet),
       }));
     }
-    for (const item of (section.orderedBullets || []).slice(0, DOCUMENT_MAX_BULLETS_PER_SECTION)) {
+    for (const item of (section.orderedBullets || [])) {
       children.push(new Paragraph({
         numbering: { reference: ORDERED_LIST_REFERENCE, level: 0 },
         alignment: AlignmentType.LEFT,
         spacing: { after: 80 },
-        children: textRuns(item, warnings, '编号列表'),
+        children: textRuns(item),
       }));
     }
     for (const table of section.tables || []) {
@@ -612,7 +617,6 @@ export async function buildWordDocument(input: DocumentInput, options: ArtifactG
       children.push(...imageParagraphs(images));
     }
   }
-  if (sections.length > DOCUMENT_MAX_SECTIONS) warnings.push(`章节超过 ${DOCUMENT_MAX_SECTIONS} 个，已截断`);
   if (!sections.length) throw new Error('Word 文档内容为空：请在 markdown 或 sections 里提供正文内容');
   if (!children.length) {
     throw new Error('Word 文档内容为空：每个 section 至少要有 heading / paragraphs / bullets / tables 之一');

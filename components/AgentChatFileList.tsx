@@ -44,7 +44,7 @@ export default function AgentChatFileList({ files, Icon, onDownload, onPreview, 
           </div>
           <div className="message-file-actions">
             {onPreview && isPreviewable(file) ? <button type="button" className="message-file-preview" onClick={(event) => { event.stopPropagation(); onPreview(file); }} title={isVideoFile(file) ? '播放视频' : '预览文件'}><Icon name={isVideoFile(file) ? 'video' : 'preview'} size={14} />{isVideoFile(file) ? '播放预览' : '预览'}</button> : null}
-            {!file.sourceSize ? <button type="button" className="message-file-download" onClick={(event) => { event.stopPropagation(); onDownload(file); }} title="下载到本机"><Icon name="download" size={14} />下载</button> : null}
+            {!file.sourceSize ? <button type="button" className="message-file-download" onClick={(event) => { event.stopPropagation(); onDownload(file); }} title="下载到本机"><Icon name="download" size={14} />{/\.zip$/i.test(file.name) ? '下载 ZIP' : '下载'}</button> : null}
           </div>
           {onRemove ? <button type="button" className="message-file-remove" onClick={(event) => { event.stopPropagation(); onRemove(file); }} title="移除文件"><Icon name="close" size={13} /></button> : null}
         </article>

@@ -8,6 +8,8 @@ const load = createTsRequire(process.cwd());
 const capabilities = load('./packages/tool-runtime/native-capabilities');
 const mcpCapabilities = load('./packages/tool-runtime/mcp-capability');
 const AgentMcpDetailDock = load('./components/AgentMcpDetailDock').default;
+const CreativeReviewPanel = load('./components/CreativeReviewPanel').default;
+const { isCreativeReviewReport } = load('./packages/contracts/creative-review');
 const artifacts = load('./lib/artifacts/index');
 const artifactLimits = load('./lib/artifacts/limits');
 const imageStorage = load('./lib/image-storage');
@@ -228,7 +230,7 @@ test('image capability normalizes ordered prompt batches at the runtime boundary
   assert.equal(result.count, 1);
 });
 
-test('reference image generation submits selected images through the provider image-input port', async () => {
+test('reference image provider acceptance without a confirmed result is not marked as running', async () => {
   const image = load('./packages/tool-runtime/image-capability');
   const accepted = Object.assign(new Error('provider accepted'), {
     providerPossiblyAccepted: true,
@@ -279,11 +281,17 @@ test('reference image generation submits selected images through the provider im
     },
   });
   const payload = JSON.parse(String(result.results[0].content));
-  assert.equal(payload.pending, true);
+  assert.equal(payload.ok, false);
+  assert.equal(payload.pending, false);
+  assert.equal(payload.errorCode, 'provider_result_unconfirmed');
+  assert.equal(payload.providerTaskId, 'provider-task-1');
+  assert.match(payload.error, /结果未核验/);
   assert.equal(payload.generationTaskId, 'media-log-1');
   assert.equal(payload.mediaLogId, 'media-log-1');
   assert.equal(finished[0].started.operation, 'reference-generate');
   assert.equal(finished[1].id, 'media-log-1');
+  assert.equal(finished[1].patch.status, 'error');
+  assert.equal(finished[1].patch.errorCode, 'provider_result_unconfirmed');
   assert.equal(finished[1].patch.providerTaskId, 'provider-task-1');
   assert.equal(finished[1].patch.taskId, 'agent-run-1');
   assert.equal(finished[1].patch.mode, 'generate');
@@ -294,9 +302,13 @@ test('image generation returns its structured creative review to the Agent', asy
   const image = load('./packages/tool-runtime/image-capability');
   const artifactRefs = ['/api/storage/file?name=generated-1.png', '/api/storage/file?name=generated-2.png'];
   const generated = [];
+  let persistedReview;
   const review = {
     version: 'p1', mediaKind: 'image', artifactRef: artifactRefs[0], checkedAt: '2026-11-26T00:00:00.000Z',
-    capability: { status: 'fail', evidence: [{ dimension: 'requested_aspect_ratio', status: 'fail', criterion: '2% tolerance', observed: '1:1', expected: '16:9', reason: 'ratio mismatch', source: 'rule' }] },
+    capability: { status: 'fail', evidence: [
+      { dimension: 'requested_aspect_ratio', status: 'fail', criterion: '2% tolerance', observed: '1:1', expected: '16:9', reason: 'ratio mismatch', source: 'rule' },
+      { dimension: 'image_decode', status: 'pass', criterion: 'image decodes', observed: true, reason: 'decoded', source: 'rule' },
+    ] },
     safety: { status: 'unknown', evidence: [{ dimension: 'content_safety', status: 'unknown', criterion: 'calibrated review required', reason: 'not calibrated', source: 'vision' }] },
   };
   const result = await image.executeImageCapability({
@@ -318,7 +330,7 @@ test('image generation returns its structured creative review to the Agent', asy
       generateImage: async () => [{ url: 'data:image/png;base64,ZmFrZTE=' }, { url: 'data:image/png;base64,ZmFrZTI=' }],
       persistGenerationResult: async () => ({ images: artifactRefs.map((url) => ({ url })) }),
       reviewImageArtifact: async (input) => { assert.ok(artifactRefs.includes(input.artifactRef)); assert.equal(input.brief, '请生成 16:9 咖啡广告图'); assert.equal(input.generationPrompt, 'coffee product photo'); return { ...review, artifactRef: input.artifactRef }; },
-      imageDownloadAuth: () => undefined, finishGenerationLog: async () => {}, skipCaption: true,
+      imageDownloadAuth: () => undefined, finishGenerationLog: async (_id, patch) => { persistedReview = patch.creativeReview; }, skipCaption: true,
       latestInstruction: '请生成 16:9 咖啡广告图',
       executionPublicState: { settings: { imageStoragePath: 'C:\authorized-images' } },
     },
@@ -326,9 +338,62 @@ test('image generation returns its structured creative review to the Agent', asy
   const payload = JSON.parse(String(result.results[0].content));
   assert.equal(payload.ok, true);
   assert.deepEqual(payload.images.map((image) => image.ref), artifactRefs);
-  assert.deepEqual(payload.creativeReview.map((report) => report.artifactRef), artifactRefs);
-  assert.equal(payload.creativeReview[0].capability.evidence[0].observed, '1:1');
-  assert.deepEqual(generated.map((image) => image.creativeReview.artifactRef), artifactRefs, 'the Agent response images keep each matching review');
+  assert.deepEqual(payload.creativeReviewFindings.map((entry) => entry.artifactRef), artifactRefs);
+  assert.deepEqual(payload.creativeReviewFindings[0].findings.map((item) => item.dimension), ['requested_aspect_ratio']);
+  assert.ok(payload.creativeReviewFindings.every((entry) => entry.findings.every((item) => item.status === 'fail')), 'pass evidence is also omitted from the model-facing tool result');
+  assert.equal(JSON.stringify(payload.creativeReviewFindings).includes('unknown'), false, 'unknown evidence stays out of the model-facing tool result');
+  assert.deepEqual(generated.map((image) => image.creativeReview.artifactRef), artifactRefs, 'the Agent response images keep each matching full review');
+  assert.equal(generated.every((image) => isCreativeReviewReport(image.creativeReview)), true, 'image metadata remains valid under the existing report contract');
+  assert.equal(generated[0].creativeReview.safety.evidence[0].status, 'unknown', 'the full image report retains inconclusive evidence for the UI filter');
+  const unknownOnlyPanel = renderToStaticMarkup(createElement(CreativeReviewPanel, { reports: [{
+    ...review,
+    capability: { status: 'unknown', evidence: [{ dimension: 'brief_visual_compliance', status: 'unknown', criterion: 'visual review required', reason: 'not assessed', source: 'vision' }] },
+  }] }));
+  assert.equal(unknownOnlyPanel, '', 'unknown-only reports render no issue panel');
+  assert.deepEqual(persistedReview.map((report) => report.artifactRef), artifactRefs);
+  assert.equal(persistedReview[0].safety.evidence[0].status, 'unknown', 'the internal generation log keeps the complete report');
+});
+
+test('image generation keeps non-failing creative reviews internal', async () => {
+  const image = load('./packages/tool-runtime/image-capability');
+  const artifactRef = '/api/storage/file?name=generated-summary.png';
+  const generated = [];
+  let persistedReview;
+  const review = {
+    version: 'p1', mediaKind: 'image', artifactRef, checkedAt: '2026-11-26T00:00:00.000Z',
+    capability: { status: 'pass', evidence: [{ dimension: 'image_decode', status: 'pass', criterion: 'image decodes', observed: true, reason: 'decoded', source: 'rule' }] },
+    safety: { status: 'unknown', evidence: [{ dimension: 'content_safety', status: 'unknown', criterion: 'calibrated review required', reason: 'not calibrated', source: 'vision' }] },
+  };
+  const result = await image.executeImageCapability({
+    state: { generated, batchItems: [], generations: [] },
+    call: { id: 'image-review-summary-1', function: { name: 'image_generate' } },
+    args: { prompt: 'coffee product photo' },
+    results: [],
+    ports: {
+      requestController: new AbortController(), imageToolsAllowed: true,
+      isBareImageExecution: () => false, extractBatchPrompts: () => [], fallbackImagePrompt: 'fallback',
+      latestRefs: [], trackedChatCompletion: async () => ({ choices: [{ message: { content: '' } }] }),
+      agentRuntime: { provider: { name: 'chat' }, model: { rawId: 'chat-model' } },
+      requestedAgentImageModelId: 'auto',
+      getRuntimeImageGenerationModel: async () => ({ provider: { name: 'image-provider' }, model: { id: 'image-model', rawId: 'image-raw', displayName: 'Image' } }),
+      getRuntimeImageModelForCapability: async () => null,
+      appendGenerationLog: async () => {}, sourceForLog: 'agent', taskContext: {},
+      startGenerationLog: async () => 'media-log-summary-1', referenceRecords: [],
+      getRuntimeImageModelCandidates: () => [], editImage: async () => [],
+      generateImage: async () => [{ url: 'data:image/png;base64,ZmFrZQ==' }],
+      persistGenerationResult: async () => ({ images: [{ url: artifactRef }] }),
+      reviewImageArtifact: async () => review,
+      imageDownloadAuth: () => undefined, finishGenerationLog: async (_id, patch) => { persistedReview = patch.creativeReview; }, skipCaption: true,
+      latestInstruction: '请生成咖啡广告图',
+      executionPublicState: { settings: {} },
+    },
+  });
+  const payload = JSON.parse(String(result.results[0].content));
+  assert.deepEqual(payload.images.map((entry) => entry.ref), [artifactRef]);
+  assert.equal('creativeReviewSummary' in payload, false, 'review summaries stay out of the user-visible tool result');
+  assert.equal('creativeReview' in payload, false, 'the Agent does not receive a long report without a concrete failure');
+  assert.equal('creativeReview' in generated[0], false, 'non-failing reports stay out of the user-visible image metadata');
+  assert.deepEqual(persistedReview, [review], 'the full report remains in the internal generation record');
 });
 
 test('Filesystem edit_file dry-runs are reported as previews in the MCP call summary', async () => {
@@ -368,6 +433,51 @@ test('MCP call summary distinguishes previews from writes', () => {
   assert.match(markup, /写入/);
   assert.match(markup, /已完成/);
   assert.match(markup, /预览调用只返回差异，不会落盘/);
+});
+
+test('MCP stops after the same tool returns the same error twice', async () => {
+  const calls = [];
+  const { state, input } = createWindowsMcpTestContext({
+    mcpCall: async (_server, toolName, args) => {
+      calls.push({ toolName, args });
+      return { isError: true, text: 'ENOENT: requested file does not exist' };
+    },
+  });
+
+  const first = await mcpCapabilities.executeMcpCapability(input);
+  assert.equal(first.stalled, undefined, 'one failure still allows a safe recovery attempt');
+  input.call = { id: 'desktop-current-retry' };
+  input.stepCalls = [input.call, { id: 'desktop-following-retry' }];
+  const second = await mcpCapabilities.executeMcpCapability(input);
+
+  assert.equal(calls.length, 2);
+  assert.equal(second.stalled, true);
+  assert.match(state.stalledMcpReason, /连续 2 次返回相同的错误/);
+  assert.match(JSON.parse(second.results[0].content).error, /提供新线索或指定替代路径/);
+  assert.equal(second.results[1].tool_call_id, 'desktop-following-retry');
+});
+
+test('a successful MCP call resets the repeated-error streak', async () => {
+  const replies = [
+    { isError: true, text: 'ENOENT: requested file does not exist' },
+    { isError: false, text: 'alternate path found' },
+    { isError: true, text: 'ENOENT: requested file does not exist' },
+  ];
+  let calls = 0;
+  const { state, input } = createWindowsMcpTestContext({ mcpCall: async () => replies[calls++] });
+
+  const outcomes = [];
+  for (let index = 0; index < replies.length; index += 1) {
+    input.call = { id: 'desktop-streak-' + index };
+    input.stepCalls = [input.call];
+    outcomes.push(await mcpCapabilities.executeMcpCapability(input));
+  }
+
+  assert.equal(calls, 3);
+  assert.equal(outcomes[0].stalled, undefined);
+  assert.equal(outcomes[1].stalled, undefined);
+  assert.equal(outcomes[2].stalled, undefined);
+  assert.equal(state.stalledMcpReason, '');
 });
 
 test('Windows-MCP stops immediately after user input takes control instead of polling for 30 seconds', async () => {
@@ -705,4 +815,70 @@ test('skill capability executes search through the runtime port', async () => {
   assert.equal(payload.ok, true);
   assert.equal(payload.skills[0].id, 'runtime');
   assert.equal(state.skillToolCalls, 1);
+});
+
+test('image capability returns a reviewed aspect-ratio correction without generating a second image', async () => {
+  const image = load('./packages/tool-runtime/image-capability');
+  const originalRef = '/api/storage/file?name=original-square.png';
+  const correctedRef = '/api/storage/file?name=corrected-wide.png';
+  let generatedCount = 0;
+  let reviewInput;
+  let logPatch;
+  const generated = [];
+  const review = {
+    version: 'p1', mediaKind: 'image', artifactRef: correctedRef, checkedAt: '2026-12-01T00:00:00.000Z',
+    capability: { status: 'unknown', evidence: [
+      { dimension: 'requested_aspect_ratio', status: 'pass', criterion: '2% tolerance', observed: '1600×900', expected: '16:9', reason: 'measured target ratio passes', source: 'rule' },
+      { dimension: 'aspect_ratio_correction', status: 'pass', criterion: 'local deterministic crop', observed: originalRef + ' → ' + correctedRef, expected: '16:9', reason: 'original retained; no second generation', source: 'rule' },
+      { dimension: 'brief_visual_compliance', status: 'unknown', criterion: 'visual review required', reason: 'not calibrated', source: 'vision' },
+    ] },
+    safety: { status: 'unknown', evidence: [{ dimension: 'content_safety', status: 'unknown', criterion: 'calibrated review required', reason: 'not calibrated', source: 'vision' }] },
+  };
+  const result = await image.executeImageCapability({
+    state: { generated, batchItems: [], generations: [] },
+    call: { id: 'image-ratio-correction', function: { name: 'image_generate' } },
+    args: { prompt: 'wide coffee product photo', aspectRatio: '16:9' },
+    results: [],
+    ports: {
+      requestController: new AbortController(), imageToolsAllowed: true,
+      isBareImageExecution: () => false, extractBatchPrompts: () => [], fallbackImagePrompt: 'fallback',
+      latestRefs: [], trackedChatCompletion: async () => ({ choices: [{ message: { content: '' } }] }),
+      agentRuntime: { provider: { name: 'chat' }, model: { rawId: 'chat-model' } },
+      requestedAgentImageModelId: 'auto',
+      getRuntimeImageGenerationModel: async () => ({ provider: { name: 'image-provider' }, model: { id: 'image-model', rawId: 'image-raw', displayName: 'Image' } }),
+      getRuntimeImageModelForCapability: async () => null,
+      appendGenerationLog: async () => {}, sourceForLog: 'agent', taskContext: {},
+      startGenerationLog: async () => 'media-log-ratio-correction', referenceRecords: [],
+      getRuntimeImageModelCandidates: () => [], editImage: async () => [],
+      generateImage: async () => { generatedCount += 1; return [{ url: 'data:image/png;base64,ZmFrZQ==' }]; },
+      generateImageWithReferences: async () => { throw new Error('unexpected reference generation'); },
+      persistGenerationResult: async () => ({ images: [{ url: originalRef }] }),
+      reviewImageArtifact: async (input) => { reviewInput = input; return review; },
+      imageDownloadAuth: () => undefined,
+      finishGenerationLog: async (_id, patch) => { logPatch = patch; },
+      latestInstruction: '请生成 16:9 咖啡产品图', skipCaption: true,
+      executionPublicState: { settings: { imageStoragePath: 'C:\authorized-images' } },
+    },
+  });
+  const payload = JSON.parse(String(result.results[0].content));
+  assert.equal(reviewInput.autoCorrectAspectRatio, true);
+  assert.equal(generatedCount, 1, 'the ratio fix must not call image generation a second time');
+  assert.deepEqual(payload.images.map((item) => item.ref), [correctedRef]);
+  assert.equal(payload.creativeReviewCorrections[0].artifactRef, correctedRef);
+  assert.equal(generated[0].url, correctedRef);
+  assert.equal(generated[0].creativeReview.artifactRef, correctedRef);
+  assert.deepEqual(logPatch.imageUrls, [correctedRef], 'durable task recovery points to the corrected verified deliverable');
+});
+
+test('native file capability rejects a batch that would otherwise deliver only part of the requested files', () => {
+  const valid = { name: 'a.txt', content: '完整文本…', size: 15 };
+  for (const [files, message] of [[[valid, null], /第 2 个文件/], [Array(9).fill(valid), /最多交付 8 个/]]) {
+    const result = capabilities.executeFileCapability({
+      args: { files }, signal: new AbortController().signal, normalizeGeneratedFile: (file) => file,
+    });
+    assert.equal(result.files, undefined);
+    const payload = JSON.parse(result.message.content);
+    assert.equal(payload.ok, false);
+    assert.match(payload.error, message);
+  }
 });

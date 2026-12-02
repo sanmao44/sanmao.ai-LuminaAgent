@@ -12,5 +12,5 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   if (url.searchParams.has('preview')) {
     return buildArtifactPreviewResponse(String(id || ''), { theme: url.searchParams.get('theme') || '' });
   }
-  return buildArtifactResponse(String(id || ''));
+  return buildArtifactResponse(String(id || ''), undefined, { inline: url.searchParams.get('inline') === '1' });
 }

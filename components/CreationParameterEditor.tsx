@@ -32,7 +32,6 @@ import {
 } from "@/lib/cangyuan-video-model-catalog";
 import type { CangyuanVideoModelSpec, VideoModelParameterValues } from "@/packages/contracts/video-generation";
 import { getVideoModelLimitsForInput, type VideoModelInputContext } from "@/lib/video-model-limits";
-import { is65535Provider } from "@/lib/video-platform";
 import type { ModelCapability, PublicState } from "@/lib/types";
 import { CANVAS_Z_INDEX } from "@/lib/canvas/layers";
 
@@ -1123,24 +1122,21 @@ function VideoEditor({
       videoModelInput?.audioCount,
     ],
   );
-  const supports = (capability: ModelCapability) =>
-    !model || model.capabilities.includes(capability);
-  // Providers that expose only the coarse video-generate capability often do
-  // support image-to-video, but omit granular input metadata. Keep the canvas
-  // and main video panels consistent by treating it as image-input capable;
-  // audio remains gated by its explicit capability below.
+  // video-generate only proves that the model can create video. Media input
+  // modes must come from an explicit capability or the verified Cangyuan
+  // catalog; otherwise canvas requests can be mislabeled as text-to-video.
   const supportsImageInput =
     usesCangyuan
       ? Boolean(cangyuanProfile?.supportsFirstFrame)
-      : (!model || model.capabilities.includes("video-generate") || model.capabilities.includes("video-first-frame"));
+      : Boolean(model?.capabilities.includes("video-first-frame"));
   const supportsReferenceImages =
     usesCangyuan
       ? Boolean(cangyuanProfile?.supportsReferenceImages || cangyuanProfile?.supportsReferenceVideos || cangyuanProfile?.supportsReferenceAudios)
-      : (!model || model.capabilities.includes("video-generate") || model.capabilities.includes("video-reference"));
+      : Boolean(model?.capabilities.includes("video-reference"));
   const usesAgnesV20 = Boolean(model?.rawId && /agnes-video-v2\.0/i.test(model.rawId));
   const supportsAudio = usesCangyuan
     ? Boolean(cangyuanProfile?.supportsGenerateAudio)
-    : !usesAgnesV20 && (supports("video-audio") || !is65535Provider(provider));
+    : !usesAgnesV20 && Boolean(model?.capabilities.includes("video-audio"));
   const supportsOperationEdit =
     usesCangyuan ? Boolean(cangyuanProfile?.supportsEdit) : (!operationModel || operationModel.capabilities.includes("video-edit"));
   const supportsOperationExtend =

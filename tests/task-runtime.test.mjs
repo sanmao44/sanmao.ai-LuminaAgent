@@ -66,6 +66,7 @@ test('video task timeout only closes accepted provider tasks after the orphan th
   const createdAt = new Date(now - VIDEO_TASK_STALE_AFTER_MS - 1).toISOString();
 
   assert.equal(isStaleVideoTask({ createdAt, providerTaskId: 'remote-1' }, now), true);
+  assert.equal(isStaleVideoTask({ createdAt, startedAt: new Date(now - 60_000).toISOString(), providerTaskId: 'remote-just-accepted' }, now), false);
   assert.equal(isStaleVideoTask({ createdAt, providerTaskId: '  ' }, now), false, 'submission retry without a provider id must stay active');
   assert.equal(isStaleVideoTask({ createdAt: new Date(now).toISOString(), providerTaskId: 'remote-2' }, now), false);
   assert.equal(isStaleVideoTask({ createdAt: 'invalid', providerTaskId: 'remote-3' }, now), false);

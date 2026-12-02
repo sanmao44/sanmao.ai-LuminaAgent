@@ -1,6 +1,8 @@
 import type { ChatFile } from "./client-history";
+import { isValidArtifactId } from "../packages/contracts/artifact";
 
 const OFFICE_ARTIFACT_PATTERN = /\.(docx|xlsx|pptx|zip)$/;
+const PDF_EXTENSION_PATTERN = /\.pdf$/i;
 const VIDEO_EXTENSION_PATTERN = /\.(mp4|webm|mov|m4v|ogv)$/;
 
 export function isVideoChatFile(file: ChatFile | null | undefined) {
@@ -9,22 +11,38 @@ export function isVideoChatFile(file: ChatFile | null | undefined) {
   return mimeType.startsWith("video/") || VIDEO_EXTENSION_PATTERN.test(name);
 }
 
-export function isPreviewableChatFile(file: ChatFile | null | undefined) {
+export function isHtmlChatFile(file: ChatFile | null | undefined) {
   const mimeType = String(file?.mimeType || "").split(";", 1)[0].trim().toLowerCase();
   const name = String(file?.name || "").trim().toLowerCase();
-  if (mimeType === "text/html" || mimeType === "application/xhtml+xml" || name.endsWith(".html") || name.endsWith(".htm")) return true;
+  return mimeType === "text/html" || mimeType === "application/xhtml+xml" || name.endsWith(".html") || name.endsWith(".htm");
+}
+
+export function isPreviewableChatFile(file: ChatFile | null | undefined) {
+  if (isPdfChatFile(file) || isHtmlChatFile(file)) return true;
   if (isVideoChatFile(file)) return Boolean(file?.downloadUrl || file?.content);
   return isOfficeArtifactChatFile(file);
 }
 
 export function chatFilePreviewKindLabel(file: ChatFile | null | undefined) {
   const name = String(file?.name || "").trim().toLowerCase();
+  if (isPdfChatFile(file)) return "PDF 预览";
   if (name.endsWith(".docx")) return "Word 预览";
   if (name.endsWith(".xlsx")) return "Excel 预览";
   if (name.endsWith(".pptx")) return "PPT 预览";
   if (name.endsWith(".zip")) return "压缩包预览";
   if (isVideoChatFile(file)) return "视频预览";
   return "HTML 预览";
+}
+
+export function isPdfChatFile(file: ChatFile | null | undefined) {
+  const mimeType = String(file?.mimeType || "").split(";", 1)[0].trim().toLowerCase();
+  const name = String(file?.name || "").trim().toLowerCase();
+  return isValidArtifactId(file?.artifactId) && mimeType === "application/pdf" && PDF_EXTENSION_PATTERN.test(name);
+}
+
+export function pdfChatFileUrl(file: ChatFile | null | undefined, inline = false) {
+  if (!isPdfChatFile(file) || !isValidArtifactId(file?.artifactId)) return "";
+  return `/api/artifacts/${file.artifactId.trim()}${inline ? "?inline=1" : ""}`;
 }
 
 export function isOfficeArtifactChatFile(file: ChatFile | null | undefined) {

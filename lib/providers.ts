@@ -937,6 +937,39 @@ export async function intentClassificationCompletion(provider: RuntimeProvider, 
   return normalizeJevIntentResponse(data, rawModelId);
 }
 
+/** Classify only whether a bounded turn needs web search or an enabled MCP capability. */
+export async function externalRouteClassificationCompletion(provider: RuntimeProvider, rawModelId: string, payload: IntentClassificationPayload, signal?: AbortSignal) {
+  const state = intentState(payload.messages);
+  const data = await requestJevSystemOne(provider, rawModelId, state, {
+    route: {
+      type: 'choice',
+      instructions: '当前请求需要哪种外部能力？只根据用户实际要完成的事情判断，不因提到工具名称而调用。',
+      criteria: {
+        none: '不需要访问外部信息或已连接服务；包括普通问答、解释、写作和创意生成。',
+        web: '需要查询当前信息、外部实时事实或核验公开网页内容。',
+        mcp: '需要通过已连接服务或授权的本机能力读取、修改、创建、发送或查询实际数据。',
+      },
+    },
+  }, signal);
+  const answer = data.answers?.route;
+  const selected = choiceValue(answer);
+  const confidence = choiceConfidence(answer);
+  const route = confidence === 'high' && (selected === 'web' || selected === 'mcp') ? selected : 'none';
+  const reason = confidence !== 'high'
+    ? '决策模型置信度不足，本轮不启用外部能力。'
+    : route === 'web'
+      ? '决策模型判定需要查询外部公开信息。'
+      : route === 'mcp'
+        ? '决策模型判定需要使用已连接服务或授权的本机能力。'
+        : selected === 'none'
+          ? '决策模型判定本轮无需联网或调用 MCP。'
+          : '决策模型输出无效，本轮不启用外部能力。';
+  return {
+    model: String(data.model || rawModelId),
+    choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify({ route, reason }) }, finish_reason: 'stop' }],
+  };
+}
+
 export async function canvasImageIntentCompletion(
   provider: RuntimeProvider,
   rawModelId: string,
@@ -2453,6 +2486,7 @@ type IntentSystemOneResponse = {
     mode?: IntentChoiceAnswer;
     deliverable?: IntentChoiceAnswer;
     imageOperation?: IntentChoiceAnswer;
+    route?: IntentChoiceAnswer;
   };
 };
 
@@ -3727,10 +3761,21 @@ async function agnesChatRequest(provider: RuntimeProvider, rawModelId: string, p
   return { protocol, body, endpoint: agnesTextEndpoint(provider, protocol) };
 }
 
-function supportsDeepSeekResponsesInput(provider: RuntimeProvider, rawModelId: string, messages: ChatMessage[]) {
+function supportsDeepSeekResponsesInput(provider: Pick<RuntimeProvider, 'platform'>, rawModelId: string, messages: readonly ChatMessage[]) {
   return provider.platform === 'deepseek'
     && Boolean(deepSeekResponsesModel(rawModelId))
     && !messages.some((message) => Array.isArray(message.content) && message.content.some((part) => part.type === 'video_url'));
+}
+
+/** Capability projection for the existing chat adapters. Does not select a provider. */
+export function supportsChatReasoningEffort(
+  provider: Pick<RuntimeProvider, 'platform' | 'baseUrl' | 'videoBaseUrl'>,
+  rawModelId: string,
+  messages: readonly ChatMessage[] = [],
+) {
+  return supportsDeepSeekResponsesInput(provider, rawModelId, messages)
+    && !isAgnesProvider(provider)
+    && !is65535ClaudeModelProvider(provider, rawModelId);
 }
 
 function deepSeekMessagesContainImage(messages: readonly DeepSeekResponsesMessage[]) {
@@ -3906,9 +3951,10 @@ async function fetchStreamingResponse(url: string, init: RequestInit, timeout: n
 
 export { fetchStreamingResponse };
 
-export async function chatCompletionStream(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none'; reasoningEffort?: DeepSeekReasoningEffort; maxOutputTokens?: number; temperature?: number; topP?: number; topLogprobs?: number; text?: Record<string, unknown>; safetyCheck?: DeepSeekSafetyCheck; title?: DeepSeekResponseTitle; user?: string }, signal?: AbortSignal) {
+export async function chatCompletionStream(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none'; reasoningEffort?: DeepSeekReasoningEffort; maxOutputTokens?: number; temperature?: number; topP?: number; topLogprobs?: number; text?: Record<string, unknown>; safetyCheck?: DeepSeekSafetyCheck; title?: DeepSeekResponseTitle; user?: string }, signal?: AbortSignal, options: { timeoutMs?: number } = {}) {
+  const requestTimeoutMs = Math.max(1_000, Math.min(600_000, Math.trunc(options.timeoutMs || 180_000)));
   if (is65535ClaudeModelProvider(provider, rawModelId)) {
-    const data = await chatCompletion(provider, rawModelId, payload, signal);
+    const data = await chatCompletion(provider, rawModelId, payload, signal, { timeoutMs: requestTimeoutMs });
     const encoder = new TextEncoder();
     const message = data?.choices?.[0]?.message;
     const chunks: unknown[] = [];
@@ -3945,18 +3991,18 @@ export async function chatCompletionStream(provider: RuntimeProvider, rawModelId
       safetyCheck: payload.safetyCheck,
       title: payload.title,
       user: payload.user,
-    }, signal);
+    }, signal, requestTimeoutMs);
     return normalizeDeepSeekChatStream(response as Response, rawModelId);
   }
   if (isAgnesProvider(provider) && agnesTextProtocol(provider) !== 'chat-completions') {
-    const data = await chatCompletion(provider, rawModelId, payload, signal);
+    const data = await chatCompletion(provider, rawModelId, payload, signal, { timeoutMs: requestTimeoutMs });
     const encoder = new TextEncoder();
     const chunk = { model: data?.model || rawModelId, choices: [{ delta: { content: data?.choices?.[0]?.message?.content || '' }, index: 0 }] };
     return new Response(new ReadableStream({ start(controller) { controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`)); controller.close(); } }), { headers: { 'Content-Type': 'text/event-stream' } });
   }
   if (isAgnesProvider(provider)) {
     const request = await agnesChatRequest(provider, rawModelId, payload, { stream: true });
-    return fetchStreamingResponse(request.endpoint, { method: 'POST', headers: { ...agnesTextHeaders(provider, request.protocol), 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' }, body: JSON.stringify(request.body) }, 180000, signal);
+    return fetchStreamingResponse(request.endpoint, { method: 'POST', headers: { ...agnesTextHeaders(provider, request.protocol), 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' }, body: JSON.stringify(request.body) }, requestTimeoutMs, signal);
   }
   const messages = await prepareProviderChatMessages(payload.messages, preparePublicMediaUrl, { prepareDataUrls: false });
   return fetchStreamingResponse(providerEndpoint(provider, provider.chatPath, '/chat/completions'), {
@@ -3968,5 +4014,5 @@ export async function chatCompletionStream(provider: RuntimeProvider, rawModelId
       stream: true,
       ...(payload.tools?.length ? { tools: payload.tools, tool_choice: payload.tool_choice || 'auto' } : {}),
     }),
-  }, 180000, signal);
+  }, requestTimeoutMs, signal);
 }

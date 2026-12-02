@@ -1,0 +1,171 @@
+.button {
+  flex: 0 0 auto;
+  min-height: 36px;
+  padding: 0 11px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.button:not(:disabled):hover {
+  background: color-mix(in srgb, var(--accent) 17%, transparent);
+}
+
+.button:disabled {
+  opacity: 0.55;
+}
+
+.waiting {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  min-width: min(440px, 100%);
+}
+
+.guidance {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.guidancePrompt {
+  max-width: 420px;
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: normal;
+}
+
+.guidanceRow {
+  display: flex;
+  gap: 5px;
+}
+
+.guidanceRow input {
+  min-width: 0;
+  flex: 1 1 auto;
+  min-height: 34px;
+  padding: 0 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  border-radius: 9px;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+}
+
+.guidanceRow input:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 1px;
+}
+
+.guidanceSubmit {
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 0 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.guidanceSubmit:not(:disabled):hover {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.guidanceSubmit:disabled,
+.guidanceRow input:disabled {
+  opacity: 0.55;
+}
+
+.guidanceError {
+  color: var(--danger, #d15b5b);
+  font-size: 10px;
+}
+
+@media (max-width: 700px) {
+  .waiting {
+    min-width: 0;
+    width: 100%;
+    flex-direction: column;
+  }
+
+  .guidanceRow {
+    width: 100%;
+  }
+
+  .waiting > .button {
+    align-self: flex-start;
+  }
+}
+
+
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.connection {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 5px 8px;
+  border: 1px solid color-mix(in srgb, var(--warning, #c58a2a) 35%, transparent);
+  border-radius: 8px;
+  color: color-mix(in srgb, var(--warning, #c58a2a) 80%, var(--text));
+  background: color-mix(in srgb, var(--warning, #c58a2a) 8%, transparent);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.connection > span:first-child {
+  display: inline-grid;
+  width: 15px;
+  height: 15px;
+  place-items: center;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.terminal {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px 8px;
+  flex-wrap: wrap;
+  max-width: min(520px, 100%);
+  padding: 7px 9px;
+  border: 1px solid color-mix(in srgb, var(--text-2) 22%, transparent);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.terminal strong {
+  flex: 0 0 auto;
+}
+
+.terminal > span {
+  flex: 1 1 220px;
+  color: var(--text-2);
+}
+
+.terminal .connection {
+  flex-basis: 100%;
+}

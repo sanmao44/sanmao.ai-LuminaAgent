@@ -1,4 +1,5 @@
 import { isVideoDownloadBrowserSession, type VideoDownloadBrowserSession } from '../packages/contracts/video-download';
+import { isPromptOnlyRequest } from './agent-intent';
 
 export type AgentWebMode = 'auto' | 'always' | 'off';
 
@@ -37,7 +38,7 @@ const ENGLISH_BROWSER_NAVIGATION_PATTERN = /^\s*(?:please\s+)?(?:open|visit|go\s
 const ENGLISH_BROWSER_CHAIN_ACTION_PATTERN = /\s*(?:,|and)\s*(?:then\s+)?(?:search|find|look\s+up|click|like|dislike|comment|reply|fill|submit|play|scroll|download|save|export|select|choose|sort|inspect|read)\b[\s\S]*$/i;
 const CHINESE_BROWSER_CHAIN_ACTION_PATTERN = /\s*(?:然后|接着|之后|再|并且|并)\s*(?:搜索|查找|检索|点击|点开|选择|滚动|输入|填写|提交|点赞|评论|回复|播放|下载|保存|导出|查看)[\s\S]*$/i;
 const BROWSER_CONTEXT_PATTERN = /(?:在|用|通过|从)[^，,。！？!?；;]{0,24}(?:浏览器|网页|网站|页面)(?:里|中|上)?|(?:浏览器|网页|网站|页面)(?:里|中|上)|当前(?:网页|页面)|这个(?:网页|页面|网站)/i;
-const DESKTOP_CONTEXT_PATTERN = /(?:windows|电脑|桌面|窗口|本地(?:软件|应用|程序)|软件|应用程序|记事本|计算器)/i;
+const DESKTOP_CONTEXT_PATTERN = /(?:windows|电脑|桌面|窗口|本地(?:软件|应用|程序)|软件|应用(?:程序)?|记事本|计算器)/i;
 const WINDOWS_SYSTEM_TARGET_PATTERN = /(?:防火墙|windows\s*(?:defender|安全中心|更新)|安全中心|系统设置|控制面板|任务管理器|设备管理器|网络设置|网络适配器|个性化|辅助功能|终端|命令提示符|电源选项|蓝牙|音量|服务管理器|事件查看器|注册表|组策略|本地安全策略|系统信息|资源监视器|性能监视器|firewall|settings?|control panel|task manager|device manager|defender|registry|group policy|services?)/i;
 const LOCAL_DESTINATION_PATTERN = /(?:网络设置|设备管理器|个性化|辅助功能|控制面板|任务管理器|终端|命令提示符|文件夹|目录|项目|工作区|剪贴板|计算器|记事本|设置|应用|程序|窗口|菜单|系统|本地|桌面|文件|网络适配器|音量|蓝牙|wifi|wi-?fi|settings?|device manager|task manager|terminal|folder|workspace|clipboard)/i;
 const BROWSER_SEARCH_PATTERN = /(?:搜索|查找|检索|搜一下|搜索一下|find|search|look\s*up)/i;
@@ -150,34 +151,6 @@ const imageTargetPattern = '(?:图|图片|图像|画|画面|海报|封面|插画
 const drawingVerbPattern = '(?:画|绘制|画出|描绘|勾勒|涂鸦|画下|画成|临摹|创作|生成|制作|创建|设计|做成|变成|改成|排成|渲染|出图|可视化|视觉化|draw|illustrate|generate|create|make|render|visualize)';
 const imageNeedVerbPattern = '(?:给我|请给我|我要|我想要|我需要|帮我|麻烦|请|来|弄|搞|整|做|做个|做一|来个|来一|出|直接出|配|配上|配一张|配几张)';
 const imageTextArtifactPattern = '(?:提示词|prompt|文案|文稿|文档|文章|报告|总结|清单|表格|计划|方案|建议|回复|段落|故事|标题|脚本|代码|教程|步骤|方法|口号|slogan|视频|音频|音乐|文件|附件)';
-
-/**
- * A prompt is a text artifact, even when it describes a picture or video.
- * Keep this decision ahead of the visual keyword checks below: users often
- * describe the scene in detail and then explicitly say they only want the
- * prompt. Sending those requests to an image tool is the opposite of the
- * requested output.
- */
-function isPromptOnlyRequest(text: string) {
-  const value = String(text || '').replace(/\s+/g, ' ').trim();
-  if (!/(?:提示词|prompt)/i.test(value)) return false;
-
-  const asksForPrompt = /(?:写|生成|制作|创建|设计|优化|改写|润色|反推|提取|翻译|解释|给我|提供|输出|返回|整理|补全|扩写|只要|只需|仅需|只输出|仅输出|只提供|仅提供|需要的是).{0,56}(?:提示词|prompt)/i.test(value)
-    || /(?:提示词|prompt).{0,40}(?:怎么|如何|是什么|怎么写|如何写|优化|改写|润色|反推|提取|翻译|解释|输出|返回)/i.test(value);
-  if (!asksForPrompt) return false;
-
-  // A negative visual request is an explicit output constraint, not an image
-  // request. Match both "不要出图" and "图片不要" word orders.
-  const rejectsImageOutput = /(?:不要|无需|不用|不需要|别|勿|不要再).{0,32}(?:出图|生图|生成图片|生成图像|图片|图像|画图|绘图|图形)/i.test(value)
-    || /(?:出图|生图|生成图片|生成图像|图片|图像|画图|绘图|图形).{0,32}(?:不要|无需|不用|不需要|别|勿)/i.test(value);
-
-  // Preserve an intentional two-step request such as "先写提示词，再生成
-  // 图片". Without an explicit second image action, the prompt wins.
-  const explicitImageAfterPrompt = /(?:提示词|prompt).{0,48}(?:然后|之后|再|同时|并且|并|接着).{0,32}(?:画|绘制|生成|制作|创建|出图|渲染).{0,32}(?:图|图片|图像|海报|封面|插画|poster|image|picture)/i.test(value);
-  const explicitImageBeforePrompt = /(?:画|绘制|生成|制作|创建|出图|渲染).{0,32}(?:图|图片|图像|海报|封面|插画|poster|image|picture).{0,48}(?:然后|之后|再|同时|并且|并|接着).{0,48}(?:提示词|prompt)/i.test(value);
-
-  return !explicitImageAfterPrompt && !explicitImageBeforePrompt && (rejectsImageOutput || asksForPrompt);
-}
 
 /**
  * Extract the numbered/bulleted continuation choices from an assistant caption.
@@ -426,18 +399,24 @@ export function likelyImageGenerationRequest(input: string) {
   return drawRequest.test(text) || actionWithVisualTarget.test(text) || visualTransformation.test(text) || illustrationRequest || visualNeedRequest || hasVisualAction || objectGeneration;
 }
 
-/** Identify an explicit downloadable-file request independently of image routing. */
 export function likelyFileGenerationRequest(input: string) {
   const text = String(input || '').replace(/\s+/g, ' ').trim();
-  if (!text) return false;
+  if (!text || /^(?:如何|怎么|怎样)/i.test(text) || prohibitsFileDelivery(text)) return false;
   const fileDeliveryProhibitionPattern = /(?:(?:不(?:要|用)|别|无需|无须|禁止)(?![^，。！？!?;；]{0,8}(?:忘|漏)).{0,20}(?:创建|生成|导出|下载|保存|写入)|严禁(?:写入|创建|生成|导出|下载|保存)).{0,20}(?:任何|任何一个|任何一份)?(?:文件|附件)/gi;
   const deliveryText = text.replace(fileDeliveryProhibitionPattern, ' ');
   // Keep explicit diff file requests while treating an inline diff as a preview.
   const diffFileDeliveryPattern = /(?:导出|下载|附件)|(?:\bdiff\b|差异报告)\s*文件/i;
+  const localEditPreviewOnly = filesystemEditActionPattern.test(text)
+    && filesystemDiffPreviewPattern.test(text)
+    && likelyFilesystemRequest(text)
+    && /(?:只|仅).{0,4}预览|dry[- ]?run/i.test(text)
+    && /(?:不要|不|无需|无须|禁止|拒绝).{0,8}(?:落盘|写入|保存)/i.test(text)
+    && !diffFileDeliveryPattern.test(deliveryText);
+  if (localEditPreviewOnly) return false;
   const clauses = filesystemEditActionPattern.test(text) && filesystemDiffPreviewPattern.test(text) && likelyFilesystemRequest(text)
     ? deliveryText.split(/[，,。！？!?;；]+/).filter((clause) => !filesystemDiffPreviewPattern.test(clause) || diffFileDeliveryPattern.test(clause))
     : [deliveryText];
-  return clauses.some((clause) => /(?:导出|下载|保存|生成|创建|制作|整理).{0,16}(?:文件|附件|csv|tsv|json|markdown|md|txt|html|css|svg|xml|yaml|代码文件|脚本文件|报告文件|文档文件)/i.test(clause)
+  return clauses.some((clause) => /(?:导出|下载|保存|生成|创建|制作|做|整理).{0,16}(?:文件|附件|csv|tsv|json|markdown|md|txt|html|css|svg|xml|yaml|代码文件|脚本文件|报告文件|文档文件)/i.test(clause)
     || /(?:给我|提供|返回).{0,12}(?:一个|一份|可下载的)?.{0,12}(?:csv|tsv|json|markdown|md|txt|html|css|svg|xml|yaml|文件|附件)/i.test(clause)
     || /(?:html?|css|svg|xml|yaml|json|csv|tsv|markdown|md|txt)\s*(?:交付|输出|下载|导出|保存|提供|返回)/i.test(clause));
 }

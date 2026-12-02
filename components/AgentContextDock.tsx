@@ -5,6 +5,8 @@ import SkillManager from '@/components/SkillManager';
 import SkillIcon from '@/components/SkillIcon';
 import McpManager from '@/components/McpManager';
 import McpIcon from '@/components/McpIcon';
+import PluginMarketManager from '@/components/PluginMarketManager';
+import PluginIcon from '@/components/PluginIcon';
 
 type AgentContextDockProps = {
   activeChatId: string | null;
@@ -73,6 +75,7 @@ export default function AgentContextDock({
         />
         <SkillManager disabled={activeAgentBusy} icon={<SkillIcon size={16} />} />
         <McpManager disabled={activeAgentBusy} icon={<McpIcon size={16} />} />
+        <PluginMarketManager disabled={activeAgentBusy} icon={<PluginIcon size={16} />} />
         {hasMessages && !shareSelectionMode && (
           <button
             type="button"

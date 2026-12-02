@@ -32,12 +32,12 @@ const compiled = await compileTypeScript('../lib/creation/settings.ts', (source)
     'const getCangyuanImageModelProfile = () => null;',
   )
   .replace(
-    /^import\s+\{\s*getCangyuanVideoModelProfile\s*\}\s+from\s+["']\.\.\/cangyuan-video-capabilities["'];?\s*$/m,
-    'const getCangyuanVideoModelProfile = () => null;',
+    /^import\s+\{\s*getCangyuanVideoModelProfile\s*,\s*isCangyuanVideoModelSelectable\s*\}\s+from\s+["']\.\.\/cangyuan-video-capabilities["'];?\s*$/m,
+    'const getCangyuanVideoModelProfile = (model) => model === "sd20-seedance-2.0-fast" ? { supportsReferenceImages: true, supportsFirstFrame: false } : model === "catalog-without-image-input" ? { supportsReferenceImages: false, supportsFirstFrame: false } : null; const isCangyuanVideoModelSelectable = (model) => ["sd20-seedance-2.0-fast", "catalog-without-image-input"].includes(model);',
   )
   .replace(
     /^import\s+\{\s*isCangyuanProvider,\s*usesCangyuanVideoProtocol\s*\}\s+from\s+["']\.\.\/cangyuan-provider["'];?\s*$/m,
-    'const isCangyuanProvider = () => false; const usesCangyuanVideoProtocol = () => false;',
+    'const isCangyuanProvider = () => false; const usesCangyuanVideoProtocol = (provider) => provider?.platform === "cangyuan" || provider?.videoTransport === "cangyuan-videos";',
   ));
 const compiledWithMocks = compiled
   .replace(
@@ -103,6 +103,52 @@ test('automatic video settings resolve the actual default video model', () => {
 const actualVideoSettings = createTsRequire(process.cwd(), {
   '../model-preferences': { getLastModelCall: () => null },
 })('./lib/creation/settings');
+
+test('one-click cinematic lists all enabled video generators and only selectable Cangyuan catalog models', () => {
+  const videoRuntime = {
+    ...runtime,
+    models: [
+      { id: 'draw-video', rawId: 'draw-video-v1', displayName: 'Draw Video', providerId: 'draw', kind: 'video', enabled: true, published: true, capabilities: ['video-generate'] },
+      { id: 'cangyuan-fast', rawId: 'sd20-seedance-2.0-fast', displayName: 'Seedance Fast', providerId: 'cangyuan', kind: 'video', enabled: true, published: true, capabilities: ['video-generate'] },
+      { id: 'cangyuan-unlisted', rawId: 'not-in-cangyuan-catalog', displayName: 'Unlisted', providerId: 'cangyuan', kind: 'video', enabled: true, published: true, capabilities: ['video-generate'] },
+      { id: 'cangyuan-no-image-input', rawId: 'catalog-without-image-input', displayName: 'Text only', providerId: 'cangyuan', kind: 'video', enabled: true, published: true, capabilities: ['video-generate'] },
+      { id: 'edit-only', rawId: 'edit-only', displayName: 'Edit only', providerId: 'draw', kind: 'video', enabled: true, published: true, capabilities: ['video-reference'] },
+      { id: 'disabled-video', rawId: 'disabled-video', displayName: 'Disabled', providerId: 'draw', kind: 'video', enabled: false, published: true, capabilities: ['video-generate'] },
+    ],
+    providers: [
+      { id: 'draw', platform: 'openai' },
+      { id: 'cangyuan', platform: 'cangyuan', videoTransport: 'cangyuan-videos' },
+    ],
+  };
+
+  assert.deepEqual(
+    actualVideoSettings.oneClickCinematicVideoModelOptions(videoRuntime).map((model) => model.id),
+    ['draw-video', 'cangyuan-fast'],
+  );
+});
+
+test('one-click cinematic automatic selection resolves to a concrete configured model', () => {
+  const models = [
+    { id: 'first', providerId: 'provider-a' },
+    { id: 'preferred', providerId: 'provider-b' },
+  ];
+  assert.equal(
+    actualVideoSettings.resolveOneClickCinematicVideoModel(models, 'auto', 'provider-a', 'preferred')?.id,
+    'preferred',
+  );
+  assert.equal(
+    actualVideoSettings.resolveOneClickCinematicVideoModel(models, 'auto', 'provider-b', 'removed')?.id,
+    'preferred',
+  );
+  assert.equal(
+    actualVideoSettings.resolveOneClickCinematicVideoModel(models, 'first')?.id,
+    'first',
+  );
+  assert.equal(
+    actualVideoSettings.resolveOneClickCinematicVideoModel(models, 'removed'),
+    undefined,
+  );
+});
 const podcastRuntime = {
   ...runtime,
   models: [

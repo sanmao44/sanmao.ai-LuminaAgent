@@ -420,6 +420,75 @@ test('Agent execution boundary owns MCP continuation lifecycle', async () => {
   assert.equal(result.stopReason, 'no_tool_calls');
 });
 
+test('MCP follow-up preserves completed tool receipts before a later call is deferred', async () => {
+  const { runMcpCapabilityFollowup } = load('./apps/api/agent-execution');
+  const completed = { role: 'tool', tool_call_id: 'read-1', content: JSON.stringify({ ok: true, path: 'C:\\work\\brief.md' }) };
+  const pending = { id: 'write-1', function: { name: 'filesystem__edit_file', arguments: '{}' } };
+  const persisted = [];
+  let deferred = [];
+  const toolRuntime = {
+    async runLoop(options) {
+      const reply = await options.callModel({ step: 0, messages: options.messages });
+      const results = await options.runCalls(reply.tool_calls, { step: 0 });
+      assert.deepEqual(results, [completed]);
+      return { text: '', trace: [{ step: 0, calls: ['filesystem__read_text_file', 'filesystem__edit_file'], durationMs: 1, continued: false }], stopReason: 'stopped' };
+    },
+    async executeCalls() { return { results: [completed], deferredCalls: [pending], stalled: false }; },
+  };
+
+  const result = await runMcpCapabilityFollowup({
+    messages: [{ role: 'user', content: 'read and update the brief' }],
+    signal: new AbortController().signal,
+    toolRuntime,
+    mcpTools: [{ function: { name: 'filesystem__read_text_file' } }, { function: { name: 'filesystem__edit_file' } }],
+    maxSteps: 2,
+    maxCalls: 2,
+    callModel: async () => ({ tool_calls: [
+      { id: 'read-1', function: { name: 'filesystem__read_text_file', arguments: '{}' } },
+      pending,
+    ] }),
+    shouldContinue: () => false,
+    setDeferredCalls: (calls) => { deferred = calls; },
+    onExecutedResults: (results) => { persisted.push(...results); },
+  });
+
+  assert.deepEqual(persisted, [completed]);
+  assert.deepEqual(deferred, [pending]);
+  assert.deepEqual(result.deferredCalls, [pending]);
+});
+test('MCP recovery enforces its read-only allowlist at execution time', async () => {
+  const { runMcpCapabilityFollowup } = load('./apps/api/agent-execution');
+  const executed = [];
+  const toolRuntime = {
+    async runLoop(options) {
+      const reply = await options.callModel({ step: 0, messages: options.messages });
+      const results = await options.runCalls(reply.tool_calls, { step: 0 });
+      assert.equal(results.length, 2);
+      assert.match(String(results[0].content), /只允许调用当前下发的工具/);
+      assert.deepEqual(results[1], { role: 'tool', tool_call_id: 'read-1', content: '{"ok":true}' });
+      return { text: '已读取文件，未执行写入。', trace: [{ step: 0, calls: ['filesystem__edit_file', 'filesystem__read_text_file'], durationMs: 1, continued: false }], stopReason: 'no_tool_calls' };
+    },
+    async executeCalls(calls) {
+      executed.push(...calls);
+      return { results: [{ role: 'tool', tool_call_id: 'read-1', content: '{"ok":true}' }], deferredCalls: [], stalled: false };
+    },
+  };
+  await runMcpCapabilityFollowup({
+    messages: [{ role: 'user', content: 'recover the missing file' }],
+    signal: new AbortController().signal,
+    toolRuntime,
+    mcpTools: [{ function: { name: 'filesystem__read_text_file' } }, { function: { name: 'filesystem__edit_file' } }],
+    allowedToolNames: ['filesystem__read_text_file'],
+    maxSteps: 1,
+    maxCalls: 2,
+    callModel: async () => ({ tool_calls: [
+      { id: 'write-1', function: { name: 'filesystem__edit_file', arguments: '{}' } },
+      { id: 'read-1', function: { name: 'filesystem__read_text_file', arguments: '{}' } },
+    ] }),
+    shouldContinue: () => false,
+  });
+  assert.deepEqual(executed.map((call) => call.function.name), ['filesystem__read_text_file']);
+});
 test('bounded MCP continuation reports an incomplete task instead of a neutral success placeholder', () => {
   const { mcpFollowupIncompleteMessage } = load('./apps/api/agent-execution');
   assert.equal(

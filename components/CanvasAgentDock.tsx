@@ -4,11 +4,16 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import type { ClipboardEvent as ReactClipboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import AgentApprovalCard, { type AgentApprovalOutcome } from "@/components/AgentApprovalCard";
 import AgentApprovalResult from "@/components/AgentApprovalResult";
+import AgentReasoningControl, { AgentParallelReviewControl } from "@/components/AgentReasoningControl";
+import AgentParallelReviewDetails from "@/components/AgentParallelReviewDetails";
 import ModelPicker from "@/components/ModelPicker";
 import { isCanvasAgentDockCompositionEvent, shouldSubmitCanvasAgentDockEnter } from "@/components/canvas/agent-dock-keyboard";
 import SkillManager from "@/components/SkillManager";
 import SkillIcon from "@/components/SkillIcon";
+import PluginMarketManager from "@/components/PluginMarketManager";
+import PluginIcon from "@/components/PluginIcon";
 import AgentSkillMenu from "@/components/AgentSkillMenu";
+import AgentLongTextPasteCard from "@/components/AgentLongTextPasteCard";
 import ReferenceMentionEditor from "@/components/ReferenceMentionEditor";
 import AgentMarkdown from "@/components/AgentMarkdown";
 import AgentOrb, { busyOrbState } from "@/components/AgentOrb";
@@ -16,10 +21,33 @@ import type { ReferenceMentionOption } from "@/components/ReferenceMentionMenu";
 import { invalidReferenceMentionNumbers, replaceNaturalReferenceLabels } from "@/lib/creative-references";
 import { filterSkills, skillMessageValue, skillSlashQuery, type SkillPickerEntry } from "@/lib/skill-picker";
 import type { AgentWebMode } from "@/lib/creation/settings";
-import type { AgentApproval, AgentApprovalCall, AgentFilesystemUndo, AgentGeneratedFile, AgentMcpToolUse } from "@/lib/agent-client";
-import { pollAgentProgress } from "@/lib/agent-client";
+import type { AgentApproval, AgentApprovalCall, AgentFilesystemUndo, AgentGeneratedFile, AgentMcpToolUse, AgentResponse } from "@/lib/agent-client";
+import type { AgentAssistantRunAction, AgentAssistantRunStatus } from "@/packages/contracts/agent";
+import { isAgentReasoningEffort, type AgentReasoningEffort, type AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
+import { readAgentReviewReceipts, type AgentParallelReviewOptions, type AgentParallelReviewResult } from "@/packages/contracts/agent-parallel-review";
+import { assistantRunGuidance as getAssistantRunGuidance, canControlAssistantRun, controlAssistantRun, pollAgentProgress, sendAssistantRunGuidance, shouldAcceptAssistantRunStatus, waitForAssistantRun } from "@/lib/agent-client";
+import AgentRunPauseButton from "@/components/AgentRunPauseButton";
 import { classifyAgentDeliverable, resolveCreativeRoute } from "@/lib/agent-intent";
-import { generateCanvasAgent, uploadCanvasAsset } from "@/lib/canvas/api";
+import { archiveCanvasImages, generateCanvasAgent, uploadCanvasAsset } from "@/lib/canvas/api";
+import { MAX_QUEUED_AGENT_TURNS } from "@/lib/agent/turn-queue";
+import {
+  canvasQueueBarrier,
+  canvasRunOutcomeUnconfirmed,
+  handoffCanvasQueuedTurn,
+  nextCanvasQueuedTurn,
+  readCanvasQueuedTurns,
+  snapshotCanvasQueuedTurn,
+  type CanvasQueuedTurn,
+} from "@/lib/canvas/agent-turn-queue";
+import {
+  canvasInterruptedGuidanceTarget,
+  continueCanvasAssistantRunWithGuidance,
+  finalizeCanvasAssistantRunMessage,
+  isCurrentCanvasAssistantRun,
+  latestCanvasInterruptedGuidance,
+  requestCanvasAssistantRunCancellation,
+  type CanvasAssistantRunIdentity,
+} from "@/lib/canvas/assistant-run-lifecycle";
 import {
   CANVAS_AGENT_DOCK_CONTEXT_MAX_NODES,
   CANVAS_AGENT_DOCK_IMAGE_DRAG_TYPE,
@@ -27,6 +55,7 @@ import {
   canvasAgentDockHasVisualReferences,
   canvasAgentDockAcceptsImages,
   canvasAgentDockRequestsPreviousImageApply,
+  canvasAgentDockResponseNeedsInput,
   canvasAgentDockPatchRequiresConfirmation,
   canvasAgentDockShouldAutoApplyPatch,
   canvasAgentDockTextWritebackRequest,
@@ -55,6 +84,7 @@ import type { CanvasDocument } from "@/lib/canvas/types";
 import type { CanvasPatch } from "@/lib/canvas/patch";
 import { filterModelsByActiveProviders } from "@/lib/provider-availability";
 import { memoryContextMessage } from "@/lib/agent-memory";
+import { appendAgentLongPaste, composeAgentDraft, isLongAgentPaste, normalizeAgentPastedText } from "@/lib/agent/long-paste";
 import {
   canvasAgentDockSessionKey,
   normalizeCanvasAgentDockDraft,
@@ -71,7 +101,7 @@ type AgentGeneratedImage = import("@/lib/agent-client").AgentGeneratedImage;
 export const CANVAS_AGENT_DOCK_OPEN_KEY = "sanmao.canvas.agentdock.open.v1";
 export { CANVAS_AGENT_DOCK_SESSION_KEY } from "@/lib/canvas/agent-dock-memory";
 
-export type CanvasAgentDockMessage = {
+export type CanvasAgentDockMessage = AgentParallelReviewResult & {
   id: string;
   role: "user" | "assistant";
   content: string;
@@ -115,17 +145,27 @@ export type CanvasAgentDockMessage = {
   mcpTools?: AgentMcpToolUse[];
   /** 这一轮生成的文件产物：只存元数据与取件地址，二进制不进本地会话。 */
   files?: AgentGeneratedFile[];
+  /** The response is waiting for user clarification; it must not auto-write to the canvas. */
+  needsInput?: boolean;
   canvasPatch?: CanvasPatch;
   canvasPatchApplied?: boolean;
   canvasPatchError?: string;
+  pending?: boolean;
+  activity?: { stage: string; message: string };
+  /** 服务重启后保留的运行状态：安全恢复时显示检查点按钮，需复核时只显示原因。 */
+  agentRunStatus?: AgentAssistantRunStatus;
+  assistantRun?: { runId: string; pendingSince: number; prompt: string; autoApply: boolean; scopeKey: string; queued?: boolean };
+  outcomeUnconfirmed?: boolean;
+  queueReleased?: boolean;
 };
 
-type CanvasAgentDockSession = {
+type CanvasAgentDockSession = AgentReasoningOptions & AgentParallelReviewOptions & {
   model: string;
   imageModelId?: string;
   webMode: AgentWebMode;
   autoApply: boolean;
   messages: CanvasAgentDockMessage[];
+  queuedTurns?: CanvasQueuedTurn[];
   draftInput?: string;
   memory?: CanvasAgentDockMemory;
 };
@@ -482,6 +522,7 @@ function readStoredMessageExtras(message: unknown): Partial<CanvasAgentDockMessa
   const source = (message && typeof message === "object" ? message : {}) as Record<string, unknown>;
   const approval = readStoredApproval(source.approval);
   const mcpTools = readStoredMcpTools(source.mcpTools);
+  const parallelReviews = readAgentReviewReceipts(source.parallelReviews);
   const files = readStoredFiles(source.files);
   const canvasPatch = readStoredCanvasPatch(source.canvasPatch);
   const filesystemUndos = (Array.isArray(source.filesystemUndos) ? source.filesystemUndos : [])
@@ -491,11 +532,13 @@ function readStoredMessageExtras(message: unknown): Partial<CanvasAgentDockMessa
     ...(approval ? { approval } : {}),
     ...(filesystemUndos.length ? { filesystemUndos } : {}),
     ...(mcpTools.length ? { mcpTools } : {}),
+    ...(parallelReviews.length ? { parallelReviews } : {}),
     ...(files.length ? { files } : {}),
     ...(canvasPatch ? { canvasPatch } : {}),
     ...(source.canvasPatchApplied === true ? { canvasPatchApplied: true } : {}),
     ...(typeof source.canvasPatchError === "string" ? { canvasPatchError: source.canvasPatchError.slice(0, 400) } : {}),
     ...(source.approvalResult ? { approvalResult: String(source.approvalResult) } : {}),
+    ...(source.needsInput === true || source.deliverable === "CLARIFY" ? { needsInput: true } : {}),
   };
 }
 
@@ -568,7 +611,19 @@ function readSession(context: WorkspaceContext): CanvasAgentDockSession | null {
             ...(Array.isArray(message.retryCanvasNodeIds) && message.retryCanvasNodeIds.length
               ? { retryCanvasNodeIds: message.retryCanvasNodeIds.filter((id): id is string => typeof id === "string" && Boolean(id)) }
               : {}),
+            ...(message.pending === true ? { pending: true } : {}),
+            ...(message.activity && typeof message.activity === "object" ? { activity: { stage: String(message.activity.stage || "answering"), message: String(message.activity.message || "正在执行…") } } : {}),
+             ...(message.agentRunStatus && typeof message.agentRunStatus === "object"
+               && typeof message.agentRunStatus.runId === "string"
+               && ["running", "pausing", "paused", "waiting_for_input", "cancelling", "succeeded", "failed", "cancelled", "interrupted"].includes(message.agentRunStatus.state)
+               ? { agentRunStatus: message.agentRunStatus as AgentAssistantRunStatus }
+               : {}),
+            ...(message.assistantRun && typeof message.assistantRun === "object" && typeof message.assistantRun.runId === "string" && typeof message.assistantRun.scopeKey === "string"
+              ? { assistantRun: { runId: String(message.assistantRun.runId), pendingSince: Number(message.assistantRun.pendingSince) || Date.now(), prompt: String(message.assistantRun.prompt || ""), autoApply: message.assistantRun.autoApply !== false, scopeKey: String(message.assistantRun.scopeKey), ...(message.assistantRun.queued === true ? { queued: true } : {}) } }
+              : {}),
             ...(message.interrupted ? { interrupted: true } : {}),
+            ...(message.outcomeUnconfirmed === true ? { outcomeUnconfirmed: true } : {}),
+            ...(message.queueReleased === true ? { queueReleased: true } : {}),
             ...(Array.isArray(message.imageNodeIds) && message.imageNodeIds.length
               ? { imageNodeIds: message.imageNodeIds.map((id) => String(id || "")).filter(Boolean) }
               : {}),
@@ -577,14 +632,17 @@ function readSession(context: WorkspaceContext): CanvasAgentDockSession | null {
             ...(normalizeCanvasAgentRunContext(message.runContext) ? { runContext: normalizeCanvasAgentRunContext(message.runContext)! } : {}),
             ...readStoredMessageExtras(message),
           }))
-          .filter((message) => message.content || message.images?.length)
+          .filter((message) => message.content || message.images?.length || message.assistantRun?.runId)
       : [];
     return {
       model: typeof parsed.model === "string" && parsed.model ? parsed.model : "auto",
       imageModelId: typeof parsed.imageModelId === "string" && parsed.imageModelId ? parsed.imageModelId : "auto",
       webMode: parsed.webMode === "auto" || parsed.webMode === "always" ? parsed.webMode : "off",
+      ...(isAgentReasoningEffort(parsed.reasoningEffort) ? { reasoningEffort: parsed.reasoningEffort } : {}),
+      ...(parsed.parallelReview === true ? { parallelReview: true } : {}),
       autoApply: parsed.autoApply !== false,
       messages,
+      queuedTurns: readCanvasQueuedTurns(parsed.queuedTurns),
       ...(normalizeCanvasAgentDockDraft(parsed.draftInput) ? { draftInput: normalizeCanvasAgentDockDraft(parsed.draftInput) } : {}),
       ...(parsed.memory && validCanvasAgentDockMemory(parsed.memory, messages) ? { memory: parsed.memory } : {}),
     };
@@ -622,21 +680,62 @@ export default function CanvasAgentDock({
   focusSignal,
 }: Props) {
   const [messages, setMessages] = useState<CanvasAgentDockMessage[]>([]);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const [queuedTurns, setQueuedTurns] = useState<CanvasQueuedTurn[]>([]);
+  const queueRef = useRef<CanvasQueuedTurn[]>([]);
+  const [queueStorageBlocked, setQueueStorageBlocked] = useState(false);
   const [input, setInput] = useState("");
+  const [longPaste, setLongPaste] = useState("");
+  const draftInput = composeAgentDraft(input, longPaste);
   const [draftRestored, setDraftRestored] = useState(false);
   const [draftImages, setDraftImages] = useState<DraftPastedImage[]>([]);
   const [uploadingPastedImages, setUploadingPastedImages] = useState(false);
   const uploadingPastedImagesRef = useRef(false);
   const [busy, setBusy] = useState(false);
+  const [assistantRunStatus, setAssistantRunStatus] = useState<AgentAssistantRunStatus | null>(null);
+  const runGuidance = assistantRunStatus ? getAssistantRunGuidance(assistantRunStatus) : null;
   const [streamText, setStreamText] = useState("");
   /* 长任务阶段文案：主管线写快照，面板按 runId 轮询到流式响应结算。 */
   const [progressDetail, setProgressDetail] = useState("");
   const [model, setModel] = useState("auto");
   const [imageModelId, setImageModelId] = useState("auto");
   const [webMode, setWebMode] = useState<AgentWebMode>("off");
+  const [reasoningEffort, setReasoningEffort] = useState<AgentReasoningEffort>("auto");
+  const [parallelReview, setParallelReview] = useState(false);
+  const reasoningAvailable = Boolean(runtime?.models.some((item) =>
+    item.id === model && item.enabled && item.published && item.agentReasoningEffortSupported,
+  ));
+  const draftReasoningEffort = reasoningAvailable ? reasoningEffort : "auto";
+  const draftParallelReview = draftReasoningEffort === "max" && parallelReview;
   const [autoApply, setAutoApply] = useState(true);
   const [memory, setMemory] = useState<CanvasAgentDockMemory | undefined>();
   const sessionScopeKey = `${context.creativeProjectId || "default"}:${context.canvasId || "default"}`;
+  const queueBarrier = canvasQueueBarrier(messages, sessionScopeKey);
+  const hasDraft = Boolean(draftInput.trim() || draftImages.length);
+  const recoveredGuidanceTarget = useMemo(
+    () => latestCanvasInterruptedGuidance(messages, sessionScopeKey),
+    [messages, sessionScopeKey],
+  );
+  const recoveredGuidanceStatus = recoveredGuidanceTarget?.message.agentRunStatus;
+  const recoveredInputRequest = recoveredGuidanceStatus?.recoveryInputRequest;
+  const recoveredRunGuidance = recoveredGuidanceStatus && recoveredInputRequest
+    ? {
+        kind: "waiting_for_input" as const,
+        label: "任务已中断，等待补充",
+        detail: recoveredInputRequest.prompt,
+        inputPrompt: recoveredInputRequest.prompt,
+        ...(recoveredInputRequest.placeholder ? { inputPlaceholder: recoveredInputRequest.placeholder } : {}),
+      }
+    : null;
+  const composerGuidance = runGuidance?.kind === "waiting_for_input"
+    ? runGuidance
+    : !busy && recoveredRunGuidance?.kind === "waiting_for_input"
+      ? recoveredRunGuidance
+      : null;
+  const mountedRef = useRef(false);
+  const sessionScopeKeyRef = useRef(sessionScopeKey);
+  sessionScopeKeyRef.current = sessionScopeKey;
   const [loadedScopeKey, setLoadedScopeKey] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -659,11 +758,13 @@ export default function CanvasAgentDock({
   const chipDragMovedRef = useRef(false);
   const chipClickBlockedRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
+  const activeRunRef = useRef<CanvasAssistantRunIdentity | null>(null);
   /* 失败后要能重试，所以留一份最近一次发送的原话。 */
   const lastUserTextRef = useRef("");
   const inputRef = useRef("");
-  inputRef.current = input;
-  /* 停止时不能丢掉已经流回来的内容，所以流式文本同时记一份在 ref 里。 */
+  inputRef.current = draftInput;
+  /* 已经流回来的那半截是继续写的上下文；停止时保留在消息记录里，继续时自然带回去。 */
+  /* 流式文本同时记一份在 ref 里，避免取消时丢掉尚未刷入 React 状态的内容。 */
   const streamTextRef = useRef("");
   /* 一个 token 一次 setState，长回复会把重排堆满主线程；流式文本按帧合并。 */
   const streamFrameRef = useRef<number | null>(null);
@@ -673,40 +774,73 @@ export default function CanvasAgentDock({
   const attachmentObjectUrlsRef = useRef<Set<string>>(new Set());
   const inputBeforeEditImagesRef = useRef<DraftPastedImage[]>([]);
   const skillMenuFromSlashRef = useRef(false);
+  const guidanceSubmitInFlightRef = useRef(false);
   /* 生成是异步的：收尾时要按「此刻面板开着没有」决定要不要点亮 rail。 */
   const openRef = useRef(open);
 
   useEffect(() => {
+    const active = activeRunRef.current;
+    if (active && active.scopeKey !== sessionScopeKey) {
+      active.controller.abort(new DOMException("切换画布", "AbortError"));
+      activeRunRef.current = null;
+      if (abortRef.current === active.controller) abortRef.current = null;
+      setAssistantRunStatus(null);
+      setBusy(false);
+    }
     setLoadedScopeKey(null);
     const stored = readSession(context);
     setMessages(stored?.messages || []);
+    queueRef.current = stored?.queuedTurns || [];
+    setQueuedTurns(queueRef.current);
+    setQueueStorageBlocked(false);
     setInput(stored?.draftInput || "");
+    setLongPaste("");
     setDraftRestored(Boolean(stored?.draftInput?.trim()));
     setModel(stored?.model || "auto");
     setImageModelId(stored?.imageModelId || "auto");
     setWebMode(stored?.webMode || "off");
+    setReasoningEffort(stored?.reasoningEffort || "auto");
+    setParallelReview(stored?.parallelReview === true);
     setAutoApply(stored?.autoApply !== false);
     setMemory(stored?.memory);
     setLoadedScopeKey(sessionScopeKey);
     setHydrated(true);
   }, [sessionScopeKey]);
 
-  useEffect(() => {
-    // Persist only after hydration has been committed, otherwise the mount
-    // pass would overwrite the stored session with the empty initial state.
+  const persistSession = useCallback((transcript: CanvasAgentDockMessage[], queue = queueRef.current, draft = inputRef.current) => {
+    // Do not write before hydration or after leaving the source canvas.
     // if (!hydrated || typeof window === "undefined") return;
-    if (!hydrated || loadedScopeKey !== sessionScopeKey || typeof window === "undefined") return;
+    if (!mountedRef.current || !hydrated || loadedScopeKey !== sessionScopeKey || sessionScopeKeyRef.current !== sessionScopeKey || typeof window === "undefined") return false;
     try {
-      const CANVAS_AGENT_DOCK_SESSION_KEY = canvasAgentDockSessionKey(context);
-      const draftInput = normalizeCanvasAgentDockDraft(inputRef.current);
-      window.localStorage.setItem(
-        CANVAS_AGENT_DOCK_SESSION_KEY,
-        JSON.stringify({ model, imageModelId, webMode, autoApply, messages: messages.slice(-MESSAGE_LIMIT), ...(draftInput ? { draftInput } : {}), ...(memory ? { memory } : {}) }),
-      );
+      const draftInput = normalizeCanvasAgentDockDraft(draft);
+      window.localStorage.setItem(canvasAgentDockSessionKey(context), JSON.stringify({
+        model, imageModelId, webMode, reasoningEffort, parallelReview, autoApply,
+        messages: transcript.slice(-MESSAGE_LIMIT),
+        ...(queue.length ? { queuedTurns: queue } : {}),
+        ...(draftInput ? { draftInput } : {}),
+        ...(memory ? { memory } : {}),
+      }));
+      return true;
     } catch {
-      /* session persistence is best effort */
+      return false;
     }
-  }, [context, hydrated, loadedScopeKey, memory, messages, model, imageModelId, sessionScopeKey, webMode, autoApply]);
+  }, [autoApply, context, hydrated, imageModelId, loadedScopeKey, memory, model, parallelReview, reasoningEffort, sessionScopeKey, webMode]);
+
+  useEffect(() => {
+    persistSession(messages);
+  }, [messages, persistSession]);
+
+  const saveQueue = useCallback((next: CanvasQueuedTurn[], transcript = messagesRef.current, draft = inputRef.current) => {
+    if (!persistSession(transcript, next, draft)) {
+      setQueueStorageBlocked(true);
+      notify("无法保存排队状态，请检查浏览器存储后再试。", "error");
+      return false;
+    }
+    queueRef.current = next;
+    setQueuedTurns(next);
+    setQueueStorageBlocked(false);
+    return true;
+  }, [notify, persistSession]);
 
   /* Keep the unsent prompt recoverable without serializing pasted File objects or
      writing the full conversation on every keystroke. */
@@ -718,8 +852,8 @@ export default function CanvasAgentDock({
         const raw = window.localStorage.getItem(key);
         if (!raw) return;
         const parsed = JSON.parse(raw) as Record<string, unknown>;
-        const draftInput = normalizeCanvasAgentDockDraft(input);
-        if (draftInput) parsed.draftInput = draftInput;
+        const normalizedDraft = normalizeCanvasAgentDockDraft(draftInput);
+        if (normalizedDraft) parsed.draftInput = normalizedDraft;
         else delete parsed.draftInput;
         window.localStorage.setItem(key, JSON.stringify(parsed));
       } catch {
@@ -727,7 +861,7 @@ export default function CanvasAgentDock({
       }
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [context, hydrated, input, loadedScopeKey, sessionScopeKey]);
+  }, [context, draftInput, hydrated, loadedScopeKey, sessionScopeKey]);
 
   // Kept as a named dependency contract for the persistence regression guard.
   // Context-scoped storage is the actual key; this expression makes the
@@ -822,10 +956,10 @@ export default function CanvasAgentDock({
     () => (chipOrder.length ? orderByReferenceIds(selectedNodeIds, chipOrder, (id) => id) : selectedNodeIds),
     [chipOrder, selectedNodeIds],
   );
-  const liveCreativeRoute = useMemo(() => resolveCreativeRoute(input, {
+  const liveCreativeRoute = useMemo(() => resolveCreativeRoute(draftInput, {
     messages: messages.map((message) => ({ role: message.role, content: message.content, images: message.images })),
     hasReferences: canvasAgentDockHasVisualReferences(orderedReferences) || draftImages.length > 0,
-  }), [draftImages.length, input, messages, orderedReferences]);
+  }), [draftImages.length, draftInput, messages, orderedReferences]);
   const hasSelectedCanvasImageReference = orderedReferences.some((reference) =>
     reference.kind === "image" && orderedSelectedNodeIds.includes(reference.nodeId || reference.id),
   );
@@ -979,6 +1113,7 @@ export default function CanvasAgentDock({
     if (!prompt) return;
     setEditingMessageId(null);
     setDraftImages([]);
+    setLongPaste("");
     setDraftRestored(false);
     setInput(prompt);
     setHelpOpen(false);
@@ -987,6 +1122,7 @@ export default function CanvasAgentDock({
 
   const applySkill = useCallback(
     (skill: SkillPickerEntry) => {
+      setLongPaste("");
       setInput((value) => skillMessageValue(value, skill.name));
       setDraftRestored(false);
       closeSkillMenu();
@@ -998,8 +1134,9 @@ export default function CanvasAgentDock({
   /* 编辑自己发过的提问：填回输入框，发送时从那一轮重新问。 */
   const beginEditMessage = useCallback(
     (message: CanvasAgentDockMessage) => {
-      inputBeforeEditRef.current = input;
+      inputBeforeEditRef.current = draftInput;
       inputBeforeEditImagesRef.current = draftImages;
+      setLongPaste("");
       setEditingMessageId(message.id);
       setDraftRestored(false);
       setInput(message.content);
@@ -1008,13 +1145,14 @@ export default function CanvasAgentDock({
         : []));
       focusEditorEnd();
     },
-    [draftImages, focusEditorEnd, input],
+    [draftImages, draftInput, focusEditorEnd],
   );
 
   /* 取消编辑＝放弃这次改写，输入框还原成点「编辑」之前的内容。 */
   const cancelEditMessage = useCallback(() => {
     setEditingMessageId(null);
     setDraftRestored(false);
+    setLongPaste("");
     setInput(inputBeforeEditRef.current);
     setDraftImages(inputBeforeEditImagesRef.current);
     focusEditorEnd();
@@ -1060,16 +1198,369 @@ export default function CanvasAgentDock({
     });
   }, []);
 
-  useEffect(() => () => {
-    attachmentObjectUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
-    attachmentObjectUrlsRef.current.clear();
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      // Disconnect this view. The managed run remains on the server.
+      const active = activeRunRef.current;
+      activeRunRef.current = null;
+      active?.controller.abort(new DOMException("离开画布", "AbortError"));
+      attachmentObjectUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      attachmentObjectUrlsRef.current.clear();
+    };
   }, []);
 
-  const stop = useCallback(() => {
-    abortRef.current?.abort(new DOMException("已停止", "AbortError"));
-    abortRef.current = null;
+  const updateManagedRunStatus = useCallback((status: AgentAssistantRunStatus, run?: { runId: string; scopeKey: string; pendingId: string }) => {
+    const active = activeRunRef.current;
+    if (!active || active.scopeKey !== sessionScopeKeyRef.current || (run && !isCurrentCanvasAssistantRun(active, run))) return;
+    if (active.runId !== status.runId || !shouldAcceptAssistantRunStatus(assistantRunStatus || undefined, status)) return;
+    setAssistantRunStatus(status);
+    const guidance = getAssistantRunGuidance(status);
+    setMessages((current) => current.map((message) => message.id === active.pendingId
+      ? {
+          ...message,
+          agentRunStatus: status,
+          ...(status.state === "interrupted"
+            ? {
+                // An interrupted run is a durable recovery affordance, not a
+                // fresh prompt. Keep its marker so a reload can offer the
+                // same explicit recovery action without replaying the task.
+                pending: undefined,
+                activity: undefined,
+                interrupted: true,
+              }
+            : {
+                // Keep the persisted run marker attachable through terminal
+                // status until the corresponding result is reconciled locally.
+                pending: true,
+                activity: {
+                  stage: status.state,
+                  message: status.state === "running" ? "任务已继续" : guidance.detail,
+                },
+              }),
+        }
+      : message));
+  }, [assistantRunStatus]);
+
+  const reconcileManagedRunResult = useCallback(async (response: AgentResponse, run: { runId: string; scopeKey: string; pendingId: string; runContext: CanvasAgentRunContext; prompt: string; mentionText: string; autoApply: boolean }) => {
+    if (run.scopeKey !== sessionScopeKeyRef.current || !isCurrentCanvasAssistantRun(activeRunRef.current, run)) return false;
+    const target = messagesRef.current.find((message) => message.id === run.pendingId);
+    if (!target || target.assistantRun?.runId !== run.runId) return false;
+    const images = (response.images || []).map((image) => ({
+      url: String(image.url || ""),
+      ...(image.revisedPrompt ? { revisedPrompt: String(image.revisedPrompt) } : {}),
+      ...(image.modelId ? { modelId: String(image.modelId) } : {}),
+      ...(image.modelName ? { modelName: String(image.modelName) } : {}),
+      ...(image.providerName ? { providerName: String(image.providerName) } : {}),
+      ...(image.batchId ? { batchId: String(image.batchId) } : {}),
+      ...(Number.isFinite(Number(image.batchIndex)) ? { batchIndex: Number(image.batchIndex) } : {}),
+      ...(Number.isFinite(Number(image.batchTotal)) ? { batchTotal: Number(image.batchTotal) } : {}),
+      ...(image.batchPrompt ? { batchPrompt: String(image.batchPrompt) } : {}),
+      ...(isCreativeReviewReport(image.creativeReview) ? { creativeReview: image.creativeReview } : {}),
+    })).filter((image) => Boolean(image.url));
+    const targetMatchesCurrentCanvas = run.runContext.creativeProjectId === context.creativeProjectId
+      && (!run.runContext.canvasId || run.runContext.canvasId === context.canvasId);
+    const needsInput = canvasAgentDockResponseNeedsInput(response);
+    let imageNodeIds: string[] = [];
+    if (!needsInput && targetMatchesCurrentCanvas && run.autoApply && images.length) {
+      imageNodeIds = onApplyImages(images, { prompt: run.mentionText || run.prompt, model: response.model, runContext: run.runContext });
+    }
+    const canvasPatch = readStoredCanvasPatch(response.canvasPatch);
+    let canvasPatchApplied = false;
+    let canvasPatchError: string | undefined;
+    if (!needsInput && targetMatchesCurrentCanvas && run.autoApply && canvasPatch && canvasAgentDockShouldAutoApplyPatch(run.autoApply, canvasPatch)) {
+      const applied = onApplyCanvasPatch(canvasPatch, run.runContext);
+      canvasPatchApplied = !applied.error;
+      canvasPatchError = applied.error;
+    }
+    let textNodeId: string | undefined;
+    if (!needsInput && targetMatchesCurrentCanvas && run.autoApply) {
+      const textWriteback = canvasAgentDockTextWritebackRequest({ enabled: true, sourceText: run.prompt, responseText: String(response.message || ""), prompt: run.mentionText || run.prompt, runContext: run.runContext });
+      if (textWriteback) textNodeId = onApplyText(textWriteback.text, textWriteback.meta)[0];
+    }
+    const stored = {
+      ...target,
+      content: String(response.message || "已完成。").trim() || "已完成。",
+      pending: undefined,
+      activity: undefined,
+      assistantRun: response.imageResultConfirmed === false ? target.assistantRun : undefined,
+      outcomeUnconfirmed: response.imageResultConfirmed === false || undefined,
+      agentRunStatus: undefined,
+      interrupted: undefined,
+      ...(response.model ? { model: response.model } : {}),
+      needsInput: needsInput || undefined,
+      ...(images.length ? { images } : {}),
+      ...(imageNodeIds.length ? { imageNodeIds } : {}),
+      ...(textNodeId ? { textNodeId } : {}),
+      ...(Array.isArray(response.batchItems) && response.batchItems.length ? { batchItems: response.batchItems } : {}),
+      ...(response.skills?.length ? { skills: response.skills.map((skill) => ({ id: String(skill.id || ""), name: String(skill.name || "") })) } : {}),
+      ...(response.approval ? { approval: readStoredApproval(response.approval) || undefined } : {}),
+      ...(response.mcpTools?.length ? { mcpTools: readStoredMcpTools(response.mcpTools) } : {}),
+      ...(response.parallelReviews?.length ? { parallelReviews: readAgentReviewReceipts(response.parallelReviews) } : {}),
+      ...(response.files?.length ? { files: readStoredFiles(response.files) } : {}),
+      ...(canvasPatch ? { canvasPatch, ...(canvasPatchApplied ? { canvasPatchApplied: true } : {}), ...(canvasPatchError ? { canvasPatchError } : {}) } : {}),
+    };
+    setMessages((value) => value.map((message) => message.id === run.pendingId ? stored : message));
+    setAssistantRunStatus(null);
     setBusy(false);
+    activeRunRef.current = null;
+    return true;
+  }, [context.canvasId, context.creativeProjectId, onApplyCanvasPatch, onApplyImages, onApplyText]);
+
+  const cancelActiveRun = useCallback(async (active: CanvasAssistantRunIdentity) => {
+    if (!isCurrentCanvasAssistantRun(activeRunRef.current, active) || active.scopeKey !== sessionScopeKeyRef.current) return;
+    setMessages((current) => current.map((message) => message.id === active.pendingId
+      ? { ...message, activity: { stage: "cancelling", message: "正在停止当前任务…" } }
+      : message));
+    try {
+      const result = await requestCanvasAssistantRunCancellation(active, (runId) => controlAssistantRun(runId, "cancel"));
+      if (!isCurrentCanvasAssistantRun(activeRunRef.current, active)) return;
+      // A local abort is settled by the sender. A remote cancel remains
+      // attached until the run reaches a confirmed terminal state.
+      if (result.kind === "requested") updateManagedRunStatus(result.status, active);
+    } catch (error) {
+      if (isCurrentCanvasAssistantRun(activeRunRef.current, active)) {
+        notify(error instanceof Error ? error.message : "停止任务失败，请稍后重试。", "error");
+      }
+    }
+  }, [notify, updateManagedRunStatus]);
+
+  const stop = useCallback(() => {
+    const active = activeRunRef.current;
+    if (active) void cancelActiveRun(active);
+    else {
+      abortRef.current?.abort(new DOMException("已停止", "AbortError"));
+      abortRef.current = null;
+      setBusy(false);
+    }
+  }, [cancelActiveRun]);
+
+  const submitGuidance = useCallback(async () => {
+    const active = activeRunRef.current;
+    const request = assistantRunStatus?.inputRequest;
+    const text = draftInput.trim();
+    if (!active || active.scopeKey !== sessionScopeKeyRef.current || assistantRunStatus?.state !== "waiting_for_input" || !request) return;
+    if (!text) {
+      notify("\u8bf7\u5148\u8865\u5145 Agent \u9700\u8981\u7684\u4fe1\u606f\u3002", "error");
+      return;
+    }
+    if (guidanceSubmitInFlightRef.current) return;
+    guidanceSubmitInFlightRef.current = true;
+    setProgressDetail("\u6b63\u5728\u63d0\u4ea4\u8865\u5145\u4fe1\u606f\uff0c\u7ee7\u7eed\u539f\u4efb\u52a1\u2026");
+    try {
+      const reply = await sendAssistantRunGuidance(active.runId, request.questionId, text, { signal: active.controller.signal });
+      if (!isCurrentCanvasAssistantRun(activeRunRef.current, active)) return;
+      setMessages((current) => {
+        const pendingIndex = current.findIndex((message) => message.id === active.pendingId);
+        const answer = { id: createId(), role: "user" as const, content: text };
+        if (pendingIndex < 0) return [...current, answer];
+        return [...current.slice(0, pendingIndex), answer, ...current.slice(pendingIndex)];
+      });
+      setInput("");
+      setLongPaste("");
+      setDraftRestored(false);
+      updateManagedRunStatus(reply.run, active);
+    } catch (error) {
+      if (!active.controller.signal.aborted) notify(error instanceof Error ? error.message : "\u8865\u5145\u4fe1\u606f\u63d0\u4ea4\u5931\u8d25\uff0c\u8bf7\u91cd\u8bd5\u3002", "error");
+    } finally {
+      guidanceSubmitInFlightRef.current = false;
+    }
+  }, [assistantRunStatus, draftInput, notify, updateManagedRunStatus]);
+
+  const submitRecoveredGuidance = useCallback(async () => {
+    const recovered = recoveredGuidanceTarget;
+    const message = recovered?.message;
+    const marker = message?.assistantRun;
+    const runContext = message?.runContext;
+    const status = message?.agentRunStatus;
+    const target = message
+      ? canvasInterruptedGuidanceTarget(message, sessionScopeKeyRef.current)
+      : null;
+    const text = draftInput.trim();
+    if (!recovered || !message || !marker || !runContext || !status || !target
+      || target.runId !== recovered.target.runId
+      || target.questionId !== recovered.target.questionId
+      || busy || activeRunRef.current) return;
+    if (!text) {
+      notify("请先补充 Agent 需要的信息。", "error");
+      return;
+    }
+    if (guidanceSubmitInFlightRef.current) return;
+    guidanceSubmitInFlightRef.current = true;
+    const controller = new AbortController();
+    const active: CanvasAssistantRunIdentity = {
+      runId: target.runId,
+      scopeKey: target.scopeKey,
+      pendingId: target.pendingId,
+      controller,
+      remoteRequestStarted: true,
+      localExecutionSettled: false,
+      cancelRequested: false,
+      cancelRequestInFlight: false,
+    };
+    activeRunRef.current = active;
+    abortRef.current = controller;
+    setBusy(true);
+    setAssistantRunStatus(status);
+    setProgressDetail("正在提交补充信息，继续原任务…");
+    setMessages((current) => current.map((item) => item.id === message.id
+      ? { ...item, pending: true, interrupted: undefined, error: undefined, activity: { stage: "running", message: "正在提交补充信息…" } }
+      : item));
+    const answer = { id: createId(), role: "user" as const, content: text };
+    let observedStatus = status;
+    const observeStatus = (nextStatus: AgentAssistantRunStatus) => {
+      observedStatus = nextStatus;
+      updateManagedRunStatus(nextStatus, active);
+    };
+    try {
+      const response = await continueCanvasAssistantRunWithGuidance(target, text, {
+        signal: controller.signal,
+        submit: async (runId, questionId, guidance, signal) =>
+          (await sendAssistantRunGuidance(runId, questionId, guidance, { signal })).run,
+        onAccepted: (nextStatus) => {
+          if (!isCurrentCanvasAssistantRun(activeRunRef.current, active)) return;
+          setMessages((current) => {
+            const pendingIndex = current.findIndex((item) => item.id === message.id);
+            if (pendingIndex < 0) return [...current, answer];
+            return [...current.slice(0, pendingIndex), answer, ...current.slice(pendingIndex)];
+          });
+          setInput("");
+          setLongPaste("");
+          setDraftRestored(false);
+          observeStatus(nextStatus);
+        },
+        wait: (runId, signal) => waitForAssistantRun(runId, {
+          signal,
+          onRunStatus: observeStatus,
+          onRunConnectionIssue: (detail) => { if (detail) setProgressDetail(detail); },
+        }),
+      });
+      if (!isCurrentCanvasAssistantRun(activeRunRef.current, active)) return;
+      await reconcileManagedRunResult(response, {
+        runId: marker.runId,
+        scopeKey: marker.scopeKey,
+        pendingId: message.id,
+        runContext,
+        prompt: marker.prompt,
+        mentionText: marker.prompt,
+        autoApply: marker.autoApply,
+      });
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const interruptedRun = (error as { agentRunStatus?: AgentAssistantRunStatus } | null)?.agentRunStatus;
+      const nextStatus = interruptedRun || observedStatus;
+      const reason = error instanceof Error ? error.message : "继续原任务失败，请稍后重试。";
+      setMessages((current) => current.map((item) => {
+        if (item.id !== message.id) return item;
+        if (nextStatus.state === "failed") {
+          return { ...item, pending: undefined, activity: undefined, assistantRun: undefined, interrupted: undefined, error: reason, agentRunStatus: nextStatus, content: "任务执行失败：" + reason };
+        }
+        if (nextStatus.state === "cancelled") {
+          return { ...item, pending: undefined, activity: undefined, assistantRun: undefined, interrupted: true, agentRunStatus: nextStatus, content: "这条任务已取消。" };
+        }
+        if (nextStatus.state === "interrupted") {
+          return { ...item, pending: undefined, activity: undefined, interrupted: true, agentRunStatus: nextStatus };
+        }
+        return { ...item, pending: true, activity: { stage: "running", message: "正在重新连接原任务…" }, agentRunStatus: nextStatus };
+      }));
+      if (nextStatus.state !== "interrupted" && nextStatus.state !== "cancelled") notify(reason, "error");
+    } finally {
+      if (activeRunRef.current?.runId === target.runId) {
+        activeRunRef.current.localExecutionSettled = true;
+        activeRunRef.current = null;
+        setAssistantRunStatus(null);
+        setBusy(false);
+      }
+      if (abortRef.current === controller) abortRef.current = null;
+      guidanceSubmitInFlightRef.current = false;
+      setProgressDetail("");
+    }
+  }, [busy, draftInput, notify, recoveredGuidanceTarget, reconcileManagedRunResult, updateManagedRunStatus]);
+
+  const clearSubmittedDraft = useCallback((sentText: string, sentImages: DraftPastedImage[]) => {
+    if (inputRef.current === sentText) {
+      inputRef.current = "";
+      setInput("");
+      setLongPaste("");
+      setDraftRestored(false);
+    }
+    const sentIds = new Set(sentImages.map(({ id }) => id));
+    for (const { previewUrl } of sentImages) {
+      if (attachmentObjectUrlsRef.current.delete(previewUrl)) URL.revokeObjectURL(previewUrl);
+    }
+    setDraftImages((current) => current.filter(({ id }) => !sentIds.has(id)));
   }, []);
+
+  const uploadPastedReferences = useCallback(async (images: DraftPastedImage[]) => Promise.all(
+    images.map(async (image): Promise<CanvasAgentDockReference> => {
+      if (image.url) return { id: image.id, kind: "image", name: image.name, url: image.url };
+      if (!image.file) throw new Error(`找不到粘贴图片「${image.name}」，请重新添加。`);
+      const asset = await uploadCanvasAsset(image.file);
+      return { id: image.id, kind: "image", name: asset.name || image.name, url: asset.url, mimeType: asset.mime };
+    }),
+  ), []);
+
+  const enqueueDraft = useCallback(async (options: { position?: "front" | "back"; releaseMessageId?: string } = {}) => {
+    if (!hydrated || loadedScopeKey !== sessionScopeKey || uploadingPastedImagesRef.current || editingMessageId) return;
+    if (queueRef.current.length >= MAX_QUEUED_AGENT_TURNS) {
+      notify("队列已满，请先移除一条等待中的消息。", "error");
+      return;
+    }
+    const content = draftInput.trim();
+    if (!content && !draftImages.length) return;
+    const invalid = invalidReferenceMentionNumbers(content, orderedReferences);
+    if (invalid.length) {
+      notify(`引用编号无效：${invalid.map((number) => `@${number}`).join("、")}`, "error");
+      return;
+    }
+    uploadingPastedImagesRef.current = true;
+    setUploadingPastedImages(true);
+    try {
+      const turn = await snapshotCanvasQueuedTurn({
+        id: globalThis.crypto?.randomUUID?.() || createId(),
+        content: content || "请查看我粘贴的图片。",
+        createdAt: Date.now(),
+        references: orderedReferences,
+        pastedReferences: await uploadPastedReferences(draftImages),
+        canvasNodeIds: orderedSelectedNodeIds,
+        contextBlock, model, imageModelId, webMode, reasoningEffort: draftReasoningEffort, parallelReview: draftParallelReview, autoApply, projectBrief: projectBrief ?? null,
+      }, archiveCanvasImages);
+      if (!mountedRef.current || sessionScopeKeyRef.current !== sessionScopeKey) return;
+      const remainingDraft = inputRef.current === draftInput ? "" : inputRef.current;
+      const transcript = options.releaseMessageId
+        ? messagesRef.current.map((message) => message.id === options.releaseMessageId ? { ...message, queueReleased: true } : message)
+        : messagesRef.current;
+      const nextQueue = options.position === "front" ? [turn, ...queueRef.current] : [...queueRef.current, turn];
+      // Queue acceptance preserves the latest result and the user's edits made during uploads.
+      if (saveQueue(nextQueue, transcript, remainingDraft)) {
+        if (options.releaseMessageId) setMessages(transcript);
+        clearSubmittedDraft(draftInput, draftImages);
+        closeSkillMenu();
+      }
+    } catch (error) {
+      if (mountedRef.current && sessionScopeKeyRef.current === sessionScopeKey) notify(error instanceof Error ? error.message : "排队失败，请重试。", "error");
+    } finally {
+      uploadingPastedImagesRef.current = false;
+      setUploadingPastedImages(false);
+    }
+  }, [autoApply, clearSubmittedDraft, closeSkillMenu, contextBlock, draftImages, draftInput, draftParallelReview, draftReasoningEffort, editingMessageId, hydrated, imageModelId, loadedScopeKey, model, notify, orderedReferences, orderedSelectedNodeIds, saveQueue, sessionScopeKey, uploadPastedReferences, webMode]);
+
+  const removeQueuedTurn = useCallback((id: string) => {
+    const next = queueRef.current.filter((turn) => turn.id !== id);
+    if (next.length !== queueRef.current.length) saveQueue(next);
+  }, [saveQueue]);
+
+  const releaseQueueAfterReview = useCallback(() => {
+    const barrier = canvasQueueBarrier(messagesRef.current, sessionScopeKey);
+    if (!barrier || barrier.pending || busy || !barrier.assistantRun
+      || !(barrier.outcomeUnconfirmed || barrier.agentRunStatus?.state === "interrupted" || barrier.interrupted)) return;
+    if (typeof window === "undefined" || !window.confirm("请先核对原任务状态和已有产物。确认后会继续执行等待队列。")) return;
+    const transcript = messagesRef.current.map((message) => message.id === barrier.id
+      ? { ...message, queueReleased: true, outcomeUnconfirmed: undefined }
+      : message);
+    if (saveQueue(queueRef.current, transcript)) setMessages(transcript);
+  }, [busy, saveQueue, sessionScopeKey]);
 
   const send = useCallback(
     async (raw?: string, options: {
@@ -1079,20 +1570,29 @@ export default function CanvasAgentDock({
       pastedReferences?: CanvasAgentDockReference[];
       canvasNodeIds?: string[];
       retry?: boolean;
+      queuedTurn?: CanvasQueuedTurn;
     } = {}) => {
-      const text = String(raw ?? input).trim();
+      const queued = options.queuedTurn;
+      if (!mountedRef.current || loadedScopeKey !== sessionScopeKey || activeRunRef.current || busy || uploadingPastedImagesRef.current) return;
+      if (queued && canvasQueueBarrier(messagesRef.current, sessionScopeKey)) return;
+      if (!queued && queueBarrier && !queueBarrier.needsInput) return;
+      if (queued ? queueRef.current[0]?.id !== queued.id : queueRef.current.length > 0) return;
+      const text = String(queued?.content ?? raw ?? draftInput).trim();
       const sourceMessageId = options.fromMessageId ?? editingMessageId ?? undefined;
-      const sourceMessage = sourceMessageId
+      const turnSourceMessageId = queued ? undefined : sourceMessageId;
+      const sourceMessage = turnSourceMessageId
         ? messages.find((message) => message.id === sourceMessageId)
         : undefined;
-      const hasDraftImageState = raw === undefined && (draftImages.length > 0 || editingMessageId !== null);
+      const hasDraftImageState = !queued && raw === undefined && (draftImages.length > 0 || editingMessageId !== null);
       const retryPastedSnapshot = options.retry ? sourceMessage?.retryPastedReferences : undefined;
-      const pastedReferenceSnapshot = options.pastedReferences ?? (hasDraftImageState ? undefined : options.retry ? retryPastedSnapshot : sourceMessage?.pastedReferences);
-      const suppliedReferences = options.retry && sourceMessage && !options.references
-        ? sourceMessage.retryReferences || sourceMessage.canvasReferences || []
-        : options.references ?? sourceMessage?.canvasReferences
-          ?? (sourceMessage ? (sourceMessage.references || []).filter((reference) => !(sourceMessage.pastedReferences || []).some((pasted) => pasted.id === reference.id)) : []);
-      const canvasNodeIds = options.canvasNodeIds
+      const pastedReferenceSnapshot = queued?.pastedReferences ?? options.pastedReferences ?? (hasDraftImageState ? undefined : options.retry ? retryPastedSnapshot : sourceMessage?.pastedReferences);
+      const suppliedReferences = queued?.references ?? (
+        options.retry && sourceMessage && !options.references
+          ? sourceMessage.retryReferences || sourceMessage.canvasReferences || []
+          : options.references ?? sourceMessage?.canvasReferences
+            ?? (sourceMessage ? (sourceMessage.references || []).filter((reference) => !(sourceMessage.pastedReferences || []).some((pasted) => pasted.id === reference.id)) : [])
+      );
+      const canvasNodeIds = queued?.canvasNodeIds ?? options.canvasNodeIds
         ?? (options.retry ? sourceMessage?.retryCanvasNodeIds : undefined)
         ?? sourceMessage?.canvasNodeIds
         ?? orderedSelectedNodeIds;
@@ -1100,43 +1600,47 @@ export default function CanvasAgentDock({
         notify("先输入要问 Agent 的内容，或粘贴一张图片。", "error");
         return;
       }
-      if (busy || uploadingPastedImagesRef.current) return;
-      const mentionReferences = options.references ?? sourceMessage?.canvasReferences ?? (sourceMessage ? suppliedReferences : orderedReferences);
+      const mentionReferences = queued?.references ?? options.references ?? sourceMessage?.canvasReferences ?? (sourceMessage ? suppliedReferences : orderedReferences);
       const invalidMentions = invalidReferenceMentionNumbers(text, mentionReferences);
       if (invalidMentions.length) {
         notify(`引用编号无效：${invalidMentions.map((number) => `@${number}`).join("、")}`, "error");
         return;
       }
-      closeSkillMenu();
+      if (!queued) closeSkillMenu();
       const promptText = text || "请查看我粘贴的图片。";
       let pastedReferences = pastedReferenceSnapshot || [];
       if (hasDraftImageState) {
         uploadingPastedImagesRef.current = true;
         setUploadingPastedImages(true);
         try {
-          pastedReferences = await Promise.all(draftImages.map(async (image): Promise<CanvasAgentDockReference | null> => {
-            if (image.url) return { id: image.id, kind: "image" as const, name: image.name, url: image.url };
-            if (!image.file) return null;
-            const asset = await uploadCanvasAsset(image.file);
-            return { id: image.id, kind: "image" as const, name: asset.name || image.name, url: asset.url, mimeType: asset.mime };
-          })).then((values) => values.filter((value): value is CanvasAgentDockReference => value !== null));
+          pastedReferences = await uploadPastedReferences(draftImages);
+          if (!mountedRef.current || sessionScopeKeyRef.current !== sessionScopeKey) return;
         } catch (error) {
-          notify(error instanceof Error ? `图片上传失败：${error.message}` : "图片上传失败，请重试。", "error");
+          if (mountedRef.current && sessionScopeKeyRef.current === sessionScopeKey) {
+            notify(error instanceof Error ? `图片上传失败：${error.message}` : "图片上传失败，请重试。", "error");
+          }
+          return;
+        } finally {
           uploadingPastedImagesRef.current = false;
           setUploadingPastedImages(false);
-          return;
         }
-        uploadingPastedImagesRef.current = false;
-        setUploadingPastedImages(false);
       }
-      const hasReferenceSnapshot = options.references !== undefined || sourceMessageId !== undefined;
+      const hasReferenceSnapshot = Boolean(queued) || options.references !== undefined || sourceMessageId !== undefined;
       const turnNodeReferences = (hasReferenceSnapshot ? suppliedReferences : orderedReferences).slice(0, Math.max(0, 16 - pastedReferences.length));
       const turnReferences = [...turnNodeReferences, ...pastedReferences].slice(0, 16);
       const turnNodeIds = canvasNodeIds;
+      const turnModel = queued?.model ?? model;
+      const turnReasoningEffort = queued ? queued.reasoningEffort ?? "auto" : draftReasoningEffort;
+      const turnParallelReview = queued ? queued.parallelReview === true : draftParallelReview;
+      const turnWebMode = queued?.webMode ?? webMode;
+      const turnAutoApply = queued?.autoApply ?? autoApply;
+      const turnSelectedTotal = queued ? turnNodeIds.length : selectedTotal;
+      const turnContextBlock = queued?.contextBlock ?? contextBlock;
+      const turnProjectBrief = queued ? queued.projectBrief : projectBrief;
       lastUserTextRef.current = promptText;
       streamTextRef.current = "";
       /* 自己发的新消息一定要看到，所以这一次强制贴底。 */
-      stickToBottomRef.current = true;
+      if (!queued) stickToBottomRef.current = true;
       // 输入框里显示 @1，模型收到的应该是它指向的那张图，否则编号对不上。
       const mentionText = resolveReferenceMentions(promptText, turnNodeReferences);
       const requestText = options.batchPrompts?.length
@@ -1144,7 +1648,7 @@ export default function CanvasAgentDock({
         : mentionText;
       const mentionedNodeIds = nodeIdsForReferenceMentions(text, turnNodeReferences);
       /* 重新问某一轮（重跑或改过之后再问）时先把它之后的内容丢掉，否则会留下两份回答。 */
-      const fromMessageId = sourceMessageId;
+      const fromMessageId = turnSourceMessageId;
       const base = fromMessageId
         ? (() => {
             const index = messages.findIndex((message) => message.id === fromMessageId);
@@ -1158,7 +1662,7 @@ export default function CanvasAgentDock({
       const hasSelectedImageReferences = turnNodeReferences.some((reference) =>
         reference.kind === "image" && turnNodeIds.includes(reference.nodeId || reference.id),
       );
-      const selectedCreativeModel = imageModelId || "auto";
+      const selectedCreativeModel = (queued?.imageModelId ?? imageModelId) || "auto";
       const requestCreativeModel = options.retry && sourceMessage?.imageModelId
         ? sourceMessage.imageModelId
         : selectedCreativeModel;
@@ -1173,22 +1677,37 @@ export default function CanvasAgentDock({
         ...(turnNodeIds.length ? { canvasNodeIds: turnNodeIds } : {}),
         ...(pastedReferences.length ? { pastedReferences } : {}),
       };
-      const history = [...base, userMessage];
-      setMessages(history);
-      if (raw === undefined) {
-        setInput("");
-        setDraftRestored(false);
-        attachmentObjectUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
-        attachmentObjectUrlsRef.current.clear();
-        setDraftImages([]);
+      const replyingToClarification = !queued && !sourceMessageId && queueBarrier?.needsInput ? queueBarrier.id : undefined;
+      const historyBase = replyingToClarification
+        ? base.map((message) => message.id === replyingToClarification ? { ...message, queueReleased: true } : message)
+        : base;
+      const history = [...historyBase, userMessage];
+      if (!queued) {
+        setMessages(history);
+        if (raw === undefined) clearSubmittedDraft(draftInput, draftImages);
+        setEditingMessageId(null);
       }
-      setEditingMessageId(null);
+      const finishQueuedLocally = (reply: CanvasAgentDockMessage) => {
+        if (!queued || queueRef.current[0]?.id !== queued.id) return;
+        const transcript = [...messagesRef.current, userMessage, reply];
+        if (saveQueue(queueRef.current.slice(1), transcript)) setMessages(transcript);
+      };
       setProgressDetail("");
       setStreamText("");
       const previousImageMessage = [...base]
         .reverse()
         .find((message) => message.role === "assistant" && message.images?.length);
       if (!pastedReferences.length && canvasAgentDockRequestsPreviousImageApply(text) && previousImageMessage?.images?.length) {
+        if (queued) {
+          finishQueuedLocally({
+            id: createId(), role: "assistant",
+            content: previousImageMessage.imageNodeIds?.length ? "上一轮图片已在画布中。" : "已找到上一轮图片，可从这条回答加入画布。",
+            images: previousImageMessage.images,
+            imageNodeIds: previousImageMessage.imageNodeIds,
+            model: previousImageMessage.model,
+          });
+          return;
+        }
         if (previousImageMessage.imageNodeIds?.length) {
           onFocusNodes(previousImageMessage.imageNodeIds);
           setMessages([
@@ -1223,9 +1742,17 @@ export default function CanvasAgentDock({
       const localPlan = pastedReferences.length ? null : buildCanvasAgentDockPlan(text, {
         targetNodeIds: turnNodeIds,
         mentionedNodeIds,
-        selectedTotal,
+        selectedTotal: turnSelectedTotal,
       });
       if (localPlan?.kind === "layout-selection" || localPlan?.kind === "selection-command") {
+        if (queued) {
+          finishQueuedLocally({
+            id: createId(), role: "assistant",
+            content: "已根据排队时的选区生成画布操作计划，请检查当前节点后应用。",
+            plan: { ...localPlan, requiresConfirmation: true },
+          });
+          return;
+        }
         const appliedResult = localPlan.requiresConfirmation ? { ids: [] } : onApplyPlan(localPlan);
         const appliedIds = appliedResult.ids;
         setMessages([
@@ -1259,7 +1786,7 @@ export default function CanvasAgentDock({
        * 正文一开始流式返回就停：用户已经在看字，阶段文案不该再顶掉它。
        * 单次模型调用可能很久，所以同一步骤超过 3 秒会带上秒表（见 lib/agent-client）。
        */
-      const progressRunId = createId();
+      const progressRunId = queued?.id ?? createId();
       const selectedTargetReferences = turnNodeReferences.filter((reference) =>
         turnNodeIds.includes(reference.nodeId || reference.id),
       );
@@ -1269,7 +1796,7 @@ export default function CanvasAgentDock({
         : selectedTargetReferences[0]?.kind || "none";
       const runContext = createCanvasAgentRunContext({
         runId: progressRunId,
-        context,
+        context: queued ? { ...context, selectedNodeIds: turnNodeIds, assetIds: [] } : context,
         references: turnNodeReferences,
         target: {
           nodeIds: turnNodeIds,
@@ -1277,66 +1804,107 @@ export default function CanvasAgentDock({
           operation: canvasAgentTargetOperation(promptText, targetKind),
         },
       });
-      const memoryMessages = history.map((message) => ({ id: message.id, role: message.role, content: message.content }));
-      let requestMemory = memory;
+      const assistantMessageId = createId();
+      const runScopeKey = sessionScopeKey;
+      const pendingSince = Date.now();
+      const pendingAssistant: CanvasAgentDockMessage = {
+        id: assistantMessageId,
+        role: "assistant",
+        content: "",
+        pending: true,
+        activity: { stage: "running", message: "正在执行…" },
+        runContext,
+        assistantRun: { runId: progressRunId, pendingSince, prompt: promptText, autoApply: turnAutoApply, scopeKey: runScopeKey, ...(queued ? { queued: true } : {}) },
+      };
+      if (!queued) setMessages([...history, pendingAssistant]);
+      const activeRun: CanvasAssistantRunIdentity = {
+        runId: progressRunId,
+        scopeKey: runScopeKey,
+        pendingId: assistantMessageId,
+        controller,
+        remoteRequestStarted: false,
+        localExecutionSettled: false,
+        cancelRequested: false,
+        cancelRequestInFlight: false,
+      };
+      activeRunRef.current = activeRun;
+      const isCurrent = () => mountedRef.current && sessionScopeKeyRef.current === runScopeKey && isCurrentCanvasAssistantRun(activeRunRef.current, activeRun);
+      let handedOff = false;
+      let handoffFailed = false;
+      let stopAgentProgress = () => {};
       try {
-        requestMemory = await prepareCanvasAgentDockMemory(memoryMessages, memory, async (summary, transcript) => {
-          const response = await fetch("/api/agent/memory", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            signal: controller.signal,
-            body: JSON.stringify({ summary, transcript, model }),
-          });
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error || "整理画布对话记忆失败，请重试");
-          return String(result.summary || "");
-        }, controller.signal);
-        setMemory(requestMemory);
-      } catch (error) {
-        if (controller.signal.aborted) {
-          abortRef.current = null;
-          setBusy(false);
-          return;
+        const memoryMessages = history.map((message) => ({ id: message.id, role: message.role, content: message.content }));
+        let requestMemory = memory;
+        // Queue preparation must not make a billable model call before the handoff.
+        if (!queued) {
+          try {
+            requestMemory = await prepareCanvasAgentDockMemory(memoryMessages, memory, async (summary, transcript) => {
+              const response = await fetch("/api/agent/memory", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                signal: controller.signal,
+                body: JSON.stringify({ summary, transcript, model: turnModel }),
+              });
+              const result = await response.json();
+              if (!response.ok) throw new Error(result.error || "整理画布对话记忆失败，请重试");
+              return String(result.summary || "");
+            }, controller.signal);
+            if (isCurrent()) setMemory(requestMemory);
+          } catch (error) {
+            if (controller.signal.aborted) throw error;
+            requestMemory = memory;
+            if (isCurrent()) notify("画布对话记忆整理失败，本轮仍使用最近消息。", "error");
+          }
         }
-        requestMemory = memory;
-        notify("画布对话记忆整理失败，本轮仍使用最近消息。", "error");
-      }
-      const stopAgentProgress = pollAgentProgress(progressRunId, {
-        signal: controller.signal,
-        onProgress: (progress) => setProgressDetail(progress.message),
-      });
-      const selectedHistory = selectCanvasAgentDockContext(memoryMessages, promptText);
-      const memoryContext = memoryContextMessage(requestMemory?.summary, promptText);
-      // The current turn is the only one that receives the live canvas block.
-      // Keep the old shape documented here: history.length - 1 was the
-      // previous bounded transcript before memory-aware selection was added.
-      // index === history.length - 1 ? composeCanvasAgentDockMessage(index === history.length - 1 ? requestText : message.content, contextBlock) : message.content
-      // ...(index === history.length - 1 ? { references: turnReferences } : {}),
-      const outbound = [...memoryContext, ...selectedHistory].map((message, index, all) => ({
-        role: message.role as "user" | "assistant",
-        content:
-          index === all.length - 1
-            ? composeCanvasAgentDockMessage(requestText, contextBlock)
-            : message.content,
-        ...(index === all.length - 1
-          ? { references: turnReferences }
-          : {}),
-      }));
-      try {
+        controller.signal.throwIfAborted();
+        stopAgentProgress = pollAgentProgress(progressRunId, {
+          signal: controller.signal,
+          onProgress: (progress) => { if (isCurrent()) setProgressDetail(progress.message); },
+        });
+        const selectedHistory = selectCanvasAgentDockContext(memoryMessages, promptText);
+        const memoryContext = memoryContextMessage(requestMemory?.summary, promptText);
+        // The current turn is the only one that receives the canvas block.
+        // index === history.length - 1 ? composeCanvasAgentDockMessage(index === history.length - 1 ? requestText : message.content, contextBlock) : message.content
+        // ...(index === history.length - 1 ? { references: turnReferences } : {}),
+        const outbound = [...memoryContext, ...selectedHistory].map((message, index, all) => ({
+          role: message.role as "user" | "assistant",
+          content: index === all.length - 1 ? composeCanvasAgentDockMessage(requestText, turnContextBlock) : message.content,
+          ...(index === all.length - 1 ? { references: turnReferences } : {}),
+        }));
         const response = await generateCanvasAgent(
           {
             messages: outbound,
             memory: requestMemory?.summary,
-            model,
+            model: turnModel,
+            reasoningEffort: turnReasoningEffort,
+            parallelReview: turnParallelReview,
             imageModelId: requestCreativeModel,
             executionMode: "agent-dock",
-            webMode,
+            webMode: turnWebMode,
             // 画布上下文只给模型看，意图判断必须用用户自己那句话。
             intentText: promptText,
             creativeRoute,
             runId: progressRunId,
-            context,
-            ...(projectBrief ? { projectBrief } : {}),
+            managedRun: true,
+            onManagedRunDispatch: () => {
+              if (!isCurrent()) throw new DOMException("离开画布", "AbortError");
+              if (queued) {
+                const transcript = [...messagesRef.current, userMessage, pendingAssistant];
+                handedOff = handoffCanvasQueuedTurn(queueRef.current, transcript, runScopeKey, saveQueue);
+                if (!handedOff) {
+                  handoffFailed = true;
+                  throw new Error("队列未保存，任务尚未提交。");
+                }
+                setMessages(transcript);
+              }
+              activeRun.remoteRequestStarted = true;
+            },
+            onRunStatus: (next) => updateManagedRunStatus(next, { runId: progressRunId, scopeKey: runScopeKey, pendingId: assistantMessageId }),
+            onRunConnectionIssue: (message) => {
+              if (isCurrent()) setProgressDetail(message);
+            },
+            context: queued ? { ...context, selectedNodeIds: turnNodeIds, assetIds: [] } : context,
+            ...(turnProjectBrief ? { projectBrief: turnProjectBrief } : {}),
             canvasDocument,
             canvasTarget: {
               nodeIds: [...runContext.targetNodeIds],
@@ -1347,7 +1915,7 @@ export default function CanvasAgentDock({
             signal: controller.signal,
           },
           (event) => {
-            if (event.type === "delta" && event.text) {
+            if (isCurrent() && event.type === "delta" && event.text) {
               const chunk = String(event.text);
               streamTextRef.current += chunk;
               if (streamFrameRef.current === null)
@@ -1358,6 +1926,7 @@ export default function CanvasAgentDock({
             }
           },
         );
+        if (!isCurrent()) return;
         const content = String(response.message || "").trim() || "（Agent 没有返回文本内容）";
         // 图片是服务端工具执行后的事实结果，不能再被对话模型返回的
         // deliverable 文案覆盖；部分模型会在工具成功后仍把交付物标成 TEXT。
@@ -1378,22 +1947,24 @@ export default function CanvasAgentDock({
           imageCount: images.length,
           targetNodeIds: turnNodeIds,
           mentionedNodeIds,
-          selectedTotal,
+          selectedTotal: turnSelectedTotal,
         });
-        const assistantMessageId = createId();
         /* 需要确认的外部操作：确认卡挂在这条回答上；面板收起时说一声，别让这次确认悄悄过期。 */
         const approval = readStoredApproval(response.approval);
         const mcpTools = readStoredMcpTools(response.mcpTools);
+        const parallelReviews = readAgentReviewReceipts(response.parallelReviews);
         const files = readStoredFiles(response.files);
         const canvasPatch = readStoredCanvasPatch(response.canvasPatch);
+        const needsInput = canvasAgentDockResponseNeedsInput(response);
         if (approval && !openRef.current) notify("助手有个操作等你确认，展开面板处理。");
-        const shouldAutoApplyPatch = canvasAgentDockShouldAutoApplyPatch(autoApply, canvasPatch);
+        const queuedPatchCanAutoApply = !queued || canvasPatch?.operations.every((operation) => operation.op === "add_node");
+        const shouldAutoApplyPatch = !needsInput && queuedPatchCanAutoApply && canvasAgentDockShouldAutoApplyPatch(turnAutoApply, canvasPatch);
         if (canvasPatch && !shouldAutoApplyPatch && !openRef.current) {
           notify(canvasAgentDockPatchRequiresConfirmation(canvasPatch)
             ? "画布操作包含删除，已暂停自动写回；展开面板核对后确认。"
             : "Agent 提出了一项画布操作，展开面板检查后应用。");
         }
-        const shouldAutoApply = images.length > 0 && autoApply && (!plan || !plan.requiresConfirmation);
+        const shouldAutoApply = !needsInput && sessionScopeKeyRef.current === runScopeKey && images.length > 0 && turnAutoApply && (!plan || !plan.requiresConfirmation);
         let appliedImageIds: string[] = [];
         if (shouldAutoApply) {
           if (plan) {
@@ -1403,13 +1974,15 @@ export default function CanvasAgentDock({
             appliedImageIds = appliedIds;
           }
         }
-        setMessages((value) => [
-          ...value,
-          {
-            id: assistantMessageId,
-            role: "assistant",
+        setMessages((value) => value.map((message) => message.id === assistantMessageId ? {
+            ...message,
+            pending: undefined,
+            activity: undefined,
+            assistantRun: response.imageResultConfirmed === false ? message.assistantRun : undefined,
+            outcomeUnconfirmed: response.imageResultConfirmed === false || undefined,
             content,
             model: response.model,
+            needsInput: needsInput || undefined,
             ...(images.length ? { images } : {}),
             ...(Array.isArray(response.batchItems) && response.batchItems.length ? { batchItems: response.batchItems } : {}),
             ...(response.skills?.length
@@ -1420,11 +1993,11 @@ export default function CanvasAgentDock({
             runContext,
             ...(approval ? { approval } : {}),
             ...(mcpTools.length ? { mcpTools } : {}),
+            ...(parallelReviews.length ? { parallelReviews } : {}),
             ...(files.length ? { files } : {}),
             ...(canvasPatch ? { canvasPatch } : {}),
-          },
-        ]);
-        if (canvasPatch && shouldAutoApplyPatch) {
+          } : message));
+        if (canvasPatch && shouldAutoApplyPatch && sessionScopeKeyRef.current === runScopeKey) {
           const applied = onApplyCanvasPatch(canvasPatch, runContext);
           if (applied.error) {
             notify(`画布 Patch 未应用：${applied.error}`, "error");
@@ -1435,13 +2008,13 @@ export default function CanvasAgentDock({
           }
         }
         const textWriteback = canvasAgentDockTextWritebackRequest({
-          enabled: autoApply,
+          enabled: !needsInput && turnAutoApply,
           sourceText: text,
           responseText: content,
           prompt: mentionText,
           runContext,
         });
-        if (textWriteback) {
+        if (textWriteback && sessionScopeKeyRef.current === runScopeKey) {
           // 文案优化只留在面板；明确要求保存时也创建新节点，绝不覆盖引用的原节点。
           const appliedIds = onApplyText(textWriteback.text, textWriteback.meta);
           if (appliedIds.length) {
@@ -1451,47 +2024,247 @@ export default function CanvasAgentDock({
           }
         }
       } catch (error) {
+        if (!isCurrent()) return;
         const message = error instanceof Error ? error.message : "Agent 请求失败";
-        if (message.includes("已停止") || (error instanceof DOMException && error.name === "AbortError")) {
-          /* 已经流回来的那半截是继续写的上下文，不能丢。 */
-          const partial = streamTextRef.current.trim();
-          setMessages((value) => [
-            ...value,
-            partial
-              ? { id: createId(), role: "assistant", content: partial, interrupted: true }
-              : { id: createId(), role: "assistant", content: "已停止这一轮回答。" },
-          ]);
-        } else {
-          const friendly = describeAgentError(message, typeof navigator === "undefined" ? true : navigator.onLine);
-          setMessages((value) => [
-            ...value,
-            {
-              id: createId(),
-              role: "assistant",
-              content: `请求失败：${friendly}`,
-              error: message,
+        const interruptedRun = (error as { agentRunStatus?: AgentAssistantRunStatus } | null)?.agentRunStatus;
+        const partial = streamTextRef.current.trim();
+        const unconfirmed = canvasRunOutcomeUnconfirmed(error, activeRun.remoteRequestStarted);
+        const stopped = !unconfirmed && (activeRun.cancelRequested || (error instanceof DOMException && error.name === "AbortError"));
+        const friendly = describeAgentError(message, typeof navigator === "undefined" ? true : navigator.onLine);
+        if (queued && !handedOff) {
+          if (!handoffFailed) finishQueuedLocally({
+            id: assistantMessageId, role: "assistant",
+            content: stopped ? "已停止这一轮回答。" : `任务尚未提交：${friendly}`,
+            ...(stopped ? { interrupted: true } : { error: message }),
+          });
+          return;
+        }
+        setMessages((value) => value.map((item) => {
+          if (item.id !== assistantMessageId) return item;
+          if (interruptedRun?.state === "interrupted") {
+            return {
+              ...item, pending: undefined, activity: undefined, interrupted: true,
+              content: partial || "任务在服务重启后中断，请检查原任务的恢复状态。",
+              agentRunStatus: interruptedRun, error: undefined,
+            };
+          }
+          if (stopped) return finalizeCanvasAssistantRunMessage(item, partial);
+          return {
+            ...item, pending: undefined, activity: undefined,
+            assistantRun: unconfirmed ? item.assistantRun : undefined,
+            outcomeUnconfirmed: unconfirmed || undefined,
+            content: unconfirmed ? `原任务结果待核对：${friendly}` : `请求失败：${friendly}`,
+            error: message,
+            ...(unconfirmed ? {} : {
               retryText: lastUserTextRef.current,
               ...(turnNodeReferences.length ? { retryReferences: turnNodeReferences } : {}),
               ...(pastedReferences.length ? { retryPastedReferences: pastedReferences } : {}),
               ...(turnNodeIds.length ? { retryCanvasNodeIds: turnNodeIds } : {}),
-            },
-          ]);
-          notify(friendly, "error");
-        }
+            }),
+          };
+        }));
+        if (!stopped && !interruptedRun) notify(friendly, "error");
       } finally {
-        abortRef.current = null;
-        setBusy(false);
-        /* 收起面板时跑完的这一轮：rail 上要能看出来，点开就能看到结果。 */
-        if (!openRef.current) setUnreadReply(true);
-        if (streamFrameRef.current !== null) window.cancelAnimationFrame(streamFrameRef.current);
-        streamFrameRef.current = null;
-        setStreamText("");
+        activeRun.localExecutionSettled = true;
         stopAgentProgress();
-        setProgressDetail("");
+        if (abortRef.current === controller) abortRef.current = null;
+        if (isCurrent()) {
+          activeRunRef.current = null;
+          setAssistantRunStatus(null);
+          setBusy(false);
+          if (!openRef.current) setUnreadReply(true);
+          if (streamFrameRef.current !== null) window.cancelAnimationFrame(streamFrameRef.current);
+          streamFrameRef.current = null;
+          setStreamText("");
+          setProgressDetail("");
+        }
       }
     },
-    [autoApply, busy, canvasDocument, closeSkillMenu, context, contextBlock, draftImages, editingMessageId, imageModelId, input, messages, model, notify, onApplyCanvasPatch, onApplyImages, onApplyPlan, onApplyText, onFocusNodes, orderedReferences, orderedSelectedNodeIds, runtime?.models, runtime?.providers, selectedTotal, uploadingPastedImages, webMode],
+    [autoApply, busy, canvasDocument, clearSubmittedDraft, closeSkillMenu, context, contextBlock, draftImages, draftInput, draftParallelReview, draftReasoningEffort, editingMessageId, imageModelId, loadedScopeKey, memory, messages, model, notify, onApplyCanvasPatch, onApplyImages, onApplyPlan, onApplyText, onFocusNodes, orderedReferences, orderedSelectedNodeIds, projectBrief, queueBarrier, saveQueue, selectedTotal, sessionScopeKey, updateManagedRunStatus, uploadPastedReferences, webMode],
   );
+
+  const submitComposer = useCallback(() => {
+    if (runGuidance?.kind === "waiting_for_input") {
+      void submitGuidance();
+      return;
+    }
+    if (!busy && recoveredGuidanceTarget) {
+      void submitRecoveredGuidance();
+      return;
+    }
+    if (busy || queueRef.current.length > 0 || (queueBarrier && !queueBarrier.needsInput)) {
+      const clarification = !busy && queueBarrier?.needsInput ? queueBarrier.id : undefined;
+      void enqueueDraft(clarification ? { position: "front", releaseMessageId: clarification } : undefined);
+      return;
+    }
+    void send();
+  }, [busy, enqueueDraft, queueBarrier, recoveredGuidanceTarget, runGuidance, send, submitGuidance, submitRecoveredGuidance]);
+
+  useEffect(() => {
+    const turn = nextCanvasQueuedTurn(queuedTurns, {
+      scopeKey: sessionScopeKey,
+      loadedScopeKey,
+      occupied: busy || Boolean(activeRunRef.current) || uploadingPastedImages || editingMessageId !== null,
+      messages,
+    });
+    if (turn) void send(undefined, { queuedTurn: turn });
+  }, [busy, editingMessageId, loadedScopeKey, messages, queuedTurns, send, sessionScopeKey, uploadingPastedImages]);
+
+  const attachManagedRun = useCallback(() => {
+    if (!hydrated || loadedScopeKey !== sessionScopeKey || activeRunRef.current) return;
+    const pending = messages.find((message) => message.role === "assistant" && message.pending && message.assistantRun?.runId && message.assistantRun.scopeKey === sessionScopeKey && message.runContext);
+    if (!pending?.assistantRun || !pending.runContext) return;
+    const marker = pending.assistantRun;
+    const controller = new AbortController();
+    activeRunRef.current = {
+      runId: marker.runId,
+      scopeKey: marker.scopeKey,
+      pendingId: pending.id,
+      controller,
+      remoteRequestStarted: true,
+      localExecutionSettled: false,
+      cancelRequested: false,
+      cancelRequestInFlight: false,
+    };
+    abortRef.current = controller;
+    setBusy(true);
+    void waitForAssistantRun(marker.runId, {
+      signal: controller.signal,
+      onRunStatus: (next) => updateManagedRunStatus(next, { runId: marker.runId, scopeKey: marker.scopeKey, pendingId: pending.id }),
+      onRunConnectionIssue: (message) => { if (message) setProgressDetail(message); },
+    }).then((response) => reconcileManagedRunResult(response, {
+      runId: marker.runId,
+      scopeKey: marker.scopeKey,
+      pendingId: pending.id,
+      runContext: pending.runContext!,
+      prompt: marker.prompt,
+      mentionText: marker.prompt,
+      autoApply: marker.autoApply,
+    })).catch((error) => {
+      if (controller.signal.aborted) return;
+      const reason = error instanceof Error ? error.message : "刷新后未能恢复原助手任务。";
+      const interruptedRun = (error as { agentRunStatus?: AgentAssistantRunStatus; terminalState?: string } | null)?.agentRunStatus;
+      const terminalState = (error as { terminalState?: string } | null)?.terminalState;
+      const unconfirmed = canvasRunOutcomeUnconfirmed(error, true);
+      setMessages((current) => current.map((message) => message.id === pending.id ? {
+        ...message,
+        pending: undefined,
+        activity: undefined,
+        content: interruptedRun?.state === "interrupted"
+          ? "任务在服务重启后中断，可从最近检查点继续。"
+          : unconfirmed
+            ? `原助手任务结果待核对：${reason}`
+            : `原助手任务未能恢复：${reason}`,
+        ...(interruptedRun?.state === "interrupted"
+          ? { agentRunStatus: interruptedRun, error: undefined, interrupted: true }
+          : unconfirmed
+            ? { outcomeUnconfirmed: true, error: reason }
+            : { assistantRun: undefined, agentRunStatus: undefined, outcomeUnconfirmed: undefined, error: reason, interrupted: undefined }),
+        ...(terminalState === "cancelled" ? { assistantRun: undefined, outcomeUnconfirmed: undefined, interrupted: true } : {}),
+      } : message));
+    }).finally(() => {
+      const activeRun = activeRunRef.current;
+      if (activeRun?.runId === marker.runId) {
+        activeRun.localExecutionSettled = true;
+        activeRunRef.current = null;
+        setAssistantRunStatus(null);
+        setBusy(false);
+        setProgressDetail("");
+      }
+      if (abortRef.current === controller) abortRef.current = null;
+    });
+  }, [hydrated, loadedScopeKey, messages, reconcileManagedRunResult, sessionScopeKey, updateManagedRunStatus]);
+
+  useEffect(() => {
+    attachManagedRun();
+  }, [attachManagedRun]);
+
+  const resumeInterruptedManagedRun = useCallback(async (message: CanvasAgentDockMessage) => {
+    const marker = message.assistantRun;
+    const status = message.agentRunStatus;
+    if (!marker || !message.runContext || !status || status.state !== "interrupted" || !canControlAssistantRun(status, "resume_interrupted")) return;
+    if (busy || activeRunRef.current) return;
+
+    const controller = new AbortController();
+    const active: CanvasAssistantRunIdentity = {
+      runId: marker.runId,
+      scopeKey: marker.scopeKey,
+      pendingId: message.id,
+      controller,
+      remoteRequestStarted: true,
+      localExecutionSettled: false,
+      cancelRequested: false,
+      cancelRequestInFlight: false,
+    };
+    activeRunRef.current = active;
+    abortRef.current = controller;
+    setBusy(true);
+    setAssistantRunStatus(status);
+    setMessages((current) => current.map((item) => item.id === message.id
+      ? { ...item, pending: true, interrupted: undefined, error: undefined, activity: { stage: "running", message: "正在从检查点继续…" } }
+      : item));
+
+    try {
+      const next = await controlAssistantRun(marker.runId, "resume_interrupted", controller.signal);
+      if (!isCurrentCanvasAssistantRun(activeRunRef.current, active)) return;
+      updateManagedRunStatus(next, active);
+      await waitForAssistantRun(marker.runId, {
+        signal: controller.signal,
+        onRunStatus: (nextStatus) => updateManagedRunStatus(nextStatus, active),
+        onRunConnectionIssue: (detail) => { if (detail) setProgressDetail(detail); },
+      }).then((response) => reconcileManagedRunResult(response, {
+        runId: marker.runId,
+        scopeKey: marker.scopeKey,
+        pendingId: message.id,
+        runContext: message.runContext!,
+        prompt: marker.prompt,
+        mentionText: marker.prompt,
+        autoApply: marker.autoApply,
+      }));
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const interruptedRun = (error as { agentRunStatus?: AgentAssistantRunStatus } | null)?.agentRunStatus;
+      const nextStatus = interruptedRun?.state === "interrupted" ? interruptedRun : status;
+      setMessages((current) => current.map((item) => item.id === message.id
+        ? {
+            ...item,
+            pending: undefined,
+            activity: undefined,
+            interrupted: true,
+            agentRunStatus: nextStatus,
+            error: undefined,
+            content: interruptedRun?.state === "interrupted"
+              ? "任务再次中断，可检查已有产物后重试。"
+              : `恢复失败：${error instanceof Error ? error.message : "无法继续原任务。"}`,
+          }
+        : item));
+      if (interruptedRun?.state !== "interrupted") notify(error instanceof Error ? error.message : "恢复任务失败，请稍后重试。", "error");
+    } finally {
+      if (activeRunRef.current?.runId === marker.runId) {
+        activeRunRef.current.localExecutionSettled = true;
+        activeRunRef.current = null;
+        setAssistantRunStatus(null);
+        setBusy(false);
+      }
+      if (abortRef.current === controller) abortRef.current = null;
+      setProgressDetail("");
+    }
+  }, [busy, notify, reconcileManagedRunResult, updateManagedRunStatus]);
+
+  const controlManagedRun = useCallback(async (action: AgentAssistantRunAction) => {
+    const active = activeRunRef.current;
+    if (!active || active.scopeKey !== sessionScopeKey) return;
+    try {
+      const next = await controlAssistantRun(active.runId, action, active.controller.signal);
+      updateManagedRunStatus(next, active);
+      if (action === "cancel") {
+        active.controller.abort(new DOMException("已停止", "AbortError"));
+        setBusy(false);
+      }
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "任务操作失败，请稍后重试。", "error");
+    }
+  }, [notify, sessionScopeKey, updateManagedRunStatus]);
 
   const retryFailedBatchItems = useCallback((message: CanvasAgentDockMessage) => {
     const failed = (message.batchItems || []).filter((item) => item.status === "failed" && item.prompt.trim());
@@ -1542,6 +2315,7 @@ export default function CanvasAgentDock({
   const useHelpExample = useCallback(
     (prompt: string) => {
       setDraftRestored(false);
+      setLongPaste("");
       setInput(prompt);
       setHelpOpen(false);
       focusEditorEnd();
@@ -1555,18 +2329,27 @@ export default function CanvasAgentDock({
   const nextWebMode = WEB_MODE_ORDER[(WEB_MODE_ORDER.indexOf(webMode) + 1) % WEB_MODE_ORDER.length];
 
   const clearSession = useCallback(() => {
-    /* 新建对话会清掉整段记录且不可恢复，非空时先问一句。 */
-    if (messages.length && typeof window !== "undefined" && !window.confirm("清空当前对话？画布内容不受影响。"))
+    if (busy || activeRunRef.current || queueBarrier) {
+      notify("当前任务或队列仍在等待处理，先完成任务或核对结果后再新建对话。", "error");
       return;
+    }
+    /* 新建对话会清掉整段记录且不可恢复，非空时先问一句。 */
+    if ((messages.length || queueRef.current.length) && typeof window !== "undefined") {
+      if (queueRef.current.length > 0) {
+        if (!window.confirm(`清空当前对话和 ${queueRef.current.length} 条排队消息？画布内容不受影响。`)) return;
+      } else if (!window.confirm("清空当前对话？画布内容不受影响。")) return;
+    }
     stop();
+    if (!saveQueue([], [])) return;
     setMessages([]);
     setMemory(undefined);
     setDraftRestored(false);
     setInput("");
+    setLongPaste("");
     setStreamText("");
     setExpandedMessages(new Set());
     notify("已开始新的 Agent 对话");
-  }, [messages.length, notify, stop]);
+  }, [busy, messages.length, notify, queueBarrier, saveQueue, stop]);
 
   const toggleMessageExpanded = useCallback((id: string) => {
     setExpandedMessages((current) => {
@@ -1804,6 +2587,7 @@ export default function CanvasAgentDock({
         </div>
         <div className="canvas-agent-dock-head-actions">
           <SkillManager disabled={busy} icon={<SkillIcon size={14} />} />
+          <PluginMarketManager disabled={busy} icon={<PluginIcon size={14} />} />
           <button
             type="button"
             className={helpOpen ? "is-active" : ""}
@@ -1942,8 +2726,10 @@ export default function CanvasAgentDock({
                 <AgentOrb state={message.error ? "error" : "idle"} size={14} label="" />
                 <b>Agent</b>
                 {message.model ? <small>{message.model}</small> : null}
+                {message.needsInput ? <small className="canvas-agent-dock-needs-input">等待补充信息</small> : null}
               </div>
             ) : null}
+            {message.parallelReviews?.length ? <AgentParallelReviewDetails receipts={message.parallelReviews} /> : null}
             {message.mcpTools?.length ? (
               <div className="canvas-agent-dock-mcp">
                 {message.mcpTools.map((tool, index) => (
@@ -2197,7 +2983,32 @@ export default function CanvasAgentDock({
                   重新生成
                 </button>
               ) : null}
-              {message.interrupted && message.id === lastAssistantId ? (
+              {message.agentRunStatus?.state === "interrupted" && message.assistantRun?.runId ? (
+                canvasInterruptedGuidanceTarget(message, sessionScopeKey) ? (
+                  <div className="canvas-agent-dock-run-guidance" role="status" aria-live="polite">
+                    <strong>任务已中断，等待补充</strong>
+                    <span>{message.agentRunStatus.recoveryInputRequest?.prompt || "请补充必要信息后继续。"}</span>
+                    <small>在下方输入答案即可继续这条任务。</small>
+                  </div>
+                ) : (
+                  <>
+                    <AgentRunPauseButton
+                      status={message.agentRunStatus}
+                      busy={busy}
+                      showGuidanceInput={false}
+                      onAction={(action) => action === "resume_interrupted"
+                        ? void resumeInterruptedManagedRun(message)
+                        : void controlManagedRun(action)}
+                    />
+                    {!canControlAssistantRun(message.agentRunStatus, "resume_interrupted") ? (
+                      <small className="canvas-agent-dock-run-guidance" role="status">
+                        {getAssistantRunGuidance(message.agentRunStatus).detail}
+                      </small>
+                    ) : null}
+                  </>
+                )
+              ) : null}
+              {message.interrupted && message.id === lastAssistantId && !message.agentRunStatus ? (
                 <button type="button" disabled={busy} onClick={() => void send("继续")}>
                   继续
                 </button>
@@ -2240,8 +3051,15 @@ export default function CanvasAgentDock({
         ))}
         {busy ? (
           <div className="canvas-agent-dock-message assistant is-streaming">
+            {assistantRunStatus ? <AgentRunPauseButton status={assistantRunStatus} busy={assistantRunStatus.state === "pausing" || assistantRunStatus.state === "cancelling"} showGuidanceInput={false} onAction={(action) => void controlManagedRun(action)} /> : null}
+            {runGuidance?.kind === "waiting_for_input" ? (
+              <div className="canvas-agent-dock-run-guidance" role="status" aria-live="polite">
+                <strong>{runGuidance.label}</strong>
+                <span>{runGuidance.inputPrompt || runGuidance.detail}</span>
+              </div>
+            ) : null}
             {progressDetail ? <small className="canvas-agent-dock-progress" role="status" aria-live="off">{progressDetail}</small> : null}
-            {streamText ? <p>{streamText}</p> : !progressDetail ? <p>正在思考…</p> : null}
+            {streamText ? <p>{streamText}</p> : !progressDetail && runGuidance?.kind !== "waiting_for_input" ? <p>正在思考…</p> : null}
           </div>
         ) : null}
         {!atBottom ? (
@@ -2283,6 +3101,7 @@ export default function CanvasAgentDock({
             onClick={() => {
               if (action.ids.length) onFocusNodes(action.ids);
               setDraftRestored(false);
+              setLongPaste("");
               setInput(action.prompt);
             }}
             disabled={busy || action.disabled}
@@ -2294,7 +3113,12 @@ export default function CanvasAgentDock({
       {draftRestored && !editingMessageId ? (
         <div className="canvas-agent-dock-draft-status" role="status">
           <span>已恢复未发送内容</span>
-          <button type="button" onClick={() => { setDraftRestored(false); setInput(""); }}>清除</button>
+          <button type="button" onClick={() => { setDraftRestored(false); setInput(""); setLongPaste(""); }}>清除</button>
+        </div>
+      ) : null}
+      {queueStorageBlocked ? (
+        <div className="canvas-agent-dock-queue-storage-error" role="alert">
+          排队消息没有保存，当前任务完成后不会自动执行；请检查浏览器存储空间后重试。
         </div>
       ) : null}
       {editingMessageId ? (
@@ -2305,14 +3129,62 @@ export default function CanvasAgentDock({
           </button>
         </div>
       ) : null}
+      {queuedTurns.length ? (
+        <section className="canvas-agent-dock-queue" aria-label="Agent 发送队列" aria-live="polite">
+          <header>
+            <strong>待处理 · {queuedTurns.length}</strong>
+            <span>{busy
+              ? "当前任务完成后按顺序处理"
+              : queueBarrier?.needsInput
+                ? "回答当前问题后，补充内容会排到队首"
+                : queueBarrier?.approval
+                  ? "等待你完成当前操作确认"
+                  : queueBarrier?.plan?.requiresConfirmation || (queueBarrier?.canvasPatch && !queueBarrier.canvasPatchApplied)
+                    ? "等待你确认画布操作"
+                    : queueBarrier
+                      ? "原任务需要核对，队列已暂停"
+                      : "按你发送的顺序继续执行"}</span>
+          </header>
+          <ol>
+            {queuedTurns.map((turn, index) => (
+              <li key={turn.id}>
+                <span title={turn.content}>{index + 1}. {turn.content || "（图片参考）"}</span>
+                <button
+                  type="button"
+                  onClick={() => removeQueuedTurn(turn.id)}
+                  disabled={busy && turn.id === queuedTurns[0]?.id && activeRunRef.current?.runId === turn.id}
+                  aria-label={"移除排队消息：" + turn.content.slice(0, 48)}
+                >移除</button>
+              </li>
+            ))}
+          </ol>
+          {queueBarrier && !busy && !queueBarrier.pending && queueBarrier.assistantRun
+            && (queueBarrier.outcomeUnconfirmed || queueBarrier.agentRunStatus?.state === "interrupted" || queueBarrier.interrupted) ? (
+              <button type="button" className="canvas-agent-dock-queue-release" onClick={releaseQueueAfterReview}>
+                我已核对原任务，继续队列
+              </button>
+            ) : null}
+        </section>
+      ) : null}
       <form
         className="canvas-agent-dock-composer"
         onSubmit={(event) => {
           event.preventDefault();
-          if (busy) stop();
-          else void send();
+          submitComposer();
         }}
       >
+        {longPaste ? (
+          <AgentLongTextPasteCard
+            text={longPaste}
+            onReveal={() => {
+              setInput((current) => composeAgentDraft(current, longPaste));
+              setLongPaste("");
+              setDraftRestored(false);
+              focusEditorEnd();
+            }}
+            onRemove={() => setLongPaste("")}
+          />
+        ) : null}
         {draftImages.length ? (
           <div className="canvas-agent-dock-pasted-images" aria-label="待发送图片">
             {draftImages.map((image) => (
@@ -2340,10 +3212,20 @@ export default function CanvasAgentDock({
           references={mentionOptions}
           className="canvas-agent-dock-mention-editor"
           allowRichPaste={false}
-          onPaste={addPastedImages}
+          onPaste={(event) => {
+            addPastedImages(event);
+            if (event.defaultPrevented) return;
+            const pastedText = event.clipboardData.getData("text/plain");
+            if (isLongAgentPaste(pastedText)) {
+              event.preventDefault();
+              setLongPaste((current) => appendAgentLongPaste(current, normalizeAgentPastedText(pastedText)));
+            }
+          }}
           menuClassName="canvas-mention-menu canvas-agent-dock-mention-menu"
           ariaLabel="给 Agent 的消息"
-          placeholder="问这只画布的 Agent，Enter 发送 / Shift+Enter 换行；可粘贴图片、输入 @ 引用节点；生成中按 Esc 停止"
+          placeholder={composerGuidance
+            ? composerGuidance.inputPlaceholder || composerGuidance.inputPrompt || "补充信息后继续"
+            : "问这只画布的 Agent，Enter 发送 / Shift+Enter 换行；可粘贴图片、输入 @ 引用节点；生成中按 Esc 停止，Enter 排队"}
           transformPastedText={(value) => replaceNaturalReferenceLabels(value, mentionOptions).value}
           onChange={(value) => {
             setDraftRestored(false);
@@ -2402,8 +3284,12 @@ export default function CanvasAgentDock({
             }
             if (shouldSubmitCanvasAgentDockEnter(event.nativeEvent)) {
               event.preventDefault();
-              /* 生成中回车不再默默吞掉：告诉用户怎么停。 */
-              if (busy) notify("Agent 正在生成，按 Esc 可以停止当前回答");
+              if (runGuidance?.kind === "waiting_for_input") void submitComposer();
+              else if (!busy && recoveredGuidanceTarget) void submitComposer();
+              else if (busy) {
+                if (busy) notify("Agent 正在生成，按 Esc 可以停止当前回答");
+                void submitComposer();
+              } else if (queueRef.current.length || queueBarrier) void submitComposer();
               else void send();
             }
           }}
@@ -2436,7 +3322,10 @@ export default function CanvasAgentDock({
                 defaultModelId={runtime?.settings.agentModelId}
                 triggerLabelMode="model"
                 placeholder="选择对话模型"
-                onChange={setModel}
+                onChange={(next) => {
+                  if (next !== model) setReasoningEffort("auto");
+                  setModel(next);
+                }}
                 className="canvas-agent-dock-model"
               />
             </div>
@@ -2469,7 +3358,9 @@ export default function CanvasAgentDock({
               {WEB_MODE_LABELS[webMode]}
             </button>
           </div>
-          <div className="canvas-agent-dock-composer-actions" role="group" aria-label="结果处理与发送">
+          <div className="canvas-agent-dock-composer-actions" role="group" aria-label="推理强度、结果处理与发送">
+            <AgentReasoningControl value={reasoningEffort} available={reasoningAvailable} onChange={setReasoningEffort} />
+            <AgentParallelReviewControl visible={reasoningAvailable && reasoningEffort === "max"} enabled={parallelReview} onChange={setParallelReview} />
             <label className="canvas-agent-dock-auto" title="开启后，图片和不含删除的 Patch 会自动写入；删除操作与复杂画布计划始终需要确认。明确要求保存时，文字回复也会创建节点。">
               <input
                 type="checkbox"
@@ -2478,8 +3369,11 @@ export default function CanvasAgentDock({
               />
               <span>自动写回</span>
             </label>
-            <button type="submit" className={`canvas-agent-dock-send ${busy ? "is-busy" : ""}`} disabled={uploadingPastedImages}>
-              {busy ? "停止" : uploadingPastedImages ? "上传图片…" : "发送"}
+            {busy ? (
+              <button type="button" className="canvas-agent-dock-stop" onClick={stop}>停止当前任务</button>
+            ) : null}
+            <button type="submit" className="canvas-agent-dock-send" disabled={uploadingPastedImages}>
+              {composerGuidance ? "补充并继续" : busy || queuedTurns.length || (queueBarrier && !queueBarrier.needsInput) ? "加入队列" : queueBarrier?.needsInput && queuedTurns.length ? "补充并继续" : uploadingPastedImages ? "上传图片…" : "发送"}
             </button>
           </div>
         </div>

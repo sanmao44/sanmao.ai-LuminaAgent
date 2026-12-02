@@ -21,6 +21,7 @@ const signedCompiled = ts.transpileModule(signedSource
   .replace(/import \{ resolveStoredAudioFileWithFallback \} from '\.\/audio-storage';\r?\n/, 'const resolveStoredAudioFileWithFallback = () => null;\n')
   .replace(/import \{ isSqliteActive \} from '\.\/database\/sqlite';\r?\n/, 'const isSqliteActive = () => false;\n')
   .replace(/import \{ readAuthoritativeProviderSettings \} from '\.\/repositories\/server-provider-config';\r?\n/, 'const readAuthoritativeProviderSettings = () => null;\n')
+  .replace(/import \{ renameWithRetry, withFileLock \} from '\.\/file-lock';\r?\n/, 'const withFileLock = async (_filePath, operation) => operation(); const renameWithRetry = async (from, to, renameFile = rename) => renameFile(from, to);\n')
   .replace(/import \{ resolveLocalDataDir, resolveProviderConfigDir \} from '\.\/data-paths';\r?\n/, 'const resolveLocalDataDir = () => process.env.SANMAO_DATA_DIR || path.join(process.cwd(), ".data"); const resolveProviderConfigDir = resolveLocalDataDir;\n'), {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
   fileName: new URL('../lib/signed-media.ts', import.meta.url).pathname,
@@ -198,6 +199,23 @@ test('Cangyuan Seedance Fast maps only its documented video fields', async () =>
     reference_audios: ['https://assets.example/reference.wav'],
   });
   assert.equal(result.providerTaskId, 'cangyuan-seedance-task');
+});
+
+test('Cangyuan Gemini reference images stay on the reference-image wire field', async () => {
+  let request;
+  globalThis.fetch = async (url, init) => {
+    request = { url: String(url), init };
+    return new Response(JSON.stringify({ task_id: 'cangyuan-gemini-reference', status: 'queued' }), { status: 202, headers: { 'content-type': 'application/json' } });
+  };
+  await video.submitRemoteVideo(provider({
+    platform: 'cangyuan', videoTransport: 'cangyuan-videos', videoBaseUrl: 'https://api.cangyuan.example/v1',
+  }), 'gf1-gemini-omni-1.2-flash', {
+    prompt: 'preserve the referenced subject', referenceImages: ['https://assets.example/reference.png'],
+  }, 'cangyuan-gemini-reference-idem');
+  assert.equal(request.url, 'https://api.cangyuan.example/v1/videos');
+  const body = JSON.parse(request.init.body);
+  assert.deepEqual(body.reference_image_urls, ['https://assets.example/reference.png']);
+  assert.equal('first_image_url' in body, false);
 });
 
 test('legacy OpenAI transport on a Cangyuan connection submits the documented first-frame fields once', async () => {

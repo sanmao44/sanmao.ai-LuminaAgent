@@ -37,7 +37,6 @@ export type ArtifactGenerateOptions = {
 
 /** 只接受单层文件名，杜绝 `..` 和子目录。 */
 const STORED_NAME_PATTERN = /^[0-9A-Za-z._-]+\.(?:png|jpe?g|webp|gif|bmp)$/i;
-const CAPTION_MAX_CHARS = 120;
 
 /**
  * 只认本地已保存图片：`/api/storage/file?name=xxx`、同源绝对地址（同样只取 name 参数）
@@ -94,7 +93,7 @@ async function normalizeImage(buffer: Buffer): Promise<Omit<ArtifactImage, 'capt
 }
 
 /**
- * 逐张解析插图。任何一张不可用都只记 warning 并跳过，不能让整份交付失败。
+ * 逐张解析插图。无效引用给出 warning，超出数量预算时明确报错。
  */
 export async function loadArtifactImages(inputs: unknown, options: LoadArtifactImagesOptions): Promise<ArtifactImage[]> {
   const list = (Array.isArray(inputs) ? inputs : [])
@@ -102,10 +101,10 @@ export async function loadArtifactImages(inputs: unknown, options: LoadArtifactI
   if (!list.length) return [];
   const roots = options.roots?.length ? options.roots : getStorageRoots();
   if (list.length > ARTIFACT_IMAGE_MAX_COUNT) {
-    options.warnings.push(`${options.context}图片超过 ${ARTIFACT_IMAGE_MAX_COUNT} 张，已截断`);
+    throw new Error(`${options.context}图片超过 ${ARTIFACT_IMAGE_MAX_COUNT} 张，请拆分后重新生成`);
   }
   const images: ArtifactImage[] = [];
-  for (const [index, item] of list.slice(0, ARTIFACT_IMAGE_MAX_COUNT).entries()) {
+  for (const [index, item] of list.entries()) {
     const label = `${options.context}第 ${index + 1} 张图片`;
     const name = storedImageName(item.ref);
     if (!name) {
@@ -128,7 +127,7 @@ export async function loadArtifactImages(inputs: unknown, options: LoadArtifactI
         options.warnings.push(`${label}不是可用的图片格式，已跳过`);
         continue;
       }
-      const caption = String(item.caption ?? '').replace(/\s+/g, ' ').trim().slice(0, CAPTION_MAX_CHARS);
+      const caption = String(item.caption ?? '').trim();
       images.push({ ...normalized, caption });
     } catch {
       options.warnings.push(`${label}读取失败，已跳过`);

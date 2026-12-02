@@ -156,10 +156,15 @@ test('saved edited output remains reviewable and unbuilt projects keep their nex
 test('active tasks take priority and old failures stop blocking after a newer success', () => {
   const failed = { id: 'failed', createdAt: '2026-11-06T10:00:00.000Z', status: 'error', mode: 'video', projectId: 'project-current', error: 'timeout' };
   const pending = { id: 'pending', createdAt: '2026-11-07T10:00:00.000Z', status: 'pending', mode: 'image', projectId: 'project-current' };
-  const running = deriveCanvasProjectProgress(input({ brief: configuredBrief, taskLogs: [failed, pending] }));
+  const runningNode = node('running-node', 'media', { kind: 'image', status: 'running', jobId: 'pending' });
+  const running = deriveCanvasProjectProgress(input({ brief: configuredBrief, taskLogs: [failed, pending], nodes: [runningNode] }));
   assert.equal(running.nextAction.kind, 'review-task');
   assert.equal(running.nextAction.taskId, 'pending');
   assert.equal(running.nextAction.taskStatus, 'pending');
+
+  const detached = deriveCanvasProjectProgress(input({ brief: configuredBrief, taskLogs: [failed, pending] }));
+  assert.notEqual(detached.nextAction.kind, 'review-task');
+  assert.equal(detached.counts.running, 0);
 
   const latestFailure = deriveCanvasProjectProgress(input({ brief: configuredBrief, taskLogs: [failed] }));
   assert.equal(latestFailure.nextAction.taskStatus, 'error');
@@ -170,6 +175,19 @@ test('active tasks take priority and old failures stop blocking after a newer su
   assert.equal(recovered.nextAction.kind, 'edit-brief');
 });
 
+test('project progress counts an original video during a confirmed queue retry', () => {
+  const task = { id: 'video-task', createdAt: '2026-11-06T10:00:00.000Z', status: 'pending', mode: 'video', projectId: 'project-current', videoWait: { phase: 'queue-full' } };
+  const stale = node('video', 'media', { kind: 'video', status: 'failed', jobId: task.id, taskTracking: 'stale' });
+  const waiting = deriveCanvasProjectProgress(input({ taskLogs: [task], nodes: [stale] }));
+  assert.equal(waiting.counts.running, 1);
+  assert.equal(waiting.nextAction.kind, 'review-task');
+  assert.equal(waiting.nextAction.taskId, task.id);
+
+  const stopped = { ...stale, data: { ...stale.data, taskTracking: 'stopped' } };
+  assert.equal(deriveCanvasProjectProgress(input({ taskLogs: [task], nodes: [stopped] })).counts.running, 0);
+  assert.equal(deriveCanvasProjectProgress(input({ taskLogs: [task] })).counts.running, 0);
+});
+
 test('task scope excludes other projects and LLM errors do not hijack recommendations', () => {
   const progress = deriveCanvasProjectProgress(input({
     taskLogs: [
@@ -178,7 +196,7 @@ test('task scope excludes other projects and LLM errors do not hijack recommenda
     ],
   }));
   assert.equal(progress.counts.tasks, 1);
-  assert.equal(progress.counts.failed, 1);
+  assert.equal(progress.counts.failed, 0);
   assert.equal(progress.nextAction.kind, 'edit-brief');
 });
 

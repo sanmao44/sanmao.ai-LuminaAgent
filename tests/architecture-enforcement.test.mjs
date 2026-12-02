@@ -40,6 +40,7 @@ const TRANSPORT_BOUNDARY = [
   'apps/api/agent-http-contract.ts',
   'apps/api/agent-application-contract.ts',
   'apps/api/agent-entrypoint.ts',
+  'app/api/plugins/mcp/[id]/call/route.ts',
 ];
 
 /** Execution owners a route must never re-absorb. */

@@ -1,6 +1,8 @@
 node_modules
 .next
 .next*/
+/qa-git-dist/
+/logs/sanmao-3210.*.log
 .data
 .env
 .env.local

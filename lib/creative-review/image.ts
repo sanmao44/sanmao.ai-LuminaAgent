@@ -4,7 +4,7 @@ import { lstat, open, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { CreativeReviewEvidence, CreativeReviewReport, CreativeReviewSection, CreativeReviewStatus } from '@/packages/contracts/creative-review';
 import type { CreativeVisualReviewer } from '@/packages/contracts/creative-review-visual';
-import { resolveImageStoragePath } from '../image-storage';
+import { persistImageBuffer, resolveImageStoragePath } from '../image-storage';
 import { reviewCreativeBrief } from './visual-evidence';
 
 const MAX_REVIEW_BYTES = 100 * 1024 * 1024;
@@ -36,6 +36,7 @@ function makeUnavailableReport(ref: string, reason: string, capabilityStatus: Cr
       dimension: 'local_artifact_read',
       status: capabilityStatus,
       criterion: '产物必须能从本地图片库安全读取后才能检查',
+      ...(capabilityStatus === 'fail' ? { observed: '已拒绝读取' } : {}),
       reason,
       source: 'rule',
     }]),
@@ -50,23 +51,27 @@ function makeUnavailableReport(ref: string, reason: string, capabilityStatus: Cr
 }
 
 /** Inspect only a locally persisted image returned by the trusted image-storage adapter. */
-async function reviewImageArtifactUncaught(input: {
+type ImageReviewInput = {
   artifactRef: string;
   expectedAspectRatio?: string;
   storagePath?: string;
   brief?: string;
   generationPrompt?: string;
   visualReviewer?: CreativeVisualReviewer;
+  autoCorrectAspectRatio?: boolean;
   signal?: AbortSignal;
-}): Promise<CreativeReviewReport> {
-  const ref = String(input.artifactRef || '').trim();
+};
+
+type StoredImageRead = Buffer | CreativeReviewReport;
+
+async function readStoredImageBytes(ref: string, storagePath?: string): Promise<StoredImageRead> {
   if (!STORED_IMAGE_REF.test(ref)) {
     return makeUnavailableReport(ref, '评审拒绝非本地或格式不受支持的图片引用；不会请求外部 URL 或读取任意路径。', 'fail');
   }
 
   const artifactName = ref.match(STORED_IMAGE_REF)?.[1];
   if (!artifactName) return makeUnavailableReport(ref, '本地图片引用格式无法识别。', 'fail');
-  const root = resolveImageStoragePath(input.storagePath);
+  const root = resolveImageStoragePath(storagePath);
   let bytes: Buffer | null = null;
   let fileHandle: Awaited<ReturnType<typeof open>> | null = null;
   try {
@@ -104,6 +109,17 @@ async function reviewImageArtifactUncaught(input: {
     await fileHandle?.close().catch(() => undefined);
   }
   if (!bytes) return makeUnavailableReport(ref, '本地图片当前不可读取，无法完成文件检查。');
+  return bytes;
+}
+
+async function reviewImageArtifactUncaught(input: ImageReviewInput): Promise<CreativeReviewReport> {
+  const ref = String(input.artifactRef || '').trim();
+  const loaded = await readStoredImageBytes(ref, input.storagePath);
+  if (!Buffer.isBuffer(loaded)) return loaded;
+  return reviewImageBuffer(ref, loaded, input);
+}
+
+async function reviewImageBuffer(ref: string, bytes: Buffer, input: ImageReviewInput): Promise<CreativeReviewReport> {
   if (!bytes.length || bytes.length > MAX_REVIEW_BYTES) {
     return makeUnavailableReport(ref, `图片大小 ${bytes.length} 字节不在 1–${MAX_REVIEW_BYTES} 字节检查范围内。`);
   }
@@ -199,17 +215,74 @@ async function reviewImageArtifactUncaught(input: {
   };
 }
 
-export async function reviewImageArtifact(input: {
-  artifactRef: string;
-  expectedAspectRatio?: string;
-  storagePath?: string;
-  brief?: string;
-  generationPrompt?: string;
-  visualReviewer?: CreativeVisualReviewer;
-  signal?: AbortSignal;
-}): Promise<CreativeReviewReport> {
+async function correctImageAspectRatio(input: ImageReviewInput, report: CreativeReviewReport): Promise<CreativeReviewReport | null> {
+  const failed = report.capability.evidence.filter((item) => item.status === 'fail');
+  const ratioFailure = failed[0];
+  const targetRatio = expectedRatio(input.expectedAspectRatio);
+  if (failed.length !== 1 || ratioFailure.dimension !== 'requested_aspect_ratio'
+    || ratioFailure.source !== 'rule' || !targetRatio || targetRatio < 0.05 || targetRatio > 20
+    || !String(ratioFailure.expected || '').startsWith(String(input.expectedAspectRatio || '').trim())
+    || report.safety.evidence.some((item) => item.status === 'fail') || input.signal?.aborted) return null;
+
+  const ref = String(input.artifactRef || '').trim();
+  const loaded = await readStoredImageBytes(ref, input.storagePath);
+  if (!Buffer.isBuffer(loaded)) return null;
+  const metadata = await sharp(loaded, { limitInputPixels: 100_000_000, failOn: 'warning' }).metadata();
+  if (Number(metadata.pages || 1) > 1) return null;
+  const swapsDisplayDimensions = [5, 6, 7, 8].includes(Number(metadata.orientation));
+  const width = Number(swapsDisplayDimensions ? metadata.height : metadata.width) || 0;
+  const height = Number(swapsDisplayDimensions ? metadata.width : metadata.height) || 0;
+  if (!width || !height) return null;
+
+  // The crop is deterministic and centered. It only removes excess canvas on
+  // the axis that prevents the explicitly requested ratio; no model is called.
+  const cropWidth = width / height > targetRatio ? Math.max(1, Math.round(height * targetRatio)) : width;
+  const cropHeight = width / height > targetRatio ? height : Math.max(1, Math.round(width / targetRatio));
+  if (cropWidth > width || cropHeight > height) return null;
+  const correctedBytes = await sharp(loaded, { limitInputPixels: 100_000_000, failOn: 'warning' })
+    .rotate()
+    .extract({
+      left: Math.floor((width - cropWidth) / 2),
+      top: Math.floor((height - cropHeight) / 2),
+      width: cropWidth,
+      height: cropHeight,
+    })
+    .png({ compressionLevel: 9, adaptiveFiltering: false })
+    .toBuffer();
+  const candidate = await reviewImageBuffer(ref, correctedBytes, input);
+  const correctedRatio = candidate.capability.evidence.find((item) => item.dimension === 'requested_aspect_ratio');
+  if (correctedRatio?.status !== 'pass'
+    || candidate.capability.evidence.some((item) => item.status === 'fail')
+    || candidate.safety.evidence.some((item) => item.status === 'fail')
+    || input.signal?.aborted) return null;
+
+  const saved = await persistImageBuffer(correctedBytes, 'image/png', input.storagePath);
+  const correctionEvidence: CreativeReviewEvidence = {
+    dimension: 'aspect_ratio_correction', status: 'pass',
+    criterion: '唯一失败维度为目标比例时，生成并复核确定性中心裁切副本；不覆盖原图',
+    observed: ref + ' → ' + saved.url + '；裁切 ' + cropWidth + '×' + cropHeight + ' px',
+    expected: String(input.expectedAspectRatio),
+    reason: '仅修改比例；复核确认副本符合目标比例，原图仍保留，未调用生图模型。',
+    source: 'rule',
+  };
+  return {
+    ...candidate,
+    artifactRef: saved.url,
+    capability: section([...candidate.capability.evidence, correctionEvidence]),
+  };
+}
+
+export async function reviewImageArtifact(input: ImageReviewInput): Promise<CreativeReviewReport> {
   try {
-    return await reviewImageArtifactUncaught(input);
+    const report = await reviewImageArtifactUncaught(input);
+    if (!input.autoCorrectAspectRatio) return report;
+    try {
+      return await correctImageAspectRatio(input, report) || report;
+    } catch {
+      // Correction is best-effort and non-destructive: a failed correction
+      // must preserve the original generated artifact and its original review.
+      return report;
+    }
   } catch {
     return makeUnavailableReport(String(input.artifactRef || '').trim(), '评审器未能完成本地检查；产物仍然保留，但本次结论为 unknown。');
   }
