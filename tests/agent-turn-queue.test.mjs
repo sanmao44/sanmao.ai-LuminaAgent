@@ -131,3 +131,14 @@ test('only ambiguous dispatched runs require manual review', () => {
   assert.equal(canvasQueue.canvasRunOutcomeUnconfirmed(Object.assign(new Error('failed'), { terminalState: 'failed' }), true), false);
   assert.equal(canvasQueue.canvasRunOutcomeUnconfirmed(new Error('before dispatch'), false), false);
 });
+
+
+test('Canvas queues keep opt-in and opt-out for parallel review across refresh', async () => {
+  const draft = canvasTurn('q-parallel-review', '准备创意方案', { reasoningEffort: 'max', parallelReview: true });
+  const saved = await canvasQueue.snapshotCanvasQueuedTurn(draft);
+  draft.parallelReview = false;
+  const disabled = await canvasQueue.snapshotCanvasQueuedTurn({ ...draft, id: 'q-no-review' });
+  const restored = canvasQueue.readCanvasQueuedTurns(JSON.parse(JSON.stringify([saved, disabled, canvasTurn('q-legacy')])));
+  assert.deepEqual(restored.map(({ parallelReview }) => parallelReview), [true, false, undefined]);
+  assert.deepEqual(canvasQueue.readCanvasQueuedTurns([{ ...saved, parallelReview: 'true' }]), []);
+});
