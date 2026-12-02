@@ -35,9 +35,9 @@ export type ImageCapabilityPorts = {
   finishGenerationLog: (id: string, patch: Record<string, unknown>) => Promise<void>;
   latestInstruction?: string;
   agentRunId?: string;
-  /** Canvas image edits already have an explicit target and prompt. They do
-   * not need a preliminary chat completion for captioning. */
+  /** Canvas delivery and explicit prompt delivery use an evidence-based caption. */
   skipCaption?: boolean;
+  includeGenerationPrompt?: boolean;
   executionPublicState: { settings: { imageStoragePath?: string } };
 };
 
@@ -101,7 +101,7 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
     trackedChatCompletion, agentRuntime, requestedAgentImageModelId, getRuntimeImageGenerationModel,
     getRuntimeImageModelForCapability, appendGenerationLog, sourceForLog, taskContext, startGenerationLog,
     referenceRecords, getRuntimeImageModelCandidates, editImage, generateImage, generateImageWithReferences,
-    persistGenerationResult, imageDownloadAuth, finishGenerationLog, reviewImageArtifact, latestInstruction, agentRunId, skipCaption, executionPublicState,
+    persistGenerationResult, imageDownloadAuth, finishGenerationLog, reviewImageArtifact, latestInstruction, agentRunId, skipCaption, includeGenerationPrompt, executionPublicState,
   } = input.ports;
   let { generated, preparedCaption, batchItems, generations } = state;
       const startedAt = Date.now();
@@ -122,10 +122,7 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
         results.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, error: '图片模型不能接收视频引用；请改用视频生成输入或移除视频引用。' }) });
         return { results };
       }
-      if (!preparedCaption) {
-        if (skipCaption) {
-          preparedCaption = Promise.resolve('\u56fe\u7247\u5df2\u751f\u6210\u3002');
-        } else {
+      if (!preparedCaption && !skipCaption && !includeGenerationPrompt) {
           preparedCaption = trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, {
           messages: [
             { role: 'system', content: '只根据用户意图和已确认的图片提示词，写一段简短中文创作说明。末尾必须添加“下一版可尝试方向”小标题，并使用 1.、2.、3. 的有序列表列出 2—3 个可直接用于基于当前图片继续修改的方向，每项一句话。不要假装逐像素看到了图片，不要重复已完成生成。使用自然、精炼的 Markdown。' },
@@ -136,7 +133,6 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
           if (requestController.signal.aborted) throw requestController.signal.reason || error;
           return '本版已按你确认的创作方向生成。下一版可以继续调整构图、光线或风格细节。';
           });
-        }
       }
       // Model selection is controlled by the client/system settings. Never let
       // the language model override the configured default through tool args.
@@ -318,9 +314,9 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
           operation = selectedImageRuntime.operation;
           mode = operation === 'edit' ? 'edit' : 'generate';
         }
-        if (skipCaption) {
+        if (skipCaption || includeGenerationPrompt) {
           const usedRequestedOperation = operation === requestedOperation;
-          preparedCaption = Promise.resolve(usedRequestedOperation
+          const status = usedRequestedOperation
             ? '图片已按当前请求生成。'
             : operation === 'reference-generate'
               ? '已自动切换到参考图生成模型，基于所选图片生成了新图。'
@@ -328,7 +324,11 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
                 ? !hasImageReferences && requestedOperation === 'edit'
                   ? '本轮没有可用的原图素材，已按描述生成新图；该结果不是对原图的直接编辑。'
                   : '当前没有可用的图片编辑接口，已自动切换到生图模型生成新图；该结果不是对原图的直接编辑。'
-                : '已自动切换到兼容的图片模型完成处理。');
+                : '已自动切换到兼容的图片模型完成处理。';
+          const usedPrompts = prompts.filter((_prompt, index) => resultsByPrompt[index].length > 0);
+          preparedCaption = Promise.resolve(includeGenerationPrompt && usedPrompts.length
+            ? [status, '实际使用的图片提示词', ...usedPrompts].join('\n\n')
+            : status);
         }
         if (requestController.signal.aborted && !images.length) throw requestController.signal.reason || new Error('AGENT_CANCELLED');
         const providerFinishedAt = Date.now();
