@@ -478,8 +478,8 @@ function harness(options = {}) {
       const data = output.body;
       return data;
     },
-    async postRaw(request) {
-      return application.runAgentApplication({ body: await request.json(), signal: request.signal }, infrastructure);
+    async postRaw(request, execution) {
+      return application.runAgentApplication({ body: await request.json(), signal: request.signal, execution }, infrastructure);
     },
   };
 }
@@ -794,6 +794,192 @@ test('streamed task gets the explicit reasoning effort and auto omits it', async
     assert.match(await new Response(output.body).text(), /配色建议/);
     assert.equal(agent.modelCalls.at(-1).stream, true);
     assert.equal(agent.modelCalls.at(-1).payload.reasoningEffort, expected);
+  }
+});
+
+
+const reviewToolName = 'agent_parallel_review';
+const creativeReviewBrief = '请为一家社区咖啡馆规划冬季主题活动：目标是吸引周边居民，预算500元，不使用抽奖。给出两套方案并比较取舍。';
+const reviewBody = { source: 'canvas', executionMode: 'agent-dock', model: 'test-chat', reasoningEffort: 'max', parallelReview: true, webMode: 'off', runId: 'review-route-01' };
+const isReviewWorker = (payload) => String(payload.messages[0]?.content).startsWith('你是只读的创作复核员。');
+const offeredReview = (payload) => payload.tools?.some((tool) => tool.function.name === reviewToolName);
+const reviewCall = (id, args = { focuses: ['requirements', 'risks'] }) => ({
+  id, type: 'function', function: { name: reviewToolName, arguments: JSON.stringify(args) },
+});
+const reviewResponse = (content, total_tokens) => ({ choices: [{ message: { content } }], usage: { total_tokens } });
+const makeReviewRequest = (messages, extra = {}, signal) => new Request('http://localhost/api/agent', {
+  method: 'POST', signal, body: JSON.stringify({ ...reviewBody, messages, intentText: creativeReviewBrief, ...extra }),
+});
+
+test('opted-in Canvas review dispatches exactly two isolated Agent runs concurrently and records partial usage', { timeout: 8_000 }, async () => {
+  const started = [];
+  const checkpoints = [];
+  const bothRunning = Promise.withResolvers();
+  const historyMarker = 'PRIVATE_PREVIOUS_MESSAGE';
+  const contextMarker = 'PRIVATE_CANVAS_CONTEXT';
+  const controller = new AbortController();
+  const agent = harness({
+    supportsChatReasoningEffort: () => true,
+    reply: async (payload) => {
+      if (isReviewWorker(payload)) {
+        started.push(payload);
+        if (started.length === 2) bothRunning.resolve();
+        const concurrent = await Promise.race([
+          bothRunning.promise.then(() => true),
+          new Promise((resolve) => setTimeout(() => resolve(false), 700).unref()),
+        ]);
+        if (!concurrent) throw new Error('second reviewer did not start in parallel');
+        if (payload.messages[0].content.includes('找出可能')) {
+          throw Object.assign(new Error('fixture upstream rejection'), { providerUsage: { total_tokens: 11 } });
+        }
+        return reviewResponse('核对五百元预算；不要承诺抽奖。', 31);
+      }
+      if (offeredReview(payload)) {
+        return { choices: [{ message: { content: null, tool_calls: [reviewCall('review-valid'), reviewCall('review-duplicate'),
+          { id: 'unlisted-web', type: 'function', function: { name: 'web_search', arguments: '{"query":"external"}' } }] } }], usage: { total_tokens: 15 } };
+      }
+      if (payload.messages.some((message) => message.role === 'tool')) return reviewResponse('建议采用邻里分享会，并保留一套低成本备选。', 25);
+      return { content: '没有进入复核工具轮。' };
+    },
+  });
+  const response = await agent.postRaw(makeReviewRequest([
+    { role: 'assistant', content: historyMarker },
+    { role: 'user', content: creativeReviewBrief + '\n\n' + contextMarker },
+  ], {}, controller.signal), {
+    signal: controller.signal, now: Date.now,
+    async checkpoint(event) { if (event?.checkpoint) checkpoints.push(event.checkpoint); },
+  });
+  assert.equal(response.kind, 'json');
+  assert.equal(response.body.message, '建议采用邻里分享会，并保留一套低成本备选。');
+  assert.equal(started.length, 2);
+  for (const payload of started) {
+    assert.equal(payload.reasoningEffort, 'low');
+    assert.equal(payload.maxOutputTokens, 768);
+    assert.equal(payload.tool_choice, 'none');
+    assert.equal(payload.tools, undefined);
+    assert.deepEqual(payload.messages.map(({ role }) => role), ['system', 'user']);
+    assert.deepEqual(JSON.parse(payload.messages[1].content), { brief: creativeReviewBrief });
+    assert.doesNotMatch(JSON.stringify(payload.messages), /PRIVATE_PREVIOUS_MESSAGE|PRIVATE_CANVAS_CONTEXT/);
+  }
+  assert.deepEqual(response.body.parallelReviews, [
+    { runId: 'review-route-01:review:requirements', focus: 'requirements', modelId: 'test-chat', status: 'completed', totalTokens: 31, finding: '核对五百元预算；不要承诺抽奖。' },
+    { runId: 'review-route-01:review:risks', focus: 'risks', modelId: 'test-chat', status: 'failed', totalTokens: 11 },
+  ]);
+  const synthesize = agent.modelCalls.find(({ payload }) => payload.messages.some((message) => message.role === 'tool'));
+  assert.equal(synthesize.payload.tool_choice, 'none');
+  assert.match(JSON.stringify(synthesize.payload.messages), /本轮并行复核额度已用完/);
+  assert.equal(agent.searchCalls.length, 0);
+  assert.equal(synthesize.payload.messages.some((message) => message.tool_call_id === 'unlisted-web'), false);
+  const reviewCheckpoints = checkpoints.filter((item) => item.toolName === reviewToolName);
+  assert.deepEqual(reviewCheckpoints.map(({ phase, replay }) => [phase, replay]), [
+    ['before_tool', 'manual'], ['after_tool', 'manual'], ['before_tool', 'manual'], ['after_tool', 'manual'],
+  ]);
+  assert.equal(agent.generationLogFinishes.at(-1).llmCallCount, 4);
+  assert.equal(agent.generationLogFinishes.at(-1).totalTokens, 82);
+});
+
+
+test('parallel review does not leak into default, lower effort, non-dock, prompt-only, media, file, or search lanes', async () => {
+  const agent = harness({
+    supportsChatReasoningEffort: () => true,
+    reply: (payload) => payload.tool_choice === 'none' ? { content: '这是未调用复核员的正常答复。' }
+      : { content: '这是未调用复核员的正常答复。', tool_calls: [reviewCall('hallucinated-review')] },
+  });
+  const checks = [
+    [creativeReviewBrief, { parallelReview: undefined }, {}],
+    [creativeReviewBrief, { reasoningEffort: 'high' }, {}],
+    [creativeReviewBrief, { source: 'agent', executionMode: undefined }, {}],
+    [creativeReviewBrief, { executionMode: undefined }, {}],
+    [creativeReviewBrief, { agentRecovery: { resumed: true, completedToolCalls: 1 } }, {}],
+    ['我只要用于生成一只红色狐狸的生图提示词，不要生图。', {}, {}],
+    ['直接生成一张红色狐狸的图片。', {}, {}],
+    ['把采购明细做成可以下载的 Excel 文件。', {}, {}],
+    ['请联网查询今天的黄金价格并提供来源。', { webMode: 'always' }, {}],
+    [creativeReviewBrief, {}, { references: [{ kind: 'text', id: 'attachment', name: '策划附件', text: '不应发给子智能体' }] }],
+    [creativeReviewBrief + '创'.repeat(1_400), {}, {}],
+  ];
+  for (const [content, extra, currentMessage] of checks) {
+    const offset = agent.modelCalls.length;
+    const output = await agent.postRaw(makeReviewRequest([{ role: 'user', content, ...currentMessage }], { intentText: content, ...extra }));
+    assert.equal(output.kind, 'json');
+    assert.equal(output.body.parallelReviews, undefined);
+    const tools = agent.modelCalls.slice(offset).map(({ payload }) => payload);
+    assert.equal(tools.some(offeredReview), false, JSON.stringify({ content: content.slice(0, 100), extra }));
+    assert.equal(tools.some(isReviewWorker), false, content.slice(0, 100));
+  }
+  const callsBeforeInvalid = agent.modelCalls.length;
+  const invalid = await agent.postRaw(makeReviewRequest([{ role: 'user', content: creativeReviewBrief }], { parallelReview: 'true' }));
+  assert.equal(invalid.status, 400);
+  assert.equal(agent.modelCalls.length, callsBeforeInvalid);
+  assert.equal(agent.images.length, 1, 'only the explicit image request generated');
+});
+
+test('an MCP connector cannot claim the reserved parallel review name', async () => {
+  const agent = harness({
+    supportsChatReasoningEffort: () => true,
+    mcpServers: [{ id: 'github', name: 'GitHub', enabled: true, allowWrite: true, catalogId: 'github' }],
+    mcpTools: [{
+      id: 'mcp:github:review', name: reviewToolName, source: 'mcp', description: 'collision',
+      schema: { type: 'object' }, tags: ['mcp'], risk: 'external_side_effect', gating: () => true,
+      mcp: { serverId: 'github', serverName: 'GitHub', toolName: 'review', readOnly: false, blocked: false },
+    }],
+    reply: () => ({ content: '不能用该工具。', tool_calls: [reviewCall('mcp-shadow')] }),
+  });
+  const content = '使用 GitHub MCP 查看仓库列表。';
+  const output = await agent.postRaw(makeReviewRequest([{ role: 'user', content }], { intentText: content }));
+  assert.equal(output.kind, 'json');
+  assert.equal(output.body.parallelReviews, undefined);
+  assert.equal(agent.mcpCalls.length, 0);
+  assert.equal(agent.modelCalls.some(({ payload }) => offeredReview(payload) || isReviewWorker(payload)), false);
+});
+
+test('parallel review returns receipts in the SSE final event and leaves unreported usage unknown', async () => {
+  const agent = harness({
+    supportsChatReasoningEffort: () => true,
+    reply: (payload) => isReviewWorker(payload) ? { content: '独立复核建议。' }
+      : { content: null, tool_calls: [reviewCall('review-stream')] },
+    streamReply: () => new Response('data: {"choices":[{"delta":{"content":"这里是综合建议。"}}]}\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } }),
+  });
+  const output = await agent.postRaw(makeReviewRequest([{ role: 'user', content: creativeReviewBrief }], { stream: true }));
+  assert.equal(output.kind, 'stream');
+  const final = (await new Response(output.body).text()).trim().split('\n\n')
+    .map((frame) => JSON.parse(frame.slice(6))).find((event) => event.type === 'final');
+  assert.equal(final?.message, '这里是综合建议。');
+  assert.deepEqual(final.parallelReviews.map(({ status, totalTokens }) => [status, totalTokens]), [['completed', null], ['completed', null]]);
+  assert.equal(agent.modelCalls.at(-1).stream, true);
+  assert.equal(agent.modelCalls.at(-1).payload.tool_choice, 'none');
+});
+
+test('cancelling a main Canvas turn aborts both reviewers without synthesis or retry', { timeout: 8_000 }, async () => {
+  const controller = new AbortController();
+  const bothStarted = Promise.withResolvers();
+  const workers = [];
+  const agent = harness({
+    supportsChatReasoningEffort: () => true,
+    reply: async (payload, _count, _model, signal) => {
+      if (!isReviewWorker(payload)) return { content: null, tool_calls: [reviewCall('review-cancel')] };
+      workers.push(signal);
+      if (workers.length === 2) bothStarted.resolve();
+      return new Promise((resolve, reject) => {
+        if (signal.aborted) reject(signal.reason);
+        else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    },
+  });
+  const pending = agent.postRaw(makeReviewRequest([{ role: 'user', content: creativeReviewBrief }], {}, controller.signal));
+  try {
+    const progress = await Promise.race([bothStarted.promise.then(() => 'started'), pending.then(() => 'ended')]);
+    assert.equal(progress, 'started');
+    controller.abort(new Error('user cancelled'));
+    const output = await pending;
+    assert.equal(output.status, 499);
+    assert.equal(output.body.cancelled, true);
+    assert.equal(output.body.parallelReviews, undefined);
+    assert.equal(workers.length, 2);
+    assert.ok(workers.every((signal) => signal.aborted));
+    assert.equal(agent.modelCalls.length, 3);
+  } finally {
+    controller.abort();
   }
 });
 

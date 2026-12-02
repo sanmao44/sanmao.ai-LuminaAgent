@@ -2,6 +2,7 @@
 
 import type { AgentDeliverable } from "./agent-intent";
 import type { AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
+import type { AgentParallelReviewOptions, AgentParallelReviewResult } from "@/packages/contracts/agent-parallel-review";
 import type { AgentApprovalCall, AgentAssistantRunAction, AgentAssistantRunReply, AgentAssistantRunStatus, AgentFilesystemUndo, AgentProjectTypecheckResult } from "@/packages/contracts/agent";
 import type { CreativeRoute } from "@/packages/contracts/creative";
 import type { CreativeReviewReport } from "@/packages/contracts/creative-review";
@@ -42,7 +43,7 @@ export type AgentClientMessage = {
   audioTranscriptionModelId?: string;
 };
 
-export type AgentRequestPayload = AgentReasoningOptions & {
+export type AgentRequestPayload = AgentReasoningOptions & AgentParallelReviewOptions & {
   memory?: string;
   persona?: string;
   source?: "agent" | "canvas";
@@ -138,7 +139,7 @@ export type AgentResumeResult = {
   consumed?: boolean;
 };
 
-export type AgentResponse = {
+export type AgentResponse = AgentParallelReviewResult & {
   ok?: boolean;
   message: string;
   model?: string;

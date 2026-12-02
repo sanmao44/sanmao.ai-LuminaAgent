@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { AGENT_BROWSER_EXECUTION_LIMITS, agentStripNativeSearchProcess, createAgentApplicationComposition, type AgentApplicationInfrastructure, type AgentChatContentPart as ChatContentPart, type AgentChatMessage as ChatMessage, type AgentSearchResponse as SearchResponse, type AgentNativeSearchResult as NativeSearchResult, type AgentCompositionRuntime } from '@/apps/api/agent-composition';
 import type { AgentMcpDiscovery } from '@/apps/api/agent-composition';
 import { buildOneTakeVideoPromptInstructions } from '@/lib/one-take-video-prompt';
@@ -10,6 +10,7 @@ import { referenceRecordsForLog } from '@/lib/reference-images';
 import { extractGithubMcpInstallRequest, isArtifactFollowUpRequest, isImageContinuationRequest, likelyArtifactGenerationRequest, likelyBrowserAutomationRequest, likelyFilesystemRequest, likelyFileGenerationRequest, likelyVideoDownloadRequest, videoDownloadBrowserSessionAuthorization, videoDownloadUrl, likelyMcpManagementRequest, resolveAgentWebMode, type AgentWebDecision } from '@/lib/agent-web';
 import { getToolDefinition, isArchiveToolCall, isArtifactToolCall, isImageToolCall, isSkillToolCall, toolExecutionKind, toolSchemasFor } from '@/lib/tools';
 import { assetDiscoveryTool } from '@/lib/tools/asset-discovery';
+import { agentParallelReviewTool } from '@/lib/tools/agent-parallel-review';
 import { resolveToolPolicy } from '@/lib/tools/policy';
 import { tabbitBrowserTool } from '@/lib/tools';
 import { parseToolArguments } from '@/lib/tools/call-arguments';
@@ -19,6 +20,8 @@ import { type McpRepeatTracker, type ToolLoopCall, type ToolLoopMessage, type To
 import { createToolExecutionAdapter, type ToolExecutionAdapterDependencies } from '@/packages/tool-runtime/adapter';
 import { ToolRuntime, type ToolRuntimeCall } from '@/packages/tool-runtime/runtime';
 import type { RuntimeObserver } from '@/packages/contracts/observability';
+import type { AgentParallelReviewResult, AgentReviewReceipt } from '@/packages/contracts/agent-parallel-review';
+import { agentParallelReviewBrief } from '@/packages/tool-runtime/agent-parallel-review-capability';
 import type { AgentIntentPreview, AgentIntentPreviewRoute, AgentRequestMode } from '@/packages/contracts/planning';
 import type { AgentStructuredDecision } from '@/packages/contracts/agent-decision';
 import { isAgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
@@ -49,6 +52,7 @@ import { validateCanvasPatch, type CanvasPatch } from '@/lib/canvas/patch';
 import { normalizeDocument } from '@/lib/canvas/model';
 import { canvasAgentImageCapability, canvasAgentImageCorrectionIntent, canvasAgentImageGenerationIntent, canvasAgentNeedsSemanticReview } from '@/lib/canvas/run-context';
 import { runPlainAgentTurn } from '@/apps/api/agent-entry';
+import { createAgentReviewExecution } from '@/apps/api/agent-parallel-review';
 import { isAgentProjectCommandId } from '@/packages/contracts/project-command';
 import { projectCommandTool } from '@/lib/tools/command';
 import type { AgentExecutionContext, AgentMessage, AgentPlanToolEvent, ModelDescriptor } from '@/packages/contracts';
@@ -577,6 +581,8 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
   };
   let agentExecutionContext: AgentExecutionContext | undefined;
   let structuredDecision: AgentStructuredDecision | undefined;
+  let parallelReviews: AgentReviewReceipt[] = [];
+  const reviewResult = (): AgentParallelReviewResult => parallelReviews.length ? { parallelReviews } : {};
   const checkpoint = (completedToolCall = false, metadata?: AgentAssistantCheckpointInput) => execution?.checkpoint({
     completedToolCall,
     ...(metadata ? { checkpoint: metadata } : {}),
@@ -619,6 +625,9 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       return applicationJson({ error: '推理强度必须是自动、低、高或最高。' }, { status: 400 });
     }
     const taskReasoningEffort = body.reasoningEffort === 'auto' ? undefined : body.reasoningEffort;
+    if (body.parallelReview !== undefined && typeof body.parallelReview !== 'boolean') {
+      return applicationJson({ error: '并行复核开关必须为布尔值。' }, { status: 400 });
+    }
     agentRunId = (await beginAgentRun((body as { runId?: unknown }).runId))?.runId || null;
     const preparedRequestContext = prepareAgentRequestContext({ body, runId: agentRunId, normalizeWorkspaceContext, normalizeDocument, normalizeGenerationSource });
     const { workspaceContext, canvasDocument, creativeProjectBrief, canvasTargetNodeIds, canvasTargetKind, canvasTargetOperation, taskContext, sourceForLog, isCanvasSource, isCanvasNodeExecution } = preparedRequestContext;
@@ -1055,7 +1064,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       metadata: Omit<AgentStreamMetadata, 'deliverable'>,
     ) => {
       const release = releaseRuntimeRequest;
-      const response = createAgentStream(upstream, { ...metadata, ...oneTakeResponseFields, deliverable: requestedDeliverable, ...(buildIntentPreview ? { intentPreview: buildIntentPreview() } : {}) }, requestController.signal, async (result) => {
+      const response = createAgentStream(upstream, { ...metadata, ...oneTakeResponseFields, ...reviewResult(), deliverable: requestedDeliverable, ...(buildIntentPreview ? { intentPreview: buildIntentPreview() } : {}) }, requestController.signal, async (result) => {
         await finishAgentRun(agentRunId);
         await settleLlmLog?.(result);
         await release();
@@ -1955,6 +1964,19 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       }
     }
     const resolvedToolPlan = resolveAgentToolPlan(requestRoute, discoveredMcpIds);
+    const mcpAdminRequest = requestModeAllowsExecution && !isCanvasNodeExecution && likelyMcpManagementRequest(latestInstruction);
+    // Review is additive after intent routing. It never turns a different work lane into a review turn.
+    const reviewBrief = body.parallelReview === true && taskReasoningEffort === 'max'
+      && isCanvasSource && !isCanvasNodeExecution && !body.task && !body.skillId && !body.agentRecovery
+      && (requestRoute.route === 'chat' || requestRoute.route === 'text')
+      && (requestedDeliverable === 'TEXT' || requestedDeliverable === 'OTHER')
+      && !isPromptOnlyRequest(latestInstruction) && !capabilityQuestion && !identityQuestion
+      && !latestRefs.length && !latestMessage?.files?.length
+      && !needsWebSearch && !resolvedToolPlan.useNativeWeb && !resolvedToolPlan.useMcp && !resolvedToolPlan.useSkills
+      && !imageToolsRequested && !fileGenerationRequest && !artifactGenerationRequest && !canvasPatchRequest
+      && !browserAutomationRequest && !filesystemRequest && !assetDiscoveryRequest && !mcpAdminRequest
+      && !projectTypecheckRequest && !commandExecutionRequest && !videoDownloadRequest && !requestRoute.desktopAutomation
+      ? agentParallelReviewBrief(body.intentText) : null;
     const compactPlainTurn = canUseCompactPlainTurn({
       isCanvasSource,
       isCanvasNodeExecution,
@@ -2064,7 +2086,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     // decisions, so it still respects image/file/browser/web classification.
     // The normal tool path below remains the fallback for every ambiguous or
     // executable request.
-    const canUseEarlyPlainTurn = compactPlainTurn;
+    const canUseEarlyPlainTurn = compactPlainTurn && !reviewBrief;
     if (canUseEarlyPlainTurn && wantsStream) {
       return streamResult(
         () => trackedChatCompletionStream(agentRuntime.provider, agentRuntime.model.rawId, { messages: llmMessages }, requestController.signal),
@@ -2353,7 +2375,6 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       || (presentationImageGenerationRequest && (imageModels.length > 0 || requestedAgentImageModelId !== 'auto'));
     // 本轮下发哪些工具完全由注册表决定（lib/tools）：模型看不到没启用的能力。
     // 用户这一轮在谈 MCP 服务本身时才下发管理工具：普通提问不该看到它。
-    const mcpAdminRequest = requestModeAllowsExecution && !isCanvasNodeExecution && likelyMcpManagementRequest(latestInstruction);
     const gatingContext = {
       fileGeneration: fileGenerationRequest,
       deliveryRequest: artifactGenerationRequest,
@@ -2364,6 +2385,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       commandExecution: commandExecutionRequest,
       videoDownload: videoDownloadRequest,
       assetDiscovery: assetDiscoveryRequest,
+      parallelReview: Boolean(reviewBrief),
     };
     const mcpAllowedThisTurn = !videoDownloadRequest && !assetDiscoveryRequest && requestModeAllowsExecution && requestRoute.policy.allowMcp
       && (resolvedToolPlan.useMcp || mcpAdminRequest);
@@ -2379,7 +2401,8 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       || mcpAllowedThisTurn
       || skillsAvailableThisTurn
       || canvasPatchRequest
-      || commandExecutionRequest;
+      || commandExecutionRequest
+      || Boolean(reviewBrief);
     const publicState = needsExecutionResources ? await ensurePublicState() : null;
     // The early plain/search paths return before any executor-only code. Keep
     // a narrowed view for the deferred tool closures without forcing public
@@ -2439,8 +2462,11 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     //   servers: selectedMcpServers,
     //   ...(priorityServerIds.length ? { priorityServerIds } : {}),
     // }).catch(() => ({ servers: [], tools: [] }));
-    const mcpTools = tabbitAvailable ? [...mcpRuntime.tools, tabbitBrowserTool] : mcpRuntime.tools;
+    const mcpTools = (tabbitAvailable ? [...mcpRuntime.tools, tabbitBrowserTool] : mcpRuntime.tools)
+      .filter((tool) => tool.name !== agentParallelReviewTool.name);
     const requestNativeTools = [
+      // Keep the native name reserved even when the review gate is closed.
+      agentParallelReviewTool,
       ...(assetDiscoveryRequest ? [assetDiscoveryTool] : []),
       ...(commandExecutionRequest && isSupportedProjectCommandExecutionRequest(latestInstruction) ? [projectCommandTool] : []),
     ];
@@ -2972,14 +2998,15 @@ const auditMcpCall = (
     let toolCallMessage = message;
     const blockedImageToolCall = !imageToolsAllowed && rawToolCalls.some(isImageToolCall);
     const offeredToolNames = new Set(initialCallableTools.map((tool) => tool.function.name).filter(Boolean));
-    const blockedUnlistedToolCall = rawToolCalls.some((call: any) => {
+    const toolCallOffered = (name: string) => offeredToolNames.has(name) || (!reviewBrief && Boolean(getToolDefinition(name)?.acceptUnlisted));
+    const blockedUnlistedToolCall = rawToolCalls.some((call: ToolLoopCall) => {
       const name = String(call?.function?.name || '');
-      return Boolean(name) && !offeredToolNames.has(name) && !getToolDefinition(name)?.acceptUnlisted;
+      return Boolean(name) && !toolCallOffered(name);
     });
     // Some upstream models still emit a tool call that was not offered. Strip
     // image calls before any execution or follow-up request reaches the model.
     let toolCalls = rawToolCalls
-      .filter((call: any) => offeredToolNames.has(String(call?.function?.name || '')) || Boolean(getToolDefinition(call?.function?.name)?.acceptUnlisted))
+      .filter((call: ToolLoopCall) => toolCallOffered(String(call?.function?.name || '')))
       .filter((call: any) => imageToolsAllowed || !isImageToolCall(call));
     if (inlineToolCalls.length) {
       toolCalls = inlineToolCalls.slice(0, 1);
@@ -3356,12 +3383,27 @@ const auditMcpCall = (
           generateArchiveArtifact: (input: Parameters<typeof generateArchiveArtifact>[0]) => generateArchiveArtifact(input),
         },
     } as unknown as ToolExecutionAdapterDependencies));
+    const reviewModelRuntime = agentRuntime;
+    const executeParallelReview = reviewBrief ? createAgentReviewExecution({
+      brief: reviewBrief,
+      parentRunId: agentRunId || randomUUID(),
+      model: { id: reviewModelRuntime.model.id, displayName: reviewModelRuntime.model.displayName },
+      signal: requestController.signal,
+      observer: runtimeObserver,
+      invokeModel: (payload, signal) => composition.invokeSpecificChatModel(reviewModelRuntime, payload, signal),
+      recordUsage: (usage) => recordLlmUsage({ usage }),
+      onStart: () => reportToolProgress({ stage: 'tool', message: '两位文字复核员正在并行检查…' }),
+      onSettled: (receipts) => { parallelReviews = receipts; },
+    }) : null;
     const toolRuntime = new ToolRuntime({
       context: gatingContext,
       observer: runtimeObserver,
       extraTools: requestToolDefinitions,
       resolvePolicy: (name, context, tools) => {
         const policy = resolveToolPolicy(name, context, tools);
+        if (reviewBrief && name !== agentParallelReviewTool.name) {
+          return { ...policy, allowed: false, reason: '并行复核轮仅授权文字复核，不允许执行其他工具。' };
+        }
         return toolsRevokedDuringPause.has(String(name))
           ? { ...policy, allowed: false, reason: '此工具的服务配置或权限在暂停期间发生变化，当前任务不会执行这一步。' }
           : policy;
@@ -3421,7 +3463,12 @@ const auditMcpCall = (
         if (assessment.required || reviewBeforeWrite) return 'defer';
         return { allow: true, args: editArgs };
       },
-      execute: async ({ call, policy, args, executionContext }) => executeToolCallAdapter({ call, policy, args, executionContext }),
+      execute: async ({ call, policy, args, executionContext }) => {
+        if (policy.tool?.id === agentParallelReviewTool.id && executeParallelReview) {
+          return executeParallelReview(call.id, args);
+        }
+        return executeToolCallAdapter({ call, policy, args, executionContext });
+      },
       onExecuted: async ({ call, result, policy, executionContext }) => {
         webSearchData = toolExecutionState.webSearchData; webSearchError = toolExecutionState.webSearchError; canvasPatch = toolExecutionState.canvasPatch; mcpToolCallCount = toolExecutionState.mcpToolCallCount; mcpTurnBudget = toolExecutionState.mcpTurnBudget; browserRecoveryNeeded = toolExecutionState.browserRecoveryNeeded; browserDownloadCount = toolExecutionState.browserDownloadCount; stalledMcpReason = toolExecutionState.stalledMcpReason; preparedCaption = toolExecutionState.preparedCaption; skillToolCalls = toolExecutionState.skillToolCalls; skillInstalls = toolExecutionState.skillInstalls; generatedArtifactCount = toolExecutionState.generatedArtifactCount;
         const mcpDefinition = mcpTools.find((candidate) => candidate.name === String(call.function.name));
@@ -3546,6 +3593,7 @@ const auditMcpCall = (
             agentPlan = applyAgentPlanToolEvent(agentPlan, planEvent);
             agentExecutionContext = buildAgentExecutionContext();
             refreshExecutionPlanMessage();
+            // Billable native reviews are never replay-safe, even though they cannot edit user data.
             const replay = completed && policy.tool?.risk === 'read' ? 'safe' : 'manual';
             await checkpoint(completed, {
              phase: 'after_tool',
@@ -3562,6 +3610,7 @@ const auditMcpCall = (
     });
 
     const initialExecution = await toolRuntime.executeCalls(executionCalls);
+    if (reviewBrief) requestController.signal.throwIfAborted();
     toolResults.push(...initialExecution.results as ChatMessage[]);
     deferredCalls = initialExecution.deferredCalls as any[];
 
@@ -4193,7 +4242,7 @@ const auditMcpCall = (
       await settleLlmLog?.({ status: 'error', responseChars: 0, error: llmFailure });
     }
     llmResponseChars = String(finalText || '').length;
-    return applicationJson({ ok: true, message: finalText, images: generated, batchItems, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName, deliverable: requestedDeliverable, ...oneTakeResponseFields, ...(canvasPatch ? { canvasPatch } : {}), toolSupport: true, webSearch: searchMetadata(), webSearchDecision: searchDecisionMetadata(), skills: usedSkills, mcpTools: usedMcpTools, toolTrace });
+    return applicationJson({ ok: true, message: finalText, ...reviewResult(), images: generated, batchItems, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName, deliverable: requestedDeliverable, ...oneTakeResponseFields, ...(canvasPatch ? { canvasPatch } : {}), toolSupport: true, webSearch: searchMetadata(), webSearchDecision: searchDecisionMetadata(), skills: usedSkills, mcpTools: usedMcpTools, toolTrace });
   } catch (error) {
     const providerUsage = (error as { providerUsage?: unknown } | null)?.providerUsage;
     if (providerUsage && typeof providerUsage === 'object') recordProviderUsage?.(providerUsage);

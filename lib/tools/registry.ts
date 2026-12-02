@@ -62,6 +62,7 @@ export type ToolGatingContext = {
   videoDownload?: boolean;
   /** 本轮明确要求盘点已授权的本地素材目录。 */
   assetDiscovery?: boolean;
+  parallelReview?: boolean;
 };
 
 export type ToolDefinition = {
@@ -106,6 +107,7 @@ export const TOOL_GATE = {
   image: (context: ToolGatingContext) => context.imageAllowed,
   /** 只有本轮明确要求盘点本地素材目录时下发。 */
   assetDiscovery: (context: ToolGatingContext) => Boolean(context.assetDiscovery),
+  parallelReview: (context: ToolGatingContext) => context.parallelReview === true,
   /** 只有技能功能启用时下发。 */
   skills: (context: ToolGatingContext) => context.skillsEnabled,
   /** 只有本轮在谈 MCP 服务管理时下发。 */

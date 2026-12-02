@@ -16,6 +16,7 @@ import {
   type AgentStreamEvent,
 } from "../agent-client";
 import type { AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
+import type { AgentParallelReviewOptions } from "@/packages/contracts/agent-parallel-review";
 import { videoTaskOutputUrl } from "../video-task-output";
 import { getCangyuanVideoModelProfile } from "../cangyuan-video-capabilities";
 
@@ -1208,7 +1209,7 @@ export async function waitForCanvasAgentGeneration(taskId: string, maxWaitMs = 3
 }
 
 export async function generateCanvasAgent(
-  input: AgentReasoningOptions & {
+  input: AgentReasoningOptions & AgentParallelReviewOptions & {
     messages: Array<{ role: "user" | "assistant"; content: string; references?: Array<Pick<CreativeReference, "id" | "kind" | "name" | "url" | "text" | "mimeType" | "nodeId">> }>;
     memory?: string;
     model?: string;
@@ -1270,6 +1271,7 @@ export async function generateCanvasAgent(
           ...(input.memory ? { memory: input.memory } : {}),
           model: input.model || "auto",
           ...(input.reasoningEffort && input.reasoningEffort !== "auto" ? { reasoningEffort: input.reasoningEffort } : {}),
+          ...(input.reasoningEffort === "max" && input.parallelReview === true ? { parallelReview: true } : {}),
           ...(input.imageModelId ? { imageModelId: input.imageModelId } : {}),
           ...(input.task ? { task: input.task } : {}),
           ...(input.durationSeconds !== undefined ? { durationSeconds: input.durationSeconds } : {}),

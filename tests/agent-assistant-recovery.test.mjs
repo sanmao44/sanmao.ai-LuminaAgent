@@ -592,3 +592,36 @@ test('a clarification cannot hide a tool checkpoint with an unconfirmed side eff
   assert.equal(toolEffects, 1);
   assert.equal(recoveryCalls, 0);
 });
+
+
+test('interrupted parallel review checkpoints cannot submit a second paid group', async () => {
+  const hold = deferred();
+  try {
+    for (const phase of ['before_tool', 'after_tool']) {
+      const runId = 'parallel-review-' + phase;
+      const initial = await startAgentAssistantRun({
+        body: { model: 'test-chat', reasoningEffort: 'max', parallelReview: true, messages: [{ role: 'user', content: '策划冬季活动。' }] },
+        signal: new AbortController().signal,
+      }, runId, owner, async (_input, execution) => {
+        await execution.checkpoint({ completedToolCall: phase === 'after_tool', checkpoint: {
+          phase, toolName: 'agent_parallel_review', replay: 'manual', outcome: phase === 'after_tool' ? 'completed' : 'unknown',
+        } });
+        await hold.promise;
+        return { kind: 'json', body: { ok: true } };
+      });
+      assert.equal(initial.run.resumeCapability, 'text_only');
+      await waitForSnapshot(readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.checkpoint?.phase === phase);
+      const isolated = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+      const interrupted = await waitForSnapshot(isolated.readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run.state === 'interrupted');
+      assert.equal(interrupted.run.recovery, 'needs_review');
+      let duplicates = 0;
+      const attempt = await isolated.resumeInterruptedAgentAssistantRun(owner, runId, async () => { duplicates += 1; });
+      assert.equal(attempt.status, 409);
+      assert.equal(duplicates, 0);
+    }
+  } finally {
+    hold.resolve();
+    // Let the fenced old instances finish their asynchronous store attempts before teardown.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+});

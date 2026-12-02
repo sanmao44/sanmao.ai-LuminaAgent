@@ -3,6 +3,7 @@ import { MAX_QUEUED_AGENT_TURNS } from "@/lib/agent/turn-queue";
 import type { AgentAssistantRunStatus } from "@/packages/contracts/agent";
 import type { AgentQueuedReference, AgentQueuedTurn } from "@/packages/contracts/agent-queue";
 import { AGENT_REASONING_EFFORTS, type AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
+import type { AgentParallelReviewOptions } from "@/packages/contracts/agent-parallel-review";
 import { normalizeCreativeProjectBrief, type CreativeProjectBrief } from "@/packages/contracts/creative";
 
 const localMedia = /^\/api\/storage\/(?:file|video)\?name=/;
@@ -26,6 +27,7 @@ const turnSchema = z.object({
   contextBlock: z.string(),
   model: z.string(),
   reasoningEffort: z.enum(AGENT_REASONING_EFFORTS).optional(),
+  parallelReview: z.boolean().optional(),
   imageModelId: z.string(),
   webMode: z.enum(["off", "auto", "always"]),
   autoApply: z.boolean(),
@@ -39,7 +41,7 @@ const turnSchema = z.object({
 }).refine((turn) => turn.references.length + turn.pastedReferences.length <= 16);
 
 type QueueReference = Pick<AgentQueuedReference, "id" | "kind" | "name" | "url" | "text" | "mimeType" | "nodeId">;
-export type CanvasQueuedTurn = Pick<AgentQueuedTurn, "id" | "content" | "createdAt"> & AgentReasoningOptions & {
+export type CanvasQueuedTurn = Pick<AgentQueuedTurn, "id" | "content" | "createdAt"> & AgentReasoningOptions & AgentParallelReviewOptions & {
   references: QueueReference[];
   pastedReferences: QueueReference[];
   canvasNodeIds: string[];

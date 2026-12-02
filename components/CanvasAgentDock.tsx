@@ -4,7 +4,8 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import type { ClipboardEvent as ReactClipboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import AgentApprovalCard, { type AgentApprovalOutcome } from "@/components/AgentApprovalCard";
 import AgentApprovalResult from "@/components/AgentApprovalResult";
-import AgentReasoningControl from "@/components/AgentReasoningControl";
+import AgentReasoningControl, { AgentParallelReviewControl } from "@/components/AgentReasoningControl";
+import AgentParallelReviewDetails from "@/components/AgentParallelReviewDetails";
 import ModelPicker from "@/components/ModelPicker";
 import { isCanvasAgentDockCompositionEvent, shouldSubmitCanvasAgentDockEnter } from "@/components/canvas/agent-dock-keyboard";
 import SkillManager from "@/components/SkillManager";
@@ -23,6 +24,7 @@ import type { AgentWebMode } from "@/lib/creation/settings";
 import type { AgentApproval, AgentApprovalCall, AgentFilesystemUndo, AgentGeneratedFile, AgentMcpToolUse, AgentResponse } from "@/lib/agent-client";
 import type { AgentAssistantRunAction, AgentAssistantRunStatus } from "@/packages/contracts/agent";
 import { isAgentReasoningEffort, type AgentReasoningEffort, type AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
+import { readAgentReviewReceipts, type AgentParallelReviewOptions, type AgentParallelReviewResult } from "@/packages/contracts/agent-parallel-review";
 import { assistantRunGuidance as getAssistantRunGuidance, canControlAssistantRun, controlAssistantRun, pollAgentProgress, sendAssistantRunGuidance, shouldAcceptAssistantRunStatus, waitForAssistantRun } from "@/lib/agent-client";
 import AgentRunPauseButton from "@/components/AgentRunPauseButton";
 import { classifyAgentDeliverable, resolveCreativeRoute } from "@/lib/agent-intent";
@@ -99,7 +101,7 @@ type AgentGeneratedImage = import("@/lib/agent-client").AgentGeneratedImage;
 export const CANVAS_AGENT_DOCK_OPEN_KEY = "sanmao.canvas.agentdock.open.v1";
 export { CANVAS_AGENT_DOCK_SESSION_KEY } from "@/lib/canvas/agent-dock-memory";
 
-export type CanvasAgentDockMessage = {
+export type CanvasAgentDockMessage = AgentParallelReviewResult & {
   id: string;
   role: "user" | "assistant";
   content: string;
@@ -157,7 +159,7 @@ export type CanvasAgentDockMessage = {
   queueReleased?: boolean;
 };
 
-type CanvasAgentDockSession = AgentReasoningOptions & {
+type CanvasAgentDockSession = AgentReasoningOptions & AgentParallelReviewOptions & {
   model: string;
   imageModelId?: string;
   webMode: AgentWebMode;
@@ -520,6 +522,7 @@ function readStoredMessageExtras(message: unknown): Partial<CanvasAgentDockMessa
   const source = (message && typeof message === "object" ? message : {}) as Record<string, unknown>;
   const approval = readStoredApproval(source.approval);
   const mcpTools = readStoredMcpTools(source.mcpTools);
+  const parallelReviews = readAgentReviewReceipts(source.parallelReviews);
   const files = readStoredFiles(source.files);
   const canvasPatch = readStoredCanvasPatch(source.canvasPatch);
   const filesystemUndos = (Array.isArray(source.filesystemUndos) ? source.filesystemUndos : [])
@@ -529,6 +532,7 @@ function readStoredMessageExtras(message: unknown): Partial<CanvasAgentDockMessa
     ...(approval ? { approval } : {}),
     ...(filesystemUndos.length ? { filesystemUndos } : {}),
     ...(mcpTools.length ? { mcpTools } : {}),
+    ...(parallelReviews.length ? { parallelReviews } : {}),
     ...(files.length ? { files } : {}),
     ...(canvasPatch ? { canvasPatch } : {}),
     ...(source.canvasPatchApplied === true ? { canvasPatchApplied: true } : {}),
@@ -635,6 +639,7 @@ function readSession(context: WorkspaceContext): CanvasAgentDockSession | null {
       imageModelId: typeof parsed.imageModelId === "string" && parsed.imageModelId ? parsed.imageModelId : "auto",
       webMode: parsed.webMode === "auto" || parsed.webMode === "always" ? parsed.webMode : "off",
       ...(isAgentReasoningEffort(parsed.reasoningEffort) ? { reasoningEffort: parsed.reasoningEffort } : {}),
+      ...(parsed.parallelReview === true ? { parallelReview: true } : {}),
       autoApply: parsed.autoApply !== false,
       messages,
       queuedTurns: readCanvasQueuedTurns(parsed.queuedTurns),
@@ -697,10 +702,12 @@ export default function CanvasAgentDock({
   const [imageModelId, setImageModelId] = useState("auto");
   const [webMode, setWebMode] = useState<AgentWebMode>("off");
   const [reasoningEffort, setReasoningEffort] = useState<AgentReasoningEffort>("auto");
+  const [parallelReview, setParallelReview] = useState(false);
   const reasoningAvailable = Boolean(runtime?.models.some((item) =>
     item.id === model && item.enabled && item.published && item.agentReasoningEffortSupported,
   ));
   const draftReasoningEffort = reasoningAvailable ? reasoningEffort : "auto";
+  const draftParallelReview = draftReasoningEffort === "max" && parallelReview;
   const [autoApply, setAutoApply] = useState(true);
   const [memory, setMemory] = useState<CanvasAgentDockMemory | undefined>();
   const sessionScopeKey = `${context.creativeProjectId || "default"}:${context.canvasId || "default"}`;
@@ -793,6 +800,7 @@ export default function CanvasAgentDock({
     setImageModelId(stored?.imageModelId || "auto");
     setWebMode(stored?.webMode || "off");
     setReasoningEffort(stored?.reasoningEffort || "auto");
+    setParallelReview(stored?.parallelReview === true);
     setAutoApply(stored?.autoApply !== false);
     setMemory(stored?.memory);
     setLoadedScopeKey(sessionScopeKey);
@@ -806,7 +814,7 @@ export default function CanvasAgentDock({
     try {
       const draftInput = normalizeCanvasAgentDockDraft(draft);
       window.localStorage.setItem(canvasAgentDockSessionKey(context), JSON.stringify({
-        model, imageModelId, webMode, reasoningEffort, autoApply,
+        model, imageModelId, webMode, reasoningEffort, parallelReview, autoApply,
         messages: transcript.slice(-MESSAGE_LIMIT),
         ...(queue.length ? { queuedTurns: queue } : {}),
         ...(draftInput ? { draftInput } : {}),
@@ -816,7 +824,7 @@ export default function CanvasAgentDock({
     } catch {
       return false;
     }
-  }, [autoApply, context, hydrated, imageModelId, loadedScopeKey, memory, model, reasoningEffort, sessionScopeKey, webMode]);
+  }, [autoApply, context, hydrated, imageModelId, loadedScopeKey, memory, model, parallelReview, reasoningEffort, sessionScopeKey, webMode]);
 
   useEffect(() => {
     persistSession(messages);
@@ -1289,6 +1297,7 @@ export default function CanvasAgentDock({
       ...(response.skills?.length ? { skills: response.skills.map((skill) => ({ id: String(skill.id || ""), name: String(skill.name || "") })) } : {}),
       ...(response.approval ? { approval: readStoredApproval(response.approval) || undefined } : {}),
       ...(response.mcpTools?.length ? { mcpTools: readStoredMcpTools(response.mcpTools) } : {}),
+      ...(response.parallelReviews?.length ? { parallelReviews: readAgentReviewReceipts(response.parallelReviews) } : {}),
       ...(response.files?.length ? { files: readStoredFiles(response.files) } : {}),
       ...(canvasPatch ? { canvasPatch, ...(canvasPatchApplied ? { canvasPatchApplied: true } : {}), ...(canvasPatchError ? { canvasPatchError } : {}) } : {}),
     };
@@ -1515,7 +1524,7 @@ export default function CanvasAgentDock({
         references: orderedReferences,
         pastedReferences: await uploadPastedReferences(draftImages),
         canvasNodeIds: orderedSelectedNodeIds,
-        contextBlock, model, imageModelId, webMode, reasoningEffort: draftReasoningEffort, autoApply, projectBrief: projectBrief ?? null,
+        contextBlock, model, imageModelId, webMode, reasoningEffort: draftReasoningEffort, parallelReview: draftParallelReview, autoApply, projectBrief: projectBrief ?? null,
       }, archiveCanvasImages);
       if (!mountedRef.current || sessionScopeKeyRef.current !== sessionScopeKey) return;
       const remainingDraft = inputRef.current === draftInput ? "" : inputRef.current;
@@ -1535,7 +1544,7 @@ export default function CanvasAgentDock({
       uploadingPastedImagesRef.current = false;
       setUploadingPastedImages(false);
     }
-  }, [autoApply, clearSubmittedDraft, closeSkillMenu, contextBlock, draftImages, draftInput, draftReasoningEffort, editingMessageId, hydrated, imageModelId, loadedScopeKey, model, notify, orderedReferences, orderedSelectedNodeIds, saveQueue, sessionScopeKey, uploadPastedReferences, webMode]);
+  }, [autoApply, clearSubmittedDraft, closeSkillMenu, contextBlock, draftImages, draftInput, draftParallelReview, draftReasoningEffort, editingMessageId, hydrated, imageModelId, loadedScopeKey, model, notify, orderedReferences, orderedSelectedNodeIds, saveQueue, sessionScopeKey, uploadPastedReferences, webMode]);
 
   const removeQueuedTurn = useCallback((id: string) => {
     const next = queueRef.current.filter((turn) => turn.id !== id);
@@ -1622,6 +1631,7 @@ export default function CanvasAgentDock({
       const turnNodeIds = canvasNodeIds;
       const turnModel = queued?.model ?? model;
       const turnReasoningEffort = queued ? queued.reasoningEffort ?? "auto" : draftReasoningEffort;
+      const turnParallelReview = queued ? queued.parallelReview === true : draftParallelReview;
       const turnWebMode = queued?.webMode ?? webMode;
       const turnAutoApply = queued?.autoApply ?? autoApply;
       const turnSelectedTotal = queued ? turnNodeIds.length : selectedTotal;
@@ -1867,6 +1877,7 @@ export default function CanvasAgentDock({
             memory: requestMemory?.summary,
             model: turnModel,
             reasoningEffort: turnReasoningEffort,
+            parallelReview: turnParallelReview,
             imageModelId: requestCreativeModel,
             executionMode: "agent-dock",
             webMode: turnWebMode,
@@ -1941,6 +1952,7 @@ export default function CanvasAgentDock({
         /* 需要确认的外部操作：确认卡挂在这条回答上；面板收起时说一声，别让这次确认悄悄过期。 */
         const approval = readStoredApproval(response.approval);
         const mcpTools = readStoredMcpTools(response.mcpTools);
+        const parallelReviews = readAgentReviewReceipts(response.parallelReviews);
         const files = readStoredFiles(response.files);
         const canvasPatch = readStoredCanvasPatch(response.canvasPatch);
         const needsInput = canvasAgentDockResponseNeedsInput(response);
@@ -1981,6 +1993,7 @@ export default function CanvasAgentDock({
             runContext,
             ...(approval ? { approval } : {}),
             ...(mcpTools.length ? { mcpTools } : {}),
+            ...(parallelReviews.length ? { parallelReviews } : {}),
             ...(files.length ? { files } : {}),
             ...(canvasPatch ? { canvasPatch } : {}),
           } : message));
@@ -2067,7 +2080,7 @@ export default function CanvasAgentDock({
         }
       }
     },
-    [autoApply, busy, canvasDocument, clearSubmittedDraft, closeSkillMenu, context, contextBlock, draftImages, draftInput, draftReasoningEffort, editingMessageId, imageModelId, loadedScopeKey, memory, messages, model, notify, onApplyCanvasPatch, onApplyImages, onApplyPlan, onApplyText, onFocusNodes, orderedReferences, orderedSelectedNodeIds, projectBrief, queueBarrier, saveQueue, selectedTotal, sessionScopeKey, updateManagedRunStatus, uploadPastedReferences, webMode],
+    [autoApply, busy, canvasDocument, clearSubmittedDraft, closeSkillMenu, context, contextBlock, draftImages, draftInput, draftParallelReview, draftReasoningEffort, editingMessageId, imageModelId, loadedScopeKey, memory, messages, model, notify, onApplyCanvasPatch, onApplyImages, onApplyPlan, onApplyText, onFocusNodes, orderedReferences, orderedSelectedNodeIds, projectBrief, queueBarrier, saveQueue, selectedTotal, sessionScopeKey, updateManagedRunStatus, uploadPastedReferences, webMode],
   );
 
   const submitComposer = useCallback(() => {
@@ -2716,6 +2729,7 @@ export default function CanvasAgentDock({
                 {message.needsInput ? <small className="canvas-agent-dock-needs-input">等待补充信息</small> : null}
               </div>
             ) : null}
+            {message.parallelReviews?.length ? <AgentParallelReviewDetails receipts={message.parallelReviews} /> : null}
             {message.mcpTools?.length ? (
               <div className="canvas-agent-dock-mcp">
                 {message.mcpTools.map((tool, index) => (
@@ -3346,6 +3360,7 @@ export default function CanvasAgentDock({
           </div>
           <div className="canvas-agent-dock-composer-actions" role="group" aria-label="推理强度、结果处理与发送">
             <AgentReasoningControl value={reasoningEffort} available={reasoningAvailable} onChange={setReasoningEffort} />
+            <AgentParallelReviewControl visible={reasoningAvailable && reasoningEffort === "max"} enabled={parallelReview} onChange={setParallelReview} />
             <label className="canvas-agent-dock-auto" title="开启后，图片和不含删除的 Patch 会自动写入；删除操作与复杂画布计划始终需要确认。明确要求保存时，文字回复也会创建节点。">
               <input
                 type="checkbox"

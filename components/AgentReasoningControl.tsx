@@ -31,3 +31,20 @@ export default function AgentReasoningControl({ value, available, onChange }: Pr
     </span>
   );
 }
+
+export function AgentParallelReviewControl({ visible, enabled, onChange }: {
+  visible: boolean;
+  enabled: boolean;
+  onChange: (enabled: boolean) => void;
+}) {
+  if (!visible) return null;
+  return (
+    <button
+      type="button"
+      className="canvas-agent-dock-parallel-review"
+      aria-pressed={enabled}
+      title="复杂文字创作可启动两位只读复核员，只发送本轮原话，可能增加 token 用量和耗时。"
+      onClick={() => onChange(!enabled)}
+    >并行复核</button>
+  );
+}
