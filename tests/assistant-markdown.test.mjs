@@ -62,5 +62,6 @@ test("a long reply offers an independent full-text button without copying a part
   const markup = renderToStaticMarkup(createElement(AssistantMarkdown, { content, Icon, onNotify() {} }));
   assert.match(markup, /<h2>附录说明<\/h2>/);
   assert.match(markup, /<button[^>]*aria-expanded="false"[^>]*>查看全文/);
+  assert.doesNotMatch(markup, /aria-haspopup|<dialog|role="dialog"/);
   assert.doesNotMatch(markup, /const value|全文末尾|assistant-code-block/);
 });

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { buildMcpExecutorModule } from './tools-build.mjs';
 import { createTsRequire } from './ts-require.mjs';
 
@@ -13,17 +15,32 @@ const [page, history, nativeSearch, webSearch, styles] = await Promise.all([
   read('lib/web-search.ts'),
   read('app/globals.css'),
 ]);
-const sendButton = await read('components/AgentSendButton.tsx');
 const { executeMcpTool } = await buildMcpExecutorModule();
 const { readAgentHttpInput } = createTsRequire(process.cwd())('./apps/api/agent-http-contract');
 const { normalizeChatSession } = createTsRequire(process.cwd())('./lib/conversation/session-normalization');
+const AgentSendButton = createTsRequire(process.cwd())('./components/AgentSendButton').default;
+const Icon = ({ name, size }) => createElement('i', { 'data-icon': name, 'data-size': size });
+const renderSendButton = (busy, disabled = false) => renderToStaticMarkup(createElement(AgentSendButton, {
+  busy,
+  disabled,
+  title: '发送',
+  Icon,
+  onSend() {},
+  onStop() {},
+}));
 
 test('Agent composer switches between send and an accessible stop action', () => {
   assert.ok(page.includes("import AgentSendButton from '@/components/AgentSendButton'"));
-  assert.ok(sendButton.includes("className={`send-button ${busy ? 'stop-button' : ''}`}"));
-  assert.ok(sendButton.includes('onClick={busy ? onStop : onSend}'));
-  assert.ok(sendButton.includes("aria-label={busy ? '停止当前回答' : '发送'}"));
-  assert.ok(sendButton.includes("<Icon name={busy ? 'stop' : 'send'} size={18} />"));
+  const busyMarkup = renderSendButton(true, true);
+  const idleMarkup = renderSendButton(false, true);
+  assert.match(busyMarkup, /role="group" aria-label="停止当前回答"/);
+  assert.match(busyMarkup, /aria-label="排队发送"/);
+  assert.match(busyMarkup, /aria-label="停止当前回答"/);
+  assert.match(busyMarkup, /data-icon="send"/);
+  assert.match(busyMarkup, /data-icon="stop"/);
+  assert.match(busyMarkup, /disabled=""/);
+  assert.match(idleMarkup, /aria-label="发送"/);
+  assert.doesNotMatch(idleMarkup, /排队发送|停止当前回答|data-icon="stop"/);
   assert.ok(styles.includes('.send-button.stop-button{'));
 });
 
@@ -41,7 +58,7 @@ test('stopping preserves partial text, marks the assistant message, and clears b
 });
 
 test('a stopped reply remains part of the next turn and old requests cannot commit', () => {
-  assert.ok(page.includes('const currentSessionMessages = pendingChatMessagesRef.current.get(sessionId) || messages'));
+  assert.ok(page.includes('const currentSessionMessages = pendingChatMessagesRef.current.get(sessionId) || (activeChatIdRef.current === sessionId ? messages : [])'));
   assert.ok(page.includes('...currentSessionMessages.filter((message)=>!message.pending)'));
   assert.ok(page.includes('function isCurrentAgentRequest(sessionId, requestId)'));
   assert.ok(page.includes('if (!isCurrentRequest()) return;'));
@@ -51,7 +68,7 @@ test('a stopped reply remains part of the next turn and old requests cannot comm
 
 test('each conversation owns an independent request and only the active one is stoppable', () => {
   assert.ok(page.includes('const activeAgentBusy = activeChatId ? busyChatIds.includes(activeChatId) : false'));
-  assert.ok(page.includes("const sessionId = activeChatId || uid('chat')"));
+  assert.ok(page.includes("const sessionId = sessionIdOverride || activeChatId || uid('chat')"));
   assert.ok(page.includes('agentRequestsRef.current.set(sessionId, agentRequest)'));
   assert.ok(page.includes('const sessionId = activeChatIdRef.current;'));
   assert.ok(page.includes('agentRequestsRef.current.get(sessionId)'));

@@ -47,7 +47,7 @@ test("card preview compacts whitespace without changing the staged source", () =
   assert.equal("x".repeat(80).length, 80);
 });
 
-test("a sent long message has an inline expand trigger with no full text mounted", () => {
+test("a sent long message stays compact with an inline full-text trigger", () => {
   const Message = loadTs("./components/AgentLongTextMessage").default;
   const content = "场景开头\n" + "很长的脚本台词。\n".repeat(200) + "原文结尾只在全文里";
   assert.equal(longPaste.isLongAgentMessage(content), true);
@@ -55,6 +55,7 @@ test("a sent long message has an inline expand trigger with no full text mounted
   assert.equal(longPaste.isLongAgentMessage(Array(19).fill("行").join("\r\n")), true);
   const html = renderToStaticMarkup(React.createElement(Message, { text: content }));
   assert.match(html, /<button[^>]*aria-expanded="false"[^>]*>/);
+  assert.doesNotMatch(html, /aria-haspopup|role="dialog"/);
   assert.match(html, /场景开头/);
   assert.doesNotMatch(html, /<dialog|agent-long-text-dialog|原文结尾只在全文里|待发送长文本/);
   assert.ok(html.length < 600);

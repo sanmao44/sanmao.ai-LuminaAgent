@@ -7,7 +7,9 @@ import { createTsRequire } from './ts-require.mjs';
 
 const page = await readFile(new URL('../app/page.tsx', import.meta.url), 'utf8');
 const clarify = await readFile(new URL('../components/AgentIntentClarifyCard.tsx', import.meta.url), 'utf8');
-const AssistantMarkdown = createTsRequire(new URL('..', import.meta.url).pathname)('./components/AssistantMarkdown').default;
+const load = createTsRequire(process.cwd());
+const AssistantMarkdown = load('./components/AssistantMarkdown').default;
+const { classifyAgentDeliverable, resolveCreativeRoute } = load('./lib/agent-intent');
 const Icon = ({ name }) => createElement('i', { 'data-icon': name });
 
 test('hides ordinary Agent deliverable notices from the composer', () => {
@@ -22,9 +24,16 @@ test('keeps the compact clarification choices available', () => {
   assert.ok(clarify.includes('请确认交付形式'));
 });
 
-test('uses the shared deliverable as the only main Agent image-loading route', () => {
-  assert.ok(page.includes("const likelyImageRequest = !task && (selectedDeliverable === 'IMAGE' || selectedDeliverable === 'BOTH');"));
-  assert.equal(page.includes('likelyImageGenerationRequest(requestContent)'), false);
+test('the shared intent keeps the pasted storyboard on the text lane and honors an outer image request', () => {
+  const script = '# 分镜剧本\n' + '【镜头】红土、乌云与远雷。\n'.repeat(100) + '\n如果你需要，我可以生成一张封面。';
+  const plain = classifyAgentDeliverable(script);
+  assert.equal(plain.deliverable, 'TEXT');
+  assert.equal(resolveCreativeRoute(script, {}, plain).lane, 'chat');
+
+  const explicit = '请根据下面的剧本生成一张电影海报。\n\n' + script;
+  const image = classifyAgentDeliverable(explicit);
+  assert.equal(image.deliverable, 'IMAGE');
+  assert.equal(resolveCreativeRoute(explicit, {}, image).lane, 'image');
 });
 
 test('automatically persists a Qianfan key after a successful connection test', () => {
