@@ -2,7 +2,10 @@ import type { ChatMessage } from '../contracts/chat';
 import type { ToolCall, RuntimeImage, ToolRuntimeState } from './capability-state';
 import type { RuntimeObserver } from '../contracts/observability';
 import type { CreativeReviewEvidence, CreativeReviewReport } from '../contracts/creative-review';
+import type { CreativeImageReviewer } from '../contracts/creative-review-image';
 import { invokeMediaModelCandidates } from '../model-runtime/media';
+import type { AgentSavedImageDelivery } from '../contracts/agent-image-delivery';
+import { captureAgentImageDelivery } from './image-delivery-capability';
 
 export type ImageCapabilityPorts = {
   observer?: RuntimeObserver;
@@ -30,7 +33,9 @@ export type ImageCapabilityPorts = {
   generateImage: (provider: unknown, model: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<RuntimeImage[]>;
   generateImageWithReferences: (provider: unknown, model: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<RuntimeImage[]>;
   persistGenerationResult: (options: Record<string, unknown>) => Promise<{ images: RuntimeImage[] }>;
-  reviewImageArtifact?: (input: { artifactRef: string; expectedAspectRatio?: string; storagePath?: string; brief?: string; generationPrompt?: string; autoCorrectAspectRatio?: boolean; signal?: AbortSignal }) => Promise<CreativeReviewReport>;
+  reviewImageArtifact?: CreativeImageReviewer;
+  localReviewEnabled?: boolean;
+  onSavedImageDelivery?: (callId: string, receipt: AgentSavedImageDelivery) => void;
   imageDownloadAuth: (provider: unknown) => unknown;
   finishGenerationLog: (id: string, patch: Record<string, unknown>) => Promise<void>;
   latestInstruction?: string;
@@ -101,7 +106,7 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
     trackedChatCompletion, agentRuntime, requestedAgentImageModelId, getRuntimeImageGenerationModel,
     getRuntimeImageModelForCapability, appendGenerationLog, sourceForLog, taskContext, startGenerationLog,
     referenceRecords, getRuntimeImageModelCandidates, editImage, generateImage, generateImageWithReferences,
-    persistGenerationResult, imageDownloadAuth, finishGenerationLog, reviewImageArtifact, latestInstruction, agentRunId, skipCaption, includeGenerationPrompt, executionPublicState,
+    persistGenerationResult, imageDownloadAuth, finishGenerationLog, reviewImageArtifact, localReviewEnabled, onSavedImageDelivery, latestInstruction, agentRunId, skipCaption, includeGenerationPrompt, executionPublicState,
   } = input.ports;
   let { generated, preparedCaption, batchItems, generations } = state;
       const startedAt = Date.now();
@@ -360,6 +365,7 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
         generated.push(...generatedImageOutputs);
         generations.push({ prompt, aspectRatio, modelId: selectedImageRuntime.model.id, modelName: selectedImageRuntime.model.displayName, providerName: String((selectedImageRuntime.provider as { name?: unknown }).name || ''), mode });
         // The original saved image remains untouched; an accepted local ratio correction is a separate derived artifact.
+        const reviewSingleImageLocally = localReviewEnabled === true && stored.images.length === 1 && prompts.length === 1 && count === 1;
         const creativeReviews = reviewImageArtifact
           ? await Promise.all(stored.images.map((image, index) => reviewImageArtifact({
             artifactRef: String(image?.url || ''),
@@ -369,22 +375,38 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
             generationPrompt: String(images[index]?.batchPrompt || prompt).slice(0, 4000),
             autoCorrectAspectRatio: true,
             signal: requestController.signal,
+            ...(reviewSingleImageLocally ? { localReview: {
+              edit: requestedCapability === 'edit',
+              ...(operation === 'edit' && imageReferences.length === 1 ? { editReference: imageReferences[0] } : {}),
+            } } : {}),
           })))
           : [];
         creativeReviews.forEach((report, index) => {
           if (!generatedImageOutputs[index]) return;
           const hasCorrection = report.capability.evidence.some((item) => item.dimension === 'aspect_ratio_correction' && item.status === 'pass');
-          if (hasCreativeReviewFailure(report) || hasCorrection) generatedImageOutputs[index].creativeReview = report;
+          if (reviewSingleImageLocally || hasCreativeReviewFailure(report) || hasCorrection) generatedImageOutputs[index].creativeReview = report;
           const correction = report.capability.evidence.find((item) => item.dimension === 'aspect_ratio_correction' && item.status === 'pass');
           if (correction && report.artifactRef !== String(stored.images[index]?.url || '')) {
             generatedImageOutputs[index].url = report.artifactRef;
           }
         });
+        if (reviewSingleImageLocally && preparedCaption && creativeReviews.some(hasCreativeReviewFailure)) {
+          const captionPromise = preparedCaption as Promise<string>;
+          preparedCaption = captionPromise.then((caption: string) => `${caption}\n\n已保存图片，但自检发现问题，不能标为验收通过；请查看实测证据。本轮未重新生成。`);
+        }
         if (mediaLogId && creativeReviews.length) {
-          await finishGenerationLog(mediaLogId, {
+          const logged = await finishGenerationLog(mediaLogId, {
             creativeReview: creativeReviews,
             imageUrls: generatedImageOutputs.map((image) => String(image.url || '')).filter(Boolean),
-          }).catch(() => undefined);
+          }).then(() => true, () => false);
+          if (logged && onSavedImageDelivery && call.id && prompts.length === 1 && count === 1 && creativeReviews.length === 1 && generatedImageOutputs.length === 1) {
+            const output = generatedImageOutputs[0];
+            const receipt = captureAgentImageDelivery({
+              report: creativeReviews[0], artifactRef: String(output.url || ''), generationTaskId: mediaLogId,
+              modelId: String(output.modelId || ''), modelName: String(output.modelName || ''), providerName: String(output.providerName || ''),
+            });
+            if (receipt) onSavedImageDelivery(call.id, receipt);
+          }
         }
         // Return the verified corrected ref only when the adapter recorded its explicit correction evidence.
         const storedRefs = generatedImageOutputs.map((image) => String(image.url || '')).filter(Boolean);

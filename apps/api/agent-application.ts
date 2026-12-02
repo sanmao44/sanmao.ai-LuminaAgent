@@ -29,6 +29,8 @@ import type { AgentStructuredDecision } from '@/packages/contracts/agent-decisio
 import { isAgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
 import type { VideoDownloadBrowserSession } from '@/packages/contracts/video-download';
 import type { CreativeReviewReport } from '@/packages/contracts/creative-review';
+import type { AgentSavedImageDelivery } from '@/packages/contracts/agent-image-delivery';
+import type { AgentManagedExecutionControl } from '@/apps/api/agent-assistant-runs';
 import { AGENT_INLINE_TEXT_MAX_CHARS, AgentContextBudgetExceededError, boundAgentChatPayload, boundAgentContext, boundToolResult } from '@/lib/agent/context-budget';
 import { createBrowserMetricsCollector } from '@/lib/agent/browser-metrics';
 import { browserMutationObservationGap, browserToolName, isBrowserMutationTool } from '@/lib/agent/browser-freshness';
@@ -70,7 +72,7 @@ import { planAgentRequest } from '@/packages/agent-core/request-planning';
 import { isExecutableImageIntent, isImageDeliverable, resolveImageTurnIntent } from '@/packages/tool-runtime/image-turn-policy';
 import { mcpFollowupIncompleteMessage, mcpFollowupPartialMessage, mcpFollowupStopMessage, mcpFollowupSummaryPrompt, runCapabilityFollowups, runMcpCapabilityFollowup } from '@/apps/api/agent-execution';
 import type { AgentHttpInput } from '@/apps/api/agent-http-contract';
-import { applicationJson as createApplicationJson, type AgentAssistantCheckpointInput, type AgentAssistantExecutionControl } from '@/apps/api/agent-application-contract';
+import { applicationJson as createApplicationJson, type AgentAssistantCheckpointInput } from '@/apps/api/agent-application-contract';
 import { formatAgentCapabilitySnapshot } from '@/packages/agent-core/capability-snapshot';
 import type { YtDlpDownloadRequest } from '@/lib/yt-dlp-adapter';
 import { is65535ClaudeModelProvider } from '@/lib/providers';
@@ -522,7 +524,7 @@ async function transcribeAudioAttachment(
 /** MCP 管理动作在界面徽标上的中文名。 */
 const MCP_MANAGE_LABELS: Record<string, string> = { list: '列出服务', probe: '连接自检', add: '添加服务', update: '修改配置', remove: '删除服务', install_from_repo: '安装 GitHub MCP', runtime_status: '查看本地运行时', runtime_start: '启动本地运行时', runtime_stop: '关闭本地运行时' };
 
-export type AgentApplicationInput = AgentHttpInput & { execution?: AgentAssistantExecutionControl };
+export type AgentApplicationInput = AgentHttpInput & { execution?: AgentManagedExecutionControl };
 
 export async function runAgentApplication(input: AgentApplicationInput, infrastructure: AgentApplicationInfrastructure): Promise<AgentApplicationOutput> {
   let buildIntentPreview: (() => AgentIntentPreview) | null = null;
@@ -597,8 +599,9 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
   let structuredDecision: AgentStructuredDecision | undefined;
   let parallelReviews: AgentReviewReceipt[] = [];
   const reviewResult = (): AgentParallelReviewResult => parallelReviews.length ? { parallelReviews } : {};
-  const checkpoint = (completedToolCall = false, metadata?: AgentAssistantCheckpointInput) => execution?.checkpoint({
+  const checkpoint = (completedToolCall = false, metadata?: AgentAssistantCheckpointInput, savedImageDelivery?: AgentSavedImageDelivery) => execution?.checkpoint({
     completedToolCall,
+    ...(savedImageDelivery ? { savedImageDelivery } : {}),
     ...(metadata ? { checkpoint: metadata } : {}),
     ...(agentExecutionContext ? { executionContext: agentExecutionContext } : {}),
     beforePause: () => releaseRuntimeRequest(),
@@ -3346,6 +3349,11 @@ const auditMcpCall = (
      * 返回值里的 results 是这条调用要写回历史的 tool 消息（正常一条；停滞时连带上后面没执行的那些）。
      * deferred 表示「这一步要用户点允许」：调用方负责把剩下的调用收成确认卡片。
      */
+    // Only a standalone image delivery can finish with no further model/tool calls.
+    const saveImageDeliveryCheckpoint = Boolean(execution && canvasImageDeliveryRequest && requestedDeliverable === 'IMAGE'
+      && creativeToolIsolation && !artifactGenerationRequest && !fileGenerationRequest && !videoDownloadRequest && !commandExecutionRequest
+      && executionCalls.length === 1 && isImageToolCall(executionCalls[0]));
+    let savedImageDelivery: { callId: string; receipt: AgentSavedImageDelivery } | undefined;
     const toolExecutionState = { webSearchData, webSearchError, generatedFiles, canvasPatch, mcpToolCallCount, mcpTurnBudget, usedMcpTools, browserUses, browserRecoveryNeeded, generated, browserDownloadCount, stalledMcpReason, preparedCaption, batchItems, generations, recentPageText, generatedArtifactCount, skillToolCalls, skillInstalls, usedSkills };
     const executeToolCallAdapter = createToolExecutionAdapter(({
       state: toolExecutionState,
@@ -3378,6 +3386,10 @@ const auditMcpCall = (
         generateImageWithReferences,
         persistGenerationResult,
         reviewImageArtifact: creativeReview?.reviewImageArtifact,
+        localReviewEnabled: canvasImageDeliveryRequest,
+        onSavedImageDelivery: saveImageDeliveryCheckpoint
+          ? (callId: string, receipt: AgentSavedImageDelivery) => { savedImageDelivery = { callId, receipt }; }
+          : undefined,
         imageDownloadAuth,
         finishGenerationLog,
         latestInstruction,
@@ -3643,18 +3655,22 @@ const auditMcpCall = (
             agentPlan = applyAgentPlanToolEvent(agentPlan, planEvent);
             agentExecutionContext = buildAgentExecutionContext();
             refreshExecutionPlanMessage();
-            // Billable native reviews are never replay-safe, even though they cannot edit user data.
-            const replay = completed && policy.tool?.risk === 'read' ? 'safe' : 'manual';
+            // A saved image checkpoint only reads and hands back the existing
+            // artifact; the billable tool is never replayed.
+            const receipt = completed && savedImageDelivery && savedImageDelivery.callId === call.id
+              ? savedImageDelivery.receipt : undefined;
+            savedImageDelivery = undefined;
+            const replay = completed && (receipt || policy.tool?.risk === 'read') ? 'safe' : 'manual';
             await checkpoint(completed, {
              phase: 'after_tool',
              toolCallId: call.id,
              toolName: String(call.function.name),
              idempotencyKey: toolIdempotencyKey(call, (executionContext as { callIndex?: number } | undefined)?.callIndex || 0),
              inputDigest: digestCheckpointValue(call.function.arguments || '{}'),
-             outputDigest: digestCheckpointValue(result.results.map((message) => message.content).join('\n')),
+             outputDigest: receipt?.sha256 || digestCheckpointValue(result.results.map((message) => message.content).join('\n')),
              outcome,
               replay,
-           });
+           }, receipt);
         }
       },
     });

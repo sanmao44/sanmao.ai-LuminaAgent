@@ -1,14 +1,25 @@
 import sharp from 'sharp';
+import { createHash } from 'node:crypto';
+import type { VerifySavedAgentImage } from '@/packages/contracts/agent-image-delivery';
 import { constants } from 'node:fs';
 import { lstat, open, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { CreativeReviewEvidence, CreativeReviewReport, CreativeReviewSection, CreativeReviewStatus } from '@/packages/contracts/creative-review';
+import type { CreativeImageConsistencyReviewer, CreativeImageReviewer, CreativeImageReviewRequest } from '@/packages/contracts/creative-review-image';
 import type { CreativeVisualReviewer } from '@/packages/contracts/creative-review-visual';
 import { persistImageBuffer, resolveImageStoragePath } from '../image-storage';
 import { reviewCreativeBrief } from './visual-evidence';
 
 const MAX_REVIEW_BYTES = 100 * 1024 * 1024;
+const MAX_REFERENCE_BYTES = 8 * 1024 * 1024;
 const ASPECT_TOLERANCE = 0.02;
+function unknownConsistencyEvidence(reason: string): CreativeReviewEvidence[] {
+  return [
+    { dimension: 'reference_subject_similarity', source: 'embedding', status: 'unknown', criterion: '整图余弦相似度参考线，非验收阈值', expected: 0.8, observed: '未测得', reason },
+    { dimension: 'reference_layout_similarity', source: 'embedding', status: 'unknown', criterion: '同位置图块平均余弦相似度参考线，非验收阈值', expected: 0.8, observed: '未测得', reason },
+    { dimension: 'reference_face_consistency', source: 'embedding', status: 'unknown', criterion: '需要已标定的人脸区域检测和参考脸向量阈值', observed: '未进行人脸比对', expected: '独立的人脸向量与标定阈值', reason: '整图向量不能证明人脸保持一致，也不用于识别人物身份。' },
+  ];
+}
 const STORED_IMAGE_REF = /^\/api\/storage\/file\?name=([0-9A-Za-z._-]+\.(?:png|jpe?g|webp|gif|bmp|svg))$/i;
 
 function section(evidence: CreativeReviewEvidence[]): CreativeReviewSection {
@@ -51,20 +62,11 @@ function makeUnavailableReport(ref: string, reason: string, capabilityStatus: Cr
 }
 
 /** Inspect only a locally persisted image returned by the trusted image-storage adapter. */
-type ImageReviewInput = {
-  artifactRef: string;
-  expectedAspectRatio?: string;
-  storagePath?: string;
-  brief?: string;
-  generationPrompt?: string;
-  visualReviewer?: CreativeVisualReviewer;
-  autoCorrectAspectRatio?: boolean;
-  signal?: AbortSignal;
-};
+type ImageReviewInput = CreativeImageReviewRequest & { visualReviewer?: CreativeVisualReviewer };
 
 type StoredImageRead = Buffer | CreativeReviewReport;
 
-async function readStoredImageBytes(ref: string, storagePath?: string): Promise<StoredImageRead> {
+async function readStoredImageBytes(ref: string, storagePath?: string, limit = MAX_REVIEW_BYTES): Promise<StoredImageRead> {
   if (!STORED_IMAGE_REF.test(ref)) {
     return makeUnavailableReport(ref, '评审拒绝非本地或格式不受支持的图片引用；不会请求外部 URL 或读取任意路径。', 'fail');
   }
@@ -92,8 +94,8 @@ async function readStoredImageBytes(ref: string, storagePath?: string): Promise<
     if (!before.ino || !resolvedInfo.ino || before.dev !== resolvedInfo.dev || before.ino !== resolvedInfo.ino) {
       return makeUnavailableReport(ref, '打开期间图片路径发生变化或文件身份无法验证；评审已拒绝读取。', 'fail');
     }
-    if (before.size > MAX_REVIEW_BYTES) {
-      return makeUnavailableReport(ref, `图片大小 ${before.size} 字节，超过 ${MAX_REVIEW_BYTES} 字节检查上限。`);
+    if (before.size > limit) {
+      return makeUnavailableReport(ref, `图片大小 ${before.size} 字节，超过 ${limit} 字节检查上限。`);
     }
     bytes = Buffer.alloc(before.size);
     const { bytesRead } = await fileHandle.read(bytes, 0, before.size, 0);
@@ -110,6 +112,18 @@ async function readStoredImageBytes(ref: string, storagePath?: string): Promise<
   }
   if (!bytes) return makeUnavailableReport(ref, '本地图片当前不可读取，无法完成文件检查。');
   return bytes;
+}
+
+function imageDigest(bytes: Buffer) {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+/** Compare a previously reviewed file against the current, authorized image library. */
+export async function verifySavedAgentImage(input: Parameters<VerifySavedAgentImage>[0] & { storagePath?: string }) {
+  input.signal.throwIfAborted();
+  const bytes = await readStoredImageBytes(input.artifactRef, input.storagePath);
+  input.signal.throwIfAborted();
+  return Buffer.isBuffer(bytes) && imageDigest(bytes) === input.sha256;
 }
 
 async function reviewImageArtifactUncaught(input: ImageReviewInput): Promise<CreativeReviewReport> {
@@ -155,22 +169,7 @@ async function reviewImageBuffer(ref: string, bytes: Buffer, input: ImageReviewI
   const displayHeight = swapsDisplayDimensions ? width : height;
   const actualRatio = displayWidth > 0 && displayHeight > 0 ? displayWidth / displayHeight : 0;
   const ratio = expectedRatio(input.expectedAspectRatio);
-  const briefEvidence = await reviewCreativeBrief({
-    mediaKind: 'image',
-    dimension: 'brief_visual_compliance',
-    brief: input.brief,
-    generationPrompt: input.generationPrompt,
-    visualReviewer: input.visualReviewer,
-    signal: input.signal,
-    loadFrames: async () => {
-      const frame = await sharp(bytes!, { limitInputPixels: 100_000_000, failOn: 'warning' })
-        .rotate()
-        .resize({ width: 512, height: 512, fit: 'inside', withoutEnlargement: true })
-        .jpeg({ quality: 70, mozjpeg: true })
-        .toBuffer();
-      return [{ dataUrl: 'data:image/jpeg;base64,' + frame.toString('base64'), location: '整张图片' }];
-    },
-  });
+  const briefEvidence = await reviewImageBrief(bytes, input);
 
   const capabilityEvidence: CreativeReviewEvidence[] = [
     {
@@ -198,6 +197,10 @@ async function reviewImageBuffer(ref: string, bytes: Buffer, input: ImageReviewI
       observed: actualRatio ? `${displayWidth}:${displayHeight} (${actualRatio.toFixed(4)}:1)${swapsDisplayDimensions ? `；已应用 EXIF 方向 ${metadata.orientation}` : ''}` : '不可测量',
       reason: '本轮没有可解析的明确目标比例；不擅自推断商品图构图要求。', source: 'rule',
     },
+    {
+      dimension: 'artifact_sha256', status: 'pass', criterion: '对本次实际检查的文件字节记录 SHA-256，用于日后核对同一版本',
+      observed: imageDigest(bytes), reason: '这是文件指纹；不代表视觉质量或内容安全通过。', source: 'rule',
+    },
     briefEvidence,
     {
       dimension: 'visual_quality', status: 'unknown', criterion: '清晰度、主体完整性与视觉质量',
@@ -213,6 +216,22 @@ async function reviewImageBuffer(ref: string, bytes: Buffer, input: ImageReviewI
       reason: '本地文件和比例检查不分析画面语义；当前不能确认图片安全。', source: 'vision',
     }]),
   };
+}
+
+function reviewImageBrief(bytes: Buffer, input: ImageReviewInput, reference?: Buffer) {
+  const toFrame = async (image: Buffer, location: string) => {
+    const frame = await sharp(image, { limitInputPixels: 100_000_000, failOn: 'warning' })
+      .rotate().resize({ width: 512, height: 512, fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 70, mozjpeg: true }).toBuffer();
+    return { dataUrl: 'data:image/jpeg;base64,' + frame.toString('base64'), location };
+  };
+  return reviewCreativeBrief({
+    mediaKind: 'image', dimension: 'brief_visual_compliance', brief: input.brief,
+    generationPrompt: input.generationPrompt, visualReviewer: input.visualReviewer, signal: input.signal,
+    loadFrames: () => Promise.all(reference
+      ? [toFrame(bytes, '第 1 帧：待验收产物'), toFrame(reference, '第 2 帧：原始编辑底图，仅用于对比')]
+      : [toFrame(bytes, '整张图片')]),
+  });
 }
 
 async function correctImageAspectRatio(input: ImageReviewInput, report: CreativeReviewReport): Promise<CreativeReviewReport | null> {
@@ -286,4 +305,59 @@ export async function reviewImageArtifact(input: ImageReviewInput): Promise<Crea
   } catch {
     return makeUnavailableReport(String(input.artifactRef || '').trim(), '评审器未能完成本地检查；产物仍然保留，但本次结论为 unknown。');
   }
+}
+
+async function readEditReference(ref: string | undefined, storagePath?: string): Promise<Buffer | undefined> {
+  if (!ref || ref.length > Math.ceil(MAX_REFERENCE_BYTES / 3) * 4 + 40) return;
+  const inline = /^data:image\/(?:png|jpe?g|webp);base64,([A-Za-z0-9+/]+={0,2})$/u.exec(ref)?.[1];
+  const bytes = inline ? Buffer.from(inline, 'base64')
+    : STORED_IMAGE_REF.test(ref) && /\.(?:png|jpe?g|webp)$/iu.test(ref) ? await readStoredImageBytes(ref, storagePath, MAX_REFERENCE_BYTES)
+    : undefined;
+  if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > MAX_REFERENCE_BYTES) return;
+  try {
+    const format = await sharp(bytes, { limitInputPixels: 24_000_000, failOn: 'warning' }).metadata();
+    if (!['png', 'jpeg', 'webp'].includes(format.format ?? '') || (format.pages ?? 1) !== 1) return;
+  } catch { return; }
+  return bytes;
+}
+
+/** Apply semantic checks to the exact stored bytes selected by the technical review, never the preview or provider URL. */
+export function createAgentImageReviewer(ports: {
+  visualReviewer: CreativeVisualReviewer;
+  consistencyReviewer: CreativeImageConsistencyReviewer;
+}): CreativeImageReviewer {
+  return async (input) => {
+    const report = await reviewImageArtifact(input);
+    if (!input.localReview || input.signal?.aborted || report.capability.status === 'fail') return report;
+    const digest = report.capability.evidence.find((item) => item.dimension === 'artifact_sha256')?.observed;
+    if (typeof digest !== 'string') return report;
+    const bytes = await readStoredImageBytes(report.artifactRef, input.storagePath);
+    if (!Buffer.isBuffer(bytes) || imageDigest(bytes) !== digest) {
+      const evidence: CreativeReviewEvidence = {
+        dimension: 'review_snapshot_integrity', source: 'rule', status: 'fail',
+        criterion: '语义评审必须使用与规则评审 SHA-256 相同的文件字节',
+        expected: digest, observed: Buffer.isBuffer(bytes) ? imageDigest(bytes) : '不可读',
+        reason: '图片在两层评审之间发生变化或不可读；未继续复核，也未改写图片。',
+      };
+      return { ...report, capability: section([...report.capability.evidence, evidence]) };
+    }
+    const { edit, editReference } = input.localReview;
+    const reference = edit ? await readEditReference(editReference, input.storagePath) : undefined;
+    const noReference = '没有可读取的唯一编辑底图；不读取外部 URL 或任意文件，不使用单图推断修改前后的差异。';
+    const consistencyWork = reference
+      ? ports.consistencyReviewer({ reference, artifact: bytes, signal: input.signal }).catch(() => unknownConsistencyEvidence('本地向量评审未完成。'))
+      : Promise.resolve(edit ? unknownConsistencyEvidence(noReference) : []);
+    const visualWork = edit && !reference ? Promise.resolve<CreativeReviewEvidence>({
+      dimension: 'brief_visual_compliance', source: 'vision', status: 'unknown',
+      criterion: '编辑任务需同时比较交付图与实际编辑底图', observed: '未测得', expected: '可访问的唯一底图', reason: noReference,
+    }) : reviewImageBrief(bytes, { ...input, visualReviewer: ports.visualReviewer }, reference);
+    const [visual, consistency] = await Promise.all([visualWork, consistencyWork]);
+    const referenceEvidence: CreativeReviewEvidence[] = reference ? [{
+      dimension: 'review_reference_sha256', source: 'rule', status: 'pass',
+      criterion: '记录实际参与评审的底图 SHA-256', observed: imageDigest(reference),
+      reason: '仅用于复核同一底图，不代表参考图许可或内容安全。',
+    }] : [];
+    const evidence = report.capability.evidence.map((item) => item.dimension === visual.dimension ? visual : item);
+    return { ...report, capability: section([...evidence, ...referenceEvidence, ...consistency]) };
+  };
 }
