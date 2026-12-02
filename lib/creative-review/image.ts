@@ -1,4 +1,6 @@
 import sharp from 'sharp';
+import { createHash } from 'node:crypto';
+import type { VerifySavedAgentImage } from '@/packages/contracts/agent-image-delivery';
 import { constants } from 'node:fs';
 import { lstat, open, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -112,6 +114,18 @@ async function readStoredImageBytes(ref: string, storagePath?: string): Promise<
   return bytes;
 }
 
+function imageDigest(bytes: Buffer) {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+/** Compare a previously reviewed file against the current, authorized image library. */
+export async function verifySavedAgentImage(input: Parameters<VerifySavedAgentImage>[0] & { storagePath?: string }) {
+  input.signal.throwIfAborted();
+  const bytes = await readStoredImageBytes(input.artifactRef, input.storagePath);
+  input.signal.throwIfAborted();
+  return Buffer.isBuffer(bytes) && imageDigest(bytes) === input.sha256;
+}
+
 async function reviewImageArtifactUncaught(input: ImageReviewInput): Promise<CreativeReviewReport> {
   const ref = String(input.artifactRef || '').trim();
   const loaded = await readStoredImageBytes(ref, input.storagePath);
@@ -197,6 +211,10 @@ async function reviewImageBuffer(ref: string, bytes: Buffer, input: ImageReviewI
       dimension: 'requested_aspect_ratio', status: 'unknown', criterion: '仅在需求给出明确宽高比时校验',
       observed: actualRatio ? `${displayWidth}:${displayHeight} (${actualRatio.toFixed(4)}:1)${swapsDisplayDimensions ? `；已应用 EXIF 方向 ${metadata.orientation}` : ''}` : '不可测量',
       reason: '本轮没有可解析的明确目标比例；不擅自推断商品图构图要求。', source: 'rule',
+    },
+    {
+      dimension: 'artifact_sha256', status: 'pass', criterion: '对本次实际检查的文件字节记录 SHA-256，用于日后核对同一版本',
+      observed: imageDigest(bytes), reason: '这是文件指纹；不代表视觉质量或内容安全通过。', source: 'rule',
     },
     briefEvidence,
     {

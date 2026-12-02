@@ -3,6 +3,8 @@ import type { ToolCall, RuntimeImage, ToolRuntimeState } from './capability-stat
 import type { RuntimeObserver } from '../contracts/observability';
 import type { CreativeReviewEvidence, CreativeReviewReport } from '../contracts/creative-review';
 import { invokeMediaModelCandidates } from '../model-runtime/media';
+import type { AgentSavedImageDelivery } from '../contracts/agent-image-delivery';
+import { captureAgentImageDelivery } from './image-delivery-capability';
 
 export type ImageCapabilityPorts = {
   observer?: RuntimeObserver;
@@ -31,6 +33,7 @@ export type ImageCapabilityPorts = {
   generateImageWithReferences: (provider: unknown, model: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<RuntimeImage[]>;
   persistGenerationResult: (options: Record<string, unknown>) => Promise<{ images: RuntimeImage[] }>;
   reviewImageArtifact?: (input: { artifactRef: string; expectedAspectRatio?: string; storagePath?: string; brief?: string; generationPrompt?: string; autoCorrectAspectRatio?: boolean; signal?: AbortSignal }) => Promise<CreativeReviewReport>;
+  onSavedImageDelivery?: (callId: string, receipt: AgentSavedImageDelivery) => void;
   imageDownloadAuth: (provider: unknown) => unknown;
   finishGenerationLog: (id: string, patch: Record<string, unknown>) => Promise<void>;
   latestInstruction?: string;
@@ -101,7 +104,7 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
     trackedChatCompletion, agentRuntime, requestedAgentImageModelId, getRuntimeImageGenerationModel,
     getRuntimeImageModelForCapability, appendGenerationLog, sourceForLog, taskContext, startGenerationLog,
     referenceRecords, getRuntimeImageModelCandidates, editImage, generateImage, generateImageWithReferences,
-    persistGenerationResult, imageDownloadAuth, finishGenerationLog, reviewImageArtifact, latestInstruction, agentRunId, skipCaption, includeGenerationPrompt, executionPublicState,
+    persistGenerationResult, imageDownloadAuth, finishGenerationLog, reviewImageArtifact, onSavedImageDelivery, latestInstruction, agentRunId, skipCaption, includeGenerationPrompt, executionPublicState,
   } = input.ports;
   let { generated, preparedCaption, batchItems, generations } = state;
       const startedAt = Date.now();
@@ -381,10 +384,18 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
           }
         });
         if (mediaLogId && creativeReviews.length) {
-          await finishGenerationLog(mediaLogId, {
+          const logged = await finishGenerationLog(mediaLogId, {
             creativeReview: creativeReviews,
             imageUrls: generatedImageOutputs.map((image) => String(image.url || '')).filter(Boolean),
-          }).catch(() => undefined);
+          }).then(() => true, () => false);
+          if (logged && onSavedImageDelivery && call.id && prompts.length === 1 && count === 1 && creativeReviews.length === 1 && generatedImageOutputs.length === 1) {
+            const output = generatedImageOutputs[0];
+            const receipt = captureAgentImageDelivery({
+              report: creativeReviews[0], artifactRef: String(output.url || ''), generationTaskId: mediaLogId,
+              modelId: String(output.modelId || ''), modelName: String(output.modelName || ''), providerName: String(output.providerName || ''),
+            });
+            if (receipt) onSavedImageDelivery(call.id, receipt);
+          }
         }
         // Return the verified corrected ref only when the adapter recorded its explicit correction evidence.
         const storedRefs = generatedImageOutputs.map((image) => String(image.url || '')).filter(Boolean);

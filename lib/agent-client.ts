@@ -6,6 +6,7 @@ import type { AgentParallelReviewOptions, AgentParallelReviewResult } from "@/pa
 import type { AgentApprovalCall, AgentAssistantRunAction, AgentAssistantRunReply, AgentAssistantRunStatus, AgentFilesystemUndo, AgentProjectTypecheckResult } from "@/packages/contracts/agent";
 import type { CreativeRoute } from "@/packages/contracts/creative";
 import type { CreativeReviewReport } from "@/packages/contracts/creative-review";
+import type { AgentAssistantRunImageDeliveryStatus } from "@/packages/contracts/agent-image-delivery";
 import type { CreativeProjectBrief } from "@/packages/contracts/creative";
 import type { AgentIntentPreview } from "@/packages/contracts/planning";
 import type { CreativeReference } from "./creative-references";
@@ -534,12 +535,12 @@ function isAssistantRunStatus(value: AgentAssistantRunStatus | undefined, runId:
     && ["running", "paused", "pausing", "waiting_for_input", "cancelling", "succeeded", "failed", "cancelled", "interrupted"].includes(value.state);
 }
 
-export function canControlAssistantRun(status: AgentAssistantRunStatus, action: AgentAssistantRunAction) {
+export function canControlAssistantRun(status: AgentAssistantRunImageDeliveryStatus, action: AgentAssistantRunAction) {
   if (action === "pause") return status.state === "running";
   if (action === "resume") return status.state === "paused";
   if (action === "resume_interrupted") return status.state === "interrupted"
     && status.recovery === "safe_to_continue"
-    && status.resumeCapability === "text_only";
+    && (status.resumeCapability === "text_only" || status.savedImageDeliveryAvailable === true);
   return status.state === "running" || status.state === "pausing" || status.state === "paused";
 }
 

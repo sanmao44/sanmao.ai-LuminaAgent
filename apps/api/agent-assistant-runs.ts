@@ -1,15 +1,25 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentAssistantRunAction, AgentAssistantRunCheckpoint, AgentAssistantRunInputRequest, AgentAssistantRunInputSnapshot, AgentAssistantRunRecovery, AgentAssistantRunRecoveryContext, AgentAssistantRunReply, AgentAssistantRunResumeCapability } from '@/packages/contracts/agent';
 import type { AgentExecutionContext } from '@/packages/contracts/agent-execution-context';
+import { isAgentImageToolCheckpoint, SAVED_IMAGE_UNVERIFIABLE, type AgentSavedImageDelivery, type AgentAssistantRunImageDeliveryStatus } from '@/packages/contracts/agent-image-delivery';
+import { savedAgentImageAtCheckpoint } from '@/packages/tool-runtime/image-delivery-capability';
 import { isAgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
 import type { AgentAssistantRunReviewSnapshot } from '@/packages/contracts/agent-parallel-review';
 import { createTaskRepository } from '@/lib/repositories/task-repository';
 import type { AgentApplicationOutput, AgentAssistantExecutionControl } from './agent-application-contract';
 import type { AgentHttpInput } from './agent-http-contract';
 
+type ManagedRunCheckpointOptions = NonNullable<Parameters<AgentAssistantExecutionControl['checkpoint']>[0]> & {
+  savedImageDelivery?: AgentSavedImageDelivery;
+};
+
+export type AgentManagedExecutionControl = Omit<AgentAssistantExecutionControl, 'checkpoint'> & {
+  checkpoint(options?: ManagedRunCheckpointOptions): Promise<void>;
+};
+
 export type AgentAssistantRunInvoker = (
   input: AgentHttpInput,
-  execution: AgentAssistantExecutionControl,
+  execution: AgentManagedExecutionControl,
 ) => Promise<AgentApplicationOutput>;
 
 export type AgentAssistantRunExecutionRecord = {
@@ -25,6 +35,8 @@ export type AgentAssistantRunExecutionRecord = {
   completedToolCalls: number;
   updatedAt: string;
   checkpoint?: AgentAssistantRunCheckpoint;
+  /** Private receipt, atomically bound to the last completed image tool. */
+  savedImageDelivery?: AgentSavedImageDelivery;
   /** Last bounded routing context observed at a durable checkpoint. */
   executionContext?: AgentExecutionContext;
   recovery?: AgentAssistantRunRecovery;
@@ -105,7 +117,7 @@ function isActive(state: AgentAssistantRunExecutionRecord['state']) {
   return state === 'running' || state === 'pausing' || state === 'paused' || state === 'waiting_for_input' || state === 'cancelling';
 }
 
-function replyOf(record: AgentAssistantRunExecutionRecord): AgentAssistantRunReply {
+function replyOf(record: AgentAssistantRunExecutionRecord): AgentAssistantRunReply & { run: AgentAssistantRunImageDeliveryStatus } {
   const recoveryInputRequest = record.state === 'interrupted'
     && record.recovery === 'safe_to_continue'
     && record.checkpoint?.phase === 'waiting'
@@ -119,6 +131,8 @@ function replyOf(record: AgentAssistantRunExecutionRecord): AgentAssistantRunRep
       completedToolCalls: record.completedToolCalls,
       updatedAt: record.updatedAt,
       ...(record.checkpoint ? { checkpoint: record.checkpoint } : {}),
+      ...(record.state === 'interrupted' && record.recovery === 'safe_to_continue'
+        && savedAgentImageAtCheckpoint(record.checkpoint, record.savedImageDelivery) ? { savedImageDeliveryAvailable: true as const } : {}),
       ...(record.recovery ? { recovery: record.recovery } : {}),
       ...(record.resumeCapability ? { resumeCapability: record.resumeCapability } : {}),
       ...(record.error ? { error: record.error } : {}),
@@ -181,6 +195,7 @@ function scheduleCancellationSettlement(run: LiveRun) {
       state: 'cancelled',
       error: '已停止等待该任务；外部服务是否停止尚未确认。请检查已有产物后再重试，避免重复计费。',
       inputRequest: undefined,
+      savedImageDelivery: undefined,
     }, () => liveRuns.get(run.storageId) === run && run.record.state === 'cancelling')
       .then((persisted) => {
         if (persisted && liveRuns.get(run.storageId) === run) liveRuns.delete(run.storageId);
@@ -516,7 +531,7 @@ function launchLiveRun(
   };
   liveRuns.set(record.id, live);
 
-  const execution: AgentAssistantExecutionControl = {
+  const execution: AgentManagedExecutionControl = {
     signal: controller.signal,
     now: Date.now,
     async checkpoint(options = {}) {
@@ -534,11 +549,11 @@ function launchLiveRun(
       if (options.completedToolCall) {
         await writeRun(live, {
           completedToolCalls: live.record.completedToolCalls + 1,
-          ...(checkpoint ? { checkpoint } : {}),
+          ...(checkpoint ? { checkpoint, savedImageDelivery: savedAgentImageAtCheckpoint(checkpoint, options.savedImageDelivery) } : {}),
           ...(executionContext ? { executionContext } : {}),
         });
       } else if (checkpoint) {
-        await writeRun(live, { checkpoint, ...(executionContext ? { executionContext } : {}) });
+        await writeRun(live, { checkpoint, savedImageDelivery: undefined, ...(executionContext ? { executionContext } : {}) });
       } else if (executionContext) {
         await writeRun(live, { executionContext });
       }
@@ -597,6 +612,7 @@ function launchLiveRun(
           state: 'waiting_for_input',
           error: undefined,
           checkpoint: waitingCheckpoint,
+          savedImageDelivery: undefined,
           inputRequest: waiting,
           result,
         }, canCommit);
@@ -614,9 +630,12 @@ function launchLiveRun(
             ? '本轮没有收到可核验的服务商响应。请求可能已被服务商接收；Agent 已结束本轮，且未自动重试以避免重复计费。请先核对原任务记录后再决定是否重试。'
             : finalResultUnconfirmed
               ? '本轮没有收到可核验的最终结果；任务已结束。'
-              : '助手执行失败，请检查模型或工具连接后重试。',
+              : live.record.savedImageDelivery && result.errorCode === SAVED_IMAGE_UNVERIFIABLE && typeof result.message === 'string'
+                ? result.message
+                : '助手执行失败，请检查模型或工具连接后重试。',
         } : { error: undefined }),
         inputRequest: undefined,
+        savedImageDelivery: undefined,
         result,
       }, () => liveRuns.get(record.id) === live && (terminal === 'cancelled' || !controller.signal.aborted));
       if (persisted && liveRuns.get(record.id) === live) liveRuns.delete(record.id);
@@ -628,6 +647,7 @@ function launchLiveRun(
         state: cancelled ? 'cancelled' : 'failed',
         ...(cancelled ? { error: undefined } : { error: failureMessage }),
         inputRequest: undefined,
+        savedImageDelivery: undefined,
       }, () => liveRuns.get(record.id) === live);
       if (persisted && liveRuns.get(record.id) === live) liveRuns.delete(record.id);
     } finally {
@@ -643,6 +663,12 @@ function launchLiveRun(
 
 async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
   const classifyRecovery = (candidate: AgentAssistantRunExecutionRecord): AgentAssistantRunRecovery => {
+    if (isAgentImageToolCheckpoint(candidate.checkpoint)) {
+      if (candidate.state !== 'cancelling' && savedAgentImageAtCheckpoint(candidate.checkpoint, candidate.savedImageDelivery)) {
+        return 'safe_to_continue';
+      }
+      return candidate.resumeCapability === 'text_only' ? 'needs_review' : 'cannot_resume';
+    }
     const checkpointRecovery: AgentAssistantRunRecovery = !candidate.checkpoint
       ? 'cannot_resume'
       : ((candidate.checkpoint.phase === 'after_tool' && candidate.checkpoint.outcome === 'completed')
@@ -822,14 +848,14 @@ export type AgentAssistantRunResumeOutcome =
   | { ok: false; status: 404 | 409; error: string };
 
 /**
- * Explicitly resumes an interrupted text-only run from its last confirmed
- * completed checkpoint. This never replays a step whose external effect is
- * unknown and never resumes a request containing attachments or opaque keys.
+ * An image receipt resumes only final delivery, without replaying the request.
+ * All other recoveries keep the existing bounded text-only snapshot policy.
  */
 export async function resumeInterruptedAgentAssistantRun(
   owner: string,
   runIdValue: string,
   invoke: AgentAssistantRunInvoker,
+  deliverImage?: (receipt: AgentSavedImageDelivery, signal: AbortSignal) => Promise<AgentApplicationOutput>,
 ): Promise<AgentAssistantRunResumeOutcome> {
   const runId = normalizedRunId(runIdValue);
   if (!runId || !owner.trim()) return { ok: false, status: 404, error: '找不到这个任务。' };
@@ -852,16 +878,23 @@ export async function resumeInterruptedAgentAssistantRun(
         return { ok: false, status: 409, error: '只有已中断的任务可以从检查点继续。' };
       }
     }
+    if (record.recovery !== 'safe_to_continue') {
+      return { ok: false, status: 409, error: '当前没有可安全继续的检查点；已有操作可能已经计费，请先核对原任务记录，不要直接重提。' };
+    }
+    // Never fall back to the model for an image checkpoint, even if its
+    // adapter or private receipt is unavailable or the original input is text.
+    const imageCheckpoint = isAgentImageToolCheckpoint(record.checkpoint);
+    const imageReceipt = imageCheckpoint ? savedAgentImageAtCheckpoint(record.checkpoint, record.savedImageDelivery) : undefined;
     const inputSnapshot = record.inputSnapshot;
-    if (record.recovery !== 'safe_to_continue' || record.resumeCapability !== 'text_only' || !inputSnapshot) {
-      return { ok: false, status: 409, error: '当前任务没有可安全重建的文本上下文，不能自动恢复；请检查已有产物后重新提交。' };
+    if (imageCheckpoint ? !imageReceipt || !deliverImage : record.resumeCapability !== 'text_only' || !inputSnapshot) {
+      return { ok: false, status: 409, error: '当前缺少安全续跑所需的已保存回执或文本上下文；请先核对原任务记录。' };
     }
 
     // Claim the durable record atomically before creating a new live execution.
     // This closes the double-click race even when two requests arrive together.
     const claimed = await store.mutate((tasks) => {
       const index = tasks.findIndex((task) => task.id === found.id);
-      if (index < 0 || tasks[index].state !== 'interrupted') return null;
+      if (index < 0 || tasks[index].state !== 'interrupted' || tasks[index].executionGeneration !== record.executionGeneration) return null;
       const next = {
         ...tasks[index],
         state: 'running' as const,
@@ -879,11 +912,10 @@ export async function resumeInterruptedAgentAssistantRun(
     });
     if (!claimed) return { ok: false, status: 409, error: '任务已经被其他恢复请求抢占或已结束。' };
 
-    const liveRun = launchLiveRun(
-      claimed,
-      inputFromSnapshot(inputSnapshot, record.checkpoint!, claimed.completedToolCalls, claimed.runId, new AbortController().signal, record.executionContext),
-      invoke,
-    );
+    const signal = new AbortController().signal;
+    const liveRun = imageReceipt && deliverImage
+      ? launchLiveRun(claimed, { body: { managedRun: true, runId }, signal }, (_input, execution) => deliverImage(imageReceipt, execution.signal))
+      : launchLiveRun(claimed, inputFromSnapshot(inputSnapshot!, record.checkpoint!, claimed.completedToolCalls, claimed.runId, signal, record.executionContext), invoke);
     return { ok: true, reply: replyOf(liveRun.record) };
   } finally {
     interruptedResumeInFlight.delete(found.id);

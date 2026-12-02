@@ -103,7 +103,11 @@ import type { AgentProjectTypecheckPort } from '@/packages/contracts/agent';
 import { createProjectTypecheckPort } from '@/lib/agent/project-typecheck';
 import type { AgentProjectCommandPort } from '@/packages/contracts/project-command';
 import { createProjectCommandPort } from '@/lib/agent/project-command';
-import { reviewImageArtifact } from '@/lib/creative-review/image';
+import { reviewImageArtifact, verifySavedAgentImage } from '@/lib/creative-review/image';
+import type { AgentSavedImageDelivery } from '@/packages/contracts/agent-image-delivery';
+import { deliverSavedAgentImage } from '@/packages/tool-runtime/image-delivery-capability';
+import { beginRuntimeRequest } from '@/lib/runtime-operation';
+import { applicationJson } from './agent-application-contract';
 
 export type AgentCompositionRuntime = ProviderRuntime & {
   provider: Parameters<typeof chatCompletion>[0];
@@ -259,6 +263,18 @@ export type AgentApplicationInfrastructure = {
   };
   health: { orderAgentModelCandidates: typeof orderAgentModelCandidates; noteAgentModelSuccess: typeof noteAgentModelSuccess; noteAgentModelFailure: typeof noteAgentModelFailure };
 };
+
+export async function runComposedSavedAgentImageDelivery(receipt: AgentSavedImageDelivery, signal: AbortSignal) {
+  const release = await beginRuntimeRequest('agent');
+  try {
+    const { settings } = await getPublicState();
+    return applicationJson(await deliverSavedAgentImage(receipt, (input) => verifySavedAgentImage({
+      ...input, storagePath: settings.imageStoragePath,
+    }), signal));
+  } finally {
+    await release();
+  }
+}
 
 export function createAgentApplicationInfrastructure(): AgentApplicationInfrastructure {
   const routeSkillRequest = (input: string, options: { dataDir?: string } & SkillRouteOptions = {}) => {
