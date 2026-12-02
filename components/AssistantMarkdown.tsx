@@ -2,7 +2,6 @@
 
 import { Fragment, useId, useRef, useState, type ComponentType, type ElementType, type ReactNode } from "react";
 import AssistantCodeBlock from "./AssistantCodeBlock";
-import AgentLongTextDialog from "./AgentLongTextDialog";
 import { isChatDirectionHeading } from "@/lib/agent-web";
 
 type DirectionPicker = { kind: "chat" | "image"; directions: string[]; disabled?: boolean; onSelect?: (direction: string) => void };
@@ -185,9 +184,9 @@ export default function AssistantMarkdown({ content, Icon, onNotify, directionPi
         {open ? "收起全文" : `查看全文 · ${content.length.toLocaleString()} 字`}
       </button>
       {open && (
-        <AgentLongTextDialog id={fullTextId} title="回复全文" content={content} onClose={collapse} onNotify={onNotify}>
-          <div className="assistant-markdown assistant-markdown-content">{renderAssistantBlocks(lines, Icon, onNotify, directionPicker)}</div>
-        </AgentLongTextDialog>
+        <section id={fullTextId} className="assistant-markdown assistant-markdown-content" aria-label="回复全文">
+          {renderAssistantBlocks(lines, Icon, onNotify, directionPicker)}
+        </section>
       )}
     </div>
   );
