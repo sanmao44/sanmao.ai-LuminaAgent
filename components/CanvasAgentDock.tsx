@@ -11,6 +11,7 @@ import SkillIcon from "@/components/SkillIcon";
 import PluginMarketManager from "@/components/PluginMarketManager";
 import PluginIcon from "@/components/PluginIcon";
 import AgentSkillMenu from "@/components/AgentSkillMenu";
+import AgentLongTextMessage from "@/components/AgentLongTextMessage";
 import AgentLongTextPasteCard from "@/components/AgentLongTextPasteCard";
 import ReferenceMentionEditor from "@/components/ReferenceMentionEditor";
 import AgentMarkdown from "@/components/AgentMarkdown";
@@ -80,7 +81,7 @@ import type { CanvasDocument } from "@/lib/canvas/types";
 import type { CanvasPatch } from "@/lib/canvas/patch";
 import { filterModelsByActiveProviders } from "@/lib/provider-availability";
 import { memoryContextMessage } from "@/lib/agent-memory";
-import { appendAgentLongPaste, composeAgentDraft, isLongAgentPaste, normalizeAgentPastedText } from "@/lib/agent/long-paste";
+import { appendAgentLongPaste, composeAgentDraft, isLongAgentMessage, isLongAgentPaste, normalizeAgentPastedText } from "@/lib/agent/long-paste";
 import {
   canvasAgentDockSessionKey,
   normalizeCanvasAgentDockDraft,
@@ -2339,7 +2340,7 @@ export default function CanvasAgentDock({
   const collapsedMessages = useMemo(() => {
     const collapsed = new Set<string>();
     for (const message of messages)
-      if (message.content.length > MESSAGE_COLLAPSE_CHARS && !expandedMessages.has(message.id))
+      if (message.role === "assistant" && message.content.length > MESSAGE_COLLAPSE_CHARS && !expandedMessages.has(message.id))
         collapsed.add(message.id);
     return collapsed;
   }, [expandedMessages, messages]);
@@ -2355,7 +2356,7 @@ export default function CanvasAgentDock({
     (assistantId: string) => {
       const index = messages.findIndex((message) => message.id === assistantId);
       for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
-        if (messages[cursor].role !== "user") continue;
+        if (messages[cursor].role !== "user") break;
         void send(messages[cursor].content, {
           fromMessageId: messages[cursor].id,
           references: messages[cursor].canvasReferences,
@@ -2368,6 +2369,23 @@ export default function CanvasAgentDock({
     },
     [messages, notify, send],
   );
+
+  function deleteUserMessage(id: string) {
+    if (busy || activeRunRef.current || uploadingPastedImagesRef.current || loadedScopeKey !== sessionScopeKey) return;
+    const current = messagesRef.current;
+    const next = current.filter((item) => item.role !== "user" || item.id !== id);
+    if (next.length === current.length) return;
+    const deletingEditedMessage = editingMessageId === id;
+    const draft = deletingEditedMessage ? inputBeforeEditRef.current : inputRef.current;
+    if (!persistSession(next, queueRef.current, draft)) {
+      notify("消息删除未保存，请检查浏览器存储后重试。", "error");
+      return;
+    }
+    messagesRef.current = next;
+    setMessages(next);
+    if (deletingEditedMessage) cancelEditMessage();
+    notify("已删除消息");
+  }
 
   const copyMessage = useCallback(
     (content: string) => {
@@ -2692,7 +2710,7 @@ export default function CanvasAgentDock({
             ))}
           </div>
         )}
-        {messages.map((message) => (
+        {messages.map((message, index) => (
           <div
             key={message.id}
             className={`canvas-agent-dock-message ${message.role} ${message.error ? "is-error" : ""} ${message.interrupted ? "is-interrupted" : ""} ${message.role === "user" && (message.images?.length || message.pastedReferences?.length) ? "has-media" : ""}`}
@@ -2726,6 +2744,8 @@ export default function CanvasAgentDock({
                 text={collapsedMessages.has(message.id) ? messagePreview(message.content) : message.content}
                 onCopyCode={copyMessage}
               />
+            ) : isLongAgentMessage(message.content) ? (
+              <AgentLongTextMessage text={message.content} onNotify={notify} />
             ) : (
               <p>{message.content}</p>
             )}
@@ -2775,7 +2795,7 @@ export default function CanvasAgentDock({
               </div>
             ) : null}
             {message.interrupted ? <span className="canvas-agent-dock-stopped">（已停止）</span> : null}
-            {message.content.length > MESSAGE_COLLAPSE_CHARS ? (
+            {message.role === "assistant" && message.content.length > MESSAGE_COLLAPSE_CHARS ? (
               <button
                 type="button"
                 className="canvas-agent-dock-more"
@@ -2941,6 +2961,9 @@ export default function CanvasAgentDock({
                   <button type="button" onClick={() => copyMessage(message.content)}>
                     复制
                   </button>
+                  <button type="button" disabled={busy || uploadingPastedImages || loadedScopeKey !== sessionScopeKey} onClick={() => deleteUserMessage(message.id)}>
+                    删除
+                  </button>
                 </>
               ) : null}
               {message.error && message.retryText ? (
@@ -2953,7 +2976,7 @@ export default function CanvasAgentDock({
                   重试
                 </button>
               ) : null}
-              {message.role === "assistant" && message.id === lastAssistantId && !message.error ? (
+              {message.role === "assistant" && message.id === lastAssistantId && messages[index - 1]?.role === "user" && !message.error ? (
                 <button type="button" disabled={busy} onClick={() => regenerate(message.id)}>
                   重新生成
                 </button>
@@ -2970,7 +2993,6 @@ export default function CanvasAgentDock({
                     <AgentRunPauseButton
                       status={message.agentRunStatus}
                       busy={busy}
-                      showGuidanceInput={false}
                       onAction={(action) => action === "resume_interrupted"
                         ? void resumeInterruptedManagedRun(message)
                         : void controlManagedRun(action)}
@@ -3026,7 +3048,7 @@ export default function CanvasAgentDock({
         ))}
         {busy ? (
           <div className="canvas-agent-dock-message assistant is-streaming">
-            {assistantRunStatus ? <AgentRunPauseButton status={assistantRunStatus} busy={assistantRunStatus.state === "pausing" || assistantRunStatus.state === "cancelling"} showGuidanceInput={false} onAction={(action) => void controlManagedRun(action)} /> : null}
+            {assistantRunStatus ? <AgentRunPauseButton status={assistantRunStatus} busy={assistantRunStatus.state === "pausing" || assistantRunStatus.state === "cancelling"} onAction={(action) => void controlManagedRun(action)} /> : null}
             {runGuidance?.kind === "waiting_for_input" ? (
               <div className="canvas-agent-dock-run-guidance" role="status" aria-live="polite">
                 <strong>{runGuidance.label}</strong>

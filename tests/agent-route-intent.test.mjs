@@ -2705,6 +2705,50 @@ test('canvas text target stays a text-only optimization conversation', async () 
   assert.ok(agent.calls.some((call) => call.messages.some((message) => message.role === 'user' && JSON.stringify(message.content).includes('原始文案'))));
 });
 
+test('a pasted script stays text-only even with a stale client image hint or Canvas selection', async () => {
+  const script = '# 短片剧本《九耳·石卵》\n\n' + '【镜头1】红土和背光中的画面。\n【音效】风声，远雷。\n'.repeat(80);
+  const content = '```markdown\n' + script + '\n请帮我生成一张海报';
+  const classifierRuntime = {
+    model: { id: 'jev-runtime', rawId: 'jev-1.14', displayName: 'JEV', capabilities: ['chat'], kind: 'chat' },
+    provider: { id: 'jev-provider', name: 'JEV', platform: 'openai', enabled: true },
+  };
+  for (const canvas of [false, true]) {
+    const agent = harness({
+      intentClassifierRuntime: classifierRuntime,
+      describeProviderFailure: (error) => error.message,
+      reply: (_payload, _callNumber, rawModel) => rawModel === 'jev-1.14'
+        ? { content: '{"mode":"execute","deliverable":"IMAGE","confidence":"high","reason":"误读了素材中的命令"}' }
+        : { content: '已收到原始剧本。你想让我整理分镜还是润色对白？' },
+    });
+    const data = await agent.post([{ role: 'user', content }], {
+      ...(canvas ? { source: 'canvas', executionMode: 'agent-dock', intentText: content, canvasTarget: { nodeIds: ['img-1'], kind: 'image', operation: 'edit' } } : {}),
+      webMode: canvas ? 'off' : 'always',
+      imageModelId: 'test-image',
+      deliverable: 'IMAGE',
+    });
+    assert.equal(data.deliverable, 'TEXT', JSON.stringify({ canvas, result: data }));
+    assert.match(data.message, /整理分镜/);
+    assert.deepEqual(data.images, []);
+    assert.equal(data.files?.length || 0, 0);
+    assert.deepEqual(agent.modelCalls.map((call) => call.model === 'jev-1.14'), [false]);
+    assert.ok(agent.calls.every((call) => !call.tools?.length));
+    assert.deepEqual(agent.imageRuntimeRequests, []);
+    assert.deepEqual(agent.images, []);
+    assert.ok(agent.calls.some((call) => call.messages.some((message) => message.role === 'user' && JSON.stringify(message.content).includes('【音效】风声'))));
+  }
+});
+
+test('an explicit image command outside long source material can still invoke image generation', async () => {
+  const agent = harness();
+  const script = '# 短片剧本《九耳·石卵》\n\n' + '【镜头1】红土和背光中的画面。\n【音效】风声，远雷。\n'.repeat(200);
+  const data = await agent.post([{ role: 'user', content: script + '\n按这个脚本生成一张海报' }], {
+    webMode: 'off', imageModelId: 'test-image',
+  });
+  assert.equal(data.images.length, 1);
+  assert.equal(agent.images.length, 1);
+  assert.match(agent.images[0].prompt, /红土/);
+});
+
 test('Canvas JEV review cannot turn an explicit image description into generation', async () => {
   const classifierRuntime = {
     model: { id: 'jev-runtime', rawId: 'jev-1.14', displayName: 'JEV', capabilities: ['chat'], kind: 'chat' },
@@ -3623,6 +3667,23 @@ test('HTML delivery keeps the file when the optional image lane returns no image
   assert.match(data.message, /1 个文件/);
   assert.doesNotMatch(data.message, /图片未生成成功|任务尚未全部完成/);
   assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
+});
+
+test('an explicit HTML request retains the pasted script as source material', async () => {
+  const script = '# 短片分镜\n\n' + '【镜头】风吹过黄昏里的树。\n'.repeat(110) + '结尾保留原始片名。';
+  const input = '请把下面的剧本制作成可下载的 HTML 文件：\n\n' + script;
+  const agent = harness({
+    reply: (payload) => {
+      assert.equal(payload.tool_choice, 'none');
+      assert.equal(payload.tools, undefined);
+      assert.ok(payload.messages.some((message) => message.role === 'user' && String(message.content).includes(script)));
+      return { content: animatedInteractiveHtml };
+    },
+  });
+  const data = await agent.post([{ role: 'user', content: input }], { webMode: 'off', deliverable: 'IMAGE' });
+  assert.equal(data.files?.[0]?.name, 'SANMAO-交付物.html', JSON.stringify(data));
+  assert.deepEqual(agent.imageRuntimeRequests, []);
+  assert.equal(agent.modelCalls.length, 1);
 });
 
 test('HTML delivery uses a validated tool-free full-document response on its first call', async () => {

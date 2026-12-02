@@ -1,4 +1,4 @@
-import { classifyAgentDeliverable, inferAgentRequestMode, isCapabilityQuestion, type AgentDeliverable, type AgentIntentContext, type AgentIntentDecision, type AgentIntentMessage } from '@/lib/agent-intent';
+import { agentInstructionText, classifyAgentDeliverable, inferAgentRequestMode, isCapabilityQuestion, type AgentDeliverable, type AgentIntentContext, type AgentIntentDecision, type AgentIntentMessage } from '@/lib/agent-intent';
 import { classifyBrowserAutomation, classifyDesktopAutomation, likelyArtifactGenerationRequest, likelyFileGenerationRequest, likelyFilesystemRequest, likelyMcpManagementRequest, prohibitsFileDelivery, shouldUseAgentWebSearch, type AgentWebDecision, type AgentWebMode, type BrowserAutomationIntent } from '@/lib/agent-web';
 import { classifyAgentInformationSource } from '@/packages/agent-core/information-routing';
 import type { AgentInformationDecision, AgentRequestDecision as ContractAgentRequestDecision } from '@/packages/contracts/planning';
@@ -194,12 +194,12 @@ function isFilesystemLocationContinuation(input: string, messages: AgentIntentMe
   return /(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+|(?:^|\s)(?:\.{1,2}[\\/]|~[\\/])|(?:目录|文件夹|路径|工作区|草稿|项目根|桌面|下载|documents|workspace))/i.test(text);
 }
 export function classifyAgentRequest(input: string, context: AgentIntentContext = {}, options: { webMode?: AgentWebMode; previousAssistant?: string; intent?: AgentIntentDecision; skillRoute?: SkillRouteDecision } = {}): AgentRequestDecision {
-  const text = String(input || '').replace(/\s+/g, ' ').trim();
+  const text = options.intent ? String(input || '').replace(/\s+/g, ' ').trim() : agentInstructionText(undefined, input);
   const messages = Array.isArray(context.messages) ? context.messages : [];
   // The API route already classifies the latest user instruction before it
   // builds this bounded route plan. Reuse that result to avoid running the
   // same regex classifier twice on every request.
-  const intent = options.intent || classifyAgentDeliverable(text, context);
+  const intent = options.intent || classifyAgentDeliverable(input, context);
   const requestMode = intent.mode || inferAgentRequestMode(text);
   const browserContinuation = recentBrowserContinuation(text, messages);
   const filesystemContinuation = isFilesystemLocationContinuation(text, messages);
@@ -242,7 +242,7 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   const skillRoute = options.skillRoute || { enabled: false, matched: false, explicit: false, confidence: 'none', skillId: '', skillName: '', reason: '未执行技能路由。' } satisfies SkillRouteDecision;
   const skillActivation = skillRoute.enabled && (skillRoute.matched || skillRoute.explicit);
   const githubRepositoryQuery = isGithubRepositoryQuery(text, messages);
-  const suggestedWeb = skillActivation || skillInstallation
+  const suggestedWeb = !text || skillActivation || skillInstallation
     ? { shouldSearch: false, reason: 'ordinary-chat' as const, query: text }
     : shouldUseAgentWebSearch(options.webMode || 'auto', text, webContext);
   const explicitExternalAction = executable && externalServiceActionPattern.test(text)

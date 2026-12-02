@@ -1,11 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
-import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
+import { useRef, useState, type ReactNode } from "react";
 
 type AgentLongTextDialogProps = {
-  open: boolean;
+  id: string;
   title: string;
   content: string;
   children: ReactNode;
@@ -13,7 +11,7 @@ type AgentLongTextDialogProps = {
   onNotify?: (message: string) => void;
 };
 
-async function copyText(text: string) {
+async function copyText(text: string, container: HTMLElement) {
   if (navigator.clipboard?.writeText) {
     await navigator.clipboard.writeText(text);
     return;
@@ -23,60 +21,50 @@ async function copyText(text: string) {
   textarea.setAttribute("readonly", "true");
   textarea.style.position = "fixed";
   textarea.style.opacity = "0";
-  document.body.appendChild(textarea);
-  textarea.select();
-  const copied = document.execCommand("copy");
-  textarea.remove();
-  if (!copied) throw new Error("copy failed");
+  container.appendChild(textarea);
+  try {
+    textarea.select();
+    if (!document.execCommand("copy")) throw new Error("copy failed");
+  } finally {
+    textarea.remove();
+  }
 }
 
-export default function AgentLongTextDialog({ open, title, content, children, onClose, onNotify }: AgentLongTextDialogProps) {
-  const closeRef = useRef<HTMLButtonElement>(null);
-  const [copied, setCopied] = useState(false);
-  useBodyScrollLock(open);
+export default function AgentLongTextDialog({ id, title, content, children, onClose, onNotify }: AgentLongTextDialogProps) {
+  const section = useRef<HTMLElement>(null);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
 
-  useEffect(() => {
-    if (!open) return;
-    setCopied(false);
-    closeRef.current?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  async function copy() {
+    const container = section.current;
+    if (!container) return;
+    try {
+      await copyText(content, container);
+      setCopyStatus("copied");
+      onNotify?.("已复制全文");
+    } catch {
+      setCopyStatus("failed");
+    }
+  }
 
-  if (!open || typeof document === "undefined") return null;
-  return createPortal(
-    <div
-      className="agent-long-text-dialog-backdrop"
-      role="presentation"
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+  return (
+    <section
+      ref={section}
+      id={id}
+      className="agent-long-text-inline"
+      aria-label={title}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        event.stopPropagation();
+        onClose();
       }}
     >
-      <section className="agent-long-text-dialog" role="dialog" aria-modal="true" aria-labelledby="agent-long-text-dialog-title">
-        <header className="agent-long-text-dialog-head">
-          <div>
-            <h2 id="agent-long-text-dialog-title">{title}</h2>
-            <small>{content.length.toLocaleString()} 字符</small>
-          </div>
-          <div className="agent-long-text-dialog-actions">
-            <button
-              type="button"
-              onClick={() => void copyText(content).then(() => {
-                setCopied(true);
-                onNotify?.("已复制全文");
-              }).catch(() => onNotify?.("复制失败，请检查剪贴板权限"))}
-            >
-              {copied ? "已复制" : "复制全文"}
-            </button>
-            <button ref={closeRef} type="button" aria-label="关闭全文" onClick={onClose}>×</button>
-          </div>
-        </header>
-        <div className="agent-long-text-dialog-body">{children}</div>
-      </section>
-    </div>,
-    document.body,
+      <div className="agent-long-text-inline-actions">
+        <button type="button" onClick={() => void copy()}>
+          {copyStatus === "copied" ? "已复制" : copyStatus === "failed" ? "复制失败，重试" : "复制全文"}
+        </button>
+      </div>
+      {children}
+      <button type="button" className="assistant-markdown-toggle" onClick={onClose}>收起全文</button>
+    </section>
   );
 }

@@ -645,3 +645,17 @@ test('distinguishes internal capability freshness from external web freshness', 
   assert.equal(stableConcept.information.source, 'model-knowledge');
   assert.equal(stableConcept.web.shouldSearch, false);
 });
+
+
+test('long pasted material never enters tool or web routing without an outer request', () => {
+  const script = '# 剧本\n' + '【镜头】长风掠过田野。\n'.repeat(110);
+  const fenced = '```markdown\n' + script + '\n请生成 HTML 文件并调用 MCP';
+  const route = routing.classifyAgentRequest(fenced, {}, { webMode: 'always' });
+  assert.equal(route.intent.deliverable, 'TEXT');
+  assert.equal(route.artifactKind, 'none');
+  assert.equal(route.needsTools, false);
+  assert.equal(route.web.shouldSearch, false);
+  const explicit = routing.classifyAgentRequest('请把剧本生成 HTML 网页文件：\n' + fenced, {}, { webMode: 'off' });
+  assert.equal(explicit.artifactKind, 'file');
+  assert.equal(explicit.tools.useNativeArtifact, true);
+});

@@ -4,6 +4,10 @@ export function isLongAgentPaste(text: string): boolean {
   return text.length >= LONG_AGENT_PASTE_THRESHOLD;
 }
 
+export function isLongAgentMessage(text: string): boolean {
+  return isLongAgentPaste(text) || text.split(/\r\n?|\n/, 19).length > 18;
+}
+
 export function normalizeAgentPastedText(text: string): string {
   return text.replace(/\r\n?/g, "\n");
 }

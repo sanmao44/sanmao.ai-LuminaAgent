@@ -43,7 +43,7 @@ import { downloadCanvasShareImage } from '@/lib/canvas/share';
 import { buildContinuationPrompt, extractAgentDirections, extractChatDirections, extractGithubRepositoryUrl, isGithubMcpInstallFollowUp, isGithubMcpInstallHandoff, isImageContinuationRequest, latestAssistantImage } from '@/lib/agent-web';
 import { agentDeliverableLabel, classifyAgentDeliverable, resolveCreativeRoute } from '@/lib/agent-intent';
 import { conversationImage, conversationMessageText } from '@/lib/agent-context';
-import { controlAssistantRun, pollAgentProgress, requestAgent, shouldAcceptAssistantRunStatus, waitForAssistantRun } from '@/lib/agent-client';
+import { controlAssistantRun, pollAgentProgress, requestAgent, sendAssistantRunGuidance, shouldAcceptAssistantRunStatus, waitForAssistantRun } from '@/lib/agent-client';
 import AgentRunPauseButton from '@/components/AgentRunPauseButton';
 import { editConversationMemory, prepareConversationMemory, selectRelevantConversationMessages, validConversationMemory } from '@/lib/agent-memory';
 import AgentMemoryEditor from '@/components/AgentMemoryEditor';
@@ -55,7 +55,7 @@ import McpIcon from '@/components/McpIcon';
 import AgentSkillMenu from '@/components/AgentSkillMenu';
 import AgentLongTextPasteCard from '@/components/AgentLongTextPasteCard';
 import AgentLongTextMessage from '@/components/AgentLongTextMessage';
-import { appendAgentLongPaste, composeAgentDraft, isLongAgentPaste, normalizeAgentPastedText } from '@/lib/agent/long-paste';
+import { appendAgentLongPaste, composeAgentDraft, isLongAgentMessage, isLongAgentPaste, normalizeAgentPastedText } from '@/lib/agent/long-paste';
 import { enqueueAgentTurn, firstQueuedAgentTurn, normalizeAgentQueuedTurns, removeQueuedAgentTurn } from '@/lib/agent/turn-queue';
 import AgentOrb from '@/components/AgentOrb';
 import SkillInlineText from '@/components/SkillInlineText';
@@ -3145,6 +3145,7 @@ export default function Page() {
     const allChatSessionsSelected = selectableChatSessionIds.length > 0 && selectableChatSessionIds.every((id)=>selectedChatSessions.has(id));
     const activeAgentBusy = activeChatId ? busyChatIds.includes(activeChatId) : false;
     const [activeAssistantRunStatus, setActiveAssistantRunStatus] = useState(null);
+    const waitingAssistantRunStatus = activeAssistantRunStatus?.state === 'waiting_for_input' ? activeAssistantRunStatus : null;
     const agentMessageSelectionActive = agentMessageSelectionMode || shareSelectionMode;
     /* 助手光球相位：欢迎页主视觉、输入区状态条、消息头像共用同一份判断。 */
     const agentOrbStatus = useMemo(()=>{
@@ -6748,15 +6749,29 @@ export default function Page() {
     function updateAssistantRunStatus(sessionId, request, status) {
         if (!isCurrentAgentRequest(sessionId, request.requestId)) return;
         if (request.runStatus && !shouldAcceptAssistantRunStatus(request.runStatus, status)) return;
+        const previousState = request.runStatus?.state;
         request.accepted = true;
         request.runStatus = status;
         if (activeChatIdRef.current === sessionId) {
             setActiveAssistantRunStatus(status.state === 'succeeded' ? null : status);
         }
         const current = pendingChatMessagesRef.current.get(sessionId) || [];
+        let activity;
+        if (status.state === 'paused' || status.state === 'pausing') {
+            activity = { stage: status.state, message: status.state === 'paused' ? '任务已暂停' : '正在安全暂停…' };
+        } else if (status.state === 'cancelling') {
+            activity = { stage: 'cancelling', message: '正在停止当前任务…' };
+        } else if (status.state === 'waiting_for_input') {
+            activity = { stage: 'waiting_for_input', message: '等待补充信息…' };
+        } else if (status.state === 'running' && ['waiting_for_input', 'paused', 'pausing'].includes(previousState)) {
+            activity = { stage: 'answering', message: '任务已继续，正在处理…' };
+        }
+        if (!activity) return;
         const updated = current.map((message) => message.id === request.pendingId ? {
             ...message,
-            ...(status.state === 'paused' || status.state === 'pausing' ? { activity: { stage: status.state, message: status.state === 'paused' ? '任务已暂停' : '正在安全暂停…' } } : status.state === 'cancelling' ? { activity: { stage: 'cancelling', message: '正在停止当前任务…' } } : message.activity?.stage === 'paused' || message.activity?.stage === 'pausing' ? { activity: { stage: 'answering', message: '任务已继续' } } : {})
+            activity,
+            ...(message.pending && ['waiting_for_input', 'paused', 'pausing'].includes(previousState) && status.state === 'running' && !request.partialText
+                ? { content: activity.message } : {})
         } : message);
         pendingChatMessagesRef.current.set(sessionId, updated);
         if (activeChatIdRef.current === sessionId) setMessages(updated);
@@ -6942,6 +6957,16 @@ export default function Page() {
                 await completeAgentRequest(sessionId, requestId, request);
             }
         }
+    }
+    async function submitActiveAssistantGuidance(runId, questionId, text) {
+        const sessionId = activeChatIdRef.current;
+        const request = sessionId && agentRequestsRef.current.get(sessionId);
+        if (!request?.managed || request.runId !== runId || request.runStatus?.state !== 'waiting_for_input'
+            || request.runStatus.inputRequest?.questionId !== questionId) {
+            throw new Error('当前问题已更新，请查看任务状态。');
+        }
+        const reply = await sendAssistantRunGuidance(runId, questionId, text, { signal: request.controller.signal });
+        updateAssistantRunStatus(sessionId, request, reply.run);
     }
     async function controlActiveAssistantRun(action) {
         const sessionId = activeChatIdRef.current;
@@ -7185,12 +7210,17 @@ export default function Page() {
         });
         notify('已引用这条消息，可直接补充你的追问');
     }
-    function beginAgentMessageSelection() {
-        if (!queuedTurn && shareSelectionMode) return notify('请先完成或取消分享选择');
+    function beginAgentMessageSelection(messageId) {
+        if (shareSelectionMode) return notify('请先完成或取消分享选择');
         if (messages.some((message)=>message.pending)) return notify('请等当前消息生成完成后再批量删除');
         if (activeChatIdRef.current && busyChatIdsRef.current.has(activeChatIdRef.current)) return notify('当前对话正在回答，完成后再批量删除');
         setAgentMessageSelectionMode(true);
-        setSelectedAgentMessages(new Set());
+        setSelectedAgentMessages(messageId ? new Set([messageId]) : new Set());
+        requestAnimationFrame(()=>{
+            const bar = agentComposerRef.current?.querySelector('.agent-message-selection-bar');
+            bar?.focus({ preventScroll: true });
+            bar?.scrollIntoView({ block: 'nearest' });
+        });
     }
     function toggleAgentMessageSelection(id) {
         setSelectedAgentMessages((old)=>{
@@ -7204,23 +7234,33 @@ export default function Page() {
         if (!selectedAgentMessages.size) return;
         const sessionId = activeChatIdRef.current;
         if (sessionId && busyChatIdsRef.current.has(sessionId)) return notify('当前对话正在回答，完成后再删除消息');
-        const nextMessages = messages.filter((item)=>!selectedAgentMessages.has(item.id));
-        if (sessionId) {
-            pendingChatMessagesRef.current.set(sessionId, nextMessages);
-            if (nextMessages.length) await persistAgentSession(sessionId, nextMessages);
-            else {
-                await queueChatSave(sessionId, ()=>conversationRepository.remove(sessionId));
-                pendingChatMessagesRef.current.delete(sessionId);
-                setChatSessions((old)=>old.filter((item)=>item.id !== sessionId));
-                if (activeChatIdRef.current === sessionId) {
-                    activeChatIdRef.current = null;
-                    setActiveChatId(null);
+        const current = (sessionId && pendingChatMessagesRef.current.get(sessionId)) || messages;
+        const nextMessages = current.filter((item)=>!selectedAgentMessages.has(item.id));
+        try {
+            if (sessionId) {
+                if (nextMessages.length) {
+                    await persistAgentSession(sessionId, nextMessages);
+                    const latest = pendingChatMessagesRef.current.get(sessionId);
+                    if (latest) pendingChatMessagesRef.current.set(sessionId, latest.filter((item)=>!selectedAgentMessages.has(item.id)));
+                } else {
+                    await queueChatSave(sessionId, ()=>conversationRepository.remove(sessionId));
+                    pendingChatMessagesRef.current.delete(sessionId);
+                    setChatSessions((old)=>old.filter((item)=>item.id !== sessionId));
                 }
             }
+        } catch {
+            notify('删除消息保存失败，请重试');
+            return;
         }
-        setMessages(nextMessages);
-        if (agentFollowUp && selectedAgentMessages.has(agentFollowUp.messageId)) setAgentFollowUp(null);
-        resetMessageSelection();
+        if (activeChatIdRef.current === sessionId) {
+            if (!nextMessages.length) {
+                activeChatIdRef.current = null;
+                setActiveChatId(null);
+            }
+            setMessages((old)=>old.filter((item)=>!selectedAgentMessages.has(item.id)));
+            setAgentFollowUp((old)=>old && selectedAgentMessages.has(old.messageId) ? null : old);
+            resetMessageSelection();
+        }
         notify('已删除所选消息');
     }
     function switchAgentMessageVersion(message, nextIndex) {
@@ -7629,7 +7669,10 @@ export default function Page() {
                 hasFiles: files.length > 0,
                 ...(requestTask ? { task: requestTask } : {}),
             }, requestIntent);
-        const likelyImageRequest = !officePdfCommand && !requestTask && (selectedDeliverable === 'IMAGE' || selectedDeliverable === 'BOTH');
+        const likelyImageRequest =
+            !officePdfCommand &&
+            !requestTask &&
+            (selectedDeliverable === 'IMAGE' || selectedDeliverable === 'BOTH');
         const user = {
             id: uid('msg'),
             role: 'user',
@@ -7715,7 +7758,7 @@ export default function Page() {
                 streamUpdateScheduler.schedule(nextContent);
             };
             const updatePendingActivity = (activity)=>{
-                if (agentRequest.partialText || ['paused', 'pausing', 'cancelling'].includes(agentRequest.runStatus?.state)) return;
+                if (agentRequest.partialText || ['waiting_for_input', 'paused', 'pausing', 'cancelling'].includes(agentRequest.runStatus?.state)) return;
                 streamUpdateScheduler.flush();
                 updatePendingMessage({
                     content: activity?.message,
@@ -9415,7 +9458,7 @@ export default function Page() {
                                                                                 ])
                                                                         }, item.id)
                                                                 }) : null,
-                                                                showAgentImageLoadingCard(message) ? /*#__PURE__*/ _jsx(AgentImageLoadingCard, {
+                                                                (!waitingAssistantRunStatus || waitingAssistantRunStatus.runId !== message.assistantRun?.runId) && showAgentImageLoadingCard(message) ? /*#__PURE__*/ _jsx(AgentImageLoadingCard, {
                                                                     activity: message.activity
                                                                 }) : message.role === 'assistant' && !message.pending ? message.agentError ? /*#__PURE__*/ _jsx(AgentMessageError, {
                                                                     message: message.content,
@@ -9446,9 +9489,9 @@ export default function Page() {
                                                                         onSelect: (direction)=>void continueAgentFromChat(message, direction)
                                                                     }
                                                                 }) : message.role === 'assistant' && message.pending ? /*#__PURE__*/ _jsx(AgentMessagePending, {
-                                                                    content: message.content,
+                                                                    content: waitingAssistantRunStatus && waitingAssistantRunStatus.runId === message.assistantRun?.runId ? '等待补充信息…' : message.content,
                                                                     elapsedSeconds: message.pendingSince ? Math.max(1, Math.round((generateClock - message.pendingSince) / 1000)) : undefined
-                                                                 }) : message.role === 'user' && !message.pending && (isLongAgentPaste(message.content) || message.content.split(/\n/).length > 18) ? /*#__PURE__*/ _jsx(AgentLongTextMessage, {
+                                                                 }) : message.role === 'user' && !message.pending && isLongAgentMessage(message.content) ? /*#__PURE__*/ _jsx(AgentLongTextMessage, {
                                                                     text: message.content,
                                                                     onNotify: notify
                                                                  }) : /*#__PURE__*/ _jsx(SkillInlineText, {
@@ -9479,7 +9522,7 @@ export default function Page() {
                                                                     onRetry: ()=>void retryAgentMessage(message),
                                                                     onPushImage: ()=>pushTextToGenerate(message.content),
                                                                     onPushVideo: ()=>pushTextToVideo(message.content, true, message.durationSeconds),
-                                                                    onDelete: beginAgentMessageSelection
+                                                                    onDelete: ()=>beginAgentMessageSelection(message.id)
                                                                 })
                                                             ]
                                                         })
@@ -9781,6 +9824,12 @@ export default function Page() {
                                                 }),
                                                     ]
                                                 }),
+                                                waitingAssistantRunStatus && /*#__PURE__*/ _jsx(AgentRunPauseButton, {
+                                                    status: waitingAssistantRunStatus,
+                                                    onSubmitGuidance: submitActiveAssistantGuidance,
+                                                    showWaitingStop: false,
+                                                    onAction: (action) => void controlActiveAssistantRun(action)
+                                                }),
                                                 /*#__PURE__*/ _jsxs("div", {
                                                     className: "composer-footer",
                                                     children: [
@@ -9872,7 +9921,7 @@ export default function Page() {
                                                                 })
                                                             ]
                                                         }),
-                                                        /*#__PURE__*/ _jsxs("div", {
+                                                        !waitingAssistantRunStatus && (activeAgentBusy || activeAssistantRunStatus || agentOrbStatus.phase === 'error') && /*#__PURE__*/ _jsxs("div", {
                                                             className: "composer-state-group",
                                                             children: [
                                                                 (activeAgentBusy || agentOrbStatus.phase === 'error') && /*#__PURE__*/ _jsx(AgentOrbStatus, {

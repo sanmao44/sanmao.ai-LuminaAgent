@@ -28,6 +28,8 @@
     "exceljs": "^4.4.0",
     "fflate": "^0.8.3",
     "ffmpeg-static": "^5.2.0",
+    "ffprobe-static": "3.1.0",
+    "hyperframes": "0.9.107",
     "next": "16.2.12",
     "pptxgenjs": "^4.0.1",
     "react": "19.2.0",

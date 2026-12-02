@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useState, type ComponentType, type ElementType, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { Fragment, useId, useRef, useState, type ComponentType, type ElementType, type ReactNode } from "react";
 import AssistantCodeBlock from "./AssistantCodeBlock";
 import AgentLongTextDialog from "./AgentLongTextDialog";
 import { isChatDirectionHeading } from "@/lib/agent-web";
@@ -29,7 +29,7 @@ function renderInlineMarkdown(text: string): ReactNode[] {
 }
 
 function splitTableRow(line: string) {
-  const value = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  const value = line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "");
   return value.split(/(?<!\\)\|/u).map((cell) => cell.replace(/\\\|/g, "|").trim());
 }
 
@@ -38,9 +38,7 @@ function isTableSeparator(line: string) {
   return cells.length >= 2 && cells.every((cell) => /^:?-{3,}:?$/u.test(cell));
 }
 
-function isScriptLine(line: string) {
-  return /^\s*【[^】]{1,28}】/u.test(line);
-}
+const scriptLabel = /^\s*(【[^】]{1,36}】)\s*(.*)$/u;
 
 function isArtifactTitle(line: string) {
   const text = line.trim();
@@ -54,10 +52,13 @@ function MarkdownBlocks({ lines }: { lines: string[] }) {
     if (!paragraph.length) return;
     const current = paragraph;
     paragraph = [];
-    if (current.some(isScriptLine)) {
-      current.forEach((line, index) => {
-        blocks.push(<p className="assistant-script-line" key={`script-${blocks.length}-${index}`}>{renderInlineMarkdown(line)}</p>);
-      });
+    if (current.some((line) => scriptLabel.test(line))) {
+      for (const line of current) {
+        const label = line.match(scriptLabel);
+        blocks.push(label
+          ? <p className="assistant-script-line" key={`script-${blocks.length}`}><strong>{label[1]}</strong>{label[2] && <> {renderInlineMarkdown(label[2])}</>}</p>
+          : <p className="assistant-script-continuation" key={`script-${blocks.length}`}>{renderInlineMarkdown(line)}</p>);
+      }
       return;
     }
     blocks.push(<p key={`p-${blocks.length}`}>{current.map((line, index) => <Fragment key={index}>{index > 0 && <br />}{renderInlineMarkdown(line)}</Fragment>)}</p>);
@@ -82,19 +83,22 @@ function MarkdownBlocks({ lines }: { lines: string[] }) {
       const ListTag = (orderedList ? "ol" : "ul") as ElementType; blocks.push(<ListTag key={`list-${index}`}>{listItems.map((item, itemIndex) => <li key={itemIndex}>{renderInlineMarkdown(item)}</li>)}</ListTag>); continue;
     }
     if (/^>\s?/.test(line)) { flushParagraph(); const quote: string[] = []; while (index < lines.length && /^>\s?/.test(lines[index])) { quote.push(lines[index].replace(/^>\s?/, "")); index += 1; } blocks.push(<blockquote key={`quote-${index}`}>{quote.map((item, quoteIndex) => <Fragment key={quoteIndex}>{quoteIndex > 0 && <br />}{renderInlineMarkdown(item)}</Fragment>)}</blockquote>); continue; }
-    if (line.trim().startsWith("|") && index + 1 < lines.length && isTableSeparator(lines[index + 1])) {
+    const divider = lines[index + 1] || "";
+    const columns = line.includes("|") && isTableSeparator(divider) ? splitTableRow(line) : [];
+    if (columns.length >= 2 && columns.length === splitTableRow(divider).length) {
       flushParagraph();
-      const columns = splitTableRow(line);
       const rows: string[][] = [];
       index += 2;
-      while (index < lines.length && lines[index].trim().startsWith("|")) {
-        rows.push(splitTableRow(lines[index]));
+      while (index < lines.length && lines[index].includes("|")) {
+        const row = splitTableRow(lines[index]);
+        if (row.length < 2 || row.length > columns.length || /^\s*(?:#{1,6}\s|>)/u.test(lines[index])) break;
+        rows.push(row);
         index += 1;
       }
       blocks.push(
-        <div className="assistant-markdown-table-wrap" key={`table-${index}`}>
+        <div className="assistant-markdown-table-wrap" role="region" aria-label="文本表格" tabIndex={0} key={`table-${index}`}>
           <table>
-            <thead><tr>{columns.map((cell, cellIndex) => <th key={cellIndex}>{renderInlineMarkdown(cell)}</th>)}</tr></thead>
+            <thead><tr>{columns.map((cell, cellIndex) => <th scope="col" key={cellIndex}>{renderInlineMarkdown(cell)}</th>)}</tr></thead>
             <tbody>{rows.map((row, rowIndex) => <tr key={rowIndex}>{columns.map((_, cellIndex) => <td key={cellIndex}>{renderInlineMarkdown(row[cellIndex] || "")}</td>)}</tr>)}</tbody>
           </table>
         </div>,
@@ -136,49 +140,55 @@ function renderAssistantBlocks(lines: string[], Icon: AssistantMarkdownProps["Ic
   return <>{blocks}</>;
 }
 
-function previewContent(content: string) {
-  const lines = content.replace(/\r/g, "").split("\n");
-  const maxLines = 16;
-  const maxChars = 760;
-  const preview = lines.slice(0, maxLines).join("\n");
-  if (preview.length <= maxChars && lines.length <= maxLines) return preview;
-  return `${preview.slice(0, maxChars).trimEnd()}…`;
+function previewLines(lines: string[]) {
+  const preview: string[] = [];
+  let remaining = 760;
+  for (const line of lines.slice(0, 16)) {
+    // A cut-off code sample must not be offered as a full copy or download.
+    if (/^\s*```/u.test(line)) break;
+    if (line.length > remaining) {
+      if (!preview.length) preview.push(`${line.slice(0, remaining).trimEnd()}…`);
+      break;
+    }
+    preview.push(line);
+    remaining -= line.length + 1;
+  }
+  return preview;
 }
 
 export default function AssistantMarkdown({ content, Icon, onNotify, directionPicker }: AssistantMarkdownProps) {
   const [open, setOpen] = useState(false);
-  const lines = content.replace(/\r/g, "").split("\n");
-  const shouldCollapse = content.length > 1000 || lines.length > 18;
+  const fullTextId = useId();
+  const toggle = useRef<HTMLButtonElement>(null);
+  const lines = content.replace(/\r\n?/g, "\n").split("\n");
+  const shouldCollapse = content.length > 2400 || lines.length > 36;
   if (!shouldCollapse) return <div className="assistant-markdown"><div className="assistant-markdown-content">{renderAssistantBlocks(lines, Icon, onNotify, directionPicker)}</div></div>;
 
-  const preview = previewContent(content);
-  const previewBlocks = renderAssistantBlocks(preview.split("\n"), Icon, onNotify);
-  const fullBlocks = renderAssistantBlocks(lines, Icon, onNotify, directionPicker);
-  const openFromPreview = (event?: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event && event.target !== event.currentTarget) return;
-    if (event && event.key !== "Enter" && event.key !== " ") return;
-    event?.preventDefault();
-    setOpen(true);
-  };
+  const preview = open ? [] : previewLines(lines);
+  function collapse() {
+    setOpen(false);
+    toggle.current?.focus();
+  }
   return (
     <div className="assistant-markdown assistant-markdown-long">
-      <div
-        className="assistant-markdown-preview"
-        role="button"
-        tabIndex={0}
-        aria-label="打开长文本全文"
-        onClick={(event) => {
-          if ((event.target as HTMLElement).closest("button,a")) return;
-          openFromPreview();
-        }}
-        onKeyDown={openFromPreview}
+      {preview.some((line) => line.trim()) && (
+        <div className="assistant-markdown-preview assistant-markdown-content">{renderAssistantBlocks(preview, Icon, onNotify)}</div>
+      )}
+      <button
+        ref={toggle}
+        type="button"
+        className="assistant-markdown-toggle"
+        aria-expanded={open}
+        aria-controls={open ? fullTextId : undefined}
+        onClick={() => open ? collapse() : setOpen(true)}
       >
-        <div className="assistant-markdown-content">{previewBlocks}</div>
-        <span className="assistant-markdown-preview-hint">点击查看完整内容 · {content.length.toLocaleString()} 字</span>
-      </div>
-      <AgentLongTextDialog title="SANMAO.AI 全文" content={content} open={open} onClose={() => setOpen(false)} onNotify={onNotify}>
-        <div className="assistant-markdown assistant-markdown-dialog-content"><div className="assistant-markdown-content">{fullBlocks}</div></div>
-      </AgentLongTextDialog>
+        {open ? "收起全文" : `查看全文 · ${content.length.toLocaleString()} 字`}
+      </button>
+      {open && (
+        <AgentLongTextDialog id={fullTextId} title="回复全文" content={content} onClose={collapse} onNotify={onNotify}>
+          <div className="assistant-markdown assistant-markdown-content">{renderAssistantBlocks(lines, Icon, onNotify, directionPicker)}</div>
+        </AgentLongTextDialog>
+      )}
     </div>
   );
 }
