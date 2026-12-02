@@ -102,7 +102,8 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
     .map((reference) => reference.text || '')
     .find((text) => extractBatchPrompts(text).length >= 2) || '';
   const batchPlanContent = selectedTextBatchPlan || previousImagePlan?.content || '';
-  const intentDecision = ports.classifyAgentDeliverable(latestInstruction, {
+  // The full message can identify a material-only turn, but must not enter tool routing.
+  const intentDecision = ports.classifyAgentDeliverable(latestInstruction || (String(body.intentText || '').trim() || latest?.content || ''), {
     messages: messages.slice(0, -1),
     hasReferences: hasVisualReferences,
     hasFiles: Boolean(latest?.files?.length),

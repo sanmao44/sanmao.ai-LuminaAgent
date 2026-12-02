@@ -20,45 +20,62 @@
   opacity: 0.55;
 }
 
-.waiting {
+.waiting,
+.waitingPanel {
   display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.waitingPanel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-items: stretch;
-  gap: 6px;
-  min-width: min(440px, 100%);
+  --guidance-control-height: 40px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 5%, var(--panel));
+}
+
+.waitingPanel > .button {
+  justify-self: end;
 }
 
 .guidance {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: 5px;
+  gap: 8px;
   min-width: 0;
 }
 
 .guidancePrompt {
-  max-width: 420px;
-  color: var(--text-2);
-  font-size: 11px;
-  line-height: 1.4;
-  white-space: normal;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .guidanceRow {
-  display: flex;
-  gap: 5px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 8px;
 }
 
 .guidanceRow input {
   min-width: 0;
-  flex: 1 1 auto;
-  min-height: 34px;
+  width: 100%;
+  min-height: var(--guidance-control-height);
   padding: 0 9px;
   border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
   border-radius: 9px;
   background: var(--surface);
   color: inherit;
   font: inherit;
-  font-size: 12px;
+  font-size: 14px;
 }
 
 .guidanceRow input:focus-visible {
@@ -67,15 +84,14 @@
 }
 
 .guidanceSubmit {
-  flex: 0 0 auto;
-  min-height: 34px;
+  min-height: var(--guidance-control-height);
   padding: 0 9px;
   border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
   border-radius: 9px;
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: inherit;
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -94,22 +110,9 @@
   font-size: 10px;
 }
 
-@media (max-width: 700px) {
-  .waiting {
-    min-width: 0;
-    width: 100%;
-    flex-direction: column;
-  }
-
-  .guidanceRow {
-    width: 100%;
-  }
-
-  .waiting > .button {
-    align-self: flex-start;
-  }
+@media (max-width: 480px) {
+  .waitingPanel { --guidance-control-height: 44px; }
 }
-
 
 .controls {
   display: flex;

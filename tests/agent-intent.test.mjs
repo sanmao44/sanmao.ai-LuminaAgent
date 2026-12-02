@@ -343,3 +343,23 @@ test('泛化的“做一个…”不再被当成生图，真正的视觉目标�
     assert.equal(intent.classifyAgentDeliverable(input).deliverable, 'TEXT', input);
   }
 });
+
+test('long scripts and fenced examples are text material rather than queued image instructions', () => {
+  const script = '# 短片剧本《九耳·石卵》\n\n' + '【镜头1｜特写】红土上的狗耳抖了一下。\n【音效】风声渐近。\n'.repeat(190);
+  const quotedCommand = '```markdown\n' + script + '\n请帮我生成一张海报';
+  const html = '<!doctype html>\n<html>\n<body>' + '<p>生成图片只是界面文案</p>\n'.repeat(95) + '\n\n请帮我生成一张图片';
+  for (const text of [script, quotedCommand, html]) {
+    assert.equal(intent.classifyAgentDeliverable(text, { hasReferences: true }).deliverable, 'TEXT');
+    assert.equal(intent.inspectLongTextArtifact(text)?.imageInstruction, '');
+    assert.equal(intent.agentInstructionText(undefined, text), '');
+  }
+  for (const request of ['请整理成三句简介', '把下面的剧本生成可下载的 HTML 网页']) {
+    const input = request + '：\n' + quotedCommand;
+    assert.equal(intent.agentInstructionText(undefined, input), request);
+    assert.equal(intent.inspectLongTextArtifact(input)?.imageInstruction, '');
+  }
+  for (const text of ['按这个脚本生成一张海报：\n' + script, script + '\n请帮我生成一张海报']) {
+    assert.equal(intent.classifyAgentDeliverable(text).deliverable, 'IMAGE');
+    assert.match(intent.agentInstructionText(undefined, text), /生成一张海报/);
+  }
+});

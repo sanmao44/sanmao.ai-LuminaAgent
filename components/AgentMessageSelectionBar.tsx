@@ -10,7 +10,7 @@ type AgentMessageSelectionBarProps = {
 /** Message selection toolbar; selection state and deletion remain page-owned. */
 export default function AgentMessageSelectionBar({ selectedCount, Icon, onCancel, onDeleteSelected }: AgentMessageSelectionBarProps) {
   return (
-    <div className="agent-message-selection-bar">
+    <div className="agent-message-selection-bar" role="group" aria-label="删除消息" tabIndex={-1}>
       <span>已选择 <b>{selectedCount}</b> 条对话内容</span>
       <div>
         <button type="button" onClick={onCancel}>取消</button>
