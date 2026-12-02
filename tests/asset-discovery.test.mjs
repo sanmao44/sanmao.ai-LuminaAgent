@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -94,7 +95,7 @@ test('asset discovery selects real images and probed videos, and explains exclus
     assert.equal(result.ok, true);
     assert.deepEqual(result.selected.map((item) => item.relativePath), ['clip.mp4', 'hero.png', 'product.jpg']);
     assert.deepEqual(result.selected.find((item) => item.relativePath === 'hero.png'), {
-      path: path.join(root, 'hero.png'),
+      path: realpathSync.native(path.join(root, 'hero.png')),
       relativePath: 'hero.png',
       name: 'hero.png',
       entryKind: 'file',
