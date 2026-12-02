@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test as nodeTest } from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
-const dataDir = await mkdtemp(path.join(os.tmpdir(), 'sanmao-agent-recovery-'));
+const tempRoot = await realpath(os.tmpdir());
+const dataDir = await mkdtemp(path.join(tempRoot, 'sanmao-agent-recovery-'));
 const previousDataDir = process.env.SANMAO_DATA_DIR;
 process.env.SANMAO_DATA_DIR = dataDir;
 const requireTs = createTsRequire(process.cwd());
@@ -44,9 +45,16 @@ async function waitForSnapshot(reader, ownerId, runId, predicate, timeoutMs = 3_
 }
 
 test.after(async () => {
-  if (previousDataDir === undefined) delete process.env.SANMAO_DATA_DIR;
-  else process.env.SANMAO_DATA_DIR = previousDataDir;
-  await rm(dataDir, { recursive: true, force: true });
+  try {
+    const resolved = await realpath(dataDir);
+    assert.equal(path.dirname(resolved), tempRoot);
+    assert.ok(path.basename(resolved).startsWith('sanmao-agent-recovery-'));
+    // A fenced worker can still close or replace a test store file during teardown on Windows.
+    await rm(resolved, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } finally {
+    if (previousDataDir === undefined) delete process.env.SANMAO_DATA_DIR;
+    else process.env.SANMAO_DATA_DIR = previousDataDir;
+  }
 });
 
 test('text-only interrupted runs can be explicitly reconstructed from the redacted request snapshot', async () => {

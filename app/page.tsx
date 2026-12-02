@@ -42,6 +42,7 @@ import { buildShareConversationGroups, flattenSelectedShareMessages } from '@/li
 import { downloadCanvasShareImage } from '@/lib/canvas/share';
 import { buildContinuationPrompt, extractAgentDirections, extractChatDirections, extractGithubRepositoryUrl, isGithubMcpInstallFollowUp, isGithubMcpInstallHandoff, isImageContinuationRequest, latestAssistantImage } from '@/lib/agent-web';
 import { agentDeliverableLabel, classifyAgentDeliverable, resolveCreativeRoute } from '@/lib/agent-intent';
+import { isImageDeliverable } from '@/packages/tool-runtime/image-turn-policy';
 import { conversationImage, conversationMessageText } from '@/lib/agent-context';
 import { controlAssistantRun, pollAgentProgress, requestAgent, shouldAcceptAssistantRunStatus, waitForAssistantRun } from '@/lib/agent-client';
 import AgentRunPauseButton from '@/components/AgentRunPauseButton';
@@ -7699,7 +7700,7 @@ export default function Page() {
                 hasFiles: files.length > 0,
                 ...(requestTask ? { task: requestTask } : {}),
             }, requestIntent);
-        const likelyImageRequest = !officePdfCommand && !requestTask && (selectedDeliverable === 'IMAGE' || selectedDeliverable === 'BOTH');
+        const likelyImageRequest = !officePdfCommand && !requestTask && isImageDeliverable(selectedDeliverable);
         const user = {
             id: uid('msg'),
             role: 'user',
