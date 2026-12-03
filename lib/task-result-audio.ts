@@ -1,6 +1,8 @@
 import type { TaskResultOutcome } from "./task-result-sound";
 
 const PREFERENCE_KEY = "sanmao-success-sound";
+// Cover adjacent polls from both the Agent workspace and the Canvas.
+const RESULT_SOUND_GAP_MS = 12_000;
 let enabledWithoutStorage = true;
 
 export function taskResultSoundEnabled() {
@@ -21,8 +23,9 @@ export function setTaskResultSoundEnabled(enabled: boolean) {
 }
 
 /** Create the browser's best-effort audio player. Task results must survive unavailable audio. */
-export function createTaskResultSoundPlayer() {
+export function createTaskResultSoundPlayer(nowMs = Date.now) {
   let context: AudioContext | null = null;
+  let lastResultSoundAt = -Infinity;
 
   function getContext() {
     if (typeof window === "undefined" || typeof window.AudioContext === "undefined") return null;
@@ -40,12 +43,15 @@ export function createTaskResultSoundPlayer() {
     if (audioContext && audioContext.state !== "running") void audioContext.resume().catch(() => undefined);
   }
 
-  function play(outcome: TaskResultOutcome) {
+  function playTone(outcome: TaskResultOutcome, automatic: boolean) {
     if (!taskResultSoundEnabled()) return;
+    if (automatic && nowMs() - lastResultSoundAt < RESULT_SOUND_GAP_MS) return;
     const audioContext = getContext();
     if (!audioContext) return;
     const playNow = () => {
       if (audioContext.state !== "running" || !taskResultSoundEnabled()) return;
+      const playedAt = nowMs();
+      if (automatic && playedAt - lastResultSoundAt < RESULT_SOUND_GAP_MS) return;
       const now = audioContext.currentTime;
       const oscillator = audioContext.createOscillator();
       const gain = audioContext.createGain();
@@ -60,6 +66,7 @@ export function createTaskResultSoundPlayer() {
       gain.connect(audioContext.destination);
       oscillator.start(now);
       oscillator.stop(now + (success ? 0.4 : 0.44));
+      if (automatic) lastResultSoundAt = playedAt;
     };
     if (audioContext.state !== "running") {
       void audioContext.resume().then(playNow).catch(() => undefined);
@@ -68,7 +75,11 @@ export function createTaskResultSoundPlayer() {
     }
   }
 
-  return { prime, play };
+  return {
+    prime,
+    play: (outcome: TaskResultOutcome) => playTone(outcome, true),
+    preview: () => playTone("success", false),
+  };
 }
 
 /** Reuse the unlocked context when switching between workspace surfaces in this document. */

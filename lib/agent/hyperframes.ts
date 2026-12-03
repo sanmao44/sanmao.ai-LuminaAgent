@@ -135,7 +135,7 @@ export const runHyperframes: HyperframesPort = async (input, options) => {
     if (composition) {
       const narration = new Map<number, VideoNarration>();
       if (needsVoice) {
-        const speechCommand = path.join(process.env.SystemRoot || 'C:\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+        const speechCommand = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
         await writeFile(path.join(projectDir, 'voice.ps1'), OFFLINE_SPEECH_WINDOWS_SCRIPT, 'utf8');
         for (const [index, scene] of composition.scenes.entries()) {
           if (!scene.line) continue;

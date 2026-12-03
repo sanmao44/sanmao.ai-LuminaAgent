@@ -3,6 +3,10 @@ import { applicationJson } from '@/apps/api/agent-application-contract';
 import { createAgentRuntimeObserver } from '@/apps/api/agent-composition';
 import { createApproval, describePendingCall, toolApprovalPolicy, type PendingToolCall } from '@/lib/agent/approval';
 import { bindHyperframesComposition, isHyperframesRequest, type HyperframesCreativeTurn } from '@/packages/agent-core/hyperframes-request';
+import { approvalMessageFor } from '@/lib/agent/approval';
+import { projectCommandTool } from '@/lib/tools/command';
+import type { AgentProjectTypecheckPort } from '@/packages/contracts/agent';
+import type { AgentProjectCommandId, AgentProjectCommandPort } from '@/packages/contracts/project-command';
 import type { ChatMessage } from '@/packages/contracts/chat';
 import type { SkillCapabilityPorts } from '@/packages/contracts/skill';
 import { videoCompositionToolSchema } from '@/packages/contracts/video-composition';
@@ -23,6 +27,43 @@ const tool: ToolDefinition = {
     properties: { project: { type: 'string' }, output: { type: 'string' }, composition: videoCompositionToolSchema },
   },
 };
+
+export function prepareLocalProjectCommandApproval(input: {
+  command: AgentProjectCommandId | 'typecheck';
+  instruction: string;
+  commandPort: AgentProjectCommandPort;
+  typecheckPort: AgentProjectTypecheckPort;
+  recovery: unknown;
+}) {
+  const failure = (message: string, status: number) => applicationJson({ ok: false, error: message, message, files: [] }, { status, publicError: message });
+  if (input.recovery) return failure('上次项目命令的结果需要核对。请查看对应的执行回执，再决定是否重新发起。', 409);
+  const typecheck = input.command === 'typecheck';
+  const toolId = typecheck ? 'native:project-typecheck' : projectCommandTool.id;
+  const toolName = typecheck ? 'project_typecheck' : projectCommandTool.name;
+  if (toolApprovalPolicy(toolId) === 'block') return failure('此项目操作已被工具策略设为拒绝。可在工具设置中检查该授权。', 403);
+  const port = typecheck ? input.typecheckPort : input.commandPort;
+  const selection = port.selectDirectory({ instruction: input.instruction, cwd: process.cwd(), authorizedRoots: port.listAuthorizedRoots() });
+  if (!selection.ok) return failure(selection.reason, 400);
+
+  const { directory } = selection;
+  const pending: PendingToolCall = {
+    callId: randomUUID(), name: toolName, toolId, serverId: toolId,
+    serverName: typecheck ? '本地项目检查' : '本地项目命令',
+    toolName: typecheck ? 'TypeScript typecheck' : `固定项目脚本 ${input.command}`,
+    readOnly: typecheck, risk: typecheck ? 'read' : 'dangerous',
+    reason: typecheck
+      ? '使用本地 TypeScript 编译器执行 no-emit 检查。编译器以 SANMAO.AI 的系统权限读取项目及 tsconfig 引用。'
+      : '这个脚本将在所选项目目录以 SANMAO.AI 的系统权限运行。',
+    args: {},
+    ...(input.command === 'typecheck' ? { projectTypecheck: { directory } } : { projectCommand: { directory, commandId: input.command } }),
+  };
+  const message = approvalMessageFor([pending]);
+  const approval = createApproval({ model: '', provider: '', messages: [], assistant: { content: null, tool_calls: [] }, executed: [], pending: [pending], gating: context });
+  return applicationJson({
+    ok: true, message, needsApproval: true, files: [], deliverable: 'TEXT', toolSupport: true,
+    approval: { id: approval.id, expiresAt: approval.expiresAt, message, calls: [describePendingCall(pending)] },
+  });
+}
 
 export function prepareHyperframesApproval(request: HyperframesRequest, recovery: unknown, skills?: { id: string; name: string }[]) {
   if (recovery) return applicationJson({ error: '旧渲染任务不能自动重放。请核对结果后重新发起。' }, { status: 409 });

@@ -44,7 +44,9 @@ export type SkillContext = {
 
 export type SkillFileReadResult = { path: string; bytes: number; text: string; chars: number; offset: number; truncated: boolean; binary: boolean };
 export type GithubSkillArchive = {
+  root?: string;
   roots: readonly string[];
+  warnings?: readonly string[];
   candidates: readonly { key: string; name?: string }[];
   document: string;
   files: readonly { path: string; text?: string; base64?: string }[];

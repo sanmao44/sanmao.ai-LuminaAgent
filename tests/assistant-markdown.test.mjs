@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
-import { createElement } from "react";
+import { Children, createElement, isValidElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createTsRequire } from "./ts-require.mjs";
 
@@ -67,6 +67,88 @@ test("a long reply offers an independent full-text button without copying a part
   assert.ok(markup.indexOf("assistant-markdown-preview") < markup.indexOf(">查看全文"), "折叠预览应先于查看全文按钮");
   assert.doesNotMatch(markup, /aria-haspopup|<dialog|role="dialog"/);
   assert.doesNotMatch(markup, /const value|全文末尾|assistant-code-block/);
+});
+
+function elements(node, predicate) {
+  if (!isValidElement(node)) return [];
+  return [...(predicate(node) ? [node] : []), ...Children.toArray(node.props.children).flatMap((child) => elements(child, predicate))];
+}
+
+test("each visible table copies and downloads only its own data, including rows beyond the collapsed reply", async (t) => {
+  const downloads = [];
+  const copies = [];
+  t.mock.getter(globalThis, "navigator", () => ({ clipboard: { writeText: async (text) => copies.push(text) } }));
+  const project = new URL("..", import.meta.url).pathname;
+  const load = createTsRequire(project, {
+    react: { ...nodeRequire("react"), useState: () => [false, () => {}], useRef: () => ({ current: null }), useId: () => "table-id", useEffect: () => {} },
+    "@/lib/agent/chat-file-download": { downloadChatFile: async (file) => downloads.push(file) },
+  });
+  const renderTable = load("./components/AssistantMarkdownTable").default;
+  const buttons = [];
+  const Markdown = createTsRequire(project, {
+    "./AssistantMarkdownTable": (props) => {
+      const table = renderTable(props);
+      buttons.push(elements(table, (node) => node.type === "button").map((node) => node.props));
+      return table;
+    },
+  })("./components/AssistantMarkdown").default;
+  const rows = ['01 | **特写**, "风声"', ...Array.from({ length: 20 }, (_, i) => `${i + 2} | 镜头 ${i + 2}`), '22 | `=仅作文字`'];
+  const content = ["表头 | 说明", "--- | ---", "前组 | 另一个表", "", "镜号 | 声音", "--- | ---", ...rows, "", "表格之后的文字", "", "长段落".repeat(810)].join("\n");
+  const markup = renderToStaticMarkup(createElement(Markdown, { content, Icon, onNotify() {} }));
+  assert.doesNotMatch(markup, /仅作文字/);
+  assert.equal(buttons.length, 2);
+  for (const tableButtons of buttons) {
+    assert.deepEqual(tableButtons.map((button) => button["aria-label"]), ["复制表格", "下载表格", "放大查看表格"]);
+    await tableButtons[0].onClick();
+    await tableButtons[1].onClick();
+  }
+  assert.equal(copies[0], "表头\t说明\r\n前组\t另一个表");
+  assert.equal(downloads[0].content, "\uFEFF表头,说明\r\n前组,另一个表");
+  assert.match(copies[1], /^镜号\t声音\r\n01\t"特写, ""风声"""/u);
+  assert.match(copies[1], /\r\n22\t'=仅作文字$/u);
+  assert.match(downloads[1].content, /^\uFEFF镜号,声音\r\n01,"特写, ""风声"""/u);
+  assert.match(downloads[1].content, /\r\n22,'=仅作文字$/u);
+  assert.doesNotMatch(copies[1], /另一个表|表格之后的文字/);
+  assert.equal(downloads[1].mimeType, "text/csv;charset=utf-8");
+  assert.match(downloads[1].name, /\.csv$/u);
+});
+
+test("the table dialog opens with all rows, closes, and returns focus to its own trigger", async () => {
+  let open = false;
+  let effect;
+  let focusCount = 0;
+  const tableDialog = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
+  const downloads = [];
+  const Table = createTsRequire(new URL("..", import.meta.url).pathname, {
+    react: {
+      ...nodeRequire("react"),
+      useState: () => [open, (value) => { open = value; }],
+      useRef: () => ({ current: null }),
+      useId: () => "full-table-id",
+      useEffect: (callback) => { effect = callback; },
+    },
+    "@/lib/agent/chat-file-download": { downloadChatFile: async (file) => downloads.push(file) },
+  })("./components/AssistantMarkdownTable").default;
+  const props = { columns: ["A", "B"], rows: [["visible", "first"], ["last", "第一行\n第二行"]], visibleRows: 1, renderCell: (value) => [value], Icon, onNotify() {} };
+  const find = (node, name) => elements(node, (element) => element.props["aria-label"] === name)[0].props;
+  const inline = Table(props);
+  const trigger = find(inline, "放大查看表格");
+  assert.doesNotMatch(renderToStaticMarkup(inline), /第二行/u);
+  trigger.onClick();
+  const expanded = Table(props);
+  const panel = elements(expanded, (node) => node.type === "dialog")[0];
+  panel.props.ref.current = tableDialog;
+  find(expanded, "放大查看表格").ref.current = { focus: () => { focusCount += 1; } };
+  effect();
+  assert.equal(tableDialog.open, true);
+  assert.match(renderToStaticMarkup(panel), /第一行\n第二行/u);
+  find(panel, "关闭预览").onClick();
+  assert.equal(tableDialog.open, false);
+  panel.props.onClose();
+  assert.equal(focusCount, 1);
+  assert.equal(elements(Table(props), (node) => node.type === "dialog").length, 0);
+  await find(inline, "下载表格").onClick();
+  assert.equal(downloads[0].content, '\uFEFFA,B\r\nvisible,first\r\nlast,"第一行\n第二行"');
 });
 
 test("expanded long replies place the collapse action after the full text", () => {

@@ -3,6 +3,7 @@ import { classifyBrowserAutomation, classifyDesktopAutomation, likelyArtifactGen
 import { classifyAgentInformationSource } from '@/packages/agent-core/information-routing';
 import type { AgentInformationDecision, AgentRequestDecision as ContractAgentRequestDecision } from '@/packages/contracts/planning';
 import type { SkillRouteDecision } from '@/packages/contracts/skill';
+import { isAgentProjectCommandId, type AgentProjectCommandId } from '@/packages/contracts/project-command';
 
 export type AgentArtifactKind = 'none' | 'word' | 'excel' | 'ppt' | 'archive' | 'file';
 export type AgentContextNeed = 'none' | 'recent' | 'required';
@@ -138,33 +139,37 @@ export function isExplicitCommandExecutionRequest(input: string) {
     && !/(?:怎么|如何|怎样|为什么|解释|介绍|说明|教我|告诉我)\s*$/i.test(beforeAction);
 }
 
-/** Only expose the fixed project-command tool for commands this tool can really run. */
-export function isSupportedProjectCommandExecutionRequest(input: string) {
+/** A request for the app's fixed command is enough to build its approval, without a chat model. */
+export function selectLocalProjectCommand(input: string): AgentProjectCommandId | 'typecheck' | null {
   const text = String(input || '').replace(/\s+/g, ' ').trim();
-  if (!isExplicitCommandExecutionRequest(text)) return false;
-  return /(?:`[^`]*(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|check)\b[^`]*`|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|check)\b|\b(?:test|lint|build|check)\b)/i.test(text);
+  if (!isExplicitCommandExecutionRequest(text) || /^\s*(?:请问|怎么|如何|怎样|为什么|假设|例如|示例|举例|给我.{0,10}(?:命令|示例))|[?？]$|(?:确认|批准|同意)(?:后|之后)再/u.test(text)) return null;
+  const commands = [...text.matchAll(/\b(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?)?(test|lint|build|check|type[ -]?check)\b/gi)];
+  if (commands.length !== 1) return null;
+  const [command, name] = commands[0];
+  const index = commands[0].index;
+  const before = text.slice(0, index);
+  const after = text.slice(index + command.length).replace(/^[`”」"']/u, '').trim();
+  // Extra command arguments, chaining and requests for a subsequent edit do not use a single-script approval.
+  if (/[;&|<>$\x60]/u.test(command) || /^(?:--?|[;&|<>$\x60]|[a-z0-9_./])/iu.test(after)
+    || /(?:并|然后|同时|之后|接着)\s*(?:修复|修改|改正|格式化|执行|运行)|\b(?:and|then)\s+(?:fix|edit|run|execute)\b/iu.test(after)
+    || /(?:--\S*|[;&|<>$])\s*[`“「"']?$/u.test(before)) return null;
+  const id = name.toLowerCase().replace(/[ -]/g, '');
+  return id === 'typecheck' || isAgentProjectCommandId(id) ? id : null;
 }
 
-/** A capability-test phrase may intentionally request a generic executor; it still must not widen the fixed native tool. */
+export function isSupportedProjectCommandExecutionRequest(input: string) {
+  return isAgentProjectCommandId(selectLocalProjectCommand(input));
+}
+
+/** Identify explicit attempts to use a command runner, including recipes outside the fixed commands. */
 export function isExplicitControlledCommandExecutionRequest(input: string) {
   const text = String(input || '').replace(/\s+/g, ' ').trim();
   return isExplicitCommandExecutionRequest(text)
     && /(?:受控\s*(?:shell|命令|终端|执行器)|命令执行(?:能力|器|测试)|command\s+(?:executor|runner)|\bshell\b|\bterminal\b)/i.test(text);
 }
 
-/** Match the one built-in, fixed-argument project check; this is not a shell detector. */
 export function isExplicitProjectTypecheckRequest(input: string) {
-  const text = String(input || '').replace(/\s+/g, ' ').trim();
-  if (!isExplicitCommandExecutionRequest(text)) return false;
-  // Generic shell/command-executor capability tests keep using the offered command tool; this native route is only for the dedicated fixed TypeScript operation.
-  if (/(?:受控\s*(?:shell|命令|终端)|命令执行(?:能力|器|测试)|command\s+(?:executor|runner)|\bshell\b|\bterminal\b)/i.test(text)) return false;
-  if (!/\btype[\s-]?check\b/i.test(text)) return false;
-  const negatesTypecheck = /(?:不要|别|禁止|不必|无需|don't|do not|never)\s*(?:再)?(?:运行|执行|跑|run|execute)?[^。！？!?，,;；]{0,24}\btype[\s-]?check\b/i.test(text);
-  const protectsFilesBeforeTypecheck = /(?:不要|别|禁止)\s*[^。！？!?，,;；]{0,18}(?:修改|改动|写入|创建)[^。！？!?，,;；]{0,12}(?:后|之后|再)\s*(?:运行|执行|跑|run|execute)\s*(?:一次|一遍|一下)?\s*type[\s-]?check\b/i.test(text);
-  if (negatesTypecheck && !protectsFilesBeforeTypecheck) return false;
-  if (/\b(?:npm|pnpm|yarn|bun)\s+run\s+(?!type[\s-]?check\b)[\w:-]+/i.test(text)) return false;
-  if (/\b(?:test|lint|build|install|format)\b|(?:并|然后|同时|之后)\s*(?:修复|修改|改正|格式化)|\b(?:fix|edit)\b/i.test(text)) return false;
-  return true;
+  return selectLocalProjectCommand(input) === 'typecheck';
 }
 
 /** Match an explicitly named command runner in this turn's offered tools. */

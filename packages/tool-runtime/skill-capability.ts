@@ -3,7 +3,7 @@ import type { SkillCapabilityPorts, SkillContext, SkillRecord } from '../contrac
 import type { ToolCall, ToolRuntimeState } from './capability-state';
 
 export type SkillCapabilityInput = {
-  state: ToolRuntimeState & { skillToolCalls: number; skillInstalls: number; usedSkills: Array<{ id: string; name: string }> };
+  state: Pick<ToolRuntimeState, 'skillToolCalls' | 'skillInstalls' | 'usedSkills'>;
   call: ToolCall;
   args: Record<string, unknown>;
   skillContext: SkillContext;
@@ -17,6 +17,16 @@ const fail = (call: ToolCall, error: string): ChatMessage => ({
   role: 'tool',
   tool_call_id: call.id,
   content: JSON.stringify({ ok: false, error }),
+});
+
+const needsSelection = (call: ToolCall, candidates: readonly { key: string }[], total: number): ChatMessage => ({
+  role: 'tool',
+  tool_call_id: call.id,
+  content: JSON.stringify({
+    ok: false, status: 'needs-selection',
+    error: `这个仓库里有 ${total} 个技能，需指定技能目录后再导入。`,
+    directories: candidates.slice(0, 8).map((item) => item.key),
+  }),
 });
 
 function isRootSkillDocumentPath(value: string) {
@@ -71,6 +81,7 @@ export async function executeSkillCapability(input: SkillCapabilityInput): Promi
     const shorthand = !urlArg && !bodyArg.trim() && /^[\w.-]+\/[\w.-]+(\/[\w.\-/]*)?$/.test(nameArg) ? nameArg : '';
     const sourceRef = urlArg || shorthand;
     let installed: SkillRecord | null = null;
+    let warnings: readonly string[] | undefined;
     if (sourceRef) {
       const githubTarget = /github\.com\//i.test(sourceRef) || !/^[a-z]+:\/\//i.test(sourceRef) ? skillPorts.parseGithubSkillTarget(sourceRef) : null;
       if (githubTarget) {
@@ -90,11 +101,10 @@ export async function executeSkillCapability(input: SkillCapabilityInput): Promi
         }) || null;
         if (!installed) {
           const parsed = await skillPorts.fetchSkillFilesFromGithub(githubTarget, { signal });
-          if (parsed.roots.length > 1) {
-            const list = parsed.candidates.slice(0, 8).map((item) => item.key + (item.name ? `（${item.name}）` : '')).join('、');
-            return fail(call, `这个仓库里有 ${parsed.roots.length} 个技能：${list}。先和用户确认安装哪一个，再用 owner/repo/目录 或 /tree/分支/目录 形式的链接重新安装。`);
-          }
-          installed = skillPorts.installSkillFromDocument({ text: parsed.document, files: parsed.files, id: args.id, tags: args.tags, source: 'github', sourceUrl: sourceRef, sourceDir: githubTarget.dir, installer, pending: !autoApprove });
+          signal.throwIfAborted();
+          if (!githubTarget.dir && parsed.roots.length > 1) return needsSelection(call, parsed.candidates, parsed.roots.length);
+          warnings = parsed.warnings;
+          installed = skillPorts.installSkillFromDocument({ text: parsed.document, files: parsed.files, id: args.id, tags: args.tags, source: 'github', sourceUrl: sourceRef, sourceDir: parsed.root ?? githubTarget.dir, installer, pending: !autoApprove });
         }
       } else {
         const fetched = await skillPorts.fetchSkillText(sourceRef, { signal });
@@ -112,6 +122,7 @@ export async function executeSkillCapability(input: SkillCapabilityInput): Promi
       tags: installed.tags,
       status: installed.pending ? 'pending-confirmation' : 'enabled',
       files: (installed.files || []).map((item) => item.path),
+      ...(warnings?.length ? { warnings } : {}),
       instruction: installed.pending ? '已保存到待确认区，需要用户在“技能”面板确认后才会生效。请如实告知用户，不要说已经可以直接使用。' : '技能已启用，可以用 skill_read 读取并立即使用。',
     }) };
   } catch (error) {

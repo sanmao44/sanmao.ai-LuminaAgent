@@ -2,6 +2,7 @@
 
 import { Fragment, useId, useRef, useState, type ComponentType, type ElementType, type ReactNode } from "react";
 import AssistantCodeBlock from "./AssistantCodeBlock";
+import AssistantMarkdownTable from "./AssistantMarkdownTable";
 import { isChatDirectionHeading } from "@/lib/agent-web";
 
 type DirectionPicker = { kind: "chat" | "image"; directions: string[]; disabled?: boolean; onSelect?: (direction: string) => void };
@@ -44,7 +45,7 @@ function isArtifactTitle(line: string) {
   return text.length <= 80 && (/^《[^》]+》/u.test(text) || /(?:分镜表|脚本|方案|报告|清单|表格|计划|总结)$/u.test(text));
 }
 
-function MarkdownBlocks({ lines }: { lines: string[] }) {
+function MarkdownBlocks({ lines, fullLines = lines, Icon, onNotify }: Pick<AssistantMarkdownProps, "Icon" | "onNotify"> & { lines: string[]; fullLines?: string[] }) {
   const blocks: ReactNode[] = [];
   let paragraph: string[] = [];
   const flushParagraph = () => {
@@ -87,20 +88,20 @@ function MarkdownBlocks({ lines }: { lines: string[] }) {
     if (columns.length >= 2 && columns.length === splitTableRow(divider).length) {
       flushParagraph();
       const rows: string[][] = [];
+      const tableStart = index;
       index += 2;
-      while (index < lines.length && lines[index].includes("|")) {
-        const row = splitTableRow(lines[index]);
-        if (row.length < 2 || row.length > columns.length || /^\s*(?:#{1,6}\s|>)/u.test(lines[index])) break;
+      while (index < fullLines.length && fullLines[index].includes("|")) {
+        const row = splitTableRow(fullLines[index]);
+        if (row.length < 2 || row.length > columns.length || /^\s*(?:#{1,6}\s|>)/u.test(fullLines[index])) break;
         rows.push(row);
         index += 1;
       }
       blocks.push(
-        <div className="assistant-markdown-table-wrap" role="region" aria-label="文本表格" tabIndex={0} key={`table-${index}`}>
-          <table>
-            <thead><tr>{columns.map((cell, cellIndex) => <th scope="col" key={cellIndex}>{renderInlineMarkdown(cell)}</th>)}</tr></thead>
-            <tbody>{rows.map((row, rowIndex) => <tr key={rowIndex}>{columns.map((_, cellIndex) => <td key={cellIndex}>{renderInlineMarkdown(row[cellIndex] || "")}</td>)}</tr>)}</tbody>
-          </table>
-        </div>,
+        <AssistantMarkdownTable
+          key={`table-${tableStart}`} columns={columns} rows={rows}
+          visibleRows={lines.length - tableStart - 2}
+          renderCell={renderInlineMarkdown} Icon={Icon} onNotify={onNotify}
+        />,
       );
       continue;
     }
@@ -120,7 +121,7 @@ function renderAssistantBlocks(lines: string[], Icon: AssistantMarkdownProps["Ic
   let normalLines: string[] = [];
   let codeLanguage: string | null = null;
   let codeLines: string[] = [];
-  const flushNormal = () => { if (normalLines.length) { blocks.push(<MarkdownBlocks lines={normalLines} key={`markdown-${blocks.length}`} />); normalLines = []; } };
+  const flushNormal = () => { if (normalLines.length) { blocks.push(<MarkdownBlocks lines={normalLines} Icon={Icon} onNotify={onNotify} key={`markdown-${blocks.length}`} />); normalLines = []; } };
   let directionInserted = false;
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
     const line = lines[lineIndex];
@@ -171,7 +172,7 @@ export default function AssistantMarkdown({ content, Icon, onNotify, directionPi
   return (
     <div className="assistant-markdown assistant-markdown-long">
       {preview.some((line) => line.trim()) && (
-        <div className="assistant-markdown-preview assistant-markdown-content">{renderAssistantBlocks(preview, Icon, onNotify)}</div>
+        <div className="assistant-markdown-preview assistant-markdown-content"><MarkdownBlocks lines={preview} fullLines={lines} Icon={Icon} onNotify={onNotify} /></div>
       )}
       {open && (
         <section id={fullTextId} className="assistant-markdown assistant-markdown-content" aria-label="回复全文">

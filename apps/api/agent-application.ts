@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { AGENT_BROWSER_EXECUTION_LIMITS, agentStripNativeSearchProcess, createAgentApplicationComposition, createAgentRuntimeObserver, type AgentApplicationInfrastructure, type AgentChatContentPart as ChatContentPart, type AgentChatMessage as ChatMessage, type AgentSearchResponse as SearchResponse, type AgentNativeSearchResult as NativeSearchResult, type AgentCompositionRuntime } from '@/apps/api/agent-composition';
 import { runSanmaoDocs } from '@/apps/api/agent-sanmao-docs';
+import { runGithubSkillInstall } from '@/apps/api/agent-skill-install';
 import { selectSanmaoDocsRequest } from '@/packages/agent-core/sanmao-docs-request';
-import { prepareHyperframesApproval, prepareHyperframesComposition } from '@/apps/api/agent-local-command';
+import { prepareHyperframesApproval, prepareHyperframesComposition, prepareLocalProjectCommandApproval } from '@/apps/api/agent-local-command';
 import { selectHyperframesTurn } from '@/packages/agent-core/hyperframes-request';
 import { runAgentOfficePdfExport } from '@/apps/api/agent-office-pdf';
 import { createWorkspaceTextDelivery } from '@/apps/api/agent-text-delivery';
@@ -15,7 +16,7 @@ import { buildCinematicDirectorInstructions } from '@/lib/cinematic-shock-openin
 import { isValidOneTakeDuration, normalizeOneTakeDuration, ONE_TAKE_DEFAULT_DURATION } from '@/lib/one-take-video-duration';
 import { beginRuntimeRequest, RuntimeDrainingError } from '@/lib/runtime-operation';
 import { referenceRecordsForLog } from '@/lib/reference-images';
-import { extractGithubMcpInstallRequest, isArtifactFollowUpRequest, isImageContinuationRequest, likelyArtifactGenerationRequest, likelyBrowserAutomationRequest, likelyFilesystemRequest, likelyFileGenerationRequest, likelyVideoDownloadRequest, videoDownloadBrowserSessionAuthorization, videoDownloadUrl, likelyMcpManagementRequest, resolveAgentWebMode, type AgentWebDecision } from '@/lib/agent-web';
+import { extractGithubInstallRequest, extractGithubMcpInstallRequest, isArtifactFollowUpRequest, isImageContinuationRequest, likelyArtifactGenerationRequest, likelyBrowserAutomationRequest, likelyFilesystemRequest, likelyFileGenerationRequest, likelyVideoDownloadRequest, videoDownloadBrowserSessionAuthorization, videoDownloadUrl, likelyMcpManagementRequest, resolveAgentWebMode, type AgentWebDecision } from '@/lib/agent-web';
 import { getToolDefinition, isArchiveToolCall, isArtifactToolCall, isImageToolCall, isSkillToolCall, toolExecutionKind, toolSchemasFor } from '@/lib/tools';
 import { assetDiscoveryTool } from '@/lib/tools/asset-discovery';
 import { fileVerifyTool } from '@/lib/tools/file';
@@ -51,7 +52,7 @@ import type { WebSearchDecisionMeta, WebSearchMeta } from '@/lib/types';
 import { normalizeGenerationSource, type GenerationSource } from '@/lib/generation-source';
 import { agentInstructionText, classifyAgentDeliverable, imageTurnEvidence, isImageEditRequest, inspectLongTextArtifact, isPromptOnlyRequest, likelyAssetDiscoveryRequest, needsSemanticIntent, parseSemanticIntent, resolveCreativeRoute, type AgentDeliverable } from '@/lib/agent-intent';
 import type { CreativeRoute } from '@/packages/contracts/creative';
-import { artifactRouteIsGenerated, canUseCompactPlainTurn, classifyAgentRequest, isCommandExecutionToolName, isExplicitControlledCommandExecutionRequest, isExplicitProjectTypecheckRequest, isSupportedProjectCommandExecutionRequest, needsMcpCapabilityDiscovery, parseAgentExternalRouteDecision, resolveAgentToolPlan, routeNeedsSemanticReview, routeToolSummary, selectAgentContextMessages, type AgentExternalRoute } from '@/lib/agent-routing';
+import { artifactRouteIsGenerated, canUseCompactPlainTurn, classifyAgentRequest, isCommandExecutionToolName, isExplicitControlledCommandExecutionRequest, selectLocalProjectCommand, needsMcpCapabilityDiscovery, parseAgentExternalRouteDecision, resolveAgentToolPlan, routeNeedsSemanticReview, routeToolSummary, selectAgentContextMessages, type AgentExternalRoute } from '@/lib/agent-routing';
 import { contextualImagePrompt, isBareImageExecution, isImageAspectRatioCorrection } from '@/lib/agent-context';
 import { normalizeCreativeReferences, type CreativeReference } from '@/lib/creative-references';
 import { memoryContextMessage } from '@/lib/agent-memory';
@@ -68,7 +69,6 @@ import { canvasAgentImageCapability, canvasAgentImageCorrectionIntent, canvasAge
 import { runPlainAgentTurn } from '@/apps/api/agent-entry';
 import { createAgentReviewExecution } from '@/apps/api/agent-parallel-review';
 import { isAgentProjectCommandId } from '@/packages/contracts/project-command';
-import { projectCommandTool } from '@/lib/tools/command';
 import type { AgentExecutionContext, AgentMessage, AgentPlanToolEvent, ModelDescriptor } from '@/packages/contracts';
 import { createLegacyChatModelRuntime } from '@/packages/model-runtime/legacy-chat-adapter';
 import { noteAgentModelFailure, noteAgentModelSuccess, orderAgentModelCandidates } from '@/lib/agent/model-health';
@@ -731,6 +731,27 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       }
     }
 
+    const previousUser = messages.slice(0, -1).findLast((message) => message.role === 'user');
+    const installation = standaloneInstruction ? extractGithubInstallRequest(standaloneInstruction, previousUser?.content) : null;
+    if (installation?.kind === 'skill') {
+      const { settings } = await getPublicState();
+      if (execution) await checkpoint();
+      const result = await runGithubSkillInstall({
+        url: installation.url, skills: skillPorts, settings: { enabled: settings.skillsEnabled !== false, autoApprove: settings.skillsAutoApprove === true },
+        recovery: body.agentRecovery, runId: agentRunId, signal: requestController.signal, observer: createAgentRuntimeObserver(),
+        onInstall: () => reportToolProgress({ stage: 'skill', message: '正在读取 GitHub 仓库并导入技能…' }),
+      });
+      if (execution && result.body.skillInstalled === true) await checkpoint(true);
+      if (result.publicError) llmFailure = result.publicError;
+      return result;
+    }
+    const fixedProjectCommand = standaloneInstruction ? selectLocalProjectCommand(agentInstructionText(undefined, standaloneInstruction)) : null;
+    if (fixedProjectCommand) {
+      return prepareLocalProjectCommandApproval({
+        command: fixedProjectCommand, instruction: standaloneInstruction,
+        commandPort: projectCommand, typecheckPort: projectTypecheck, recovery: body.agentRecovery,
+      });
+    }
     const requestedChatModelId = String(body.model || 'auto');
     const loadRuntimeCandidates = async () => {
       if (typeof getRuntimeModelCandidates === 'function') return getRuntimeModelCandidates(requestedChatModelId, 'chat');
@@ -941,7 +962,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         compose: async (videoMessages) => {
           if (execution) await checkpoint();
           const response = await composition.invokeChatModel(taskChatPayload({ messages: videoMessages, maxOutputTokens: 8_000 }), requestController.signal);
-          return typeof response.content === 'string' ? response.content : '';
+          return chatContentText(response?.choices?.[0]?.message?.content);
         },
         onProgress: (message) => reportProgress({ stage: 'thinking', message }),
       });
@@ -1043,13 +1064,8 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     let requestedDeliverable = plannedDeliverable;
     let requestedIntentReason = plannedIntentReason;
     let assetDiscoveryRequest = false;
-    const projectTypecheckRequest = requestModeAllowsExecution
-      && !isCanvasNodeExecution
-      && isExplicitProjectTypecheckRequest(latestInstruction);
-    const commandExecutionRequest = requestModeAllowsExecution
-      && !isCanvasNodeExecution
-      && !projectTypecheckRequest
-      && (isSupportedProjectCommandExecutionRequest(latestInstruction) || isExplicitControlledCommandExecutionRequest(latestInstruction));
+    const commandExecutionRequest = requestModeAllowsExecution && !isCanvasNodeExecution
+      && isExplicitControlledCommandExecutionRequest(latestInstruction);
     let intentPreviewMode: AgentRequestMode = intentDecision.mode;
     let intentPreviewConfidence = intentDecision.confidence;
     buildIntentPreview = () => {
@@ -1807,8 +1823,8 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       requestRoute.needsTools = true;
       requestRoute.tools.reason = '用户明确要求盘点已授权素材目录，使用 native asset_discovery，不加载通用 Filesystem MCP。';
     }
-    const filesystemRequest = !projectTypecheckRequest && !commandExecutionRequest && !assetDiscoveryRequest && !isCanvasNodeExecution && (requestRoute.filesystem || likelyFilesystemRequest(latestInstruction, previousAssistantText));
-    const filesystemActionRequest = !projectTypecheckRequest && filesystemRequest && !/(?:可以吗|能不能|怎么|如何|[?？]$)/.test(latestInstruction);
+    const filesystemRequest = !commandExecutionRequest && !assetDiscoveryRequest && !isCanvasNodeExecution && (requestRoute.filesystem || likelyFilesystemRequest(latestInstruction, previousAssistantText));
+    const filesystemActionRequest = filesystemRequest && !/(?:可以吗|能不能|怎么|如何|[?？]$)/.test(latestInstruction);
     const requestedFilesystemRoots = filesystemActionRequest ? listFilesystemRoots() : [];
     if (requestModeAllowsExecution && assetDiscoveryRequest && !assetDiscovery.listAuthorizedRoots().length) {
       requestedDeliverable = 'CLARIFY';
@@ -2076,7 +2092,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       && !needsWebSearch && !resolvedToolPlan.useNativeWeb && !resolvedToolPlan.useMcp && !resolvedToolPlan.useSkills
       && !imageToolsRequested && !fileGenerationRequest && !artifactGenerationRequest && !canvasPatchRequest
       && !browserAutomationRequest && !filesystemRequest && !assetDiscoveryRequest && !mcpAdminRequest
-      && !projectTypecheckRequest && !commandExecutionRequest && !videoDownloadRequest && !requestRoute.desktopAutomation
+      && !commandExecutionRequest && !videoDownloadRequest && !requestRoute.desktopAutomation
       ? agentParallelReviewBrief(body.intentText) : null;
     const compactPlainTurn = canUseCompactPlainTurn({
       isCanvasSource,
@@ -2579,7 +2595,6 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       agentParallelReviewTool,
       ...(textArtifacts && textManifest.length ? [fileVerifyTool] : []),
       ...(assetDiscoveryRequest ? [assetDiscoveryTool] : []),
-      ...(commandExecutionRequest && isSupportedProjectCommandExecutionRequest(latestInstruction) ? [projectCommandTool] : []),
     ];
     const requestToolDefinitions = [...mcpTools, ...requestNativeTools];
     const desktopAutomationRequest = mcpExecutionRequest && mcpRuntime.servers.some((server) => server.catalogId === 'windows-mcp');
@@ -2710,78 +2725,8 @@ const auditMcpCall = (
         : applicationJson({ ok: true, message: clarification, images: [], files: [], deliverable: requestedDeliverable });
     }
     const commandExecutionToolAvailable = initialCallableTools.some((tool) => isCommandExecutionToolName(tool?.function?.name));
-    if (projectTypecheckRequest) {
-      const selection = projectTypecheck.selectDirectory({
-        instruction: latestInstruction,
-        cwd: process.cwd(),
-        authorizedRoots: projectTypecheck.listAuthorizedRoots(),
-      });
-      if (!selection.ok) {
-        const message = selection.reason;
-        llmResponseChars = message.length;
-        await settleLlmLog?.({ status: 'error', responseChars: message.length, error: message });
-        return applicationJson({ ok: false, error: message, message, model: agentRuntime.model.displayName, deliverable: 'CLARIFY' }, { status: 400 });
-      }
-      const pendingCall: PendingToolCall = {
-        callId: `project-typecheck-${Date.now()}`,
-        name: 'project_typecheck',
-        toolId: 'native:project-typecheck',
-        serverId: 'native:project-typecheck',
-        serverName: '本地项目检查',
-        toolName: 'TypeScript typecheck',
-        readOnly: true,
-        risk: 'read',
-        reason: '使用应用内 TypeScript 编译器和固定 no-emit 参数；不会运行 package.json 脚本或生成编译产物。tsconfig 可能引用授权目录外的文件，检查进程继承 SANMAO.AI 的系统权限，不是操作系统沙箱。',
-        args: {},
-        projectTypecheck: { directory: selection.directory },
-      };
-      const approvalMessage = approvalMessageFor([pendingCall]);
-      const approvalRecord = createApproval({
-        provider: agentRuntime.provider.name,
-        model: agentRuntime.model.id,
-        messages: [],
-        assistant: { content: null, tool_calls: [] },
-        executed: [],
-        pending: [pendingCall],
-        gating: gatingContext,
-      });
-      const approval = {
-        id: approvalRecord.id,
-        expiresAt: approvalRecord.expiresAt,
-        message: approvalMessage,
-        policy: 'always',
-        calls: [describePendingCall(pendingCall)],
-      };
-      requestedIntentReason = '本轮将等待用户确认后，运行一次固定的本地 TypeScript 检查。';
-      llmResponseChars = approvalMessage.length;
-      if (wantsStream) {
-        return streamResult(null, {
-          fallback: approvalMessage,
-          images: [],
-          files: [],
-          generations: [],
-          model: agentRuntime.model.displayName,
-          mcpTools: [],
-          statuses: [{ type: 'status', stage: 'approval', message: '等你确认这次项目检查…' }],
-          approval,
-        });
-      }
-      return applicationJson({
-        ok: true,
-        message: approvalMessage,
-        needsApproval: true,
-        approval,
-        images: [],
-        files: [],
-        generations: [],
-        model: agentRuntime.model.displayName,
-        deliverable: requestedDeliverable,
-        toolSupport: true,
-        mcpTools: [],
-      });
-    }
     if (commandExecutionRequest && !commandExecutionToolAvailable) {
-      const message = '能力缺失：当前下发工具中没有受控命令执行器，因此没有运行请求中的命令，也没有真实退出码、stdout 或 stderr。';
+      const message = '本次命令无法按固定项目脚本执行。请单独发起 test、lint、build 或 check，TypeScript 检查可直接发起 typecheck。尚未启动进程。';
       llmResponseChars = message.length;
       await settleLlmLog?.({ status: 'error', responseChars: message.length, error: message });
       return applicationJson({ ok: false, error: message, message, model: agentRuntime.model.displayName, deliverable: requestedDeliverable }, { status: 501 });

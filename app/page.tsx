@@ -12231,7 +12231,7 @@ export default function Page() {
                                                             /*#__PURE__*/ _jsx("button", {
                                                                 type: "button",
                                                                 className: "ghost-button",
-                                                                 onClick: ()=>taskSoundEnabled ? playTaskResultSound() : notify('请先打开任务结果提示音'),
+                                                                 onClick: ()=>taskSoundEnabled ? taskResultSoundPlayer.preview() : notify('请先打开任务结果提示音'),
                                                                 children: "试听音效"
                                                             })
                                                         ]

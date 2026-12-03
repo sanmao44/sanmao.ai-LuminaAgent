@@ -438,13 +438,60 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
 }
 .assistant-markdown-content > p { margin: 0 0 1em; }
 .assistant-markdown-content > :first-child { margin-top: 0; }
+.assistant-markdown-table {
+  min-width: 0;
+  margin: 16px 0 18px;
+}
+.assistant-markdown-table-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 6px 3px 12px;
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  background: var(--message-meta-bg);
+  color: var(--text-2);
+  font-size: 12px;
+}
+.assistant-markdown-table-bar [role="group"] { display: flex; gap: 2px; }
+.assistant-markdown-table-bar button {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.assistant-markdown-table-bar button:hover { background: var(--panel-3); color: var(--message-heading); }
+.assistant-markdown-table-bar button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .assistant-markdown-table-wrap {
   width: 100%;
-  margin: 16px 0 18px;
   overflow-x: auto;
   overscroll-behavior-inline: contain;
-  scrollbar-gutter: stable;
 }
+.assistant-markdown-table-dialog {
+  width: min(1440px, calc(100% - 24px));
+  max-width: none;
+  max-height: calc(100% - 24px);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--message-body);
+}
+.assistant-markdown-table-dialog[open] { display: flex; flex-direction: column; }
+.assistant-markdown-table-dialog::backdrop { background: rgb(0 0 0 / 0.55); }
+.assistant-markdown-table-dialog .assistant-markdown-table-bar { flex: none; border: 0; border-radius: 0; }
+.assistant-markdown-table-dialog .assistant-markdown-table-wrap { overflow: auto; overscroll-behavior: contain; }
+.assistant-markdown-table-dialog thead { position: sticky; top: 0; }
 .assistant-markdown table {
   width: 100%;
   min-width: 680px;
@@ -470,8 +517,6 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
   color: var(--message-heading);
   font-weight: 850;
 }
-.assistant-markdown thead th:first-child { border-radius: 9px 0 0 0; }
-.assistant-markdown thead th:last-child { border-radius: 0 9px 0 0; }
 .assistant-markdown tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--message-meta-bg) 44%, transparent); }
 .assistant-markdown .assistant-script-line {
   margin: 0 0 9px;
@@ -495,6 +540,7 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
 @media (max-width: 780px) {
   .agent-long-text-inline-plain { font-size: 13px; }
   .assistant-markdown table { min-width: 580px; }
+  .assistant-markdown-table > .assistant-markdown-table-bar { padding-inline-end: 28px; }
   .composer-state-group {
     grid-column: 1 / -1;
     grid-row: 3;
