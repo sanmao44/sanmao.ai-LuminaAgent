@@ -20,6 +20,8 @@ export type AgentProgressPatch = {
   toolCalls?: number;
   /** The previous stage defaults to completed unless its work did not finish successfully. */
   previousOutcome?: AgentProgressOutcome;
+  toolStatus?: AgentProgressStep['status'];
+  durationMs?: number;
 };
 
 type AgentProgressRecord = {
@@ -45,6 +47,7 @@ const RUN_ID_PATTERN = /^[A-Za-z0-9_-]{6,64}$/;
 const PROGRESS_TTL_MS = 10 * 60 * 1000;
 const MAX_RUNS = 32;
 const MAX_STEPS = 16;
+const MAX_WORKSPACE_STEPS = 48;
 const INITIAL_MESSAGE = '正在整理对话上下文…';
 
 const store = createTaskRepository<AgentProgressRecord>({ fileName: 'agent-progress.json', maxList: MAX_RUNS });
@@ -84,11 +87,24 @@ function snapshotOf(record: AgentProgressRecord): AgentProgressSnapshot {
 function advanceSteps(record: AgentProgressRecord, patch: AgentProgressPatch) {
   const steps = Array.isArray(record.steps) ? record.steps : [];
   const last = steps[steps.length - 1];
+  if (patch.stage === 'workspace_tool') {
+    const step: AgentProgressStep = {
+      stage: patch.stage, message: patch.message, status: patch.toolStatus ?? 'active',
+      ...(typeof patch.durationMs === 'number' && Number.isFinite(patch.durationMs) ? { durationMs: Math.max(0, Math.round(patch.durationMs)) } : {}),
+    };
+    if (last?.stage === patch.stage && record.toolCalls === patch.toolCalls) steps[steps.length - 1] = step;
+    else {
+      if (last?.status === 'active' && last.stage !== 'workspace_tool') last.status = 'completed';
+      steps.push(step);
+    }
+    record.steps = steps.slice(-MAX_WORKSPACE_STEPS);
+    return;
+  }
   if (last?.stage === patch.stage && last.message === patch.message) {
     last.status = "active";
     return;
   }
-  if (last) last.status = patch.previousOutcome ?? "completed";
+  if (last?.status === 'active') last.status = patch.previousOutcome ?? "completed";
   record.steps = [...steps, { stage: patch.stage, message: patch.message, status: "active" as const }].slice(-MAX_STEPS);
 }
 

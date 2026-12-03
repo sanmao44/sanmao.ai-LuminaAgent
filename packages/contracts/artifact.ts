@@ -15,6 +15,14 @@ export type SpreadsheetInput = Record<string, unknown>;
 export type PresentationInput = Record<string, unknown>;
 
 export const TEXT_FILE_MAX_PER_CALL = 8;
+export const TEXT_FILE_VERIFY_TOOL = 'file_verify';
+
+/** Text delivery may verify only the artifact IDs produced by the current run. */
+export type TextArtifactDeliveryPort = {
+  save(input: { name: string; mimeType: string; data: Uint8Array }, signal: AbortSignal): Promise<ArtifactDescriptor>;
+  read(id: string, expectedSize: number, signal: AbortSignal): Promise<Uint8Array | null>;
+};
+
 
 export const OFFICE_PDF_EXPORT_TOOL = 'office_pdf_export';
 export const OFFICE_PDF_SOURCE_LIMIT = 40;

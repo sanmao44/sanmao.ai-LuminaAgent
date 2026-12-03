@@ -40,7 +40,7 @@ import { galleryReferences, normalizeReferenceRecords, referenceCount } from '@/
 import { createShareConversationPreview } from '@/lib/share-conversation-workflow';
 import { buildShareConversationGroups, flattenSelectedShareMessages } from '@/lib/share-conversation-selection';
 import { downloadCanvasShareImage } from '@/lib/canvas/share';
-import { buildContinuationPrompt, extractAgentDirections, extractChatDirections, extractGithubRepositoryUrl, isGithubMcpInstallFollowUp, isGithubMcpInstallHandoff, isImageContinuationRequest, latestAssistantImage } from '@/lib/agent-web';
+import { buildContinuationPrompt, extractAgentDirections, extractChatDirections, isGithubMcpInstallFollowUp, isGithubMcpInstallHandoff, isImageContinuationRequest, latestAssistantImage } from '@/lib/agent-web';
 import { classifyAgentDeliverable, resolveCreativeRoute } from '@/lib/agent-intent';
 import { isImageDeliverable } from '@/packages/tool-runtime/image-turn-policy';
 import { conversationImage, conversationMessageText } from '@/lib/agent-context';
@@ -142,7 +142,7 @@ import AgentMessageReferences from '@/components/AgentMessageReferences';
 import AgentMessageTools from '@/components/AgentMessageTools';
 import AgentMessagePending from '@/components/AgentMessagePending';
 import AgentProgressSummary from '@/components/AgentProgressSummary';
-import { htmlGenerationSteps } from '@/packages/contracts/agent';
+import { htmlGenerationSteps, workspaceExecutionSteps } from '@/packages/contracts/agent';
 import AgentMessageLabel from '@/components/AgentMessageLabel';
 import AgentIntentPreview from '@/components/AgentIntentPreview';
 import AgentDeliveryBadge from '@/components/AgentDeliveryBadge';
@@ -6840,7 +6840,7 @@ export default function Page() {
         const stopProgress = pollAgentProgress(marker.runId, {
             signal: request.controller.signal,
             onProgress: (progress)=>{
-                if (!progress.stage.startsWith('html_') || !isCurrentAgentRequest(sessionId, requestId)) return;
+                if ((!progress.stage.startsWith('html_') && progress.stage !== 'workspace_tool') || !isCurrentAgentRequest(sessionId, requestId)) return;
                 if (['paused', 'pausing', 'cancelling'].includes(request.runStatus?.state)) return;
                 const current = pendingChatMessagesRef.current.get(sessionId) || sessionMessages;
                 const updated = current.map((message)=>message.id === request.pendingId ? {
@@ -6913,7 +6913,7 @@ export default function Page() {
                     ...version, content: data.message || '已完成。', images, files, progressSteps: data.progressSteps || undefined, webSearch: data.webSearch || undefined,
                     webSearchDecision: data.webSearchDecision || undefined, skills: Array.isArray(data.skills) && data.skills.length ? data.skills : undefined,
                     mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined, approval: data.approval || undefined,
-                    deliverable: data.deliverable || 'TEXT', needsInput, intentPreview: data.intentPreview || undefined
+                    deliverable: data.deliverable || 'TEXT', needsInput, intentPreview: data.intentPreview || undefined, interrupted: data.cancelled || undefined
                 } : version);
                 const { assistantRun: _assistantRun, pending: _pending, pendingSince: _pendingSince, agentRunStatus: _agentRunStatus, ...rest } = message;
                 const result = applyMessageVersion({ ...rest, activity: undefined, retrying: false }, versions, versions.findIndex((version) => version.id === request.retryVersionId));
@@ -6926,6 +6926,7 @@ export default function Page() {
                 webSearchDecision: data.webSearchDecision || undefined, skills: Array.isArray(data.skills) && data.skills.length ? data.skills : undefined,
                 mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined, fallbackFrom: data.fallbackFrom || undefined,
                 approval: data.approval || undefined, deliverable: data.deliverable || message.deliverable || 'TEXT', needsInput, intentPreview: data.intentPreview || undefined,
+                interrupted: data.cancelled || undefined, agentRunStatus: data.cancelled ? request.runStatus : undefined,
                 ...(message.task ? { task: message.task, durationSeconds: data.durationSeconds || message.durationSeconds } : {})
             };
         });
@@ -7566,6 +7567,7 @@ export default function Page() {
                         approval: data.approval || undefined,
                         deliverable: data.deliverable || 'TEXT',
                         needsInput: data.needsInput === true || data.deliverable === 'CLARIFY',
+                        interrupted: data.cancelled || undefined,
                         intentPreview: data.intentPreview || undefined,
                         ...(message.task === 'one_take_video_prompt' ? { task: message.task, durationSeconds: data.durationSeconds || message.durationSeconds } : {})
                     } : version);
@@ -7718,10 +7720,6 @@ export default function Page() {
             }
             const previousGithubInstallAssistant = [...currentSessionMessages].reverse().find((message)=>message.role === 'assistant')?.content || '';
             const githubInstallHandoff = isGithubMcpInstallHandoff(requestContent, previousGithubInstallAssistant);
-            const githubInstallRepo = isGithubMcpInstallFollowUp(requestContent)
-                ? [...currentSessionMessages].reverse().find((message)=>message.role === 'user' && extractGithubRepositoryUrl(message.content))
-                : null;
-            const githubInstallWireHint = githubInstallRepo ? extractGithubRepositoryUrl(githubInstallRepo.content) : '';
             const requestIntent = classifyAgentDeliverable(requestContent, {
             messages: currentSessionMessages,
             hasReferences: refs.length > 0,
@@ -7842,7 +7840,7 @@ export default function Page() {
             if (requestController.signal.aborted || !isCurrentRequest()) return;
             const selectedContextMessages = selectRelevantConversationMessages(nextMessages, requestContent);
             const githubInstallContextMessage = isGithubMcpInstallFollowUp(requestContent)
-                ? [...nextMessages].slice(0, -1).reverse().find((message)=>message.role === 'user' && extractGithubRepositoryUrl(message.content))
+                ? [...nextMessages].slice(0, -1).reverse().find((message)=>message.role === 'user')
                 : null;
             const githubInstallHandoffMessage = githubInstallHandoff
                 ? [...nextMessages].slice(0, -1).reverse().find((message)=>message.role === 'assistant' && isGithubMcpInstallHandoff(requestContent, message.content))
@@ -7857,7 +7855,7 @@ export default function Page() {
             const payloadMessages = contextWithGithubInstall.map((m)=>({
                     role: m.role,
                     content: m.id === latestUserId
-                        ? `${followUpRequestContent(m.content, m.followUp)}${githubInstallWireHint ? `\n[本轮安装目标仓库：${githubInstallWireHint}]` : ''}`
+                        ? followUpRequestContent(m.content, m.followUp)
                         : conversationMessageText(m),
                     references: m.id === latestUserId ? referencesForRequest : [],
                     ...(m.id === latestUserId && m.audioTask === 'subtitle' ? { audioTask: 'subtitle' as const } : {}),
@@ -7885,6 +7883,7 @@ export default function Page() {
                         steps: progress.steps
                     })
             });
+            agentRequest.submitted = true;
             const data = await requestAgent({
                     messages: localCommand ? [{ role: 'user', content: requestContent }] : payloadMessages,
                     ...(officePdfSources ? { officePdfSources } : {}),
@@ -7926,7 +7925,7 @@ export default function Page() {
             if (requestController.signal.aborted || !isCurrentRequest()) return;
             void refreshGenerationLogs();
             void refreshAgentModelHealth();
-            if (!localCommand) {
+            if (!localCommand && !data.cancelled) {
                 const submittedChatModel = requestModelId !== 'auto' ? availableChatModels.find((model)=>model.id === requestModelId) : undefined;
                 const actualChatModelId = submittedChatModel?.id || data.modelId || (Array.isArray(data.generations) ? data.generations[0]?.modelId : undefined);
                 const actualChatModel = actualChatModelId ? state.models.find((model)=>model.id === actualChatModelId) : undefined;
@@ -7981,7 +7980,9 @@ export default function Page() {
                     fallbackFrom: data.fallbackFrom || undefined,
                     approval: data.approval || undefined,
                     deliverable: data.deliverable || selectedDeliverable,
-                     needsInput: data.needsInput === true || data.deliverable === 'CLARIFY',
+                    needsInput: data.needsInput === true || data.deliverable === 'CLARIFY',
+                    interrupted: data.cancelled || undefined,
+                    agentRunStatus: data.cancelled ? agentRequest.runStatus : undefined,
                     intentPreview: data.intentPreview || undefined,
                     ...(requestTask === 'one_take_video_prompt' ? { task: requestTask, durationSeconds: data.durationSeconds || oneTakeDuration } : {})
                 }
@@ -9557,7 +9558,7 @@ export default function Page() {
                                                                 }) : message.role === 'assistant' && message.pending ? /*#__PURE__*/ _jsx(AgentMessagePending, {
                                                                     content: waitingAssistantRunStatus?.runId === message.assistantRun?.runId && waitingAssistantRunStatus ? '等待补充信息…' : message.content,
                                                                     elapsedSeconds: message.pendingSince ? Math.max(1, Math.round((generateClock - message.pendingSince) / 1000)) : undefined,
-                                                                    steps: htmlGenerationSteps(message.activity?.steps)
+                                                                    steps: message.activity?.stage === 'workspace_tool' ? workspaceExecutionSteps(message.activity.steps) : htmlGenerationSteps(message.activity?.steps)
                                                                  }) : message.role === 'user' && !message.pending && isLongAgentMessage(message.content) ? /*#__PURE__*/ _jsx(AgentLongTextMessage, {
                                                                     text: message.content,
                                                                     onNotify: notify

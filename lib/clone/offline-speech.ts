@@ -24,15 +24,17 @@ const SYNTH_TIMEOUT_MS = 60_000;
 export type OfflineSpeechAudio = SpeechAudio & { voice?: string };
 
 /** 纯 ASCII 脚本：PS 5.1 会按 ANSI 读 .ps1，中文写进去会变成乱码。 */
-const POWERSHELL_SCRIPT = `param([string]$TextFile, [string]$OutFile, [string]$Voice)
+export const OFFLINE_SPEECH_WINDOWS_SCRIPT = `param([string]$TextFile, [string]$OutFile, [string]$Voice, [string]$Language)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Speech
 $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
 $chosen = ''
 if ($Voice) { try { $s.SelectVoice($Voice); $chosen = $s.Voice.Name } catch { } }
 if (-not $chosen) {
-  $zh = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name -like 'zh*' } | Select-Object -First 1
-  if ($zh) { try { $s.SelectVoice($zh.VoiceInfo.Name); $chosen = $s.Voice.Name } catch { } }
+  $locale = if ($Language) { $Language + '*' } else { 'zh*' }
+  $match = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name -like $locale } | Select-Object -First 1
+  if ($match) { try { $s.SelectVoice($match.VoiceInfo.Name); $chosen = $s.Voice.Name } catch { } }
+  if ($Language -and -not $chosen) { throw 'NO_SPEECH_VOICE_FOR_LANGUAGE' }
 }
 if (-not $chosen) { $chosen = $s.Voice.Name }
 [Console]::Error.WriteLine('VOICE:' + $chosen)
@@ -101,7 +103,7 @@ async function synthesizeOnWindows(content: string, options: { voice?: string })
     const scriptFile = path.join(directory, 'speak.ps1');
     const textFile = path.join(directory, 'line.txt');
     const outFile = path.join(directory, 'line.wav');
-    await writeFile(scriptFile, POWERSHELL_SCRIPT, 'utf8');
+    await writeFile(scriptFile, OFFLINE_SPEECH_WINDOWS_SCRIPT, 'utf8');
     await writeFile(textFile, content, 'utf8');
     const stderr = await runCommand(
       'powershell.exe',

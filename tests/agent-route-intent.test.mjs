@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createTsRequire } from './ts-require.mjs';
@@ -477,6 +477,7 @@ function harness(options = {}) {
   const infrastructure = mocks['@/apps/api/agent-composition'].createAgentApplicationInfrastructure();
 
   if (options.assetDiscoveryPort) infrastructure.assetDiscovery = options.assetDiscoveryPort;
+  if (options.textArtifacts) infrastructure.artifacts.textFiles = options.textArtifacts;
   const application = createTsRequire(process.cwd(), mocks)('./apps/api/agent-application');
   return {
 	    calls, searchCalls, modelCalls, externalRouteClassifierCalls, candidateCalls, modelTimeouts, mcpCalls, mcpAuditCalls, discoveryCalls, mcpSelectionCalls, tabbitCalls, manageCalls, runtimeLoads, images, imageModelCalls, imageRuntimeRequests, bundledSkillInstalls, spreadsheetCalls, presentationCalls, transcriptionCalls, savedSubtitleArtifacts,
@@ -1445,6 +1446,189 @@ const filesystemReadTestMessage = { role: 'user', content: '请检查 update.ts 
 const filesystemReadTestReply = (id, name, filename, range = {}) => ({ content: null, tool_calls: [{
   id, type: 'function', function: { name: `filesystem-test__${name}`, arguments: JSON.stringify({ path: `C:\\Temp\\repo\\${filename}`, ...range }) },
 }] });
+
+const deliveryCall = (id, name, args) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+const deliveryReply = (...calls) => ({ content: null, tool_calls: calls });
+const deliveryInput = [{ role: 'user', content: '读取项目目录 A 和 B 的 package.json，统计依赖数量并生成 Markdown 报告文件：a.md、b.md、summary.md。' }];
+
+function workspaceDeliveryFixture(t) {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-read-deliver-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const projectA = path.join(root, 'A');
+  const corrected = path.join(projectA, 'client', 'package.json');
+  const projectB = path.join(root, 'B', 'package.json');
+  for (const [file, dependencies] of [[corrected, { react: '19' }], [projectB, { next: '16', zod: '4' }]]) {
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ dependencies }));
+  }
+  const artifactRoot = path.join(root, 'artifacts');
+  const { createArtifactStore } = requireTs('./artifacts/storage');
+  const store = createArtifactStore({ root: artifactRoot, cleanup: false });
+  const saves = [], reads = [];
+  const textArtifacts = {
+    async save(file, signal) {
+      saves.push(file.name);
+      return store.save({ ...file, kind: 'file', data: Buffer.from(file.data), signal });
+    },
+    async read(id, _size, signal) {
+      signal.throwIfAborted();
+      const stored = await store.read(id, { requireMetadata: true });
+      if (!stored) return null;
+      reads.push(stored.descriptor.name);
+      return readFileSync(stored.filePath);
+    },
+  };
+  return {
+    store, saves, reads, projectA, corrected, projectB,
+    toolOptions: {
+      filesystemRoots: [root], mcpServers: [filesystemReadTestServer], mcpTools: filesystemReadTestTools, textArtifacts,
+      guardMcpServerCall: (server, name, args) => filesystemPolicy.guardMcpServerCall(server, name, args, { roots: [root], writeRoots: [] }),
+      async callMcpTool(_server, name, args) {
+        try {
+          if (name === 'list_directory') return {
+            isError: false,
+            text: readdirSync(args.path, { withFileTypes: true }).map((entry) => `[${entry.isDirectory() ? 'DIR' : 'FILE'}] ${entry.name}`).join('\n'),
+          };
+          return { isError: false, text: readFileSync(args.path, 'utf8') };
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+          return { isError: true, text: 'ENOENT: requested file is missing' };
+        }
+      },
+    },
+  };
+}
+
+for (const surface of ['agent', 'canvas']) test(`${surface} can recover a missing source and a single invalid output within the same run`, async (t) => {
+  const fixture = workspaceDeliveryFixture(t);
+  const { projectA, corrected, projectB, saves, reads, store } = fixture;
+  const read = (id, file) => deliveryCall(id, 'filesystem-test__read_text_file', { path: file });
+  const gen = (id, files) => deliveryCall(id, 'file_generate', { files });
+  const entry = (filename, content) => ({ filename, content });
+  const plan = [
+    () => deliveryReply(read('source-a-missing', path.join(projectA, 'package.json')), read('source-b', projectB)),
+    () => deliveryReply(deliveryCall('list-a', 'filesystem-test__list_directory', { path: projectA })),
+    () => deliveryReply(read('source-a', corrected)),
+    (messages) => {
+      const data = Object.fromEntries(messages.filter((message) => message.role === 'tool').map((message) => [message.tool_call_id, JSON.parse(message.content)]));
+      const count = (key) => Object.keys(JSON.parse(data[key].content).dependencies).length;
+      return deliveryReply(gen('reports', [entry('a.md', `# A\n${count('source-a')} 个依赖`), entry('b.md', ''), entry('summary.md', `# 汇总\n${count('source-a') + count('source-b')} 个依赖`)]));
+    },
+    () => deliveryReply(gen('repair-b', [entry('b.md', '# B\n2 个依赖')])),
+    () => deliveryReply(...['a.md', 'b.md', 'summary.md'].map((filename, index) => deliveryCall(`verify-${index}`, 'file_verify', { filename }))),
+  ];
+  const progress = htmlProgressFixture();
+  const agent = harness({ ...fixture.toolOptions, progress, describeProviderFailure: (error) => error.message, reply(payload, count) {
+    const planned = plan[count - 1]?.(payload.messages);
+    if (planned) for (const call of planned.tool_calls) {
+      assert.ok(payload.tools?.some((tool) => tool.function.name === call.function.name), `${call.function.name} must be offered on step ${count}`);
+    }
+    return planned || { content: '三个报告已核验。' };
+  } });
+  const runId = `work-delivery-${surface}`;
+  const result = await agent.post(deliveryInput, { runId, ...(surface === 'canvas' ? { source: 'canvas', executionMode: 'agent-dock' } : {}) });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.resultState, undefined);
+  assert.deepEqual([...saves].sort(), ['a.md', 'b.md', 'summary.md']);
+  assert.deepEqual([...reads].sort(), ['a.md', 'b.md', 'summary.md']);
+  assert.equal(result.toolTrace.flatMap((step) => step.calls).length, 9);
+  assert.deepEqual(result.progressSteps.map(({ status }) => status), ['failed', 'completed', 'completed', 'completed', 'failed', 'completed', 'completed', 'completed', 'completed']);
+  assert.equal(result.progressSteps.filter(({ message }) => message.startsWith('补跑')).length, 2);
+  assert.ok(result.progressSteps.every(({ durationMs }) => Number.isFinite(durationMs)));
+  assert.doesNotMatch(JSON.stringify(result.progressSteps), /package\.json|ENOENT|dependencies/);
+  assert.equal((await progress.readAgentProgress(runId)).done, true);
+  assert.equal(result.mcpTools.filter((tool) => !tool.ok).length, 1);
+  assert.deepEqual(result.files.map((file) => file.name).sort(), ['a.md', 'b.md', 'summary.md']);
+  for (const file of result.files) {
+    const artifact = await store.read(file.artifactId, { requireMetadata: true });
+    assert.match(readFileSync(artifact.filePath, 'utf8'), new RegExp(`${{ 'a.md': 1, 'b.md': 2, 'summary.md': 3 }[file.name]} 个依赖`));
+  }
+});
+
+test('workspace delivery never writes after only one of two required sources is read', async (t) => {
+  const fixture = workspaceDeliveryFixture(t);
+  const replies = [
+    deliveryReply(deliveryCall('b', 'filesystem-test__read_text_file', { path: fixture.projectB })),
+    deliveryReply(deliveryCall('fake', 'file_generate', { files: [{ filename: 'summary.md', content: '# Fabricated' }] })),
+  ];
+  const result = await harness({ ...fixture.toolOptions, reply: (_payload, count) => replies[count - 1] || { content: '假称已完成' } }).post(deliveryInput);
+  assert.equal(result.ok, true);
+  assert.equal(result.resultState, 'partial');
+  assert.match(result.message, /仍缺少可确认的资料读取结果/);
+  assert.deepEqual(fixture.saves, []);
+  assert.deepEqual(result.files, []);
+});
+
+test('workspace delivery keeps verified downloads when the model cannot finish the batch', async (t) => {
+  const fixture = workspaceDeliveryFixture(t);
+  const replies = [
+    deliveryReply(deliveryCall('source', 'filesystem-test__read_text_file', { path: fixture.projectB })),
+    deliveryReply(deliveryCall('generate', 'file_generate', { files: [{ filename: 'b.md', content: '# Dependencies\n2' }, { filename: 'summary.md', content: '' }] })),
+    deliveryReply(deliveryCall('verify', 'file_verify', { filename: 'b.md' })),
+  ];
+  const agent = harness({ ...fixture.toolOptions, reply: (_payload, count) => replies[count - 1] || { content: '假称全部完成' } });
+  const result = await agent.post([{ role: 'user', content: '读一下 B/package.json，统计依赖数并生成 Markdown 报告文件：b.md、summary.md。' }], { source: 'canvas', executionMode: 'agent-dock' });
+  assert.equal(result.ok, true);
+  assert.equal(result.resultState, 'partial');
+  assert.match(result.message, /已核验 1\/2 份文件/);
+  assert.deepEqual(fixture.saves, ['b.md']);
+  assert.deepEqual(result.files.map(({ name }) => name), ['b.md']);
+});
+
+test('cancelling workspace delivery returns the existing verified file and does not publish unverified files', { timeout: 8_000 }, async (t) => {
+  const fixture = workspaceDeliveryFixture(t);
+  const controller = new AbortController();
+  const nextModelCall = Promise.withResolvers();
+  const read = deliveryCall('source', 'filesystem-test__read_text_file', { path: fixture.projectB });
+  const save = deliveryCall('save', 'file_generate', { files: [
+    { filename: 'b.md', content: '# B: 2' }, { filename: 'summary.md', content: '# Summary' },
+  ] });
+  const verify = deliveryCall('verify', 'file_verify', { filename: 'b.md' });
+  const progress = htmlProgressFixture();
+  const agent = harness({ ...fixture.toolOptions, progress, reply: (_input, count) => {
+    const call = [read, save, verify][count - 1];
+    if (call) return deliveryReply(call);
+    nextModelCall.resolve();
+    return new Promise(() => {});
+  } });
+  const pending = agent.postRaw(new Request('http://localhost/api/agent', {
+    method: 'POST', signal: controller.signal, body: JSON.stringify({
+      messages: [{ role: 'user', content: '读一下 B/package.json，写成 Markdown 报告文件：b.md、summary.md。' }],
+      runId: 'workspace-cancellation-fixture', webMode: 'off',
+    }),
+  }));
+  try {
+    assert.equal(await Promise.race([nextModelCall.promise.then(() => 'waiting'), pending.then(() => 'finished')]), 'waiting');
+    controller.abort(new Error('user cancelled'));
+    const result = await pending;
+    assert.equal(result.status, 499);
+    assert.equal(result.body.cancelled, true);
+    assert.equal(result.body.resultState, 'partial');
+    assert.deepEqual(result.body.files.map(({ name }) => name), ['b.md']);
+    assert.deepEqual(result.body.progressSteps.map(({ status }) => status), ['completed', 'completed', 'completed']);
+    assert.deepEqual(fixture.reads, ['b.md']);
+  } finally {
+    controller.abort();
+    await pending.catch(() => {});
+  }
+});
+
+test('workspace delivery rechecks its original read authorization before the next source', async (t) => {
+  const fixture = workspaceDeliveryFixture(t);
+  const calls = [
+    deliveryCall('source-b', 'filesystem-test__read_text_file', { path: fixture.projectB }),
+    deliveryCall('source-a', 'filesystem-test__read_text_file', { path: fixture.corrected }),
+  ];
+  const agent = harness({ ...fixture.toolOptions, reply: (_input, count) => {
+    if (count === 2) fixture.toolOptions.filesystemRoots.splice(0);
+    return calls[count - 1] ? deliveryReply(calls[count - 1]) : { content: '没有可用原文。' };
+  } });
+  const result = await agent.post(deliveryInput);
+  assert.equal(result.resultState, 'partial');
+  assert.equal(agent.mcpCalls.length, 1);
+  assert.deepEqual(fixture.saves, []);
+  assert.deepEqual(result.files, []);
+});
 
 test("source tracing without an authorized folder asks for access and performs no work", async () => {
   const agent = harness({

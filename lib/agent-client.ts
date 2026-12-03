@@ -663,6 +663,7 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
       return reply.result as AgentResponse;
     }
     if (reply.run.state === "cancelled") {
+      if (reply.result?.cancelled === true && reply.result.resultState === "partial") return reply.result as AgentResponse;
       throw Object.assign(new DOMException("已停止这一轮回答。", "AbortError"), { terminalState: "cancelled" });
     }
     if (reply.run.state === "failed" || reply.run.state === "interrupted") {

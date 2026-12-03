@@ -114,7 +114,7 @@ export type AgentAssistantRunStatus = {
 
 /** User-visible execution stages. These records contain status labels only. */
 export type AgentProgressStage =
-  | 'thinking' | 'web_search' | 'tool' | 'artifact' | 'skill' | 'mcp' | 'image' | 'answering'
+  | 'thinking' | 'web_search' | 'tool' | 'artifact' | 'skill' | 'mcp' | 'image' | 'answering' | 'workspace_tool'
   | 'html_preparation' | 'html_generation' | 'html_receiving' | 'html_validation' | 'html_repair' | 'html_packaging' | 'html_delivery';
 
 export type AgentProgressOutcome = 'completed' | 'failed' | 'cancelled';
@@ -122,7 +122,8 @@ export type AgentProgressOutcome = 'completed' | 'failed' | 'cancelled';
 export type AgentProgressStep = {
   stage: AgentProgressStage;
   message: string;
-  status: 'active' | AgentProgressOutcome;
+  status: 'active' | 'waiting' | AgentProgressOutcome;
+  durationMs?: number;
 };
 
 export type AgentProgressSnapshot = {
@@ -139,6 +140,10 @@ export type AgentProgressSnapshot = {
 
 export function htmlGenerationSteps(steps?: readonly AgentProgressStep[]): AgentProgressStep[] {
   return steps?.filter((step) => step.stage.startsWith('html_')) ?? [];
+}
+
+export function workspaceExecutionSteps(steps?: readonly AgentProgressStep[]): AgentProgressStep[] {
+  return steps?.filter((step) => step?.stage === 'workspace_tool' && typeof step.message === 'string') ?? [];
 }
 
 export type AgentAssistantRunReply = {

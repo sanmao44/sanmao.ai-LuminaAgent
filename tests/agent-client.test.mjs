@@ -269,3 +269,14 @@ test('approval streams yield step receipts and require an explicit final respons
     assert.equal(response.commandSteps[0].exitCode, 7);
   });
 });
+
+test('managed cancellation returns its partial file delivery when the server has verified it', async () => {
+  const run = { runId: 'cancel-verified-files', state: 'cancelled', completedToolCalls: 3, updatedAt: new Date().toISOString() };
+  const result = { ok: false, cancelled: true, resultState: 'partial', message: '本轮已停止。', files: [{ name: 'b.md' }] };
+  await withFetch(async () => Response.json({ run, result }), async () => {
+    assert.deepEqual(await client.waitForAssistantRun(run.runId), result);
+  });
+  await withFetch(async () => Response.json({ run, result: { cancelled: true } }), async () => {
+    await assert.rejects(client.waitForAssistantRun(run.runId), (error) => error.name === 'AbortError' && error.terminalState === 'cancelled');
+  });
+});

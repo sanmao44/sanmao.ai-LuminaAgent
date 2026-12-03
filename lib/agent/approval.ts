@@ -568,6 +568,6 @@ export function describePendingCall(call: PendingToolCall): AgentApprovalCall {
     ...(call.filesystemEdit ? { filesystemDiff: call.filesystemEdit.diff } : {}),
     ...(call.projectTypecheck ? { operation: { type: 'project-typecheck', directory: call.projectTypecheck.directory } } : {}),
     ...(call.projectCommand ? { operation: { type: 'project-command', commandId: call.projectCommand.commandId, directory: call.projectCommand.directory } } : {}),
-    ...(call.hyperframes ? { operation: { type: 'hyperframes-render', ...call.hyperframes } } : {}),
+    ...(call.hyperframes ? { operation: { type: 'hyperframes-render', project: call.hyperframes.project, output: call.hyperframes.output } } : {}),
   };
 }

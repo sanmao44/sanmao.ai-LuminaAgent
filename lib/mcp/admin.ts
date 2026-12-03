@@ -5,6 +5,7 @@
  * 明确说了才放行——授权依据不交给模型自己声明。
  */
 import { probeMcpServer, resetMcpSessions } from './client';
+import { extractGithubMcpInstallRequest } from '@/lib/agent-web';
 import {
   MCP_MAX_SERVERS,
   listMcpServers,
@@ -126,7 +127,7 @@ export async function runMcpManageAction(args: unknown, options: McpManageOption
   if (action === 'install_from_repo') {
     if (listMcpServers({ dataDir }).length >= MCP_MAX_SERVERS) throw new Error(`最多添加 ${MCP_MAX_SERVERS} 个 MCP 服务`);
     const repo = String(input.repo || input.url || '').trim();
-    const requested = String(options.authorizedGithubRepo || '').trim() || parseGithubRepoFromInstruction(instruction);
+    const requested = String(options.authorizedGithubRepo || '').trim() || extractGithubMcpInstallRequest(instruction);
     const repoIdentity = githubRepoIdentity(repo);
     const requestedIdentity = githubRepoIdentity(requested);
     if (!repoIdentity || !requestedIdentity || repoIdentity !== requestedIdentity) {
@@ -212,11 +213,6 @@ export async function runMcpManageAction(args: unknown, options: McpManageOption
     readOnly: false,
     result: { ok: true, action: 'remove', id: server.id, removed, note: removed ? '服务已从本机配置里移除。' : '服务已经不存在。' },
   };
-}
-
-function parseGithubRepoFromInstruction(value: string) {
-  const match = value.match(/https?:\/\/(?:www\.)?github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\.git)?/i);
-  return match?.[0] || '';
 }
 
 /**

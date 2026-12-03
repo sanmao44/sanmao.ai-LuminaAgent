@@ -1,4 +1,4 @@
-import { TEXT_FILE_MAX_PER_CALL } from '../../packages/contracts/artifact';
+import { TEXT_FILE_MAX_PER_CALL, TEXT_FILE_VERIFY_TOOL } from '../../packages/contracts/artifact';
 import { defineTool, nativeToolId, TOOL_GATE } from './registry';
 
 export const fileGenerateTool = defineTool({
@@ -24,4 +24,17 @@ export const fileGenerateTool = defineTool({
       },
     }, required: ['files'],
   },
+});
+
+// Request-local registration: ordinary file generation has no read-back tool.
+export const fileVerifyTool = defineTool({
+  id: nativeToolId(TEXT_FILE_VERIFY_TOOL),
+  name: TEXT_FILE_VERIFY_TOOL,
+  description: '从产物仓库读回并逐字节校验本轮生成的一份文本文件。filename 必须使用 file_generate 回执中的文件名。每份文件单独核验。',
+  permissions: ['artifact:read'],
+  tags: ['file'],
+  source: 'native',
+  risk: 'read',
+  gating: TOOL_GATE.file,
+  schema: { type: 'object', properties: { filename: { type: 'string' } }, required: ['filename'] },
 });

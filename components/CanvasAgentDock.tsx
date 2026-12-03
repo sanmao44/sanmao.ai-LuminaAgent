@@ -23,7 +23,8 @@ import { invalidReferenceMentionNumbers, replaceNaturalReferenceLabels } from "@
 import { filterSkills, skillMessageValue, skillSlashQuery, skillTriggerText, type SkillPickerEntry } from "@/lib/skill-picker";
 import type { AgentWebMode } from "@/lib/creation/settings";
 import type { AgentApproval, AgentApprovalCall, AgentFilesystemUndo, AgentGeneratedFile, AgentMcpToolUse, AgentResponse } from "@/lib/agent-client";
-import type { AgentAssistantRunAction, AgentAssistantRunStatus } from "@/packages/contracts/agent";
+import { workspaceExecutionSteps, type AgentAssistantRunAction, type AgentAssistantRunStatus, type AgentProgressStep } from "@/packages/contracts/agent";
+import AgentProgressSummary from "@/components/AgentProgressSummary";
 import { parseHyperframesRequest } from "@/packages/agent-core/hyperframes-request";
 import { readCommandSteps } from "@/lib/agent/command-step-history";
 import type { AgentCommandStep } from "@/packages/contracts/local-command";
@@ -145,6 +146,7 @@ export type CanvasAgentDockMessage = AgentParallelReviewResult & {
   /** 用户处理过确认之后的结果文案：刷新后继续显示结果，而不是又冒出按钮。 */
   approvalResult?: string;
   commandSteps?: AgentCommandStep[];
+  progressSteps?: AgentProgressStep[];
   filesystemUndos?: AgentFilesystemUndo[];
   /** 这一轮真正落到外部服务上的调用：让用户看得见助手用了哪个外部工具。 */
   mcpTools?: AgentMcpToolUse[];
@@ -533,6 +535,7 @@ function readStoredMessageExtras(message: unknown): Partial<CanvasAgentDockMessa
   const source = (message && typeof message === "object" ? message : {}) as Record<string, unknown>;
   const approval = readStoredApproval(source.approval);
   const commandSteps = readCommandSteps(source.commandSteps);
+  const progressSteps = workspaceExecutionSteps(Array.isArray(source.progressSteps) ? source.progressSteps : []);
   const mcpTools = readStoredMcpTools(source.mcpTools);
   const parallelReviews = readAgentReviewReceipts(source.parallelReviews);
   const files = readStoredFiles(source.files);
@@ -543,6 +546,7 @@ function readStoredMessageExtras(message: unknown): Partial<CanvasAgentDockMessa
   return {
     ...(approval ? { approval } : {}),
     ...(commandSteps.length ? { commandSteps } : {}),
+    ...(progressSteps.length ? { progressSteps } : {}),
     ...(filesystemUndos.length ? { filesystemUndos } : {}),
     ...(mcpTools.length ? { mcpTools } : {}),
     ...(parallelReviews.length ? { parallelReviews } : {}),
@@ -711,6 +715,7 @@ export default function CanvasAgentDock({
   const [streamText, setStreamText] = useState("");
   /* 长任务阶段文案：主管线写快照，面板按 runId 轮询到流式响应结算。 */
   const [progressDetail, setProgressDetail] = useState("");
+  const [workspaceSteps, setWorkspaceSteps] = useState<AgentProgressStep[]>([]);
   const [model, setModel] = useState("auto");
   const [imageModelId, setImageModelId] = useState("auto");
   const [webMode, setWebMode] = useState<AgentWebMode>("off");
@@ -1292,7 +1297,7 @@ export default function CanvasAgentDock({
       canvasPatchError = applied.error;
     }
     let textNodeId: string | undefined;
-    if (!needsInput && targetMatchesCurrentCanvas && run.autoApply) {
+    if (!response.cancelled && !needsInput && targetMatchesCurrentCanvas && run.autoApply) {
       const textWriteback = canvasAgentDockTextWritebackRequest({ enabled: true, sourceText: run.prompt, responseText: String(response.message || ""), prompt: run.mentionText || run.prompt, runContext: run.runContext });
       if (textWriteback) textNodeId = onApplyText(textWriteback.text, textWriteback.meta)[0];
     }
@@ -1304,7 +1309,7 @@ export default function CanvasAgentDock({
       assistantRun: response.imageResultConfirmed === false ? target.assistantRun : undefined,
       outcomeUnconfirmed: response.imageResultConfirmed === false || undefined,
       agentRunStatus: undefined,
-      interrupted: undefined,
+      interrupted: response.cancelled || undefined,
       ...(response.model ? { model: response.model } : {}),
       needsInput: needsInput || undefined,
       ...(images.length ? { images } : {}),
@@ -1316,6 +1321,7 @@ export default function CanvasAgentDock({
       ...(response.mcpTools?.length ? { mcpTools: readStoredMcpTools(response.mcpTools) } : {}),
       ...(response.parallelReviews?.length ? { parallelReviews: readAgentReviewReceipts(response.parallelReviews) } : {}),
       ...(response.files?.length ? { files: readStoredFiles(response.files) } : {}),
+      progressSteps: workspaceExecutionSteps(response.progressSteps),
       ...(canvasPatch ? { canvasPatch, ...(canvasPatchApplied ? { canvasPatchApplied: true } : {}), ...(canvasPatchError ? { canvasPatchError } : {}) } : {}),
     };
     setMessages((value) => value.map((message) => message.id === run.pendingId ? stored : message));
@@ -1711,6 +1717,7 @@ export default function CanvasAgentDock({
         if (saveQueue(queueRef.current.slice(1), transcript)) setMessages(transcript);
       };
       setProgressDetail("");
+      setWorkspaceSteps([]);
       setStreamText("");
       const previousImageMessage = [...base]
         .reverse()
@@ -1877,7 +1884,11 @@ export default function CanvasAgentDock({
         controller.signal.throwIfAborted();
         stopAgentProgress = pollAgentProgress(progressRunId, {
           signal: controller.signal,
-          onProgress: (progress) => { if (isCurrent()) setProgressDetail(progress.message); },
+          onProgress: (progress) => {
+            if (!isCurrent()) return;
+            setProgressDetail(progress.message);
+            setWorkspaceSteps(workspaceExecutionSteps(progress.steps));
+          },
         });
         const selectedHistory = selectCanvasAgentDockContext(memoryMessages, promptText);
         const memoryContext = memoryContextMessage(requestMemory?.summary, promptText);
@@ -1999,6 +2010,7 @@ export default function CanvasAgentDock({
             activity: undefined,
             assistantRun: response.imageResultConfirmed === false ? message.assistantRun : undefined,
             outcomeUnconfirmed: response.imageResultConfirmed === false || undefined,
+            interrupted: response.cancelled || undefined,
             content,
             model: response.model,
             needsInput: needsInput || undefined,
@@ -2014,6 +2026,7 @@ export default function CanvasAgentDock({
             ...(mcpTools.length ? { mcpTools } : {}),
             ...(parallelReviews.length ? { parallelReviews } : {}),
             ...(files.length ? { files } : {}),
+            progressSteps: workspaceExecutionSteps(response.progressSteps),
             ...(canvasPatch ? { canvasPatch } : {}),
           } : message));
         if (canvasPatch && shouldAutoApplyPatch && sessionScopeKeyRef.current === runScopeKey) {
@@ -2027,7 +2040,7 @@ export default function CanvasAgentDock({
           }
         }
         const textWriteback = canvasAgentDockTextWritebackRequest({
-          enabled: !needsInput && turnAutoApply,
+          enabled: !response.cancelled && !needsInput && turnAutoApply,
           sourceText: text,
           responseText: content,
           prompt: mentionText,
@@ -2096,6 +2109,7 @@ export default function CanvasAgentDock({
           streamFrameRef.current = null;
           setStreamText("");
           setProgressDetail("");
+          setWorkspaceSteps([]);
         }
       }
     },
@@ -2147,6 +2161,15 @@ export default function CanvasAgentDock({
     };
     abortRef.current = controller;
     setBusy(true);
+    setWorkspaceSteps([]);
+    const stopProgress = pollAgentProgress(marker.runId, {
+      signal: controller.signal,
+      onProgress: (progress) => {
+        if (activeRunRef.current?.runId !== marker.runId) return;
+        setProgressDetail(progress.message);
+        setWorkspaceSteps(workspaceExecutionSteps(progress.steps));
+      },
+    });
     void waitForAssistantRun(marker.runId, {
       signal: controller.signal,
       onRunStatus: (next) => updateManagedRunStatus(next, { runId: marker.runId, scopeKey: marker.scopeKey, pendingId: pending.id }),
@@ -2182,6 +2205,7 @@ export default function CanvasAgentDock({
         ...(terminalState === "cancelled" ? { assistantRun: undefined, outcomeUnconfirmed: undefined, interrupted: true } : {}),
       } : message));
     }).finally(() => {
+      stopProgress();
       const activeRun = activeRunRef.current;
       if (activeRun?.runId === marker.runId) {
         activeRun.localExecutionSettled = true;
@@ -2189,6 +2213,7 @@ export default function CanvasAgentDock({
         setAssistantRunStatus(null);
         setBusy(false);
         setProgressDetail("");
+        setWorkspaceSteps([]);
       }
       if (abortRef.current === controller) abortRef.current = null;
     });
@@ -2866,6 +2891,7 @@ export default function CanvasAgentDock({
                 onResolved={(outcome) => resolveMessageApproval(message.id, outcome)}
               />
             ) : null}
+            <AgentProgressSummary steps={message.progressSteps} />
             {message.images?.length ? (
               message.images.some((image) => image.batchId) || message.batchItems?.length ? (
                 <div className="canvas-agent-dock-batch-summary">
@@ -3104,7 +3130,7 @@ export default function CanvasAgentDock({
                 <span>{runGuidance.inputPrompt || runGuidance.detail}</span>
               </div>
             ) : null}
-            {progressDetail ? <small className="canvas-agent-dock-progress" role="status" aria-live="off">{progressDetail}</small> : null}
+            {workspaceSteps.length ? <AgentProgressSummary steps={workspaceSteps} /> : progressDetail ? <small className="canvas-agent-dock-progress" role="status" aria-live="off">{progressDetail}</small> : null}
             {streamText ? <p>{streamText}</p> : !progressDetail && runGuidance?.kind !== "waiting_for_input" ? <p>正在思考…</p> : null}
           </div>
         ) : null}

@@ -168,6 +168,7 @@ export type AgentApplicationInfrastructure = {
     imageDownloadAuth: typeof imageDownloadAuth;
   };
   artifacts: {
+    textFiles?: import('@/packages/contracts/artifact').TextArtifactDeliveryPort;
     collectArchiveEntries: typeof collectArchiveEntries;
     generateArchiveArtifact: typeof generateArchiveArtifact;
     generateDocumentArtifact: typeof generateDocumentArtifact;
@@ -322,7 +323,19 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
       visualReviewer: reviewCreativeVisualsLocally, consistencyReviewer: reviewImageConsistencyLocally,
     }) },
     provider: { chatCompletion, intentClassificationCompletion, externalRouteClassificationCompletion, chatCompletionStream, supportsChatReasoningEffort, describeProviderFailure, editImage, generateImage, generateImageWithReferences, imageDownloadAuth },
-    artifacts: { collectArchiveEntries, generateArchiveArtifact, generateDocumentArtifact, generatePresentationArtifact, generateSpreadsheetArtifact, exportOfficeArtifactToPdf, isValidArtifactId, artifactDownloadUrl, getStorageRoots },
+    artifacts: {
+      collectArchiveEntries, generateArchiveArtifact, generateDocumentArtifact, generatePresentationArtifact,
+      generateSpreadsheetArtifact, exportOfficeArtifactToPdf, isValidArtifactId, artifactDownloadUrl, getStorageRoots,
+      textFiles: {
+        save: ({ name, mimeType, data }, signal) => artifactStore.save({ kind: 'file', name, mimeType, data: Buffer.from(data), signal }),
+        read: async (id, size, signal) => {
+          signal.throwIfAborted();
+          const stored = await artifactStore.read(id, { requireMetadata: true });
+          if (!stored || stored.descriptor.kind !== 'file' || stored.descriptor.size !== size) return null;
+          return readArtifactBytes(stored);
+        },
+      },
+    },
     transcription: {
       readArtifact: artifactStore.read,
       saveArtifact: artifactStore.save,

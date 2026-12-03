@@ -6,6 +6,9 @@ import { HYPERFRAMES_VERSION, type HyperframesPort } from '@/packages/contracts/
 import { isHyperframesRequest } from '@/packages/agent-core/hyperframes-request';
 import { persistVideoBuffer } from '@/lib/video-storage';
 import { getPublicState } from '@/lib/store';
+import { OFFLINE_SPEECH_WINDOWS_SCRIPT } from '@/lib/clone/offline-speech';
+import { videoDimensions, type VideoComposition } from '@/packages/contracts/video-composition';
+import { hyperframesCompositionHtml, type VideoNarration } from './hyperframes-composition';
 import { runLocalCommand } from './local-command-process';
 import { commandStepPreview } from './command-step-preview';
 
@@ -61,17 +64,25 @@ function commandEnvironment(work: string, browser: string, ffmpeg: string, ffpro
   };
 }
 
-function verifiedVideo(text: string) {
+function verifiedVideo(text: string, composition?: VideoComposition) {
   try {
     const meta = JSON.parse(text) as { streams?: Array<{ codec_name?: string; codec_type?: string; width?: number; height?: number }>; format?: { duration?: string; format_name?: string } };
     const video = meta.streams?.find((stream) => stream.codec_type === 'video');
-    return Boolean(video && video.codec_name === 'h264' && Number(video.width) > 0 && Number(video.height) > 0
-      && meta.format?.format_name?.split(',').includes('mp4') && Number(meta.format.duration) > 0);
+    const duration = Number(meta.format?.duration);
+    if (!video || video.codec_name !== 'h264' || !video.width || !video.height || !meta.format?.format_name?.split(',').includes('mp4') || !(duration > 0)) return false;
+    if (!composition) return true;
+    const [width, height] = videoDimensions[composition.aspect];
+    const seconds = composition.scenes.reduce((sum, scene) => sum + scene.seconds, 0);
+    return video.width === width && video.height === height && Math.abs(duration - seconds) <= 0.12
+      && (composition.speech === 'none' || Boolean(meta.streams?.some((stream) => stream.codec_type === 'audio')));
   } catch { return false; }
 }
 
 export const runHyperframes: HyperframesPort = async (input, options) => {
-  if (!isHyperframesRequest(input)) return { ok: false, error: '本地渲染请求无效。请使用新项目名和 MP4 文件名。' };
+  if (!isHyperframesRequest(input)) return { ok: false, error: '本地渲染请求无效。请使用有效的场景和 MP4 文件名。' };
+  const composition = input.composition;
+  const needsVoice = composition && composition.speech !== 'none';
+  if (needsVoice && process.platform !== 'win32') return { ok: false, error: '此渲染器的本机配音当前仅支持 Windows。' };
   let programs;
   try { programs = localPrograms(); } catch { programs = null; }
   if (!programs) return { ok: false, error: '本机 HyperFrames 或 FFmpeg / FFprobe 依赖不完整。请用 SANMAO 启动器修复依赖后重试。' };
@@ -86,15 +97,22 @@ export const runHyperframes: HyperframesPort = async (input, options) => {
     const env = commandEnvironment(work, browser, programs.ffmpeg, programs.ffprobe);
     const step = async (key: string, label: string, command: string, argv: readonly string[], directory: string, timeoutMs: number) => {
       const cli = command === 'hyperframes';
+      const voice = key.startsWith('voice-');
+      const publicStep = (step: Parameters<typeof commandStepPreview>[0]) => {
+        if (!composition || key === 'init') return commandStepPreview(step);
+        // Generated titles and narration may appear in diagnostics. Expose only CLI progress and status.
+        const progress = step.stdout.split(/\r?\n/).filter((line) => /^\s*\d{1,3}%\s*$/.test(line)).join('\n');
+        return { ...step, stdout: progress, stderr: '', outputTruncated: step.outputTruncated || Boolean(step.stderr || (step.stdout && !progress)) };
+      };
       const result = await runLocalCommand({
         id: `${options.callId}:${key}`, label, directory, env, timeoutMs, signal: options.signal,
         executable: cli ? process.execPath : command,
         args: cli ? [programs.bin, ...argv] : argv,
-        display: { executable: cli ? `hyperframes@${HYPERFRAMES_VERSION}` : 'ffprobe', args: argv },
-        onProgress: (progress) => options.onStep(commandStepPreview(progress)),
+        display: { executable: cli ? `hyperframes@${HYPERFRAMES_VERSION}` : voice ? 'powershell.exe' : 'ffprobe', args: argv },
+        onProgress: (progress) => options.onStep(publicStep(progress)),
       });
       if (result.state === 'unknown') cleanupConfirmed = false;
-      options.onStep(commandStepPreview(result));
+      options.onStep(publicStep(result));
       return result;
     };
     const failure = (label: string, state: string) => ({ ok: false as const, error:
@@ -112,11 +130,41 @@ export const runHyperframes: HyperframesPort = async (input, options) => {
     if (!entryInfo.isFile() || entryInfo.size > 256 * 1024 || await realpath(projectDir) !== projectDir) {
       return { ok: false, error: '项目初始化产物不符合内置模板预期。' };
     }
-    const template = await readFile(entry, 'utf8');
-    if (!template.includes(GSAP_URL)) return { ok: false, error: '内置模板的资源版本不匹配。请修复 HyperFrames 依赖。' };
     options.signal?.throwIfAborted();
     await copyFile(programs.gsap, path.join(projectDir, 'gsap.min.js'));
-    await writeFile(entry, template.replaceAll(GSAP_URL, './gsap.min.js'), 'utf8');
+    if (composition) {
+      const narration = new Map<number, VideoNarration>();
+      if (needsVoice) {
+        const speechCommand = path.join(process.env.SystemRoot || 'C:\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+        await writeFile(path.join(projectDir, 'voice.ps1'), OFFLINE_SPEECH_WINDOWS_SCRIPT, 'utf8');
+        for (const [index, scene] of composition.scenes.entries()) {
+          if (!scene.line) continue;
+          options.signal?.throwIfAborted();
+          const text = 'line-' + (index + 1) + '.txt';
+          const wav = 'voice-' + (index + 1) + '.wav';
+          await writeFile(path.join(projectDir, text), scene.line, 'utf8');
+          const voice = await step('voice-' + index, '第 ' + (index + 1) + ' 段配音', speechCommand,
+            ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'voice.ps1', '-TextFile', text, '-OutFile', wav, '-Language', composition.speech], projectDir, 15_000);
+          if (voice.state !== 'succeeded') return voice.stderr.includes('NO_SPEECH_VOICE_FOR_LANGUAGE')
+            ? { ok: false, error: 'Windows 未安装该语言的离线语音。' } : failure('本机配音', voice.state);
+          const length = await step('audio-' + index, '核验第 ' + (index + 1) + ' 段配音', programs.ffprobe,
+            ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', wav], projectDir, 5_000);
+          if (length.state !== 'succeeded') return failure('核验配音时长', length.state);
+          const seconds = Number(length.stdout.trim());
+          if (!(seconds > 0) || seconds > scene.seconds) return { ok: false, error: '第 ' + (index + 1) + ' 段配音超出镜头时长，请缩短该段台词。' };
+          narration.set(index, { file: wav, seconds });
+        }
+      }
+      await writeFile(entry, hyperframesCompositionHtml(composition, narration), 'utf8');
+      const lint = await step('lint', '检查场景和时间线', 'hyperframes', ['lint'], projectDir, 15_000);
+      if (lint.state !== 'succeeded') return failure('检查场景和时间线', lint.state);
+      const inspect = await step('inspect', '检查画面布局', 'hyperframes', ['inspect', '--samples', '5'], projectDir, 30_000);
+      if (inspect.state !== 'succeeded') return failure('检查画面布局', inspect.state);
+    } else {
+      const template = await readFile(entry, 'utf8');
+      if (!template.includes(GSAP_URL)) return { ok: false, error: '内置模板的资源版本不匹配。请修复 HyperFrames 依赖。' };
+      await writeFile(entry, template.replaceAll(GSAP_URL, './gsap.min.js'), 'utf8');
+    }
 
     const render = await step('render', '渲染 MP4', 'hyperframes', ['render', '--output', input.output, '--workers', '1', '--refuse-outside-files'], projectDir, 150_000);
     if (render.state === 'timed_out' && process.platform === 'win32' && path.basename(browser) !== 'chrome-headless-shell.exe') {
@@ -129,7 +177,7 @@ export const runHyperframes: HyperframesPort = async (input, options) => {
     if (!file?.isFile() || !file.size || file.size > MAX_VIDEO_BYTES) return { ok: false, error: '渲染器未生成大小有效的 MP4 文件。' };
     const probe = await step('verify', '核验视频', programs.ffprobe, ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', input.output], projectDir, 10_000);
     if (probe.state !== 'succeeded') return failure('核验视频', probe.state);
-    if (!verifiedVideo(probe.stdout)) return { ok: false, error: 'FFprobe 未确认有效的 H.264 MP4 视频。' };
+    if (!verifiedVideo(probe.stdout, composition)) return { ok: false, error: 'FFprobe 未确认符合要求的 H.264 MP4、画幅、时长或音轨。' };
     options.signal?.throwIfAborted();
     const state = await getPublicState();
     const data = await readFile(output, { signal: options.signal });

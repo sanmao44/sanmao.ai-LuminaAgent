@@ -51,9 +51,9 @@ export function isTextFileFallbackRequested(instruction: string) {
   if (explicitFilename) return Boolean(extensionFromName(explicitFilename));
   if (/^(?:如何|怎么|能否|能不能|可不可以|可以吗|是否可以)/iu.test(instruction.trim())) return false;
   if (/\.(?:docx|xlsx|pptx|zip)(?:$|[\s"”」,，。！？!?])/iu.test(instruction)) return false;
-  const requestsFile = /(?:生成|创建|制作|做|导出|下载|保存|交付|输出|文件)/iu.test(instruction);
-  const requestsTextFormat = /(?:^|[^a-z0-9])(?:markdown|html?|yaml|yml|json|csv|tsv|svg|css|xml|txt|jsx|tsx|js|ts|py|java|sql|sh|ps1)(?=\s*(?:格式|文件|附件|交付|输出|下载|保存|导出|网页|页面|动画|动效))/iu.test(instruction)
-    || /(?:生成|创建|制作|做|导出|下载|保存|交付|输出)[^。！？\n]{0,40}(?:markdown|html?|yaml|yml|json|csv|tsv|svg|css|xml|txt|jsx|tsx|js|ts|py|java|sql|sh|ps1)(?:$|[^a-z0-9])/iu.test(instruction);
+  const requestsFile = /(?:生成|创建|制作|做|导出|下载|保存|交付|输出|文件|写成)/iu.test(instruction);
+  const requestsTextFormat = /(?:^|[^a-z0-9])(?:markdown|md|html?|yaml|yml|json|csv|tsv|svg|css|xml|txt|jsx|tsx|js|ts|py|java|sql|sh|ps1)(?=\s*(?:格式|文件|附件|交付|输出|下载|保存|导出|网页|页面|动画|动效))/iu.test(instruction)
+    || /(?:生成|创建|制作|做|导出|下载|保存|交付|输出|写成)[^。！？\n]{0,40}(?:markdown|\bmd\b|html?|yaml|yml|json|csv|tsv|svg|css|xml|txt|jsx|tsx|js|ts|py|java|sql|sh|ps1)(?:$|[^a-z0-9])/iu.test(instruction);
   const requestsHtmlPage = /(?:生成|创建|制作|导出|下载|保存|交付|输出)[^。！？\n]{0,48}(?:网页|网站页面|网页文件|交互页面|HTML页面)/iu.test(instruction);
   return requestsFile && (requestsTextFormat || requestsHtmlPage);
 }
