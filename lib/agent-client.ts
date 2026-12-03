@@ -593,14 +593,14 @@ export async function sendAssistantRunGuidance(
   runId: string,
   questionId: string,
   text: string,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; steerItemId?: string } = {},
 ): Promise<AgentAssistantRunReply> {
   const response = await fetch('/api/agent/runs/' + encodeURIComponent(runId) + '/guidance', {
     method: 'POST',
     cache: 'no-store',
     headers: { 'Content-Type': 'application/json' },
     signal: options.signal,
-    body: JSON.stringify({ questionId, text }),
+    body: JSON.stringify(options.steerItemId ? { kind: 'steer', itemId: options.steerItemId, text } : { questionId, text }),
   });
   const data = await response.json().catch(() => null) as (AgentAssistantRunReply & { error?: string }) | null;
   if (!response.ok || !isAssistantRunStatus(data?.run, runId)) {

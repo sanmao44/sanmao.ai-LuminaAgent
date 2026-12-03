@@ -5,7 +5,7 @@ import { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun
 import { runComposedAgentApplication } from '@/apps/api/agent-entrypoint';
 import { readAgentHttpInput } from '@/apps/api/agent-http-contract';
 import type { AgentApplicationOutput } from '@/apps/api/agent-application-contract';
-import { runComposedAgentApplication as runAgent } from '@/apps/api/agent-entrypoint';
+import { runComposedAgentApplication as runAgent, steerAgentAssistantRun } from '@/apps/api/agent-entrypoint';
 
 /** HTTP transport adapter: auth and wire parsing only. */
 function assistantRunOwner(request: Request) {
@@ -58,9 +58,11 @@ export async function handleAgentAssistantRunGuidanceRequest(request: Request, r
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return Response.json({ error: '请求内容无效。' }, { status: 400 });
   }
-  const body = parsed as { questionId?: unknown; text?: unknown; message?: unknown };
+  const body = parsed as { kind?: unknown; itemId?: unknown; questionId?: unknown; text?: unknown; message?: unknown };
   const text = typeof body.text === 'string' ? body.text : typeof body.message === 'string' ? body.message : '';
-  const outcome = await submitAgentAssistantRunGuidance(
+  const outcome = body.kind === 'steer'
+    ? await steerAgentAssistantRun(assistantRunOwner(request), runId, typeof body.itemId === 'string' ? body.itemId : '', text)
+    : await submitAgentAssistantRunGuidance(
     assistantRunOwner(request),
     runId,
     typeof body.questionId === 'string' ? body.questionId : '',

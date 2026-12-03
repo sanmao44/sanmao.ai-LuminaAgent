@@ -117,7 +117,11 @@ export function normalizeChatSession(
   session: ChatSession & { messages: ConversationMessage[] },
   fallbackProjectId: string,
 ): ChatSession & { messages: ConversationMessage[] } {
-  const messages = normalizeAssistantImageSources(session.messages).map((message) => {
+  const queuedTurns = normalizeAgentQueuedTurns(session.queuedTurns);
+  const queuedIds = new Set(queuedTurns.map((turn) => turn.id));
+  const messages = normalizeAssistantImageSources(session.messages).filter((message) =>
+    !message.queued || !message.queueItemId || !queuedIds.has(message.queueItemId),
+  ).map((message) => {
     // Managed runs remain pending while the client reconnects to their server run.
     if (message.role === 'assistant' && message.assistantRun?.runId && message.agentRunStatus?.state !== 'interrupted') {
       return { ...message, pending: true, pendingSince: message.assistantRun.pendingSince, activity: { stage: 'answering', message: '正在连接原助手任务…' } };
@@ -148,5 +152,5 @@ export function normalizeChatSession(
   const projectId = typeof session.projectId === 'string' && session.projectId.trim()
     ? session.projectId.trim()
     : fallbackProjectId;
-  return { ...session, projectId, messages, queuedTurns: normalizeAgentQueuedTurns(session.queuedTurns) };
+  return { ...session, projectId, messages, queuedTurns };
 }

@@ -14,7 +14,7 @@ export default function CanvasTaskResultSoundMonitor() {
     const parentIds = new Set(localTasks.map((task) => String(task.id || '').trim()).filter(Boolean));
     const observe = createTaskResultObserver((source, id, outcome) => {
       if (source === 'generation' && [...parentIds].some((parentId) => id.startsWith(`${parentId}-`))) return;
-      taskResultSoundPlayer.play(outcome);
+      taskResultSoundPlayer.play(outcome, id);
     });
     // Establish the persisted local-task baseline immediately. A task that was
     // already terminal before the canvas opened must not replay its sound, but

@@ -150,19 +150,26 @@ test('local generation result reader tolerates malformed storage and stays serve
     else delete globalThis.window;
   }
 });
-test('task result sound player emits success and failure tones when enabled', () => {
+test('task results play one brief tone per burst, never replay a duplicate, and respect preview and mute', async () => {
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
   const tones = [];
+  let now = 0;
+  let enabled = true;
+  let context;
+  let resume;
+  const resumed = new Promise((resolve) => { resume = resolve; });
   class FakeAudioContext {
-    state = 'running';
+    constructor() { context = this; }
+    state = 'suspended';
     currentTime = 0;
     destination = {};
+    async resume() { await resumed; this.state = 'running'; }
     createOscillator() {
-      const tone = { type: '', startedAt: null, stoppedAt: null };
+      const tone = { type: '', frequency: null, startedAt: null, stoppedAt: null };
       tones.push(tone);
       return {
         set type(value) { tone.type = value; },
-        frequency: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+        frequency: { setValueAtTime(value) { tone.frequency = value; } },
         connect() {},
         start(at) { tone.startedAt = at; },
         stop(at) { tone.stoppedAt = at; },
@@ -177,15 +184,35 @@ test('task result sound player emits success and failure tones when enabled', ()
   }
   globalThis.window = {
     AudioContext: FakeAudioContext,
-    localStorage: { getItem: () => '1', setItem() {} },
+    localStorage: { getItem: () => enabled ? '1' : '0', setItem(_key, value) { enabled = value === '1'; } },
   };
   try {
     audio.setTaskResultSoundEnabled(true);
-    const player = audio.createTaskResultSoundPlayer();
-    player.play('success');
-    player.play('failure');
-    assert.deepEqual(tones.map((tone) => tone.type), ['sine', 'triangle']);
-    assert.equal(tones.every((tone) => tone.startedAt === 0 && typeof tone.stoppedAt === 'number'), true);
+    const player = audio.createTaskResultSoundPlayer(() => now);
+    player.play('success', 'task-1');
+    player.play('success', 'task-1');
+    player.play('failure', 'task-2');
+    assert.equal(tones.length, 0);
+    resume();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(tones, [{ type: 'sine', frequency: 720, startedAt: 0, stoppedAt: 0.18 }]);
+    now = 10_000;
+    player.play('failure', 'another-projection');
+    assert.equal(tones.length, 1);
+    now = 12_000;
+    player.play('success', 'task-1');
+    assert.equal(tones.length, 1);
+    player.play('failure', 'task-3');
+    assert.deepEqual(tones[1], { type: 'sine', frequency: 400, startedAt: 0, stoppedAt: 0.18 });
+    player.preview();
+    assert.equal(tones[2].frequency, 720);
+    audio.setTaskResultSoundEnabled(false);
+    now += 15_000;
+    player.play('success', 'task-4');
+    player.preview();
+    assert.equal(context.state, 'running');
+    assert.equal(tones.length, 3);
+    audio.setTaskResultSoundEnabled(true);
   } finally {
     if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
     else delete globalThis.window;

@@ -16,6 +16,8 @@ function buttonProps(overrides) {
       Icon: () => null,
       onSend: () => calls.push('send'),
       onStop: () => calls.push('stop'),
+      onPause: () => calls.push('pause'),
+      onResume: () => calls.push('resume'),
       ...overrides,
     }),
   };
@@ -31,19 +33,20 @@ test('idle composer sends without invoking stop and respects validation', () => 
   assert.equal(buttonProps({ disabled: true }).controls.props.disabled, true);
 });
 
-test('running composer presents separate accessible queue and stop actions', () => {
-  const { controls, calls } = buttonProps({ busy: true });
-  const [send, stop] = controls.props.children;
-  assert.equal(controls.props.role, 'group');
-  assert.equal(send.props['aria-label'], '排队发送');
-  assert.equal(stop.props['aria-label'], '停止当前回答');
-  assert.equal(send.props.disabled, false);
-  assert.notEqual(stop.props.disabled, true);
-  send.props.onClick();
-  stop.props.onClick();
-  assert.deepEqual(calls, ['send', 'stop']);
-
-  const [blockedSend, availableStop] = buttonProps({ busy: true, disabled: true }).controls.props.children;
-  assert.equal(blockedSend.props.disabled, true);
-  assert.notEqual(availableStop.props.disabled, true);
+test('busy composer uses one button for a draft, safe pause, resume, or stop', () => {
+  for (const [options, label, expected] of [
+    [{ state: 'running' }, '排队发送', 'send'],
+    [{ state: 'running', disabled: true }, '暂停当前任务', 'pause'],
+    [{ state: 'paused', disabled: true }, '继续任务', 'resume'],
+    [{ state: 'waiting_for_input', disabled: true }, '停止当前回答', 'stop'],
+    [{ disabled: true }, '停止当前回答', 'stop'],
+  ]) {
+    const { controls, calls } = buttonProps({ busy: true, ...options });
+    assert.equal(controls.type, 'button');
+    assert.equal(controls.props['aria-label'], label);
+    assert.equal(controls.props.disabled, false);
+    controls.props.onClick();
+    assert.deepEqual(calls, [expected]);
+  }
+  assert.equal(buttonProps({ busy: true, state: 'pausing' }).controls.props.disabled, true);
 });

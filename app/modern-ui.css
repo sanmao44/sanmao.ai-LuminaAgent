@@ -438,6 +438,43 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
 }
 .assistant-markdown-content > p { margin: 0 0 1em; }
 .assistant-markdown-content > :first-child { margin-top: 0; }
+.assistant-markdown-long .assistant-markdown-content > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6),
+.assistant-search-sources { max-inline-size: 42rem; }
+.assistant-markdown-long .assistant-markdown-content > p { line-height: 1.9; }
+.assistant-markdown-long .assistant-markdown-content > :is(h1, h2, h3):not(:first-child) { margin-block-start: 1.5em; }
+.assistant-markdown-long .assistant-markdown-content > :is(ul, ol) { margin-block-end: 1.25em; }
+.assistant-search-sources-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  padding-block-end: 8px;
+  border-bottom: 1px solid var(--modern-line);
+}
+.assistant-search-sources-label span { color: var(--message-support); font-size: 12px; }
+.assistant-search-sources > ol { margin: 0; padding-inline-start: 24px; }
+.assistant-search-sources > ol > li { margin: 0; padding-block: 12px; }
+.assistant-search-sources > ol > li + li { border-top: 1px solid var(--modern-line); }
+.assistant-search-sources > ol > li > h3 { margin: 0 0 4px; font-size: 15px; }
+.assistant-search-sources > ol > li > p { margin: 0 0 4px; }
+.assistant-search-sources > ol > li > details > summary {
+  width: fit-content;
+  min-height: 28px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  color: var(--accent-text);
+  font-size: 13px;
+  cursor: pointer;
+}
+.assistant-search-sources summary:hover { background: var(--modern-accent-soft); }
+.assistant-search-sources summary:focus-visible { outline: 2px solid var(--modern-focus); }
+.assistant-search-excerpt {
+  margin: 8px 0 4px;
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--modern-line-strong);
+  color: var(--message-support);
+  font-size: 14px;
+}
 .assistant-markdown-table {
   min-width: 0;
   margin: 16px 0 18px;
@@ -536,6 +573,20 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
   flex: 0 1 auto;
 }
 .composer-state-group .agent-orb-status { flex: 0 1 auto; margin-left: 0; }
+.composer-footer > .composer-main-model { width: clamp(116px, 14vw, 184px); min-width: 0; flex: 0 1 auto; }
+.composer-footer > .send-button { flex: 0 0 auto; border-radius: 50%; }
+.composer-footer > .send-button.stop-button { background: var(--text); color: var(--modern-panel); }
+.composer-footer > .send-button.stop-button svg { fill: currentColor; }
+.agent-turn-queue { margin-block-end: 8px; min-width: 0; border-bottom: 1px solid var(--modern-line); }
+.agent-turn-queue-label { padding: 4px 6px; color: var(--text-2); font-size: 12px; font-weight: 650; }
+.agent-turn-queue-label span { margin-inline-start: 4px; color: var(--muted); }
+.agent-turn-queue ol { max-height: min(150px, 22vh); margin: 0 0 5px; padding: 0; overflow: auto; list-style: none; }
+.agent-turn-queue li { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 6px; }
+.agent-turn-queue li:hover { background: var(--modern-panel-2); }
+.agent-turn-queue-text { flex: 1; min-width: 0; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+.agent-turn-queue button { flex-shrink: 0; min-height: 28px; padding: 0 8px; color: var(--accent-text); border: 1px solid var(--modern-line); border-radius: 6px; background: transparent; font-size: 12px; }
+.agent-turn-queue button:hover:not(:disabled) { background: var(--modern-accent-soft); }
+.agent-turn-queue button:focus-visible { outline: 2px solid var(--modern-focus); }
 
 @media (max-width: 780px) {
   .agent-long-text-inline-plain { font-size: 13px; }
@@ -548,8 +599,7 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
     flex: 1 1 100%;
     flex-wrap: wrap;
   }
-  .agent-composer .composer-footer > .agent-send-actions {
-    grid-column: 1 / -1;
-    justify-self: end;
-  }
+  .agent-composer .composer-footer > .composer-main-model { grid-column: 2; grid-row: 1; width: 100%; }
+  .agent-composer .composer-footer > .composer-main-model .model-picker-trigger { min-height: 44px; }
+  .agent-turn-queue button { min-height: 36px; }
 }

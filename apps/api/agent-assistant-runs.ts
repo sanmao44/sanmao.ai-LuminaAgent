@@ -71,6 +71,7 @@ type LiveRun = {
   initialIntentText: string;
   initialUserAttachments: InitialUserAttachments;
   guidanceTexts: string[];
+  steering: Map<string, { text: string; ready: Deferred; applied: boolean }>;
   invoke: AgentAssistantRunInvoker;
   execute?: (input: AgentHttpInput) => Promise<void>;
   writeChain: Promise<unknown>;
@@ -526,6 +527,7 @@ function launchLiveRun(
     initialIntentText: initialIntentText(initialBody),
     initialUserAttachments: initialUserAttachments(initialBody),
     guidanceTexts: [],
+    steering: new Map(),
     invoke,
     writeChain: Promise.resolve(),
   };
@@ -534,6 +536,14 @@ function launchLiveRun(
   const execution: AgentManagedExecutionControl = {
     signal: controller.signal,
     now: Date.now,
+    readSteering() {
+      if (controller.signal.aborted || live.record.state !== 'running') return [];
+      for (const entry of live.steering.values()) {
+        entry.applied = true;
+        entry.ready.resolve();
+      }
+      return [...live.steering.values()].map((entry) => entry.text);
+    },
     async checkpoint(options = {}) {
       if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
       const executionContext = options.executionContext && typeof options.executionContext === 'object' && !Array.isArray(options.executionContext)
@@ -587,6 +597,7 @@ function launchLiveRun(
     const canCommit = () => liveRuns.get(record.id) === live && !controller.signal.aborted;
     try {
       const { result, status, publicError } = await collectOutput(await invoke(managedInput, execution));
+      for (const entry of live.steering.values()) entry.ready.resolve();
       const explicitFailure = status >= 400 || result.ok === false;
       const waiting = canCommit() && !explicitFailure && live.record.completedToolCalls === completedToolCallsAtStart
         ? inputRequestFromResult(result)
@@ -641,6 +652,7 @@ function launchLiveRun(
       if (persisted && liveRuns.get(record.id) === live) liveRuns.delete(record.id);
     } catch (error: unknown) {
       live.settling = true;
+      for (const entry of live.steering.values()) entry.ready.resolve();
       const cancelled = controller.signal.aborted;
       const failureMessage = safeFailureMessage();
       const persisted = await writeRun(live, {
@@ -925,6 +937,32 @@ export async function resumeInterruptedAgentAssistantRun(
 export type AgentAssistantRunGuidanceOutcome =
   | { ok: true; reply: AgentAssistantRunReply }
   | { ok: false; status: 400 | 404 | 409; error: string };
+
+export async function steerAgentAssistantRun(owner: string, runId: string, itemId: string, textValue: string): Promise<AgentAssistantRunGuidanceOutcome> {
+  const text = textValue.trim();
+  if (!/^[\w-]{1,160}$/u.test(itemId) || !text || text.length > 8_000) return { ok: false, status: 400, error: '引导仅支持不超过 8000 字的纯文本。' };
+  const found = await findOwnedRecord(owner, runId);
+  if (!found) return { ok: false, status: 404, error: '找不到这个任务。' };
+  const live = liveRuns.get(found.id);
+  const unavailable = { ok: false, status: 409, error: '本轮未能接收引导，消息保留在队列。' } as const;
+  if (!live || live.settling || live.record.state !== 'running' || live.controller.signal.aborted || live.input.body.source === 'canvas') return unavailable;
+  const previous = live.steering.get(itemId);
+  if (previous && previous.text !== text) return unavailable;
+  if (!previous && live.steering.size >= 5) return unavailable;
+  const entry = previous || { text, ready: deferred(), applied: false };
+  live.steering.set(itemId, entry);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([entry.ready.promise, new Promise<void>((resolve) => { timer = setTimeout(resolve, 12_000); })]);
+    if (!entry.applied) {
+      live.steering.delete(itemId);
+      return unavailable;
+    }
+    return { ok: true, reply: replyOf(live.record) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * Appends one user answer to the existing AgentRun and continues its live

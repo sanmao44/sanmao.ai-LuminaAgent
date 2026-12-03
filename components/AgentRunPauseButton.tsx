@@ -68,13 +68,14 @@ function AssistantGuidanceForm({ runId, request, onSubmitGuidance }: {
   );
 }
 
-export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGuidance, showWaitingStop = true }: {
+export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGuidance, showWaitingStop = true, showLifecycleControls = true }: {
   status: AgentRunPauseStatus;
   busy?: boolean;
   onAction: (action: AgentAssistantRunAction) => void;
   /** Omit when the surface handles answers in its own composer. */
   onSubmitGuidance?: SubmitGuidance;
   showWaitingStop?: boolean;
+  showLifecycleControls?: boolean;
 }) {
   const connectionIssue = typeof status.connectionIssue === "string" ? status.connectionIssue.trim() : "";
   const connectionNotice = connectionIssue ? (
@@ -138,7 +139,7 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
       </div>
     );
   }
-  if (status.state !== "running" && status.state !== "paused") return connectionNotice;
+  if (!showLifecycleControls || (status.state !== "running" && status.state !== "paused")) return connectionNotice;
   const paused = status.state === "paused";
   const button = (
     <button

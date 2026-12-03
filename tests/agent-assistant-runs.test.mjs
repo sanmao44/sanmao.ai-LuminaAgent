@@ -9,7 +9,7 @@ const dataDir = await mkdtemp(path.join(os.tmpdir(), 'sanmao-agent-assistant-run
 const previousDataDir = process.env.SANMAO_DATA_DIR;
 process.env.SANMAO_DATA_DIR = dataDir;
 const requireTs = createTsRequire(process.cwd());
-const { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun, submitAgentAssistantRunGuidance } = requireTs('./apps/api/agent-assistant-runs');
+const { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun, submitAgentAssistantRunGuidance, steerAgentAssistantRun } = requireTs('./apps/api/agent-assistant-runs');
 const { runAgentOfficePdfExport } = requireTs('./apps/api/agent-office-pdf');
 const owner = 'local-desktop-session';
 
@@ -72,6 +72,40 @@ test('managed assistant run does not mark an accepted but unconfirmed result as 
     assert.equal(failed.result.pending, true);
     assert.match(failed.run.error, /没有收到可核验的最终结果/);
   }
+});
+
+test('steering joins the original run once at its next model call, with owner and terminal guards', async () => {
+  const runId = 'managed-steering-boundary';
+  let startModel, finish;
+  const boundary = new Promise((resolve) => { startModel = resolve; });
+  const done = new Promise((resolve) => { finish = resolve; });
+  let seen, invocations = 0;
+  await startAgentAssistantRun({ body: { messages: [{ role: 'user', content: 'Original request' }] } }, runId, owner, async (_input, execution) => {
+    invocations += 1;
+    await boundary;
+    for (let i = 0; i < 100; i += 1) {
+      seen = execution.readSteering();
+      if (seen.length) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await done;
+    return { kind: 'json', body: { ok: true, message: 'Initial turn completed' } };
+  });
+  await waitForRun(runId, 'running');
+  try {
+    assert.equal((await steerAgentAssistantRun('other-owner', runId, 'queued-turn-1', 'Foreign request')).status, 404);
+    const accepted = steerAgentAssistantRun(owner, runId, 'queued-turn-1', 'Add a concise conclusion');
+    startModel();
+    assert.equal((await accepted).ok, true);
+    assert.deepEqual(seen, ['Add a concise conclusion']);
+    assert.equal((await steerAgentAssistantRun(owner, runId, 'queued-turn-1', 'Add a concise conclusion')).ok, true);
+    assert.equal(invocations, 1);
+  } finally {
+    startModel();
+    finish();
+  }
+  await waitForRun(runId, 'succeeded');
+  assert.equal((await steerAgentAssistantRun(owner, runId, 'queued-turn-2', 'Too late')).status, 409);
 });
 
 test('managed assistant run pauses at the next tool boundary and resumes its existing work exactly once', async () => {

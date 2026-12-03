@@ -47,6 +47,8 @@ import { hasInlineToolCallMarkup, parseInlineToolCalls } from '@/lib/agent/inlin
 import { agentToolProgress, beginAgentRun, finishAgentRun, reportAgentProgress, type AgentProgressPatch } from '@/lib/agent/progress';
 import { htmlGenerationSteps, workspaceExecutionSteps, type AgentProgressOutcome } from '@/packages/contracts/agent';
 import { packageAgentHtml } from './agent-html-bundle';
+import { runAgentSpreadsheetDelivery } from './agent-spreadsheet-delivery';
+import { selectSpreadsheetDelivery } from '@/packages/agent-core/spreadsheet-delivery';
 import { APPROVAL_MAX_STORED_CHARS, appendPageContext, approvalMessageFor, assessToolApproval, createApproval, describePendingCall, filesystemEditRequestMode, normalizeMcpApprovalPolicy, toolApprovalPolicy, type PendingToolCall } from '@/lib/agent/approval';
 import type { WebSearchDecisionMeta, WebSearchMeta } from '@/lib/types';
 import { normalizeGenerationSource, type GenerationSource } from '@/lib/generation-source';
@@ -773,6 +775,13 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     }
     const taskChatPayload = (payload: Parameters<typeof chatCompletion>[2]) =>
       taskReasoningEffort ? { ...payload, reasoningEffort: taskReasoningEffort } : payload;
+    const steerableChatPayload = (payload: Parameters<typeof chatCompletion>[2]) => {
+      const steering = execution?.readSteering?.();
+      return taskChatPayload(steering?.length ? {
+        ...payload,
+        messages: [...payload.messages, ...steering.map((content): ChatMessage => ({ role: 'user', content }))],
+      } : payload);
+    };
 
     const officePdfRequest = latestMessage && !isCanvasSource && !isCanvasNodeExecution && !body.task && !body.skillId
       ? parseOfficePdfRequest(typeof body.intentText === 'string' && body.intentText.trim() ? body.intentText : latestMessage.content)
@@ -791,6 +800,28 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         onProgress: () => reportToolProgress({ stage: 'artifact', message: '正在用本地 LibreOffice 转换 PDF…' }),
         ...(execution ? { checkpoint: async (completed, metadata) => { await checkpoint(completed, metadata); } } : {}),
       });
+    }
+    const spreadsheetDelivery = latestMessage && !isCanvasSource && !isCanvasNodeExecution && !body.task && !body.skillId
+      && !latestMessage.files?.length && !latestMessage.references?.length
+      ? selectSpreadsheetDelivery(messages, typeof body.intentText === 'string' ? body.intentText : undefined)
+      : null;
+    if (spreadsheetDelivery) {
+      wantsStream = false;
+      if (body.agentRecovery) return applicationJson({ error: 'Excel 导出已中断，请先核对对话中的附件，再重新发起导出。' }, { status: 409 });
+      if (spreadsheetDelivery.kind === 'missing_source') {
+        return applicationJson({ message: '没有找到可完整导出的原表，未生成 Excel 文件。请在原表消息上选择「围绕此条追问」，或重新粘贴完整表格。', files: [], deliverable: 'TEXT' });
+      }
+      const result = await runAgentSpreadsheetDelivery({
+        workbook: spreadsheetDelivery.input,
+        generate: generateSpreadsheetArtifact,
+        signal: requestController.signal,
+        observer: createAgentRuntimeObserver(),
+        runId: agentRunId,
+        onProgress: () => reportToolProgress({ stage: 'artifact', message: '正在逐行导出原表…' }),
+        ...(execution ? { checkpoint: async (completed, metadata) => { await checkpoint(completed, metadata); } } : {}),
+      });
+      if (result.publicError) llmFailure = result.publicError;
+      return result;
     }
     let fileDeliveryDeadlineRequested = likelyFileGenerationRequest(String(latestMessage?.content || ''));
     let directHtmlFileGenerationRequested = false;
@@ -1212,7 +1243,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       payload: Parameters<typeof chatCompletion>[2],
       signal?: Parameters<typeof chatCompletion>[3],
       purpose: 'task' | 'decision' = 'task',
-    ) => invokeChatModel(purpose === 'decision' ? payload : taskChatPayload(payload), signal || requestController.signal).then((response) => {
+    ) => invokeChatModel(purpose === 'decision' ? payload : steerableChatPayload(payload), signal || requestController.signal).then((response) => {
       recordLlmUsage(response);
       return response;
     });
@@ -1225,7 +1256,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       signal: Parameters<typeof chatCompletion>[3] = requestController.signal,
     ) => {
       if (execution) await checkpoint();
-      const response = await composition.invokeSpecificChatModel(agentRuntime, taskChatPayload(payload), signal);
+      const response = await composition.invokeSpecificChatModel(agentRuntime, steerableChatPayload(payload), signal);
       recordLlmUsage(response);
       return response;
     };
@@ -1237,7 +1268,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       if (execution) await checkpoint();
       const response = await composition.invokeSpecificChatModelStream(
         agentRuntime,
-        taskChatPayload(payload),
+        steerableChatPayload(payload),
         signal,
         (stream, streamSignal) => readChatCompletionStream(stream, streamSignal, onFirstContent),
       );
@@ -1249,7 +1280,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       _rawModelId: Parameters<typeof chatCompletionStream>[1],
       payload: Parameters<typeof chatCompletionStream>[2],
       signal?: Parameters<typeof chatCompletionStream>[3],
-    ) => composition.invokeChatModelStream(taskChatPayload(payload), signal || requestController.signal).then((response) => ({ body: response?.body || null }));
+    ) => composition.invokeChatModelStream(steerableChatPayload(payload), signal || requestController.signal).then((response) => ({ body: response?.body || null }));
     if (directGithubMcpRepo) {
       reportProgress({ stage: 'tool', message: '正在安装并连接 MCP 仓库…' });
       const mcpTools = [{ server: '本机配置', name: '安装 GitHub MCP', readOnly: false, ok: true }];

@@ -67,20 +67,20 @@ function MarkdownBlocks({ lines, fullLines = lines, Icon, onNotify }: Pick<Assis
   while (index < lines.length) {
     const line = lines[index];
     if (!line.trim()) { flushParagraph(); index += 1; continue; }
-    if (index === 0 && isArtifactTitle(line) && lines.length > 1) {
+    const heading = line.match(/^(#{1,6})\s+(.+)$/);
+    if (!heading && index === 0 && isArtifactTitle(line) && lines.length > 1) {
       flushParagraph();
       blocks.push(<h2 key={`title-${index}`}>{renderInlineMarkdown(line.trim())}</h2>);
       index += 1;
       continue;
     }
-    const heading = line.match(/^(#{1,6})\s+(.+)$/);
     if (heading) { flushParagraph(); const Tag = `h${heading[1].length}` as ElementType; blocks.push(<Tag key={`h-${index}`}>{renderInlineMarkdown(heading[2])}</Tag>); index += 1; continue; }
     const unordered = line.match(/^\s*[-*+]\s+(.+)$/);
-    const ordered = line.match(/^\s*\d+[.)]\s+(.+)$/);
+    const ordered = line.match(/^\s*(\d+)[.)]\s+(.+)$/);
     if (unordered || ordered) {
       flushParagraph(); const listItems: string[] = []; const orderedList = Boolean(ordered);
       while (index < lines.length) { const item = lines[index].match(orderedList ? /^\s*\d+[.)]\s+(.+)$/ : /^\s*[-*+]\s+(.+)$/); if (!item) break; listItems.push(item[1]); index += 1; }
-      const ListTag = (orderedList ? "ol" : "ul") as ElementType; blocks.push(<ListTag key={`list-${index}`}>{listItems.map((item, itemIndex) => <li key={itemIndex}>{renderInlineMarkdown(item)}</li>)}</ListTag>); continue;
+      const ListTag = (orderedList ? "ol" : "ul") as ElementType; blocks.push(<ListTag key={`list-${index}`} start={ordered && ordered[1] !== "1" ? Number(ordered[1]) : undefined}>{listItems.map((item, itemIndex) => <li key={itemIndex}>{renderInlineMarkdown(item)}</li>)}</ListTag>); continue;
     }
     if (/^>\s?/.test(line)) { flushParagraph(); const quote: string[] = []; while (index < lines.length && /^>\s?/.test(lines[index])) { quote.push(lines[index].replace(/^>\s?/, "")); index += 1; } blocks.push(<blockquote key={`quote-${index}`}>{quote.map((item, quoteIndex) => <Fragment key={quoteIndex}>{quoteIndex > 0 && <br />}{renderInlineMarkdown(item)}</Fragment>)}</blockquote>); continue; }
     const divider = lines[index + 1] || "";
@@ -156,6 +156,49 @@ function previewLines(lines: string[]) {
   return preview;
 }
 
+function readSearchSources(lines: string[]) {
+  const starts: { index: number; title: string; summary: string; hasExcerpt: boolean }[] = [];
+  const first = lines.findIndex((line) => line.trim());
+  let fenced = false;
+  for (let index = first; index >= 0 && index < lines.length; index += 1) {
+    if (/^\s*```/u.test(lines[index])) fenced = !fenced;
+    if (fenced) continue;
+    const title = lines[index].match(/^(\d+)[.)]\s+(.+)$/u);
+    const summary = (lines[index + 1]?.trim() ? lines[index + 1] : lines[index + 2])?.match(/^\s*(?:\*\*)?摘要(?:\*\*)?[：:](?:\*\*)?\s*(.*)$/u);
+    if (title && summary && (Number(title[1]) === starts.length + 1 || title[1] === "1")) {
+      if (!starts.length && index !== first) return [];
+      starts.push({ index, title: title[2], summary: summary[1].trim(), hasExcerpt: false });
+    } else if (/^\s*(?:\*\*)?正文片段(?:\*\*)?[：:]/u.test(lines[index]) && starts.length) {
+      starts[starts.length - 1].hasExcerpt = true;
+    }
+  }
+  // Only group replies that start with a repeated search-result format.
+  if (starts.length < 2 || starts.some((source) => !source.hasExcerpt)) return [];
+  return starts.map((start, index) => ({
+    ...start, lines: lines.slice(start.index + 1, starts[index + 1]?.index),
+  }));
+}
+
+function SearchSourceList({ sources, open, Icon, onNotify }: Pick<AssistantMarkdownProps, "Icon" | "onNotify"> & { sources: ReturnType<typeof readSearchSources>; open: boolean }) {
+  return (
+    <div className="assistant-search-sources">
+      <div className="assistant-search-sources-label"><strong>检索资料</strong><span>{sources.length} 个来源</span></div>
+      <ol>
+        {(open ? sources : sources.slice(0, 2)).map(({ index, title, summary, lines }) => (
+          <li key={index}>
+            <h3>{renderInlineMarkdown(title)}</h3>
+            {summary && <p>{renderInlineMarkdown(summary.length > 180 ? `${summary.slice(0, 180).trimEnd()}…` : summary)}</p>}
+            <details>
+              <summary>原始资料</summary>
+              <div className="assistant-search-excerpt assistant-markdown-content">{renderAssistantBlocks(lines, Icon, onNotify)}</div>
+            </details>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
 export default function AssistantMarkdown({ content, Icon, onNotify, directionPicker }: AssistantMarkdownProps) {
   const [open, setOpen] = useState(false);
   const fullTextId = useId();
@@ -164,7 +207,8 @@ export default function AssistantMarkdown({ content, Icon, onNotify, directionPi
   const shouldCollapse = content.length > 2400 || lines.length > 36;
   if (!shouldCollapse) return <div className="assistant-markdown"><div className="assistant-markdown-content">{renderAssistantBlocks(lines, Icon, onNotify, directionPicker)}</div></div>;
 
-  const preview = open ? [] : previewLines(lines);
+  const sources = directionPicker?.directions.length ? [] : readSearchSources(lines);
+  const preview = open || sources.length ? [] : previewLines(lines);
   function collapse() {
     setOpen(false);
     toggle.current?.focus();
@@ -174,21 +218,25 @@ export default function AssistantMarkdown({ content, Icon, onNotify, directionPi
       {preview.some((line) => line.trim()) && (
         <div className="assistant-markdown-preview assistant-markdown-content"><MarkdownBlocks lines={preview} fullLines={lines} Icon={Icon} onNotify={onNotify} /></div>
       )}
-      {open && (
+      {sources.length > 0 ? (
+        <section id={fullTextId} aria-label="检索资料">
+          <SearchSourceList sources={sources} open={open} Icon={Icon} onNotify={onNotify} />
+        </section>
+      ) : open && (
         <section id={fullTextId} className="assistant-markdown assistant-markdown-content" aria-label="回复全文">
           {renderAssistantBlocks(lines, Icon, onNotify, directionPicker)}
         </section>
       )}
-      <button
+      {sources.length !== 2 && <button
         ref={toggle}
         type="button"
         className="assistant-markdown-toggle"
         aria-expanded={open}
-        aria-controls={open ? fullTextId : undefined}
+        aria-controls={open || sources.length ? fullTextId : undefined}
         onClick={() => open ? collapse() : setOpen(true)}
       >
-        {open ? "收起全文" : `查看全文 · ${content.length.toLocaleString()} 字`}
-      </button>
+        {sources.length ? (open ? "收起来源列表" : `查看全部来源 · ${sources.length} 条`) : (open ? "收起全文" : `查看全文 · ${content.length.toLocaleString()} 字`)}
+      </button>}
     </div>
   );
 }

@@ -1,8 +1,9 @@
-import type { TaskResultOutcome } from "./task-result-sound";
+import { shouldAnnounceTaskResult, type AnnouncedTaskResult, type TaskResultOutcome } from "./task-result-sound";
 
 const PREFERENCE_KEY = "sanmao-success-sound";
 // Cover adjacent polls from both the Agent workspace and the Canvas.
 const RESULT_SOUND_GAP_MS = 12_000;
+const TONE_DURATION_SECONDS = 0.18;
 let enabledWithoutStorage = true;
 
 export function taskResultSoundEnabled() {
@@ -26,6 +27,7 @@ export function setTaskResultSoundEnabled(enabled: boolean) {
 export function createTaskResultSoundPlayer(nowMs = Date.now) {
   let context: AudioContext | null = null;
   let lastResultSoundAt = -Infinity;
+  const announced = new Map<string, AnnouncedTaskResult>();
 
   function getContext() {
     if (typeof window === "undefined" || typeof window.AudioContext === "undefined") return null;
@@ -56,16 +58,15 @@ export function createTaskResultSoundPlayer(nowMs = Date.now) {
       const oscillator = audioContext.createOscillator();
       const gain = audioContext.createGain();
       const success = outcome === "success";
-      oscillator.type = success ? "sine" : "triangle";
-      oscillator.frequency.setValueAtTime(success ? 660 : 420, now);
-      oscillator.frequency.exponentialRampToValueAtTime(success ? 990 : 220, now + (success ? 0.16 : 0.2));
+      oscillator.type = "sine";
+      oscillator.frequency.setValueAtTime(success ? 720 : 400, now);
       gain.gain.setValueAtTime(0.0001, now);
       gain.gain.exponentialRampToValueAtTime(0.12, now + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + (success ? 0.38 : 0.42));
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + TONE_DURATION_SECONDS);
       oscillator.connect(gain);
       gain.connect(audioContext.destination);
       oscillator.start(now);
-      oscillator.stop(now + (success ? 0.4 : 0.44));
+      oscillator.stop(now + TONE_DURATION_SECONDS);
       if (automatic) lastResultSoundAt = playedAt;
     };
     if (audioContext.state !== "running") {
@@ -77,7 +78,9 @@ export function createTaskResultSoundPlayer(nowMs = Date.now) {
 
   return {
     prime,
-    play: (outcome: TaskResultOutcome) => playTone(outcome, true),
+    play(outcome: TaskResultOutcome, taskId?: string) {
+      if (!taskId || shouldAnnounceTaskResult(announced, taskId, outcome, nowMs())) playTone(outcome, true);
+    },
     preview: () => playTone("success", false),
   };
 }

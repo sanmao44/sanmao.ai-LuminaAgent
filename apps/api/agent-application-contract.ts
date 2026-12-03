@@ -12,6 +12,7 @@ export type AgentAssistantCheckpointInput = {
 /** Controls a live assistant application run between bounded operations. */
 export type AgentAssistantExecutionControl = {
   signal: AbortSignal;
+  readSteering?(): readonly string[];
   checkpoint(options?: {
     completedToolCall?: boolean;
     checkpoint?: AgentAssistantCheckpointInput;

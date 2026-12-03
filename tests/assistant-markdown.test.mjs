@@ -169,3 +169,18 @@ test("expanded long replies place the collapse action after the full text", () =
   assert.ok(collapseIndex > fullTextIndex, "收起全文按钮应位于全文末尾");
   assert.match(markup, /<button[^>]*aria-expanded="true"[^>]*>收起全文/);
 });
+
+test("a long search digest separates each summary from its complete original excerpt", () => {
+  const content = Array.from({ length: 3 }, (_, i) => [
+    `${i + 1}. 样例来源 ${i + 1}`, "", `**摘要：** 重点 ${i + 1}`, "正文片段：",
+    `${"页面资料。".repeat(180)} 摘录结尾 ${i + 1}`,
+  ].join("\n")).join("\n\n");
+  const props = { content, Icon, onNotify() {} };
+  const preview = renderToStaticMarkup(createElement(AssistantMarkdown, props));
+  assert.match(preview, /<h3>样例来源 1<\/h3><p>重点 1<\/p><details><summary>原始资料<\/summary>/u);
+  assert.match(preview, /查看全部来源 · 3 条/u);
+  assert.doesNotMatch(preview, /样例来源 3/u);
+  const normal = renderToStaticMarkup(createElement(AssistantMarkdown, { ...props, content: `# 长篇方案\n\n${content}` }));
+  assert.match(normal, /<h1>长篇方案<\/h1>/u);
+  assert.doesNotMatch(normal, /<details>|查看全部来源/u);
+});

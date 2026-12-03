@@ -868,6 +868,86 @@ test('Excel 工具返回空 sheets 时会替换为可生成的本地参数', asy
   assert.match(data.message, /已完成/);
 });
 
+const storyboardRows = [
+  ['镜号', '时长', '画面'],
+  ['01', '0–4 秒', '人物走进长廊'],
+  ['02', '4–9 秒', '切到门口 | 拉近'],
+  ['03', '9–13 秒', '停在玻璃窗旁'],
+];
+const storyboard = ['| 镜号 | 时长 | 画面 |', '|---|---|---|', '| 01 | 0–4 秒 | 人物走进长廊 |', '| 02 | 4–9 秒 | 切到门口 \\| 拉近 |', '| 03 | 9–13 秒 | 停在玻璃窗旁 |'].join('\n');
+const exportStoryboard = { role: 'user', content: '把上面的分镜表导出成 Excel 文件' };
+
+test('原表 Excel 交付跳过模型，下载和预览读到完整分镜行；重试不采用旧摘要', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-excel-delivery-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { createArtifactStore, generateSpreadsheetArtifact } = requireTs('./artifacts/index');
+  const { buildArtifactResponse } = requireTs('./artifacts/download');
+  const { buildArtifactPreviewResponse } = requireTs('./artifacts/preview');
+  const { default: ExcelJS } = await import('exceljs');
+  const store = createArtifactStore({ root, cleanup: false });
+  const agent = harness({ noChatModel: true, generateSpreadsheetArtifact: (input) => generateSpreadsheetArtifact(input, store) });
+  const original = { role: 'assistant', content: storyboard };
+  const oldSummary = { role: 'assistant', content: '| 指标 | 值 |\n|---|---|\n| 分镜数量 | 3 |', files: [pdfOfficeSource('旧摘要.xlsx')] };
+  const retry = { role: 'user', content: '没收到附件，请再发一次' };
+  const longHistory = [original, exportStoryboard, ...Array.from({ length: 10 }, () => [oldSummary, retry]).flat()];
+  const select = requireTs('../packages/agent-core/spreadsheet-delivery').selectSpreadsheetDelivery;
+  assert.deepEqual(select(longHistory).context, [original, exportStoryboard, retry]);
+  for (const history of [
+    [original, exportStoryboard],
+    [original, exportStoryboard, oldSummary, { role: 'user', content: '内容不对，只有汇总，请给我原表' }],
+    select(longHistory).context,
+  ]) {
+    const data = await agent.post(history);
+    assert.match(data.message, /按原表逐行导出/);
+    const [file] = data.files;
+    assert.equal(data.files.length, 1);
+    assert.match(file.name, /\.xlsx$/);
+    assert.equal(file.downloadUrl, `/api/artifacts/${file.artifactId}`);
+    const download = await buildArtifactResponse(file.artifactId, store);
+    assert.equal(download.status, 200);
+    assert.match(download.headers.get('content-disposition'), /^attachment/);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(await download.arrayBuffer());
+    assert.deepEqual(workbook.worksheets[0].getSheetValues().slice(1).map((row) => row.slice(1)), storyboardRows);
+    const preview = await buildArtifactPreviewResponse(file.artifactId, {}, store);
+    assert.equal(preview.status, 200);
+    assert.match(await preview.text(), /停在玻璃窗旁/);
+  }
+  assert.equal(agent.spreadsheetCalls.length, 3);
+  assert.deepEqual(agent.calls, []);
+  assert.deepEqual(agent.searchCalls, []);
+  assert.deepEqual(agent.runtimeLoads, []);
+});
+
+test('引用了被截断的表格时从历史原文导出，原文缺失时不交付半份文件', async () => {
+  const agent = harness({ noChatModel: true });
+  const full = `${'原表说明'.repeat(1490)}\n\n${storyboard}`;
+  const clipped = full.slice(0, 6000);
+  const request = { role: 'user', content: `请围绕下面引用的助手回复继续回答。\n\n<引用内容>\n${clipped}\n\n（内容过长，已截取前 6000 字）\n</引用内容>\n\n用户的追问：\n导出成 Excel` };
+  const data = await agent.post([{ role: 'assistant', content: full }, { role: 'assistant', content: '| 错误 | 表格 |\n|---|---|\n| 2 | 1 |' }, request]);
+  assert.equal(data.files.length, 1);
+  assert.deepEqual(agent.spreadsheetCalls[0].sheets[0].rows, storyboardRows.slice(1));
+  const missing = await agent.post([request]);
+  assert.deepEqual(missing.files, []);
+  assert.match(missing.message, /未生成 Excel/);
+  assert.equal(agent.spreadsheetCalls.length, 1);
+});
+
+test('Excel 交付失败不发成功文案，普通提问和独立新建不复制原表', async () => {
+  const failure = harness({ noChatModel: true, generateSpreadsheetArtifact: () => { throw new Error('private storage path'); } });
+  const original = { role: 'assistant', content: storyboard };
+  const result = await failure.post([original, exportStoryboard]);
+  assert.deepEqual(result.files, []);
+  assert.match(result.error, /未能生成可下载/);
+  assert.doesNotMatch(result.error, /private storage path/);
+
+  const select = requireTs('../packages/agent-core/spreadsheet-delivery').selectSpreadsheetDelivery;
+  const history = [original, exportStoryboard, { role: 'assistant', content: '已完成。' }];
+  for (const content of ['如何导出 Excel？', '不要把上面的分镜表导出成 Excel', '给我生成一个新的 Excel 销售数据表格', '没看到图片', '把上面的分镜表重新排序并导出成 Excel']) {
+    assert.equal(select([...history, { role: 'user', content }]), null, content);
+  }
+});
+
 test('普通问答绕过语义规划和 MCP 能力发现', async () => {
   const agent = harness({
     mcpServers: [{ id: 'windows-test', name: 'windows-mcp', enabled: true, allowWrite: true }],

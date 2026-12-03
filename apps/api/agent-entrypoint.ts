@@ -1,7 +1,7 @@
 import { createAgentApplicationInfrastructure, runComposedSavedAgentImageDelivery } from './agent-composition';
 import { runAgentApplication, type AgentApplicationInput } from './agent-application';
 import { resumeInterruptedAgentAssistantRun as resumeRun, type AgentAssistantRunInvoker } from './agent-assistant-runs';
-export { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun, submitAgentAssistantRunGuidance } from './agent-assistant-runs';
+export { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun, submitAgentAssistantRunGuidance, steerAgentAssistantRun } from './agent-assistant-runs';
 
 /**
  * Composition boundary for the production Agent application entry.

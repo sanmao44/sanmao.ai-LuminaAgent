@@ -43,6 +43,7 @@ import { downloadCanvasShareImage } from '@/lib/canvas/share';
 import { buildContinuationPrompt, extractAgentDirections, extractChatDirections, isGithubMcpInstallFollowUp, isGithubMcpInstallHandoff, isImageContinuationRequest, latestAssistantImage } from '@/lib/agent-web';
 import { classifyAgentDeliverable, resolveCreativeRoute } from '@/lib/agent-intent';
 import { isImageDeliverable } from '@/packages/tool-runtime/image-turn-policy';
+import { selectSpreadsheetDelivery } from '@/packages/agent-core/spreadsheet-delivery';
 import { conversationImage, conversationMessageText } from '@/lib/agent-context';
 import { controlAssistantRun, pollAgentProgress, requestAgent, sendAssistantRunGuidance, shouldAcceptAssistantRunStatus, waitForAssistantRun } from '@/lib/agent-client';
 import AgentRunPauseButton from '@/components/AgentRunPauseButton';
@@ -67,7 +68,7 @@ import { IMAGE_QUALITY_OPTIONS } from '@/lib/creation/settings';
 import { requestPromptOptimization } from '@/lib/creation/agent';
 import { acceptedGenerationGalleryItemId, acceptedGenerationTaskIdsForAutoCheck, inspectAcceptedGenerationLogs, isGenerateRetryBlocked, isProviderAcceptanceResponse, projectAcceptedGenerationRecovery } from '@/lib/creation/generation-recovery';
 import { cleanupGenerationLogs, getGenerationLog, listGenerationLogs, previewGenerationLogCleanup } from '@/lib/generation-log-client';
-import { createTaskResultObserver, type TaskResultOutcome, type TaskResultRecord } from '@/lib/task-result-sound';
+import { createTaskResultObserver, type TaskResultRecord } from '@/lib/task-result-sound';
 import { readCangyuanTaskResults, readCloneTaskResults, readVideoTaskResults, watchTaskResultSources } from '@/lib/task-result-sources';
 import { setTaskResultSoundEnabled, taskResultSoundEnabled, taskResultSoundPlayer } from '@/lib/task-result-audio';
 import { deleteVideoTask as deleteVideoTaskRequest, listVideoTasksPage, patchVideoTask as patchVideoTaskRequest, saveVideoTaskLocally as saveVideoTaskLocallyRequest } from '@/lib/video-task-client';
@@ -134,6 +135,7 @@ import AgentMcpDetailDock from '@/components/AgentMcpDetailDock';
 import AgentWebModeControl from '@/components/AgentWebModeControl';
 import AgentQuickActions from '@/components/AgentQuickActions';
 import AgentSendButton from '@/components/AgentSendButton';
+import AgentTurnQueue from '@/components/AgentTurnQueue';
 import { useAgentInputAutosize } from '@/components/useAgentInputAutosize';
 import AgentMessageAvatar from '@/components/AgentMessageAvatar';
 import AgentMessageVersionSwitch from '@/components/AgentMessageVersionSwitch';
@@ -530,6 +532,7 @@ function Icon({ name, size = 18 }) {
             height: "10",
             rx: "1.5"
         }),
+        play: /*#__PURE__*/ _jsx("path", { d: "m8 5 12 7-12 7Z" }),
         download: /*#__PURE__*/ _jsxs(_Fragment, {
             children: [
                 /*#__PURE__*/ _jsx("path", {
@@ -2630,6 +2633,7 @@ export default function Page() {
     const agentRequestsRef = useRef(new Map());
     const queuedTurnsBySessionRef = useRef(new Map());
     const queuedDrainRef = useRef(new Set());
+    const queueGuidanceRef = useRef(new Set());
     const chatSaveQueuesRef = useRef(new Map());
     useEffect(()=>{
         if (!messageReferencePreview) return;
@@ -4288,13 +4292,10 @@ export default function Page() {
             taskResultObserverRef.current = createTaskResultObserver((resultSource, id, outcome) => {
                 // The local parent announces the aggregate for an image batch.
                 if (resultSource === 'generation' && generateTasksRef.current.some((task) => id.startsWith(`${task.id}-`))) return;
-                playTaskResultSound(outcome);
+                taskResultSoundPlayer.play(outcome, id);
             });
         }
         taskResultObserverRef.current(source, records, initial);
-    }
-    function playTaskResultSound(outcome: TaskResultOutcome = 'success') {
-        taskResultSoundPlayer.play(outcome);
     }
     function persistNavNoticeState() {
         if (!navNoticeStateReadyRef.current) return;
@@ -6746,33 +6747,56 @@ export default function Page() {
     function queuedTurnsForSession(sessionId) {
         return normalizeAgentQueuedTurns(queuedTurnsBySessionRef.current.get(sessionId));
     }
-    async function startNextQueuedAgentTurn(sessionId) {
-        if (agentRequestsRef.current.has(sessionId) || queuedDrainRef.current.has(sessionId)) return;
-        const next = firstQueuedAgentTurn(queuedTurnsForSession(sessionId));
+    function queuedTurnUnavailable(turn) {
+        if (agentMessageSelectionActive) return '请先退出消息选择';
+        if (!activeAgentBusy) return;
+        if (turn.references.length || turn.files.length || turn.task || turn.skillId || turn.followUp || turn.content.length > 8000) {
+            return '当前任务只接受纯文本引导，这条消息会继续排队';
+        }
+        if (!['running', 'waiting_for_input'].includes(activeAssistantRunStatus?.state)) return '当前任务暂不能接收引导';
+    }
+    async function sendQueuedAgentTurn(itemId) {
+        const sessionId = activeChatIdRef.current;
+        if (!sessionId || queueGuidanceRef.current.has(sessionId)) return;
+        const turn = queuedTurnsForSession(sessionId).find((item) => item.id === itemId);
+        if (!turn || queuedTurnUnavailable(turn)) return;
+        const request = agentRequestsRef.current.get(sessionId);
+        if (!request) return startNextQueuedAgentTurn(sessionId, itemId);
+        if (!request.managed || !request.accepted) return notify('当前任务还未准备好接收引导');
+        const status = request.runStatus;
+        queueGuidanceRef.current.add(sessionId);
+        try {
+            if (status?.state === 'waiting_for_input' && status.inputRequest?.questionId) {
+                await submitActiveAssistantGuidance(request.runId, status.inputRequest.questionId, turn.content);
+            } else {
+                await sendAssistantRunGuidance(request.runId, '', turn.content, { steerItemId: itemId });
+            }
+            setQueuedTurns(sessionId, removeQueuedAgentTurn(queuedTurnsForSession(sessionId), itemId));
+            await persistAgentSession(sessionId, pendingChatMessagesRef.current.get(sessionId) || messages);
+            notify('引导已交给当前任务');
+        } catch (error) {
+            notify(error instanceof Error ? error.message : '引导提交失败');
+        } finally {
+            queueGuidanceRef.current.delete(sessionId);
+            if (!agentRequestsRef.current.has(sessionId)) void startNextQueuedAgentTurn(sessionId);
+        }
+    }
+    async function startNextQueuedAgentTurn(sessionId, itemId) {
+        if (agentRequestsRef.current.has(sessionId) || queuedDrainRef.current.has(sessionId) || queueGuidanceRef.current.has(sessionId)) return;
+        const queue = queuedTurnsForSession(sessionId);
+        const next = itemId ? queue.find((turn) => turn.id === itemId) : firstQueuedAgentTurn(queue);
         if (!next) return;
         queuedDrainRef.current.add(sessionId);
         let started = false;
         const current = pendingChatMessagesRef.current.get(sessionId) || (activeChatIdRef.current === sessionId ? messages : []);
-        const queuedMessage = current.find((message) => message.queueItemId === next.id);
-        const withoutQueuedMessage = current.filter((message) => message.queueItemId !== next.id);
-        setQueuedTurns(sessionId, removeQueuedAgentTurn(queuedTurnsForSession(sessionId), next.id));
-        pendingChatMessagesRef.current.set(sessionId, withoutQueuedMessage);
-        if (activeChatIdRef.current === sessionId) setMessages(withoutQueuedMessage);
+        setQueuedTurns(sessionId, removeQueuedAgentTurn(queue, next.id));
         try {
-            await persistAgentSession(sessionId, withoutQueuedMessage);
+            await persistAgentSession(sessionId, current);
             await sendAgent(next.content, next.task, next.references, next.deliverable, next.durationSeconds, next, sessionId);
             started = true;
         } catch (error) {
-            const restoredMessage = queuedMessage ? { ...queuedMessage, queued: true } : {
-                id: uid('msg'), role: 'user', content: next.content, references: next.references, files: next.files,
-                queued: true, queueItemId: next.id, queuedAt: next.createdAt,
-            };
-            const latest = pendingChatMessagesRef.current.get(sessionId) || withoutQueuedMessage;
-            const restored = [...latest, restoredMessage];
-            setQueuedTurns(sessionId, enqueueAgentTurn(queuedTurnsForSession(sessionId), next));
-            pendingChatMessagesRef.current.set(sessionId, restored);
-            if (activeChatIdRef.current === sessionId) setMessages(restored);
-            await persistAgentSession(sessionId, restored).catch(() => undefined);
+            setQueuedTurns(sessionId, [next, ...queuedTurnsForSession(sessionId)]);
+            await persistAgentSession(sessionId, pendingChatMessagesRef.current.get(sessionId) || current).catch(() => undefined);
             notify(error instanceof Error ? error.message : '排队消息启动失败，已保留在队列中');
         } finally {
             queuedDrainRef.current.delete(sessionId);
@@ -7692,21 +7716,7 @@ export default function Page() {
                 };
                 const nextQueue = enqueueAgentTurn(queuedTurnsForSession(sessionId), queueItem);
                 if (!nextQueue.some((item) => item.id === queueItem.id)) return notify('排队已满，请等当前任务完成后再发送');
-                const queuedUser = {
-                    id: uid('msg'),
-                    role: 'user',
-                    content: requestContent,
-                    references: refs,
-                    files,
-                    ...(followUp ? { followUp } : {}),
-                    queued: true,
-                    queueItemId: queueItem.id,
-                    queuedAt: queueItem.createdAt,
-                };
-                const queuedMessages = [...currentSessionMessages, queuedUser];
                 setQueuedTurns(sessionId, nextQueue);
-                pendingChatMessagesRef.current.set(sessionId, queuedMessages);
-                if (activeChatIdRef.current === sessionId) setMessages(queuedMessages);
                 setAgentInput('');
                 setAgentLongPaste('');
                 setAgentSkillId('');
@@ -7714,8 +7724,7 @@ export default function Page() {
                 setAgentRefs([]);
                 setAgentFiles([]);
                 setAgentFollowUp(null);
-                void persistAgentSession(sessionId, queuedMessages).catch(() => notify('排队消息保存失败，请不要刷新页面'));
-                notify('已排队，第 ' + nextQueue.length + ' 条消息将在当前回答完成后自动执行');
+                void persistAgentSession(sessionId, currentSessionMessages).catch(() => notify('排队消息保存失败，请不要刷新页面'));
                 return;
             }
             const previousGithubInstallAssistant = [...currentSessionMessages].reverse().find((message)=>message.role === 'assistant')?.content || '';
@@ -7831,8 +7840,15 @@ export default function Page() {
             const latestUserId = latestUserMessage?.id;
             const referenceSource = latestUserMessage;
             const officePdfSources = officePdfCommand ? officePdfSourcesForHistory(nextMessages) : undefined;
+            const spreadsheetContext = !localCommand && !officePdfCommand && !requestTask && !explicitSkillId
+                && !referenceSource?.files?.length && !referenceSource?.references?.length
+                ? selectSpreadsheetDelivery(nextMessages.map((message)=>({
+                    role: message.role,
+                    content: followUpRequestContent(message.content, message.followUp)
+                })))?.context
+                : undefined;
             updatePendingActivity({ stage: 'preparing', message: '正在准备引用和对话上下文…' });
-            const [referencesForRequest, referenceRecords, memory] = localCommand ? [[], [], ''] satisfies [[], [], string] : await Promise.all([
+            const [referencesForRequest, referenceRecords, memory] = localCommand || spreadsheetContext ? [[], [], ''] satisfies [[], [], string] : await Promise.all([
                 prepareAgentReferences(referenceSource?.references || [], compressReferenceDataUrl),
                 persistReferenceImages(referenceSource?.references || []),
                 prepareAgentMemory(sessionId, nextMessages, requestModelId, requestController.signal),
@@ -7852,7 +7868,7 @@ export default function Page() {
                     .filter((message, index, items)=>items.findIndex((candidate)=>candidate.id === message.id) === index)
                     .sort((left, right)=>nextMessages.indexOf(left) - nextMessages.indexOf(right))
                 : selectedContextMessages;
-            const payloadMessages = contextWithGithubInstall.map((m)=>({
+            const payloadMessages = spreadsheetContext || contextWithGithubInstall.map((m)=>({
                     role: m.role,
                     content: m.id === latestUserId
                         ? followUpRequestContent(m.content, m.followUp)
@@ -9733,6 +9749,12 @@ export default function Page() {
                                         children: /*#__PURE__*/ _jsxs("div", {
                                             className: "agent-composer",
                                             children: [
+                                                /*#__PURE__*/ _jsx(AgentTurnQueue, {
+                                                    turns: activeChatId && queuedTurnCounts[activeChatId] ? queuedTurnsForSession(activeChatId) : [],
+                                                    busy: activeAgentBusy,
+                                                    unavailable: queuedTurnUnavailable,
+                                                    onSend: sendQueuedAgentTurn
+                                                }, activeChatId),
                                                 agentMessageSelectionMode && /*#__PURE__*/ _jsx(AgentMessageSelectionBar, {
                                                     selectedCount: selectedAgentMessages.size,
                                                     Icon: Icon,
@@ -9914,6 +9936,7 @@ export default function Page() {
                                                             children: [
                                                                 /*#__PURE__*/ _jsxs("label", {
                                                                     className: "icon-upload",
+                                                                    title: "添加图片或文件",
                                                                     children: [
                                                                         /*#__PURE__*/ _jsx("input", {
                                                                             type: "file",
@@ -9926,7 +9949,7 @@ export default function Page() {
                                                                             }
                                                                         }),
                                                                         /*#__PURE__*/ _jsx(Icon, {
-                                                                            name: "upload",
+                                                                            name: "plus",
                                                                             size: 16
                                                                         }),
                                                                         /*#__PURE__*/ _jsx("span", {
@@ -9934,18 +9957,6 @@ export default function Page() {
                                                                         })
                                                                     ]
                                                                 }),
-                                                                 /*#__PURE__*/ _jsx(ModelPicker, {
-                                                                     models: availableChatModels,
-                                                                     value: activeAgentModelId,
-                                                                     capability: "chat",
-                                                                     automaticHint: agentModelId !== 'auto' && activeAgentModelId === 'auto' ? '此对话保存的模型暂不可用，当前使用自动选择' : undefined,
-                                                                     health: state.agentHealth || [],
-                                                                     defaultProviderId: state.settings.defaultProviderId,
-                                                                     defaultProviderName: defaultProvider?.name,
-                                                                     defaultModelId: state.settings.agentModelId,
-                                                                     onChange: handleAgentModelChange,
-                                                                     className: "model-dropdown compact"
-                                                                 }),
                                                                  /*#__PURE__*/ _jsx(ModelPicker, {
                                                                      models: availableAgentImageModels,
                                                                      value: activeAgentImageModelId,
@@ -10009,9 +10020,22 @@ export default function Page() {
                                                                 activeAssistantRunStatus && /*#__PURE__*/ _jsx(AgentRunPauseButton, {
                                                                     status: activeAssistantRunStatus,
                                                                     busy: activeAgentBusy,
+                                                                    showLifecycleControls: false,
                                                                     onAction: (action) => void controlActiveAssistantRun(action)
                                                                 })
                                                             ]
+                                                        }),
+                                                        /*#__PURE__*/ _jsx(ModelPicker, {
+                                                            models: availableChatModels,
+                                                            value: activeAgentModelId,
+                                                            capability: "chat",
+                                                            automaticHint: agentModelId !== 'auto' && activeAgentModelId === 'auto' ? '此对话保存的模型暂不可用，当前使用自动选择' : undefined,
+                                                            health: state.agentHealth || [],
+                                                            defaultProviderId: state.settings.defaultProviderId,
+                                                            defaultProviderName: defaultProvider?.name,
+                                                            defaultModelId: state.settings.agentModelId,
+                                                            onChange: handleAgentModelChange,
+                                                            className: "model-dropdown compact composer-main-model"
                                                         }),
                                                         /*#__PURE__*/ _jsx(AgentSendButton, {
                                                                     busy: activeAgentBusy,
@@ -10019,7 +10043,10 @@ export default function Page() {
                                                                     title: activeAgentBusy ? '排队发送' : agentMessageSelectionMode ? '请先完成或取消删除选择' : shareSelectionMode ? '请先完成或取消分享选择' : agentRefs.some((ref)=>ref.pending) ? '参考图准备完成后才能发送' : agentTranscriptionSelection.requiresSelection ? '请先选择转写方式' : '发送',
                                                                     Icon: Icon,
                                                                     onSend: ()=>void sendAgent(),
-                                                                    onStop: ()=>void stopAgent()
+                                                                    onStop: ()=>void stopAgent(),
+                                                                    state: activeAssistantRunStatus?.state,
+                                                                    onPause: ()=>void controlActiveAssistantRun('pause'),
+                                                                    onResume: ()=>void controlActiveAssistantRun('resume')
                                                         })
                                                     ]
                                                 }),
