@@ -1,3 +1,5 @@
+import { SANMAO_DOCS_COMMAND } from '@/packages/contracts/sanmao-docs';
+
 export type SkillPickerEntry = {
   id: string;
   name: string;
@@ -10,7 +12,10 @@ export type SkillPickerEntry = {
 
 /** 输入框内容整体是一个 /指令 时返回指令词（可能为空串），否则返回 null。 */
 export function skillSlashQuery(value: string): string | null {
-  const match = /^\/([^\s/]*)$/.exec(String(value || ''));
+  const text = String(value || '');
+  // Enter on the complete built-in command opens its directory directly.
+  if (text.toLowerCase() === SANMAO_DOCS_COMMAND) return null;
+  const match = /^\/([^\s/]*)$/.exec(text);
   return match ? match[1] : null;
 }
 
@@ -69,6 +74,6 @@ export function splitSkillMessage(value: string): SkillMessagePart[] {
 
 /** 选中技能后写回输入框：吃掉用户刚敲的 /指令，再补上指定技能的前缀。 */
 export function skillMessageValue(current: string, name: string) {
-  const rest = String(current || '').replace(/^\/[^\s/]*\s*/, '');
+  const rest = String(current || '').replace(/^\/[^\s/]*\s*/, '').replace(new RegExp(`^${SKILL_MESSAGE_SOURCE}\\s*`, 'u'), '');
   return skillTriggerText(name) + rest;
 }

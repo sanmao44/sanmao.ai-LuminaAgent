@@ -16,6 +16,10 @@
 
 ## 快速开始
 
+### SANMAO.AI 平台指南
+
+在主 Agent 或超级画布的助手里发送 `/sanmao-docs` 打开目录，也可以输入 `/sanmao-docs 终端执行` 直接查询。技能菜单中可选择「SANMAO.AI 平台指南」。指南随应用分发，关闭联网或尚未配置模型时也可以查询。
+
 ### Windows 本机启动
 
 推荐解压到一个全新的文件夹，然后双击带蓝色 Logo 的 `启动 SANMAO.AI - Windows.lnk`（本机启动）。

@@ -6,13 +6,16 @@ import path from 'node:path';
 import ts from 'typescript';
 
 const source = await readFile(new URL('../lib/skills.ts', import.meta.url), 'utf8');
+const builtInSource = await readFile(new URL('../packages/contracts/sanmao-docs.ts', import.meta.url), 'utf8');
 const dataPathsSource = await readFile(new URL('../lib/data-paths.ts', import.meta.url), 'utf8');
 const skillRoutingSource = await readFile(new URL('../packages/agent-core/skill-routing.ts', import.meta.url), 'utf8');
 const dataPathsCompiled = ts.transpileModule(dataPathsSource, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
 const skillRoutingCompiled = ts.transpileModule(skillRoutingSource, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
 const dataPathsUrl = `data:text/javascript;base64,${Buffer.from(dataPathsCompiled).toString('base64')}`;
 const skillRoutingUrl = `data:text/javascript;base64,${Buffer.from(skillRoutingCompiled).toString('base64')}`;
-const compiled = ts.transpileModule(source.replace("from './data-paths'", `from '${dataPathsUrl}'`).replace("from '../packages/agent-core/skill-routing'", `from '${skillRoutingUrl}'`).replaceAll("import('undici')", `import('${import.meta.resolve('undici')}')`), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+const builtInCompiled = ts.transpileModule(builtInSource, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+const builtInUrl = `data:text/javascript;base64,${Buffer.from(builtInCompiled).toString('base64')}`;
+const compiled = ts.transpileModule(source.replace("from '@/packages/contracts/sanmao-docs'", `from '${builtInUrl}'`).replace("from './data-paths'", `from '${dataPathsUrl}'`).replace("from '../packages/agent-core/skill-routing'", `from '${skillRoutingUrl}'`).replaceAll("import('undici')", `import('${import.meta.resolve('undici')}')`), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
 const skillsModuleUrl = `data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`;
 const skills = await import(skillsModuleUrl);
 const skillRouting = await import(`data:text/javascript;base64,${Buffer.from(skillRoutingCompiled).toString('base64')}`);
@@ -53,8 +56,38 @@ test('frontmatter 解析与生成保持兼容', () => {
   assert.equal(skills.parseSkillDocument(composed).description, 'a: b');
 });
 
+test('内置 SANMAO.AI 平台指南可发现，启停不改正文', async (t) => {
+  const { store, cleanup } = await tempStore();
+  t.after(cleanup);
+  const { SANMAO_DOCS_SKILL_ID: id, SANMAO_DOCS_SKILL_NAME: name, SANMAO_DOCS_TOOL: tool } = await import(builtInUrl);
+  const snapshot = () => skills.skillsSnapshot(store).skills.find((skill) => skill.id === id);
+  const builtin = snapshot();
+  assert.equal(builtin?.builtIn, true);
+  assert.equal(builtin.enabled, true);
+  const initial = skills.readSkill(id, store);
+  assert.equal(builtin.name, name);
+  assert.deepEqual(builtin.tools, [tool]);
+  assert.equal(builtin.files.length, 7);
+  assert.match(initial.body, /\/sanmao-docs/);
+  assert.match(skills.readSkillFile(id, 'references/commands.md', store).text, /退出码/);
+  assert.equal(skills.readSkillFile(id, '../SKILL.md', store), null);
+  assert.equal(skills.searchSkills('平台指南', skills.listSkills(store))[0].id, id);
+  assert.throws(() => skills.installSkill({ id, name, body: '替换正文', overwrite: true }, store), /内置技能标识已保留/);
+  assert.throws(() => skills.deleteSkill(id, store), /内置技能/);
+  assert.equal(skills.recordSkillUsage(id, store).useCount, 1);
+  assert.throws(() => skills.updateSkill(id, { body: '替换正文' }, store), /内置技能正文只读/);
+  skills.setSkillEnabled(id, false, store);
+  assert.equal(snapshot().enabled, false);
+  assert.equal(skills.skillsSnapshot(store).pending.length, 0);
+  assert.equal(skills.buildSkillIndexSection(skills.listSkills(store)), '');
+  skills.setSkillEnabled(id, true, store);
+  assert.equal(snapshot().enabled, true);
+  assert.equal(skills.readSkill(id, store).body, initial.body);
+});
+
 test('安装、读取、启用、确认与删除', async () => {
   const { store, cleanup } = await tempStore();
+  const installedStore = { ...store, includeBuiltIn: false };
   try {
     const installed = skills.installSkill({
       name: 'RAG 检索',
@@ -73,8 +106,8 @@ test('安装、读取、启用、确认与删除', async () => {
     assert.equal(skills.parseSkillDocument(onDisk).name, 'RAG 检索');
     assert.match(onDisk, /先切分再检索。/);
 
-    assert.equal(skills.listSkills({ ...store, pending: false }).length, 1);
-    assert.equal(skills.listSkills({ ...store, pending: true }).length, 0);
+    assert.equal(skills.listSkills({ ...installedStore, pending: false }).length, 1);
+    assert.equal(skills.listSkills({ ...installedStore, pending: true }).length, 0);
     assert.equal(skills.readSkillFile('rag', 'references/a.md', store).text, '参考资料');
     assert.equal(skills.readSkillFile('rag', '../evil.md', store), null);
     assert.equal(skills.readSkillFile('rag', 'SKILL.md', store), null);
@@ -83,28 +116,28 @@ test('安装、读取、启用、确认与删除', async () => {
 
     assert.equal(skills.setSkillEnabled('rag', false, store).enabled, false);
     assert.equal(skills.readSkill('rag', store).enabled, false);
-    assert.equal(skills.buildSkillIndexSection(skills.listSkills(store)), '');
+    assert.equal(skills.buildSkillIndexSection(skills.listSkills(installedStore)), '');
     assert.equal(skills.setSkillEnabled('rag', true, store).enabled, true);
 
     const pending = skills.installSkill({ id: 'agent-made', name: 'Agent 自建', body: '自主沉淀的流程', pending: true, source: 'agent' }, store);
     assert.equal(pending.pending, true);
     assert.equal(pending.enabled, false);
-    assert.equal(skills.listSkills({ ...store, pending: false }).length, 1);
-    assert.equal(skills.listSkills({ ...store, pending: true }).length, 1);
+    assert.equal(skills.listSkills({ ...installedStore, pending: false }).length, 1);
+    assert.equal(skills.listSkills({ ...installedStore, pending: true }).length, 1);
     assert.equal(skills.readSkill('agent-made', { ...store, pending: false }), null);
 
     const approved = skills.approvePendingSkill('agent-made', store);
     assert.equal(approved.pending, false);
     assert.equal(approved.enabled, true);
-    assert.equal(skills.listSkills({ ...store, pending: true }).length, 0);
-    assert.equal(skills.listSkills({ ...store, pending: false }).length, 2);
+    assert.equal(skills.listSkills({ ...installedStore, pending: true }).length, 0);
+    assert.equal(skills.listSkills({ ...installedStore, pending: false }).length, 2);
     skills.installSkill({ id: 'throwaway', name: '丢弃技能', body: '待确认后丢弃', pending: true }, store);
-    assert.equal(skills.listSkills({ ...store, pending: true }).length, 1);
+    assert.equal(skills.listSkills({ ...installedStore, pending: true }).length, 1);
     assert.equal(skills.discardPendingSkill('throwaway', store), 'throwaway');
-    assert.equal(skills.listSkills({ ...store, pending: true }).length, 0);
-    assert.equal(skills.listSkills({ ...store, pending: false }).length, 2);
+    assert.equal(skills.listSkills({ ...installedStore, pending: true }).length, 0);
+    assert.equal(skills.listSkills({ ...installedStore, pending: false }).length, 2);
     assert.equal(skills.deleteSkill('rag', store), 'rag');
-    assert.equal(skills.listSkills({ ...store, pending: false }).length, 1);
+    assert.equal(skills.listSkills({ ...installedStore, pending: false }).length, 1);
   } finally {
     await cleanup();
   }
@@ -138,7 +171,7 @@ test('Agent 技能上下文包含索引与工具说明', async () => {
     skills.installSkill({ id: 'demo', name: '演示技能', description: '演示用', body: '步骤' }, store);
     const context = skills.buildAgentSkillContext({ settings: { skillsEnabled: true }, dataDir: store.dataDir });
     assert.equal(context.settings.enabled, true);
-    assert.equal(context.skills.length, 1);
+    assert.deepEqual(context.skills.map((skill) => skill.id).sort(), ['builtin-sanmao-docs', 'demo']);
     assert.match(context.indexSection, /演示技能/);
     assert.match(context.toolHint, /skill_read/);
     const disabled = skills.buildAgentSkillContext({ settings: { skillsEnabled: false }, dataDir: store.dataDir });

@@ -1,9 +1,9 @@
-import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { Readable } from 'node:stream';
-import { StringDecoder } from 'node:string_decoder';
+import type { AgentCommandReceipt } from '@/packages/contracts/local-command';
+import { runLocalCommand } from './local-command-process';
+import { commandStepPreview } from './command-step-preview';
 import type {
   AgentProjectTypecheckPort,
   AgentProjectTypecheckRequest,
@@ -15,7 +15,6 @@ import { filesystemPathProblem } from '@/lib/mcp/filesystem-policy';
 import { listFilesystemRoots } from '@/lib/mcp/filesystem-roots';
 
 const TYPECHECK_TIMEOUT_MS = 120_000;
-const TYPECHECK_OUTPUT_LIMIT_BYTES = 64 * 1024;
 const WINDOWS_ENVIRONMENT_KEYS = ['SystemRoot', 'WINDIR', 'TEMP', 'TMP'] as const;
 const POSIX_ENVIRONMENT_KEYS = ['TMPDIR', 'LANG', 'LC_ALL'] as const;
 const DIRECTORY_HINT = '请提供一个已授权项目目录的绝对路径，路径含空格时请加引号。';
@@ -185,23 +184,6 @@ function compilerEnvironment() {
   return { NODE_ENV: 'production' as const, NODE_DISABLE_COMPILE_CACHE: '1', ...Object.fromEntries(entries) };
 }
 
-function captureOutput(stream: Readable) {
-  const chunks: Buffer[] = [];
-  let bytes = 0;
-  let truncated = false;
-  stream.on('data', (chunk: Buffer) => {
-    const accepted = chunk.subarray(0, TYPECHECK_OUTPUT_LIMIT_BYTES - bytes);
-    if (accepted.length) chunks.push(accepted);
-    bytes += accepted.length;
-    if (accepted.length < chunk.length) truncated = true;
-  });
-  return () => {
-    const buffer = Buffer.concat(chunks, bytes);
-    const text = truncated ? new StringDecoder('utf8').write(buffer) : buffer.toString('utf8');
-    return { text, truncated };
-  };
-}
-
 function typecheckResult(directory: string, fields: Partial<AgentProjectTypecheckResult> = {}): AgentProjectTypecheckResult {
   return {
     directory,
@@ -216,63 +198,44 @@ function typecheckResult(directory: string, fields: Partial<AgentProjectTypechec
   };
 }
 
-function runCompiler(directory: string, compiler: string, signal?: AbortSignal): Promise<AgentProjectTypecheckResult> {
-  const startedAt = performance.now();
-  return new Promise((resolve) => {
-    let child: ChildProcessByStdio<null, Readable, Readable>;
-    let scratch = '';
-    try {
-      // Redirect all optional compiler output outside the project and clean it up afterwards.
-      scratch = mkdtempSync(path.join(os.tmpdir(), 'sanmao-agent-typecheck-'));
-child = spawn(process.execPath, [
-        compiler, '--project', directory, '--pretty', 'false', '--noEmit', '--noCheck', 'false',
-        // A project's composite and tracing options can otherwise write despite --noEmit.
-        '--incremental', 'false', '--composite', 'false',
-        '--tsBuildInfoFile', path.join(scratch, 'tsconfig.tsbuildinfo'),
-        '--generateTrace', path.join(scratch, 'trace'),
-        '--generateCpuProfile', path.join(scratch, 'tsc.cpuprofile'),
-      ], { cwd: directory, env: compilerEnvironment(), shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    } catch {
-      if (scratch) rmSync(scratch, { recursive: true, force: true });
-      resolve(typecheckResult(directory, { error: '无法启动本地 TypeScript 检查。' }));
-      return;
-    }
-
-    const readStdout = captureOutput(child.stdout);
-    const readStderr = captureOutput(child.stderr);
-    let stopped: 'timeout' | 'cancel' | undefined;
-    let processError = false;
-    const stop = (kind: 'timeout' | 'cancel') => {
-      if (stopped || child.exitCode !== null || child.signalCode !== null) return;
-      stopped = kind;
-      try { child.kill('SIGKILL'); } catch { processError = true; }
-    };
-    const abort = () => stop('cancel');
-    const timer = setTimeout(() => stop('timeout'), TYPECHECK_TIMEOUT_MS);
-    child.once('error', () => { processError = true; });
-    child.once('close', (exitCode) => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', abort);
-      const stdout = readStdout();
-      const stderr = readStderr();
-      if (scratch) rmSync(scratch, { recursive: true, force: true });
-      const error = stopped === 'timeout' ? `TypeScript 检查超过 ${TYPECHECK_TIMEOUT_MS / 1000} 秒，已终止。`
-        : stopped === 'cancel' ? '执行已取消。'
-          : processError || exitCode === null ? '本地 TypeScript 检查进程未正常结束。' : undefined;
-      resolve(typecheckResult(directory, {
-        exitCode,
-        stdout: stdout.text,
-        stderr: stderr.text,
-        durationMs: Math.round(performance.now() - startedAt),
-        timedOut: stopped === 'timeout',
-        cancelled: stopped === 'cancel',
-        outputTruncated: stdout.truncated || stderr.truncated,
-        ...(error ? { error } : {}),
-      }));
+async function runCompiler(directory: string, compiler: string, signal?: AbortSignal, receipt?: AgentCommandReceipt): Promise<AgentProjectTypecheckResult> {
+  const parent = realpathSync.native(os.tmpdir());
+  const prefix = 'sanmao-agent-typecheck-';
+  const scratch = mkdtempSync(path.join(parent, prefix));
+  try {
+    // A project's composite and tracing options can otherwise write despite --noEmit.
+    const args = ['--project', directory, '--pretty', 'false', '--noEmit', '--noCheck', 'false',
+      '--incremental', 'false', '--composite', 'false',
+      '--tsBuildInfoFile', path.join(scratch, 'tsconfig.tsbuildinfo'),
+      '--generateTrace', path.join(scratch, 'trace'),
+      '--generateCpuProfile', path.join(scratch, 'tsc.cpuprofile'),
+    ];
+    const step = await runLocalCommand({
+      id: receipt?.id || 'typecheck', label: 'TypeScript 检查', directory,
+      executable: process.execPath, args: [compiler, ...args],
+      display: { executable: 'tsc', args },
+      env: compilerEnvironment(), timeoutMs: TYPECHECK_TIMEOUT_MS, signal,
+      ...(receipt ? { onProgress: (progress) => receipt.onStep(commandStepPreview(progress, true)) } : {}),
     });
-    signal?.addEventListener('abort', abort, { once: true });
-    if (signal?.aborted) abort();
-  });
+    if (step.state !== 'unknown') {
+      try {
+        if (realpathSync.native(scratch) === scratch && path.dirname(scratch) === parent && path.basename(scratch).startsWith(prefix)) {
+          rmSync(scratch, { recursive: true, force: true });
+        }
+      } catch { /* Temporary output cleanup does not change the observed exit. */ }
+    }
+    const error = step.error || (step.state === 'timed_out' ? `TypeScript 检查超过 ${TYPECHECK_TIMEOUT_MS / 1000} 秒，已终止。`
+      : step.state === 'cancelled' ? '执行已取消。'
+        : step.processError || step.exitCode === null ? '本地 TypeScript 检查进程未正常结束。' : undefined);
+    if (receipt) receipt.onStep(commandStepPreview({ ...step, error }, true));
+    return typecheckResult(directory, {
+      exitCode: step.exitCode, stdout: step.stdout, stderr: step.stderr, durationMs: step.durationMs,
+      timedOut: step.state === 'timed_out', cancelled: step.state === 'cancelled', outputTruncated: step.outputTruncated,
+      ...(error ? { error } : {}),
+    });
+  } catch {
+    return typecheckResult(directory, { error: '无法核对本地 TypeScript 检查的回执。' });
+  }
 }
 
 export function createProjectTypecheckPort(options: TypecheckDependencies = {}): AgentProjectTypecheckPort {
@@ -283,7 +246,7 @@ export function createProjectTypecheckPort(options: TypecheckDependencies = {}):
     listAuthorizedRoots: getAuthorizedRoots,
     selectDirectory,
     validateDirectory,
-    run: async (input: AgentProjectTypecheckRequest, { signal } = {}) => {
+    run: async (input: AgentProjectTypecheckRequest, { signal, receipt } = {}) => {
       if (signal?.aborted) return typecheckResult(input.directory, { cancelled: true, error: '执行已取消。' });
       const checked = validateDirectory(input.directory, getAuthorizedRoots());
       if (!checked.ok) return typecheckResult(input.directory, { error: checked.reason });
@@ -296,7 +259,7 @@ export function createProjectTypecheckPort(options: TypecheckDependencies = {}):
       } catch {
         return typecheckResult(checked.directory, { error: '应用自带的 TypeScript 编译器不可用。' });
       }
-      return runCompiler(checked.directory, compiler, signal);
+      return runCompiler(checked.directory, compiler, signal, receipt);
     },
   };
 }

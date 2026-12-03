@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import ts from "typescript";
+import { fileURLToPath } from "node:url";
+import { createTsRequire } from "./ts-require.mjs";
 
-const source = await readFile(new URL("../lib/skill-picker.ts", import.meta.url), "utf8");
-const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
-const picker = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
+const picker = createTsRequire(fileURLToPath(new URL("..", import.meta.url)))("./lib/skill-picker");
 
 const skills = [
   { id: "weekly-report", name: "演示周报生成", description: "把零散记录整理成周报", enabled: true },
@@ -17,6 +16,9 @@ test("输入框里只有整体是 /指令 时才当作技能快捷指令", () =>
   assert.equal(picker.skillSlashQuery("/"), "");
   assert.equal(picker.skillSlashQuery("/周报"), "周报");
   assert.equal(picker.skillSlashQuery("/weekly"), "weekly");
+  assert.equal(picker.skillSlashQuery("/sanmao-doc"), "sanmao-doc");
+  assert.equal(picker.skillSlashQuery("/sanmao-docs"), null);
+  assert.equal(picker.skillSlashQuery("/SANMAO-DOCS"), null);
   assert.equal(picker.skillSlashQuery("用 /周报"), null);
   assert.equal(picker.skillSlashQuery("/周报 再写点别的"), null);
   assert.equal(picker.skillSlashQuery("/a/b"), null);

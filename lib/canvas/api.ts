@@ -1223,6 +1223,7 @@ export async function generateCanvasAgent(
     intentReason?: string;
     creativeRoute?: CreativeRoute;
     intentText?: string;
+    skillId?: string;
     runId?: string;
     context?: WorkspaceContext;
     projectBrief?: CreativeProjectBrief;
@@ -1282,6 +1283,7 @@ export async function generateCanvasAgent(
           ...(input.intentReason ? { intentReason: input.intentReason } : {}),
           ...(input.creativeRoute ? { creativeRoute: input.creativeRoute } : {}),
           ...(input.intentText ? { intentText: input.intentText } : {}),
+          ...(input.skillId ? { skillId: input.skillId } : {}),
           ...(input.runId ? { runId: input.runId } : {}),
           ...(input.managedRun ? { managedRun: true } : {}),
           ...(input.context ? { context: input.context } : {}),

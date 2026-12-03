@@ -287,7 +287,8 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
       ...(options.explicitSkillId ? { explicitSkillId: options.explicitSkillId } : {}),
       ...(options.requestMode ? { requestMode: options.requestMode } : {}),
     };
-    return routeSkillRequestFromMetadata(input, listSkills({ dataDir: options.dataDir, pending: false }), routeOptions);
+    // The platform guide has its own read-only routing before model selection.
+    return routeSkillRequestFromMetadata(input, listSkills({ dataDir: options.dataDir, pending: false, includeBuiltIn: false }), routeOptions);
   };
   const createSkillCapabilityPorts = (dataDir?: string): SkillCapabilityPorts => ({
     maxCalls: SKILL_TOOL_MAX_CALLS,

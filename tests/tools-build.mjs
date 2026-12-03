@@ -14,6 +14,7 @@ const MODULES = [
   'packages/contracts/tool',
   'packages/contracts/artifact',
   'packages/contracts/project-command',
+  'packages/contracts/sanmao-docs',
   'packages/contracts/video-download',
   'lib/skills',
   'lib/agent/context-budget',

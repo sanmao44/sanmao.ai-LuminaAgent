@@ -15,6 +15,7 @@ import type { CanvasDocument } from "./canvas/types";
 import type { CanvasPatch } from "./canvas/patch";
 import type { CanvasAgentTarget } from "./canvas/run-context";
 import type { AudioTranscriptionModelSelection } from "@/packages/contracts/audio-transcription";
+import type { AgentCommandStep, AgentCommandStepListener, AgentCommandFile } from "@/packages/contracts/local-command";
 import type { OfficePdfSource } from "@/packages/contracts/artifact";
 
 export type { AgentApprovalCall, AgentFilesystemUndo } from "@/packages/contracts/agent";
@@ -138,6 +139,9 @@ export type AgentResumeResult = {
   mcpTools?: AgentMcpToolUse[];
   filesystemUndos?: AgentFilesystemUndo[];
   projectTypecheckResult?: AgentProjectTypecheckResult;
+  commandSteps?: AgentCommandStep[];
+  files?: AgentCommandFile[];
+  resumeStatus?: number;
   error?: string;
   consumed?: boolean;
 };
@@ -191,7 +195,8 @@ export type AgentResponse = AgentParallelReviewResult & {
 };
 
 export type AgentStreamEvent = AgentResponse & {
-  type?: "status" | "delta" | "final" | "error" | "approval_required";
+  type?: "status" | "delta" | "final" | "error" | "approval_required" | "command_step";
+  commandStep?: AgentCommandStep;
   stage?: string;
   text?: string;
 };
@@ -291,17 +296,22 @@ export async function readAgentEventStream(
 export async function resumeAgentRun(
   id: string,
   action: "approve" | "reject" | "undo",
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; onCommandStep?: AgentCommandStepListener } = {},
 ): Promise<AgentResumeResult> {
   const response = await fetch(`/api/agent/runs/${encodeURIComponent(id)}`, {
     cache: "no-store",
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...(options.onCommandStep ? { Accept: "text/event-stream" } : {}) },
     signal: options.signal,
     body: JSON.stringify({ action }),
   });
   let data: AgentResumeResult = {};
-  try {
+  if (response.ok && response.headers.get("content-type")?.includes("text/event-stream")) {
+    data = await readAgentEventStream(response, {
+      signal: options.signal,
+      onEvent: (event) => { if (event.type === "command_step" && event.commandStep) options.onCommandStep?.(event.commandStep); },
+    }) as AgentResumeResult;
+  } else try {
     const payload: unknown = await response.json();
     data = payload && typeof payload === "object" && !Array.isArray(payload)
       ? payload as AgentResumeResult
@@ -311,10 +321,14 @@ export async function resumeAgentRun(
       throw new Error("撤销请求已发出，但服务器响应无法核对；请先检查文件，再决定是否重试。");
     }
   }
-  if (!response.ok) {
-    const error = new Error(String(data?.error || `这一步没有执行：${response.status}`)) as Error & { consumed?: boolean };
+  const status = data.resumeStatus ?? response.status;
+  if (!response.ok || status >= 400) {
+    const error = Object.assign(new Error(String(data?.error || `无法核对执行回执（${status}）。`)), { status, consumed: false });
     error.consumed = data?.consumed === true;
     throw error;
+  }
+  if (options.onCommandStep && (typeof data.ok !== "boolean" || typeof data.message !== "string")) {
+    throw new Error("没有收到完整的命令回执。请先核对结果。");
   }
   if (action === "undo" && data.ok !== true) {
     const detail = typeof data.error === "string" && data.error ? `：${data.error}` : "";

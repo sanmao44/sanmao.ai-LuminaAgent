@@ -20,10 +20,13 @@ import AgentMarkdown from "@/components/AgentMarkdown";
 import AgentOrb, { busyOrbState } from "@/components/AgentOrb";
 import type { ReferenceMentionOption } from "@/components/ReferenceMentionMenu";
 import { invalidReferenceMentionNumbers, replaceNaturalReferenceLabels } from "@/lib/creative-references";
-import { filterSkills, skillMessageValue, skillSlashQuery, type SkillPickerEntry } from "@/lib/skill-picker";
+import { filterSkills, skillMessageValue, skillSlashQuery, skillTriggerText, type SkillPickerEntry } from "@/lib/skill-picker";
 import type { AgentWebMode } from "@/lib/creation/settings";
 import type { AgentApproval, AgentApprovalCall, AgentFilesystemUndo, AgentGeneratedFile, AgentMcpToolUse, AgentResponse } from "@/lib/agent-client";
 import type { AgentAssistantRunAction, AgentAssistantRunStatus } from "@/packages/contracts/agent";
+import { parseHyperframesRequest } from "@/packages/agent-core/hyperframes-request";
+import { readCommandSteps } from "@/lib/agent/command-step-history";
+import type { AgentCommandStep } from "@/packages/contracts/local-command";
 import { isAgentReasoningEffort, type AgentReasoningEffort, type AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
 import { readAgentReviewReceipts, type AgentParallelReviewOptions, type AgentParallelReviewResult } from "@/packages/contracts/agent-parallel-review";
 import { assistantRunGuidance as getAssistantRunGuidance, canControlAssistantRun, controlAssistantRun, pollAgentProgress, sendAssistantRunGuidance, shouldAcceptAssistantRunStatus, waitForAssistantRun } from "@/lib/agent-client";
@@ -141,6 +144,7 @@ export type CanvasAgentDockMessage = AgentParallelReviewResult & {
   approval?: AgentApproval;
   /** 用户处理过确认之后的结果文案：刷新后继续显示结果，而不是又冒出按钮。 */
   approvalResult?: string;
+  commandSteps?: AgentCommandStep[];
   filesystemUndos?: AgentFilesystemUndo[];
   /** 这一轮真正落到外部服务上的调用：让用户看得见助手用了哪个外部工具。 */
   mcpTools?: AgentMcpToolUse[];
@@ -427,6 +431,12 @@ function readStoredApproval(value: unknown): AgentApproval | undefined {
       reason: String(call.reason || ""),
       ...(call.argsPreview ? { argsPreview: String(call.argsPreview) } : {}),
       ...(typeof call.filesystemDiff === "string" ? { filesystemDiff: call.filesystemDiff } : {}),
+      ...(call.operation?.type === "hyperframes-render" && typeof call.operation.project === "string" && typeof call.operation.output === "string"
+        ? { operation: { type: "hyperframes-render" as const, project: call.operation.project, output: call.operation.output } }
+        : {}),
+      ...(call.operation?.type === "project-command" && typeof call.operation.directory === "string"
+        ? { operation: { type: "project-command" as const, directory: call.operation.directory, commandId: call.operation.commandId } }
+        : {}),
     }));
   return { id, expiresAt: Number(approval.expiresAt || 0) || 0, message: String(approval.message || ""), calls };
 }
@@ -522,6 +532,7 @@ async function downloadCanvasAgentDockFile(file: AgentGeneratedFile) {
 function readStoredMessageExtras(message: unknown): Partial<CanvasAgentDockMessage> {
   const source = (message && typeof message === "object" ? message : {}) as Record<string, unknown>;
   const approval = readStoredApproval(source.approval);
+  const commandSteps = readCommandSteps(source.commandSteps);
   const mcpTools = readStoredMcpTools(source.mcpTools);
   const parallelReviews = readAgentReviewReceipts(source.parallelReviews);
   const files = readStoredFiles(source.files);
@@ -531,6 +542,7 @@ function readStoredMessageExtras(message: unknown): Partial<CanvasAgentDockMessa
       && typeof undo.path === "string" && Number.isFinite(undo.expiresAt));
   return {
     ...(approval ? { approval } : {}),
+    ...(commandSteps.length ? { commandSteps } : {}),
     ...(filesystemUndos.length ? { filesystemUndos } : {}),
     ...(mcpTools.length ? { mcpTools } : {}),
     ...(parallelReviews.length ? { parallelReviews } : {}),
@@ -744,6 +756,8 @@ export default function CanvasAgentDock({
   const [skillQuery, setSkillQuery] = useState("");
   const [skillActive, setSkillActive] = useState(0);
   const [skills, setSkills] = useState<SkillPickerEntry[]>([]);
+  const [selectedSkill, setSelectedSkill] = useState<SkillPickerEntry | null>(null);
+  const draftSkillId = selectedSkill && draftInput.trimStart().startsWith(skillTriggerText(selectedSkill.name)) ? selectedSkill.id : undefined;
   const skillTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [chipOrder, setChipOrder] = useState<string[]>([]);
   const [expandedMessages, setExpandedMessages] = useState<ReadonlySet<string>>(() => new Set());
@@ -794,6 +808,7 @@ export default function CanvasAgentDock({
     queueRef.current = stored?.queuedTurns || [];
     setQueuedTurns(queueRef.current);
     setQueueStorageBlocked(false);
+    setSelectedSkill(null);
     setInput(stored?.draftInput || "");
     setLongPaste("");
     setDraftRestored(Boolean(stored?.draftInput?.trim()));
@@ -1061,7 +1076,7 @@ export default function CanvasAgentDock({
     try {
       const response = await fetch("/api/skills", { cache: "no-store" });
       const data = await response.json();
-      setSkills(Array.isArray(data?.skills) ? data.skills.filter((skill: SkillPickerEntry) => skill && skill.enabled) : []);
+      setSkills(data?.settings?.enabled !== false && Array.isArray(data?.skills) ? data.skills.filter((skill: SkillPickerEntry) => skill && skill.enabled) : []);
     } catch {
       /* 拉取失败时保留上一次的技能列表 */
     }
@@ -1124,6 +1139,7 @@ export default function CanvasAgentDock({
   const applySkill = useCallback(
     (skill: SkillPickerEntry) => {
       setLongPaste("");
+      setSelectedSkill(skill);
       setInput((value) => skillMessageValue(value, skill.name));
       setDraftRestored(false);
       closeSkillMenu();
@@ -1482,6 +1498,7 @@ export default function CanvasAgentDock({
   const clearSubmittedDraft = useCallback((sentText: string, sentImages: DraftPastedImage[]) => {
     if (inputRef.current === sentText) {
       inputRef.current = "";
+      setSelectedSkill(null);
       setInput("");
       setLongPaste("");
       setDraftRestored(false);
@@ -1525,7 +1542,7 @@ export default function CanvasAgentDock({
         references: orderedReferences,
         pastedReferences: await uploadPastedReferences(draftImages),
         canvasNodeIds: orderedSelectedNodeIds,
-        contextBlock, model, imageModelId, webMode, reasoningEffort: draftReasoningEffort, parallelReview: draftParallelReview, autoApply, projectBrief: projectBrief ?? null,
+        contextBlock, model, imageModelId, webMode, skillId: draftSkillId, reasoningEffort: draftReasoningEffort, parallelReview: draftParallelReview, autoApply, projectBrief: projectBrief ?? null,
       }, archiveCanvasImages);
       if (!mountedRef.current || sessionScopeKeyRef.current !== sessionScopeKey) return;
       const remainingDraft = inputRef.current === draftInput ? "" : inputRef.current;
@@ -1545,7 +1562,7 @@ export default function CanvasAgentDock({
       uploadingPastedImagesRef.current = false;
       setUploadingPastedImages(false);
     }
-  }, [autoApply, clearSubmittedDraft, closeSkillMenu, contextBlock, draftImages, draftInput, draftParallelReview, draftReasoningEffort, editingMessageId, hydrated, imageModelId, loadedScopeKey, model, notify, orderedReferences, orderedSelectedNodeIds, saveQueue, sessionScopeKey, uploadPastedReferences, webMode]);
+  }, [autoApply, clearSubmittedDraft, closeSkillMenu, contextBlock, draftImages, draftInput, draftParallelReview, draftReasoningEffort, draftSkillId, editingMessageId, hydrated, imageModelId, loadedScopeKey, model, notify, orderedReferences, orderedSelectedNodeIds, saveQueue, sessionScopeKey, uploadPastedReferences, webMode]);
 
   const removeQueuedTurn = useCallback((id: string) => {
     const next = queueRef.current.filter((turn) => turn.id !== id);
@@ -1837,7 +1854,7 @@ export default function CanvasAgentDock({
         const memoryMessages = history.map((message) => ({ id: message.id, role: message.role, content: message.content }));
         let requestMemory = memory;
         // Queue preparation must not make a billable model call before the handoff.
-        if (!queued) {
+        if (!queued && !parseHyperframesRequest(promptText)) {
           try {
             requestMemory = await prepareCanvasAgentDockMemory(memoryMessages, memory, async (summary, transcript) => {
               const response = await fetch("/api/agent/memory", {
@@ -1884,6 +1901,7 @@ export default function CanvasAgentDock({
             webMode: turnWebMode,
             // 画布上下文只给模型看，意图判断必须用用户自己那句话。
             intentText: promptText,
+            skillId: queued ? queued.skillId : raw === undefined ? draftSkillId : undefined,
             creativeRoute,
             runId: progressRunId,
             managedRun: true,
@@ -2081,7 +2099,7 @@ export default function CanvasAgentDock({
         }
       }
     },
-    [autoApply, busy, canvasDocument, clearSubmittedDraft, closeSkillMenu, context, contextBlock, draftImages, draftInput, draftParallelReview, draftReasoningEffort, editingMessageId, imageModelId, loadedScopeKey, memory, messages, model, notify, onApplyCanvasPatch, onApplyImages, onApplyPlan, onApplyText, onFocusNodes, orderedReferences, orderedSelectedNodeIds, projectBrief, queueBarrier, saveQueue, selectedTotal, sessionScopeKey, updateManagedRunStatus, uploadPastedReferences, webMode],
+    [autoApply, busy, canvasDocument, clearSubmittedDraft, closeSkillMenu, context, contextBlock, draftImages, draftInput, draftParallelReview, draftReasoningEffort, draftSkillId, editingMessageId, imageModelId, loadedScopeKey, memory, messages, model, notify, onApplyCanvasPatch, onApplyImages, onApplyPlan, onApplyText, onFocusNodes, orderedReferences, orderedSelectedNodeIds, projectBrief, queueBarrier, saveQueue, selectedTotal, sessionScopeKey, updateManagedRunStatus, uploadPastedReferences, webMode],
   );
 
   const submitComposer = useCallback(() => {
@@ -2299,6 +2317,8 @@ export default function CanvasAgentDock({
         ...item,
         approvalResult: String(outcome.message || (outcome.rejected ? "已取消这一步操作，没有执行。" : "已执行完成。")),
         filesystemUndos: outcome.filesystemUndos,
+        ...(outcome.commandSteps ? { commandSteps: outcome.commandSteps } : {}),
+        ...(outcome.files?.length ? { files: [...(item.files || []), ...outcome.files] } : {}),
       };
       delete next.approval;
       if (outcome.mcpTools?.length) next.mcpTools = [...(item.mcpTools || []), ...outcome.mcpTools];
@@ -2799,6 +2819,9 @@ export default function CanvasAgentDock({
                       <small>{`${canvasAgentDockFileKind(file)} · ${formatAgentFileSize(file.size)}`}</small>
                     </div>
                     <div className="canvas-agent-dock-file-actions">
+                      {file.mimeType === "video/mp4" && file.downloadUrl?.startsWith("/api/storage/video?") ? (
+                        <a href={file.downloadUrl} target="_blank" rel="noopener noreferrer">播放预览</a>
+                      ) : null}
                       {file.artifactId ? (
                         <button type="button" onClick={() => openCanvasAgentDockFile(file, notify)}>
                           预览
@@ -2839,6 +2862,7 @@ export default function CanvasAgentDock({
               <AgentApprovalResult
                 message={message.approvalResult}
                 filesystemUndos={message.filesystemUndos}
+                commandSteps={message.commandSteps}
                 onResolved={(outcome) => resolveMessageApproval(message.id, outcome)}
               />
             ) : null}
@@ -3252,6 +3276,7 @@ export default function CanvasAgentDock({
           onChange={(value) => {
             setDraftRestored(false);
             setInput(value);
+            if (selectedSkill && !value.trimStart().startsWith(skillTriggerText(selectedSkill.name))) setSelectedSkill(null);
             const slashQuery = skillSlashQuery(value);
             if (slashQuery !== null) {
               skillMenuFromSlashRef.current = true;

@@ -239,7 +239,7 @@ function harness(options = {}) {
               searchSkills: (query, skills, limit) => skillsApi.searchSkills(query, [...skills], limit),
               readSkill: (id, readOptions = {}) => id === routedSkill.id ? routedSkill : skillsApi.readSkill(id, { ...readOptions, dataDir }),
               readSkillFile: (id, file, options = {}) => skillsApi.readSkillFile(id, file, { ...options, dataDir }),
-              recordSkillUsage: (id, options = {}) => { skillsApi.recordSkillUsage(id, { ...options, dataDir }); },
+              recordSkillUsage: (id, readOptions = {}) => { skillsApi.recordSkillUsage(id, { ...readOptions, dataDir: options.skillDataDir || dataDir }); },
               buildSkillToolContent: (skill, file, offset) => skillsApi.buildSkillToolContent(skill, file, offset),
               installSkill: (input) => skillsApi.installSkill(input, { dataDir }),
               installSkillFromDocument: (input) => skillsApi.installSkillFromDocument(input, { dataDir }),
@@ -259,7 +259,7 @@ function harness(options = {}) {
             runNativeWebSearch: async () => ({ query: '', text: '', citations: [] }),
             stripNativeSearchProcess: (text) => String(text || ''),
           },
-          data: { resolveLocalDataDir: () => '/unused-test-data' },
+          data: { resolveLocalDataDir: () => options.skillDataDir || '/unused-test-data' },
           video: {
             downloadWithYtDlp: options.downloadWithYtDlp || (async () => { throw new Error('test video downloader unavailable'); }),
             getDefaultVideoStoragePath: () => '/unused-test-video-data',
@@ -497,6 +497,49 @@ function harness(options = {}) {
     },
   };
 }
+
+test('SANMAO.AI 平台指南在两个入口实读资料，跳过模型、联网、MCP 路由', async (t) => {
+  const skillDataDir = mkdtempSync(path.join(os.tmpdir(), 'sanmao-docs-app-'));
+  t.after(() => rmSync(skillDataDir, { recursive: true, force: true }));
+  const h = harness({ noChatModel: true, skillDataDir });
+  const skillId = 'builtin-sanmao-docs';
+  for (const surface of [{}, { source: 'canvas', executionMode: 'agent-dock' }]) {
+    const directory = await h.post([{ role: 'user', content: '/sanmao-docs' }], surface);
+    assert.ok(directory.message.includes('/builtin-skills/sanmao-docs/references/commands.md'));
+    const picked = await h.post([{ role: 'user', content: '终端执行' }], { ...surface, skillId });
+    assert.equal(picked.skills[0].id, skillId);
+    assert.match(picked.message, /允许本次/);
+    const question = '超级画布里怎么添加 MCP 服务？';
+    const result = await h.post([
+      { role: 'user', content: '上一轮用户消息。' },
+      { role: 'assistant', content: '上一轮助手消息。' },
+      { role: 'user', content: question },
+    ], { ...surface, webMode: 'on' });
+    assert.equal(result.ok, true);
+    assert.match(result.message, /连接自检/);
+    assert.ok(result.message.includes('/builtin-skills/sanmao-docs/references/skills.md'));
+    assert.equal(result.files.length, 0);
+  }
+  assert.equal(h.modelCalls.length + h.externalRouteClassifierCalls.length + h.candidateCalls.length, 0);
+  assert.equal(h.searchCalls.length + h.runtimeLoads.length + h.discoveryCalls.length, 0);
+  assert.equal(realSkills.readSkill(skillId, { dataDir: skillDataDir }).useCount, 6);
+});
+
+test('平台指南关闭后可显式提示，普通对话、实际操作仍走原有路由', async (t) => {
+  const skillDataDir = mkdtempSync(path.join(os.tmpdir(), 'sanmao-docs-switch-'));
+  t.after(() => rmSync(skillDataDir, { recursive: true, force: true }));
+  const h = harness({ skillDataDir, reply: () => ({ content: '原有路径回复。' }) });
+  const speak = (content, extra) => h.post([{ role: 'user', content }], extra);
+  for (const input of ['你好', '超级画布里怎么添加 MCP 服务？然后帮我添加这个服务']) {
+    const result = await speak(input);
+    assert.equal(result.skills?.some((item) => item.id === 'builtin-sanmao-docs') ?? false, false);
+  }
+  realSkills.setSkillEnabled('builtin-sanmao-docs', false, { dataDir: skillDataDir });
+  assert.match((await speak('/sanmao-docs')).message, /技能管理.*启用/);
+  const fallback = await speak('SANMAO.AI 的命令步骤怎么用？');
+  assert.equal(fallback.message, '原有路径回复。');
+  assert.equal(realSkills.readSkill('builtin-sanmao-docs', { dataDir: skillDataDir }).useCount, 0);
+});
 
 const pdfOfficeSource = (name, number = '1') => ({ name, artifactId: `716b1af5-20fd-4bdb-a2b2-407439662af${number}` });
 

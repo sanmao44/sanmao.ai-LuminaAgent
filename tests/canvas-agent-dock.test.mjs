@@ -1127,7 +1127,7 @@ test("a waiting approval on the canvas gets the same confirm card as the main ch
   assert.match(component, /const approval = readStoredApproval\(response\.approval\);/);
   assert.match(component, /if \(approval && !openRef\.current\) notify\(/);
   assert.match(component, /\{message\.approval \? \(\s*<AgentApprovalCard\s+approval=\{message\.approval\}\s+onResolved=\{\(outcome\) => resolveMessageApproval\(message\.id, outcome\)\}\s+\/>/);
-  assert.match(component, /<AgentApprovalResult\s+message=\{message\.approvalResult\}\s+filesystemUndos=\{message\.filesystemUndos\}\s+onResolved=\{\(outcome\) => resolveMessageApproval\(message\.id, outcome\)\}\s+\/>/);
+  assert.match(component, /<AgentApprovalResult\s+message=\{message\.approvalResult\}\s+filesystemUndos=\{message\.filesystemUndos\}\s+commandSteps=\{message\.commandSteps\}\s+onResolved=\{\(outcome\) => resolveMessageApproval\(message\.id, outcome\)\}\s+\/>/);
   // 处理过的确认卡不再留按钮，结果跟着消息走。
   assert.match(component, /delete next\.approval;/);
   assert.match(component, /next\.mcpTools = \[\.\.\.\(item\.mcpTools \|\| \[\]\), \.\.\.outcome\.mcpTools\];/);

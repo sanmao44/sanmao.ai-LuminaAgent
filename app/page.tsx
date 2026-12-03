@@ -41,7 +41,7 @@ import { createShareConversationPreview } from '@/lib/share-conversation-workflo
 import { buildShareConversationGroups, flattenSelectedShareMessages } from '@/lib/share-conversation-selection';
 import { downloadCanvasShareImage } from '@/lib/canvas/share';
 import { buildContinuationPrompt, extractAgentDirections, extractChatDirections, extractGithubRepositoryUrl, isGithubMcpInstallFollowUp, isGithubMcpInstallHandoff, isImageContinuationRequest, latestAssistantImage } from '@/lib/agent-web';
-import { agentDeliverableLabel, classifyAgentDeliverable, resolveCreativeRoute } from '@/lib/agent-intent';
+import { classifyAgentDeliverable, resolveCreativeRoute } from '@/lib/agent-intent';
 import { isImageDeliverable } from '@/packages/tool-runtime/image-turn-policy';
 import { conversationImage, conversationMessageText } from '@/lib/agent-context';
 import { controlAssistantRun, pollAgentProgress, requestAgent, sendAssistantRunGuidance, shouldAcceptAssistantRunStatus, waitForAssistantRun } from '@/lib/agent-client';
@@ -60,7 +60,7 @@ import { appendAgentLongPaste, composeAgentDraft, isLongAgentMessage, isLongAgen
 import { enqueueAgentTurn, firstQueuedAgentTurn, normalizeAgentQueuedTurns, removeQueuedAgentTurn } from '@/lib/agent/turn-queue';
 import AgentOrb from '@/components/AgentOrb';
 import SkillInlineText from '@/components/SkillInlineText';
-import { filterSkills, skillMessageValue, skillSlashQuery } from '@/lib/skill-picker';
+import { filterSkills, skillMessageValue, skillSlashQuery, skillTriggerText } from '@/lib/skill-picker';
 import { normalizeConversationPersona, personaBadgeLabel } from '@/lib/agent-persona';
 import { useBodyScrollLock } from '@/lib/use-body-scroll-lock';
 import { IMAGE_QUALITY_OPTIONS } from '@/lib/creation/settings';
@@ -145,6 +145,7 @@ import AgentProgressSummary from '@/components/AgentProgressSummary';
 import { htmlGenerationSteps } from '@/packages/contracts/agent';
 import AgentMessageLabel from '@/components/AgentMessageLabel';
 import AgentIntentPreview from '@/components/AgentIntentPreview';
+import AgentDeliveryBadge from '@/components/AgentDeliveryBadge';
 import AgentChatFileList from '@/components/AgentChatFileList';
 import AgentApprovalResult from '@/components/AgentApprovalResult';
 import AgentMessageImages from '@/components/AgentMessageImages';
@@ -188,6 +189,8 @@ import { managedAssistantRunOutcome, settleManagedAssistantRunMessage } from '@/
 import { agentModelIdForSessionWrite, saveSessionAgentModel } from '@/lib/conversation/session-model';
 import { prepareAgentReferences } from '@/lib/agent/reference-preparation';
 import { historyArtifactFiles, officePdfSourcesForHistory } from '@/lib/agent/artifact-references';
+import { parseHyperframesRequest } from '@/packages/agent-core/hyperframes-request';
+import { selectSanmaoDocsRequest } from '@/packages/agent-core/sanmao-docs-request';
 import { parseOfficePdfRequest } from '@/packages/agent-core/office-pdf';
 import { chatFileToCreativeReference, createCreativeReferenceFromFile, readAgentChatFile } from '@/lib/agent/attachment-client';
 import { makeWhiteBackgroundTransparent } from '@/lib/image-editor/transparent-background';
@@ -3305,10 +3308,6 @@ export default function Page() {
     const generateBusy = activeGenerateTasks.length > 0;
     const agentWebSearchAvailable = Boolean(state.settings.webSearchConfigured) || Boolean(activeAgentChatModel?.capabilities.includes('web-search'));
     const nativeWebSearchModelActive = Boolean(activeAgentChatModel?.capabilities.includes('web-search'));
-    const agentWebSearchActive = agentWebMode !== 'off' && agentWebSearchAvailable;
-    const nativeWebSearchHint = nativeWebSearchModelActive
-        ? '当前模型自带联网搜索，将优先使用模型原生能力；失败时自动回退外部搜索 API'
-        : '当前使用外部搜索 API；切换到带“原生联网”标签的模型后会优先使用模型自身搜索';
     useEffect(()=>{
         let cancelled = false;
         let stopWorkspaceSync = ()=>{};
@@ -4274,7 +4273,7 @@ export default function Page() {
     }
     function setAgentWebModePreference(mode) {
         const nextMode = mode === 'always' || mode === 'off' ? mode : 'auto';
-        if (nextMode !== 'off' && !agentWebSearchAvailable) return notify('请先到设置里接入搜索 API，或选择支持联网的模型');
+        if (nextMode === 'always' && !agentWebSearchAvailable) return notify('始终联网需要搜索 API 或支持联网的模型。OpenAI 官方文档可使用智能联网。');
         setAgentWebMode(nextMode);
         try {
             localStorage.setItem('sanmao-agent-web-mode', nextMode);
@@ -4984,18 +4983,9 @@ export default function Page() {
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || '读取配置失败');
             setState(data);
-            const selectedChat = filterModelsByActiveProviders(data.models || [], data.providers || []).find((model)=>!isInternalIntentModel(model) && model.id === data.settings?.agentModelId && model.enabled && model.published && model.kind === 'chat') || filterModelsByActiveProviders(data.models || [], data.providers || []).find((model)=>!isInternalIntentModel(model) && model.enabled && model.published && model.kind === 'chat');
-            if (!data.settings?.webSearchConfigured && !selectedChat?.capabilities.includes('web-search')) {
-                setAgentWebMode('off');
-                setAgentWebModeMenuOpen(false);
-                try {
-                    localStorage.setItem('sanmao-agent-web-mode', 'off');
-                    localStorage.setItem('sanmao-agent-web-search', '0');
-                } catch  {}
-            }
             setStoragePath(data.settings?.imageStoragePath || '');
             if (data.settings?.webSearchProvider) setWebSearchApiProvider(data.settings.webSearchProvider);
-            if (!data.providers?.length) setSection('providers');
+            if (!data.providers?.length && localStorage.getItem(PROVIDER_SETUP_DISMISSED_STORAGE_KEY) !== '1') setSection('providers');
         } catch (error) {
             const timedOut = error instanceof DOMException && error.name === 'AbortError';
             notify(timedOut ? '读取本地配置超时，请检查后台服务后重试。' : error instanceof Error ? error.message : '读取配置失败');
@@ -7622,7 +7612,8 @@ export default function Page() {
     }
     async function sendAgent(text = agentDraftValue, task, overrideRefs, deliverableOverride, durationSeconds, queuedTurn, sessionIdOverride) {
         closeAgentSkillMenu();
-        const explicitSkillId = queuedTurn?.skillId || agentSkillId.trim();
+        const selectedSkill = agentSkills.find((skill)=>skill.id === agentSkillId);
+        const explicitSkillId = queuedTurn ? queuedTurn.skillId : (selectedSkill && text.trimStart().startsWith(skillTriggerText(selectedSkill.name)) ? selectedSkill.id : '');
         if (!queuedTurn && agentAudioUpload) return notify('音频正在上传，请完成后再发送');
         if (!queuedTurn && agentMessageSelectionMode) return notify('请先完成或取消删除选择');
         if (!queuedTurn && shareSelectionMode) return notify('请先完成或取消分享选择');
@@ -7632,23 +7623,26 @@ export default function Page() {
         if (!rawContent && !incomingFiles.length && !incomingReferences.length) return;
         const hasAudioAttachment = incomingFiles.some((file)=>isAgentAudioAttachment(file));
         const officePdfCommand = !explicitSkillId && !task && !queuedTurn?.task ? parseOfficePdfRequest(rawContent) : null;
-        if (!availableChatModels.length && !hasAudioAttachment && !officePdfCommand) {
+        const renderCommand = !task && !queuedTurn?.task ? parseHyperframesRequest(rawContent) : null;
+        const localCommand = Boolean(officePdfCommand || renderCommand);
+        const docsRequest = !task && !queuedTurn?.task ? selectSanmaoDocsRequest(rawContent, explicitSkillId) : null;
+        if (!availableChatModels.length && !hasAudioAttachment && !localCommand && !docsRequest) {
             if (queuedTurn) throw new Error('排队消息启动时没有可用对话模型，消息已保留在队列中');
             return notify('还没有可用对话模型，请先去模型库勾选');
         }
         const sessionId = sessionIdOverride || activeChatId || uid('chat');
         const currentSessionMessages = pendingChatMessagesRef.current.get(sessionId) || (activeChatIdRef.current === sessionId ? messages : []);
         const availableReferences = overrideRefs ? [...overrideRefs] : queuedTurn?.references ? [...queuedTurn.references] : [...agentRefs];
-        const naturalReferenceReplacement = overrideRefs || queuedTurn || officePdfCommand
+        const naturalReferenceReplacement = overrideRefs || queuedTurn || localCommand
             ? { value: rawContent, unresolved: [] }
             : replaceNaturalReferenceLabels(rawContent, availableReferences);
         const content = naturalReferenceReplacement.value;
-        const selection = officePdfCommand || overrideRefs
-            ? { references: officePdfCommand ? [] : availableReferences, invalidNumbers: [], hasMentions: false }
+        const selection = localCommand || overrideRefs
+            ? { references: localCommand ? [] : availableReferences, invalidNumbers: [], hasMentions: false }
             : selectCreativeReferences(content, availableReferences);
         if (selection.invalidNumbers.length) return notify(`引用编号无效：${selection.invalidNumbers.map((number)=>`@${number}`).join('、')}，请重新选择引用`);
         let refs = selection.references;
-        if (!officePdfCommand && !overrideRefs && !refs.length && !task) {
+        if (!localCommand && !overrideRefs && !refs.length && !task) {
             const previousImage = conversationImage(content, currentSessionMessages);
             if (previousImage) {
                 try {
@@ -7740,7 +7734,7 @@ export default function Page() {
                 hasFiles: files.length > 0,
                 ...(requestTask ? { task: requestTask } : {}),
             }, requestIntent);
-        const likelyImageRequest = !officePdfCommand && !requestTask && isImageDeliverable(selectedDeliverable);
+        const likelyImageRequest = !localCommand && !requestTask && isImageDeliverable(selectedDeliverable);
         const user = {
             id: uid('msg'),
             role: 'user',
@@ -7840,7 +7834,7 @@ export default function Page() {
             const referenceSource = latestUserMessage;
             const officePdfSources = officePdfCommand ? officePdfSourcesForHistory(nextMessages) : undefined;
             updatePendingActivity({ stage: 'preparing', message: '正在准备引用和对话上下文…' });
-            const [referencesForRequest, referenceRecords, memory] = officePdfSources ? [[], [], ''] satisfies [[], [], string] : await Promise.all([
+            const [referencesForRequest, referenceRecords, memory] = localCommand ? [[], [], ''] satisfies [[], [], string] : await Promise.all([
                 prepareAgentReferences(referenceSource?.references || [], compressReferenceDataUrl),
                 persistReferenceImages(referenceSource?.references || []),
                 prepareAgentMemory(sessionId, nextMessages, requestModelId, requestController.signal),
@@ -7892,7 +7886,7 @@ export default function Page() {
                     })
             });
             const data = await requestAgent({
-                    messages: officePdfSources ? [{ role: 'user', content: requestContent }] : payloadMessages,
+                    messages: localCommand ? [{ role: 'user', content: requestContent }] : payloadMessages,
                     ...(officePdfSources ? { officePdfSources } : {}),
                     memory,
                     persona: sessionId === activeChatIdRef.current ? agentPersonaRef.current : (chatSessions.find((session)=>session.id === sessionId)?.persona || ''),
@@ -7932,7 +7926,7 @@ export default function Page() {
             if (requestController.signal.aborted || !isCurrentRequest()) return;
             void refreshGenerationLogs();
             void refreshAgentModelHealth();
-            if (!officePdfCommand) {
+            if (!localCommand) {
                 const submittedChatModel = requestModelId !== 'auto' ? availableChatModels.find((model)=>model.id === requestModelId) : undefined;
                 const actualChatModelId = submittedChatModel?.id || data.modelId || (Array.isArray(data.generations) ? data.generations[0]?.modelId : undefined);
                 const actualChatModel = actualChatModelId ? state.models.find((model)=>model.id === actualChatModelId) : undefined;
@@ -8120,7 +8114,7 @@ export default function Page() {
         try {
             const response = await fetch('/api/skills', { cache: 'no-store' });
             const data = await response.json();
-            setAgentSkills(Array.isArray(data?.skills) ? data.skills.filter((skill)=>skill && skill.enabled) : []);
+            setAgentSkills(data?.settings?.enabled !== false && Array.isArray(data?.skills) ? data.skills.filter((skill)=>skill && skill.enabled) : []);
         } catch {}
     }
     function closeAgentSkillMenu() {
@@ -9477,9 +9471,10 @@ export default function Page() {
                                                                              className: "message-needs-input-badge",
                                                                              children: "等待补充信息"
                                                                          }),
-                                                                         message.role === 'assistant' && !message.pending && message.deliverable && !message.intentPreview && /*#__PURE__*/ _jsx("small", {
-                                                                             className: `message-deliverable-badge ${String(message.deliverable).toLowerCase()}`,
-                                                                             children: `交付：${agentDeliverableLabel(message.deliverable)}`
+                                                                         message.role === 'assistant' && !message.pending && !message.intentPreview && /*#__PURE__*/ _jsx(AgentDeliveryBadge, {
+                                                                             deliverable: message.deliverable,
+                                                                             files: message.files,
+                                                                             hasApproval: Boolean(message.approval || message.approvalResult)
                                                                          }),
                                                                         message.role === 'assistant' && !message.pending && messageVersionsFor(message).length > 1 && /*#__PURE__*/ _jsx(AgentMessageVersionSwitch, {
                                                                             index: messageVersionIndex(message),
@@ -9498,6 +9493,7 @@ export default function Page() {
                                                                 message.role === 'assistant' && !message.pending && message.approvalResult && /*#__PURE__*/ _jsx(AgentApprovalResult, {
                                                                     message: message.approvalResult,
                                                                     filesystemUndos: message.filesystemUndos,
+                                                                    commandSteps: message.commandSteps,
                                                                     onResolved: (outcome)=>resolveAgentApprovalMessage(activeChatId, message, outcome)
                                                                 }),
                                                                 message.references?.length ? /*#__PURE__*/ _jsx(AgentMessageReferences, {
@@ -9823,6 +9819,7 @@ export default function Page() {
                                                     ariaLabel: "Agent 输入",
                                                     onChange: (value)=>{
                                                         setAgentInput(value);
+                                                        if (agentSkillId && !agentSkills.some((skill)=>skill.id === agentSkillId && value.trimStart().startsWith(skillTriggerText(skill.name)))) setAgentSkillId('');
                                                         setAgentInputBeforeOptimization(null);
                                                         const slashQuery = skillSlashQuery(value);
                                                         if (slashQuery !== null) {
@@ -9966,7 +9963,7 @@ export default function Page() {
                                                                     mode: agentWebMode,
                                                                     menuOpen: agentWebModeMenuOpen,
                                                                     nativeSearchActive: nativeWebSearchModelActive,
-                                                                    nativeSearchHint: nativeWebSearchHint,
+                                                                    externalSearchConfigured: Boolean(state.settings.webSearchConfigured),
                                                                     Icon: Icon,
                                                                     onToggleMenu: ()=>setAgentWebModeMenuOpen((open)=>!open),
                                                                     onChange: (mode)=>{
@@ -12799,6 +12796,15 @@ export default function Page() {
                                                             }),
                                                             /*#__PURE__*/ _jsx("p", {
                                                                 children: "你只需要选择服务商、粘贴必要信息并点击连接，系统会自动测试接口和读取模型。"
+                                                            }),
+                                                            !state.providers.length && /*#__PURE__*/ _jsx("button", {
+                                                                type: "button",
+                                                                className: "secondary-action compact",
+                                                                onClick: ()=>{
+                                                                    closeProviderEditor();
+                                                                    setSection('agent');
+                                                                },
+                                                                children: "稍后设置，进入 Agent"
                                                             })
                                                         ]
                                                     }),

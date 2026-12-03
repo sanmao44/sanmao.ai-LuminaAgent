@@ -1,6 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { AgentCommandRunning } from "@/components/AgentCommandSteps";
+import type { AgentCommandFile, AgentCommandStep } from "@/packages/contracts/local-command";
 import { resumeAgentRun, type AgentApproval, type AgentFilesystemUndo, type AgentMcpToolUse } from "@/lib/agent-client";
 
 export type AgentApprovalOutcome = {
@@ -8,6 +10,8 @@ export type AgentApprovalOutcome = {
   rejected?: boolean;
   mcpTools?: AgentMcpToolUse[];
   filesystemUndos?: AgentFilesystemUndo[];
+  commandSteps?: AgentCommandStep[];
+  files?: AgentCommandFile[];
 };
 
 const RISK_LABELS: Record<string, string> = {
@@ -42,26 +46,54 @@ type Props = {
  */
 export default function AgentApprovalCard({ approval, onResolved }: Props) {
   const [busy, setBusy] = useState(false);
+  const [steps, setSteps] = useState<AgentCommandStep[]>([]);
+  const active = useRef<AbortController | null>(null);
   const [error, setError] = useState("");
   const expired = Number(approval?.expiresAt || 0) <= Date.now();
   const calls = Array.isArray(approval?.calls) ? approval.calls : [];
+  const command = calls.some((call) => call.operation?.type === "project-command" || call.operation?.type === "project-typecheck" || call.operation?.type === "hyperframes-render");
   const policyNote = POLICY_NOTES[String(approval?.policy || "")] || "";
 
   async function decide(action: "approve" | "reject") {
-    if (busy) return;
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    const observed = new Map<string, AgentCommandStep>();
     setBusy(true);
     setError("");
+    const onCommandStep = (step: AgentCommandStep) => {
+      observed.set(step.id, step);
+      setSteps([...observed.values()]);
+    };
     try {
-      const result = await resumeAgentRun(approval.id, action);
+      const result = await resumeAgentRun(approval.id, action, {
+        signal: controller.signal,
+        ...(command ? { onCommandStep } : {}),
+      });
       onResolved?.({
         message: String(result.message || (result.rejected ? "已取消这一步操作，没有执行。" : "已执行完成。")),
         rejected: result.rejected,
         mcpTools: result.mcpTools,
         filesystemUndos: result.filesystemUndos,
+        commandSteps: result.commandSteps,
+        files: result.files,
       });
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "这一步没有执行成功。");
-      setBusy(false);
+      const status = reason instanceof Error && "status" in reason ? reason.status : undefined;
+      if (command && status !== 409 && status !== 403) {
+        const pendingSteps = [...observed.values()].map((step) => step.state === "running" ? { ...step, state: "unknown" as const } : step);
+        onResolved?.({
+          message: controller.signal.aborted
+            ? "已请求停止。最终退出状态待核对，请确认结果后再发起。"
+            : "本次执行的最终回执未确认。请核对实际结果后再发起。",
+          commandSteps: pendingSteps,
+        });
+      } else {
+        setError(reason instanceof Error ? reason.message : "这一步没有执行成功。");
+        setBusy(false);
+      }
+    } finally {
+      active.current = null;
     }
   }
 
@@ -82,8 +114,11 @@ export default function AgentApprovalCard({ approval, onResolved }: Props) {
               <span className="agent-approval-server">{call.server}</span>
               <code>{call.tool}</code>
               <em>{RISK_LABELS[call.risk] || call.risk}</em>
-              {call.operation?.type === "project-typecheck" ? (
+              {call.operation?.type === "project-typecheck" || call.operation?.type === "project-command" ? (
                 <small className="agent-approval-args">项目目录：{call.operation.directory}</small>
+              ) : null}
+              {call.operation?.type === "hyperframes-render" ? (
+                <small className="agent-approval-args">新建项目 {call.operation.project} · 输出 {call.operation.output}</small>
               ) : null}
               <small>{call.reason}</small>
               {call.filesystemDiff ? <pre className="agent-approval-diff" aria-label="文件改动预览">{call.filesystemDiff}</pre> : null}
@@ -92,7 +127,8 @@ export default function AgentApprovalCard({ approval, onResolved }: Props) {
           ))}
         </ul>
       ) : null}
-      {expired ? (
+      {busy && command ? <AgentCommandRunning steps={steps} onStop={() => active.current?.abort()} /> : null}
+      {expired && !busy ? (
         <p className="agent-approval-note">这条确认已经过期，需要重新说一次需求。</p>
       ) : (
         <div className="agent-approval-actions">

@@ -51,8 +51,8 @@ function createHarness(t, options = {}) {
       return options.result || {
         directory: input.directory,
         exitCode: 2,
-        stdout: 'TS2322: fixture stdout',
-        stderr: 'fixture stderr',
+        stdout: 'index.ts(1,1): error TS2322: local fixture source',
+        stderr: 'private fixture value',
         durationMs: 17,
         timedOut: false,
         cancelled: false,
@@ -108,7 +108,7 @@ function createApproval(harness, directory = harness.directory) {
   }, { dataDir: harness.dataDir });
 }
 
-test('approved project typecheck runs once, returns separated diagnostics, and never calls model or MCP', async (t) => {
+test('approved project typecheck runs once, redacts diagnostics at the response boundary, and never calls model or MCP', async (t) => {
   const harness = createHarness(t);
   const record = createApproval(harness);
   const result = await harness.resumeAgentRun({ id: record.id, action: 'approve', allowLocalProjectTypecheck: true });
@@ -116,16 +116,15 @@ test('approved project typecheck runs once, returns separated diagnostics, and n
   assert.equal(result.status, 200);
   assert.equal(result.body.ok, false);
   assert.equal(result.body.projectTypecheckResult.exitCode, 2);
-  assert.equal(result.body.projectTypecheckResult.stdout, 'TS2322: fixture stdout');
-  assert.equal(result.body.projectTypecheckResult.stderr, 'fixture stderr');
+  assert.match(result.body.projectTypecheckResult.stdout, /error TS2322/);
+  assert.equal(result.body.projectTypecheckResult.outputTruncated, true);
   assert.match(result.body.message, /真实退出码：2/);
-  assert.match(result.body.message, /stdout:\nTS2322: fixture stdout/);
-  assert.match(result.body.message, /stderr:\nfixture stderr/);
+  assert.doesNotMatch(JSON.stringify(result.body), /index\.ts|local fixture source|private fixture value/);
   assert.equal(harness.state.runCalls.length, 1);
   assert.equal(harness.state.modelCalls, 0);
   assert.equal(harness.state.mcpCalls, 0);
   assert.match(harness.state.audit[0].summary, new RegExp(`approvalId=${record.id}`));
-  assert.doesNotMatch(harness.state.audit[0].summary, /TS2322|fixture stderr/);
+  assert.doesNotMatch(harness.state.audit[0].summary, /TS2322|private fixture value/);
 
   const replay = await harness.resumeAgentRun({ id: record.id, action: 'approve', allowLocalProjectTypecheck: true });
   assert.equal(replay.status, 404);

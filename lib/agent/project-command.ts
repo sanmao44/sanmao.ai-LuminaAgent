@@ -1,8 +1,7 @@
-import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { StringDecoder } from 'node:string_decoder';
-import type { Readable } from 'node:stream';
+import { runLocalCommand } from './local-command-process';
+import { commandStepPreview } from './command-step-preview';
 import {
   isAgentProjectCommandId,
   type AgentProjectCommandId,
@@ -15,7 +14,6 @@ import { listFilesystemRoots } from '@/lib/mcp/filesystem-roots';
 import { validateAuthorizedDirectory, requestedProjectDirectory } from '@/lib/agent/project-typecheck';
 
 const DEFAULT_TIMEOUT_MS = 120_000;
-const MAX_OUTPUT_BYTES = 64 * 1024;
 const COMMAND_HINT = '请提供一个已授权项目目录的绝对路径，路径含空格时请加引号。';
 const LOCKFILES: ReadonlyArray<readonly [string, string]> = [
   ['package-lock.json', 'npm'],
@@ -74,27 +72,6 @@ function commandResult(input: AgentProjectCommandRequest, executable = '', args:
   };
 }
 
-function capture(stream: Readable) {
-  const chunks: Buffer[] = [];
-  let bytes = 0;
-  let truncated = false;
-  stream.on('data', (chunk: Buffer) => {
-    const remaining = Math.max(0, MAX_OUTPUT_BYTES - bytes);
-    const accepted = chunk.subarray(0, remaining);
-    if (accepted.length) chunks.push(accepted);
-    bytes += accepted.length;
-    if (accepted.length < chunk.length) truncated = true;
-  });
-  return () => {
-    const buffer = Buffer.concat(chunks, bytes);
-    if (!truncated) return { text: buffer.toString('utf8'), truncated };
-    const decoder = new StringDecoder('utf8');
-    // Do not call decoder.end() here: a byte cap may intentionally cut a
-    // multibyte code point, and ending the decoder would emit U+FFFD for it.
-    return { text: decoder.write(buffer), truncated };
-  };
-}
-
 type ProcessInvocation = {
   displayExecutable: string;
   displayArgs: readonly string[];
@@ -124,68 +101,38 @@ function processErrorCode(code: string | undefined) {
   return 'PROCESS_START_FAILED' as const;
 }
 
-function runProcess(input: AgentProjectCommandRequest, invocation: ProcessInvocation, signal: AbortSignal | undefined, timeoutMs: number) {
-  const startedAt = performance.now();
-  return new Promise<AgentProjectCommandResult>((resolve) => {
-    let child: ChildProcessByStdio<null, Readable, Readable>;
-    let stopped: 'timeout' | 'cancel' | undefined;
-    let processError: { message: string; code?: string } | undefined;
-    const base = () => commandResult(input, invocation.displayExecutable, invocation.displayArgs);
-    if (signal?.aborted) {
-      resolve({ ...base(), cancelled: true, error: '执行已取消。', errorCode: 'COMMAND_CANCELLED' });
-      return;
-    }
-    try {
-      child = spawn(invocation.spawnExecutable, invocation.spawnArgs, {
-        cwd: input.directory,
-        shell: false,
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : '无法启动项目命令。';
-      resolve({ ...base(), error: message, errorCode: 'PROCESS_START_FAILED' });
-      return;
-    }
-    const stdout = capture(child.stdout);
-    const stderr = capture(child.stderr);
-    const stop = (kind: 'timeout' | 'cancel') => {
-      if (stopped || child.exitCode !== null || child.signalCode !== null) return;
-      stopped = kind;
-      try { child.kill('SIGKILL'); } catch (error) { processError = { message: error instanceof Error ? error.message : '无法终止项目命令。' }; }
-    };
-    const abort = () => stop('cancel');
-    const timer = setTimeout(() => stop('timeout'), timeoutMs);
-    child.once('error', (error: NodeJS.ErrnoException) => { processError = { message: error.message, code: error.code }; });
-    child.once('close', (exitCode) => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', abort);
-      const out = stdout();
-      const err = stderr();
-      const error = stopped === 'timeout' ? '项目命令超过 ' + Math.round(timeoutMs / 1000) + ' 秒，已终止。'
-        : stopped === 'cancel' ? '执行已取消。'
-          : processError ? processError.message
-            : exitCode !== null && exitCode !== 0 ? `项目脚本 ${input.commandId} 以退出码 ${exitCode} 结束。`
-              : exitCode === null ? '项目命令未正常退出。' : undefined;
-      const errorCode = stopped === 'timeout' ? 'COMMAND_TIMEOUT' as const
-        : stopped === 'cancel' ? 'COMMAND_CANCELLED' as const
-          : processError ? processErrorCode(processError.code)
-            : exitCode !== null && exitCode !== 0 ? 'PROJECT_COMMAND_EXITED_NONZERO' as const
-              : exitCode === null ? 'PROCESS_TERMINATED' as const : undefined;
-      resolve(commandResult(input, invocation.displayExecutable, invocation.displayArgs, {
-        exitCode,
-        stdout: out.text,
-        stderr: err.text,
-        durationMs: Math.round(performance.now() - startedAt),
-        timedOut: stopped === 'timeout',
-        cancelled: stopped === 'cancel',
-        outputTruncated: out.truncated || err.truncated,
-        ...(error ? { error } : {}),
-        ...(errorCode ? { errorCode } : {}),
-      }));
-    });
-    signal?.addEventListener('abort', abort, { once: true });
-    if (signal?.aborted) abort();
+async function runProcess(
+  input: AgentProjectCommandRequest,
+  invocation: ProcessInvocation,
+  options: NonNullable<Parameters<AgentProjectCommandPort['run']>[1]>,
+  timeoutMs: number,
+): Promise<AgentProjectCommandResult> {
+  const step = await runLocalCommand({
+    id: options.receipt?.id || input.commandId,
+    label: '项目脚本 ' + input.commandId,
+    directory: input.directory,
+    display: { executable: invocation.displayExecutable, args: invocation.displayArgs },
+    executable: invocation.spawnExecutable,
+    args: invocation.spawnArgs,
+    signal: options.signal,
+    timeoutMs,
+    ...(options.receipt ? { onProgress: (step) => options.receipt?.onStep(commandStepPreview(step, true)) } : {}),
+  });
+  const error = step.error || (step.state === 'timed_out' ? '项目命令超过 ' + Math.round(timeoutMs / 1000) + ' 秒，已终止。'
+    : step.state === 'cancelled' ? '执行已取消。'
+      : step.processError ? '无法启动项目命令，请检查本机包管理器与项目目录。'
+        : step.state === 'failed' ? step.exitCode === null ? '项目命令未正常退出。' : '项目脚本以退出码 ' + step.exitCode + ' 结束。'
+          : undefined);
+  const errorCode = step.state === 'timed_out' ? 'COMMAND_TIMEOUT'
+    : step.state === 'cancelled' ? 'COMMAND_CANCELLED'
+      : step.processError ? processErrorCode(step.processError)
+        : step.state === 'failed' && step.exitCode !== null ? 'PROJECT_COMMAND_EXITED_NONZERO'
+          : step.state !== 'succeeded' ? 'PROCESS_TERMINATED' : undefined;
+  if (options.receipt) options.receipt.onStep(commandStepPreview({ ...step, error }, true));
+  return commandResult(input, step.executable, step.args, {
+    exitCode: step.exitCode, stdout: step.stdout, stderr: step.stderr, durationMs: step.durationMs,
+    timedOut: step.state === 'timed_out', cancelled: step.state === 'cancelled', outputTruncated: step.outputTruncated,
+    ...(error ? { error } : {}), ...(errorCode ? { errorCode } : {}),
   });
 }
 
@@ -233,7 +180,7 @@ export function createProjectCommandPort(options: CommandDependencies = {}): Age
       return runProcess(
         { ...input, directory: checked.directory },
         processInvocation(manager.executable, args),
-        options.signal,
+        options,
         Math.max(1_000, Math.min(options.timeoutMs || DEFAULT_TIMEOUT_MS, 300_000)),
       );
     },

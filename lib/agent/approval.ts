@@ -14,6 +14,7 @@ import path from 'node:path';
 import { resolveLocalDataDir } from '@/lib/data-paths';
 import type { ToolDefinition, ToolGatingContext, ToolRisk } from '@/lib/tools/registry';
 import type { AgentApprovalCall, AgentFilesystemUndo, AgentProjectTypecheckRequest } from '@/packages/contracts/agent';
+import type { HyperframesRequest } from '@/packages/contracts/local-command';
 import type { AgentProjectCommandRequest } from '@/packages/contracts/project-command';
 import type { FilesystemEditApproval, FilesystemEditUndo } from '@/packages/contracts/mcp';
 
@@ -117,6 +118,7 @@ export type PendingToolCall = {
   filesystemEdit?: FilesystemEditApproval;
   projectTypecheck?: AgentProjectTypecheckRequest;
   projectCommand?: AgentProjectCommandRequest;
+  hyperframes?: HyperframesRequest;
 };
 
 /**
@@ -566,5 +568,6 @@ export function describePendingCall(call: PendingToolCall): AgentApprovalCall {
     ...(call.filesystemEdit ? { filesystemDiff: call.filesystemEdit.diff } : {}),
     ...(call.projectTypecheck ? { operation: { type: 'project-typecheck', directory: call.projectTypecheck.directory } } : {}),
     ...(call.projectCommand ? { operation: { type: 'project-command', commandId: call.projectCommand.commandId, directory: call.projectCommand.directory } } : {}),
+    ...(call.hyperframes ? { operation: { type: 'hyperframes-render', ...call.hyperframes } } : {}),
   };
 }

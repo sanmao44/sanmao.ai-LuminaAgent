@@ -9,6 +9,7 @@ type SkillFileRecord = { path: string; bytes: number };
 
 type SkillSummary = {
   id: string;
+  builtIn?: true;
   name: string;
   description: string;
   version: string;
@@ -602,7 +603,7 @@ export default function SkillManager({ disabled, icon }: { disabled: boolean; ic
           <div className={styles.rowMain}>
             <div className={styles.rowTitle}>
               <strong>{skill.name}</strong>
-              <span className={styles.badge}>{SOURCE_LABELS[skill.source] || skill.source}</span>
+              <span className={styles.badge}>{skill.builtIn ? '内置' : SOURCE_LABELS[skill.source] || skill.source}</span>
               {hasScriptFile(skill.files) && <span className={styles.warnBadge}>含脚本文件</span>}
             </div>
             <p className={styles.description}>{skill.description || '没有填写简介'}</p>
@@ -653,7 +654,7 @@ export default function SkillManager({ disabled, icon }: { disabled: boolean; ic
                 <div className={styles.rowMain}>
                   <div className={styles.rowTitle}>
                     <strong>{skill.name}</strong>
-                    <span className={styles.badge}>{SOURCE_LABELS[skill.source] || skill.source}</span>
+                    <span className={styles.badge}>{skill.builtIn ? '内置' : SOURCE_LABELS[skill.source] || skill.source}</span>
                     {skill.version && <span className={styles.badge}>{skill.version.startsWith('v') ? skill.version : 'v' + skill.version}</span>}
                     {!skill.enabled && <span className={styles.badgeMuted}>未启用</span>}
                     {update?.status === 'updated' && <span className={styles.updateBadge}>有更新</span>}
@@ -679,11 +680,11 @@ export default function SkillManager({ disabled, icon }: { disabled: boolean; ic
                     <input type="checkbox" checked={skill.enabled} disabled={busy} aria-label={`${skill.name}：启用`} onChange={() => void toggleSkill(skill)} />
                     <span>启用</span>
                   </label>
-                  <button type="button" disabled={busy} aria-label={`编辑 ${skill.name}`} onClick={() => void openEditor(skill)}>编辑</button>
+                  {!skill.builtIn && <button type="button" disabled={busy} aria-label={`编辑 ${skill.name}`} onClick={() => void openEditor(skill)}>编辑</button>}
                   <button type="button" disabled={busy} aria-label={`预览 ${skill.name}`} onClick={() => void openPreview(skill)}>预览</button>
                   {canCheckUpdate(skill) && <button type="button" disabled={busy || Boolean(batch)} aria-label={`检查 ${skill.name} 的更新`} onClick={() => void checkUpdate(skill)}>{update?.status === 'checking' ? '检查中…' : '检查更新'}</button>}
                   <button type="button" disabled={busy} aria-label={`导出 ${skill.name}`} onClick={() => void exportSkill(skill)}>{skill.files.length ? '导出 zip' : '导出 md'}</button>
-                  <button type="button" disabled={busy} aria-label={`${confirming === skill.id ? '确认删除' : '删除'} ${skill.name}`} onClick={() => void removeSkill(skill)}>{confirming === skill.id ? '确认删除' : '删除'}</button>
+                  {!skill.builtIn && <button type="button" disabled={busy} aria-label={`${confirming === skill.id ? '确认删除' : '删除'} ${skill.name}`} onClick={() => void removeSkill(skill)}>{confirming === skill.id ? '确认删除' : '删除'}</button>}
                 </div>
               </article>;
                   })

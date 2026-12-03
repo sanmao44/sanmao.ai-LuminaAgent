@@ -30,6 +30,7 @@ const turnSchema = z.object({
   parallelReview: z.boolean().optional(),
   imageModelId: z.string(),
   webMode: z.enum(["off", "auto", "always"]),
+  skillId: z.string().min(1).max(120).optional(),
   autoApply: z.boolean(),
   projectBrief: z.object({
     intent: z.string().optional(),
@@ -41,7 +42,7 @@ const turnSchema = z.object({
 }).refine((turn) => turn.references.length + turn.pastedReferences.length <= 16);
 
 type QueueReference = Pick<AgentQueuedReference, "id" | "kind" | "name" | "url" | "text" | "mimeType" | "nodeId">;
-export type CanvasQueuedTurn = Pick<AgentQueuedTurn, "id" | "content" | "createdAt"> & AgentReasoningOptions & AgentParallelReviewOptions & {
+export type CanvasQueuedTurn = Pick<AgentQueuedTurn, "id" | "content" | "createdAt" | "skillId"> & AgentReasoningOptions & AgentParallelReviewOptions & {
   references: QueueReference[];
   pastedReferences: QueueReference[];
   canvasNodeIds: string[];

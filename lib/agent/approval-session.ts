@@ -1,11 +1,14 @@
 import type { ChatHistoryMessage, ChatSession } from '@/lib/client-history';
 import type { AgentFilesystemUndo } from '@/packages/contracts/agent';
+import type { AgentCommandFile, AgentCommandStep } from '@/packages/contracts/local-command';
 
 export type AgentApprovalSessionOutcome = {
   message?: unknown;
   rejected?: boolean;
   mcpTools?: unknown[];
   filesystemUndos?: AgentFilesystemUndo[];
+  commandSteps?: AgentCommandStep[];
+  files?: AgentCommandFile[];
 };
 
 type ApprovalCall = {
@@ -21,6 +24,7 @@ type ApprovalMessage = ChatHistoryMessage & {
   };
   approvalResult?: string;
   resolvedApprovalId?: string;
+  commandSteps?: AgentCommandStep[];
   filesystemUndos?: AgentFilesystemUndo[];
   mcpTools?: unknown[];
 };
@@ -66,6 +70,10 @@ export function applyApprovalOutcomeToSession(
       approval: undefined,
       resolvedApprovalId: operationId,
       filesystemUndos: outcome?.filesystemUndos,
+      ...(outcome?.commandSteps ? { commandSteps: outcome.commandSteps } : {}),
+      ...(outcome?.files?.length ? {
+        files: [...(item.files || []), ...outcome.files.map((file) => ({ ...file, id: file.downloadUrl }))],
+      } : {}),
       approvalResult: String(outcome?.message || (outcome?.rejected ? '已取消这一步操作，没有执行。' : '已执行完成。')),
       mcpTools: Array.isArray(outcome?.mcpTools) && outcome.mcpTools.length
         ? [...(item.mcpTools || []), ...outcome.mcpTools]
@@ -98,6 +106,10 @@ export function mergeResolvedApprovalOutcomes(
       resolvedApprovalId: resolved.resolvedApprovalId,
       filesystemUndos: resolved.filesystemUndos,
       mcpTools: resolved.mcpTools,
+      ...(resolved.commandSteps ? { commandSteps: resolved.commandSteps } : {}),
+      ...(resolved.files ? {
+        files: [...new Map([...(item.files || []), ...resolved.files].map((file) => [file.id, file])).values()],
+      } : {}),
     };
   });
 }

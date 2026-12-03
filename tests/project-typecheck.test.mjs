@@ -203,7 +203,9 @@ for (const mode of ['cancel', 'deadline']) {
     const loadTs = createTsRequire(process.cwd(), {
       'node:child_process': {
         spawn(file, args, options) {
-          child = spawn(file, args, options);
+          const processChild = spawn(file, args, options);
+          if (file !== process.execPath) return processChild;
+          child = processChild;
           child.once('spawn', spawned.resolve);
           child.once('error', spawned.reject);
           return child;
@@ -222,7 +224,8 @@ for (const mode of ['cancel', 'deadline']) {
     assert.equal(result.exitCode, null);
     assert.equal(result.cancelled, mode === 'cancel');
     assert.equal(result.timedOut, mode === 'deadline');
-    assert.equal(child.signalCode, 'SIGKILL');
+    // Windows taskkill may report a nonzero exit instead of a POSIX signal.
+    assert.ok(child.signalCode === 'SIGKILL' || (process.platform === 'win32' && Number.isInteger(child.exitCode) && child.exitCode !== 0));
     assert.match(result.error, mode === 'deadline' ? /已终止/ : /已取消/);
   });
 }

@@ -22,11 +22,14 @@ import { selectToolsForTurn } from '@/lib/tools/selector';
 import { resolveToolPolicy } from '@/lib/tools/policy';
 import { claimApproval, claimFilesystemEditUndo, discardFilesystemEditUndo, saveFilesystemEditUndo, toolApprovalPolicy, type PendingToolCall } from '@/lib/agent/approval';
 import { createProjectTypecheckPort } from '@/lib/agent/project-typecheck';
+import { commandOutputPreview } from '@/lib/agent/command-step-preview';
 import { guardMcpServerCall } from '@/lib/mcp/filesystem-policy';
 import { callFilesystemEdit, isFilesystemEditCall, undoFilesystemEdit } from '@/lib/mcp/filesystem-edit';
 import { listMcpServers } from '@/lib/mcp/store';
 import type { AgentFilesystemUndo, AgentProjectTypecheckResult } from '@/packages/contracts/agent';
 import { isAgentProjectCommandId, type AgentProjectCommandId, type AgentProjectCommandResult } from '@/packages/contracts/project-command';
+import { HYPERFRAMES_TOOL, type AgentCommandStepListener, type HyperframesPort } from '@/packages/contracts/local-command';
+import { isHyperframesRequest } from '@/packages/agent-core/hyperframes-request';
 import { createProjectCommandPort } from '@/lib/agent/project-command';
 import { listFilesystemRoots, listFilesystemWriteRoots } from '@/lib/mcp/filesystem-roots';
 import { recordMcpCall, type McpAuditDecision } from '@/lib/mcp/audit';
@@ -71,26 +74,10 @@ function projectCommandResult(commandId: AgentProjectCommandId, directory: strin
 }
 
 function projectCommandMessage(result: AgentProjectCommandResult) {
-  const status = result.cancelled
-    ? '本次项目命令已取消。'
-    : result.timedOut
-      ? '本次项目命令超时，进程已终止。'
-      : result.error && result.exitCode === null
-        ? '本次项目命令未执行：' + result.error
-        : result.exitCode === 0
-          ? '本次项目命令通过。'
-          : '本次项目命令失败（真实退出码：' + (result.exitCode === null ? '无' : result.exitCode) + '）。';
-  return [
-    status,
-    '命令：' + result.commandId,
-    '项目目录：' + result.directory,
-    '执行器：' + (result.executable || '无'),
-    '真实退出码：' + (result.exitCode === null ? '无（未正常退出）' : result.exitCode),
-    '耗时：' + result.durationMs + ' ms',
-    'stdout:\n' + (result.stdout || '（无 stdout 输出）'),
-    'stderr:\n' + (result.stderr || '（无 stderr 输出）'),
-    ...(result.outputTruncated ? ['诊断输出已达到上限，以上内容已截断。'] : []),
-  ].join('\n\n');
+  if (result.cancelled) return '本次项目命令已取消。';
+  if (result.timedOut) return '本次项目命令超时，进程已终止。';
+  if (result.error && result.exitCode === null) return result.error;
+  return result.exitCode === 0 ? '本次项目命令通过。' : '本次项目命令失败（退出码：' + result.exitCode + '）。';
 }
 
 function isProjectCommandPending(pending: PendingToolCall) {
@@ -137,21 +124,11 @@ function projectTypecheckMessage(result: AgentProjectTypecheckResult) {
     : result.timedOut
       ? '本次 TypeScript 检查超时，进程已终止。'
       : result.error && result.exitCode === null
-        ? `本次 TypeScript 检查未执行：${result.error}`
+        ? result.error
         : result.exitCode === 0
           ? '本次 TypeScript 检查通过。'
           : `本次 TypeScript 检查失败（真实退出码：${result.exitCode === null ? '无' : result.exitCode}）。`;
-  const stdout = result.stdout || '（无 stdout 输出）';
-  const stderr = result.stderr || '（无 stderr 输出）';
-  return [
-    status,
-    `项目目录：${result.directory}`,
-    `真实退出码：${result.exitCode === null ? '无（未正常退出）' : result.exitCode}`,
-    `耗时：${result.durationMs} ms`,
-    `stdout:\n${stdout}`,
-    `stderr:\n${stderr}`,
-    ...(result.outputTruncated ? ['诊断输出已达到上限，以上内容已截断。'] : []),
-  ].join('\n\n');
+  return status;
 }
 
 function isProjectTypecheckPending(pending: PendingToolCall) {
@@ -188,6 +165,7 @@ async function resumeProjectTypecheck(input: {
   action: 'approve' | 'reject';
   signal?: AbortSignal;
   allowLocalProjectTypecheck?: boolean;
+  onCommandStep?: AgentCommandStepListener;
 }): Promise<AgentResumeOutcome> {
   const rawDirectory = input.pending.length === 1 && input.pending[0].projectTypecheck
     ? String(input.pending[0].projectTypecheck.directory || '')
@@ -263,9 +241,12 @@ async function resumeProjectTypecheck(input: {
 
   let result: AgentProjectTypecheckResult;
   try {
-    result = await port.run({ directory }, { signal: input.signal });
-  } catch (error) {
-    result = projectTypecheckResult(directory, { error: error instanceof Error ? error.message : '本地 TypeScript 检查执行失败。' });
+    result = await port.run({ directory }, {
+      signal: input.signal,
+      receipt: { id: input.approvalId + ':typecheck', onStep: (step) => input.onCommandStep?.(step) },
+    });
+  } catch {
+    result = projectTypecheckResult(directory, { error: '本地 TypeScript 检查回执待核对。' });
   }
   auditProjectTypecheck(input.approvalId, result, 'approval', true);
   return {
@@ -273,7 +254,7 @@ async function resumeProjectTypecheck(input: {
     body: {
       ok: result.exitCode === 0 && !result.error && !result.cancelled && !result.timedOut,
       message: projectTypecheckMessage(result),
-      projectTypecheckResult: result,
+      projectTypecheckResult: { ...result, ...commandOutputPreview(result, true) },
     },
   };
 }
@@ -284,6 +265,7 @@ async function resumeProjectCommand(input: {
   action: 'approve' | 'reject';
   signal?: AbortSignal;
   allowLocalProjectCommand?: boolean;
+  onCommandStep?: AgentCommandStepListener;
 }): Promise<AgentResumeOutcome> {
   const stored = input.pending.length === 1 ? input.pending[0].projectCommand : undefined;
   const commandId = isAgentProjectCommandId(stored?.commandId) ? stored.commandId : undefined;
@@ -322,12 +304,15 @@ async function resumeProjectCommand(input: {
   }
   let result: AgentProjectCommandResult;
   try {
-    result = await port.run({ commandId, directory }, { signal: input.signal });
-  } catch (error) {
-    result = projectCommandResult(commandId, directory, { error: error instanceof Error ? error.message : '本地项目命令执行失败。', errorCode: 'PROCESS_START_FAILED' });
+    result = await port.run({ commandId, directory }, {
+      signal: input.signal,
+      receipt: { id: input.approvalId + ':script', onStep: (step) => input.onCommandStep?.(step) },
+    });
+  } catch {
+    result = projectCommandResult(commandId, directory, { error: '本地项目命令执行失败，请核对项目和包管理器。', errorCode: 'PROCESS_START_FAILED' });
   }
   auditProjectCommand(input.approvalId, result, 'approval', true);
-  return { status: 200, body: { ok: result.exitCode === 0 && !result.error && !result.cancelled && !result.timedOut, message: projectCommandMessage(result), projectCommandResult: result } };
+  return { status: 200, body: { ok: result.exitCode === 0 && !result.error && !result.cancelled && !result.timedOut, message: projectCommandMessage(result) } };
 }
 
 function toolFailure(call: PendingToolCall, error: string): ChatMessage {
@@ -405,6 +390,8 @@ export async function resumeAgentRun(input: {
   signal?: AbortSignal;
   allowLocalProjectTypecheck?: boolean;
   allowLocalProjectCommand?: boolean;
+  onCommandStep?: AgentCommandStepListener;
+  executeHyperframes?: HyperframesPort;
 }): Promise<AgentResumeOutcome> {
   if (input.action === 'undo') return resumeFilesystemUndo(input.id, input.signal);
   const action = input.action === 'approve' ? 'approve' : input.action === 'reject' ? 'reject' : null;
@@ -424,7 +411,23 @@ export async function resumeAgentRun(input: {
       action,
       signal: input.signal,
       allowLocalProjectTypecheck: input.allowLocalProjectTypecheck,
+      onCommandStep: input.onCommandStep,
     });
+  }
+  if (record.pending.some((call) => call.hyperframes || call.name === HYPERFRAMES_TOOL)) {
+    if (action === 'reject') return { status: 200, body: { ok: true, rejected: true, message: '已拒绝本次渲染，命令未执行。' } };
+    const pending = record.pending[0];
+    const request = pending.hyperframes;
+    if (!input.executeHyperframes || record.pending.length !== 1
+      || pending.toolId !== 'native:' + HYPERFRAMES_TOOL || pending.name !== HYPERFRAMES_TOOL || !isHyperframesRequest(request)) {
+      return { status: 200, body: { ok: false, message: '本地渲染审批无效，命令未执行。' } };
+    }
+    const result = await input.executeHyperframes(request, {
+      callId: record.id, signal: input.signal, onStep: (step) => input.onCommandStep?.(step),
+    });
+    return { status: 200, body: result.ok
+      ? { ok: true, message: result.file.name + ' 已通过视频核验，可以预览或下载。', files: [result.file] }
+      : { ok: false, message: result.error } };
   }
   if (record.pending.some(isProjectCommandPending)) {
     return resumeProjectCommand({
@@ -433,6 +436,7 @@ export async function resumeAgentRun(input: {
       action,
       signal: input.signal,
       allowLocalProjectCommand: input.allowLocalProjectCommand,
+      onCommandStep: input.onCommandStep,
     });
   }
 

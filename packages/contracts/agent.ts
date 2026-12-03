@@ -8,6 +8,7 @@
 import type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
 import type { AgentExecutionContext } from './agent-execution-context';
 import type { AgentProjectCommandRequest } from './project-command';
+import type { AgentCommandReceipt } from './local-command';
 
 export type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
 
@@ -224,11 +225,9 @@ export type AgentApprovalCall = {
   reason: string;
   argsPreview?: string;
   filesystemDiff?: string;
-  operation?: {
-    type: 'project-typecheck' | 'project-command';
-    directory: string;
-    commandId?: AgentProjectCommandRequest['commandId'];
-  };
+  operation?:
+    | { type: 'project-typecheck' | 'project-command'; directory: string; commandId?: AgentProjectCommandRequest['commandId'] }
+    | { type: 'hyperframes-render'; project: string; output: string };
 };
 
 /** Fixed local TypeScript check; callers cannot supply a command or arguments. */
@@ -259,7 +258,7 @@ export interface AgentProjectTypecheckPort {
     authorizedRoots: readonly string[];
   }): AgentProjectTypecheckSelection;
   validateDirectory(directory: string, authorizedRoots: readonly string[]): AgentProjectTypecheckSelection;
-  run(input: AgentProjectTypecheckRequest, options?: { signal?: AbortSignal }): Promise<AgentProjectTypecheckResult>;
+  run(input: AgentProjectTypecheckRequest, options?: { signal?: AbortSignal; receipt?: AgentCommandReceipt }): Promise<AgentProjectTypecheckResult>;
 }
 
 /** One user action to restore a reviewed local file edit. */

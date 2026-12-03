@@ -45,6 +45,10 @@ export function createTsRequire(baseDir, overrides = {}) {
       const [file] = candidates('apps', specifier.slice('@/apps/'.length));
       return existsSync(file) ? file : candidates('apps', specifier.slice('@/apps/'.length))[1];
     }
+    if (specifier.startsWith('@/components/')) {
+      const stem = path.join(projectRoot, specifier.slice(2));
+      return [`${stem}.ts`, `${stem}.tsx`, path.join(stem, 'index.ts'), path.join(stem, 'index.tsx')].find(existsSync) || `${stem}.tsx`;
+    }
     return null;
   };
 

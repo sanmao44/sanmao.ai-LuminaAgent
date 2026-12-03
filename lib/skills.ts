@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, s
 import path from 'node:path';
 import type { EnvHttpProxyAgent } from 'undici';
 import { resolveLocalDataDir } from './data-paths';
+import { SANMAO_DOCS_PUBLIC_PATH, SANMAO_DOCS_SKILL_ID, SANMAO_DOCS_SKILL_NAME } from '@/packages/contracts/sanmao-docs';
 
 /**
  * 技能（Skill）系统：兼容 Agent Skills 开放格式（SKILL.md + YAML frontmatter）。
@@ -98,6 +99,7 @@ export type SkillFileRecord = { path: string; bytes: number };
 
 export type SkillMeta = {
   id: string;
+  builtIn?: true;
   name: string;
   description: string;
   version: string;
@@ -544,18 +546,37 @@ function readSkillDir(dir: string, id: string, pending: boolean): SkillRecord | 
   };
 }
 
-export function listSkills(options: SkillStoreOptions = {}): SkillRecord[] {
+function readBuiltInSanmaoDocs(options: SkillStoreOptions): SkillRecord | null {
+  const bundledDir = path.join(process.cwd(), 'public', SANMAO_DOCS_PUBLIC_PATH.slice(1));
+  const bundled = readSkillDir(bundledDir, SANMAO_DOCS_SKILL_ID, false);
+  if (!bundled) return null;
+  const preferences = readSkillMetaFile(path.join(resolveSkillsDir(options), SANMAO_DOCS_SKILL_ID));
+  return {
+    ...bundled, name: SANMAO_DOCS_SKILL_NAME, builtIn: true,
+    enabled: preferences?.enabled !== false, source: 'local', sourceUrl: '', sourceDir: '',
+    useCount: Number(preferences?.useCount) || 0, lastUsedAt: Number(preferences?.lastUsedAt) || 0,
+    installer: { kind: 'import', name: 'SANMAO.AI', at: bundled.createdAt }, warnings: [],
+  };
+}
+
+export function listSkills(options: SkillStoreOptions & { includeBuiltIn?: boolean } = {}): SkillRecord[] {
   const records: SkillRecord[] = [];
   const collect = (root: string, pending: boolean) => {
     for (const entry of safeReadDir(root)) {
       if (!entry.isDirectory()) continue;
       const id = normalizeSkillId(entry.name);
-      if (!id) continue;
+      if (!id || id === SANMAO_DOCS_SKILL_ID) continue;
       const record = readSkillDir(path.join(root, entry.name), id, pending);
       if (record) records.push(record);
     }
   };
-  if (options.pending !== true) collect(resolveSkillsDir(options), false);
+  if (options.pending !== true) {
+    if (options.includeBuiltIn !== false) {
+      const builtIn = readBuiltInSanmaoDocs(options);
+      if (builtIn) records.push(builtIn);
+    }
+    collect(resolveSkillsDir(options), false);
+  }
   if (options.pending !== false) collect(resolvePendingSkillsDir(options), true);
   return records.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans'));
 }
@@ -563,6 +584,7 @@ export function listSkills(options: SkillStoreOptions = {}): SkillRecord[] {
 export function readSkill(id: unknown, options: SkillStoreOptions = {}): SkillRecord | null {
   const safeId = normalizeSkillId(id);
   if (!safeId) return null;
+  if (safeId === SANMAO_DOCS_SKILL_ID) return options.pending === true ? null : readBuiltInSanmaoDocs(options);
   const roots: Array<[string, boolean]> = [];
   if (options.pending !== true) roots.push([resolveSkillsDir(options), false]);
   if (options.pending !== false) roots.push([resolvePendingSkillsDir(options), true]);
@@ -580,6 +602,7 @@ export function readSkillFile(id: unknown, filePath: unknown, options: SkillFile
   if (!record) return null;
   const rel = normalizeSkillFilePath(filePath);
   if (!rel || isReservedSkillPath(rel) || shouldSkipSkillPath(rel)) return null;
+  if (record.builtIn && !record.files.some((file) => file.path === rel)) return null;
   const root = path.resolve(record.dir);
   const target = path.resolve(root, rel);
   if (target !== root && !target.startsWith(root + path.sep)) return null;
@@ -624,8 +647,10 @@ export function normalizeSkillFileInputs(value: unknown) {
   return { files, warnings };
 }
 
-function writeSkillMeta(record: SkillRecord) {
-  const { body, dir, bodyChars, bodyClipped, ...meta } = record;
+function writeSkillMeta(record: SkillRecord, options: SkillStoreOptions) {
+  const dir = record.builtIn ? path.join(resolveSkillsDir(options), record.id) : record.dir;
+  if (record.builtIn) mkdirSync(dir, { recursive: true });
+  const { body, dir: _dir, bodyChars, bodyClipped, ...meta } = record;
   writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ ...meta, warnings: record.warnings.slice(0, 12) }, null, 2) + '\n', 'utf8');
 }
 
@@ -641,6 +666,7 @@ export function installSkill(input: InstallSkillInput, options: SkillStoreOption
   if (!body) throw new Error('技能内容不能为空');
   const pending = Boolean(input?.pending);
   const id = resolveSkillId(input?.id || name);
+  if (id === SANMAO_DOCS_SKILL_ID) throw new Error('内置技能标识已保留，请使用其他标识。');
   const root = pending ? resolvePendingSkillsDir(options) : resolveSkillsDir(options);
   const dir = path.join(root, id);
   if (existsSync(dir) && !input?.overwrite) throw new Error('技能「' + name + '」已存在，请改名或选择覆盖');
@@ -690,7 +716,7 @@ export function installSkill(input: InstallSkillInput, options: SkillStoreOption
     writeFileSync(target, file.data);
   }
   writeFileSync(path.join(dir, 'SKILL.md'), composeSkillDocument(record, fullBody.slice(0, SKILL_FILE_MAX_BYTES)), 'utf8');
-  writeSkillMeta(record);
+  writeSkillMeta(record, options);
   const saved = readSkill(id, { ...options, pending });
   if (!saved) throw new Error('技能写入失败');
   return saved;
@@ -745,7 +771,7 @@ export function recordSkillUsage(id: unknown, options: SkillStoreOptions = {}) {
   if (!record) return null;
   record.useCount = (Number(record.useCount) || 0) + 1;
   record.lastUsedAt = Date.now();
-  writeSkillMeta(record);
+  writeSkillMeta(record, options);
   return record;
 }
 
@@ -757,6 +783,7 @@ export function updateSkill(id: unknown, patch: UpdateSkillInput, options: Skill
   if (!safeId) throw new Error('技能标识无效');
   const record = readSkill(safeId, options);
   if (!record) throw new Error('技能不存在');
+  if (record.builtIn) throw new Error('内置技能正文只读，可以停用。');
   const name = patch?.name === undefined ? record.name : clampText(patch.name, SKILL_NAME_MAX);
   if (!name) throw new Error('技能名称不能为空');
   const description = patch?.description === undefined ? record.description : clampText(patch.description, SKILL_DESCRIPTION_MAX);
@@ -770,7 +797,7 @@ export function updateSkill(id: unknown, patch: UpdateSkillInput, options: Skill
   record.tags = tags;
   record.tools = tools;
   writeFileSync(path.join(record.dir, 'SKILL.md'), composeSkillDocument(record, fullBody), 'utf8');
-  writeSkillMeta(record);
+  writeSkillMeta(record, options);
   const saved = readSkill(safeId, options);
   if (!saved) throw new Error('技能写入失败');
   return saved;
@@ -806,7 +833,7 @@ export function markSkillSourceChecked(id: unknown, patch: { sourceHash?: unknow
   const sourceHash = String(patch?.sourceHash || '');
   if (sourceHash) record.sourceHash = sourceHash;
   record.sourceCheckedAt = Number(patch?.checkedAt) || Date.now();
-  writeSkillMeta(record);
+  writeSkillMeta(record, options);
   return record;
 }
 
@@ -819,7 +846,7 @@ export function setSkillEnabled(id: unknown, enabled: boolean, options: SkillSto
   const record = readSkill(id, { ...options, pending: false });
   if (!record) throw new Error('技能不存在');
   record.enabled = Boolean(enabled);
-  writeSkillMeta(record);
+  writeSkillMeta(record, options);
   return record;
 }
 
@@ -835,7 +862,7 @@ export function approvePendingSkill(id: unknown, options: SkillStoreOptions = {}
   if (!moved) throw new Error('技能确认失败');
   moved.enabled = true;
   moved.pending = false;
-  writeSkillMeta(moved);
+  writeSkillMeta(moved, options);
   return moved;
 }
 
@@ -849,6 +876,7 @@ function removeSkillDir(root: string, id: unknown) {
 }
 
 export function deleteSkill(id: unknown, options: SkillStoreOptions = {}) {
+  if (normalizeSkillId(id) === SANMAO_DOCS_SKILL_ID) throw new Error('内置技能可以停用。');
   return removeSkillDir(resolveSkillsDir(options), id);
 }
 

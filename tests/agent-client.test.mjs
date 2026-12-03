@@ -247,3 +247,25 @@ test('managed run HTTP failure polls its original run without resubmitting work'
   assert.equal(statusReads, 1);
   assert.equal(result.message, '原任务已完成。');
 });
+
+
+test('approval streams yield step receipts and require an explicit final response', async () => {
+  const step = { id: 'one', state: 'running' };
+  const onlyStep = 'data: ' + JSON.stringify({ type: 'command_step', commandStep: step }) + '\n\n';
+  const received = [];
+  const respond = (body) => new Response(body, { headers: { 'Content-Type': 'text/event-stream' } });
+  await withFetch(async (_url, options) => {
+    assert.equal(options.headers.Accept, 'text/event-stream');
+    assert.deepEqual(JSON.parse(options.body), { action: 'approve' });
+    return respond(onlyStep);
+  }, async () => {
+    await assert.rejects(client.resumeAgentRun('approval-one', 'approve', { onCommandStep: (item) => received.push(item) }), /流式响应不完整/);
+  });
+  assert.deepEqual(received, [step]);
+  const final = { type: 'final', ok: false, message: '命令已失败', resumeStatus: 200, commandSteps: [{ ...step, state: 'failed', exitCode: 7 }] };
+  await withFetch(async () => respond(onlyStep + 'data: ' + JSON.stringify(final) + '\n\n'), async () => {
+    const response = await client.resumeAgentRun('approval-two', 'approve', { onCommandStep() {} });
+    assert.equal(response.ok, false);
+    assert.equal(response.commandSteps[0].exitCode, 7);
+  });
+});

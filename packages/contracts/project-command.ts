@@ -1,3 +1,5 @@
+import type { AgentCommandReceipt } from './local-command';
+
 export const AGENT_PROJECT_COMMAND_IDS = ['test', 'lint', 'build', 'check'] as const;
 
 export type AgentProjectCommandId = typeof AGENT_PROJECT_COMMAND_IDS[number];
@@ -58,5 +60,5 @@ export interface AgentProjectCommandPort {
     authorizedRoots: readonly string[];
   }): AgentProjectCommandSelection;
   validateDirectory(directory: string, authorizedRoots: readonly string[]): AgentProjectCommandSelection;
-  run(input: AgentProjectCommandRequest, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<AgentProjectCommandResult>;
+  run(input: AgentProjectCommandRequest, options?: { signal?: AbortSignal; timeoutMs?: number; receipt?: AgentCommandReceipt }): Promise<AgentProjectCommandResult>;
 }

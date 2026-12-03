@@ -1,5 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { AGENT_BROWSER_EXECUTION_LIMITS, agentStripNativeSearchProcess, createAgentApplicationComposition, createAgentRuntimeObserver, type AgentApplicationInfrastructure, type AgentChatContentPart as ChatContentPart, type AgentChatMessage as ChatMessage, type AgentSearchResponse as SearchResponse, type AgentNativeSearchResult as NativeSearchResult, type AgentCompositionRuntime } from '@/apps/api/agent-composition';
+import { runSanmaoDocs } from '@/apps/api/agent-sanmao-docs';
+import { selectSanmaoDocsRequest } from '@/packages/agent-core/sanmao-docs-request';
+import { prepareHyperframesApproval } from '@/apps/api/agent-local-command';
+import { parseHyperframesRequest } from '@/packages/agent-core/hyperframes-request';
 import { runAgentOfficePdfExport } from '@/apps/api/agent-office-pdf';
 import { parseOfficePdfRequest } from '@/packages/agent-core/office-pdf';
 import type { AgentMcpDiscovery } from '@/apps/api/agent-composition';
@@ -696,6 +700,29 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       }));
     if (!messages.length) return applicationJson({ error: '消息不能为空。' }, { status: 400 });
 
+    const latestMessage = latestUser(messages);
+    const standaloneInstruction = latestMessage && !isCanvasNodeExecution && !body.task
+      ? (typeof body.intentText === 'string' && body.intentText.trim() ? body.intentText : latestMessage.content)
+      : '';
+    const docsRequest = standaloneInstruction ? selectSanmaoDocsRequest(standaloneInstruction, body.skillId) : null;
+    if (standaloneInstruction && !docsRequest?.explicit) {
+      const hyperframes = parseHyperframesRequest(standaloneInstruction);
+      if (hyperframes) return prepareHyperframesApproval(hyperframes, body.agentRecovery);
+    }
+    if (docsRequest) {
+      const { settings } = await getPublicState();
+      const docsResponse = await runSanmaoDocs({
+        request: docsRequest, skillsEnabled: settings.skillsEnabled !== false, skills: skillPorts,
+        signal: requestController.signal, runId: agentRunId, observer: createAgentRuntimeObserver(),
+        onLookup: () => reportToolProgress({ stage: 'skill', message: '正在查询 SANMAO.AI 本地指南…' }),
+      });
+      if (docsResponse) {
+        wantsStream = false;
+        if (docsResponse.publicError) llmFailure = docsResponse.publicError;
+        return docsResponse;
+      }
+    }
+
     const requestedChatModelId = String(body.model || 'auto');
     const loadRuntimeCandidates = async () => {
       if (typeof getRuntimeModelCandidates === 'function') return getRuntimeModelCandidates(requestedChatModelId, 'chat');
@@ -718,7 +745,6 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     const taskChatPayload = (payload: Parameters<typeof chatCompletion>[2]) =>
       taskReasoningEffort ? { ...payload, reasoningEffort: taskReasoningEffort } : payload;
 
-    const latestMessage = latestUser(messages);
     const officePdfRequest = latestMessage && !isCanvasSource && !isCanvasNodeExecution && !body.task && !body.skillId
       ? parseOfficePdfRequest(typeof body.intentText === 'string' && body.intentText.trim() ? body.intentText : latestMessage.content)
       : null;
@@ -839,6 +865,12 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     let agentRuntime = orderedRuntimeCandidates[0]!;
     const automaticChatModel = requestedChatModelId === 'auto';
     let modelFallbackFrom = '';
+    let llmCallCount = 0;
+    let currentUserMessage: ChatMessage | undefined;
+    const boundChatPayload = (payload: Parameters<typeof chatCompletion>[2], model: AgentCompositionRuntime['model']) => {
+      const currentTurnStart = currentUserMessage ? payload.messages.indexOf(currentUserMessage) : -1;
+      return boundAgentChatPayload(payload, model, { currentTurnStart });
+    };
     const composition = createAgentApplicationComposition<NonNullable<typeof agentRuntime>>({
       requestedModelId: requestedChatModelId,
       candidates: orderedRuntimeCandidates,
@@ -1042,7 +1074,6 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     const llmStartedAt = Date.now();
     let llmLogId: string | null = null;
     let llmLogPromise: Promise<string | null> | null = null;
-    let llmCallCount = 0;
     let webSearchRequestCount = 0;
     let intentClassifierModelId = '';
     let intentClassifierMs = 0;
@@ -1133,11 +1164,6 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       task: body.task ? String(body.task).slice(0, 100) : undefined,
       ...taskContext,
     }).catch(() => null);
-    let currentUserMessage: ChatMessage | undefined;
-    const boundChatPayload = (payload: Parameters<typeof chatCompletion>[2], model: AgentCompositionRuntime['model']) => {
-      const currentTurnStart = currentUserMessage ? payload.messages.indexOf(currentUserMessage) : -1;
-      return boundAgentChatPayload(payload, model, { currentTurnStart });
-    };
     const invokeChatModel = (payload: Parameters<typeof chatCompletion>[2], signal: AbortSignal) => composition.invokeChatModel(payload, signal);
     const invokeTrackedChatCompletion = (
       _provider: Parameters<typeof chatCompletion>[0],

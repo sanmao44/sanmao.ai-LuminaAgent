@@ -56,8 +56,8 @@ export async function executeProjectCommandCapability(input: {
     executable: execution.executable,
     args: execution.args,
     exitCode: execution.exitCode,
-    stdout: execution.stdout,
-    stderr: execution.stderr,
+    // Only structured status reaches the model. Project scripts may print private data.
+    outputOmitted: Boolean(execution.stdout || execution.stderr),
     durationMs: execution.durationMs,
     timedOut: execution.timedOut,
     cancelled: execution.cancelled,

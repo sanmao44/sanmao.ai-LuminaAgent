@@ -1,5 +1,7 @@
 "use client";
 
+import AgentCommandSteps from "@/components/AgentCommandSteps";
+import type { AgentCommandStep } from "@/packages/contracts/local-command";
 import { useState } from "react";
 import { resumeAgentRun, type AgentFilesystemUndo } from "@/lib/agent-client";
 import type { AgentApprovalOutcome } from "@/components/AgentApprovalCard";
@@ -7,10 +9,11 @@ import type { AgentApprovalOutcome } from "@/components/AgentApprovalCard";
 type Props = {
   message: string;
   filesystemUndos?: AgentFilesystemUndo[];
+  commandSteps?: AgentCommandStep[];
   onResolved?: (outcome: AgentApprovalOutcome) => void;
 };
 
-export default function AgentApprovalResult({ message, filesystemUndos = [], onResolved }: Props) {
+export default function AgentApprovalResult({ message, filesystemUndos = [], commandSteps = [], onResolved }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const undos = filesystemUndos.filter((undo) => undo.expiresAt > Date.now());
@@ -43,6 +46,7 @@ export default function AgentApprovalResult({ message, filesystemUndos = [], onR
   return (
     <div className="message-approval-result">
       <span>{message}</span>
+      <AgentCommandSteps steps={commandSteps} />
       {onResolved && undos.length > 0 ? (
         <div className="agent-approval-actions">
           {undos.map((undo) => (
