@@ -73,23 +73,25 @@ export function changedTaskResultOutcomes(
     .map(([id, outcome]) => ({ id, outcome }));
 }
 
-export type AnnouncedTaskResult = { outcome: TaskResultOutcome; at: number };
+export const MAX_ANNOUNCED_TASK_RESULTS = 1024;
+
+export function taskResultAnnouncementKey(id: unknown, outcome: TaskResultOutcome) {
+  const key = String(id ?? '').trim();
+  return key ? `${outcome}:${key}` : '';
+}
 
 /** Suppress duplicate reports when the same task is visible through several histories. */
 export function shouldAnnounceTaskResult(
-  announced: Map<string, AnnouncedTaskResult>,
+  announced: Set<string>,
   id: unknown,
   outcome: TaskResultOutcome,
-  now = Date.now(),
-  dedupeMs = 30_000,
 ) {
-  const key = String(id || '').trim();
-  if (!key) return false;
-  const previous = announced.get(key);
-  if (previous && previous.outcome === outcome && now - previous.at < dedupeMs) return false;
-  announced.set(key, { outcome, at: now });
-  for (const [oldKey, value] of announced) {
-    if (now - value.at >= dedupeMs) announced.delete(oldKey);
+  const key = taskResultAnnouncementKey(id, outcome);
+  if (!key || announced.has(key)) return false;
+  announced.add(key);
+  if (announced.size > MAX_ANNOUNCED_TASK_RESULTS) {
+    const oldest = announced.values().next().value;
+    if (oldest !== undefined) announced.delete(oldest);
   }
   return true;
 }
@@ -97,7 +99,7 @@ export function shouldAnnounceTaskResult(
 /** Compare result projections per source while sharing duplicate suppression on this surface. */
 export function createTaskResultObserver(announce: (source: string, id: string, outcome: TaskResultOutcome) => void) {
   const snapshots = new Map<string, Map<string, TaskResultOutcome>>();
-  const announced = new Map<string, AnnouncedTaskResult>();
+  const announced = new Set<string>();
   return (source: string, records: readonly TaskResultRecord[], initial?: readonly TaskResultRecord[]) => {
     const previous = snapshots.get(source) ?? (initial && taskResultOutcomes(initial));
     const current = taskResultOutcomes(records);

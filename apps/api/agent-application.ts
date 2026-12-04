@@ -80,7 +80,7 @@ import { createAgentExecutionContext } from '@/packages/agent-core/execution-con
 import { applyAgentPlanToolEvent, createAgentExecutionPlan, replanAgentExecutionPlan } from '@/packages/agent-core/execution-plan';
 import { planAgentRequest } from '@/packages/agent-core/request-planning';
 import { isExecutableImageIntent, isImageDeliverable, resolveImageTurnIntent } from '@/packages/tool-runtime/image-turn-policy';
-import { mcpFollowupIncompleteMessage, mcpFollowupPartialMessage, mcpFollowupStopMessage, mcpFollowupSummaryPrompt, runCapabilityFollowups, runMcpCapabilityFollowup } from '@/apps/api/agent-execution';
+import { mcpFollowupIncompleteMessage, mcpFollowupPartialMessage, mcpFollowupStopMessage, mcpFollowupSummaryPrompt, recoverInitialToolCalls, runCapabilityFollowups, runMcpCapabilityFollowup } from '@/apps/api/agent-execution';
 import type { AgentHttpInput } from '@/apps/api/agent-http-contract';
 import { applicationJson as createApplicationJson, type AgentAssistantCheckpointInput } from '@/apps/api/agent-application-contract';
 import { formatAgentCapabilitySnapshot } from '@/packages/agent-core/capability-snapshot';
@@ -538,7 +538,7 @@ export type AgentApplicationInput = AgentHttpInput & { execution?: AgentManagedE
 
 export async function runAgentApplication(input: AgentApplicationInput, infrastructure: AgentApplicationInfrastructure): Promise<AgentApplicationOutput> {
   let buildIntentPreview: (() => AgentIntentPreview) | null = null;
-  const applicationJson = (body: Record<string, unknown>, options?: { status?: number }) => {
+  const applicationJson = (body: Record<string, unknown>, options?: Parameters<typeof createApplicationJson>[1]) => {
     const withIntentPreview = buildIntentPreview && typeof body.message === 'string'
       ? { ...body, intentPreview: buildIntentPreview() }
       : body;
@@ -710,6 +710,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     if (!messages.length) return applicationJson({ error: '消息不能为空。' }, { status: 400 });
 
     const latestMessage = latestUser(messages);
+    requestController.signal.throwIfAborted();
     const standaloneInstruction = latestMessage && !isCanvasNodeExecution && !body.task
       ? (typeof body.intentText === 'string' && body.intentText.trim() ? body.intentText : latestMessage.content)
       : '';
@@ -753,6 +754,11 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         command: fixedProjectCommand, instruction: standaloneInstruction,
         commandPort: projectCommand, typecheckPort: projectTypecheck, recovery: body.agentRecovery,
       });
+    }
+    if (standaloneInstruction && isExplicitControlledCommandExecutionRequest(standaloneInstruction)) {
+      const message = '项目命令尚未执行。请分别提交 test、lint、build、check 或 typecheck，每次只运行一个固定脚本，且不附加命令行参数。';
+      llmFailure = message;
+      return applicationJson({ ok: false, error: message, message, files: [] }, { status: 422, publicError: message });
     }
     const requestedChatModelId = String(body.model || 'auto');
     const loadRuntimeCandidates = async () => {
@@ -2053,12 +2059,10 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         indexSection: '',
         toolHint: '',
       };
-    // Creative image turns must stay on the image path. A skill catalogue can
-    // contain GitHub-backed instructions, which is useful for coding tasks
-    // but is noise (and an accidental MCP trigger) for image/canvas work.
     const skillsAvailableThisTurn = requestRoute.tools.useSkills
       && skillContext.settings.enabled
-      && !isCanvasSource
+      && !isCanvasNodeExecution
+      && (!isCanvasSource || requestRoute.skillRoute.explicit)
       && !imageGenerationRequest;
     const skillPromptSection = skillsAvailableThisTurn ? skillContext.indexSection + skillContext.toolHint : '';
     const forcedSkillRead = skillsAvailableThisTurn && requestRoute.skillRoute.matched && requestRoute.skillRoute.skillId
@@ -2075,6 +2079,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       servers.filter((server) => server.enabled && (server.catalogId === catalogId || server.id === catalogId)).map((server) => server.id),
     );
     let discoveredMcpIds: string[] = [];
+    let unavailableMcpCount = 0;
     const shouldDiscoverMcp = (requestRoute.tools.useMcp || (requestRoute.route === 'chat' && intentDecision.mode === 'execute'))
       && (needsMcpCapabilityDiscovery(intentDecision.mode, latestInstruction,
       Boolean(imageTurnDecision) || isCanvasSource || Boolean(body.task) || imageGenerationRequest || identityQuestion
@@ -2089,11 +2094,15 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         ? latestInstruction
         : modelContextMessages.slice(-4).map((message) => typeof message.content === 'string' ? message.content : '').join('\n').slice(0, 2000);
       const discoveryPriorityServerIds = resolveMcpPriorityIds(enabledMcpServers);
-      const discoveryServers = mcpServersForTurn(enabledMcpServers, discoveryText, discoveryPriorityServerIds, { prefilterCatalogCandidates: true });
+      const discoveryServers = mcpServersForTurn(enabledMcpServers, discoveryText, discoveryPriorityServerIds, {
+        prefilterCatalogCandidates: true,
+        discoverUnmatchedLazy: requestRoute.tools.useMcp && requestModeAllowsExecution,
+      });
       if (discoveryServers.length) {
         reportProgress({ stage: 'tool', message: '正在匹配已接入的 MCP 能力…' });
         const discovery = await safeDiscoverMcpForRequest(discoverMcpForRequest, {
           servers: discoveryServers, signal: requestController.signal,
+          fallbackToAvailable: requestRoute.tools.useMcp && requestModeAllowsExecution,
           select: async (capabilities, selectionSignal) => {
             const response = await trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, {
               messages: [
@@ -2106,9 +2115,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
           },
         });
         discoveredMcpIds = discovery.serverIds;
-        if (discovery.unavailable.length) {
-          requestRoute.tools.reason += `。以下服务未能发现工具：${discovery.unavailable.join('、')}`;
-        }
+        unavailableMcpCount = discovery.unavailable.length;
       }
     }
     const resolvedToolPlan = resolveAgentToolPlan(requestRoute, discoveredMcpIds);
@@ -2605,6 +2612,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         ...(priorityServerIds.length ? { priorityServerIds } : {}),
       }).catch(() => ({ servers: [], tools: [] }))
       : { servers: [], tools: [] };
+    requestController.signal.throwIfAborted();
     // Legacy source contract (kept as documentation; runtime loading is now
     // skipped unless this turn is allowed to use MCP):
     /*const mcpRuntime = await loadMcpToolRuntime({ signal: requestController.signal, servers: selectedMcpServers, ...(priorityServerIds.length ? { priorityServerIds } : {}), }).catch(() => ({ servers: [], tools: [] }));*/
@@ -3126,9 +3134,9 @@ const auditMcpCall = (
     });
     // Some upstream models still emit a tool call that was not offered. Strip
     // image calls before any execution or follow-up request reaches the model.
-    let toolCalls = rawToolCalls
-      .filter((call: ToolLoopCall) => toolCallOffered(String(call?.function?.name || '')))
-      .filter((call: any) => imageToolsAllowed || !isImageToolCall(call));
+    let toolCalls: ToolRuntimeCall[] = rawToolCalls
+      .filter((call: ToolLoopCall): call is ToolRuntimeCall => typeof call?.function?.name === 'string' && toolCallOffered(call.function.name))
+      .filter((call: ToolLoopCall) => imageToolsAllowed || !isImageToolCall(call));
     if (inlineToolCalls.length) {
       toolCalls = inlineToolCalls.slice(0, 1);
       toolCallMessage = { ...message, content: null, tool_calls: toolCalls };
@@ -3199,40 +3207,53 @@ const auditMcpCall = (
     if (!inlineToolCalls.length && !forcedSkillRead && toolCalls.length !== rawToolCalls.length) {
       toolCallMessage = { ...message, content: toolCalls.length ? null : message?.content || null, tool_calls: toolCalls };
     }
-    // 模型偶尔把工具调用写成文本标记（例如 DSML、“<archive_generate …”），这一轮其实
-    // 没有真的生成文件，直接返回只会让用户看到“已完成/已生成”的空话和一个残缺的“<”。
-    // 这里给交付物请求补一次带工具的原生调用机会。
-    if (!textDelivery && !toolCalls.length && artifactGenerationRequest && artifactToolsOnly.length && !presentationImageGenerationRequest) {
-      try {
-        const retry = await trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, {
-          messages: [...llmMessages, { role: 'user', content: '请直接调用工具生成文件，不要把工具调用写成文本标记，也不要只描述文件内容。' }],
-          tools: artifactToolsOnly,
-          tool_choice: 'auto',
-        }, requestController.signal);
-        const retryMessage = retry?.choices?.[0]?.message;
-        const retryCalls = Array.isArray(retryMessage?.tool_calls) ? retryMessage.tool_calls : [];
-        if (retryCalls.length) {
-          toolCalls = retryCalls;
-          toolCallMessage = retryMessage;
-        }
-      } catch (error) {
-        if (requestController.signal.aborted) throw requestController.signal.reason || error;
-        throw error;
-      }
+    const requiresInitialToolCall = commandExecutionRequest || filesystemActionRequest || assetDiscoveryRequest
+      || browserAutomationRequest || mcpExecutionRequest || artifactGenerationRequest;
+    const recoveryTools = initialCallableTools.filter(({ function: { name } }) => {
+      const meta = mcpTools.find((tool) => tool.name === name)?.mcp;
+      const catalogId = meta ? mcpServerById.get(meta.serverId)?.catalogId : undefined;
+      if (commandExecutionRequest) return isCommandExecutionToolName(name);
+      if (assetDiscoveryRequest) return name === assetDiscoveryTool.name;
+      if (desktopAutomationRequest && catalogId === 'windows-mcp') return true;
+      if (mcpAdminRequest && name === 'mcp_manage') return true;
+      if (browserAutomationRequest) return name === 'tabbit_browser' || catalogId === 'playwright';
+      if (filesystemActionRequest) return Boolean(meta && (catalogId === 'filesystem' || meta.toolName === 'edit_file'));
+      if (artifactGenerationRequest && (artifactToolsOnly.some((tool) => tool.function.name === name)
+        || (presentationImageGenerationRequest && name === 'image_generate'))) return true;
+      if (mcpExecutionRequest) return Boolean(meta);
+      return !artifactGenerationRequest;
+    });
+    const requiredToolNames = new Set(recoveryTools.map((tool) => tool.function.name));
+    if (!textDelivery && requiresInitialToolCall && !toolCalls.some((call) => requiredToolNames.has(call.function.name))
+      && !forcedSkillRead) {
+      // An unrelated call is not evidence of progress. Recover before it can have side effects.
+      toolCalls = [];
+    }
+    if (!textDelivery && !toolCalls.length && recoveryTools.length && useTools && !isCinematicDirectorTask
+      && (requiresInitialToolCall || hasInlineToolCallMarkup(messageContent))) {
+      requestController.signal.throwIfAborted();
+      reportProgress({ stage: 'tool', message: '正在重新匹配本轮可执行的工具…' });
+      const retry = await trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, {
+        messages: [...llmMessages, { role: 'user', content: '刚才没有形成可执行的工具调用。按我上一条请求，从当前提供的工具中选择相关项并发出结构化调用。只使用原请求授权的目标和参数，无需重新确认已明确的要求。不得新增授权、替换操作或声称已经执行。' }],
+        tools: recoveryTools,
+        tool_choice: 'auto',
+      }, requestController.signal);
+      requestController.signal.throwIfAborted();
+      const retryMessage = retry?.choices?.[0]?.message;
+      toolCalls = recoverInitialToolCalls(retryMessage, recoveryTools);
+      if (toolCalls.length) toolCallMessage = { ...retryMessage, content: null, tool_calls: toolCalls };
     }
     if (!textDelivery && !toolCalls.length) {
-      let plainMessage = typeof message?.content === 'string' ? message.content : '';
-      // If the model returned only an invalid image call, ask it once more for
-      // the requested text answer instead of showing an empty/generic reply.
-      if (!plainMessage && (blockedImageToolCall || blockedUnlistedToolCall) && !forcedSkillRead) {
+      let plainMessage = messageContent;
+      // A text-only repair is appropriate for a text turn. An action turn
+      // needs an execution receipt and must not settle as a text answer.
+      if (!requiresInitialToolCall && !plainMessage && (blockedImageToolCall || blockedUnlistedToolCall) && !forcedSkillRead) {
         const textOnlyMessages: ChatMessage[] = [
-          { role: 'system', content: blockedImageToolCall
-            ? '本轮只需要文字回答。图片工具调用已被拦截，请直接根据用户提供的参考图回答用户问题，不要生成、修改或返回图片。'
-            : '本轮没有下发模型刚才请求的工具。请不要继续调用未提供的文件、图片或其他工具，直接用文字回答用户当前请求。' },
+          { role: 'system', content: '本轮只需要文字回答。请直接回答用户当前问题，不要调用工具或声称已经执行操作。' },
           ...llmMessages,
         ];
         if (wantsStream) {
-          return streamResult(() => trackedChatCompletionStream(agentRuntime.provider, agentRuntime.model.rawId, { messages: textOnlyMessages, tool_choice: 'none' }, requestController.signal), { images: [], files: [], generations: [], model: actualModel || agentRuntime.model.displayName, webSearch: searchMetadata(), webSearchDecision: searchDecisionMetadata(), statuses: [{ type: 'status', stage: 'answering', message: '图片请求已拦截，正在整理文字回答…' }] });
+          return streamResult(() => trackedChatCompletionStream(agentRuntime.provider, agentRuntime.model.rawId, { messages: textOnlyMessages, tool_choice: 'none' }, requestController.signal), { images: [], files: [], generations: [], model: actualModel || agentRuntime.model.displayName, webSearch: searchMetadata(), webSearchDecision: searchDecisionMetadata(), statuses: [{ type: 'status', stage: 'answering', message: '正在整理文字回答…' }] });
         }
         try {
           const textOnlyResponse = await trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, { messages: textOnlyMessages, tool_choice: 'none' }, requestController.signal);
@@ -3243,33 +3264,6 @@ const auditMcpCall = (
       }
       plainMessage = await rewriteSearchRefusal(plainMessage);
       const cleanedMessage = stripToolCallMarkup(plainMessage).trim();
-      // 某些模型会把工具调用写成 content 中的 `to=functions.xxx { ... }`，
-      // 前面带一句“点赞已完成”时正文并不为空，旧逻辑会直接把半截任务当成完成。
-      // 先尝试把它恢复成结构化调用；恢复不了再让模型重新用原生工具调用。
-          const fallbackInlineToolCalls = parseInlineToolCalls(plainMessage, initialCallableTools);
-      if (fallbackInlineToolCalls.length) {
-        // 同一条文本里的后续浏览器调用都依赖旧 ref，不能批量执行。
-        toolCalls = fallbackInlineToolCalls.slice(0, 1);
-        toolCallMessage = { ...message, content: null, tool_calls: toolCalls };
-      }
-      if (!toolCalls.length && !blockedUnlistedToolCall && (filesystemActionRequest || assetDiscoveryRequest || browserAutomationRequest || mcpExecutionRequest || hasInlineToolCallMarkup(plainMessage) || !cleanedMessage) && callableTools.length) {
-        try {
-          const retry = await trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, {
-            messages: [...llmMessages, { role: 'user', content: '刚才的工具调用被写成了普通文字，没有执行。请使用当前提供的原生工具调用完成用户命令，不要输出 to=functions...、<function=...> 或其他工具调用文本标记。' }],
-            tools: initialCallableTools,
-            tool_choice: 'auto',
-          }, requestController.signal);
-          const retryMessage = retry?.choices?.[0]?.message;
-          const retryCalls = Array.isArray(retryMessage?.tool_calls) && retryMessage.tool_calls.length ? retryMessage.tool_calls : parseInlineToolCalls(retryMessage?.content, initialCallableTools).slice(0, 1);
-          if (retryCalls.length) {
-            toolCalls = retryCalls;
-            toolCallMessage = retryMessage;
-          }
-        } catch (error) {
-          if (requestController.signal.aborted) throw requestController.signal.reason || error;
-          throw error;
-        }
-      }
       // A provider may answer an artifact request with prose even after one
       // native-tool retry. For text/code files only, make one constrained
       // tool-free generation attempt and route a validated envelope back
@@ -3287,14 +3281,19 @@ const auditMcpCall = (
         if (artifactGenerationRequest) {
           throw new Error('本轮没有生成可下载文件。请重试，或切换到支持文件工具的对话模型。');
         }
-        const operationWasNotExecuted = commandExecutionRequest || filesystemActionRequest || assetDiscoveryRequest || browserAutomationRequest || mcpExecutionRequest || artifactGenerationRequest || hasInlineToolCallMarkup(plainMessage);
-        if (operationWasNotExecuted) {
+        if (requiresInitialToolCall || hasInlineToolCallMarkup(plainMessage)) {
           const failure = commandExecutionRequest
             ? '命令未执行：本轮已提供命令执行工具，但模型没有调用它；没有真实退出码、stdout 或 stderr。'
-            : '本次操作尚未执行，模型没有调用本轮所需工具。请检查对应工具是否已启用；如果已启用，请重试。';
+            : recoveryTools.length
+              ? '本次操作尚未执行。当前模型已收到本轮工具，两次响应都未形成有效调用。可重试或切换对话模型。'
+              : unavailableMcpCount > 0 || (selectedMcpServers.length > 0 && !mcpRuntime.tools.length)
+                ? '本次操作尚未执行。未能从选定连接加载工具，可在「工具」面板测试连接并查看回执。'
+                : mcpExecutionRequest && !configuredMcpServers.some((server) => server.enabled)
+                  ? '本次操作尚未执行。没有启用的外部连接，可在「工具」面板启用已配置的连接或添加新连接。'
+                  : '本次操作尚未执行。这个动作未匹配到本轮允许使用的连接，可在「工具」面板检查配置和授权。';
           llmResponseChars = failure.length;
           await settleLlmLog?.({ status: 'error', responseChars: failure.length, error: failure });
-          return applicationJson({ ok: false, error: failure, message: failure, images: [], files: [], model: actualModel || agentRuntime.model.displayName, deliverable: requestedDeliverable }, { status: 422 });
+          return applicationJson({ ok: false, error: failure, message: failure, images: [], files: [], model: actualModel || agentRuntime.model.displayName, deliverable: requestedDeliverable }, { status: 422, publicError: failure });
         }
         plainMessage = cleanedMessage || '当前对话模型没有返回内容。';
         llmResponseChars = plainMessage.length;

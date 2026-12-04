@@ -21,6 +21,23 @@ const archiveSource = (await readFile(new URL('../lib/skill-archive.ts', import.
   .replace("from 'fflate'", "from '" + fflateUrl + "'")
   .replace("from './skills'", "from '" + skillsUrl + "'");
 const archive = await import(toDataUrl(archiveSource));
+const { parseGithubSkillTarget, githubArchiveUrls } = await import(skillsUrl);
+
+test('GitHub archives preserve nested skill resources and honor the exact branch and directory', () => {
+  const target = parseGithubSkillTarget('https://github.com/xikhar/papercraft/blob/demo%2Fpaper/skills/papercraft/SKILL.md');
+  assert.deepEqual(target, { owner: 'xikhar', repo: 'papercraft', ref: 'demo/paper', dir: 'skills/papercraft' });
+  assert.deepEqual(githubArchiveUrls(target), ['https://codeload.github.com/xikhar/papercraft/zip/demo%2Fpaper']);
+  const zip = zipSync({
+    'papercraft-demo-paper/skills/papercraft/SKILL.md': Buffer.from('# Papercraft\n'),
+    'papercraft-demo-paper/skills/papercraft/references/nested/palette.md': Buffer.from('# Palette\n'),
+    'papercraft-demo-paper/skills/other/SKILL.md': Buffer.from('# Other\n'),
+  });
+  const parsed = archive.skillFilesFromArchive(zip, { dir: target.dir, githubRepository: target.repo });
+  assert.equal(parsed.root, 'skills/papercraft');
+  assert.deepEqual(parsed.files, [{ path: 'references/nested/palette.md', text: '# Palette\n' }]);
+  assert.deepEqual(parsed.candidates.map(({ key }) => key), ['skills/other', 'skills/papercraft']);
+  assert.throws(() => archive.skillFilesFromArchive(zip, { dir: 'missing/papercraft', githubRepository: target.repo }), /未找到目录/);
+});
 
 test('ZIP 导入能识别技能根目录下的 SKILL.md', () => {
   const zip = zipSync({

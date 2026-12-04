@@ -1,6 +1,7 @@
-import { shouldAnnounceTaskResult, type AnnouncedTaskResult, type TaskResultOutcome } from "./task-result-sound";
+import { MAX_ANNOUNCED_TASK_RESULTS, taskResultAnnouncementKey, type TaskResultOutcome } from "./task-result-sound";
 
 const PREFERENCE_KEY = "sanmao-success-sound";
+const ANNOUNCED_KEY = "sanmao-task-result-announcements-v1";
 // Cover adjacent polls from both the Agent workspace and the Canvas.
 const RESULT_SOUND_GAP_MS = 12_000;
 const TONE_DURATION_SECONDS = 0.18;
@@ -27,7 +28,26 @@ export function setTaskResultSoundEnabled(enabled: boolean) {
 export function createTaskResultSoundPlayer(nowMs = Date.now) {
   let context: AudioContext | null = null;
   let lastResultSoundAt = -Infinity;
-  const announced = new Map<string, AnnouncedTaskResult>();
+  const announced = new Set<string>();
+
+  function claim(key: string) {
+    if (!key) return true;
+    if (announced.has(key)) return false;
+    announced.add(key);
+    if (announced.size > MAX_ANNOUNCED_TASK_RESULTS) {
+      const oldest = announced.values().next().value;
+      if (oldest !== undefined) announced.delete(oldest);
+    }
+    try {
+      const stored: unknown = JSON.parse(window.localStorage.getItem(ANNOUNCED_KEY) || "[]");
+      const keys = Array.isArray(stored) ? stored.filter((item) => typeof item === "string") : [];
+      if (keys.includes(key)) return false;
+      window.localStorage.setItem(ANNOUNCED_KEY, JSON.stringify([...keys.slice(1 - MAX_ANNOUNCED_TASK_RESULTS), key]));
+    } catch {
+      // Storage is optional. The current document still deduplicates results.
+    }
+    return true;
+  }
 
   function getContext() {
     if (typeof window === "undefined" || typeof window.AudioContext === "undefined") return null;
@@ -45,13 +65,13 @@ export function createTaskResultSoundPlayer(nowMs = Date.now) {
     if (audioContext && audioContext.state !== "running") void audioContext.resume().catch(() => undefined);
   }
 
-  function playTone(outcome: TaskResultOutcome, automatic: boolean) {
+  function playTone(outcome: TaskResultOutcome, automatic: boolean, key = "") {
     if (!taskResultSoundEnabled()) return;
-    if (automatic && nowMs() - lastResultSoundAt < RESULT_SOUND_GAP_MS) return;
+    if (key && announced.has(key)) return;
     const audioContext = getContext();
     if (!audioContext) return;
     const playNow = () => {
-      if (audioContext.state !== "running" || !taskResultSoundEnabled()) return;
+      if (audioContext.state !== "running" || !taskResultSoundEnabled() || !claim(key)) return;
       const playedAt = nowMs();
       if (automatic && playedAt - lastResultSoundAt < RESULT_SOUND_GAP_MS) return;
       const now = audioContext.currentTime;
@@ -69,17 +89,23 @@ export function createTaskResultSoundPlayer(nowMs = Date.now) {
       oscillator.stop(now + TONE_DURATION_SECONDS);
       if (automatic) lastResultSoundAt = playedAt;
     };
+    const announce = () => {
+      // Serialize the storage claim across tabs where Web Locks is available.
+      const locks = key && window.navigator?.locks;
+      if (locks) return locks.request(ANNOUNCED_KEY, playNow);
+      playNow();
+    };
     if (audioContext.state !== "running") {
-      void audioContext.resume().then(playNow).catch(() => undefined);
+      void audioContext.resume().then(announce).catch(() => undefined);
     } else {
-      try { playNow(); } catch { /* Audio is optional. */ }
+      try { void announce()?.catch(() => undefined); } catch { /* Audio is optional. */ }
     }
   }
 
   return {
     prime,
     play(outcome: TaskResultOutcome, taskId?: string) {
-      if (!taskId || shouldAnnounceTaskResult(announced, taskId, outcome, nowMs())) playTone(outcome, true);
+      playTone(outcome, true, taskResultAnnouncementKey(taskId, outcome));
     },
     preview: () => playTone("success", false),
   };

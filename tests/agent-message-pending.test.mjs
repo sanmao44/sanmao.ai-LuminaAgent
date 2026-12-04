@@ -54,3 +54,34 @@ test('the completed summary distinguishes a failed package from a delivered HTML
   assert.match(markup, /data-status="failed">[^<]*<span[^>]*>!<\/span><span>生成 ZIP（未完成）/);
   assert.match(markup, /data-status="completed">[^<]*<span[^>]*>✓<\/span><span>交付 HTML/);
 });
+
+test('main chat execution history is collapsed and labels an unconfirmed step truthfully', () => {
+  const markup = renderToStaticMarkup(createElement(AgentProgressSummary, {
+    collapsible: true,
+    steps: [{ stage: 'workspace_tool', message: 'Read a workspace file', status: 'active' }],
+  }));
+  assert.match(markup, /<details class="agent-progress-summary"><summary>执行记录 · 1 步<\/summary>/);
+  assert.match(markup, /Read a workspace file（结果未确认）/);
+});
+
+test('main chat displays real command receipts separately from ordinary processing phases', () => {
+  const steps = [{ stage: 'answering', message: '整理回复', status: 'completed' }];
+  const phaseOnly = renderToStaticMarkup(createElement(AgentProgressSummary, { collapsible: true, steps }));
+  assert.match(phaseOnly, /处理过程 · 1 个阶段/);
+  assert.doesNotMatch(phaseOnly, /命令执行记录|退出码/);
+
+  const markup = renderToStaticMarkup(createElement(AgentProgressSummary, {
+    collapsible: true,
+    steps,
+    commandSteps: [{
+      id: 'run-test', label: '项目脚本 test', executable: 'npm', args: ['run', 'test'], directory: '/fixture',
+      state: 'failed', exitCode: 2, durationMs: 350, stdout: 'TAP version 13', stderr: 'TS2322', outputTruncated: true,
+    }],
+  }));
+  assert.match(markup, /<summary>命令执行记录 · 1 步<\/summary>/);
+  assert.match(markup, /npm run test/);
+  assert.match(markup, /工作目录<\/dt><dd>\/fixture<\/dd>/);
+  assert.match(markup, /退出码<\/dt><dd>2<\/dd>/);
+  assert.match(markup, /标准输出.*TAP version 13.*标准错误.*TS2322/);
+  assert.match(markup, /输出已限长或隐藏敏感内容/);
+});

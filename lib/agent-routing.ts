@@ -142,7 +142,10 @@ export function isExplicitCommandExecutionRequest(input: string) {
 /** A request for the app's fixed command is enough to build its approval, without a chat model. */
 export function selectLocalProjectCommand(input: string): AgentProjectCommandId | 'typecheck' | null {
   const text = String(input || '').replace(/\s+/g, ' ').trim();
-  if (!isExplicitCommandExecutionRequest(text) || /^\s*(?:请问|怎么|如何|怎样|为什么|假设|例如|示例|举例|给我.{0,10}(?:命令|示例))|[?？]$|(?:确认|批准|同意)(?:后|之后)再/u.test(text)) return null;
+  const literal = /^(?:npm|pnpm|yarn|bun)\s+run\s+(test|lint|build|check|typecheck)$/i.exec(text)?.[1].toLowerCase();
+  if (/^(?:npm|pnpm|yarn|bun)\s+test$/i.test(text)) return 'test';
+  if (literal === 'typecheck' || isAgentProjectCommandId(literal)) return literal;
+  if (!isExplicitCommandExecutionRequest(text) || /^(?:请问|怎么|如何|怎样|为什么|假设|例如|示例|举例|给我.{0,10}(?:命令|示例))|[?？]$|(?:确认|批准|同意)(?:后|之后)再/u.test(text)) return null;
   const commands = [...text.matchAll(/\b(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?)?(test|lint|build|check|type[ -]?check)\b/gi)];
   if (commands.length !== 1) return null;
   const [command, name] = commands[0];
@@ -250,8 +253,10 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   const suggestedWeb = !text || skillActivation || skillInstallation
     ? { shouldSearch: false, reason: 'ordinary-chat' as const, query: text }
     : shouldUseAgentWebSearch(options.webMode || 'auto', text, webContext);
-  const explicitExternalAction = executable && externalServiceActionPattern.test(text)
-    && /(?:mcp|连接|接入|调用|同步|提交|发送|创建|更新|删除)/i.test(text);
+  const explicitExternalAction = executable && (
+    /^(?:(?:请|直接|帮我|麻烦|你)\s*)*(?:调用|使用|用)\s*(?:平台|已(?:经)?(?:接入|连接|安装|启用)的?|现有的?|本轮的?|我的)?\s*(?:mcp\b(?:\s*(?:工具|服务|连接器))?|连接器|已连接服务)/i.test(text)
+    || (externalServiceActionPattern.test(text) && /(?:mcp|连接|接入|调用|同步|提交|发送|创建|更新|删除)/i.test(text))
+  );
   // GitHub repository/PR/Issue queries are read-only actions even when written
   // as a question. They need MCP discovery and tool execution, but do not
   // grant any write permission.

@@ -116,3 +116,15 @@ export function removeQueuedAgentTurn(queue: readonly AgentQueuedTurn[], id: str
 export function firstQueuedAgentTurn(queue: readonly AgentQueuedTurn[]) {
   return normalizeAgentQueuedTurns(queue)[0] || null;
 }
+
+export type AgentQueueEdit = { kind: 'remove' | 'prioritize' } | { kind: 'edit'; content: string };
+
+export function editAgentQueue(queue: readonly AgentQueuedTurn[], id: string, action: AgentQueueEdit) {
+  const turns = normalizeAgentQueuedTurns(queue);
+  const index = turns.findIndex((turn) => turn.id === id);
+  if (index < 0) return turns;
+  if (action.kind === 'remove') return turns.filter((turn) => turn.id !== id);
+  if (action.kind === 'prioritize') return [turns[index], ...turns.filter((turn) => turn.id !== id)];
+  if (action.kind === 'edit' && action.content.trim()) turns[index] = { ...turns[index], content: text(action.content) };
+  return turns;
+}

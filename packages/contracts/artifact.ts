@@ -14,6 +14,9 @@ export type DocumentInput = Record<string, unknown>;
 export type SpreadsheetInput = Record<string, unknown>;
 export type PresentationInput = Record<string, unknown>;
 
+export const CHAT_TABLE_XLSX_FILENAME = 'SANMAO-表格.xlsx';
+export type ChatTableExportInput = { columns: string[]; rows: string[][] };
+
 export const TEXT_FILE_MAX_PER_CALL = 8;
 export const TEXT_FILE_VERIFY_TOOL = 'file_verify';
 

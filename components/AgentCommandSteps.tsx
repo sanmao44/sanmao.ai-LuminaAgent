@@ -20,6 +20,7 @@ export default function AgentCommandSteps({ steps }: { steps: readonly AgentComm
           </summary>
           <div className="agent-command-detail">
             <dl>
+              <dt>命令</dt><dd><code>{[step.executable, ...step.args].join(' ')}</code></dd>
               <dt>工作目录</dt><dd>{step.directory}</dd>
               <dt>退出码</dt><dd>{step.exitCode ?? '—'}</dd>
               <dt>耗时</dt><dd>{step.state === 'running' && !step.durationMs ? '—' : `${(step.durationMs / 1_000).toFixed(2)} 秒`}</dd>

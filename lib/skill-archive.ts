@@ -71,7 +71,7 @@ export function archiveRootMatches(root: string, dir: string) {
   return root === dir || root.endsWith('/' + dir);
 }
 
-export function skillFilesFromArchive(data: Uint8Array, options: { dir?: string } = {}): SkillArchiveResult {
+export function skillFilesFromArchive(data: Uint8Array, options: { dir?: string; githubRepository?: string } = {}): SkillArchiveResult {
   const warnings: string[] = [];
   const wantedDir = options.dir ? normalizeSkillFilePath(options.dir) : '';
   let scanBytes = 0;
@@ -97,6 +97,14 @@ export function skillFilesFromArchive(data: Uint8Array, options: { dir?: string 
     throw new Error('压缩包解析失败：' + (error instanceof Error ? error.message : '文件不是有效的 ZIP'));
   }
 
+  if (options.githubRepository) {
+    const entries = Object.entries(unzipped);
+    const prefix = (entries[0]?.[0].split('/')[0] || '') + '/';
+    if (!prefix.toLowerCase().startsWith(options.githubRepository.toLowerCase() + '-') || entries.some(([name]) => !name.startsWith(prefix))) {
+      throw new Error('GitHub 压缩包目录结构无效');
+    }
+    unzipped = Object.fromEntries(entries.map(([name, bytes]) => [name.slice(prefix.length), bytes]));
+  }
   const paths = Object.keys(unzipped);
   const roots = paths
     .filter((rel) => rel.toLowerCase() === 'skill.md' || rel.toLowerCase().endsWith('/skill.md'))
@@ -111,13 +119,14 @@ export function skillFilesFromArchive(data: Uint8Array, options: { dir?: string 
     const bytes = rel ? unzipped[rel] : null;
     return bytes ? Buffer.from(bytes).toString('utf8') : '';
   };
-  const keys = uniqueRootKeys(roots);
+  const keys = options.githubRepository ? roots : uniqueRootKeys(roots);
   const candidates: SkillArchiveCandidate[] = roots.map((item, index) => ({ key: keys[index], root: item, ...documentPreview(rootText(item)) }));
 
   let root = roots[0];
   if (wantedDir) {
-    const exact = roots.find((item) => archiveRootMatches(item, wantedDir));
+    const exact = roots.find((item) => options.githubRepository ? item === wantedDir : archiveRootMatches(item, wantedDir));
     if (exact) root = exact;
+    else if (options.githubRepository) throw new Error('未找到目录 ' + wantedDir + ' 对应的 SKILL.md');
     else if (warnings.length < 12) warnings.push('未找到目录 ' + wantedDir + '，已改用 ' + (root || '压缩包根目录'));
   } else if (roots.length > 1 && warnings.length < 12) {
     warnings.push('压缩包里有 ' + roots.length + ' 个技能，未指定目录时默认选择“' + root + '”');
@@ -147,22 +156,17 @@ export function skillFilesFromArchive(data: Uint8Array, options: { dir?: string 
 }
 
 export function githubSkillDirCandidates(target: GithubSkillTarget) {
-  const dir = String(target.dir || '').replace(/^\/+|\/+$/g, '');
-  const segments = dir.split('/').filter(Boolean);
-  const last = segments[segments.length - 1] || '';
-  const candidates = [dir];
-  if (last) candidates.push('skills/' + last, last);
-  candidates.push('');
-  return candidates.filter((value, index, list) => list.indexOf(value) === index);
+  return [String(target.dir || '').replace(/^\/+|\/+$/g, '')];
 }
 
 export function githubRawSkillUrls(target: GithubSkillTarget) {
-  const refs = [target.ref, 'HEAD', 'main', 'master'].filter((ref, index, list) => Boolean(ref) && list.indexOf(ref) === index);
+  const refs = target.ref ? [target.ref] : ['HEAD', 'main', 'master'];
   const dirs = githubSkillDirCandidates(target);
   const urls: string[] = [];
   for (const ref of refs) {
     for (const dir of dirs) {
-      urls.push('https://raw.githubusercontent.com/' + target.owner + '/' + target.repo + '/' + ref + '/' + (dir ? dir + '/' : '') + 'SKILL.md');
+      const fileDir = dir.split('/').filter(Boolean).map(encodeURIComponent).join('/');
+      urls.push('https://raw.githubusercontent.com/' + target.owner + '/' + target.repo + '/' + encodeURIComponent(ref) + '/' + (fileDir ? fileDir + '/' : '') + 'SKILL.md');
     }
   }
   return urls;
@@ -181,10 +185,6 @@ function githubApiHeaders(): Record<string, string> {
 function githubRequestSignal(signal: AbortSignal | undefined, timeoutMs: number) {
   const timeout = AbortSignal.timeout(timeoutMs);
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
-}
-
-function githubMatchKey(value: string) {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, '');
 }
 
 async function fetchGithubContents(target: GithubSkillTarget, dir: string, options: { signal?: AbortSignal } = {}) {
@@ -218,6 +218,9 @@ async function skillFilesFromGithubListing(dir: string, listing: any[], options:
   const prefix = dir ? dir + '/' : '';
   const files: SkillFileInput[] = [];
   const warnings: string[] = [];
+  if (listing.some((entry) => entry?.type === 'dir' && !shouldSkipSkillPath(String(entry.path || '')))) {
+    warnings.push('目录接口只导入了本层附件，子目录需要从完整 ZIP 导入。');
+  }
   let total = 0;
   let skipped = 0;
   for (const entry of listing) {
@@ -252,24 +255,6 @@ async function fetchSkillFilesFromGithubApi(target: GithubSkillTarget, options: 
       return { files: [] as SkillFileInput[], document: text, root: dir, roots: [dir], candidates: [{ key: dir, root: dir, ...documentPreview(text) }], warnings: ['只导入了 SKILL.md，仓库里的其他附件没有下载'], sourceUrl: String(listing.html_url || listing.download_url || '') };
     }
   }
-  const segments = String(target.dir || '').split('/').filter(Boolean);
-  const wanted = githubMatchKey(segments[segments.length - 1] || '');
-  if (!wanted) return null;
-  for (const parent of ['skills', '']) {
-    const listing = await fetchGithubContents(target, parent, options);
-    if (!Array.isArray(listing)) continue;
-    const match = listing.find((entry) => {
-      if (entry?.type !== 'dir') return false;
-      const key = githubMatchKey(String(entry.name || ''));
-      return Boolean(key) && (key === wanted || key.includes(wanted));
-    });
-    if (!match) continue;
-    const dir = String(match.path || '');
-    const children = await fetchGithubContents(target, dir, options);
-    if (!Array.isArray(children)) continue;
-    const parsed = await skillFilesFromGithubListing(dir, children, options);
-    if (parsed) return parsed;
-  }
   return null;
 }
 
@@ -277,6 +262,35 @@ export async function fetchSkillFilesFromGithub(target: GithubSkillTarget, optio
   /* dir 覆盖：用户在候选列表里指定了具体技能目录时，后续所有通道都按这个目录找。 */
   const wantedDir = typeof options.dir === 'string' && options.dir ? options.dir : target.dir;
   const searchTarget: GithubSkillTarget = wantedDir === target.dir ? target : { ...target, dir: wantedDir };
+  let archiveError: unknown;
+  for (const url of githubArchiveUrls(searchTarget)) {
+    let fetched: Awaited<ReturnType<typeof fetchSkillBytes>>;
+    try {
+      fetched = await fetchSkillBytes(url, {
+        maxBytes: SKILL_ARCHIVE_MAX_BYTES,
+        accept: 'application/zip, application/octet-stream;q=0.9, */*;q=0.5',
+        signal: options.signal,
+        timeoutMs: SKILL_ARCHIVE_TIMEOUT_MS,
+      });
+    } catch (error) {
+      if (options.signal?.aborted) throw options.signal.reason || error;
+      archiveError = error;
+      if (error instanceof Error && error.message.includes('HTTP 404')) continue;
+      break;
+    }
+    options.signal?.throwIfAborted();
+    const parsed = skillFilesFromArchive(fetched.data, { dir: wantedDir, githubRepository: searchTarget.repo });
+    return { ...parsed, sourceUrl: fetched.url };
+  }
+
+  let apiError: unknown;
+  try {
+    const viaApi = await fetchSkillFilesFromGithubApi(searchTarget, options);
+    if (viaApi) return viaApi;
+  } catch (error) {
+    if (options.signal?.aborted) throw options.signal.reason || error;
+    apiError = error;
+  }
   let rawError: unknown = null;
   for (const url of githubRawSkillUrls(searchTarget)) {
     try {
@@ -299,43 +313,10 @@ export async function fetchSkillFilesFromGithub(target: GithubSkillTarget, optio
     }
   }
 
-  let apiError: unknown = null;
-  try {
-    const viaApi = await fetchSkillFilesFromGithubApi(searchTarget, options);
-    if (viaApi) return viaApi;
-  } catch (error) {
-    if (options.signal?.aborted) throw options.signal.reason || error;
-    apiError = error;
-  }
-
-  const urls = githubArchiveUrls(searchTarget);
-  let data: Buffer | null = null;
-  let sourceUrl = '';
-  let lastError: unknown = null;
-  for (const url of urls) {
-    try {
-      const result = await fetchSkillBytes(url, {
-        maxBytes: SKILL_ARCHIVE_MAX_BYTES,
-        accept: 'application/zip, application/octet-stream;q=0.9, */*;q=0.5',
-        signal: options.signal,
-        timeoutMs: SKILL_ARCHIVE_TIMEOUT_MS,
-      });
-      data = result.data;
-      sourceUrl = result.url;
-      break;
-    } catch (error) {
-      lastError = error;
-      if (!(error instanceof Error) || !error.message.includes('HTTP 404')) break;
-    }
-  }
-  if (!data) {
-    const failures = [
-      rawError instanceof Error ? 'GitHub 文件直链不可用：' + rawError.message.slice(0, 120) : '',
-      apiError instanceof Error ? 'GitHub API 不可用：' + apiError.message.slice(0, 120) : '',
-      lastError instanceof Error ? 'GitHub 压缩包下载失败：' + lastError.message.slice(0, 120) : '',
-    ].filter(Boolean);
-    throw new Error(failures.join('；') || '仓库下载失败');
-  }
-  const parsed = skillFilesFromArchive(data, { dir: searchTarget.dir });
-  return { ...parsed, sourceUrl };
+  const failures = [
+    archiveError instanceof Error ? 'GitHub 压缩包下载失败：' + archiveError.message.slice(0, 120) : '',
+    apiError instanceof Error ? 'GitHub API 不可用：' + apiError.message.slice(0, 120) : '',
+    rawError instanceof Error ? 'GitHub 文件直链不可用：' + rawError.message.slice(0, 120) : '',
+  ].filter(Boolean);
+  throw new Error(failures.join('；') || '仓库下载失败');
 }

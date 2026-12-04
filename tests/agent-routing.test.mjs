@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
+import { createTsRequire } from './ts-require.mjs';
 
 const sourceUrl = new URL('../lib/agent-routing.ts', import.meta.url);
 const source = await readFile(sourceUrl, 'utf8');
@@ -32,7 +33,13 @@ new Function('require', 'module', 'exports', webCompiled)((id) => {
 new Function('require', 'module', 'exports', informationCompiled)((id) => { if (id === '../contracts/planning') return {}; throw new Error(id); }, modules.information, modules.information.exports);
 const routingCompiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 const routingModule = { exports: {} };
-new Function('require', 'module', 'exports', routingCompiled)((id) => id === '@/lib/agent-intent' ? modules.intent.exports : id === '@/lib/agent-web' ? modules.web.exports : modules.information.exports, routingModule, routingModule.exports);
+const projectCommand = createTsRequire(process.cwd())('./packages/contracts/project-command');
+new Function('require', 'module', 'exports', routingCompiled)((id) => {
+  if (id === '@/lib/agent-intent') return modules.intent.exports;
+  if (id === '@/lib/agent-web') return modules.web.exports;
+  if (id === '@/packages/contracts/project-command') return projectCommand;
+  return modules.information.exports;
+}, routingModule, routingModule.exports);
 const routing = routingModule.exports;
 
 const skillRoutingSource = await readFile(new URL('../packages/agent-core/skill-routing.ts', import.meta.url), 'utf8');
@@ -279,13 +286,24 @@ test('explicit command execution is distinct from filesystem discovery and comma
   assert.equal(routing.isExplicitProjectTypecheckRequest('不要运行 typecheck'), false);
   assert.equal(routing.isExplicitProjectTypecheckRequest('不要修改任何文件后运行 typecheck'), true);
   assert.equal(routing.isExplicitProjectTypecheckRequest('先运行 typecheck，然后修复错误'), false);
-  assert.equal(routing.isExplicitProjectTypecheckRequest('请使用受控命令执行器运行 npm run typecheck'), false);
+  assert.equal(routing.isExplicitProjectTypecheckRequest('请使用受控命令执行器运行 npm run typecheck'), true);
+  assert.equal(routing.isExplicitProjectTypecheckRequest('运行 npm run typecheck -- --watch'), false);
+  assert.equal(routing.isExplicitProjectTypecheckRequest('运行 npm run typecheck && npm test'), false);
   assert.equal(routing.isSupportedProjectCommandExecutionRequest('请在项目目录运行 npm test'), true);
   assert.equal(routing.isSupportedProjectCommandExecutionRequest('请在项目目录运行 npm run check'), true);
   assert.equal(routing.isSupportedProjectCommandExecutionRequest('请在项目目录运行 npm install'), false);
   assert.equal(routing.isSupportedProjectCommandExecutionRequest('请执行 node scripts/migrate.mjs'), false);
   assert.equal(routing.isExplicitControlledCommandExecutionRequest('请使用受控命令执行器运行 npm run typecheck'), true);
   assert.equal(routing.isExplicitControlledCommandExecutionRequest('怎么运行 npm run typecheck？'), false);
+});
+
+test('recognizes a bare supported project script without accepting extra shell text', () => {
+  assert.equal(routing.selectLocalProjectCommand('npm run typecheck'), 'typecheck');
+  assert.equal(routing.selectLocalProjectCommand('npm test'), 'test');
+  assert.equal(routing.selectLocalProjectCommand('pnpm run lint'), 'lint');
+  for (const input of ['npm run test -- --watch', 'npm run build && npm test', 'npm run check > output.txt', 'npm install', 'What does npm run typecheck do?']) {
+    assert.equal(routing.selectLocalProjectCommand(input), null, input);
+  }
 });
 
 test('keeps local file preview requests out of downloadable-file generation', () => {

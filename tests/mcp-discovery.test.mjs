@@ -84,12 +84,24 @@ test('a failed connector is treated as unavailable while healthy connectors rema
   assert.deepEqual(result.unavailable, ['Desktop']);
 });
 
-test('cancelled discovery does not select or authorize a service', async () => {
+test('an execution route recovers empty or invalid selection using only enumerated connectors', async () => {
+  for (const select of [async () => [], async () => ['disabled'], async () => { throw new Error('unreachable selector'); }]) {
+    const result = await discoverMcpForRequest({ servers, load, select, fallbackToAvailable: true });
+    assert.deepEqual(result, { serverIds: ['custom-a', 'custom-b'], unavailable: [] });
+  }
+});
+
+test('cancelled discovery does not load connectors or schedule their updates', async () => {
   const controller = new AbortController();
   controller.abort();
+  const attempted = [];
   await assert.rejects(discoverMcpForRequest({
-    servers, load, signal: controller.signal, select: async () => { throw new Error('should not select'); },
+    servers, signal: controller.signal, fallbackToAvailable: true,
+    scheduleUpdates: () => attempted.push('update'),
+    load: async (options) => { attempted.push('load'); return load(options); },
+    select: async () => { attempted.push('select'); return []; },
   }), /abort/i);
+  assert.deepEqual(attempted, []);
 });
 
 test('selection timeout aborts the model request so it cannot overlap the main Agent call', async () => {

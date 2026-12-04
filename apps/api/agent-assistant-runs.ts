@@ -6,6 +6,7 @@ import { savedAgentImageAtCheckpoint } from '@/packages/tool-runtime/image-deliv
 import { isAgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
 import type { AgentAssistantRunReviewSnapshot } from '@/packages/contracts/agent-parallel-review';
 import { createTaskRepository } from '@/lib/repositories/task-repository';
+import { finishAgentRun } from '@/lib/agent/progress';
 import type { AgentApplicationOutput, AgentAssistantExecutionControl } from './agent-application-contract';
 import type { AgentHttpInput } from './agent-http-contract';
 
@@ -597,6 +598,9 @@ function launchLiveRun(
     const canCommit = () => liveRuns.get(record.id) === live && !controller.signal.aborted;
     try {
       const { result, status, publicError } = await collectOutput(await invoke(managedInput, execution));
+      // A provider can finish without a later tool checkpoint. Keep its result
+      // in this invocation until the requested pause has been resumed.
+      if (live.pauseRequested) await execution.checkpoint();
       for (const entry of live.steering.values()) entry.ready.resolve();
       const explicitFailure = status >= 400 || result.ok === false;
       const waiting = canCommit() && !explicitFailure && live.record.completedToolCalls === completedToolCallsAtStart
@@ -634,6 +638,10 @@ function launchLiveRun(
       const providerResultUnconfirmed = result.resultState === 'unconfirmed' || result.errorCode === 'provider_result_unconfirmed';
       const finalResultUnconfirmed = status === 202 || result.pending === true || providerResultUnconfirmed;
       const terminal = controller.signal.aborted ? 'cancelled' : explicitFailure || finalResultUnconfirmed ? 'failed' : 'succeeded';
+      if (managedInput.body.source !== 'canvas' && !Array.isArray(result.progressSteps)) {
+        const progress = await finishAgentRun(record.runId, { outcome: terminal === 'succeeded' ? 'completed' : terminal });
+        if (progress?.steps?.length) result.progressSteps = progress.steps;
+      }
       const persisted = await writeRun(live, {
         state: terminal,
         ...(terminal === 'failed' ? {
@@ -655,11 +663,14 @@ function launchLiveRun(
       for (const entry of live.steering.values()) entry.ready.resolve();
       const cancelled = controller.signal.aborted;
       const failureMessage = safeFailureMessage();
+      const progress = managedInput.body.source === 'canvas' ? undefined
+        : await finishAgentRun(record.runId, { outcome: cancelled ? 'cancelled' : 'failed' });
       const persisted = await writeRun(live, {
         state: cancelled ? 'cancelled' : 'failed',
         ...(cancelled ? { error: undefined } : { error: failureMessage }),
         inputRequest: undefined,
         savedImageDelivery: undefined,
+        ...(progress?.steps?.length ? { result: { progressSteps: progress.steps } } : {}),
       }, () => liveRuns.get(record.id) === live);
       if (persisted && liveRuns.get(record.id) === live) liveRuns.delete(record.id);
     } finally {

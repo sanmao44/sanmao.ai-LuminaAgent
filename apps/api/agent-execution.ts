@@ -5,6 +5,8 @@ import { stripToolCallMarkup } from '@/lib/skills';
 import type { ToolLoopTraceStep, ToolLoopCall, ToolLoopMessage, ToolLoopReply } from '@/packages/tool-runtime/tool-loop';
 import type { ToolRuntime, ToolRuntimeCall, ToolRuntimeFailure } from '@/packages/tool-runtime/runtime';
 import { planAgentToolFailureRecovery, type AgentToolFailureRecord, type AgentToolRecoveryPlan } from '@/lib/agent/tool-recovery';
+import { parseInlineToolCalls } from '@/lib/agent/inline-tool-calls';
+import type { ModelToolSchema } from '@/lib/tools/registry';
 
 type ToolReply = { content?: unknown; tool_calls?: unknown; reasoning_content?: unknown } | null;
 
@@ -43,6 +45,14 @@ function modelToolName(tool: unknown) {
   if (!functionValue || typeof functionValue !== 'object') return '';
   const name = (functionValue as { name?: unknown }).name;
   return typeof name === 'string' ? name : '';
+}
+
+/** Select a real offered call from a second model response. Execution still goes through Tool Runtime. */
+export function recoverInitialToolCalls(reply: ToolReply, tools: readonly ModelToolSchema[]): ToolRuntimeCall[] {
+  const offered = new Set(tools.map((tool) => tool.function.name));
+  const calls: ToolLoopCall[] = Array.isArray(reply?.tool_calls) ? reply.tool_calls : [];
+  const valid = calls.filter((call): call is ToolRuntimeCall => typeof call?.function?.name === 'string' && offered.has(call.function.name));
+  return valid.length ? valid : parseInlineToolCalls(reply?.content, tools).slice(0, 1);
 }
 
 function rejectedToolResult(call: ToolLoopCall): ToolLoopMessage {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ComponentType } from "react";
+import type { ComponentType } from "react";
 import type { ChatFile } from "@/lib/client-history";
 import { pdfChatFileUrl } from "@/lib/chat-file-preview";
 
@@ -15,27 +15,10 @@ type ChatFilePreviewDialogProps = {
 };
 
 export default function ChatFilePreviewDialog({ file, Icon, onClose, kind = "html" }: ChatFilePreviewDialogProps) {
-  const [previewUrl, setPreviewUrl] = useState("");
   const video = kind === "video";
   const pdf = kind === "pdf";
   const pdfUrl = pdf ? pdfChatFileUrl(file) : "";
   const pdfInlineUrl = pdf ? pdfChatFileUrl(file, true) : "";
-
-  useEffect(() => {
-    if (video || pdf) return;
-    let url = "";
-    try {
-      if (typeof URL !== "undefined" && typeof Blob !== "undefined") {
-        url = URL.createObjectURL(new Blob([file.content || ""], { type: "text/html;charset=utf-8" }));
-      }
-    } catch {
-      // srcDoc remains available when an object URL cannot be created.
-    }
-    setPreviewUrl(url);
-    return () => {
-      if (url) URL.revokeObjectURL(url);
-    };
-  }, [file.content, video, pdf]);
 
   return (
     <div
@@ -78,7 +61,6 @@ export default function ChatFilePreviewDialog({ file, Icon, onClose, kind = "htm
               className="chat-file-preview-frame"
               title={`${file.name} 预览`}
               srcDoc={file.content}
-              src={previewUrl || undefined}
               sandbox="allow-scripts"
               allow="autoplay; fullscreen"
               loading="eager"

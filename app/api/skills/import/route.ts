@@ -81,7 +81,7 @@ async function installGithubSelection(target: GithubSkillTarget, sourceUrl: stri
       files: parsed.files,
       source: 'github',
       sourceUrl,
-      sourceDir: dir,
+      sourceDir: parsed.root,
       installer: { kind: 'import', detail: 'GitHub：' + target.owner + '/' + target.repo },
       overwrite,
     });
@@ -167,12 +167,13 @@ export async function POST(request: Request) {
         });
         if (bundled) return Response.json({ ok: true, skill: skillSummary(bundled), warnings: bundled.warnings, ...skillsSnapshot() });
         const parsed = await fetchSkillFilesFromGithub(target);
-        if (parsed.roots.length > 1) return Response.json({ ok: true, choices: parsed.candidates, ...skillsSnapshot() });
+        if (!target.dir && parsed.roots.length > 1) return Response.json({ ok: true, choices: parsed.candidates, ...skillsSnapshot() });
         const skill = installSkillFromDocument({
           text: parsed.document,
           files: parsed.files,
           source: 'github',
           sourceUrl: raw,
+          sourceDir: parsed.root,
           installer: { kind: 'import', detail: 'GitHub：' + target.owner + '/' + target.repo },
           overwrite,
         });

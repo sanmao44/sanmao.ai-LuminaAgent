@@ -2,14 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { applicationJson } from '@/apps/api/agent-application-contract';
 import { createAgentRuntimeObserver } from '@/apps/api/agent-composition';
 import { createApproval, describePendingCall, toolApprovalPolicy, type PendingToolCall } from '@/lib/agent/approval';
-import { bindHyperframesComposition, isHyperframesRequest, type HyperframesCreativeTurn } from '@/packages/agent-core/hyperframes-request';
+import type { HyperframesCreativeTurn } from '@/packages/agent-core/hyperframes-request';
 import { approvalMessageFor } from '@/lib/agent/approval';
 import { projectCommandTool } from '@/lib/tools/command';
 import type { AgentProjectTypecheckPort } from '@/packages/contracts/agent';
 import type { AgentProjectCommandId, AgentProjectCommandPort } from '@/packages/contracts/project-command';
 import type { ChatMessage } from '@/packages/contracts/chat';
 import type { SkillCapabilityPorts } from '@/packages/contracts/skill';
-import { videoCompositionToolSchema } from '@/packages/contracts/video-composition';
+import { bindHyperframesComposition, isHyperframesRequest, videoCompositionToolSchema } from '@/lib/agent/hyperframes-validation';
 import { HYPERFRAMES_TOOL, HYPERFRAMES_VERSION, type HyperframesPort, type HyperframesRequest, type HyperframesResult } from '@/packages/contracts/local-command';
 import type { ToolDefinition, ToolGatingContext } from '@/packages/contracts/tool';
 import { ToolRuntime } from '@/packages/tool-runtime/runtime';
@@ -136,7 +136,7 @@ export async function prepareHyperframesComposition(input: {
       try { value = JSON.parse(jsonFence?.[1] || response); } catch { /* retry invalid model output */ }
     }
     const result = bindHyperframesComposition(turn, value);
-    if ('request' in result) return prepareHyperframesApproval(result.request, input.recovery, skill ? [{ id: skill.id, name: skill.name }] : []);
+    if (result.request) return prepareHyperframesApproval(result.request, input.recovery, skill ? [{ id: skill.id, name: skill.name }] : []);
     if (attempt === 0) {
       input.onProgress('正在修正场景参数…');
       messages.push({ role: 'user', content: result.error + ' 请重新生成整个 JSON，遵循上一条用户要求和 schema。' });

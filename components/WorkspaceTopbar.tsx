@@ -1,4 +1,4 @@
-import type { ComponentType } from 'react';
+import type { ComponentType, ReactNode } from 'react';
 import Link from 'next/link';
 import { workspaceSyncStatusLabel, workspaceSyncStatusTone, workspaceTaskSummaryLabel, workspaceTaskSummaryTone, workspaceTopbarModes, type WorkspaceTaskSummary, type WorkspaceSyncIndicatorStatus } from './workspace-topbar-model';
 
@@ -10,6 +10,7 @@ type WorkspaceTopbarProps = {
   theme: 'light' | 'dark';
   syncStatus: WorkspaceSyncIndicatorStatus;
   taskSummary: WorkspaceTaskSummary;
+  agentSources?: ReactNode;
   Icon: ComponentType<IconProps>;
   onOpenSidebar: () => void;
   onGoAgent: () => void;
@@ -28,6 +29,7 @@ export default function WorkspaceTopbar({
   theme,
   syncStatus,
   taskSummary,
+  agentSources,
   Icon,
   onOpenSidebar,
   onGoAgent,
@@ -80,6 +82,7 @@ export default function WorkspaceTopbar({
           <Icon name="logs" size={15} />
           <span className="topbar-task-copy"><strong>任务记录</strong><small>{taskLabel}</small></span>
         </button>
+        {agentSources}
         <Link href="/canvas" className="super-canvas-entry" aria-label="超级画布" data-tooltip="超级画布 · 无限画布" onClick={onCanvasClick}>
           <Icon name="canvas" size={16} /><span>超级画布</span><small className="super-canvas-entry-badge">NEW</small>
         </Link>

@@ -236,7 +236,7 @@ export function mcpServersForTurn(
   servers: readonly McpServerConfig[],
   userText: string | undefined,
   priorityServerIds: readonly string[] = [],
-  options: { prefilterCatalogCandidates?: boolean } = {},
+  options: { prefilterCatalogCandidates?: boolean; discoverUnmatchedLazy?: boolean } = {},
 ): McpServerConfig[] {
   const text = String(userText || '').toLowerCase();
   const priority = new Set(priorityServerIds.map((id) => String(id || '').trim()).filter(Boolean));
@@ -258,9 +258,16 @@ export function mcpServersForTurn(
     ? new Set(enabled.filter((server) => server.catalogId && matchesTurn(server)).map((server) => server.id))
     : new Set<string>();
   const hasCatalogCandidates = matchedCatalogIds.size > 0;
+  const connectorAlreadyIdentified = priority.size > 0 || enabled.some(matchesTurn);
   return enabled.filter((server) => {
     if (priority.has(server.id)) return true;
-    if (server.lazy === true) return matchesTurn(server);
+    if (server.lazy === true) {
+      if (matchesTurn(server)) return true;
+      // A routed MCP action may describe a tool by its purpose. Inspect
+      // the actual capabilities when no connector was identified by name.
+      return options.discoverUnmatchedLazy === true && !connectorAlreadyIdentified
+        && !['playwright', 'filesystem', 'windows-mcp'].includes(server.catalogId || server.id);
+    }
     // When the request identifies a curated connector, avoid initializing
     // unrelated curated services. Keep custom connectors and retain the old
     // broad fallback when no catalog candidate can be identified.

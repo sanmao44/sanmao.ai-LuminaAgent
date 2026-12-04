@@ -658,17 +658,6 @@ test('模型把工具调用写成 <tool_call> 文本时同样截断', () => {
   assert.equal(skills.stripToolCallMarkup('已经打开了。\n\n[用户上传文件：a.pdf]'), '已经打开了。');
 });
 
-test('GitHub 技能抓取带目录候选与接口通道', async () => {
-  assert.equal(skills.SKILL_ARCHIVE_TIMEOUT_MS, 45000);
-  const archive = await readFile(new URL('../lib/skill-archive.ts', import.meta.url), 'utf8');
-  assert.match(archive, /export function githubSkillDirCandidates/);
-  assert.match(archive, /if \(last\) candidates\.push\('skills\/' \+ last, last\);/);
-  assert.match(archive, /async function fetchSkillFilesFromGithubApi/);
-  assert.match(archive, /const GITHUB_API_BASE = 'https:\/\/api\.github\.com';/);
-  assert.match(archive, /const viaApi = await fetchSkillFilesFromGithubApi\(searchTarget, options\);/);
-  assert.match(archive, /export function archiveRootMatches/);
-});
-
 test('多技能来源目录会被保存并用于精确回抓', async () => {
   const { store, cleanup } = await tempStore();
   try {

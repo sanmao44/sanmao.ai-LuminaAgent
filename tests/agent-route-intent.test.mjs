@@ -12,6 +12,8 @@ const realBrowserGuidance = requireTs('./mcp/browser-guidance');
 const realApproval = requireTs('./agent/approval');
 const filesystemEdit = requireTs('./mcp/filesystem-edit');
 const filesystemPolicy = requireTs('./mcp/filesystem-policy');
+const { createProjectTypecheckPort } = requireTs('./agent/project-typecheck');
+const { createProjectCommandPort } = requireTs('./agent/project-command');
 const { createProviderCoordinator } = requireTs('../packages/model-runtime/provider-coordinator');
 const { createAgentModelInvoker } = requireTs('../packages/model-runtime/agent-invoker');
 function harness(options = {}) {
@@ -75,6 +77,8 @@ function harness(options = {}) {
         const filesystemRootsApi = mocks['@/lib/mcp/filesystem-roots'];
         const skillsApi = mocks['@/lib/skills'];
         return {
+          projectTypecheck: createProjectTypecheckPort({ listAuthorizedRoots: filesystemRootsApi.listFilesystemRoots }),
+          projectCommand: createProjectCommandPort({ listAuthorizedRoots: filesystemRootsApi.listFilesystemRoots }),
           provider: {
             chatCompletion: providerApi.chatCompletion,
             chatCompletionStream: providerApi.chatCompletionStream,
@@ -452,6 +456,9 @@ function harness(options = {}) {
     },
     '@/lib/mcp/runtime-admin': {},
     '@/lib/agent/approval': {
+      createApproval: (record) => ({ ...record, id: 'test-approval', expiresAt: Date.now() + 60_000 }),
+      approvalMessageFor: realApproval.approvalMessageFor,
+      describePendingCall: realApproval.describePendingCall,
       filesystemEditRequestMode: realApproval.filesystemEditRequestMode,
       toolApprovalPolicy: () => 'ask',
       assessToolApproval: () => ({ required: false, blocked: false }),
@@ -1292,6 +1299,52 @@ test('configured MCP routing loads only the service chosen during capability dis
   assert.deepEqual(agent.runtimeLoads[0].servers.map((server) => server.id), ['desktop-service']);
 });
 
+test('main Agent and Canvas retry a skipped or unrelated call using only the offered connector', async () => {
+  const server = { id: 'inventory-bridge', name: 'Inventory Bridge', enabled: true, allowWrite: false };
+  const name = `${server.id}__inventory_lookup`;
+  const tool = {
+    id: `mcp:${server.id}:inventory_lookup`, name, source: 'mcp', description: 'Look up inventory availability',
+    schema: { type: 'object', properties: {} }, tags: ['mcp'], risk: 'read', gating: () => true,
+    mcp: { serverId: server.id, serverName: server.name, toolName: 'inventory_lookup', readOnly: true, blocked: false },
+  };
+  for (const source of ['chat', 'canvas']) {
+    let offeredTurns = 0;
+    const agent = harness({
+      intentClassifierRuntime: externalRouteClassifierRuntime, mcpServers: [server], mcpTools: [tool],
+      callMcpTool: async () => ({ isError: false, text: 'Stock: 7' }),
+      reply: (payload, count, model) => {
+        if (payload.messages.some((message) => message.role === 'tool')) return { content: 'Stock: 7' };
+        if (!payload.tools?.some((schema) => schema.function.name === name)) return externalRouteReply('mcp')(payload, count, model);
+        offeredTurns += 1;
+        if (offeredTurns === 1 && source === 'canvas') return { content: 'I cannot look that up.' };
+        const selected = offeredTurns === 1 ? 'web_search' : name;
+        if (offeredTurns === 2) assert.deepEqual(payload.tools.map((schema) => schema.function.name), [name]);
+        return { tool_calls: [{ id: `lookup-${offeredTurns}`, type: 'function', function: { name: selected, arguments: '{}' } }] };
+      },
+    });
+    const output = await agent.post([{ role: 'user', content: '帮我处理一下这个任务' }], source === 'canvas' ? { source, executionMode: 'agent-dock' } : {});
+    assert.equal(offeredTurns, 2, output.message);
+    assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['inventory_lookup']);
+    assert.equal(agent.searchCalls.length, 0);
+    assert.match(output.message, /Stock: 7/);
+  }
+});
+
+test('explicit MCP requests distinguish an unconfigured connection from failed runtime loading', async () => {
+  const server = { id: 'inventory-bridge', name: 'Inventory Bridge', enabled: true, allowWrite: false };
+  for (const [mcpServers, failure] of [[[], /没有启用的外部连接/], [[server], /未能从选定连接加载工具/]]) {
+    const agent = harness({ mcpServers, intentClassifierRuntime: externalRouteClassifierRuntime, reply: externalRouteReply('mcp') });
+    const result = await agent.postRaw(new Request('http://localhost/api/agent', {
+      method: 'POST',
+      body: JSON.stringify({ messages: [{ role: 'user', content: '帮我处理一下这个任务' }] }),
+    }));
+    assert.equal(result.status, 422);
+    assert.equal(result.body.ok, false);
+    assert.match(result.body.message, failure);
+    assert.equal(agent.mcpCalls.length, 0);
+  }
+});
+
 test('configured decision model can route an ambiguous request to web without probing MCP', async () => {
   const agent = harness({
     intentClassifierRuntime: externalRouteClassifierRuntime,
@@ -2094,7 +2147,7 @@ test('MCP provider continuation failure skips fallback summary and settles as in
     assert.match(agent.generationLogFinishes[0].error, /模型续轮请求失败/);
   }
 });
-test('command requests without a command executor return a capability error and do not run', async () => {
+test('fixed command requests with an unauthorized directory fail closed without probing MCP', async () => {
   const server = { id: 'filesystem-test', name: '本地文件', catalogId: 'filesystem', enabled: true, allowWrite: false, lazy: false };
   const tool = (name) => ({
     id: 'mcp:filesystem-test:' + name, name: 'filesystem-test__' + name, source: 'mcp',
@@ -2121,22 +2174,19 @@ test('command requests without a command executor return a capability error and 
     const output = await agent.postRaw(request);
 
     assert.equal(output.kind, 'json');
-    assert.equal(output.status, 501);
+    assert.equal(output.status, 400);
     assert.equal(output.body.ok, false);
-    assert.match(output.body.message, /能力缺失/);
-    assert.match(output.body.message, /没有运行请求中的命令/);
-    assert.match(output.body.message, /没有真实退出码、stdout 或 stderr/);
-    assert.doesNotMatch(output.body.message, /检查对应服务|目录是否已授权/);
+    assert.match(output.body.message, /授权.*目录|授权.*文件夹/);
+    assert.equal(output.body.needsApproval, undefined);
     assert.equal(agent.modelCalls.length, 0);
     assert.equal(agent.mcpCalls.length, 0);
     assert.equal(agent.spreadsheetCalls.length, 0);
     assert.equal(agent.presentationCalls.length, 0);
-    assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
-    assert.match(agent.generationLogFinishes.at(-1).error, /能力缺失/);
+    assert.equal(agent.discoveryCalls.length, 0);
   }
 });
 
-test('an offered command executor that the model skips is reported as not used', async () => {
+test('both Agent entrypoints prepare a native project command approval before using a model or MCP', async (t) => {
   const server = { id: 'filesystem-test', name: '本地文件', catalogId: 'filesystem', enabled: true, allowWrite: true, lazy: false };
   const commandTool = {
     id: 'mcp:filesystem-test:run_command', name: 'filesystem-test__run_command', source: 'mcp',
@@ -2144,26 +2194,17 @@ test('an offered command executor that the model skips is reported as not used',
     risk: 'dangerous', gating: () => true,
     mcp: { serverId: server.id, serverName: server.name, toolName: 'run_command', readOnly: false, blocked: false },
   };
-  const agent = harness({
-    mcpServers: [server],
-    mcpTools: [commandTool],
-    callMcpTool: async () => { throw new Error('the model did not call the command executor'); },
-    reply: () => ({ content: '我会先检查项目配置。' }),
-  });
-  const output = await agent.postRaw(new Request('http://localhost/api/agent', {
-    method: 'POST',
-    body: JSON.stringify({ messages: [{ role: 'user', content: '请使用受控命令执行器，在项目目录运行一次 npm run typecheck，贴出真实退出码。' }], webMode: 'off', stream: true }),
-  }));
-  const offeredNames = agent.calls.flatMap((call) => (call.tools || []).map((tool) => tool.function.name));
-
-  assert.ok(offeredNames.includes('filesystem-test__run_command'));
-  assert.equal(agent.mcpCalls.length, 0);
-  assert.equal(output.kind, 'json');
-  assert.equal(output.status, 422);
-  assert.equal(output.body.ok, false);
-  assert.match(output.body.message, /本轮已提供命令执行工具，但模型没有调用它/);
-  assert.match(output.body.message, /没有真实退出码、stdout 或 stderr/);
-  assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-command-approval-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(path.join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
+  writeFileSync(path.join(root, 'package-lock.json'), '{}');
+  for (const extra of [{}, { source: 'canvas', executionMode: 'agent-dock' }]) {
+    const agent = harness({ mcpServers: [server], mcpTools: [commandTool], filesystemRoots: [root] });
+    const output = await agent.post([{ role: 'user', content: `请在 "${root}" 运行一次 npm test，返回真实退出码。` }], extra);
+    assert.equal(output.needsApproval, true, output.message);
+    assert.equal(output.approval.calls[0].operation.commandId, 'test');
+    assert.equal(agent.mcpCalls.length + agent.discoveryCalls.length + agent.modelCalls.length, 0);
+  }
 });
 
 function filesystemEditFixture(t, userFile = 'qa-edit-target.txt') {
@@ -4916,9 +4957,8 @@ test('GitHub executable project can be installed as the bundled Skill without MC
   const data = await agent.post([{ role: 'user', content: '把 https://github.com/yt-dlp/yt-dlp 做成 Skill，以后给视频链接就下载' }]);
   assert.equal(agent.manageCalls.length, 0);
   assert.equal(agent.bundledSkillInstalls.length, 1);
-  assert.ok(agent.calls.some((call) => call.tools?.some((tool) => tool.function.name === 'skill_install')));
-  assert.ok(agent.calls.every((call) => !call.tools?.some((tool) => tool.function.name === 'archive_generate')));
-  assert.match(data.message, /待确认/);
+  assert.equal(agent.modelCalls.length + agent.discoveryCalls.length, 0);
+  assert.match(data.message, /确认后使用/);
 });
 
 test('video download falls back to the canonical native call when the model returns prose', async () => {
@@ -5512,7 +5552,7 @@ for (const contextWindow of [undefined, 262144]) {
         { role: 'assistant', content: '前面的方案已经确认。' },
         { role: 'user', content: latest },
       ]);
-      assert.equal(data.needsApproval, true);
+      assert.equal(data.needsApproval, true, data.error || data.message);
       assert.equal(writes.length, 1);
       const record = realApproval.readApproval(data.approval.id, { dataDir });
       assert.ok(record);

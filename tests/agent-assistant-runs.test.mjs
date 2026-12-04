@@ -11,6 +11,7 @@ process.env.SANMAO_DATA_DIR = dataDir;
 const requireTs = createTsRequire(process.cwd());
 const { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun, submitAgentAssistantRunGuidance, steerAgentAssistantRun } = requireTs('./apps/api/agent-assistant-runs');
 const { runAgentOfficePdfExport } = requireTs('./apps/api/agent-office-pdf');
+const { beginAgentRun, reportAgentProgress } = requireTs('./lib/agent/progress');
 const owner = 'local-desktop-session';
 
 async function waitForRun(runId, state, timeoutMs = 3_000) {
@@ -74,6 +75,23 @@ test('managed assistant run does not mark an accepted but unconfirmed result as 
   }
 });
 
+test('managed chat keeps recorded execution steps with the terminal reply', async () => {
+  const runId = 'managed-public-progress';
+  await startAgentAssistantRun({ body: {}, signal: new AbortController().signal }, runId, owner, async () => {
+    await beginAgentRun(runId);
+    await reportAgentProgress(runId, { stage: 'web_search', message: 'Searching', toolCalls: 1, rawOutput: 'private provider body' });
+    await reportAgentProgress(runId, { stage: 'answering', message: 'Preparing the reply' });
+    return { kind: 'json', body: { ok: true, message: 'Done' } };
+  });
+  const settled = await waitForRun(runId, 'succeeded');
+  assert.deepEqual(settled.result.progressSteps.slice(-2), [
+    { stage: 'web_search', message: 'Searching', status: 'completed' },
+    { stage: 'answering', message: 'Preparing the reply', status: 'completed' },
+  ]);
+  assert.deepEqual((await createTsRequire(process.cwd())('./apps/api/agent-assistant-runs').readAgentAssistantRun(owner, runId)).result, settled.result);
+  assert.doesNotMatch(JSON.stringify(settled), /private provider body/);
+});
+
 test('steering joins the original run once at its next model call, with owner and terminal guards', async () => {
   const runId = 'managed-steering-boundary';
   let startModel, finish;
@@ -106,6 +124,27 @@ test('steering joins the original run once at its next model call, with owner an
   }
   await waitForRun(runId, 'succeeded');
   assert.equal((await steerAgentAssistantRun(owner, runId, 'queued-turn-2', 'Too late')).status, 409);
+});
+
+test('steering after the last model call is not acknowledged or submitted as a new run', async () => {
+  const runId = 'managed-steering-late';
+  const lastModelCall = deferred();
+  const completion = deferred();
+  let invocations = 0;
+  await startAgentAssistantRun({ body: {} }, runId, owner, async (_input, execution) => {
+    invocations += 1;
+    assert.deepEqual(execution.readSteering(), []);
+    lastModelCall.resolve();
+    await completion.promise;
+    return { kind: 'json', body: { ok: true, message: 'Done' } };
+  });
+  await lastModelCall.promise;
+  const steering = steerAgentAssistantRun(owner, runId, 'queued-late', 'For the next call');
+  completion.resolve();
+  assert.deepEqual({ ok: (await steering).ok, status: (await steering).status }, { ok: false, status: 409 });
+  await waitForRun(runId, 'succeeded');
+  assert.equal(invocations, 1);
+  assert.equal(await readAgentAssistantRun(owner, 'queued-late'), null);
 });
 
 test('managed assistant run pauses at the next tool boundary and resumes its existing work exactly once', async () => {
@@ -155,6 +194,34 @@ test('managed assistant run pauses at the next tool boundary and resumes its exi
   assert.deepEqual(completed.result, { ok: true, message: 'Both reads completed.', evidence: ['first actual read', 'second actual read'] });
   assert.equal(firstCalls, 1);
   assert.equal(secondCalls, 1);
+});
+
+test('a plain provider reply honors pause before publishing and resumes without another invocation', async () => {
+  const runId = 'assistant-pause-before-publication';
+  const entered = deferred();
+  const releaseResult = deferred();
+  let calls = 0;
+  await startAgentAssistantRun(
+    { body: { messages: [{ role: 'user', content: 'A plain text answer' }] }, signal: new AbortController().signal },
+    runId,
+    owner,
+    async () => {
+      calls += 1;
+      entered.resolve();
+      await releaseResult.promise;
+      return { kind: 'json', body: { ok: true, message: 'The original provider response' } };
+    },
+  );
+  await entered.promise;
+  assert.equal((await controlAgentAssistantRun(owner, runId, 'pause'))?.run.state, 'pausing');
+  releaseResult.resolve();
+  const paused = await waitForRun(runId, 'paused');
+  assert.equal(paused.run.runId, runId);
+  assert.equal(paused.result?.message, undefined);
+  await controlAgentAssistantRun(owner, runId, 'resume');
+  const finished = await waitForRun(runId, 'succeeded');
+  assert.equal(finished.result.message, 'The original provider response');
+  assert.equal(calls, 1);
 });
 
 test('managed assistant run persists a redacted tool checkpoint and exposes recovery classification', async () => {

@@ -1,7 +1,8 @@
 "use client";
 
 import { isValidElement, useEffect, useId, useRef, useState, type ComponentType, type ReactNode } from "react";
-import { downloadChatFile } from "@/lib/agent/chat-file-download";
+import { downloadChatBlob, downloadChatFile } from "@/lib/agent/chat-file-download";
+import { CHAT_TABLE_XLSX_FILENAME, type ChatTableExportInput } from "@/packages/contracts/artifact";
 
 type Props = {
   columns: string[];
@@ -20,6 +21,7 @@ function delimitedCell(text: string, separator: string) {
 
 export default function AssistantMarkdownTable({ columns, rows, visibleRows, renderCell, Icon, onNotify }: Props) {
   const [expanded, setExpanded] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const expandButton = useRef<HTMLButtonElement>(null);
   const id = useId();
@@ -28,11 +30,14 @@ export default function AssistantMarkdownTable({ columns, rows, visibleRows, ren
     if (expanded && !dialog.current?.open) dialog.current?.showModal();
   }, [expanded]);
 
+  function plainRow(row: string[]) {
+    return columns.map((_, index) => renderCell(row[index] ?? "")
+      .map((node) => isValidElement<{ children: string }>(node) ? node.props.children : node).join(""));
+  }
+
   function serialize(separator: string) {
-    return [columns, ...rows].map((row) => columns.map((_, index) => {
-      const text = renderCell(row[index] ?? "").map((node) => isValidElement<{ children: string }>(node) ? node.props.children : node).join("");
-      return delimitedCell(text, separator);
-    }).join(separator)).join("\r\n");
+    return [columns, ...rows].map((row) => plainRow(row)
+      .map((text) => delimitedCell(text, separator)).join(separator)).join("\r\n");
   }
 
   async function copy() {
@@ -42,7 +47,24 @@ export default function AssistantMarkdownTable({ columns, rows, visibleRows, ren
     } catch { onNotify("表格复制失败"); }
   }
 
-  async function download() {
+  async function downloadExcel() {
+    setDownloading(true);
+    try {
+      const input: ChatTableExportInput = { columns: plainRow(columns), rows: rows.map(plainRow) };
+      const body = new FormData();
+      body.set("table", JSON.stringify(input));
+      const response = await fetch("/api/artifacts/chat-table", { method: "POST", body });
+      if (!response.ok) throw new Error("Excel export failed");
+      downloadChatBlob(await response.blob(), CHAT_TABLE_XLSX_FILENAME);
+      onNotify("已开始下载 Excel 表格");
+    } catch {
+      onNotify("Excel 表格下载失败，可改用 CSV 下载");
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  async function downloadCsv() {
     try {
       await downloadChatFile({ id, name: "SANMAO-表格.csv", mimeType: "text/csv;charset=utf-8", content: `\uFEFF${serialize(",")}` });
       onNotify("已开始下载表格");
@@ -68,7 +90,8 @@ export default function AssistantMarkdownTable({ columns, rows, visibleRows, ren
         <span>表格</span>
         <div role="group" aria-label="表格操作">
           <button type="button" title="复制表格" aria-label="复制表格" onClick={copy}><Icon name="copy" size={16} /></button>
-          <button type="button" title="下载表格 (CSV)" aria-label="下载表格" onClick={download}><Icon name="download" size={16} /></button>
+          <button type="button" title="下载 Excel 表格 (.xlsx)" aria-label="下载 Excel 表格" disabled={downloading} onClick={downloadExcel}><Icon name="download" size={16} /></button>
+          <button type="button" title="下载 CSV（无格式）" aria-label="下载 CSV" onClick={downloadCsv}><Icon name="file" size={16} /></button>
           <button ref={expandButton} type="button" title="放大查看表格" aria-label="放大查看表格" aria-haspopup="dialog" onClick={() => setExpanded(true)}><Icon name="full" size={16} /></button>
         </div>
       </div>

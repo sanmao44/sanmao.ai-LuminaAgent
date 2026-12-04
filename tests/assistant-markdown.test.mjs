@@ -5,7 +5,9 @@ import { Children, createElement, isValidElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createTsRequire } from "./ts-require.mjs";
 
-const AssistantMarkdown = createTsRequire(new URL("..", import.meta.url).pathname)("./components/AssistantMarkdown").default;
+const project = new URL("..", import.meta.url).pathname;
+const loadTs = createTsRequire(project);
+const AssistantMarkdown = loadTs("./components/AssistantMarkdown").default;
 const nodeRequire = createRequire(import.meta.url);
 const Icon = ({ name }) => createElement("i", { "data-icon": name });
 
@@ -74,14 +76,27 @@ function elements(node, predicate) {
   return [...(predicate(node) ? [node] : []), ...Children.toArray(node.props.children).flatMap((child) => elements(child, predicate))];
 }
 
-test("each visible table copies and downloads only its own data, including rows beyond the collapsed reply", async (t) => {
+const tableExportUrl = "http://127.0.0.1:3210/api/artifacts/chat-table";
+
+function tableExportRequest(input, headers) {
+  const body = new FormData();
+  body.set("table", JSON.stringify(input));
+  return new Request(tableExportUrl, { method: "POST", body, headers });
+}
+
+test("each table exports its own complete rows as a styled workbook and keeps CSV and copy", async (t) => {
+  const { POST } = loadTs("./app/api/artifacts/chat-table/route");
   const downloads = [];
+  const workbooks = [];
   const copies = [];
   t.mock.getter(globalThis, "navigator", () => ({ clipboard: { writeText: async (text) => copies.push(text) } }));
-  const project = new URL("..", import.meta.url).pathname;
+  t.mock.method(globalThis, "fetch", (url, init) => POST(new Request(new URL(url, tableExportUrl), init)));
   const load = createTsRequire(project, {
     react: { ...nodeRequire("react"), useState: () => [false, () => {}], useRef: () => ({ current: null }), useId: () => "table-id", useEffect: () => {} },
-    "@/lib/agent/chat-file-download": { downloadChatFile: async (file) => downloads.push(file) },
+    "@/lib/agent/chat-file-download": {
+      downloadChatFile: async (file) => downloads.push(file),
+      downloadChatBlob: (blob, filename) => workbooks.push({ blob, filename }),
+    },
   });
   const renderTable = load("./components/AssistantMarkdownTable").default;
   const buttons = [];
@@ -92,15 +107,15 @@ test("each visible table copies and downloads only its own data, including rows 
       return table;
     },
   })("./components/AssistantMarkdown").default;
-  const rows = ['01 | **特写**, "风声"', ...Array.from({ length: 20 }, (_, i) => `${i + 2} | 镜头 ${i + 2}`), '22 | `=仅作文字`'];
+  const longCell = "雨声远去，留出一拍安静。".repeat(12);
+  const rows = ['01 | **特写**, "风声"', `2 | ${longCell}`, ...Array.from({ length: 19 }, (_, i) => `${i + 3} | 镜头 ${i + 3}`), '22 | `=仅作文字`'];
   const content = ["表头 | 说明", "--- | ---", "前组 | 另一个表", "", "镜号 | 声音", "--- | ---", ...rows, "", "表格之后的文字", "", "长段落".repeat(810)].join("\n");
   const markup = renderToStaticMarkup(createElement(Markdown, { content, Icon, onNotify() {} }));
   assert.doesNotMatch(markup, /仅作文字/);
   assert.equal(buttons.length, 2);
   for (const tableButtons of buttons) {
-    assert.deepEqual(tableButtons.map((button) => button["aria-label"]), ["复制表格", "下载表格", "放大查看表格"]);
-    await tableButtons[0].onClick();
-    await tableButtons[1].onClick();
+    assert.deepEqual(tableButtons.map((button) => button["aria-label"]), ["复制表格", "下载 Excel 表格", "下载 CSV", "放大查看表格"]);
+    for (const button of tableButtons.slice(0, 3)) await button.onClick();
   }
   assert.equal(copies[0], "表头\t说明\r\n前组\t另一个表");
   assert.equal(downloads[0].content, "\uFEFF表头,说明\r\n前组,另一个表");
@@ -111,6 +126,47 @@ test("each visible table copies and downloads only its own data, including rows 
   assert.doesNotMatch(copies[1], /另一个表|表格之后的文字/);
   assert.equal(downloads[1].mimeType, "text/csv;charset=utf-8");
   assert.match(downloads[1].name, /\.csv$/u);
+
+  assert.equal(workbooks.length, 2);
+  const { Workbook, ValueType } = nodeRequire("exceljs");
+  const sheets = await Promise.all(workbooks.map(async ({ blob, filename }) => {
+    assert.equal(filename, "SANMAO-表格.xlsx");
+    assert.equal(blob.type, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    const workbook = new Workbook();
+    await workbook.xlsx.load(await blob.arrayBuffer());
+    return workbook.worksheets[0];
+  }));
+  assert.deepEqual(sheets[0].getSheetValues().slice(1).map((row) => row.slice(1)), [["表头", "说明"], ["前组", "另一个表"]]);
+  const sheet = sheets[1];
+  assert.equal(sheet.rowCount, 23);
+  assert.equal(sheet.getCell("A2").value, "01");
+  assert.equal(sheet.getCell("B2").value, '特写, "风声"');
+  assert.equal(sheet.getCell("B3").value, longCell);
+  assert.equal(sheet.getCell("B23").value, "=仅作文字");
+  assert.equal(sheet.getCell("B23").type, ValueType.String);
+  assert.ok(sheet.getColumn(2).width > sheet.getColumn(1).width);
+  assert.equal(sheet.getCell("B3").alignment.wrapText, true);
+  assert.ok(sheet.getRow(3).height > sheet.getRow(2).height);
+  assert.equal(sheet.getCell("A1").font.bold, true);
+  assert.equal(sheet.getCell("A1").fill.pattern, "solid");
+  assert.equal(sheet.views[0].state, "frozen");
+  assert.equal(sheet.views[0].ySplit, 1);
+});
+
+test("the workbook endpoint preserves multiline text and rejects invalid or untrusted requests", async () => {
+  const { POST } = loadTs("./app/api/artifacts/chat-table/route");
+  const input = { columns: ["A", "B"], rows: [["01", "第一行\n第二行"]] };
+  const response = await POST(tableExportRequest(input));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Cache-Control"), "no-store");
+  const workbook = new (nodeRequire("exceljs").Workbook)();
+  await workbook.xlsx.load(await response.arrayBuffer());
+  assert.equal(workbook.worksheets[0].getCell("B2").value, "第一行\n第二行");
+  assert.equal(workbook.worksheets[0].getCell("B2").alignment.wrapText, true);
+  assert.equal((await POST(tableExportRequest(input, { "sec-fetch-site": "cross-site" }))).status, 401);
+  assert.equal((await POST(tableExportRequest({ columns: ["A"], rows: [[{ formula: "1+2" }]] }))).status, 400);
+  assert.equal((await POST(tableExportRequest({ columns: ["A", "B"], rows: [["一列"]] }))).status, 400);
+  assert.equal((await POST(tableExportRequest({ columns: ["A"], rows: [["x".repeat(2 * 1024 * 1024)]] }))).status, 413);
 });
 
 test("the table dialog opens with all rows, closes, and returns focus to its own trigger", async () => {
@@ -147,7 +203,7 @@ test("the table dialog opens with all rows, closes, and returns focus to its own
   panel.props.onClose();
   assert.equal(focusCount, 1);
   assert.equal(elements(Table(props), (node) => node.type === "dialog").length, 0);
-  await find(inline, "下载表格").onClick();
+  await find(inline, "下载 CSV").onClick();
   assert.equal(downloads[0].content, '\uFEFFA,B\r\nvisible,first\r\nlast,"第一行\n第二行"');
 });
 

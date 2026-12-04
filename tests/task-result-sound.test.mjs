@@ -48,13 +48,14 @@ test('task result snapshots only announce newly terminal outcomes', () => {
   ]);
 });
 
-test('announcement deduplication permits a different result or a later retry', () => {
-  const announced = new Map();
-  assert.equal(sound.shouldAnnounceTaskResult(announced, 'task-1', 'success', 100), true);
-  assert.equal(sound.shouldAnnounceTaskResult(announced, 'task-1', 'success', 200), false);
-  assert.equal(sound.shouldAnnounceTaskResult(announced, 'task-1', 'failure', 300), true);
-  assert.equal(sound.shouldAnnounceTaskResult(announced, 'task-1', 'failure', 30_301), true);
-  assert.equal(sound.shouldAnnounceTaskResult(announced, '', 'success', 30_302), false);
+test('announcement deduplication permits a different result or attempt but never replays the same result', () => {
+  const announced = new Set();
+  assert.equal(sound.shouldAnnounceTaskResult(announced, 'task-1', 'success'), true);
+  assert.equal(sound.shouldAnnounceTaskResult(announced, 'task-1', 'success'), false);
+  assert.equal(sound.shouldAnnounceTaskResult(announced, 'task-1', 'failure'), true);
+  assert.equal(sound.shouldAnnounceTaskResult(announced, 'task-1', 'success'), false);
+  assert.equal(sound.shouldAnnounceTaskResult(announced, 'task-1:retry', 'failure'), true);
+  assert.equal(sound.shouldAnnounceTaskResult(announced, '', 'success'), false);
 });
 
 test('task result observer ignores old history, prefers terminal states and deduplicates sources', () => {
@@ -154,7 +155,7 @@ test('task results play one brief tone per burst, never replay a duplicate, and 
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
   const tones = [];
   let now = 0;
-  let enabled = true;
+  const stored = new Map();
   let context;
   let resume;
   const resumed = new Promise((resolve) => { resume = resolve; });
@@ -184,7 +185,7 @@ test('task results play one brief tone per burst, never replay a duplicate, and 
   }
   globalThis.window = {
     AudioContext: FakeAudioContext,
-    localStorage: { getItem: () => enabled ? '1' : '0', setItem(_key, value) { enabled = value === '1'; } },
+    localStorage: { getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) },
   };
   try {
     audio.setTaskResultSoundEnabled(true);
@@ -213,6 +214,14 @@ test('task results play one brief tone per burst, never replay a duplicate, and 
     assert.equal(context.state, 'running');
     assert.equal(tones.length, 3);
     audio.setTaskResultSoundEnabled(true);
+    now += 60_000;
+    player.play('success', 'task-1');
+    assert.equal(tones.length, 3);
+    const reopened = audio.createTaskResultSoundPlayer(() => now);
+    reopened.play('success', 'task-1');
+    reopened.play('success', 'new-task');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(tones.length, 4);
   } finally {
     if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
     else delete globalThis.window;

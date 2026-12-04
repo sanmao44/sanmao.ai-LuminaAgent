@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd());
-const { parseHyperframesRequest } = load('./packages/agent-core/hyperframes-request');
+const { parseHyperframesRequest, selectHyperframesTurn } = load('./packages/agent-core/hyperframes-request');
 const { selectSanmaoDocsRequest, matchSanmaoDocs } = load('./packages/agent-core/sanmao-docs-request');
 const { runSanmaoDocs } = load('./apps/api/agent-sanmao-docs');
 const { commandStepPreview } = load('./lib/agent/command-step-preview');
@@ -22,6 +22,17 @@ test('only the explicit bounded HyperFrames recipe resolves to a local operation
   assert.equal(parseHyperframesRequest(recipe.replace('cd test-demo', 'cd elsewhere')), null);
   assert.equal(parseHyperframesRequest(recipe.replace('test.mp4', '../test.mp4')), null);
   assert.equal(parseHyperframesRequest(recipe + '\nnode extra.js'), null);
+});
+
+test('a HyperFrames follow-up only carries the most recent concrete task into planning', () => {
+  const previous = { role: 'user', content: '用「papercraft」技能：生成一段 12 秒竖屏视频，带配音。' };
+  const followup = { role: 'user', content: '有工具！你自己调用！' };
+  const turn = selectHyperframesTurn(followup.content, [previous, { role: 'assistant', content: '没有工具。' }, followup]);
+  assert.equal(turn?.kind, 'composition');
+  assert.equal(turn.seconds, 12);
+  assert.equal(turn.aspect, '9:16');
+  assert.equal(turn.speech, 'zh');
+  assert.equal(selectHyperframesTurn(followup.content, [previous, { role: 'user', content: question }, followup]), null);
 });
 
 test('the local guide has explicit entry points and only auto-routes platform help', () => {

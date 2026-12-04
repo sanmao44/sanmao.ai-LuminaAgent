@@ -581,12 +581,19 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
 .agent-turn-queue-label { padding: 4px 6px; color: var(--text-2); font-size: 12px; font-weight: 650; }
 .agent-turn-queue-label span { margin-inline-start: 4px; color: var(--muted); }
 .agent-turn-queue ol { max-height: min(150px, 22vh); margin: 0 0 5px; padding: 0; overflow: auto; list-style: none; }
-.agent-turn-queue li { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 6px; }
+.agent-turn-queue li { min-width: 0; padding: 3px 6px; border-radius: 6px; }
 .agent-turn-queue li:hover { background: var(--modern-panel-2); }
+.agent-turn-queue-row, .agent-turn-queue-actions { display: flex; align-items: center; gap: 4px; }
+.agent-turn-queue-actions { justify-content: flex-end; padding-block-start: 4px; }
+.agent-turn-queue-edit textarea { width: 100%; min-height: 56px; margin-block-start: 4px; padding: 6px 8px; }
 .agent-turn-queue-text { flex: 1; min-width: 0; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
-.agent-turn-queue button { flex-shrink: 0; min-height: 28px; padding: 0 8px; color: var(--accent-text); border: 1px solid var(--modern-line); border-radius: 6px; background: transparent; font-size: 12px; }
+.agent-turn-queue button { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; min-width: 28px; min-height: 28px; padding: 0 6px; color: var(--text-2); border: 1px solid transparent; border-radius: 6px; background: transparent; font-size: 12px; }
 .agent-turn-queue button:hover:not(:disabled) { background: var(--modern-accent-soft); }
 .agent-turn-queue button:focus-visible { outline: 2px solid var(--modern-focus); }
+.agent-turn-queue button:disabled { opacity: .55; }
+.message .agent-progress-summary { max-width: 100%; border: 0; border-radius: 0; background: none; }
+.message .agent-progress-summary > summary { padding: 4px 0; color: var(--text-2); font-weight: 600; }
+.message .agent-progress-summary > .agent-progress-steps { margin: 3px 0 8px 4px; padding: 2px 0 2px 10px; border-inline-start: 1px solid var(--modern-line); overflow-wrap: anywhere; }
 
 @media (max-width: 780px) {
   .agent-long-text-inline-plain { font-size: 13px; }

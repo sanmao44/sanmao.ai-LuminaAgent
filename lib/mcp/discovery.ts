@@ -36,7 +36,9 @@ export async function discoverMcpForRequest(options: {
   select: (capabilities: McpCapability[], signal?: AbortSignal) => Promise<unknown>;
   load?: typeof loadMcpToolRuntime;
   scheduleUpdates?: typeof scheduleManagedGithubMcpUpdates;
+  fallbackToAvailable?: boolean;
 }) {
+  options.signal?.throwIfAborted();
   const servers = options.servers.filter((server) => server.enabled);
   (options.scheduleUpdates || scheduleManagedGithubMcpUpdates)(servers);
   const load = options.load || loadMcpToolRuntime;
@@ -62,7 +64,9 @@ export async function discoverMcpForRequest(options: {
       blocked: tool.mcp!.blocked,
     })),
   }] : []);
-  if (!capabilities.length) return { serverIds: [] as string[], unavailable: servers.map((server) => server.name) };
+  const availableIds = new Set(capabilities.map((capability) => capability.id));
+  const unavailable = servers.filter((server) => !availableIds.has(server.id)).map((server) => server.name);
+  if (!availableIds.size) return { serverIds: [] as string[], unavailable };
   let result: unknown;
   if (capabilities.length === 1) {
     result = [capabilities[0].id];
@@ -77,16 +81,19 @@ export async function discoverMcpForRequest(options: {
         MCP_DISCOVERY_SELECT_TIMEOUT_MS,
         () => selectionController.abort(new Error('MCP capability discovery timed out')),
       );
+    } catch (error) {
+      if (options.signal?.aborted) throw options.signal.reason || error;
+      if (!options.fallbackToAvailable) throw error;
     } finally {
       options.signal?.removeEventListener('abort', abortSelectionFromParent);
     }
   }
   options.signal?.throwIfAborted();
-  if (!Array.isArray(result) || result.some((id) => typeof id !== 'string' || !capabilities.some((item) => item.id === id))) {
-    throw new Error('MCP 能力选择结果无效，尚未执行操作，请重试或切换模型');
-  }
-  return {
-    serverIds: [...new Set(result as string[])],
-    unavailable: servers.filter((server) => !capabilities.some((item) => item.id === server.id)).map((server) => server.name),
-  };
+  const selected: string[] | null = Array.isArray(result)
+    && result.every((id): id is string => typeof id === 'string' && availableIds.has(id)) ? result : null;
+  if (!selected && !options.fallbackToAvailable) throw new Error('MCP 能力选择结果无效，尚未执行操作，请重试或切换模型');
+  // An explicit MCP request has already passed the route gate. Let the task
+  // model choose among the verified candidates when the selector abstains.
+  const serverIds = selected && (selected.length || !options.fallbackToAvailable) ? [...new Set(selected)] : [...availableIds];
+  return { serverIds, unavailable };
 }

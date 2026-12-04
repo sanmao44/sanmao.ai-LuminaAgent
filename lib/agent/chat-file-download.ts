@@ -10,6 +10,10 @@ function triggerDownload(url: string, filename: string, revoke = false) {
     if (revoke) window.setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
+export function downloadChatBlob(blob: Blob, filename: string) {
+    triggerDownload(URL.createObjectURL(blob), filename, true);
+}
+
 function isVideoFile(file: ChatFile) {
     const mimeType = String(file.mimeType || '').split(';', 1)[0].trim().toLowerCase();
     return mimeType.startsWith('video/') || /\.(mp4|webm|mov|m4v|ogv)$/i.test(file.name || '');
@@ -29,8 +33,7 @@ export async function downloadChatFile(file: ChatFile): Promise<void> {
         if (!response.ok) {
             throw new Error(response.status === 404 ? '文件已过期或被清理，请重新生成' : '文件下载失败');
         }
-        const objectUrl = URL.createObjectURL(await response.blob());
-        triggerDownload(objectUrl, file.name || 'SANMAO-file', true);
+        downloadChatBlob(await response.blob(), file.name || 'SANMAO-file');
         return;
     }
 
@@ -39,6 +42,5 @@ export async function downloadChatFile(file: ChatFile): Promise<void> {
             Uint8Array.from(atob(file.content?.replace(/\s/g, '') || ''), (character) => character.charCodeAt(0)),
         ], { type: file.mimeType || 'application/octet-stream' })
         : new Blob([file.content || ''], { type: file.mimeType || 'text/plain;charset=utf-8' });
-    const objectUrl = URL.createObjectURL(blob);
-    triggerDownload(objectUrl, file.name || 'SANMAO-file.txt', true);
+    downloadChatBlob(blob, file.name || 'SANMAO-file.txt');
 }

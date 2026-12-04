@@ -5,6 +5,7 @@ import { createTsRequire } from './ts-require.mjs';
 const {
   MAX_QUEUED_AGENT_TURNS,
   enqueueAgentTurn,
+  editAgentQueue,
   firstQueuedAgentTurn,
   normalizeAgentQueuedTurns,
   removeQueuedAgentTurn,
@@ -59,6 +60,18 @@ test('removing a queue item leaves the remaining durable order intact', () => {
   const queued = [turn('q-1', 'a'), turn('q-2', 'b'), turn('q-3', 'c')];
   assert.deepEqual(removeQueuedAgentTurn(queued, 'q-2').map((item) => item.id), ['q-1', 'q-3']);
   assert.equal(firstQueuedAgentTurn(removeQueuedAgentTurn(queued, 'q-1'))?.id, 'q-2');
+});
+
+test('queue edits preserve the item ID, attachments and the remaining order', () => {
+  const attachment = { id: 'attachment', name: 'sample.txt', mimeType: 'text/plain', content: 'sample' };
+  const original = [turn('q-1', 'first'), turn('q-2', 'second', { files: [attachment], model: 'auto' }), turn('q-3', 'third')];
+  const edited = editAgentQueue(original, 'q-2', { kind: 'edit', content: ' edited ' });
+  assert.deepEqual(edited[1], { ...original[1], content: 'edited' });
+  assert.deepEqual(editAgentQueue(edited, 'q-2', { kind: 'edit', content: ' ' }), edited);
+  const prioritized = editAgentQueue(edited, 'q-2', { kind: 'prioritize' });
+  assert.deepEqual(prioritized.map(({ id }) => id), ['q-2', 'q-1', 'q-3']);
+  assert.deepEqual(editAgentQueue(prioritized, 'q-2', { kind: 'remove' }).map(({ id }) => id), ['q-1', 'q-3']);
+  assert.equal(original[1].content, 'second');
 });
 
 

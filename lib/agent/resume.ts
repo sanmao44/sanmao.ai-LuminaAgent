@@ -29,7 +29,7 @@ import { listMcpServers } from '@/lib/mcp/store';
 import type { AgentFilesystemUndo, AgentProjectTypecheckResult } from '@/packages/contracts/agent';
 import { isAgentProjectCommandId, type AgentProjectCommandId, type AgentProjectCommandResult } from '@/packages/contracts/project-command';
 import { HYPERFRAMES_TOOL, type AgentCommandStepListener, type HyperframesPort } from '@/packages/contracts/local-command';
-import { isHyperframesRequest } from '@/packages/agent-core/hyperframes-request';
+import { isHyperframesRequest } from './hyperframes-validation';
 import { createProjectCommandPort } from '@/lib/agent/project-command';
 import { listFilesystemRoots, listFilesystemWriteRoots } from '@/lib/mcp/filesystem-roots';
 import { recordMcpCall, type McpAuditDecision } from '@/lib/mcp/audit';

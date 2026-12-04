@@ -17,6 +17,8 @@ const MODULES = [
   'packages/contracts/sanmao-docs',
   'packages/contracts/video-download',
   'lib/skills',
+  'lib/agent-intent',
+  'lib/agent-web',
   'lib/agent/context-budget',
   'lib/agent/browser-metrics',
   'lib/agent/browser-freshness',

@@ -3,7 +3,7 @@ import { copyFile, lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 import { HYPERFRAMES_VERSION, type HyperframesPort } from '@/packages/contracts/local-command';
-import { isHyperframesRequest } from '@/packages/agent-core/hyperframes-request';
+import { isHyperframesRequest } from './hyperframes-validation';
 import { persistVideoBuffer } from '@/lib/video-storage';
 import { getPublicState } from '@/lib/store';
 import { OFFLINE_SPEECH_WINDOWS_SCRIPT } from '@/lib/clone/offline-speech';

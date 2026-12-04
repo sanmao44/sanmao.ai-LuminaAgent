@@ -37,9 +37,9 @@ test('busy composer uses one button for a draft, safe pause, resume, or stop', (
   for (const [options, label, expected] of [
     [{ state: 'running' }, '排队发送', 'send'],
     [{ state: 'running', disabled: true }, '暂停当前任务', 'pause'],
+    [{ state: 'paused' }, '继续任务', 'resume'],
     [{ state: 'paused', disabled: true }, '继续任务', 'resume'],
-    [{ state: 'waiting_for_input', disabled: true }, '停止当前回答', 'stop'],
-    [{ disabled: true }, '停止当前回答', 'stop'],
+    [{ state: 'waiting_for_input', disabled: true }, '停止等待中的任务', 'stop'],
   ]) {
     const { controls, calls } = buttonProps({ busy: true, ...options });
     assert.equal(controls.type, 'button');
@@ -49,4 +49,7 @@ test('busy composer uses one button for a draft, safe pause, resume, or stop', (
     assert.deepEqual(calls, [expected]);
   }
   assert.equal(buttonProps({ busy: true, state: 'pausing' }).controls.props.disabled, true);
+  const connecting = buttonProps({ busy: true, disabled: true });
+  assert.equal(connecting.controls.props.disabled, true);
+  assert.equal(connecting.controls.props.onClick, undefined);
 });

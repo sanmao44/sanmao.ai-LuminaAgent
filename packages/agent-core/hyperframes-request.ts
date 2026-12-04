@@ -1,5 +1,5 @@
 import type { HyperframesRequest } from '../contracts/local-command';
-import { validateVideoComposition, type VideoComposition } from '../contracts/video-composition';
+import type { VideoComposition } from '../contracts/video-composition';
 
 const PART = '[a-zA-Z0-9][a-zA-Z0-9_-]{0,59}';
 const RESERVED = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
@@ -10,22 +10,21 @@ const DIRECTORY = new RegExp(`^cd +(${PART})$`, 'i');
 const RENDER = new RegExp(`^(?:npx +)?hyperframes +render +--output +(${PART}\\.mp4)$`, 'i');
 const BLANK_VIDEO = new RegExp(`^(?:请|帮我)?(?:用|使用)\\s*HyperFrames\\s*(?:渲染|生成)\\s*空白模板[，, ]*(?:(?:输出|生成|保存为)\\s*)(${PART}\\.mp4)[。.!！]?$`, 'iu');
 
-export function isHyperframesRequest(value: unknown): value is HyperframesRequest {
+export function hasHyperframesTarget(value: unknown): value is { project: string; output: string; composition?: unknown } {
   if (!value || typeof value !== 'object') return false;
-  const { project, output, composition } = value as Partial<HyperframesRequest>;
+  const { project, output } = value as Partial<HyperframesRequest>;
   return typeof project === 'string' && PROJECT.test(project) && !RESERVED.test(project)
     && typeof output === 'string' && OUTPUT.test(output) && !RESERVED.test(output.slice(0, -4))
-    && Object.keys(value).every((key) => ['project', 'output', 'composition'].includes(key))
-    && (composition === undefined || 'data' in validateVideoComposition(composition));
+    && Object.keys(value).every((key) => ['project', 'output', 'composition'].includes(key));
 }
 
 /** Recognize an explicit recipe without interpreting shell syntax. */
 export function parseHyperframesRequest(instruction: string): HyperframesRequest | null {
-  let text = instruction.trim().replace(/^用「hyperframes(?:-cli)?」技能：\s*/i, '');
+  let text = instruction.trim().replace(SKILL_PREFIX, (prefix, name, bracketName) => ENGINE.test(name || bracketName || '') ? '' : prefix);
   const natural = BLANK_VIDEO.exec(text)?.[1];
   if (natural) {
     const request = { project: 'blank-video', output: natural };
-    return isHyperframesRequest(request) ? request : null;
+    return hasHyperframesTarget(request) ? { project: request.project, output: request.output } : null;
   }
   const prefix = /^(?:(?:请|帮我)?(?:实际)?(?:执行|运行)(?:下面|以下|这些)?(?:的)?(?:命令)?)[：:]?\s*/u.exec(text);
   if (prefix) text = text.slice(prefix[0].length).replace(/^```(?:bash|shell|sh|powershell)?\s*\r?\n([\s\S]*?)\r?\n```$/i, '$1');
@@ -35,7 +34,7 @@ export function parseHyperframesRequest(instruction: string): HyperframesRequest
   const directory = DIRECTORY.exec(cd)?.[1];
   const output = RENDER.exec(render)?.[1];
   const request = { project, output };
-  return project === directory && isHyperframesRequest(request) ? request : null;
+  return project === directory && hasHyperframesTarget(request) ? { project: request.project, output: request.output } : null;
 }
 
 const SKILL_PREFIX = /^\s*(?:请)?(?:用|使用)\s*(?:「([^」\n]{1,80})」|\[([^\]\n]{1,80})\])\s*技能[：:]\s*/iu;
@@ -93,17 +92,4 @@ export function selectHyperframesTurn(instruction: string, messages: readonly Tu
     return recipe ? { kind: 'recipe', request: recipe } as const : creativeTurn(previous);
   }
   return null;
-}
-
-export function bindHyperframesComposition(turn: HyperframesCreativeTurn, value: unknown) {
-  const parsed = validateVideoComposition(value);
-  if (!parsed.data) return { error: parsed.error } as const;
-  const composition = parsed.data;
-  const total = composition.scenes.reduce((sum, scene) => sum + scene.seconds, 0);
-  if (turn.seconds !== undefined && turn.seconds !== total) return { error: `场景时长合计须为 ${turn.seconds} 秒。` } as const;
-  if (turn.aspect && turn.aspect !== composition.aspect) return { error: `画幅须为 ${turn.aspect}。` } as const;
-  if (turn.sceneCount && turn.sceneCount !== composition.scenes.length) return { error: `需要 ${turn.sceneCount} 个场景。` } as const;
-  if (turn.speech !== composition.speech || turn.subtitles !== composition.subtitles) return { error: '配音语言及字幕开关须遵照用户指定的要求。' } as const;
-  const request = { project: 'video-composition', output: turn.output, composition };
-  return isHyperframesRequest(request) ? { request } as const : { error: 'MP4 文件名不符合本地执行格式。' } as const;
 }

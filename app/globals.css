@@ -4035,7 +4035,7 @@ html[data-theme="dark"] .models-page .model-kind-tabs button.active b{
 .agent-progress-steps li[data-status="failed"] .agent-progress-step-mark{background:var(--danger-soft);color:var(--danger)}
 .agent-progress-steps li[data-status="cancelled"] .agent-progress-step-mark{background:var(--panel-3);color:var(--muted)}
 .agent-progress-summary{margin:9px 0 0;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);color:var(--muted);font-size:12px}
-.agent-progress-summary summary{cursor:pointer;padding:8px 10px;color:var(--accent-text);font-weight:750}
+.agent-progress-summary>summary{cursor:pointer;padding:8px 10px;color:var(--accent-text);font-weight:750}
 .agent-progress-summary .agent-progress-steps{margin:0;padding:0 10px 10px 26px}
 .message-pending-clock{flex:none;margin-top:1px;padding:2px 8px;border:1px solid color-mix(in srgb,var(--accent) 32%,var(--line));border-radius:999px;background:var(--accent-soft);color:var(--accent-text);font-size:9px;font-weight:850;font-variant-numeric:tabular-nums}
 
@@ -4043,11 +4043,12 @@ html[data-theme="dark"] .models-page .model-kind-tabs button.active b{
 .agent-skill-menu-head strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .agent-skill-menu-count{flex:none;padding:1px 6px;border-radius:999px;background:color-mix(in srgb,var(--accent) 10%,transparent);color:var(--accent-text);font-size:8px;font-style:normal;font-weight:700}
 
-/* Keep the web-mode menu clickable inside the composer and keep its labels on one line. */
+/* Keep the menu clickable without clipping longer option descriptions. */
 .agent-web-mode-trigger{min-width:112px;flex:none;white-space:nowrap}
 .agent-web-mode-trigger>span{min-width:max-content;white-space:nowrap}
-.agent-web-mode-menu{z-index:220}
-.agent-web-mode-menu button,.agent-web-mode-menu strong,.agent-web-mode-menu small{white-space:nowrap}
+.agent-web-mode-menu{z-index:220;grid-template-columns:minmax(0,1fr);max-width:calc(100vw - 88px)}
+.agent-web-mode-menu button,.agent-web-mode-menu button strong,.agent-web-mode-menu button small{white-space:normal;overflow-wrap:anywhere}
+.agent-web-mode-menu button{grid-template-columns:minmax(0,1fr)}
 .composer-left:has(.agent-web-mode-menu){overflow:visible}
 .composer-left>.agent-web-toggle-wrap{min-width:112px;flex:0 0 auto;position:relative;z-index:30}
 .log-detail-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;margin-top:16px}

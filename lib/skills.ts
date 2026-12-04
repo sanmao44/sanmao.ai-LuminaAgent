@@ -1234,8 +1234,13 @@ export function parseGithubSkillTarget(value: unknown): GithubSkillTarget | null
     owner = parts[0];
     repo = parts[1].replace(/\.git$/i, '');
     if (parts[2] === 'tree' || parts[2] === 'blob') {
-      ref = parts[3] || '';
-      dir = parts.slice(4).join('/');
+      if (!parts[3]) return null;
+      try {
+        ref = decodeURIComponent(parts[3]);
+        const skillPath = parts.slice(4).map((part) => decodeURIComponent(part));
+        if (parts[2] === 'blob' && skillPath.pop()?.toLowerCase() !== 'skill.md') return null;
+        dir = skillPath.join('/');
+      } catch { return null; }
     }
   } else {
     const parts = raw.split('/').filter(Boolean);
@@ -1253,8 +1258,8 @@ export function parseGithubSkillTarget(value: unknown): GithubSkillTarget | null
 }
 
 export function githubArchiveUrls(target: GithubSkillTarget) {
-  const refs = [target.ref, 'HEAD', 'main', 'master'].filter((ref, index, list) => Boolean(ref) && list.indexOf(ref) === index);
-  return refs.map((ref) => 'https://codeload.github.com/' + target.owner + '/' + target.repo + '/zip/' + ref);
+  const refs = target.ref ? [target.ref] : ['HEAD', 'main', 'master'];
+  return refs.map((ref) => 'https://codeload.github.com/' + target.owner + '/' + target.repo + '/zip/' + encodeURIComponent(ref));
 }
 export function localAgentSkillDirs(cwd = process.cwd(), home = process.env.USERPROFILE || process.env.HOME || '') {
   // A repository may ship reviewable Skill templates under `skills/`. They are
