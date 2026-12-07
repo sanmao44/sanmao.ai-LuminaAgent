@@ -7,6 +7,8 @@ import { isAgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
 import type { AgentAssistantRunReviewSnapshot } from '@/packages/contracts/agent-parallel-review';
 import { createTaskRepository } from '@/lib/repositories/task-repository';
 import { finishAgentRun } from '@/lib/agent/progress';
+import { readCommandSteps } from '@/lib/agent/command-step-history';
+import type { AgentCommandStep, AgentCommandStepListener } from '@/packages/contracts/local-command';
 import type { AgentApplicationOutput, AgentAssistantExecutionControl } from './agent-application-contract';
 import type { AgentHttpInput } from './agent-http-contract';
 
@@ -16,6 +18,7 @@ type ManagedRunCheckpointOptions = NonNullable<Parameters<AgentAssistantExecutio
 
 export type AgentManagedExecutionControl = Omit<AgentAssistantExecutionControl, 'checkpoint'> & {
   checkpoint(options?: ManagedRunCheckpointOptions): Promise<void>;
+  recordCommandStep?: AgentCommandStepListener;
 };
 
 export type AgentAssistantRunInvoker = (
@@ -45,6 +48,7 @@ export type AgentAssistantRunExecutionRecord = {
   inputSnapshot?: AgentAssistantRunReviewSnapshot;
   error?: string;
   result?: Record<string, unknown>;
+  commandSteps?: AgentCommandStep[];
   inputRequest?: AgentAssistantRunInputRequest;
   /** Kept privately across restart so a safe waiting run can accept its original answer. */
   recoveryInputRequest?: AgentAssistantRunInputRequest;
@@ -64,6 +68,7 @@ type LiveRun = {
   executionGeneration: number;
   controller: AbortController;
   record: AgentAssistantRunExecutionRecord;
+  commandSteps: Map<string, AgentCommandStep>;
   pauseRequested: boolean;
   pauseWaiter: Deferred | null;
   settling: boolean;
@@ -119,13 +124,14 @@ function isActive(state: AgentAssistantRunExecutionRecord['state']) {
   return state === 'running' || state === 'pausing' || state === 'paused' || state === 'waiting_for_input' || state === 'cancelling';
 }
 
-function replyOf(record: AgentAssistantRunExecutionRecord): AgentAssistantRunReply & { run: AgentAssistantRunImageDeliveryStatus } {
+function replyOf(record: AgentAssistantRunExecutionRecord, liveSteps?: ReadonlyMap<string, AgentCommandStep>): AgentAssistantRunReply & { run: AgentAssistantRunImageDeliveryStatus } {
   const recoveryInputRequest = record.state === 'interrupted'
     && record.recovery === 'safe_to_continue'
     && record.checkpoint?.phase === 'waiting'
     && record.checkpoint.replay === 'safe'
     ? record.recoveryInputRequest
     : undefined;
+  const commandSteps = readCommandSteps(liveSteps?.size ? [...liveSteps.values()] : record.commandSteps, isActive(record.state));
   return {
     run: {
       runId: record.runId,
@@ -142,6 +148,7 @@ function replyOf(record: AgentAssistantRunExecutionRecord): AgentAssistantRunRep
       ...(recoveryInputRequest ? { recoveryInputRequest } : {}),
     },
     ...(record.result ? { result: record.result } : {}),
+    ...(commandSteps.length ? { commandSteps } : {}),
   };
 }
 
@@ -520,6 +527,7 @@ function launchLiveRun(
     executionGeneration: Number.isInteger(record.executionGeneration) ? record.executionGeneration as number : 0,
     controller,
     record,
+    commandSteps: new Map(),
     pauseRequested: false,
     pauseWaiter: null,
     settling: false,
@@ -537,6 +545,15 @@ function launchLiveRun(
   const execution: AgentManagedExecutionControl = {
     signal: controller.signal,
     now: Date.now,
+    recordCommandStep(step) {
+      if (liveRuns.get(record.id) !== live) return;
+      const previous = live.commandSteps.get(step.id);
+      live.commandSteps.set(step.id, step);
+      if (!previous || step.state !== 'running') {
+        // Retain a bounded start/finish receipt across restart; live output is not written on every chunk.
+        void writeRun(live, { commandSteps: readCommandSteps([...live.commandSteps.values()], true) }).catch(() => undefined);
+      }
+    },
     readSteering() {
       if (controller.signal.aborted || live.record.state !== 'running') return [];
       for (const entry of live.steering.values()) {
@@ -754,7 +771,7 @@ async function observeRecord(owner: string, runId: string): Promise<AgentAssista
     record = await markInterrupted(record);
     liveRuns.delete(found.id);
   }
-  return replyOf(live?.record || record);
+  return replyOf(live?.record || record, live?.commandSteps);
 }
 
 /**
@@ -863,7 +880,7 @@ export async function controlAgentAssistantRun(
       scheduleCancellationSettlement(live);
     }
   }
-  return replyOf(live.record || record);
+  return replyOf(live.record || record, live.commandSteps);
 }
 
 export type AgentAssistantRunResumeOutcome =

@@ -10,6 +10,7 @@ export const MCP_MAX_SERVERS = 20;
 export const MCP_MAX_HEADERS = 12;
 export const MCP_MAX_HEADER_CHARS = 2000;
 export const MCP_MAX_TOOLS_PER_SERVER = 60;
+export const MCP_MAX_TOOL_NAME_LENGTH = 128;
 
 type McpStoreOptions = { dataDir?: string; /** 只有目录条目自己的连接流程能写 catalogId，接口层不接受用户传这个字段。 */ allowCatalogId?: boolean; /** 仅从本机持久配置恢复已安装的仓库元数据。 */ allowManagedRepo?: boolean; /** 插件安装器首次导入时才能设置；本地仓库配置可以恢复。 */ allowPublicRemote?: boolean; /** Filesystem 条目的授权目录；不传就用本地存的授权清单。 */ roots?: readonly string[] };
 
@@ -86,7 +87,7 @@ function normalizeEnabledTools(value: unknown) {
   if (!Array.isArray(value)) return undefined;
   const names = value
     .map((item) => String(item ?? '').trim())
-    .filter((item) => item && item.length <= 120)
+    .filter((item) => item && item.length <= MCP_MAX_TOOL_NAME_LENGTH)
     .slice(0, MCP_MAX_TOOLS_PER_SERVER);
   return names.length ? Array.from(new Set(names)) : undefined;
 }

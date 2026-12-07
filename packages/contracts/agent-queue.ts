@@ -1,4 +1,5 @@
 import type { AgentDeliverable } from './planning';
+import type { AgentReasoningEffort } from './agent-reasoning';
 
 /** Serializable reference captured when a user submits a queued Agent turn. */
 export type AgentQueuedReference = {
@@ -43,6 +44,9 @@ export type AgentQueuedTurn = {
   audioTask?: 'subtitle';
   audioTranscriptionModelId?: string;
   model?: string;
+  reasoningEffort?: AgentReasoningEffort;
+  /** Public version only. The server requires the matching browser authorization. */
+  projectGrantRevision?: string;
   imageModelId?: string;
   webMode?: 'off' | 'auto' | 'always';
   createdAt: number;

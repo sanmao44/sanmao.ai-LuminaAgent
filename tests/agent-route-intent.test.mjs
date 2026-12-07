@@ -440,7 +440,7 @@ function harness(options = {}) {
       lazyMcpGroupKeywords: () => ({}),
     },
     '@/lib/mcp/client': {},
-    '@/lib/mcp/audit': {},
+    '@/lib/mcp/audit': { recordMcpCall: (entry) => mcpAuditCalls.push(entry) },
     '@/lib/mcp/filesystem-policy': {},
     '@/lib/mcp/browser-downloads': {},
     '@/lib/mcp/catalog-remote': {},
@@ -483,6 +483,7 @@ function harness(options = {}) {
   };
   const infrastructure = mocks['@/apps/api/agent-composition'].createAgentApplicationInfrastructure();
 
+  if (options.mcpInfrastructure) Object.assign(infrastructure.mcp, options.mcpInfrastructure);
   if (options.assetDiscoveryPort) infrastructure.assetDiscovery = options.assetDiscoveryPort;
   if (options.textArtifacts) infrastructure.artifacts.textFiles = options.textArtifacts;
   const application = createTsRequire(process.cwd(), mocks)('./apps/api/agent-application');
@@ -500,8 +501,8 @@ function harness(options = {}) {
       const data = output.body;
       return data;
     },
-    async postRaw(request, execution) {
-      return application.runAgentApplication({ body: await request.json(), signal: request.signal, execution }, infrastructure);
+    async postRaw(request, execution, currentProjectGrant) {
+      return application.runAgentApplication({ body: await request.json(), signal: request.signal, execution, currentProjectGrant }, infrastructure);
     },
   };
 }
@@ -1328,6 +1329,51 @@ test('main Agent and Canvas retry a skipped or unrelated call using only the off
     assert.equal(agent.searchCalls.length, 0);
     assert.match(output.message, /Stock: 7/);
   }
+});
+
+test('a stale connector in chat history cannot hide the enabled lazy connector for the new task', async (t) => {
+  const runtime = requireTs('./mcp/tools');
+  const { discoverMcpForRequest } = requireTs('./mcp/discovery');
+  const github = { id: 'github-fixture', name: 'GitHub', catalogId: 'github', lazy: true, enabled: true, allowWrite: false };
+  const inventory = { id: 'warehouse-fixture', name: '仓储连接器', lazy: true, enabled: true, allowWrite: false };
+  const definitions = [
+    ...runtime.mcpToolDefinitions(github, [{ name: 'list_issues', annotations: { readOnlyHint: true } }]),
+    ...runtime.mcpToolDefinitions(inventory, [{ name: 'stock_lookup', description: '查实际库存', annotations: { readOnlyHint: true } }]),
+  ];
+  const messages = [
+    { role: 'user', content: '上轮看一下 GitHub 项目说明' },
+    { role: 'assistant', content: '已看过 GitHub 项目说明。' },
+    { role: 'user', content: '使用 MCP 查一下 SKU-001 的库存' },
+  ];
+  for (const source of ['chat', 'canvas']) await t.test(source, async () => {
+    const discovered = [];
+    const load = async ({ servers }) => ({ servers, tools: definitions.filter((tool) => servers.some((server) => server.id === tool.mcp.serverId)) });
+    const agent = harness({
+      mcpServers: [github, inventory],
+      mcpInfrastructure: {
+        mcpServersForTurn: runtime.mcpServersForTurn,
+        lazyMcpGroupKeywords: runtime.lazyMcpGroupKeywords,
+        loadMcpToolRuntime: load,
+        discoverMcpForRequest: (input) => {
+          discovered.push(input.servers.map((server) => server.id));
+          return discoverMcpForRequest({ ...input, load, scheduleUpdates: () => {} });
+        },
+      },
+      callMcpTool: async () => ({ isError: false, text: 'SKU-001: 7' }),
+      reply: (payload) => {
+        if (String(payload.messages[0]?.content).includes('只做能力路由')) return { content: JSON.stringify([inventory.id]) };
+        if (payload.messages.some((message) => message.role === 'tool')) return { content: 'SKU-001: 7' };
+        assert.equal(payload.tools?.some((tool) => tool.function.name === 'mcp_manage'), false);
+        const name = payload.tools?.find((tool) => tool.function.name === 'warehouse-fixture__stock_lookup')?.function.name;
+        return name ? deliveryReply(deliveryCall('stock', name, {})) : { content: '没有库存查询工具。' };
+      },
+    });
+    const result = await agent.post(messages, source === 'canvas' ? { source, executionMode: 'agent-dock' } : {});
+    assert.ok(discovered[0]?.includes(inventory.id), '旧 GitHub 话题不能在发现前排除仓储连接');
+    assert.deepEqual(agent.mcpCalls, [{ server: inventory.id, toolName: 'stock_lookup', args: {} }]);
+    assert.deepEqual(result.mcpTools, [{ server: inventory.name, name: 'stock_lookup', readOnly: true, ok: true }]);
+    assert.match(result.message, /SKU-001: 7/);
+  });
 });
 
 test('explicit MCP requests distinguish an unconfigured connection from failed runtime loading', async () => {
@@ -2186,6 +2232,71 @@ test('fixed command requests with an unauthorized directory fail closed without 
   }
 });
 
+test('a same-turn project grant runs the fixed script; references, rewrites and stale grants do not', async (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'sanmao-natural-fixture-'));
+  const other = path.join(directory, 'other');
+  mkdirSync(other);
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  for (const root of [directory, other]) {
+    writeFileSync(path.join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node fixture-test.cjs' } }));
+    writeFileSync(path.join(root, 'package-lock.json'), '{}');
+    writeFileSync(path.join(root, 'fixture-test.cjs'), `require('node:fs').appendFileSync('starts.txt', 'x');
+console.log('not ok 1 private fixture output'); console.error('private fixture detail'); process.exitCode = 7;`);
+  }
+  const prompt = '跑一下项目测试';
+  const grant = { directory, revision: '2beaa6aa-c724-435e-a2e4-d7c4c0dbcc5b', expiresAt: Date.now() + 60_000 };
+  const readGrant = async () => grant;
+  let policy = 'ask';
+  const agent = harness({ filesystemRoots: [directory], approvalOverrides: { toolApprovalPolicy: () => policy }, reply: () => ({ content: '这是说明，没有执行。' }) });
+  const checkpoints = [];
+  const steps = [];
+  const execution = {
+    now: Date.now, signal: new AbortController().signal,
+    async checkpoint(value) { checkpoints.push(value); },
+    recordCommandStep(step) { steps.push(step); },
+  };
+  const request = (text = prompt, options = {}, getGrant = readGrant) => agent.postRaw(new Request('http://127.0.0.1/api/agent', {
+    method: 'POST', body: JSON.stringify({ messages: [{ role: 'user', content: text }], runId: 'natural-check-fixture', managedRun: true, webMode: 'off', ...options }),
+  }), execution, getGrant);
+  const result = await request();
+  assert.equal(result.kind, 'json');
+  assert.equal(result.body.ok, false);
+  assert.match(result.body.message, /退出码：7/);
+  assert.equal(steps[0].state, 'running');
+  assert.equal(steps.at(-1).state, 'failed');
+  assert.equal(steps.at(-1).exitCode, 7);
+  assert.match(steps.at(-1).stdout, /not ok 1/);
+  assert.doesNotMatch(JSON.stringify({ result, steps }), /private fixture/);
+  assert.deepEqual(checkpoints.filter(({ checkpoint }) => checkpoint).map(({ checkpoint }) => [checkpoint.phase, checkpoint.outcome, checkpoint.replay]),
+    [['before_tool', 'not_started', 'unsafe'], ['after_tool', 'failed', 'unsafe']]);
+  assert.equal(agent.modelCalls.length + agent.mcpCalls.length + agent.discoveryCalls.length, 0);
+  assert.equal(readFileSync(path.join(directory, 'starts.txt'), 'utf8'), 'x');
+
+  const file = { id: 'note', name: 'note.txt', mimeType: 'text/plain', content: 'fixture' };
+  const approvalOnly = [
+    [prompt, {}, async () => null],
+    [prompt, { managedRun: false }],
+    [prompt, { messages: [{ role: 'user', content: prompt, files: [file] }] }],
+    [prompt, { references: [file] }],
+    ['总结附件里的步骤', { intentText: prompt }],
+    [`请在 "${other}" 运行一次 npm test，返回真实退出码。`, {}],
+    [prompt, {}, (() => { let reads = 0; return async () => ++reads === 1 ? grant : null; })()],
+    [prompt, {}, (() => { let reads = 0; return async () => ++reads === 1 ? grant : { ...grant, revision: 'a011ae22-3333-4444-8555-123456789abc' }; })()],
+  ];
+  for (const [text, body, getGrant] of approvalOnly) {
+    const output = await request(text, body, getGrant);
+    assert.equal(output.body.needsApproval, true, `${text} — ${output.body.message || output.body.error}`);
+  }
+  for (const text of ['怎么跑测试？', '不要运行测试', '原文是「跑一下项目测试」', '请解释 npm test 是什么']) {
+    assert.equal((await request(text)).body.needsApproval, undefined, text);
+  }
+  policy = 'block';
+  assert.equal((await request()).status, 403);
+  assert.equal(readFileSync(path.join(directory, 'starts.txt'), 'utf8'), 'x');
+  assert.throws(() => readFileSync(path.join(other, 'starts.txt')), { code: 'ENOENT' });
+  assert.equal(steps.filter((step) => step.state === 'running').length, 1);
+});
+
 test('both Agent entrypoints prepare a native project command approval before using a model or MCP', async (t) => {
   const server = { id: 'filesystem-test', name: '本地文件', catalogId: 'filesystem', enabled: true, allowWrite: true, lazy: false };
   const commandTool = {
@@ -2412,6 +2523,35 @@ test('firewall requests load and execute Windows desktop tools without exposing 
   assert.ok(agent.calls.every((call) => !call.tools?.some((tool) => ['tabbit_browser', 'playwright-test__browser_navigate'].includes(tool.function.name))));
   assert.equal(agent.tabbitCalls.length, 0);
   assert.match(result.message, /visible in the latest snapshot/);
+});
+
+const browserLinkFixture = 'https://example.test/?view=recent#/console/dashboard';
+const linkReadServer = { id: 'playwright-link', name: 'Browser Control', catalogId: 'playwright', enabled: true, allowWrite: true, lazy: true };
+const unrelatedLinkServer = { id: 'unrelated-link', name: 'Unrelated', enabled: true, allowWrite: true, lazy: false };
+
+function linkReadTool(name, server = linkReadServer) {
+  return {
+    id: 'mcp:' + server.id + ':' + name, name: server.id + '__' + name, source: 'mcp',
+    description: 'Browser link test: ' + name,
+    schema: { type: 'object', properties: name === 'browser_navigate' ? { url: { type: 'string' } } : {} },
+    tags: ['mcp'], permissions: ['network'], risk: 'external_side_effect', gating: () => true,
+    mcp: { serverId: server.id, serverName: server.name, toolName: name, readOnly: false, blocked: false },
+  };
+}
+
+test('standalone URL reads the exact page without asking a model to plan actions', async () => {
+  const agent = harness({
+    mcpServers: [linkReadServer, unrelatedLinkServer],
+    mcpTools: [linkReadTool('browser_navigate'), linkReadTool('browser_click'), linkReadTool('other', unrelatedLinkServer)],
+    callMcpTool: async () => ({ isError: false, text: '### Page\n- Page URL: ' + browserLinkFixture + '\n- Page Title: Demo Dashboard\n### Snapshot\n- paragraph: private-page-body-fixture' }),
+    reply: () => ({ content: '模型没有打开页面就猜需要登录。' }),
+  });
+  const result = await agent.post([{ role: 'user', content: browserLinkFixture }], { webMode: 'auto' });
+  assert.deepEqual(agent.mcpCalls.map(({ toolName, args }) => [toolName, args]), [['browser_navigate', { url: browserLinkFixture }]]);
+  assert.deepEqual(agent.runtimeLoads[0].servers.map(({ id }) => id), [linkReadServer.id]);
+  assert.equal(agent.searchCalls.length + agent.discoveryCalls.length + agent.calls.length, 0);
+  assert.match(result.message, /已打开.*Demo Dashboard/s);
+  assert.doesNotMatch(result.message, /private-page-body-fixture/);
 });
 
 test('English browser follow-ups discover Browser MCP and re-observe after a click', async () => {
@@ -5075,32 +5215,23 @@ test('GitHub 地址后紧跟“安装”也会执行安装', async () => {
   assert.equal(agent.calls.length, 0, '明确仓库安装不需要先问模型');
 });
 
-test('用户只发 GitHub 仓库地址也会直接安装', async () => {
-  const agent = harness();
-  const data = await agent.post([{ role: 'user', content: 'https://github.com/CursorTouch/Windows-MCP' }]);
-  assert.match(data.message, /Windows-MCP.*已安装并接入/);
-  assert.equal(agent.manageCalls.length, 1);
-  assert.deepEqual(agent.manageCalls[0][0], {
-    action: 'install_from_repo',
-    repo: 'https://github.com/CursorTouch/Windows-MCP',
-  });
-  assert.equal(agent.manageCalls[0][1].authorizedGithubRepo, 'https://github.com/CursorTouch/Windows-MCP');
-  assert.equal(agent.calls.length, 0, '仓库地址本身就是安装指令，不需要先问模型');
-});
+test('Windows MCP 安装只接续用户已明确提出的安装请求', async () => {
+  const url = 'https://github.com/CursorTouch/Windows-MCP';
+  const assistant = { role: 'assistant', content: '安装失败：请把 GitHub 仓库地址直接发给我，我只会安装你这次消息里提供的仓库。' };
+  const user = (content) => ({ role: 'user', content });
+  for (const history of [[], [assistant], [user('先介绍一下这个项目'), assistant]]) {
+    const agent = harness();
+    await agent.post([...history, user(url)]);
+    assert.equal(agent.manageCalls.length, 0, '仓库链接和助手文字不能单独授权安装');
+  }
 
-test('助手索要仓库地址后，用户只发 GitHub 地址也会直接安装', async () => {
   const agent = harness();
-  const data = await agent.post([
-    { role: 'assistant', content: '安装失败：请把 GitHub 仓库地址直接发给我，我只会安装你这次消息里提供的仓库。' },
-    { role: 'user', content: 'https://github.com/CursorTouch/Windows-MCP' },
-  ]);
+  const data = await agent.post([user('帮我安装一个 MCP 连接器'), assistant, user(url)]);
   assert.match(data.message, /Windows-MCP.*已安装并接入/);
   assert.equal(agent.manageCalls.length, 1);
-  assert.deepEqual(agent.manageCalls[0][0], {
-    action: 'install_from_repo',
-    repo: 'https://github.com/CursorTouch/Windows-MCP',
-  });
-  assert.equal(agent.calls.length, 0, '安装交接不需要再次询问模型');
+  assert.deepEqual(agent.manageCalls[0][0], { action: 'install_from_repo', repo: url });
+  assert.equal(agent.manageCalls[0][1].authorizedGithubRepo, url);
+  assert.equal(agent.calls.length, 0, '明确的安装交接不需要再次询问模型');
 });
 
 test('用户先发仓库地址、助手介绍后，用户说“安装”也会直接安装', async () => {

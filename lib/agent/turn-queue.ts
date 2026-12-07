@@ -1,4 +1,6 @@
 import type { AgentQueuedFile, AgentQueuedReference, AgentQueuedTurn } from '@/packages/contracts/agent-queue';
+import { isAgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
+import { isAgentProjectGrantRevision } from '@/packages/contracts/project-command';
 
 export const MAX_QUEUED_AGENT_TURNS = 20;
 
@@ -92,6 +94,8 @@ export function normalizeAgentQueuedTurns(value: unknown): AgentQueuedTurn[] {
       ...(raw.audioTask === 'subtitle' ? { audioTask: 'subtitle' as const } : {}),
       ...(text(raw.audioTranscriptionModelId, 160) ? { audioTranscriptionModelId: text(raw.audioTranscriptionModelId, 160) } : {}),
       ...(text(raw.model, 240) ? { model: text(raw.model, 240) } : {}),
+      ...(isAgentReasoningEffort(raw.reasoningEffort) ? { reasoningEffort: raw.reasoningEffort } : {}),
+      ...(isAgentProjectGrantRevision(raw.projectGrantRevision) ? { projectGrantRevision: raw.projectGrantRevision } : {}),
       ...(text(raw.imageModelId, 240) ? { imageModelId: text(raw.imageModelId, 240) } : {}),
       ...(raw.webMode === 'off' || raw.webMode === 'always' || raw.webMode === 'auto' ? { webMode: raw.webMode } : {}),
       createdAt: Number.isFinite(createdAt) && createdAt > 0 ? createdAt : Date.now() + index,
@@ -125,6 +129,10 @@ export function editAgentQueue(queue: readonly AgentQueuedTurn[], id: string, ac
   if (index < 0) return turns;
   if (action.kind === 'remove') return turns.filter((turn) => turn.id !== id);
   if (action.kind === 'prioritize') return [turns[index], ...turns.filter((turn) => turn.id !== id)];
-  if (action.kind === 'edit' && action.content.trim()) turns[index] = { ...turns[index], content: text(action.content) };
+  if (action.kind === 'edit' && action.content.trim()) {
+    const updated = text(action.content);
+    const { projectGrantRevision: _previousGrant, ...turn } = turns[index];
+    if (turn.content !== updated) turns[index] = { ...turn, content: updated };
+  }
   return turns;
 }

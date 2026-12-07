@@ -36,7 +36,9 @@
     "**/*.tsx",
     ".next/dev/types/**/*.ts",
     ".next-agent-delivery-qa/types/**/*.ts",
-    ".next-agent-delivery-qa/dev/types/**/*.ts"
+    ".next-agent-delivery-qa/dev/types/**/*.ts",
+    ".next-agent-composer-20261207-qa/types/**/*.ts",
+    ".next-agent-composer-20261207-qa/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules",

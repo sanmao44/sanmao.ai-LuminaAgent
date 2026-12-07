@@ -2,6 +2,7 @@ type AgentMessageErrorProps = {
   message: string;
   retrying?: boolean;
   disabled?: boolean;
+  commandFailed?: boolean;
   onRetryAutomatic: () => void;
   onRetryCurrent: () => void;
 };
@@ -19,7 +20,10 @@ function recoveryGuidance(message: string) {
 }
 
 /** Failed Agent reply affordance; retry selection and execution remain page-owned. */
-export default function AgentMessageError({ message, retrying = false, disabled = false, onRetryAutomatic, onRetryCurrent }: AgentMessageErrorProps) {
+export default function AgentMessageError({ message, retrying = false, disabled = false, commandFailed = false, onRetryAutomatic, onRetryCurrent }: AgentMessageErrorProps) {
+  if (commandFailed) return (
+    <div className="message-agent-error"><p>{message}</p><small>请先展开命令执行记录核对结果，再决定是否重新发送。</small></div>
+  );
   return (
     <div className="message-agent-error">
       <p>{message}</p>

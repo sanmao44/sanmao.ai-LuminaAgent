@@ -5,62 +5,34 @@ import { createTsRequire } from './ts-require.mjs';
 const web = createTsRequire(process.cwd())('./lib/agent-web');
 
 test('only offers the MCP manager when the turn is about MCP services', () => {
-  for (const input of ['帮我接入 GitHub 的 MCP 服务', '看看我现在接了哪些 MCP', '添加一个远程服务', '把 stub-notes 服务删掉', '给这个服务自检一下', '停用这个 server']) {
+  for (const input of ['帮我接入 GitHub 的 MCP 服务', '看看我现在接了哪些 MCP', '添加一个远程服务', '把 stub-notes 服务删掉', '给这个服务自检一下', '停用这个 server', '列出已接入的 MCP 工具', '帮我安装 https://github.com/owner/repo-mcp']) {
     assert.equal(web.likelyMcpManagementRequest(input), true, input);
   }
-  for (const input of ['服务器为什么连不上', '帮我写个服务端接口', '今天天气怎么样', '推荐几个好用的笔记软件']) {
+  for (const input of ['', '服务器为什么连不上', '帮我写个服务端接口', '今天天气怎么样', '使用 MCP 查一下库存', '用已接入的 MCP 服务查询库存', '在 MCP 服务里查库存', '解释一下 MCP 是什么', '如何添加 MCP 服务？', '请用浏览器工具打开 https://example.test', '帮我安装 https://github.com/owner/repo', 'https://github.com/CursorTouch/Windows-MCP']) {
     assert.equal(web.likelyMcpManagementRequest(input), false, input);
   }
-  assert.equal(web.likelyMcpManagementRequest(''), false);
-  assert.equal(web.likelyMcpManagementRequest('帮我安装 https://github.com/owner/repo'), true);
-  assert.equal(web.likelyMcpManagementRequest('https://github.com/owner/repo\n\n帮我安装'), true);
-  assert.equal(web.likelyMcpManagementRequest('https://github.com/owner/repo'), true);
-  assert.equal(web.extractGithubMcpInstallRequest('https://github.com/owner/repo\n\n帮我安装'), 'https://github.com/owner/repo');
-  assert.equal(web.extractGithubMcpInstallRequest('https://github.com/owner/repo'), 'https://github.com/owner/repo');
-  assert.equal(web.extractGithubMcpInstallRequest('怎么安装 https://github.com/owner/repo'), null);
-  assert.equal(web.extractGithubMcpInstallRequest(
-    'https://github.com/owner/repo',
-    '安装失败：请把 GitHub 仓库地址直接发给我，我只会安装你这次消息里提供的仓库。',
-  ), 'https://github.com/owner/repo');
-  assert.equal(web.extractGithubMcpInstallRequest(
-    'https://github.com/owner/repo',
-    '这是一个 GitHub 仓库的介绍，地址在这里。',
-  ), 'https://github.com/owner/repo');
-  assert.equal(web.extractGithubMcpInstallRequest(
-    '安装',
-    '这是一个 GitHub 项目的介绍。',
-    '我想先聊聊 Node 版本管理。',
-    '用户之前发过 https://github.com/owner/repo，助手随后介绍了项目。',
-  ), null);
-  assert.equal(web.extractGithubMcpInstallRequest(
-    '安装',
-    '这是一个 GitHub 项目的介绍。',
-    '我也喜欢这个项目：https://github.com/owner/repo',
-  ), null);
-  assert.equal(web.isGithubMcpInstallHandoff(
-    'https://github.com/owner/repo',
-    '安装失败：请把 GitHub 仓库地址直接发给我，我只会安装你这次消息里提供的仓库。',
-  ), true);
-  assert.equal(web.isGithubMcpInstallHandoff(
-    'https://github.com/owner/repo',
-    '这是一个 GitHub 仓库的介绍，地址在这里。',
-  ), false);
+});
+
+test('GitHub 安装按仓库类型和本轮明确意图分流', () => {
+  const url = 'https://github.com/owner/repo-mcp';
+  const handoff = '安装失败：请把 GitHub 仓库地址直接发给我，我只会安装你这次消息里提供的仓库。';
+  assert.equal(web.extractGithubMcpInstallRequest(url + '\n\n帮我安装'), url);
+  assert.equal(web.extractGithubMcpInstallRequest('怎么安装 ' + url), null);
+  assert.equal(web.extractGithubMcpInstallRequest(url), null);
+  assert.equal(web.extractGithubMcpInstallRequest(url, handoff), null);
+  assert.equal(web.extractGithubMcpInstallRequest(url, handoff, '帮我安装 MCP'), url);
+  assert.equal(web.extractGithubMcpInstallRequest(url, handoff, '如何安装 MCP？'), null);
+  assert.equal(web.extractGithubMcpInstallRequest(url, '这是仓库的介绍', '帮我安装 MCP'), null);
+  assert.equal(web.isGithubMcpInstallHandoff(url, handoff), true);
+  assert.equal(web.isGithubMcpInstallHandoff(url, '这是一个 GitHub 仓库的介绍，地址在这里。'), false);
+  assert.deepEqual(web.extractGithubInstallRequest('帮我安装 https://github.com/owner/skill-repo'), { kind: 'skill', url: 'https://github.com/owner/skill-repo' });
 });
 
 test('安装确认只承接紧邻的独立仓库链接，不复用更早话题中的链接', () => {
-  assert.equal(web.extractGithubMcpInstallRequest(
-    '安装',
-    '这是一个 GitHub 项目的介绍。你希望我帮你做什么？',
-    'https://github.com/owner/repo',
-    '用户之前发过 https://github.com/owner/repo，助手随后介绍了项目。',
-  ), 'https://github.com/owner/repo');
-
-  assert.equal(web.extractGithubMcpInstallRequest(
-    '安装',
-    '这是一个 GitHub 项目的介绍。',
-    '我想先聊聊 Node 版本管理。',
-    '用户之前发过 https://github.com/owner/repo，助手随后介绍了项目。',
-  ), null);
+  const url = 'https://github.com/owner/repo-mcp';
+  assert.equal(web.extractGithubMcpInstallRequest('安装', '这是一个 GitHub 项目的介绍。', url), url);
+  assert.equal(web.extractGithubMcpInstallRequest('安装', '这是一个 GitHub 项目的介绍。', '我也喜欢这个项目：' + url), null);
+  assert.equal(web.extractGithubMcpInstallRequest('安装', '这是一个 GitHub 项目的介绍。', '我想先聊聊 Node 版本管理。'), null);
 });
 
 test('本地运行时的问法也会放出 MCP 管理工具，但普通提问不会', () => {

@@ -5,6 +5,12 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import AngleConsole from '@/components/AngleConsole';
 import ModelPicker from '@/components/ModelPicker';
+import AgentReasoningControl from '@/components/AgentReasoningControl';
+import AgentProjectAccessControl from '@/components/AgentProjectAccessControl';
+import { useAgentProjectAccess } from '@/components/useAgentProjectAccess';
+import { selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
+import { reasoningEffortForModel, type AgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
+import { hasProjectCommandExit, readCommandSteps } from '@/lib/agent/command-step-history';
 import ModelLibraryProviderPicker from '@/components/ModelLibraryProviderPicker';
 import { modelLibraryEmptyStateCopy } from '@/components/model-library-empty-state';
 import { isModelLibraryGroupExpanded, resetModelLibraryGroupExpansion, toggleModelLibraryGroupExpansion } from '@/components/model-library-group-expansion';
@@ -183,7 +189,7 @@ import { cropSourceRect } from '@/lib/image-editor/local-image-layout';
 import { renderLocalImage } from '@/lib/image-editor/local-image-renderer';
 import { isManualModelProvider, modelKindLabel, providerPlatformLabel, providerTypeLabel } from '@/lib/provider-presentation';
 import { modelClassificationHint, modelClassificationLabel, modelLibraryCategoryLabel, modelMatchesLibraryCategory } from '@/lib/model-library-categories';
-import { buildChatFilePreviewContent, chatFilePreviewKindLabel, chatFileTypeLabel, formatFileSize, getChatFilePreviewContent, isHtmlChatFile, isOfficeArtifactChatFile, isPdfChatFile, isPreviewableChatFile, isVideoChatFile } from '@/lib/chat-file-preview';
+import { buildChatFilePreviewContent, chatFilePreviewKindLabel, chatFileTypeLabel, formatFileSize, getChatFilePreviewContent, isHtmlChatFile, isOfficeArtifactChatFile, isPdfChatFile, isPreviewableChatFile, isVideoChatFile, loadHtmlArtifactPreview } from '@/lib/chat-file-preview';
 import { buildGalleryItems } from '@/lib/creation/gallery-items';
 import { storeImages } from '@/lib/image-storage-client';
 import { applyMessageVersion, messageVersionIndex, messageVersionsFor, normalizeAgentModelId, normalizeAssistantImageSources, normalizeChatSession } from '@/lib/conversation/session-normalization';
@@ -2350,6 +2356,7 @@ export default function Page() {
     // 'boot'：还不知道本次安装是否看过开屏；'welcome'：首次进入展示开屏；'workspace'：直接进工作区。
     const [welcomeStage, setWelcomeStage] = useState('boot');
     const [section, setSectionState] = useState('agent');
+    const projectAccess = useAgentProjectAccess(section === 'agent' && welcomeStage === 'workspace');
     const [managementNavOpen, setManagementNavOpen] = useState(false);
     const sectionRef = useRef('agent');
     const lastNonAngleSectionRef = useRef('agent');
@@ -2570,6 +2577,7 @@ export default function Page() {
     const [agentFiles, setAgentFiles] = useState([]);
     const [agentAudioUpload, setAgentAudioUpload] = useState(null);
     const [draftAgentModelId, setDraftAgentModelId] = useState('auto');
+    const [agentReasoningEffort, setAgentReasoningEffort] = useState<AgentReasoningEffort>('auto');
     const [pendingAgentModelChanges, setPendingAgentModelChanges] = useState(new Map());
     const [agentImageModelId, setAgentImageModelId] = useState('auto');
     const [agentWebMode, setAgentWebMode] = useState('auto');
@@ -2908,6 +2916,7 @@ export default function Page() {
     const agentModelId = normalizeAgentModelId(pendingAgentModelChanges.get(activeChatId)?.modelId ?? (activeChatSession ? activeChatSession.agentModelId : draftAgentModelId));
     const activeAgentModelId = agentModelId !== 'auto' && availableChatModels.some((model)=>model.id === agentModelId) ? agentModelId : 'auto';
     const activeAgentChatModel = activeAgentModelId === 'auto' ? agentModel : availableChatModels.find((model)=>model.id === activeAgentModelId);
+    const agentReasoningAvailable = activeAgentModelId !== 'auto' && activeAgentChatModel?.agentReasoningEffortSupported === true;
     const matchingModels = useMemo(()=>activeProviderModels.filter((model)=>(modelProviderFilter === 'all' || model.providerId === modelProviderFilter) && (!modelSearch.trim() || `${model.displayName} ${model.rawId}`.toLowerCase().includes(modelSearch.trim().toLowerCase()))), [
         activeProviderModels,
         modelProviderFilter,
@@ -4147,16 +4156,14 @@ export default function Page() {
         if (isHtmlChatFile(file) && file.artifactId) {
             const name = file.name || 'HTML 文件';
             const label = chatFilePreviewKindLabel(file);
-            setChatFilePreview({ name, label, content: '' });
+            const pending = { name, label, content: '' };
+            setChatFilePreview(pending);
             void (async ()=>{
                 try {
-                    const response = await fetch(`/api/artifacts/${encodeURIComponent(file.artifactId)}`, { cache: 'no-store' });
-                    if (!response.ok) throw new Error(response.status === 404 ? '文件已过期或被清理，请重新生成' : '文件预览失败');
-                    const content = buildChatFilePreviewContent(await response.text());
-                    if (!content.trim()) throw new Error('HTML 文件内容为空');
-                    setChatFilePreview((current)=>current && current.name === name ? { name, label, content } : current);
+                    const content = await loadHtmlArtifactPreview(file.artifactId);
+                    setChatFilePreview((current)=>current === pending ? { name, label, content } : current);
                 } catch (error) {
-                    setChatFilePreview((current)=>current && current.name === name ? null : current);
+                    setChatFilePreview((current)=>current === pending ? null : current);
                     notify(error instanceof Error ? error.message : '文件预览失败');
                 }
             })();
@@ -6822,7 +6829,7 @@ export default function Page() {
             next = itemId ? queue.find((turn) => turn.id === itemId) : firstQueuedAgentTurn(queue);
             if (!next) return;
             const last = saved.messages.at(-1);
-            if (last?.approval || last?.needsInput || last?.assistantRun || (!itemId && (last?.interrupted || last?.agentError))) return;
+            if (last?.approval || last?.needsInput || last?.assistantRun || (!itemId && (last?.interrupted || (last?.agentError && !hasProjectCommandExit(last.commandSteps))))) return;
             started = await sendAgent(next.content, next.task, next.references, next.deliverable, next.durationSeconds, next, sessionId, saved.messages) === true;
         } catch (error) {
             notify(error instanceof Error ? error.message : '排队消息启动失败，已保留在队列中');
@@ -6835,6 +6842,15 @@ export default function Page() {
     }
     function isCurrentAgentRequest(sessionId, requestId) {
         return agentRequestsRef.current.get(sessionId)?.requestId === requestId;
+    }
+    function showAssistantCommandSteps(sessionId, request, commandSteps) {
+        if (!isCurrentAgentRequest(sessionId, request.requestId)) return;
+        request.commandSteps = commandSteps;
+        const current = pendingChatMessagesRef.current.get(sessionId);
+        if (!current) return;
+        const updated = current.map((message)=>message.id === request.pendingId ? { ...message, commandSteps } : message);
+        pendingChatMessagesRef.current.set(sessionId, updated);
+        if (activeChatIdRef.current === sessionId) setMessages(updated);
     }
     async function completeAgentRequest(sessionId, requestId, request, drainQueue = true) {
         if (!isCurrentAgentRequest(sessionId, requestId)) return;
@@ -6907,6 +6923,7 @@ export default function Page() {
                 const result = await waitForAssistantRun(marker.runId, {
                     signal: request.controller.signal,
                     onRunStatus: (status) => updateAssistantRunStatus(sessionId, request, status),
+                    onCommandSteps: (steps) => showAssistantCommandSteps(sessionId, request, steps),
                     onRunConnectionIssue: (message) => { request.connectionIssue = message; }
                 });
                 if (!isCurrentAgentRequest(sessionId, requestId)) return;
@@ -6962,7 +6979,7 @@ export default function Page() {
             if (message.id !== request.pendingId) return message;
             if (request.kind === 'retry') {
                 const versions = messageVersionsFor(message).map((version) => version.id === request.retryVersionId ? {
-                    ...version, content: data.message || '已完成。', images, files, progressSteps: data.progressSteps || undefined, webSearch: data.webSearch || undefined,
+                    ...version, content: data.message || '已完成。', images, files, progressSteps: data.progressSteps || undefined, commandSteps: data.commandSteps || undefined, webSearch: data.webSearch || undefined,
                     webSearchDecision: data.webSearchDecision || undefined, skills: Array.isArray(data.skills) && data.skills.length ? data.skills : undefined,
                     mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined, approval: data.approval || undefined,
                     deliverable: data.deliverable || 'TEXT', needsInput, intentPreview: data.intentPreview || undefined, interrupted: data.cancelled || undefined
@@ -6974,7 +6991,7 @@ export default function Page() {
             }
             const { assistantRun: _assistantRun, pending: _pending, activity: _activity, pendingSince: _pendingSince, ...rest } = message;
             return {
-                ...rest, content: data.message || '已完成。', images, files, progressSteps: data.progressSteps || undefined, webSearch: data.webSearch || undefined,
+                ...rest, content: data.message || '已完成。', images, files, progressSteps: data.progressSteps || undefined, commandSteps: data.commandSteps || undefined, webSearch: data.webSearch || undefined,
                 webSearchDecision: data.webSearchDecision || undefined, skills: Array.isArray(data.skills) && data.skills.length ? data.skills : undefined,
                 mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined, fallbackFrom: data.fallbackFrom || undefined,
                 approval: data.approval || undefined, deliverable: data.deliverable || message.deliverable || 'TEXT', needsInput, intentPreview: data.intentPreview || undefined,
@@ -6988,6 +7005,7 @@ export default function Page() {
     }
     async function finalizeStoppedAgentRequest(sessionId, request) {
         const currentMessages = pendingChatMessagesRef.current.get(sessionId) || (activeChatIdRef.current === sessionId ? messages : []);
+        const commandSteps = readCommandSteps(request.commandSteps);
         const stoppedMessages = currentMessages.map((message)=>{
             if (message.id !== request.pendingId) return message;
             if (request.kind === 'retry') {
@@ -6996,6 +7014,7 @@ export default function Page() {
                         content: request.partialText?.trim() || request.interruptionMessage || '本轮回答已停止。',
                         interrupted: true,
                         progressSteps: request.progressSteps,
+                        ...(commandSteps.length ? { commandSteps } : {}),
                     } : version);
                 const { assistantRun: _assistantRun, pendingSince: _pendingSince, ...rest } = message;
                 return applyMessageVersion({
@@ -7009,7 +7028,8 @@ export default function Page() {
                 ...rest,
                 content: request.partialText?.trim() || '本轮回答已停止。',
                 interrupted: true,
-                progressSteps: request.progressSteps
+                progressSteps: request.progressSteps,
+                ...(commandSteps.length ? { commandSteps } : {})
             };
         });
         pendingChatMessagesRef.current.set(sessionId, stoppedMessages);
@@ -7558,6 +7578,8 @@ export default function Page() {
                     persona: sessionId === activeChatIdRef.current ? agentPersonaRef.current : (chatSessions.find((session)=>session.id === sessionId)?.persona || ''),
                     referenceImages: referenceRecords,
                     model: modelOverride,
+                    ...(modelOverride === activeAgentModelId && reasoningEffortForModel(modelOverride, availableChatModels, agentReasoningEffort) !== 'auto'
+                        ? { reasoningEffort: agentReasoningEffort } : {}),
                     ...(latestUserMessage?.audioTask === 'subtitle' && latestUserMessage.audioTranscriptionModelId
                         ? { audioTranscription: audioTranscriptionSelectionForChoice(latestUserMessage.audioTranscriptionModelId) }
                         : {}),
@@ -7729,13 +7751,17 @@ export default function Page() {
         if (subtitleRequested && !queuedTurn && agentTranscriptionSelection.requiresSelection) return notify('请先选择转写方式');
         const requestTask = queuedTurn?.task || task;
         const requestDeliverable = queuedTurn?.deliverable || deliverableOverride;
-        const requestModelId = queuedTurn?.model || activeAgentModelId;
+        const requestModelId = queuedTurn ? queuedTurn.model || 'auto' : activeAgentModelId;
+        const requestReasoningEffort = reasoningEffortForModel(requestModelId, availableChatModels, queuedTurn ? queuedTurn.reasoningEffort : agentReasoningEffort);
         const requestImageModelId = queuedTurn?.imageModelId || activeAgentImageModelId;
         const requestWebMode = queuedTurn?.webMode || agentWebMode;
         const oneTakeDuration = requestTask === 'one_take_video_prompt'
             ? (queuedTurn?.durationSeconds || normalizeOneTakeDuration(durationSeconds))
             : undefined;
         const followUp = queuedTurn ? (queuedTurn.followUp || null) : overrideRefs ? null : agentFollowUp;
+        const projectGrantRevision = fixedCommand && !followUp && selectDirectLocalProjectCheck(rawContent) === fixedCommand
+            ? queuedTurn ? queuedTurn.projectGrantRevision : !overrideRefs ? projectAccess.projectGrant?.revision : undefined
+            : undefined;
             const requestContent = content || '请分析我上传的文件和参考图';
             if (!queuedTurn && busyChatIdsRef.current.has(sessionId)) {
                 const queueItem = {
@@ -7751,6 +7777,8 @@ export default function Page() {
                     ...(subtitleRequested ? { audioTask: 'subtitle' } : {}),
                     ...(subtitleRequested && transcriptionSelection.modelId ? { audioTranscriptionModelId: transcriptionSelection.modelId } : {}),
                     model: requestModelId,
+                    reasoningEffort: requestReasoningEffort,
+                    ...(projectGrantRevision ? { projectGrantRevision } : {}),
                     imageModelId: requestImageModelId,
                     webMode: requestWebMode,
                     createdAt: Date.now(),
@@ -7901,7 +7929,7 @@ export default function Page() {
             ]);
             if (requestController.signal.aborted || !isCurrentRequest()) return;
             const selectedContextMessages = selectRelevantConversationMessages(nextMessages, requestContent);
-            const githubInstallContextMessage = isGithubMcpInstallFollowUp(requestContent)
+            const githubInstallContextMessage = isGithubMcpInstallFollowUp(requestContent) || githubInstallHandoff
                 ? [...nextMessages].slice(0, -1).reverse().find((message)=>message.role === 'user')
                 : null;
             const githubInstallHandoffMessage = githubInstallHandoff
@@ -7970,6 +7998,7 @@ export default function Page() {
                     persona: sessionId === activeChatIdRef.current ? agentPersonaRef.current : (chatSessions.find((session)=>session.id === sessionId)?.persona || ''),
                     referenceImages: referenceRecords,
                     model: requestModelId,
+                    ...(requestReasoningEffort !== 'auto' && !localCommand ? { reasoningEffort: requestReasoningEffort } : {}),
                     ...(subtitleRequested && transcriptionSelection.modelId ? { audioTranscription: audioTranscriptionSelectionForChoice(transcriptionSelection.modelId) } : {}),
                     imageModelId: requestImageModelId,
                     task: requestTask,
@@ -7984,7 +8013,9 @@ export default function Page() {
                     managedRun: true
                 }, {
                 signal: requestController.signal,
+                projectGrantRevision,
                 onRunStatus: (status) => updateAssistantRunStatus(sessionId, agentRequest, status),
+                onCommandSteps: (steps) => showAssistantCommandSteps(sessionId, agentRequest, steps),
                 onEvent: (event)=>{
                     if (event.type === 'status') updatePendingActivity({
                         stage: event.stage || 'answering',
@@ -8052,6 +8083,7 @@ export default function Page() {
                     images: items,
                     files,
                     progressSteps: data.progressSteps || undefined,
+                    commandSteps: data.commandSteps || undefined,
                     webSearch: data.webSearch || undefined,
                     webSearchDecision: data.webSearchDecision || undefined,
                     skills: Array.isArray(data.skills) && data.skills.length ? data.skills : undefined,
@@ -8086,6 +8118,7 @@ export default function Page() {
                 if (isCurrentRequest()) {
                     agentRequest.stopped = true;
                     if (error?.progressSteps?.length) agentRequest.progressSteps = error.progressSteps;
+                    if (error?.commandSteps?.length) agentRequest.commandSteps = error.commandSteps;
                     await finalizeStoppedAgentRequest(sessionId, agentRequest);
                 }
                 return;
@@ -8099,6 +8132,7 @@ export default function Page() {
                     content: `请求失败：${error instanceof Error ? error.message : '未知错误'}`,
                     agentError: true,
                     agentErrorModelId: requestModelId,
+                    ...(error?.commandSteps?.length ? { commandSteps: error.commandSteps } : {}),
                     ...(error?.progressSteps?.length ? { progressSteps: error.progressSteps } : {})
                 }
             ];
@@ -9628,6 +9662,7 @@ export default function Page() {
                                                                 }) : message.role === 'assistant' && !message.pending ? message.agentError ? /*#__PURE__*/ _jsx(AgentMessageError, {
                                                                     message: message.content,
                                                                     retrying: Boolean(message.retrying),
+                                                                    commandFailed: Boolean(message.commandSteps?.length),
                                                                     disabled: activeAgentBusy || Boolean(message.retrying),
                                                                     onRetryAutomatic: ()=>{
                                                                         if (activeAgentBusy || message.retrying) return;
@@ -10006,6 +10041,7 @@ export default function Page() {
                                                 /*#__PURE__*/ _jsxs("div", {
                                                     className: "composer-footer",
                                                     children: [
+                                                        /*#__PURE__*/ _jsx(AgentProjectAccessControl, { ...projectAccess }),
                                                         /*#__PURE__*/ _jsxs("div", {
                                                             className: "composer-left",
                                                             children: [
@@ -10111,6 +10147,12 @@ export default function Page() {
                                                             defaultModelId: state.settings.agentModelId,
                                                             onChange: handleAgentModelChange,
                                                             className: "model-dropdown compact composer-main-model"
+                                                        }),
+                                                        /*#__PURE__*/ _jsx(AgentReasoningControl, {
+                                                            value: agentReasoningEffort,
+                                                            available: agentReasoningAvailable,
+                                                            onChange: setAgentReasoningEffort,
+                                                            className: "composer-reasoning"
                                                         }),
                                                         /*#__PURE__*/ _jsx(AgentSendButton, {
                                                                     busy: activeAgentBusy,

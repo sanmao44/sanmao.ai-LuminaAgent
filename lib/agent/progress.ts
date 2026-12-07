@@ -199,12 +199,15 @@ export function mcpProgressToolLabel(name: unknown): string {
 }
 
 /** 工具类别 → 一行进度文案。返回 null 表示这类调用没什么可说的，不上报。 */
-export function agentToolProgress(kind: unknown, name: unknown): AgentProgressPatch | null {
+export function agentToolProgress(kind: unknown, name: unknown, mcp?: { serverName: string; toolName: string }): AgentProgressPatch | null {
   if (kind === "web") return { stage: "web_search", message: "正在联网搜索…" };
   if (kind === "file") return { stage: "tool", message: "正在准备文件内容…" };
   if (kind === "artifact") return { stage: "artifact", message: `正在生成${ARTIFACT_TOOL_LABELS[String(name || "")] || "文件"}…` };
   if (kind === "skill") return { stage: "skill", message: "正在准备技能…" };
-  if (kind === "mcp") return { stage: "mcp", message: `正在调用外部工具 ${mcpProgressToolLabel(name)}…` };
+  if (kind === "mcp") {
+    const label = mcp ? `${mcp.serverName} · ${mcp.toolName}` : mcpProgressToolLabel(name);
+    return { stage: "mcp", message: `正在调用外部工具 ${label}…` };
+  }
   if (kind === "mcp-manage") return { stage: "mcp", message: "正在处理本机 MCP 配置…" };
   if (kind === "image") return { stage: "image", message: "正在生成图片…" };
   if (kind === "tabbit") return { stage: "mcp", message: "正在调用 Tabbit 浏览器…" };

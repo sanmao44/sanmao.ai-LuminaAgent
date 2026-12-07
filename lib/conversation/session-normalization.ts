@@ -64,6 +64,7 @@ export function messageVersionsFor(message: ConversationMessage): ConversationVe
       images: message.images,
       files: message.files,
       ...(message.progressSteps?.length ? { progressSteps: message.progressSteps } : {}),
+      ...(message.commandSteps?.length ? { commandSteps: message.commandSteps } : {}),
       interrupted: message.interrupted,
       ...(message.needsInput !== undefined ? { needsInput: message.needsInput } : {}),
       webSearch: message.webSearch,
@@ -93,13 +94,14 @@ export function applyMessageVersion(
   retrying = false,
 ): ConversationMessage {
   const version = versions[activeVersion];
-  const { needsInput: _messageNeedsInput, progressSteps: _oldProgressSteps, ...messageWithoutVersionFields } = message;
+  const { needsInput: _messageNeedsInput, progressSteps: _oldProgressSteps, commandSteps: _oldCommandSteps, ...messageWithoutVersionFields } = message;
   return {
     ...messageWithoutVersionFields,
     content: version.content,
     images: version.images,
     files: version.files,
     ...(version.progressSteps?.length ? { progressSteps: version.progressSteps } : {}),
+    ...(version.commandSteps?.length ? { commandSteps: version.commandSteps } : {}),
     interrupted: version.interrupted,
     ...(Object.prototype.hasOwnProperty.call(version, 'needsInput') ? { needsInput: version.needsInput } : {}),
     webSearch: version.webSearch ?? message.webSearch,

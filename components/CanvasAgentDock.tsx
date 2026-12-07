@@ -4,6 +4,8 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import type { ClipboardEvent as ReactClipboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import AgentApprovalCard, { type AgentApprovalOutcome } from "@/components/AgentApprovalCard";
 import AgentApprovalResult from "@/components/AgentApprovalResult";
+import { ChatFilePreviewPortal, type ChatFilePreview } from "@/components/ChatFilePreviewDialog";
+import { buildChatFilePreviewContent, getChatFilePreviewContent, isHtmlChatFile, loadHtmlArtifactPreview } from "@/lib/chat-file-preview";
 import AgentReasoningControl, { AgentParallelReviewControl } from "@/components/AgentReasoningControl";
 import AgentParallelReviewDetails from "@/components/AgentParallelReviewDetails";
 import ModelPicker from "@/components/ModelPicker";
@@ -766,6 +768,38 @@ export default function CanvasAgentDock({
   const skillTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [chipOrder, setChipOrder] = useState<string[]>([]);
   const [expandedMessages, setExpandedMessages] = useState<ReadonlySet<string>>(() => new Set());
+  const [filePreview, setFilePreview] = useState<{ file: ChatFilePreview; kind: "html" | "video" } | null>(null);
+  const filePreviewRequest = useRef<AbortController | null>(null);
+  const closeFilePreview = useCallback(() => {
+    filePreviewRequest.current?.abort();
+    filePreviewRequest.current = null;
+    setFilePreview(null);
+  }, []);
+  useEffect(() => {
+    closeFilePreview();
+    return () => filePreviewRequest.current?.abort();
+  }, [closeFilePreview, open, sessionScopeKey]);
+  async function previewChatFile(file: AgentGeneratedFile, id: string, kind: "html" | "video") {
+    closeFilePreview();
+    if (kind === "video") {
+      setFilePreview({ file: { ...file, id }, kind });
+      return;
+    }
+    const controller = new AbortController();
+    filePreviewRequest.current = controller;
+    setFilePreview({ file: { ...file, id, content: "" }, kind });
+    try {
+      const content = file.artifactId
+        ? await loadHtmlArtifactPreview(file.artifactId, controller.signal)
+        : buildChatFilePreviewContent(getChatFilePreviewContent({ ...file, id }));
+      if (!controller.signal.aborted) setFilePreview({ file: { ...file, id, content }, kind });
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        closeFilePreview();
+        notify(error instanceof Error ? error.message : "文件预览失败", "error");
+      }
+    }
+  }
   /* 改一改自己那条提问再问一次，比整段重打省事。 */
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const inputBeforeEditRef = useRef("");
@@ -2845,9 +2879,15 @@ export default function CanvasAgentDock({
                     </div>
                     <div className="canvas-agent-dock-file-actions">
                       {file.mimeType === "video/mp4" && file.downloadUrl?.startsWith("/api/storage/video?") ? (
-                        <a href={file.downloadUrl} target="_blank" rel="noopener noreferrer">播放预览</a>
+                        <button type="button" onClick={() => void previewChatFile(file, `${message.id}-file-${index}`, "video")}>
+                          播放预览
+                        </button>
                       ) : null}
-                      {file.artifactId ? (
+                      {isHtmlChatFile(file) && (file.artifactId || file.content) ? (
+                        <button type="button" onClick={() => void previewChatFile(file, `${message.id}-file-${index}`, "html")}>
+                          预览
+                        </button>
+                      ) : file.artifactId ? (
                         <button type="button" onClick={() => openCanvasAgentDockFile(file, notify)}>
                           预览
                         </button>
@@ -3477,6 +3517,7 @@ export default function CanvasAgentDock({
           emptyHint="还没有启用中的技能。点右上角的「技能」按钮可以安装或启用。"
         />
       </form>
+      {filePreview && <ChatFilePreviewPortal file={filePreview.file} kind={filePreview.kind} onClose={closeFilePreview} zIndex={CANVAS_Z_INDEX.assetPreview} />}
     </aside>
   );
 }

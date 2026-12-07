@@ -35,23 +35,27 @@ const videoCompositionSchema = z.strictObject({
 });
 
 export const videoCompositionToolSchema = z.toJSONSchema(videoCompositionSchema, { target: 'draft-7' });
+const turnFields = { aspect: true, speech: true, subtitles: true } as const;
+const videoDraftSchema = videoCompositionSchema.partial(turnFields);
+export const videoDraftToolSchema = z.toJSONSchema(videoCompositionSchema.omit(turnFields), { target: 'draft-7' });
+
+function invalidComposition(issue: z.core.$ZodIssue) {
+  return `合成参数无效（${issue.path.join('.') || 'composition'}，${issue.code}）。`;
+}
 
 export function validateVideoComposition(value: unknown) {
   const parsed = videoCompositionSchema.safeParse(value);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    return { error: `合成参数无效（${issue.path.join('.') || 'composition'}，${issue.code}）。` } as const;
-  }
+  if (!parsed.success) return { error: invalidComposition(parsed.error.issues[0]) } as const;
   const { scenes, speech, subtitles } = parsed.data;
   if (scenes.reduce((sum, scene) => sum + scene.seconds, 0) > 30) return { error: '短片时长上限为 30 秒。' } as const;
   if ((subtitles || speech !== 'none') && !scenes.some((scene) => scene.line)) return { error: '配音或字幕需要场景台词。' } as const;
-  for (const scene of scenes) {
-    for (const item of scene.layers) {
+  for (const [sceneIndex, scene] of scenes.entries()) {
+    for (const [layerIndex, item] of scene.layers.entries()) {
       if ((item.kind === 'path') !== Boolean(item.path) || (item.kind === 'text') !== Boolean(item.text)) {
-        return { error: '路径图层须提供 path，文字图层须提供 text。' } as const;
+        return { error: `场景 ${sceneIndex + 1} 的第 ${layerIndex + 1} 层：路径图层须提供 path，文字图层须提供 text。` } as const;
       }
       if (item.motion && item.motion.delay + item.motion.seconds > scene.seconds + 1e-8) {
-        return { error: '图层动画必须落在所属场景内。' } as const;
+        return { error: `场景 ${sceneIndex + 1} 的第 ${layerIndex + 1} 层：动画延迟加持续时间不得超过该场景时长。` } as const;
       }
     }
   }
@@ -65,14 +69,14 @@ export function isHyperframesRequest(value: unknown): value is HyperframesReques
 }
 
 export function bindHyperframesComposition(turn: HyperframesCreativeTurn, value: unknown) {
-  const parsed = validateVideoComposition(value);
+  const draft = videoDraftSchema.safeParse(value);
+  if (!draft.success) return { error: invalidComposition(draft.error.issues[0]) } as const;
+  const parsed = validateVideoComposition({ ...draft.data, aspect: turn.aspect ?? draft.data.aspect ?? '16:9', speech: turn.speech, subtitles: turn.subtitles });
   if (!parsed.data) return { error: parsed.error } as const;
   const composition = parsed.data;
   const total = composition.scenes.reduce((sum, scene) => sum + scene.seconds, 0);
   if (turn.seconds !== undefined && turn.seconds !== total) return { error: `场景时长合计须为 ${turn.seconds} 秒。` } as const;
-  if (turn.aspect && turn.aspect !== composition.aspect) return { error: `画幅须为 ${turn.aspect}。` } as const;
   if (turn.sceneCount && turn.sceneCount !== composition.scenes.length) return { error: `需要 ${turn.sceneCount} 个场景。` } as const;
-  if (turn.speech !== composition.speech || turn.subtitles !== composition.subtitles) return { error: '配音语言及字幕开关须遵照用户指定的要求。' } as const;
   const request = { project: 'video-composition', output: turn.output, composition };
   return isHyperframesRequest(request) ? { request } as const : { error: 'MP4 文件名不符合本地执行格式。' } as const;
 }

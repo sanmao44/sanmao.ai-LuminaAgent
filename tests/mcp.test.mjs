@@ -364,6 +364,50 @@ test('远程工具翻译成注册表条目：命名带前缀、权限由 annotat
   assert.deepEqual(selected.map((tool) => tool.name), ['gh__create_issue'], '只放行用户勾选的工具');
 });
 
+test('长 MCP 工具原名从手动白名单保存到加载始终生效', () => {
+  const dataDir = tempDir();
+  try {
+    const name = 'warehouse.' + 'x'.repeat(118);
+    const saved = mcp.upsertMcpServer({ name: 'Inventory', url: 'https://inventory.example/mcp', enabledTools: [name] }, { dataDir });
+    assert.deepEqual(saved.enabledTools, [name]);
+    const server = mcp.listMcpServers({ dataDir }).find((item) => item.id === saved.id);
+    const definitions = mcp.mcpToolDefinitions(server, [{ ...READ_TOOL, name }, READ_TOOL]);
+    assert.deepEqual(definitions.map((tool) => tool.mcp.toolName), [name]);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('已注册的 MCP 名称含点号或超过模型长度时仍可下发，调用身份与授权不变', async () => {
+  const server = serverConfig({ id: 'warehouse-inventory-connector', allowWrite: false });
+  const upstream = ['stock.lookup', 'stock-lookup', 'lookup_inventory_availability_by_sku', 'stock.update'];
+  const remoteTools = upstream.map((name, index) => ({
+    ...READ_TOOL, name, description: '库存操作', annotations: { readOnlyHint: index < 3 },
+  }));
+  const { fetchImpl, seen } = fakeMcpServer({ tools: remoteTools });
+  const runtime = await mcp.loadMcpToolRuntime({ servers: [server], fetchImpl, cache: false });
+  assert.deepEqual(runtime.tools.map((tool) => tool.mcp.toolName), upstream);
+  assert.equal(new Set(runtime.tools.map((tool) => tool.name)).size, upstream.length);
+  for (const [index, definition] of runtime.tools.entries()) {
+    assert.match(definition.name, /^[A-Za-z0-9_-]{1,64}$/);
+    assert.equal(definition.id, 'mcp:' + server.id + ':' + upstream[index]);
+    assert.equal(policy.resolveToolPolicy(definition.name, GATING, runtime.tools).allowed, index < 3);
+  }
+  const [dotted, plain] = runtime.tools;
+  assert.equal(plain.name, server.id + '__stock-lookup');
+  assert.match(dotted.description, /stock\.lookup/);
+  const permitted = mcp.mcpToolDefinitions({ ...server, enabledTools: ['stock.lookup'] }, remoteTools);
+  assert.deepEqual(permitted.map((tool) => tool.name), [dotted.name], '白名单仍使用服务公布的原名');
+  const aliasedLeaf = dotted.name.slice(dotted.name.indexOf('__') + 2);
+  const duplicates = mcp.mcpToolDefinitions(server, [{ ...READ_TOOL, name: aliasedLeaf }, remoteTools[0]]);
+  assert.notEqual(duplicates[0].name, duplicates[1].name, '外部工具原名不能冒充已分配的别名');
+  assert.equal(duplicates[1].name, dotted.name, '别名不依赖上游枚举顺序');
+  const verdict = policy.resolveToolPolicy(dotted.name, GATING, runtime.tools);
+  const result = await mcp.callMcpTool(server, verdict.tool.mcp.toolName, { q: 'SKU-001' }, { fetchImpl });
+  assert.equal(result.isError, false);
+  assert.equal(seen.find((request) => request.method === 'tools/call').params.name, 'stock.lookup');
+});
+
 test('DeepWiki 的固定目录 allowlist 将其未声明 readOnlyHint 的已知工具保持为只读', () => {
   const deepwiki = { id: 'deepwiki', name: 'DeepWiki', url: 'https://mcp.deepwiki.com/mcp', catalogId: 'deepwiki', enabled: true, allowWrite: false, enabledTools: ['ask_wiki_question'] };
   const definitions = mcp.mcpToolDefinitions(deepwiki, [{ name: 'ask_wiki_question', description: 'Ask a wiki question', inputSchema: { type: 'object', properties: {} } }]);

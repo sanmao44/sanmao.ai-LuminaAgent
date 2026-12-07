@@ -1,75 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import ts from 'typescript';
 import { createTsRequire } from './ts-require.mjs';
 
-async function loadTypeScript(path) {
-  const sourceUrl = new URL(path, import.meta.url);
-  const source = await readFile(sourceUrl, 'utf8');
-  globalThis.__canvasApiCreativeContract = createTsRequire(process.cwd())('./packages/contracts/creative');
-  globalThis.__canvasApiVideoCapabilities = createTsRequire(process.cwd())('./lib/cangyuan-video-capabilities');
-  let compiled = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-    fileName: sourceUrl.pathname,
-  }).outputText;
-  if (compiled.includes("from './inline-images'")) {
-    const dependencyUrl = new URL('../lib/canvas/inline-images.ts', import.meta.url);
-    const dependencySource = await readFile(dependencyUrl, 'utf8');
-    const dependencyCompiled = ts.transpileModule(dependencySource, {
-      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-      fileName: dependencyUrl.pathname,
-    }).outputText;
-    const dependencyDataUrl = `data:text/javascript;base64,${Buffer.from(dependencyCompiled).toString('base64')}`;
-    compiled = compiled.replaceAll(/from ["']\.\/inline-images["']/g, `from "${dependencyDataUrl}"`);
-  }
-  if (compiled.includes('from "../agent-client"')) {
-    const dependencyUrl = new URL('../lib/agent-client.ts', import.meta.url);
-    const dependencySource = await readFile(dependencyUrl, 'utf8');
-    const dependencyCompiled = ts.transpileModule(dependencySource, {
-      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-      fileName: dependencyUrl.pathname,
-    }).outputText;
-    const dependencyDataUrl = `data:text/javascript;base64,${Buffer.from(dependencyCompiled).toString('base64')}`;
-    compiled = compiled.replace('from "../agent-client"', `from "${dependencyDataUrl}"`);
-  }
-  if (compiled.includes('from "../video-task-output"')) {
-    const dependencyUrl = new URL('../lib/video-task-output.ts', import.meta.url);
-    const dependencySource = await readFile(dependencyUrl, 'utf8');
-    const dependencyCompiled = ts.transpileModule(dependencySource, {
-      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-      fileName: dependencyUrl.pathname,
-    }).outputText;
-    const dependencyDataUrl = `data:text/javascript;base64,${Buffer.from(dependencyCompiled).toString('base64')}`;
-    compiled = compiled.replace('from "../video-task-output"', `from "${dependencyDataUrl}"`);
-  }
-  if (compiled.includes('from "@/packages/contracts/video-generation"')) {
-    const dependencyUrl = new URL('../packages/contracts/video-generation.ts', import.meta.url);
-    const dependencySource = await readFile(dependencyUrl, 'utf8');
-    const dependencyCompiled = ts.transpileModule(dependencySource, {
-      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-      fileName: dependencyUrl.pathname,
-    }).outputText;
-    const dependencyDataUrl = `data:text/javascript;base64,${Buffer.from(dependencyCompiled).toString('base64')}`;
-    compiled = compiled.replace('from "@/packages/contracts/video-generation"', `from "${dependencyDataUrl}"`);
-  }
-  compiled = compiled.replace(
-    /import \{\s*MAX_IMAGE_REFERENCES,\s*parseImageModelParameters\s*\} from ["']@\/packages\/contracts\/creative["'];/u,
-    'const { MAX_IMAGE_REFERENCES, parseImageModelParameters } = globalThis.__canvasApiCreativeContract;',
-  );
-  compiled = compiled.replace(
-    /import \{\s*getCangyuanVideoModelProfile\s*\} from ["']\.\.\/cangyuan-video-capabilities["'];/u,
-    'const { getCangyuanVideoModelProfile } = globalThis.__canvasApiVideoCapabilities;',
-  );
-  try {
-    return await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
-  } finally {
-    delete globalThis.__canvasApiCreativeContract;
-    delete globalThis.__canvasApiVideoCapabilities;
-  }
-}
-
-const api = await loadTypeScript('../lib/canvas/api.ts');
+const api = createTsRequire(process.cwd())('./lib/canvas/api');
 
 function jsonResponse(body, status = 200) {
   return { ok: status >= 200 && status < 300, status, headers: new Headers({ 'content-type': 'application/json' }), async json() { return body; } };

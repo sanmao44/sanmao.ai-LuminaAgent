@@ -11,7 +11,7 @@ export function isVideoChatFile(file: ChatFile | null | undefined) {
   return mimeType.startsWith("video/") || VIDEO_EXTENSION_PATTERN.test(name);
 }
 
-export function isHtmlChatFile(file: ChatFile | null | undefined) {
+export function isHtmlChatFile(file: Pick<ChatFile, "name" | "mimeType"> | null | undefined) {
   const mimeType = String(file?.mimeType || "").split(";", 1)[0].trim().toLowerCase();
   const name = String(file?.name || "").trim().toLowerCase();
   return mimeType === "text/html" || mimeType === "application/xhtml+xml" || name.endsWith(".html") || name.endsWith(".htm");
@@ -65,6 +65,15 @@ export function getChatFilePreviewContent(file: ChatFile | null | undefined) {
   }
 }
 
+export async function loadHtmlArtifactPreview(artifactId: string, signal?: AbortSignal) {
+  if (!isValidArtifactId(artifactId)) throw new Error("文件标识无效，请重新生成");
+  const response = await fetch(`/api/artifacts/${encodeURIComponent(artifactId.trim())}`, { cache: "no-store", signal });
+  if (!response.ok) throw new Error(response.status === 404 ? "文件已过期或被清理，请重新生成" : "文件预览失败");
+  const source = await response.text();
+  if (!source.trim()) throw new Error("HTML 文件内容为空");
+  return buildChatFilePreviewContent(source);
+}
+
 export function buildChatFilePreviewContent(content: unknown) {
   const source = String(content || "").replace(/prefers-reduced-motion\s*:\s*reduce/gi, "prefers-reduced-motion: no-preference");
   // Each opaque-origin preview gets its own temporary storage when native storage is blocked.
@@ -109,7 +118,7 @@ export function buildChatFilePreviewContent(content: unknown) {
   </script>`;
   const bootstrap = storageBootstrap + "<script data-sanmao-preview-motion>(function(){try{var nativeMatchMedia=window.matchMedia&&window.matchMedia.bind(window);window.matchMedia=function(query){var text=String(query);if(/prefers-reduced-motion/i.test(text))return{media:text,matches:false,onchange:null,addListener:function(){},removeListener:function(){},addEventListener:function(){},removeEventListener:function(){},dispatchEvent:function(){return false}};return nativeMatchMedia?nativeMatchMedia(text):{media:text,matches:false,onchange:null,addListener:function(){},removeListener:function(){},addEventListener:function(){},removeEventListener:function(){},dispatchEvent:function(){return false}}};}catch(e){}})();</script>";
   const head = source.match(/<head\b[^>]*>/i);
-  if (head) return source.replace(head[0], `${head[0]}${bootstrap}`);
+  if (head) return source.replace(head[0], () => `${head[0]}${bootstrap}`);
   const doctype = source.match(/^\s*<!doctype\b[^>]*>\s*/i);
   if (doctype) return `${doctype[0]}${bootstrap}${source.slice(doctype[0].length)}`;
   return `${bootstrap}${source}`;

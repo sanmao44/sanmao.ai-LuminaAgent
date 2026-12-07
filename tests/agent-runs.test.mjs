@@ -114,7 +114,9 @@ test('消息上的待确认卡片会随结果定稿，刷新后不再重复弹�
 });
 
 test('审批记录本身带有效期与体积上限，不会长期驻留对话内容', () => {
-  assert.match(runRoute, /RESUME_TIMEOUT_MS/);
-  assert.match(resume, /export const RESUME_TIMEOUT_MS = MCP_TURN_TIME_BUDGET_MS \+ 30_000;/);
+  // The execution deadline is owned by resume (see the behavior test in agent-hyperframes.test.mjs).
+  const { APPROVAL_TTL_MS, APPROVAL_MAX_STORED_CHARS, createApproval } = createTsRequire(process.cwd())('./lib/agent/approval');
+  assert.equal(APPROVAL_TTL_MS, 600_000);
+  assert.throws(() => createApproval({ messages: [{ role: 'user', content: 'a'.repeat(APPROVAL_MAX_STORED_CHARS) }] }), /太长/);
   assert.match(card, /10 分钟后作废/);
 });

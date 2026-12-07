@@ -22,7 +22,7 @@ export interface ToolExecutionAdapterBindings {
   /** All definitions exposed in this request, including request-local native tools. */
   toolDefinitions?: readonly unknown[];
   reportToolProgress(patch: unknown): void;
-  agentToolProgress(kind: unknown, name: string): unknown;
+  agentToolProgress(kind: unknown, name: string, mcp?: NonNullable<ToolPolicyDecision['tool']>['mcp']): unknown;
   webDecision: { query?: string };
   latest?: { content?: unknown };
   requestController: AbortController;
@@ -57,7 +57,7 @@ export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDep
     let { webSearchData, webSearchError, generatedFiles, canvasPatch, mcpToolCallCount, mcpTurnBudget, usedMcpTools, browserUses, browserRecoveryNeeded, generated, browserDownloadCount, stalledMcpReason, preparedCaption, batchItems, generations, recentPageText } = state;
     const results: ChatMessage[] = [];
       const kind = toolExecutionKind(call?.function?.name, toolDefinitions);
-      reportToolProgress(agentToolProgress(kind, String(call?.function?.name || '')));
+      reportToolProgress(agentToolProgress(kind, String(call?.function?.name || ''), policy.tool?.mcp));
       if (kind === 'web') {
         const execution = await executeWebCapability({
           callId: call.id,

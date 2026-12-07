@@ -8,6 +8,7 @@ export type HyperframesRequest = { project: string; output: string; composition?
 export type AgentCommandStep = {
   id: string;
   label: string;
+  kind?: 'file';
   executable: string;
   args: readonly string[];
   directory: string;
@@ -20,8 +21,10 @@ export type AgentCommandStep = {
   error?: string;
 };
 
-export type AgentCommandFile = { name: string; mimeType: 'video/mp4'; size: number; downloadUrl: string };
-export type HyperframesResult = { ok: true; file: AgentCommandFile } | { ok: false; error: string };
+export type AgentCommandFile = { name: string; size: number; downloadUrl: string } & (
+  { mimeType: 'video/mp4' } | { mimeType: 'text/html'; artifactId: string }
+);
+export type HyperframesResult = { ok: true; files: AgentCommandFile[] } | { ok: false; error: string; files?: AgentCommandFile[] };
 export type AgentCommandStepListener = (step: AgentCommandStep) => void;
 export type AgentCommandReceipt = { id: string; onStep: AgentCommandStepListener };
 export type HyperframesPort = (

@@ -3,7 +3,8 @@ import { AGENT_BROWSER_EXECUTION_LIMITS, agentStripNativeSearchProcess, createAg
 import { runSanmaoDocs } from '@/apps/api/agent-sanmao-docs';
 import { runGithubSkillInstall } from '@/apps/api/agent-skill-install';
 import { selectSanmaoDocsRequest } from '@/packages/agent-core/sanmao-docs-request';
-import { prepareHyperframesApproval, prepareHyperframesComposition, prepareLocalProjectCommandApproval } from '@/apps/api/agent-local-command';
+import { prepareHyperframesApproval, prepareHyperframesComposition, runLocalProjectCommandTurn } from '@/apps/api/agent-local-command';
+import { selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
 import { selectHyperframesTurn } from '@/packages/agent-core/hyperframes-request';
 import { runAgentOfficePdfExport } from '@/apps/api/agent-office-pdf';
 import { createWorkspaceTextDelivery } from '@/apps/api/agent-text-delivery';
@@ -70,7 +71,7 @@ import { normalizeDocument } from '@/lib/canvas/model';
 import { canvasAgentImageCapability, canvasAgentImageCorrectionIntent, canvasAgentImageGenerationIntent, canvasAgentNeedsSemanticReview } from '@/lib/canvas/run-context';
 import { runPlainAgentTurn } from '@/apps/api/agent-entry';
 import { createAgentReviewExecution } from '@/apps/api/agent-parallel-review';
-import { isAgentProjectCommandId } from '@/packages/contracts/project-command';
+import { isAgentProjectCommandId, type AgentProjectGrant } from '@/packages/contracts/project-command';
 import type { AgentExecutionContext, AgentMessage, AgentPlanToolEvent, ModelDescriptor } from '@/packages/contracts';
 import { createLegacyChatModelRuntime } from '@/packages/model-runtime/legacy-chat-adapter';
 import { noteAgentModelFailure, noteAgentModelSuccess, orderAgentModelCandidates } from '@/lib/agent/model-health';
@@ -534,7 +535,10 @@ async function transcribeAudioAttachment(
 /** MCP 管理动作在界面徽标上的中文名。 */
 const MCP_MANAGE_LABELS: Record<string, string> = { list: '列出服务', probe: '连接自检', add: '添加服务', update: '修改配置', remove: '删除服务', install_from_repo: '安装 GitHub MCP', runtime_status: '查看本地运行时', runtime_start: '启动本地运行时', runtime_stop: '关闭本地运行时' };
 
-export type AgentApplicationInput = AgentHttpInput & { execution?: AgentManagedExecutionControl };
+export type AgentApplicationInput = AgentHttpInput & {
+  execution?: AgentManagedExecutionControl;
+  currentProjectGrant?: () => Promise<AgentProjectGrant | null>;
+};
 
 export async function runAgentApplication(input: AgentApplicationInput, infrastructure: AgentApplicationInfrastructure): Promise<AgentApplicationOutput> {
   let buildIntentPreview: (() => AgentIntentPreview) | null = null;
@@ -573,7 +577,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
   const { getPublicState, getRuntimeImageGenerationModel, getRuntimeImageModelCandidates, getRuntimeImageModelForCapability, getRuntimeModel, getRuntimeModelCandidates, getRuntimeIntentClassifierModel, filterModelsByActiveProviders, getProviderPreset } = modelInfrastructure;
   const { appendGenerationLog, finishGenerationLog, startGenerationLog, persistGenerationResult } = persistenceInfrastructure;
   const { planSearch, searchWeb } = webInfrastructure;
-  const { callMcpTool, MCP_CALL_TIMEOUT_MS, MCP_TOOL_MAX_CALLS_PER_TURN, MCP_TURN_TIME_BUDGET_MS, MCP_TOOL_SEPARATOR, lazyMcpGroupKeywords, loadMcpToolRuntime, mcpServersForTurn, listMcpServers, BROWSER_TOOL_GUIDE, TABBIT_BROWSER_TOOL_GUIDE, browserExternalBlocker, browserTextNeedsContinuation, browserTextSubmissionGap, guardMcpServerCall, importBrowserArtifacts, shouldImportBrowserArtifacts, noteRemoteCatalogCallFailure, noteRemoteCatalogCallSuccess, listFilesystemRoots, listFilesystemWriteRoots, recordMcpCall, summarizeMcpAuditText, runMcpManageAction, isMcpRuntimeAction, runMcpRuntimeAction } = mcpInfrastructure;
+  const { callMcpTool, MCP_CALL_TIMEOUT_MS, MCP_TOOL_MAX_CALLS_PER_TURN, MCP_TURN_TIME_BUDGET_MS, lazyMcpGroupKeywords, loadMcpToolRuntime, mcpServersForTurn, listMcpServers, BROWSER_TOOL_GUIDE, TABBIT_BROWSER_TOOL_GUIDE, browserExternalBlocker, browserTextNeedsContinuation, browserTextSubmissionGap, guardMcpServerCall, importBrowserArtifacts, shouldImportBrowserArtifacts, noteRemoteCatalogCallFailure, noteRemoteCatalogCallSuccess, listFilesystemRoots, listFilesystemWriteRoots, recordMcpCall, summarizeMcpAuditText, runMcpManageAction, isMcpRuntimeAction, runMcpRuntimeAction } = mcpInfrastructure;
   const { isTabbitCliAvailable, runTabbitBrowserAction } = browserInfrastructure;
   const { persistImageBuffer, importLocalImage, isLocalImageRead, verifyFilesystemMove, prepareFilesystemEdit, callFilesystemEdit, isFilesystemEditCall } = filesystemInfrastructure;
   const isFilesystemTextSearchCall = filesystemInfrastructure.isFilesystemTextSearchCall || (() => false);
@@ -750,9 +754,26 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     }
     const fixedProjectCommand = standaloneInstruction ? selectLocalProjectCommand(agentInstructionText(undefined, standaloneInstruction)) : null;
     if (fixedProjectCommand) {
-      return prepareLocalProjectCommandApproval({
+      const readGrant = input.currentProjectGrant;
+      const original = incoming.at(-1);
+      const isUnattached = (value: unknown) => value === undefined || (Array.isArray(value) && value.length === 0);
+      const automatic = readGrant && execution && body.managedRun === true && agentRunId && !isCanvasSource && !body.skillId && !body.agentRecovery
+        && original?.role === 'user' && typeof original.content === 'string' && original.content.trim() === standaloneInstruction.trim()
+        && isUnattached(original?.files) && isUnattached(original?.references)
+        && isUnattached(body.references) && isUnattached(body.referenceImages) && isUnattached(body.officePdfSources)
+        && selectDirectLocalProjectCheck(original.content) === fixedProjectCommand
+        ? {
+          readGrant, runId: agentRunId, signal: requestController.signal,
+          checkpoint: async (completed: boolean, metadata: AgentAssistantCheckpointInput) => { await checkpoint(completed, metadata); },
+          onCommandStep: (step: Parameters<NonNullable<AgentManagedExecutionControl['recordCommandStep']>>[0]) => {
+            if (step.state === 'running' && !progressToolCalls) reportToolProgress({ stage: 'tool', message: '正在运行已授权的项目检查…' });
+            execution.recordCommandStep?.(step);
+          },
+        }
+        : undefined;
+      return await runLocalProjectCommandTurn({
         command: fixedProjectCommand, instruction: standaloneInstruction,
-        commandPort: projectCommand, typecheckPort: projectTypecheck, recovery: body.agentRecovery,
+        commandPort: projectCommand, typecheckPort: projectTypecheck, recovery: body.agentRecovery, automatic,
       });
     }
     if (standaloneInstruction && isExplicitControlledCommandExecutionRequest(standaloneInstruction)) {
@@ -995,11 +1016,13 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       const { settings } = await ensurePublicState();
       const prepared = await prepareHyperframesComposition({
         turn: videoTurn, recovery: body.agentRecovery, skillsEnabled: settings.skillsEnabled !== false, skills: skillPorts,
+        signal: requestController.signal,
         resolveSkillId: (name) => skillInfrastructure.routeSkillRequest('用「' + name + '」技能：创作短片', { dataDir: skillDataDir, requestMode: 'execute' }).skillId,
         compose: async (videoMessages) => {
           if (execution) await checkpoint();
-          const response = await composition.invokeChatModel(taskChatPayload({ messages: videoMessages, maxOutputTokens: 8_000 }), requestController.signal);
-          return chatContentText(response?.choices?.[0]?.message?.content);
+          const response = await composition.invokeSpecificChatModel(agentRuntime, taskChatPayload({ messages: videoMessages, maxOutputTokens: 8_000 }), requestController.signal);
+          const choice = response?.choices?.[0];
+          return { content: chatContentText(choice?.message?.content), finishReason: typeof choice?.finish_reason === 'string' ? choice.finish_reason : undefined };
         },
         onProgress: (message) => reportProgress({ stage: 'thinking', message }),
       });
@@ -2080,7 +2103,9 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     );
     let discoveredMcpIds: string[] = [];
     let unavailableMcpCount = 0;
-    const shouldDiscoverMcp = (requestRoute.tools.useMcp || (requestRoute.route === 'chat' && intentDecision.mode === 'execute'))
+    const mcpAdminRequest = requestModeAllowsExecution && !isCanvasNodeExecution && likelyMcpManagementRequest(latestInstruction);
+    const shouldDiscoverMcp = !mcpAdminRequest
+      && (requestRoute.tools.useMcp || (requestRoute.route === 'chat' && intentDecision.mode === 'execute'))
       && (needsMcpCapabilityDiscovery(intentDecision.mode, latestInstruction,
       Boolean(imageTurnDecision) || isCanvasSource || Boolean(body.task) || imageGenerationRequest || identityQuestion
       || isTextPolishTask || isPromptOptimizationTask || isReversePromptTask
@@ -2090,11 +2115,10 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       && !assetDiscoveryRequest;
     if (shouldDiscoverMcp) {
       const enabledMcpServers = listMcpServers().filter((server) => server.enabled);
-      const discoveryText = isCanvasSource
-        ? latestInstruction
-        : modelContextMessages.slice(-4).map((message) => typeof message.content === 'string' ? message.content : '').join('\n').slice(0, 2000);
+      // Use the current instruction for the keyword filter. The selector below
+      // can consider history without letting old mentions exclude a connector.
       const discoveryPriorityServerIds = resolveMcpPriorityIds(enabledMcpServers);
-      const discoveryServers = mcpServersForTurn(enabledMcpServers, discoveryText, discoveryPriorityServerIds, {
+      const discoveryServers = mcpServersForTurn(enabledMcpServers, latestInstruction, discoveryPriorityServerIds, {
         prefilterCatalogCandidates: true,
         discoverUnmatchedLazy: requestRoute.tools.useMcp && requestModeAllowsExecution,
       });
@@ -2119,7 +2143,6 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       }
     }
     const resolvedToolPlan = resolveAgentToolPlan(requestRoute, discoveredMcpIds);
-    const mcpAdminRequest = requestModeAllowsExecution && !isCanvasNodeExecution && likelyMcpManagementRequest(latestInstruction);
     // Review is additive after intent routing. It never turns a different work lane into a review turn.
     const reviewBrief = body.parallelReview === true && taskReasoningEffort === 'max'
       && isCanvasSource && !isCanvasNodeExecution && !body.task && !body.skillId && !body.agentRecovery
@@ -2571,17 +2594,12 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     // 绝不能让外部服务的可用性影响到普通对话。
     /* 拉取外部工具表可能是这一轮最慢的一步，先给用户一个交代。 */
     if (needsExecutionResources) reportProgress({ stage: 'tool', message: '正在准备可用工具…' });
-    const recentTurnText = messages
-      .slice(-4)
-      .map((message) => (typeof message.content === 'string' ? message.content : ''))
-      .join('\n')
-      .slice(0, 2000);
     // Canvas context is an untrusted snapshot of old nodes. Do not use it to
     // decide which remote connectors to load; otherwise a stale node saying
     // “GitHub” can make GitHub tools appear in an unrelated image request.
     const creativeToolIsolation = imageGenerationRequest && !browserAutomationRequest && !filesystemRequest && !assetDiscoveryRequest && !mcpAdminRequest;
     const toolSelectionIsolated = isCanvasNodeExecution || creativeToolIsolation;
-    const configuredMcpServers = mcpAllowedThisTurn && !toolSelectionIsolated ? listMcpServers() : [];
+    const configuredMcpServers = mcpAllowedThisTurn && !mcpAdminRequest && !toolSelectionIsolated ? listMcpServers() : [];
     // The shared route plan remains the source of truth for whether these
     // priorities are active; keep the existing priority ordering.
     const priorityServerIds = [...new Set([...resolveMcpPriorityIds(configuredMcpServers), ...discoveredMcpIds])];
@@ -2590,7 +2608,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     const executionMcpServers = shouldDiscoverMcp
       ? configuredMcpServers.filter((server) => priorityServerIds.includes(server.id))
       : configuredMcpServers;
-    const mcpTurnText = toolSelectionIsolated ? '' : isCanvasSource ? latestInstruction : recentTurnText;
+    const mcpTurnText = toolSelectionIsolated ? '' : latestInstruction;
     const selectedMcpServers = mcpAllowedThisTurn && !toolSelectionIsolated
       ? mcpServersForTurn(executionMcpServers, mcpTurnText, priorityServerIds)
       : [];
@@ -2605,7 +2623,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     if (!mcpAllowedThisTurn) selectedMcpServers.splice(0, selectedMcpServers.length);
     if (isCanvasNodeExecution) selectedMcpServers.splice(0, selectedMcpServers.length);
     if (execution && selectedMcpServers.length) await checkpoint();
-    const mcpRuntime = mcpAllowedThisTurn && !isCanvasNodeExecution
+    const mcpRuntime = mcpAllowedThisTurn && !mcpAdminRequest && !isCanvasNodeExecution
       ? await loadMcpToolRuntime({
         signal: requestController.signal,
         servers: selectedMcpServers,
@@ -2717,9 +2735,7 @@ const auditMcpCall = (
     durationMs: input.durationMs || 0,
     summary: summarizeMcpAuditText(input.summary),
   });
-    // 浏览器这类大工具表只在「这一轮像要用浏览器」时才下发。关键词要往前多看几条消息：
-    // 用户第一轮说「打开 example.com」、第二轮只说「继续」时，工具不能凭空消失。
-    // 面板给某个服务打开「按需下发」后，它的工具只在提到这个服务时才挂上；没打开的仍然全量下发。
+    // 路由已识别的续作和发现选中的连接通过优先 ID 保留。按需关键词只匹配本轮指令。
     const lazyGroupKeywords = lazyMcpGroupKeywords(mcpRuntime.servers, mcpTools);
     const toolSelectionText = toolSelectionIsolated ? '' : `${mcpTurnText}\n${priorityServerIds.join(' ')}`;
     const callableTools = toolSchemasFor(gatingContext, requestToolDefinitions, toolSelectionText, lazyGroupKeywords);
@@ -2776,9 +2792,8 @@ const auditMcpCall = (
      * 然后就停住」。上游 schema 只有一句英文描述，这里把用法和后果直接讲清楚。
      * 只在浏览器控制真的挂到模型手上时才加：普通对话不该被这段占上下文。
      */
-    const browserToolPrefixes = mcpRuntime.servers
-      .filter((server) => server.catalogId === 'playwright')
-      .map((server) => `${server.id}${MCP_TOOL_SEPARATOR}`);
+    const callableBrowserTools = mcpTools.some((tool) => tool.mcp && mcpServerById.get(tool.mcp.serverId)?.catalogId === 'playwright'
+      && callableTools.some((schema) => schema.function.name === tool.name));
     const tabbitBrowserToolAvailable = callableTools.some((tool: any) => tool?.function?.name === 'tabbit_browser');
     const callableFilesystemEdit = mcpTools.some((tool) => tool.mcp && !tool.mcp.blocked && isFilesystemEditCall(mcpServerById.get(tool.mcp.serverId), tool.mcp.toolName)
       && callableTools.some((schema) => schema.function.name === tool.name));
@@ -2792,7 +2807,7 @@ const auditMcpCall = (
       system += '\n\n本地文件编辑：用户要先看差异、确认后再写时，用 edit_file 的 dryRun=false 提交审批，应用会生成差异和“允许本次”按钮。只看预览且不准备应用时才用 dryRun=true，这个调用不会生成按钮或写入文件。以审批卡为准，不要要求用户回复“确认”，不要把预览当成写入。';
       llmMessages[0] = { role: 'system', content: system };
     }
-    if (agentSystemPromptInUse && browserToolPrefixes.some((prefix) => callableTools.some((tool: any) => String(tool?.function?.name || '').startsWith(prefix)))) {
+    if (agentSystemPromptInUse && callableBrowserTools) {
       system += `\n\n${BROWSER_TOOL_GUIDE}`;
       llmMessages[0] = { role: 'system', content: system };
     }

@@ -1,10 +1,13 @@
 import type { AgentAssistantRunStatus, AgentProgressStep } from "@/packages/contracts/agent";
+import type { AgentCommandStep } from "@/packages/contracts/local-command";
+import { readCommandSteps } from "@/lib/agent/command-step-history";
 
 type AssistantRunMessageVersion = {
   id: string;
   content: string;
   interrupted?: boolean;
   progressSteps?: AgentProgressStep[];
+  commandSteps?: AgentCommandStep[];
 };
 
 type AssistantRunMessage = {
@@ -12,6 +15,7 @@ type AssistantRunMessage = {
   pending?: boolean;
   pendingSince?: number;
   progressSteps?: AgentProgressStep[];
+  commandSteps?: AgentCommandStep[];
   activity?: unknown;
   interrupted?: boolean;
   retrying?: boolean;
@@ -34,6 +38,7 @@ export type ManagedAssistantRunOutcome = {
   reason?: string;
   partialText?: string;
   progressSteps?: AgentProgressStep[];
+  commandSteps?: AgentCommandStep[];
 };
 
 /**
@@ -65,10 +70,13 @@ export function settleManagedAssistantRunMessage<T extends AssistantRunMessage>(
   result.content = nextContent;
   if (outcome.progressSteps?.length) result.progressSteps = outcome.progressSteps;
   else delete result.progressSteps;
+  const commandSteps = readCommandSteps(outcome.commandSteps ?? message.commandSteps);
+  if (commandSteps.length) result.commandSteps = commandSteps;
+  else delete result.commandSteps;
   if (retryVersionId && message.versions?.length) {
     const activeVersion = message.versions.findIndex((version) => version.id === retryVersionId);
     result.versions = message.versions.map((version) => version.id === retryVersionId
-      ? { ...version, content: nextContent, ...(outcome.progressSteps?.length ? { progressSteps: outcome.progressSteps } : {}), interrupted: outcome.kind === "interrupted" || outcome.kind === "cancelled" || outcome.kind === "unknown" ? true : undefined }
+      ? { ...version, content: nextContent, ...(outcome.progressSteps?.length ? { progressSteps: outcome.progressSteps } : {}), ...(commandSteps.length ? { commandSteps } : {}), interrupted: outcome.kind === "interrupted" || outcome.kind === "cancelled" || outcome.kind === "unknown" ? true : undefined }
       : version);
     if (activeVersion >= 0) result.activeVersion = activeVersion;
   }
@@ -117,11 +125,13 @@ export function managedAssistantRunOutcome(
     name?: unknown;
     terminalState?: unknown;
     progressSteps?: AgentProgressStep[];
+    commandSteps?: AgentCommandStep[];
     agentRunStatus?: AgentAssistantRunStatus;
   } : {};
   const status = candidate.agentRunStatus || options.status;
   const terminal = status?.state || candidate.terminalState;
   const reason = typeof candidate.message === "string" ? candidate.message : "";
+  const commandSteps = candidate.commandSteps?.length ? { commandSteps: candidate.commandSteps } : {};
 
   // A durable server terminal state takes precedence over a later local cancel
   // click, which can race with the run failing or being interrupted.
@@ -130,15 +140,16 @@ export function managedAssistantRunOutcome(
       kind: "failed",
       status,
       ...(candidate.progressSteps?.length ? { progressSteps: candidate.progressSteps } : {}),
+      ...commandSteps,
       reason: reason || (terminal === "succeeded" ? "助手任务已结束，但未能读取交付结果。" : status?.error),
       partialText: options.partialText,
     };
   }
   if (terminal === "interrupted") {
-    return { kind: "interrupted", status, reason: reason || status?.error, partialText: options.partialText };
+    return { kind: "interrupted", status, reason: reason || status?.error, partialText: options.partialText, ...commandSteps };
   }
   if (terminal === "cancelled" || options.userRequestedStop || options.signalAborted || candidate.name === "AbortError") {
-    return { kind: "cancelled", status, reason, partialText: options.partialText };
+    return { kind: "cancelled", status, reason, partialText: options.partialText, ...commandSteps };
   }
   return {
     kind: "unknown",

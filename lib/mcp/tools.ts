@@ -1,4 +1,5 @@
-import { MCP_MAX_TOOLS_PER_SERVER, listMcpServers } from './store';
+import { createHash } from 'node:crypto';
+import { MCP_MAX_TOOL_NAME_LENGTH, MCP_MAX_TOOLS_PER_SERVER, listMcpServers } from './store';
 import { listMcpServerTools } from './client';
 import type { McpTimeouts } from './client';
 import type { McpRemoteTool, McpServerConfig } from './types';
@@ -8,7 +9,7 @@ import { filesystemTextSearchSchema } from './filesystem-search';
 import { catalogWritePolicy, catalogWriteToolProblem, findCatalogEntry } from './catalog';
 import { isValidToolName, type ToolDefinition } from '@/lib/tools/registry';
 
-/** 模型看到的 MCP 工具名是 <serverId>__<toolName>，避免不同服务的同名工具互相覆盖。 */
+/** 模型工具名保留服务命名空间；调用身份来自 MCP 元数据。 */
 export const MCP_TOOL_SEPARATOR = '__';
 export const MCP_TOOL_CACHE_TTL_MS = 60_000;
 export const MCP_MAX_TOOL_DESCRIPTION_CHARS = 600;
@@ -18,7 +19,14 @@ export const MCP_MAX_TOOL_DEFINITIONS_PER_TURN = 48;
 export const MCP_MAX_SCHEMA_CHARS_PER_TURN = 60_000;
 
 export function mcpToolId(serverId: string, toolName: string) {
-  return `${serverId}${MCP_TOOL_SEPARATOR}${toolName}`;
+  const original = `${serverId}${MCP_TOOL_SEPARATOR}${toolName}`;
+  if (isValidToolName(original)) return original;
+  // Stored server IDs begin with a letter or digit. This namespace cannot
+  // reuse an old model name, even if a service publishes the alias as a tool.
+  const prefix = `_${serverId}${MCP_TOOL_SEPARATOR}`;
+  const digest = createHash('sha256').update(original).digest('hex').slice(0, 16);
+  const label = toolName.replaceAll('.', '-').slice(0, 64 - prefix.length - digest.length - 1);
+  return `${prefix}${label}-${digest}`;
 }
 
 /**
@@ -37,7 +45,7 @@ function isForbiddenMcpTool(server: McpServerConfig, name: string) {
   return normalized.includes('powershell') || normalized.includes('registry');
 }
 
-function mcpToolDescription(server: McpServerConfig, tool: McpRemoteTool) {
+function mcpToolDescription(server: McpServerConfig, tool: McpRemoteTool, modelName: string) {
   const upstream = String(tool.description || tool.title || tool.name).trim();
   const serverIdentity = `${server.catalogId || ''} ${server.id} ${server.name}`.replace(/[^a-z0-9]/gi, '').toLowerCase();
   const isWindowsMcp = serverIdentity.includes('windowsmcp');
@@ -62,7 +70,8 @@ function mcpToolDescription(server: McpServerConfig, tool: McpRemoteTool) {
   } else if (isFilesystemEditCall(server, tool.name)) {
     filesystemGuidance = 'If the user says to show the diff and apply it after approval, use dryRun=false. SANMAO shows a diff with an Allow button before writing. Use dryRun=true only when the user wants a preview only. Do not ask for approval in chat or invent an undo action. ';
   }
-  return `[MCP · ${server.name}] ${guidance}${filesystemGuidance}${upstream}`.slice(0, MCP_MAX_TOOL_DESCRIPTION_CHARS);
+  const remoteName = modelName.startsWith('_') ? `${tool.name}: ` : '';
+  return `[MCP · ${server.name}] ${remoteName}${guidance}${filesystemGuidance}${upstream}`.slice(0, MCP_MAX_TOOL_DESCRIPTION_CHARS);
 }
 
 /** 注册表里的运行时 id，和模型看到的名字分开记：名字是给人看的，id 给审计用。 */
@@ -115,13 +124,11 @@ export function mcpToolDefinitions(server: McpServerConfig, tools: readonly McpR
     ? [...tools, { name: 'search_text', title: 'Search authorized file contents', inputSchema: filesystemTextSearchSchema, annotations: { readOnlyHint: true } } satisfies McpRemoteTool]
     : tools;
   const selected = sourceTools
-    // 名字要能直接当 function name 下发：上游只接受 [A-Za-z0-9_-]，服务公布怪名字就直接跳过，
-    // 否则这一轮整个工具表都会被服务商判成非法请求。
-    .filter((tool) => !isForbiddenMcpTool(server, tool.name)
+    .filter((tool) => tool.name.length <= MCP_MAX_TOOL_NAME_LENGTH && /^[A-Za-z0-9_.-]+$/.test(tool.name)
+      && !isForbiddenMcpTool(server, tool.name)
       && (!allowed.size || allowed.has(tool.name))
       && (!readOnlyAllowlist || readOnlyAllowlist.has(tool.name))
-      && !isMcpToolSchemaTooLarge(tool)
-      && isValidToolName(mcpToolId(server.id, tool.name)))
+      && !isMcpToolSchemaTooLarge(tool))
     .slice(0, MCP_MAX_TOOLS_PER_SERVER);
   return selected.map((tool) => {
     const readOnly = isMcpReadOnlyTool(tool) || Boolean(readOnlyAllowlist?.has(tool.name));
@@ -142,10 +149,11 @@ export function mcpToolDefinitions(server: McpServerConfig, tools: readonly McpR
       : isFilesystemEditCall(server, tool.name)
         ? { ...upstreamSchema, properties: { ...properties, dryRun: { type: 'boolean', description: 'Set true for a preview only. If asked to apply an edit after approval, set false so SANMAO can show the approval card.' } } }
         : upstreamSchema;
+    const name = mcpToolId(server.id, tool.name);
     return {
       id: mcpRuntimeToolId(server.id, tool.name),
-      name: mcpToolId(server.id, tool.name),
-      description: mcpToolDescription(server, tool),
+      name,
+      description: mcpToolDescription(server, tool, name),
       schema,
       permissions: readOnly ? ['network'] : ['network', 'external:write'],
       tags: ['mcp'],

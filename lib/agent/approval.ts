@@ -419,7 +419,7 @@ export function appendPageContext(current: string, toolName: string, text: strin
  * v1 只管 MCP 工具：内置工具（生成文件、写技能）的副作用都在本机，且已有各自的门控。
  */
 export function assessToolApproval(input: {
-  definition: Pick<ToolDefinition, 'id' | 'name' | 'risk' | 'source' | 'tags'> | null;
+  definition: Pick<ToolDefinition, 'id' | 'name' | 'risk' | 'source' | 'tags' | 'mcp'> | null;
   args: unknown;
   /** 最近看到的页面内容（浏览器动作按内容判风险）。 */
   pageText?: string;
@@ -458,7 +458,7 @@ export function assessToolApproval(input: {
   }
   // A dry-run only returns a local diff; it does not apply the file change.
   // The application sets this flag only after the filesystem path/write-root guard succeeds.
-  if (input.filesystemEditPreview === true && toolNameOf(definition.name) === 'edit_file') {
+  if (input.filesystemEditPreview === true && toolNameOf(definition.mcp?.toolName ?? definition.name) === 'edit_file') {
     return { required: false, risk, reason: '' };
   }
   const assessment = assessMcpToolCall(definition, risk, input);
@@ -492,7 +492,7 @@ export function filesystemEditRequestMode(instruction: string): 'preview' | 'rev
 
 /** 纯内容判断：只按风险等级、工具名和页面文本决定要不要确认。 */
 function assessMcpToolCall(
-  definition: Pick<ToolDefinition, 'id' | 'name' | 'risk' | 'source'>,
+  definition: Pick<ToolDefinition, 'id' | 'name' | 'risk' | 'source' | 'mcp'>,
   risk: ToolRisk,
   input: { args: unknown; pageText?: string; sensitiveHint?: string; policy?: McpApprovalPolicy | string | null },
 ): ApprovalAssessment {
@@ -500,7 +500,7 @@ function assessMcpToolCall(
   // 完全访问：连不可逆的操作也不问。切到这一档要在面板上再确认一次，并写清后果。
   if (policy === 'full') return { required: false, risk, reason: '' };
   const sensitive = String(input.sensitiveHint || '').trim();
-  const toolName = toolNameOf(definition.name);
+  const toolName = toolNameOf(definition.mcp?.toolName ?? definition.name);
   // 上传、拖入本机文件：页面文案看不出风险，但文件出门就收不回来，所以每次都问。
   // 拖入不带本机文件时（拖的是页面里的数据）没有东西出门，照旧按页面文案判断。
   const sendsLocalFile = BROWSER_EGRESS_TOOLS.has(toolName) && (toolName !== 'browser_drop' || dropCarriesFiles(input.args));

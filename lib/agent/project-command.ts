@@ -101,6 +101,13 @@ function processErrorCode(code: string | undefined) {
   return 'PROCESS_START_FAILED' as const;
 }
 
+/** Do not give project scripts the app's provider credentials or deployment environment. */
+function projectProcessEnvironment(): NodeJS.ProcessEnv {
+  const keys = ['PATH', 'PATHEXT', 'ComSpec', 'SystemRoot', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
+    'HOME', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME'];
+  return { NODE_ENV: process.env.NODE_ENV, ...Object.fromEntries(keys.flatMap((key) => process.env[key] === undefined ? [] : [[key, process.env[key]]])) };
+}
+
 async function runProcess(
   input: AgentProjectCommandRequest,
   invocation: ProcessInvocation,
@@ -114,6 +121,7 @@ async function runProcess(
     display: { executable: invocation.displayExecutable, args: invocation.displayArgs },
     executable: invocation.spawnExecutable,
     args: invocation.spawnArgs,
+    env: projectProcessEnvironment(),
     signal: options.signal,
     timeoutMs,
     ...(options.receipt ? { onProgress: (step) => options.receipt?.onStep(commandStepPreview(step, true)) } : {}),
@@ -148,6 +156,7 @@ function selectDirectory(input: Parameters<AgentProjectCommandPort['selectDirect
   if (requested.reason) return { ok: false, reason: requested.reason };
   const roots = input.authorizedRoots;
   if (requested.directory) return validateCommandDirectory(requested.directory, roots);
+  if (input.preferredDirectory) return validateCommandDirectory(input.preferredDirectory, roots);
   const candidates = new Set<string>();
   for (const directory of [input.cwd, ...roots]) {
     const selected = validateCommandDirectory(directory, roots);

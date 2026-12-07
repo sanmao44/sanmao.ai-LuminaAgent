@@ -8,6 +8,7 @@ export type AgentContextNeed = 'none' | 'recent' | 'required';
 export type AgentWebMode = 'auto' | 'always' | 'off';
 export type AgentWebDecisionReason = 'off' | 'always' | 'explicit-search' | 'fact-verification' | 'time-sensitive' | 'recommendation' | 'comparison' | 'location-sensitive' | 'context-follow-up' | 'ordinary-chat';
 export type AgentWebDecision = { shouldSearch: boolean; reason: AgentWebDecisionReason; query: string };
+export type AgentRequestRoutingOptions = { webMode?: AgentWebMode; previousAssistant?: string; intent?: AgentIntentDecision; skillRoute?: SkillRouteDecision; allowImplicitBrowser?: boolean };
 export type AgentInformationSource = 'conversation' | 'model-knowledge' | 'internal-capability' | 'external-web' | 'external-service' | 'browser' | 'local-workspace';
 export type AgentInformationDecision = {
   source: AgentInformationSource;

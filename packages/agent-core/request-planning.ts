@@ -5,6 +5,7 @@ import type {
   AgentIntentDecision,
   AgentPlanningMessage,
   AgentRequestDecision,
+  AgentRequestRoutingOptions,
   AgentWebMode,
   CreativeReference,
 } from '../contracts/planning';
@@ -19,7 +20,7 @@ export type AgentPlanningPorts = {
   classifyAgentDeliverable: (input: string, context?: AgentIntentContext) => AgentIntentDecision;
   isBareImageExecution: (input: string) => boolean;
   isImageAspectRatioCorrection?: (input: string) => boolean;
-  classifyAgentRequest: (input: string, context?: AgentIntentContext, options?: { webMode?: AgentWebMode; previousAssistant?: string; intent?: AgentIntentDecision; skillRoute?: SkillRouteDecision }) => AgentRequestDecision;
+  classifyAgentRequest: (input: string, context?: AgentIntentContext, options?: AgentRequestRoutingOptions) => AgentRequestDecision;
   routeSkillRequest?: (input: string, options?: SkillRouteOptions) => SkillRouteDecision;
   routeNeedsSemanticReview: (decision: AgentRequestDecision) => boolean;
   routeToolSummary: (decision: AgentRequestDecision) => Record<string, unknown>;
@@ -146,7 +147,9 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
     messages: messages.slice(0, -1),
     hasReferences: hasVisualReferences,
     hasFiles: Boolean(latest?.files?.length),
-  }, { webMode: isCanvasNodeExecution ? 'off' : webMode, previousAssistant: previousAssistantForRouting, intent: intentDecision, skillRoute });
+  }, { webMode, previousAssistant: previousAssistantForRouting, intent: intentDecision, skillRoute,
+    allowImplicitBrowser: !isCanvasNodeExecution && !body.task && !body.agentRecovery && !directGithubMcpRepo,
+  });
   // Browser continuation is authorized only when the route classifier found
   // an explicit page action attached to a recent, successful browser task.
   // This is request-scoped and does not promote browser verbs globally.
@@ -184,7 +187,7 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
     requestedDeliverable = 'TEXT';
     requestedIntentReason = 'canvas node execution is text-only; side effects belong to the Agent dock';
   }
-  return { latest, latestRefs, latestInstruction, latestReferenceImageCount: latestRefs.filter((reference) => reference.kind !== 'text').length, previousImagePlan, continuesImageRequest, batchPlanContent, previousAssistantForRouting, directGithubMcpRepo, intentDecision, requestModeAllowsExecution, setRequestModeAllowsExecution(value: boolean) { requestModeAllowsExecution = value; }, webMode, requestRoute, routerMs, modelContextMessages, routeSummary, requestedDeliverable, setRequestedDeliverable(value: AgentDeliverable) { requestedDeliverable = value; }, requestedIntentReason, setRequestedIntentReason(value: string) { requestedIntentReason = value; } };
+  return { latest, latestRefs, latestInstruction, latestReferenceImageCount: latestRefs.filter((reference) => reference.kind !== 'text').length, previousImagePlan, continuesImageRequest, batchPlanContent, previousAssistantForRouting, directGithubMcpRepo, intentDecision: requestRoute.intent, requestModeAllowsExecution, setRequestModeAllowsExecution(value: boolean) { requestModeAllowsExecution = value; }, webMode, requestRoute, routerMs, modelContextMessages, routeSummary, requestedDeliverable, setRequestedDeliverable(value: AgentDeliverable) { requestedDeliverable = value; }, requestedIntentReason, setRequestedIntentReason(value: string) { requestedIntentReason = value; } };
 }
 
 function extractHttpUrl(input: string): string {

@@ -1,7 +1,8 @@
-import { agentInstructionText, classifyAgentDeliverable, inferAgentRequestMode, isCapabilityQuestion, type AgentDeliverable, type AgentIntentContext, type AgentIntentDecision, type AgentIntentMessage } from '@/lib/agent-intent';
-import { classifyBrowserAutomation, classifyDesktopAutomation, likelyArtifactGenerationRequest, likelyFileGenerationRequest, likelyFilesystemRequest, likelyMcpManagementRequest, prohibitsFileDelivery, shouldUseAgentWebSearch, type AgentWebDecision, type AgentWebMode, type BrowserAutomationIntent } from '@/lib/agent-web';
+import { agentInstructionText, classifyAgentDeliverable, inferAgentRequestMode, isCapabilityQuestion, isExplicitMcpUse, isMcpUsageQuestion, type AgentDeliverable, type AgentIntentContext, type AgentIntentDecision, type AgentIntentMessage } from '@/lib/agent-intent';
+import { classifyBrowserAutomation, classifyDesktopAutomation, extractGithubMcpInstallRequest, likelyArtifactGenerationRequest, likelyFileGenerationRequest, likelyFilesystemRequest, likelyMcpManagementRequest, likelyVideoDownloadRequest, prohibitsFileDelivery, shouldUseAgentWebSearch, standaloneBrowserUrl, type BrowserAutomationIntent } from '@/lib/agent-web';
 import { classifyAgentInformationSource } from '@/packages/agent-core/information-routing';
-import type { AgentInformationDecision, AgentRequestDecision as ContractAgentRequestDecision } from '@/packages/contracts/planning';
+import { scanProjectPathMentions, selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
+import type { AgentInformationDecision, AgentRequestDecision as ContractAgentRequestDecision, AgentRequestRoutingOptions } from '@/packages/contracts/planning';
 import type { SkillRouteDecision } from '@/packages/contracts/skill';
 import { isAgentProjectCommandId, type AgentProjectCommandId } from '@/packages/contracts/project-command';
 
@@ -125,7 +126,11 @@ function candidate(route: AgentRequestRoute, score: number, ...signals: string[]
 
 /** Detect an explicit command execution request, not discussion of a command. */
 export function isExplicitCommandExecutionRequest(input: string) {
-  const text = String(input || '').replace(/\s+/g, ' ').trim();
+  const { commandText: text } = scanProjectPathMentions(String(input || '').replace(/\s+/g, ' ').trim());
+  return hasExplicitCommandExecutionRequest(text);
+}
+
+function hasExplicitCommandExecutionRequest(text: string) {
   const command = /(?:`[^`]*(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|check|typecheck)\b[^`]*`|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|check|typecheck)\b|\b(?:typecheck|type-check|lint|build|test|check)\b)/i.exec(text);
   if (!command) return false;
 
@@ -141,12 +146,15 @@ export function isExplicitCommandExecutionRequest(input: string) {
 
 /** A request for the app's fixed command is enough to build its approval, without a chat model. */
 export function selectLocalProjectCommand(input: string): AgentProjectCommandId | 'typecheck' | null {
+  const direct = selectDirectLocalProjectCheck(input);
+  if (direct) return direct;
   const text = String(input || '').replace(/\s+/g, ' ').trim();
   const literal = /^(?:npm|pnpm|yarn|bun)\s+run\s+(test|lint|build|check|typecheck)$/i.exec(text)?.[1].toLowerCase();
   if (/^(?:npm|pnpm|yarn|bun)\s+test$/i.test(text)) return 'test';
   if (literal === 'typecheck' || isAgentProjectCommandId(literal)) return literal;
-  if (!isExplicitCommandExecutionRequest(text) || /^(?:请问|怎么|如何|怎样|为什么|假设|例如|示例|举例|给我.{0,10}(?:命令|示例))|[?？]$|(?:确认|批准|同意)(?:后|之后)再/u.test(text)) return null;
-  const commands = [...text.matchAll(/\b(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?)?(test|lint|build|check|type[ -]?check)\b/gi)];
+  const { commandText } = scanProjectPathMentions(text);
+  if (!hasExplicitCommandExecutionRequest(commandText) || /^(?:请问|怎么|如何|怎样|为什么|假设|例如|示例|举例|给我.{0,10}(?:命令|示例))|[?？]$|(?:确认|批准|同意)(?:后|之后)再/u.test(text)) return null;
+  const commands = [...commandText.matchAll(/\b(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?)?(test|lint|build|check|type[ -]?check)\b/gi)];
   if (commands.length !== 1) return null;
   const [command, name] = commands[0];
   const index = commands[0].index;
@@ -201,13 +209,33 @@ function isFilesystemLocationContinuation(input: string, messages: AgentIntentMe
   if (!priorUser || !likelyFilesystemRequest(String(priorUser.content || ''), assistantText)) return false;
   return /(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+|(?:^|\s)(?:\.{1,2}[\\/]|~[\\/])|(?:目录|文件夹|路径|工作区|草稿|项目根|桌面|下载|documents|workspace))/i.test(text);
 }
-export function classifyAgentRequest(input: string, context: AgentIntentContext = {}, options: { webMode?: AgentWebMode; previousAssistant?: string; intent?: AgentIntentDecision; skillRoute?: SkillRouteDecision } = {}): AgentRequestDecision {
+export function classifyAgentRequest(input: string, context: AgentIntentContext = {}, options: AgentRequestRoutingOptions = {}): AgentRequestDecision {
   const text = options.intent ? String(input || '').replace(/\s+/g, ' ').trim() : agentInstructionText(undefined, input);
   const messages = Array.isArray(context.messages) ? context.messages : [];
   // The API route already classifies the latest user instruction before it
   // builds this bounded route plan. Reuse that result to avoid running the
   // same regex classifier twice on every request.
   const intent = options.intent || classifyAgentDeliverable(input, context);
+  const skillRoute = options.skillRoute || { enabled: false, matched: false, explicit: false, confidence: 'none', skillId: '', skillName: '', reason: '未执行技能路由。' } satisfies SkillRouteDecision;
+  const standaloneUrl = options.allowImplicitBrowser !== false && !context.hasReferences && !context.hasFiles && !skillRoute.explicit
+    ? standaloneBrowserUrl(input) : '';
+  if (standaloneUrl && !extractGithubMcpInstallRequest(standaloneUrl, options.previousAssistant)
+    && !likelyVideoDownloadRequest(standaloneUrl, messages)) {
+    const enabled = options.webMode !== 'off';
+    const reason = enabled ? '仅收到一个链接，本轮只打开并查看该页面。' : '联网已关闭，本轮不打开链接。';
+    const route = enabled ? 'browser' : 'chat';
+    return {
+      policy: { lane: enabled ? 'action' : 'answer', web: 'forbid', discoverMcp: false, allowMcp: enabled },
+      intent: { ...intent, deliverable: 'TEXT', mode: enabled ? 'execute' : 'ask', confidence: 'high', label: '查看链接', summary: reason, reason, signals: ['独立网页链接'] },
+      route, artifactKind: 'none', contextNeed: 'none', contextReason: '独立链接不继承旧对话的操作。',
+      desktopAutomation: false, browserAutomation: enabled,
+      browserIntent: { shouldAutomate: enabled, destination: standaloneUrl, steps: enabled ? ['navigate', 'inspect'] : [], confidence: 'high', reason: 'standalone-url' },
+      filesystem: false, web: { shouldSearch: false, reason: enabled ? 'ordinary-chat' : 'off', query: '' },
+      information: { source: 'browser', needsExternalWeb: false, reason }, needsTools: enabled,
+      tools: { useMcp: enabled, useBrowserMcp: enabled, useFilesystemMcp: false, useSkills: false, useNativeWeb: false, useNativeArtifact: false, reason },
+      skillRoute, candidates: [candidate(route, 120, '独立网页链接')],
+    };
+  }
   const requestMode = intent.mode || inferAgentRequestMode(text);
   const browserContinuation = recentBrowserContinuation(text, messages);
   const filesystemContinuation = isFilesystemLocationContinuation(text, messages);
@@ -247,14 +275,13 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   // execute/ask distinction so questions such as "今天有什么新闻？" can
   // search without becoming an MCP operation.
   const capabilityQuestion = isCapabilityQuestion(text);
-  const skillRoute = options.skillRoute || { enabled: false, matched: false, explicit: false, confidence: 'none', skillId: '', skillName: '', reason: '未执行技能路由。' } satisfies SkillRouteDecision;
   const skillActivation = skillRoute.enabled && (skillRoute.matched || skillRoute.explicit);
-  const githubRepositoryQuery = isGithubRepositoryQuery(text, messages);
+  const githubRepositoryQuery = !isMcpUsageQuestion(text) && isGithubRepositoryQuery(text, messages);
   const suggestedWeb = !text || skillActivation || skillInstallation
     ? { shouldSearch: false, reason: 'ordinary-chat' as const, query: text }
     : shouldUseAgentWebSearch(options.webMode || 'auto', text, webContext);
   const explicitExternalAction = executable && (
-    /^(?:(?:请|直接|帮我|麻烦|你)\s*)*(?:调用|使用|用)\s*(?:平台|已(?:经)?(?:接入|连接|安装|启用)的?|现有的?|本轮的?|我的)?\s*(?:mcp\b(?:\s*(?:工具|服务|连接器))?|连接器|已连接服务)/i.test(text)
+    isExplicitMcpUse(text)
     || (externalServiceActionPattern.test(text) && /(?:mcp|连接|接入|调用|同步|提交|发送|创建|更新|删除)/i.test(text))
   );
   // GitHub repository/PR/Issue queries are read-only actions even when written

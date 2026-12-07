@@ -28,6 +28,7 @@ const MODULES = [
   'lib/agent/progress',
   'lib/repositories/task-repository',
   'lib/repositories/mcp-config-repository',
+  'lib/agent/command-step-history',
   'lib/agent-client',
   'lib/task-store',
   'lib/agent/approval',

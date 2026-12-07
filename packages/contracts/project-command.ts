@@ -3,6 +3,20 @@ import type { AgentCommandReceipt } from './local-command';
 export const AGENT_PROJECT_COMMAND_IDS = ['test', 'lint', 'build', 'check'] as const;
 
 export type AgentProjectCommandId = typeof AGENT_PROJECT_COMMAND_IDS[number];
+export type AgentLocalProjectCheck = AgentProjectCommandId | 'typecheck';
+
+/** A public revision only; the capability is held in an HttpOnly cookie. */
+export const AGENT_PROJECT_GRANT_HEADER = 'x-sanmao-project-grant';
+export const AGENT_PROJECT_GRANT_TTL_MS = 30 * 60_000;
+export function isAgentProjectGrantRevision(value: unknown): value is string {
+  return typeof value === 'string' && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/u.test(value);
+}
+export type AgentProjectGrant = { revision: string; directory: string; expiresAt: number };
+export type AgentProjectAccessState = {
+  available: boolean;
+  projects: string[];
+  grant: AgentProjectGrant | null;
+};
 
 export type AgentProjectCommandErrorCode =
   | 'INVALID_COMMAND_ID'
@@ -58,6 +72,7 @@ export interface AgentProjectCommandPort {
     instruction: string;
     cwd: string;
     authorizedRoots: readonly string[];
+    preferredDirectory?: string;
   }): AgentProjectCommandSelection;
   validateDirectory(directory: string, authorizedRoots: readonly string[]): AgentProjectCommandSelection;
   run(input: AgentProjectCommandRequest, options?: { signal?: AbortSignal; timeoutMs?: number; receipt?: AgentCommandReceipt }): Promise<AgentProjectCommandResult>;

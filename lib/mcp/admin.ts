@@ -103,7 +103,7 @@ export async function runMcpManageAction(args: unknown, options: McpManageOption
         action,
         servers: listMcpServers({ dataDir }).map(redactMcpServer),
         limit: MCP_MAX_SERVERS,
-        note: '这是本机已配置的服务清单；它们公布的工具以 <serverId>__<toolName> 的名字暴露给你。',
+        note: '这是本机已配置的服务清单。实际调用请选择本轮工具列表提供的名称。',
       },
     };
   }

@@ -8,7 +8,7 @@
 import type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
 import type { AgentExecutionContext } from './agent-execution-context';
 import type { AgentProjectCommandRequest } from './project-command';
-import type { AgentCommandReceipt } from './local-command';
+import type { AgentCommandReceipt, AgentCommandStep } from './local-command';
 
 export type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
 
@@ -149,6 +149,7 @@ export function workspaceExecutionSteps(steps?: readonly AgentProgressStep[]): A
 export type AgentAssistantRunReply = {
   run: AgentAssistantRunStatus;
   result?: Record<string, unknown>;
+  commandSteps?: AgentCommandStep[];
 };
 
 export type AgentRunState =
@@ -261,6 +262,7 @@ export interface AgentProjectTypecheckPort {
     instruction: string;
     cwd: string;
     authorizedRoots: readonly string[];
+    preferredDirectory?: string;
   }): AgentProjectTypecheckSelection;
   validateDirectory(directory: string, authorizedRoots: readonly string[]): AgentProjectTypecheckSelection;
   run(input: AgentProjectTypecheckRequest, options?: { signal?: AbortSignal; receipt?: AgentCommandReceipt }): Promise<AgentProjectTypecheckResult>;

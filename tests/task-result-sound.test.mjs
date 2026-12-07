@@ -151,7 +151,7 @@ test('local generation result reader tolerates malformed storage and stays serve
     else delete globalThis.window;
   }
 });
-test('task results play one brief tone per burst, never replay a duplicate, and respect preview and mute', async () => {
+test('task results share a brief tone per burst across tabs, deduplicate results, and respect preview and mute', async () => {
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
   const tones = [];
   let now = 0;
@@ -222,6 +222,18 @@ test('task results play one brief tone per burst, never replay a duplicate, and 
     reopened.play('success', 'new-task');
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(tones.length, 4);
+    const anotherTab = audio.createTaskResultSoundPlayer(() => now);
+    anotherTab.play('failure', 'burst-task');
+    anotherTab.play('failure');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(tones.length, 4, 'automatic sounds share the cooldown even with another task id or no id');
+    anotherTab.preview();
+    assert.equal(tones[4].frequency, 720, 'manual preview bypasses the cooldown');
+    now += 12_000;
+    anotherTab.play('failure', 'burst-task');
+    assert.equal(tones.length, 5, 'a suppressed result does not replay later');
+    anotherTab.play('failure', 'after-burst');
+    assert.deepEqual(tones[5], { type: 'sine', frequency: 400, startedAt: 0, stoppedAt: 0.18 });
   } finally {
     if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
     else delete globalThis.window;

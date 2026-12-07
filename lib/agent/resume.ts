@@ -26,8 +26,8 @@ import { commandOutputPreview } from '@/lib/agent/command-step-preview';
 import { guardMcpServerCall } from '@/lib/mcp/filesystem-policy';
 import { callFilesystemEdit, isFilesystemEditCall, undoFilesystemEdit } from '@/lib/mcp/filesystem-edit';
 import { listMcpServers } from '@/lib/mcp/store';
-import type { AgentFilesystemUndo, AgentProjectTypecheckResult } from '@/packages/contracts/agent';
-import { isAgentProjectCommandId, type AgentProjectCommandId, type AgentProjectCommandResult } from '@/packages/contracts/project-command';
+import type { AgentFilesystemUndo, AgentProjectTypecheckPort, AgentProjectTypecheckResult } from '@/packages/contracts/agent';
+import { isAgentProjectCommandId, type AgentProjectCommandId, type AgentProjectCommandPort, type AgentProjectCommandResult } from '@/packages/contracts/project-command';
 import { HYPERFRAMES_TOOL, type AgentCommandStepListener, type HyperframesPort } from '@/packages/contracts/local-command';
 import { isHyperframesRequest } from './hyperframes-validation';
 import { createProjectCommandPort } from '@/lib/agent/project-command';
@@ -46,6 +46,13 @@ import { classifyDesktopInstruction, desktopCompletionGap, desktopInputMatchesRe
 
 /** 续跑的整体上限：比一轮 MCP 预算再多一点拿来整理回答。 */
 export const RESUME_TIMEOUT_MS = MCP_TURN_TIME_BUDGET_MS + 30_000;
+// Rendering has separate stage deadlines, including up to six narration checks.
+const HYPERFRAMES_RESUME_TIMEOUT_MS = 390_000;
+
+function resumeSignal(signal: AbortSignal | undefined, timeoutMs: number) {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, deadline]) : deadline;
+}
 
 export type AgentResumeOutcome = { status: number; body: Record<string, unknown> };
 
@@ -55,6 +62,25 @@ const PROJECT_TYPECHECK_TOOL_ID = 'native:project-typecheck';
 const PROJECT_TYPECHECK_NAME = 'project_typecheck';
 const PROJECT_COMMAND_TOOL_ID = 'native:project_command';
 const PROJECT_COMMAND_NAME = 'project_command';
+
+type LocalProjectExecutionOptions = {
+  signal?: AbortSignal;
+  onCommandStep?: AgentCommandStepListener;
+  viaProjectGrant?: true;
+};
+
+/** Execute an application-selected fixed check under a freshly validated project grant. */
+export function executeGrantedProjectCheck(input: LocalProjectExecutionOptions & {
+  runId: string;
+  pending: PendingToolCall;
+  commandPort: AgentProjectCommandPort;
+  typecheckPort: AgentProjectTypecheckPort;
+}): Promise<AgentResumeOutcome> {
+  const options = { ...input, approvalId: input.runId, pending: [input.pending], action: 'approve' as const, viaProjectGrant: true as const };
+  return input.pending.projectTypecheck
+    ? resumeProjectTypecheck({ ...options, allowLocalProjectTypecheck: true, port: input.typecheckPort })
+    : resumeProjectCommand({ ...options, allowLocalProjectCommand: true, port: input.commandPort });
+}
 
 function projectCommandResult(commandId: AgentProjectCommandId, directory: string, fields: Partial<AgentProjectCommandResult> = {}): AgentProjectCommandResult {
   return {
@@ -159,13 +185,12 @@ function auditProjectTypecheck(
   });
 }
 
-async function resumeProjectTypecheck(input: {
+async function resumeProjectTypecheck(input: LocalProjectExecutionOptions & {
   approvalId: string;
   pending: readonly PendingToolCall[];
   action: 'approve' | 'reject';
-  signal?: AbortSignal;
   allowLocalProjectTypecheck?: boolean;
-  onCommandStep?: AgentCommandStepListener;
+  port?: AgentProjectTypecheckPort;
 }): Promise<AgentResumeOutcome> {
   const rawDirectory = input.pending.length === 1 && input.pending[0].projectTypecheck
     ? String(input.pending[0].projectTypecheck.directory || '')
@@ -220,7 +245,7 @@ async function resumeProjectTypecheck(input: {
   }
 
   const directory = input.pending[0].projectTypecheck.directory;
-  const port = createProjectTypecheckPort();
+  const port = input.port ?? createProjectTypecheckPort();
   const authorizedRoots = port.listAuthorizedRoots();
   const current = port.validateDirectory(directory, authorizedRoots);
   if (!current.ok || current.directory !== directory) {
@@ -238,6 +263,11 @@ async function resumeProjectTypecheck(input: {
       },
     };
   }
+  if (toolApprovalPolicy(PROJECT_TYPECHECK_TOOL_ID) === 'block') {
+    const result = projectTypecheckResult(directory, { error: '此项目操作已被工具策略设为拒绝，命令未执行。' });
+    auditProjectTypecheck(input.approvalId, result, 'block', false);
+    return { status: 200, body: { ok: false, message: projectTypecheckMessage(result), projectTypecheckResult: result } };
+  }
 
   let result: AgentProjectTypecheckResult;
   try {
@@ -248,7 +278,7 @@ async function resumeProjectTypecheck(input: {
   } catch {
     result = projectTypecheckResult(directory, { error: '本地 TypeScript 检查回执待核对。' });
   }
-  auditProjectTypecheck(input.approvalId, result, 'approval', true);
+  auditProjectTypecheck(input.approvalId, result, input.viaProjectGrant ? 'call' : 'approval', true);
   return {
     status: 200,
     body: {
@@ -259,13 +289,12 @@ async function resumeProjectTypecheck(input: {
   };
 }
 
-async function resumeProjectCommand(input: {
+async function resumeProjectCommand(input: LocalProjectExecutionOptions & {
   approvalId: string;
   pending: readonly PendingToolCall[];
   action: 'approve' | 'reject';
-  signal?: AbortSignal;
   allowLocalProjectCommand?: boolean;
-  onCommandStep?: AgentCommandStepListener;
+  port?: AgentProjectCommandPort;
 }): Promise<AgentResumeOutcome> {
   const stored = input.pending.length === 1 ? input.pending[0].projectCommand : undefined;
   const commandId = isAgentProjectCommandId(stored?.commandId) ? stored.commandId : undefined;
@@ -294,12 +323,17 @@ async function resumeProjectCommand(input: {
     auditProjectCommand(input.approvalId, result, 'guard', false);
     return { status: 200, body: { ok: false, message: projectCommandMessage(result), projectCommandResult: result } };
   }
-  const port = createProjectCommandPort();
+  const port = input.port ?? createProjectCommandPort();
   const current = port.validateDirectory(directory, port.listAuthorizedRoots());
   if (!current.ok || current.directory !== directory) {
     const error = !current.ok ? current.reason : '项目目录在等待确认期间发生变化，当前路径不是审批时核对过的目录。';
     const result = projectCommandResult(commandId, directory, { error, errorCode: 'PROJECT_PATH_REJECTED' });
     auditProjectCommand(input.approvalId, result, 'guard', false);
+    return { status: 200, body: { ok: false, message: projectCommandMessage(result), projectCommandResult: result } };
+  }
+  if (toolApprovalPolicy(PROJECT_COMMAND_TOOL_ID) === 'block') {
+    const result = { ...fallback, error: '此项目操作已被工具策略设为拒绝，命令未执行。' };
+    auditProjectCommand(input.approvalId, result, 'block', false);
     return { status: 200, body: { ok: false, message: projectCommandMessage(result), projectCommandResult: result } };
   }
   let result: AgentProjectCommandResult;
@@ -311,7 +345,7 @@ async function resumeProjectCommand(input: {
   } catch {
     result = projectCommandResult(commandId, directory, { error: '本地项目命令执行失败，请核对项目和包管理器。', errorCode: 'PROCESS_START_FAILED' });
   }
-  auditProjectCommand(input.approvalId, result, 'approval', true);
+  auditProjectCommand(input.approvalId, result, input.viaProjectGrant ? 'call' : 'approval', true);
   return { status: 200, body: { ok: result.exitCode === 0 && !result.error && !result.cancelled && !result.timedOut, message: projectCommandMessage(result) } };
 }
 
@@ -393,13 +427,15 @@ export async function resumeAgentRun(input: {
   onCommandStep?: AgentCommandStepListener;
   executeHyperframes?: HyperframesPort;
 }): Promise<AgentResumeOutcome> {
-  if (input.action === 'undo') return resumeFilesystemUndo(input.id, input.signal);
+  if (input.action === 'undo') return resumeFilesystemUndo(input.id, resumeSignal(input.signal, RESUME_TIMEOUT_MS));
   const action = input.action === 'approve' ? 'approve' : input.action === 'reject' ? 'reject' : null;
   if (!action) return { status: 400, body: { error: '未知操作，只支持 approve、reject 或 undo。' } };
 
   // 认领即销毁：上面两条分支都先拿到「唯一执行权」，拿不到就说明这条已经用过或过期了。
   const record = claimApproval(input.id);
   if (!record) return { status: 404, body: { error: '这条待确认操作已失效（超过 10 分钟会作废），请重新发起。' } };
+  const rendersVideo = record.pending.length === 1 && record.pending[0].toolId === `native:${HYPERFRAMES_TOOL}`;
+  input = { ...input, signal: resumeSignal(input.signal, rendersVideo ? HYPERFRAMES_RESUME_TIMEOUT_MS : RESUME_TIMEOUT_MS) };
 
   // A project typecheck is a fixed local capability, not an MCP call. Keep it
   // outside the generic MCP continuation so approval cannot accidentally turn
@@ -426,8 +462,8 @@ export async function resumeAgentRun(input: {
       callId: record.id, signal: input.signal, onStep: (step) => input.onCommandStep?.(step),
     });
     return { status: 200, body: result.ok
-      ? { ok: true, message: result.file.name + ' 已通过视频核验，可以预览或下载。', files: [result.file] }
-      : { ok: false, message: result.error } };
+      ? { ok: true, message: '已交付 index.html 和核验通过的 MP4。可从这条消息预览或下载。', files: result.files }
+      : { ok: false, message: result.error + (result.files?.length ? '已保留通过校验的 HTML，可从这条消息预览或下载。' : ''), files: result.files || [] } };
   }
   if (record.pending.some(isProjectCommandPending)) {
     return resumeProjectCommand({

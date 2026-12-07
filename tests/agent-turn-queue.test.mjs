@@ -11,6 +11,8 @@ const {
   removeQueuedAgentTurn,
 } = createTsRequire(process.cwd())('./lib/agent/turn-queue');
 
+const { reasoningEffortForModel } = createTsRequire(process.cwd())('./packages/contracts/agent-reasoning');
+
 const turn = (id, content, extra = {}) => ({
   id,
   content,
@@ -74,6 +76,27 @@ test('queue edits preserve the item ID, attachments and the remaining order', ()
   assert.equal(original[1].content, 'second');
 });
 
+
+test('Agent queue retains only its enqueue-time model, reasoning level and public project revision', () => {
+  const revision = 'a011ae22-3333-4444-8555-123456789abc';
+  const model = 'model-at-enqueue';
+  const queue = normalizeAgentQueuedTurns(JSON.parse(JSON.stringify([
+    turn('q-settings', '跑一下项目测试', { model, reasoningEffort: 'max', projectGrantRevision: revision, projectGrantToken: 'not-for-history' }),
+    turn('q-legacy', '再检查一下'),
+    turn('q-invalid', '只是说明', { model: 'auto', reasoningEffort: 'unknown', projectGrantRevision: 'not-a-revision' }),
+  ])));
+  assert.deepEqual(queue[0], turn('q-settings', '跑一下项目测试', { model, reasoningEffort: 'max', projectGrantRevision: revision }));
+  assert.equal(queue[1].reasoningEffort, undefined);
+  assert.equal(queue[1].projectGrantRevision, undefined);
+  assert.equal(queue[2].reasoningEffort, undefined);
+  assert.equal(queue[2].projectGrantRevision, undefined);
+  const models = [{ id: model, agentReasoningEffortSupported: true }, { id: 'later-model' }];
+  assert.equal(reasoningEffortForModel(queue[0].model, models, queue[0].reasoningEffort), 'max');
+  assert.equal(reasoningEffortForModel(queue[1].model || 'auto', models, queue[1].reasoningEffort), 'auto');
+  assert.equal(reasoningEffortForModel(queue[0].model, [], queue[0].reasoningEffort), 'auto');
+  const [edited] = editAgentQueue(queue, queue[0].id, { kind: 'edit', content: '跑一下构建' });
+  assert.deepEqual(edited, turn('q-settings', '跑一下构建', { model, reasoningEffort: 'max' }));
+});
 
 test('canvas queue keeps FIFO snapshots isolated from later selection changes', async () => {
   const first = canvasTurn('canvas-1', '先分析这张图', {

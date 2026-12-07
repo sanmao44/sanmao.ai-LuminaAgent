@@ -1,15 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import ts from 'typescript';
+import { createTsRequire } from './ts-require.mjs';
 
-const sourceUrl = new URL('../lib/conversation/assistant-run-lifecycle.ts', import.meta.url);
-const source = await readFile(sourceUrl, 'utf8');
-const compiled = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-  fileName: sourceUrl.pathname,
-}).outputText;
-const lifecycle = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
+const lifecycle = createTsRequire(process.cwd())('./lib/conversation/assistant-run-lifecycle');
 
 const status = (state, extra = {}) => ({
   runId: 'run-1', state, completedToolCalls: 2, updatedAt: '2026-11-30T00:00:00.000Z', ...extra,

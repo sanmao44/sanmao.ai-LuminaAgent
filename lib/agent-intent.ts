@@ -115,6 +115,26 @@ const directTaskLeadPattern = /^(?:生成|制作|创建|写|撰写|改写|润色
 // optimized for Chinese commands.
 const englishBrowserTaskLeadPattern = /^(?:please\s+)?(?:open|visit|go\s+to|navigate\s+to)\s+\S/i;
 const contextualTaskPattern = /^(?:根据|按照|基于|用|按|把|将).{0,80}(?:生成|制作|创建|写|撰写|改写|润色|总结|翻译|分析|解释|描述|列出|整理|提取|搜索|查询|打开|访问|点击|填写|提交|下载|导出|保存|读取|修改|删除|运行|部署|打包|压缩|渲染|绘制|生图|出图|改成|改为|换成|替换为|变成|变为)/i;
+const mcpUseLeadPattern = /^(?:(?:请|直接|帮我|麻烦|你)\s*)*(?:调用|使用|用|通过)\s*(?:平台|已(?:经)?(?:接入|连接|安装|启用)的?|现有的?|本轮的?|我的)?\s*(?:mcp\b|model\s+context\s+protocol\b|连接器|已连接服务)/i;
+const mcpUsageQuestionPattern = /^(?:(?:请问\s*)?(?:什么是|如何|怎么|怎样|为什么|能否|能不能|是否)|(?:请\s*|帮我\s*)?(?:解释|介绍)|我(?:只是)?想(?:了解|知道))[^.!！。]{0,100}\bmcp\b|^\s*mcp\s*(?:是什么|有什么用途|有何用途|怎么用|如何使用)/i;
+const mcpManageTarget = '(?:\\bmcp\\b|model\\s+context\\s+protocol|远程服务|外部服务|工具服务|服务(?!器|端)|\\bserver\\b)';
+const mcpManageLead = '^(?:(?:请|帮我|麻烦|给我|直接)\\s*)*';
+const mcpManageVerb = '(?:安装|接入|接个|连上|连接|添加|新增|删除|移除|删掉|断开|停用|启用|配置)';
+const mcpServiceActionPattern = new RegExp(`${mcpManageLead}(?:${mcpManageVerb}[^，。！？?]{0,32}${mcpManageTarget}|(?:把|将|给)[^，。！？?]{0,32}${mcpManageTarget}[^，。！？?]{0,12}(?:${mcpManageVerb}|自检|检测|测试))`, 'i');
+const mcpServiceInspectionPattern = new RegExp(`${mcpManageLead}(?:看看|看一下|查看|列出|检查|自检|检测|测试)[^，。！？?]{0,32}${mcpManageTarget}(?:\\s*(?:服务|连接器|配置|工具(?:列表)?|清单|状态|有没有|是否可用))?\\s*[。.!！?？]*$`, 'i');
+
+export function isExplicitMcpUse(text: string) {
+  return mcpUseLeadPattern.test(text);
+}
+
+export function isMcpUsageQuestion(text: string) {
+  return mcpUsageQuestionPattern.test(text);
+}
+
+export function isMcpServiceManagementInstruction(text: string) {
+  return !isMcpUsageQuestion(text) && (mcpServiceActionPattern.test(text) || mcpServiceInspectionPattern.test(text));
+}
+
 const delegatedTaskPattern = /^我(?:只(?:说|提供|给你|告诉你)|仅(?:说|提供|给你|告诉你)).{0,32}(?:目标|要求|想法|描述).{0,32}(?:交给你|由你|你来)/i;
 const declarativeStatePattern = /^(?:(?:我|我的|当前|默认|系统|助手|模型|他|她|它|刚才|上一轮|这次)[^！？?!]{0,96}(?:已经|已|正在|尚未|还没|没有|没|并未|并没有|不需要|不该|误|错误地|居然|竟然|自动|擅自|设置|配置|启用|接入|连接|开启|关闭|完成|失败|报错|生效|调用了|使用了|生成了|生图了|出图了)[^！？?!]{0,96})$/i;
 const unwantedActionReportPattern = /^(?:我(?:没有|没|并未|并没有)[^！？?!]{0,40}(?:生图|出图|生成图片|图片需求)|(?:他|她|它|系统|助手|模型|刚才|上一轮)[^！？?!]{0,60}(?:误|错误地|居然|竟然|自动|擅自|给我|替我|帮我)[^！？?!]{0,80}(?:生图|出图|生成图片|调用|执行))/i;
@@ -125,6 +145,8 @@ function hasExplicitExecutionFrame(text: string) {
     || directTaskLeadPattern.test(text)
     || englishBrowserTaskLeadPattern.test(text)
     || contextualTaskPattern.test(text)
+    || isExplicitMcpUse(text)
+    || isMcpServiceManagementInstruction(text)
     || delegatedTaskPattern.test(text)
     || taskVerbPattern.test(text)
     || (localInspectionTargetPattern.test(text) && localInspectionActionPattern.test(text));
@@ -152,7 +174,7 @@ export function inferAgentRequestMode(input: string): AgentRequestMode {
   // opposite: it is an execution request asking for confirmation.
   // “你能帮我打开网页吗？” must not become a browser command. An imperative
   // lead such as “请帮我打开网页，可以吗？” is the explicit exception.
-  if (capabilityQuestion) return 'ask';
+  if (capabilityQuestion || isMcpUsageQuestion(text)) return 'ask';
   if (creativeSimulationPattern.test(text)) return 'execute';
   if (genericQuestion && !explicitTask && !taskLeadPattern.test(text)) return 'ask';
 

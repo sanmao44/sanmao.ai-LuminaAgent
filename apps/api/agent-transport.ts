@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { isTrustedAppRequest } from '@/lib/auth';
 import { normalizeAgentRunId } from '@/lib/agent/progress';
 import { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun, resumeInterruptedAgentAssistantRun, submitAgentAssistantRunGuidance } from '@/apps/api/agent-entrypoint';
@@ -6,12 +5,7 @@ import { runComposedAgentApplication } from '@/apps/api/agent-entrypoint';
 import { readAgentHttpInput } from '@/apps/api/agent-http-contract';
 import type { AgentApplicationOutput } from '@/apps/api/agent-application-contract';
 import { runComposedAgentApplication as runAgent, steerAgentAssistantRun } from '@/apps/api/agent-entrypoint';
-
-/** HTTP transport adapter: auth and wire parsing only. */
-function assistantRunOwner(request: Request) {
-  // Persist only a one-way browser-session binding, never the raw admin cookie.
-  return createHash('sha256').update(request.headers.get('cookie') || 'local-loopback-session').digest('hex');
-}
+import { assistantRunOwner, projectGrantForTurn } from './agent-project-access-transport';
 
 
 export async function handleAgentHttpRequest(request: Request): Promise<Response> {
@@ -20,8 +14,13 @@ export async function handleAgentHttpRequest(request: Request): Promise<Response
   if (input.body.managedRun !== true) return serializeAgentApplicationOutput(await runComposedAgentApplication(input));
   const runId = normalizeAgentRunId(input.body.runId);
   if (!runId) return Response.json({ error: '任务编号无效。' }, { status: 400 });
-  const run = await startAgentAssistantRun(input, runId, assistantRunOwner(request), (runInput, execution) =>
-    runAgent({ ...runInput, signal: execution.signal, execution }));
+  let currentProjectGrant = projectGrantForTurn(request);
+  const run = await startAgentAssistantRun(input, runId, assistantRunOwner(request), (runInput, execution) => {
+    const grant = currentProjectGrant;
+    // In-memory guidance gets a different invocation; it cannot inherit this grant.
+    currentProjectGrant = undefined;
+    return runAgent({ ...runInput, signal: execution.signal, execution, currentProjectGrant: grant });
+  });
   return Response.json(run, { status: 202, headers: { 'Cache-Control': 'no-store' } });
 }
 

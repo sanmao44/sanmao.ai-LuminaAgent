@@ -16,6 +16,8 @@ import type { CanvasPatch } from "./canvas/patch";
 import type { CanvasAgentTarget } from "./canvas/run-context";
 import type { AudioTranscriptionModelSelection } from "@/packages/contracts/audio-transcription";
 import type { AgentCommandStep, AgentCommandStepListener, AgentCommandFile } from "@/packages/contracts/local-command";
+import { AGENT_PROJECT_GRANT_HEADER, isAgentProjectGrantRevision } from "@/packages/contracts/project-command";
+import { readCommandSteps } from "./agent/command-step-history";
 import type { OfficePdfSource } from "@/packages/contracts/artifact";
 
 export type { AgentApprovalCall, AgentFilesystemUndo } from "@/packages/contracts/agent";
@@ -170,6 +172,7 @@ export type AgentResponse = AgentParallelReviewResult & {
   files?: AgentGeneratedFile[];
   /** 可展开查看的固定阶段摘要；不包含模型思考内容。 */
   progressSteps?: AgentProgressStep[];
+  commandSteps?: AgentCommandStep[];
   resultState?: "partial";
   generations?: Array<Record<string, unknown>>;
   webSearch?: Record<string, unknown> | null;
@@ -211,6 +214,8 @@ export type AgentAssistantRunStatusView = AgentAssistantRunStatus & {
 
 export type AgentRequestOptions = {
   signal?: AbortSignal;
+  projectGrantRevision?: string;
+  onCommandSteps?: (steps: AgentCommandStep[]) => void;
   onEvent?: (event: AgentStreamEvent) => void;
   onRunStatus?: (status: AgentAssistantRunStatusView) => void;
   onRunConnectionIssue?: (message: string) => void;
@@ -221,6 +226,7 @@ type AgentInterruptedRunError = Error & {
   terminalState?: AgentAssistantRunStatus['state'];
   resultUnconfirmed?: boolean;
   progressSteps?: AgentProgressStep[];
+  commandSteps?: AgentCommandStep[];
 };
 
 function abortError(signal: AbortSignal) {
@@ -434,7 +440,9 @@ export async function requestAgent(
   const request = fetch("/api/agent", {
     cache: "no-store",
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json",
+      ...(payload.managedRun && isAgentProjectGrantRevision(options.projectGrantRevision)
+        ? { [AGENT_PROJECT_GRANT_HEADER]: options.projectGrantRevision } : {}) },
     signal: options.signal,
     body: JSON.stringify({
       ...payload,
@@ -472,6 +480,7 @@ export async function requestAgent(
   if (!response.ok) {
     const error = Object.assign(new Error(String(data.error || data.message || `Agent 请求失败：${response.status}`)), { status: response.status }) as AgentInterruptedRunError;
     if (Array.isArray(data.progressSteps)) error.progressSteps = data.progressSteps;
+    if (data.commandSteps?.length) error.commandSteps = readCommandSteps(data.commandSteps);
     throw error;
   }
   return data;
@@ -629,6 +638,7 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
   let misses = 0;
   let disconnected = false;
   let lastStatus: AgentAssistantRunStatus | undefined;
+  let lastCommandSteps = "";
   while (true) {
     if (options.signal?.aborted) throw abortError(options.signal);
     let reply: AgentAssistantRunReply;
@@ -658,14 +668,22 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
     // Sending the durable status again intentionally clears any transient
     // connection warning in the UI after the first successful read.
     options.onRunStatus?.(reply.run);
+    const steps = readCommandSteps(reply.commandSteps, true);
+    if (steps.length) {
+      const signature = JSON.stringify(steps);
+      if (lastCommandSteps !== signature) options.onCommandSteps?.(steps);
+      lastCommandSteps = signature;
+    }
     if (reply.run.state === "succeeded") {
       if (!reply.result) throw new Error("助手任务已结束，但未能读取交付结果。");
-      return reply.result as AgentResponse;
+      return { ...(reply.result as AgentResponse), ...(steps.length ? { commandSteps: steps } : {}) };
     }
     if (reply.run.state === "cancelled") {
-      if (reply.result?.cancelled === true && reply.result.resultState === "partial") return reply.result as AgentResponse;
+      if (reply.result?.cancelled === true && reply.result.resultState === "partial") return {
+        ...(reply.result as AgentResponse), ...(steps.length ? { commandSteps: steps } : {}),
+      };
       throw Object.assign(new DOMException("已停止这一轮回答。", "AbortError"), {
-        terminalState: "cancelled", progressSteps: reply.result?.progressSteps,
+        terminalState: "cancelled", progressSteps: reply.result?.progressSteps, commandSteps: steps,
       });
     }
     if (reply.run.state === "failed" || reply.run.state === "interrupted") {
@@ -675,6 +693,7 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
       error.resultUnconfirmed = reply.result?.pending === true || reply.result?.resultState === "unconfirmed"
         || reply.result?.errorCode === "provider_result_unconfirmed" || reply.result?.imageResultConfirmed === false;
       if (Array.isArray(reply.result?.progressSteps)) error.progressSteps = reply.result.progressSteps as AgentProgressStep[];
+      if (steps.length) error.commandSteps = steps;
       if (reply.run.state === "interrupted") error.agentRunStatus = reply.run;
       throw error;
     }

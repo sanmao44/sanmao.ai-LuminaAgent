@@ -13,6 +13,7 @@ import type {
 import { resolveLocalDataDir, resolveMainWorktreeRoot } from '@/lib/data-paths';
 import { filesystemPathProblem } from '@/lib/mcp/filesystem-policy';
 import { listFilesystemRoots } from '@/lib/mcp/filesystem-roots';
+import { scanProjectPathMentions } from '@/packages/agent-core/local-project-check';
 
 const TYPECHECK_TIMEOUT_MS = 120_000;
 const WINDOWS_ENVIRONMENT_KEYS = ['SystemRoot', 'WINDIR', 'TEMP', 'TMP'] as const;
@@ -93,27 +94,17 @@ export function validateAuthorizedDirectory(directory: string, authorizedRoots: 
   return validateAuthorizedDirectoryWithRoots(directory, normalizedRoots(authorizedRoots), false);
 }
 
-const QUOTED_TEXT = /"[^"\r\n]+"|(?<![\w])'[^'\r\n]+'|`[^`\r\n]+`|“[^”\r\n]+”|‘[^’\r\n]+’|「[^」\r\n]+」|『[^』\r\n]+』/gu;
-const BARE_PATH = /(?<![\w.\/\\:@%+-])(?:[a-z]:|(?:\.{1,2}|~)?[\\/])[^\s"'`“”‘’「」『』<>|?*，。；：！？、（）【】,;!?()[\]{}]*/giu;
-const PATH_LIKE = /^(?:[a-z]:|[\\/]|(?:\.{1,2}|~)(?:[\\/]|$))|^[^\s]+[\\/][^\s]+$/iu;
 const AFTER_BARE_PATH = /^\s*(?:$|[，。；：！？、,;()\]】]|[!?](?=\s|$)|(?:中|里|内)?(?:执行|运行|请求|跑|做|目录|文件夹|仓库|工作区)|(?:run|execute|typecheck|once|please)\b|and\s+(?:return|report|show|print)\b)/iu;
 const IMPLICIT_SCOPE = /^(?:(?:这[个里]|此|本|该|当前|目前|默认|(?:当前)?(?:已)?授权|(?:已)?选[中择])(?:的)?\s*)?(?:工作区|工作目录|项目(?:根)?目录|文件夹|目录|项目|仓库)$|^(?:这里|当前|(?:the\s+)?(?:(?:current|authorized|selected|local|default)\s+)?(?:project|workspace|working directory|directory|folder|repository)|here)$/iu;
 
 export function requestedProjectDirectory(instruction: string): { directory?: string; reason?: string } {
-  const quoted: string[] = [];
-  const prose = instruction.replace(QUOTED_TEXT, (text) => {
-    const value = text.slice(1, -1).trim();
-    if (PATH_LIKE.test(value)) quoted.push(value);
-    return ' '.repeat(text.length);
-  });
-  const bare = [...prose.matchAll(BARE_PATH)];
-  const candidates = [...quoted, ...bare.map((match) => match[0].replace(/(?<=[\p{L}\p{N}])\.$/u, ''))];
+  const { bare, candidates } = scanProjectPathMentions(instruction);
   const seen = new Map(candidates.map((candidate) => [
     fullyQualified(candidate) && process.platform === 'win32' ? path.normalize(candidate).toLowerCase() : candidate,
     candidate,
   ]));
   if (seen.size > 1) return { reason: `检测到多个路径。${DIRECTORY_HINT}` };
-  if (bare.some((match) => !AFTER_BARE_PATH.test(instruction.slice(match.index + match[0].length)))) {
+  if (bare.some(({ end }) => !AFTER_BARE_PATH.test(instruction.slice(end)))) {
     return { reason: `无法辨认完整的项目路径。${DIRECTORY_HINT}` };
   }
   // Handle a named scope before or after the command. Only generic references
@@ -134,11 +125,12 @@ export function requestedProjectDirectory(instruction: string): { directory?: st
   return seen.size ? { directory: seen.values().next().value } : {};
 }
 
-function selectDirectory({ instruction, cwd, authorizedRoots }: Parameters<AgentProjectTypecheckPort['selectDirectory']>[0]): AgentProjectTypecheckSelection {
+function selectDirectory({ instruction, cwd, authorizedRoots, preferredDirectory }: Parameters<AgentProjectTypecheckPort['selectDirectory']>[0]): AgentProjectTypecheckSelection {
   const requested = requestedProjectDirectory(instruction);
   if (requested.reason) return { ok: false, reason: requested.reason };
   const roots = normalizedRoots(authorizedRoots);
   if (requested.directory !== undefined) return validateProjectDirectory(requested.directory, roots);
+  if (preferredDirectory) return validateProjectDirectory(preferredDirectory, roots);
   if (!roots.length) return { ok: false, reason: '还没有授权任何项目文件夹。请先在「本地文件」工具中授权项目目录。' };
 
   const projects = new Set<string>();

@@ -2,6 +2,7 @@ import { MAX_ANNOUNCED_TASK_RESULTS, taskResultAnnouncementKey, type TaskResultO
 
 const PREFERENCE_KEY = "sanmao-success-sound";
 const ANNOUNCED_KEY = "sanmao-task-result-announcements-v1";
+const LAST_PLAYED_KEY = "sanmao-task-result-last-played-at";
 // Cover adjacent polls from both the Agent workspace and the Canvas.
 const RESULT_SOUND_GAP_MS = 12_000;
 const TONE_DURATION_SECONDS = 0.18;
@@ -73,7 +74,14 @@ export function createTaskResultSoundPlayer(nowMs = Date.now) {
     const playNow = () => {
       if (audioContext.state !== "running" || !taskResultSoundEnabled() || !claim(key)) return;
       const playedAt = nowMs();
-      if (automatic && playedAt - lastResultSoundAt < RESULT_SOUND_GAP_MS) return;
+      if (automatic) {
+        const recentlyPlayed = (previous: number) => previous <= playedAt && playedAt - previous < RESULT_SOUND_GAP_MS;
+        if (recentlyPlayed(lastResultSoundAt)) return;
+        try {
+          const previous = window.localStorage.getItem(LAST_PLAYED_KEY);
+          if (previous !== null && recentlyPlayed(Number(previous))) return;
+        } catch { /* The in-document cooldown still applies. */ }
+      }
       const now = audioContext.currentTime;
       const oscillator = audioContext.createOscillator();
       const gain = audioContext.createGain();
@@ -87,11 +95,15 @@ export function createTaskResultSoundPlayer(nowMs = Date.now) {
       gain.connect(audioContext.destination);
       oscillator.start(now);
       oscillator.stop(now + TONE_DURATION_SECONDS);
-      if (automatic) lastResultSoundAt = playedAt;
+      if (automatic) {
+        lastResultSoundAt = playedAt;
+        try { window.localStorage.setItem(LAST_PLAYED_KEY, String(playedAt)); }
+        catch { /* The in-document cooldown still applies. */ }
+      }
     };
     const announce = () => {
-      // Serialize the storage claim across tabs where Web Locks is available.
-      const locks = key && window.navigator?.locks;
+      // Share both the task claim and the burst cooldown across tabs.
+      const locks = automatic && window.navigator?.locks;
       if (locks) return locks.request(ANNOUNCED_KEY, playNow);
       playNow();
     };

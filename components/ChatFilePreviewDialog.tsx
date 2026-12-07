@@ -1,6 +1,7 @@
 "use client";
 
-import type { ComponentType } from "react";
+import { useEffect, type ComponentType } from "react";
+import { createPortal } from "react-dom";
 import type { ChatFile } from "@/lib/client-history";
 import { pdfChatFileUrl } from "@/lib/chat-file-preview";
 
@@ -8,13 +9,24 @@ export type ChatFilePreview = ChatFile & { label?: string };
 
 type ChatFilePreviewDialogProps = {
   file: ChatFilePreview;
-  Icon: ComponentType<{ name: string; size?: number }>;
+  Icon?: ComponentType<{ name: string; size?: number }>;
   onClose: () => void;
+  zIndex?: number;
   /** The page owns file classification; keep the dialog presentation-only. */
   kind?: "video" | "pdf" | "html";
 };
 
-export default function ChatFilePreviewDialog({ file, Icon, onClose, kind = "html" }: ChatFilePreviewDialogProps) {
+export function ChatFilePreviewPortal(props: ChatFilePreviewDialogProps) {
+  const { onClose } = props;
+  useEffect(() => {
+    const handleKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [onClose]);
+  return typeof document === "undefined" ? null : createPortal(<ChatFilePreviewDialog {...props} />, document.body);
+}
+
+export default function ChatFilePreviewDialog({ file, Icon, onClose, zIndex, kind = "html" }: ChatFilePreviewDialogProps) {
   const video = kind === "video";
   const pdf = kind === "pdf";
   const pdfUrl = pdf ? pdfChatFileUrl(file) : "";
@@ -24,6 +36,7 @@ export default function ChatFilePreviewDialog({ file, Icon, onClose, kind = "htm
     <div
       className="chat-file-preview-backdrop"
       role="presentation"
+      style={zIndex === undefined ? undefined : { zIndex }}
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -35,7 +48,7 @@ export default function ChatFilePreviewDialog({ file, Icon, onClose, kind = "htm
             <h2 id="chat-file-preview-title" title={file.name}>{file.name}</h2>
           </div>
           <button type="button" className="chat-file-preview-close" onClick={onClose} aria-label="关闭预览" title="关闭预览">
-            <Icon name="close" size={18} />
+            {Icon ? <Icon name="close" size={18} /> : <span aria-hidden="true">×</span>}
           </button>
         </header>
         <div className="chat-file-preview-stage">
@@ -79,7 +92,7 @@ export default function ChatFilePreviewDialog({ file, Icon, onClose, kind = "htm
             </a>
           ) : null}
           {pdfUrl ? <a className="secondary-action compact" href={pdfUrl} download={file.name}>
-            <Icon name="download" size={14} />下载 PDF
+            {Icon ? <Icon name="download" size={14} /> : null}下载 PDF
           </a> : null}
           <button type="button" className="secondary-action compact" onClick={onClose}>关闭</button>
         </footer>

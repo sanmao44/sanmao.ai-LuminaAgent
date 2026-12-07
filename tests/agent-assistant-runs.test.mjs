@@ -713,6 +713,36 @@ test('non-success HTTP application outputs settle as failed assistant runs', asy
   assert.deepEqual(failed.result, { error: 'provider unavailable' });
 });
 
+test('managed command receipts show the running process and preserve a real failure across reload', async () => {
+  const runId = 'assistant-command-receipt';
+  const started = deferred();
+  const finish = deferred();
+  const running = { id: runId + ':script', label: 'Project test', executable: 'npm', args: ['run', 'test'],
+    directory: '/fixture', state: 'running', stdout: '', stderr: '', exitCode: null, durationMs: 0, outputTruncated: false };
+  const failedStep = { ...running, state: 'failed', stdout: '# fail 1', exitCode: 7, durationMs: 42 };
+  await startAgentAssistantRun({ body: {}, signal: new AbortController().signal }, runId, owner, async (_input, execution) => {
+    execution.recordCommandStep(running);
+    started.resolve();
+    await finish.promise;
+    execution.recordCommandStep(failedStep);
+    return { kind: 'json', body: { ok: false, message: 'Exit code 7' } };
+  });
+  await started.promise;
+  try {
+    assert.deepEqual((await readAgentAssistantRun(owner, runId)).commandSteps, [running]);
+    const paused = await controlAgentAssistantRun(owner, runId, 'pause');
+    assert.equal(paused.run.runId, runId);
+    assert.equal(paused.run.state, 'pausing');
+    assert.deepEqual(paused.commandSteps, [running]);
+    const resumed = await controlAgentAssistantRun(owner, runId, 'resume');
+    assert.equal(resumed.run.state, 'running');
+  } finally { finish.resolve(); }
+  const failed = await waitForRun(runId, 'failed');
+  assert.deepEqual(failed.commandSteps, [failedStep]);
+  const reloaded = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  assert.deepEqual((await reloaded.readAgentAssistantRun(owner, runId)).commandSteps, [failedStep]);
+});
+
 test('missing LibreOffice settles as failed with the Office install hint in the chat-facing status', async () => {
   const runId = 'assistant-office-engine-missing';
   const artifactId = '716b1af5-20fd-4bdb-a2b2-407439662af1';
@@ -858,16 +888,7 @@ test('unresponsive assistant cancellation settles and ignores a late successful 
 
 // The browser client treats the initial POST as a launch, then attaches to the
 // same run ID. Keep that wire behavior independent of component rendering.
-import { readFile } from 'node:fs/promises';
-import ts from 'typescript';
-
-const clientUrl = new URL('../lib/agent-client.ts', import.meta.url);
-const clientSource = await readFile(clientUrl, 'utf8');
-const clientCode = ts.transpileModule(clientSource, {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-  fileName: clientUrl.pathname,
-}).outputText;
-const agentClient = await import(`data:text/javascript;base64,${Buffer.from(clientCode).toString('base64')}`);
+const agentClient = requireTs('./lib/agent-client');
 
 async function withFetch(handler, callback) {
   const original = globalThis.fetch;

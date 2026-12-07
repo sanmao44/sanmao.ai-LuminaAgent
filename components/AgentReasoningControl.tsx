@@ -8,14 +8,15 @@ type Props = {
   value: AgentReasoningEffort;
   available: boolean;
   onChange: (effort: AgentReasoningEffort) => void;
+  className?: string;
 };
 
-export default function AgentReasoningControl({ value, available, onChange }: Props) {
+export default function AgentReasoningControl({ value, available, onChange, className }: Props) {
   const hint = available
     ? "调节对话模型的推理强度。较高档位可能增加耗时和 token 用量。"
     : "手动选择支持推理强度的对话模型后可调节。";
   return (
-    <span className="canvas-agent-dock-reasoning" title={hint}>
+    <span className={`canvas-agent-dock-reasoning${className ? ` ${className}` : ''}`} title={hint}>
       <select
         aria-label="推理强度"
         aria-description={hint}

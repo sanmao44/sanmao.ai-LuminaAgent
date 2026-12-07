@@ -34,10 +34,12 @@ new Function('require', 'module', 'exports', informationCompiled)((id) => { if (
 const routingCompiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 const routingModule = { exports: {} };
 const projectCommand = createTsRequire(process.cwd())('./packages/contracts/project-command');
+const directProjectCheck = createTsRequire(process.cwd())('./packages/agent-core/local-project-check');
 new Function('require', 'module', 'exports', routingCompiled)((id) => {
   if (id === '@/lib/agent-intent') return modules.intent.exports;
   if (id === '@/lib/agent-web') return modules.web.exports;
   if (id === '@/packages/contracts/project-command') return projectCommand;
+  if (id === '@/packages/agent-core/local-project-check') return directProjectCheck;
   return modules.information.exports;
 }, routingModule, routingModule.exports);
 const routing = routingModule.exports;
@@ -138,6 +140,30 @@ test('English browser commands select Browser MCP while questions and web search
   assert.equal(search.route, 'web');
   assert.equal(search.tools.useNativeWeb, true);
   assert.equal(search.tools.useBrowserMcp, false);
+});
+
+test('standalone HTTP links use a one-page read, not search or a general action', () => {
+  const url = 'https://example.test/?view=recent#/console/dashboard';
+  const messages = [{ role: 'user', content: '讨论我之前的动画项目' }, { role: 'assistant', content: '需要我继续调整吗？' }];
+  for (const webMode of ['auto', 'always']) {
+    const route = routing.classifyAgentRequest(url, { messages }, { webMode });
+    assert.equal(route.route, 'browser');
+    assert.equal(route.intent.mode, 'execute');
+    assert.equal(route.intent.confidence, 'high');
+    assert.equal(route.contextNeed, 'none');
+    assert.equal(route.browserIntent.destination, url);
+    assert.deepEqual(route.browserIntent.steps, ['navigate', 'inspect']);
+    assert.equal(route.tools.useNativeWeb, false);
+    assert.equal(route.policy.discoverMcp, false);
+    assert.equal(routing.routeNeedsSemanticReview(route), false);
+  }
+  const offline = routing.classifyAgentRequest(url, {}, { webMode: 'off' });
+  assert.equal(offline.route, 'chat');
+  assert.equal(offline.policy.allowMcp, false);
+  assert.equal(offline.web.shouldSearch, false);
+  for (const text of ['不要打开 ' + url, '示例：' + url, '"' + url + '"', url + ' https://example.com/', 'https://user:pass@example.test/', 'http://127.0.0.1:3210/api/health']) {
+    assert.equal(routing.classifyAgentRequest(text, {}, { webMode: 'auto' }).browserAutomation, false, text);
+  }
 });
 
 test('explicit browser action follow-ups inherit only a successful recent browser task', () => {
@@ -304,6 +330,14 @@ test('recognizes a bare supported project script without accepting extra shell t
   for (const input of ['npm run test -- --watch', 'npm run build && npm test', 'npm run check > output.txt', 'npm install', 'What does npm run typecheck do?']) {
     assert.equal(routing.selectLocalProjectCommand(input), null, input);
   }
+});
+
+test('command words inside named project directories do not count as scripts', () => {
+  assert.equal(routing.selectLocalProjectCommand('请在 C:\\Temp\\qa-check-project 运行 npm test。'), 'test');
+  assert.equal(routing.selectLocalProjectCommand('请在 "C:\\Work\\test build project" 执行 npm run check。'), 'check');
+  assert.equal(routing.selectLocalProjectCommand('请在 /tmp/my-lint-project 运行 npm run build。'), 'build');
+  assert.equal(routing.selectLocalProjectCommand('请执行 C:\\Temp\\my-check-project'), null);
+  assert.equal(routing.selectLocalProjectCommand('请在 C:\\Temp\\qa-check-project 运行 npm test && npm run lint。'), null);
 });
 
 test('keeps local file preview requests out of downloadable-file generation', () => {

@@ -1,5 +1,5 @@
 import { isVideoDownloadBrowserSession, type VideoDownloadBrowserSession } from '../packages/contracts/video-download';
-import { isPromptOnlyRequest } from './agent-intent';
+import { isMcpServiceManagementInstruction, isMcpUsageQuestion, isPromptOnlyRequest } from './agent-intent';
 
 export type AgentWebMode = 'auto' | 'always' | 'off';
 
@@ -47,6 +47,21 @@ const BROWSER_DOWNLOAD_ACTION_PATTERN = /(?:下载|保存|导出)(?!量|数|次�
 const BROWSER_DOWNLOAD_METRIC_PATTERN = /(?:最多下载|下载最多|下载量|下载数|下载次数)/i;
 const BROWSER_INTERACTION_PATTERN = /(?:点击|点赞|点踩|收藏|关注|评论|回复|填写|登录|提交|播放|滚动|切换|选中|发帖|购买|click|like|comment|fill|submit|play)/i;
 const DESKTOP_ACTION_PATTERN = /(?:打开|启动|启用|开启|切换|点击|输入|打字|滚动|截图|截屏|操作|控制|按键|关闭|禁用|launch|open|click|type|scroll|screenshot|enable|disable|toggle)/i;
+
+/** Recognize a single literal page target; never normalize away its query or hash. */
+export function standaloneBrowserUrl(input: string) {
+  const text = input.trim();
+  if (text.length > 2_048 || !/^https?:\/\/[^\s<>"'\x60\\\u0000-\u001f\u007f]+$/iu.test(text)) return '';
+  try {
+    const { hostname, username, password } = new URL(text);
+    // Implicit navigation is limited to web domain names. Local addresses and
+    // embedded credentials need separate, explicit browser instructions.
+    const host = hostname.replace(/\.$/, '');
+    if (username || password || !host.includes('.') || /^\d+(?:\.\d+){3}$/.test(host)
+      || /\.(?:localhost|local|internal|lan|home\.arpa)$/i.test(host)) return '';
+    return text;
+  } catch { return ''; }
+}
 
 export type DesktopAutomationIntent = {
   shouldAutomate: boolean;
@@ -268,14 +283,11 @@ const stableConceptPattern = /^(?:请问)?(?:什么是|何为|请解释|解释�
 const generalConceptPattern = /^(?:请问)?(?:什么是|何为|请解释|解释一下|如何理解)\s*[^。！？?？]{1,96}[。.!！?？]*$/i;
 const searchOptOutPattern = /(?:不要|别|无需|不用|不需要|禁止|关闭|关掉|不想|先不).{0,12}(?:联网|上网|搜索|查询|查找|检索|浏览|联网搜索)|(?:联网|上网|搜索|查询|查找|检索|浏览|联网搜索).{0,12}(?:不要|别|无需|不用|不需要|禁止|关闭|关掉)/i;
 const capabilityQuestionPattern = /^(?:(?:你|您)?\s*(?:能否|能不能|能|可以|支持|会不会|会).{0,96}(?:吗|么|呢)|.*(?:能做什么|可以做什么|支持什么|有哪些能力|有什么能力|干啥|干什么|做啥|做什么|干哪些|做哪些|会什么|懂什么|能提供什么|能帮我做什么|能帮我干什么))(?:[？?。!！]*)$/i;
-// MCP 服务管理的动词/名词分开写：要同时认「接入某个服务」和「把某个服务删掉」两种语序。
-const MCP_MANAGE_VERB = '(?:接入|接个|连上|连接|添加|新增|删除|移除|删掉|断开|停用|启用|自检|查看|列出|配置|检测)';
-const MCP_MANAGE_NOUN = '(?:外部服务|远程服务|工具服务|服务|server)';
-const mcpManagementPattern = new RegExp(`mcp|model\\s+context\\s+protocol|(?:${MCP_MANAGE_VERB}[^，。！？]{0,10}${MCP_MANAGE_NOUN})|(?:${MCP_MANAGE_NOUN}[^，。！？]{0,8}${MCP_MANAGE_VERB})`, 'i');
 const githubRepositoryUrlPattern = /https?:\/\/(?:www\.)?github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\.git)?/i;
 const fullGithubRepository = /^https?:\/\/(?:www\.)?github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/?$/i;
 const githubSkillSource = /https?:\/\/(?:www\.)?github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/(?:tree|blob)\/[\w./%~-]+)?/gi;
-const githubInstallVerb = /安装|接入|连接|添加|导入|装上|装好|\binstall\b/i;
+const githubInstallLead = /^(?:(?:请|帮我|麻烦|直接|把|将)\s*)*(?:安装|接入|连接|添加|导入|装上|装好|\binstall\b|做成\s*(?:技能|skills?)|封装成\s*(?:技能|skills?))/i;
+const githubInstallQuestionOrOptOut = /^(?:请问\s*)?(?:怎么|如何|为什么|能否|能不能|是否|how\b|what\b)|[?？]$|(?:不要|别|不必|无需|先不|暂不)\s*(?:直接\s*)?(?:安装|接入|连接|添加|导入)/i;
 const githubMcpShortInstallPattern = /^(?:(?:请|帮我)\s*)?(?:安装|接入|连接|添加|导入|装上|装好)(?:一下|这个|该|此)?[。.!！]?$/i;
 const githubMcpInstallHandoffPattern = /(?:github|仓库|repo).{0,120}(?:安装|接入|连接|添加|导入|装上|装好).{0,120}(?:地址|链接|url|发给我|发我|贴给我|提供给我|发过来)|(?:安装|接入|连接|添加|导入|装上|装好).{0,120}(?:github|仓库|repo).{0,120}(?:地址|链接|url|发给我|发我|贴给我|提供给我|发过来)/i;
 const explicitMcp = /\bmcp\b|model\s+context\s+protocol/i;
@@ -329,7 +341,7 @@ export function shouldUseAgentWebSearch(mode: AgentWebMode, input: string, conte
   // A capability question asks what the assistant can do; it is not a request
   // for current external facts. This gate also wins in "always" mode because
   // searching here only adds latency and produces irrelevant sources.
-  if (capabilityQuestionPattern.test(text)) return { shouldSearch: false, reason: 'ordinary-chat', query };
+  if (capabilityQuestionPattern.test(text) || isMcpUsageQuestion(text)) return { shouldSearch: false, reason: 'ordinary-chat', query };
   // “搜索某网站并继续点击/评论”是浏览器页面操作，不应被普通联网搜索抢先消费。
   if (likelyBrowserAutomationRequest(text)) return { shouldSearch: false, reason: 'ordinary-chat', query };
   if (mode === 'always') return { shouldSearch: Boolean(query), reason: 'always', query };
@@ -529,7 +541,7 @@ export function likelyVideoDownloadRequest(input: string, context: readonly Vide
   // user turn explicitly established "send a video link later and download it".
   // The assistant's prose cannot grant this action, and JEV still reviews the
   // resulting candidate before the native downloader is exposed.
-  if (/^https?:\/\/\S+$/i.test(text) && context.length) {
+  if (/^https?:\/\/\S+$/i.test(text)) {
     let hostname = '';
     try { hostname = new URL(text).hostname.toLowerCase(); } catch { /* Keep the normal request path. */ }
     const knownVideoHost = hostname === 'youtu.be'
@@ -543,7 +555,7 @@ export function likelyVideoDownloadRequest(input: string, context: readonly Vide
     const hasDownloadOnLinkInstruction = /(?:以后|后续|之后|下次|later|next time).{0,40}(?:视频链接|视频地址|video link|链接|地址).{0,24}(?:下载|保存|download|save)/i.test(previousInstruction);
     const isQuestionOrRejection = /[?？]$/.test(previousInstruction)
       || /(?:能不能|是否|可以吗|能否|不要|别|不需要).{0,16}(?:下载|保存|download|save)/i.test(previousInstruction);
-    if (knownVideoHost && hasDownloadOnLinkInstruction && !isQuestionOrRejection) return true;
+    return knownVideoHost && hasDownloadOnLinkInstruction && !isQuestionOrRejection;
   }
   if (!/(?:下载|保存|提取|抓取|转存|download|save)/i.test(text)) return false;
   // GitHub repository links mentioned while asking for a Skill are source
@@ -619,33 +631,44 @@ export function likelyMcpManagementRequest(input: string) {
   if (!text) return false;
   const githubInstall = extractGithubInstallRequest(text);
   if (githubInstall) return githubInstall.kind === 'mcp';
-  return mcpManagementPattern.test(text) || mcpRuntimePattern.test(text);
+  return isMcpServiceManagementInstruction(text) || (mcpRuntimePattern.test(text)
+    && /(?:状态|自检|检测|测试|没反应|用不了|不能用|装了吗|安装|启动|开启|停止|关闭|关掉)/i.test(text));
 }
 
 /** Generic repositories requested for installation can be inspected as Skills without launching their code. */
 export function extractGithubInstallRequest(input: string, previousUserText = ''): { kind: 'mcp' | 'skill'; url: string } | null {
   const text = String(input || '').replace(/\s+/g, ' ').trim();
-  if (/^(?:请问\s*)?(?:怎么|如何|为什么|能否|能不能|是否|how\b|what\b)|[?？]$|(?:不要|别|不必|无需|先不|暂不)\s*(?:直接\s*)?(?:安装|接入|连接|添加|导入)/i.test(text)) return null;
+  if (githubInstallQuestionOrOptOut.test(text)) return null;
   const urls = [...text.matchAll(githubSkillSource)];
   if (urls.length > 1) return null;
-  const previous = !urls.length && githubMcpShortInstallPattern.test(text) ? String(previousUserText || '').trim() : '';
-  const source = urls[0]?.[0] || (fullGithubRepository.test(previous) ? previous : '');
+  const match = urls[0];
+  const previous = !match && githubMcpShortInstallPattern.test(text) ? previousUserText.trim() : '';
+  const source = match?.[0] || (fullGithubRepository.test(previous) ? previous : '');
   const repoUrl = source.match(githubRepositoryUrlPattern)?.[0];
-  if (!repoUrl || (urls[0] && text.slice(urls[0].index + source.length).startsWith('/'))) return null;
-  const rest = text.replace(source, '').trim();
+  if (!repoUrl) return null;
+  const afterUrl = match ? text.slice(match.index + match[0].length) : '';
+  if (/^\/(?!\s|$)/.test(afterUrl)) return null;
+  const rest = match ? `${text.slice(0, match.index)} ${afterUrl.replace(/^\//, '')}`.trim() : text;
   const namedMcp = /(?:^|[-_.])mcp(?:$|[-_.])/i.test(repoUrl.split('/').at(-1)?.replace(/\.git$/i, '') || '');
-  const intentional = githubInstallVerb.test(rest) || /做成\s*(?:技能|skills?)|封装成\s*(?:技能|skills?)/i.test(rest);
-  if (explicitSkill.test(rest)) return intentional ? { kind: 'skill', url: source } : null;
-  if ((namedMcp || explicitMcp.test(rest)) && intentional) return { kind: 'mcp', url: repoUrl };
-  if (/^https:\/\/(?:www\.)?github\.com\/cursortouch\/windows-mcp(?:\.git)?\/?$/i.test(text)) return { kind: 'mcp', url: repoUrl };
-  return intentional ? { kind: 'skill', url: source } : null;
+  if (!githubInstallLead.test(rest)) return null;
+  if (explicitSkill.test(rest)) return { kind: 'skill', url: source };
+  return (namedMcp || explicitMcp.test(rest)) ? { kind: 'mcp', url: repoUrl } : { kind: 'skill', url: source };
 }
 
 export function extractGithubMcpInstallRequest(input: string, previousAssistantText = '', previousUserText = '') {
-  const request = extractGithubInstallRequest(input, previousUserText);
+  const text = input.trim();
+  const previous = previousUserText.trim();
+  if (isGithubMcpInstallHandoff(text, previousAssistantText)
+    && explicitMcp.test(previous) && !explicitSkill.test(previous)
+    && !githubInstallQuestionOrOptOut.test(previous) && githubInstallLead.test(previous)
+    && !githubRepositoryUrlPattern.test(previous)) {
+    const handoff = extractGithubInstallRequest(`${previous} ${text}`);
+    return handoff?.kind === 'mcp' ? handoff.url : null;
+  }
+  const request = extractGithubInstallRequest(text, previous);
   if (request?.kind !== 'mcp') return null;
   // A prior Skill handoff can disambiguate an install follow-up naming an MCP-like repository.
-  if (githubMcpShortInstallPattern.test(input.trim()) && explicitSkill.test(previousAssistantText)
+  if (githubMcpShortInstallPattern.test(text) && explicitSkill.test(previousAssistantText)
     && /github|仓库|repo/i.test(previousAssistantText)) return null;
   return request.url;
 }
@@ -658,8 +681,7 @@ export function extractGithubMcpInstallRequest(input: string, previousAssistantT
  */
 export function isGithubMcpInstallHandoff(input: string, previousAssistantText = '') {
   const text = String(input || '').replace(/\s+/g, ' ').trim();
-  const url = text.match(githubRepositoryUrlPattern)?.[0] || '';
-  if (!url || !/^https?:\/\/(?:www\.)?github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\.git)?$/i.test(text)) return false;
+  if (!fullGithubRepository.test(text)) return false;
   return githubMcpInstallHandoffPattern.test(String(previousAssistantText || '').replace(/\s+/g, ' ').trim());
 }
 

@@ -4,6 +4,7 @@ import { emitWorkspaceChange, emitWorkspaceMutation } from './workspace-events';
 import type { StorageWriteGuard } from '@/packages/contracts';
 import type { AgentAssistantRunStatus, AgentProgressStep } from '@/packages/contracts/agent';
 import type { AgentQueuedTurn } from '@/packages/contracts/agent-queue';
+import type { AgentCommandStep } from '@/packages/contracts/local-command';
 import type { UpscaleOutputFormat } from './types';
 import type { LocalEditAnnotation } from './local-edit';
 import type { ConversationMemory } from './agent-memory';
@@ -75,6 +76,7 @@ export type ChatMessageVersion = {
   images?: GalleryItem[];
   files?: ChatFile[];
   progressSteps?: AgentProgressStep[];
+  commandSteps?: AgentCommandStep[];
   interrupted?: boolean;
   /** The assistant is waiting for a user clarification before execution. */
   needsInput?: boolean;
@@ -96,6 +98,7 @@ export type ChatHistoryMessage = {
   images?: GalleryItem[];
   files?: ChatFile[];
   progressSteps?: AgentProgressStep[];
+  commandSteps?: AgentCommandStep[];
   references?: ClientReferenceImage[];
   interrupted?: boolean;
   versions?: ChatMessageVersion[];
