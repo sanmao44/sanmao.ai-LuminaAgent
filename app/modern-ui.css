@@ -584,27 +584,36 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
 .composer-state-group .agent-orb-status { flex: 0 1 auto; margin-left: 0; }
 .composer-footer > .composer-main-model { width: clamp(116px, 14vw, 184px); min-width: 0; flex: 0 1 auto; }
 .composer-project-context {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0;
-  padding-block: 6px;
+  position: absolute; z-index: 35; top: -43px; left: 14px;
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 3px; min-width: 0; max-width: calc(100% - 28px);
+  padding: 3px; border: 1px solid color-mix(in srgb, var(--modern-line) 78%, transparent);
+  border-radius: 12px; background: color-mix(in srgb, var(--agent-composer-bg) 90%, transparent);
+  box-shadow: 0 5px 16px color-mix(in srgb, var(--text) 10%, transparent); backdrop-filter: blur(12px);
 }
-.agent-project-select { width: auto; min-width: 0; max-width: min(320px, 60%); }
+.agent-project-select { width: auto; min-width: 0; max-width: min(320px, calc(100vw - 170px)); }
 .agent-project-select .select-menu-trigger,
 .agent-project-access-trigger {
-  display: flex; align-items: center; gap: 6px; max-width: 100%; min-height: 34px; height: auto;
-  padding: 0 8px; border: 1px solid var(--line); border-radius: 9px;
-  background: var(--panel-2); color: var(--text-2); font: inherit; font-size: 12px;
+  display: flex; align-items: center; gap: 6px; max-width: 100%; min-height: 30px; height: auto;
+  padding: 0 9px; border: 1px solid transparent; border-radius: 9px;
+  background: transparent; color: var(--text-2); font: inherit; font-size: 11px;
 }
 .agent-project-select .select-menu-trigger-icon { width: auto; height: auto; padding: 0; background: none; }
 .agent-project-select .select-menu-trigger-copy { font-size: inherit; }
 .agent-project-access-trigger { flex: 0 0 auto; cursor: pointer; }
-.agent-project-access-trigger:disabled { opacity: .6; cursor: wait; }
+.agent-project-access-trigger:disabled { opacity: .55; cursor: not-allowed; }
 .agent-project-access-trigger:hover:not(:disabled),
-.agent-project-select .select-menu-trigger:hover:not(:disabled) { border-color: var(--modern-accent); }
-.agent-project-access-trigger:focus-visible { outline: 2px solid var(--modern-focus); outline-offset: 2px; }
+.agent-project-select .select-menu-trigger:hover:not(:disabled) { border-color: transparent; background: var(--modern-panel-2); color: var(--text); }
+.agent-project-access-trigger:focus-visible,
+.agent-project-select .select-menu-trigger:focus-visible { outline: 2px solid var(--modern-focus); outline-offset: 2px; }
 .agent-project-access-trigger svg { flex: none; }
 .agent-project-access-trigger span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.agent-project-access-trigger[aria-pressed="true"] { border-color: var(--modern-accent); color: var(--accent-text); background: var(--modern-accent-soft); }
-.agent-project-notice { flex: 1 1 100%; font-size: 11px; color: var(--text-2); overflow-wrap: anywhere; }
+.agent-project-access-trigger[aria-pressed="true"] { border-color: transparent; color: var(--accent-text); background: var(--modern-accent-soft); }
+.agent-project-notice {
+  position: absolute; top: calc(100% + 5px); left: 3px; z-index: 1; display: block; width: max-content;
+  max-width: min(440px, calc(100vw - 40px)); padding: 6px 9px; border: 1px solid var(--modern-line);
+  border-radius: 9px; background: var(--agent-composer-bg); box-shadow: 0 5px 16px color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--text-2); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere;
+}
 .agent-project-menu .select-menu-option-copy small,
 .agent-reasoning-menu .select-menu-option-copy small { white-space: normal; overflow-wrap: anywhere; font-size: 11px; line-height: 1.45; }
 .agent-reasoning-menu .select-menu-option[aria-selected="true"]:disabled { opacity: 1; cursor: default; }
@@ -643,10 +652,10 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
   }
   .agent-composer .composer-footer > .composer-main-model { grid-column: 2; grid-row: 1; width: 100%; }
   .agent-composer .composer-footer > .composer-main-model .model-picker-trigger { min-height: 44px; }
-  .composer-project-context { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
-  .agent-project-select { max-width: 100%; }
-  .agent-project-select .select-menu-trigger, .agent-project-access-trigger { min-height: 40px; }
-  .agent-project-notice { grid-column: 1 / -1; }
+  .composer-project-context { top: -47px; left: 12px; max-width: calc(100% - 24px); }
+  .agent-project-select { max-width: min(56vw, calc(100vw - 170px)); }
+  .agent-project-select .select-menu-trigger, .agent-project-access-trigger { min-height: 36px; }
+  .agent-project-notice { max-width: calc(100vw - 32px); }
   .composer-reasoning { grid-column: 2; grid-row: 3; justify-self: stretch; }
   .composer-reasoning .select-menu-trigger { min-height: 44px; }
   .agent-turn-queue button { min-height: 36px; }

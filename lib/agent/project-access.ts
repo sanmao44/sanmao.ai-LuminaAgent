@@ -37,6 +37,10 @@ export function eligibleLocalProjects(projects = listLocalProjectDirectories()) 
   return projects.filter((root) => command.validateDirectory(root, projects).ok || typecheck.validateDirectory(root, projects).ok);
 }
 
+function isTrustedLocalProject(directory: string) {
+  return isAgentProjectDirectory(directory) && listLocalProjectDirectories().includes(directory);
+}
+
 function publicGrant(record: GrantRecord): AgentProjectGrant {
   return { revision: record.revision, directory: record.directory, expiresAt: record.expiresAt };
 }
@@ -49,15 +53,15 @@ export async function readLocalProjectGrant(binding: ProjectAccessBinding, token
   if (!token || revision === '') return null;
   const record = await grants.find(grantId);
   if (!record || record.expiresAt <= Date.now() || !ownsGrant(record, binding, token)
-    || (revision !== undefined && record.revision !== revision) || !eligibleLocalProjects().includes(record.directory)) return null;
+    || (revision !== undefined && record.revision !== revision) || !isTrustedLocalProject(record.directory)) return null;
   return record.expiresAt > Date.now() ? publicGrant(record) : null;
 }
 
 export async function grantLocalProjectAccess(binding: ProjectAccessBinding, directory: string) {
-  if (!eligibleLocalProjects().includes(directory)) return null;
+  if (!isTrustedLocalProject(directory)) return null;
   const token = randomBytes(32).toString('hex');
   const grant = await grants.mutate((records) => {
-    if (!eligibleLocalProjects().includes(directory)) return null;
+    if (!isTrustedLocalProject(directory)) return null;
     const now = Date.now();
     const record = {
       id: grantId, revision: randomUUID(), directory, createdAt: new Date(now).toISOString(),

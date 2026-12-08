@@ -26,11 +26,15 @@ export default function AgentProjectAccessControl({ directory, access, busy, pro
   const available = access?.available === true;
   const projects = access?.projects ?? [];
   const missing = Boolean(directory && available && !projects.includes(directory));
+  const projectAvailable = Boolean(directory && available && !missing && projects.includes(directory));
   const activeGrant = projectGrant && projectGrant.directory === directory ? projectGrant : null;
   const eligible = Boolean(directory && access?.commandProjects?.includes(directory));
   const permissionHint = activeGrant
     ? `点击恢复每次确认。授权 ${new Date(activeGrant.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} 到期；不会中断已启动的进程。`
-    : '点击为当前项目开启 30 分钟自动执行，仅限明确请求的 test、lint、build、check、typecheck。项目脚本以本机账户运行；不在沙箱内，不会开启 MCP 写入。';
+    : '设置当前项目的命令确认方式：30 分钟内仅对你明确要求的固定检查生效。脚本以本机账户运行，不在沙箱内；不会开放任意终端命令或 MCP 写入。';
+  const commandHint = eligible
+    ? '当前项目具备固定检查入口；具体脚本会在运行时再次核验。'
+    : '当前项目暂未配置可运行的固定检查。设置执行方式不会创建文件或脚本；添加 package.json 检查脚本或 tsconfig.json 后，才能运行对应检查。';
 
   async function apply(action: () => Promise<void>) {
     if (busy || working) return;
@@ -64,23 +68,17 @@ export default function AgentProjectAccessControl({ directory, access, busy, pro
             if (picked) await onSelectDirectory(picked);
           } else await onSelectDirectory(value || null);
         })} />
-      <button type="button" className="agent-project-access-trigger" aria-label={`命令权限：${activeGrant ? '项目自动执行' : '每次确认'}`}
-        aria-pressed={Boolean(activeGrant)} title={eligible || activeGrant ? permissionHint : '请先选择支持固定检查的本机项目'}
-        disabled={busy || working} onClick={() => void apply(async () => {
-          if (!eligible && !activeGrant) {
-            const hint = !access ? '正在重新读取项目授权。请先选择工作项目。'
-              : !available ? '命令自动执行只在本机启动模式可用。'
-              : !directory ? '点左侧「选择项目」，选择要运行检查的文件夹。'
-              : '此目录暂不支持固定项目检查。请选择有 package.json 或 tsconfig.json 的项目。';
-            setNotice(hint);
-            if (!access) await refresh();
-            return;
-          }
+      <button type="button" className="agent-project-access-trigger" aria-label={`项目命令执行方式：${activeGrant ? '本地自动' : '每次确认'}`}
+        aria-pressed={Boolean(activeGrant)} title={`${permissionHint} ${commandHint}`}
+        disabled={busy || working || !projectAvailable} onClick={() => void apply(async () => {
+          if (!projectAvailable || !directory) return;
           await changeProjectAccess(activeGrant ? null : directory);
-          setNotice(activeGrant ? '已恢复每次确认。' : '已为当前项目开启 30 分钟自动执行，仅限固定检查。');
+          setNotice(activeGrant ? '已恢复每次确认。' : eligible
+            ? '已开启 30 分钟本地自动执行，仅限当前项目的固定检查。'
+            : '自动执行偏好已保存；当前项目尚无可运行的固定检查。');
         })}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M12 22s7-3.5 7-10V5l-7-3-7 3v7c0 6.5 7 10 7 10Z" /></svg>
-        <span>{activeGrant ? '项目自动执行' : '每次确认'}</span>
+        <span>{activeGrant ? '本地自动' : '每次确认'}</span>
       </button>
       {notice && <small className="agent-project-notice" role="status">{notice}</small>}
     </div>
