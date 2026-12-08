@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AgentProjectAccessState } from '@/packages/contracts/project-command';
+import type { AgentProjectAccessState, AgentProjectPickResult } from '@/packages/contracts/project-command';
 
 const endpoint = '/api/agent/project-access';
 
 export function useAgentProjectAccess(enabled: boolean) {
   const [access, setAccess] = useState<AgentProjectAccessState | null>(null);
   const [busy, setBusy] = useState(false);
-  const pendingWrite = useRef(false);
+  const pendingAction = useRef(false);
   const generation = useRef(0);
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
-    if (pendingWrite.current) return;
+    if (pendingAction.current) return;
     const request = ++generation.current;
     const response = await fetch(endpoint, { cache: 'no-store', signal }).catch(() => null);
     const state = response?.ok ? await response.json().catch(() => null) as AgentProjectAccessState | null : null;
@@ -32,26 +32,29 @@ export function useAgentProjectAccess(enabled: boolean) {
     return () => clearTimeout(expires);
   }, [access, enabled, refresh]);
 
-  async function changeProjectAccess(directory: string | null) {
-    if (pendingWrite.current) return;
-    pendingWrite.current = true;
+  async function update<T>(request: RequestInit, apply: (data: T) => AgentProjectAccessState) {
+    if (pendingAction.current) throw new Error('项目操作正在进行，请稍等。');
+    pendingAction.current = true;
     setBusy(true);
     ++generation.current;
     try {
-      const response = await fetch(endpoint, directory ? {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ directory }),
-      } : { method: 'DELETE' });
+      const response = await fetch(endpoint, request);
       const data = await response.json().catch(() => null);
-      if (!response.ok || !data || typeof data.available !== 'boolean') {
-        throw new Error(response.status === 400 ? '该目录已不在项目授权范围。' : '未能确认权限变更，请重试。');
-      }
-      setAccess(data as AgentProjectAccessState);
+      if (!response.ok || !data) throw new Error(typeof data?.error === 'string' ? data.error : '项目操作失败，请重试。');
+      setAccess(apply(data as T));
+      return data as T;
     } finally {
-      pendingWrite.current = false;
+      pendingAction.current = false;
       setBusy(false);
     }
   }
 
-  const projectGrant = !busy && access?.grant && access.grant.expiresAt > Date.now() ? access.grant : null;
-  return { access, busy, projectGrant, refresh, changeProjectAccess };
+  const post = (body: { directory: string } | { action: 'pick' }) => ({
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const changeProjectAccess = (directory: string | null) => update<AgentProjectAccessState>(directory ? post({ directory }) : { method: 'DELETE' }, (data) => data);
+  const pickProjectDirectory = async () => (await update<AgentProjectPickResult>(post({ action: 'pick' }), (data) => data.access)).directory;
+
+  const projectGrant = access?.grant && access.grant.expiresAt > Date.now() ? access.grant : null;
+  return { access, busy, projectGrant, refresh, changeProjectAccess, pickProjectDirectory };
 }

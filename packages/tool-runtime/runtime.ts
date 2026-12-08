@@ -104,12 +104,12 @@ export class ToolRuntime {
     };
   }
 
-  private attachFailure(call: ToolRuntimeCall, result: ToolRuntimeExecution, failure: ToolRuntimeFailure): ToolRuntimeExecution {
+  private attachFailure(call: ToolRuntimeCall, policy: ToolPolicyDecision, result: ToolRuntimeExecution, failure: ToolRuntimeFailure): ToolRuntimeExecution {
     const identifiedFailure: ToolRuntimeFailure = {
       ...failure,
       callId: call.id,
       toolName: call.function.name,
-      readOnly: failure.category === 'environment' && failure.retryable,
+      readOnly: policy.allowed && policy.tool?.risk === 'read',
     };
     if (!result.results.length) return { ...result, results: [this.failureMessage(call, identifiedFailure)], failure: identifiedFailure };
     const results = result.results.map((message, index) => {
@@ -309,7 +309,7 @@ export class ToolRuntime {
       const failure = this.policyFailure(call, policy);
       const result: ToolRuntimeExecution = { results: [{ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, error: failure.message }) }] };
       void this.dependencies.observer?.emit({ operationId, kind: 'tool', phase: 'failed', at: Date.now(), durationMs: Date.now() - startedAt, status: 'denied', identity: call.function.name, errorClass: 'PolicyDenied' });
-      return this.attachFailure(call, result, failure);
+      return this.attachFailure(call, policy, result, failure);
     }
     const rawArguments = String(call.function.arguments ?? '').trim();
     let raw: unknown;
@@ -317,14 +317,14 @@ export class ToolRuntime {
       try { raw = JSON.parse(rawArguments); }
       catch {
         const failure = this.argumentFailure(call, '参数不是有效 JSON');
-        return this.attachFailure(call, { results: [] }, failure);
+        return this.attachFailure(call, policy, { results: [] }, failure);
       }
     } else {
       raw = (this.dependencies.parseArguments || parseToolArguments)(call.function.arguments);
     }
     if (raw !== undefined && (!raw || typeof raw !== 'object' || Array.isArray(raw))) {
       const failure = this.argumentFailure(call, '参数必须是 JSON 对象');
-      return this.attachFailure(call, { results: [] }, failure);
+      return this.attachFailure(call, policy, { results: [] }, failure);
     }
     const args = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
     const authorization = await this.dependencies.authorize?.({ call, policy, args });
@@ -334,7 +334,7 @@ export class ToolRuntime {
     }
     if (authorization && typeof authorization === 'object' && 'deny' in authorization) {
       void this.dependencies.observer?.emit({ operationId, kind: 'tool', phase: 'failed', at: Date.now(), durationMs: Date.now() - startedAt, status: 'denied', identity: call.function.name, errorClass: 'AuthorizationDenied' });
-      return this.attachFailure(call, { results: [{ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, error: authorization.deny }) }] }, this.authorizationFailure(call, authorization.deny));
+      return this.attachFailure(call, policy, { results: [{ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, error: authorization.deny }) }] }, this.authorizationFailure(call, authorization.deny));
     }
     const authorizedArgs = authorization && typeof authorization === 'object' && 'args' in authorization && authorization.args ? authorization.args : args;
     const boundaryEvidence: ToolFailureEvidence[] = [
@@ -346,11 +346,11 @@ export class ToolRuntime {
       const result = await this.dependencies.execute({ call, policy, args: authorizedArgs, executionContext });
       const failure = this.failureFromResult(call, policy, result, boundaryEvidence);
       void this.dependencies.observer?.emit({ operationId, kind: 'tool', phase: result.stalled || failure ? 'failed' : 'completed', at: Date.now(), durationMs: Date.now() - startedAt, status: result.stalled ? 'stalled' : failure ? 'failed' : 'completed', identity: call.function.name, ...(result.stalled ? { errorClass: 'Stalled' } : {}), ...(failure ? { errorClass: failure.code } : {}) });
-      return failure ? this.attachFailure(call, result, failure) : result;
+      return failure ? this.attachFailure(call, policy, result, failure) : result;
     } catch (error) {
       void this.dependencies.observer?.emit({ operationId, kind: 'tool', phase: 'failed', at: Date.now(), durationMs: Date.now() - startedAt, status: 'failed', identity: call.function.name, errorClass: error instanceof Error ? error.name : 'UnknownError' });
       const failure = this.executionFailure(call, policy, error, 'execution', boundaryEvidence);
-      return this.attachFailure(call, { results: [{ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, error: failure.message }) }] }, failure);
+      return this.attachFailure(call, policy, { results: [{ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, error: failure.message }) }] }, failure);
     }
   }
   async executeCalls(calls: readonly ToolRuntimeCall[]): Promise<ToolRuntimeBatchExecution> {

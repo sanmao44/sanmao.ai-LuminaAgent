@@ -173,6 +173,29 @@ test('一轮放不下时整轮不执行，也不留下没有结果的 tool_calls
   assert.deepEqual(messages, [], '消息里不能出现没有工具结果的 tool_calls');
 });
 
+test('zero remaining calls can settle from a receipt and will not dispatch another tool', async () => {
+  const { executed, runCalls } = recorder();
+  const receipt = { role: 'tool', tool_call_id: 'earlier', content: '{"ok":true}' };
+  const result = await loop.runToolLoop({
+    messages: [receipt],
+    maxCalls: 0,
+    callModel: async ({ messages }) => {
+      assert.deepEqual(messages, [receipt]);
+      return { content: '已核验。' };
+    },
+    runCalls,
+  });
+  assert.equal(result.text, '已核验。');
+  const blocked = await loop.runToolLoop({
+    messages: [receipt],
+    maxCalls: 0,
+    callModel: modelReturning({ tool_calls: [toolCall('extra')] }),
+    runCalls,
+  });
+  assert.equal(blocked.stopReason, 'max_calls');
+  assert.deepEqual(executed, []);
+});
+
 test('shouldContinue 返回 false 时停下，并把这一步标成不再继续', async () => {
   const messages = [];
   const { executed, runCalls } = recorder();

@@ -4,6 +4,7 @@ import type { AgentExecutionContext } from '@/packages/contracts/agent-execution
 import { isAgentImageToolCheckpoint, SAVED_IMAGE_UNVERIFIABLE, type AgentSavedImageDelivery, type AgentAssistantRunImageDeliveryStatus } from '@/packages/contracts/agent-image-delivery';
 import { savedAgentImageAtCheckpoint } from '@/packages/tool-runtime/image-delivery-capability';
 import { isAgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
+import { isAgentProjectDirectory } from '@/packages/contracts/project-command';
 import type { AgentAssistantRunReviewSnapshot } from '@/packages/contracts/agent-parallel-review';
 import { createTaskRepository } from '@/lib/repositories/task-repository';
 import { finishAgentRun } from '@/lib/agent/progress';
@@ -36,6 +37,8 @@ export type AgentAssistantRunExecutionRecord = {
   /** Monotonic fencing token; every recovery claim invalidates older writers. */
   executionGeneration?: number;
   state: AgentAssistantRunReply['run']['state'];
+  /** Last visible answer prefix saved only if the user stops. */
+  partialText?: string;
   completedToolCalls: number;
   updatedAt: string;
   checkpoint?: AgentAssistantRunCheckpoint;
@@ -69,6 +72,7 @@ type LiveRun = {
   controller: AbortController;
   record: AgentAssistantRunExecutionRecord;
   commandSteps: Map<string, AgentCommandStep>;
+  partialText: string;
   pauseRequested: boolean;
   pauseWaiter: Deferred | null;
   settling: boolean;
@@ -94,12 +98,13 @@ const liveRuns = new Map<string, LiveRun>();
 const interruptedResumeInFlight = new Set<string>();
 
 const CANCEL_SETTLEMENT_GRACE_MS = 1_500;
+const MAX_PARTIAL_ANSWER_CHARS = 20_000;
 const SNAPSHOT_MAX_MESSAGE_CHARS = 20_000;
 const SNAPSHOT_MAX_TOTAL_CHARS = 60_000;
 const SNAPSHOT_MAX_SHORT_VALUE_CHARS = 500;
 const SNAPSHOT_ALLOWED_KEYS = new Set([
   'messages', 'context', 'projectBrief', 'acceptanceCriteria', 'memory', 'persona', 'source', 'executionMode', 'model', 'imageModelId', 'task',
-  'durationSeconds', 'webMode', 'webSearch', 'deliverable', 'intentText', 'skillId', 'reasoningEffort', 'parallelReview',
+  'durationSeconds', 'webMode', 'webSearch', 'deliverable', 'intentText', 'skillId', 'reasoningEffort', 'parallelReview', 'projectDirectory',
 ]);
 const SNAPSHOT_CONTROL_KEYS = new Set(['managedRun', 'runId', 'stream']);
 
@@ -124,14 +129,15 @@ function isActive(state: AgentAssistantRunExecutionRecord['state']) {
   return state === 'running' || state === 'pausing' || state === 'paused' || state === 'waiting_for_input' || state === 'cancelling';
 }
 
-function replyOf(record: AgentAssistantRunExecutionRecord, liveSteps?: ReadonlyMap<string, AgentCommandStep>): AgentAssistantRunReply & { run: AgentAssistantRunImageDeliveryStatus } {
+function replyOf(record: AgentAssistantRunExecutionRecord, live?: Pick<LiveRun, 'commandSteps' | 'partialText'>): AgentAssistantRunReply & { run: AgentAssistantRunImageDeliveryStatus } {
   const recoveryInputRequest = record.state === 'interrupted'
     && record.recovery === 'safe_to_continue'
     && record.checkpoint?.phase === 'waiting'
     && record.checkpoint.replay === 'safe'
     ? record.recoveryInputRequest
     : undefined;
-  const commandSteps = readCommandSteps(liveSteps?.size ? [...liveSteps.values()] : record.commandSteps, isActive(record.state));
+  const commandSteps = readCommandSteps(live?.commandSteps.size ? [...live.commandSteps.values()] : record.commandSteps, isActive(record.state));
+  const partialText = isActive(record.state) ? live?.partialText : record.state === 'cancelled' ? record.partialText : undefined;
   return {
     run: {
       runId: record.runId,
@@ -147,6 +153,7 @@ function replyOf(record: AgentAssistantRunExecutionRecord, liveSteps?: ReadonlyM
       ...(record.inputRequest ? { inputRequest: record.inputRequest } : {}),
       ...(recoveryInputRequest ? { recoveryInputRequest } : {}),
     },
+    ...(partialText ? { partialText } : {}),
     ...(record.result ? { result: record.result } : {}),
     ...(commandSteps.length ? { commandSteps } : {}),
   };
@@ -202,6 +209,7 @@ function scheduleCancellationSettlement(run: LiveRun) {
     if (liveRuns.get(run.storageId) !== run || run.record.state !== 'cancelling') return;
     void writeRun(run, {
       state: 'cancelled',
+      partialText: run.partialText || undefined,
       error: '已停止等待该任务；外部服务是否停止尚未确认。请检查已有产物后再重试，避免重复计费。',
       inputRequest: undefined,
       savedImageDelivery: undefined,
@@ -360,6 +368,12 @@ function buildInputSnapshot(body: Record<string, unknown>): SnapshotBuildResult 
   }
 
   const snapshot: AgentAssistantRunReviewSnapshot = { version: 1, messages };
+  if (body.projectDirectory !== undefined) {
+    if (body.projectDirectory !== null && !isAgentProjectDirectory(body.projectDirectory)) return { capability: 'none' };
+    snapshot.projectDirectory = body.projectDirectory;
+    totalChars += body.projectDirectory?.length ?? 0;
+    if (totalChars > SNAPSHOT_MAX_TOTAL_CHARS) return { capability: 'none' };
+  }
   if (body.reasoningEffort !== undefined) {
     if (!isAgentReasoningEffort(body.reasoningEffort)) return { capability: 'none' };
     snapshot.reasoningEffort = body.reasoningEffort;
@@ -469,22 +483,10 @@ function withoutClientClassification(body: Record<string, unknown>) {
   return rest;
 }
 
-async function collectOutput(output: AgentApplicationOutput): Promise<{ result: Record<string, unknown>; status: number; publicError?: string }> {
+async function collectOutput(output: AgentApplicationOutput, onDelta: (text: string) => void): Promise<{ result: Record<string, unknown>; status: number; publicError?: string }> {
   if (output.kind === 'json') return { result: output.body, status: output.status ?? 200, publicError: output.publicError };
   const reader = output.body.getReader();
   const decoder = new TextDecoder();
-  let text = '';
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      text += decoder.decode(value, { stream: true });
-    }
-    text += decoder.decode();
-  } finally {
-    reader.releaseLock();
-  }
-
   let buffer = '';
   let streamedText = '';
   const finalEvent: { value: Record<string, unknown> | null } = { value: null };
@@ -498,7 +500,10 @@ async function collectOutput(output: AgentApplicationOutput): Promise<{ result: 
       if (!data || data === '[DONE]') continue;
       try {
         const event = JSON.parse(data) as Record<string, unknown>;
-        if (event.type === 'delta') streamedText += String(event.text || '');
+        if (event.type === 'delta' && typeof event.text === 'string' && event.text) {
+          streamedText += event.text;
+          onDelta(event.text);
+        }
         if (event.type === 'final') finalEvent.value = event;
         if (event.type === 'error') streamError = String(event.message || event.error || '助手流式响应失败');
       } catch {
@@ -506,8 +511,17 @@ async function collectOutput(output: AgentApplicationOutput): Promise<{ result: 
       }
     }
   };
-  consume(text);
-  if (buffer.trim()) consume('\n\n');
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      consume(decoder.decode(value, { stream: true }));
+    }
+    consume(decoder.decode());
+    if (buffer.trim()) consume('\n\n');
+  } finally {
+    reader.releaseLock();
+  }
   if (streamError) throw new Error('Agent stream failed');
   const final = finalEvent.value;
   if (!final) throw new Error('Agent stream did not contain a final event');
@@ -528,6 +542,7 @@ function launchLiveRun(
     controller,
     record,
     commandSteps: new Map(),
+    partialText: '',
     pauseRequested: false,
     pauseWaiter: null,
     settling: false,
@@ -611,10 +626,17 @@ function launchLiveRun(
 
   const execute = async (managedInput: AgentHttpInput) => {
     live.settling = false;
+    live.partialText = '';
     const completedToolCallsAtStart = live.record.completedToolCalls;
     const canCommit = () => liveRuns.get(record.id) === live && !controller.signal.aborted;
     try {
-      const { result, status, publicError } = await collectOutput(await invoke(managedInput, execution));
+      const output = await invoke(managedInput, execution);
+      const { result, status, publicError } = await collectOutput(output, (delta) => {
+        if (!canCommit() || live.partialText.length >= MAX_PARTIAL_ANSWER_CHARS) return;
+        const remaining = MAX_PARTIAL_ANSWER_CHARS - live.partialText.length;
+        live.partialText += delta.slice(0, remaining);
+      });
+      if (output.kind === 'stream') controller.signal.throwIfAborted();
       // A provider can finish without a later tool checkpoint. Keep its result
       // in this invocation until the requested pause has been resumed.
       if (live.pauseRequested) await execution.checkpoint();
@@ -661,6 +683,7 @@ function launchLiveRun(
       }
       const persisted = await writeRun(live, {
         state: terminal,
+        ...(terminal === 'cancelled' && live.partialText ? { partialText: live.partialText } : {}),
         ...(terminal === 'failed' ? {
           error: providerResultUnconfirmed
             ? '本轮没有收到可核验的服务商响应。请求可能已被服务商接收；Agent 已结束本轮，且未自动重试以避免重复计费。请先核对原任务记录后再决定是否重试。'
@@ -684,6 +707,7 @@ function launchLiveRun(
         : await finishAgentRun(record.runId, { outcome: cancelled ? 'cancelled' : 'failed' });
       const persisted = await writeRun(live, {
         state: cancelled ? 'cancelled' : 'failed',
+        ...(cancelled && live.partialText ? { partialText: live.partialText } : {}),
         ...(cancelled ? { error: undefined } : { error: failureMessage }),
         inputRequest: undefined,
         savedImageDelivery: undefined,
@@ -771,7 +795,7 @@ async function observeRecord(owner: string, runId: string): Promise<AgentAssista
     record = await markInterrupted(record);
     liveRuns.delete(found.id);
   }
-  return replyOf(live?.record || record, live?.commandSteps);
+  return replyOf(live?.record || record, live);
 }
 
 /**
@@ -880,7 +904,7 @@ export async function controlAgentAssistantRun(
       scheduleCancellationSettlement(live);
     }
   }
-  return replyOf(live.record || record, live.commandSteps);
+  return replyOf(live.record || record, live);
 }
 
 export type AgentAssistantRunResumeOutcome =

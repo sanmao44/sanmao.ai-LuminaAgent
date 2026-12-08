@@ -1,16 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { EventEmitter } from 'node:events';
+import { writeFile } from 'node:fs/promises';
 import test from 'node:test';
-import ts from 'typescript';
+import { createTsRequire } from './ts-require.mjs';
 
-const sourceUrl = new URL('../lib/clone/offline-speech.ts', import.meta.url);
-const source = await readFile(sourceUrl, 'utf8');
-// 这个模块只用 node: 内置模块（data: URL 解析不了相对路径），类型导入会被 tsc 擦掉。
-const compiled = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-  fileName: sourceUrl.pathname,
-}).outputText;
-const offline = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
+const offline = createTsRequire(process.cwd())('./lib/clone/offline-speech');
 
 const ON_WINDOWS = process.platform === 'win32';
 const ON_MAC = process.platform === 'darwin';
@@ -38,17 +32,43 @@ test('本机离线配音按平台开关，Windows / macOS 之外直接拒绝', a
   if (!ON_WINDOWS && !ON_MAC) await assert.rejects(() => offline.synthesizeOfflineSpeech('你好'), /只支持 Windows 与 macOS/);
 });
 
-test('两个平台的合成命令都按各自系统的坑写死', () => {
-  // Windows：中文写进 .ps1 会因代码页变乱码，必须写文本文件；选不上指定音色要退回中文音色。
-  assert.match(source, /SelectVoice\(\$Voice\)/);
-  assert.match(source, /Culture\.Name -like 'zh\*'/);
-  assert.match(source, /\[Console\]::Error\.WriteLine\('VOICE:' \+ \$chosen\)/);
-  assert.match(source, /\[Text\.Encoding\]::UTF8/);
-  // macOS：say 只写 AIFF，而 Chromium 播不了 AIFF → 用系统自带的 afconvert 转 WAV。
-  assert.match(source, /'say'/);
-  assert.match(source, /--data-format=LEI16@22050/);
-  assert.match(source, /'afconvert', \['-f', 'WAVE', '-d', 'LEI16@22050'/);
-  assert.match(source, /contentType: 'audio\/wav'/);
+test('macOS converts synthesized speech to WAV and falls back after an unknown voice', async () => {
+  const commands = [];
+  const text = '本机配音回退测试';
+  const wav = Buffer.from('RIFF....WAVE');
+  const load = createTsRequire(process.cwd(), {
+    'node:child_process': { spawn(command, args) {
+      commands.push([command, args]);
+      const child = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.stderr.setEncoding = () => {};
+      void Promise.resolve().then(async () => {
+        if (command === 'say' && args[0] === '-v') {
+          child.stderr.emit('data', 'Samantha    en_US    # Hello\nTingting    zh_CN    # 你好');
+        }
+        if (command === 'afconvert') await writeFile(args.at(-1), wav);
+        child.emit('close', args.includes('unknown-voice') ? 1 : 0);
+      }).catch((error) => child.emit('error', error));
+      return child;
+    } },
+  });
+  const speech = load('./lib/clone/offline-speech');
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  let pending;
+  try {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' });
+    pending = speech.synthesizeOfflineSpeech(text, { voice: 'unknown-voice' });
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+  }
+  const audio = await pending;
+  assert.deepEqual(audio, { buffer: wav, contentType: 'audio/wav', voice: 'Tingting' });
+  assert.deepEqual(commands.map(([name]) => name), ['say', 'say', 'say', 'afconvert']);
+  const [, firstArgs] = commands[0];
+  const [, fallbackArgs] = commands[2];
+  assert.deepEqual(firstArgs.slice(2), ['--data-format=LEI16@22050', '-v', 'unknown-voice', '--', text]);
+  assert.deepEqual(fallbackArgs.slice(2), ['--data-format=LEI16@22050', '-v', 'Tingting', '--', text]);
+  assert.deepEqual(commands[3][1].slice(0, -1), ['-f', 'WAVE', '-d', 'LEI16@22050', fallbackArgs[1]]);
 });
 
 test('空文本不会去启动系统语音合成', async () => {

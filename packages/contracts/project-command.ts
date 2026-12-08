@@ -15,8 +15,19 @@ export type AgentProjectGrant = { revision: string; directory: string; expiresAt
 export type AgentProjectAccessState = {
   available: boolean;
   projects: string[];
+  commandProjects: string[];
   grant: AgentProjectGrant | null;
 };
+
+export type AgentProjectPickResult = { directory: string | null; access: AgentProjectAccessState };
+
+/** Local working context, not permission to run a process or write files. */
+export type AgentProjectContext = { projectDirectory?: string | null };
+
+export function isAgentProjectDirectory(value: unknown): value is string {
+  return typeof value === 'string' && value === value.trim() && value.length > 0 && value.length <= 640
+    && !/[\u0000-\u001f]/u.test(value) && /^(?:[a-z]:[\\/]|\/|\\\\)/iu.test(value);
+}
 
 export type AgentProjectCommandErrorCode =
   | 'INVALID_COMMAND_ID'

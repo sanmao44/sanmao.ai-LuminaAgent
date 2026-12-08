@@ -90,7 +90,7 @@ test('Agent queue retains only its enqueue-time model, reasoning level and publi
   assert.equal(queue[1].projectGrantRevision, undefined);
   assert.equal(queue[2].reasoningEffort, undefined);
   assert.equal(queue[2].projectGrantRevision, undefined);
-  const models = [{ id: model, agentReasoningEffortSupported: true }, { id: 'later-model' }];
+  const models = [{ id: model, agentReasoningEfforts: ['low', 'high', 'max'] }, { id: 'later-model' }];
   assert.equal(reasoningEffortForModel(queue[0].model, models, queue[0].reasoningEffort), 'max');
   assert.equal(reasoningEffortForModel(queue[1].model || 'auto', models, queue[1].reasoningEffort), 'auto');
   assert.equal(reasoningEffortForModel(queue[0].model, [], queue[0].reasoningEffort), 'auto');

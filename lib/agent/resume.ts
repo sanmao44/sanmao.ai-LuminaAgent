@@ -11,9 +11,10 @@
  * - 续跑只继续给只读工具：确认一次只换来一次写入，写工具绝不在续跑里再下发；
  *   模型想「再看看结果」时可以继续读，不需要用户再补一句需求。
  */
-import { chatCompletion, type ChatMessage } from '@/lib/providers';
+import { chatCompletion, supportsChatReasoningEffort, type ChatMessage } from '@/lib/providers';
+import { isAgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
 import { getRuntimeModel } from '@/lib/store';
-import { MCP_TOOL_MAX_CALLS_PER_TURN, MCP_TURN_TIME_BUDGET_MS, callMcpTool } from '@/lib/mcp/client';
+import { MCP_CALL_TIMEOUT_MS, MCP_TOOL_MAX_CALLS_PER_TURN, MCP_TURN_TIME_BUDGET_MS, callMcpTool } from '@/lib/mcp/client';
 import { noteRemoteCatalogCallFailure, noteRemoteCatalogCallSuccess } from '@/lib/mcp/catalog-remote';
 import { lazyMcpGroupKeywords, loadMcpToolRuntime } from '@/lib/mcp/tools';
 import { runToolLoop } from '@/packages/tool-runtime/tool-loop';
@@ -21,7 +22,7 @@ import { toModelToolSchema } from '@/lib/tools/registry';
 import { selectToolsForTurn } from '@/lib/tools/selector';
 import { resolveToolPolicy } from '@/lib/tools/policy';
 import { claimApproval, claimFilesystemEditUndo, discardFilesystemEditUndo, saveFilesystemEditUndo, toolApprovalPolicy, type PendingToolCall } from '@/lib/agent/approval';
-import { createProjectTypecheckPort } from '@/lib/agent/project-typecheck';
+import { createProjectTypecheckPort, isSelectedProjectDirectory, projectFilesystemWriteRoots } from '@/lib/agent/project-typecheck';
 import { commandOutputPreview } from '@/lib/agent/command-step-preview';
 import { guardMcpServerCall } from '@/lib/mcp/filesystem-policy';
 import { callFilesystemEdit, isFilesystemEditCall, undoFilesystemEdit } from '@/lib/mcp/filesystem-edit';
@@ -42,6 +43,7 @@ import { browserMutationObservationGap, browserToolName, isBrowserMutationTool }
 import { isTabbitCliAvailable, runTabbitBrowserAction } from '@/lib/tabbit-cli';
 import { tabbitBrowserTool } from '@/lib/tools';
 import { executeMcpTool, executeTabbitTool } from '@/packages/tool-runtime/mcp-executor';
+import { runAgentBrowserLink } from '@/apps/api/agent-browser-link';
 import { classifyDesktopInstruction, desktopCompletionGap, desktopInputMatchesRequestedText, desktopInstructionToolDenial, isDesktopObservationTool, isDesktopTypingTool, type DesktopCompletionGap, type DesktopExecutionEvidence } from '@/packages/agent-core/desktop-instruction-policy';
 
 /** 续跑的整体上限：比一轮 MCP 预算再多一点拿来整理回答。 */
@@ -434,6 +436,9 @@ export async function resumeAgentRun(input: {
   // 认领即销毁：上面两条分支都先拿到「唯一执行权」，拿不到就说明这条已经用过或过期了。
   const record = claimApproval(input.id);
   if (!record) return { status: 404, body: { error: '这条待确认操作已失效（超过 10 分钟会作废），请重新发起。' } };
+  if (action === 'approve' && record.projectDirectory && !isSelectedProjectDirectory(record.projectDirectory, listFilesystemRoots())) {
+    return { status: 409, body: { error: '原项目目录已失效或不再授权。这一步没有执行，请重新选择项目。' } };
+  }
   const rendersVideo = record.pending.length === 1 && record.pending[0].toolId === `native:${HYPERFRAMES_TOOL}`;
   input = { ...input, signal: resumeSignal(input.signal, rendersVideo ? HYPERFRAMES_RESUME_TIMEOUT_MS : RESUME_TIMEOUT_MS) };
 
@@ -447,6 +452,8 @@ export async function resumeAgentRun(input: {
       action,
       signal: input.signal,
       allowLocalProjectTypecheck: input.allowLocalProjectTypecheck,
+      ...(record.projectDirectory ? { port: createProjectTypecheckPort({ listAuthorizedRoots: () =>
+        isSelectedProjectDirectory(record.projectDirectory!, listFilesystemRoots()) ? [record.projectDirectory!] : [] }) } : {}),
       onCommandStep: input.onCommandStep,
     });
   }
@@ -472,6 +479,8 @@ export async function resumeAgentRun(input: {
       action,
       signal: input.signal,
       allowLocalProjectCommand: input.allowLocalProjectCommand,
+      ...(record.projectDirectory ? { port: createProjectCommandPort({ listAuthorizedRoots: () =>
+        isSelectedProjectDirectory(record.projectDirectory!, listFilesystemRoots()) ? [record.projectDirectory!] : [] }) } : {}),
       onCommandStep: input.onCommandStep,
     });
   }
@@ -494,10 +503,28 @@ export async function resumeAgentRun(input: {
     return { status: 200, body: { ok: true, rejected: true, message: '已取消这一步操作，没有执行。' } };
   }
 
+  if (record.pending.some((call) => call.browserLink)) {
+    const [approved] = record.pending;
+    if (record.pending.length !== 1 || !approved.browserLink || typeof approved.browserLink.url !== 'string') {
+      return { status: 409, body: { error: '浏览器确认无效，链接没有打开。' } };
+    }
+    const result = await runAgentBrowserLink({
+      url: approved.browserLink.url, approved, enabled: true, signal: input.signal ?? AbortSignal.timeout(RESUME_TIMEOUT_MS),
+      browser: { isTabbitCliAvailable, runTabbitBrowserAction },
+      mcp: { callMcpTool, guardMcpServerCall, listMcpServers, loadMcpToolRuntime, MCP_CALL_TIMEOUT_MS, recordMcpCall },
+    });
+    return { status: 200, body: result.body };
+  }
+
   const reviewedFilesystemEditsOnly = record.pending.length > 0
     && record.pending.every((pending) => pending.toolName === 'edit_file' && pending.filesystemEdit);
   const runtime = reviewedFilesystemEditsOnly ? null : await getRuntimeModel(record.model, 'chat').catch(() => null);
   if (!reviewedFilesystemEditsOnly && !runtime) return { status: 409, body: { error: '这轮用的模型已被移除或停用，请重新发一次请求。' } };
+  const storedReasoning: unknown = record.reasoningEffort;
+  const reasoningEffort = isAgentReasoningEffort(storedReasoning) && storedReasoning !== 'auto' ? storedReasoning : undefined;
+  if (runtime && reasoningEffort && !supportsChatReasoningEffort(runtime.provider, runtime.model.rawId, undefined, reasoningEffort)) {
+    return { status: 409, body: { error: '原对话模型已不支持本轮的推理设置，请调整后重新发送。' } };
+  }
 
   // 等待期间用户可能改过 MCP 配置（地址、凭据、允许写入），所以这里重新读一次，按现在的配置判断。
   const mcpRuntime = await loadMcpToolRuntime({ signal: input.signal }).catch(() => ({ servers: [], tools: [] as const }));
@@ -562,6 +589,20 @@ export async function resumeAgentRun(input: {
   // 不代表授权目录在这中间被改过——所以按现在的授权清单重新判。
   // 写权限清单和读清单分开：用户点「允许」只代表同意这一次，不代表那个目录可以写。
   const guardOptions = { roots: listFilesystemRoots(), writeRoots: listFilesystemWriteRoots(), dataDir: resolveLocalDataDir() };
+  const projectScope = () => {
+    const directory = record.projectDirectory;
+    if (!directory) return guardOptions;
+    return { ...guardOptions,
+      roots: isSelectedProjectDirectory(directory, listFilesystemRoots()) ? [directory] : [],
+      writeRoots: projectFilesystemWriteRoots(directory, guardOptions.writeRoots, listFilesystemWriteRoots()),
+    };
+  };
+  const guardResumeMcp: typeof guardMcpServerCall = (server, name, args) => {
+    if (!record.projectDirectory || server?.catalogId !== 'filesystem') return guardMcpServerCall(server, name, args, guardOptions);
+    const scope = projectScope();
+    if (!scope.roots.length || name === 'list_allowed_directories') return { ok: false, error: '此步骤不在当前对话的项目访问范围内。' };
+    return guardMcpServerCall(server, name, args, scope);
+  };
   const executed: ChatMessage[] = Array.isArray(record.executed) ? (record.executed as ChatMessage[]) : [];
   const firstApprovedOutcome = executed.length;
   const usedMcpTools: AgentResumeMcpToolUse[] = [];
@@ -603,7 +644,7 @@ export async function resumeAgentRun(input: {
           if (filesystemEdit) {
             let receipt: AgentFilesystemUndo | undefined;
             try {
-              const result = await callFilesystemEdit(callArgs, guardOptions, {
+              const result = await callFilesystemEdit(callArgs, projectScope(), {
                 approved: pending.filesystemEdit, requirePreview: true, signal: options.signal,
                 captureUndo: (change) => { receipt = saveFilesystemEditUndo(change, pending, { dataDir: guardOptions.dataDir }); },
               });
@@ -621,7 +662,7 @@ export async function resumeAgentRun(input: {
           return callMcpTool(callServer, toolName, callArgs, options);
         },
         guard: (guardServer, guardMeta, guardArgs) => {
-          const guard = guardMcpServerCall(guardServer, guardMeta.toolName, guardArgs, guardOptions);
+          const guard = guardResumeMcp(guardServer, guardMeta.toolName, guardArgs, guardOptions);
           return guard.ok ? { ok: true, args: guard.args } : { ok: false, error: guard.error };
         },
         verifyFilesystemMove,
@@ -728,7 +769,7 @@ export async function resumeAgentRun(input: {
   // Freeze the saved user turn before the loop adds its own verification prompts.
   const currentUserMessage = messages.findLast((message) => message.role === 'user');
   const completeResume = (payload: Parameters<typeof chatCompletion>[2]) => {
-    const boundedPayload = boundAgentChatPayload(payload, runtime.model, {
+    const boundedPayload = boundAgentChatPayload(reasoningEffort ? { ...payload, reasoningEffort } : payload, runtime.model, {
       currentTurnStart: currentUserMessage ? payload.messages.indexOf(currentUserMessage) : -1,
     });
     return chatCompletion(runtime.provider, runtime.model.rawId, boundedPayload, input.signal ?? AbortSignal.timeout(RESUME_TIMEOUT_MS));
@@ -797,7 +838,7 @@ export async function resumeAgentRun(input: {
       dependencies: {
         call: callMcpTool,
         guard: (guardServer, guardMeta, guardArgs) => {
-          const guard = guardMcpServerCall(guardServer, guardMeta.toolName, guardArgs, guardOptions);
+          const guard = guardResumeMcp(guardServer, guardMeta.toolName, guardArgs, guardOptions);
           return guard.ok ? { ok: true, args: guard.args } : { ok: false, error: guard.error };
         },
         verifyFilesystemMove,

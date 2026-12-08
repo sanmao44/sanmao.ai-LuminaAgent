@@ -142,7 +142,7 @@ test('English browser commands select Browser MCP while questions and web search
   assert.equal(search.tools.useBrowserMcp, false);
 });
 
-test('standalone HTTP links use a one-page read, not search or a general action', () => {
+test('standalone HTTP links only navigate, without web search or a general action', () => {
   const url = 'https://example.test/?view=recent#/console/dashboard';
   const messages = [{ role: 'user', content: '讨论我之前的动画项目' }, { role: 'assistant', content: '需要我继续调整吗？' }];
   for (const webMode of ['auto', 'always']) {
@@ -152,7 +152,7 @@ test('standalone HTTP links use a one-page read, not search or a general action'
     assert.equal(route.intent.confidence, 'high');
     assert.equal(route.contextNeed, 'none');
     assert.equal(route.browserIntent.destination, url);
-    assert.deepEqual(route.browserIntent.steps, ['navigate', 'inspect']);
+    assert.deepEqual(route.browserIntent.steps, ['navigate']);
     assert.equal(route.tools.useNativeWeb, false);
     assert.equal(route.policy.discoverMcp, false);
     assert.equal(routing.routeNeedsSemanticReview(route), false);
@@ -617,6 +617,22 @@ test('routes current-information questions to native web without MCP', () => {
     assert.equal(decision.tools.useBrowserMcp, false, input);
     assert.deepEqual(decision.policy, { lane: 'search', web: 'require', discoverMcp: false, allowMcp: false });
     assert.equal(routing.routeNeedsSemanticReview(decision), false);
+  }
+});
+
+test('research before file delivery keeps both capabilities in a single route', () => {
+  const request = '查一下 2026 年国内 AI 视频模型有哪些，做成 PPT';
+  const route = routing.classifyAgentRequest(request, {}, { webMode: 'auto' });
+  assert.equal(route.route, 'ppt');
+  assert.equal(route.tools.useNativeArtifact, true);
+  assert.equal(route.tools.useNativeWeb, true);
+  assert.equal(route.web.query, '查一下 2026 年国内 AI 视频模型有哪些');
+  assert.equal(route.policy.web, 'require');
+  assert.equal(route.policy.discoverMcp, false);
+  for (const [input, mode] of [[request, 'off'], ['先查一下附件的内容，再制作 PPT', 'auto'], ['做一份产品介绍 PPT', 'auto']]) {
+    const decision = routing.classifyAgentRequest(input, {}, { webMode: mode });
+    assert.equal(decision.tools.useNativeArtifact, true, input);
+    assert.equal(decision.policy.web, 'forbid', input);
   }
 });
 

@@ -6,8 +6,9 @@ import type { HyperframesCreativeTurn } from '@/packages/agent-core/hyperframes-
 import { approvalMessageFor } from '@/lib/agent/approval';
 import { executeGrantedProjectCheck } from '@/lib/agent/resume';
 import { projectCommandTool } from '@/lib/tools/command';
+import { isSelectedProjectDirectory, requestedProjectDirectory } from '@/lib/agent/project-typecheck';
 import type { AgentProjectTypecheckPort } from '@/packages/contracts/agent';
-import type { AgentLocalProjectCheck, AgentProjectCommandPort, AgentProjectGrant } from '@/packages/contracts/project-command';
+import type { AgentLocalProjectCheck, AgentProjectCommandPort, AgentProjectCommandSelection, AgentProjectContext, AgentProjectGrant } from '@/packages/contracts/project-command';
 import type { ChatMessage } from '@/packages/contracts/chat';
 import type { SkillCapabilityPorts } from '@/packages/contracts/skill';
 import { bindHyperframesComposition, isHyperframesRequest, videoCompositionToolSchema, videoDraftToolSchema } from '@/lib/agent/hyperframes-validation';
@@ -29,7 +30,32 @@ const tool: ToolDefinition = {
   },
 };
 
-export async function runLocalProjectCommandTurn(input: {
+/** Resolve the same working directory whether a message or the model requests a fixed script. */
+export function selectAgentProjectCommandDirectory(
+  port: Pick<AgentProjectCommandPort, 'listAuthorizedRoots' | 'selectDirectory' | 'validateDirectory'>,
+  input: AgentProjectContext & { instruction: string; requestedDirectory?: string; legacyPreferred?: string },
+): AgentProjectCommandSelection {
+  const authorizedRoots = port.listAuthorizedRoots();
+  const { projectDirectory, requestedDirectory, instruction } = input;
+  if (projectDirectory && !isSelectedProjectDirectory(projectDirectory, authorizedRoots)) {
+    return { ok: false, reason: '本轮项目目录已失效或不再授权，请重新选择。命令未执行。' };
+  }
+  if (projectDirectory === undefined && requestedDirectory) return port.validateDirectory(requestedDirectory, authorizedRoots);
+  if (projectDirectory === null && !requestedProjectDirectory(instruction).directory) {
+    return { ok: false, reason: '先在输入框选择项目，或在消息中明确写出已授权项目的绝对路径。命令未执行。' };
+  }
+  const selected = port.selectDirectory({ instruction, cwd: process.cwd(), authorizedRoots,
+    preferredDirectory: projectDirectory ?? (projectDirectory === undefined ? input.legacyPreferred : undefined) });
+  if (!selected.ok) return selected;
+  const requested = requestedDirectory ? port.validateDirectory(requestedDirectory, [selected.directory]) : null;
+  if ((projectDirectory && selected.directory !== projectDirectory)
+    || (requested && (!requested.ok || requested.directory !== selected.directory))) {
+    return { ok: false, reason: '命令目录与本轮指定的项目不一致，请切换项目后重新发送。命令未执行。' };
+  }
+  return selected;
+}
+
+export async function runLocalProjectCommandTurn(input: AgentProjectContext & {
   command: AgentLocalProjectCheck;
   instruction: string;
   commandPort: AgentProjectCommandPort;
@@ -52,7 +78,7 @@ export async function runLocalProjectCommandTurn(input: {
   const port = typecheck ? input.typecheckPort : input.commandPort;
   const automatic = input.automatic;
   const grant = await automatic?.readGrant();
-  const selection = port.selectDirectory({ instruction: input.instruction, cwd: process.cwd(), authorizedRoots: port.listAuthorizedRoots(), preferredDirectory: grant?.directory });
+  const selection = selectAgentProjectCommandDirectory(port, { ...input, legacyPreferred: grant?.directory });
   if (!selection.ok) return failure(selection.reason, 400);
 
   const { directory } = selection;
@@ -67,7 +93,7 @@ export async function runLocalProjectCommandTurn(input: {
     args: {},
     ...(input.command === 'typecheck' ? { projectTypecheck: { directory } } : { projectCommand: { directory, commandId: input.command } }),
   };
-  if (automatic && grant?.directory === directory) {
+  if (automatic && input.projectDirectory !== null && grant?.directory === directory) {
     const checkpoint = { toolCallId: pending.callId, toolName, replay: 'unsafe' as const };
     await automatic.checkpoint(false, { ...checkpoint, phase: 'before_tool', outcome: 'not_started' });
     // The safe checkpoint may have paused while access was revoked, expired, or switched.
@@ -90,7 +116,8 @@ export async function runLocalProjectCommandTurn(input: {
     }
   }
   const message = approvalMessageFor([pending]);
-  const approval = createApproval({ model: '', provider: '', messages: [], assistant: { content: null, tool_calls: [] }, executed: [], pending: [pending], gating: context });
+  const approval = createApproval({ model: '', provider: '', messages: [], assistant: { content: null, tool_calls: [] }, executed: [], pending: [pending], gating: context,
+    ...(input.projectDirectory ? { projectDirectory: input.projectDirectory } : {}) });
   return applicationJson({
     ok: true, message, needsApproval: true, files: [], deliverable: 'TEXT', toolSupport: true,
     approval: { id: approval.id, expiresAt: approval.expiresAt, message, calls: [describePendingCall(pending)] },

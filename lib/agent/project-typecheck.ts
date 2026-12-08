@@ -94,6 +94,20 @@ export function validateAuthorizedDirectory(directory: string, authorizedRoots: 
   return validateAuthorizedDirectoryWithRoots(directory, normalizedRoots(authorizedRoots), false);
 }
 
+/** A composer project must stay the same configured root, not a parent, alias or fallback. */
+export function isSelectedProjectDirectory(directory: string, authorizedRoots: readonly string[]): boolean {
+  const roots = normalizedRoots(authorizedRoots);
+  if (!roots.some((root) => root.canonical === directory)) return false;
+  const checked = validateAuthorizedDirectoryWithRoots(directory, roots, false);
+  return checked.ok && checked.directory === directory;
+}
+
+/** Preserve existing write roots/subtrees, but intersect them with the selected project. */
+export function projectFilesystemWriteRoots(directory: string, original: readonly string[], current: readonly string[]): string[] {
+  return normalizedRoots(original.filter((root) => current.includes(root))).flatMap(({ canonical }) =>
+    isPathInside(directory, canonical) ? [directory] : isPathInside(canonical, directory) ? [canonical] : []);
+}
+
 const AFTER_BARE_PATH = /^\s*(?:$|[，。；：！？、,;()\]】]|[!?](?=\s|$)|(?:中|里|内)?(?:执行|运行|请求|跑|做|目录|文件夹|仓库|工作区)|(?:run|execute|typecheck|once|please)\b|and\s+(?:return|report|show|print)\b)/iu;
 const IMPLICIT_SCOPE = /^(?:(?:这[个里]|此|本|该|当前|目前|默认|(?:当前)?(?:已)?授权|(?:已)?选[中择])(?:的)?\s*)?(?:工作区|工作目录|项目(?:根)?目录|文件夹|目录|项目|仓库)$|^(?:这里|当前|(?:the\s+)?(?:(?:current|authorized|selected|local|default)\s+)?(?:project|workspace|working directory|directory|folder|repository)|here)$/iu;
 

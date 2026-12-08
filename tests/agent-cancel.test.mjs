@@ -16,6 +16,8 @@ const [page, history, nativeSearch, webSearch, styles] = await Promise.all([
 const { executeMcpTool } = await buildMcpExecutorModule();
 const { readAgentHttpInput } = createTsRequire(process.cwd())('./apps/api/agent-http-contract');
 const { normalizeChatSession } = createTsRequire(process.cwd())('./lib/conversation/session-normalization');
+const { readAgentEventStream } = createTsRequire(process.cwd())('./lib/agent-client');
+const { selectRelevantConversationMessages } = createTsRequire(process.cwd())('./lib/agent-memory');
 
 test('Agent composer keeps stop styling and binds both independent actions', () => {
   assert.ok(page.includes("import AgentSendButton from '@/components/AgentSendButton'"));
@@ -37,13 +39,28 @@ test('stopping preserves partial text, marks the assistant message, and clears b
   assert.ok(history.includes('interrupted?: boolean'));
 });
 
-test('a stopped reply remains part of the next turn and old requests cannot commit', () => {
-  assert.ok(page.includes('const currentSessionMessages = pendingChatMessagesRef.current.get(sessionId) || (activeChatIdRef.current === sessionId ? messages : [])'));
-  assert.ok(page.includes('...currentSessionMessages.filter((message)=>!message.pending)'));
-  assert.ok(page.includes('function isCurrentAgentRequest(sessionId, requestId)'));
-  assert.ok(page.includes('if (!isCurrentRequest()) return;'));
-  assert.ok(page.includes('return queueSessionMutation(chatSaveQueuesRef.current, id, save)'));
-  assert.ok(page.includes('agentRequest.partialText = nextContent'));
+test('a stopped stream keeps its partial reply in the next turn and ignores a late final frame', async () => {
+  const controller = new AbortController();
+  const partial = '已经核对第一项。';
+  const frame = (payload) => 'data: ' + JSON.stringify(payload) + '\n\n';
+  const response = new Response(frame({ type: 'delta', text: partial }) + frame({ type: 'final', message: '迟到的答复' }));
+  const observed = [];
+  await assert.rejects(readAgentEventStream(response, {
+    signal: controller.signal,
+    onEvent(event) {
+      observed.push(event);
+      if (event.type === 'delta') controller.abort(new Error('AGENT_CANCELLED'));
+    },
+  }), /AGENT_CANCELLED/);
+  assert.deepEqual(observed, [{ type: 'delta', text: partial }]);
+  const next = { id: 'next', role: 'user', content: '继续刚才的核对' };
+  const session = normalizeChatSession({
+    id: 'stopped', title: '核对', createdAt: 1, updatedAt: 2,
+    messages: [{ id: 'stopped-reply', role: 'assistant', content: observed[0].text, interrupted: true }],
+  }, 'project-1');
+  const context = selectRelevantConversationMessages([...session.messages, next], next.content);
+  assert.deepEqual(context.map((message) => message.content), [partial, next.content]);
+  assert.equal(context[0].interrupted, true);
 });
 
 test('each conversation owns an independent request and only the active one is stoppable', () => {

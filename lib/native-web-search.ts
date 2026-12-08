@@ -26,6 +26,7 @@ export type NativeSearchResult = {
   query: string;
   text: string;
   citations: NativeSearchCitation[];
+  structuredCitations: NativeSearchCitation[];
   resultCount: number;
   searchRequestCount?: number;
   fetchedCount?: number;
@@ -221,7 +222,12 @@ async function openAiResponsesSearch(provider: NativeSearchProvider, model: Nati
   const text = openAiText(data);
   const citations = cleanCitations(data, text);
   if (!citations.length) throw new Error('原生 Responses 搜索没有返回可核验的来源');
-  return { text, citations };
+  const output: Array<{ content?: Array<{ annotations?: unknown }>; action?: { sources?: unknown } }> = Array.isArray(data?.output) ? data.output : [];
+  const structuredCitations = cleanCitations([
+    data?.citations,
+    ...output.flatMap((item) => [Array.isArray(item?.content) && item.content.map((part) => part?.annotations), item?.action?.sources]),
+  ]);
+  return { text, citations, structuredCitations };
 }
 
 function latestUserText(messages: ChatMessage[]) {
@@ -360,9 +366,10 @@ async function geminiSearch(provider: NativeSearchProvider, model: NativeSearchM
   }
   const candidate = data?.candidates?.[0];
   const text = stripNativeSearchProcess(candidate?.content?.parts || candidate?.content || data?.text);
-  const citations = cleanCitations(candidate?.groundingMetadata || data?.groundingMetadata || data, text);
+  const grounding = candidate?.groundingMetadata || data?.groundingMetadata;
+  const citations = cleanCitations(grounding || data, text);
   if (!citations.length) throw new Error('Gemini 原生搜索没有返回可核验的来源');
-  return { text, citations };
+  return { text, citations, structuredCitations: cleanCitations(grounding?.groundingChunks) };
 }
 
 async function nativeChatSearch(provider: NativeSearchProvider, model: NativeSearchModel, messages: ChatMessage[], signal?: AbortSignal) {
@@ -374,7 +381,7 @@ async function nativeChatSearch(provider: NativeSearchProvider, model: NativeSea
   const text = openAiText(data);
   const citations = cleanCitations(data?.citations || data, text);
   if (!citations.length) throw new Error('原生搜索模型没有返回可核验的来源');
-  return { text, citations };
+  return { text, citations, structuredCitations: cleanCitations(data?.citations) };
 }
 
 export async function runNativeWebSearch(provider: NativeSearchProvider, model: NativeSearchModel, messages: ChatMessage[], query: string, signal?: AbortSignal): Promise<NativeSearchResult> {
@@ -401,6 +408,7 @@ export async function runNativeWebSearch(provider: NativeSearchProvider, model: 
     query: query.trim().slice(0, 320),
     text: result.text,
     citations: result.citations,
+    structuredCitations: 'structuredCitations' in result ? result.structuredCitations : result.citations,
     resultCount: result.citations.length,
     ...(searchRequestCount !== undefined ? { searchRequestCount } : {}),
     ...(fetchedCount !== undefined ? { fetchedCount } : {}),

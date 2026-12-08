@@ -35,6 +35,28 @@ test('安装确认只承接紧邻的独立仓库链接，不复用更早话题�
   assert.equal(web.extractGithubMcpInstallRequest('安装', '这是一个 GitHub 项目的介绍。', '我想先聊聊 Node 版本管理。'), null);
 });
 
+test('a trimmed GitHub installation turn retains the immediately preceding request', () => {
+  const url = 'https://github.com/owner/repo-mcp';
+  const earlier = { id: 'old', role: 'user', content: 'https://github.com/other/old-mcp' };
+  const previous = { id: 'prev', role: 'user', content: url };
+  const latest = { id: 'latest', role: 'user', content: '安装' };
+  const transcript = [earlier, previous, latest];
+  const context = web.retainGithubInstallContext(latest.content, transcript, [latest]);
+  assert.deepEqual(context, [previous, latest]);
+  assert.equal(web.extractGithubMcpInstallRequest(latest.content, '', context[0].content), url);
+  assert.deepEqual(web.retainGithubInstallContext('解释 MCP 的用法', transcript, [latest]), [latest]);
+});
+
+test('a trimmed GitHub install handoff retains its request and one assistant reply in order', () => {
+  const user = { id: 'request', role: 'user', content: '帮我安装 MCP' };
+  const assistant = { id: 'handoff', role: 'assistant', content: '安装失败：请把 GitHub 仓库地址直接发给我，我只会安装你这次消息里提供的仓库。' };
+  const latest = { id: 'url', role: 'user', content: 'https://github.com/owner/repo-mcp' };
+  const transcript = [user, assistant, latest];
+  const context = web.retainGithubInstallContext(latest.content, transcript, [assistant, latest]);
+  assert.deepEqual(context, transcript);
+  assert.equal(web.extractGithubMcpInstallRequest(latest.content, context[1].content, context[0].content), latest.content);
+});
+
 test('本地运行时的问法也会放出 MCP 管理工具，但普通提问不会', () => {
   // 助手要能查状态、能在用户明确要求时启停浏览器运行时，所以这几句必须命中。
   for (const input of ['浏览器控制组件装了吗', '启动浏览器运行时', '帮我把浏览器工具关掉', '为什么浏览器控制没反应']) {
@@ -94,10 +116,13 @@ test('builds a minimal query for context follow-ups without sending the full tra
 });
 
 test('keeps stable explanations, creative work and code out of smart search', () => {
-  for (const input of ['什么是光合作用？', '解释这段 Python 代码', '帮我写一段产品文案']) {
+  for (const input of ['什么是光合作用？', '月亮为什么会有阴晴圆缺？', 'Why is the sky blue?', '解释这段 Python 代码', '帮我写一段产品文案']) {
     const decision = web.shouldUseAgentWebSearch('auto', input);
     assert.equal(decision.shouldSearch, false, input);
     assert.equal(decision.reason, 'ordinary-chat', input);
+  }
+  for (const input of ['最近的月亮为什么偏红？', '为什么这家公司今天发布新模型？', '请搜索月相的原理和出处']) {
+    assert.equal(web.shouldUseAgentWebSearch('auto', input).shouldSearch, true, input);
   }
 });
 

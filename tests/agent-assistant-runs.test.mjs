@@ -75,6 +75,46 @@ test('managed assistant run does not mark an accepted but unconfirmed result as 
   }
 });
 
+test('a streamed background reply is visible to its owner and stops at the last accepted text', async () => {
+  const runId = 'managed-stream-stop';
+  const first = '已显示的回复片段。';
+  const release = deferred();
+  let upstream;
+  const encoder = new TextEncoder();
+  await startAgentAssistantRun({ body: {}, signal: new AbortController().signal }, runId, owner, async (_input, execution) => ({
+    kind: 'stream',
+    body: new ReadableStream({
+      start(controller) {
+        upstream = execution.signal;
+        const frame = (event) => encoder.encode(`data: ${JSON.stringify(event)}\n\n`);
+        const initial = frame({ type: 'delta', text: first });
+        controller.enqueue(initial.slice(0, 31));
+        controller.enqueue(initial.slice(31));
+        execution.signal.addEventListener('abort', () => release.resolve(), { once: true });
+        void release.promise.then(() => {
+          controller.enqueue(frame({ type: 'delta', text: '迟到的回复' }));
+          controller.enqueue(frame({ type: 'final', message: '迟到的完整回复' }));
+          controller.close();
+        });
+      },
+    }),
+  }));
+  let visible;
+  for (let i = 0; i < 50; i += 1) {
+    visible = await readAgentAssistantRun(owner, runId);
+    if (visible.partialText) break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(visible.run.state, 'running');
+  assert.equal(visible.partialText, first);
+  assert.equal(await readAgentAssistantRun('different-owner', runId), null);
+  await controlAgentAssistantRun(owner, runId, 'cancel');
+  assert.equal(upstream.aborted, true);
+  const stopped = await waitForRun(runId, 'cancelled');
+  assert.equal(stopped.partialText, first);
+  assert.equal(stopped.result, undefined);
+});
+
 test('managed chat keeps recorded execution steps with the terminal reply', async () => {
   const runId = 'managed-public-progress';
   await startAgentAssistantRun({ body: {}, signal: new AbortController().signal }, runId, owner, async () => {

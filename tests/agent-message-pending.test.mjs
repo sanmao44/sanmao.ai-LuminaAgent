@@ -55,12 +55,13 @@ test('the completed summary distinguishes a failed package from a delivered HTML
   assert.match(markup, /data-status="completed">[^<]*<span[^>]*>✓<\/span><span>交付 HTML/);
 });
 
-test('main chat execution history is collapsed and labels an unconfirmed step truthfully', () => {
+test('workspace execution history is visible and labels an unconfirmed step truthfully', () => {
   const markup = renderToStaticMarkup(createElement(AgentProgressSummary, {
     collapsible: true,
     steps: [{ stage: 'workspace_tool', message: 'Read a workspace file', status: 'active' }],
   }));
-  assert.match(markup, /<details class="agent-progress-summary"><summary>执行记录 · 1 步<\/summary>/);
+  assert.match(markup, /<ol class="agent-progress-steps" aria-label="执行步骤">/);
+  assert.doesNotMatch(markup, /<details/);
   assert.match(markup, /Read a workspace file（结果未确认）/);
 });
 
@@ -78,7 +79,8 @@ test('main chat displays real command receipts separately from ordinary processi
       state: 'failed', exitCode: 2, durationMs: 350, stdout: 'TAP version 13', stderr: 'TS2322', outputTruncated: true,
     }],
   }));
-  assert.match(markup, /<summary>命令执行记录 · 1 步<\/summary>/);
+  assert.match(markup, /^<div class="agent-command-steps" aria-label="命令执行步骤"><details class="agent-command-step" data-state="failed"><summary/);
+  assert.doesNotMatch(markup, /<details class="agent-progress-summary"/);
   assert.match(markup, /npm run test/);
   assert.match(markup, /工作目录<\/dt><dd>\/fixture<\/dd>/);
   assert.match(markup, /退出码<\/dt><dd>2<\/dd>/);

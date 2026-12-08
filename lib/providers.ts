@@ -1,5 +1,6 @@
 import type { GeneratedImage, ModelCapability, ProviderCreativeTaskProtocol, ProviderPlatform, ProviderTextProtocol, ProviderType, VideoTransport } from './types';
 import type { ModelProviderFailure } from '@/packages/contracts/model';
+import type { AgentExplicitReasoningEffort } from '@/packages/contracts/agent-reasoning';
 import type { AudioModelClassification } from '@/packages/contracts/model-classification';
 import { classifyAudioModelPurpose } from './audio-model-classification';
 import { MAX_IMAGE_REFERENCES } from '@/packages/contracts/creative';
@@ -2717,6 +2718,7 @@ export async function deepSeekToolFetch(provider: DeepSeekApiProvider, value: st
 }
 
 export type DeepSeekReasoningEffort = 'none' | 'low' | 'high' | 'max' | 'minimal' | 'medium' | 'xhigh';
+type ChatCompletionReasoningEffort = DeepSeekReasoningEffort | 'enabled';
 
 export function normalizeDeepSeekReasoningEffort(value: DeepSeekReasoningEffort | undefined) {
   if (value === undefined) return undefined;
@@ -3731,7 +3733,9 @@ export function serializeAgnesMessages(messages: ChatMessage[], protocol: Provid
   return messages;
 }
 
-function agnesTextProtocol(provider: RuntimeProvider) { return provider.textProtocol || 'chat-completions'; }
+type ChatReasoningProvider = Pick<RuntimeProvider, 'platform' | 'baseUrl' | 'videoBaseUrl' | 'textProtocol'>;
+
+function agnesTextProtocol(provider: ChatReasoningProvider) { return provider.textProtocol || 'chat-completions'; }
 
 function agnesTextHeaders(provider: RuntimeProvider, protocol: ProviderTextProtocol) {
   if (protocol === 'messages') {
@@ -3749,7 +3753,7 @@ function agnesTextEndpoint(provider: RuntimeProvider, protocol: ProviderTextProt
   return providerEndpoint(provider, provider.chatPath, '/chat/completions');
 }
 
-async function agnesChatRequest(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none' }, options: { stream?: boolean } = {}) {
+async function agnesChatRequest(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none'; reasoningEffort?: ChatCompletionReasoningEffort }, options: { stream?: boolean } = {}) {
   const protocol = agnesTextProtocol(provider);
   // Agnes requires a publicly reachable media URL.
   const messages = await prepareProviderChatMessages(payload.messages, preparePublicMediaUrl, { prepareDataUrls: true });
@@ -3758,6 +3762,10 @@ async function agnesChatRequest(provider: RuntimeProvider, rawModelId: string, p
       : protocol === 'messages'
       ? { model: rawModelId, ...serializeAgnesMessages(messages, protocol), max_tokens: 65536, ...(payload.tools?.length ? { tools: payload.tools } : {}), ...(options.stream ? { stream: true } : {}) }
       : { model: rawModelId, messages, max_tokens: 65536, ...(payload.tools?.length ? { tools: payload.tools, tool_choice: payload.tool_choice || 'auto' } : {}), ...(options.stream ? { stream: true } : {}) };
+  if (payload.reasoningEffort === 'enabled' && supportsChatReasoningEffort(provider, rawModelId, messages, 'enabled')) {
+    if (protocol === 'messages') body.thinking = { type: 'enabled', budget_tokens: 2048 };
+    if (protocol === 'chat-completions') body.chat_template_kwargs = { enable_thinking: true };
+  }
   return { protocol, body, endpoint: agnesTextEndpoint(provider, protocol) };
 }
 
@@ -3767,15 +3775,27 @@ function supportsDeepSeekResponsesInput(provider: Pick<RuntimeProvider, 'platfor
     && !messages.some((message) => Array.isArray(message.content) && message.content.some((part) => part.type === 'video_url'));
 }
 
-/** Capability projection for the existing chat adapters. Does not select a provider. */
-export function supportsChatReasoningEffort(
-  provider: Pick<RuntimeProvider, 'platform' | 'baseUrl' | 'videoBaseUrl'>,
+/** Project only options that this adapter can send for the given model and protocol. */
+export function chatReasoningEfforts(
+  provider: ChatReasoningProvider,
   rawModelId: string,
   messages: readonly ChatMessage[] = [],
+): readonly AgentExplicitReasoningEffort[] {
+  if (is65535ClaudeModelProvider(provider, rawModelId)) return [];
+  if (isAgnesProvider(provider)) {
+    return rawModelId.trim().toLowerCase() === 'agnes-3.0-flash' && agnesTextProtocol(provider) !== 'responses' ? ['enabled'] : [];
+  }
+  return supportsDeepSeekResponsesInput(provider, rawModelId, messages) ? ['low', 'high', 'max'] : [];
+}
+
+export function supportsChatReasoningEffort(
+  provider: ChatReasoningProvider,
+  rawModelId: string,
+  messages?: readonly ChatMessage[],
+  choice?: AgentExplicitReasoningEffort,
 ) {
-  return supportsDeepSeekResponsesInput(provider, rawModelId, messages)
-    && !isAgnesProvider(provider)
-    && !is65535ClaudeModelProvider(provider, rawModelId);
+  const efforts = chatReasoningEfforts(provider, rawModelId, messages);
+  return choice ? efforts.includes(choice) : efforts.length > 0;
 }
 
 function deepSeekMessagesContainImage(messages: readonly DeepSeekResponsesMessage[]) {
@@ -3813,7 +3833,7 @@ async function prepareDeepSeekResponsesInput(input: DeepSeekResponsesInput): Pro
   return prepared;
 }
 
-export async function chatCompletion(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none'; reasoningEffort?: DeepSeekReasoningEffort; maxOutputTokens?: number; temperature?: number; topP?: number; topLogprobs?: number; text?: Record<string, unknown>; safetyCheck?: DeepSeekSafetyCheck; title?: DeepSeekResponseTitle; user?: string }, signal?: AbortSignal, options: { timeoutMs?: number } = {}) {
+export async function chatCompletion(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none'; reasoningEffort?: ChatCompletionReasoningEffort; maxOutputTokens?: number; temperature?: number; topP?: number; topLogprobs?: number; text?: Record<string, unknown>; safetyCheck?: DeepSeekSafetyCheck; title?: DeepSeekResponseTitle; user?: string }, signal?: AbortSignal, options: { timeoutMs?: number } = {}) {
   const requestTimeoutMs = Math.max(1_000, Math.min(600_000, Math.trunc(options.timeoutMs || 180_000)));
   if (is65535ClaudeModelProvider(provider, rawModelId)) {
     const { invokeClaudeCodeProvider } = await import('./claude-code-provider');
@@ -3833,7 +3853,7 @@ export async function chatCompletion(provider: RuntimeProvider, rawModelId: stri
     const data = await requestDeepSeekResponses(provider, rawModelId, messages, {
       tools: payload.tools,
       tool_choice: payload.tool_choice,
-      reasoningEffort: payload.reasoningEffort,
+      reasoningEffort: payload.reasoningEffort === 'enabled' ? undefined : payload.reasoningEffort,
       maxOutputTokens: payload.maxOutputTokens,
       temperature: payload.temperature,
       topP: payload.topP,
@@ -3951,7 +3971,7 @@ async function fetchStreamingResponse(url: string, init: RequestInit, timeout: n
 
 export { fetchStreamingResponse };
 
-export async function chatCompletionStream(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none'; reasoningEffort?: DeepSeekReasoningEffort; maxOutputTokens?: number; temperature?: number; topP?: number; topLogprobs?: number; text?: Record<string, unknown>; safetyCheck?: DeepSeekSafetyCheck; title?: DeepSeekResponseTitle; user?: string }, signal?: AbortSignal, options: { timeoutMs?: number } = {}) {
+export async function chatCompletionStream(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none'; reasoningEffort?: ChatCompletionReasoningEffort; maxOutputTokens?: number; temperature?: number; topP?: number; topLogprobs?: number; text?: Record<string, unknown>; safetyCheck?: DeepSeekSafetyCheck; title?: DeepSeekResponseTitle; user?: string }, signal?: AbortSignal, options: { timeoutMs?: number } = {}) {
   const requestTimeoutMs = Math.max(1_000, Math.min(600_000, Math.trunc(options.timeoutMs || 180_000)));
   if (is65535ClaudeModelProvider(provider, rawModelId)) {
     const data = await chatCompletion(provider, rawModelId, payload, signal, { timeoutMs: requestTimeoutMs });
@@ -3982,7 +4002,7 @@ export async function chatCompletionStream(provider: RuntimeProvider, rawModelId
       tools: payload.tools,
       tool_choice: payload.tool_choice,
       stream: true,
-      reasoningEffort: payload.reasoningEffort,
+      reasoningEffort: payload.reasoningEffort === 'enabled' ? undefined : payload.reasoningEffort,
       maxOutputTokens: payload.maxOutputTokens,
       temperature: payload.temperature,
       topP: payload.topP,

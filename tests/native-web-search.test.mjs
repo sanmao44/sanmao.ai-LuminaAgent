@@ -89,6 +89,15 @@ test('uses OpenAI Responses web_search and extracts citations', async () => {
   assert.equal(result.citations[0].url, 'https://example.test/news');
 });
 
+test('does not promote a URL mentioned in the answer to a provider source link', async () => {
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    output_text: '其他提及 https://example.test/unverified',
+    output: [{ content: [{ annotations: [{ type: 'url_citation', title: '官方公告', url: 'https://example.test/news' }] }] }],
+  }), { status: 200 });
+  const result = await nativeSearch.runNativeWebSearch(provider, model, messages, '今日热点');
+  assert.deepEqual(result.structuredCitations, [{ url: 'https://example.test/news', title: '官方公告' }]);
+});
+
 test('does not expose native search planning or reasoning as the answer', async () => {
   globalThis.fetch = async () => new Response(JSON.stringify({
     output: [

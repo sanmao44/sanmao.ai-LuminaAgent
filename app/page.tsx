@@ -10,6 +10,7 @@ import AgentProjectAccessControl from '@/components/AgentProjectAccessControl';
 import { useAgentProjectAccess } from '@/components/useAgentProjectAccess';
 import { selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
 import { reasoningEffortForModel, type AgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
+import { isAgentProjectDirectory } from '@/packages/contracts/project-command';
 import { hasProjectCommandExit, readCommandSteps } from '@/lib/agent/command-step-history';
 import ModelLibraryProviderPicker from '@/components/ModelLibraryProviderPicker';
 import { modelLibraryEmptyStateCopy } from '@/components/model-library-empty-state';
@@ -46,7 +47,7 @@ import { galleryReferences, normalizeReferenceRecords, referenceCount } from '@/
 import { createShareConversationPreview } from '@/lib/share-conversation-workflow';
 import { buildShareConversationGroups, flattenSelectedShareMessages } from '@/lib/share-conversation-selection';
 import { downloadCanvasShareImage } from '@/lib/canvas/share';
-import { buildContinuationPrompt, extractAgentDirections, extractChatDirections, isGithubMcpInstallFollowUp, isGithubMcpInstallHandoff, isImageContinuationRequest, latestAssistantImage } from '@/lib/agent-web';
+import { buildContinuationPrompt, extractAgentDirections, extractChatDirections, isImageContinuationRequest, retainGithubInstallContext, latestAssistantImage } from '@/lib/agent-web';
 import { classifyAgentDeliverable, resolveCreativeRoute } from '@/lib/agent-intent';
 import { isImageDeliverable } from '@/packages/tool-runtime/image-turn-policy';
 import { selectSpreadsheetDelivery } from '@/packages/agent-core/spreadsheet-delivery';
@@ -194,7 +195,8 @@ import { buildGalleryItems } from '@/lib/creation/gallery-items';
 import { storeImages } from '@/lib/image-storage-client';
 import { applyMessageVersion, messageVersionIndex, messageVersionsFor, normalizeAgentModelId, normalizeAssistantImageSources, normalizeChatSession } from '@/lib/conversation/session-normalization';
 import { managedAssistantRunOutcome, settleManagedAssistantRunMessage } from '@/lib/conversation/assistant-run-lifecycle';
-import { agentModelIdForSessionWrite, saveSessionAgentModel } from '@/lib/conversation/session-model';
+import { agentModelIdForSessionWrite, reasoningEffortForSessionWrite, saveSessionAgentModel } from '@/lib/conversation/session-model';
+import { agentProjectForSessionWrite, saveSessionAgentProject } from '@/lib/conversation/session-agent-project';
 import { prepareAgentReferences } from '@/lib/agent/reference-preparation';
 import { historyArtifactFiles, officePdfSourcesForHistory } from '@/lib/agent/artifact-references';
 import { parseHyperframesRequest } from '@/packages/agent-core/hyperframes-request';
@@ -2577,7 +2579,10 @@ export default function Page() {
     const [agentFiles, setAgentFiles] = useState([]);
     const [agentAudioUpload, setAgentAudioUpload] = useState(null);
     const [draftAgentModelId, setDraftAgentModelId] = useState('auto');
-    const [agentReasoningEffort, setAgentReasoningEffort] = useState<AgentReasoningEffort>('auto');
+    const [draftAgentProject, setDraftAgentProject] = useState<string | null>(null);
+    const [pendingAgentProjects, setPendingAgentProjects] = useState(new Map<string, { directory: string | null }>());
+    const [draftAgentReasoningEffort, setDraftAgentReasoningEffort] = useState<AgentReasoningEffort>('auto');
+    const agentDraftProjectScope = useRef(0);
     const [pendingAgentModelChanges, setPendingAgentModelChanges] = useState(new Map());
     const [agentImageModelId, setAgentImageModelId] = useState('auto');
     const [agentWebMode, setAgentWebMode] = useState('auto');
@@ -2644,6 +2649,7 @@ export default function Page() {
     const queuedTurnsBySessionRef = useRef(new Map());
     const queuedDrainRef = useRef(new Set());
     const queueGuidanceRef = useRef(new Set());
+    const queuedAgentSenderRef = useRef<typeof sendAgent | null>(null);
     const chatSaveQueuesRef = useRef(new Map());
     useEffect(()=>{
         if (!messageReferencePreview) return;
@@ -2913,10 +2919,16 @@ export default function Page() {
     }
     const generateUpscaleMode = generateWorkflow === 'upscale';
     const activeChatSession = chatSessions.find((session)=>session.id === activeChatId);
-    const agentModelId = normalizeAgentModelId(pendingAgentModelChanges.get(activeChatId)?.modelId ?? (activeChatSession ? activeChatSession.agentModelId : draftAgentModelId));
+    const projectSelectionDraftScope = agentDraftProjectScope.current;
+    const savedAgentProject = activeChatSession ? activeChatSession.projectDirectory : draftAgentProject;
+    const pendingAgentProject = pendingAgentProjects.get(activeChatId);
+    const agentProjectDirectory = pendingAgentProject ? pendingAgentProject.directory : isAgentProjectDirectory(savedAgentProject) ? savedAgentProject : null;
+    const pendingAgentModel = pendingAgentModelChanges.get(activeChatId);
+    const agentModelId = normalizeAgentModelId(pendingAgentModel?.modelId ?? (activeChatSession ? activeChatSession.agentModelId : draftAgentModelId));
     const activeAgentModelId = agentModelId !== 'auto' && availableChatModels.some((model)=>model.id === agentModelId) ? agentModelId : 'auto';
     const activeAgentChatModel = activeAgentModelId === 'auto' ? agentModel : availableChatModels.find((model)=>model.id === activeAgentModelId);
-    const agentReasoningAvailable = activeAgentModelId !== 'auto' && activeAgentChatModel?.agentReasoningEffortSupported === true;
+    const agentReasoningEffort = reasoningEffortForModel(activeAgentModelId, availableChatModels,
+        pendingAgentModel?.reasoningEffort ?? (activeChatSession ? activeChatSession.reasoningEffort : draftAgentReasoningEffort));
     const matchingModels = useMemo(()=>activeProviderModels.filter((model)=>(modelProviderFilter === 'all' || model.providerId === modelProviderFilter) && (!modelSearch.trim() || `${model.displayName} ${model.rawId}`.toLowerCase().includes(modelSearch.trim().toLowerCase()))), [
         activeProviderModels,
         modelProviderFilter,
@@ -6682,19 +6694,21 @@ export default function Page() {
     function queueChatSave(id, save) {
         return queueSessionMutation(chatSaveQueuesRef.current, id, save);
     }
-    function handleAgentModelChange(value) {
+    function handleAgentModelChange(value, effort?: AgentReasoningEffort) {
         const modelId = normalizeAgentModelId(value);
+        const reasoningEffort = reasoningEffortForModel(modelId, availableChatModels, effort ?? (modelId === activeAgentModelId ? agentReasoningEffort : 'auto'));
         const sessionId = activeChatIdRef.current;
         if (!sessionId) {
             setDraftAgentModelId(modelId);
+            setDraftAgentReasoningEffort(reasoningEffort);
             return;
         }
-        const change = { modelId };
+        const change = { modelId, reasoningEffort };
         setPendingAgentModelChanges((old)=>new Map(old).set(sessionId, change));
         void queueChatSave(sessionId, async ()=>{
-            const saved = await saveSessionAgentModel(conversationRepository, sessionId, modelId);
+            const saved = await saveSessionAgentModel(conversationRepository, sessionId, modelId, { reasoningEffort });
             if (!saved) return;
-            setChatSessions((old)=>old.map((session)=>session.id === sessionId ? { ...session, agentModelId: saved.agentModelId, updatedAt: saved.updatedAt } : session));
+            setChatSessions((old)=>old.map((session)=>session.id === sessionId ? { ...session, agentModelId: saved.agentModelId, reasoningEffort: saved.reasoningEffort, updatedAt: saved.updatedAt } : session));
         }).catch(()=>notify('未能保存对话模型')).finally(()=>{
             setPendingAgentModelChanges((old)=>{
                 if (old.get(sessionId) !== change) return old;
@@ -6704,7 +6718,33 @@ export default function Page() {
             });
         });
     }
-    async function persistAgentSession(id, nextMessages, initialModelId = 'auto') {
+    async function handleAgentProjectChange(directory: string | null, sessionId: string | null, draftScope: number) {
+        if (activeChatIdRef.current !== sessionId || (!sessionId && agentDraftProjectScope.current !== draftScope)) {
+            notify('对话已切换，未更改工作项目。可从当前输入框重新选择。');
+            return;
+        }
+        if (!sessionId) {
+            setDraftAgentProject(directory);
+            return;
+        }
+        const change = { directory };
+        setPendingAgentProjects((old)=>new Map(old).set(sessionId, change));
+        try {
+            await queueChatSave(sessionId, async ()=>{
+                const saved = await saveSessionAgentProject(conversationRepository, sessionId, directory);
+                if (!saved) throw new Error('对话尚未保存，无法切换项目，请重试。');
+                setChatSessions((old)=>old.map((session)=>session.id === sessionId ? { ...session, projectDirectory: saved.projectDirectory, updatedAt: saved.updatedAt } : session));
+            });
+        } finally {
+            setPendingAgentProjects((old)=>{
+                if (old.get(sessionId) !== change) return old;
+                const next = new Map(old);
+                next.delete(sessionId);
+                return next;
+            });
+        }
+    }
+    async function persistAgentSession(id, nextMessages, initialModelId = 'auto', initialProject = null, initialReasoningEffort?: AgentReasoningEffort) {
         const storedMessages = normalizeAssistantImageSources(nextMessages.filter((message)=>!message.pending || message.assistantRun?.runId).map(({ pending: _pending, activity: _activity, ...message })=>message));
         if (!storedMessages.length) return;
         const now = Date.now();
@@ -6724,7 +6764,7 @@ export default function Page() {
         await queueChatSave(id, async ()=>{
             const persisted = await conversationRepository.get(id);
             const messages = mergeResolvedApprovalOutcomes(storedMessages, persisted?.messages || []);
-            const next = { ...session, title: persisted?.title || session.title, createdAt: persisted?.createdAt || session.createdAt, updatedAt: Math.max(now, persisted?.updatedAt || 0), agentModelId: agentModelIdForSessionWrite(persisted, initialModelId), messages, memory: validConversationMemory(chatMemoryRef.current.get(id), messages) };
+            const next = { ...session, title: persisted?.title || session.title, createdAt: persisted?.createdAt || session.createdAt, updatedAt: Math.max(now, persisted?.updatedAt || 0), agentModelId: agentModelIdForSessionWrite(persisted, initialModelId), reasoningEffort: reasoningEffortForSessionWrite(persisted, initialReasoningEffort), projectDirectory: agentProjectForSessionWrite(persisted, initialProject), messages, memory: validConversationMemory(chatMemoryRef.current.get(id), messages) };
             await conversationRepository.save(next);
             setChatSessions((old)=>[
                     next,
@@ -6782,6 +6822,8 @@ export default function Page() {
     function queuedTurnUnavailable(turn) {
         if (agentMessageSelectionActive) return '请先退出消息选择';
         if (!activeAgentBusy) return;
+        const running = agentRequestsRef.current.get(activeChatId);
+        if ((turn.projectDirectory ?? null) !== (running?.projectDirectory ?? null)) return '这条消息与当前任务使用不同项目，将按原项目继续排队';
         if (turn.references.length || turn.files.length || turn.task || turn.skillId || turn.followUp || turn.content.length > 8000) {
             return '当前任务只接受纯文本引导，这条消息会继续排队';
         }
@@ -6798,6 +6840,7 @@ export default function Page() {
             return startNextQueuedAgentTurn(sessionId, itemId);
         }
         if (!request.managed || !request.accepted) return notify('当前任务还未准备好接收引导');
+        if ((turn.projectDirectory ?? null) !== (request.projectDirectory ?? null)) return notify('项目不同，这条消息将按原项目继续排队');
         const status = request.runStatus;
         queueGuidanceRef.current.add(sessionId);
         try {
@@ -6816,21 +6859,29 @@ export default function Page() {
             if (!agentRequestsRef.current.has(sessionId)) void startNextQueuedAgentTurn(sessionId);
         }
     }
+    // A run reattached during boot still drains with the current model catalog.
+    useEffect(()=>{
+        queuedAgentSenderRef.current = loadingState ? null : sendAgent;
+    });
+    useEffect(()=>{
+        if (!loadingState && activeChatId) void startNextQueuedAgentTurn(activeChatId);
+    }, [loadingState, activeChatId]);
     async function startNextQueuedAgentTurn(sessionId, itemId) {
-        if (agentRequestsRef.current.has(sessionId) || queuedDrainRef.current.has(sessionId) || queueGuidanceRef.current.has(sessionId)) return;
+        if (!queuedAgentSenderRef.current || agentRequestsRef.current.has(sessionId) || queuedDrainRef.current.has(sessionId) || queueGuidanceRef.current.has(sessionId)) return;
         if (!queuedTurnsForSession(sessionId).length) return;
         queuedDrainRef.current.add(sessionId);
         let next;
         let started = false;
         try {
             const saved = await queueChatSave(sessionId, () => conversationRepository.get(sessionId));
-            if (!saved || agentRequestsRef.current.has(sessionId) || queueGuidanceRef.current.has(sessionId)) return;
+            const sendQueuedTurn = queuedAgentSenderRef.current;
+            if (!saved || !sendQueuedTurn || agentRequestsRef.current.has(sessionId) || queueGuidanceRef.current.has(sessionId)) return;
             const queue = queuedTurnsForSession(sessionId);
             next = itemId ? queue.find((turn) => turn.id === itemId) : firstQueuedAgentTurn(queue);
             if (!next) return;
             const last = saved.messages.at(-1);
             if (last?.approval || last?.needsInput || last?.assistantRun || (!itemId && (last?.interrupted || (last?.agentError && !hasProjectCommandExit(last.commandSteps))))) return;
-            started = await sendAgent(next.content, next.task, next.references, next.deliverable, next.durationSeconds, next, sessionId, saved.messages) === true;
+            started = await sendQueuedTurn(next.content, next.task, next.references, next.deliverable, next.durationSeconds, next, sessionId, saved.messages) === true;
         } catch (error) {
             notify(error instanceof Error ? error.message : '排队消息启动失败，已保留在队列中');
         } finally {
@@ -6849,6 +6900,22 @@ export default function Page() {
         const current = pendingChatMessagesRef.current.get(sessionId);
         if (!current) return;
         const updated = current.map((message)=>message.id === request.pendingId ? { ...message, commandSteps } : message);
+        pendingChatMessagesRef.current.set(sessionId, updated);
+        if (activeChatIdRef.current === sessionId) setMessages(updated);
+    }
+    function appendReattachedAgentReply(sessionId, request, event) {
+        if (event.type !== 'delta' || !isCurrentAgentRequest(sessionId, request.requestId)) return;
+        request.partialText += String(event.text || '');
+        const current = pendingChatMessagesRef.current.get(sessionId);
+        if (!current) return;
+        const updated = current.map((message)=>{
+            if (message.id !== request.pendingId) return message;
+            if (request.retryVersionId) {
+                const versions = messageVersionsFor(message).map((version)=>version.id === request.retryVersionId ? { ...version, content: request.partialText } : version);
+                return { ...applyMessageVersion(message, versions, versions.findIndex((version)=>version.id === request.retryVersionId), true), activity: undefined };
+            }
+            return { ...message, content: request.partialText, activity: undefined };
+        });
         pendingChatMessagesRef.current.set(sessionId, updated);
         if (activeChatIdRef.current === sessionId) setMessages(updated);
     }
@@ -6900,7 +6967,7 @@ export default function Page() {
         const request = {
             requestId, runId: marker.runId, controller: new AbortController(), pendingId: pendingMessage.id,
             retryVersionId: marker.retryVersionId, kind: marker.retryVersionId ? 'retry' : 'send',
-            partialText: '', stopped: false, managed: true, submitted: true, accepted: true
+            partialText: '', stopped: false, managed: true, submitted: true, accepted: true, projectDirectory: marker.projectDirectory
         };
         agentRequestsRef.current.set(sessionId, request);
         pendingChatMessagesRef.current.set(sessionId, sessionMessages);
@@ -6909,7 +6976,7 @@ export default function Page() {
             signal: request.controller.signal,
             onProgress: (progress)=>{
                 if (!isCurrentAgentRequest(sessionId, requestId)) return;
-                if (['paused', 'pausing', 'cancelling'].includes(request.runStatus?.state)) return;
+                if (request.partialText || ['paused', 'pausing', 'cancelling'].includes(request.runStatus?.state)) return;
                 const current = pendingChatMessagesRef.current.get(sessionId) || sessionMessages;
                 const updated = current.map((message)=>message.id === request.pendingId ? {
                     ...message, activity: progress, ...(message.pending ? { content: progress.message } : {})
@@ -6924,6 +6991,7 @@ export default function Page() {
                     signal: request.controller.signal,
                     onRunStatus: (status) => updateAssistantRunStatus(sessionId, request, status),
                     onCommandSteps: (steps) => showAssistantCommandSteps(sessionId, request, steps),
+                    onEvent: (event) => appendReattachedAgentReply(sessionId, request, event),
                     onRunConnectionIssue: (message) => { request.connectionIssue = message; }
                 });
                 if (!isCurrentAgentRequest(sessionId, requestId)) return;
@@ -7051,6 +7119,7 @@ export default function Page() {
             managed: true,
             submitted: true,
             accepted: true,
+            projectDirectory: message.assistantRun.projectDirectory,
             runStatus: status
         };
         agentRequestsRef.current.set(sessionId, request);
@@ -7071,6 +7140,7 @@ export default function Page() {
             const result = await waitForAssistantRun(request.runId, {
                 signal: request.controller.signal,
                 onRunStatus: (nextStatus) => updateAssistantRunStatus(sessionId, request, nextStatus),
+                onEvent: (event) => appendReattachedAgentReply(sessionId, request, event),
                 onRunConnectionIssue: (detail) => { request.connectionIssue = detail; }
             });
             if (isCurrentAgentRequest(sessionId, requestId)) await reconcileManagedAssistantResult(sessionId, request, result);
@@ -7197,10 +7267,13 @@ export default function Page() {
     }
     function startNewChat() {
         pauseChatAutoFollow();
+        ++agentDraftProjectScope.current;
         activeChatIdRef.current = null;
         agentPersonaRef.current = '';
         setActiveChatId(null);
         setDraftAgentModelId('auto');
+        setDraftAgentProject(null);
+        setDraftAgentReasoningEffort('auto');
         setMessages([]);
         setAgentRefs([]);
         setAgentFiles([]);
@@ -7282,6 +7355,8 @@ export default function Page() {
             activeChatIdRef.current = next?.id || null;
             setActiveChatId(next?.id || null);
             setDraftAgentModelId('auto');
+            setDraftAgentProject(null);
+            setDraftAgentReasoningEffort('auto');
             setMessages(next ? pendingChatMessagesRef.current.get(next.id) || next.messages : []);
             setAgentFollowUp(null);
             resetMessageSelection();
@@ -7399,6 +7474,8 @@ export default function Page() {
                 activeChatIdRef.current = null;
                 setActiveChatId(null);
                 setDraftAgentModelId('auto');
+                setDraftAgentProject(null);
+                setDraftAgentReasoningEffort('auto');
             }
             setMessages((old)=>old.filter((item)=>!selectedAgentMessages.has(item.id)));
             setAgentFollowUp((old)=>old && selectedAgentMessages.has(old.messageId) ? null : old);
@@ -7456,7 +7533,9 @@ export default function Page() {
         const messageIndex = messages.findIndex((item)=>item.id === message.id);
         if (messageIndex < 0) return;
         const contextMessages = messages.slice(0, messageIndex).filter((item)=>!item.pending);
-        if (!contextMessages.some((item)=>item.role === 'user')) return notify('找不到这条回复对应的提问，暂时无法重新生成');
+        const latestUserMessage = contextMessages.findLast((item)=>item.role === 'user');
+        if (!latestUserMessage) return notify('找不到这条回复对应的提问，暂时无法重新生成');
+        const projectDirectory = latestUserMessage.projectDirectory;
         const originalVersions = messageVersionsFor(message);
         const originalActiveVersion = messageVersionIndex(message);
         const beforeTop = messageViewportTop(message.id);
@@ -7483,13 +7562,13 @@ export default function Page() {
         const retryImageFlow = message.deliverable === 'IMAGE' || message.deliverable === 'BOTH';
         const workingMessages = messages.map((item)=>item.id === message.id ? {
             ...applyMessageVersion(item, workingVersions, workingVersionIndex, true),
-            assistantRun: { runId: retryRunId, retryVersionId, previousVersionIndex: originalActiveVersion, pendingSince: retryStartedAt },
+            assistantRun: { runId: retryRunId, retryVersionId, previousVersionIndex: originalActiveVersion, pendingSince: retryStartedAt, projectDirectory },
             pendingSince: retryStartedAt,
             ...(retryImageFlow ? { activity: { stage: 'image_planning', message: '正在构思画面…', imageFlow: true } } : {})
         } : item);
         const requestId = uid('agent-request');
         const requestController = new AbortController();
-        const agentRequest = { requestId, runId: retryRunId, controller: requestController, pendingId: message.id, retryVersionId, kind: 'retry', partialText: '', stopped: false, managed: true };
+        const agentRequest = { requestId, runId: retryRunId, controller: requestController, pendingId: message.id, retryVersionId, kind: 'retry', partialText: '', stopped: false, managed: true, projectDirectory };
         agentRequestsRef.current.set(sessionId, agentRequest);
         pendingChatMessagesRef.current.set(sessionId, workingMessages);
         setMessages(workingMessages);
@@ -7500,9 +7579,6 @@ export default function Page() {
         let stopRetryProgress = ()=>{};
         try {
             var streamUpdateScheduler = null;
-            const latestUserMessage = [
-                ...contextMessages
-            ].reverse().find((item)=>item.role === 'user');
             const latestUserId = latestUserMessage?.id;
             const referenceSource = latestUserMessage;
             const officePdfSources = !message.task && parseOfficePdfRequest(latestUserMessage?.content || '')
@@ -7573,6 +7649,7 @@ export default function Page() {
             const retryImageModelId = latestUserMessage?.imageModelId || activeAgentImageModelId;
             const data = await requestAgent({
                     messages: officePdfSources ? [{ role: 'user', content: latestUserMessage.content }] : payloadMessages,
+                    ...(projectDirectory !== undefined ? { projectDirectory } : {}),
                     ...(officePdfSources ? { officePdfSources } : {}),
                     memory,
                     persona: sessionId === activeChatIdRef.current ? agentPersonaRef.current : (chatSessions.find((session)=>session.id === sessionId)?.persona || ''),
@@ -7602,7 +7679,7 @@ export default function Page() {
                         mode: event.mode,
                         count: event.count
                     });
-                    if (event.type === 'delta') {
+                    if (event.type === 'delta' && isCurrentRequest()) {
                         streamedText += String(event.text || '');
                         /* 正文开始输出就让位：扫光卡片只负责“还没出图”的等待。 */
                         updateRetryContent(streamedText);
@@ -7759,8 +7836,11 @@ export default function Page() {
             ? (queuedTurn?.durationSeconds || normalizeOneTakeDuration(durationSeconds))
             : undefined;
         const followUp = queuedTurn ? (queuedTurn.followUp || null) : overrideRefs ? null : agentFollowUp;
+        const projectDirectory = queuedTurn ? queuedTurn.projectDirectory : agentProjectDirectory;
         const projectGrantRevision = fixedCommand && !followUp && selectDirectLocalProjectCheck(rawContent) === fixedCommand
-            ? queuedTurn ? queuedTurn.projectGrantRevision : !overrideRefs ? projectAccess.projectGrant?.revision : undefined
+            ? queuedTurn ? queuedTurn.projectGrantRevision
+                : !overrideRefs && !projectAccess.busy && projectDirectory && projectAccess.projectGrant?.directory === projectDirectory
+                    ? projectAccess.projectGrant.revision : undefined
             : undefined;
             const requestContent = content || '请分析我上传的文件和参考图';
             if (!queuedTurn && busyChatIdsRef.current.has(sessionId)) {
@@ -7778,6 +7858,7 @@ export default function Page() {
                     ...(subtitleRequested && transcriptionSelection.modelId ? { audioTranscriptionModelId: transcriptionSelection.modelId } : {}),
                     model: requestModelId,
                     reasoningEffort: requestReasoningEffort,
+                    projectDirectory,
                     ...(projectGrantRevision ? { projectGrantRevision } : {}),
                     imageModelId: requestImageModelId,
                     webMode: requestWebMode,
@@ -7801,8 +7882,6 @@ export default function Page() {
                 }
                 return;
             }
-            const previousGithubInstallAssistant = [...currentSessionMessages].reverse().find((message)=>message.role === 'assistant')?.content || '';
-            const githubInstallHandoff = isGithubMcpInstallHandoff(requestContent, previousGithubInstallAssistant);
             const requestIntent = classifyAgentDeliverable(requestContent, {
             messages: currentSessionMessages,
             hasReferences: refs.length > 0,
@@ -7820,6 +7899,7 @@ export default function Page() {
             id: uid('msg'),
             role: 'user',
             content: requestContent,
+            projectDirectory,
             imageModelId: requestImageModelId,
             references: refs,
             files,
@@ -7835,13 +7915,13 @@ export default function Page() {
             role: 'assistant',
             content: likelyImageRequest ? '正在构思画面…' : '正在准备回答…',
             pending: true,
-            assistantRun: { runId: progressRunId, pendingSince, task: requestTask, durationSeconds: oneTakeDuration, deliverable: selectedDeliverable, model: requestModelId, imageModelId: requestImageModelId },
+            assistantRun: { runId: progressRunId, pendingSince, task: requestTask, durationSeconds: oneTakeDuration, deliverable: selectedDeliverable, model: requestModelId, imageModelId: requestImageModelId, projectDirectory },
             pendingSince,
             activity: likelyImageRequest ? { stage: 'image_planning', message: '正在构思画面…', imageFlow: true } : { stage: 'answering', message: '正在准备回答…' }
         };
         const requestId = uid('agent-request');
         const requestController = new AbortController();
-        const agentRequest = { requestId, runId: progressRunId, controller: requestController, pendingId, partialText: '', stopped: false, managed: true };
+        const agentRequest = { requestId, runId: progressRunId, controller: requestController, pendingId, partialText: '', stopped: false, managed: true, projectDirectory };
         agentRequestsRef.current.set(sessionId, agentRequest);
         primeTaskSound();
         const nextMessages = [
@@ -7874,7 +7954,7 @@ export default function Page() {
         }
         setChatBusy(sessionId, true);
         const isCurrentRequest = ()=>isCurrentAgentRequest(sessionId, requestId);
-        if (!queuedTurn) void persistAgentSession(sessionId, [...nextMessages, pending], agentModelId).catch(()=>undefined);
+        if (!queuedTurn) void persistAgentSession(sessionId, [...nextMessages, pending], agentModelId, projectDirectory, requestReasoningEffort).catch(()=>undefined);
         if (requestController.signal.aborted || !isCurrentRequest()) return;
         let stopAgentProgress = ()=>{};
         try {
@@ -7929,19 +8009,7 @@ export default function Page() {
             ]);
             if (requestController.signal.aborted || !isCurrentRequest()) return;
             const selectedContextMessages = selectRelevantConversationMessages(nextMessages, requestContent);
-            const githubInstallContextMessage = isGithubMcpInstallFollowUp(requestContent) || githubInstallHandoff
-                ? [...nextMessages].slice(0, -1).reverse().find((message)=>message.role === 'user')
-                : null;
-            const githubInstallHandoffMessage = githubInstallHandoff
-                ? [...nextMessages].slice(0, -1).reverse().find((message)=>message.role === 'assistant' && isGithubMcpInstallHandoff(requestContent, message.content))
-                : null;
-            const githubInstallContextMessages = [githubInstallContextMessage, githubInstallHandoffMessage]
-                .filter((message, index, items): message is (typeof githubInstallContextMessage) => Boolean(message) && items.findIndex((candidate)=>candidate?.id === message.id) === index);
-            const contextWithGithubInstall = githubInstallContextMessages.length
-                ? [...selectedContextMessages, ...githubInstallContextMessages]
-                    .filter((message, index, items)=>items.findIndex((candidate)=>candidate.id === message.id) === index)
-                    .sort((left, right)=>nextMessages.indexOf(left) - nextMessages.indexOf(right))
-                : selectedContextMessages;
+            const contextWithGithubInstall = retainGithubInstallContext(requestContent, nextMessages, selectedContextMessages);
             const payloadMessages = spreadsheetContext || contextWithGithubInstall.map((m)=>({
                     role: m.role,
                     content: m.id === latestUserId
@@ -7993,6 +8061,7 @@ export default function Page() {
             agentRequest.submitted = true;
             const data = await requestAgent({
                     messages: localCommand ? [{ role: 'user', content: requestContent }] : payloadMessages,
+                    ...(projectDirectory !== undefined ? { projectDirectory } : {}),
                     ...(officePdfSources ? { officePdfSources } : {}),
                     memory,
                     persona: sessionId === activeChatIdRef.current ? agentPersonaRef.current : (chatSessions.find((session)=>session.id === sessionId)?.persona || ''),
@@ -8024,7 +8093,7 @@ export default function Page() {
                         mode: event.mode,
                         count: event.count
                     });
-                    if (event.type === 'delta') {
+                    if (event.type === 'delta' && isCurrentRequest()) {
                         streamedText += String(event.text || '');
                         updatePendingContent(streamedText);
                     }
@@ -8101,7 +8170,7 @@ export default function Page() {
             if (!isCurrentRequest()) return;
             pendingChatMessagesRef.current.set(sessionId, completed);
             if (activeChatIdRef.current === sessionId) setMessages(completed);
-            await persistAgentSession(sessionId, completed, agentModelId);
+            await persistAgentSession(sessionId, completed, agentModelId, projectDirectory, requestReasoningEffort);
             pendingChatMessagesRef.current.delete(sessionId);
             return true;
         } catch (error) {
@@ -8138,7 +8207,7 @@ export default function Page() {
             ];
             pendingChatMessagesRef.current.delete(sessionId);
             if (activeChatIdRef.current === sessionId) setMessages(failed);
-            await persistAgentSession(sessionId, failed, agentModelId).catch(()=>undefined);
+            await persistAgentSession(sessionId, failed, agentModelId, projectDirectory, requestReasoningEffort).catch(()=>undefined);
             void refreshGenerationLogs();
             void refreshAgentModelHealth();
         } finally{
@@ -10038,10 +10107,10 @@ export default function Page() {
                                                     showWaitingStop: false,
                                                     onAction: (action) => void controlActiveAssistantRun(action)
                                                 }),
+                                                /*#__PURE__*/ _jsx(AgentProjectAccessControl, { ...projectAccess, directory: agentProjectDirectory, onSelectDirectory: (directory)=>handleAgentProjectChange(directory, activeChatId, projectSelectionDraftScope) }, activeChatId),
                                                 /*#__PURE__*/ _jsxs("div", {
                                                     className: "composer-footer",
                                                     children: [
-                                                        /*#__PURE__*/ _jsx(AgentProjectAccessControl, { ...projectAccess }),
                                                         /*#__PURE__*/ _jsxs("div", {
                                                             className: "composer-left",
                                                             children: [
@@ -10132,6 +10201,7 @@ export default function Page() {
                                                                     status: activeAssistantRunStatus,
                                                                     busy: activeAgentBusy,
                                                                     showLifecycleControls: false,
+                                                                    onStop: () => void stopAgent(),
                                                                     onAction: (action) => void controlActiveAssistantRun(action)
                                                                 })
                                                             ]
@@ -10150,8 +10220,10 @@ export default function Page() {
                                                         }),
                                                         /*#__PURE__*/ _jsx(AgentReasoningControl, {
                                                             value: agentReasoningEffort,
-                                                            available: agentReasoningAvailable,
-                                                            onChange: setAgentReasoningEffort,
+                                                            modelId: activeAgentModelId,
+                                                            models: availableChatModels,
+                                                            onModelChange: handleAgentModelChange,
+                                                            onChange: (effort)=>handleAgentModelChange(activeAgentModelId, effort),
                                                             className: "composer-reasoning"
                                                         }),
                                                         /*#__PURE__*/ _jsx(AgentSendButton, {

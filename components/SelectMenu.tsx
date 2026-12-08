@@ -20,6 +20,7 @@ type Props<T extends string | number> = {
   options: SelectMenuOption<T>[];
   onChange: (value: T) => void;
   ariaLabel: string;
+  triggerLabel?: ReactNode;
   className?: string;
   menuClassName?: string;
   menuWidth?: number;
@@ -30,7 +31,7 @@ type Props<T extends string | number> = {
 
 const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
-export default function SelectMenu<T extends string | number>({ value, options, onChange, ariaLabel, className = '', menuClassName = '', menuWidth, portalZIndex = CANVAS_Z_INDEX.portalPopover, disabled = false, onDelete }: Props<T>) {
+export default function SelectMenu<T extends string | number>({ value, options, onChange, ariaLabel, triggerLabel, className = '', menuClassName = '', menuWidth, portalZIndex = CANVAS_Z_INDEX.portalPopover, disabled = false, onDelete }: Props<T>) {
   const [open, setOpen] = useState(false);
   const [highlighted, setHighlighted] = useState(value);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -197,7 +198,7 @@ export default function SelectMenu<T extends string | number>({ value, options, 
       onKeyDown={handleTriggerKeyDown}
     >
       {selected?.icon && <span className="select-menu-trigger-icon" aria-hidden="true">{selected.icon}</span>}
-      <span className="select-menu-trigger-copy">{selected?.label || '请选择'}</span>
+      <span className="select-menu-trigger-copy">{triggerLabel ?? (selected?.label || '请选择')}</span>
       <span className="select-menu-chevron" aria-hidden="true">⌄</span>
     </button>
     {open && typeof document !== 'undefined' && createPortal(<div ref={menuRef} id={menuId} style={{ ...menuStyle, zIndex: portalZIndex }} className={`select-menu-popover ${menuClassName}`.trim()} role="listbox" aria-label={ariaLabel} tabIndex={-1} onPointerDown={(event) => event.stopPropagation()} onPointerMove={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()} onPointerCancel={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()} onKeyDown={handleMenuKeyDown}>

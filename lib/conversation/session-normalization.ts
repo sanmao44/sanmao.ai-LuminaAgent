@@ -94,6 +94,7 @@ export function applyMessageVersion(
   retrying = false,
 ): ConversationMessage {
   const version = versions[activeVersion];
+  const hasVersionSearch = versions.some((entry) => entry.webSearch || entry.webSearchDecision);
   const { needsInput: _messageNeedsInput, progressSteps: _oldProgressSteps, commandSteps: _oldCommandSteps, ...messageWithoutVersionFields } = message;
   return {
     ...messageWithoutVersionFields,
@@ -104,8 +105,8 @@ export function applyMessageVersion(
     ...(version.commandSteps?.length ? { commandSteps: version.commandSteps } : {}),
     interrupted: version.interrupted,
     ...(Object.prototype.hasOwnProperty.call(version, 'needsInput') ? { needsInput: version.needsInput } : {}),
-    webSearch: version.webSearch ?? message.webSearch,
-    webSearchDecision: version.webSearchDecision ?? message.webSearchDecision,
+    webSearch: hasVersionSearch ? version.webSearch : message.webSearch,
+    webSearchDecision: hasVersionSearch ? version.webSearchDecision : message.webSearchDecision,
     task: version.task ?? message.task,
     durationSeconds: version.durationSeconds ?? message.durationSeconds,
     versions: [...versions],

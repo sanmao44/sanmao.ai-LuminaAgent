@@ -414,7 +414,7 @@ function harness(options = {}) {
       getPublicState: async () => ({ settings: options.publicSettings || {}, models: options.availableModels ?? options.availableImageModels ?? [imageModel], providers: [provider, ...(options.availableProviders || [])] }),
     },
     '@/lib/auth': { isTrustedAppRequest: () => true },
-    '@/lib/runtime-operation': { beginRuntimeRequest: async () => noOp, RuntimeDrainingError: class extends Error {} },
+    '@/lib/runtime-operation': { beginRuntimeRequest: options.beginRuntimeRequest || (async () => noOp), RuntimeDrainingError: class extends Error {} },
     '@/lib/generation-log': { startGenerationLog: async () => options.mediaLogId || 'test', finishGenerationLog: async (id, patch) => { generationLogFinishes.push({ id, ...patch }); }, appendGenerationLog: noOp },
     '@/lib/generation-persistence': { persistGenerationResult: async ({ images: result }) => ({ images: result }) },
     '@/lib/agent/progress': options.progress || { beginAgentRun: async (runId) => runId ? { runId: String(runId) } : null, finishAgentRun: noOp, reportAgentProgress: noOp, agentToolProgress: () => null },
@@ -457,6 +457,7 @@ function harness(options = {}) {
     '@/lib/mcp/runtime-admin': {},
     '@/lib/agent/approval': {
       createApproval: (record) => ({ ...record, id: 'test-approval', expiresAt: Date.now() + 60_000 }),
+      normalizeMcpApprovalPolicy: realApproval.normalizeMcpApprovalPolicy,
       approvalMessageFor: realApproval.approvalMessageFor,
       describePendingCall: realApproval.describePendingCall,
       filesystemEditRequestMode: realApproval.filesystemEditRequestMode,
@@ -503,6 +504,16 @@ function harness(options = {}) {
     },
     async postRaw(request, execution, currentProjectGrant) {
       return application.runAgentApplication({ body: await request.json(), signal: request.signal, execution, currentProjectGrant }, infrastructure);
+    },
+    resumeApproval(id, action) {
+      const { resumeAgentRun } = createTsRequire(process.cwd(), {
+        ...mocks,
+        '@/lib/mcp/client': infrastructure.mcp,
+        '@/lib/mcp/filesystem-policy': { guardMcpServerCall: infrastructure.mcp.guardMcpServerCall },
+        '@/lib/tabbit-cli': infrastructure.browser,
+        '@/lib/store': { getRuntimeModel: infrastructure.models.getRuntimeModel },
+      })('./lib/agent/resume');
+      return resumeAgentRun({ id, action });
     },
   };
 }
@@ -680,6 +691,54 @@ test('provider acceptance without a final model response is reported as unconfir
   assert.match(output.body.message, /Agent 已结束本轮/);
   assert.doesNotMatch(output.body.message, /正在生成/);
   assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
+});
+
+test('successful searches return provider links as source records without copying page text', async () => {
+  const safe = { title: '项目公告', url: 'https://example.test/release?lang=zh' };
+  const agent = harness({
+    searchWeb: async (query) => ({ provider: 'test-search', query, intent: { entities: [] }, resultCount: 2, status: 'SEARCH_SUCCESS',
+      results: [{ ...safe, snippet: 'summary-fixture', content: 'body-fixture' },
+        { title: 'Restricted', url: 'https://example.test/?api_key=private-fixture', snippet: 'restricted-fixture' }],
+    }),
+    reply: () => ({ content: '已找到项目公告。' }),
+  });
+  const result = await agent.post([{ role: 'user', content: '搜索项目的最新公告' }], { webMode: 'always' });
+  assert.equal(result.webSearchDecision.status, 'searched');
+  assert.equal(result.webSearch.resultCount, 2);
+  assert.deepEqual(result.webSearch.sourceLinks, [safe]);
+  assert.equal(agent.runtimeLoads.length, 0);
+});
+
+test('research and PPT delivery share one turn and use only successful sources', async () => {
+  const request = [{ role: 'user', content: '查一下 2026 年国内 AI 视频模型有哪些，做成 PPT' }];
+  const source = { title: 'QA 视频模型公告', url: 'https://example.test/video-models', snippet: 'QA 模型已发布，支持文生视频。' };
+  for (const surface of ['main', 'canvas']) {
+    const agent = harness({
+      searchWeb: async (query) => ({ provider: 'test-search', query, intent: { entities: [] }, resultCount: 1, status: 'SEARCH_SUCCESS', results: [source] }),
+      reply: (payload) => {
+        assert.ok(payload.messages.some((message) => message.content?.includes(source.url)));
+        return payload.tools?.some(({ function: tool }) => tool.name === 'presentation_generate')
+          ? deliveryReply(deliveryCall('qa-ppt', 'presentation_generate', { title: '视频模型', slides: [{ title: source.title, bullets: [source.snippet, source.url] }] }))
+          : { content: '演示文稿已交付。' };
+      },
+    });
+    const options = { webMode: 'auto', runId: `qa-research-ppt-${surface}`, ...(surface === 'canvas' && { source: 'canvas', executionMode: 'agent-dock' }) };
+    const result = await agent.post(request, options);
+    assert.equal(result.webSearchDecision?.status, 'searched', JSON.stringify(result));
+    assert.equal(result.files?.length, 1);
+    assert.equal(result.files[0].name, 'SANMAO-演示文稿.pptx');
+    assert.equal(agent.presentationCalls.length, 1);
+    assert.equal(agent.searchCalls.length, 1);
+    assert.equal(agent.searchCalls[0][0], '查一下 2026 年国内 AI 视频模型有哪些');
+    assert.equal(agent.runtimeLoads.length, 0);
+  }
+  const failure = harness({ searchWeb: async () => { throw new Error('search unavailable'); } });
+  const result = await failure.post(request, { webMode: 'auto' });
+  assert.equal(result.webSearchDecision.status, 'failed');
+  assert.match(result.message, /尚未生成文件/);
+  assert.deepEqual(result.files, []);
+  assert.equal(failure.presentationCalls.length, 0);
+  assert.equal(failure.modelCalls.length, 0);
 });
 
 test('always-mode news search calls the search adapter and reports failure without a model denial', async () => {
@@ -971,6 +1030,14 @@ test('普通问答绕过语义规划和 MCP 能力发现', async () => {
   assert.ok(['none', 'recent', 'required'].includes(data.intentPreview.contextNeed));
   assert.ok(data.intentPreview.reason.length > 0);
   assert.ok(agent.calls.every((call) => !String(call.messages?.[0]?.content || '').includes('只判断当前用户')));
+  for (const options of [{}, { source: 'canvas', executionMode: 'agent-dock' }]) {
+    const explanation = harness({ mcpServers: [{ id: 'inventory', name: 'Inventory', enabled: true }] });
+    const response = await explanation.post([{ role: 'user', content: '月亮为什么会有阴晴圆缺？' }], { webMode: 'auto', ...options });
+    assert.equal(response.message, '已经完成。');
+    assert.equal(explanation.modelCalls.length, 1);
+    assert.equal(explanation.searchCalls.length, 0);
+    assert.equal(explanation.discoveryCalls.length, 0);
+  }
 });
 
 const externalRouteClassifierRuntime = {
@@ -1020,6 +1087,43 @@ test('streamed task gets the explicit reasoning effort and auto omits it', async
   }
 });
 
+
+test('ordinary managed streaming releases the runtime request acquired after a pause', async () => {
+  const activeRequests = new Set();
+  let openedRequests = 0;
+  let checkpoints = 0;
+  let finishStreaming;
+  const finished = new Promise((resolve) => { finishStreaming = resolve; });
+  const agent = harness({
+    beginRuntimeRequest: async () => {
+      const id = ++openedRequests;
+      activeRequests.add(id);
+      return async () => {
+        activeRequests.delete(id);
+        if (id === 2) finishStreaming();
+      };
+    },
+    streamReply: () => new Response('data: {"choices":[{"delta":{"content":"配色建议"}}]}\n\ndata: [DONE]\n\n'),
+  });
+  const execution = {
+    now: Date.now,
+    async checkpoint({ beforePause, afterResume }) {
+      if (++checkpoints !== 2) return;
+      await beforePause();
+      assert.equal(activeRequests.size, 0);
+      await afterResume();
+    },
+  };
+  const output = await agent.postRaw(new Request('http://localhost/api/agent', {
+    method: 'POST',
+    body: JSON.stringify({ model: 'test-chat', managedRun: true, webMode: 'off', messages: [{ role: 'user', content: '解释互补色的概念。' }] }),
+  }), execution);
+  assert.equal(output.kind, 'stream');
+  assert.match(await new Response(output.body).text(), /配色建议/);
+  await finished;
+  assert.equal(openedRequests, 2);
+  assert.equal(activeRequests.size, 0);
+});
 
 const reviewToolName = 'agent_parallel_review';
 const creativeReviewBrief = '请为一家社区咖啡馆规划冬季主题活动：目标是吸引周边居民，预算500元，不使用抽奖。给出两套方案并比较取舍。';
@@ -1452,11 +1556,12 @@ test('GitHub 仓库只读查询会发现并下发 MCP 工具', async () => {
   assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
 });
 
-test('MCP 只读传输故障只对同一调用重试一次并在恢复后完成', async () => {
+test('MCP 只读传输故障恢复后即使达到调用上限也能交付', async () => {
   const server = recoveryMcpServer();
   const tool = recoveryMcpTool(server, 'read_status');
   let attempts = 0;
   const agent = harness({
+    mcpToolMaxCallsPerTurn: 2,
     mcpServers: [server],
     mcpTools: [tool],
     callMcpTool: async () => {
@@ -1465,7 +1570,9 @@ test('MCP 只读传输故障只对同一调用重试一次并在恢复后完成'
       return { isError: false, text: 'status: ready' };
     },
     reply: (payload, count) => {
-      if (payload.tool_choice === 'none') return { content: '已核验：状态为 ready。' };
+      if (payload.messages.some((message) => message.tool_call_id === 'read-status-2' && message.content.includes('status: ready'))) {
+        return { content: '已核验：状态为 ready。' };
+      }
       return { content: null, tool_calls: [recoveryMcpCall(tool, `read-status-${count}`, { query: 'status' })] };
     },
   });
@@ -1515,7 +1622,9 @@ test('MCP 初始参数非法时只允许同一只读工具修参一次', async (
     mcpTools: [tool],
     callMcpTool: async () => ({ isError: false, text: 'status: ready' }),
     reply: (payload, count) => {
-      if (payload.tool_choice === 'none') return { content: '已核验：参数修正后状态为 ready。' };
+      if (payload.messages.some((message) => message.tool_call_id === 'read-status-fixed' && message.content.includes('status: ready'))) {
+        return { content: '已核验：参数修正后状态为 ready。' };
+      }
       if (count === 1) return { content: null, tool_calls: [recoveryMcpCall(tool, 'read-status-bad', '{')] };
       return { content: null, tool_calls: [recoveryMcpCall(tool, 'read-status-fixed', { query: 'status' })] };
     },
@@ -1525,7 +1634,7 @@ test('MCP 初始参数非法时只允许同一只读工具修参一次', async (
   assert.equal(data.message, '已核验：参数修正后状态为 ready。');
   assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['read_status']);
   assert.deepEqual(agent.mcpCalls[0].args, { query: 'status' });
-  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'auto').length, 2);
+  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'auto').length, 3);
   const recoveryCall = agent.modelCalls.find((call) => call.payload.tool_choice === 'auto' && call.payload.tools?.length === 1);
   assert.ok(recoveryCall);
   assert.equal(recoveryCall.payload.tools[0].function.name, tool.name);
@@ -1578,6 +1687,127 @@ test('MCP 写工具和策略拦截都不会因失败进入自动重放', async (
     assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'none').length, 1);
     assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
   }
+});
+
+test('MCP recovers one failed read without repeating acknowledged calls in the batch', async () => {
+  const server = recoveryMcpServer();
+  const status = recoveryMcpTool(server, 'read_status');
+  const details = recoveryMcpTool(server, 'read_profile');
+  let attempts = 0;
+  const agent = harness({
+    mcpServers: [server], mcpTools: [status, details],
+    async callMcpTool(_server, name) {
+      if (name === 'read_status' && ++attempts === 1) throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+      return { isError: false, text: name === 'read_status' ? 'status: ready' : 'profile: verified fixture' };
+    },
+    reply(payload, count) {
+      if (count === 1) return deliveryReply(
+        recoveryMcpCall(details, 'ready-profile', { query: 'profile' }),
+        recoveryMcpCall(status, 'transient-status', { query: 'status' }),
+      );
+      if (count === 2) {
+        assert.deepEqual(payload.tools?.map((tool) => tool.function.name), [status.name]);
+        assert.ok(payload.messages.some((message) => message.role === 'tool' && message.tool_call_id === 'ready-profile' && message.content.includes('verified fixture')));
+        return deliveryReply(recoveryMcpCall(status, 'recovered-status', { query: 'status' }));
+      }
+      assert.ok(payload.messages.some((message) => message.tool_call_id === 'recovered-status' && message.content.includes('status: ready')));
+      return { content: '已核验仓库状态与资料。' };
+    },
+  });
+  const data = await agent.post([{ role: 'user', content: '请查询 GitHub 仓库当前状态和资料，并说明结果。' }]);
+  assert.equal(data.message, '已核验仓库状态与资料。');
+  assert.deepEqual(agent.mcpCalls.map(({ toolName }) => toolName), ['read_profile', 'read_status', 'read_status']);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
+});
+
+test('MCP transport recovery binds the failed call, including arguments and a new receipt ID', async () => {
+  const server = recoveryMcpServer();
+  const tool = recoveryMcpTool(server, 'read_status');
+  const priorArgs = { query: 'already-read', filters: { active: true, limit: 1 } };
+  const failedArgs = { query: 'unread', filters: { active: true, limit: 1 } };
+  for (const [retryId, retryArgs, complete] of [
+    ['fresh-receipt', { filters: { limit: 1, active: true }, query: 'unread' }, true],
+    ['fresh-receipt', priorArgs, false],
+    ['fresh-receipt', { query: 'unread', filters: { active: false, limit: 1 } }, false],
+    ['failed-read', failedArgs, false],
+  ]) {
+    const agent = harness({
+      mcpServers: [server], mcpTools: [tool],
+      async callMcpTool(_server, _name, args) {
+        if (args.query === 'unread' && agent.mcpCalls.length === 2) {
+          throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+        }
+        return { isError: false, text: `verified ${args.query}` };
+      },
+      reply(payload, count) {
+        if (count === 1) return deliveryReply(
+          recoveryMcpCall(tool, 'first-read', priorArgs),
+          recoveryMcpCall(tool, 'failed-read', failedArgs),
+        );
+        if (count === 2 && payload.tool_choice === 'auto') return deliveryReply(recoveryMcpCall(tool, retryId, retryArgs));
+        if (payload.messages.some((message) => message.tool_call_id === retryId && message.content.includes('verified unread'))) {
+          return { content: '仓库状态已核验。' };
+        }
+        return { content: '没有核验到所需的仓库状态。' };
+      },
+    });
+    const data = await agent.post([{ role: 'user', content: '请查询 GitHub 的两个仓库状态，并说明结果。' }]);
+    assert.deepEqual(agent.mcpCalls.map(({ args }) => args), complete ? [priorArgs, failedArgs, retryArgs] : [priorArgs, failedArgs]);
+    assert.equal(agent.generationLogFinishes.at(-1).status, complete ? 'success' : 'error');
+    if (complete) assert.equal(data.message, '仓库状态已核验。');
+    else assert.match(data.message, /任务尚未全部完成|任务未完成|尚未完成/);
+  }
+});
+
+test('the MCP loop continues after two independent recoveries and delivers all observed reads', async (t) => {
+  const server = recoveryMcpServer();
+  const status = recoveryMcpTool(server, 'read_status');
+  const details = recoveryMcpTool(server, 'read_profile');
+  const work = ['base', 'transport', 'transport', 'schema', 'fourth', 'fifth', 'sixth'];
+  for (const source of ['chat', 'canvas']) await t.test(source, async () => {
+    let transportAttempts = 0;
+    let modelRound = 0;
+    const agent = harness({
+      mcpServers: [server], mcpTools: [status, details],
+      async callMcpTool(_server, _name, args) {
+        if (args.query === 'transport' && ++transportAttempts === 1) {
+          throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+        }
+        return { isError: false, text: 'confirmed ' + args.query };
+      },
+      reply(payload) {
+        const round = modelRound++;
+        const receipts = payload.messages.filter((message) => message.role === 'tool');
+        switch (round) {
+          case 0: return deliveryReply(recoveryMcpCall(details, 'base', { query: 'base' }), recoveryMcpCall(status, 'transport-error', { query: 'transport' }));
+          case 1:
+            assert.deepEqual(payload.tools.map((tool) => tool.function.name), [status.name]);
+            return deliveryReply(recoveryMcpCall(status, 'transport-repaired', { query: 'transport' }));
+          case 2:
+            assert.ok(receipts.some((message) => message.tool_call_id === 'transport-repaired' && message.content.includes('confirmed transport')));
+            assert.ok(payload.tools.some((tool) => tool.function.name === details.name));
+            return deliveryReply(recoveryMcpCall(details, 'schema-error', '{'));
+          case 3:
+            assert.deepEqual(payload.tools.map((tool) => tool.function.name), [details.name]);
+            return deliveryReply(recoveryMcpCall(details, 'schema-repaired', { query: 'schema' }));
+          case 4:
+            assert.ok(receipts.some((message) => message.tool_call_id === 'schema-repaired' && message.content.includes('confirmed schema')));
+            return deliveryReply(...['fourth', 'fifth', 'sixth'].map((query) => recoveryMcpCall(status, query, { query })));
+          default:
+            assert.deepEqual(receipts.filter((message) => message.content.includes('confirmed ')).map((message) => message.tool_call_id), [
+              'base', 'transport-repaired', 'schema-repaired', 'fourth', 'fifth', 'sixth',
+            ]);
+            return { content: '六项仓库资料均已核验。' };
+        }
+      },
+    });
+    const options = source === 'canvas' ? { source, executionMode: 'agent-dock' } : {};
+    const result = await agent.post([{ role: 'user', content: '请查询 GitHub 仓库当前状态和资料，并说明结果。' }], options);
+    assert.equal(result.message, '六项仓库资料均已核验。');
+    assert.deepEqual(agent.mcpCalls.map((call) => call.args.query), work);
+    assert.equal(modelRound, 6);
+    assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
+  });
 });
 
 test('MCP 首轮多个失败不会被误判为单工具成功', async () => {
@@ -2526,32 +2756,183 @@ test('firewall requests load and execute Windows desktop tools without exposing 
 });
 
 const browserLinkFixture = 'https://example.test/?view=recent#/console/dashboard';
-const linkReadServer = { id: 'playwright-link', name: 'Browser Control', catalogId: 'playwright', enabled: true, allowWrite: true, lazy: true };
+const linkReadServer = { id: 'playwright-link', name: 'Browser Control', catalogId: 'playwright', transport: 'stdio', enabled: true, allowWrite: true, lazy: true };
 const unrelatedLinkServer = { id: 'unrelated-link', name: 'Unrelated', enabled: true, allowWrite: true, lazy: false };
 
-function linkReadTool(name, server = linkReadServer) {
+function linkReadTool(name, server = linkReadServer, blocked = false) {
   return {
     id: 'mcp:' + server.id + ':' + name, name: server.id + '__' + name, source: 'mcp',
     description: 'Browser link test: ' + name,
-    schema: { type: 'object', properties: name === 'browser_navigate' ? { url: { type: 'string' } } : {} },
+    schema: { type: 'object', properties: name === 'browser_tabs' ? { action: { type: 'string' }, url: { type: 'string' } } : {} },
     tags: ['mcp'], permissions: ['network'], risk: 'external_side_effect', gating: () => true,
-    mcp: { serverId: server.id, serverName: server.name, toolName: name, readOnly: false, blocked: false },
+    mcp: { serverId: server.id, serverName: server.name, toolName: name, readOnly: false, blocked },
   };
 }
 
-test('standalone URL reads the exact page without asking a model to plan actions', async () => {
+const browserLinkResult = (url = browserLinkFixture, metadata = '') => ({
+  isError: false, text: `### Page\n- Page URL: ${url}\n- Page Title: private-title-fixture\n${metadata}### Snapshot\n- paragraph: private-page-body-fixture`,
+});
+const canvasLinkDock = { source: 'canvas', executionMode: 'agent-dock', intentText: browserLinkFixture };
+const linkBrowserTools = [linkReadTool('browser_tabs'), linkReadTool('browser_click'), linkReadTool('other', unrelatedLinkServer)];
+
+function assertNoBrowserLinkPlanning(agent) {
+  assert.equal(agent.searchCalls.length + agent.discoveryCalls.length + agent.calls.length + agent.candidateCalls.length, 0);
+}
+
+test('standalone URL opens the exact page in a new tab without asking a model to plan actions', async () => {
+  for (const [extra, content] of [[{}, browserLinkFixture], [canvasLinkDock, `${browserLinkFixture}\n\n[画布上下文]\n打开其他网站`]]) {
+    const agent = harness({
+      noChatModel: true, mcpServers: [linkReadServer, unrelatedLinkServer], mcpTools: linkBrowserTools,
+      tabbitAvailable: true,
+      runTabbitBrowserAction: async () => ({ ok: true, response: { ok: true, connection: { browser: 'disconnected' } } }),
+      approvalOverrides: { assessToolApproval: realApproval.assessToolApproval },
+      callMcpTool: async () => browserLinkResult(),
+    });
+    const result = await agent.post([{ role: 'user', content: '上轮任务' }, { role: 'assistant', content: '要继续点击提交吗？' }, { role: 'user', content }], { webMode: 'auto', ...extra });
+    assert.deepEqual(agent.mcpCalls, [{ server: linkReadServer.id, toolName: 'browser_tabs', args: { action: 'new', url: browserLinkFixture } }]);
+    assert.deepEqual(agent.runtimeLoads.map((entry) => entry.servers.map(({ id }) => id)), [[linkReadServer.id]]);
+    assert.deepEqual(agent.tabbitCalls, [{ action: 'diagnose' }]);
+    assertNoBrowserLinkPlanning(agent);
+    assert.equal(result.ok, true);
+    assert.equal(result.intentPreview.route, 'browser');
+    assert.match(result.message, /已打开.*example\.test/);
+    assert.doesNotMatch(JSON.stringify([result, agent.mcpAuditCalls]), /private-title-fixture|private-page-body-fixture|view=recent/);
+  }
+});
+
+test('standalone URL respects disabled networking; a Canvas node or link in context does not navigate', async () => {
+  const offline = harness({ noChatModel: true, tabbitAvailable: true, mcpServers: [linkReadServer], mcpTools: linkBrowserTools });
+  const result = await offline.post([{ role: 'user', content: browserLinkFixture }], { webMode: 'off' });
+  assert.match(result.message, /联网已关闭.*没有打开/);
+  assert.equal(result.webSearchDecision.status, 'disabled');
+  assert.equal(offline.runtimeLoads.length + offline.tabbitCalls.length + offline.mcpCalls.length, 0);
+  assertNoBrowserLinkPlanning(offline);
+  for (const [content, extra] of [
+    [browserLinkFixture, { source: 'canvas', executionMode: 'node' }],
+    [`请总结画布内容\n\n[画布上下文]\n${browserLinkFixture}`, { ...canvasLinkDock, intentText: '请总结画布内容' }],
+    [`请总结这段内容\n\n${browserLinkFixture}`, { intentText: browserLinkFixture }],
+  ]) {
+    const agent = harness({ tabbitAvailable: true, mcpServers: [linkReadServer], mcpTools: linkBrowserTools, reply: () => ({ content: '仅文本。' }) });
+    const reply = await agent.post([{ role: 'user', content }], { webMode: 'auto', ...extra });
+    if (extra.executionMode === 'node') assert.equal(reply.intentPreview.deliverable, 'TEXT');
+    assert.notEqual(reply.intentPreview.route, 'browser');
+    assert.equal(agent.runtimeLoads.length + agent.tabbitCalls.length + agent.mcpCalls.length + agent.searchCalls.length + agent.images.length, 0);
+  }
+});
+
+test('standalone URL only examines enabled browser connectors and does not infer a login failure', async () => {
   const agent = harness({
-    mcpServers: [linkReadServer, unrelatedLinkServer],
-    mcpTools: [linkReadTool('browser_navigate'), linkReadTool('browser_click'), linkReadTool('other', unrelatedLinkServer)],
-    callMcpTool: async () => ({ isError: false, text: '### Page\n- Page URL: ' + browserLinkFixture + '\n- Page Title: Demo Dashboard\n### Snapshot\n- paragraph: private-page-body-fixture' }),
-    reply: () => ({ content: '模型没有打开页面就猜需要登录。' }),
+    noChatModel: true, tabbitAvailable: true, mcpServers: [{ ...linkReadServer, enabled: false }, unrelatedLinkServer],
+    runTabbitBrowserAction: async () => ({ ok: false, error: 'private-connection-fixture' }),
+  });
+  const result = await agent.post([{ role: 'user', content: browserLinkFixture }], { webMode: 'always' });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /没有可用的浏览器连接.*未打开/);
+  assert.doesNotMatch(result.message, /private-connection-fixture|需要登录/);
+  assert.deepEqual(agent.tabbitCalls, [{ action: 'diagnose' }]);
+  assert.equal(agent.runtimeLoads.length + agent.mcpCalls.length, 0);
+  assertNoBrowserLinkPlanning(agent);
+});
+
+test('standalone URL uses only a connected Tabbit instance and requires its terminal receipt', async () => {
+  for (const status of ['succeeded', 'queued', 'running']) {
+    const agent = harness({
+      noChatModel: true, tabbitAvailable: true, mcpServers: [linkReadServer], mcpTools: linkBrowserTools,
+      publicSettings: { mcpApprovalPolicy: 'full' },
+      approvalOverrides: { assessToolApproval: realApproval.assessToolApproval },
+      runTabbitBrowserAction: async (args) => args.action === 'diagnose'
+        ? { ok: true, response: { ok: true, connection: { browser: 'connected' } } }
+        : { ok: true, status, response: { result: { value: { pageUrl: browserLinkFixture, status: 200, secret: 'private-tabbit-fixture' } } } },
+    });
+    const result = await agent.post([{ role: 'user', content: browserLinkFixture }], { webMode: 'auto' });
+    assert.deepEqual(agent.tabbitCalls.map(({ action }) => action), ['diagnose', 'nodejs']);
+    assert.ok(agent.tabbitCalls[1].code.includes(`page.goto(${JSON.stringify(browserLinkFixture)},`));
+    assert.equal(agent.runtimeLoads.length + agent.mcpCalls.length, 0);
+    assertNoBrowserLinkPlanning(agent);
+    assert.equal(result.ok, status === 'succeeded');
+    assert.match(result.message, status === 'succeeded' ? /^已打开/ : /仍在排队或运行.*尚未确认/);
+    assert.doesNotMatch(JSON.stringify([result, agent.mcpAuditCalls]), /private-tabbit-fixture|view=recent/);
+  }
+});
+
+test('standalone URL approval authorizes exactly one navigation and rejects stale connections', async (t) => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'sanmao-browser-link-approval-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const server = { ...linkReadServer, args: ['original-fixture'] };
+  let toolPolicy = 'ask';
+  const agent = harness({
+    noChatModel: true, mcpServers: [server, unrelatedLinkServer], mcpTools: linkBrowserTools,
+    publicSettings: { mcpApprovalPolicy: 'always' },
+    approvalOverrides: {
+      assessToolApproval: realApproval.assessToolApproval,
+      toolApprovalPolicy: () => toolPolicy,
+      createApproval: (record) => realApproval.createApproval(record, { dataDir }),
+      claimApproval: (id) => realApproval.claimApproval(id, { dataDir }),
+    },
+    callMcpTool: async () => browserLinkResult(),
+  });
+  const postLink = () => agent.post([{ role: 'user', content: browserLinkFixture }], { webMode: 'auto' });
+  const pending = await postLink();
+  assert.equal(pending.needsApproval, true);
+  assert.match(pending.message, /确认前不会访问目标页/);
+  assert.doesNotMatch(JSON.stringify(pending), /view=recent|console\/dashboard/);
+  assert.equal(agent.mcpCalls.length, 0);
+  const outcomes = await Promise.all(['approve', 'approve'].map((action) => agent.resumeApproval(pending.approval.id, action)));
+  const accepted = outcomes.find(({ status }) => status === 200);
+  assert.equal(accepted?.body.ok, true);
+  assert.match(accepted.body.message, /^已打开/);
+  assert.equal(outcomes.filter(({ status }) => status === 404).length, 1);
+  assert.deepEqual(agent.mcpCalls, [{ server: server.id, toolName: 'browser_tabs', args: { action: 'new', url: browserLinkFixture } }]);
+
+  const rejected = await postLink();
+  assert.equal((await agent.resumeApproval(rejected.approval.id, 'reject')).body.rejected, true);
+  assert.equal((await agent.resumeApproval(rejected.approval.id, 'approve')).status, 404);
+
+  const stale = await postLink();
+  server.args = ['changed-fixture'];
+  const loads = agent.runtimeLoads.length;
+  const refused = await agent.resumeApproval(stale.approval.id, 'approve');
+  assert.equal(refused.body.ok, false);
+  assert.match(refused.body.message, /连接或权限已变更.*未打开/);
+  assert.equal(agent.runtimeLoads.length, loads);
+
+  const noLongerPermitted = await postLink();
+  toolPolicy = 'block';
+  const denied = await agent.resumeApproval(noLongerPermitted.approval.id, 'approve');
+  assert.equal(denied.body.ok, false);
+  assert.match(denied.body.message, /权限不允许.*未打开/);
+  assert.equal(agent.mcpCalls.length, 1);
+  assertNoBrowserLinkPlanning(agent);
+  assert.doesNotMatch(JSON.stringify([outcomes, refused, denied, agent.mcpAuditCalls]), /view=recent|private-/);
+});
+
+test('standalone URL respects the browser tool policy and does not route around it', async () => {
+  const agent = harness({
+    noChatModel: true, mcpServers: [linkReadServer], mcpTools: [linkReadTool('browser_tabs', linkReadServer, true)],
   });
   const result = await agent.post([{ role: 'user', content: browserLinkFixture }], { webMode: 'auto' });
-  assert.deepEqual(agent.mcpCalls.map(({ toolName, args }) => [toolName, args]), [['browser_navigate', { url: browserLinkFixture }]]);
-  assert.deepEqual(agent.runtimeLoads[0].servers.map(({ id }) => id), [linkReadServer.id]);
-  assert.equal(agent.searchCalls.length + agent.discoveryCalls.length + agent.calls.length, 0);
-  assert.match(result.message, /已打开.*Demo Dashboard/s);
-  assert.doesNotMatch(result.message, /private-page-body-fixture/);
+  assert.equal(result.ok, false);
+  assert.match(result.message, /权限不允许.*未打开/);
+  assert.equal(agent.mcpCalls.length, 0);
+  assertNoBrowserLinkPlanning(agent);
+});
+
+test('standalone URL does not claim success after a redirect, HTTP error, or ambiguous tool return', async () => {
+  for (const [fixture, expected] of [
+    [browserLinkResult('https://example.test/login?token=private-redirect-fixture'), /最终地址与原链接不同/],
+    [browserLinkResult(browserLinkFixture, '- HTTP status: 403 Forbidden\n'), /HTTP 403/],
+    [browserLinkResult(browserLinkFixture, '- Page status: crashed\n'), /未能确认/],
+    [{ isError: false, text: 'unstructured private-navigation-fixture' }, /未能确认/],
+    [{ isError: true, text: 'private-navigation-fixture' }, /未能确认/],
+  ]) {
+    const agent = harness({ noChatModel: true, mcpServers: [linkReadServer], mcpTools: linkBrowserTools, callMcpTool: async () => fixture });
+    const result = await agent.post([{ role: 'user', content: browserLinkFixture }], { webMode: 'auto' });
+    assert.equal(result.ok, false);
+    assert.match(result.message, expected);
+    assert.equal(agent.mcpCalls.length, 1);
+    assertNoBrowserLinkPlanning(agent);
+    assert.doesNotMatch(JSON.stringify([result, agent.mcpAuditCalls]), /private-|需要登录/);
+  }
 });
 
 test('English browser follow-ups discover Browser MCP and re-observe after a click', async () => {

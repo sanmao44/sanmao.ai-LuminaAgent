@@ -20,9 +20,8 @@ function failureSignature(failure: AgentToolFailureRecord) {
 /**
  * Convert runtime failure evidence into one bounded recovery decision.
  *
- * The application deliberately gets one recovery attempt only. A second
- * failure, a policy/capability failure, or an unclassified result must be
- * surfaced instead of being handed back to an unconstrained tool loop.
+ * The loop can repair independent read failures. Each failed call gets one
+ * attempt, and policy, capability and unclassified failures require separate evidence.
  */
 export function planAgentToolFailureRecovery(
   failures: readonly AgentToolFailureRecord[],
@@ -60,7 +59,7 @@ export function planAgentToolFailureRecovery(
       action: 'retry_readonly',
       category: first.category,
       toolNames: [first.toolName || ''],
-      instruction: `工具 ${first.toolName} 遇到有传输证据的环境故障。先依据该传输错误码判断，再对同一个只读工具重试一次；禁止改成写操作或重复提交可能产生副作用的请求。`,
+      instruction: `工具 ${first.toolName} 遇到有传输证据的环境故障。先依据该传输错误码判断，再用原参数对同一个只读工具重试一次；禁止改成写操作或重复提交可能产生副作用的请求。`,
       userMessage: `工具 ${first.toolName} 遇到可确认的环境故障。Agent 将对同一只读调用重试一次，若仍失败会停止并给出排除证据。`,
     };
   }

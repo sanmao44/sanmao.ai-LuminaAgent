@@ -35,6 +35,14 @@ test('a surface with its own answer editor still has a stop control', () => {
   assert.doesNotMatch(html, /<form|<input|\bdisabled\b/);
 });
 
+test('running and paused main Agent tasks still have a stop control when pause lives in the send button', () => {
+  const props = { busy: true, showLifecycleControls: false, onStop() {} };
+  for (const state of ['running', 'pausing', 'paused']) {
+    assert.match(render(state, props), /aria-label="停止当前任务"/);
+  }
+  assert.doesNotMatch(render('cancelling', props), /停止当前任务/);
+});
+
 test('a successful run has no redundant card and other task controls remain', () => {
   assert.equal(render('succeeded'), '');
   assert.match(render('failed'), /role="status"/);

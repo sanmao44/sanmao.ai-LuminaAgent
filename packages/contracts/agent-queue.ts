@@ -1,5 +1,6 @@
 import type { AgentDeliverable } from './planning';
 import type { AgentReasoningEffort } from './agent-reasoning';
+import type { AgentProjectContext } from './project-command';
 
 /** Serializable reference captured when a user submits a queued Agent turn. */
 export type AgentQueuedReference = {
@@ -27,7 +28,7 @@ export type AgentQueuedFile = {
 };
 
 /** A future Agent turn accepted while another turn is still running. */
-export type AgentQueuedTurn = {
+export type AgentQueuedTurn = AgentProjectContext & {
   id: string;
   content: string;
   references: AgentQueuedReference[];

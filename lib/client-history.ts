@@ -4,6 +4,8 @@ import { emitWorkspaceChange, emitWorkspaceMutation } from './workspace-events';
 import type { StorageWriteGuard } from '@/packages/contracts';
 import type { AgentAssistantRunStatus, AgentProgressStep } from '@/packages/contracts/agent';
 import type { AgentQueuedTurn } from '@/packages/contracts/agent-queue';
+import type { AgentProjectContext } from '@/packages/contracts/project-command';
+import type { AgentReasoningOptions } from '@/packages/contracts/agent-reasoning';
 import type { AgentCommandStep } from '@/packages/contracts/local-command';
 import type { UpscaleOutputFormat } from './types';
 import type { LocalEditAnnotation } from './local-edit';
@@ -91,7 +93,7 @@ export type ChatFollowUp = {
   content: string;
 };
 
-export type ChatHistoryMessage = {
+export type ChatHistoryMessage = AgentProjectContext & {
   id: string;
   role: 'user' | 'assistant';
   content: string;
@@ -109,7 +111,7 @@ export type ChatHistoryMessage = {
   /** The active assistant response requires user clarification. */
   needsInput?: boolean;
   /** Link to the active assistant run so this conversation can reconnect after a reload. */
-  assistantRun?: { runId: string; retryVersionId?: string; previousVersionIndex?: number; pendingSince: number; task?: string; durationSeconds?: number; deliverable?: string; model?: string; imageModelId?: string };
+  assistantRun?: AgentProjectContext & { runId: string; retryVersionId?: string; previousVersionIndex?: number; pendingSince: number; task?: string; durationSeconds?: number; deliverable?: string; model?: string; imageModelId?: string };
   /** Latest durable status retained when a managed Agent run reaches a terminal or interrupted state. */
   agentRunStatus?: AgentAssistantRunStatus;
   /** True while this user turn is accepted but waiting for the active Agent run. */
@@ -122,7 +124,7 @@ export type ChatHistoryMessage = {
   audioTranscriptionModelId?: string;
 };
 
-export type ChatSession = {
+export type ChatSession = AgentProjectContext & AgentReasoningOptions & {
   id: string;
   /** Creative project that owns this conversation. Legacy sessions may omit it. */
   projectId?: string;

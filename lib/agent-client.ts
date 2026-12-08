@@ -197,7 +197,8 @@ export type AgentResponse = AgentParallelReviewResult & {
   [key: string]: unknown;
 };
 
-export type AgentStreamEvent = AgentResponse & {
+export type AgentStreamEvent = Omit<AgentResponse, "message"> & {
+  message?: string;
   type?: "status" | "delta" | "final" | "error" | "approval_required" | "command_step";
   commandStep?: AgentCommandStep;
   stage?: string;
@@ -244,7 +245,7 @@ export async function readAgentEventStream(
   const decoder = new TextDecoder();
   let buffer = "";
   let streamedText = "";
-  const finalRef: { current: AgentResponse | null } = { current: null };
+  const finalRef: { current: AgentStreamEvent | null } = { current: null };
   let streamError = "";
   const cancelReader = () => void reader.cancel().catch(() => undefined);
   if (options.signal?.aborted) cancelReader();
@@ -255,6 +256,7 @@ export async function readAgentEventStream(
     const frames = buffer.split(/\r?\n\r?\n/);
     buffer = frames.pop() || "";
     for (const frame of frames) {
+      if (options.signal?.aborted) return;
       const data = frame
         .split(/\r?\n/)
         .filter((line) => line.startsWith("data:"))
@@ -639,6 +641,7 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
   let disconnected = false;
   let lastStatus: AgentAssistantRunStatus | undefined;
   let lastCommandSteps = "";
+  let lastPartialText = "";
   while (true) {
     if (options.signal?.aborted) throw abortError(options.signal);
     let reply: AgentAssistantRunReply;
@@ -668,6 +671,11 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
     // Sending the durable status again intentionally clears any transient
     // connection warning in the UI after the first successful read.
     options.onRunStatus?.(reply.run);
+    const partialText = reply.partialText;
+    if (typeof partialText === "string" && partialText.length > lastPartialText.length && partialText.startsWith(lastPartialText)) {
+      options.onEvent?.({ type: "delta", text: partialText.slice(lastPartialText.length) });
+      lastPartialText = partialText;
+    }
     const steps = readCommandSteps(reply.commandSteps, true);
     if (steps.length) {
       const signature = JSON.stringify(steps);

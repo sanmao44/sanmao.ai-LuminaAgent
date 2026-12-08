@@ -1,8 +1,9 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createTaskRepository } from '@/lib/repositories/task-repository';
-import { AGENT_PROJECT_GRANT_TTL_MS, type AgentProjectGrant } from '@/packages/contracts/project-command';
+import { AGENT_PROJECT_GRANT_TTL_MS, isAgentProjectDirectory, type AgentProjectGrant } from '@/packages/contracts/project-command';
+import { addFilesystemRoot, listFilesystemRoots, samePath } from '@/lib/mcp/filesystem-roots';
 import { createProjectCommandPort } from './project-command';
-import { createProjectTypecheckPort } from './project-typecheck';
+import { createProjectTypecheckPort, validateAuthorizedDirectory } from './project-typecheck';
 
 type GrantRecord = AgentProjectGrant & { id: string; createdAt: string; bindingHash: string; tokenHash: string };
 export type ProjectAccessBinding = { origin: string; owner: string };
@@ -12,17 +13,28 @@ const grants = createTaskRepository<GrantRecord>({ fileName: 'agent-project-acce
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const bindingHash = (binding: ProjectAccessBinding) => digest(JSON.stringify([binding.origin, binding.owner]));
 
+export function listLocalProjectDirectories() {
+  const roots = listFilesystemRoots();
+  return [...new Set(roots.flatMap((root) => {
+    const checked = validateAuthorizedDirectory(root, roots);
+    return checked.ok && isAgentProjectDirectory(checked.directory) ? [checked.directory] : [];
+  }))];
+}
+
+/** A native picker result may add read access, but cannot change existing write access. */
+export function addPickedLocalProject(directory: string) {
+  const checked = validateAuthorizedDirectory(directory, [directory]);
+  if (!checked.ok) throw new Error(checked.reason);
+  if (!isAgentProjectDirectory(checked.directory)) throw new Error('项目路径太长或不受支持，请选择另一个目录。');
+  if (!listFilesystemRoots().some((root) => samePath(root, checked.directory))) addFilesystemRoot(checked.directory);
+  return checked.directory;
+}
+
 /** Use the existing exact, configured project roots; nothing is granted by a chat/model path. */
-export function eligibleLocalProjects() {
+export function eligibleLocalProjects(projects = listLocalProjectDirectories()) {
   const command = createProjectCommandPort();
   const typecheck = createProjectTypecheckPort();
-  const roots = command.listAuthorizedRoots();
-  return [...new Set(roots.flatMap((root) => {
-    const script = command.validateDirectory(root, roots);
-    if (script.ok) return [script.directory];
-    const types = typecheck.validateDirectory(root, roots);
-    return types.ok ? [types.directory] : [];
-  }))];
+  return projects.filter((root) => command.validateDirectory(root, projects).ok || typecheck.validateDirectory(root, projects).ok);
 }
 
 function publicGrant(record: GrantRecord): AgentProjectGrant {

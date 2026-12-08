@@ -1,6 +1,7 @@
 import type { ChatFile, ChatHistoryMessage } from '@/lib/client-history';
+import { agentSearchSourceLinks, type AgentSearchSourceLink } from '@/packages/contracts/agent-search';
 
-type Source = { id: string; messageId: string; title: string; detail?: string; file?: ChatFile };
+type Source = { id: string; messageId: string; title: string; detail?: string; file?: ChatFile; links?: AgentSearchSourceLink[] };
 
 export function agentConversationSources(messages: readonly ChatHistoryMessage[]) {
   const attachments: Source[] = [];
@@ -19,10 +20,13 @@ export function agentConversationSources(messages: readonly ChatHistoryMessage[]
       if (attachmentIds.has(reference.id)) continue;
       attachments.push({ id: `${message.id}:ref:${reference.id}`, messageId: message.id, title: reference.name });
     }
-    if (message.role === 'assistant' && message.webSearch) {
+    const search = message.webSearch;
+    if (message.role === 'assistant' && search && search.resultCount > 0) {
+      const links = agentSearchSourceLinks(search.sourceLinks);
       searches.push({
-        id: `${message.id}:search`, messageId: message.id, title: message.webSearch.query || '联网检索',
-        detail: `${message.webSearch.source === 'native' ? '模型原生联网' : '外部搜索'} · ${message.webSearch.resultCount} 条结果`,
+        id: `${message.id}:search`, messageId: message.id, title: search.query || '联网检索',
+        detail: `${search.source === 'native' ? '模型原生联网' : '外部搜索'} · 返回 ${search.resultCount} 条结果${links.length ? '' : '，无网页链接记录'}`,
+        links,
       });
     }
   }

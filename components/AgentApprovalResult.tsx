@@ -46,12 +46,7 @@ export default function AgentApprovalResult({ message, filesystemUndos = [], com
   return (
     <div className="message-approval-result">
       <span>{message}</span>
-      {commandSteps.length > 0 ? (
-        <details className="agent-progress-summary">
-          <summary>命令执行记录 · {commandSteps.length} 步</summary>
-          <AgentCommandSteps steps={commandSteps} />
-        </details>
-      ) : null}
+      <AgentCommandSteps steps={commandSteps} />
       {onResolved && undos.length > 0 ? (
         <div className="agent-approval-actions">
           {undos.map((undo) => (

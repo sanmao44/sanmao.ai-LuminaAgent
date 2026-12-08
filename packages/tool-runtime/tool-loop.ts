@@ -57,7 +57,7 @@ export async function runToolLoop(options: RunToolLoopOptions): Promise<ToolLoop
   const now = options.now || Date.now;
   const startedAt = now();
   const maxSteps = Math.max(1, options.maxSteps ?? TOOL_LOOP_DEFAULT_MAX_STEPS);
-  const maxCalls = Math.max(1, options.maxCalls ?? TOOL_LOOP_DEFAULT_MAX_CALLS);
+  const maxCalls = Math.max(0, options.maxCalls ?? TOOL_LOOP_DEFAULT_MAX_CALLS);
   const deadline = startedAt + Math.max(1_000, options.deadlineMs ?? TOOL_LOOP_DEFAULT_DEADLINE_MS);
   const finalText = options.finalText || defaultFinalText;
   const trace: ToolLoopTraceStep[] = [];

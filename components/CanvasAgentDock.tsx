@@ -30,7 +30,7 @@ import AgentProgressSummary from "@/components/AgentProgressSummary";
 import { parseHyperframesRequest } from "@/packages/agent-core/hyperframes-request";
 import { readCommandSteps } from "@/lib/agent/command-step-history";
 import type { AgentCommandStep } from "@/packages/contracts/local-command";
-import { isAgentReasoningEffort, type AgentReasoningEffort, type AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
+import { isAgentReasoningEffort, reasoningEffortForModel, type AgentReasoningEffort, type AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
 import { readAgentReviewReceipts, type AgentParallelReviewOptions, type AgentParallelReviewResult } from "@/packages/contracts/agent-parallel-review";
 import { assistantRunGuidance as getAssistantRunGuidance, canControlAssistantRun, controlAssistantRun, pollAgentProgress, sendAssistantRunGuidance, shouldAcceptAssistantRunStatus, waitForAssistantRun } from "@/lib/agent-client";
 import AgentRunPauseButton from "@/components/AgentRunPauseButton";
@@ -723,11 +723,14 @@ export default function CanvasAgentDock({
   const [webMode, setWebMode] = useState<AgentWebMode>("off");
   const [reasoningEffort, setReasoningEffort] = useState<AgentReasoningEffort>("auto");
   const [parallelReview, setParallelReview] = useState(false);
-  const reasoningAvailable = Boolean(runtime?.models.some((item) =>
-    item.id === model && item.enabled && item.published && item.agentReasoningEffortSupported,
-  ));
-  const draftReasoningEffort = reasoningAvailable ? reasoningEffort : "auto";
+  const draftReasoningEffort = reasoningEffortForModel(model,
+    runtime?.models.filter((item) => item.enabled && item.published) ?? [], reasoningEffort);
   const draftParallelReview = draftReasoningEffort === "max" && parallelReview;
+  function changeChatModel(next: string) {
+    if (busy) return;
+    if (next !== model) setReasoningEffort("auto");
+    setModel(next);
+  }
   const [autoApply, setAutoApply] = useState(true);
   const [memory, setMemory] = useState<CanvasAgentDockMemory | undefined>();
   const sessionScopeKey = `${context.creativeProjectId || "default"}:${context.canvasId || "default"}`;
@@ -3170,7 +3173,7 @@ export default function CanvasAgentDock({
                 <span>{runGuidance.inputPrompt || runGuidance.detail}</span>
               </div>
             ) : null}
-            {workspaceSteps.length ? <AgentProgressSummary steps={workspaceSteps} /> : progressDetail ? <small className="canvas-agent-dock-progress" role="status" aria-live="off">{progressDetail}</small> : null}
+            {workspaceSteps.length ? <AgentProgressSummary steps={workspaceSteps} live /> : progressDetail ? <small className="canvas-agent-dock-progress" role="status" aria-live="off">{progressDetail}</small> : null}
             {streamText ? <p>{streamText}</p> : !progressDetail && runGuidance?.kind !== "waiting_for_input" ? <p>正在思考…</p> : null}
           </div>
         ) : null}
@@ -3435,10 +3438,7 @@ export default function CanvasAgentDock({
                 defaultModelId={runtime?.settings.agentModelId}
                 triggerLabelMode="model"
                 placeholder="选择对话模型"
-                onChange={(next) => {
-                  if (next !== model) setReasoningEffort("auto");
-                  setModel(next);
-                }}
+                onChange={changeChatModel}
                 className="canvas-agent-dock-model"
               />
             </div>
@@ -3472,8 +3472,10 @@ export default function CanvasAgentDock({
             </button>
           </div>
           <div className="canvas-agent-dock-composer-actions" role="group" aria-label="推理强度、结果处理与发送">
-            <AgentReasoningControl value={reasoningEffort} available={reasoningAvailable} onChange={setReasoningEffort} />
-            <AgentParallelReviewControl visible={reasoningAvailable && reasoningEffort === "max"} enabled={parallelReview} onChange={setParallelReview} />
+            <AgentReasoningControl value={draftReasoningEffort} modelId={model} models={runtime?.models || []}
+              onChange={setReasoningEffort} onModelChange={changeChatModel}
+              modelSelectionDisabled={busy} portalZIndex={CANVAS_Z_INDEX.modalPopover} />
+            <AgentParallelReviewControl visible={draftReasoningEffort === "max"} enabled={parallelReview} onChange={setParallelReview} />
             <label className="canvas-agent-dock-auto" title="开启后，图片和不含删除的 Patch 会自动写入；删除操作与复杂画布计划始终需要确认。明确要求保存时，文字回复也会创建节点。">
               <input
                 type="checkbox"

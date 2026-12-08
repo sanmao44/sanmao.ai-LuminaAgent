@@ -20,12 +20,13 @@ test('project access is local, browser-bound, temporary and independently revoca
   });
   const dataDir = path.join(temporary, 'data');
   const projectDir = path.join(temporary, 'project');
-  await mkdir(projectDir);
-  await writeFile(path.join(projectDir, 'package.json'), '{}');
+  const secondDir = path.join(temporary, 'another project');
+  await Promise.all([mkdir(projectDir), mkdir(secondDir)]);
+  await Promise.all([writeFile(path.join(projectDir, 'package.json'), '{}'), writeFile(path.join(secondDir, 'tsconfig.json'), '{}')]);
   Object.assign(process.env, { SANMAO_DATA_DIR: dataDir, SANMAO_NETWORK_MODE: 'local', SANMAO_LIFECYCLE: '1', SANMAO_ADMIN_PASSWORD: '' });
   const load = createTsRequire(process.cwd());
-  const { addFilesystemRoot, removeFilesystemRoot } = load('./lib/mcp/filesystem-roots');
-  const project = addFilesystemRoot(projectDir)[0];
+  const { addFilesystemRoot, readFilesystemRootEntries, removeFilesystemRoot } = load('./lib/mcp/filesystem-roots');
+  const project = addFilesystemRoot(projectDir, { write: true })[0];
   const { assistantRunOwner, handleAgentProjectAccessRequest, projectGrantForTurn } = load('./apps/api/agent-project-access-transport');
   const { AGENT_PROJECT_GRANT_HEADER } = load('./packages/contracts/project-command');
   const origin = 'http://127.0.0.1:3210';
@@ -83,4 +84,21 @@ test('project access is local, browser-bound, temporary and independently revoca
   const stale = await grant();
   removeFilesystemRoot(project);
   assert.equal(await get(stale)(), null);
+
+  addFilesystemRoot(project, { write: true });
+  const pick = (result, options = {}) => handleAgentProjectAccessRequest(request('POST', { ...options, body: { action: 'pick', directory: secondDir } }), async () => result);
+  const cancelled = await pick({ path: null });
+  assert.deepEqual(await cancelled.json(), { directory: null, access: { available: true, projects: [project], commandProjects: [project], grant: null } });
+  assert.equal((await pick({ path: secondDir }, { site: 'cross-site' })).status, 403);
+  assert.deepEqual(readFilesystemRootEntries(), [{ path: project, write: true }]);
+
+  const response = await pick({ path: secondDir });
+  assert.equal(response.status, 200);
+  const picked = await response.json();
+  assert.equal(response.headers.get('set-cookie'), null);
+  assert.equal(picked.access.grant, null);
+  assert.deepEqual(picked.access.projects, [project, picked.directory]);
+  assert.deepEqual(picked.access.commandProjects, picked.access.projects);
+  await pick({ path: project });
+  assert.deepEqual(readFilesystemRootEntries(), [{ path: project, write: true }, { path: picked.directory, write: false }]);
 });

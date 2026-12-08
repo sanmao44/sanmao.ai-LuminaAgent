@@ -100,10 +100,13 @@ function browserDestinationFrom(text: string) {
   return candidate;
 }
 
+const DECLINED_BROWSER_NAVIGATION = /^(?:(?:请\s*)?(?:先\s*)?(?:不要|别(?:再)?|不用|无需|不必|暂不|请勿|禁止|先不)\s*(?:帮我\s*)?(?:打开|访问|进入|前往|跳转到|登录|登陆|浏览)|(?:please\s+)?(?:do\s+not|don['’]t|never)\s+(?:open|visit|browse|go\s+to|navigate\s+to)\b)/iu;
+
 /** Classify the page task before read-only web search gets a chance to consume it. */
 export function classifyBrowserAutomation(input: string): BrowserAutomationIntent {
   const text = String(input || '').replace(/\s+/g, ' ').trim();
   if (!text) return { shouldAutomate: false, destination: '', steps: [], confidence: 'low', reason: 'empty-request' };
+  if (DECLINED_BROWSER_NAVIGATION.test(text)) return { shouldAutomate: false, destination: '', steps: [], confidence: 'high', reason: 'declined-navigation' };
   const destination = browserDestinationFrom(text);
   const genericNavigation = /(?:打开|访问|进入)\s*(?:浏览器|网页|网站|页面)/i.test(text)
     || /^\s*(?:please\s+)?(?:open|visit|go\s+to|navigate\s+to)\s+(?:the\s+)?(?:browser|web\s*page|website|page)\b/i.test(text);
@@ -266,7 +269,7 @@ export function resolveAgentWebMode(value: unknown, legacy?: unknown): AgentWebM
   return legacy === false ? 'off' : 'auto';
 }
 
-const explicitSearchPattern = /(?:联网|上网|搜索|查询|查找|检索|查证|核验|核实|找来源|给出处|官方(?:网站|公告)?|查新闻|搜一下|搜寻|找一?个|推荐几个|帮我选|值得买|哪里有).{0,32}|(?:search|look\s*up|check|verify|browse|find|recommend|compare)\b/i;
+const explicitSearchPattern = /(?:联网|上网|搜索|查询|查找|检索|查证|核验|核实|找来源|给出处|官方(?:网站|公告)?|查新闻|查一下|查资料|搜一下|搜寻|找一?个|推荐几个|帮我选|值得买|哪里有).{0,32}|(?:search|look\s*up|check|verify|browse|find|recommend|compare)\b/i;
 const questionPattern = /(?:[吗呢么][。.!！?？]*$|[?？]|\b(?:who|what|when|where|which|how|why|is|are|did|does|do|can)\b|(?:谁|什么|哪个|哪些|哪里|哪家|怎么|如何|多少|几家|值得不值得|好不好|怎么样|有何).{0,20}(?:吗|呢|？|\?|$))/i;
 const timeSensitivePattern = /(?:今天|今日|刚刚|现在|当前|实时|最新|近期|本周|本月|今年|最近|目前|截至|进展|更新|新闻|快讯|突发|天气|温度|价格|报价|股价|汇率|版本|更新日志|排名|比赛|赛程|比分|政策|法规|选举|任命|发布会|上映)/i;
 const verificationPattern = /(?:去世|逝世|死亡|病逝|失踪|辞职|离任|任职|当选|获奖|发布|上映|下架|关闭|宕机|真假|真伪|属实|谣言|假消息|辟谣|是否正确|是否存在|是否还在|还活着|发生了吗|是真的吗|真的假的|对不对|准确吗)/i;
@@ -280,6 +283,8 @@ const contextFollowUpPattern = /(?:^|[\s，。！？])(?:(?:他|她|它|其|这�
 const creativeOrArtifactPattern = /(?:生图|画图|绘图|改图|修图|海报|插画|提示词|prompt|代码|编程|typescript|javascript|python|脚本|文件|附件|总结|概括|改写|润色|翻译|摘要|整理成|数学题|公式|推导|证明|教程|步骤|怎么做|如何制作|设计方案)/i;
 const conversationalPattern = /^(?:你好|嗨|哈喽|谢谢|感谢|晚安|早上好|你好吗|你是谁|你叫什么|能帮我吗|可以吗|在吗|有人吗)[。.!！?？]*$/i;
 const stableConceptPattern = /^(?:请问)?(?:什么是|何为|请解释|解释一下|如何理解).{0,80}(?:概念|原理|定义|理论|算法|语法|函数|定理|物理|化学|数学|生物|编程|代码|机制|方法|光合作用|相对论|递归|向量|概率)[。.!！?？]*$/i;
+const explanatoryQuestionPattern = /^(?:[^。！？?？]{0,40}(?:为什么|为何|怎么会)|why\b)/i;
+const researchThenDeliverPattern = /^(?:请|帮我|请帮我)?\s*(?:先\s*)?(?:联网|上网|搜索|查询|查找|检索|查一下|查资料|查证|核验|核实)[^。！？]{1,240}?(?=(?:[,，]\s*(?:(?:然后|再|并)\s*)?|\s*(?:然后|再|并)\s*)(?:做成|制作|生成|导出|整理成|写成|输出|保存))/i;
 const generalConceptPattern = /^(?:请问)?(?:什么是|何为|请解释|解释一下|如何理解)\s*[^。！？?？]{1,96}[。.!！?？]*$/i;
 const searchOptOutPattern = /(?:不要|别|无需|不用|不需要|禁止|关闭|关掉|不想|先不).{0,12}(?:联网|上网|搜索|查询|查找|检索|浏览|联网搜索)|(?:联网|上网|搜索|查询|查找|检索|浏览|联网搜索).{0,12}(?:不要|别|无需|不用|不需要|禁止|关闭|关掉)/i;
 const capabilityQuestionPattern = /^(?:(?:你|您)?\s*(?:能否|能不能|能|可以|支持|会不会|会).{0,96}(?:吗|么|呢)|.*(?:能做什么|可以做什么|支持什么|有哪些能力|有什么能力|干啥|干什么|做啥|做什么|干哪些|做哪些|会什么|懂什么|能提供什么|能帮我做什么|能帮我干什么))(?:[？?。!！]*)$/i;
@@ -309,6 +314,12 @@ function relevantContextForQuery(input: string, context: AgentWebContextMessage[
     .slice(0, 2)
     .map((message) => normalizeWebText(message.content, 180));
   return previous.join(' ');
+}
+
+/** In a research-plus-file request, send the research clause to search. */
+export function agentResearchBeforeDelivery(input: string) {
+  const research = researchThenDeliverPattern.exec(input.trim())?.[0].trim() || '';
+  return /(?:附件|上传的|本地|本机|工作区)/i.test(research) ? '' : research;
 }
 
 /** Build a bounded query without sending the full conversation to a search provider. */
@@ -370,7 +381,9 @@ export function shouldUseAgentWebSearch(mode: AgentWebMode, input: string, conte
   if (comparison) return { shouldSearch: true, reason: 'comparison', query };
   if (locationSensitive) return { shouldSearch: true, reason: 'location-sensitive', query };
   if (timeSensitive) return { shouldSearch: true, reason: 'time-sensitive', query };
-  if (factQuestion) return { shouldSearch: true, reason: 'fact-verification', query };
+  if (factQuestion && (externalFactPattern.test(text) || !explanatoryQuestionPattern.test(text))) {
+    return { shouldSearch: true, reason: 'fact-verification', query };
+  }
   return { shouldSearch: false, reason: 'ordinary-chat', query };
 }
 
@@ -683,6 +696,21 @@ export function isGithubMcpInstallHandoff(input: string, previousAssistantText =
   const text = String(input || '').replace(/\s+/g, ' ').trim();
   if (!fullGithubRepository.test(text)) return false;
   return githubMcpInstallHandoffPattern.test(String(previousAssistantText || '').replace(/\s+/g, ' ').trim());
+}
+
+/** Keep the preceding install exchange intact when the normal context window trims it. */
+export function retainGithubInstallContext<T extends { id: string; role: string; content: string; pending?: boolean }>(
+  input: string, messages: readonly T[], selected: T[],
+): T[] {
+  const previous = messages.slice(0, -1).filter((message) => !message.pending).reverse();
+  const assistant = previous.find((message) => message.role === 'assistant');
+  const handoff = Boolean(assistant && isGithubMcpInstallHandoff(input, assistant.content));
+  if (!handoff && !isGithubMcpInstallFollowUp(input)) return selected;
+  const ids = new Set(selected.map((message) => message.id));
+  const user = previous.find((message) => message.role === 'user');
+  if (user) ids.add(user.id);
+  if (handoff && assistant) ids.add(assistant.id);
+  return messages.filter((message) => !message.pending && ids.delete(message.id));
 }
 
 export function extractGithubRepositoryUrl(input: unknown) {

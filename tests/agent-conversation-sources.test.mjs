@@ -30,3 +30,23 @@ test('unsubmitted and inferred sources are not shown as conversation activity', 
   ]);
   assert.deepEqual(model, { attachments: [], deliveries: [], searches: [] });
 });
+
+test('search sources contain only recorded safe links and keep legacy search summaries', () => {
+  const query = (id, resultCount, sourceLinks) => ({ id, role: 'assistant', content: 'Answer',
+    webSearch: { source: 'external', query: id, resultCount, sourceLinks } });
+  const safe = { url: 'https://example.test/read?lang=zh#details', title: '原文' };
+  const { searches } = agentConversationSources([
+    query('legacy', 2),
+    query('current', 6, [safe, { ...safe, title: 'Repeated' },
+      { url: 'javascript:alert(0)', title: 'Invalid' },
+      { url: 'https://user:credential@example.test/', title: 'Credentials' },
+      { url: 'https://example.test/private?access_token=fixture', title: 'Confidential' },
+      { url: 'https://example.test/#/callback?accessToken=fixture', title: 'Confidential fragment' },
+    ]),
+    query('failed', 0),
+  ]);
+  assert.deepEqual(searches.map(({ messageId }) => messageId), ['current', 'legacy']);
+  assert.deepEqual(searches[0].links, [safe]);
+  assert.match(searches[1].detail, /无网页链接记录/);
+  assert.deepEqual(searches[1].links, []);
+});

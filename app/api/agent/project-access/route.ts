@@ -1,6 +1,7 @@
 import { handleAgentProjectAccessRequest } from '@/apps/api/agent-project-access-transport';
 
 export const runtime = 'nodejs';
-export const GET = handleAgentProjectAccessRequest;
-export const POST = handleAgentProjectAccessRequest;
-export const DELETE = handleAgentProjectAccessRequest;
+const handle = (request: Request) => handleAgentProjectAccessRequest(request);
+export const GET = handle;
+export const POST = handle;
+export const DELETE = handle;

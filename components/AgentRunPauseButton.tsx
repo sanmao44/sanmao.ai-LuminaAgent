@@ -68,7 +68,7 @@ function AssistantGuidanceForm({ runId, request, onSubmitGuidance }: {
   );
 }
 
-export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGuidance, showWaitingStop = true, showLifecycleControls = true }: {
+export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGuidance, showWaitingStop = true, showLifecycleControls = true, onStop }: {
   status: AgentRunPauseStatus;
   busy?: boolean;
   onAction: (action: AgentAssistantRunAction) => void;
@@ -76,6 +76,7 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
   onSubmitGuidance?: SubmitGuidance;
   showWaitingStop?: boolean;
   showLifecycleControls?: boolean;
+  onStop?: () => void;
 }) {
   const connectionIssue = typeof status.connectionIssue === "string" ? status.connectionIssue.trim() : "";
   const connectionNotice = connectionIssue ? (
@@ -85,7 +86,7 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
     </div>
   ) : null;
 
-  if (status.state === "pausing" || status.state === "cancelling") return connectionNotice;
+  if (status.state === "cancelling") return connectionNotice;
   if (status.state === "waiting_for_input") {
     return (
       <div className={onSubmitGuidance ? styles.waitingPanel : styles.waiting}>
@@ -139,9 +140,12 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
       </div>
     );
   }
-  if (!showLifecycleControls || (status.state !== "running" && status.state !== "paused")) return connectionNotice;
+  const pauseAvailable = status.state === "running" || status.state === "paused";
   const paused = status.state === "paused";
-  const button = (
+  const stopButton = onStop && (pauseAvailable || status.state === "pausing") ? (
+    <button type="button" className={styles.button} aria-label="停止当前任务" onClick={onStop}>停止任务</button>
+  ) : null;
+  const pauseButton = showLifecycleControls && pauseAvailable ? (
     <button
       type="button"
       className={styles.button}
@@ -151,6 +155,8 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
     >
       {paused ? "继续任务" : "暂停任务"}
     </button>
-  );
-  return connectionNotice ? <div className={styles.controls}>{connectionNotice}{button}</div> : button;
+  ) : null;
+  return stopButton || (connectionNotice && pauseButton)
+    ? <div className={styles.controls}>{connectionNotice}{pauseButton}{stopButton}</div>
+    : pauseButton || connectionNotice;
 }

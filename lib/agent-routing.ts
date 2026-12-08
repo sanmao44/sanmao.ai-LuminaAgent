@@ -1,5 +1,5 @@
 import { agentInstructionText, classifyAgentDeliverable, inferAgentRequestMode, isCapabilityQuestion, isExplicitMcpUse, isMcpUsageQuestion, type AgentDeliverable, type AgentIntentContext, type AgentIntentDecision, type AgentIntentMessage } from '@/lib/agent-intent';
-import { classifyBrowserAutomation, classifyDesktopAutomation, extractGithubMcpInstallRequest, likelyArtifactGenerationRequest, likelyFileGenerationRequest, likelyFilesystemRequest, likelyMcpManagementRequest, likelyVideoDownloadRequest, prohibitsFileDelivery, shouldUseAgentWebSearch, standaloneBrowserUrl, type BrowserAutomationIntent } from '@/lib/agent-web';
+import { agentResearchBeforeDelivery, classifyBrowserAutomation, classifyDesktopAutomation, extractGithubMcpInstallRequest, likelyArtifactGenerationRequest, likelyFileGenerationRequest, likelyFilesystemRequest, likelyMcpManagementRequest, likelyVideoDownloadRequest, prohibitsFileDelivery, shouldUseAgentWebSearch, standaloneBrowserUrl, type BrowserAutomationIntent } from '@/lib/agent-web';
 import { classifyAgentInformationSource } from '@/packages/agent-core/information-routing';
 import { scanProjectPathMentions, selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
 import type { AgentInformationDecision, AgentRequestDecision as ContractAgentRequestDecision, AgentRequestRoutingOptions } from '@/packages/contracts/planning';
@@ -222,14 +222,14 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   if (standaloneUrl && !extractGithubMcpInstallRequest(standaloneUrl, options.previousAssistant)
     && !likelyVideoDownloadRequest(standaloneUrl, messages)) {
     const enabled = options.webMode !== 'off';
-    const reason = enabled ? '仅收到一个链接，本轮只打开并查看该页面。' : '联网已关闭，本轮不打开链接。';
+    const reason = enabled ? '仅收到一个链接，本轮只打开该页面并核对是否到达。' : '联网已关闭，本轮不打开链接。';
     const route = enabled ? 'browser' : 'chat';
     return {
       policy: { lane: enabled ? 'action' : 'answer', web: 'forbid', discoverMcp: false, allowMcp: enabled },
       intent: { ...intent, deliverable: 'TEXT', mode: enabled ? 'execute' : 'ask', confidence: 'high', label: '查看链接', summary: reason, reason, signals: ['独立网页链接'] },
       route, artifactKind: 'none', contextNeed: 'none', contextReason: '独立链接不继承旧对话的操作。',
       desktopAutomation: false, browserAutomation: enabled,
-      browserIntent: { shouldAutomate: enabled, destination: standaloneUrl, steps: enabled ? ['navigate', 'inspect'] : [], confidence: 'high', reason: 'standalone-url' },
+      browserIntent: { shouldAutomate: enabled, destination: standaloneUrl, steps: enabled ? ['navigate'] : [], confidence: 'high', reason: 'standalone-url' },
       filesystem: false, web: { shouldSearch: false, reason: enabled ? 'ordinary-chat' : 'off', query: '' },
       information: { source: 'browser', needsExternalWeb: false, reason }, needsTools: enabled,
       tools: { useMcp: enabled, useBrowserMcp: enabled, useFilesystemMcp: false, useSkills: false, useNativeWeb: false, useNativeArtifact: false, reason },
@@ -237,13 +237,13 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
     };
   }
   const requestMode = intent.mode || inferAgentRequestMode(text);
-  const browserContinuation = recentBrowserContinuation(text, messages);
+  const currentBrowserIntent = classifyBrowserAutomation(text);
+  const browserContinuation = currentBrowserIntent.reason === 'declined-navigation' ? null : recentBrowserContinuation(text, messages);
   const filesystemContinuation = isFilesystemLocationContinuation(text, messages);
   const executable = requestMode === 'execute' || requestMode === 'follow_up' || Boolean(browserContinuation) || filesystemContinuation;
   const fileDeliveryRequested = likelyFileGenerationRequest(text);
   const artifactKindCandidate = artifactKindFor(text, fileDeliveryRequested);
   const desktopIntent = classifyDesktopAutomation(text);
-  const currentBrowserIntent = classifyBrowserAutomation(text);
   const browserIntent: BrowserAutomationIntent = browserContinuation && !currentBrowserIntent.shouldAutomate
     ? {
       ...currentBrowserIntent,
@@ -362,8 +362,11 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   const useBrowserMcp = browserAutomation;
   const useFilesystemMcp = filesystem;
   const useSkills = !browserAutomation && !filesystem && !intent.deliverable.toString().match(/^(IMAGE|BOTH)$/) && (skillActivation || skillInstallation);
-  const useNativeWeb = web.shouldSearch && !browserAutomation && !filesystem && route === 'web';
   const useNativeArtifact = !skillInstallation && (artifactRouteIsGenerated(route) || artifactKind !== 'none' || fileDeliveryRequested || (!filesystem && likelyArtifactGenerationRequest(text)));
+  const research = useNativeArtifact && !context.hasFiles && !context.hasReferences && !connectorAction && web.shouldSearch
+    ? agentResearchBeforeDelivery(text) : '';
+  const useNativeWeb = web.shouldSearch && !connectorAction && (route === 'web' || Boolean(research));
+  if (research) web.query = research;
   const reason = useMcp ? '检测到外部服务或本地执行动作，优先使用受控 MCP。'
     : useSkills ? '检测到流程/模板/规范需求，先按需检索技能。'
       : useNativeWeb ? '检测到需要外部事实，先联网再回答。'

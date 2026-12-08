@@ -7,7 +7,7 @@
 
 import type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
 import type { AgentExecutionContext } from './agent-execution-context';
-import type { AgentProjectCommandRequest } from './project-command';
+import type { AgentProjectCommandRequest, AgentProjectContext } from './project-command';
 import type { AgentCommandReceipt, AgentCommandStep } from './local-command';
 
 export type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
@@ -45,7 +45,7 @@ export type AgentAssistantRunRecovery = 'safe_to_continue' | 'needs_review' | 'c
  * run recovery. It deliberately excludes attachments, credentials and
  * provider/MCP configuration; the original request is never persisted whole.
  */
-export type AgentAssistantRunInputSnapshot = {
+export type AgentAssistantRunInputSnapshot = AgentProjectContext & {
   version: 1;
   messages: Array<{ role: 'user' | 'assistant'; content: string }>;
   /** Non-secret workspace identity needed to resume the same project scope. */
@@ -148,6 +148,8 @@ export function workspaceExecutionSteps(steps?: readonly AgentProgressStep[]): A
 
 export type AgentAssistantRunReply = {
   run: AgentAssistantRunStatus;
+  /** Bounded prefix of the assistant's visible answer, including after a stop. */
+  partialText?: string;
   result?: Record<string, unknown>;
   commandSteps?: AgentCommandStep[];
 };

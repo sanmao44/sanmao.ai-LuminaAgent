@@ -87,6 +87,19 @@ test('applies a version while retaining message-level search metadata', () => {
   assert.deepEqual(result.versions, [version]);
 });
 
+test('switching to a version without searches clears the other version’s source links', () => {
+  const search = { source: 'external', query: 'q', resultCount: 1,
+    sourceLinks: [{ title: 'Source', url: 'https://example.test/source' }] };
+  const message = { id: 'assistant', role: 'assistant', content: 'With search', webSearch: search };
+  const versions = [
+    { id: 'v1', content: 'With search', createdAt: 1, webSearch: search },
+    { id: 'v2', content: 'Direct answer', createdAt: 2 },
+  ];
+  const direct = normalization.applyMessageVersion(message, versions, 1);
+  assert.equal(direct.webSearch, undefined);
+  assert.deepEqual(normalization.applyMessageVersion(direct, versions, 0).webSearch, search);
+});
+
 test('persists clarification state per assistant version and clears stale state on retry', () => {
   const message = {
     id: 'assistant',

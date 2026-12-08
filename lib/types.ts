@@ -4,6 +4,7 @@ import type { VideoModelParameterValues } from '@/packages/contracts/video-gener
 import type { ProviderCreativeTaskProtocol } from '@/packages/contracts/provider-creative-task';
 import type { AudioModelClassification } from '@/packages/contracts/model-classification';
 import type { AgentReasoningModelCapability } from '@/packages/contracts/agent-reasoning';
+import type { AgentSearchSourceLink } from '@/packages/contracts/agent-search';
 
 export type { ProviderCreativeTaskProtocol } from '@/packages/contracts/provider-creative-task';
 
@@ -42,6 +43,7 @@ export type WebSearchMeta = {
   query: string;
   rawResultCount?: number;
   resultCount: number;
+  sourceLinks?: AgentSearchSourceLink[];
   /** Successful DeepSeek Search requests; zero for a direct URL Fetch. */
   searchRequestCount?: number;
   /** DeepSeek Search/Fetch operation-level page fetch count for cost visibility. */

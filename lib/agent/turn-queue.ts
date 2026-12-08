@@ -1,6 +1,6 @@
 import type { AgentQueuedFile, AgentQueuedReference, AgentQueuedTurn } from '@/packages/contracts/agent-queue';
 import { isAgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
-import { isAgentProjectGrantRevision } from '@/packages/contracts/project-command';
+import { isAgentProjectDirectory, isAgentProjectGrantRevision } from '@/packages/contracts/project-command';
 
 export const MAX_QUEUED_AGENT_TURNS = 20;
 
@@ -95,7 +95,9 @@ export function normalizeAgentQueuedTurns(value: unknown): AgentQueuedTurn[] {
       ...(text(raw.audioTranscriptionModelId, 160) ? { audioTranscriptionModelId: text(raw.audioTranscriptionModelId, 160) } : {}),
       ...(text(raw.model, 240) ? { model: text(raw.model, 240) } : {}),
       ...(isAgentReasoningEffort(raw.reasoningEffort) ? { reasoningEffort: raw.reasoningEffort } : {}),
-      ...(isAgentProjectGrantRevision(raw.projectGrantRevision) ? { projectGrantRevision: raw.projectGrantRevision } : {}),
+      ...(raw.projectDirectory !== undefined ? { projectDirectory: isAgentProjectDirectory(raw.projectDirectory) ? raw.projectDirectory : null } : {}),
+      ...(raw.projectDirectory !== null && (raw.projectDirectory === undefined || isAgentProjectDirectory(raw.projectDirectory))
+        && isAgentProjectGrantRevision(raw.projectGrantRevision) ? { projectGrantRevision: raw.projectGrantRevision } : {}),
       ...(text(raw.imageModelId, 240) ? { imageModelId: text(raw.imageModelId, 240) } : {}),
       ...(raw.webMode === 'off' || raw.webMode === 'always' || raw.webMode === 'auto' ? { webMode: raw.webMode } : {}),
       createdAt: Number.isFinite(createdAt) && createdAt > 0 ? createdAt : Date.now() + index,

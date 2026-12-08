@@ -148,7 +148,12 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
     hasReferences: hasVisualReferences,
     hasFiles: Boolean(latest?.files?.length),
   }, { webMode, previousAssistant: previousAssistantForRouting, intent: intentDecision, skillRoute,
-    allowImplicitBrowser: !isCanvasNodeExecution && !body.task && !body.agentRecovery && !directGithubMcpRepo,
+    allowImplicitBrowser: !isCanvasNodeExecution && !body.task && !body.agentRecovery && !directGithubMcpRepo
+      && !explicitSkillId && !latestRefs.length && !canvasTargetNodeIds.length
+      && (!Array.isArray(body.references) || !body.references.length)
+      && (!Array.isArray(body.referenceImages) || !body.referenceImages.length)
+      && (latest?.content.trim() === latestInstruction || (isCanvasSource
+        && latest?.content.trim().split(/\r?\n\r?\n(?=\[画布上下文\](?:\r?\n|$))/, 1)[0] === latestInstruction)),
   });
   // Browser continuation is authorized only when the route classifier found
   // an explicit page action attached to a recent, successful browser task.

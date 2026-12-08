@@ -15,6 +15,7 @@ import { resolveLocalDataDir } from '@/lib/data-paths';
 import type { ToolDefinition, ToolGatingContext, ToolRisk } from '@/lib/tools/registry';
 import type { AgentApprovalCall, AgentFilesystemUndo, AgentProjectTypecheckRequest } from '@/packages/contracts/agent';
 import type { HyperframesRequest } from '@/packages/contracts/local-command';
+import type { AgentExplicitReasoningEffort } from '@/packages/contracts/agent-reasoning';
 import type { AgentProjectCommandRequest } from '@/packages/contracts/project-command';
 import type { FilesystemEditApproval, FilesystemEditUndo } from '@/packages/contracts/mcp';
 
@@ -119,6 +120,8 @@ export type PendingToolCall = {
   projectTypecheck?: AgentProjectTypecheckRequest;
   projectCommand?: AgentProjectCommandRequest;
   hyperframes?: HyperframesRequest;
+  /** Server-selected page navigation: no model or generic MCP continuation after approval. */
+  browserLink?: { url: string; serverConfigDigest?: string };
 };
 
 /**
@@ -136,6 +139,9 @@ export type ToolApprovalRecord = {
   executed: unknown[];
   pending: PendingToolCall[];
   gating: ToolGatingContext;
+  reasoningEffort?: AgentExplicitReasoningEffort;
+  /** Scope selected by the user for this turn, rechecked at continuation. */
+  projectDirectory?: string;
 };
 
 /**

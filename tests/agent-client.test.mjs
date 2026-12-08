@@ -263,6 +263,24 @@ test('approval streams yield step receipts and require an explicit final respons
   });
 });
 
+test('managed reply polling delivers only new text and delivers the last prefix before cancellation', async () => {
+  const runId = 'partial-visible-run';
+  const snapshots = [
+    { state: 'running', partialText: '第一段' },
+    { state: 'running', partialText: '第一段' },
+    { state: 'running', partialText: '第' },
+    { state: 'cancelled', partialText: '第一段第二段' },
+  ];
+  const text = [];
+  await withFetch(async () => {
+    const { state, partialText } = snapshots.shift();
+    return Response.json({ run: { runId, state, completedToolCalls: 0, updatedAt: new Date().toISOString() }, partialText });
+  }, async () => {
+    await assert.rejects(client.waitForAssistantRun(runId, { onEvent: (event) => text.push(event.text) }, 1), (error) => error.terminalState === 'cancelled');
+  });
+  assert.deepEqual(text, ['第一段', '第二段']);
+});
+
 test('managed cancellation returns its partial file delivery when the server has verified it', async () => {
   const run = { runId: 'cancel-verified-files', state: 'cancelled', completedToolCalls: 3, updatedAt: new Date().toISOString() };
   const result = { ok: false, cancelled: true, resultState: 'partial', message: '本轮已停止。', files: [{ name: 'b.md' }] };

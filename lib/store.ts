@@ -17,7 +17,7 @@ import { isRetiredAgnesModel } from './agnes';
 import { isCangyuanProvider, usesCangyuanVideoProtocol } from './cangyuan-provider';
 import { prepareImageStoragePath } from './image-storage';
 import { defaultResponsesPath, normalizeResponsesPath } from './provider-presets';
-import { supportsChatReasoningEffort } from './providers';
+import { chatReasoningEfforts } from './providers';
 import type { ProviderTransferBundle } from '@/packages/contracts/provider-transfer';
 import type { ManualModelAudioTask, ManualProviderModelInput } from '@/packages/contracts/model-library';
 import { classifyAudioModelPurpose } from './audio-model-classification';
@@ -367,9 +367,8 @@ export async function getPublicState(): Promise<PublicState> {
     providers,
     models: state.models.map((model) => {
       const provider = providers.find((item) => item.id === model.providerId);
-      return model.kind === 'chat' && provider && supportsChatReasoningEffort(provider, model.rawId)
-        ? { ...model, agentReasoningEffortSupported: true as const }
-        : model;
+      const agentReasoningEfforts = model.kind === 'chat' && provider ? chatReasoningEfforts(provider, model.rawId) : [];
+      return agentReasoningEfforts.length ? { ...model, agentReasoningEfforts } : model;
     }),
     upscaleConnections,
     upscaleModels: buildPublicUpscaleModels(connectedProviders),
