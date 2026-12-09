@@ -70,5 +70,13 @@ export function createTurnProjectArtifactDelivery(input: {
       return result?.ok ? { ...file, projectSaved: true, projectFileName: result.fileName }
         : { ...file, projectSaveError: result?.error || '无法确认图片的项目保存结果。' };
     },
+    async localFile(file: AgentGeneratedFile, sourcePath: string, sourceRoot: string): Promise<AgentGeneratedFile> {
+      if (!directory || signal.aborted || file.projectSaved || file.projectSaveError) return file;
+      if (!delivery.copyGeneratedFile) return { ...file, projectSaveError: '当前项目保存通道不可用，原文件仍可下载。' };
+      const result = await delivery.copyGeneratedFile({ directory, sourcePath, sourceRoot, name: file.name }).catch(() => null);
+      return result?.ok
+        ? { ...file, projectSaved: true, projectFileName: result.fileName }
+        : { ...file, projectSaveError: result?.error || '原文件仍可下载，项目保存未能完成。' };
+    },
   };
 }

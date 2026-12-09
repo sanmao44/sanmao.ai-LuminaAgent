@@ -78,7 +78,7 @@ test('successful project access updates do not leave a floating confirmation ove
   const [context] = findElements(firstTree, (element) => element.type === 'details');
   const contextRef = context.props.ref;
   contextRef.current = { open: true, contains: () => true, querySelector: () => ({ focus() {} }) };
-  const [accessButton] = findElements(firstTree, (element) => element.props?.className === 'agent-project-access-trigger agent-project-access-toolbar');
+  const [accessButton] = findElements(firstTree, (element) => element.props?.className === 'agent-project-access-trigger');
 
   assert.ok(accessButton);
   assert.equal(accessButton.props.title, undefined);
@@ -88,9 +88,9 @@ test('successful project access updates do not leave a floating confirmation ove
   const tree = renderTree(componentProps);
   const markup = renderToStaticMarkup(tree);
   assert.equal(changedDirectory, directory);
-  assert.equal(findElements(context, (element) => element.props?.className === 'agent-project-access-trigger').length, 0,
-    'command permission is controlled from the composer instead of being buried in the project menu');
-  assert.equal(findElements(tree, (element) => element.props?.className === 'agent-project-access-trigger agent-project-access-toolbar').length, 1);
+  assert.equal(findElements(context, (element) => element.props?.className === 'agent-project-access-trigger').length, 1,
+    'the fixed-check permission stays grouped with project controls instead of adding a separate composer button');
+  assert.equal(findElements(tree, (element) => element.props?.className === 'agent-project-access-trigger').length, 1);
   assert.equal(contextRef.current.open, false, 'successful actions close the project popover so it cannot cover the composer');
   let escapePrevented = false;
   let escapeStopped = false;
@@ -109,7 +109,7 @@ test('project access errors are shown in the control strip and clear automatical
   const [context] = findElements(firstTree, (element) => element.type === 'details');
   const contextRef = context.props.ref;
   contextRef.current = { open: true, contains: () => true, querySelector: () => ({ focus() {} }) };
-  const [accessButton] = findElements(firstTree, (element) => element.props?.className === 'agent-project-access-trigger agent-project-access-toolbar');
+  const [accessButton] = findElements(firstTree, (element) => element.props?.className === 'agent-project-access-trigger');
   accessButton.props.onClick();
   await new Promise((resolve) => setImmediate(resolve));
 
@@ -156,18 +156,19 @@ test('project write permission is independent from local command approval', asyn
   assert.deepEqual(changed, [directory, true]);
 });
 
-test('command permission toggles with one composer click and is unavailable until a project is selected', async () => {
+test('fixed-check permission is grouped with project controls and disabled when no project is selected', async () => {
   hookValues = [];
   filesystem = { working: false, loading: false, ready: true, status: null, enable: async () => {} };
   let changed;
   const componentProps = props({ changeProjectAccess: async (value) => { changed = value; } });
   const tree = renderTree(componentProps);
-  const [toggle] = findElements(tree, (element) => element.props?.className === 'agent-project-access-trigger agent-project-access-toolbar');
+  const [toggle] = findElements(tree, (element) => element.props?.className === 'agent-project-access-trigger');
 
   assert.ok(toggle);
   assert.equal(toggle.props['aria-pressed'], false);
-  assert.match(toggle.props['aria-label'], /每次确认/u);
-  assert.equal(toggle.props.children[1].props.children, '项目确认');
+  assert.match(toggle.props['aria-label'], /固定检查权限：每次确认/u);
+  assert.match(toggle.props['aria-description'], /固定检查.*通用终端命令.*仍需审批/u);
+  assert.equal(toggle.props.children[1].props.children, '固定检查：确认');
   toggle.props.onClick();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(changed, directory, 'the click grants only the selected project');
@@ -178,17 +179,17 @@ test('command permission toggles with one composer click and is unavailable unti
     projectGrant: { directory, expiresAt: Date.now() + 60_000, revision: 'grant-revision' },
     changeProjectAccess: async (value) => { revoked = value; },
   }));
-  const [grantedToggle] = findElements(grantedTree, (element) => element.props?.className === 'agent-project-access-trigger agent-project-access-toolbar');
+  const [grantedToggle] = findElements(grantedTree, (element) => element.props?.className === 'agent-project-access-trigger');
   assert.equal(grantedToggle.props['aria-pressed'], true);
-  assert.equal(grantedToggle.props.children[1].props.children, '项目自动');
+  assert.equal(grantedToggle.props.children[1].props.children, '固定检查：自动');
   grantedToggle.props.onClick();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(revoked, null, 'the same composer click restores per-command approval');
 
   hookValues = [];
   const noProjectTree = renderTree(props({ directory: null }));
-  const [disabledToggle] = findElements(noProjectTree, (element) => element.props?.className === 'agent-project-access-trigger agent-project-access-toolbar');
+  const [disabledToggle] = findElements(noProjectTree, (element) => element.props?.className === 'agent-project-access-trigger');
   assert.equal(disabledToggle.props.disabled, true);
-  assert.match(disabledToggle.props['aria-label'], /未选择项目/u);
-  assert.equal(disabledToggle.props.children[1].props.children, '选项目');
+  assert.match(disabledToggle.props['aria-label'], /固定检查权限：未选择项目/u);
+  assert.equal(disabledToggle.props.children[1].props.children, '固定检查权限');
 });

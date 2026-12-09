@@ -168,6 +168,61 @@ function createWindowsMcpTestContext({ mcpCall, waitForMcpRetry = async () => {}
   return { state, input };
 }
 
+test('video download capability routes its output through project delivery without exposing its local path', async () => {
+  const videoRoot = 'C:\\app-data\\videos';
+  const sourcePath = `${videoRoot}\\clip.mp4`;
+  let delivery;
+  const result = await capabilities.executeVideoDownloadCapability({
+    callId: 'video-project-delivery',
+    args: { url: 'https://example.test/video' },
+    signal: new AbortController().signal,
+    videoStoragePath: videoRoot,
+    videoDownload: async () => ({ filePath: sourcePath, bytes: 4_096 }),
+    deliverVideoToProject: async (input) => {
+      delivery = input;
+      return { ...input.file, projectSaved: true, projectFileName: 'clip.mp4' };
+    },
+  });
+
+  assert.equal(delivery.sourcePath, sourcePath);
+  assert.equal(delivery.sourceRoot, videoRoot);
+  assert.equal(result.files[0].projectSaved, true);
+  assert.equal(result.files[0].projectFileName, 'clip.mp4');
+  const payload = JSON.parse(String(result.message.content));
+  assert.equal(payload.savedToProject, 'clip.mp4');
+  assert.equal(JSON.stringify(payload).includes(videoRoot), false, 'host-local output paths stay internal');
+});
+
+test('Playwright downloads are project-delivered before entering the Agent result list', async () => {
+  const { state, input } = createWindowsMcpTestContext({ mcpCall: async () => ({ isError: false, text: 'download complete' }) });
+  const server = { id: 'playwright-project', name: 'Playwright', url: 'stdio://playwright', catalogId: 'playwright', enabled: true, allowWrite: true };
+  const call = { id: 'browser-download' };
+  const imported = { name: 'report.pdf', mimeType: 'application/pdf', size: 1_024, artifactId: 'artifact-report', downloadUrl: '/api/artifacts/artifact-report' };
+  const delivered = [];
+  Object.assign(input, {
+    call,
+    args: { action: 'download' },
+    policy: { tool: { mcp: { serverId: server.id, serverName: server.name, toolName: 'download', readOnly: false, blocked: false }, risk: 'external_side_effect' } },
+    stepCalls: [call],
+    callIndex: 0,
+    mcpServerById: new Map([[server.id, server]]),
+    shouldImportBrowserArtifacts: (catalogId, failed) => catalogId === 'playwright' && !failed,
+    importBrowserArtifacts: async () => ({ files: [imported], skipped: 0 }),
+    deliverGeneratedFile: async (file) => {
+      const saved = { ...file, projectSaved: true, projectFileName: file.name };
+      delivered.push(saved);
+      return saved;
+    },
+  });
+
+  await mcpCapabilities.executeMcpCapability(input);
+
+  assert.deepEqual(delivered.map((file) => file.name), ['report.pdf']);
+  assert.equal(state.generatedFiles[0].projectSaved, true);
+  assert.equal(state.generatedFiles[0].projectFileName, 'report.pdf');
+  assert.equal(state.browserDownloadCount, 1);
+});
+
 test('native web capability returns bounded tool results and preserves search state', async () => {
   const result = await capabilities.executeWebCapability({
     callId: 'web-1',

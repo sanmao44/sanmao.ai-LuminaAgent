@@ -44,6 +44,7 @@ export interface ToolExecutionAdapterBindings {
   agentRunId?: string | null;
   executionPublicState: { settings: { imageStoragePath?: string } };
   videoDownload?: (input: { url: string; outputDirectory: string; format?: 'best' | 'bestvideo+bestaudio/best'; cookiesFromBrowser?: VideoDownloadBrowserSession; signal: AbortSignal; onProgress?: (line: string) => void }) => Promise<{ filePath: string; bytes: number }>;
+  deliverVideoToProject?: (input: { file: AgentGeneratedFile; sourcePath: string; sourceRoot: string }) => Promise<AgentGeneratedFile>;
   videoStoragePath?: string;
   projectCommand?: AgentProjectCommandPort;
   assetDiscovery?: AgentAssetDiscoveryPort;
@@ -51,7 +52,7 @@ export interface ToolExecutionAdapterBindings {
 export type ToolCallRun = { results: ChatMessage[]; deferred?: true; stalled?: true };
 export type ToolExecutionAdapterDependencies = ToolExecutionAdapterBindings & { state: ToolRuntimeState };
 export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDependencies) {
-  const { state, observer, toolExecutionKind, mcpTools, toolDefinitions = mcpTools, reportToolProgress, agentToolProgress, webDecision, latest, requestController, searchWeb, formatWebSearchContext, normalizeGeneratedFile, deliverGeneratedFile, skillContext, skillPorts, skillInstaller, canvasDocument, parseToolArguments, validateCanvasPatch, imagePorts, mcpPorts, artifactInfrastructure, saveArtifactToProject, agentRunId, executionPublicState, videoDownload, videoStoragePath, projectCommand, assetDiscovery } = dependencies;
+  const { state, observer, toolExecutionKind, mcpTools, toolDefinitions = mcpTools, reportToolProgress, agentToolProgress, webDecision, latest, requestController, searchWeb, formatWebSearchContext, normalizeGeneratedFile, deliverGeneratedFile, skillContext, skillPorts, skillInstaller, canvasDocument, parseToolArguments, validateCanvasPatch, imagePorts, mcpPorts, artifactInfrastructure, saveArtifactToProject, agentRunId, executionPublicState, videoDownload, deliverVideoToProject, videoStoragePath, projectCommand, assetDiscovery } = dependencies;
   return async (input: { call: ToolRuntimeCall; policy: ToolPolicyDecision; args: Record<string, unknown>; executionContext?: unknown }): Promise<ToolCallRun> => {
     const { call, policy, args } = input;
     const executionContext = input.executionContext as { stepCalls: readonly ToolCall[]; callIndex: number } | undefined;
@@ -96,6 +97,7 @@ export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDep
           args,
           signal: requestController.signal,
           videoDownload,
+          deliverVideoToProject,
           videoStoragePath,
           onProgress: (line) => reportToolProgress(agentToolProgress('video-download', line.slice(0, 160))),
         });

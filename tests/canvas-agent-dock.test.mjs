@@ -523,7 +523,7 @@ test("the dock composer calls the shared skill picker with slash and a toolbar b
   assert.match(component, /import AgentSkillMenu from "@\/components\/AgentSkillMenu";/);
   assert.match(component, /const slashQuery = skillSlashQuery\(value\);/);
   assert.match(component, /className=\{`canvas-agent-dock-skill \$\{skillMenuOpen \? "is-active" : ""\}`\}/);
-  assert.match(component, /setInput\(\(value\) => skillMessageValue\(value, skill\.name\)\)/);
+  assert.match(component, /setInput\(\(value\) => skillMessageValue\(value, skill\.name, skill\.selectionKind\)\)/);
   assert.match(component, /<AgentSkillMenu[\s\S]*?emptyHint="还没有启用中的技能。点右上角的「技能」按钮可以安装或启用。"/);
   assert.match(styles, /\.canvas-agent-dock-skill\{/);
   assert.match(styles, /\.canvas-agent-dock-composer \.agent-skill-menu\{/);

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -22,6 +22,7 @@ test('new generated artifacts save to the selected project without granting gene
   const load = createTsRequire(process.cwd());
   const { addFilesystemRoot, setFilesystemRootWrite } = load('./lib/mcp/filesystem-roots');
   const { createArtifactStore } = load('./lib/artifacts/storage');
+  const { isValidArtifactId } = load('./lib/artifacts/index');
   const { createProjectArtifactDelivery } = load('./lib/agent/project-artifact-delivery');
   const { createTurnProjectArtifactDelivery, saveAgentProjectArtifact } = load('./apps/api/agent-project-artifact-application');
   const root = addFilesystemRoot(project, { write: false })[0];
@@ -34,6 +35,59 @@ test('new generated artifacts save to the selected project without granting gene
     'an explicitly selected read-only project receives new generated outputs without granting the general filesystem write capability');
   assert.equal(await readFile(path.join(project, 'result.txt'), 'utf8'), 'verified output');
 
+  const imageBytes = Buffer.from('verified generated image bytes');
+  const imageDelivery = createProjectArtifactDelivery({ store, readImage: async () => new Uint8Array(imageBytes) });
+  const imageTurnDelivery = createTurnProjectArtifactDelivery({ directory: root, delivery: imageDelivery, signal: new AbortController().signal });
+  const imageFile = await imageTurnDelivery.image('/api/storage/file?name=generated.png');
+  assert.equal(imageFile.projectSaved, true, 'image generation also saves into the selected project without broad filesystem write access');
+  assert.equal(imageFile.projectFileName, 'generated.png');
+  assert.deepEqual(await readFile(path.join(project, 'generated.png')), imageBytes);
+
+  const videoStorage = path.join(temporary, 'video-storage');
+  await mkdir(videoStorage);
+  const videoSource = path.join(videoStorage, 'source-video.mp4');
+  const videoBytes = Buffer.from('verified downloaded video bytes');
+  await writeFile(videoSource, videoBytes);
+  const video = await turnDelivery.localFile({
+    name: 'source-video.mp4', mimeType: 'video/mp4', size: videoBytes.length, downloadUrl: '/api/storage/video?name=source-video.mp4',
+  }, videoSource, videoStorage);
+  assert.equal(video.projectSaved, true, 'video downloads are copied to the selected project through a narrow local-output port');
+  assert.equal(video.projectFileName, 'source-video.mp4');
+  assert.deepEqual(await readFile(path.join(project, 'source-video.mp4')), videoBytes);
+  const videoCollision = await turnDelivery.localFile({
+    name: 'source-video.mp4', mimeType: 'video/mp4', size: videoBytes.length, downloadUrl: '/api/storage/video?name=source-video.mp4',
+  }, videoSource, videoStorage);
+  assert.equal(videoCollision.projectFileName, 'source-video (2).mp4', 'local media delivery never overwrites an existing project file');
+  assert.deepEqual(await readFile(path.join(project, 'source-video.mp4')), videoBytes);
+  const escapedSource = path.join(sibling, 'outside.mp4');
+  await writeFile(escapedSource, 'not in the configured video output root');
+  const escaped = await turnDelivery.localFile({
+    name: 'outside.mp4', mimeType: 'video/mp4', size: 1, downloadUrl: '/api/storage/video?name=outside.mp4',
+  }, escapedSource, videoStorage);
+  assert.equal(escaped.projectSaved, undefined);
+  assert.match(escaped.projectSaveError, /不在本轮允许的输出目录/u);
+  assert.equal(await readFile(path.join(project, 'outside.mp4')).catch(() => null), null);
+
+  const agentArtifact = await store.save({ kind: 'file', name: 'agent-output.docx', data: Buffer.from('agent generated output', 'utf8') });
+  const { executeArtifactCapability } = load('./packages/tool-runtime/artifact-capability');
+  const state = { generatedFiles: [], generatedArtifactCount: 0 };
+  const toolResult = await executeArtifactCapability({
+    state,
+    call: { id: 'agent-project-delivery', function: { name: 'document_generate' } },
+    args: { filename: 'agent-output.docx', markdown: '# Agent output' },
+    signal: new AbortController().signal,
+    infrastructure: {
+      maxPerTurn: 6,
+      isValidArtifactId,
+      getStorageRoots: () => [],
+      generateDocumentArtifact: async () => ({ artifact: agentArtifact, warnings: [] }),
+      saveArtifactToProject: turnDelivery.saveArtifact,
+    },
+  });
+  const agentPayload = JSON.parse(String(toolResult.content));
+  assert.equal(agentPayload.savedToProject, 'agent-output.docx');
+  assert.equal(state.generatedFiles[0].projectSaved, true);
+  assert.equal(await readFile(path.join(project, 'agent-output.docx'), 'utf8'), 'agent generated output');
   const saved = await saveAgentProjectArtifact({ artifactId: artifact.id, directory: root }, delivery);
   assert.deepEqual(saved, { ok: true, artifactId: artifact.id, fileName: 'result (2).txt', size: 15 });
   assert.equal(await readFile(path.join(project, 'result.txt'), 'utf8'), 'verified output');

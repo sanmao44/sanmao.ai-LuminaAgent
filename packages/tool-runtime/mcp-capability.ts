@@ -4,7 +4,8 @@ import type { ChatMessage } from '../contracts/chat';
 import type { McpCallResult } from '../contracts/mcp';
 import type { ToolPolicyDecision } from '../contracts/tool';
 import type { RuntimeObserver } from '../contracts/observability';
-import type { GeneratedFile, ToolCall, ToolRuntimeState, ToolCallRun } from './capability-state';
+import type { AgentGeneratedFile } from '../contracts/agent';
+import type { ToolCall, ToolRuntimeState, ToolCallRun } from './capability-state';
 
 const TABBIT_PAGE_EVIDENCE_MAX_CHARS = 16_000;
 
@@ -48,6 +49,7 @@ export type McpCapabilityDependencies = {
   mcpCall: McpCapabilityInfrastructure['call'];
   mcpCallTimeoutMs: number;
   importBrowserArtifacts: McpCapabilityInfrastructure['importBrowserArtifacts'];
+  deliverGeneratedFile?: (file: AgentGeneratedFile) => Promise<AgentGeneratedFile>;
   shouldImportBrowserArtifacts: McpCapabilityInfrastructure['shouldImportBrowserArtifacts'];
   noteRemoteCatalogCallFailure: McpCapabilityInfrastructure['noteRemoteCatalogCallFailure'];
   noteRemoteCatalogCallSuccess: McpCapabilityInfrastructure['noteRemoteCatalogCallSuccess'];
@@ -61,7 +63,7 @@ export type McpCapabilityDependencies = {
 /** Concrete MCP/browser/filesystem services are supplied by the composition root. */
 export type McpCapabilityInfrastructure = {
   call: (server: McpServer, toolName: string, args: Record<string, unknown>, options: { signal?: AbortSignal; retry: boolean; timeouts: { call: number } }) => Promise<McpCallResult>;
-  importBrowserArtifacts: (input: { since: number; max: number }) => Promise<{ files: GeneratedFile[]; skipped: number }>;
+  importBrowserArtifacts: (input: { since: number; max: number }) => Promise<{ files: AgentGeneratedFile[]; skipped: number }>;
   shouldImportBrowserArtifacts: (catalogId: string, failed: boolean) => boolean;
   noteRemoteCatalogCallFailure: (server: McpServer, text: string, options?: { onlyAuth?: boolean }) => void;
   noteRemoteCatalogCallSuccess: (server: McpServer) => void;
@@ -220,8 +222,11 @@ export async function executeMcpCapability(input: McpCapabilityDependencies): Pr
           } else if (ok) state.recentPageText = input.appendPageContext(state.recentPageText, meta.toolName, text);
           if (input.shouldImportBrowserArtifacts(String(server.catalogId || ''), !ok)) {
             const downloaded = await input.importBrowserArtifacts({ since: input.agentTurnStartedAt, max: input.ARTIFACT_MAX_PER_TURN - state.generatedFiles.length }).catch(() => ({ files: [], skipped: 0 }));
-            state.generatedFiles.push(...downloaded.files); state.browserDownloadCount += downloaded.files.length;
-            if (downloaded.files.length) extra.downloaded = downloaded.files.map((file) => `${file.name}, ${Math.max(1, Math.round(file.size / 1024))} KB`);
+            const files = input.deliverGeneratedFile
+              ? await Promise.all(downloaded.files.map(input.deliverGeneratedFile))
+              : downloaded.files;
+            state.generatedFiles.push(...files); state.browserDownloadCount += files.length;
+            if (files.length) extra.downloaded = files.map((file) => `${file.name}, ${Math.max(1, Math.round(file.size / 1024))} KB`);
           }
           return extra;
         },
