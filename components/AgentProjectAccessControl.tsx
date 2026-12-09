@@ -111,7 +111,7 @@ export default function AgentProjectAccessControl({ directory, access, busy, pro
         panelRef.current.querySelector('summary')?.focus();
       }
     }}>
-      <summary className="agent-project-context-trigger" aria-label={`工作项目：${projectLabel}；命令权限：${activeGrant ? '本地自动' : '每次确认'}`}>
+      <summary className="agent-project-context-trigger" aria-label={`工作项目：${projectLabel}；固定检查权限：${activeGrant ? '本地自动' : '每次确认'}`}>
         {folderIcon}
         <span className="agent-project-context-name">{directory ? folderName(directory) : '项目'}</span>
         {directory && <small className={activeGrant ? 'is-automatic' : ''}>{activeGrant ? '自动' : '确认'}</small>}
@@ -129,6 +129,16 @@ export default function AgentProjectAccessControl({ directory, access, busy, pro
               if (picked) await onSelectDirectory(picked);
             } else await onSelectDirectory(value || null);
           })} />
+        <button type="button" className="agent-project-access-trigger"
+          aria-label={`固定检查权限：${directory ? activeGrant ? '本地自动' : '每次确认' : '未选择项目'}`}
+          aria-pressed={Boolean(activeGrant)} aria-description={`${permissionHint} ${commandHint}`}
+          disabled={busy || working || !projectAvailable} onClick={() => void apply(async () => {
+            if (!projectAvailable || !directory) return;
+            await changeProjectAccess(activeGrant ? null : directory);
+          })}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M12 22s7-3.5 7-10V5l-7-3-7 3v7c0 6.5 7 10 7 10Z" /></svg>
+          <span>{directory ? activeGrant ? '固定检查：自动' : '固定检查：确认' : '固定检查权限'}</span>
+        </button>
         <button type="button" className={`agent-project-write-trigger${projectWriteEnabled ? ' is-enabled' : ''}`}
           aria-label={`项目文件工具写入：${projectWriteEnabled ? '已开启' : '仅只读'}`}
           aria-pressed={projectWriteEnabled}
@@ -153,15 +163,5 @@ export default function AgentProjectAccessControl({ directory, access, busy, pro
         {notice && <small className="agent-project-notice" role="status">{notice}</small>}
       </div>
     </details>
-    <button type="button" className="agent-project-access-trigger agent-project-access-toolbar"
-      aria-label={`项目命令权限：${directory ? activeGrant ? '本地自动' : '每次确认' : '未选择项目'}`}
-      aria-pressed={Boolean(activeGrant)} aria-description={`${permissionHint} ${commandHint}`}
-      disabled={busy || working || !projectAvailable} onClick={() => void apply(async () => {
-        if (!projectAvailable || !directory) return;
-        await changeProjectAccess(activeGrant ? null : directory);
-      })}>
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M12 22s7-3.5 7-10V5l-7-3-7 3v7c0 6.5 7 10 7 10Z" /></svg>
-      <span>{directory ? activeGrant ? '项目自动' : '项目确认' : '选项目'}</span>
-    </button>
   </>);
 }

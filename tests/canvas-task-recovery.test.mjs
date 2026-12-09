@@ -648,6 +648,22 @@ test('upscale task snapshots update the existing node only after a retained outp
   }), completed);
 });
 
+test('upscale generation logs recover accepted results when no Worker task id was returned', () => {
+  const upscale = load('./canvas/model').createUpscaleNode({ x: 40, y: 60 });
+  upscale.id = 'upscale-node';
+  upscale.data.status = 'running';
+  upscale.data.upscaleRequestId = 'request-key';
+  const document = normalizeDocument({ nodes: [upscale], edges: [], groups: [] });
+
+  assert.deepEqual(canvasBackgroundTaskTargets(document.nodes), [{ nodeId: 'upscale-node', taskId: 'request-key' }]);
+  const recovered = recoverCanvasUpscaleTask(document, {
+    nodeId: 'upscale-node', taskId: 'request-key', requestId: 'request-key', status: 'succeeded', imageUrl: '/stored/upscaled.png',
+  });
+  assert.equal(recovered.nodes[0].data.url, '/stored/upscaled.png');
+  assert.equal(recovered.nodes[0].data.status, 'completed');
+  assert.equal(recovered.nodes[0].data.upscaleRequestId, 'request-key');
+});
+
 test('a replacement upscale result cannot reuse the previous result mask', () => {
   const upscale = load('./canvas/model').createUpscaleNode();
   upscale.id = 'upscale-node';

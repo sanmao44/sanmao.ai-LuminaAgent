@@ -89,6 +89,29 @@ function origin(key, name = 'Same name', componentId) {
   return { key: key.repeat(64).slice(0, 64), pluginId: 'codex-official:same-name', marketplace: 'codex-official', name, format: 'codex', ...(componentId ? { componentId } : {}) };
 }
 
+test('every supported marketplace keeps one plugin card for all of its skills and MCP components', () => {
+  const marketplaces = ['codex-official', 'codex-community', 'claude-official', 'doubao-compatible', 'sanmao-mcp'];
+  const skills = [];
+  const mcpServers = [];
+
+  marketplaces.forEach((marketplace, index) => {
+    const key = (index + 1).toString(16).repeat(64);
+    const base = { key, pluginId: `${marketplace}:same-name`, marketplace, name: '同名插件', format: 'unknown' };
+    skills.push(
+      { id: `${marketplace}-skill-a`, name: 'skill A', enabled: true, pending: false, pluginOrigin: { ...base, componentId: 'skill:a' } },
+      { id: `${marketplace}-skill-b`, name: 'skill B', enabled: false, pending: false, pluginOrigin: { ...base, componentId: 'skill:b' } },
+    );
+    mcpServers.push({ id: `${marketplace}-mcp`, name: 'MCP', url: 'https://example.test/mcp', enabled: true, pluginOrigin: { ...base, componentId: 'mcp:docs' } });
+  });
+
+  const groups = groupInstalledComponents(skills, mcpServers);
+  const plugins = groups.filter((group) => group.kind === 'plugin');
+
+  assert.equal(plugins.length, marketplaces.length, 'same display names from different plugin sources must not merge');
+  assert.deepEqual(plugins.map((group) => [group.skills.length, group.mcpServers.length]), marketplaces.map(() => [2, 1]));
+  assert.deepEqual(new Set(plugins.map((group) => group.key)).size, marketplaces.length);
+  assert.equal(groups.length, marketplaces.length, 'no component from a plugin should leak into standalone rows');
+});
 test('stable plugin origin groups skills and MCP under one plugin while preserving standalone records', () => {
   const firstOrigin = origin('a', 'Same name');
   const secondOrigin = origin('b', 'Same name');

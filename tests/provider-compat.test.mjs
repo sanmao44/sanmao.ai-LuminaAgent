@@ -2642,6 +2642,74 @@ test('Cangyuan rejects unsupported profile parameters and masks before uploading
   }
 });
 
+test('upscale never resubmits a billable POST after an ambiguous provider response', async () => {
+  const calls = [];
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), method: String(init.method || 'GET').toUpperCase() });
+    return new Response(JSON.stringify({ error: { message: 'gateway timeout' } }), {
+      status: 524,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    await assert.rejects(providers.upscaleImage({
+      id: 'custom', name: 'Custom', type: 'openai-compatible', platform: '65535',
+      baseUrl: 'https://task-api-1-cn.65535.space/v1', apiKey: 'test-key',
+    }, 'seedvr2-7b', {
+      reference: 'data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAA',
+      size: '2048x2048',
+    }), (error) => {
+      assert.match(error.message, /HTTP 524/);
+      assert.equal(error.providerPossiblyAccepted, true);
+      return true;
+    });
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+  assert.deepEqual(calls.map((call) => call.method), ['POST']);
+});
+
+test('upscale retries transient polling on the accepted task without another generation POST', async () => {
+  const calls = [];
+  const previousFetch = globalThis.fetch;
+  const previousSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (callback, delay, ...args) => previousSetTimeout(callback, delay === 1800 ? 0 : delay, ...args);
+  globalThis.fetch = async (url, init = {}) => {
+    const method = String(init.method || 'GET').toUpperCase();
+    calls.push({ url: String(url), method });
+    if (method === 'POST') return new Response(JSON.stringify({ task_id: 'upscale-job-1', status: 'queued' }), {
+      status: 202,
+      headers: { 'content-type': 'application/json' },
+    });
+    if (calls.filter((call) => call.method === 'GET').length === 1) {
+      return new Response(JSON.stringify({ error: { message: 'temporarily unavailable' } }), {
+        status: 503,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ status: 'completed', data: [{ url: 'https://cdn.example.test/upscaled.png' }] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    const images = await providers.upscaleImage({
+      id: 'custom', name: 'Custom', type: 'openai-compatible', platform: '65535',
+      baseUrl: 'https://task-api-1-cn.65535.space/v1', apiKey: 'test-key',
+    }, 'seedvr2-7b', {
+      reference: 'data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAA',
+      size: '2048x2048',
+    });
+    assert.deepEqual(images, [{ url: 'https://cdn.example.test/upscaled.png' }]);
+  } finally {
+    globalThis.fetch = previousFetch;
+    globalThis.setTimeout = previousSetTimeout;
+  }
+  assert.deepEqual(calls.map((call) => call.method), ['POST', 'GET', 'GET']);
+  assert.ok(calls.slice(1).every((call) => call.url.endsWith('/v1/tasks/upscale-job-1')));
+});
+
 test('manual model dialog does not close from backdrop clicks', () => {
   const start = pageSource.indexOf('manualModelProvider &&');
   const end = pageSource.indexOf('confirmState &&', start);

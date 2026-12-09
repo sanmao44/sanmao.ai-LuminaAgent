@@ -72,6 +72,27 @@ test("不同插件各自只显示一个入口，搜索仍可命中插件内部�
 });
 
 
+test("所有插件市场来源都按真实来源聚合，而不是按显示名称拆分或误合并", () => {
+  const marketplaces = ["codex-official", "codex-community", "claude-official", "doubao-compatible", "sanmao-mcp"];
+  const installedSkills = marketplaces.flatMap((marketplace, index) => {
+    const key = (index + 1).toString(16).repeat(64);
+    const pluginOrigin = { key, pluginId: `${marketplace}:same-name`, marketplace, name: "同名插件", format: "unknown" };
+    return ["first", "second"].map((component) => ({
+      id: `${marketplace}-${component}`,
+      name: `${component} skill`,
+      enabled: true,
+      pluginOrigin,
+    }));
+  });
+
+  const entries = picker.groupSkillsForPicker(installedSkills);
+
+  assert.equal(entries.length, marketplaces.length);
+  assert.deepEqual(entries.map((entry) => entry.name), marketplaces.map(() => "同名插件"));
+  assert.deepEqual(entries.map((entry) => entry.pluginSkillCount), marketplaces.map(() => 2));
+  assert.equal(new Set(entries.map((entry) => entry.id)).size, marketplaces.length);
+});
+
 test("常用与最近使用的技能排在菜单前面", () => {
   const list = [
     { id: "a", name: "A", enabled: true, useCount: 1, lastUsedAt: 100 },

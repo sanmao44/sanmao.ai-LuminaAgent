@@ -130,7 +130,7 @@ export function canvasBackgroundTaskTargets(nodes: readonly CanvasNode[]): Canva
       continue;
     }
     if (!canRecoverCanvasTaskInBackground(node)) continue;
-    const taskId = String(node.data.jobId || node.data.generation?.taskId || '').trim();
+    const taskId = String(node.data.jobId || node.data.generation?.taskId || (node.type === 'upscale' ? node.data.upscaleRequestId : '') || '').trim();
     if (taskId) targets.push({ nodeId: node.id, taskId });
   }
   return targets;
@@ -140,7 +140,7 @@ export function canvasBackgroundTaskTargets(nodes: readonly CanvasNode[]): Canva
 export function canRecoverCanvasTaskInBackground(node: CanvasNode) {
   if (node.type === 'upscale') {
     return (node.data.status === 'running' || node.data.taskTracking === 'stale' || node.data.taskTracking === 'stopped')
-      && Boolean(node.data.jobId) && Boolean(node.data.upscaleRequestId) && !node.data.url;
+      && Boolean(node.data.jobId || node.data.upscaleRequestId) && Boolean(node.data.upscaleRequestId) && !node.data.url;
   }
   if (node.type === 'angle') return Boolean(node.data.jobId)
     && (node.data.taskTracking === 'stale' || node.data.taskTracking === 'stopped');
@@ -264,7 +264,7 @@ export function recoverCanvasUpscaleTask(document: CanvasDocument, input: {
 }) {
   const current = nodeById(document, input.nodeId);
   if (current?.type !== 'upscale'
-    || String(current.data.jobId || '') !== input.taskId
+    || (String(current.data.jobId || '') !== input.taskId && String(current.data.upscaleRequestId || '') !== input.taskId)
     || String(current.data.upscaleRequestId || '') !== input.requestId) return document;
 
   const imageUrl = String(input.imageUrl || '').trim();

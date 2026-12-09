@@ -1502,6 +1502,12 @@ function acceptedProviderTaskError(error: unknown, taskId: string): Error & { pr
   return failure as Error & { providerAcceptedTask: true; providerPossiblyAccepted: true; providerTaskId: string };
 }
 
+function uncertainProviderSubmissionError(error: unknown) {
+  const failure = error instanceof Error ? error : new Error(String(error || 'GENERATION_CANCELLED'));
+  Object.assign(failure, { providerPossiblyAccepted: true });
+  return failure;
+}
+
 function terminalProviderTaskError(message: string) {
   const failure = new Error(message) as Error & { providerTaskTerminalFailure: true };
   failure.providerTaskTerminalFailure = true;
@@ -2056,28 +2062,66 @@ function upscaleStatusEndpoint(provider: RuntimeProvider, taskId: string, initia
   const configured = String(provider.imageUpscaleStatusPath || initial?.status_url || (provider.platform === '65535' ? '/v1/tasks/{taskId}' : '')).trim();
   if (!configured) return '';
   const path = configured.includes('{taskId}') ? configured.replaceAll('{taskId}', encodeURIComponent(taskId)) : `${configured.replace(/\/+$/, '')}/${encodeURIComponent(taskId)}`;
-  return providerEndpoint(provider, path, path);
+  if (/^https?:\/\//i.test(path)) return path;
+  const base = runtimeBaseUrl(provider).replace(/\/+$/, '');
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const baseVersion = base.match(/\/(v\d+(?:\.\d+)?)$/i)?.[1];
+  const pathVersion = normalizedPath.match(/^\/(v\d+(?:\.\d+)?)(?:\/|$)/i)?.[1];
+  const suffix = baseVersion && pathVersion && baseVersion.toLowerCase() === pathVersion.toLowerCase()
+    ? normalizedPath.slice(pathVersion.length + 1) || '/'
+    : normalizedPath;
+  return `${base}${suffix.startsWith('/') ? suffix : `/${suffix}`}`;
 }
 
 async function waitForUpscaleTask(provider: RuntimeProvider, initial: any, signal?: AbortSignal) {
   const taskId = taskIdFrom(initial);
   if (!taskId) return normalizeImages(initial);
   const statusUrl = upscaleStatusEndpoint(provider, taskId, initial);
-  if (!statusUrl) throw new Error(`服务商返回了异步任务 ${taskId}，请在“接口服务 → 高级兼容设置”填写图片超分任务查询路径，例如 /tasks/{taskId}`);
+  if (!statusUrl) throw acceptedProviderTaskError(new Error(`服务商返回了异步任务 ${taskId}，请在“接口服务 → 高级兼容设置”填写图片超分任务查询路径，例如 /tasks/{taskId}`), taskId);
   const deadline = Date.now() + IMAGE_REQUEST_TIMEOUT;
+  let consecutivePollFailures = 0;
+  let detachedFromCaller = false;
   while (Date.now() < deadline) {
-    if (signal?.aborted) throw signal.reason || new Error('GENERATION_CANCELLED');
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(resolve, 1800);
-      signal?.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason || new Error('GENERATION_CANCELLED')); }, { once: true });
+    detachedFromCaller ||= Boolean(signal?.aborted);
+    const pollSignal = detachedFromCaller ? undefined : signal;
+    await new Promise<void>((resolve) => {
+      const delay = Math.min(15_000, 1800 * 2 ** Math.min(3, consecutivePollFailures));
+      const timer = setTimeout(() => {
+        pollSignal?.removeEventListener('abort', abort);
+        resolve();
+      }, delay);
+      const abort = () => {
+        clearTimeout(timer);
+        pollSignal?.removeEventListener('abort', abort);
+        resolve();
+      };
+      pollSignal?.addEventListener('abort', abort, { once: true });
+      if (pollSignal?.aborted) abort();
     });
-    const data = await fetchJson(statusUrl, { method: 'GET', headers: authHeaders(provider) }, 30000, signal);
+    let data: any;
+    try {
+      data = await fetchJson(statusUrl, { method: 'GET', headers: authHeaders(provider) }, 30000, pollSignal);
+      consecutivePollFailures = 0;
+    } catch (error) {
+      if (pollSignal?.aborted) {
+        detachedFromCaller = true;
+        continue;
+      }
+      const failure = error as ProviderFailure | null;
+      const status = Number(failure?.providerStatus || failure?.status || 0);
+      const retryable = failure?.providerFailureKind === 'timeout'
+        || failure?.providerFailureKind === 'transport'
+        || (failure?.providerFailureKind === 'http' && (status === 408 || status === 425 || status === 429 || status >= 500));
+      if (!retryable) throw acceptedProviderTaskError(error, taskId);
+      consecutivePollFailures += 1;
+      continue;
+    }
     const images = extractImages(data);
     if (images.length) return normalizeImages(data);
     const status = taskStatusFrom(data);
     if (/(fail|error|cancel|reject)/.test(status)) throw new Error(String(data?.error_message || data?.error?.message || data?.error || data?.message || `超分任务失败：${status}`));
   }
-  throw new Error('图片超分任务等待超时，请稍后到服务商控制台查看任务状态');
+  throw acceptedProviderTaskError(new Error('图片超分任务等待超时，请稍后到服务商控制台查看任务状态'), taskId);
 }
 
 export async function generateImage(provider: RuntimeProvider, rawModelId: string, input: ImageModelParameters & { prompt: string; aspectRatio?: string; count?: number; width?: number; height?: number; sizeMode?: 'system' | 'custom'; quality?: string; outputFormat?: ImageOutputFormat; responseFormat?: 'url' | 'b64_json'; background?: 'transparent' | 'opaque' | 'auto'; references?: string[] }, signal?: AbortSignal): Promise<GeneratedImage[]> {
@@ -2376,11 +2420,17 @@ export async function upscaleImage(provider: RuntimeProvider, rawModelId: string
   const compactParameters = Object.fromEntries(Object.entries(parameters).filter(([, value]) => value !== undefined));
 
   if (/\/v1\/tasks\/?$/i.test(endpoint)) {
-    const data = await fetchJson(endpoint, {
-      method: 'POST',
-      headers: { ...authHeaders(provider), 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
-      body: JSON.stringify({ kind: 'image', model: rawModelId, input: { prompt, image: reference, ...compactParameters } }),
-    }, IMAGE_REQUEST_TIMEOUT, signal);
+    let data: any;
+    try {
+      data = await fetchJson(endpoint, {
+        method: 'POST',
+        headers: { ...authHeaders(provider), 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({ kind: 'image', model: rawModelId, input: { prompt, image: reference, ...compactParameters } }),
+      }, IMAGE_REQUEST_TIMEOUT, signal);
+    } catch (error) {
+      if (signal?.aborted) throw uncertainProviderSubmissionError(error);
+      throw error;
+    }
     const images = extractImages(data);
     return images.length ? normalizeImages(data) : await waitForUpscaleTask(provider, data, signal);
   }
@@ -2391,11 +2441,18 @@ export async function upscaleImage(provider: RuntimeProvider, rawModelId: string
   ];
   for (const body of jsonBodies) {
     try {
-      const data = await fetchJson(endpoint, { method: 'POST', headers: { ...authHeaders(provider), 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, IMAGE_REQUEST_TIMEOUT, signal);
+      let data: any;
+      try {
+        data = await fetchJson(endpoint, { method: 'POST', headers: { ...authHeaders(provider), 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, IMAGE_REQUEST_TIMEOUT, signal);
+      } catch (error) {
+        if (signal?.aborted) throw uncertainProviderSubmissionError(error);
+        throw error;
+      }
       const images = extractImages(data);
       return images.length ? normalizeImages(data) : await waitForUpscaleTask(provider, data, signal);
     } catch (error) {
-      if (signal?.aborted) throw signal.reason || error;
+      if (signal?.aborted) throw error;
+      if (isAcceptedProviderTask(error) || !canRetryImageRequest(error)) throw error;
       errors.push(error instanceof Error ? error.message : 'JSON 超分请求失败');
     }
   }
@@ -2412,6 +2469,8 @@ export async function upscaleImage(provider: RuntimeProvider, rawModelId: string
     const images = extractImages(data);
     return images.length ? normalizeImages(data) : await waitForUpscaleTask(provider, data, signal);
   } catch (error) {
+    if (signal?.aborted) throw uncertainProviderSubmissionError(error);
+    if (!canRetryImageRequest(error)) throw error;
     errors.push(error instanceof Error ? error.message : '表单超分请求失败');
   }
   throw new Error(`图片超分接口调用失败：${errors.slice(-3).join('；')}`);

@@ -766,7 +766,7 @@ function formatPercent(value: number) {
   return `${Math.round(value * 100)}%`;
 }
 
-async function waitForCanvasUpscaleTask(taskId: string) {
+async function waitForCanvasUpscaleTask(taskId: string, requestId = taskId) {
   for (let attempt = 0; attempt < 120; attempt += 1) {
     await new Promise<void>((resolve) => window.setTimeout(resolve, attempt === 0 ? 800 : 2000));
     const latest = await getCanvasUpscaleTask(taskId);
@@ -774,7 +774,10 @@ async function waitForCanvasUpscaleTask(taskId: string) {
     if (latest.task?.status === "failed") throw new Error(latest.task.error || "高清处理失败");
     if (latest.task?.status === "cancelled") throw new Error("高清任务已取消。");
   }
-  throw new Error("高清处理时间较长，请稍后重试。");
+  throw Object.assign(new Error("高清处理仍在后台运行，结果会继续同步到画布。"), {
+    generationPending: true as const,
+    taskId: requestId,
+  });
 }
 
 function isGenerationPendingError(error: unknown): error is Error & { generationPending?: boolean; agentPending?: boolean; providerAcceptedTask?: boolean; providerPossiblyAccepted?: boolean; taskId?: string } {
@@ -785,8 +788,13 @@ function isGenerationPendingError(error: unknown): error is Error & { generation
 
 function isCanvasBackgroundTaskError(error: unknown) {
   if (isGenerationPendingError(error)) return true;
+  const responseBody = error && typeof error === "object" && "responseBody" in error
+    ? (error as { responseBody?: unknown }).responseBody
+    : undefined;
+  if (responseBody && typeof responseBody === "object" && "providerPossiblyAccepted" in responseBody
+    && (responseBody as { providerPossiblyAccepted?: unknown }).providerPossiblyAccepted === true) return true;
   const message = error instanceof Error ? error.message : String(error || "");
-  return /Agent 请求超时|Agent 流式响应不完整|请求已中断|请求已取消|连接中断|后台处理中|fetch failed|network|timeout|timed out/i.test(message);
+  return /Agent 请求超时|Agent 流式响应不完整|请求已中断|请求已取消|连接中断|后台处理中|fetch failed|failed to fetch|network(?: error)?|timeout|timed out/i.test(message);
 }
 
 function canvasImageIntentSummary(
@@ -2364,7 +2372,7 @@ export default function SuperCanvas() {
     if (!ready || !mountedRef.current) return;
     const candidates = readDocument().nodes.filter(canRecoverCanvasTaskInBackground);
     for (const node of candidates) {
-      const taskId = String(node.data.jobId || node.data.generation?.taskId || "").trim();
+      const taskId = String(node.data.jobId || node.data.generation?.taskId || (node.type === "upscale" ? node.data.upscaleRequestId : "") || "").trim();
       const recoveryKey = `${projectTask.projectId}:${node.id}:${taskId}`;
       if (!taskId || recoveryTasksRef.current.has(recoveryKey)) continue;
       recoveryTasksRef.current.add(recoveryKey);
@@ -2372,17 +2380,36 @@ export default function SuperCanvas() {
         const currentNode = nodeById(readDocument(), node.id) || node;
         if (currentNode.type === "upscale") {
           const requestId = String(currentNode.data.upscaleRequestId || "").trim();
-          const snapshot = await getCanvasUpscaleTask(taskId).catch(() => null);
-          if (!snapshot?.task || !requestId) continue;
-          const imageUrl = String(snapshot.images?.[0]?.url || snapshot.task.localImageUrl || snapshot.task.remoteImageUrl || "").trim();
+          if (!requestId) continue;
+          const workerTaskId = String(currentNode.data.jobId || "").trim();
+          const snapshot = workerTaskId ? await getCanvasUpscaleTask(workerTaskId).catch(() => null) : null;
+          if (snapshot?.task) {
+            const imageUrl = String(snapshot.images?.[0]?.url || snapshot.task.localImageUrl || snapshot.task.remoteImageUrl || "").trim();
+            updateDoc((value) => recoverCanvasUpscaleTask(value, {
+              nodeId: node.id,
+              taskId: workerTaskId,
+              requestId,
+              status: snapshot.task.status,
+              imageUrl,
+              modelName: snapshot.model?.name,
+              error: snapshot.task.error,
+            }));
+            continue;
+          }
+          const log = await getCanvasAgentGeneration(requestId).catch(() => null);
+          const imageUrl = String(log?.imageUrls?.[0] || "").trim();
+          const status: "succeeded" | "failed" | "processing" = imageUrl || log?.status === "success"
+            ? "succeeded"
+            : log?.status === "error"
+              ? "failed"
+              : "processing";
           updateDoc((value) => recoverCanvasUpscaleTask(value, {
             nodeId: node.id,
-            taskId,
+            taskId: workerTaskId || requestId,
             requestId,
-            status: snapshot.task.status,
+            status,
             imageUrl,
-            modelName: snapshot.model?.name,
-            error: snapshot.task.error,
+            error: log?.error,
           }));
           continue;
         }
@@ -11755,7 +11782,7 @@ export default function SuperCanvas() {
             generation: item.data.generation ? { ...item.data.generation, taskId: requestTaskId, updatedAt: Date.now() } : item.data.generation,
           },
         } : item) }));
-        result = await waitForCanvasUpscaleTask(submittedTaskId);
+        result = await waitForCanvasUpscaleTask(submittedTaskId, requestTaskId);
       }
       if (!result.images?.length) throw new Error("服务端没有返回超分结果");
       const resultCreatedAt = Date.now();

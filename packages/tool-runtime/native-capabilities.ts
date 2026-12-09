@@ -27,6 +27,7 @@ type NativeCapabilityInput = {
   runId?: string;
   onProgress?: (line: string) => void;
   videoDownload?: (input: { url: string; outputDirectory: string; format?: 'best' | 'bestvideo+bestaudio/best'; cookiesFromBrowser?: VideoDownloadBrowserSession; signal: AbortSignal; onProgress?: (line: string) => void }) => Promise<{ filePath: string; bytes: number }>;
+  deliverVideoToProject?: (input: { file: AgentGeneratedFile; sourcePath: string; sourceRoot: string }) => Promise<AgentGeneratedFile>;
   videoStoragePath?: string;
 };
 
@@ -118,15 +119,24 @@ export async function executeVideoDownloadCapability(input: NativeCapabilityInpu
       onProgress: (line) => input.onProgress?.(line),
     });
     const name = videoFileName(result.filePath);
+    const downloadUrl = `/api/storage/video?name=${encodeURIComponent(name)}`;
+    const file: AgentGeneratedFile = {
+      name, size: result.bytes, downloadUrl, mimeType: videoMimeType(name),
+    };
+    const delivered: AgentGeneratedFile = input.deliverVideoToProject
+      ? await input.deliverVideoToProject({ file, sourcePath: result.filePath, sourceRoot: input.videoStoragePath })
+      : file;
     return {
       message: toolMessage(input.callId, {
         ok: true,
-        url: `/api/storage/video?name=${encodeURIComponent(name)}`,
+        url: downloadUrl,
         name,
         bytes: result.bytes,
         sourceUrl: url,
+        ...(delivered.projectSaved && delivered.projectFileName ? { savedToProject: delivered.projectFileName } : {}),
+        ...(delivered.projectSaveError ? { projectSaveError: delivered.projectSaveError } : {}),
       }),
-      files: [{ name, size: result.bytes, url: `/api/storage/video?name=${encodeURIComponent(name)}`, mimeType: videoMimeType(name), sourceUrl: url }],
+      files: [{ ...delivered, url: downloadUrl, sourceUrl: url }],
     };
   } catch (error) {
     if (input.signal.aborted) throw input.signal.reason || error;

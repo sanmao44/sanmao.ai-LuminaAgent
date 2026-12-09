@@ -23,4 +23,5 @@ export type AgentProjectArtifactStatus = { projectSaved?: boolean; projectFileNa
 export interface AgentProjectArtifactDeliveryPort {
   save(input: AgentProjectArtifactSaveInput): Promise<AgentProjectArtifactSaveResult>;
   copyGeneratedImage?(input: { directory: string; artifactRef: string; storagePath?: string }): Promise<AgentProjectArtifactWriteResult>;
+  copyGeneratedFile?(input: { directory: string; sourcePath: string; sourceRoot: string; name: string }): Promise<AgentProjectArtifactWriteResult>;
 }
