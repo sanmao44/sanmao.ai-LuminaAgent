@@ -20,11 +20,7 @@ export async function POST(request: Request) {
   let sourceForLog: GenerationSource = 'workspace';
   let errorStatus = 502;
   let logId: string | undefined;
-  const requestController = new AbortController();
-  const abortFromClient = () => requestController.abort(request.signal.reason || new Error('GENERATION_CANCELLED'));
   let releaseRuntimeRequest = async () => {};
-  if (request.signal.aborted) requestController.abort(request.signal.reason || new Error('GENERATION_CANCELLED'));
-  else request.signal.addEventListener('abort', abortFromClient, { once: true });
   try {
     releaseRuntimeRequest = await beginRuntimeRequest('image-upscale');
     const body = await request.json();
@@ -73,8 +69,10 @@ export async function POST(request: Request) {
     const longEdge = Math.max(width, height);
     const resolution = longEdge <= 1536 ? '1K' : longEdge <= 3072 ? '2K' : '4K';
     logId = await startGenerationLog({ mode: 'upscale', source: sourceForLog, prompt: promptForLog, modelId: runtime.model.id, modelName: runtime.model.displayName, providerName: runtime.provider.name, resolution, outputSize: `${width}×${height}`, count: 1, references: referenceRecords.length ? referenceRecords : undefined }, String(body.taskId || ''));
-    const images = await upscaleImage(runtime.provider, runtime.model.rawId, { reference: resolvedReference, size, seed, colorCorrection, resizeMethod, prompt: String(body.prompt || '') }, requestController.signal);
-    if (requestController.signal.aborted) throw requestController.signal.reason || new Error('GENERATION_CANCELLED');
+    // Once a billable upscale request starts, a browser disconnect must not
+    // abort the provider call. Keep it alive so its result can be persisted
+    // and recovered from the generation log by the canvas.
+    const images = await upscaleImage(runtime.provider, runtime.model.rawId, { reference: resolvedReference, size, seed, colorCorrection, resizeMethod, prompt: String(body.prompt || '') });
     const providerFinishedAt = Date.now();
     const stored = await persistGenerationResult({ images, storagePath: publicState.settings.imageStoragePath, startedAt, providerFinishedAt, logId, downloadAuth: imageDownloadAuth(runtime.provider) });
     return Response.json({ ok: true, images: stored.images, storagePath: stored.path, size, seed, colorCorrection, resizeMethod, model: { id: runtime.model.id, name: runtime.model.displayName, provider: runtime.provider.name } });
@@ -82,13 +80,21 @@ export async function POST(request: Request) {
     if (error instanceof RuntimeDrainingError) {
       return Response.json({ error: error.message, retryable: true }, { status: 409 });
     }
-    const cancelled = requestController.signal.aborted || (error instanceof Error && error.message === 'GENERATION_CANCELLED');
+    const cancelled = error instanceof Error && error.message === 'GENERATION_CANCELLED';
     const message = cancelled ? '任务已取消，已停止等待服务商返回' : error instanceof Error ? error.message : '图片超分失败。';
     const failure = { status: 'error' as const, mode: 'upscale' as const, source: sourceForLog, prompt: promptForLog, durationMs: Date.now() - startedAt, error: message };
-    if (logId) await finishGenerationLog(logId, failure).catch(() => undefined); else await appendGenerationLog(failure).catch(() => undefined);
-    return Response.json({ error: message }, { status: cancelled ? 499 : errorStatus });
+    const providerFailure = error && typeof error === 'object' ? error as { providerPossiblyAccepted?: unknown; providerTaskId?: unknown } : undefined;
+    const providerPossiblyAccepted = providerFailure?.providerPossiblyAccepted === true;
+    // Keep the generation log pending when the provider may already own a
+    // billable task; canvas recovery can reconcile it by this request id.
+    if (logId && !providerPossiblyAccepted) await finishGenerationLog(logId, failure).catch(() => undefined);
+    else if (!logId) await appendGenerationLog(failure).catch(() => undefined);
+    return Response.json({
+      error: message,
+      ...(providerPossiblyAccepted ? { providerPossiblyAccepted: true } : {}),
+      ...(typeof providerFailure?.providerTaskId === 'string' ? { providerTaskId: providerFailure.providerTaskId } : {}),
+    }, { status: cancelled ? 499 : errorStatus });
   } finally {
     await releaseRuntimeRequest();
-    request.signal.removeEventListener('abort', abortFromClient);
   }
 }

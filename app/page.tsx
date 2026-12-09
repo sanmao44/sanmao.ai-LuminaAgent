@@ -7,6 +7,7 @@ import AngleConsole from '@/components/AngleConsole';
 import ModelPicker from '@/components/ModelPicker';
 import AgentReasoningControl from '@/components/AgentReasoningControl';
 import AgentProjectAccessControl from '@/components/AgentProjectAccessControl';
+import AgentComposerMoreMenu from '@/components/AgentComposerMoreMenu';
 import { useAgentProjectAccess } from '@/components/useAgentProjectAccess';
 import { selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
 import { reasoningEffortForModel, type AgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
@@ -10121,6 +10122,7 @@ export default function Page() {
                                                                         /*#__PURE__*/ _jsx(AgentProjectAccessControl, { ...projectAccess, directory: agentProjectDirectory, onSelectDirectory: (directory)=>handleAgentProjectChange(directory, activeChatId, projectSelectionDraftScope) }, activeChatId),
                                                                         /*#__PURE__*/ _jsxs("label", {
                                                                     className: "icon-upload",
+                                                                    "aria-label": "添加图片或文件",
                                                                     title: "添加图片或文件",
                                                                     children: [
                                                                         /*#__PURE__*/ _jsx("input", {
@@ -10142,33 +10144,88 @@ export default function Page() {
                                                                         })
                                                                     ]
                                                                 }),
+                                                                        /*#__PURE__*/ _jsxs(AgentComposerMoreMenu, {
+                                                                            Icon: Icon,
+                                                                            active: Boolean(agentSkillId || agentWebMode !== 'auto' || activeAgentImageModelId !== 'auto' || agentReasoningEffort !== 'auto'),
+                                                                            children: /*#__PURE__*/ _jsxs(_Fragment, {
+                                                                                children: [
+                                                                                    /*#__PURE__*/ _jsxs("section", {
+                                                                                        className: "agent-composer-settings-section",
+                                                                                        children: [
+                                                                                            /*#__PURE__*/ _jsx("small", { children: "创作模型" }),
+                                                                                            /*#__PURE__*/ _jsx("div", {
+                                                                                                className: `agent-composer-setting-model${activeAgentBusy ? " is-busy" : ""}`,
+                                                                                                inert: activeAgentBusy ? true : undefined,
+                                                                                                children: /*#__PURE__*/ _jsx(ModelPicker, {
+                                                                                                    models: availableAgentImageModels,
+                                                                                                    value: activeAgentImageModelId,
+                                                                                                    capability: agentCreativeCapability,
+                                                                                                    health: state.agentHealth || [],
+                                                                                                    defaultProviderId: state.settings.defaultProviderId,
+                                                                                                    defaultProviderName: defaultProvider?.name,
+                                                                                                    defaultModelId: state.settings.defaultImageModelId,
+                                                                                                    automaticHint: agentCreativeCapability === 'edit' ? '根据当前改图任务自动选择支持 edit 的模型' : '根据当前生图任务自动选择支持 generate 的模型',
+                                                                                                    triggerPrefix: "创作",
+                                                                                                    placeholder: "选择创作模型",
+                                                                                                    onChange: setAgentImageModelId,
+                                                                                                    className: "model-dropdown compact"
+                                                                                                })
+                                                                                            })
+                                                                                        ]
+                                                                                    }),
+                                                                                    /*#__PURE__*/ _jsxs("section", {
+                                                                                        className: "agent-composer-settings-section",
+                                                                                        children: [
+                                                                                            /*#__PURE__*/ _jsx("small", { children: "联网与技能" }),
+                                                                                            /*#__PURE__*/ _jsxs("div", {
+                                                                                                className: "agent-composer-setting-pair",
+                                                                                                children: [
+                                                                                                    /*#__PURE__*/ _jsx(AgentWebModeControl, {
+                                                                                                        mode: agentWebMode,
+                                                                                                        menuOpen: agentWebModeMenuOpen,
+                                                                                                        nativeSearchActive: nativeWebSearchModelActive,
+                                                                                                        externalSearchConfigured: Boolean(state.settings.webSearchConfigured),
+                                                                                                        Icon: Icon,
+                                                                                                        onToggleMenu: ()=>setAgentWebModeMenuOpen((open)=>!open),
+                                                                                                        onChange: (mode)=>{
+                                                                                                            setAgentWebModePreference(mode);
+                                                                                                            setAgentWebModeMenuOpen(false);
+                                                                                                        }
+                                                                                                    }),
+                                                                                                    /*#__PURE__*/ _jsxs("button", {
+                                                                                                        type: "button",
+                                                                                                        className: `agent-quick-button agent-composer-skill-button${agentSkillMenuOpen ? " active" : ""}`,
+                                                                                                        disabled: activeAgentBusy,
+                                                                                                        onClick: ()=>agentSkillMenuOpen ? closeAgentSkillMenu() : openAgentSkillMenu(''),
+                                                                                                        title: "指定本轮使用的技能；也可在输入框输入 / 呼出",
+                                                                                                        "aria-label": "选择技能",
+                                                                                                        children: [
+                                                                                                            /*#__PURE__*/ _jsx(SkillIcon, { size: 14 }),
+                                                                                                            /*#__PURE__*/ _jsx("span", { children: "技能" })
+                                                                                                        ]
+                                                                                                    })
+                                                                                                ]
+                                                                                            })
+                                                                                        ]
+                                                                                    }),
+                                                                                    /*#__PURE__*/ _jsxs("section", {
+                                                                                        className: "agent-composer-settings-section",
+                                                                                        children: [
+                                                                                            /*#__PURE__*/ _jsx("small", { children: "推理强度" }),
+                                                                                            /*#__PURE__*/ _jsx(AgentReasoningControl, {
+                                                                                                value: agentReasoningEffort,
+                                                                                                modelId: activeAgentModelId,
+                                                                                                models: availableChatModels,
+                                                                                                onModelChange: handleAgentModelChange,
+                                                                                                onChange: (effort)=>handleAgentModelChange(activeAgentModelId, effort),
+                                                                                                className: "composer-reasoning"
+                                                                                            })
+                                                                                        ]
+                                                                                    })
+                                                                                ]
+                                                                            })
+                                                                        }),
                                                                     ]
-                                                                }),
-                                                                 /*#__PURE__*/ _jsx(ModelPicker, {
-                                                                     models: availableAgentImageModels,
-                                                                     value: activeAgentImageModelId,
-                                                                     capability: agentCreativeCapability,
-                                                                     health: state.agentHealth || [],
-                                                                     defaultProviderId: state.settings.defaultProviderId,
-                                                                     defaultProviderName: defaultProvider?.name,
-                                                                     defaultModelId: state.settings.defaultImageModelId,
-                                                                     automaticHint: agentCreativeCapability === 'edit' ? '根据当前改图任务自动选择支持 edit 的模型' : '根据当前生图任务自动选择支持 generate 的模型',
-                                                                     triggerPrefix: "创作",
-                                                                     placeholder: "选择创作模型",
-                                                                     onChange: setAgentImageModelId,
-                                                                     className: "model-dropdown compact"
-                                                                 }),
-                                                                 /*#__PURE__*/ _jsx(AgentWebModeControl, {
-                                                                    mode: agentWebMode,
-                                                                    menuOpen: agentWebModeMenuOpen,
-                                                                    nativeSearchActive: nativeWebSearchModelActive,
-                                                                    externalSearchConfigured: Boolean(state.settings.webSearchConfigured),
-                                                                    Icon: Icon,
-                                                                    onToggleMenu: ()=>setAgentWebModeMenuOpen((open)=>!open),
-                                                                    onChange: (mode)=>{
-                                                                        setAgentWebModePreference(mode);
-                                                                        setAgentWebModeMenuOpen(false);
-                                                                    }
                                                                 }),
                                                                 /*#__PURE__*/ _jsx(AgentQuickActions, {
                                                                     hasReferences: agentRefs.length > 0,
@@ -10180,6 +10237,7 @@ export default function Page() {
                                                                     selectionActive: agentMessageSelectionActive,
                                                                     promptOptimizing: promptOptimizing,
                                                                     skillMenuOpen: agentSkillMenuOpen,
+                                                                     showSkillButton: false,
                                                                     oneTakeDurationOpen: oneTakeDurationOpen,
                                                                     Icon: Icon,
                                                                     SkillIcon: SkillIcon,
@@ -10224,14 +10282,6 @@ export default function Page() {
                                                             defaultModelId: state.settings.agentModelId,
                                                             onChange: handleAgentModelChange,
                                                             className: "model-dropdown compact composer-main-model"
-                                                        }),
-                                                        /*#__PURE__*/ _jsx(AgentReasoningControl, {
-                                                            value: agentReasoningEffort,
-                                                            modelId: activeAgentModelId,
-                                                            models: availableChatModels,
-                                                            onModelChange: handleAgentModelChange,
-                                                            onChange: (effort)=>handleAgentModelChange(activeAgentModelId, effort),
-                                                            className: "composer-reasoning"
                                                         }),
                                                         /*#__PURE__*/ _jsx(AgentSendButton, {
                                                                     busy: activeAgentBusy,

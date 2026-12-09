@@ -11,6 +11,7 @@ type AgentQuickActionsProps = {
   selectionActive: boolean;
   promptOptimizing: boolean;
   skillMenuOpen: boolean;
+  showSkillButton?: boolean;
   oneTakeDurationOpen: boolean;
   Icon: ComponentType<{ name: string; size?: number }>;
   SkillIcon: ComponentType<{ size?: number }>;
@@ -34,6 +35,7 @@ export default function AgentQuickActions({
   selectionActive,
   promptOptimizing,
   skillMenuOpen,
+  showSkillButton = true,
   oneTakeDurationOpen,
   Icon,
   SkillIcon,
@@ -47,10 +49,12 @@ export default function AgentQuickActions({
 }: AgentQuickActionsProps) {
   return (
     <>
-      <button type="button" className={`agent-quick-button agent-skill-button ${skillMenuOpen ? 'active' : ''}`} disabled={busy} onClick={onToggleSkillMenu} title="选择技能：把某个技能指定给本轮任务" aria-label="选择技能">
-        <SkillIcon size={14} />
-        <span>技能</span>
-      </button>
+      {showSkillButton && (
+        <button type="button" className={`agent-quick-button agent-skill-button ${skillMenuOpen ? 'active' : ''}`} disabled={busy} onClick={onToggleSkillMenu} title="选择技能：把某个技能指定给本轮任务" aria-label="选择技能">
+          <SkillIcon size={14} />
+          <span>技能</span>
+        </button>
+      )}
       {(hasReferences || hasInput) && (
         <div className="agent-quick-actions">
           {hasReferences && (

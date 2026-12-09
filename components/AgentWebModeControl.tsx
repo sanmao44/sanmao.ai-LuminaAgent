@@ -23,7 +23,6 @@ export default function AgentWebModeControl({
   onChange,
 }: AgentWebModeControlProps) {
   const modeLabel = mode === 'auto' ? '智能' : mode === 'always' ? '始终' : '关闭';
-  const searchLabel = nativeSearchActive ? '模型自带搜索 · 优先使用' : externalSearchConfigured ? '外部搜索 API' : '通用搜索未配置';
   const searchHint = nativeSearchActive
     ? externalSearchConfigured ? '优先使用模型搜索，失败可回退外部搜索 API。' : '可使用模型自带搜索。'
     : externalSearchConfigured ? '可使用外部搜索 API。' : '可在设置中配置搜索，平台指南可离线查询。';
@@ -42,7 +41,9 @@ export default function AgentWebModeControl({
         type="button"
         className={`agent-web-mode-trigger ${mode}`}
         onClick={onToggleMenu}
-        aria-label="联网模式"
+        aria-label={`联网模式：${modeLabel}`}
+        aria-description={searchHint}
+        title={`联网：${modeLabel} · ${searchHint}`}
         aria-expanded={menuOpen}
       >
         <Icon name="globe" size={14} />
@@ -66,9 +67,6 @@ export default function AgentWebModeControl({
           ))}
         </div>
       )}
-      <span className={`agent-native-search-hint ${nativeSearchActive ? 'active' : ''}`} aria-label={searchHint}>
-        {searchLabel}
-      </span>
     </div>
   );
 }
