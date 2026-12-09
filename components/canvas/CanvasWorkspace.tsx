@@ -417,6 +417,7 @@ import {
   type CanvasImageGridCompositeOptions,
   type ImageSize,
 } from "@/lib/canvas/image-operations";
+import { canvasOutpaintAspect, canvasOutpaintSourceRect, createCanvasOutpaintFinalizer } from "@/lib/canvas/outpaint-result";
 import {
   canvasMaskStateFromParams,
   normalizeCanvasMaskState,
@@ -860,6 +861,13 @@ export default function SuperCanvas() {
   const mountedRef = useRef(true);
   const generationKeysRef = useRef<Set<string>>(new Set());
   const recoveryTasksRef = useRef<Set<string>>(new Set());
+  const finalizeOutpaintUrls = useMemo(() => createCanvasOutpaintFinalizer(async (blob) => {
+    const asset = await uploadCanvasAsset(
+      new File([blob], `扩图原图保护-${uid("image")}.png`, { type: "image/png" }),
+      { preservePixels: true },
+    );
+    return asset.url;
+  }), []);
   const angleAbortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const imageRequestAbortControllersRef = useRef<Map<string, {
     controller: AbortController;
@@ -2408,7 +2416,17 @@ export default function SuperCanvas() {
           }
           continue;
         }
-        const urls = canvasImageTaskOutputUrls(log);
+        let urls = canvasImageTaskOutputUrls(log);
+        try {
+          urls = await finalizeOutpaintUrls(readDocument(), currentNode, urls);
+        } catch (error) {
+          updateDoc((value) => recoverCanvasTask(value, {
+            nodeId: node.id, taskId, status: "error", urls: [],
+            error: error instanceof Error ? error.message : "扩图原图保护失败，未采用模型原始结果。",
+            imageParams: readSharedCreationSettings("image", runtime),
+          }));
+          continue;
+        }
         const lastActivityAt = Math.max(
           Number(currentNode.data.taskUpdatedAt) || 0,
           Number(currentNode.data.processingStartedAt) || 0,
@@ -2427,7 +2445,7 @@ export default function SuperCanvas() {
         recoveryTasksRef.current.delete(recoveryKey);
       }
     }
-  }, [captureProjectTask, addLog, ready, runtime, updateDoc]);
+  }, [captureProjectTask, addLog, finalizeOutpaintUrls, ready, runtime, updateDoc]);
 
   useEffect(() => {
     if (!ready) return;
@@ -6719,7 +6737,24 @@ export default function SuperCanvas() {
     const { updateDoc, commit, readDocument, setSelectedIds, setSelectedGroupId, setReuseDraft } = projectTask;
     const draft = cloneReuseDraft(draftInput);
     if (draft.kind !== "image") return;
-    const useCurrentImageAsReference = canvasReuseUsesSourceImage(draft, options?.useCurrentImageAsReference);
+    const source = draft.sourceNodeId
+      ? nodeById(readDocument(), draft.sourceNodeId)
+      : undefined;
+    if (draft.sourceNodeId && !isCanvasReadyImageSource(source)) {
+      return notify("图片续生成需要一个已完成的图片节点。", "error");
+    }
+    const isOutpaintSource = source?.data.imageOperation?.operation === "outpaint" && !source.data.mask?.url;
+    let outpaintSourceRect: ReturnType<typeof canvasOutpaintSourceRect> = null;
+    if (isOutpaintSource) {
+      try {
+        outpaintSourceRect = canvasOutpaintSourceRect(source.data.imageOperation);
+      } catch (error) {
+        return notify(error instanceof Error ? error.message : "扩图原图区域信息无效，已停止生成。", "error");
+      }
+      if (!outpaintSourceRect) return notify("扩图原图区域信息缺失，已停止生成以保护原图。", "error");
+    }
+    const useCurrentImageAsReference = isOutpaintSource
+      || canvasReuseUsesSourceImage(draft, options?.useCurrentImageAsReference);
     const presetId = draft.presetId;
     const presetName = draft.presetName;
     const userPrompt = visibleImagePresetPrompt(draft.prompt, presetId, customImagePresets);
@@ -6729,21 +6764,38 @@ export default function SuperCanvas() {
     );
     if (!userPrompt && !hasTextReference && !presetId) return notify("请输入生成提示词。", "error");
     const paramsWithMask = copyCanvasGenerationParams(draft.params, "image", runtime) as ImageCreationSettings;
+    const outpaintParams = isOutpaintSource && source?.data.imageOperation
+      ? (() => {
+          const { mask: _mask, ...withoutMask } = paramsWithMask;
+          const aspect = canvasOutpaintAspect(
+            source.data.imageOperation.outputWidth,
+            source.data.imageOperation.outputHeight,
+          );
+          return {
+            ...withoutMask,
+            aspect: "自定义",
+            customAspectWidth: aspect.width,
+            customAspectHeight: aspect.height,
+            sizeMode: "custom" as const,
+            width: source.data.imageOperation.outputWidth,
+            height: source.data.imageOperation.outputHeight,
+          };
+        })()
+      : paramsWithMask;
     const imageReferenceRequest = prepareCanvasImageReferenceRequest({
       prompt: userPrompt,
       references: draft.references,
-      params: paramsWithMask,
-      imageOperation: canvasImageRequestOperation(paramsWithMask, { useCurrentImageAsReference }),
+      params: outpaintParams,
+      imageOperation: isOutpaintSource
+        ? "reference-generate"
+        : canvasImageRequestOperation(paramsWithMask, { useCurrentImageAsReference }),
     });
     if (!imageReferenceRequest.ok) return notify(imageReferenceRequest.message, "error");
     const selectedReferences = imageReferenceRequest.references;
     const prompt = resolveImagePresetPrompt(imageReferenceRequest.prompt, presetId, customImagePresets);
-    const source = draft.sourceNodeId
-      ? nodeById(readDocument(), draft.sourceNodeId)
-      : undefined;
-    if (draft.sourceNodeId && !isCanvasReadyImageSource(source)) {
-      return notify("图片续生成需要一个已完成的图片节点。", "error");
-    }
+    const generationPrompt = isOutpaintSource
+      ? `${prompt}\n\n只填充扩展画布的新增区域，严格沿用原图边缘的场景、透视和光线；原图区域必须保持原样。`
+      : prompt;
     if (source?.type === "upscale" && draft.operation === "edit" && (!paramsWithMask.mask || paramsWithMask.mask.url !== source.data.mask?.url)) {
       return notify("局部编辑范围已变化，请重新指定编辑范围。", "error");
     }
@@ -6752,12 +6804,18 @@ export default function SuperCanvas() {
       return notify("这个图片续生成任务正在处理，请稍候。", "error");
     }
 
-    const params = useCurrentImageAsReference
+    const referenceParams = useCurrentImageAsReference
       ? imageReferenceRequest.params
       : (() => {
           const { mask: _mask, ...withoutMask } = imageReferenceRequest.params;
           return withoutMask as ImageCreationSettings;
         })();
+    const params = isOutpaintSource && source?.data.imageOperation
+      ? {
+          ...referenceParams,
+          count: Math.max(1, Math.min(4, Number(referenceParams.count) || 1)),
+        }
+      : referenceParams;
     const createdAt = Date.now();
     const taskId = uid("image-task");
     const outputPosition = source
@@ -6907,7 +6965,7 @@ export default function SuperCanvas() {
     try {
       imageIntent = await resolveCanvasImageIntentForSubmit({
         requestMode: imageReferenceRequest.imageOperation,
-        prompt,
+        prompt: generationPrompt,
         imageReferenceCount: apiReferences.length,
         hasMask: Boolean(params.mask),
         modelId: params.model,
@@ -6931,13 +6989,20 @@ export default function SuperCanvas() {
         role: source ? "图片续生成结果" : "恢复任务生成结果",
         model: params.model,
         ...(params.mask && source ? { maskApplied: true, maskSourceNodeId: source.id } : {}),
+        ...(isOutpaintSource && source?.data.imageOperation
+          ? {
+              imageOperation: { ...source.data.imageOperation, sourceCanvasUrl: String(source.data.url) },
+              nativeWidth: source.data.imageOperation.outputWidth,
+              nativeHeight: source.data.imageOperation.outputHeight,
+            }
+          : {}),
         params: clone(params),
         status,
         ...(status === "running" ? { processingStartedAt: createdAt } : {}),
         statusLabel: status === "running" ? source ? "图片续生成中" : "图片生成中" : status === "completed" ? "图片已完成" : "图片生成失败",
         generation: {
           kind: "image",
-          prompt,
+          prompt: generationPrompt,
           userPrompt,
           params: clone(params),
           ...(presetId ? { presetId } : {}),
@@ -6990,11 +7055,11 @@ export default function SuperCanvas() {
 
     try {
       const generationStartedAt = Date.now();
-      const result = await runTrackedCanvasImageRequest({
+      let result = await runTrackedCanvasImageRequest({
         taskId,
         imageOperation: imageIntent.operation,
         ...(imageIntent.intentPreview ? { intentPreview: imageIntent.intentPreview } : {}),
-        prompt,
+        prompt: generationPrompt,
         ...(presetId ? { presetId } : {}),
         ...(presetName ? { presetName } : {}),
         model: params.model,
@@ -7023,6 +7088,10 @@ export default function SuperCanvas() {
         references: apiReferences,
       });
       if (!result.images?.length) throw new Error("服务端没有返回图片结果。");
+      if (isOutpaintSource && source?.data.imageOperation && outpaintSourceRect) {
+        const urls = await finalizeOutpaintUrls(readDocument(), pendingPositioned, result.images.map((image) => image.url));
+        result = { ...result, images: result.images.map((image, index) => ({ ...image, url: urls[index] })) };
+      }
       actualImageOperation = result.operation ?? (
         result.mode === "generate-fallback"
           ? "generate"
@@ -7110,7 +7179,9 @@ export default function SuperCanvas() {
           annotations: params.mask?.annotations,
           mask: canvasHistoryMask(params.mask),
       }).then(() => setAssetRefresh((value) => value + 1)).catch(() => addLog("图片生成完成，但写入主界面历史失败"));
-      notify(source ? `已生成 ${result.images.length} 张新图片，原图已保留` : `已生成 ${result.images.length} 张图片`);
+      notify(isOutpaintSource
+        ? `已填充 ${result.images.length} 张扩图，原图区域保持原像素`
+        : source ? `已生成 ${result.images.length} 张新图片，原图已保留` : `已生成 ${result.images.length} 张图片`);
       addLog(`${source ? "图片续生成" : "恢复任务生成"}完成：${result.images.length} 张`);
     } catch (error) {
       if (isCanvasImageWaitStopped(error)) {
@@ -7149,7 +7220,7 @@ export default function SuperCanvas() {
       generationKeysRef.current.delete(activeKey);
       setGenerationKeys(new Set(generationKeysRef.current));
     }
-  }, [captureProjectTask, addLog, commit, customImagePresets, notify, openNodePosition, runTrackedCanvasImageRequest, runtime, screenToWorld, stageSize.height, stageSize.width, updateDoc]);
+  }, [captureProjectTask, addLog, commit, customImagePresets, finalizeOutpaintUrls, notify, openNodePosition, runTrackedCanvasImageRequest, runtime, screenToWorld, stageSize.height, stageSize.width, updateDoc]);
 
   const runVideoContinuation = useCallback(async (draftInput: CanvasReuseDraft) => {
     const projectTask = captureProjectTask();
@@ -11166,7 +11237,10 @@ export default function SuperCanvas() {
         : request.operation === "crop"
           ? await renderCanvasImageOperation(sourceDataUrl, { operation: "crop", rect: request.rect })
           : await renderCanvasImageOperation(sourceDataUrl, { operation: "transform", rotation: request.rotation, flipX: request.flipX, flipY: request.flipY });
-    const asset = await uploadCanvasAsset(new File([rendered.blob], `${sourceName}-${operationLabel}.png`, { type: "image/png" }));
+    const asset = await uploadCanvasAsset(
+      new File([rendered.blob], `${sourceName}-${operationLabel}.png`, { type: "image/png" }),
+      { preservePixels: request.operation === "outpaint" },
+    );
     const outputSize = mediaCardSizeForRatio(rendered.size.width / rendered.size.height, "image");
     const metaParams: CanvasImageOperationMeta["params"] = request.operation === "outpaint"
       ? { top: request.margins.top, right: request.margins.right, bottom: request.margins.bottom, left: request.margins.left }
@@ -11178,10 +11252,15 @@ export default function SuperCanvas() {
     const imageOperation: CanvasImageOperationMeta = {
       operation: request.operation,
       sourceNodeId: source.id,
-      inputWidth: request.inputSize.width,
-      inputHeight: request.inputSize.height,
+      inputWidth: rendered.sourceRect?.width ?? request.inputSize.width,
+      inputHeight: rendered.sourceRect?.height ?? request.inputSize.height,
       outputWidth: rendered.size.width,
       outputHeight: rendered.size.height,
+      ...(request.operation === "outpaint"
+        ? {
+            sourceRect: rendered.sourceRect,
+          }
+        : {}),
       ...(request.operation === "outpaint" ? { prompt: request.prompt } : {}),
       params: metaParams,
       createdAt,
@@ -11201,6 +11280,7 @@ export default function SuperCanvas() {
       nativeWidth: rendered.size.width,
       nativeHeight: rendered.size.height,
       imageOperation,
+      ...(request.operation === "outpaint" ? { mask: undefined, maskApplied: undefined, maskSourceNodeId: undefined } : {}),
       ...(request.operation === "outpaint" ? { prompt: request.prompt } : {}),
       ...(source.data.params || source.data.generation?.params ? { params: clone(sourceParams) } : {}),
       generation: {
@@ -12714,8 +12794,9 @@ export default function SuperCanvas() {
       reportDetachedRecord(node ? "原任务属于已结束的旧变体尝试" : "原任务节点已不在所属画布中");
       return;
     }
+    const protectedUrls = await finalizeOutpaintUrls(projectTask.readDocument(), node, canvasImageTaskOutputUrls(record));
     const recovery = await applyCanvasTaskRecordRecovery({
-      record,
+      record: { ...record, imageUrls: protectedUrls },
       nodeId: node.id,
       taskId,
       imageParams: readSharedCreationSettings("image", runtime),
@@ -12753,7 +12834,7 @@ export default function SuperCanvas() {
       return;
     }
     notify("原任务已确认结束但没有可用图片，未重新提交任务。", "error");
-  }, [activeProjectId, cancellableCanvasTaskIds, captureProjectTask, currentProject?.projectId, notify, queueAutomaticProjectCheckpoint, refreshGenerationLogs, runtime]);
+  }, [activeProjectId, cancellableCanvasTaskIds, captureProjectTask, currentProject?.projectId, finalizeOutpaintUrls, notify, queueAutomaticProjectCheckpoint, refreshGenerationLogs, runtime]);
   const retryGenerationLog = useCallback(async (log: CanvasGenerationLog) => {
     const taskId = String(log.taskId || log.id);
     const kind = generationLogKind(log);

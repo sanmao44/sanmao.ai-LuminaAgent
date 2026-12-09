@@ -579,11 +579,20 @@ export async function renderCanvasImageOperation(sourceUrl: string, request: Can
       bottom: Math.max(0, Math.round(request.margins.bottom)),
       left: Math.max(0, Math.round(request.margins.left)),
     };
+    if (
+      Object.values(margins).some((margin) => !Number.isSafeInteger(margin)) ||
+      source.width + margins.left + margins.right > CANVAS_IMAGE_OPERATION_MAX_EDGE ||
+      source.height + margins.top + margins.bottom > CANVAS_IMAGE_OPERATION_MAX_EDGE
+    ) throw new Error('扩图画布超过 6144 像素限制，请减少扩展尺寸；原图不会被缩放或裁切');
     const { canvas, context } = prepareCanvas(source.width + margins.left + margins.right, source.height + margins.top + margins.bottom);
     context.fillStyle = '#fff';
     context.fillRect(0, 0, canvas.width, canvas.height);
     context.drawImage(image, margins.left, margins.top, source.width, source.height);
-    return { blob: await canvasToPng(canvas), size: { width: canvas.width, height: canvas.height } };
+    return {
+      blob: await canvasToPng(canvas),
+      size: { width: canvas.width, height: canvas.height },
+      sourceRect: { x: margins.left, y: margins.top, width: source.width, height: source.height },
+    };
   }
   if (request.operation === 'resize') {
     const target = resizeTargetSize(source, Math.max(request.width, request.height));
@@ -690,3 +699,5 @@ export function operationLabel(operation: CanvasImageOperation) {
   if (operation === 'grid-compose') return '宫格拼接';
   return operation === 'outpaint' ? '扩图' : operation === 'resize' ? '缩放' : operation === 'crop' ? '裁切' : operation === 'grid' ? '宫格切分' : '镜像-旋转';
 }
+
+export { loadImage as loadCanvasOperationImage };

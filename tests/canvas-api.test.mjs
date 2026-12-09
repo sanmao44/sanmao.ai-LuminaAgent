@@ -343,6 +343,46 @@ test('canvas upload keeps small images and videos unchanged', async () => {
   }
 });
 
+test('pixel-preserving canvas uploads keep oversized PNG bytes without encoding', async () => {
+  const mocks = withImageCanvas({ width: 6144, height: 4096, failEncoding: true });
+  try {
+    const source = imageFile('outpaint-original.png', 'image/png', api.CANVAS_IMAGE_MAX_BYTES + 1);
+    let request;
+    const asset = await withFetch(async (input, options) => {
+      request = { input, options };
+      return jsonResponse({ id: 'protected', kind: 'image', url: '/protected.png', mime: 'image/png', size: source.size });
+    }, () => api.uploadCanvasAsset(source, { preservePixels: true }));
+    assert.equal(request.input, '/api/canvas/assets');
+    assert.equal(request.options.body, source);
+    assert.equal(request.options.headers['Content-Type'], 'image/png');
+    assert.equal(request.options.headers['X-File-Name'], 'outpaint-original.png');
+    assert.equal(asset.optimized, false);
+    assert.equal(asset.originalSize, source.size);
+    assert.equal(asset.uploadedSize, source.size);
+    assert.deepEqual(mocks.canvasSizes, []);
+    assert.deepEqual(mocks.encodedTypes, []);
+  } finally {
+    mocks.restore();
+  }
+});
+
+test('pixel-preserving canvas uploads reject the 100 MB hard limit before sending', async () => {
+  const mocks = withImageCanvas({ failEncoding: true });
+  try {
+    const source = imageFile('too-large.png', 'image/png', 100 * 1024 * 1024 + 1);
+    let uploads = 0;
+    await assert.rejects(() => withFetch(async () => {
+      uploads += 1;
+      return jsonResponse({});
+    }, () => api.uploadCanvasAsset(source, { preservePixels: true })), /超过 100MB/);
+    assert.equal(uploads, 0);
+    assert.deepEqual(mocks.canvasSizes, []);
+    assert.deepEqual(mocks.encodedTypes, []);
+  } finally {
+    mocks.restore();
+  }
+});
+
 test('portable project package images upload their original bytes into destination storage', async () => {
   const originalFetch = globalThis.fetch;
   const uploads = [];

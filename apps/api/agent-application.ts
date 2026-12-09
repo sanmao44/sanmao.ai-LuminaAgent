@@ -2892,9 +2892,21 @@ const auditMcpCall = (
       llmMessages[0] = { role: 'system', content: system };
     }
     let artifactFallbackUsed = false;
+    // A format-only follow-up such as “给我一份 Word 文档下载” asks for the
+    // preceding answer as a file. If the model does not emit a valid artifact
+    // call, the local fallback must receive that answer instead of the short
+    // delivery instruction itself. Keep explicit new-document requests scoped
+    // to the current turn so unrelated history is not copied into a new file.
+    const artifactFallbackCarriesPreviousAnswer = Boolean(previousAssistantText)
+      && requestRoute.contextNeed !== 'none'
+      && (artifactFollowUpRequest
+        || /(?:给我|发我|下载|导出|整理|保存|做成|转成|转为).{0,24}(?:word|docx|文档|文件)/i.test(latestInstruction))
+      && !/(?:新建|新的|全新|另起|空白|从零|模板|示例|内容(?:是|为|包括)|包含|包括|主题(?:是|为)|标题(?:是|为)|正文|如下|以下)/i.test(latestInstruction);
     const artifactFallbackContext: unknown = pastedMaterial || requestRoute.contextNeed === 'required'
       ? modelContextMessages
-      : latestInstruction;
+      : artifactFallbackCarriesPreviousAnswer
+        ? previousAssistantText
+        : latestInstruction;
     const responseContent = (response: unknown) => {
       if (!response || typeof response !== 'object') return '';
       const choices = (response as { choices?: unknown }).choices;

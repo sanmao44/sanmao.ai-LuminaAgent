@@ -14,6 +14,13 @@ const editorDraftSync = createTsRequire(process.cwd())("./lib/canvas/editor-draf
 const documentDiff = createTsRequire(process.cwd())("./lib/canvas/document-diff");
 const localEditPrompt = createTsRequire(process.cwd())("./lib/canvas/local-edit-prompt");
 const generationParams = createTsRequire(process.cwd())("./lib/canvas/generation-params");
+const continuationModules = createTsRequire(process.cwd());
+const continuationModel = continuationModules("./lib/canvas/model");
+const continuationReuse = continuationModules("./lib/canvas/reuse");
+const continuationRequest = continuationModules("./lib/canvas/image-reference-request");
+const continuationOutpaint = continuationModules("./lib/canvas/outpaint-result");
+const continuationPresets = continuationModules("./lib/creation/image-presets");
+const continuationSettings = continuationModules("./lib/creation/settings");
 const layoutOptions = createTsRequire(process.cwd())("./lib/canvas/layout-options");
 const interactionTargets = createTsRequire(process.cwd())("./lib/canvas/interaction-targets");
 const editorUi = createTsRequire(process.cwd(), {
@@ -614,60 +621,141 @@ test("image continuation tracks the ordinary image request and keeps lineage on 
   assert.doesNotMatch(continuation, /createGenerator\(/);
 });
 
-test("completed image editors remember the current-image reference switch per node", () => {
-  const editorStart = component.indexOf("function CanvasNodeEditorPopover");
-  const editorEnd = workspace.length;
-  assert.ok(editorStart >= 0 && editorEnd > editorStart, "image editor should be present");
-  const editor = component.slice(editorStart, editorEnd);
-  assert.match(editor, /useCurrentImageAsReference/);
-  assert.match(editor, /canvasCurrentImageReferenceDefault\(currentImageReference, Boolean\(maskState\?\.url\)\)/);
-  assert.match(editor, /checked=\{useCurrentImageAsReference\}/);
-  assert.match(editor, /aria-label="当前图片作参考"/);
-  assert.match(editor, /!branchDraft/);
-  assert.match(editor, /setUseCurrentImageAsReference\([\s\S]*?canvasCurrentImageReferenceDefault\(currentImageReference, Boolean\(maskState\?\.url\)\)/);
-  assert.match(editor, /\[currentImageReference, maskState\?\.url, node\.id\]/);
-  assert.match(editor, /onCurrentImageReferenceChange\?\.\(next\)/);
-  assert.doesNotMatch(editor, /setUseCurrentImageAsReference\(true\)/);
-  assert.match(component, /const \[currentImageReferenceByNode, setCurrentImageReferenceByNode\] = useState<Record<string, boolean>>\(\{\}\)/);
-  assert.match(component, /currentImageReference=\{currentImageReferenceByNode\[editorNode\.id\]\}/);
-  assert.match(styles, /\.canvas-current-image-reference-toggle/);
-  assert.match(styles, /input:focus-visible\+\.canvas-current-image-reference-switch/);
+function imageContinuationFixture({ outpaint = false } = {}) {
+  const settings = {
+    ...defaultImageCreationSettings(),
+    aspect: "16:9",
+    mask: { url: "/mask.png" },
+  };
+  const source = continuationModel.createMedia("image", "/source.png", "Source", { x: 0, y: 0 }, {
+    status: "completed",
+    params: settings,
+    ...(outpaint ? { imageOperation: {
+      operation: "outpaint", inputWidth: 1000, inputHeight: 700,
+      outputWidth: 1200, outputHeight: 900,
+      sourceRect: { x: 100, y: 100, width: 1000, height: 700 },
+    } } : {}),
+  });
+  const reference = continuationModel.createMedia("image", "/reference.png", "Reference", { x: 0, y: 500 }, { status: "completed" });
+  let document = { version: "1", nodes: [source, reference], edges: [], groups: [], camera: { x: 0, y: 0, zoom: 1 } };
+  const draft = {
+    kind: "image", sourceNodeId: source.id, prompt: "Extend the landscape", operation: "edit", dirty: true,
+    params: settings,
+    references: [{ id: reference.id, nodeId: reference.id, kind: "image", url: reference.data.url, name: "Reference", origin: "node" }],
+  };
+  const requests = [];
+  const notifications = [];
+  const callbackSource = ts.createSourceFile("CanvasWorkspace.tsx", workspace, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let callback;
+  const visit = (node) => {
+    if (ts.isVariableDeclaration(node) && node.name.getText(callbackSource) === "runImageContinuation") {
+      callback = node.initializer.arguments[0].getText(callbackSource);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(callbackSource);
+  const updateDoc = (transition) => { document = transition(document); };
+  const noop = () => {};
+  const bindings = {
+    ...continuationModel,
+    ...continuationReuse,
+    ...continuationRequest,
+    ...continuationOutpaint,
+    ...continuationPresets,
+    ...continuationSettings,
+    ...generationParams,
+    captureProjectTask: () => ({
+      updateDoc, commit: updateDoc, readDocument: () => document,
+      setSelectedIds: noop, setSelectedGroupId: noop, setReuseDraft: noop,
+      placeNode: (position) => position, ifActive: (action) => action(),
+    }),
+    runtime: null,
+    customImagePresets: [],
+    notify: (...args) => notifications.push(args),
+    generationKeysRef: { current: new Set() },
+    setGenerationKeys: noop,
+    screenToWorld: (x, y) => ({ x, y }),
+    stageSize: { width: 1000, height: 800 },
+    previewCanvasImageIntent: async () => ({ operation: "reference-generate" }),
+    canvasImageIntentSummary: () => "Reference generation",
+    updateCanvasMaskState: (value) => value,
+    runTrackedCanvasImageRequest: async (request) => {
+      requests.push(request);
+      throw Object.assign(new Error("后台处理中"), { generationPending: true });
+    },
+    isCanvasImageWaitStopped: () => false,
+    isCanvasBackgroundTaskError: (error) => error.generationPending === true,
+    addLog: noop,
+  };
+  const compiled = ts.transpileModule(`const callback = ${callback};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText;
+  const run = new Function(...Object.keys(bindings), `${compiled}; return callback;`)(...Object.values(bindings));
+  return { run, source, reference, draft, requests, notifications, readDocument: () => document };
+}
+
+test("current-image reference preference respects an explicit choice with or without a local mask", () => {
+  for (const hasMask of [false, true]) {
+    assert.equal(continuationRequest.canvasCurrentImageReferenceDefault(false, hasMask), false);
+    assert.equal(continuationRequest.canvasCurrentImageReferenceDefault(true, hasMask), true);
+    assert.equal(continuationRequest.canvasCurrentImageReferenceDefault(undefined, hasMask), hasMask);
+  }
 });
 
-test("current-image reference choice reaches repeat generation without changing persisted data", () => {
-  const continuationStart = component.indexOf("const runImageContinuation = useCallback");
-  const continuationEnd = component.indexOf("const runReuseGeneration = useCallback", continuationStart);
-  const editorStart = component.indexOf("const runEditorGeneration = useCallback");
-  const editorEnd = component.indexOf("const updateUpscaleParams", editorStart);
-  assert.ok(continuationStart >= 0 && continuationEnd > continuationStart, "image continuation should be present");
-  assert.ok(editorStart >= 0 && editorEnd > editorStart, "editor generation should be present");
-  const continuation = component.slice(continuationStart, continuationEnd);
-  const editor = component.slice(editorStart, editorEnd);
-  assert.match(component, /useCurrentImageAsReference\?: boolean/);
-  assert.match(editor, /useCurrentImageAsReference: options\.useCurrentImageAsReference/);
-  assert.match(component, /request\.useCurrentImageAsReference/);
-  assert.match(continuation, /options\?: Pick<CanvasGenerationRequest, "useCurrentImageAsReference">/);
-  assert.match(continuation, /const useCurrentImageAsReference = canvasReuseUsesSourceImage\(draft, options\?\.useCurrentImageAsReference\)/);
-  assert.match(continuation, /if \(useCurrentImageAsReference\) \{[\s\S]*?addReference\([\s\S]*?source\.id/);
-  assert.match(continuation, /canvasImageRequestOperation\(paramsWithMask, \{ useCurrentImageAsReference \}\)/);
-  assert.match(continuation, /operation: actualImageOperation/);
-  assert.match(continuation, /referenceIds: \[\.\.\.resolvedReferenceIds\]/);
-  assert.match(continuation, /parentNodeId: source\.id/);
-  assert.match(continuation, /reuseSourceNodeId: source\.id/);
+test("current-image reference choice reaches repeat generation without changing persisted data", async () => {
+  for (const useCurrentImageAsReference of [true, false]) {
+    const fixture = imageContinuationFixture();
+    const originalDraft = structuredClone(fixture.draft);
+    const originalSource = structuredClone(fixture.source);
+    await fixture.run(fixture.draft, { useCurrentImageAsReference });
+    assert.equal(fixture.requests.length, 1, JSON.stringify(fixture.notifications));
+    const request = fixture.requests[0];
+    assert.deepEqual(request.references.map((reference) => reference.url), useCurrentImageAsReference
+      ? [fixture.source.data.url, fixture.reference.data.url]
+      : [fixture.reference.data.url]);
+    assert.equal(request.maskUrl, useCurrentImageAsReference ? "/mask.png" : undefined);
+    assert.equal(request.imageOperation, useCurrentImageAsReference ? "edit" : "reference-generate");
+    assert.deepEqual(fixture.draft, originalDraft);
+    assert.deepEqual(fixture.source, originalSource);
+    const output = fixture.readDocument().nodes.at(-1);
+    assert.equal(output.data.generation.parentNodeId, fixture.source.id);
+    assert.equal(output.data.generation.reuseSourceNodeId, fixture.source.id);
+    assert.deepEqual(output.data.generation.referenceIds, useCurrentImageAsReference
+      ? [fixture.source.id, fixture.reference.id]
+      : [fixture.reference.id]);
+  }
 });
 
-test("disabling the current image keeps explicit references and omits the mask for this request", () => {
-  const start = component.indexOf("const runImageContinuation = useCallback");
-  const end = component.indexOf("const runReuseGeneration = useCallback", start);
-  assert.ok(start >= 0 && end > start, "image continuation should be present");
-  const continuation = component.slice(start, end);
-  assert.match(continuation, /const \{ mask: _mask, \.\.\.withoutMask \} = imageReferenceRequest\.params/);
-  assert.match(continuation, /const params = useCurrentImageAsReference[\s\S]*withoutMask as ImageCreationSettings/);
-  assert.match(continuation, /for \(const \[index, reference\] of selectedReferences\.entries\(\)\)/);
-  assert.match(continuation, /if \(existingImage\) \{\s*addReference\(existingImage\.id, url, name\)/);
-  assert.match(continuation, /\.\.\.\(params\.mask \? \{ maskUrl: params\.mask\.url \} : \{\}\)/);
-  assert.match(continuation, /if \(params\.mask\) \{[\s\S]*updateCanvasMaskState\(value, source\.id/);
-  assert.match(continuation, /referenceOrder: \[\.\.\.resolvedReferenceIds\]/);
+test("outpaint continuation locks its source and target canvas while omitting an inherited local-edit mask", async () => {
+  const fixture = imageContinuationFixture({ outpaint: true });
+  await fixture.run(fixture.draft, { useCurrentImageAsReference: false });
+  assert.equal(fixture.requests.length, 1, JSON.stringify(fixture.notifications));
+  const request = fixture.requests[0];
+  assert.deepEqual(request.references.map((reference) => reference.url), [fixture.source.data.url, fixture.reference.data.url]);
+  assert.equal(request.imageOperation, "reference-generate");
+  assert.equal(request.maskUrl, undefined);
+  assert.equal(request.sizeMode, "custom");
+  assert.equal(request.width, 1200);
+  assert.equal(request.height, 900);
+  const [width, height] = request.aspect.split(":").map(Number);
+  assert.equal(width / height, 1200 / 900);
+});
+
+test("an explicit saved local edit on an outpaint image preserves its mask and requested canvas settings", async () => {
+  const fixture = imageContinuationFixture({ outpaint: true });
+  fixture.source.data.mask = { url: "/mask.png", status: "saved" };
+  fixture.draft.params.sizeMode = "custom";
+  fixture.draft.params.width = 1600;
+  fixture.draft.params.height = 900;
+  await fixture.run(fixture.draft, { useCurrentImageAsReference: true });
+  assert.equal(fixture.requests.length, 1, JSON.stringify(fixture.notifications));
+  const request = fixture.requests[0];
+  assert.equal(request.imageOperation, "edit");
+  assert.equal(request.maskUrl, "/mask.png");
+  assert.equal(request.sizeMode, "custom");
+  assert.equal(request.aspect, "16:9");
+  assert.equal(request.width, 1600);
+  assert.equal(request.height, 900);
 });
 
 test("text references can supply the prompt for repeat image and video generation", () => {

@@ -36,6 +36,7 @@ export type CanvasAsset = {
 
 export const CANVAS_IMAGE_MAX_BYTES = 25 * 1024 * 1024;
 export const CANVAS_IMAGE_MAX_EDGE = 6144;
+const CANVAS_IMAGE_UPLOAD_HARD_MAX_BYTES = 100 * 1024 * 1024;
 
 export type CanvasUploadPreparation = {
   file: File;
@@ -596,8 +597,18 @@ export async function prepareCanvasAgentReferences(
   })));
 }
 
-export async function uploadCanvasAsset(file: File) {
-  const prepared = await optimizeCanvasUploadFile(file);
+export async function uploadCanvasAsset(file: File, options: { preservePixels?: boolean } = {}) {
+  const prepared = options.preservePixels
+    ? {
+        file,
+        changed: false,
+        originalSize: file.size,
+        uploadedSize: file.size,
+      } satisfies CanvasUploadPreparation
+    : await optimizeCanvasUploadFile(file);
+  if (options.preservePixels && prepared.file.size > CANVAS_IMAGE_UPLOAD_HARD_MAX_BYTES) {
+    throw new Error("扩图原像素保护结果超过 100MB，无法无损保存；请减少扩展画布尺寸后重试。");
+  }
   const asset = await request<CanvasAsset>("/api/canvas/assets", {
     method: "POST",
     headers: {

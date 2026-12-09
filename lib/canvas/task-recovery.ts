@@ -459,6 +459,11 @@ export function recoverCanvasTask(document: CanvasDocument, input: {
     y: node.y + Math.floor(index / 2) * 300,
   }, {
     role: node.type === 'prompt' ? 'Agent 生成结果' : '生成结果',
+    ...(node.data.imageOperation?.operation === 'outpaint' ? {
+      imageOperation: node.data.imageOperation,
+      nativeWidth: node.data.imageOperation.outputWidth,
+      nativeHeight: node.data.imageOperation.outputHeight,
+    } : {}),
     generation: node.data.generation ? { ...node.data.generation, taskId: input.taskId } : {
       kind: 'image', prompt: String(node.data.agentPrompt || node.data.prompt || node.data.text || ''),
       params: node.data.params || input.imageParams, parentNodeId: node.id, taskId: input.taskId, createdAt: Date.now(),

@@ -91,6 +91,16 @@ verified Nova/workspace recovery path remains.
 
 ## Data safety
 
+Canvas outpaint result composition is a browser media adapter in
+`lib/canvas/outpaint-result.ts`; it does not own document or task state. New
+outpaint metadata records the actual source rectangle and immutable padded
+canvas URL. A bounded read fallback accepts legacy margin coordinates and the
+generation parent canvas, so saved outpaint nodes can retain original pixels.
+Normal completion and task recovery share this adapter before committing image
+URLs through the existing CanvasCore path. Remove the legacy coordinate/parent
+fallback once supported saved/imported canvases all have explicit source
+rectangles and padded canvas URLs; missing or invalid source data fails closed.
+
 SQLite activation requires write drain, migration, validation and application
 restart. Repository instances reject silent store changes. Ordinary rollback is
 rejected after any post-cutover authoritative write. Restore stages and

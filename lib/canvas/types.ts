@@ -185,6 +185,10 @@ export type CanvasImageOperationMeta = {
   inputHeight: number;
   outputWidth: number;
   outputHeight: number;
+  /** Exact original-image rectangle in a locally padded outpaint canvas. */
+  sourceRect?: { x: number; y: number; width: number; height: number };
+  /** Immutable padded canvas used to restore pixels when a generation is recovered. */
+  sourceCanvasUrl?: string;
   prompt?: string;
   params?: Record<string, string | number | boolean | number[]>;
   createdAt?: number;

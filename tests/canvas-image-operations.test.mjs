@@ -84,6 +84,76 @@ test("outpaint margins, resize targets, and transforms produce expected dimensio
   assert.equal(rects.reduce((total, rect) => total + rect.width * rect.height, 0), sourceSize.width * sourceSize.height);
 });
 
+function outpaintRendererFixture(t, width, height) {
+  const originalImage = Object.getOwnPropertyDescriptor(globalThis, "Image");
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const canvases = [];
+  const draws = [];
+  class SourceImage {
+    naturalWidth = width;
+    naturalHeight = height;
+    width = 40;
+    height = 30;
+    set src(url) { this.url = url; queueMicrotask(() => this.onload?.()); }
+  }
+  Object.defineProperty(globalThis, "Image", { configurable: true, value: SourceImage });
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: {
+      createElement(tag) {
+        assert.equal(tag, "canvas");
+        const canvas = {
+          width: 0, height: 0,
+          getContext(kind) {
+            assert.equal(kind, "2d");
+            return { fillRect() {}, drawImage(...args) { draws.push(args); } };
+          },
+          toBlob(callback, type) { callback(new Blob(["padded-image"], { type })); },
+        };
+        canvases.push(canvas);
+        return canvas;
+      },
+    },
+  });
+  t.after(() => {
+    if (originalImage) Object.defineProperty(globalThis, "Image", originalImage);
+    else delete globalThis.Image;
+    if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument);
+    else delete globalThis.document;
+  });
+  return { canvases, draws };
+}
+
+test("outpaint renderer records the actual image rectangle and normalized margins", async (t) => {
+  const fixture = outpaintRendererFixture(t, 1203, 801);
+  const result = await operations.renderCanvasImageOperation("/actual-source.png", {
+    operation: "outpaint", margins: { top: 10.6, right: 20.2, bottom: -2, left: 30.7 },
+  });
+  assert.deepEqual(result.sourceRect, { x: 31, y: 11, width: 1203, height: 801 });
+  assert.deepEqual(result.size, { width: 1254, height: 812 });
+  assert.equal(result.blob.type, "image/png");
+  assert.equal(fixture.canvases.length, 1);
+  assert.equal(fixture.canvases[0].width, 1254);
+  assert.equal(fixture.canvases[0].height, 812);
+  assert.equal(fixture.draws.length, 1);
+  assert.equal(fixture.draws[0][0].url, "/actual-source.png");
+  assert.deepEqual(fixture.draws[0].slice(1), [31, 11, 1203, 801]);
+});
+
+test("outpaint renderer rejects oversized canvases without cropping or drawing", async (t) => {
+  const fixture = outpaintRendererFixture(t, 6144, 6144);
+  for (const margins of [
+    { top: 0, right: 1, bottom: 0, left: 0 },
+    { top: 0, right: 0, bottom: 1, left: 0 },
+  ]) {
+    await assert.rejects(operations.renderCanvasImageOperation("/large-source.png", {
+      operation: "outpaint", margins,
+    }), /超过 6144 像素限制/);
+  }
+  assert.deepEqual(fixture.canvases, []);
+  assert.deepEqual(fixture.draws, []);
+});
+
 test("grid line dragging keeps neighbouring lines separated", () => {
   const lines = [0.25, 0.5, 0.75];
   assert.equal(operations.clampGridLine(0.99, 1, lines), 0.72);

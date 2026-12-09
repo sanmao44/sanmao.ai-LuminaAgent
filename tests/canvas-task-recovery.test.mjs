@@ -255,6 +255,25 @@ test('recovery retains every image, the placeholder identity, and its placement'
   assert.equal(document.edges.length, 2);
 });
 
+test('recovered outpaint batches retain original-pixel protection metadata on every image', () => {
+  const document = fixture();
+  const operation = {
+    operation: 'outpaint', inputWidth: 1000, inputHeight: 700,
+    outputWidth: 1200, outputHeight: 900,
+    sourceRect: { x: 100, y: 100, width: 1000, height: 700 },
+    sourceCanvasUrl: '/immutable-padded.png',
+  };
+  document.nodes[0].data.imageOperation = operation;
+  const recovered = recoverCanvasTask(document, input);
+  assert.equal(recovered.nodes.length, input.urls.length);
+  for (const node of recovered.nodes) {
+    assert.deepEqual(node.data.imageOperation, operation);
+    assert.equal(node.data.nativeWidth, 1200);
+    assert.equal(node.data.nativeHeight, 900);
+  }
+  assert.equal(document.nodes[0].data.url, '');
+});
+
 test('stale observation ends running UI state, clears timers, and preserves task recovery', () => {
   const running = fixture();
   running.nodes[0].data.progress = 45;

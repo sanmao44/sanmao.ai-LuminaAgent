@@ -35,6 +35,7 @@ function harness(options = {}) {
   const modelTimeouts = [];
   const bundledSkillInstalls = [];
   const spreadsheetCalls = [];
+  const documentCalls = [];
   const presentationCalls = [];
   const officePdfCalls = [];
   const officePdfEvents = [];
@@ -92,7 +93,21 @@ function harness(options = {}) {
           artifacts: {
             collectArchiveEntries: async () => [],
             generateArchiveArtifact: options.generateArchiveArtifact || (async () => ({ files: [] })),
-            generateDocumentArtifact: async () => ({ files: [] }),
+            generateDocumentArtifact: async (input) => {
+              documentCalls.push(input);
+              return {
+                artifact: {
+                  id: 'test-document-artifact',
+                  kind: 'document',
+                  name: input.filename || 'SANMAO-文档.docx',
+                  mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                  size: 128,
+                  downloadUrl: '/api/artifacts/test-document-artifact',
+                  createdAt: Date.now(),
+                },
+                warnings: [],
+              };
+            },
             exportOfficeArtifactToPdf: async (input, signal) => {
               officePdfCalls.push(input);
               return options.exportOfficePdf?.(input, signal) ?? {
@@ -489,7 +504,7 @@ function harness(options = {}) {
   if (options.textArtifacts) infrastructure.artifacts.textFiles = options.textArtifacts;
   const application = createTsRequire(process.cwd(), mocks)('./apps/api/agent-application');
   return {
-	    calls, searchCalls, modelCalls, externalRouteClassifierCalls, candidateCalls, modelTimeouts, mcpCalls, mcpAuditCalls, discoveryCalls, mcpSelectionCalls, tabbitCalls, manageCalls, runtimeLoads, images, imageModelCalls, imageRuntimeRequests, bundledSkillInstalls, spreadsheetCalls, presentationCalls, transcriptionCalls, savedSubtitleArtifacts,
+	    calls, searchCalls, modelCalls, externalRouteClassifierCalls, candidateCalls, modelTimeouts, mcpCalls, mcpAuditCalls, discoveryCalls, mcpSelectionCalls, tabbitCalls, manageCalls, runtimeLoads, images, imageModelCalls, imageRuntimeRequests, bundledSkillInstalls, documentCalls, spreadsheetCalls, presentationCalls, transcriptionCalls, savedSubtitleArtifacts,
     generationLogFinishes,
     officePdfCalls, officePdfEvents,
     async post(messages, extra = {}) {
@@ -917,6 +932,35 @@ test('不支持原生工具调用的模型仍能通过本地 Excel 兜底生成�
   assert.ok(agent.calls.some((payload) => payload.tools?.some((tool) => tool.function.name === 'spreadsheet_generate')));
   assert.equal(agent.calls.some((payload) => !payload.tools && payload.messages.at(-1)?.role === 'user'), false);
   assert.match(data.message, /已完成/);
+});
+
+test('Word 格式追问的本地兜底沿用上一条助手正文，而独立新建不串入旧正文', async () => {
+  const agent = harness({
+    reply: (payload) => {
+      if (payload.tools?.some((tool) => tool.function.name === 'document_generate')) {
+        return { content: '模型未能发起文件工具调用。' };
+      }
+      return { content: '已经完成。' };
+    },
+  });
+  const source = '以下是今日 AI 行业资讯：\n\n1. 新模型发布并支持多模态推理。\n\n注：以上信息建议交叉核验。';
+  const followUp = await agent.post([
+    { role: 'user', content: '请整理今日 AI 行业资讯' },
+    { role: 'assistant', content: source },
+    { role: 'user', content: '给我一份word文档文件下载' },
+  ]);
+  assert.equal(agent.documentCalls.length, 1);
+  assert.match(agent.documentCalls[0].markdown, /新模型发布并支持多模态推理/);
+  assert.doesNotMatch(agent.documentCalls[0].markdown, /^给我一份word文档文件下载$/);
+  assert.equal(followUp.files[0].artifactId, 'test-document-artifact');
+
+  const fresh = await agent.post([
+    { role: 'user', content: '给我一份新的 Word 项目周报模板' },
+  ]);
+  assert.equal(agent.documentCalls.length, 2);
+  assert.match(agent.documentCalls[1].markdown, /项目周报模板/);
+  assert.doesNotMatch(agent.documentCalls[1].markdown, /新模型发布并支持多模态推理/);
+  assert.equal(fresh.files[0].artifactId, 'test-document-artifact');
 });
 
 test('Excel 工具返回空 sheets 时会替换为可生成的本地参数', async () => {

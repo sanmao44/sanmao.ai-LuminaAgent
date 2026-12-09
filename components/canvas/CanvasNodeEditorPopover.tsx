@@ -248,7 +248,8 @@ function CanvasNodeEditorPopover({
   const [promptBeforeOptimization, setPromptBeforeOptimization] = useState<string | null>(null);
   const [oneTakeDurationOpen, setOneTakeDurationOpen] = useState(false);
   const [useCurrentImageAsReference, setUseCurrentImageAsReference] = useState(
-    canvasCurrentImageReferenceDefault(currentImageReference, Boolean(maskState?.url)),
+    (node.data.imageOperation?.operation === "outpaint" && !maskState?.url)
+      || canvasCurrentImageReferenceDefault(currentImageReference, Boolean(maskState?.url)),
   );
   const [excludedProjectReferenceAssetIds, setExcludedProjectReferenceAssetIds] = useState<string[]>([]);
   const projectReferenceAssetKey = projectVisualReferences.map((reference) => reference.assetId).join("\n");
@@ -257,6 +258,7 @@ function CanvasNodeEditorPopover({
   const imageDockParamsRef = useRef<HTMLDivElement | null>(null);
   const imageDockFileRef = useRef<HTMLInputElement | null>(null);
   const data = node.data;
+  const isOutpaintSource = data.imageOperation?.operation === "outpaint" && !maskState?.url;
   const audioNode = node.type === "media" && data.kind === "audio";
   const threeDNode = node.type === "media" && data.kind === "3d";
   const isUpscaleNode = node.type === "upscale";
@@ -359,7 +361,9 @@ function CanvasNodeEditorPopover({
   );
   if (canUseCurrentImageAsReference && useCurrentImageAsReference && data.url) imageReferenceIds.add(node.id);
   const imageRequestOperation = imageParams
-    ? canUseCurrentImageAsReference
+    ? isOutpaintSource
+      ? "reference-generate"
+      : canUseCurrentImageAsReference
       ? canvasImageRequestOperation(imageParams, { useCurrentImageAsReference })
       : canvasImageRequestOperation(imageParams)
     : "auto";
@@ -394,6 +398,8 @@ function CanvasNodeEditorPopover({
         ? "引用图片 · 生成新视频"
         : isVideoNode
           ? "右侧生成新视频"
+          : isOutpaintSource
+            ? "扩图填充 · 原图区已锁定"
           : (node.type === "media" && data.kind === "image" && data.url) || isUpscaleResultDraft
             ? "当前图片作参考 · 右侧生成新图"
             : node.type === "generator"
@@ -579,6 +585,8 @@ function CanvasNodeEditorPopover({
             ? "三维模型"
           : isUpscaleNode && !isUpscaleResultDraft
             ? (upscaleMissingInput ? "超分节点 · 请连接一张已完成的图片" : "超分节点 · 已连接图片")
+            : isOutpaintSource
+              ? "扩图填充 · 原图区已锁定"
             : (node.type === "media" && data.kind === "image" && data.url) || isUpscaleResultDraft
               ? "当前图片作参考 · 右侧生成新图"
               : "图片节点";
@@ -591,9 +599,9 @@ function CanvasNodeEditorPopover({
 
   useEffect(() => {
     setUseCurrentImageAsReference(
-      canvasCurrentImageReferenceDefault(currentImageReference, Boolean(maskState?.url)),
+      isOutpaintSource || canvasCurrentImageReferenceDefault(currentImageReference, Boolean(maskState?.url)),
     );
-  }, [currentImageReference, maskState?.url, node.id]);
+  }, [currentImageReference, isOutpaintSource, maskState?.url, node.id]);
 
   async function optimizeEditorPrompt() {
     if (!visibleEditorPrompt.trim()) return;
@@ -975,6 +983,7 @@ function CanvasNodeEditorPopover({
                   <input
                     type="checkbox"
                     checked={useCurrentImageAsReference}
+                    disabled={isOutpaintSource}
                     onChange={(event) => {
                       const next = event.currentTarget.checked;
                       setUseCurrentImageAsReference(next);
@@ -986,9 +995,11 @@ function CanvasNodeEditorPopover({
                     <i />
                   </span>
                   <span className="canvas-current-image-reference-copy">
-                    <b>当前图片作参考</b>
+                    <b>{isOutpaintSource ? "扩图底图已锁定" : "当前图片作参考"}</b>
                     <small>
-                      {useCurrentImageAsReference
+                      {isOutpaintSource
+                        ? "生成后原图区域按原像素还原"
+                        : useCurrentImageAsReference
                         ? "本次会把当前图片作为参考图"
                         : maskState
                           ? "已关闭，本次不应用局部编辑蒙版"
