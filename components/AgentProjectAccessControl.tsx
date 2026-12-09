@@ -67,10 +67,10 @@ export default function AgentProjectAccessControl({ directory, access, busy, pro
         : filesystem.status?.state === 'unavailable' ? '文件不可用'
           : '启用文件工具';
   const filesystemHint = filesystem.ready
-    ? projectWriteEnabled ? '本地文件工具已就绪，可在当前项目读写；其他目录权限不变。' : '本地文件工具已启动。Agent 本轮仍只读访问所选项目；写入权限不变。'
+    ? projectWriteEnabled ? '本地文件工具已就绪，可在当前项目读写；其他目录权限不变。' : '本地文件工具已启动且只读。本轮新生成的交付文件仍会自动存入当前项目，不覆盖已有文件。'
     : filesystem.status?.state === 'unavailable'
-      ? '当前本机环境无法启动 Filesystem。'
-      : '首次启用会下载并安装官方 Filesystem 服务；Agent 仅能读取当前选中的项目，写入仍需单独授权。';
+      ? '当前本机环境无法启动 Filesystem；新生成的交付文件仍可自动存入项目。'
+      : '首次启用会下载并安装官方 Filesystem 服务；本地文件工具默认只读。选中项目后，本轮新生成的交付文件会自动存入项目且不覆盖；修改现有文件仍需单独授权。';
 
   async function apply(action: () => Promise<void>) {
     if (busy || working) return;
@@ -80,7 +80,10 @@ export default function AgentProjectAccessControl({ directory, access, busy, pro
       await action();
       if (panelRef.current) panelRef.current.open = false;
     }
-    catch (error) { setNotice(error instanceof Error ? error.message : '项目操作失败，请重试。'); }
+    catch (error) {
+      setNotice(error instanceof Error ? error.message : '项目操作失败，请重试。');
+      if (panelRef.current) panelRef.current.open = true;
+    }
     finally { setWorking(false); }
   }
 
@@ -98,7 +101,7 @@ export default function AgentProjectAccessControl({ directory, access, busy, pro
     ? `${folderName(directory)}${missing ? '（目录失效）' : !available ? '（未连接）' : ''}`
     : '选择项目';
 
-  return (
+  return (<>
     <details ref={panelRef} className={`composer-project-context${directory ? ' has-project' : ''}`} onKeyDown={(event) => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
@@ -127,25 +130,16 @@ export default function AgentProjectAccessControl({ directory, access, busy, pro
             } else await onSelectDirectory(value || null);
           })} />
         <button type="button" className={`agent-project-write-trigger${projectWriteEnabled ? ' is-enabled' : ''}`}
-          aria-label={`项目内文件写入：${projectWriteEnabled ? '已开启' : '仅只读'}`}
+          aria-label={`项目文件工具写入：${projectWriteEnabled ? '已开启' : '仅只读'}`}
           aria-pressed={projectWriteEnabled}
-          aria-description="开启后，本轮生成的文件会自动保存到当前项目。修改既有文件仍按工具审批规则执行，命令执行权限单独管理。"
+          aria-description="此开关控制本地文件工具是否可改动项目文件。选中项目后，本轮新生成的交付文件会自动保存为新文件且不覆盖；修改现有文件与通用终端命令仍需分别审批，命令执行权限独立管理。"
           disabled={busy || working || !projectAvailable}
           onClick={() => void apply(async () => {
             if (!directory || !projectAvailable) return;
             await setProjectWriteAccess(directory, !projectWriteEnabled);
           })}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
-          <span>{projectWriteEnabled ? '项目可写' : '仅只读'}</span>
-        </button>
-        <button type="button" className="agent-project-access-trigger" aria-label={`项目命令执行方式：${activeGrant ? '本地自动' : '每次确认'}`}
-          aria-pressed={Boolean(activeGrant)} aria-description={`${permissionHint} ${commandHint}`}
-          disabled={busy || working || !projectAvailable} onClick={() => void apply(async () => {
-            if (!projectAvailable || !directory) return;
-            await changeProjectAccess(activeGrant ? null : directory);
-          })}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M12 22s7-3.5 7-10V5l-7-3-7 3v7c0 6.5 7 10 7 10Z" /></svg>
-          <span>{activeGrant ? '本地自动' : '每次确认'}</span>
+          <span>{projectWriteEnabled ? '工具可写' : '工具只读'}</span>
         </button>
         {projectAvailable && <button type="button" className={`agent-project-filesystem-trigger${filesystem.ready ? ' is-ready' : ''}`}
           aria-label={`本地文件工具：${filesystemLabel}`} aria-description={filesystemHint}
@@ -159,5 +153,15 @@ export default function AgentProjectAccessControl({ directory, access, busy, pro
         {notice && <small className="agent-project-notice" role="status">{notice}</small>}
       </div>
     </details>
-  );
+    <button type="button" className="agent-project-access-trigger agent-project-access-toolbar"
+      aria-label={`项目命令权限：${directory ? activeGrant ? '本地自动' : '每次确认' : '未选择项目'}`}
+      aria-pressed={Boolean(activeGrant)} aria-description={`${permissionHint} ${commandHint}`}
+      disabled={busy || working || !projectAvailable} onClick={() => void apply(async () => {
+        if (!projectAvailable || !directory) return;
+        await changeProjectAccess(activeGrant ? null : directory);
+      })}>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M12 22s7-3.5 7-10V5l-7-3-7 3v7c0 6.5 7 10 7 10Z" /></svg>
+      <span>{directory ? activeGrant ? '项目自动' : '项目确认' : '选项目'}</span>
+    </button>
+  </>);
 }

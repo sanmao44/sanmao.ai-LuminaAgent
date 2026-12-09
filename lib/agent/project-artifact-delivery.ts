@@ -6,31 +6,26 @@ import { artifactStore, readArtifactBytes } from '@/lib/artifacts/storage';
 import type { ArtifactStore } from '@/lib/artifacts/storage';
 import { sanitizeArtifactFileName } from '@/lib/artifacts/sanitize';
 import { isSelectedProjectDirectory } from './project-typecheck';
-import { listLocalProjectDirectories, listLocalProjectWriteDirectories } from './project-access';
+import { listLocalProjectDirectories } from './project-access';
 import { samePath } from '@/lib/mcp/filesystem-roots';
 
 export function createProjectArtifactDelivery(options: {
   store?: ArtifactStore;
   projects?: () => readonly string[];
-  writeProjects?: (projects: readonly string[]) => readonly string[];
   readImage?: (ref: string, storagePath?: string) => Promise<Uint8Array | null>;
 } = {}): Required<AgentProjectArtifactDeliveryPort> {
   const store = options.store || artifactStore;
   const projects = options.projects || listLocalProjectDirectories;
-  const writeProjects = options.writeProjects || listLocalProjectWriteDirectories;
   const readImage = options.readImage || (async (ref, storagePath) => {
     const { readPersistedAgentImageBytes } = await import('@/lib/creative-review/image');
     return readPersistedAgentImageBytes(ref, storagePath);
   });
 
-  function writableProject(requested: string): { directory: string } | AgentProjectArtifactWriteFailure {
+  function authorizedProject(requested: string): { directory: string } | AgentProjectArtifactWriteFailure {
     const authorized = projects();
     const directory = authorized.find((root) => samePath(root, requested));
     if (!directory || !isSelectedProjectDirectory(directory, authorized)) {
       return { ok: false, errorCode: 'PROJECT_NOT_AUTHORIZED', error: '项目目录已失效或未授权。' };
-    }
-    if (!writeProjects([...authorized]).some((root) => samePath(root, directory))) {
-      return { ok: false, errorCode: 'PROJECT_READ_ONLY', error: '项目为只读，可开启“项目可写”后保存。' };
     }
     return { directory };
   }
@@ -39,7 +34,7 @@ export function createProjectArtifactDelivery(options: {
     const originalName = sanitizeArtifactFileName(name, 'generated-file');
     const parsed = path.parse(originalName);
     for (let index = 0; index < 100; index += 1) {
-      const current = writableProject(directory);
+      const current = authorizedProject(directory);
       if ('error' in current) return current;
       const fileName = index === 0 ? originalName : `${parsed.name} (${index + 1})${parsed.ext}`;
       const destination = path.resolve(current.directory, fileName);
@@ -61,7 +56,7 @@ export function createProjectArtifactDelivery(options: {
       if (!isValidArtifactId(artifactId)) {
         return { ok: false, errorCode: 'INVALID_ARTIFACT_ID', error: '文件标识无效，请重新生成文件。' };
       }
-      const target = writableProject(directory);
+      const target = authorizedProject(directory);
       if ('error' in target) return target;
       const stored = await store.read(artifactId.trim());
       if (!stored) return { ok: false, errorCode: 'ARTIFACT_NOT_FOUND', error: '生成文件已过期或不存在，请重新生成。' };
@@ -71,7 +66,7 @@ export function createProjectArtifactDelivery(options: {
       return result.ok ? { ...result, artifactId: stored.descriptor.id } : result;
     },
     async copyGeneratedImage({ directory, artifactRef, storagePath }) {
-      const target = writableProject(directory);
+      const target = authorizedProject(directory);
       if ('error' in target) return target;
       const name = projectDeliveryImageName(artifactRef);
       const bytes = name ? await readImage(artifactRef, storagePath).catch(() => null) : null;

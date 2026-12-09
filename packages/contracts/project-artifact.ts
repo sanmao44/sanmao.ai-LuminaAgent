@@ -19,7 +19,7 @@ export type AgentProjectArtifactWriteResult = { ok: true; fileName: string; size
 export type AgentProjectArtifactSaveResult = ({ ok: true } & AgentProjectArtifactSaveReceipt) | AgentProjectArtifactWriteFailure;
 export type AgentProjectArtifactStatus = { projectSaved?: boolean; projectFileName?: string; projectSaveError?: string };
 
-/** Infrastructure port for an explicit, non-overwriting artifact save into one selected project. */
+/** Infrastructure port for a non-overwriting generated-artifact save into one selected, authorized project. */
 export interface AgentProjectArtifactDeliveryPort {
   save(input: AgentProjectArtifactSaveInput): Promise<AgentProjectArtifactSaveResult>;
   copyGeneratedImage?(input: { directory: string; artifactRef: string; storagePath?: string }): Promise<AgentProjectArtifactWriteResult>;

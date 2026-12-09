@@ -607,6 +607,7 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
 }
 .agent-project-select { width: 100%; min-width: 0; max-width: 100%; }
 .agent-project-select .select-menu-trigger,
+.agent-project-write-trigger,
 .agent-project-access-trigger,
 .agent-project-filesystem-trigger {
   display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; min-height: 34px; height: auto;
@@ -615,15 +616,19 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
 }
 .agent-project-select .select-menu-trigger-icon { width: auto; height: auto; padding: 0; background: none; }
 .agent-project-select .select-menu-trigger-copy { font-size: inherit; }
-.agent-project-access-trigger, .agent-project-filesystem-trigger { cursor: pointer; }
+.agent-project-write-trigger { -webkit-appearance: none; appearance: none; border-color: var(--modern-line); background: var(--modern-panel-2); }
+.agent-project-write-trigger:disabled { border-color: var(--modern-line); background: color-mix(in srgb, var(--modern-panel-2) 76%, var(--modern-panel)); color: var(--modern-muted); opacity: 1; cursor: default; }
+.agent-project-write-trigger[aria-pressed="true"] { border-color: color-mix(in srgb, var(--modern-accent) 42%, var(--modern-line)); }
+.agent-project-write-trigger, .agent-project-access-trigger, .agent-project-filesystem-trigger { cursor: pointer; }
 .agent-project-access-trigger:disabled, .agent-project-filesystem-trigger:disabled { opacity: .62; cursor: default; }
-.agent-project-access-trigger:hover:not(:disabled), .agent-project-filesystem-trigger:hover:not(:disabled),
+.agent-project-write-trigger:hover:not(:disabled), .agent-project-access-trigger:hover:not(:disabled), .agent-project-filesystem-trigger:hover:not(:disabled),
 .agent-project-select .select-menu-trigger:hover:not(:disabled) { border-color: transparent; background: var(--modern-panel-2); color: var(--text); }
-.agent-project-access-trigger:focus-visible, .agent-project-filesystem-trigger:focus-visible,
+.agent-project-write-trigger:focus-visible, .agent-project-access-trigger:focus-visible, .agent-project-filesystem-trigger:focus-visible,
 .agent-project-select .select-menu-trigger:focus-visible { outline: 2px solid var(--modern-focus); outline-offset: 2px; }
-.agent-project-access-trigger svg, .agent-project-filesystem-trigger svg { flex: none; }
-.agent-project-access-trigger span, .agent-project-filesystem-trigger span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.agent-project-access-trigger[aria-pressed="true"], .agent-project-filesystem-trigger.is-ready { color: var(--accent-text); background: var(--modern-accent-soft); }
+.agent-project-write-trigger svg, .agent-project-access-trigger svg, .agent-project-filesystem-trigger svg { flex: none; }
+.agent-project-write-trigger span, .agent-project-access-trigger span, .agent-project-filesystem-trigger span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent-project-write-trigger[aria-pressed="true"], .agent-project-access-trigger[aria-pressed="true"], .agent-project-filesystem-trigger.is-ready { color: var(--accent-text); background: var(--modern-accent-soft); }
+.composer-utility-group > .agent-project-access-toolbar { width: auto; min-width: 88px; min-height: 34px; flex: 0 0 auto; justify-content: center; }
 .agent-project-notice {
   display: block; max-width: 100%; padding: 5px 7px; border-radius: 7px; background: var(--modern-panel-2);
   color: var(--text-2); font-size: 11px; line-height: 1.45; white-space: normal; overflow-wrap: anywhere;
@@ -671,6 +676,8 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
   }
   .agent-project-context-trigger { width: 38px; min-width: 38px; min-height: 44px; justify-content: center; padding: 0; }
   .agent-project-context-name, .agent-project-context-trigger small, .agent-project-context-caret { display: none; }
+  .composer-utility-group > .agent-project-access-toolbar { box-sizing: border-box; width: 38px; min-width: 38px; height: 44px; min-height: 44px; padding: 0; }
+  .agent-project-access-toolbar span { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .composer-utility-group > .icon-upload { box-sizing: border-box; width: 38px; min-width: 38px; height: 44px; min-height: 44px; padding: 0; justify-content: center; }
   .composer-utility-group > .icon-upload span { display: inline; position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .agent-project-context-panel { min-width: min(250px, calc(100vw - 24px)); }
