@@ -50,7 +50,7 @@ export function setLocalProjectWriteAccess(directory: string, write: boolean) {
 }
 
 function isTrustedLocalProject(directory: string) {
-  return isAgentProjectDirectory(directory) && listLocalProjectDirectories().includes(directory);
+  return isAgentProjectDirectory(directory) && listLocalProjectDirectories().some((project) => samePath(project, directory));
 }
 
 function publicGrant(record: GrantRecord): AgentProjectGrant {

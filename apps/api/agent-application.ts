@@ -2914,9 +2914,16 @@ const auditMcpCall = (
       llmMessages[0] = { role: 'system', content: system };
     }
     let artifactFallbackUsed = false;
+    const artifactFallbackCarriesPreviousAnswer = Boolean(previousAssistantText)
+      && requestRoute.contextNeed !== 'none'
+      && (artifactFollowUpRequest
+        || /(?:给我|发我|下载|导出|整理|保存|做成|转成|转为).{0,24}(?:word|docx|文档|文件)/i.test(latestInstruction))
+      && !/(?:新建|新的|全新|另起|空白|从零|模板|示例|内容(?:是|为|包括)|包含|包括|主题(?:是|为)|标题(?:是|为)|正文|如下|以下)/i.test(latestInstruction);
     const artifactFallbackContext: unknown = pastedMaterial || requestRoute.contextNeed === 'required'
       ? modelContextMessages
-      : latestInstruction;
+      : artifactFallbackCarriesPreviousAnswer
+        ? previousAssistantText
+        : latestInstruction;
     const responseContent = (response: unknown) => {
       if (!response || typeof response !== 'object') return '';
       const choices = (response as { choices?: unknown }).choices;

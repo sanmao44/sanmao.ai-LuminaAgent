@@ -33,8 +33,9 @@ function inside(target: string, parent: string) {
 function packageJson(directory: string): { scripts: Record<string, unknown> } | { error: string } {
   const manifest = path.join(directory, 'package.json');
   try {
+    const canonicalDirectory = realpathSync.native(directory);
     const canonical = realpathSync.native(manifest);
-    if (!inside(canonical, directory) || !statSync(canonical).isFile()) return { error: '项目 package.json 必须是项目内的普通文件。' };
+    if (!inside(canonical, canonicalDirectory) || !statSync(canonical).isFile()) return { error: '项目 package.json 必须是项目内的普通文件。' };
     const parsed = JSON.parse(readFileSync(canonical, 'utf8')) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { error: '项目 package.json 不是有效对象。' };
     const scripts = (parsed as Record<string, unknown>).scripts;

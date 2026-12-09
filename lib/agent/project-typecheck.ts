@@ -68,19 +68,22 @@ function validateAuthorizedDirectoryWithRoots(directory: string, roots: readonly
 
   const matchingRoots = roots.filter(({ canonical }) => isPathInside(resolved, canonical));
   if (!matchingRoots.length) return { ok: false, reason: denied };
+  const selectedRoot = matchingRoots.sort((left, right) => right.canonical.length - left.canonical.length)[0];
+  if (!selectedRoot) return { ok: false, reason: denied };
+  const selectedDirectory = path.resolve(selectedRoot.supplied, path.relative(selectedRoot.canonical, resolved));
   const scope = { roots: matchingRoots.map(({ canonical }) => canonical), dataDir: resolveLocalDataDir() };
   const pathProblem = filesystemPathProblem(resolved, scope);
   if (pathProblem) return { ok: false, reason: pathProblem };
 
   try {
     if (!statSync(resolved).isDirectory()) return { ok: false, reason: '项目路径不是文件夹。' };
-    if (!requireTsConfig) return { ok: true, directory: resolved };
+    if (!requireTsConfig) return { ok: true, directory: selectedDirectory };
     const config = realpathSync.native(path.join(resolved, 'tsconfig.json'));
     if (!isPathInside(config, resolved)) return { ok: false, reason: '项目 tsconfig.json 指向了项目目录之外，已拒绝执行。' };
     if (!statSync(config).isFile() || filesystemPathProblem(config, scope)) {
       return { ok: false, reason: '项目 tsconfig.json 必须是项目内可访问的普通文件。' };
     }
-    return { ok: true, directory: resolved };
+    return { ok: true, directory: selectedDirectory };
   } catch {
     return { ok: false, reason: '项目目录中找不到 tsconfig.json。' };
   }
@@ -97,15 +100,17 @@ export function validateAuthorizedDirectory(directory: string, authorizedRoots: 
 /** A composer project must stay the same configured root, not a parent, alias or fallback. */
 export function isSelectedProjectDirectory(directory: string, authorizedRoots: readonly string[]): boolean {
   const roots = normalizedRoots(authorizedRoots);
-  if (!roots.some((root) => root.canonical === directory)) return false;
   const checked = validateAuthorizedDirectoryWithRoots(directory, roots, false);
-  return checked.ok && checked.directory === directory;
+  return checked.ok && roots.some(({ supplied }) => path.relative(supplied, checked.directory) === '');
 }
 
 /** Preserve existing write roots/subtrees, but intersect them with the selected project. */
 export function projectFilesystemWriteRoots(directory: string, original: readonly string[], current: readonly string[]): string[] {
-  return normalizedRoots(original.filter((root) => current.includes(root))).flatMap(({ canonical }) =>
-    isPathInside(directory, canonical) ? [directory] : isPathInside(canonical, directory) ? [canonical] : []);
+  const selected = normalizedRoots([directory])[0]?.canonical;
+  if (!selected) return [];
+  const currentRoots = new Set(normalizedRoots(current).map(({ canonical }) => canonical));
+  return normalizedRoots(original).filter(({ canonical }) => currentRoots.has(canonical)).flatMap(({ canonical }) =>
+    isPathInside(selected, canonical) ? [directory] : isPathInside(canonical, selected) ? [canonical] : []);
 }
 
 const AFTER_BARE_PATH = /^\s*(?:$|[，。；：！？、,;()\]】]|[!?](?=\s|$)|(?:中|里|内)?(?:执行|运行|请求|跑|做|目录|文件夹|仓库|工作区)|(?:run|execute|typecheck|once|please)\b|and\s+(?:return|report|show|print)\b)/iu;
