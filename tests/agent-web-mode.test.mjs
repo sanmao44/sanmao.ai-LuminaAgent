@@ -11,7 +11,8 @@ test('Agent web mode control keeps the three preference choices and page-owned p
   assert.match(page, /setAgentWebModePreference\(mode\)/);
   assert.match(control, /type AgentWebMode = 'auto' \| 'always' \| 'off'/);
   assert.match(control, /role="menuitemradio"/);
-  assert.match(control, /agent-native-search-hint/);
+  assert.match(control, /aria-description=\{searchHint\}/);
+  assert.match(control, /title=\{`联网：\$\{modeLabel\} · \$\{searchHint\}`\}/);
   assert.match(page, /localStorage\.setItem\('sanmao-agent-web-mode', nextMode\)/);
   assert.match(styles, /\.agent-web-mode-trigger\{min-width:112px;flex:none;white-space:nowrap\}/);
   assert.match(styles, /\.composer-left:has\(\.agent-web-mode-menu\)\{overflow:visible\}/);
