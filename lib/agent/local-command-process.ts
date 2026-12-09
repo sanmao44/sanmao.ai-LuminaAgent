@@ -4,7 +4,8 @@ import { StringDecoder } from 'node:string_decoder';
 import type { AgentCommandStep, AgentCommandStepListener } from '@/packages/contracts/local-command';
 
 const OUTPUT_LIMIT = 64 * 1024;
-const STOP_GRACE_MS = 5_000;
+// Windows taskkill /T can take several seconds under process pressure.
+const STOP_GRACE_MS = 15_000;
 
 type ProcessOptions = {
   directory: string;
