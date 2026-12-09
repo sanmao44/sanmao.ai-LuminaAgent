@@ -18,6 +18,8 @@ test('only the explicit bounded HyperFrames recipe resolves to a local operation
   const expected = { project: 'test-demo', output: 'test.mp4' };
   assert.deepEqual(parseHyperframesRequest(recipe), expected);
   assert.deepEqual(parseHyperframesRequest('用「hyperframes-cli」技能：' + recipe), expected);
+  assert.deepEqual(parseHyperframesRequest('用「HyperFrames by HeyGen」插件：' + recipe), expected);
+  assert.deepEqual(selectHyperframesTurn('用「HyperFrames by HeyGen」插件：' + recipe, [], 'plugin:' + 'a'.repeat(64)), { kind: 'recipe', request: expected });
   assert.equal(parseHyperframesRequest('请解释命令：\n' + recipe), null);
   assert.equal(parseHyperframesRequest(recipe.replace('cd test-demo', 'cd elsewhere')), null);
   assert.equal(parseHyperframesRequest(recipe.replace('test.mp4', '../test.mp4')), null);

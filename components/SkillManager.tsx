@@ -561,7 +561,7 @@ export default function SkillManager({ disabled, icon }: { disabled: boolean; ic
 
   return <>
     <button type="button" className={styles.trigger} data-tooltip={pendingCount ? `技能 · ${pendingCount} 个待确认` : '技能'} aria-label={pendingCount ? `技能（${pendingCount} 个待确认）` : '技能'} aria-haspopup="dialog" disabled={disabled} onClick={() => { setError(''); setNotice(''); setConflict(''); setRetryAvailable(false); retryImport.current = null; setPreview(null); setConfirming(''); setDiscarding(''); setFileLabel(''); setDragActive(false); setChoices(null); choiceSource.current = null; setHelpOpen(false); setOpen(true); }}>{icon}{pendingCount > 0 && <span className={styles.pendingBadge} aria-hidden="true">{pendingCount > 9 ? '9+' : pendingCount}</span>}</button>
-    {open && <dialog ref={dialog} className={styles.dialog} aria-labelledby="skill-manager-title" onClose={() => setOpen(false)} onCancel={(event) => { if (busy) { event.preventDefault(); return; } if (helpOpen) { event.preventDefault(); setHelpOpen(false); } }}>
+    {open && <dialog ref={dialog} className={styles.dialog} aria-labelledby="skill-manager-title" onClose={() => setOpen(false)} onCancel={(event) => { if (helpOpen) { event.preventDefault(); setHelpOpen(false); } }}>
       <header className={styles.header}>
         <div className={styles.titleBlock}>
           <div className={styles.titleRow}>
@@ -589,7 +589,7 @@ export default function SkillManager({ disabled, icon }: { disabled: boolean; ic
               <span>助手自己安装后自动启用</span>
             </label>
           </div>
-          <button type="button" className={styles.close} aria-label="关闭技能面板" title="关闭" disabled={busy} onClick={() => setOpen(false)}>✕</button>
+          <button type="button" className={styles.close} aria-label="关闭技能面板" title="关闭" onClick={() => setOpen(false)}>✕</button>
         </div>
       </header>
 
@@ -795,7 +795,7 @@ export default function SkillManager({ disabled, icon }: { disabled: boolean; ic
 
       <footer className={styles.footer}>
         <span className={styles.count}>{settings.enabled ? `已启用 ${enabledCount} / ${skills.length} 个技能` : '技能已全局关闭'}</span>
-        <button type="button" disabled={busy} onClick={() => setOpen(false)}>关闭</button>
+        <button type="button" onClick={() => setOpen(false)}>关闭</button>
       </footer>
     </dialog>}
   </>;

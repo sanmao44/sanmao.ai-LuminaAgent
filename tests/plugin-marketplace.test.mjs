@@ -19,6 +19,7 @@ const installerOverrides = {
       const name = String(input.name || input.text.match(/^name:\s*(.+)$/m)?.[1] || 'fixture-skill').trim();
       return { name };
     },
+    parseSkillDocument(text) { return { description: String(text).match(/^description:\s*(.+)$/m)?.[1] || '' }; },
     listSkills() { return []; },
     isSkillTextPath(value) { return /\.(?:md|txt)$/i.test(value); },
     normalizeSkillFilePath(value) { return String(value).replaceAll('..', '').replace(/^\/+/, ''); },
@@ -786,7 +787,8 @@ test('official Codex plugin Skill becomes a real Agent tool after explicit revie
     assert.equal(skills.listSkills({ dataDir, pending: true }).length, 1);
     const pendingSkill = skills.readSkill('design-review', { dataDir, pending: true });
     assert.ok(pendingSkill.body.includes('three concrete layout improvements'));
-    assert.equal(pendingSkill.description, '使用 HTML 制作视频动画。');
+    assert.equal(pendingSkill.description, 'Review a design brief');
+    assert.equal(pendingSkill.pluginOrigin.description, '使用 HTML 制作视频动画。', '插件级简介仍保存在插件来源元数据中');
     assert.ok(pendingSkill.tags.includes('视频'));
     assert.ok(pendingSkill.tags.includes('动画'));
 

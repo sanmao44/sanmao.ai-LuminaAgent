@@ -546,10 +546,28 @@ test('插件 slash command 以显式命令触发其待确认 Skill', () => {
 });
 
 test('结构化技能选择优先于可见文本，不依赖前缀正则', () => {
+
   const route = skillRouting.routeSkillRequest('写段离职申请', [luxunSkill], { explicitSkillId: 'luxun-voice' });
   assert.equal(route.matched, true);
   assert.equal(route.explicit, true);
   assert.equal(route.skillId, 'luxun-voice');
+});
+
+test('选择插件入口时路由返回该来源下全部启用子技能，不锁定其中一项', () => {
+  const key = 'a'.repeat(64);
+  const pluginOrigin = { key, pluginId: 'hyperframes', name: 'HyperFrames by HeyGen' };
+  const route = skillRouting.routeSkillRequest('制作一段视频', [
+    { id: 'gsap', name: 'GSAP 动画', description: '时间轴与缓动', tags: [], enabled: true, pluginOrigin },
+    { id: 'cli', name: 'HyperFrames CLI', description: '命令行渲染', tags: [], enabled: true, pluginOrigin },
+    { id: 'other', name: '其他插件技能', description: '无关', tags: [], enabled: true, pluginOrigin: { ...pluginOrigin, key: 'b'.repeat(64) } },
+  ], { explicitSkillId: `plugin:${key}` });
+
+  assert.equal(route.matched, true);
+  assert.equal(route.explicit, true);
+  assert.equal(route.skillId, '');
+  assert.equal(route.skillName, 'HyperFrames by HeyGen');
+  assert.deepEqual(route.pluginSkillIds, ['gsap', 'cli']);
+  assert.equal(routing.classifyAgentRequest('制作一段视频', {}, { skillRoute: route }).tools.useSkills, true);
 });
 
 test('GitHub repository data questions use read-only MCP instead of chat or native web', () => {

@@ -4,7 +4,7 @@ import { unzipSync, type UnzipFileInfo } from 'fflate';
 import { pluginFetch, readResponseBounded } from '@/lib/plugins/fetch';
 import { downloadGitHubSubtreeArchive, GITHUB_COMMIT_ID } from '@/lib/plugins/github-archive';
 import { downloadGitHubPluginSubtree } from '@/lib/plugins/github-git';
-import { installSkillFromDocument, isSkillTextPath, listSkills, normalizeSkillFilePath } from '@/lib/skills';
+import { installSkillFromDocument, isSkillTextPath, listSkills, normalizeSkillFilePath, parseSkillDocument } from '@/lib/skills';
 import { remoteCatalogEntries } from '@/lib/mcp/catalog';
 import { listMcpServers, upsertMcpServer } from '@/lib/mcp/store';
 import { pluginInstallationIdentity, pluginPublisherRepository, pluginSourceUrl } from './identity';
@@ -692,7 +692,7 @@ async function installPluginFiles(plugin: PluginCatalogEntry, files: readonly Ar
         if (options.overwrite && !existing.pending) warnings.push(`技能 ${existing.name} 已审核启用；为避免覆盖已授权内容，本次保留原版本。`);
         continue;
       }
-      const skill = installSkillFromDocument({ text: parsed.document, id: existing?.id, description: plugin.description, tags: pluginSkillTags(plugin), files: parsed.files, source: 'zip', sourceUrl, sourceDir, pluginOrigin: { ...skillOrigin, key: existing?.pluginOrigin?.key || skillOrigin.key }, installer: { kind: 'import', detail: `${plugin.displayName}（${pkg.manifestFormat} 插件）` }, pending: true, overwrite: options.overwrite === true });
+      const skill = installSkillFromDocument({ text: parsed.document, id: existing?.id, description: parseSkillDocument(parsed.document).description || plugin.description, tags: pluginSkillTags(plugin), files: parsed.files, source: 'zip', sourceUrl, sourceDir, pluginOrigin: { ...skillOrigin, key: existing?.pluginOrigin?.key || skillOrigin.key }, installer: { kind: 'import', detail: `${plugin.displayName}（${pkg.manifestFormat} 插件）` }, pending: true, overwrite: options.overwrite === true });
       installedSkills.push(skill.name);
       const existingIndex = existingSkills.findIndex((item) => item.id === skill.id);
       if (existingIndex >= 0) existingSkills[existingIndex] = skill;

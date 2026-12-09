@@ -68,7 +68,7 @@ import { appendAgentLongPaste, composeAgentDraft, isLongAgentMessage, isLongAgen
 import { editAgentQueue, enqueueAgentTurn, firstQueuedAgentTurn, normalizeAgentQueuedTurns, removeQueuedAgentTurn } from '@/lib/agent/turn-queue';
 import AgentOrb from '@/components/AgentOrb';
 import SkillInlineText from '@/components/SkillInlineText';
-import { filterSkills, skillMessageValue, skillSlashQuery, skillTriggerText } from '@/lib/skill-picker';
+import { filterSkills, groupSkillsForPicker, skillMessageValue, skillSlashQuery, skillTriggerText, type SkillPickerEntry } from '@/lib/skill-picker';
 import { normalizeConversationPersona, personaBadgeLabel } from '@/lib/agent-persona';
 import { useBodyScrollLock } from '@/lib/use-body-scroll-lock';
 import { IMAGE_QUALITY_OPTIONS } from '@/lib/creation/settings';
@@ -2628,7 +2628,7 @@ export default function Page() {
     const [agentSkillMenuOpen, setAgentSkillMenuOpen] = useState(false);
     const [agentSkillQuery, setAgentSkillQuery] = useState('');
     const [agentSkillActive, setAgentSkillActive] = useState(0);
-    const [agentSkills, setAgentSkills] = useState([]);
+    const [agentSkills, setAgentSkills] = useState<SkillPickerEntry[]>([]);
     const [agentSkillId, setAgentSkillId] = useState('');
     const agentSkillMenuFromSlashRef = useRef(false);
     const chatAutoFollowRef = useRef(false);
@@ -7783,7 +7783,7 @@ export default function Page() {
     async function sendAgent(text = agentDraftValue, task, overrideRefs, deliverableOverride, durationSeconds, queuedTurn, sessionIdOverride, storedMessages) {
         closeAgentSkillMenu();
         const selectedSkill = agentSkills.find((skill)=>skill.id === agentSkillId);
-        const explicitSkillId = queuedTurn ? queuedTurn.skillId : (selectedSkill && text.trimStart().startsWith(skillTriggerText(selectedSkill.name)) ? selectedSkill.id : '');
+        const explicitSkillId = queuedTurn ? queuedTurn.skillId : (selectedSkill && text.trimStart().startsWith(skillTriggerText(selectedSkill.name, selectedSkill.selectionKind)) ? selectedSkill.id : '');
         if (!queuedTurn && agentAudioUpload) return notify('音频正在上传，请完成后再发送');
         if (!queuedTurn && agentMessageSelectionMode) return notify('请先完成或取消删除选择');
         if (!queuedTurn && shareSelectionMode) return notify('请先完成或取消分享选择');
@@ -8301,7 +8301,7 @@ export default function Page() {
         try {
             const response = await fetch('/api/skills', { cache: 'no-store' });
             const data = await response.json();
-            setAgentSkills(data?.settings?.enabled !== false && Array.isArray(data?.skills) ? data.skills.filter((skill)=>skill && skill.enabled) : []);
+            setAgentSkills(groupSkillsForPicker(data?.settings?.enabled !== false && Array.isArray(data?.skills) ? data.skills : []));
         } catch {}
     }
     function closeAgentSkillMenu() {
@@ -8316,7 +8316,7 @@ export default function Page() {
         void refreshAgentSkills();
     }
     function applyAgentSkill(skill) {
-        setAgentInput(skillMessageValue(agentDraftValue, skill.name));
+        setAgentInput(skillMessageValue(agentDraftValue, skill.name, skill.selectionKind));
         setAgentLongPaste('');
         setAgentSkillId(skill.id);
         setAgentInputBeforeOptimization(null);
@@ -10023,7 +10023,7 @@ export default function Page() {
                                                     ariaLabel: "Agent 输入",
                                                     onChange: (value)=>{
                                                         setAgentInput(value);
-                                                        if (agentSkillId && !agentSkills.some((skill)=>skill.id === agentSkillId && value.trimStart().startsWith(skillTriggerText(skill.name)))) setAgentSkillId('');
+                                                        if (agentSkillId && !agentSkills.some((skill)=>skill.id === agentSkillId && value.trimStart().startsWith(skillTriggerText(skill.name, skill.selectionKind)))) setAgentSkillId('');
                                                         setAgentInputBeforeOptimization(null);
                                                         const slashQuery = skillSlashQuery(value);
                                                         if (slashQuery !== null) {

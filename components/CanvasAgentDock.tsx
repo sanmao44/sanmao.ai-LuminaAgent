@@ -22,7 +22,7 @@ import AgentMarkdown from "@/components/AgentMarkdown";
 import AgentOrb, { busyOrbState } from "@/components/AgentOrb";
 import type { ReferenceMentionOption } from "@/components/ReferenceMentionMenu";
 import { invalidReferenceMentionNumbers, replaceNaturalReferenceLabels } from "@/lib/creative-references";
-import { filterSkills, skillMessageValue, skillSlashQuery, skillTriggerText, type SkillPickerEntry } from "@/lib/skill-picker";
+import { filterSkills, groupSkillsForPicker, skillMessageValue, skillSlashQuery, skillTriggerText, type SkillPickerEntry } from "@/lib/skill-picker";
 import type { AgentWebMode } from "@/lib/creation/settings";
 import type { AgentApproval, AgentApprovalCall, AgentFilesystemUndo, AgentGeneratedFile, AgentMcpToolUse, AgentResponse } from "@/lib/agent-client";
 import { workspaceExecutionSteps, type AgentAssistantRunAction, type AgentAssistantRunStatus, type AgentProgressStep } from "@/packages/contracts/agent";
@@ -767,7 +767,7 @@ export default function CanvasAgentDock({
   const [skillActive, setSkillActive] = useState(0);
   const [skills, setSkills] = useState<SkillPickerEntry[]>([]);
   const [selectedSkill, setSelectedSkill] = useState<SkillPickerEntry | null>(null);
-  const draftSkillId = selectedSkill && draftInput.trimStart().startsWith(skillTriggerText(selectedSkill.name)) ? selectedSkill.id : undefined;
+  const draftSkillId = selectedSkill && draftInput.trimStart().startsWith(skillTriggerText(selectedSkill.name, selectedSkill.selectionKind)) ? selectedSkill.id : undefined;
   const skillTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [chipOrder, setChipOrder] = useState<string[]>([]);
   const [expandedMessages, setExpandedMessages] = useState<ReadonlySet<string>>(() => new Set());
@@ -1118,7 +1118,7 @@ export default function CanvasAgentDock({
     try {
       const response = await fetch("/api/skills", { cache: "no-store" });
       const data = await response.json();
-      setSkills(data?.settings?.enabled !== false && Array.isArray(data?.skills) ? data.skills.filter((skill: SkillPickerEntry) => skill && skill.enabled) : []);
+      setSkills(groupSkillsForPicker(data?.settings?.enabled !== false && Array.isArray(data?.skills) ? data.skills as SkillPickerEntry[] : []));
     } catch {
       /* 拉取失败时保留上一次的技能列表 */
     }
@@ -1182,7 +1182,7 @@ export default function CanvasAgentDock({
     (skill: SkillPickerEntry) => {
       setLongPaste("");
       setSelectedSkill(skill);
-      setInput((value) => skillMessageValue(value, skill.name));
+      setInput((value) => skillMessageValue(value, skill.name, skill.selectionKind));
       setDraftRestored(false);
       closeSkillMenu();
       focusEditorEnd();
@@ -3345,7 +3345,7 @@ export default function CanvasAgentDock({
           onChange={(value) => {
             setDraftRestored(false);
             setInput(value);
-            if (selectedSkill && !value.trimStart().startsWith(skillTriggerText(selectedSkill.name))) setSelectedSkill(null);
+            if (selectedSkill && !value.trimStart().startsWith(skillTriggerText(selectedSkill.name, selectedSkill.selectionKind))) setSelectedSkill(null);
             const slashQuery = skillSlashQuery(value);
             if (slashQuery !== null) {
               skillMenuFromSlashRef.current = true;

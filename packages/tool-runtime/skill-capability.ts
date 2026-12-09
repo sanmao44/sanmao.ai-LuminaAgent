@@ -54,6 +54,10 @@ export async function executeSkillCapability(input: SkillCapabilityInput): Promi
       }) };
     }
     if (name === 'skill_read') {
+      const requestedSkillId = String(args.id || '').trim();
+      if (skillContext.allowedSkillIds && !skillContext.allowedSkillIds.some((id) => id.toLowerCase() === requestedSkillId.toLowerCase())) {
+        return fail(call, '当前选择的插件不包含这个技能；请从该插件已列出的技能中选择相关流程。');
+      }
       const skill = skillPorts.readSkill(args.id, { pending: false });
       if (!skill) {
         const waiting = skillPorts.readSkill(args.id, { pending: true });

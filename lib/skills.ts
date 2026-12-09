@@ -161,6 +161,7 @@ export type SkillContext = {
   pending: SkillRecord[];
   indexSection: string;
   toolHint: string;
+  allowedSkillIds?: string[];
 };
 
 export function resolveSkillDataDir(options: SkillStoreOptions = {}) {
@@ -1055,11 +1056,13 @@ export function buildSkillToolContent(skill: SkillRecord, file?: SkillFileReadRe
   });
 }
 
-export function buildAgentSkillContext(options: { settings?: SkillSettingsInput; dataDir?: string } = {}): SkillContext {
+export function buildAgentSkillContext(options: { settings?: SkillSettingsInput; dataDir?: string; skillIds?: readonly string[] } = {}): SkillContext {
   const enabled = (options.settings?.skillsEnabled ?? options.settings?.enabled) !== false;
   const autoApprove = Boolean(options.settings?.skillsAutoApprove ?? options.settings?.autoApprove);
   const store: SkillStoreOptions = { dataDir: options.dataDir };
-  const skills = enabled ? listSkills({ ...store, pending: false }) : [];
+  const allowedSkillIds = options.skillIds ? [...new Set(options.skillIds.map((id) => String(id || '').trim()).filter(Boolean))] : undefined;
+  const catalog = enabled ? listSkills({ ...store, pending: false }) : [];
+  const skills = allowedSkillIds ? catalog.filter((skill) => allowedSkillIds.includes(skill.id)) : catalog;
   const pending = enabled ? listSkills({ ...store, pending: true }) : [];
   return {
     settings: { enabled, autoApprove },
@@ -1067,6 +1070,7 @@ export function buildAgentSkillContext(options: { settings?: SkillSettingsInput;
     pending,
     indexSection: enabled ? buildSkillIndexSection(skills) : '',
     toolHint: enabled ? buildSkillToolHint(pending.length) : '',
+    ...(allowedSkillIds ? { allowedSkillIds } : {}),
   };
 }
 

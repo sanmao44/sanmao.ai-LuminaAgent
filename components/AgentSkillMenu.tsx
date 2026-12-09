@@ -93,7 +93,9 @@ export default function AgentSkillMenu({ id, open, skills, query, activeIndex, f
           <span className="agent-skill-menu-copy">
             <span className="agent-skill-menu-head">
               <strong>{skill.name}</strong>
-              {Number(skill.useCount) > 0 && <em className="agent-skill-menu-count">用过 {skill.useCount} 次</em>}
+              {skill.selectionKind === 'plugin'
+                ? <em className="agent-skill-menu-count">{skill.pluginSkillCount || 0} 项技能</em>
+                : Number(skill.useCount) > 0 && <em className="agent-skill-menu-count">用过 {skill.useCount} 次</em>}
             </span>
             <small>{skill.description || '（无简介）'}</small>
           </span>

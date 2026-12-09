@@ -67,6 +67,19 @@ export function routeSkillRequest(input: string, candidates: readonly SkillRoute
 
   const explicitSkillId = clean(options.explicitSkillId);
   if (explicitSkillId) {
+    const pluginSelector = /^plugin:([a-f0-9]{64})$/u.exec(explicitSkillId);
+    if (pluginSelector) {
+      const pluginSkillIds = available
+        .filter((candidate) => candidate.pluginOrigin?.key.toLowerCase() === pluginSelector[1])
+        .map((candidate) => candidate.id);
+      if (!pluginSkillIds.length) return { ...none('所选插件当前没有可用的已启用技能。'), explicit: true };
+      const origin = available.find((candidate) => candidate.pluginOrigin?.key.toLowerCase() === pluginSelector[1])?.pluginOrigin;
+      const pluginName = origin?.name || origin?.pluginId || '已选插件';
+      return {
+        enabled: true, matched: true, explicit: true, confidence: 'high', skillId: '', skillName: pluginName,
+        pluginSkillIds, reason: `用户选择了插件“${pluginName}”；Agent 将从该插件的已启用技能中选择相关流程。`,
+      };
+    }
     const exact = available.find((candidate) => clean(candidate.id) === explicitSkillId);
     if (exact) return { enabled: true, matched: true, explicit: true, confidence: 'high', skillId: exact.id, skillName: exact.name, reason: `用户通过技能选择器指定了“${exact.name}”。` };
     return { enabled: true, matched: false, explicit: true, confidence: 'high', skillId: explicitSkillId, skillName: explicitSkillId, reason: `用户选择的技能“${explicitSkillId}”当前不可用，交由技能工具进一步解析。` };

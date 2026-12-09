@@ -37,7 +37,7 @@ export function parseHyperframesRequest(instruction: string): HyperframesRequest
   return project === directory && hasHyperframesTarget(request) ? { project: request.project, output: request.output } : null;
 }
 
-const SKILL_PREFIX = /^\s*(?:请)?(?:用|使用)\s*(?:「([^」\n]{1,80})」|\[([^\]\n]{1,80})\])\s*技能[：:]\s*/iu;
+const SKILL_PREFIX = /^\s*(?:请)?(?:用|使用)\s*(?:「([^」\n]{1,80})」|\[([^\]\n]{1,80})\])\s*(?:技能|插件)[：:]\s*/iu;
 const ENGINE = /\bhyperframes(?:-cli)?\b/iu;
 const VIDEO_FORMAT = /(?:视频|短片|成片|竖轴|竖屏|横屏|\bmp4\b|\breel\b|\bvideo\b)/iu;
 const VIDEO_ACTION = /(?:制作|创作|做(?:一个|一段|一支|一条|个|段)|生成|合成|渲染|导出|出片|交付|给我|\brender\b|\bcreate\b|\bmake\b)/iu;
@@ -80,8 +80,10 @@ function creativeTurn(text: string, skillId?: string): HyperframesCreativeTurn |
 }
 
 export function selectHyperframesTurn(instruction: string, messages: readonly TurnMessage[], skillId?: string) {
+  const prefix = SKILL_PREFIX.exec(instruction.trim());
+  const selectedEngine = ENGINE.test(skillId || '') || ENGINE.test(prefix?.[1] || prefix?.[2] || '');
   const blank = parseHyperframesRequest(instruction);
-  if (blank && (!skillId || ENGINE.test(skillId))) return { kind: 'recipe', request: blank } as const;
+  if (blank && (!skillId || selectedEngine)) return { kind: 'recipe', request: blank } as const;
   const explicit = creativeTurn(instruction, skillId);
   if (explicit || skillId || !FOLLOWUP.test(instruction.trim())) return explicit;
   const recentUsers = messages.filter((message) => message.role === 'user').slice(-4, -1).reverse();
