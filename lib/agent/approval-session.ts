@@ -1,9 +1,11 @@
 import type { ChatHistoryMessage, ChatSession } from '@/lib/client-history';
 import type { AgentFilesystemUndo } from '@/packages/contracts/agent';
 import type { AgentCommandFile, AgentCommandStep } from '@/packages/contracts/local-command';
+import type { AgentApprovalCall } from '@/packages/contracts/agent';
 
 export type AgentApprovalSessionOutcome = {
   message?: unknown;
+  approval?: { id: string; expiresAt: number; message: string; policy?: string; calls: AgentApprovalCall[] };
   rejected?: boolean;
   mcpTools?: unknown[];
   filesystemUndos?: AgentFilesystemUndo[];
@@ -67,7 +69,7 @@ export function applyApprovalOutcomeToSession(
     return {
       ...item,
       ...(hasDuplicateFileApprovalPrompt(item) ? { content: '' } : {}),
-      approval: undefined,
+      approval: outcome?.approval,
       resolvedApprovalId: operationId,
       filesystemUndos: outcome?.filesystemUndos,
       ...(outcome?.commandSteps ? { commandSteps: outcome.commandSteps } : {}),
@@ -91,7 +93,7 @@ export function mergeResolvedApprovalOutcomes(
 ): ApprovalMessage[] {
   const resolvedById = new Map(
     persistedMessages
-      .filter((item) => !item.approval && typeof item.resolvedApprovalId === 'string' && item.resolvedApprovalId)
+      .filter((item) => typeof item.resolvedApprovalId === 'string' && item.resolvedApprovalId)
       .map((item) => [item.id, item] as const),
   );
   if (!resolvedById.size) return [...messages];
@@ -101,7 +103,7 @@ export function mergeResolvedApprovalOutcomes(
     return {
       ...item,
       ...(hasDuplicateFileApprovalPrompt(item) ? { content: '' } : {}),
-      approval: undefined,
+      approval: resolved.approval,
       approvalResult: resolved.approvalResult,
       resolvedApprovalId: resolved.resolvedApprovalId,
       filesystemUndos: resolved.filesystemUndos,

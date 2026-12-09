@@ -2,7 +2,7 @@ import type { AgentCommandStep } from '@/packages/contracts/local-command';
 
 const MAX_PREVIEW = 4_000;
 const CONTROL_SGR = /\x1b\[[0-?]*[ -/]*[@-~]/g;
-const PRIVATE_LINE = /(?:\bauthorization\b|\b(?:set-)?cookie\b|\bbearer\b|api[_ -]?key|(?:access|refresh|session)[_ -]?token|password|passwd|secret|private[ _-]?key|credential|SANMAO_ADMIN|\.env\b|BEGIN .*PRIVATE KEY)/iu;
+const PRIVATE_LINE = /(?:\bauthorization\b|\b(?:set-)?cookie\b|\bbearer\b|api[_ -]?key|(?:access|refresh|session)?[_ -]?token|password|passwd|secret|private[ _-]?key|credential|SANMAO_ADMIN|\.env\b|BEGIN .*PRIVATE KEY)/iu;
 const TOKEN = /\b(?:sk-[\w-]{12,}|gh[pousr]_[\w]{12,}|github_pat_[\w]{12,}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,})\b/;
 // Project scripts can print private text under any prefix. Retain only structured
 // status and numeric diagnostics. Never publish script-provided names or messages.
@@ -40,6 +40,23 @@ export function commandOutputPreview(output: Pick<AgentCommandStep, 'stdout' | '
   const out = preview(output.stdout, project);
   const err = preview(output.stderr, project);
   return { stdout: out.text, stderr: err.text, outputTruncated: output.outputTruncated || out.limited || err.limited };
+}
+
+const TERMINAL_FAILURES = [
+  ['missing_command', /command not found|not recognized as (?:the name of )?(?:a cmdlet|an internal or external command)|CommandNotFoundException/iu],
+  ['missing_file', /\bENOENT\b|no such file or directory|cannot find path/iu],
+  ['missing_module', /\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND)\b|cannot find module/iu],
+  ['missing_script', /missing script:/iu],
+  ['permission_denied', /\b(?:EACCES|EPERM)\b|access (?:is )?denied|permission denied/iu],
+  ['invalid_argument', /\b(?:ERR_INVALID_ARG_TYPE|EINVAL)\b|unknown option|unrecognized (?:option|argument)/iu],
+] as const;
+
+/** Build a provider-safe projection from fixed categories; shell-provided strings stay local. */
+export function projectTerminalDiagnostics(result: Pick<AgentCommandStep, 'stdout' | 'stderr' | 'outputTruncated' | 'exitCode'>) {
+  const output = result.stdout + '\n' + result.stderr;
+  const categories = TERMINAL_FAILURES.filter(([, pattern]) => pattern.test(output)).map(([code]) => code);
+  const typeScriptCodes = [...new Set(output.match(/\bTS\d{3,5}(?=:|$)/gm) || [])].slice(0, 12);
+  return { exitCode: result.exitCode, outputTruncated: result.outputTruncated, categories, typeScriptCodes };
 }
 
 export function commandStepPreview(step: AgentCommandStep, project = false): AgentCommandStep {

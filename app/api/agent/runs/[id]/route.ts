@@ -37,6 +37,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         action: (body as { action?: unknown })?.action,
         allowLocalProjectTypecheck: true,
         allowLocalProjectCommand: true,
+        allowLocalProjectTerminal: true,
         signal,
         ...(isAdminRequest(request) ? { executeHyperframes: approvedHyperframesExecutor(runHyperframes) } : {}),
         onCommandStep: (step) => { steps.set(step.id, step); onStep?.(step); },

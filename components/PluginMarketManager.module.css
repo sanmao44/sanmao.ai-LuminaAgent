@@ -7,9 +7,7 @@
 .dialog::backdrop { background: #08090f66; backdrop-filter: blur(3px); }
 .header { display: flex; justify-content: space-between; gap: 24px; align-items: flex-start; margin-bottom: 18px; }
 .titleBlock { min-width: 0; }
-.kicker { color: var(--accent-text); font: 800 10px/1.2 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .18em; }
-.titleBlock h2 { margin: 8px 0 7px; font-size: 24px; letter-spacing: -.025em; }
-.titleBlock p { max-width: 760px; margin: 0; color: var(--text-2); font-size: 12.5px; line-height: 1.65; }
+.titleBlock h2 { margin: 0; font-size: 22px; letter-spacing: -.025em; }
 .headerActions { display: flex; gap: 8px; flex: none; }
 .hiddenInput { display: none; }
 .importButton { min-height: 32px; padding: 0 11px; border: 1px solid color-mix(in srgb, var(--accent) 46%, var(--line)); border-radius: 10px; background: color-mix(in srgb, var(--accent) 10%, var(--panel)); color: var(--accent-text); cursor: pointer; font: inherit; font-size: 11px; font-weight: 700; white-space: nowrap; }
@@ -21,7 +19,6 @@
 .sourceStrip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px; border: 1px solid var(--line); border-radius: 13px; background: var(--panel-2); }
 .source, .sourceActive { border: 0; border-radius: 9px; padding: 8px 13px; color: var(--text-2); background: transparent; cursor: pointer; font-size: 12px; }
 .sourceActive { color: var(--accent-text); background: var(--panel); box-shadow: 0 1px 3px #0000001f; font-weight: 750; }
-.sourceNote { margin-left: auto; padding: 0 8px; color: var(--muted); font-size: 11px; }
 .toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 14px 0; }
 .search { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 220px; height: 38px; padding: 0 12px; border: 1px solid var(--line); border-radius: 11px; color: var(--muted); background: var(--panel-2); }
 .search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
@@ -52,6 +49,10 @@
 .install { flex: none; padding: 7px 10px; border: 1px solid color-mix(in srgb, var(--accent) 46%, var(--line)); border-radius: 9px; color: var(--accent-text); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); cursor: pointer; font-size: 11px; font-weight: 700; }
 .install:hover:not(:disabled) { color: #fff; background: var(--accent); }
 .install:disabled { opacity: .55; cursor: not-allowed; }
+.componentActions { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.secondaryAction { justify-self: start; border: 0; border-radius: 6px; padding: 6px 8px; background: transparent; color: var(--text-2); font: inherit; font-size: 11px; cursor: pointer; }
+.secondaryAction:hover:not(:disabled) { color: var(--accent-text); background: var(--accent-soft); }
+.secondaryAction:disabled { opacity: .55; cursor: not-allowed; }
 .error, .notice, .warning { margin: 8px 0; padding: 10px 12px; border-radius: 10px; font-size: 12px; line-height: 1.55; }
 .error { color: color-mix(in srgb, var(--danger) 76%, var(--text)); background: var(--danger-soft); border: 1px solid color-mix(in srgb, var(--danger) 34%, var(--line)); }
 .notice, .warning { color: var(--text-2); background: color-mix(in srgb, var(--accent) 8%, transparent); border: 1px solid var(--line); }
@@ -62,7 +63,6 @@
 .empty { grid-column: 1 / -1; display: grid; gap: 7px; place-items: center; min-height: 160px; padding: 24px; color: var(--text-2); text-align: center; border: 1px dashed var(--line-strong); border-radius: 15px; }
 .empty strong { color: var(--text); }
 .empty span { max-width: 620px; line-height: 1.65; }
-.footer { display: flex; justify-content: space-between; gap: 12px; margin-top: 14px; color: var(--muted); font-size: 11px; line-height: 1.5; }
 
 
 .viewTabs { display: flex; gap: 20px; margin: 0 0 14px; border-bottom: 1px solid var(--line); }
@@ -76,11 +76,8 @@
 .categoryActive { font-weight: 750; }
 .category small { color: var(--muted); font-size: 10px; }
 .categoryActive small { color: var(--accent-text); }
-.viewTabs button:focus-visible, .categoryRail button:focus-visible, .sourceStrip button:focus-visible, .install:focus-visible, .importButton:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.viewTabs button:focus-visible, .categoryRail button:focus-visible, .sourceStrip button:focus-visible, .install:focus-visible, .secondaryAction:focus-visible, .importButton:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .installedPanel { min-height: 0; max-height: min(68dvh, 700px); overflow: auto; padding-right: 3px; }
-.installedIntro { display: grid; gap: 4px; margin: 3px 0 18px; }
-.installedIntro strong { font-size: 14px; }
-.installedIntro span { color: var(--muted); font-size: 12px; line-height: 1.6; }
 .sectionTitle { margin: 20px 0 9px; color: var(--text); font-size: 13px; }
 .installedList { display: grid; gap: 8px; }
 .installedCard { display: flex; flex-wrap: wrap; align-items: center; gap: 11px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--panel-2) 66%, transparent); }
@@ -105,7 +102,6 @@
   .titleBlock h2 { font-size: 20px; }
   .source { padding: 7px 9px; }
   .sourceActive { padding: 7px 9px; }
-  .sourceNote { width: 100%; margin: 4px 4px 2px; }
   .search { flex-basis: 100%; min-width: 0; }
   .catalogLayout { display: block; }
   .categoryRail { flex-direction: row; max-height: none; margin-bottom: 10px; overflow-x: auto; overflow-y: hidden; padding: 2px 2px 7px; }
@@ -113,7 +109,6 @@
   .grid { grid-template-columns: 1fr; max-height: 48dvh; }
   .installedPanel { max-height: 57dvh; }
   .installedCard { gap: 8px; }
-  .footer { display: grid; }
 }
 @media (max-width: 480px) {
   .header { align-items: flex-start; }
@@ -126,16 +121,16 @@
 }
 
 .connectorActions { display: grid; flex: 1 1 100%; gap: 7px; min-width: 0; }
+.connectorActions > button { justify-self: start; }
 .credentialField { display: grid; gap: 5px; color: var(--text-2); font-size: 10px; }
 .credentialField input { box-sizing: border-box; width: 100%; min-height: 34px; padding: 8px 9px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); background: var(--panel-2); font: inherit; }
 .credentialField small { color: var(--muted); line-height: 1.45; }
 .credentialField a { color: var(--accent-text); text-decoration: underline; }
-.connectorState { color: var(--muted); font-size: 10px; }
 .verificationPreview { max-height: 170px; overflow: auto; margin: 8px 0; padding: 10px; border: 1px solid var(--line); border-radius: 9px; color: var(--text-2); background: var(--panel-2); font: 10px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
-.callTest { display: grid; flex: 1 1 100%; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); }
-.callTest > div:first-child { display: grid; gap: 4px; }
-.callTest > div:first-child strong { font-size: 12px; }
-.callTest > div:first-child span, .callTest label, .callTest p { color: var(--muted); font-size: 11px; line-height: 1.5; }
+.callTest { flex: 1 1 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
+.callTest summary { color: var(--text-2); font-size: 11px; font-weight: 700; cursor: pointer; }
+.callTest[open] > :not(summary) { margin-top: 8px; }
+.callTest label, .callTest p { color: var(--muted); font-size: 11px; line-height: 1.5; }
 .callTest label { display: grid; gap: 6px; color: var(--text-2); }
 .callTest select, .callTest textarea { box-sizing: border-box; width: 100%; min-height: 34px; padding: 8px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--text); font: 11px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; }
 .callTest textarea { min-height: 88px; resize: vertical; white-space: pre; tab-size: 2; }
@@ -144,4 +139,27 @@
 .callResult, .callFailure { display: grid; gap: 7px; padding: 9px; border: 1px solid var(--line); border-radius: 9px; }
 .callResult b { color: var(--accent-text); font-size: 11px; }
 .callFailure b { color: var(--danger); font-size: 11px; }
-@media (max-width: 760px) { .callTest { flex-basis: 100%; } }
+
+
+.pluginGroup { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--panel-2) 66%, transparent); }
+.pluginGroupSummary { display: flex; min-height: 58px; align-items: center; gap: 11px; padding: 10px 12px; cursor: pointer; list-style: none; }
+.pluginGroupSummary::-webkit-details-marker { display: none; }
+.pluginGroupSummary::after { flex: none; color: var(--muted); content: '⌄'; font-size: 16px; transition: transform 140ms ease; }
+.pluginGroup[open] > .pluginGroupSummary::after { transform: rotate(180deg); }
+.pluginGroupSummary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pluginGroupMark { display: grid; flex: none; place-items: center; width: 34px; height: 34px; border-radius: 10px; color: var(--accent-text); background: var(--accent-soft); font-size: 12px; font-weight: 800; }
+.pluginGroupBody { display: grid; flex: 1 1 auto; gap: 3px; min-width: 100px; }
+.pluginGroupBody strong { overflow-wrap: anywhere; font-size: 12px; }
+.pluginGroupBody > span { color: var(--muted); font-size: 11px; line-height: 1.45; }
+.pluginGroupStates { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+.pluginComponentList { display: grid; gap: 6px; padding: 0 10px 10px; }
+.pluginDescription { margin: 0; padding: 2px 3px 5px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.pluginSkillCard { gap: 8px; padding: 9px; border-radius: 9px; background: var(--panel); }
+.pluginSkillCard .componentMark { width: 28px; height: 28px; border-radius: 8px; font-size: 10px; }
+.pluginSkillCard .installedBody { flex-basis: 180px; }
+@media (max-width: 760px) {
+  .pluginGroupSummary { flex-wrap: wrap; gap: 8px; padding: 9px; }
+  .pluginGroupStates { flex-basis: calc(100% - 42px); justify-content: flex-start; margin-left: 42px; }
+  .pluginGroupSummary::after { margin-left: auto; }
+  .pluginComponentList { padding: 0 7px 7px; }
+}

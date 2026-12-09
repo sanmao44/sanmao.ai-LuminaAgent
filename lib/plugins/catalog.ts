@@ -1,3 +1,4 @@
+import { pluginInstallationIdentity, pluginOriginKey } from './identity';
 import { pluginFetch } from '@/lib/plugins/fetch';
 import { translateMarketplaceDescription } from '@/lib/plugins/localization';
 import { catalogEntryAvailable, remoteCatalogEntries, type McpRemoteCatalogEntry } from '@/lib/mcp/catalog';
@@ -258,9 +259,11 @@ function mcpConnectorPlugin(entry: McpRemoteCatalogEntry): PluginCatalogEntry {
       kind: 'mcp-catalog',
       catalogId: entry.id,
       transport: entry.transport,
+      endpoint: new URL(entry.url).href,
       authentication: {
         required: entry.setup.requiresAuth,
         ...(entry.auth?.optional ? { optional: true } : {}),
+        ...(entry.auth?.headerName ? { headerName: entry.auth.headerName.toLowerCase() } : {}),
         ...(entry.auth?.label ? { label: entry.auth.label } : {}),
         ...(entry.auth?.helpUrl ? { helpUrl: entry.auth.helpUrl } : {}),
         ...(entry.auth?.note ? { note: entry.auth.note } : {}),
@@ -274,20 +277,20 @@ export function mcpConnectorPluginEntries() {
 }
 
 
-function pluginSourceKey(plugin: PluginCatalogEntry) {
-  const source = plugin.source;
-  return source.kind === 'github' && source.owner && source.repo
-    ? `${source.owner}/${source.repo}/${source.path || ''}`.toLocaleLowerCase()
-    : `${plugin.marketplace}:${plugin.name}`.toLocaleLowerCase();
-}
-
 export function mergePluginCatalogEntries(entries: readonly PluginCatalogEntry[]) {
   const seen = new Set<string>();
-  return entries.filter((plugin) => {
-    const key = pluginSourceKey(plugin);
-    if (seen.has(key)) return false;
+  const idCounts = new Map<string, number>();
+  const unique = entries.flatMap((plugin) => {
+    const key = pluginOriginKey(plugin);
+    if (seen.has(key)) return [];
     seen.add(key);
-    return true;
+    idCounts.set(plugin.id, (idCounts.get(plugin.id) ?? 0) + 1);
+    return [{ key, plugin }];
+  });
+  return unique.map(({ key, plugin }) => {
+    if (idCounts.get(plugin.id) === 1) return plugin;
+    const id = `${plugin.id}:${key.slice(0, 16)}`;
+    return { ...plugin, id, ...(plugin.iconUrl ? { iconUrl: `/api/plugins/icon?pluginId=${encodeURIComponent(id)}` } : {}) };
   });
 }
 
@@ -337,7 +340,11 @@ export async function loadPluginMarketplace(options: { signal?: AbortSignal; for
     return { source, entries: mergePluginCatalogEntries(entries), ...(errors.length ? { error: [...new Set(errors)].join('；') } : {}) };
   }));
   const plugins = (await enrichCodexPlugins(sourceResults.flatMap((result) => result.entries)))
-    .map((plugin) => ({ ...plugin, description: translateMarketplaceDescription(plugin.id, plugin.description) }))
+    .map((plugin) => ({
+      ...plugin,
+      description: translateMarketplaceDescription(plugin.id, plugin.description),
+      ...(plugin.installable && !plugin.connector ? { installationIdentity: pluginInstallationIdentity(plugin) } : {}),
+    }))
     .sort((a, b) => a.category.localeCompare(b.category) || a.displayName.localeCompare(b.displayName));
   const snapshot: PluginMarketplaceSnapshot = {
     sources: sourceResults.map(({ source, entries, error }) => ({ id: source.id, name: source.name, description: source.description, available: entries.length > 0, ...(error ? { error } : {}) })),
@@ -379,7 +386,7 @@ function sourceRawUrl(plugin: PluginCatalogEntry, filePath: string) {
 
 async function fetchOfficialPluginManifest(plugin: PluginCatalogEntry, fetcher: PluginFetch = pluginFetch) {
   if (plugin.source.kind !== 'github' || !plugin.source.owner || !plugin.source.repo || !plugin.source.path) return null;
-  const cacheKey = `${plugin.source.owner}/${plugin.source.repo}/${plugin.source.sha || plugin.source.ref || 'main'}/${plugin.source.path}`.toLocaleLowerCase();
+  const cacheKey = `${plugin.source.sha || plugin.source.ref || 'main'}:${pluginOriginKey(plugin)}`;
   const cached = manifestCache.get(cacheKey);
   if (fetcher === pluginFetch && cached && cached.expiresAt > Date.now()) return cached.manifest;
   const controller = AbortSignal.timeout(5000);

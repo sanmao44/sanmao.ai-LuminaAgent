@@ -23,7 +23,7 @@ export async function saveSessionAgentModel(
   const current = await repository.get(id);
   if (!current) return null;
   const selected = normalizeAgentModelId(modelId);
-  const reasoningEffort = selected === 'auto' ? undefined : reasoningEffortForSessionWrite(null, options.reasoningEffort);
+  const reasoningEffort = reasoningEffortForSessionWrite(null, options.reasoningEffort);
   if (current.agentModelId === selected && current.reasoningEffort === reasoningEffort) return current;
   const { reasoningEffort: _previousEffort, ...session } = current;
   const next = { ...session, agentModelId: selected, ...(reasoningEffort ? { reasoningEffort } : {}), updatedAt: Math.max(options.now ?? Date.now(), current.updatedAt) };

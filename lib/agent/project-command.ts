@@ -102,7 +102,7 @@ function processErrorCode(code: string | undefined) {
 }
 
 /** Do not give project scripts the app's provider credentials or deployment environment. */
-function projectProcessEnvironment(): NodeJS.ProcessEnv {
+export function projectProcessEnvironment(): NodeJS.ProcessEnv {
   const keys = ['PATH', 'PATHEXT', 'ComSpec', 'SystemRoot', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
     'HOME', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME'];
   return { NODE_ENV: process.env.NODE_ENV, ...Object.fromEntries(keys.flatMap((key) => process.env[key] === undefined ? [] : [[key, process.env[key]]])) };

@@ -6,7 +6,7 @@ const load = createTsRequire(process.cwd());
 const { parseHyperframesRequest, selectHyperframesTurn } = load('./packages/agent-core/hyperframes-request');
 const { selectSanmaoDocsRequest, matchSanmaoDocs } = load('./packages/agent-core/sanmao-docs-request');
 const { runSanmaoDocs } = load('./apps/api/agent-sanmao-docs');
-const { commandStepPreview } = load('./lib/agent/command-step-preview');
+const { commandStepPreview, commandOutputPreview } = load('./lib/agent/command-step-preview');
 const { readCommandSteps } = load('./lib/agent/command-step-history');
 const { SANMAO_DOCS_SKILL_ID, SANMAO_DOCS_SKILL_NAME, SANMAO_DOCS_TOOL } = load('./packages/contracts/sanmao-docs');
 const store = load('./lib/skills');
@@ -114,4 +114,12 @@ test('a restored command receipt keeps exit evidence and does not claim a runnin
   assert.doesNotMatch(JSON.stringify(live), /fixture-private-body|fixture message|fixture source/);
   assert.equal(readCommandSteps([live])[0].state, 'unknown');
   assert.equal(readCommandSteps([{ ...live, state: 'failed', exitCode: 7 }])[0].exitCode, 7);
+});
+
+
+test('agent command output redaction hides generic token assignments before provider analysis', () => {
+  const result = commandOutputPreview({ stdout: 'TS2304: Cannot find name\nTOKEN=fixture-private-token\n', stderr: 'Build failed', outputTruncated: false }, false);
+  assert.match(result.stdout, /TS2304/);
+  assert.match(result.stdout, /敏感输出已隐藏/);
+  assert.doesNotMatch(JSON.stringify(result), /fixture-private-token/);
 });

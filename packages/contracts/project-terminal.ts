@@ -1,0 +1,34 @@
+import type { AgentCommandReceipt } from './local-command';
+import type { AgentProjectCommandSelection } from './project-command';
+
+export const AGENT_PROJECT_TERMINAL_COMMAND_MAX_LENGTH = 2_048;
+
+/** Shell text is intentionally explicit and requires per-run approval. */
+export type AgentProjectTerminalRequest = { command: string; directory: string };
+export type AgentProjectTerminalResult = {
+  command: string;
+  directory: string;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  timedOut: boolean;
+  cancelled: boolean;
+  outputTruncated: boolean;
+  error?: string;
+};
+
+export interface AgentProjectTerminalPort {
+  listAuthorizedRoots(): readonly string[];
+  validateDirectory(directory: string, authorizedRoots: readonly string[]): AgentProjectCommandSelection;
+  run(input: AgentProjectTerminalRequest, options?: { signal?: AbortSignal; timeoutMs?: number; receipt?: AgentCommandReceipt }): Promise<AgentProjectTerminalResult>;
+}
+
+/** Reject malformed shell text and obvious literal credentials before it reaches approval storage. */
+export function isValidAgentProjectTerminalCommand(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const command = value.trim();
+  if (!command || command.length > AGENT_PROJECT_TERMINAL_COMMAND_MAX_LENGTH || /[\u0000-\u0008\u000b-\u001f\u007f]/u.test(command)) return false;
+  if (/\b(?:sk-[\w-]{16,}|gh[pousr]_[\w]{16,}|github_pat_[\w]{16,}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,})\b/u.test(command)) return false;
+  return !/\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|secret|authorization)\b\s*[:=]\s*['"]?[^$\s'"]{4,}/iu.test(command);
+}

@@ -54,7 +54,7 @@ test('reasoning follows the conversation model, including its initial draft, wit
   await saveSessionAgentModel(repo, 'a', 'new-model');
   assert.equal(reasoningEffortForSessionWrite(await repo.get('a'), 'max'), undefined);
   await saveSessionAgentModel(repo, 'a', 'auto', { reasoningEffort: 'max' });
-  assert.equal((await repo.get('a')).reasoningEffort, undefined);
+  assert.equal((await repo.get('a')).reasoningEffort, 'max');
 });
 
 test('auto may be saved explicitly but a deleted session cannot be recreated by a queued model change', async () => {

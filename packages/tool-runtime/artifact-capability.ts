@@ -1,6 +1,7 @@
 import type { ArtifactDescriptor, DocumentInput, PresentationInput, SpreadsheetInput } from '../contracts/artifact';
 import type { ChatMessage } from '../contracts/chat';
-import type { ToolCall, ToolRuntimeState, GeneratedFile } from './capability-state';
+import type { ToolCall, ToolRuntimeState } from './capability-state';
+import type { AgentGeneratedFile } from '../contracts/agent';
 
 export type ArtifactCapabilityInput = {
   state: ToolRuntimeState & { generatedArtifactCount: number };
@@ -20,10 +21,27 @@ export type ArtifactCapabilityInfrastructure = {
   generatePresentationArtifact: (input: PresentationInput, store?: unknown, options?: { imageRoots: readonly string[] }) => Promise<{ artifact: ArtifactDescriptor; warnings: string[] }>;
   collectArchiveEntries: (ids: readonly string[]) => Promise<{ entries: readonly { name: string; data: Uint8Array }[]; missing: string[] }>;
   generateArchiveArtifact: (input: { filename?: unknown; entries: readonly { name: string; data: Uint8Array }[] }) => Promise<{ artifact: ArtifactDescriptor; warnings: string[] }>;
+  saveArtifactToProject?: (artifactId: string) => Promise<{ fileName: string } | { error: string } | null>;
 };
 
-export function generatedFileFromArtifact(artifact: ArtifactDescriptor): GeneratedFile {
-  return { name: artifact.name, mimeType: artifact.mimeType, size: artifact.size, artifactId: artifact.id, downloadUrl: artifact.downloadUrl };
+type ProjectSaveOutcome = { fileName: string } | { error: string };
+
+export function generatedFileFromArtifact(artifact: ArtifactDescriptor, projectSave?: ProjectSaveOutcome): AgentGeneratedFile {
+  return {
+    name: artifact.name, mimeType: artifact.mimeType, size: artifact.size, artifactId: artifact.id, downloadUrl: artifact.downloadUrl,
+    ...(projectSave && 'fileName' in projectSave ? { projectSaved: true, projectFileName: projectSave.fileName } : {}),
+    ...(projectSave && 'error' in projectSave ? { projectSaveError: projectSave.error } : {}),
+  };
+}
+
+function projectSaveFeedback(projectSave?: ProjectSaveOutcome) {
+  if (!projectSave) return {};
+  return 'fileName' in projectSave ? { savedToProject: projectSave.fileName } : { projectSaveError: projectSave.error };
+}
+
+async function saveGeneratedArtifact(infrastructure: ArtifactCapabilityInfrastructure, artifact: ArtifactDescriptor): Promise<ProjectSaveOutcome | undefined> {
+  try { return await infrastructure.saveArtifactToProject?.(artifact.id) || undefined; }
+  catch { return { error: '自动存入项目失败；生成文件仍可下载。' }; }
 }
 
 function artifactToolError(call: ToolCall, error: unknown): ChatMessage {
@@ -40,23 +58,26 @@ export async function executeArtifactCapability(input: ArtifactCapabilityInput):
     if (toolName === 'document_generate') {
       const result = await infrastructure.generateDocumentArtifact(args as DocumentInput, undefined, artifactOptions);
       state.generatedArtifactCount += 1;
-      const file = generatedFileFromArtifact(result.artifact);
+      const projectSave = await saveGeneratedArtifact(infrastructure, result.artifact);
+      const file = generatedFileFromArtifact(result.artifact, projectSave);
       state.generatedFiles.push(file);
-      return { role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: true, file, warnings: result.warnings }) };
+      return { role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: true, file, ...projectSaveFeedback(projectSave), warnings: result.warnings }) };
     }
     if (toolName === 'spreadsheet_generate') {
       const result = await infrastructure.generateSpreadsheetArtifact(args as SpreadsheetInput);
       state.generatedArtifactCount += 1;
-      const file = generatedFileFromArtifact(result.artifact);
+      const projectSave = await saveGeneratedArtifact(infrastructure, result.artifact);
+      const file = generatedFileFromArtifact(result.artifact, projectSave);
       state.generatedFiles.push(file);
-      return { role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: true, file, warnings: result.warnings }) };
+      return { role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: true, file, ...projectSaveFeedback(projectSave), warnings: result.warnings }) };
     }
     if (toolName === 'presentation_generate') {
       const result = await infrastructure.generatePresentationArtifact(args as PresentationInput, undefined, artifactOptions);
       state.generatedArtifactCount += 1;
-      const file = generatedFileFromArtifact(result.artifact);
+      const projectSave = await saveGeneratedArtifact(infrastructure, result.artifact);
+      const file = generatedFileFromArtifact(result.artifact, projectSave);
       state.generatedFiles.push(file);
-      return { role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: true, file, warnings: result.warnings }) };
+      return { role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: true, file, ...projectSaveFeedback(projectSave), warnings: result.warnings }) };
     }
     const requestedIds = Array.isArray(args.artifactIds) ? args.artifactIds : [];
     if (requestedIds.some((id: unknown) => !infrastructure.isValidArtifactId(id))) {
@@ -74,9 +95,10 @@ export async function executeArtifactCapability(input: ArtifactCapabilityInput):
     }
     const result = await infrastructure.generateArchiveArtifact({ filename: args.filename, entries: collected.entries });
     state.generatedArtifactCount += 1;
-    const file = generatedFileFromArtifact(result.artifact);
+    const projectSave = await saveGeneratedArtifact(infrastructure, result.artifact);
+    const file = generatedFileFromArtifact(result.artifact, projectSave);
     state.generatedFiles.push(file);
-    return { role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: true, file, included: collected.entries.length, warnings: result.warnings }) };
+    return { role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: true, file, ...projectSaveFeedback(projectSave), included: collected.entries.length, warnings: result.warnings }) };
   } catch (error) {
     if (signal.aborted) throw signal.reason || error;
     return artifactToolError(call, error);

@@ -306,6 +306,7 @@ test('explicit command execution is distinct from filesystem discovery and comma
   assert.equal(routing.isCommandExecutionToolName('filesystem-test__run_command'), true);
   assert.equal(routing.isCommandExecutionToolName('execute_project_command'), true);
   assert.equal(routing.isCommandExecutionToolName('run_shell_command'), true);
+  assert.equal(routing.isCommandExecutionToolName('project_terminal'), true);
   assert.equal(routing.isCommandExecutionToolName('filesystem-test__read_text_file'), false);
   assert.equal(routing.isCommandExecutionToolName('windows-mcp__App'), false);
   assert.equal(routing.isExplicitProjectTypecheckRequest('跑一下 typecheck'), true);

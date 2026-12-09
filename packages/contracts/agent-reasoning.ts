@@ -1,7 +1,7 @@
 import type { AgentAssistantRunInputSnapshot } from './agent';
 
 /** Per-turn preference for the task model. Auto uses the adapter's default. */
-export const AGENT_REASONING_EFFORTS = ['auto', 'low', 'high', 'max', 'enabled'] as const;
+export const AGENT_REASONING_EFFORTS = ['auto', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'enabled'] as const;
 export type AgentReasoningEffort = typeof AGENT_REASONING_EFFORTS[number];
 export type AgentExplicitReasoningEffort = Exclude<AgentReasoningEffort, 'auto'>;
 
@@ -20,6 +20,7 @@ export function reasoningEffortForModel(
   models: readonly (AgentReasoningModelCapability & { id: string })[],
   choice: unknown,
 ): AgentReasoningEffort {
-  return modelId !== 'auto' && isAgentReasoningEffort(choice) && choice !== 'auto'
-    && models.some((model) => model.id === modelId && model.agentReasoningEfforts?.includes(choice)) ? choice : 'auto';
+  if (!isAgentReasoningEffort(choice) || choice === 'auto') return 'auto';
+  const supportsChoice = (model: AgentReasoningModelCapability & { id: string }) => model.agentReasoningEfforts?.includes(choice);
+  return models.some((model) => (modelId === 'auto' || model.id === modelId) && supportsChoice(model)) ? choice : 'auto';
 }

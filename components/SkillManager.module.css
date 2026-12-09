@@ -34,7 +34,7 @@
   opacity: 0;
   transition: visibility .15s ease;
 }
-.trigger:hover::after, .trigger:focus-visible::after { visibility: visible; opacity: 1; }
+.trigger:hover::after { visibility: visible; opacity: 1; }
 .trigger:hover, .trigger:focus-visible { color: var(--accent-text); border-color: var(--accent); }
 .trigger:disabled { opacity: .5; cursor: not-allowed; }
 .pendingBadge {

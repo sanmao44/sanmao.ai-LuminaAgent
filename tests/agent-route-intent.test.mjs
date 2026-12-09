@@ -441,7 +441,7 @@ function harness(options = {}) {
     },
     '@/lib/mcp/client': {},
     '@/lib/mcp/audit': { recordMcpCall: (entry) => mcpAuditCalls.push(entry) },
-    '@/lib/mcp/filesystem-policy': {},
+    '@/lib/mcp/filesystem-policy': { filesystemPathProblem: filesystemPolicy.filesystemPathProblem },
     '@/lib/mcp/browser-downloads': {},
     '@/lib/mcp/catalog-remote': {},
     '@/lib/mcp/filesystem-roots': {
@@ -505,15 +505,16 @@ function harness(options = {}) {
     async postRaw(request, execution, currentProjectGrant) {
       return application.runAgentApplication({ body: await request.json(), signal: request.signal, execution, currentProjectGrant }, infrastructure);
     },
-    resumeApproval(id, action) {
+    resumeApproval(id, action, extra = {}) {
       const { resumeAgentRun } = createTsRequire(process.cwd(), {
         ...mocks,
         '@/lib/mcp/client': infrastructure.mcp,
         '@/lib/mcp/filesystem-policy': { guardMcpServerCall: infrastructure.mcp.guardMcpServerCall },
         '@/lib/tabbit-cli': infrastructure.browser,
         '@/lib/store': { getRuntimeModel: infrastructure.models.getRuntimeModel },
+        ...(options.resumeMocks || {}),
       })('./lib/agent/resume');
-      return resumeAgentRun({ id, action });
+      return resumeAgentRun({ id, action, ...extra });
     },
   };
 }
@@ -1068,6 +1069,24 @@ test('explicit reasoning effort reaches the task model but not the external rout
   assert.equal(agent.discoveryCalls.length, 0);
 });
 
+test('automatic reasoning excludes unsupported models before inference', async () => {
+  const provider = { id: 'test', name: 'Test', platform: 'openai', enabled: true };
+  const runtime = (id) => ({ model: { id, rawId: id, displayName: id, capabilities: [], kind: 'chat' }, provider });
+  const first = runtime('reasoning-ready-a');
+  const unsupported = runtime('plain-first');
+  const second = runtime('reasoning-ready-b');
+  const agent = harness({
+    chatRuntimeCandidates: [unsupported, first, second],
+    supportsChatReasoningEffort: (_provider, rawModelId, _messages, effort) => effort === 'high' && rawModelId.startsWith('reasoning-ready-'),
+    reply: externalRouteReply('none'),
+  });
+  const result = await agent.post([{ role: 'user', content: '解释一下这个问题。' }], { model: 'auto', reasoningEffort: 'high' });
+  assert.equal(result.message, '已处理。');
+  assert.equal(agent.modelCalls[0].model, 'reasoning-ready-a');
+  assert.ok(agent.modelCalls.every((call) => call.model !== 'plain-first'));
+  assert.ok(agent.modelCalls.every((call) => call.payload.reasoningEffort === 'high'));
+});
+
 test('streamed task gets the explicit reasoning effort and auto omits it', async () => {
   const agent = harness({
     supportsChatReasoningEffort: () => true,
@@ -1310,11 +1329,11 @@ test('cancelling a main Canvas turn aborts both reviewers without synthesis or r
   }
 });
 
-test('an invalid effort, auto model, or unsupported explicit model is refused before inference', async () => {
+test('an invalid effort, unsupported automatic candidates, or unsupported explicit model is refused before inference', async () => {
   const agent = harness({ intentClassifierRuntime: externalRouteClassifierRuntime });
   for (const [model, reasoningEffort, error] of [
     ['test-chat', 'maximum', /推理强度必须/],
-    ['auto', 'high', /先选择支持推理强度/],
+    ['auto', 'high', /自动选择的模型都不支持/],
     ['test-chat', 'max', /所选对话模型不支持/],
   ]) {
     const output = await agent.postRaw(new Request('http://localhost/api/agent', {
@@ -2000,15 +2019,17 @@ test('cancelling workspace delivery returns the existing verified file and does 
     nextModelCall.resolve();
     return new Promise(() => {});
   } });
-  const pending = agent.postRaw(new Request('http://localhost/api/agent', {
+  const request = new Request('http://localhost/api/agent', {
     method: 'POST', signal: controller.signal, body: JSON.stringify({
       messages: [{ role: 'user', content: '读一下 B/package.json，写成 Markdown 报告文件：b.md、summary.md。' }],
       runId: 'workspace-cancellation-fixture', webMode: 'off',
     }),
-  }));
+  });
+  const pending = agent.postRaw(request);
   try {
     assert.equal(await Promise.race([nextModelCall.promise.then(() => 'waiting'), pending.then(() => 'finished')]), 'waiting');
     controller.abort(new Error('user cancelled'));
+    assert.equal(request.signal.aborted, true);
     const result = await pending;
     assert.equal(result.status, 499);
     assert.equal(result.body.cancelled, true);
@@ -2051,16 +2072,15 @@ test("source tracing without an authorized folder asks for access and performs n
   }]);
 
   assert.equal(result.deliverable, "CLARIFY");
-  assert.match(result.message, /还不能查看本地源码/);
-  assert.match(result.message, /检查“本地文件（Filesystem）”已启用或连接/);
-  assert.match(result.message, /添加包含项目的授权文件夹/);
-  assert.match(result.message, /不会读取或写入文件/);
+  assert.match(result.message, /明确授权的目录/);
+  assert.match(result.message, /项目.*按钮选择工作目录/);
+  assert.match(result.message, /只会在该目录范围内处理/);
   assert.deepEqual(result.files, []);
   assert.equal(agent.modelCalls.length, 0);
   assert.equal(agent.mcpCalls.length, 0);
   assert.equal(agent.runtimeLoads.length, 0);
 });
-test('Filesystem requests with an authorized folder but no callable Filesystem tool ask for setup', async () => {
+test('Filesystem requests without a selected project ask the user to choose the project', async () => {
   for (const { mcpServers, mcpTools } of [
     { mcpServers: [], mcpTools: [] },
     { mcpServers: [filesystemReadTestServer], mcpTools: [] },
@@ -2076,9 +2096,9 @@ test('Filesystem requests with an authorized folder but no callable Filesystem t
     const result = await agent.post([filesystemReadTestMessage]);
 
     assert.equal(result.deliverable, 'CLARIFY');
-    assert.match(result.message, /启用或连接“本地文件（Filesystem）”/);
-    assert.match(result.message, /授权文件夹/);
-    assert.match(result.message, /不会读取或写入文件/);
+    assert.match(result.message, /明确授权的目录/);
+    assert.match(result.message, /项目.*按钮选择工作目录/);
+    assert.match(result.message, /只会在该目录范围内处理/);
     assert.equal(agent.modelCalls.length, 0);
     assert.equal(agent.mcpCalls.length, 0);
   }
@@ -6186,4 +6206,168 @@ test('main Agent scopes native asset discovery to explicit inventory requests', 
   assert.deepEqual(promptOnlyScans, []);
   assert.equal(promptOnly.images.length, 0);
   assert.ok(promptOnly.modelCalls.every((call) => !(call.payload.tools || []).some((tool) => tool.function.name === 'asset_discovery')));
+});
+
+
+test('local file requests fall back to an approved project terminal when Filesystem is unavailable', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-filesystem-fallback-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const agent = harness({
+    filesystemRoots: [root],
+    reply: (payload) => {
+      const tools = payload.tools || [];
+      assert.ok(tools.some((tool) => tool.function.name === 'project_terminal'));
+      assert.deepEqual(tools.map((tool) => tool.function.name), ['project_terminal']);
+      return {
+        content: null,
+        tool_calls: [{ id: 'filesystem-terminal-fallback', type: 'function', function: {
+          name: 'project_terminal', arguments: JSON.stringify({ command: 'Get-Content -Raw README.md' }),
+        } }],
+      };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '请读取当前项目的 README.md，并总结主要内容。' }], { projectDirectory: root });
+
+  assert.equal(result.needsApproval, true, JSON.stringify(result));
+  assert.equal(result.approval.calls.length, 1);
+  assert.deepEqual(result.approval.calls[0].operation, {
+    type: 'project-terminal', directory: root, command: 'Get-Content -Raw README.md',
+  });
+  assert.equal(agent.modelCalls.length, 1, 'the unavailable Filesystem path is omitted before the first model call');
+  assert.equal(agent.mcpCalls.length, 0, 'no unavailable MCP call should be attempted');
+});
+
+test('ordinary chat in a selected project does not receive the project terminal tool', async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-chat-gate-'));
+  try {
+    const agent = harness({ filesystemRoots: [root], reply: () => ({ content: 'Promise 表示一个尚未完成的异步结果。' }) });
+    await agent.post([{ role: 'user', content: '请比较 Rust 和 Go 的并发模型，各给出一个简短示例。' }], { projectDirectory: root });
+    assert.ok(agent.modelCalls.length);
+    assert.ok(agent.modelCalls.every(({ payload }) => !(payload.tools || []).some((tool) => tool.function.name === 'project_terminal')));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('approved project terminal feeds redacted output back to the model for diagnosis without auto-running a follow-up', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-resume-'));
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-approval-'));
+  t.after(() => { rmSync(root, { recursive: true, force: true }); rmSync(dataDir, { recursive: true, force: true }); });
+  const command = 'npm test';
+  const callId = 'terminal-call-1';
+  const terminalCalls = [];
+  const terminalPort = {
+    listAuthorizedRoots: () => [root],
+    validateDirectory: (directory, roots) => directory === root && roots.includes(root)
+      ? { ok: true, directory } : { ok: false, reason: 'fixture path rejected' },
+    run: async (request) => {
+      terminalCalls.push(request);
+      return { command, directory: root, exitCode: 1, stdout: "TS2304: Cannot find name 'Widget'\nTOKEN=fixture-private-token\n", stderr: 'Build failed', durationMs: 25, timedOut: false, cancelled: false, outputTruncated: false };
+    },
+  };
+  const agent = harness({
+    filesystemRoots: [root],
+    reply: (payload) => {
+      const toolResult = payload.messages.findLast((message) => message.role === 'tool' && message.tool_call_id === callId);
+      assert.ok(toolResult, 'the original project_terminal call must receive its real result');
+      assert.equal(payload.tool_choice, 'none', 'post-run analysis cannot execute another command');
+      assert.match(toolResult.content, /TS2304/);
+      assert.doesNotMatch(toolResult.content, /fixture-private-token|TOKEN=/);
+      assert.equal(toolResult.content.includes(root), false, 'the local absolute project path stays private');
+      return { content: '测试失败由缺少 Widget 类型导致。建议先检查项目依赖与类型声明；下一条命令仍需单独确认。' };
+    },
+    approvalOverrides: {
+      ...realApproval,
+      createApproval: (record) => realApproval.createApproval(record, { dataDir }),
+      claimApproval: (id) => realApproval.claimApproval(id, { dataDir }),
+    },
+    resumeMocks: {
+      '@/lib/agent/project-terminal': { createProjectTerminalPort: () => terminalPort },
+      '@/lib/mcp/filesystem-policy': { ...filesystemPolicy },
+    },
+  });
+  const approval = realApproval.createApproval({
+    provider: 'test', model: 'test-chat',
+    messages: [{ role: 'system', content: 'Follow the user request.' }, { role: 'user', content: '运行测试并修复失败。' }],
+    assistant: { content: null, tool_calls: [{ id: callId, type: 'function', function: { name: 'project_terminal', arguments: JSON.stringify({ command }) } }] },
+    executed: [],
+    pending: [{
+      callId, name: 'project_terminal', toolId: 'native:project_terminal', serverId: 'native:project_terminal',
+      serverName: '本地终端', toolName: '项目终端命令', readOnly: false, risk: 'dangerous',
+      reason: '需要确认本机命令。', args: { command }, projectTerminal: { command, directory: root },
+    }],
+    gating: {}, projectDirectory: root,
+  }, { dataDir });
+
+  const outcome = await agent.resumeApproval(approval.id, 'approve', { allowLocalProjectTerminal: true });
+  assert.equal(outcome.status, 200);
+  assert.equal(outcome.body.ok, false);
+  assert.equal(terminalCalls.length, 1);
+  assert.match(outcome.body.message, /执行失败/);
+  assert.doesNotMatch(outcome.body.message, /执行后核对/, 'internal diagnostics guidance is not shown as the user reply');
+  assert.match(outcome.body.message, /Widget/);
+  assert.doesNotMatch(JSON.stringify(outcome.body), /fixture-private-token/);
+  assert.equal(agent.modelCalls.length, 1);
+});
+
+
+test('approved project terminal proposes the next repair command as a separate approval without running it', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-follow-up-'));
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-follow-up-approval-'));
+  t.after(() => { rmSync(root, { recursive: true, force: true }); rmSync(dataDir, { recursive: true, force: true }); });
+  const command = 'npm test';
+  const callId = 'terminal-call-diagnose';
+  const terminalCalls = [];
+  const terminalPort = {
+    listAuthorizedRoots: () => [root],
+    validateDirectory: (directory, roots) => directory === root && roots.includes(root)
+      ? { ok: true, directory } : { ok: false, reason: 'fixture path rejected' },
+    run: async (request) => {
+      terminalCalls.push(request);
+      return { command, directory: root, exitCode: 1, stdout: 'TS2304: Cannot find name Widget', stderr: '', durationMs: 25, timedOut: false, cancelled: false, outputTruncated: false };
+    },
+  };
+  const agent = harness({
+    filesystemRoots: [root],
+    reply: (payload) => {
+      assert.equal(payload.tool_choice, 'auto');
+      assert.ok(payload.tools.some((tool) => tool.function.name === 'project_terminal'));
+      const result = payload.messages.findLast((message) => message.role === 'tool' && message.tool_call_id === callId);
+      assert.ok(result);
+      assert.match(result.content, /TS2304/);
+      return {
+        content: '缺少 Widget 类型；我会运行项目检查确认修复是否完成。',
+        tool_calls: [{ id: 'terminal-call-repair', type: 'function', function: { name: 'project_terminal', arguments: JSON.stringify({ command: 'npm run check' }) } }],
+      };
+    },
+    approvalOverrides: {
+      ...realApproval,
+      createApproval: (record) => realApproval.createApproval(record, { dataDir }),
+      claimApproval: (id) => realApproval.claimApproval(id, { dataDir }),
+    },
+    resumeMocks: {
+      '@/lib/agent/project-terminal': { createProjectTerminalPort: () => terminalPort },
+      '@/lib/mcp/filesystem-policy': { ...filesystemPolicy },
+    },
+  });
+  const approval = realApproval.createApproval({
+    provider: 'test', model: 'test-chat',
+    messages: [{ role: 'system', content: 'Follow the user request.' }, { role: 'user', content: '运行测试并修复失败。' }],
+    assistant: { content: null, tool_calls: [{ id: callId, type: 'function', function: { name: 'project_terminal', arguments: JSON.stringify({ command }) } }] },
+    executed: [],
+    pending: [{
+      callId, name: 'project_terminal', toolId: 'native:project_terminal', serverId: 'native:project_terminal',
+      serverName: '本地终端', toolName: '项目终端命令', readOnly: false, risk: 'dangerous',
+      reason: '需要确认本机命令。', args: { command }, projectTerminal: { command, directory: root },
+    }],
+    gating: { projectTerminalExecution: true }, projectDirectory: root,
+  }, { dataDir });
+
+  const outcome = await agent.resumeApproval(approval.id, 'approve', { allowLocalProjectTerminal: true });
+  assert.equal(outcome.status, 200);
+  assert.equal(outcome.body.needsApproval, true);
+  assert.equal(outcome.body.approval.calls[0].operation.command, 'npm run check');
+  assert.equal(terminalCalls.length, 1, 'diagnosis can propose a command, but cannot run it before a separate approval');
+  assert.doesNotMatch(JSON.stringify(outcome.body), /TS2304/);
 });

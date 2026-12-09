@@ -55,12 +55,13 @@ export function createPluginMarketplaceConnectorApplication(overrides: Partial<C
       };
     }
 
+    const serverId = connection.serverId || entry.id;
     if (connection.state !== 'connected') {
       return {
         status: 200,
         body: {
           ...empty,
-          installedMcpServers: [entry.id],
+          installedMcpServers: [serverId],
           verification: {
             status: connection.state === 'auth_required' ? 'auth_required' : 'error',
             kind: 'handshake',
@@ -77,14 +78,14 @@ export function createPluginMarketplaceConnectorApplication(overrides: Partial<C
         status: 200,
         body: {
           ...empty,
-          installedMcpServers: [entry.id],
+          installedMcpServers: [serverId],
           verification: { status: 'connected', kind: 'handshake', ok: true, message: 'MCP 握手与工具枚举通过；该连接器没有配置自动真实调用测试。' },
         },
       };
     }
 
     try {
-      const tested = await ports.verify({ serverId: entry.id, toolName: plan.toolName, arguments: { ...plan.arguments } });
+      const tested = await ports.verify({ serverId, toolName: plan.toolName, arguments: { ...plan.arguments } });
       const ok = tested.status === 200 && tested.body.ok === true;
       const resultPreview = typeof tested.body.result === 'string' ? tested.body.result.slice(0, 1200) : undefined;
       const failure = typeof tested.body.error === 'string' ? tested.body.error : '';
@@ -92,7 +93,7 @@ export function createPluginMarketplaceConnectorApplication(overrides: Partial<C
         status: 200,
         body: {
           ...empty,
-          installedMcpServers: [entry.id],
+          installedMcpServers: [serverId],
           verification: {
             status: ok ? 'verified' : 'connected',
             kind: 'tool-call',
@@ -112,7 +113,7 @@ export function createPluginMarketplaceConnectorApplication(overrides: Partial<C
         status: 200,
         body: {
           ...empty,
-          installedMcpServers: [entry.id],
+          installedMcpServers: [serverId],
           verification: { status: 'connected', kind: 'tool-call', ok: false, toolName: plan.toolName, message: `MCP 握手已通过，但真实工具调用失败：${message}`.slice(0, 1400) },
         },
       };

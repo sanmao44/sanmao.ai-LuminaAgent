@@ -11,7 +11,6 @@
 import { callMcpTool, probeMcpServer, resetMcpSessions } from './client';
 import {
   catalogEntryAvailable,
-  catalogEntryAllowWrite,
   catalogEntryAuthRequired,
   catalogEntryEnabled,
   catalogEntryError,
@@ -31,6 +30,7 @@ import {
 import { listMcpServers, patchMcpServer, removeMcpServer, upsertMcpServer } from './store';
 import { clearMcpToolCache } from './tools';
 import type { McpServerConfig } from './types';
+import { resolveRemoteMcpServer } from '@/packages/contracts/mcp';
 
 /** 面板上的统一状态（任务书 §4）。远端条目没有「安装」，not_installed 由界面翻成「未连接」。 */
 export type McpCatalogConnectionState =
@@ -78,7 +78,8 @@ function isAuthFailure(message: string) {
 }
 
 export function findRemoteCatalogServer(entry: McpCatalogEntry, options: { dataDir?: string } = {}): McpServerConfig | null {
-  return listMcpServers(options).find((server) => server.id === entry.id) || null;
+  if (!isRemoteCatalogEntry(entry)) return null;
+  return resolveRemoteMcpServer(listMcpServers(options), entry.id, new URL(entry.url).href) || null;
 }
 
 /**
@@ -105,7 +106,7 @@ function tokenHeaders(entry: McpRemoteCatalogEntry, token: string) {
   return { [headerName]: `${entry.auth?.headerPrefix || ''}${token}` };
 }
 
-export type ConnectRemoteResult = { state: McpCatalogConnectionState; error: string | null };
+export type ConnectRemoteResult = { state: McpCatalogConnectionState; error: string | null; serverId?: string };
 
 /**
  * 连接：写配置 → 探测（initialize + tools/list）→ 记状态。
@@ -119,26 +120,27 @@ export async function connectRemoteCatalogEntry(entry: McpCatalogEntry, options:
     throw new Error(`需要先填写${entry.auth?.label || '凭据'}`);
   }
   if (token.length > 4000) throw new Error('凭据过长');
-  const allowWrite = catalogEntryAllowWrite(entry.id, options);
+  const allowWrite = existing?.allowWrite ?? !entry.defaultReadOnly;
   const headers = {
-    ...remoteCatalogDefaultHeaders(entry, allowWrite, catalogEntryToolsets(entry.id, options)),
     ...(existing?.headers || {}),
+    ...remoteCatalogDefaultHeaders(entry, allowWrite, catalogEntryToolsets(entry.id, options)),
     ...tokenHeaders(entry, token),
   };
   const server = upsertMcpServer({
-    id: entry.id,
-    name: entry.name,
+    ...(existing ? { id: existing.id } : {}),
+    name: existing?.name || entry.name,
     url: entry.url,
     enabled: true,
     allowWrite,
     headers,
-    ...(entry.allowedTools.length ? { enabledTools: [...entry.allowedTools] } : {}),
-    ...(entry.toolSelection.lazy ? { lazy: true } : {}),
+    ...(existing?.enabledTools ? { enabledTools: existing.enabledTools } : entry.allowedTools.length ? { enabledTools: [...entry.allowedTools] } : {}),
+    lazy: existing ? existing.lazy === true : entry.toolSelection.lazy === true,
     catalogId: entry.id,
   }, { ...options, allowCatalogId: true });
   clearMcpToolCache(server.id);
   resetMcpSessions(server.url);
   setCatalogEntryEnabled(entry.id, true, options);
+  setCatalogEntryAllowWrite(entry.id, allowWrite, options);
   connecting.add(entry.id);
   try {
     await probeMcpServer(server, { fetchImpl: options.fetchImpl, retry: true, timeouts: { init: 20_000, list: 20_000 } });
@@ -146,13 +148,13 @@ export async function connectRemoteCatalogEntry(entry: McpCatalogEntry, options:
     recordCatalogEntryError(entry.id, null, options);
     const account = await fetchRemoteAccount(entry, server, options);
     if (account) setCatalogEntryAccount(entry.id, account, options);
-    return { state: 'connected', error: null };
+    return { state: 'connected', error: null, serverId: server.id };
   } catch (error) {
     const message = error instanceof Error ? error.message : '连接失败';
     const authRequired = entry.setup.requiresAuth || entry.auth?.kind === 'token' ? isAuthFailure(message) : false;
     setCatalogEntryAuthRequired(entry.id, authRequired, options);
     recordCatalogEntryError(entry.id, message, options);
-    return { state: authRequired ? 'auth_required' : 'error', error: message };
+    return { state: authRequired ? 'auth_required' : 'error', error: message, serverId: server.id };
   } finally {
     connecting.delete(entry.id);
   }
@@ -170,8 +172,8 @@ export async function setRemoteCatalogToolset(
 ): Promise<ConnectRemoteResult> {
   if (!isRemoteCatalogEntry(entry)) throw new Error(`${entry.name} 不是远端连接器`);
   setCatalogEntryToolset(entry.id, toolsetId, enabled, options);
-  clearMcpToolCache(entry.id);
   const server = findRemoteCatalogServer(entry, options);
+  if (server) clearMcpToolCache(server.id);
   if (!server || !server.enabled) return { state: remoteCatalogConnectionState(entry, options), error: null };
   return configureRemoteCatalogEntry(entry, {}, options);
 }
@@ -180,9 +182,10 @@ export async function setRemoteCatalogToolset(
 export function disconnectRemoteCatalogEntry(entry: McpCatalogEntry, options: { dataDir?: string } = {}) {
   if (!isRemoteCatalogEntry(entry)) throw new Error(`${entry.name} 不是远端连接器`);
   const server = findRemoteCatalogServer(entry, options);
-  const removed = removeMcpServer(entry.id, options);
-  if (server) resetMcpSessions(server.url);
-  clearMcpToolCache(entry.id);
+  if (!server) return { removed: false };
+  const removed = removeMcpServer(server.id, options);
+  resetMcpSessions(server.url);
+  clearMcpToolCache(server.id);
   setCatalogEntryEnabled(entry.id, false, options);
   setCatalogEntryAuthRequired(entry.id, false, options);
   setCatalogEntryAccount(entry.id, '', options);
@@ -215,20 +218,27 @@ export async function configureRemoteCatalogEntry(
     ...remoteCatalogDefaultHeaders(entry, allowWrite, catalogEntryToolsets(entry.id, options)),
     ...tokenHeaders(entry, token),
   };
-  patchMcpServer(entry.id, {
+  const configured = patchMcpServer(server.id, {
     enabled: patch.enabled,
     allowWrite,
     enabledTools: patch.enabledTools,
     lazy: patch.lazy,
   }, options);
-  upsertMcpServer({ ...server, headers, allowWrite, enabled: patch.enabled === undefined ? server.enabled : patch.enabled }, { ...options, allowCatalogId: true });
-  clearMcpToolCache(entry.id);
+  if (!configured) throw new Error(`${entry.name} 的配置已被移除`);
+  upsertMcpServer({ ...configured, headers }, { ...options, allowCatalogId: true });
+  clearMcpToolCache(server.id);
   resetMcpSessions(server.url);
   if (token) {
     setCatalogEntryAuthRequired(entry.id, false, options);
     recordCatalogEntryError(entry.id, null, options);
   }
-  if (patch.retest === false) return { state: 'connected', error: null };
+  if (patch.enabled === false) {
+    setCatalogEntryEnabled(entry.id, false, options);
+    return { state: 'disabled', error: null, serverId: server.id };
+  }
+  if (patch.retest === false || (!configured.enabled && patch.enabled !== true)) {
+    return { state: remoteCatalogConnectionState(entry, options), error: null, serverId: server.id };
+  }
   return connectRemoteCatalogEntry(entry, { ...options, token: '' });
 }
 

@@ -89,7 +89,7 @@ test('project access is local, browser-bound, temporary and independently revoca
   addFilesystemRoot(project, { write: true });
   const pick = (result, options = {}) => handleAgentProjectAccessRequest(request('POST', { ...options, body: { action: 'pick', directory: secondDir } }), async () => result);
   const cancelled = await pick({ path: null });
-  assert.deepEqual(await cancelled.json(), { directory: null, access: { available: true, projects: [project], commandProjects: [project], grant: null } });
+  assert.deepEqual(await cancelled.json(), { directory: null, access: { available: true, projects: [project], commandProjects: [project], writeProjects: [project], grant: null } });
   assert.equal((await pick({ path: secondDir }, { site: 'cross-site' })).status, 403);
   assert.deepEqual(readFilesystemRootEntries(), [{ path: project, write: true }]);
 

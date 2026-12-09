@@ -7,6 +7,7 @@ import { resumeAgentRun, type AgentApproval, type AgentFilesystemUndo, type Agen
 
 export type AgentApprovalOutcome = {
   message: string;
+  approval?: AgentApproval;
   rejected?: boolean;
   mcpTools?: AgentMcpToolUse[];
   filesystemUndos?: AgentFilesystemUndo[];
@@ -51,7 +52,7 @@ export default function AgentApprovalCard({ approval, onResolved }: Props) {
   const [error, setError] = useState("");
   const expired = Number(approval?.expiresAt || 0) <= Date.now();
   const calls = Array.isArray(approval?.calls) ? approval.calls : [];
-  const command = calls.some((call) => call.operation?.type === "project-command" || call.operation?.type === "project-typecheck" || call.operation?.type === "hyperframes-render");
+  const command = calls.some((call) => call.operation?.type === "project-command" || call.operation?.type === "project-typecheck" || call.operation?.type === "project-terminal" || call.operation?.type === "hyperframes-render");
   const policyNote = POLICY_NOTES[String(approval?.policy || "")] || "";
 
   async function decide(action: "approve" | "reject") {
@@ -72,6 +73,7 @@ export default function AgentApprovalCard({ approval, onResolved }: Props) {
       });
       onResolved?.({
         message: String(result.message || (result.rejected ? "已取消这一步操作，没有执行。" : "已执行完成。")),
+        approval: result.approval,
         rejected: result.rejected,
         mcpTools: result.mcpTools,
         filesystemUndos: result.filesystemUndos,
@@ -116,6 +118,9 @@ export default function AgentApprovalCard({ approval, onResolved }: Props) {
               <em>{RISK_LABELS[call.risk] || call.risk}</em>
               {call.operation?.type === "project-typecheck" || call.operation?.type === "project-command" ? (
                 <small className="agent-approval-args">项目目录：{call.operation.directory}</small>
+              ) : null}
+              {call.operation?.type === "project-terminal" ? (
+                <small className="agent-approval-args">工作目录：{call.operation.directory}<br /><code>{call.operation.command}</code><br />命令以本机用户权限运行；项目目录不构成系统沙箱。</small>
               ) : null}
               {call.operation?.type === "hyperframes-render" ? (
                 <small className="agent-approval-args">新建项目 {call.operation.project} · 输出 {call.operation.output}</small>

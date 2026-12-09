@@ -89,6 +89,12 @@ best-effort `BroadcastChannel`. The adapter's legacy localStorage fallback can
 be deleted after all supported browser profiles have completed migration and a
 verified Nova/workspace recovery path remains.
 
+### Imported plugin provenance compatibility
+
+New plugin-installed Skills and MCP records carry the same validated [PluginOrigin] metadata key and a component-specific identity. This is descriptive provenance stored on the existing Skill and MCP records; it does not introduce a plugin registry or change either domain's ownership. Reinstalling an identical plugin MCP reuses its matching record and preserves credentials, enabled state, tool allowlist, and write authorization. A changed endpoint for the same plugin component is surfaced for review instead of silently replacing it.
+
+Older imported Skills without that metadata remain standalone because their source URL and installer label cannot distinguish multiple plugin subdirectories in one repository. The display-only fallback was removed; old records are not rewritten or merged by display name. Older MCP records likewise remain separate without trustworthy source identity. Any migration of legacy entries must require exact source evidence and preserve per-entry credentials and authorization.
+
 ## Data safety
 
 SQLite activation requires write drain, migration, validation and application

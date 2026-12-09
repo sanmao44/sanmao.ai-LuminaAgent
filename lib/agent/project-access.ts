@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createTaskRepository } from '@/lib/repositories/task-repository';
 import { AGENT_PROJECT_GRANT_TTL_MS, isAgentProjectDirectory, type AgentProjectGrant } from '@/packages/contracts/project-command';
-import { addFilesystemRoot, listFilesystemRoots, samePath } from '@/lib/mcp/filesystem-roots';
+import { addFilesystemRoot, listFilesystemRoots, listFilesystemWriteRoots, samePath, setFilesystemRootWrite } from '@/lib/mcp/filesystem-roots';
 import { createProjectCommandPort } from './project-command';
 import { createProjectTypecheckPort, validateAuthorizedDirectory } from './project-typecheck';
 
@@ -35,6 +35,18 @@ export function eligibleLocalProjects(projects = listLocalProjectDirectories()) 
   const command = createProjectCommandPort();
   const typecheck = createProjectTypecheckPort();
   return projects.filter((root) => command.validateDirectory(root, projects).ok || typecheck.validateDirectory(root, projects).ok);
+}
+
+/** Project-scoped write access is only a projection of the existing Filesystem root grant. */
+export function listLocalProjectWriteDirectories(projects = listLocalProjectDirectories()) {
+  const writeRoots = listFilesystemWriteRoots();
+  return projects.filter((project) => writeRoots.some((root) => samePath(root, project)));
+}
+
+export function setLocalProjectWriteAccess(directory: string, write: boolean) {
+  if (!isTrustedLocalProject(directory)) return false;
+  setFilesystemRootWrite(directory, write);
+  return true;
 }
 
 function isTrustedLocalProject(directory: string) {

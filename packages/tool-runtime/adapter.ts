@@ -5,7 +5,8 @@ import type { SkillCapabilityPorts, SkillContext } from '../contracts/skill';
 import type { ToolPolicyDecision } from '../contracts/tool';
 import type { ToolRuntimeCall } from './runtime';
 import type { RuntimeObserver } from '../contracts/observability';
-import type { ToolRuntimeState, ToolCall, GeneratedFile } from './capability-state';
+import type { ToolRuntimeState, ToolCall } from './capability-state';
+import type { AgentGeneratedFile } from '../contracts/agent';
 import { executeCanvasCapability, executeFileCapability, executeVideoDownloadCapability, executeWebCapability } from './native-capabilities';
 import type { VideoDownloadBrowserSession } from '../contracts/video-download';
 import { executeImageCapability, type ImageCapabilityPorts } from './image-capability';
@@ -28,7 +29,8 @@ export interface ToolExecutionAdapterBindings {
   requestController: AbortController;
   searchWeb(query: string, signal: AbortSignal): Promise<unknown>;
   formatWebSearchContext(data: unknown): string;
-  normalizeGeneratedFile(raw: unknown, index: number): GeneratedFile | null;
+  normalizeGeneratedFile(raw: unknown, index: number): AgentGeneratedFile | null;
+  deliverGeneratedFile?: (file: AgentGeneratedFile) => Promise<AgentGeneratedFile>;
   skillContext: SkillContext;
   skillPorts?: SkillCapabilityPorts;
   skillInstaller: { kind: 'agent'; name: string; detail: string };
@@ -37,6 +39,7 @@ export interface ToolExecutionAdapterBindings {
   mcpPorts: McpCapabilityPorts;
   imagePorts: ImageCapabilityPorts;
   artifactInfrastructure: ArtifactCapabilityInfrastructure;
+  saveArtifactToProject?: (artifactId: string) => Promise<{ fileName: string } | { error: string } | null>;
   validateCanvasPatch(document: unknown, patch: CanvasPatch): { ok: true } | { ok: false; error: string; operationIndex?: number };
   agentRunId?: string | null;
   executionPublicState: { settings: { imageStoragePath?: string } };
@@ -48,7 +51,7 @@ export interface ToolExecutionAdapterBindings {
 export type ToolCallRun = { results: ChatMessage[]; deferred?: true; stalled?: true };
 export type ToolExecutionAdapterDependencies = ToolExecutionAdapterBindings & { state: ToolRuntimeState };
 export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDependencies) {
-  const { state, observer, toolExecutionKind, mcpTools, toolDefinitions = mcpTools, reportToolProgress, agentToolProgress, webDecision, latest, requestController, searchWeb, formatWebSearchContext, normalizeGeneratedFile, skillContext, skillPorts, skillInstaller, canvasDocument, parseToolArguments, validateCanvasPatch, imagePorts, mcpPorts, artifactInfrastructure, agentRunId, executionPublicState, videoDownload, videoStoragePath, projectCommand, assetDiscovery } = dependencies;
+  const { state, observer, toolExecutionKind, mcpTools, toolDefinitions = mcpTools, reportToolProgress, agentToolProgress, webDecision, latest, requestController, searchWeb, formatWebSearchContext, normalizeGeneratedFile, deliverGeneratedFile, skillContext, skillPorts, skillInstaller, canvasDocument, parseToolArguments, validateCanvasPatch, imagePorts, mcpPorts, artifactInfrastructure, saveArtifactToProject, agentRunId, executionPublicState, videoDownload, videoStoragePath, projectCommand, assetDiscovery } = dependencies;
   return async (input: { call: ToolRuntimeCall; policy: ToolPolicyDecision; args: Record<string, unknown>; executionContext?: unknown }): Promise<ToolCallRun> => {
     const { call, policy, args } = input;
     const executionContext = input.executionContext as { stepCalls: readonly ToolCall[]; callIndex: number } | undefined;
@@ -80,7 +83,10 @@ export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDep
           signal: requestController.signal,
           normalizeGeneratedFile,
         });
-        if (execution.files?.length) generatedFiles.push(...execution.files);
+        if (execution.files?.length) {
+          const files = deliverGeneratedFile ? await Promise.all(execution.files.map(deliverGeneratedFile)) : execution.files;
+          generatedFiles.push(...files);
+        }
         results.push(execution.message);
         return { results };
       }
@@ -98,7 +104,7 @@ export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDep
         return { results };
       }
       if (kind === 'artifact') {
-        results.push(await executeArtifactCapability({ state, call, args, signal: requestController.signal, imageStoragePath: executionPublicState.settings.imageStoragePath, infrastructure: artifactInfrastructure }));
+        results.push(await executeArtifactCapability({ state, call, args, signal: requestController.signal, imageStoragePath: executionPublicState.settings.imageStoragePath, infrastructure: { ...artifactInfrastructure, ...(saveArtifactToProject ? { saveArtifactToProject } : {}) } }));
         return { results };
       }
       if (kind === 'skill') {

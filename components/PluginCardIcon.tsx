@@ -1,10 +1,11 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import type { PluginCatalogEntry } from '@/packages/contracts/plugin';
 import styles from './PluginMarketManager.module.css';
 
-export default function PluginCardIcon({ plugin }: { plugin: PluginCatalogEntry }) {
+type PluginCardIconSource = { id: string; name: string; displayName: string; iconUrl?: string; connector?: { kind: 'mcp-catalog' } };
+
+export default function PluginCardIcon({ plugin }: { plugin: PluginCardIconSource }) {
   const [failed, setFailed] = useState(false);
   useEffect(() => setFailed(false), [plugin.id]);
   const label = plugin.connector ? plugin.displayName : plugin.name;

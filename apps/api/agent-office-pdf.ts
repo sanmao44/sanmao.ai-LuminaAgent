@@ -3,6 +3,7 @@ import { applicationJson } from '@/apps/api/agent-application-contract';
 import { collectOfficePdfSources, selectOfficePdfSources } from '@/packages/agent-core/office-pdf';
 import { OFFICE_PDF_EXPORT_TOOL, OFFICE_PDF_SOURCE_LIMIT, type OfficePdfExportPort, type OfficePdfExportResult } from '@/packages/contracts/artifact';
 import type { RuntimeObserver } from '@/packages/contracts/observability';
+import type { AgentGeneratedFile } from '@/packages/contracts/agent';
 import { generatedFileFromArtifact } from '@/packages/tool-runtime/artifact-capability';
 import { ToolRuntime } from '@/packages/tool-runtime/runtime';
 import { officePdfExportTool } from '@/lib/tools/artifacts';
@@ -17,6 +18,7 @@ export async function runAgentOfficePdfExport(input: {
   observer: RuntimeObserver;
   runId: string | null;
   onProgress: () => void;
+  deliverFile?: (file: AgentGeneratedFile) => Promise<AgentGeneratedFile>;
   checkpoint?: (completed: boolean, data: AgentAssistantCheckpointInput) => Promise<void>;
 }) {
   const submitted = Array.isArray(input.submittedSources) ? input.submittedSources.slice(0, OFFICE_PDF_SOURCE_LIMIT) : [];
@@ -65,11 +67,12 @@ export async function runAgentOfficePdfExport(input: {
       error: result?.error || 'Office PDF 导出失败，未交付文件。', errorCode: result?.errorCode, files: [],
     }, { status: 422 });
   }
+  const file = generatedFileFromArtifact(result.artifact);
   return applicationJson({
     message: result.warnings.length
       ? 'PDF 已导出。转换引擎有提示，请预览核对排版。'
       : 'PDF 已导出，可以在下方预览或下载。',
-    files: [generatedFileFromArtifact(result.artifact)],
+    files: [input.deliverFile ? await input.deliverFile(file) : file],
     deliverable: 'TEXT',
   });
 }
