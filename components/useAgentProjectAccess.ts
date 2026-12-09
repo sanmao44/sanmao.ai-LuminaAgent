@@ -49,12 +49,13 @@ export function useAgentProjectAccess(enabled: boolean) {
     }
   }
 
-  const post = (body: { directory: string } | { action: 'pick' }) => ({
+  const post = (body: { directory: string } | { action: 'pick' } | { action: 'write'; directory: string; write: boolean }) => ({
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
   const changeProjectAccess = (directory: string | null) => update<AgentProjectAccessState>(directory ? post({ directory }) : { method: 'DELETE' }, (data) => data);
   const pickProjectDirectory = async () => (await update<AgentProjectPickResult>(post({ action: 'pick' }), (data) => data.access)).directory;
+  const setProjectWriteAccess = (directory: string, write: boolean) => update<AgentProjectAccessState>(post({ action: 'write', directory, write }), (data) => data);
 
   const projectGrant = access?.grant && access.grant.expiresAt > Date.now() ? access.grant : null;
-  return { access, busy, projectGrant, refresh, changeProjectAccess, pickProjectDirectory };
+  return { access, busy, projectGrant, refresh, changeProjectAccess, pickProjectDirectory, setProjectWriteAccess };
 }

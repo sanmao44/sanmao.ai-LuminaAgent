@@ -36,6 +36,7 @@ test("只列出启用中的技能，并按名称与简介过滤", () => {
 });
 
 test("别名标签也能过滤技能，方便用中文找英文技能", () => {
+
   const list = [
     { id: "bug-fixing", name: "Bug Fixing", description: "fix defects", tags: ["报错", "调试"], enabled: true },
     { id: "color-grade", name: "影视调色", description: "给出调色参数", enabled: true },
@@ -44,6 +45,30 @@ test("别名标签也能过滤技能，方便用中文找英文技能", () => {
   assert.deepEqual(picker.filterSkills(list, "调试").map((skill) => skill.id), ["bug-fixing"]);
   assert.deepEqual(picker.filterSkills(list, "bug").map((skill) => skill.id), ["bug-fixing"]);
   assert.deepEqual(picker.filterSkills(list, "调色").map((skill) => skill.id), ["color-grade"]);
+});
+
+test("不同插件各自只显示一个入口，搜索仍可命中插件内部技能", () => {
+  const origin = { key: "a".repeat(64), pluginId: "hyperframes", name: "HyperFrames by HeyGen", description: "制作 HTML 视频" };
+  const otherOrigin = { key: "b".repeat(64), pluginId: "github", name: "GitHub" };
+  const entries = picker.groupSkillsForPicker([
+    { id: "gsap", name: "GSAP 动画", description: "时间轴与缓动", tags: ["动画"], enabled: true, pluginOrigin: origin },
+    { id: "hyperframes-cli", name: "HyperFrames CLI", description: "渲染命令行视频", enabled: true, pluginOrigin: origin },
+    { id: "github-search", name: "仓库搜索", description: "搜索 GitHub 仓库", enabled: true, pluginOrigin: otherOrigin },
+    { id: "github-review", name: "Pull Request Review", description: "审查 pull request", enabled: true, pluginOrigin: otherOrigin },
+    { id: "plain-skill", name: "独立技能", description: "单独安装", enabled: true },
+    { id: "untrusted-origin", name: "旧插件技能", enabled: true, pluginOrigin: { ...origin, key: "not-a-digest" } },
+    { id: "disabled", name: "停用技能", enabled: false, pluginOrigin: origin },
+  ]);
+
+  assert.deepEqual(entries.map((entry) => entry.id), [`plugin:${origin.key}`, `plugin:${otherOrigin.key}`, "plain-skill", "untrusted-origin"]);
+  assert.deepEqual(entries.slice(0, 2).map((entry) => entry.pluginSkillCount), [2, 2]);
+  assert.equal(entries[0].selectionKind, "plugin");
+  assert.equal(entries[0].name, "HyperFrames by HeyGen");
+  assert.equal(entries[1].selectionKind, "plugin");
+  assert.equal(entries[1].name, "GitHub");
+  assert.equal(picker.filterSkills(entries, "缓动").map((entry) => entry.id).join(), `plugin:${origin.key}`);
+  assert.equal(picker.filterSkills(entries, "github pull request").map((entry) => entry.id).join(), `plugin:${otherOrigin.key}`);
+  assert.equal(picker.filterSkills(entries, "hyperframes cli").length, 1);
 });
 
 
@@ -87,12 +112,17 @@ test("选中技能后写回输入框，并吃掉刚敲的 /指令", () => {
   assert.equal(picker.skillMessageValue("", "影视调色"), "用「影视调色」技能：");
   assert.equal(picker.skillMessageValue("/周报 帮我把这段改得更好", "演示周报生成"), "用「演示周报生成」技能：帮我把这段改得更好");
   assert.equal(picker.skillMessageValue("把这段改得更好", "影视调色"), "用「影视调色」技能：把这段改得更好");
+  assert.equal(picker.skillMessageValue("用「旧插件」插件：继续制作", "HyperFrames", "plugin"), "用「HyperFrames」插件：继续制作");
 });
 
 test("技能前缀能被拆成 chip 片段并原样回写", () => {
   assert.deepEqual(picker.splitSkillMessage("用「影视调色」技能：帮我调暖一点"), [
     { kind: "skill", name: "影视调色", raw: "用「影视调色」技能：" },
     { kind: "text", text: "帮我调暖一点" },
+  ]);
+  assert.deepEqual(picker.splitSkillMessage("用「HyperFrames」插件：继续制作"), [
+    { kind: "plugin", name: "HyperFrames", raw: "用「HyperFrames」插件：" },
+    { kind: "text", text: "继续制作" },
   ]);
   assert.deepEqual(picker.splitSkillMessage("用「演示周报生成」技能："), [
     { kind: "skill", name: "演示周报生成", raw: "用「演示周报生成」技能：" },

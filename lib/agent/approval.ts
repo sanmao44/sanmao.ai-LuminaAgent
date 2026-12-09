@@ -17,6 +17,7 @@ import type { AgentApprovalCall, AgentFilesystemUndo, AgentProjectTypecheckReque
 import type { HyperframesRequest } from '@/packages/contracts/local-command';
 import type { AgentExplicitReasoningEffort } from '@/packages/contracts/agent-reasoning';
 import type { AgentProjectCommandRequest } from '@/packages/contracts/project-command';
+import type { AgentProjectTerminalRequest } from '@/packages/contracts/project-terminal';
 import type { FilesystemEditApproval, FilesystemEditUndo } from '@/packages/contracts/mcp';
 
 /** 审批有效期：过期就作废，免得几天后一个旧请求突然被执行。 */
@@ -119,6 +120,7 @@ export type PendingToolCall = {
   filesystemEdit?: FilesystemEditApproval;
   projectTypecheck?: AgentProjectTypecheckRequest;
   projectCommand?: AgentProjectCommandRequest;
+  projectTerminal?: AgentProjectTerminalRequest;
   hyperframes?: HyperframesRequest;
   /** Server-selected page navigation: no model or generic MCP continuation after approval. */
   browserLink?: { url: string; serverConfigDigest?: string };
@@ -142,6 +144,8 @@ export type ToolApprovalRecord = {
   reasoningEffort?: AgentExplicitReasoningEffort;
   /** Scope selected by the user for this turn, rechecked at continuation. */
   projectDirectory?: string;
+  /** Number of follow-up terminal approvals already proposed for this turn. */
+  terminalFollowUps?: number;
 };
 
 /**
@@ -551,6 +555,7 @@ export function approvalMessageFor(pending: readonly PendingToolCall[]) {
     const [call] = pending;
     if (call.projectTypecheck) return `请确认在本机运行一次固定 TypeScript 检查：${call.projectTypecheck.directory}。`;
     if (call.projectCommand) return '请确认在本机项目目录运行固定脚本 ' + call.projectCommand.commandId + '：' + call.projectCommand.directory + '。';
+    if (call.projectTerminal) return '请确认在选中项目目录执行这条命令：' + call.projectTerminal.command;
     if (call.filesystemEdit) return '请核对文件差异，确认后写入。';
     const lead = call.readOnly ? '这一步要读取本机文件，确认后我再继续' : '这一步会改动外部数据，确认后我再继续';
     return `${lead}：${call.serverName} · ${call.toolName}（${call.reason}）。`;
@@ -574,6 +579,7 @@ export function describePendingCall(call: PendingToolCall): AgentApprovalCall {
     ...(call.filesystemEdit ? { filesystemDiff: call.filesystemEdit.diff } : {}),
     ...(call.projectTypecheck ? { operation: { type: 'project-typecheck', directory: call.projectTypecheck.directory } } : {}),
     ...(call.projectCommand ? { operation: { type: 'project-command', commandId: call.projectCommand.commandId, directory: call.projectCommand.directory } } : {}),
+    ...(call.projectTerminal ? { operation: { type: 'project-terminal', directory: call.projectTerminal.directory, command: call.projectTerminal.command } } : {}),
     ...(call.hyperframes ? { operation: { type: 'hyperframes-render', project: call.hyperframes.project, output: call.hyperframes.output } } : {}),
   };
 }

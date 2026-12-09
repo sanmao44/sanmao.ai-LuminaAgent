@@ -1,5 +1,5 @@
 import { describeProviderFailure } from '../../lib/providers';
-import type { AgentProgressStep } from '@/packages/contracts/agent';
+import type { AgentGeneratedFile, AgentProgressStep } from '@/packages/contracts/agent';
 import { hasInlineToolCallMarkup } from '../../lib/agent/inline-tool-calls';
 import { stripToolCallMarkup } from '../../lib/skills';
 import type { AgentDeliverable } from '../../lib/agent-intent';
@@ -10,15 +10,7 @@ import type { AgentIntentPreview } from '../../packages/contracts/planning';
 import type { CreativeReviewReport } from '../../packages/contracts/creative-review';
 import type { AgentParallelReviewResult } from '../../packages/contracts/agent-parallel-review';
 
-export type GeneratedFile = {
-  name: string;
-  mimeType: string;
-  size: number;
-  content?: string;
-  encoding?: 'utf8' | 'base64';
-  artifactId?: string;
-  downloadUrl?: string;
-};
+export type GeneratedFile = AgentGeneratedFile;
 
 export type MetadataValue<T> = T | (() => T);
 export type AgentStreamMetadata = AgentParallelReviewResult & { images: Array<{ url: string; revisedPrompt?: string; modelId?: string; modelName?: string; providerName?: string; batchId?: string; batchIndex?: number; batchTotal?: number; batchPrompt?: string; batchStatus?: 'succeeded' | 'failed'; batchError?: string; creativeReview?: CreativeReviewReport }>; batchItems?: Array<{ batchId: string; index: number; total: number; prompt: string; status: 'succeeded' | 'failed'; error?: string; imageCount?: number }>; files: GeneratedFile[]; generations: Array<{ prompt: string; aspectRatio: string; modelId: string; modelName: string; providerName: string; mode: 'generate' | 'edit' }>; model: MetadataValue<string>; modelId?: MetadataValue<string | undefined>; providerName?: MetadataValue<string | undefined>; fallbackFrom?: MetadataValue<string | undefined>; deliverable: AgentDeliverable; needsInput?: boolean; intentPreview?: AgentIntentPreview; durationSeconds?: number; fallback?: string; webSearch?: WebSearchMeta | null; webSearchDecision?: WebSearchDecisionMeta; statuses?: Array<Record<string, unknown>>; skills?: Array<{ id: string; name: string }>; mcpTools?: Array<{ server: string; name: string; readOnly: boolean; ok: boolean; preview?: boolean }>; toolTrace?: ToolLoopTraceStep[]; canvasPatch?: CanvasPatch; progressSteps?: AgentProgressStep[]; resultState?: 'partial'; finalize?: (text: string) => Promise<string> | string; approval?: { id: string; expiresAt: number; message: string; calls: Array<Record<string, unknown>> }; streamBufferChars?: number; emptyMessage?: string; };

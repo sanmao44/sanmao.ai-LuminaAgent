@@ -30,7 +30,6 @@ export default function AgentWebModeControl({
   const autoHint = `需要外部资料时才查询。${searchHint}`;
   const alwaysHint = nativeSearchActive || externalSearchConfigured ? '每轮优先查询，回复可能较慢。' : '需要外部搜索 API 或支持联网的模型。';
   const offHint = '不查询在线资料。';
-  const tooltip = mode === 'auto' ? autoHint : mode === 'always' ? alwaysHint : offHint;
   const options: Array<[AgentWebMode, string, string]> = [
     ['auto', '智能联网', autoHint],
     ['always', '始终联网', alwaysHint],
@@ -43,7 +42,6 @@ export default function AgentWebModeControl({
         type="button"
         className={`agent-web-mode-trigger ${mode}`}
         onClick={onToggleMenu}
-        aria-describedby="agent-web-toggle-tip"
         aria-label="联网模式"
         aria-expanded={menuOpen}
       >
@@ -68,12 +66,7 @@ export default function AgentWebModeControl({
           ))}
         </div>
       )}
-      {!menuOpen && (
-        <span id="agent-web-toggle-tip" className="agent-web-tooltip" role="tooltip">
-          {tooltip}
-        </span>
-      )}
-      <span className={`agent-native-search-hint ${nativeSearchActive ? 'active' : ''}`} title={searchHint}>
+      <span className={`agent-native-search-hint ${nativeSearchActive ? 'active' : ''}`} aria-label={searchHint}>
         {searchLabel}
       </span>
     </div>

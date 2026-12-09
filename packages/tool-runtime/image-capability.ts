@@ -5,6 +5,7 @@ import type { CreativeReviewEvidence, CreativeReviewReport } from '../contracts/
 import type { CreativeImageReviewer } from '../contracts/creative-review-image';
 import { invokeMediaModelCandidates } from '../model-runtime/media';
 import type { AgentSavedImageDelivery } from '../contracts/agent-image-delivery';
+import type { AgentGeneratedFile } from '../contracts/agent';
 import { captureAgentImageDelivery } from './image-delivery-capability';
 
 export type ImageCapabilityPorts = {
@@ -35,6 +36,7 @@ export type ImageCapabilityPorts = {
   persistGenerationResult: (options: Record<string, unknown>) => Promise<{ images: RuntimeImage[] }>;
   reviewImageArtifact?: CreativeImageReviewer;
   localReviewEnabled?: boolean;
+  deliverImageToProject?: (artifactRef: string, storagePath?: string) => Promise<AgentGeneratedFile | null>;
   onSavedImageDelivery?: (callId: string, receipt: AgentSavedImageDelivery) => void;
   imageDownloadAuth: (provider: unknown) => unknown;
   finishGenerationLog: (id: string, patch: Record<string, unknown>) => Promise<void>;
@@ -106,7 +108,7 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
     trackedChatCompletion, agentRuntime, requestedAgentImageModelId, getRuntimeImageGenerationModel,
     getRuntimeImageModelForCapability, appendGenerationLog, sourceForLog, taskContext, startGenerationLog,
     referenceRecords, getRuntimeImageModelCandidates, editImage, generateImage, generateImageWithReferences,
-    persistGenerationResult, imageDownloadAuth, finishGenerationLog, reviewImageArtifact, localReviewEnabled, onSavedImageDelivery, latestInstruction, agentRunId, skipCaption, includeGenerationPrompt, executionPublicState,
+    persistGenerationResult, imageDownloadAuth, finishGenerationLog, reviewImageArtifact, localReviewEnabled, deliverImageToProject, onSavedImageDelivery, latestInstruction, agentRunId, skipCaption, includeGenerationPrompt, executionPublicState,
   } = input.ports;
   let { generated, preparedCaption, batchItems, generations } = state;
       const startedAt = Date.now();
@@ -390,6 +392,10 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
             generatedImageOutputs[index].url = report.artifactRef;
           }
         });
+        const projectFiles = deliverImageToProject
+          ? await Promise.all(generatedImageOutputs.map((image) => deliverImageToProject(String(image.url || ''), executionPublicState.settings.imageStoragePath)))
+          : [];
+        for (const file of projectFiles) if (file) state.generatedFiles.push(file);
         if (reviewSingleImageLocally && preparedCaption && creativeReviews.some(hasCreativeReviewFailure)) {
           const captionPromise = preparedCaption as Promise<string>;
           preparedCaption = captionPromise.then((caption: string) => `${caption}\n\n已保存图片，但自检发现问题，不能标为验收通过；请查看实测证据。本轮未重新生成。`);
@@ -403,6 +409,7 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
             const output = generatedImageOutputs[0];
             const receipt = captureAgentImageDelivery({
               report: creativeReviews[0], artifactRef: String(output.url || ''), generationTaskId: mediaLogId,
+              projectFile: projectFiles[0] || undefined,
               modelId: String(output.modelId || ''), modelName: String(output.modelName || ''), providerName: String(output.providerName || ''),
             });
             if (receipt) onSavedImageDelivery(call.id, receipt);

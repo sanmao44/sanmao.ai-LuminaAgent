@@ -192,3 +192,33 @@ test('审批响应对应的会话不存在时不会写入其他会话', async ()
   assert.equal(store.get('chat-b').messages[0].content, 'B 的内容');
   assert.equal(store.saveCount(), 0);
 });
+
+test('a terminal follow-up approval survives resolution and a late conversation save', () => {
+  const followUp = {
+    id: 'apv-terminal-follow-up',
+    expiresAt: Date.now() + 60_000,
+    message: '核对到还有一步需要运行。',
+    calls: [{ id: 'call-fix', server: '本地终端', tool: 'project_terminal', risk: 'dangerous', reason: '修复并重新验证', operation: { type: 'project-terminal', directory: 'C:/fixture', command: 'npm test' } }],
+  };
+  const initial = chat('chat-a', [ordinaryApproval]);
+  const resolved = applyApprovalOutcomeToSession(initial, ordinaryApproval.id, {
+    message: '测试失败，助手准备了最小修复命令。', approval: followUp,
+  }, 10, ordinaryApproval);
+
+  assert.ok(resolved);
+  assert.equal(resolved.messages[0].approval.id, followUp.id);
+  assert.equal(resolved.messages[0].resolvedApprovalId, ordinaryApproval.approval.id);
+  assert.match(resolved.messages[0].approvalResult, /最小修复命令/);
+
+  const lateSnapshot = mergeResolvedApprovalOutcomes([ordinaryApproval], resolved.messages);
+  assert.equal(lateSnapshot[0].approval.id, followUp.id);
+  assert.equal(lateSnapshot[0].resolvedApprovalId, ordinaryApproval.approval.id);
+
+  const completed = applyApprovalOutcomeToSession(resolved, ordinaryApproval.id, {
+    message: '修复命令执行完成。',
+  }, 20, resolved.messages[0]);
+  assert.ok(completed);
+  assert.equal(completed.messages[0].approval, undefined);
+  assert.equal(completed.messages[0].resolvedApprovalId, followUp.id);
+  assert.equal(completed.messages[0].approvalResult, '修复命令执行完成。');
+});

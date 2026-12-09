@@ -119,6 +119,20 @@ export type AgentProgressStage =
 
 export type AgentProgressOutcome = 'completed' | 'failed' | 'cancelled';
 
+/** File metadata delivered by an Agent run; generated Office/ZIP bytes stay behind artifact URLs. */
+export type AgentGeneratedFile = {
+  name: string;
+  mimeType: string;
+  size: number;
+  content?: string;
+  encoding?: 'utf8' | 'base64';
+  artifactId?: string;
+  downloadUrl?: string;
+  projectSaved?: boolean;
+  projectFileName?: string;
+  projectSaveError?: string;
+};
+
 export type AgentProgressStep = {
   stage: AgentProgressStage;
   message: string;
@@ -235,6 +249,7 @@ export type AgentApprovalCall = {
   filesystemDiff?: string;
   operation?:
     | { type: 'project-typecheck' | 'project-command'; directory: string; commandId?: AgentProjectCommandRequest['commandId'] }
+    | { type: 'project-terminal'; directory: string; command: string }
     | { type: 'hyperframes-render'; project: string; output: string };
 };
 

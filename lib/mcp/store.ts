@@ -2,8 +2,10 @@ import { listFilesystemRoots } from './filesystem-roots';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { resolveLocalDataDir } from '@/lib/data-paths';
-import { findCatalogEntry, isStdioCatalogEntry, listCatalogServers } from './catalog';
+import { findCatalogEntry, isRemoteCatalogEntry, isStdioCatalogEntry, listCatalogServers } from './catalog';
 import type { McpServerConfig } from './types';
+import { matchesPluginInstallation, normalizePluginOrigin, type PluginInstallationIdentity } from '@/packages/contracts/plugin';
+import { resolveRemoteMcpServer } from '@/packages/contracts/mcp';
 import { createMcpConfigRepository } from '@/lib/repositories/mcp-config-repository';
 
 export const MCP_MAX_SERVERS = 20;
@@ -12,7 +14,7 @@ export const MCP_MAX_HEADER_CHARS = 2000;
 export const MCP_MAX_TOOLS_PER_SERVER = 60;
 export const MCP_MAX_TOOL_NAME_LENGTH = 128;
 
-type McpStoreOptions = { dataDir?: string; /** 只有目录条目自己的连接流程能写 catalogId，接口层不接受用户传这个字段。 */ allowCatalogId?: boolean; /** 仅从本机持久配置恢复已安装的仓库元数据。 */ allowManagedRepo?: boolean; /** 插件安装器首次导入时才能设置；本地仓库配置可以恢复。 */ allowPublicRemote?: boolean; /** Filesystem 条目的授权目录；不传就用本地存的授权清单。 */ roots?: readonly string[] };
+type McpStoreOptions = { dataDir?: string; /** 只有目录条目自己的连接流程能写 catalogId，接口层不接受用户传这个字段。 */ allowCatalogId?: boolean; /** 仅从本机持久配置恢复已安装的仓库元数据。 */ allowManagedRepo?: boolean; /** 插件安装器首次导入时才能设置；本地仓库配置可以恢复。 */ allowPublicRemote?: boolean; allowPluginOrigin?: boolean; /** 同一目录插件的历史发布仓库身份，仅安装器可传入。 */ pluginInstallationIdentity?: PluginInstallationIdentity; /** Filesystem 条目的授权目录；不传就用本地存的授权清单。 */ roots?: readonly string[] };
 
 /** 服务 id 命不命中目录条目：面板据此认出「这条是官方连接器」。 */
 function catalogIdOf(value: unknown, options: { allowCatalogId?: boolean } = {}) {
@@ -110,7 +112,7 @@ export function normalizeMcpServerUrl(value: unknown) {
 }
 
 /** 校验并归一化一条服务配置；非法输入抛错，避免半截配置写进文件。 */
-export function normalizeMcpServerInput(raw: unknown, options: { existingId?: string; usedIds?: Set<string>; allowCatalogId?: boolean; allowManagedRepo?: boolean; allowPublicRemote?: boolean } = {}): McpServerConfig {
+export function normalizeMcpServerInput(raw: unknown, options: { existingId?: string; usedIds?: Set<string>; allowCatalogId?: boolean; allowManagedRepo?: boolean; allowPublicRemote?: boolean; allowPluginOrigin?: boolean } = {}): McpServerConfig {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('MCP 服务配置必须是对象');
   const input = raw as Record<string, unknown>;
   const name = String(input.name ?? '').trim().slice(0, 60);
@@ -122,6 +124,7 @@ export function normalizeMcpServerInput(raw: unknown, options: { existingId?: st
   const headers = normalizeHeaders(input.headers);
   const enabledTools = normalizeEnabledTools(input.enabledTools);
   const catalogId = catalogIdOf(input.catalogId, options);
+  const pluginOrigin = options.allowPluginOrigin ? normalizePluginOrigin(input.pluginOrigin) : undefined;
   const networkPolicy = options.allowPublicRemote && input.networkPolicy === 'public-https-only' ? 'public-https-only' as const : undefined;
   const managedRepo = options.allowManagedRepo && input.managedRepo && typeof input.managedRepo === 'object' && !Array.isArray(input.managedRepo)
     ? input.managedRepo as Record<string, unknown>
@@ -144,6 +147,7 @@ export function normalizeMcpServerInput(raw: unknown, options: { existingId?: st
     ...(enabledTools ? { enabledTools } : {}),
     ...(input.lazy === true ? { lazy: true } : {}),
     ...(catalogId ? { catalogId } : {}),
+    ...(pluginOrigin ? { pluginOrigin } : {}),
     ...(transport ? { transport, command, args, cwd } : {}),
     ...(managedRepo ? { managedRepo: {
       owner: String(managedRepo?.owner || '').slice(0, 100),
@@ -178,6 +182,7 @@ export function redactMcpServer(config: McpServerConfig) {
     lazy: config.lazy === true,
     /** 官方连接器 id：面板用它把条目和普通服务区分开（不是凭据，可以外传）。 */
     catalogId: config.catalogId || '',
+    ...(config.pluginOrigin ? { pluginOrigin: config.pluginOrigin } : {}),
     managedRepo: config.managedRepo ? {
       owner: config.managedRepo.owner,
       repo: config.managedRepo.repo,
@@ -246,7 +251,7 @@ function readUserMcpServers(options: McpStoreOptions = {}): McpServerConfig[] {
         try {
           // 读自己的配置文件时可以带回 catalogId：写入侧（app/api/mcp）不接受这个字段，
           // 所以只有目录条目自己的连接流程（lib/mcp/catalog-remote.ts）能写进来。
-      return normalizeMcpServerInput(item, { existingId: (item as { id?: string })?.id, allowCatalogId: true, allowManagedRepo: true, allowPublicRemote: true });
+      return normalizeMcpServerInput(item, { existingId: (item as { id?: string })?.id, allowCatalogId: true, allowManagedRepo: true, allowPublicRemote: true, allowPluginOrigin: true });
         } catch {
           return null;
         }
@@ -261,17 +266,56 @@ export function saveMcpServers(servers: readonly McpServerConfig[], options: Mcp
 
 export function upsertMcpServer(input: unknown, options: McpStoreOptions = {}) {
   const servers = listMcpServers(options);
-  const id = String((input as { id?: string })?.id || '').trim();
-  const index = id ? servers.findIndex((server) => server.id === normalizeMcpServerId(id)) : -1;
+  const raw = input && typeof input === 'object' && !Array.isArray(input) ? input as Record<string, unknown> : {};
+  const id = String(raw.id || '').trim();
+  const pluginOrigin = options.allowPluginOrigin ? normalizePluginOrigin(raw.pluginOrigin) : undefined;
+  let index = id ? servers.findIndex((server) => server.id === normalizeMcpServerId(id)) : -1;
+  const identity = options.pluginInstallationIdentity;
+  let attachPluginOrigin = false;
+  function samePluginComponent(server: McpServerConfig) {
+    return Boolean(pluginOrigin?.componentId && server.pluginOrigin?.componentId === pluginOrigin.componentId
+      && (identity ? matchesPluginInstallation(server.pluginOrigin, identity, pluginOrigin.pluginId) : server.pluginOrigin.key === pluginOrigin.key));
+  }
+  if (index < 0 && pluginOrigin?.componentId) {
+    const exactIndex = servers.findIndex((server) => server.pluginOrigin?.key === identity?.key && samePluginComponent(server));
+    const componentIndex = exactIndex >= 0 ? exactIndex : servers.findIndex(samePluginComponent);
+    if (componentIndex >= 0) {
+      const requestedUrl = normalizeMcpServerUrl(raw.url);
+      if (servers[componentIndex].url !== requestedUrl) {
+        throw new Error(`插件 MCP「${servers[componentIndex].name}」的地址与已保存版本不同；为避免误覆盖凭据或重复接入，请先在 MCP 面板检查该连接。`);
+      }
+      index = componentIndex;
+    } else if (!id && typeof raw.catalogId === 'string') {
+      const entry = options.allowCatalogId ? findCatalogEntry(raw.catalogId) : null;
+      if (isRemoteCatalogEntry(entry) && normalizeMcpServerUrl(raw.url) === new URL(entry.url).href) {
+        const existing = resolveRemoteMcpServer(servers, entry.id, new URL(entry.url).href);
+        if (existing && !existing.pluginOrigin) {
+          index = servers.indexOf(existing);
+          attachPluginOrigin = true;
+        }
+      }
+    }
+  }
   const usedIds = new Set(servers.filter((_server, position) => position !== index).map((server) => server.id));
   if (index < 0 && servers.length >= MCP_MAX_SERVERS) throw new Error(`最多添加 ${MCP_MAX_SERVERS} 个 MCP 服务`);
-  const next = normalizeMcpServerInput(input, { existingId: index >= 0 ? servers[index].id : '', usedIds, allowCatalogId: options.allowCatalogId === true, allowPublicRemote: options.allowPublicRemote === true });
-  const merged: McpServerConfig = index >= 0 ? { ...servers[index], ...next, id: servers[index].id } : next;
-  const updated = index >= 0 ? servers.map((server, position) => (position === index ? merged : server)) : [...servers, merged];
+  const next = normalizeMcpServerInput(input, { existingId: index >= 0 ? servers[index].id : '', usedIds, allowCatalogId: options.allowCatalogId === true, allowPublicRemote: options.allowPublicRemote === true, allowPluginOrigin: options.allowPluginOrigin === true });
+  const existing = index >= 0 ? servers[index] : null;
+  const merged: McpServerConfig = existing ? { ...existing, ...next, id: existing.id } : next;
+  if (existing && (attachPluginOrigin || samePluginComponent(existing))) {
+    // Reinstalling a plugin refreshes descriptive metadata, never a user's MCP authorization or credentials.
+    if (merged.pluginOrigin && existing.pluginOrigin) merged.pluginOrigin.key = existing.pluginOrigin.key;
+    if (attachPluginOrigin || existing.catalogId) merged.name = existing.name;
+    merged.enabled = existing.enabled;
+    merged.allowWrite = existing.allowWrite;
+    if (existing.headers) merged.headers = existing.headers;
+    if (existing.enabledTools) merged.enabledTools = existing.enabledTools;
+    if (existing.lazy) merged.lazy = true;
+    else delete merged.lazy;
+  }
+  const updated = existing ? servers.map((server, position) => (position === index ? merged : server)) : [...servers, merged];
   saveMcpServers(updated, options);
   return merged;
 }
-
 export function removeMcpServer(id: unknown, options: McpStoreOptions = {}) {
   const target = normalizeMcpServerId(id);
   const servers = listMcpServers(options);

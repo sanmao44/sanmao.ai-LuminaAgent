@@ -21,7 +21,8 @@ test('project access is local, browser-bound, temporary and independently revoca
   const dataDir = path.join(temporary, 'data');
   const projectDir = path.join(temporary, 'project');
   const secondDir = path.join(temporary, 'another project');
-  await Promise.all([mkdir(projectDir), mkdir(secondDir)]);
+  const emptyDir = path.join(temporary, 'empty custom project');
+  await Promise.all([mkdir(projectDir), mkdir(secondDir), mkdir(emptyDir)]);
   await Promise.all([writeFile(path.join(projectDir, 'package.json'), '{}'), writeFile(path.join(secondDir, 'tsconfig.json'), '{}')]);
   Object.assign(process.env, { SANMAO_DATA_DIR: dataDir, SANMAO_NETWORK_MODE: 'local', SANMAO_LIFECYCLE: '1', SANMAO_ADMIN_PASSWORD: '' });
   const load = createTsRequire(process.cwd());
@@ -88,7 +89,7 @@ test('project access is local, browser-bound, temporary and independently revoca
   addFilesystemRoot(project, { write: true });
   const pick = (result, options = {}) => handleAgentProjectAccessRequest(request('POST', { ...options, body: { action: 'pick', directory: secondDir } }), async () => result);
   const cancelled = await pick({ path: null });
-  assert.deepEqual(await cancelled.json(), { directory: null, access: { available: true, projects: [project], commandProjects: [project], grant: null } });
+  assert.deepEqual(await cancelled.json(), { directory: null, access: { available: true, projects: [project], commandProjects: [project], writeProjects: [project], grant: null } });
   assert.equal((await pick({ path: secondDir }, { site: 'cross-site' })).status, 403);
   assert.deepEqual(readFilesystemRootEntries(), [{ path: project, write: true }]);
 
@@ -101,4 +102,24 @@ test('project access is local, browser-bound, temporary and independently revoca
   assert.deepEqual(picked.access.commandProjects, picked.access.projects);
   await pick({ path: project });
   assert.deepEqual(readFilesystemRootEntries(), [{ path: project, write: true }, { path: picked.directory, write: false }]);
+
+  const emptyPickResponse = await pick({ path: emptyDir });
+  const emptyPick = await emptyPickResponse.json();
+  assert.equal(emptyPickResponse.status, 200);
+  assert.ok(emptyPick.access.projects.includes(emptyPick.directory));
+  assert.ok(!emptyPick.access.commandProjects.includes(emptyPick.directory));
+
+  const emptyGrantResponse = await handleAgentProjectAccessRequest(request('POST', { body: { directory: emptyPick.directory } }));
+  assert.equal(emptyGrantResponse.status, 200);
+  const emptyGrantState = await emptyGrantResponse.json();
+  assert.equal(emptyGrantState.grant.directory, emptyPick.directory);
+  const emptyGrantCookie = emptyGrantResponse.headers.get('set-cookie').split(';')[0];
+  const readEmptyGrant = projectGrantForTurn(request('POST', {
+    cookie: `browser=one; ${emptyGrantCookie}`,
+    headers: { [AGENT_PROJECT_GRANT_HEADER]: emptyGrantState.grant.revision },
+  }));
+  assert.ok(readEmptyGrant);
+  assert.deepEqual(await readEmptyGrant(), emptyGrantState.grant);
+  removeFilesystemRoot(emptyPick.directory);
+  assert.equal(await readEmptyGrant(), null, 'removing the trusted project root invalidates its grant');
 });

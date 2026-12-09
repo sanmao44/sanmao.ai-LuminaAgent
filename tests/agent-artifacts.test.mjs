@@ -50,6 +50,25 @@ test('artifact execution returns metadata and keeps binary content out of messag
   assert.equal('content' in payload.file, false);
 });
 
+test('generated artifacts report successful and failed project delivery in the tool result', async () => {
+  const { executeArtifactCapability } = load('./packages/tool-runtime/artifact-capability');
+  const run = async (saveArtifactToProject) => {
+    const state = { generatedFiles: [], generatedArtifactCount: 0 };
+    const message = await executeArtifactCapability({
+      state, call: { id: 'project-artifact', function: { name: 'document_generate' } },
+      args: { filename: 'project.docx', markdown: '# Project' }, signal: new AbortController().signal,
+      infrastructure: { ...artifactInfrastructure, saveArtifactToProject },
+    });
+    return { payload: JSON.parse(String(message.content)), file: state.generatedFiles[0] };
+  };
+  const saved = await run(async () => ({ fileName: 'project (2).docx' }));
+  assert.equal(saved.payload.savedToProject, 'project (2).docx');
+  assert.deepEqual({ projectSaved: saved.file.projectSaved, projectFileName: saved.file.projectFileName }, { projectSaved: true, projectFileName: 'project (2).docx' });
+  const failed = await run(async () => ({ error: '此项目仍为只读。' }));
+  assert.equal(failed.payload.projectSaveError, '此项目仍为只读。');
+  assert.equal(failed.file.projectSaveError, '此项目仍为只读。');
+});
+
 test('模型拒绝或不支持工具调用时，Office 兜底仍生成真实 Excel artifact', async () => {
   const call = artifactFallback.makeArtifactFallbackCall({
     kind: 'spreadsheet',

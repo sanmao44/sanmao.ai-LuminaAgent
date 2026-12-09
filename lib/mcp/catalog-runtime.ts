@@ -30,6 +30,7 @@ import {
 import { ensureUvPath } from './repo-installer';
 import { installCatalogArchive, type CatalogArchiveInstallerDependencies } from './catalog-archive-installer';
 import type { McpBrowserExtensionBridge } from './browser-extension';
+import type { McpCatalogRuntimeState, McpCatalogRuntimeSummary } from '@/packages/contracts/mcp-runtime';
 
 export const MCP_CATALOG_INSTALL_TIMEOUT_MS = 10 * 60_000;
 const MCP_CATALOG_UV_INSTALL_TIMEOUT_MS = 20 * 60_000;
@@ -37,20 +38,15 @@ const MCP_CATALOG_ARCHIVE_INSTALL_TIMEOUT_MS = 30 * 60_000;
 const LOG_TAIL_CHARS = 4000;
 const NPM_MIRROR = 'https://registry.npmmirror.com';
 
-export type McpCatalogRuntimeState = 'unavailable' | 'not_installed' | 'installing' | 'installed' | 'running' | 'error';
+export type { McpCatalogRuntimeState } from '@/packages/contracts/mcp-runtime';
 
-export type McpCatalogRuntimeStatus = {
-  id: string;
+export type McpCatalogRuntimeStatus = McpCatalogRuntimeSummary & {
   name: string;
   summary: string;
   version: string;
   installNote: string;
-  state: McpCatalogRuntimeState;
-  installed: boolean;
   installing: boolean;
-  running: boolean;
   pid: number | null;
-  enabled: boolean;
   needsBrowser: boolean;
   browser: { channel: McpCatalogBrowser | null; path: string | null };
   /** 浏览器接入方式：内置独立浏览器，或接用户日常浏览器（需要官方扩展）。 */
@@ -59,7 +55,6 @@ export type McpCatalogRuntimeStatus = {
   browserBridge: McpBrowserExtensionBridge | null;
   installRoot: string;
   logTail: string;
-  error: string | null;
   /** 已经授权的目录（Filesystem 用），面板要靠它说明「还差一个文件夹」。 */
   roots: string[];
   /** 进程空闲多久会被回收，面板用它解释「为什么一会儿自己关了」。 */

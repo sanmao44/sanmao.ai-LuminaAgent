@@ -58,6 +58,8 @@ export type ToolGatingContext = {
   canvas: boolean;
   /** 本轮用户明确要求执行一个固定项目命令。 */
   commandExecution?: boolean;
+  /** 当前有已授权的项目工作区，可按需选择逐次审批的终端工具。 */
+  projectTerminalExecution?: boolean;
   /** The current request explicitly asks to download a public video URL. */
   videoDownload?: boolean;
   /** 本轮明确要求盘点已授权的本地素材目录。 */
@@ -116,6 +118,8 @@ export const TOOL_GATE = {
   canvas: (context: ToolGatingContext) => context.canvas,
   /** 只有明确要求的固定项目命令才下发。 */
   command: (context: ToolGatingContext) => Boolean(context.commandExecution),
+  /** 有选中项目时才下发；执行本身仍逐次审批。 */
+  projectTerminal: (context: ToolGatingContext) => Boolean(context.projectTerminalExecution),
   video: (context: ToolGatingContext) => Boolean(context.videoDownload),
 } satisfies Record<string, (context: ToolGatingContext) => boolean>;
 

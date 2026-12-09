@@ -872,3 +872,37 @@ test('协商结果要接到面板上：连接状态带着版本，不一致时�
   // 两处渲染（用户自己的服务 + 内置连接器），每处都是「先判断再有话说」。
   assert.equal((manager.match(/\{protocolNote\(/g) || []).length, 4, '服务列表和连接器列表都要显示这一句');
 });
+
+
+test('case-distinct MCP component IDs under one plugin remain separate records', () => {
+  const dataDir = tempDir();
+  const origin = { key: 'c'.repeat(64), pluginId: 'codex-official:docs', marketplace: 'codex-official', name: 'Docs plugin', format: 'codex' };
+  const options = { dataDir, allowPublicRemote: true, allowPluginOrigin: true };
+  const lower = mcp.upsertMcpServer({ name: 'Docs plugin · docs', url: 'https://docs.example/mcp', pluginOrigin: { ...origin, componentId: 'mcp:docs' } }, options);
+  const upper = mcp.upsertMcpServer({ name: 'Docs plugin · Docs', url: 'https://docs.example/mcp', pluginOrigin: { ...origin, componentId: 'mcp:Docs' } }, options);
+  assert.notEqual(upper.id, lower.id);
+  assert.equal(mcp.listMcpServers({ dataDir }).length, 2);
+  assert.deepEqual(mcp.listMcpServers({ dataDir }).map((server) => server.pluginOrigin.componentId).sort(), ['mcp:Docs', 'mcp:docs']);
+  rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('plugin MCP reinstall is idempotent, preserves local authorization, and keeps different origins separate', () => {
+  const dataDir = tempDir();
+  const pluginOrigin = { key: 'a'.repeat(64), pluginId: 'codex-official:docs', marketplace: 'codex-official', name: 'Docs plugin', format: 'codex', componentId: 'mcp:docs' };
+  const options = { dataDir, allowPublicRemote: true, allowPluginOrigin: true };
+  const first = mcp.upsertMcpServer({ name: 'Docs plugin · docs', url: 'https://docs.example/mcp', headers: { authorization: 'Bearer local-test' }, enabled: false, allowWrite: false, pluginOrigin }, options);
+  mcp.patchMcpServer(first.id, { enabled: true, allowWrite: true, enabledTools: ['search'] }, { dataDir });
+  const repeated = mcp.upsertMcpServer({ name: 'Docs plugin · docs', url: 'https://docs.example/mcp', enabled: false, allowWrite: false, lazy: true, pluginOrigin }, options);
+  assert.equal(repeated.id, first.id);
+  assert.equal(mcp.listMcpServers({ dataDir }).length, 1);
+  assert.equal(repeated.enabled, true);
+  assert.equal(repeated.allowWrite, true);
+  assert.deepEqual(repeated.enabledTools, ['search']);
+  assert.equal(repeated.headers.authorization, 'Bearer local-test');
+  assert.equal(mcp.redactMcpServer(repeated).pluginOrigin.key, pluginOrigin.key);
+  assert.throws(() => mcp.upsertMcpServer({ name: 'Docs plugin · docs', url: 'https://new.example/mcp', pluginOrigin }, options), /地址与已保存版本不同/u);
+  const otherSource = mcp.upsertMcpServer({ name: 'Docs plugin · docs', url: 'https://docs.example/mcp', pluginOrigin: { ...pluginOrigin, key: 'b'.repeat(64) } }, options);
+  assert.notEqual(otherSource.id, first.id);
+  assert.equal(mcp.listMcpServers({ dataDir }).length, 2, '同名但来源不同的插件不得合并');
+  rmSync(dataDir, { recursive: true, force: true });
+});

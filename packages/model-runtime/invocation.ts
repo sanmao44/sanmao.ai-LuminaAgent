@@ -60,8 +60,15 @@ export type ProviderResponseDeadlineOptions<T> = {
 export async function withProviderResponseDeadline<T>(options: ProviderResponseDeadlineOptions<T>): Promise<T> {
   const controller = new AbortController();
   const timeoutError = options.timeoutError('initial', options.timeoutMs);
-  const abortFromParent = () => controller.abort(options.signal.reason || new Error('AGENT_CANCELLED'));
-  const timer = setTimeout(() => controller.abort(timeoutError), options.timeoutMs);
+  let rejectAbort: ((reason: unknown) => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => { rejectAbort = reject; });
+  const abort = (reason: unknown) => {
+    if (controller.signal.aborted) return;
+    controller.abort(reason);
+    rejectAbort?.(reason);
+  };
+  const abortFromParent = () => abort(options.signal.reason || new Error('AGENT_CANCELLED'));
+  const timer = setTimeout(() => abort(timeoutError), options.timeoutMs);
   let ownsResponseBody = false;
   const readWithTimeout = async (reader: ReadableStreamDefaultReader<Uint8Array>, waitMs: number, error: Error) => {
     let waitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -84,7 +91,12 @@ export async function withProviderResponseDeadline<T>(options: ProviderResponseD
   if (options.signal.aborted) abortFromParent();
   else options.signal.addEventListener('abort', abortFromParent, { once: true });
   try {
-    const result = await options.operation(controller.signal);
+    const operation = Promise.resolve().then(() => {
+      if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
+      return options.operation(controller.signal);
+    });
+    const result = await Promise.race([operation, aborted]);
+    if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
     if (result instanceof Response && result.body) {
       const reader = result.body.getReader();
       const abortReader = () => void reader.cancel(controller.signal.reason).catch(() => undefined);

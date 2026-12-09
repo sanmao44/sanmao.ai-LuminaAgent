@@ -8,6 +8,8 @@
  * 字段对齐 MCP 规范 2025-06-18。
  */
 
+import type { PluginOrigin } from '@/packages/contracts/plugin';
+
 export type McpServerTransport = 'http' | 'stdio';
 export type McpNetworkPolicy = 'public-https-only';
 
@@ -41,7 +43,8 @@ export type McpServerConfig = {
   cwd?: string;
   /** stdio 专用：来自 curated 目录的条目 id，用于面板显示与配置校验。 */
   catalogId?: string;
-  /** 助手从 GitHub 仓库安装的受控项目来源。 */
+  pluginOrigin?: PluginOrigin;
+  /** 助手从 GitHub/ 仓库安装的受控项目来源。 */
   managedRepo?: {
     owner: string;
     repo: string;

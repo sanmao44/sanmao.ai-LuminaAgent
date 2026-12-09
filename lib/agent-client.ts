@@ -1,9 +1,10 @@
 "use client";
 
 import type { AgentDeliverable } from "./agent-intent";
+import type { ChatFile } from "./client-history";
 import type { AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
 import type { AgentParallelReviewOptions, AgentParallelReviewResult } from "@/packages/contracts/agent-parallel-review";
-import type { AgentApprovalCall, AgentAssistantRunAction, AgentAssistantRunReply, AgentAssistantRunStatus, AgentFilesystemUndo, AgentProjectTypecheckResult } from "@/packages/contracts/agent";
+import type { AgentApprovalCall, AgentAssistantRunAction, AgentAssistantRunReply, AgentAssistantRunStatus, AgentFilesystemUndo, AgentGeneratedFile as AgentGeneratedFileContract, AgentProjectTypecheckResult } from "@/packages/contracts/agent";
 import type { CreativeRoute } from "@/packages/contracts/creative";
 import type { CreativeReviewReport } from "@/packages/contracts/creative-review";
 import type { AgentAssistantRunImageDeliveryStatus } from "@/packages/contracts/agent-image-delivery";
@@ -86,17 +87,30 @@ export type AgentRequestPayload = AgentReasoningOptions & AgentParallelReviewOpt
   canvasTarget?: CanvasAgentTarget;
 };
 
-export type AgentGeneratedFile = {
-  name: string;
-  mimeType: string;
-  size: number;
-  // 文本文件：继续内联 content
-  content?: string;
-  encoding?: "utf8" | "base64";
-  // 二进制 artifact：只回传元数据与下载地址，二进制不进 SSE / 历史
-  artifactId?: string;
-  downloadUrl?: string;
-};
+export type AgentGeneratedFile = AgentGeneratedFileContract;
+
+export function agentGeneratedChatFiles(files: unknown, createId: () => string): ChatFile[] {
+  if (!Array.isArray(files)) return [];
+  return files.flatMap((raw): ChatFile[] => {
+    if (typeof raw !== 'object' || raw === null) return [];
+    const file = raw as Record<string, unknown>;
+    const name = file.name;
+    const artifactId = typeof file.artifactId === 'string' ? file.artifactId : undefined;
+    const downloadUrl = typeof file.url === 'string' ? file.url
+      : typeof file.downloadUrl === 'string' ? file.downloadUrl : artifactId ? '/api/artifacts/' + artifactId : undefined;
+    const content = typeof file.content === 'string' ? file.content : undefined;
+    if (typeof name !== 'string' || (content === undefined && !downloadUrl)) return [];
+    return [{
+      id: createId(), name, mimeType: typeof file.mimeType === 'string' ? file.mimeType : 'application/octet-stream',
+      size: typeof file.size === 'number' ? file.size : undefined,
+      ...(content !== undefined ? { content, encoding: file.encoding === 'base64' ? 'base64' : 'utf8' } : {}),
+      ...(artifactId ? { artifactId } : {}),
+      ...(downloadUrl ? { downloadUrl } : {}),
+      ...(file.projectSaved === true ? { projectSaved: true, projectFileName: typeof file.projectFileName === 'string' ? file.projectFileName : name } : {}),
+      ...(typeof file.projectSaveError === 'string' ? { projectSaveError: file.projectSaveError } : {}),
+    }];
+  });
+}
 
 /** 图片结果的真实生图运行时信息；不要与对话模型字段混用。 */
 export type AgentGeneratedImage = {
@@ -136,6 +150,8 @@ export type AgentApproval = {
 /** 用户点过「允许 / 取消」之后，续跑接口回传的结果。 */
 export type AgentResumeResult = {
   ok?: boolean;
+  approval?: AgentApproval;
+  needsApproval?: boolean;
   rejected?: boolean;
   message?: string;
   mcpTools?: AgentMcpToolUse[];

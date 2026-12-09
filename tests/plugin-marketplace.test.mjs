@@ -19,10 +19,13 @@ const installerOverrides = {
       const name = String(input.name || input.text.match(/^name:\s*(.+)$/m)?.[1] || 'fixture-skill').trim();
       return { name };
     },
+    parseSkillDocument(text) { return { description: String(text).match(/^description:\s*(.+)$/m)?.[1] || '' }; },
+    listSkills() { return []; },
     isSkillTextPath(value) { return /\.(?:md|txt)$/i.test(value); },
     normalizeSkillFilePath(value) { return String(value).replaceAll('..', '').replace(/^\/+/, ''); },
   },
   '@/lib/mcp/store': {
+    listMcpServers() { return []; },
     upsertMcpServer(input, options) {
       calls.mcp.push(input);
       calls.mcpOptions = options;
@@ -31,9 +34,10 @@ const installerOverrides = {
   },
 };
 
-function createInstaller(gitAdapter = { downloadGitHubPluginSubtree: async () => { throw new Error('fixture Git fallback unavailable'); } }) {
+function createInstaller(gitAdapter = { downloadGitHubPluginSubtree: async () => { throw new Error('fixture Git fallback unavailable'); } }, overrides = {}) {
   return createTsRequire(process.cwd(), {
     ...installerOverrides,
+    ...overrides,
     '@/lib/plugins/github-git': gitAdapter,
   })('./lib/plugins/installer');
 }
@@ -127,13 +131,104 @@ test('portable plugin ZIP imports Skills pending approval, keeps Remote MCP disa
   assert.equal(calls.mcp[0].enabled, false);
   assert.equal(calls.mcp[0].allowWrite, false);
   assert.equal(calls.mcp[0].networkPolicy, 'public-https-only');
-  assert.deepEqual(calls.mcpOptions, { allowPublicRemote: true }, 'only the plugin installer can enable pinned-public-DNS policy');
+  assert.deepEqual(calls.mcpOptions, { allowPublicRemote: true, allowPluginOrigin: true }, 'only the plugin installer can enable remote and provenance policy');
+  assert.match(calls.skills[0].pluginOrigin.key, /^[a-f0-9]{64}$/);
+  assert.equal(calls.skills[0].pluginOrigin.componentId, 'skill:skills/demo');
+  assert.equal(calls.skills[0].pluginOrigin.key, calls.mcp[0].pluginOrigin.key);
+  assert.equal(calls.mcp[0].pluginOrigin.componentId, 'mcp:docs');
   assert.equal('headers' in calls.mcp[0], false);
   assert.ok(result.warnings.some((warning) => /交互式 OAuth/.test(warning)));
   assert.ok(result.skipped.some((item) => item.component === 'hooks'));
   assert.ok(result.skipped.some((item) => item.component === 'local-runtime'));
   assert.deepEqual(result.plugin.supportedCapabilities, ['skills', 'remote-mcp']);
   assert.equal(result.plugin.format, 'portable');
+});
+
+test('repacking identical local plugin files remains idempotent and preserves reviewed Skills', async () => {
+  const skillState = new Map();
+  const installCalls = [];
+  const scopedInstaller = createInstaller(undefined, {
+    '@/lib/skills': {
+      ...installerOverrides['@/lib/skills'],
+      listSkills() { return [...skillState.values()]; },
+      installSkillFromDocument(input) {
+        installCalls.push(input);
+        const name = String(input.name || input.text.match(/^name:\s*(.+)$/m)?.[1] || 'fixture-skill').trim();
+        const id = String(input.id || name);
+        const record = { ...input, id, name, enabled: false, pending: Boolean(input.pending) };
+        skillState.set(id, record);
+        return record;
+      },
+    },
+  });
+  const manifest = Buffer.from(JSON.stringify({ name: 'demo', skills: ['skills/demo'] }));
+  const skill = Buffer.from('---\nname: demo-skill\ndescription: fixture\n---\n\n# Demo\n');
+  const firstArchive = zipSync({
+    'bundle-a/plugin.json': manifest,
+    'bundle-a/skills/demo/SKILL.md': skill,
+  });
+  const repackedArchive = zipSync({
+    'bundle-b/skills/demo/SKILL.md': skill,
+    'bundle-b/plugin.json': manifest,
+  });
+
+  const first = await scopedInstaller.installPluginArchive(plugin(), firstArchive, { allowSkillOnly: true });
+  const repeated = await scopedInstaller.installPluginArchive(plugin(), repackedArchive, { allowSkillOnly: true });
+  assert.equal(first.installedSkills.length, 1);
+  assert.equal(repeated.installedSkills.length, 1);
+  assert.equal(installCalls.length, 1, 'a ZIP with the same normalized files must not create a second Skill');
+  assert.equal(skillState.size, 1);
+  assert.equal(first.installedSkills[0], repeated.installedSkills[0]);
+
+  const [saved] = skillState.values();
+  skillState.set(saved.id, { ...saved, enabled: true, pending: false });
+  const reviewed = await scopedInstaller.installPluginArchive(plugin(), repackedArchive, { allowSkillOnly: true, overwrite: true });
+  assert.equal(installCalls.length, 1, 'reinstall must not overwrite an already reviewed Skill');
+  assert.equal(skillState.get(saved.id).enabled, true);
+  assert.equal(skillState.get(saved.id).pending, false);
+  assert.ok(reviewed.warnings.some((warning) => /已审核启用/u.test(warning)));
+});
+
+test('GitHub plugin and Skill component identities preserve case-sensitive source paths', async () => {
+  calls.skills.length = 0;
+  const archiveFor = (sourcePath, skillPath = 'skills/demo') => zipSync({
+    [`repo/${sourcePath}/.claude-plugin/plugin.json`]: Buffer.from(JSON.stringify({ name: 'demo', skills: [skillPath] })),
+    [`repo/${sourcePath}/${skillPath}/SKILL.md`]: Buffer.from('---\nname: demo-skill\ndescription: fixture\n---\n\n# Demo\n'),
+  });
+  const upperPath = 'Plugins/Tool';
+  const lowerPath = 'plugins/tool';
+  const upper = await installer.installPluginArchive(plugin({ kind: 'github', owner: 'org', repo: 'repo', path: upperPath }), archiveFor(upperPath));
+  const lower = await installer.installPluginArchive(plugin({ kind: 'github', owner: 'org', repo: 'repo', path: lowerPath }), archiveFor(lowerPath));
+  assert.notEqual(calls.skills[0].pluginOrigin.key, calls.skills[1].pluginOrigin.key, 'case-distinct GitHub subdirectories are distinct plugin origins');
+  assert.equal(calls.skills[0].pluginOrigin.componentId, 'skill:skills/demo');
+  assert.equal(calls.skills[1].pluginOrigin.componentId, 'skill:skills/demo');
+  assert.equal(upper.installedSkills.length, 1);
+  assert.equal(lower.installedSkills.length, 1);
+
+  calls.skills.length = 0;
+  const caseVariantSkills = zipSync({
+    'repo/.claude-plugin/plugin.json': Buffer.from(JSON.stringify({ name: 'demo', skills: ['skills'] })),
+    'repo/skills/Review/SKILL.md': Buffer.from('---\nname: review-upper\ndescription: fixture\n---\n\n# Review\n'),
+    'repo/skills/review/SKILL.md': Buffer.from('---\nname: review-lower\ndescription: fixture\n---\n\n# Review\n'),
+  });
+  await installer.installPluginArchive(plugin(), caseVariantSkills);
+  assert.deepEqual(calls.skills.map((input) => input.pluginOrigin.componentId).sort(), ['skill:skills/Review', 'skill:skills/review']);
+});
+
+test('MCP manifest keys differing only by case remain distinct plugin components', async () => {
+  calls.mcp.length = 0;
+  const archive = zipSync({
+    'plugin.json': Buffer.from(JSON.stringify({
+      name: 'demo',
+      mcpServers: {
+        docs: { url: 'https://mcp.example.test/docs' },
+        Docs: { url: 'https://mcp.example.test/docs' },
+      },
+    })),
+  });
+  const result = await installer.installPluginArchive(plugin(), archive, { allowSkillOnly: true });
+  assert.equal(result.installedMcpServers.length, 2);
+  assert.deepEqual(calls.mcp.map((server) => server.pluginOrigin.componentId).sort(), ['mcp:Docs', 'mcp:docs']);
 });
 
 test('plugin import recognizes the official DeepWiki endpoint and applies its platform-owned read-only allowlist', async () => {
@@ -148,7 +243,7 @@ test('plugin import recognizes the official DeepWiki endpoint and applies its pl
   assert.deepEqual(result.installedMcpServers, ['Fixture · deepwiki']);
   assert.equal(calls.mcp[0].catalogId, 'deepwiki');
   assert.equal(calls.mcp[0].networkPolicy, 'public-https-only');
-  assert.deepEqual(calls.mcpOptions, { allowPublicRemote: true, allowCatalogId: true });
+  assert.deepEqual(calls.mcpOptions, { allowPublicRemote: true, allowPluginOrigin: true, allowCatalogId: true });
 });
 
 test('Claude and Codex plugin manifests are recognized without executing their local runtime', () => {
@@ -692,7 +787,8 @@ test('official Codex plugin Skill becomes a real Agent tool after explicit revie
     assert.equal(skills.listSkills({ dataDir, pending: true }).length, 1);
     const pendingSkill = skills.readSkill('design-review', { dataDir, pending: true });
     assert.ok(pendingSkill.body.includes('three concrete layout improvements'));
-    assert.equal(pendingSkill.description, '使用 HTML 制作视频动画。');
+    assert.equal(pendingSkill.description, 'Review a design brief');
+    assert.equal(pendingSkill.pluginOrigin.description, '使用 HTML 制作视频动画。', '插件级简介仍保存在插件来源元数据中');
     assert.ok(pendingSkill.tags.includes('视频'));
     assert.ok(pendingSkill.tags.includes('动画'));
 

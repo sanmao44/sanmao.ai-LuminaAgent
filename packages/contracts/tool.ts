@@ -13,6 +13,8 @@ export type ToolGatingContext = {
   mcpAdmin: boolean;
   canvas: boolean;
   commandExecution?: boolean;
+  /** A selected project exists for an explicitly approved terminal command. */
+  projectTerminalExecution?: boolean;
   /** The current request explicitly asks to download a public video URL. */
   videoDownload?: boolean;
 };

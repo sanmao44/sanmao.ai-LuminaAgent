@@ -1,8 +1,9 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import SelectMenu, { type SelectMenuOption } from '@/components/SelectMenu';
 import type { AgentProjectAccessState, AgentProjectGrant } from '@/packages/contracts/project-command';
+import { useAgentProjectFilesystem } from './useAgentProjectFilesystem';
 
 const pickFolder = 'pick-local-project';
 const refreshProjects = 'refresh-local-projects';
@@ -11,7 +12,7 @@ const folderName = (path: string) => path.split(/[\\/]/u).filter(Boolean).at(-1)
 
 const folderIcon = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M3 19V5h6l2 3h10v11Z" /></svg>;
 
-export default function AgentProjectAccessControl({ directory, access, busy, projectGrant, refresh, changeProjectAccess, pickProjectDirectory, onSelectDirectory }: {
+export default function AgentProjectAccessControl({ directory, access, busy, projectGrant, refresh, changeProjectAccess, pickProjectDirectory, setProjectWriteAccess, onSelectDirectory }: {
   directory: string | null;
   access: AgentProjectAccessState | null;
   busy: boolean;
@@ -19,31 +20,76 @@ export default function AgentProjectAccessControl({ directory, access, busy, pro
   refresh: () => Promise<void>;
   changeProjectAccess: (directory: string | null) => Promise<unknown>;
   pickProjectDirectory: () => Promise<string | null>;
+  setProjectWriteAccess: (directory: string, write: boolean) => Promise<unknown>;
   onSelectDirectory: (directory: string | null) => Promise<void>;
 }) {
+  const panelRef = useRef<HTMLDetailsElement>(null);
   const [notice, setNotice] = useState('');
   const [working, setWorking] = useState(false);
+  useEffect(() => {
+    if (!notice) return;
+    const timeout = setTimeout(() => {
+      setNotice('');
+      if (panelRef.current) panelRef.current.open = false;
+    }, 5000);
+    return () => clearTimeout(timeout);
+  }, [notice]);
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!panel) return;
+    const closeOnOutsidePointer = (event: PointerEvent) => {
+      if (!panel.open || !(event.target instanceof Node) || panel.contains(event.target)) return;
+      const picker = panel.querySelector('.agent-project-select [aria-expanded="true"][aria-controls]');
+      const listbox = picker && document.getElementById(picker.getAttribute('aria-controls') || '');
+      if (!listbox?.contains(event.target)) panel.open = false;
+    };
+    document.addEventListener('pointerdown', closeOnOutsidePointer, true);
+    return () => document.removeEventListener('pointerdown', closeOnOutsidePointer, true);
+  }, []);
   const available = access?.available === true;
   const projects = access?.projects ?? [];
   const missing = Boolean(directory && available && !projects.includes(directory));
+  const projectAvailable = Boolean(directory && available && !missing && projects.includes(directory));
+  const filesystem = useAgentProjectFilesystem(directory, projectAvailable);
   const activeGrant = projectGrant && projectGrant.directory === directory ? projectGrant : null;
+  const projectWriteEnabled = Boolean(directory && access?.writeProjects.includes(directory));
   const eligible = Boolean(directory && access?.commandProjects?.includes(directory));
   const permissionHint = activeGrant
-    ? `点击恢复每次确认。授权 ${new Date(activeGrant.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} 到期；不会中断已启动的进程。`
-    : '点击为当前项目开启 30 分钟自动执行，仅限明确请求的 test、lint、build、check、typecheck。项目脚本以本机账户运行；不在沙箱内，不会开启 MCP 写入。';
+    ? `点击恢复每次确认。授权 ${new Date(activeGrant.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} 到期；不会中断已启动的进程。通用终端命令仍逐次审批。`
+    : '此设置只控制你明确要求的固定检查。通用终端命令每次运行前仍需审批；本机进程不在操作系统沙箱内。';
+  const commandHint = eligible
+    ? '当前项目可运行固定检查；通用终端命令会绑定此项目目录，并在每次运行前单独审批。'
+    : '固定检查需要 package.json 脚本或 tsconfig.json；通用终端命令仍可在选中项目中逐次审批运行。';
+
+  const filesystemLabel = filesystem.working ? filesystem.progress
+    : filesystem.loading ? '检查文件工具…'
+      : filesystem.ready ? '文件已就绪'
+        : filesystem.status?.state === 'unavailable' ? '文件不可用'
+          : '启用文件工具';
+  const filesystemHint = filesystem.ready
+    ? projectWriteEnabled ? '本地文件工具已就绪，可在当前项目读写；其他目录权限不变。' : '本地文件工具已启动且只读。本轮新生成的交付文件仍会自动存入当前项目，不覆盖已有文件。'
+    : filesystem.status?.state === 'unavailable'
+      ? '当前本机环境无法启动 Filesystem；新生成的交付文件仍可自动存入项目。'
+      : '首次启用会下载并安装官方 Filesystem 服务；本地文件工具默认只读。选中项目后，本轮新生成的交付文件会自动存入项目且不覆盖；修改现有文件仍需单独授权。';
 
   async function apply(action: () => Promise<void>) {
     if (busy || working) return;
     setNotice('');
     setWorking(true);
-    try { await action(); }
-    catch (error) { setNotice(error instanceof Error ? error.message : '项目操作失败，请重试。'); }
+    try {
+      await action();
+      if (panelRef.current) panelRef.current.open = false;
+    }
+    catch (error) {
+      setNotice(error instanceof Error ? error.message : '项目操作失败，请重试。');
+      if (panelRef.current) panelRef.current.open = true;
+    }
     finally { setWorking(false); }
   }
 
   const options: SelectMenuOption<string>[] = [
     { value: noProject, label: '不在项目中工作', icon: folderIcon, description: '不绑定工作目录' },
-    ...projects.map((path) => ({ value: path, label: <span title={path}>{folderName(path)}</span>, icon: folderIcon, description: path })),
+    ...projects.map((path) => ({ value: path, label: folderName(path), icon: folderIcon, description: path })),
     ...(missing && directory ? [{ value: directory, label: `${folderName(directory)}（目录失效）`, description: directory, icon: folderIcon, disabled: true }] : []),
     ...(available ? [{ value: pickFolder, label: '选择本机文件夹…', icon: folderIcon, description: '只读加入项目；不自动授权命令或写入。' }]
       : access ? [{ value: refreshProjects, label: '本机启动模式下可选择项目', disabled: true }]
@@ -51,38 +97,71 @@ export default function AgentProjectAccessControl({ directory, access, busy, pro
   ];
   if (directory && !available) options.push({ value: directory, label: `${folderName(directory)}（未连接）`, icon: folderIcon, disabled: true });
 
-  return (
-    <div className="composer-project-context" role="group" aria-label="工作目录与命令权限">
-      <SelectMenu className="agent-project-select" menuClassName="agent-project-menu" menuWidth={350}
-        value={directory ?? noProject} options={options} disabled={busy || working}
-        triggerLabel={directory ? <span title={directory}>{folderName(directory)}{missing ? '（目录失效）' : !available ? '（未连接）' : ''}</span> : '选择项目'}
-        ariaLabel={directory ? `当前项目：${folderName(directory)}，切换项目` : '选择工作项目'}
-        onChange={(value) => void apply(async () => {
-          if (value === refreshProjects) { await refresh(); return; }
-          if (value === pickFolder) {
-            const picked = await pickProjectDirectory();
-            if (picked) await onSelectDirectory(picked);
-          } else await onSelectDirectory(value || null);
-        })} />
-      <button type="button" className="agent-project-access-trigger" aria-label={`命令权限：${activeGrant ? '项目自动执行' : '每次确认'}`}
-        aria-pressed={Boolean(activeGrant)} title={eligible || activeGrant ? permissionHint : '请先选择支持固定检查的本机项目'}
-        disabled={busy || working} onClick={() => void apply(async () => {
-          if (!eligible && !activeGrant) {
-            const hint = !access ? '正在重新读取项目授权。请先选择工作项目。'
-              : !available ? '命令自动执行只在本机启动模式可用。'
-              : !directory ? '点左侧「选择项目」，选择要运行检查的文件夹。'
-              : '此目录暂不支持固定项目检查。请选择有 package.json 或 tsconfig.json 的项目。';
-            setNotice(hint);
-            if (!access) await refresh();
-            return;
-          }
-          await changeProjectAccess(activeGrant ? null : directory);
-          setNotice(activeGrant ? '已恢复每次确认。' : '已为当前项目开启 30 分钟自动执行，仅限固定检查。');
-        })}>
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M12 22s7-3.5 7-10V5l-7-3-7 3v7c0 6.5 7 10 7 10Z" /></svg>
-        <span>{activeGrant ? '项目自动执行' : '每次确认'}</span>
-      </button>
-      {notice && <small className="agent-project-notice" role="status">{notice}</small>}
-    </div>
-  );
+  const projectLabel = directory
+    ? `${folderName(directory)}${missing ? '（目录失效）' : !available ? '（未连接）' : ''}`
+    : '选择项目';
+
+  return (<>
+    <details ref={panelRef} className={`composer-project-context${directory ? ' has-project' : ''}`} onKeyDown={(event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (panelRef.current) {
+        panelRef.current.open = false;
+        panelRef.current.querySelector('summary')?.focus();
+      }
+    }}>
+      <summary className="agent-project-context-trigger" aria-label={`工作项目：${projectLabel}；命令权限：${activeGrant ? '本地自动' : '每次确认'}`}>
+        {folderIcon}
+        <span className="agent-project-context-name">{directory ? folderName(directory) : '项目'}</span>
+        {directory && <small className={activeGrant ? 'is-automatic' : ''}>{activeGrant ? '自动' : '确认'}</small>}
+        <svg className="agent-project-context-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m7 10 5 5 5-5" /></svg>
+      </summary>
+      <div className="agent-project-context-panel" role="group" aria-label="项目、命令与文件工具">
+        <SelectMenu className="agent-project-select" menuClassName="agent-project-menu" menuWidth={350}
+          value={directory ?? noProject} options={options} disabled={busy || working}
+          triggerLabel={<span>切换项目</span>}
+          ariaLabel={directory ? `当前项目：${directory}，切换项目` : '选择工作项目'}
+          onChange={(value) => void apply(async () => {
+            if (value === refreshProjects) { await refresh(); return; }
+            if (value === pickFolder) {
+              const picked = await pickProjectDirectory();
+              if (picked) await onSelectDirectory(picked);
+            } else await onSelectDirectory(value || null);
+          })} />
+        <button type="button" className={`agent-project-write-trigger${projectWriteEnabled ? ' is-enabled' : ''}`}
+          aria-label={`项目文件工具写入：${projectWriteEnabled ? '已开启' : '仅只读'}`}
+          aria-pressed={projectWriteEnabled}
+          aria-description="此开关控制本地文件工具是否可改动项目文件。选中项目后，本轮新生成的交付文件会自动保存为新文件且不覆盖；修改现有文件与通用终端命令仍需分别审批，命令执行权限独立管理。"
+          disabled={busy || working || !projectAvailable}
+          onClick={() => void apply(async () => {
+            if (!directory || !projectAvailable) return;
+            await setProjectWriteAccess(directory, !projectWriteEnabled);
+          })}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
+          <span>{projectWriteEnabled ? '工具可写' : '工具只读'}</span>
+        </button>
+        {projectAvailable && <button type="button" className={`agent-project-filesystem-trigger${filesystem.ready ? ' is-ready' : ''}`}
+          aria-label={`本地文件工具：${filesystemLabel}`} aria-description={filesystemHint}
+          disabled={busy || working || filesystem.working || filesystem.loading || filesystem.ready || filesystem.status?.state === 'unavailable'}
+          onClick={() => void apply(async () => {
+            await filesystem.enable();
+          })}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M3 19V5h6l2 3h10v11Z" /><path d="m9 13 2 2 4-4" /></svg>
+          <span>{filesystemLabel}</span>
+        </button>}
+        {notice && <small className="agent-project-notice" role="status">{notice}</small>}
+      </div>
+    </details>
+    <button type="button" className="agent-project-access-trigger agent-project-access-toolbar"
+      aria-label={`项目命令权限：${directory ? activeGrant ? '本地自动' : '每次确认' : '未选择项目'}`}
+      aria-pressed={Boolean(activeGrant)} aria-description={`${permissionHint} ${commandHint}`}
+      disabled={busy || working || !projectAvailable} onClick={() => void apply(async () => {
+        if (!projectAvailable || !directory) return;
+        await changeProjectAccess(activeGrant ? null : directory);
+      })}>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M12 22s7-3.5 7-10V5l-7-3-7 3v7c0 6.5 7 10 7 10Z" /></svg>
+      <span>{directory ? activeGrant ? '项目自动' : '项目确认' : '选项目'}</span>
+    </button>
+  </>);
 }

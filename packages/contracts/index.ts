@@ -17,6 +17,7 @@ export * from './agent-execution-context';
 export * from './agent-plan';
 export * from './agent-decision';
 export * from './project-command';
+export * from './project-terminal';
 export * from './video-download';
 export * from './audio-synthesis';
 export * from './provider-transfer';

@@ -24,7 +24,7 @@ import { saveImagesToDirectory } from '@/lib/browser-image-directory';
 import { defaultResponsesPath, getProviderPreset, normalizeResponsesPath, providerPresets } from '@/lib/provider-presets';
 import { agnesBillingLabel } from '@/lib/agnes';
 import AgnesConnectionGuide from '@/components/AgnesConnectionGuide';
-import { loadImageDirectoryHandle, saveImageDirectoryHandle, clearImageDirectoryHandle } from '@/lib/client-history';
+import { loadImageDirectoryHandle, saveImageDirectoryHandle, clearImageDirectoryHandle, type ChatFile } from '@/lib/client-history';
 import { assetRepository } from '@/lib/repositories/asset-repository';
 import Link from 'next/link';
 import LocalEditEditor from '@/components/MaskEditor';
@@ -52,7 +52,7 @@ import { classifyAgentDeliverable, resolveCreativeRoute } from '@/lib/agent-inte
 import { isImageDeliverable } from '@/packages/tool-runtime/image-turn-policy';
 import { selectSpreadsheetDelivery } from '@/packages/agent-core/spreadsheet-delivery';
 import { conversationImage, conversationMessageText } from '@/lib/agent-context';
-import { controlAssistantRun, pollAgentProgress, requestAgent, sendAssistantRunGuidance, shouldAcceptAssistantRunStatus, waitForAssistantRun } from '@/lib/agent-client';
+import { agentGeneratedChatFiles, controlAssistantRun, pollAgentProgress, requestAgent, sendAssistantRunGuidance, shouldAcceptAssistantRunStatus, waitForAssistantRun } from '@/lib/agent-client';
 import AgentRunPauseButton from '@/components/AgentRunPauseButton';
 import { editConversationMemory, prepareConversationMemory, selectRelevantConversationMessages, validConversationMemory } from '@/lib/agent-memory';
 import AgentMemoryEditor from '@/components/AgentMemoryEditor';
@@ -68,7 +68,7 @@ import { appendAgentLongPaste, composeAgentDraft, isLongAgentMessage, isLongAgen
 import { editAgentQueue, enqueueAgentTurn, firstQueuedAgentTurn, normalizeAgentQueuedTurns, removeQueuedAgentTurn } from '@/lib/agent/turn-queue';
 import AgentOrb from '@/components/AgentOrb';
 import SkillInlineText from '@/components/SkillInlineText';
-import { filterSkills, skillMessageValue, skillSlashQuery, skillTriggerText } from '@/lib/skill-picker';
+import { filterSkills, groupSkillsForPicker, skillMessageValue, skillSlashQuery, skillTriggerText, type SkillPickerEntry } from '@/lib/skill-picker';
 import { normalizeConversationPersona, personaBadgeLabel } from '@/lib/agent-persona';
 import { useBodyScrollLock } from '@/lib/use-body-scroll-lock';
 import { IMAGE_QUALITY_OPTIONS } from '@/lib/creation/settings';
@@ -2628,7 +2628,7 @@ export default function Page() {
     const [agentSkillMenuOpen, setAgentSkillMenuOpen] = useState(false);
     const [agentSkillQuery, setAgentSkillQuery] = useState('');
     const [agentSkillActive, setAgentSkillActive] = useState(0);
-    const [agentSkills, setAgentSkills] = useState([]);
+    const [agentSkills, setAgentSkills] = useState<SkillPickerEntry[]>([]);
     const [agentSkillId, setAgentSkillId] = useState('');
     const agentSkillMenuFromSlashRef = useRef(false);
     const chatAutoFollowRef = useRef(false);
@@ -4112,6 +4112,25 @@ export default function Page() {
         setAgentInputBeforeOptimization(null);
         window.setTimeout(()=>focusContentEditableToEnd(agentInputRef.current), 0);
         notify(`${label}已准备，按 Enter 开始`);
+    }
+    async function saveAgentFileToProject(file: ChatFile): Promise<string> {
+        const directory = agentProjectDirectory;
+        if (!directory || !projectAccess.access?.writeProjects.includes(directory)) {
+            throw new Error('当前项目没有开启写入权限；请在项目菜单中开启“项目可写”。');
+        }
+        if (!file.artifactId) throw new Error('此文件缺少可验证的文件标识，无法安全保存到项目。');
+        const response = await fetch(`/api/artifacts/${encodeURIComponent(file.artifactId)}`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ directory }),
+            cache: 'no-store'
+        });
+        const result = await response.json().catch(() => null);
+        if (!response.ok || !result || result.ok !== true || typeof result.fileName !== 'string') {
+            throw new Error(typeof result?.error === 'string' ? result.error : '保存到项目失败；原生成文件仍可下载。');
+        }
+        notify(`已保存到项目：${result.fileName}`);
+        return result.fileName;
     }
     function openChatFilePreview(file) {
         if (!isPreviewableChatFile(file)) return;
@@ -7037,12 +7056,7 @@ export default function Page() {
                 providerName: generation?.providerName, aspectRatio: generation?.aspectRatio || '自动', source: 'agent', references
             }, undefined, undefined, request.runId);
         }
-        const files = Array.isArray(data.files) ? data.files.filter((file) => file && typeof file.name === 'string' && (typeof file.content === 'string' || typeof file.artifactId === 'string' || typeof file.url === 'string' || typeof file.downloadUrl === 'string')).map((file) => ({
-            id: uid('file'), name: file.name, mimeType: typeof file.mimeType === 'string' ? file.mimeType : 'application/octet-stream',
-            ...(typeof file.content === 'string' ? { content: file.content, encoding: file.encoding === 'base64' ? 'base64' : 'utf8' } : {}),
-            ...(typeof file.artifactId === 'string' ? { artifactId: file.artifactId, downloadUrl: typeof file.downloadUrl === 'string' ? file.downloadUrl : '/api/artifacts/' + file.artifactId } : {}),
-            ...(typeof file.url === 'string' ? { downloadUrl: file.url } : {}), size: typeof file.size === 'number' ? file.size : undefined
-        })) : [];
+        const files = agentGeneratedChatFiles(data.files, () => uid('file'));
         const completed = current.map((message) => {
             if (message.id !== request.pendingId) return message;
             if (request.kind === 'retry') {
@@ -7705,15 +7719,7 @@ export default function Page() {
                 });
             }
             if (requestController.signal.aborted || !isCurrentRequest()) return;
-            const files = Array.isArray(data.files) ? data.files.filter((file)=>file && typeof file.name === 'string' && (typeof file.content === 'string' || typeof file.artifactId === 'string' || typeof file.url === 'string' || typeof file.downloadUrl === 'string')).map((file)=>({
-                    id: uid('file'),
-                    name: file.name,
-                    mimeType: typeof file.mimeType === 'string' ? file.mimeType : 'application/octet-stream',
-                    ...(typeof file.content === 'string' ? { content: file.content, encoding: file.encoding === 'base64' ? 'base64' : 'utf8' } : {}),
-                    ...(typeof file.artifactId === 'string' ? { artifactId: file.artifactId, downloadUrl: typeof file.downloadUrl === 'string' ? file.downloadUrl : `/api/artifacts/${file.artifactId}` } : {}),
-                    ...(typeof file.url === 'string' ? { downloadUrl: file.url } : {}),
-                    size: typeof file.size === 'number' ? file.size : undefined
-                })) : [];
+            const files = agentGeneratedChatFiles(data.files, () => uid('file'));
             const completedMessages = (pendingChatMessagesRef.current.get(sessionId) || workingMessages).map((item)=>{
                 if (item.id !== message.id) return item;
                 const versions = messageVersionsFor(item).map((version)=>version.id === retryVersionId ? {
@@ -7777,7 +7783,7 @@ export default function Page() {
     async function sendAgent(text = agentDraftValue, task, overrideRefs, deliverableOverride, durationSeconds, queuedTurn, sessionIdOverride, storedMessages) {
         closeAgentSkillMenu();
         const selectedSkill = agentSkills.find((skill)=>skill.id === agentSkillId);
-        const explicitSkillId = queuedTurn ? queuedTurn.skillId : (selectedSkill && text.trimStart().startsWith(skillTriggerText(selectedSkill.name)) ? selectedSkill.id : '');
+        const explicitSkillId = queuedTurn ? queuedTurn.skillId : (selectedSkill && text.trimStart().startsWith(skillTriggerText(selectedSkill.name, selectedSkill.selectionKind)) ? selectedSkill.id : '');
         if (!queuedTurn && agentAudioUpload) return notify('音频正在上传，请完成后再发送');
         if (!queuedTurn && agentMessageSelectionMode) return notify('请先完成或取消删除选择');
         if (!queuedTurn && shareSelectionMode) return notify('请先完成或取消分享选择');
@@ -8134,15 +8140,7 @@ export default function Page() {
                 });
             }
             if (requestController.signal.aborted || !isCurrentRequest()) return;
-            const files = Array.isArray(data.files) ? data.files.filter((file)=>file && typeof file.name === 'string' && (typeof file.content === 'string' || typeof file.artifactId === 'string' || typeof file.url === 'string' || typeof file.downloadUrl === 'string')).map((file)=>({
-                    id: uid('file'),
-                    name: file.name,
-                    mimeType: typeof file.mimeType === 'string' ? file.mimeType : 'application/octet-stream',
-                    ...(typeof file.content === 'string' ? { content: file.content, encoding: file.encoding === 'base64' ? 'base64' : 'utf8' } : {}),
-                    ...(typeof file.artifactId === 'string' ? { artifactId: file.artifactId, downloadUrl: typeof file.downloadUrl === 'string' ? file.downloadUrl : `/api/artifacts/${file.artifactId}` } : {}),
-                    ...(typeof file.url === 'string' ? { downloadUrl: file.url } : {}),
-                    size: typeof file.size === 'number' ? file.size : undefined
-                })) : [];
+            const files = agentGeneratedChatFiles(data.files, () => uid('file'));
             const completed = [
                 ...nextMessages,
                 {
@@ -8303,7 +8301,7 @@ export default function Page() {
         try {
             const response = await fetch('/api/skills', { cache: 'no-store' });
             const data = await response.json();
-            setAgentSkills(data?.settings?.enabled !== false && Array.isArray(data?.skills) ? data.skills.filter((skill)=>skill && skill.enabled) : []);
+            setAgentSkills(groupSkillsForPicker(data?.settings?.enabled !== false && Array.isArray(data?.skills) ? data.skills : []));
         } catch {}
     }
     function closeAgentSkillMenu() {
@@ -8318,7 +8316,7 @@ export default function Page() {
         void refreshAgentSkills();
     }
     function applyAgentSkill(skill) {
-        setAgentInput(skillMessageValue(agentDraftValue, skill.name));
+        setAgentInput(skillMessageValue(agentDraftValue, skill.name, skill.selectionKind));
         setAgentLongPaste('');
         setAgentSkillId(skill.id);
         setAgentInputBeforeOptimization(null);
@@ -9773,6 +9771,10 @@ export default function Page() {
                                                                          void downloadChatFile(file).catch(()=>notify('文件下载失败'));
                                                                      },
                                                                      onPreview: message.role === 'assistant' ? openChatFilePreview : undefined,
+
+                                                                     onSaveToProject: message.role === 'assistant' && agentProjectDirectory && projectAccess.access?.writeProjects.includes(agentProjectDirectory) ? saveAgentFileToProject : undefined,
+
+                                                                     saveScopeKey: agentProjectDirectory,
                                                                      isPreviewable: isPreviewableChatFile,
                                                                      fileTypeLabel: (file)=>isAgentAudioAttachment(file) ? '音频 ' : chatFileTypeLabel(file),
                                                                      formatSize: formatFileSize
@@ -10021,7 +10023,7 @@ export default function Page() {
                                                     ariaLabel: "Agent 输入",
                                                     onChange: (value)=>{
                                                         setAgentInput(value);
-                                                        if (agentSkillId && !agentSkills.some((skill)=>skill.id === agentSkillId && value.trimStart().startsWith(skillTriggerText(skill.name)))) setAgentSkillId('');
+                                                        if (agentSkillId && !agentSkills.some((skill)=>skill.id === agentSkillId && value.trimStart().startsWith(skillTriggerText(skill.name, skill.selectionKind)))) setAgentSkillId('');
                                                         setAgentInputBeforeOptimization(null);
                                                         const slashQuery = skillSlashQuery(value);
                                                         if (slashQuery !== null) {
@@ -10107,14 +10109,17 @@ export default function Page() {
                                                     showWaitingStop: false,
                                                     onAction: (action) => void controlActiveAssistantRun(action)
                                                 }),
-                                                /*#__PURE__*/ _jsx(AgentProjectAccessControl, { ...projectAccess, directory: agentProjectDirectory, onSelectDirectory: (directory)=>handleAgentProjectChange(directory, activeChatId, projectSelectionDraftScope) }, activeChatId),
                                                 /*#__PURE__*/ _jsxs("div", {
                                                     className: "composer-footer",
                                                     children: [
                                                         /*#__PURE__*/ _jsxs("div", {
                                                             className: "composer-left",
                                                             children: [
-                                                                /*#__PURE__*/ _jsxs("label", {
+                                                                /*#__PURE__*/ _jsxs("div", {
+                                                                    className: "composer-utility-group",
+                                                                    children: [
+                                                                        /*#__PURE__*/ _jsx(AgentProjectAccessControl, { ...projectAccess, directory: agentProjectDirectory, onSelectDirectory: (directory)=>handleAgentProjectChange(directory, activeChatId, projectSelectionDraftScope) }, activeChatId),
+                                                                        /*#__PURE__*/ _jsxs("label", {
                                                                     className: "icon-upload",
                                                                     title: "添加图片或文件",
                                                                     children: [
@@ -10135,6 +10140,8 @@ export default function Page() {
                                                                         /*#__PURE__*/ _jsx("span", {
                                                                             children: "图片 / 文件"
                                                                         })
+                                                                    ]
+                                                                }),
                                                                     ]
                                                                 }),
                                                                  /*#__PURE__*/ _jsx(ModelPicker, {

@@ -3776,6 +3776,14 @@ function supportsDeepSeekResponsesInput(provider: Pick<RuntimeProvider, 'platfor
 }
 
 /** Project only options that this adapter can send for the given model and protocol. */
+function openAiChatReasoningEfforts(provider: ChatReasoningProvider, rawModelId: string): readonly AgentExplicitReasoningEffort[] {
+  if (provider.platform !== 'openai') return [];
+  const modelId = rawModelId.trim().toLowerCase().split('/').pop()?.replace(/-\d{4}-\d{2}-\d{2}$/u, '') || '';
+  if (['gpt-5', 'gpt-5-mini', 'gpt-5-nano'].includes(modelId)) return ['minimal', 'low', 'medium', 'high'];
+  if (['gpt-5.1', 'gpt-5.2', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.5'].includes(modelId)) return ['none', 'low', 'medium', 'high', 'xhigh'];
+  return [];
+}
+
 export function chatReasoningEfforts(
   provider: ChatReasoningProvider,
   rawModelId: string,
@@ -3785,9 +3793,12 @@ export function chatReasoningEfforts(
   if (isAgnesProvider(provider)) {
     return rawModelId.trim().toLowerCase() === 'agnes-3.0-flash' && agnesTextProtocol(provider) !== 'responses' ? ['enabled'] : [];
   }
+  const openAiEfforts = openAiChatReasoningEfforts(provider, rawModelId);
+  if (openAiEfforts.length) {
+    return messages.some((message) => Array.isArray(message.content) && message.content.some((part) => part.type === 'video_url')) ? [] : openAiEfforts;
+  }
   return supportsDeepSeekResponsesInput(provider, rawModelId, messages) ? ['low', 'high', 'max'] : [];
 }
-
 export function supportsChatReasoningEffort(
   provider: ChatReasoningProvider,
   rawModelId: string,
@@ -3875,6 +3886,8 @@ export async function chatCompletion(provider: RuntimeProvider, rawModelId: stri
       model: rawModelId,
       messages,
       ...(payload.tools?.length ? { tools: payload.tools, tool_choice: payload.tool_choice || 'auto' } : {}),
+      ...(payload.reasoningEffort && payload.reasoningEffort !== 'enabled' && supportsChatReasoningEffort(provider, rawModelId, messages, payload.reasoningEffort)
+        ? { reasoning_effort: payload.reasoningEffort } : {}),
     }),
   }, requestTimeoutMs, signal);
   return unwrapProviderData(provider, data);
@@ -4033,6 +4046,8 @@ export async function chatCompletionStream(provider: RuntimeProvider, rawModelId
       messages,
       stream: true,
       ...(payload.tools?.length ? { tools: payload.tools, tool_choice: payload.tool_choice || 'auto' } : {}),
+      ...(payload.reasoningEffort && payload.reasoningEffort !== 'enabled' && supportsChatReasoningEffort(provider, rawModelId, messages, payload.reasoningEffort)
+        ? { reasoning_effort: payload.reasoningEffort } : {}),
     }),
   }, requestTimeoutMs, signal);
 }

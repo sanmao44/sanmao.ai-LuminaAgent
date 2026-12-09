@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, s
 import path from 'node:path';
 import type { EnvHttpProxyAgent } from 'undici';
 import { resolveLocalDataDir } from './data-paths';
+import { normalizePluginOrigin, type PluginOrigin } from '@/packages/contracts/plugin';
 import { SANMAO_DOCS_PUBLIC_PATH, SANMAO_DOCS_SKILL_ID, SANMAO_DOCS_SKILL_NAME } from '@/packages/contracts/sanmao-docs';
 
 /**
@@ -122,6 +123,7 @@ export type SkillMeta = {
   sourceCheckedAt: number;
   /** 多技能仓库/归档里选中的技能目录；检查更新时按它精确取回同一个技能。 */
   sourceDir: string;
+  pluginOrigin?: PluginOrigin;
 };
 
 export type SkillRecord = SkillMeta & { body: string; dir: string; bodyChars: number; bodyClipped: boolean };
@@ -145,6 +147,7 @@ export type InstallSkillInput = {
   source?: SkillSource;
   sourceUrl?: unknown;
   sourceDir?: unknown;
+  pluginOrigin?: unknown;
   installer?: Partial<SkillInstaller>;
   files?: SkillFileInput[];
   enabled?: boolean;
@@ -158,6 +161,7 @@ export type SkillContext = {
   pending: SkillRecord[];
   indexSection: string;
   toolHint: string;
+  allowedSkillIds?: string[];
 };
 
 export function resolveSkillDataDir(options: SkillStoreOptions = {}) {
@@ -526,6 +530,7 @@ function readSkillDir(dir: string, id: string, pending: boolean): SkillRecord | 
     source,
     sourceUrl: typeof stored?.sourceUrl === 'string' ? stored.sourceUrl : '',
     sourceDir: typeof stored?.sourceDir === 'string' ? stored.sourceDir : '',
+    pluginOrigin: normalizePluginOrigin(stored?.pluginOrigin),
     enabled: pending ? false : stored?.enabled !== false,
     pending,
     createdAt: Number(stored?.createdAt) || updatedAt,
@@ -685,6 +690,7 @@ export function installSkill(input: InstallSkillInput, options: SkillStoreOption
     source,
     sourceUrl: typeof input?.sourceUrl === 'string' ? input.sourceUrl.trim().slice(0, 500) : '',
     sourceDir: typeof input?.sourceDir === 'string' ? normalizeSkillFilePath(input.sourceDir) || '' : '',
+    ...(normalizePluginOrigin(input?.pluginOrigin) ? { pluginOrigin: normalizePluginOrigin(input?.pluginOrigin) } : {}),
     enabled: pending ? false : input?.enabled !== false,
     pending,
     createdAt: existing?.createdAt || now,
@@ -732,6 +738,7 @@ export function installSkillFromDocument(input: {
   source?: SkillSource;
   sourceUrl?: unknown;
   sourceDir?: unknown;
+  pluginOrigin?: unknown;
   installer?: Partial<SkillInstaller>;
   files?: SkillFileInput[];
   pending?: boolean;
@@ -757,6 +764,7 @@ export function installSkillFromDocument(input: {
     source: input?.source || 'url',
     sourceUrl: input?.sourceUrl,
     sourceDir: input?.sourceDir,
+    pluginOrigin: input?.pluginOrigin,
     installer: input?.installer,
     files: input?.files,
     pending: input?.pending,
@@ -1048,11 +1056,13 @@ export function buildSkillToolContent(skill: SkillRecord, file?: SkillFileReadRe
   });
 }
 
-export function buildAgentSkillContext(options: { settings?: SkillSettingsInput; dataDir?: string } = {}): SkillContext {
+export function buildAgentSkillContext(options: { settings?: SkillSettingsInput; dataDir?: string; skillIds?: readonly string[] } = {}): SkillContext {
   const enabled = (options.settings?.skillsEnabled ?? options.settings?.enabled) !== false;
   const autoApprove = Boolean(options.settings?.skillsAutoApprove ?? options.settings?.autoApprove);
   const store: SkillStoreOptions = { dataDir: options.dataDir };
-  const skills = enabled ? listSkills({ ...store, pending: false }) : [];
+  const allowedSkillIds = options.skillIds ? [...new Set(options.skillIds.map((id) => String(id || '').trim()).filter(Boolean))] : undefined;
+  const catalog = enabled ? listSkills({ ...store, pending: false }) : [];
+  const skills = allowedSkillIds ? catalog.filter((skill) => allowedSkillIds.includes(skill.id)) : catalog;
   const pending = enabled ? listSkills({ ...store, pending: true }) : [];
   return {
     settings: { enabled, autoApprove },
@@ -1060,6 +1070,7 @@ export function buildAgentSkillContext(options: { settings?: SkillSettingsInput;
     pending,
     indexSection: enabled ? buildSkillIndexSection(skills) : '',
     toolHint: enabled ? buildSkillToolHint(pending.length) : '',
+    ...(allowedSkillIds ? { allowedSkillIds } : {}),
   };
 }
 

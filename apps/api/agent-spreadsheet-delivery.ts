@@ -3,6 +3,7 @@ import { spreadsheetGenerateTool } from '@/lib/tools/artifacts';
 import type { OriginalTableWorkbook } from '@/packages/agent-core/spreadsheet-delivery';
 import type { ArtifactDescriptor } from '@/packages/contracts/artifact';
 import type { RuntimeObserver } from '@/packages/contracts/observability';
+import type { AgentGeneratedFile } from '@/packages/contracts/agent';
 import { generatedFileFromArtifact } from '@/packages/tool-runtime/artifact-capability';
 import { ToolRuntime } from '@/packages/tool-runtime/runtime';
 import { applicationJson, type AgentAssistantCheckpointInput } from './agent-application-contract';
@@ -14,6 +15,7 @@ export async function runAgentSpreadsheetDelivery(input: {
   observer: RuntimeObserver;
   runId: string | null;
   onProgress: () => void;
+  deliverFile?: (file: AgentGeneratedFile) => Promise<AgentGeneratedFile>;
   checkpoint?: (completed: boolean, data: AgentAssistantCheckpointInput) => Promise<void>;
 }) {
   const toolName = spreadsheetGenerateTool.name;
@@ -43,5 +45,5 @@ export async function runAgentSpreadsheetDelivery(input: {
     const error = '未能生成可下载的 Excel 文件。请检查原表是否过大或单元格内容是否超过限制，再重试。';
     return applicationJson({ ok: false, error, files: [] }, { status: 422, publicError: error });
   }
-  return applicationJson({ ok: true, message: '已按原表逐行导出 Excel。可在下方预览或下载。', files: [file], deliverable: 'TEXT' });
+  return applicationJson({ ok: true, message: '已按原表逐行导出 Excel。可在下方预览或下载。', files: [input.deliverFile ? await input.deliverFile(file) : file], deliverable: 'TEXT' });
 }

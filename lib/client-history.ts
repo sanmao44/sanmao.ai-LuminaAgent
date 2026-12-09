@@ -70,6 +70,9 @@ export type ChatFile = {
   size?: number;
   artifactId?: string;
   downloadUrl?: string;
+  projectSaved?: boolean;
+  projectFileName?: string;
+  projectSaveError?: string;
 };
 
 export type ChatMessageVersion = {

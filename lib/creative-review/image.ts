@@ -114,6 +114,11 @@ async function readStoredImageBytes(ref: string, storagePath?: string, limit = M
   return bytes;
 }
 
+export async function readPersistedAgentImageBytes(ref: string, storagePath?: string): Promise<Buffer | null> {
+  const loaded = await readStoredImageBytes(ref, storagePath);
+  return Buffer.isBuffer(loaded) ? loaded : null;
+}
+
 function imageDigest(bytes: Buffer) {
   return createHash('sha256').update(bytes).digest('hex');
 }

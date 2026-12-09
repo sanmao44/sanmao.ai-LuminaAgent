@@ -583,28 +583,56 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
 }
 .composer-state-group .agent-orb-status { flex: 0 1 auto; margin-left: 0; }
 .composer-footer > .composer-main-model { width: clamp(116px, 14vw, 184px); min-width: 0; flex: 0 1 auto; }
-.composer-project-context {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0;
-  padding-block: 6px;
+.composer-utility-group { display: flex; align-items: center; gap: 3px; min-width: 0; flex: 0 0 auto; }
+.composer-project-context { position: relative; z-index: 50; min-width: 0; flex: 0 0 auto; }
+.agent-project-context-trigger {
+  display: inline-flex; align-items: center; gap: 6px; max-width: min(210px, calc(100vw - 190px)); min-height: 34px;
+  padding: 0 9px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--text-2);
+  font: inherit; font-size: 11px; cursor: pointer; list-style: none;
 }
-.agent-project-select { width: auto; min-width: 0; max-width: min(320px, 60%); }
+.agent-project-context-trigger::-webkit-details-marker { display: none; }
+.agent-project-context-trigger:hover { background: var(--modern-panel-2); color: var(--text); }
+.agent-project-context-trigger:focus-visible { outline: 2px solid var(--modern-focus); outline-offset: 2px; }
+.composer-project-context.has-project > .agent-project-context-trigger { color: var(--accent-text); background: var(--modern-accent-soft); }
+.agent-project-context-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-project-context-trigger small { padding: 2px 5px; border-radius: 5px; background: var(--modern-panel-2); color: var(--text-2); font-size: 9px; line-height: 1.2; }
+.agent-project-context-trigger small.is-automatic { background: var(--modern-accent-soft); color: var(--accent-text); }
+.agent-project-context-caret { flex: none; transition: transform .16s ease; }
+.composer-project-context[open] > .agent-project-context-trigger .agent-project-context-caret { transform: rotate(180deg); }
+.agent-project-context-panel {
+  position: absolute; z-index: 190; left: 0; bottom: calc(100% + 8px); display: grid; gap: 5px;
+  width: max-content; min-width: 230px; max-width: min(340px, calc(100vw - 24px)); padding: 8px;
+  border: 1px solid var(--modern-line-strong); border-radius: 12px; background: var(--modern-panel);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--text) 20%, transparent); backdrop-filter: blur(14px);
+}
+.agent-project-select { width: 100%; min-width: 0; max-width: 100%; }
 .agent-project-select .select-menu-trigger,
-.agent-project-access-trigger {
-  display: flex; align-items: center; gap: 6px; max-width: 100%; min-height: 34px; height: auto;
-  padding: 0 8px; border: 1px solid var(--line); border-radius: 9px;
-  background: var(--panel-2); color: var(--text-2); font: inherit; font-size: 12px;
+.agent-project-write-trigger,
+.agent-project-access-trigger,
+.agent-project-filesystem-trigger {
+  display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; min-height: 34px; height: auto;
+  padding: 0 9px; border: 1px solid transparent; border-radius: 8px;
+  background: transparent; color: var(--text-2); font: inherit; font-size: 11px; text-align: left;
 }
 .agent-project-select .select-menu-trigger-icon { width: auto; height: auto; padding: 0; background: none; }
 .agent-project-select .select-menu-trigger-copy { font-size: inherit; }
-.agent-project-access-trigger { flex: 0 0 auto; cursor: pointer; }
-.agent-project-access-trigger:disabled { opacity: .6; cursor: wait; }
-.agent-project-access-trigger:hover:not(:disabled),
-.agent-project-select .select-menu-trigger:hover:not(:disabled) { border-color: var(--modern-accent); }
-.agent-project-access-trigger:focus-visible { outline: 2px solid var(--modern-focus); outline-offset: 2px; }
-.agent-project-access-trigger svg { flex: none; }
-.agent-project-access-trigger span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.agent-project-access-trigger[aria-pressed="true"] { border-color: var(--modern-accent); color: var(--accent-text); background: var(--modern-accent-soft); }
-.agent-project-notice { flex: 1 1 100%; font-size: 11px; color: var(--text-2); overflow-wrap: anywhere; }
+.agent-project-write-trigger { -webkit-appearance: none; appearance: none; border-color: var(--modern-line); background: var(--modern-panel-2); }
+.agent-project-write-trigger:disabled { border-color: var(--modern-line); background: color-mix(in srgb, var(--modern-panel-2) 76%, var(--modern-panel)); color: var(--modern-muted); opacity: 1; cursor: default; }
+.agent-project-write-trigger[aria-pressed="true"] { border-color: color-mix(in srgb, var(--modern-accent) 42%, var(--modern-line)); }
+.agent-project-write-trigger, .agent-project-access-trigger, .agent-project-filesystem-trigger { cursor: pointer; }
+.agent-project-access-trigger:disabled, .agent-project-filesystem-trigger:disabled { opacity: .62; cursor: default; }
+.agent-project-write-trigger:hover:not(:disabled), .agent-project-access-trigger:hover:not(:disabled), .agent-project-filesystem-trigger:hover:not(:disabled),
+.agent-project-select .select-menu-trigger:hover:not(:disabled) { border-color: transparent; background: var(--modern-panel-2); color: var(--text); }
+.agent-project-write-trigger:focus-visible, .agent-project-access-trigger:focus-visible, .agent-project-filesystem-trigger:focus-visible,
+.agent-project-select .select-menu-trigger:focus-visible { outline: 2px solid var(--modern-focus); outline-offset: 2px; }
+.agent-project-write-trigger svg, .agent-project-access-trigger svg, .agent-project-filesystem-trigger svg { flex: none; }
+.agent-project-write-trigger span, .agent-project-access-trigger span, .agent-project-filesystem-trigger span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent-project-write-trigger[aria-pressed="true"], .agent-project-access-trigger[aria-pressed="true"], .agent-project-filesystem-trigger.is-ready { color: var(--accent-text); background: var(--modern-accent-soft); }
+.composer-utility-group > .agent-project-access-toolbar { width: auto; min-width: 88px; min-height: 34px; flex: 0 0 auto; justify-content: center; }
+.agent-project-notice {
+  display: block; max-width: 100%; padding: 5px 7px; border-radius: 7px; background: var(--modern-panel-2);
+  color: var(--text-2); font-size: 11px; line-height: 1.45; white-space: normal; overflow-wrap: anywhere;
+}
 .agent-project-menu .select-menu-option-copy small,
 .agent-reasoning-menu .select-menu-option-copy small { white-space: normal; overflow-wrap: anywhere; font-size: 11px; line-height: 1.45; }
 .agent-reasoning-menu .select-menu-option[aria-selected="true"]:disabled { opacity: 1; cursor: default; }
@@ -643,10 +671,16 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
   }
   .agent-composer .composer-footer > .composer-main-model { grid-column: 2; grid-row: 1; width: 100%; }
   .agent-composer .composer-footer > .composer-main-model .model-picker-trigger { min-height: 44px; }
-  .composer-project-context { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
-  .agent-project-select { max-width: 100%; }
-  .agent-project-select .select-menu-trigger, .agent-project-access-trigger { min-height: 40px; }
-  .agent-project-notice { grid-column: 1 / -1; }
+  .composer-left > .composer-utility-group {
+    grid-column: 1; grid-row: 2; justify-self: start; display: flex; align-items: center; gap: 3px; min-width: 0;
+  }
+  .agent-project-context-trigger { width: 38px; min-width: 38px; min-height: 44px; justify-content: center; padding: 0; }
+  .agent-project-context-name, .agent-project-context-trigger small, .agent-project-context-caret { display: none; }
+  .composer-utility-group > .agent-project-access-toolbar { box-sizing: border-box; width: 38px; min-width: 38px; height: 44px; min-height: 44px; padding: 0; }
+  .agent-project-access-toolbar span { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .composer-utility-group > .icon-upload { box-sizing: border-box; width: 38px; min-width: 38px; height: 44px; min-height: 44px; padding: 0; justify-content: center; }
+  .composer-utility-group > .icon-upload span { display: inline; position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .agent-project-context-panel { min-width: min(250px, calc(100vw - 24px)); }
   .composer-reasoning { grid-column: 2; grid-row: 3; justify-self: stretch; }
   .composer-reasoning .select-menu-trigger { min-height: 44px; }
   .agent-turn-queue button { min-height: 36px; }

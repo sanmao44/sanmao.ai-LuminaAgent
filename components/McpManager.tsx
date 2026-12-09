@@ -364,8 +364,6 @@ export default function McpManager({ disabled, icon }: { disabled: boolean; icon
   const [catalogDetails, setCatalogDetails] = useState<Record<string, boolean>>({});
   /** 当前审批档位：存在设置里（/api/settings），面板只负责切换。 */
   const [approvalPolicy, setApprovalPolicy] = useState('trusted');
-  /** 「完全访问」要点两次：第一下只是把按钮变成待确认状态。 */
-  const [policyArmed, setPolicyArmed] = useState(false);
   /**
    * 折叠区块：值为 true 表示收起。默认收起「运行时详情 / 工具记忆 / 站点名单 / 扩展进阶设置」
    * 这些一年动不了两次的内容，常看的几块保持展开。
@@ -395,13 +393,6 @@ export default function McpManager({ disabled, icon }: { disabled: boolean; icon
     const timer = setTimeout(() => setConfirming(''), 4000);
     return () => clearTimeout(timer);
   }, [confirming]);
-
-  /* 「完全访问」的待确认状态同样会自己复位：悬着容易变成下次误点就生效。 */
-  useEffect(() => {
-    if (!policyArmed) return;
-    const timer = setTimeout(() => setPolicyArmed(false), 6000);
-    return () => clearTimeout(timer);
-  }, [policyArmed]);
 
   const applyPayload = useCallback((data: Record<string, unknown>) => {
     if (Array.isArray(data.servers)) setServers(data.servers as McpServerView[]);
@@ -867,17 +858,11 @@ export default function McpManager({ disabled, icon }: { disabled: boolean; icon
 
   /**
    * 审批档位：全局设置，写在设置里，本机所有 MCP 服务共用。
-   * 「完全访问」要点两次：它会连提交、付款、删除一起放行，不能一下点中就生效。
+   * 权限档位一次点击即生效；完全访问的影响范围在当前区块常驻展示。
    */
   async function changeApprovalPolicy(next: string) {
     const known = APPROVAL_POLICIES.find((item) => item.id === next);
     if (!known) return;
-    if (next === 'full' && !policyArmed) {
-      setPolicyArmed(true);
-      setNotice('再点一次「完全访问」就会生效：之后所有 MCP 调用都直接执行，包括提交、付款、删除，不会再问你。');
-      return;
-    }
-    setPolicyArmed(false);
     await run(async () => {
       const data = await requestJson('/api/settings', {
         method: 'PATCH',
@@ -1070,9 +1055,10 @@ export default function McpManager({ disabled, icon }: { disabled: boolean; icon
                 type="button"
                 className={approvalPolicy === item.id ? styles.segmentOn : styles.segment}
                 disabled={busy}
+                aria-pressed={approvalPolicy === item.id}
                 title={item.summary}
                 onClick={() => void changeApprovalPolicy(item.id)}
-              >{approvalPolicy === item.id ? `✓ ${item.label}` : item.label}{policyArmed && item.id === 'full' ? '（再点一次确认）' : ''}</button>)}
+              >{approvalPolicy === item.id ? `✓ ${item.label}` : item.label}</button>)}
             </div>
             <p className={styles.meta}>{APPROVAL_POLICIES.find((item) => item.id === approvalPolicy)?.summary || ''}</p>
             {approvalPolicy === 'full' && <p className={styles.hint}>「完全访问」下助手执行提交、付款、删除这类操作也不会再问你，只在你明确信任这些服务时使用。</p>}

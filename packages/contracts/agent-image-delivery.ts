@@ -1,4 +1,4 @@
-import type { AgentAssistantRunCheckpoint, AgentAssistantRunStatus } from './agent';
+import type { AgentAssistantRunCheckpoint, AgentAssistantRunStatus, AgentGeneratedFile } from './agent';
 import type { CreativeReviewReport } from './creative-review';
 
 export const SAVED_IMAGE_UNVERIFIABLE = 'saved_image_unverifiable';
@@ -11,6 +11,7 @@ export type AgentSavedImageDelivery = {
   modelId: string;
   modelName: string;
   providerName: string;
+  projectFile?: AgentGeneratedFile;
 };
 
 /** Set by the server only when an interrupted run has a matching receipt. */

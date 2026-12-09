@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createTaskRepository } from '@/lib/repositories/task-repository';
 import { AGENT_PROJECT_GRANT_TTL_MS, isAgentProjectDirectory, type AgentProjectGrant } from '@/packages/contracts/project-command';
-import { addFilesystemRoot, listFilesystemRoots, samePath } from '@/lib/mcp/filesystem-roots';
+import { addFilesystemRoot, listFilesystemRoots, listFilesystemWriteRoots, samePath, setFilesystemRootWrite } from '@/lib/mcp/filesystem-roots';
 import { createProjectCommandPort } from './project-command';
 import { createProjectTypecheckPort, validateAuthorizedDirectory } from './project-typecheck';
 
@@ -37,6 +37,22 @@ export function eligibleLocalProjects(projects = listLocalProjectDirectories()) 
   return projects.filter((root) => command.validateDirectory(root, projects).ok || typecheck.validateDirectory(root, projects).ok);
 }
 
+/** Project-scoped write access is only a projection of the existing Filesystem root grant. */
+export function listLocalProjectWriteDirectories(projects = listLocalProjectDirectories()) {
+  const writeRoots = listFilesystemWriteRoots();
+  return projects.filter((project) => writeRoots.some((root) => samePath(root, project)));
+}
+
+export function setLocalProjectWriteAccess(directory: string, write: boolean) {
+  if (!isTrustedLocalProject(directory)) return false;
+  setFilesystemRootWrite(directory, write);
+  return true;
+}
+
+function isTrustedLocalProject(directory: string) {
+  return isAgentProjectDirectory(directory) && listLocalProjectDirectories().includes(directory);
+}
+
 function publicGrant(record: GrantRecord): AgentProjectGrant {
   return { revision: record.revision, directory: record.directory, expiresAt: record.expiresAt };
 }
@@ -49,15 +65,15 @@ export async function readLocalProjectGrant(binding: ProjectAccessBinding, token
   if (!token || revision === '') return null;
   const record = await grants.find(grantId);
   if (!record || record.expiresAt <= Date.now() || !ownsGrant(record, binding, token)
-    || (revision !== undefined && record.revision !== revision) || !eligibleLocalProjects().includes(record.directory)) return null;
+    || (revision !== undefined && record.revision !== revision) || !isTrustedLocalProject(record.directory)) return null;
   return record.expiresAt > Date.now() ? publicGrant(record) : null;
 }
 
 export async function grantLocalProjectAccess(binding: ProjectAccessBinding, directory: string) {
-  if (!eligibleLocalProjects().includes(directory)) return null;
+  if (!isTrustedLocalProject(directory)) return null;
   const token = randomBytes(32).toString('hex');
   const grant = await grants.mutate((records) => {
-    if (!eligibleLocalProjects().includes(directory)) return null;
+    if (!isTrustedLocalProject(directory)) return null;
     const now = Date.now();
     const record = {
       id: grantId, revision: randomUUID(), directory, createdAt: new Date(now).toISOString(),

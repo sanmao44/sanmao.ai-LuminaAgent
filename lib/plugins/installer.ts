@@ -4,10 +4,12 @@ import { unzipSync, type UnzipFileInfo } from 'fflate';
 import { pluginFetch, readResponseBounded } from '@/lib/plugins/fetch';
 import { downloadGitHubSubtreeArchive, GITHUB_COMMIT_ID } from '@/lib/plugins/github-archive';
 import { downloadGitHubPluginSubtree } from '@/lib/plugins/github-git';
-import { installSkillFromDocument, isSkillTextPath, normalizeSkillFilePath } from '@/lib/skills';
+import { installSkillFromDocument, isSkillTextPath, listSkills, normalizeSkillFilePath, parseSkillDocument } from '@/lib/skills';
 import { remoteCatalogEntries } from '@/lib/mcp/catalog';
-import { upsertMcpServer } from '@/lib/mcp/store';
-import type { PluginCatalogEntry, PluginComponentKind, PluginInstallResult, PluginSourceDescriptor } from '@/packages/contracts/plugin';
+import { listMcpServers, upsertMcpServer } from '@/lib/mcp/store';
+import { pluginInstallationIdentity, pluginPublisherRepository, pluginSourceUrl } from './identity';
+import { matchesPluginInstallation } from '@/packages/contracts/plugin';
+import type { PluginCatalogEntry, PluginComponentKind, PluginInstallResult, PluginOrigin, PluginSourceDescriptor } from '@/packages/contracts/plugin';
 
 const MAX_DOWNLOAD_BYTES = 24 * 1024 * 1024;
 const MAX_ARCHIVE_FILES = 1400;
@@ -302,18 +304,6 @@ async function downloadGitHubSubtreeFallback(
   return { source: gitSource, files: downloaded.files };
 }
 
-function githubRepositoryParts(value: string) {
-  try {
-    const parsed = new URL(value);
-    if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'github.com') return null;
-    const parts = parsed.pathname.split('/').filter(Boolean);
-    if (parts.length < 2) return null;
-    return { owner: parts[0], repo: parts[1].replace(/\.git$/i, '') };
-  } catch {
-    return null;
-  }
-}
-
 function packageRootFromManifestPath(manifestPath: string) {
   const normalized = safePath(manifestPath);
   const separator = normalized.lastIndexOf('/');
@@ -341,7 +331,7 @@ function repositoryManifestRoots(manifest: Record<string, unknown>, manifestPath
 }
 
 async function downloadGitHubRepositoryPlugin(plugin: PluginCatalogEntry, signal?: AbortSignal) {
-  const repository = githubRepositoryParts(plugin.repositoryUrl || '');
+  const repository = pluginPublisherRepository(plugin);
   if (!repository) throw new Error('插件没有可回读的 GitHub 发布仓库');
   const { owner, repo } = repository;
   const sha = await resolveGitHubCommit(owner, repo, 'HEAD', signal);
@@ -362,11 +352,9 @@ async function downloadGitHubRepositoryPlugin(plugin: PluginCatalogEntry, signal
 }
 
 function canFallbackToRepository(plugin: PluginCatalogEntry, error: unknown) {
-  if (plugin.source.kind !== 'github' || !plugin.repositoryUrl || plugin.source.sha || GITHUB_COMMIT_ID.test(plugin.source.ref || '')) return false;
+  if (!pluginPublisherRepository(plugin)) return false;
   const message = pluginDownloadError(error);
   if (/HTTP (?:403|429)\b|rate limit exceeded/iu.test(message)) return false;
-  const repository = githubRepositoryParts(plugin.repositoryUrl);
-  if (!repository || repository.owner.toLowerCase() === plugin.source.owner?.toLowerCase() && repository.repo.toLowerCase() === plugin.source.repo?.toLowerCase()) return false;
   return /无法读取 GitHub 插件目录|插件包缺少 .*plugin\.json/.test(message);
 }
 
@@ -544,12 +532,12 @@ function commandDetails(plugin: PluginCatalogEntry, pkg: PluginPackage, file: Ar
 }
 
 function skillFiles(pkg: PluginPackage, root: string) {
-  const documentPath = `${root ? root + '/' : ''}skill.md`.toLowerCase();
-  const document = pkg.files.find((file) => file.path.toLowerCase() === documentPath);
+  const prefix = root ? `${root}/` : '';
+  const document = pkg.files.find((file) => file.path.startsWith(prefix) && file.path.slice(prefix.length).toLowerCase() === 'skill.md');
   if (!document) throw new Error(`技能目录 ${root} 缺少 SKILL.md`);
   const files = pkg.files.flatMap((file) => {
-    if (!file.path.startsWith(root + '/') || file.path.toLowerCase() === `${root}/skill.md`.toLowerCase()) return [];
-    const relative = normalizeSkillFilePath(file.path.slice(root.length + 1));
+    if (!file.path.startsWith(prefix) || file === document) return [];
+    const relative = normalizeSkillFilePath(file.path.slice(prefix.length));
     if (!relative || relative.toLowerCase() === 'skill.md') return [];
     return [isSkillTextPath(relative) ? { path: relative, text: Buffer.from(file.data).toString('utf8') } : { path: relative, base64: Buffer.from(file.data).toString('base64') }];
   });
@@ -645,22 +633,73 @@ function pluginSkillTags(plugin: PluginCatalogEntry) {
   return [...tags].filter(Boolean).slice(0, 12);
 }
 
-async function installPluginFiles(plugin: PluginCatalogEntry, files: readonly ArchiveFile[], options: { overwrite?: boolean; allowSkillOnly?: boolean } = {}): Promise<PluginInstallResult> {
+function pluginArchiveContentDigest(files: readonly ArchiveFile[]) {
+  const entries = files.map((file) => ({
+    path: file.path,
+    bytes: file.data.byteLength,
+    sha256: createHash('sha256').update(file.data).digest('hex'),
+  })).sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
+  return createHash('sha256').update(JSON.stringify(entries)).digest('hex');
+}
+
+function makePluginOrigin(plugin: PluginCatalogEntry, format: PluginOrigin['format'], key: string): PluginOrigin {
+  return {
+    key,
+    pluginId: plugin.id,
+    marketplace: plugin.marketplace,
+    name: text(plugin.displayName, 120) || text(plugin.name, 120),
+    format,
+    ...(pluginSourceUrl(plugin) ? { sourceUrl: pluginSourceUrl(plugin) } : {}),
+    ...(plugin.author ? { author: plugin.author } : {}),
+    ...(plugin.description ? { description: plugin.description } : {}),
+    ...(plugin.iconUrl ? { iconUrl: plugin.iconUrl } : {}),
+  };
+}
+
+type PluginFileInstallOptions = { overwrite?: boolean; allowSkillOnly?: boolean; packageDigest?: string; catalogEntry?: PluginCatalogEntry };
+
+async function installPluginFiles(plugin: PluginCatalogEntry, files: readonly ArchiveFile[], options: PluginFileInstallOptions = {}): Promise<PluginInstallResult> {
   const pkg = findPluginPackage(files, plugin.source, { allowSkillOnly: options.allowSkillOnly });
   const sourceUrl = plugin.repositoryUrl || plugin.source.url || '';
+  const catalogEntry = options.catalogEntry || plugin;
+  const identity = pluginInstallationIdentity(catalogEntry, options.packageDigest);
+  const existingSkills = listSkills();
+  const legacyOrigin = identity.legacyPublisherKey && [...existingSkills, ...listMcpServers()]
+    .find(({ pluginOrigin }) => pluginOrigin?.key === identity.legacyPublisherKey
+      && matchesPluginInstallation(pluginOrigin, identity, catalogEntry.id))?.pluginOrigin;
+  const pluginOrigin = makePluginOrigin(catalogEntry, pkg.manifestFormat, legacyOrigin ? legacyOrigin.key : identity.key);
+  pluginOrigin.name = text(pkg.manifest.displayName, 120) || text(pkg.manifest.name, 120) || pluginOrigin.name;
+  function existingComponent(componentId: string) {
+    return existingSkills.find((skill) => skill.pluginOrigin?.componentId === componentId && skill.pluginOrigin.key === identity.key)
+      || existingSkills.find((skill) => skill.pluginOrigin?.componentId === componentId && matchesPluginInstallation(skill.pluginOrigin, identity, catalogEntry.id));
+  }
   const installedSkills: string[] = [];
   const installedCommands: Array<{ name: string; trigger: string }> = [];
   const installedMcpServers: string[] = [];
   const skipped: Array<{ component: PluginComponentKind; reason: string }> = [];
   const warnings: string[] = [];
+  let incomplete = false;
   const roots = skillRoots(pkg);
   for (const root of roots) {
+    const sourceDir = relativeTo(root, pkg.root);
+    const componentId = `skill:${sourceDir}`;
+    const skillOrigin = { ...pluginOrigin, componentId };
+    const existing = existingComponent(componentId);
     try {
       const parsed = skillFiles(pkg, root);
-      const skill = installSkillFromDocument({ text: parsed.document, description: plugin.description, tags: pluginSkillTags(plugin), files: parsed.files, source: 'zip', sourceUrl, sourceDir: relativeTo(root, pkg.root), installer: { kind: 'import', detail: `${plugin.displayName}（${pkg.manifestFormat} 插件）` }, pending: true, overwrite: options.overwrite === true });
+      if (existing && (!options.overwrite || !existing.pending)) {
+        installedSkills.push(existing.name);
+        if (options.overwrite && !existing.pending) warnings.push(`技能 ${existing.name} 已审核启用；为避免覆盖已授权内容，本次保留原版本。`);
+        continue;
+      }
+      const skill = installSkillFromDocument({ text: parsed.document, id: existing?.id, description: parseSkillDocument(parsed.document).description || plugin.description, tags: pluginSkillTags(plugin), files: parsed.files, source: 'zip', sourceUrl, sourceDir, pluginOrigin: { ...skillOrigin, key: existing?.pluginOrigin?.key || skillOrigin.key }, installer: { kind: 'import', detail: `${plugin.displayName}（${pkg.manifestFormat} 插件）` }, pending: true, overwrite: options.overwrite === true });
       installedSkills.push(skill.name);
+      const existingIndex = existingSkills.findIndex((item) => item.id === skill.id);
+      if (existingIndex >= 0) existingSkills[existingIndex] = skill;
+      else existingSkills.push(skill);
     } catch (error) {
-      warnings.push(`技能 ${relativeTo(root, pkg.root)} 安装失败：${error instanceof Error ? error.message : '未知错误'}`);
+      incomplete = true;
+      warnings.push(`技能 ${sourceDir} 安装失败：${error instanceof Error ? error.message : '未知错误'}`);
     }
   }
 
@@ -668,20 +707,35 @@ async function installPluginFiles(plugin: PluginCatalogEntry, files: readonly Ar
   for (const file of availableCommands.slice(0, 100)) {
     try {
       const command = commandDetails(plugin, pkg, file);
+      const sourceDir = relativeTo(file.path, pkg.root);
+      const componentId = `command:${sourceDir}`;
+      const skillOrigin = { ...pluginOrigin, componentId };
+      const existing = existingComponent(componentId);
+      if (existing && (!options.overwrite || !existing.pending)) {
+        installedCommands.push({ name: existing.name, trigger: command.trigger });
+        if (options.overwrite && !existing.pending) warnings.push(`命令技能 ${existing.name} 已审核启用；为避免覆盖已授权内容，本次保留原版本。`);
+        continue;
+      }
       const skill = installSkillFromDocument({
         text: command.text,
+        id: existing?.id,
         name: command.name,
         description: plugin.description,
         tags: [command.trigger, ...pluginSkillTags(plugin)],
         source: 'zip',
         sourceUrl,
-        sourceDir: relativeTo(file.path, pkg.root),
+        sourceDir,
+        pluginOrigin: { ...skillOrigin, key: existing?.pluginOrigin?.key || skillOrigin.key },
         installer: { kind: 'import', detail: `${plugin.displayName}（${pkg.manifestFormat} 命令转 Skill）` },
         pending: true,
         overwrite: options.overwrite === true,
       });
       installedCommands.push({ name: skill.name, trigger: command.trigger });
+      const existingIndex = existingSkills.findIndex((item) => item.id === skill.id);
+      if (existingIndex >= 0) existingSkills[existingIndex] = skill;
+      else existingSkills.push(skill);
     } catch (error) {
+      incomplete = true;
       warnings.push(`命令 ${relativeTo(file.path, pkg.root)} 转换失败：${error instanceof Error ? error.message : '未知错误'}`);
     }
   }
@@ -691,21 +745,24 @@ async function installPluginFiles(plugin: PluginCatalogEntry, files: readonly Ar
     ...manifestMcpServers(pkg),
     ...mcpConfigFiles(pkg).flatMap((file) => {
       try { return extractMcpServers(file.data, file.path); }
-      catch (error) { warnings.push(`MCP 配置 ${file.path} 解析失败：${error instanceof Error ? error.message : '未知错误'}`); return []; }
+      catch (error) {
+        incomplete = true;
+        warnings.push(`MCP 配置 ${file.path} 解析失败：${error instanceof Error ? error.message : '未知错误'}`);
+        return [];
+      }
     }),
   ];
   const seenMcp = new Set<string>();
   for (const server of mcpCandidates) {
-    const identity = server.name.toLowerCase();
-    if (seenMcp.has(identity)) continue;
-    seenMcp.add(identity);
+    if (seenMcp.has(server.name)) continue;
+    seenMcp.add(server.name);
     const url = mcpUrl(server.value);
     if (!url) {
       skipped.push({ component: 'local-runtime', reason: `MCP ${server.name} 不是可安全导入的公开 HTTPS 服务；不会从插件包启动本机命令，也不会保存本机/内网地址。` });
       continue;
     }
     try {
-      const curatedRemote = remoteCatalogEntries().find((entry) => entry.url === url);
+      const curatedRemote = remoteCatalogEntries().find((entry) => new URL(entry.url).href === url);
       const saved = upsertMcpServer({
         name: `${plugin.displayName} · ${server.name}`,
         url,
@@ -714,14 +771,21 @@ async function installPluginFiles(plugin: PluginCatalogEntry, files: readonly Ar
         enabled: false,
         allowWrite: false,
         lazy: true,
-      }, { allowPublicRemote: true, ...(curatedRemote ? { allowCatalogId: true } : {}) });
+        pluginOrigin: { ...pluginOrigin, componentId: `mcp:${server.name}` },
+      }, {
+        allowPublicRemote: true,
+        allowPluginOrigin: true,
+        ...(identity.legacyPublisherKey ? { pluginInstallationIdentity: identity } : {}),
+        ...(curatedRemote ? { allowCatalogId: true } : {}),
+      });
       installedMcpServers.push(saved.name);
-      if (mcpOAuthConfigured(server.value)) {
+      if (!saved.enabled && !saved.headers && mcpOAuthConfigured(server.value)) {
         warnings.push(`MCP ${server.name} 需要交互式 OAuth，但 SANMAO 目前尚不支持该授权流程；连接保持关闭。若服务同时支持静态 API Token，可在 MCP 面板单独配置，否则暂不能连接。`);
-      } else if (mcpCredentialsConfigured(server.value)) {
+      } else if (!saved.enabled && !saved.headers && mcpCredentialsConfigured(server.value)) {
         warnings.push(`MCP ${server.name} 的凭据未从插件包导入，连接保持关闭；请在 MCP 面板单独配置。`);
       }
     } catch (error) {
+      incomplete = true;
       warnings.push(`MCP ${server.name} 配置失败：${error instanceof Error ? error.message : '未知错误'}`);
     }
   }
@@ -756,12 +820,15 @@ async function installPluginFiles(plugin: PluginCatalogEntry, files: readonly Ar
     ...plugin,
     ...(manifestName ? { name: manifestName, displayName: text(pkg.manifest.displayName, 120) || manifestName } : {}),
     format: pkg.manifestFormat,
+    installationIdentity: identity,
   }, supported, unsupported);
-  return { plugin: actualPlugin, installedSkills, installedCommands, installedMcpServers, skipped, warnings };
+  return { plugin: actualPlugin, installedSkills, installedCommands, installedMcpServers, skipped, warnings, ...(incomplete ? { incomplete } : {}) };
 }
 
 export async function installPluginArchive(plugin: PluginCatalogEntry, archive: Uint8Array, options: { overwrite?: boolean; allowSkillOnly?: boolean } = {}): Promise<PluginInstallResult> {
-  return installPluginFiles(plugin, unpack(archive), options);
+  const files = unpack(archive);
+  const packageDigest = pluginArchiveContentDigest(files);
+  return installPluginFiles(plugin, files, { ...options, packageDigest });
 }
 
 export async function installPluginFromCatalogEntry(plugin: PluginCatalogEntry, options: { signal?: AbortSignal; overwrite?: boolean } = {}): Promise<PluginInstallResult> {
@@ -769,14 +836,14 @@ export async function installPluginFromCatalogEntry(plugin: PluginCatalogEntry, 
   options.signal?.throwIfAborted();
   try {
     const downloaded = await downloadGitHubSubdirectory(plugin, options.signal);
-    return await installPluginFiles({ ...plugin, source: downloaded.source }, downloaded.files, options);
+    return await installPluginFiles({ ...plugin, source: downloaded.source }, downloaded.files, { ...options, catalogEntry: plugin });
   } catch (error) {
     options.signal?.throwIfAborted();
     let failure: unknown = error;
     if (error instanceof GitHubSubdirectoryReadError) {
       try {
         const fallback = await downloadGitHubSubtreeFallback(plugin, error, options.signal);
-        return await installPluginFiles({ ...plugin, source: fallback.source }, fallback.files, options);
+        return await installPluginFiles({ ...plugin, source: fallback.source }, fallback.files, { ...options, catalogEntry: plugin });
       } catch (fallbackError) {
         options.signal?.throwIfAborted();
         failure = new Error(`${pluginDownloadError(error)}；${pluginDownloadError(fallbackError)}`);
@@ -785,7 +852,7 @@ export async function installPluginFromCatalogEntry(plugin: PluginCatalogEntry, 
     if (!canFallbackToRepository(plugin, failure)) throw failure;
     try {
       const fallback = await downloadGitHubRepositoryPlugin(plugin, options.signal);
-      return await installPluginFiles({ ...plugin, source: fallback.source }, fallback.files, options);
+      return await installPluginFiles({ ...plugin, source: fallback.source }, fallback.files, { ...options, catalogEntry: plugin });
     } catch (fallbackError) {
       options.signal?.throwIfAborted();
       throw new Error(`${pluginDownloadError(failure)}；发布仓库回退失败：${pluginDownloadError(fallbackError)}`);

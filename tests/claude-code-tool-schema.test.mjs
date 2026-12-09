@@ -34,10 +34,11 @@ const cases = {
   mcp_manage: [{ action: 'add', headers: { Authorization: 'Bearer token', 'X-Trace': 'abc' } }, { action: 'unknown' }],
   canvas_patch: [{ version: 1, operations: [{ op: 'connect', source: 'a', target: 'b', sourcePort: 'left', order: 2 }] }, { version: 2, operations: [{ op: 'connect' }] }],
   video_download: [{ url: 'https://example.com/video.mp4', format: 'best' }, { url: 'not a uri' }],
+  project_terminal: [{ command: 'npm test' }, { command: 42 }],
 };
 
-test('all fourteen built-in tool schemas convert and validate representative inputs', () => {
-  assert.equal(TOOL_REGISTRY.length, 14);
+test('all fifteen built-in tool schemas convert and validate representative inputs', () => {
+  assert.equal(TOOL_REGISTRY.length, 15);
   assert.deepEqual(Object.keys(cases).sort(), TOOL_REGISTRY.map((tool) => tool.name).sort());
 
   for (const definition of TOOL_REGISTRY) {

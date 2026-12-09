@@ -1,4 +1,5 @@
-import type { AgentAssistantRunCheckpoint } from '../contracts/agent';
+import type { AgentAssistantRunCheckpoint, AgentGeneratedFile } from '../contracts/agent';
+import { projectDeliveryImageName } from '../contracts/project-artifact';
 import {
   SAVED_IMAGE_UNVERIFIABLE,
   isSavedAgentImageCheckpoint,
@@ -7,8 +8,6 @@ import {
 } from '../contracts/agent-image-delivery';
 import { isCreativeReviewReport, type CreativeReviewReport } from '../contracts/creative-review';
 
-const LOCAL_IMAGE_REF = /^\/api\/storage\/file\?name=[0-9A-Za-z._-]+\.(?:png|jpe?g|webp|gif|bmp|svg)$/i;
-
 export function captureAgentImageDelivery(input: {
   report: CreativeReviewReport;
   artifactRef: string;
@@ -16,9 +15,11 @@ export function captureAgentImageDelivery(input: {
   modelId: string;
   modelName: string;
   providerName: string;
+  projectFile?: AgentGeneratedFile;
 }): AgentSavedImageDelivery | undefined {
   const { artifactRef, report, generationTaskId } = input;
-  if (typeof artifactRef !== 'string' || !LOCAL_IMAGE_REF.test(artifactRef)
+  const imageName = typeof artifactRef === 'string' ? projectDeliveryImageName(artifactRef) : undefined;
+  if (!imageName
     || typeof generationTaskId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(generationTaskId)
     || typeof input.modelId !== 'string' || typeof input.modelName !== 'string' || typeof input.providerName !== 'string'
     || !isCreativeReviewReport(report) || report.mediaKind !== 'image' || report.artifactRef !== artifactRef
@@ -27,8 +28,17 @@ export function captureAgentImageDelivery(input: {
   if (!rules.some((item) => item.dimension === 'image_decode') || !rules.some((item) => item.dimension === 'pixel_dimensions')) return;
   const sha256 = rules.find((item) => item.dimension === 'artifact_sha256')?.observed;
   if (typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) return;
+  const file = input.projectFile;
+  const projectFile = file?.name === imageName && file.downloadUrl === artifactRef && typeof file.mimeType === 'string'
+    && Number.isSafeInteger(file.size) && file.size >= 0 ? {
+      name: imageName, downloadUrl: artifactRef, mimeType: file.mimeType, size: file.size,
+      ...(file.projectSaved === true && typeof file.projectFileName === 'string' && !/[\/\\]/.test(file.projectFileName)
+        ? { projectSaved: true, projectFileName: file.projectFileName } : {}),
+      ...(typeof file.projectSaveError === 'string' ? { projectSaveError: file.projectSaveError } : {}),
+    } : undefined;
   return {
     sha256,
+    ...(projectFile ? { projectFile } : {}),
     report,
     generationTaskId,
     modelId: input.modelId.slice(0, 300),
@@ -60,6 +70,7 @@ export async function deliverSavedAgentImage(receipt: AgentSavedImageDelivery, v
     ok: true,
     message: '已核对并交付断点前保存的图片，SHA-256 一致；本次续跑没有再调用模型。未确认的视觉和安全维度仍以评审报告为准。',
     model: modelName,
+    ...(receipt.projectFile ? { files: [receipt.projectFile] } : {}),
     images: [{ url: report.artifactRef, modelId, modelName, providerName, creativeReview: report }],
   };
 }

@@ -28,9 +28,9 @@ function connectorApp(entry, overrides = {}) {
 
 test('marketplace connector projection exposes supported MCP, auth instructions and brand-icon proxy', () => {
   const entries = [
-    { id: 'github', name: 'GitHub', summary: 'Repo tools', publisher: 'GitHub', homepage: 'https://github.com/github/github-mcp-server', setup: { requiresAuth: true }, auth: { label: 'PAT', helpUrl: 'https://github.com/settings/tokens' }, transport: 'http' },
-    { id: 'context7', name: 'Context7', summary: 'Docs', publisher: 'Upstash', homepage: 'https://github.com/upstash/context7', setup: { requiresAuth: false }, auth: { label: 'API key', optional: true }, transport: 'http' },
-    { id: 'deepwiki', name: 'DeepWiki', summary: 'Wiki', publisher: 'DeepWiki', homepage: 'https://docs.devin.ai/work-with-devin/deepwiki-mcp', setup: { requiresAuth: false }, auth: { kind: 'none' }, transport: 'http' },
+    { id: 'github', name: 'GitHub', summary: 'Repo tools', publisher: 'GitHub', homepage: 'https://github.com/github/github-mcp-server', url: 'https://api.githubcopilot.com/mcp/', setup: { requiresAuth: true }, auth: { label: 'PAT', helpUrl: 'https://github.com/settings/tokens' }, transport: 'http' },
+    { id: 'context7', name: 'Context7', summary: 'Docs', publisher: 'Upstash', homepage: 'https://github.com/upstash/context7', url: 'https://mcp.context7.com/mcp', setup: { requiresAuth: false }, auth: { label: 'API key', optional: true }, transport: 'http' },
+    { id: 'deepwiki', name: 'DeepWiki', summary: 'Wiki', publisher: 'DeepWiki', homepage: 'https://docs.devin.ai/work-with-devin/deepwiki-mcp', url: 'https://mcp.deepwiki.com/mcp', setup: { requiresAuth: false }, auth: { kind: 'none' }, transport: 'http' },
   ];
   const catalog = createTsRequire(process.cwd(), {
     '@/lib/mcp/catalog': { catalogEntryAvailable: () => true, remoteCatalogEntries: () => entries },

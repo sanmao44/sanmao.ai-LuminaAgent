@@ -16,6 +16,7 @@ export type AgentProjectAccessState = {
   available: boolean;
   projects: string[];
   commandProjects: string[];
+  writeProjects: string[];
   grant: AgentProjectGrant | null;
 };
 

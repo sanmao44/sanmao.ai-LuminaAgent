@@ -39,6 +39,32 @@ test('the DeepSeek adapter uses its existing reasoning protocol in JSON and SSE 
   ]);
 });
 
+test('official OpenAI GPT reasoning choices reach Chat Completions in JSON and SSE only for supported model IDs', async (t) => {
+  const requests = [];
+  const openai = { id: 'openai', name: 'OpenAI', type: 'openai-compatible', platform: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'fake' };
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const payload = JSON.parse(init.body);
+    requests.push(payload);
+    return payload.stream
+      ? new Response('data: {"choices":[{"delta":{"content":"完成"},"index":0}]}\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } })
+      : Response.json({ choices: [{ message: { content: '完成' } }] });
+  });
+  assert.deepEqual(chatReasoningEfforts(openai, 'gpt-5.4'), ['none', 'low', 'medium', 'high', 'xhigh']);
+  assert.deepEqual(chatReasoningEfforts(openai, 'gpt-5.4-2026-03-05'), ['none', 'low', 'medium', 'high', 'xhigh']);
+  assert.deepEqual(chatReasoningEfforts(openai, 'gpt-5.4-pro'), []);
+  assert.deepEqual(chatReasoningEfforts(openai, 'gpt-4.1'), []);
+  assert.deepEqual(chatReasoningEfforts({ ...openai, platform: 'custom' }, 'gpt-5.4'), []);
+  assert.equal(supportsChatReasoningEffort(openai, 'gpt-5.4', messages, 'xhigh'), true);
+  assert.equal(supportsChatReasoningEffort(openai, 'gpt-5.4', messages, 'max'), false);
+
+  await chatCompletion(openai, 'gpt-5.4', { messages, reasoningEffort: 'medium' });
+  await chatCompletion(openai, 'gpt-5.4', { messages });
+  await chatCompletionStream(openai, 'gpt-5.4', { messages, reasoningEffort: 'xhigh' });
+  assert.deepEqual(requests.map(({ stream, reasoning_effort }) => [stream, reasoning_effort]), [
+    [undefined, 'medium'], [undefined, undefined], [true, 'xhigh'],
+  ]);
+});
+
 test('Agnes 3.0 Flash sends the documented Thinking settings for Chat Completions and Messages', async (t) => {
   const requests = [];
   const agnes = { ...deepSeek, id: 'agnes', name: 'Agnes', platform: 'agnes' };
@@ -72,10 +98,10 @@ test('Agnes 3.0 Flash sends the documented Thinking settings for Chat Completion
   ]);
 });
 
-test('the reasoning menu allows only the selected model’s options and offers usable alternatives', () => {
+test('the reasoning menu exposes automatic routing only for supported effort levels', () => {
   const base = { enabled: true, published: true, kind: 'chat', capabilities: ['chat'], providerName: 'Fixture' };
   const model = (id, agentReasoningEfforts, overrides = {}) => ({ ...base, id, rawId: id, displayName: id, agentReasoningEfforts, ...overrides });
-  const models = [model('DeepSeek', ['low', 'high', 'max']), model('Agnes', ['enabled']), model('plain'), model('hidden', ['enabled'], { enabled: false })];
+  const models = [model('DeepSeek', ['low', 'high', 'max']), model('Agnes', ['enabled']), model('GPT', ['none', 'low', 'medium', 'high', 'xhigh']), model('plain'), model('hidden', ['enabled'], { enabled: false })];
   const efforts = [];
   const selected = [];
   const control = (modelId, value, modelSelectionDisabled) => AgentReasoningControl({
@@ -92,13 +118,21 @@ test('the reasoning menu allows only the selected model’s options and offers u
   assert.deepEqual(agnesMenu.props.options.map(({ value }) => value), ['auto', 'enabled']);
   agnesMenu.props.onChange('max');
   agnesMenu.props.onChange('enabled');
+  const gptMenu = control('GPT', 'xhigh');
+  assert.equal(gptMenu.props.value, 'xhigh');
+  assert.deepEqual(gptMenu.props.options.map(({ value }) => value), ['auto', 'none', 'low', 'medium', 'high', 'xhigh']);
   const unsupported = control('plain', 'max');
   const html = renderToStaticMarkup(unsupported);
   assert.match(html, /不提供|不可调/);
   assert.doesNotMatch(html, /<button[^>]*disabled/);
-  assert.deepEqual(unsupported.props.options.map(({ value }) => value), ['unavailable', 'model:DeepSeek', 'model:Agnes']);
+  assert.deepEqual(unsupported.props.options.map(({ value }) => value), ['unavailable', 'model:DeepSeek', 'model:Agnes', 'model:GPT']);
   unsupported.props.onChange('model:Agnes');
-  control('auto', 'auto', true).props.onChange('model:DeepSeek');
-  assert.deepEqual(efforts, ['max', 'enabled']);
+  const automatic = control('auto', 'high');
+  assert.equal(automatic.props.value, 'high');
+  assert.deepEqual(automatic.props.options.map(({ value }) => value), ['auto', 'none', 'low', 'medium', 'high', 'xhigh', 'max', 'enabled']);
+  assert.match(automatic.props.options.find(({ value }) => value === 'high').description, /仅使用支持此档位的模型/u);
+  automatic.props.onChange('max');
+  control('auto', 'auto', true).props.onChange('low');
+  assert.deepEqual(efforts, ['max', 'enabled', 'max', 'low']);
   assert.deepEqual(selected, ['Agnes']);
 });

@@ -7,6 +7,7 @@ import ts from 'typescript';
 
 const source = await readFile(new URL('../lib/skills.ts', import.meta.url), 'utf8');
 const builtInSource = await readFile(new URL('../packages/contracts/sanmao-docs.ts', import.meta.url), 'utf8');
+const pluginSource = await readFile(new URL('../packages/contracts/plugin.ts', import.meta.url), 'utf8');
 const dataPathsSource = await readFile(new URL('../lib/data-paths.ts', import.meta.url), 'utf8');
 const skillRoutingSource = await readFile(new URL('../packages/agent-core/skill-routing.ts', import.meta.url), 'utf8');
 const dataPathsCompiled = ts.transpileModule(dataPathsSource, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -15,7 +16,9 @@ const dataPathsUrl = `data:text/javascript;base64,${Buffer.from(dataPathsCompile
 const skillRoutingUrl = `data:text/javascript;base64,${Buffer.from(skillRoutingCompiled).toString('base64')}`;
 const builtInCompiled = ts.transpileModule(builtInSource, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
 const builtInUrl = `data:text/javascript;base64,${Buffer.from(builtInCompiled).toString('base64')}`;
-const compiled = ts.transpileModule(source.replace("from '@/packages/contracts/sanmao-docs'", `from '${builtInUrl}'`).replace("from './data-paths'", `from '${dataPathsUrl}'`).replace("from '../packages/agent-core/skill-routing'", `from '${skillRoutingUrl}'`).replaceAll("import('undici')", `import('${import.meta.resolve('undici')}')`), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+const pluginCompiled = ts.transpileModule(pluginSource, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+const pluginUrl = `data:text/javascript;base64,${Buffer.from(pluginCompiled).toString('base64')}`;
+const compiled = ts.transpileModule(source.replace("from '@/packages/contracts/sanmao-docs'", `from '${builtInUrl}'`).replace("from '@/packages/contracts/plugin'", `from '${pluginUrl}'`).replace("from './data-paths'", `from '${dataPathsUrl}'`).replace("from '../packages/agent-core/skill-routing'", `from '${skillRoutingUrl}'`).replaceAll("import('undici')", `import('${import.meta.resolve('undici')}')`), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
 const skillsModuleUrl = `data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`;
 const skills = await import(skillsModuleUrl);
 const skillRouting = await import(`data:text/javascript;base64,${Buffer.from(skillRoutingCompiled).toString('base64')}`);
@@ -166,6 +169,7 @@ test('技能索引只列出已启用技能并受条数上限约束', () => {
 });
 
 test('Agent 技能上下文包含索引与工具说明', async () => {
+
   const { store, cleanup } = await tempStore();
   try {
     skills.installSkill({ id: 'demo', name: '演示技能', description: '演示用', body: '步骤' }, store);
@@ -178,6 +182,23 @@ test('Agent 技能上下文包含索引与工具说明', async () => {
     assert.equal(disabled.indexSection, '');
     assert.equal(disabled.toolHint, '');
     assert.equal(disabled.skills.length, 0);
+  } finally {
+    await cleanup();
+  }
+});
+
+test('插件级技能上下文只暴露该插件已启用的子技能', async () => {
+  const { store, cleanup } = await tempStore();
+  try {
+    const pluginOrigin = { key: 'a'.repeat(64), pluginId: 'demo-plugin', marketplace: 'codex-community', format: 'codex', name: 'Demo Plugin' };
+    skills.installSkill({ id: 'plugin-child', name: '插件子技能', description: '插件内部流程', body: '插件步骤', pluginOrigin }, store);
+    skills.installSkill({ id: 'other-child', name: '其他技能', description: '不应暴露', body: '其他步骤', pluginOrigin: { ...pluginOrigin, key: 'b'.repeat(64), pluginId: 'other-plugin', name: 'Other Plugin' } }, store);
+
+    const context = skills.buildAgentSkillContext({ settings: { skillsEnabled: true }, dataDir: store.dataDir, skillIds: ['plugin-child'] });
+    assert.deepEqual(context.skills.map((skill) => skill.id), ['plugin-child']);
+    assert.deepEqual(context.allowedSkillIds, ['plugin-child']);
+    assert.match(context.indexSection, /插件内部流程/);
+    assert.doesNotMatch(context.indexSection, /不应暴露/);
   } finally {
     await cleanup();
   }
@@ -559,14 +580,16 @@ test('Skill capability uses injected ports for search, read and install', async 
   assert.deepEqual(JSON.parse(result.content), { ok: true, query: 'demo', resultCount: 1, skills: [{ id: 'demo', name: 'Demo', description: 'demo skill', tags: ['demo'] }], hint: '用 skill_read 读取需要的技能后再执行。' });
   const read = await executeSkillCapability({ state, call: { id: 'read-1', function: { name: 'skill_read' } }, args: { id: 'demo' }, skillContext: context, skillPorts: ports, signal, installer: { kind: 'agent', name: 'test', detail: 'test' }, parseToolArguments: () => ({}) });
   assert.equal(JSON.parse(read.content).content, 'instructions');
-  assert.deepEqual(calls, [['usage', 'demo']]);
+  const blockedRead = await executeSkillCapability({ state, call: { id: 'read-outside-plugin', function: { name: 'skill_read' } }, args: { id: 'demo' }, skillContext: { ...context, allowedSkillIds: ['different-plugin-skill'] }, skillPorts: ports, signal, installer: { kind: 'agent', name: 'test', detail: 'test' }, parseToolArguments: () => ({}) });
+  assert.match(JSON.parse(blockedRead.content).error, /不包含这个技能/);
+  assert.deepEqual(calls, [['usage', 'demo']], '越出所选插件范围时不得读取或记录其他技能');
   const canonicalDocument = await executeSkillCapability({ state, call: { id: 'read-2', function: { name: 'skill_read' } }, args: { id: 'demo', file: 'SKILL.md' }, skillContext: context, skillPorts: ports, signal, installer: { kind: 'agent', name: 'test', detail: 'test' }, parseToolArguments: () => ({}) });
   assert.equal(JSON.parse(canonicalDocument.content).content, 'instructions', '根级 SKILL.md 应读取技能正文，不应当作附件');
   const nestedDocument = await executeSkillCapability({ state, call: { id: 'read-3', function: { name: 'skill_read' } }, args: { id: 'demo', file: 'references/SKILL.md' }, skillContext: context, skillPorts: ports, signal, installer: { kind: 'agent', name: 'test', detail: 'test' }, parseToolArguments: () => ({}) });
   assert.match(JSON.parse(nestedDocument.content).error, /没有这个附件/);
   const installed = await executeSkillCapability({ state, call: { id: 'install-1', function: { name: 'skill_install' } }, args: { name: 'New skill', body: 'new instructions' }, skillContext: context, skillPorts: ports, signal, installer: { kind: 'agent', name: 'test', detail: 'test' }, parseToolArguments: () => ({}) });
   assert.equal(JSON.parse(installed.content).id, 'installed');
-  assert.equal(state.skillToolCalls, 5);
+  assert.equal(state.skillToolCalls, 6);
   assert.equal(state.skillInstalls, 1);
 });
 

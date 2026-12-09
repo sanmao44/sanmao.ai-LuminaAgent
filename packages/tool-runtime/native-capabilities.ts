@@ -1,4 +1,5 @@
 import { TEXT_FILE_MAX_PER_CALL } from '../contracts/artifact';
+import type { AgentGeneratedFile } from '../contracts/agent';
 import type { CanvasPatch } from '../contracts/canvas';
 import type { ChatMessage } from '../contracts/chat';
 import { isVideoDownloadBrowserSession, type VideoDownloadBrowserSession } from '../contracts/video-download';
@@ -19,7 +20,7 @@ type NativeCapabilityInput = {
   searchQuery?: string;
   searchWeb?: (query: string, signal: AbortSignal) => Promise<unknown>;
   formatWebSearchContext?: (value: unknown) => string;
-  normalizeGeneratedFile?: (raw: unknown, index: number) => { name: string; size: number; [key: string]: unknown } | null;
+  normalizeGeneratedFile?: (raw: unknown, index: number) => AgentGeneratedFile | null;
   canvasDocument?: unknown;
   parseToolArguments?: (raw?: string) => unknown;
   validateCanvasPatch?: (document: unknown, patch: CanvasPatch) => { ok: true } | { ok: false; error: string; operationIndex?: number };
@@ -66,12 +67,12 @@ export async function executeWebCapability(input: NativeCapabilityInput): Promis
   }
 }
 
-export function executeFileCapability(input: NativeCapabilityInput): NativeCapabilityResult {
+export function executeFileCapability(input: NativeCapabilityInput): { message: ChatMessage; files?: AgentGeneratedFile[] } {
   const entries = Array.isArray(input.args.files) ? input.args.files : [input.args];
   const fail = (error: string) => ({ message: toolMessage(input.callId, { ok: false, error }) });
   if (!entries.length) return fail('没有收到有效的文件内容');
   if (entries.length > TEXT_FILE_MAX_PER_CALL) return fail(`一次最多交付 ${TEXT_FILE_MAX_PER_CALL} 个文本文件，请分批生成`);
-  const files: NonNullable<NativeCapabilityResult['files']> = [];
+  const files: AgentGeneratedFile[] = [];
   for (const [index, entry] of entries.entries()) {
     const file = input.normalizeGeneratedFile?.(entry, index);
     if (!file) return fail(`第 ${index + 1} 个文件的内容无效、不完整或超出上限，未交付部分文件`);

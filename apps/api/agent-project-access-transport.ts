@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isAdminRequest, isLoopbackRequest, networkMode } from '@/lib/auth';
 import { isLocalLifecycleEnabled } from '@/lib/local-lifecycle';
-import { addPickedLocalProject, eligibleLocalProjects, grantLocalProjectAccess, listLocalProjectDirectories, readLocalProjectGrant, revokeLocalProjectAccess } from '@/lib/agent/project-access';
+import { addPickedLocalProject, eligibleLocalProjects, grantLocalProjectAccess, listLocalProjectDirectories, listLocalProjectWriteDirectories, readLocalProjectGrant, revokeLocalProjectAccess, setLocalProjectWriteAccess } from '@/lib/agent/project-access';
 import { pickFolder } from '@/lib/mcp/pick-folder';
 import { AGENT_PROJECT_GRANT_HEADER, AGENT_PROJECT_GRANT_TTL_MS, isAgentProjectDirectory, isAgentProjectGrantRevision, type AgentProjectAccessState, type AgentProjectGrant, type AgentProjectPickResult } from '@/packages/contracts/project-command';
 
@@ -57,13 +57,13 @@ export function projectGrantForTurn(request: Request) {
 
 function projectAccessState(grant: AgentProjectGrant | null): AgentProjectAccessState {
   const projects = listLocalProjectDirectories();
-  return { available: true, projects, commandProjects: eligibleLocalProjects(projects), grant };
+  return { available: true, projects, commandProjects: eligibleLocalProjects(projects), writeProjects: listLocalProjectWriteDirectories(projects), grant };
 }
 
 export async function handleAgentProjectAccessRequest(request: Request, chooseFolder = pickFolder) {
   const binding = browserBinding(request);
   if (!binding) return request.method === 'GET'
-    ? Response.json({ available: false, projects: [], commandProjects: [], grant: null } satisfies AgentProjectAccessState, { headers: noStore })
+    ? Response.json({ available: false, projects: [], commandProjects: [], writeProjects: [], grant: null } satisfies AgentProjectAccessState, { headers: noStore })
     : Response.json({ error: '只允许在本机同源页面更改项目授权。' }, { status: 403, headers: noStore });
   const token = grantToken(request);
   if (request.method === 'GET') {
@@ -78,7 +78,14 @@ export async function handleAgentProjectAccessRequest(request: Request, chooseFo
   if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
     return Response.json({ error: '项目授权请求必须使用 JSON。' }, { status: 400, headers: noStore });
   }
-  const input = await request.json().catch(() => null) as { action?: unknown; directory?: unknown } | null;
+  const input = await request.json().catch(() => null) as { action?: unknown; directory?: unknown; write?: unknown } | null;
+  if (input?.action === 'write') {
+    if (!isAgentProjectDirectory(input.directory) || typeof input.write !== 'boolean' || !setLocalProjectWriteAccess(input.directory, input.write)) {
+      return Response.json({ error: '写入权限只能设置到当前已授权的具体项目目录。' }, { status: 400, headers: noStore });
+    }
+    const grant = await readLocalProjectGrant(binding, token);
+    return Response.json(projectAccessState(grant), { headers: noStore });
+  }
   if (input?.action === 'pick') {
     let picked: Awaited<ReturnType<typeof pickFolder>>;
     try { picked = await chooseFolder(); }

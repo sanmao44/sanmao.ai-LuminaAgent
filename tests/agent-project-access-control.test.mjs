@@ -1,0 +1,194 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createTsRequire } from './ts-require.mjs';
+
+let hookValues = [];
+let hookIndex = 0;
+let filesystem = {};
+
+const reactHooks = {
+  useState(initial) {
+    const index = hookIndex++;
+    if (!(index in hookValues)) hookValues[index] = initial;
+    return [hookValues[index], (next) => {
+      hookValues[index] = typeof next === 'function' ? next(hookValues[index]) : next;
+    }];
+  },
+  useEffect(effect, dependencies) {
+    if (typeof document === 'undefined' && dependencies?.length === 0) return;
+    effect();
+  },
+  useRef(initial) {
+    const index = hookIndex++;
+    if (!(index in hookValues)) hookValues[index] = { current: initial };
+    return hookValues[index];
+  },
+};
+
+function SelectMenu({ ariaLabel, triggerLabel, className }) {
+  return createElement('button', { type: 'button', 'aria-label': ariaLabel, className }, triggerLabel);
+}
+
+const load = createTsRequire(process.cwd(), {
+  react: reactHooks,
+  '@/components/SelectMenu': { __esModule: true, default: SelectMenu },
+  './useAgentProjectFilesystem': { useAgentProjectFilesystem: () => filesystem },
+});
+const AgentProjectAccessControl = load('./components/AgentProjectAccessControl').default;
+const directory = 'C:/projects/demo';
+
+function props(overrides = {}) {
+  return {
+    directory,
+    access: { available: true, projects: [directory], commandProjects: [], writeProjects: [] },
+    busy: false,
+    projectGrant: null,
+    refresh: async () => {},
+    changeProjectAccess: async () => {},
+    setProjectWriteAccess: async () => {},
+    pickProjectDirectory: async () => null,
+    onSelectDirectory: async () => {},
+    ...overrides,
+  };
+}
+
+function renderTree(componentProps) {
+  hookIndex = 0;
+  return AgentProjectAccessControl(componentProps);
+}
+
+function findElements(node, predicate, found = []) {
+  if (Array.isArray(node)) {
+    for (const child of node) findElements(child, predicate, found);
+  } else if (node && typeof node === 'object') {
+    if (predicate(node)) found.push(node);
+    findElements(node.props?.children, predicate, found);
+  }
+  return found;
+}
+
+test('successful project access updates do not leave a floating confirmation over the composer', async () => {
+  hookValues = [];
+  filesystem = { working: false, loading: false, ready: true, status: null, enable: async () => {} };
+  let changedDirectory;
+  const componentProps = props({ changeProjectAccess: async (value) => { changedDirectory = value; } });
+  const firstTree = renderTree(componentProps);
+  const [context] = findElements(firstTree, (element) => element.type === 'details');
+  const contextRef = context.props.ref;
+  contextRef.current = { open: true, contains: () => true, querySelector: () => ({ focus() {} }) };
+  const [accessButton] = findElements(firstTree, (element) => element.props?.className === 'agent-project-access-trigger agent-project-access-toolbar');
+
+  assert.ok(accessButton);
+  assert.equal(accessButton.props.title, undefined);
+  accessButton.props.onClick();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const tree = renderTree(componentProps);
+  const markup = renderToStaticMarkup(tree);
+  assert.equal(changedDirectory, directory);
+  assert.equal(findElements(context, (element) => element.props?.className === 'agent-project-access-trigger').length, 0,
+    'command permission is controlled from the composer instead of being buried in the project menu');
+  assert.equal(findElements(tree, (element) => element.props?.className === 'agent-project-access-trigger agent-project-access-toolbar').length, 1);
+  assert.equal(contextRef.current.open, false, 'successful actions close the project popover so it cannot cover the composer');
+  let escapePrevented = false;
+  let escapeStopped = false;
+  context.props.onKeyDown({ key: 'Escape', preventDefault() { escapePrevented = true; }, stopPropagation() { escapeStopped = true; } });
+  assert.equal(contextRef.current.open, false);
+  assert.equal(escapePrevented && escapeStopped, true);
+  assert.equal(findElements(tree, (element) => element.props?.className === 'agent-project-notice').length, 0);
+  assert.doesNotMatch(markup, /\stitle=/u);
+});
+
+test('project access errors are shown in the control strip and clear automatically', async () => {
+  hookValues = [];
+  filesystem = { working: false, loading: false, ready: true, status: null, enable: async () => {} };
+  const componentProps = props({ changeProjectAccess: async () => { throw new Error('本地权限更新失败'); } });
+  const firstTree = renderTree(componentProps);
+  const [context] = findElements(firstTree, (element) => element.type === 'details');
+  const contextRef = context.props.ref;
+  contextRef.current = { open: true, contains: () => true, querySelector: () => ({ focus() {} }) };
+  const [accessButton] = findElements(firstTree, (element) => element.props?.className === 'agent-project-access-trigger agent-project-access-toolbar');
+  accessButton.props.onClick();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  let expireNotice;
+  globalThis.setTimeout = (callback, delay) => {
+    assert.equal(delay, 5000);
+    expireNotice = callback;
+    return 1;
+  };
+  globalThis.clearTimeout = () => {};
+  try {
+    const errorTree = renderTree(componentProps);
+    assert.equal(contextRef.current.open, true, 'a failed switch keeps the relevant project controls visible');
+    const [notice] = findElements(errorTree, (element) => element.props?.role === 'status');
+    assert.equal(notice.props.children, '本地权限更新失败');
+    assert.equal(typeof expireNotice, 'function');
+
+    expireNotice();
+    assert.equal(contextRef.current.open, false, 'expired notices close the project popover');
+    const clearedTree = renderTree(componentProps);
+    assert.equal(findElements(clearedTree, (element) => element.props?.className === 'agent-project-notice').length, 0);
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+  }
+});
+
+
+test('project write permission is independent from local command approval', async () => {
+  hookValues = [];
+  filesystem = { working: false, loading: false, ready: true, status: null, enable: async () => {} };
+  let changed;
+  const componentProps = props({ setProjectWriteAccess: async (...args) => { changed = args; } });
+  const tree = renderTree(componentProps);
+  const [writeButton] = findElements(tree, (element) => element.props?.className === 'agent-project-write-trigger');
+
+  assert.ok(writeButton);
+  assert.equal(writeButton.props['aria-pressed'], false);
+  assert.match(writeButton.props['aria-description'], /命令执行权限独立管理/u);
+  writeButton.props.onClick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(changed, [directory, true]);
+});
+
+test('command permission toggles with one composer click and is unavailable until a project is selected', async () => {
+  hookValues = [];
+  filesystem = { working: false, loading: false, ready: true, status: null, enable: async () => {} };
+  let changed;
+  const componentProps = props({ changeProjectAccess: async (value) => { changed = value; } });
+  const tree = renderTree(componentProps);
+  const [toggle] = findElements(tree, (element) => element.props?.className === 'agent-project-access-trigger agent-project-access-toolbar');
+
+  assert.ok(toggle);
+  assert.equal(toggle.props['aria-pressed'], false);
+  assert.match(toggle.props['aria-label'], /每次确认/u);
+  assert.equal(toggle.props.children[1].props.children, '项目确认');
+  toggle.props.onClick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(changed, directory, 'the click grants only the selected project');
+
+  hookValues = [];
+  let revoked;
+  const grantedTree = renderTree(props({
+    projectGrant: { directory, expiresAt: Date.now() + 60_000, revision: 'grant-revision' },
+    changeProjectAccess: async (value) => { revoked = value; },
+  }));
+  const [grantedToggle] = findElements(grantedTree, (element) => element.props?.className === 'agent-project-access-trigger agent-project-access-toolbar');
+  assert.equal(grantedToggle.props['aria-pressed'], true);
+  assert.equal(grantedToggle.props.children[1].props.children, '项目自动');
+  grantedToggle.props.onClick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(revoked, null, 'the same composer click restores per-command approval');
+
+  hookValues = [];
+  const noProjectTree = renderTree(props({ directory: null }));
+  const [disabledToggle] = findElements(noProjectTree, (element) => element.props?.className === 'agent-project-access-trigger agent-project-access-toolbar');
+  assert.equal(disabledToggle.props.disabled, true);
+  assert.match(disabledToggle.props['aria-label'], /未选择项目/u);
+  assert.equal(disabledToggle.props.children[1].props.children, '选项目');
+});

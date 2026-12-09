@@ -1,3 +1,4 @@
+import { resolveRemoteMcpServer } from '@/packages/contracts/mcp';
 import { isAdminRequest } from '@/lib/auth';
 import {
   MCP_CATALOG_ENTRIES,
@@ -78,7 +79,9 @@ function snapshot() {
   const servers = rawServers.map((server) => ({ ...redactMcpServer(server), protocol: resolveMcpProtocolNegotiation(server) }));
   const catalog = MCP_CATALOG_ENTRIES.map((entry) => {
     const runtime = runtimes.find((item) => item.id === entry.id);
-    const config = rawServers.find((item) => item.id === entry.id);
+    const config = isRemoteCatalogEntry(entry)
+      ? resolveRemoteMcpServer(rawServers, entry.id, new URL(entry.url).href)
+      : rawServers.find((item) => item.id === entry.id);
     return {
       id: entry.id,
       name: entry.name,
@@ -129,7 +132,7 @@ function snapshot() {
         label: entry.auth?.label || '',
         helpUrl: entry.auth?.helpUrl || '',
         note: entry.auth?.note || '',
-        configured: Boolean(config && Object.keys(config.headers || {}).length),
+        configured: Boolean(config && entry.auth?.headerName && config.headers?.[entry.auth.headerName.toLowerCase()]),
       },
       // 远端条目的可选项：能力组（toolsets）与写权限分项。写权限项打平成一维，
       // 面板只关心「有哪几项、哪几项是开的」。
