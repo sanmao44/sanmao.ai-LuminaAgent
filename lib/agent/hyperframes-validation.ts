@@ -12,6 +12,8 @@ const layer = z.strictObject({
   path: z.string().min(1).max(1_400).regex(/^M[\d\s.,+\-MmLlHhVvCcSsQqTtAaZz]+$/).optional(),
   text: z.string().trim().min(1).max(80).optional(),
   size: z.number().min(1).max(18).optional(),
+  glow: z.number().min(0).max(10).optional(),
+  sequence: z.strictObject({ values: z.array(z.string().min(1).max(80)).min(1).max(32), seconds: z.number().min(0.25).max(30) }).optional(),
   rotation: z.number().min(-180).max(180).optional(),
   opacity: z.number().min(0.05).max(1).optional(),
   motion: z.strictObject({
@@ -54,12 +56,18 @@ export function validateVideoComposition(value: unknown) {
       if ((item.kind === 'path') !== Boolean(item.path) || (item.kind === 'text') !== Boolean(item.text)) {
         return { error: `场景 ${sceneIndex + 1} 的第 ${layerIndex + 1} 层：路径图层须提供 path，文字图层须提供 text。` } as const;
       }
+      if (item.sequence && item.kind !== 'text') {
+        return { error: `场景 ${sceneIndex + 1} 的第 ${layerIndex + 1} 层：文字序列只能用于文字图层。` } as const;
+      }
+      if (item.sequence && item.sequence.seconds > scene.seconds) {
+        return { error: `场景 ${sceneIndex + 1} 的第 ${layerIndex + 1} 层：文字序列时长不能超过场景时长。` } as const;
+      }
       if (item.motion && item.motion.delay + item.motion.seconds > scene.seconds + 1e-8) {
         return { error: `场景 ${sceneIndex + 1} 的第 ${layerIndex + 1} 层：动画延迟加持续时间不得超过该场景时长。` } as const;
       }
     }
   }
-  if (scenes.length === 1 && !scenes[0].layers.some((item) => item.motion)) return { error: '短片需要可见的图层运动。' } as const;
+  if (scenes.length === 1 && !scenes[0].layers.some((item) => item.motion || item.sequence)) return { error: '短片需要可见的图层运动。' } as const;
   const data: VideoComposition = parsed.data;
   return { data } as const;
 }
@@ -77,6 +85,6 @@ export function bindHyperframesComposition(turn: HyperframesCreativeTurn, value:
   const total = composition.scenes.reduce((sum, scene) => sum + scene.seconds, 0);
   if (turn.seconds !== undefined && turn.seconds !== total) return { error: `场景时长合计须为 ${turn.seconds} 秒。` } as const;
   if (turn.sceneCount && turn.sceneCount !== composition.scenes.length) return { error: `需要 ${turn.sceneCount} 个场景。` } as const;
-  const request = { project: 'video-composition', output: turn.output, composition };
+  const request = { project: 'video-composition', output: turn.output, composition, resolution: turn.resolution, fps: turn.fps };
   return isHyperframesRequest(request) ? { request } as const : { error: 'MP4 文件名不符合本地执行格式。' } as const;
 }

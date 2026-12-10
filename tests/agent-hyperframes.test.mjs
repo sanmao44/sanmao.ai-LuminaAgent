@@ -17,6 +17,8 @@ const { createApproval, readApproval } = load('./lib/agent/approval');
 const { hyperframesCheckReceipt, hyperframesRenderProgress } = load('./lib/agent/hyperframes-check-receipt');
 const { readCommandSteps } = load('./lib/agent/command-step-history');
 const { hyperframesPreviewHtml } = load('./lib/agent/hyperframes-preview');
+const { bindHyperframesComposition, validateVideoComposition } = load('./lib/agent/hyperframes-validation');
+const { hyperframesCompositionHtml } = load('./lib/agent/hyperframes-composition');
 
 function prepare(compose, options = {}) {
   return prepareHyperframesComposition({
@@ -35,6 +37,26 @@ async function useTempData(t) {
     await rm(dir, { recursive: true, force: true });
   });
 }
+
+test('countdown composition binds requested 1080p/30fps and safely renders neon text sequences', () => {
+  const values = ['10', '9', '8', '7', '6', '5', '4', '3', '2', '1', '0'];
+  const turn = {kind: 'composition', instruction: 'countdown', output: 'countdown.mp4', aspect: '16:9', seconds: 10, sceneCount: 1, resolution: '1080p', fps: 30, speech: 'none', subtitles: false };
+  const scene = { seconds: 10, background: ['#09051f', '#101a38'], layers: [{ x: 25, y: 25, width: 50, height: 50, color: '#00f5ff', kind: 'text', text: '10', size: 18, glow: 10, sequence: { values, seconds: 10 } }] };
+  const bound = bindHyperframesComposition(turn, { treatment: 'flat', scenes: [scene] });
+  assert.ok(bound.request);
+  assert.equal(bound.request.resolution, '1080p');
+  assert.equal(bound.request.fps, 30);
+  const html = hyperframesCompositionHtml(bound.request.composition, new Map(), bound.request.resolution);
+  assert.match(html, /data-width="1920" data-height="1080"/);
+  assert.match(html, /filter:drop-shadow/);
+  assert.equal((html.match(/tl\.call\(/g) || []).length, 11);
+  assert.match(html, /textContent="0"/);
+  assert.equal(validateVideoComposition({ ...bound.request.composition, scenes: [{ ...scene, layers: [{ x: 25, y: 25, width: 50, height: 50, color: '#00f5ff', kind: 'rect', sequence: { values, seconds: 10 } }] }] }).error?.includes('文字序列'), true);
+  assert.equal(validateVideoComposition({ ...bound.request.composition, scenes: [{ ...scene, layers: [{ ...scene.layers[0], sequence: { values, seconds: 11 } }] }] }).error?.includes('不能超过场景时长'), true);
+  const hostile = hyperframesCompositionHtml({ ...bound.request.composition, scenes: [{ ...scene, layers: [{ ...scene.layers[0], sequence: { values: ['10', '</script><script>alert(1)</script>'], seconds: 10 } }] }] }, new Map(), '1080p');
+  assert.match(hostile, /\\u003c\/script\\u003e/);
+  assert.doesNotMatch(hostile, /textContent="<\/script><script>alert/);
+});
 
 test('one invalid JSON draft is corrected and the explicit output requirements are bound server-side', async (t) => {
   await useTempData(t);
@@ -197,6 +219,42 @@ test('render failure preserves the verified HTML and a skipped browser check pre
   assert.equal(savedSteps[0].kind, 'file');
   assert.equal(savedSteps[0].exitCode, null);
   assert.doesNotMatch(JSON.stringify(receipts), /private (?:content|body)/);
+});
+
+test('render invokes the requested CLI FPS and refuses an MP4 whose probe rate is wrong', async (t) => {
+  await useTempData(t);
+  const old = process.env.HYPERFRAMES_BROWSER_PATH;
+  process.env.HYPERFRAMES_BROWSER_PATH = process.execPath;
+  t.after(() => { if (old === undefined) delete process.env.HYPERFRAMES_BROWSER_PATH; else process.env.HYPERFRAMES_BROWSER_PATH = old; });
+  const renderArgs = [];
+  const savedMp4 = [];
+  let observedFps = 25;
+  const { runHyperframes } = createTsRequire(process.cwd(), {
+    '@/lib/store': { getPublicState: () => ({ settings: { videoStoragePath: '' } }) },
+    '@/lib/video-storage': { persistVideoBuffer: async (data) => { savedMp4.push(data.length); return { bytes: data.length, url: '/countdown.mp4' }; } },
+    '@/lib/artifacts/storage': { artifactStore: { save: async (input) => ({ id: '70ac6090-adfa-4a16-b142-cfe54433567b', name: input.name, size: input.data.length, downloadUrl: '/preview' }) } },
+    [path.resolve('lib/agent/local-command-process')]: { runLocalCommand: async (options) => {
+      const args = options.display.args; const command = args[0]; let stdout = '';
+      if (command === 'init') { const dir = path.join(options.directory, args[1]); await mkdir(dir); await writeFile(path.join(dir, 'index.html'), '<html><script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script></html>'); }
+      if (command === 'render') { renderArgs.push(args); await writeFile(path.join(options.directory, args[2]), 'fake-mp4'); }
+      if (command === 'lint') stdout = JSON.stringify({ ...lint, ok: true });
+      if (command === 'check') stdout = JSON.stringify(check);
+      if (options.display.executable === 'ffprobe') stdout = JSON.stringify({ streams: [{ codec_type: 'video', codec_name: 'h264', width: 1920, height: 1080, avg_frame_rate: observedFps + '/1' }], format: { duration: '10', format_name: 'mov,mp4,m4a' } });
+      return { ...options.display, id: options.id, label: options.label, directory: options.directory, stdout, stderr: '', state: 'succeeded', exitCode: 0, durationMs: 1, outputTruncated: false };
+    } },
+  })('./lib/agent/hyperframes');
+  const composition = { aspect: '16:9', treatment: 'flat', subtitles: false, speech: 'none', scenes: [{ seconds: 10, background: ['#09051f', '#101a38'], layers: [{ x: 25, y: 25, width: 50, height: 50, color: '#00f5ff', kind: 'text', text: '10', sequence: { values: ['10', '9', '8', '7', '6', '5', '4', '3', '2', '1', '0'], seconds: 10 } }] }] };
+  const input = { project: 'countdown', output: 'countdown.mp4', resolution: '1080p', fps: 30, composition };
+  const run = () => runHyperframes(input, { callId: 'fps-fixture', onStep() {} });
+  const mismatch = await run();
+  assert.equal(mismatch.ok, false);
+  assert.match(mismatch.error, /展开步骤/);
+  assert.equal(savedMp4.length, 0);
+  observedFps = 30;
+  const accepted = await run();
+  assert.equal(accepted.ok, true);
+  assert.equal(savedMp4.length, 1);
+  assert.ok(renderArgs.every((args) => args.includes('--fps') && args.includes('30')));
 });
 
 test('downloaded HTML packages known local narration and runtime, with external resources disabled', () => {

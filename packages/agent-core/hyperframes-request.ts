@@ -1,5 +1,5 @@
 import type { HyperframesRequest } from '../contracts/local-command';
-import type { VideoComposition } from '../contracts/video-composition';
+import type { VideoComposition, VideoFrameRate, VideoResolution } from '../contracts/video-composition';
 
 const PART = '[a-zA-Z0-9][a-zA-Z0-9_-]{0,59}';
 const RESERVED = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
@@ -10,12 +10,15 @@ const DIRECTORY = new RegExp(`^cd +(${PART})$`, 'i');
 const RENDER = new RegExp(`^(?:npx +)?hyperframes +render +--output +(${PART}\\.mp4)$`, 'i');
 const BLANK_VIDEO = new RegExp(`^(?:请|帮我)?(?:用|使用)\\s*HyperFrames\\s*(?:渲染|生成)\\s*空白模板[，, ]*(?:(?:输出|生成|保存为)\\s*)(${PART}\\.mp4)[。.!！]?$`, 'iu');
 
-export function hasHyperframesTarget(value: unknown): value is { project: string; output: string; composition?: unknown } {
+export function hasHyperframesTarget(value: unknown): value is HyperframesRequest {
   if (!value || typeof value !== 'object') return false;
-  const { project, output } = value as Partial<HyperframesRequest>;
+  const target = value as Partial<HyperframesRequest>;
+  const { project, output } = target;
   return typeof project === 'string' && PROJECT.test(project) && !RESERVED.test(project)
     && typeof output === 'string' && OUTPUT.test(output) && !RESERVED.test(output.slice(0, -4))
-    && Object.keys(value).every((key) => ['project', 'output', 'composition'].includes(key));
+    && (target.resolution === undefined || target.resolution === '720p' || target.resolution === '1080p')
+    && (target.fps === undefined || [24, 25, 30, 50, 60].includes(target.fps))
+    && Object.keys(value).every((key) => ['project', 'output', 'composition', 'resolution', 'fps'].includes(key));
 }
 
 /** Recognize an explicit recipe without interpreting shell syntax. */
@@ -43,12 +46,13 @@ const VIDEO_FORMAT = /(?:视频|短片|成片|竖轴|竖屏|横屏|\bmp4\b|\bree
 const VIDEO_ACTION = /(?:制作|创作|做(?:一个|一段|一支|一条|个|段)|生成|合成|渲染|导出|出片|交付|给我|\brender\b|\bcreate\b|\bmake\b)/iu;
 const TIME = /(?:^|[^.\d])(\d{1,3}(?:\.\d+)?)\s*(?:秒|seconds?\b|s\b)/iu;
 const FOLLOWUP = /^(?:有工具[，,。！!\s]+)?(?:请\s*)?(?:你\s*)?(?:自己|直接|实际|现在)?\s*(?:(?:调用|使用)(?:工具)?|继续(?:执行|渲染|做|生成)?|执行|开始|照做|按刚才(?:的要求)?做)(?:吧|它|上一条|上面的任务)?[。.!！\s]*$/u;
+const PLAN_ONLY = /(?:只|仅)(?:给我)?(?:写|提供|整理|输出|需要)?[^。！？\n]{0,30}(?:分镜|方案|脚本|提示词|教程)/u;
 const QUESTION = /^(?:请问\s*|请\s*)?(?:怎么|如何|为什么|什么是|能不能|有没有|是否|解释|介绍|分析|评估|how\b|what\b|why\b|can\s+(?:it|hyperframes)\b)|[?？]\s*$|(?:先|只|仅)(?:给|写|提供|整理|输出|需要)?\s*(?:我)?\s*(?:分镜|方案|脚本|提示词|教程)|(?:不要|无需|暂不|先不|别)\s*(?:制作|生成|渲染|导出|执行|调用)(?:视频|成片|工具)?/iu;
 
 export type HyperframesCreativeTurn = {
   kind: 'composition'; instruction: string; skill?: { id?: string; name: string };
   output: string; aspect?: VideoComposition['aspect']; seconds?: number; sceneCount?: number;
-  speech: VideoComposition['speech']; subtitles: boolean;
+  resolution?: VideoResolution; fps?: VideoFrameRate; speech: VideoComposition['speech']; subtitles: boolean;
 };
 
 type TurnMessage = { role: 'user' | 'assistant'; content: string };
@@ -58,15 +62,18 @@ function creativeTurn(text: string, skillId?: string): HyperframesCreativeTurn |
   const skillName = prefix?.[1] || prefix?.[2] || skillId || '';
   const instruction = (prefix ? text.slice(prefix[0].length) : text).trim();
   // Answers about commands and requests for a storyboard stay in chat.
-  if (QUESTION.test(instruction) || !VIDEO_FORMAT.test(instruction)) return null;
+  if (QUESTION.test(instruction) || PLAN_ONLY.test(instruction) || !VIDEO_FORMAT.test(instruction)) return null;
   const secondsMatch = TIME.exec(instruction);
   if (!VIDEO_ACTION.test(instruction) && !(skillName && secondsMatch)) return null;
-  if (!skillName && !ENGINE.test(instruction)) return null;
   const aspect = /9\s*[:：]\s*16|竖(?:轴|屏|版)|\bvertical\b|\bportrait\b/iu.test(instruction) ? '9:16'
     : /16\s*[:：]\s*9|横(?:屏|版)|\blandscape\b/iu.test(instruction) ? '16:9'
       : /1\s*[:：]\s*1|正方形|\bsquare\b/iu.test(instruction) ? '1:1' : undefined;
   const file = /(?:^|[\s“"「`：:，,])([\w-]+\.mp4)\b/iu.exec(instruction)?.[1];
   const count = /(?:^|[^\d])(\d{1,2}|[一二三四五六七八九十])\s*段(?:式|动画|画面|分镜)/u.exec(instruction)?.[1];
+  const resolution: VideoResolution | undefined = /\b1080\s*p\b|全高清|\bFHD\b/iu.test(instruction) ? '1080p'
+    : /\b720\s*p\b|高清\b/iu.test(instruction) ? '720p' : undefined;
+  const fpsMatch = /(?:^|[^\d])(24|25|30|50|60)\s*(?:fps|帧(?:\s*\/\s*秒|每秒)?)/iu.exec(instruction);
+  const fps = fpsMatch ? Number(fpsMatch[1]) as VideoFrameRate : undefined;
   const speech = !/(?:无|不要|不需要|不用|关闭|取消|不含)\s*(?:任何)?\s*(?:配音|旁白|语音)|\bno\s+voiceover\b/iu.test(instruction)
     && /(?:配音|旁白|语音合成|语音生成|\btts\b|\bvoiceover\b|\bnarrat(?:e|ion)\b)/iu.test(instruction);
   const subtitles = !/(?:无|不要|不需要|不用|关闭|取消|不加|不含)\s*(?:任何)?\s*字幕|\bno\s+(?:captions|subtitles)\b/iu.test(instruction)
@@ -75,6 +82,7 @@ function creativeTurn(text: string, skillId?: string): HyperframesCreativeTurn |
     kind: 'composition', instruction, ...(skillName ? { skill: { id: skillId, name: skillName } } : {}),
     output: file || 'sanmao-video.mp4', aspect, seconds: secondsMatch ? Number(secondsMatch[1]) : undefined,
     sceneCount: count ? (Number(count) || '一二三四五六七八九十'.indexOf(count) + 1) : undefined,
+    resolution, fps,
     speech: speech ? /英文(?:配音|旁白)|\benglish\b/iu.test(instruction) || !/[\u3400-\u9fff]/u.test(instruction) ? 'en' : 'zh' : 'none', subtitles,
   };
 }

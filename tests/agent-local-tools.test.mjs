@@ -37,6 +37,18 @@ test('a HyperFrames follow-up only carries the most recent concrete task into pl
   assert.equal(selectHyperframesTurn(followup.content, [previous, { role: 'user', content: question }, followup]), null);
 });
 
+test('explicit video deliverables auto-route to the local renderer with requested output specs', () => {
+  const instruction = '生成一段10秒倒计时动画，数字从10到0，赛博朋克风格，霓虹光效，1080p，30fps，H.264编码，输出MP4。';
+  const turn = selectHyperframesTurn(instruction, []);
+  assert.equal(turn?.kind, 'composition');
+  assert.equal(turn.seconds, 10);
+  assert.equal(turn.resolution, '1080p');
+  assert.equal(turn.fps, 30);
+  assert.equal(turn.output, 'sanmao-video.mp4');
+  assert.equal(selectHyperframesTurn('怎么制作10秒倒计时视频？', []), null);
+  assert.equal(selectHyperframesTurn('只给我写一个倒计时视频分镜方案', []), null);
+});
+
 test('the local guide has explicit entry points and only auto-routes platform help', () => {
   for (const text of [
     '你好', 'Codex App Server 如何报告命令退出码？', '帮我修一下我的平台，参考 Codex 的终端执行',
