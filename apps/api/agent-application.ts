@@ -7,6 +7,7 @@ import { prepareHyperframesApproval, prepareHyperframesComposition, runLocalProj
 import { isSelectedProjectDirectory, projectFilesystemWriteRoots } from '@/lib/agent/project-typecheck';
 import { isValidAgentProjectTerminalCommand } from '@/packages/contracts/project-terminal';
 import { projectTerminalTool } from '@/lib/tools/terminal';
+import { PROJECT_TERMINAL_FALLBACK_INSTRUCTIONS, shouldOfferProjectTerminalFallback } from '@/lib/agent/project-terminal-fallback';
 import { selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
 import { selectHyperframesTurn } from '@/packages/agent-core/hyperframes-request';
 import { runAgentOfficePdfExport } from '@/apps/api/agent-office-pdf';
@@ -2634,8 +2635,14 @@ ${imageModelText}`;
       mcpAdmin: mcpAdminRequest,
       canvas: canvasPatchRequest,
       commandExecution: commandExecutionRequest,
-      projectTerminalExecution: requestModeAllowsExecution && !isCanvasNodeExecution && Boolean(projectDirectory)
-        && (filesystemActionRequest || commandExecutionRequest),
+      projectTerminalExecution: shouldOfferProjectTerminalFallback({
+        executionAllowed: requestModeAllowsExecution,
+        canvasExecution: isCanvasNodeExecution,
+        projectSelected: Boolean(projectDirectory),
+        actionNeedsTools: filesystemActionRequest || commandExecutionRequest
+          || requestRoute.tools.useMcp || requestRoute.tools.useSkills || requestRoute.tools.useNativeArtifact
+          || fileGenerationRequest || artifactGenerationRequest || videoDownloadRequest || assetDiscoveryRequest,
+      }),
       videoDownload: videoDownloadRequest,
       assetDiscovery: assetDiscoveryRequest,
       parallelReview: Boolean(reviewBrief),
@@ -2866,8 +2873,10 @@ const auditMcpCall = (
         : applicationJson({ ok: true, message: clarification, images: [], files: [], deliverable: requestedDeliverable });
     }
     const commandExecutionToolAvailable = initialCallableTools.some((tool) => isCommandExecutionToolName(tool?.function?.name));
-    if (commandExecutionRequest && !commandExecutionToolAvailable) {
-      const message = '本次命令无法按固定项目脚本执行。请单独发起 test、lint、build 或 check，TypeScript 检查可直接发起 typecheck。尚未启动进程。';
+    if (commandExecutionRequest && !commandExecutionToolAvailable && !projectTerminalToolAvailable) {
+      const message = projectDirectory
+        ? '当前项目没有可用的命令执行入口，命令尚未启动。请检查项目授权和终端执行策略。'
+        : '要运行命令，请先在输入框选择一个已授权的项目目录。';
       llmResponseChars = message.length;
       await settleLlmLog?.({ status: 'error', responseChars: message.length, error: message });
       return applicationJson({ ok: false, error: message, message, model: agentRuntime.model.displayName, deliverable: requestedDeliverable }, { status: 501 });
@@ -2891,6 +2900,9 @@ const auditMcpCall = (
     });
     if (agentSystemPromptInUse && projectTerminalToolAvailable) {
       system += '\n\n本地项目终端规则：命令只会在用户确认审批卡后启动；每次只提交一条完整命令，工作目录固定为当前项目。必须根据真实退出码和工具回执核验结果，不得只凭命令文本声称已完成。';
+      if (requestRoute.tools.useMcp || requestRoute.tools.useSkills || requestRoute.tools.useNativeArtifact) {
+        system += '\n\n' + PROJECT_TERMINAL_FALLBACK_INSTRUCTIONS;
+      }
       if (filesystemActionRequest) {
         system += callableFilesystemToolAvailable
           ? '\n\n本地文件任务优先使用已可用的 Filesystem。只有连接不可用或工具调用明确失败时，才使用 project_terminal 执行最小必要的读取、搜索、修改或验证命令；先根据实际错误调整方案，不要原样重复失败命令。'
@@ -3333,7 +3345,7 @@ const auditMcpCall = (
       if (filesystemActionRequest) return name === projectTerminalTool.name || Boolean(meta && (catalogId === 'filesystem' || meta.toolName === 'edit_file'));
       if (artifactGenerationRequest && (artifactToolsOnly.some((tool) => tool.function.name === name)
         || (presentationImageGenerationRequest && name === 'image_generate'))) return true;
-      if (mcpExecutionRequest) return Boolean(meta);
+      if (mcpExecutionRequest) return Boolean(meta) || name === projectTerminalTool.name;
       return !artifactGenerationRequest;
     });
     const requiredToolNames = new Set(recoveryTools.map((tool) => tool.function.name));
@@ -4233,6 +4245,10 @@ const auditMcpCall = (
       })
       : [];
     const mcpFollowupTools = filesystemRecoveryTools.length ? filesystemRecoveryTools : allMcpFollowupTools;
+    const mcpRecoveryFallbackTools = mcpExecutionRequest && projectTerminalToolAvailable
+      ? callableTools.filter((tool: any) => tool?.function?.name === projectTerminalTool.name)
+      : [];
+    const mcpRecoveryToolSchemas = [...mcpFollowupTools, ...mcpRecoveryFallbackTools];
     const mcpFollowupAllowedToolNames = filesystemRecoveryTools.length
       ? filesystemRecoveryTools.map((tool: any) => String(tool?.function?.name || '')).filter(Boolean)
       : undefined;
@@ -4252,6 +4268,14 @@ const auditMcpCall = (
         boundToolResult,
         toolRuntime,
         mcpTools: mcpFollowupTools,
+        recoveryFallbackTools: mcpRecoveryFallbackTools,
+        fallbackToolNames: mcpRecoveryFallbackTools.map((tool: any) => String(tool?.function?.name || '')).filter(Boolean),
+        beforeRecoveryExecution: (toolNames) => {
+          if (!mcpRecoveryFallbackTools.length || !toolNames.some((name) => mcpFollowupReadOnlyToolNames.includes(name))) return;
+          for (const key of mcpRepeatTracker.keys()) {
+            if (key.startsWith('mcp-failure:')) mcpRepeatTracker.delete(key);
+          }
+        },
         maxSteps: mcpFollowupMaxRounds,
         maxCalls: Math.max(0, mcpToolCallLimit - mcpToolCallCount),
         deadlineMs: extendedMcpRequest ? AGENT_BROWSER_EXECUTION_LIMITS.deadlineMs : undefined,
@@ -4262,7 +4286,7 @@ const auditMcpCall = (
         callModel: async (messages, toolMode) => {
           refreshAgentTaskState(messages);
           const callTools = toolMode
-            ? mcpFollowupTools.filter((tool) => toolMode.toolNames.includes(String((tool as { function?: { name?: string } })?.function?.name || '')))
+            ? mcpRecoveryToolSchemas.filter((tool) => toolMode.toolNames.includes(String((tool as { function?: { name?: string } })?.function?.name || '')))
             : mcpFollowupTools;
           const reply = await trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, {
             messages,

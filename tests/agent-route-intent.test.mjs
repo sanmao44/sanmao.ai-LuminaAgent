@@ -6243,6 +6243,104 @@ test('local file requests fall back to an approved project terminal when Filesys
   assert.equal(agent.mcpCalls.length, 0, 'no unavailable MCP call should be attempted');
 });
 
+test('project repair requests get a command-line fallback when Filesystem MCP is unavailable', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-project-repair-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const agent = harness({
+    filesystemRoots: [root],
+    reply: (payload) => {
+      assert.ok(payload.tools.some((tool) => tool.function.name === 'project_terminal'));
+      assert.ok(!payload.tools.some((tool) => tool.function.name === 'web_search'));
+      return {
+        content: null,
+        tool_calls: [{ id: 'project-repair-terminal-fallback', type: 'function', function: {
+          name: 'project_terminal', arguments: JSON.stringify({ command: 'Get-Command npm -All' }),
+        } }],
+      };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '帮我修复当前项目的构建错误' }], { projectDirectory: root });
+
+  assert.equal(result.needsApproval, true, JSON.stringify(result));
+  assert.equal(result.approval.calls[0].operation.command, 'Get-Command npm -All');
+  assert.equal(agent.searchCalls.length, 0, 'a local repair must not be routed to web search');
+  assert.equal(agent.mcpCalls.length, 0, 'an unavailable Filesystem MCP must not be attempted');
+});
+
+test('explicit MCP requests get a project terminal fallback when no connector tool is available', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-mcp-fallback-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const agent = harness({
+    filesystemRoots: [root],
+    reply: (payload) => {
+      assert.ok(payload.tools.some((tool) => tool.function.name === 'project_terminal'));
+      const system = payload.messages.find((message) => message.role === 'system')?.content || '';
+      assert.match(system, /工具能力兜底/u);
+      return {
+        content: null,
+        tool_calls: [{ id: 'mcp-terminal-fallback', type: 'function', function: {
+          name: 'project_terminal', arguments: JSON.stringify({ command: 'Get-Command gh -All' }),
+        } }],
+      };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '调用 MCP 读取 GitHub 仓库的最新 issue' }], { projectDirectory: root });
+
+  assert.equal(result.needsApproval, true, JSON.stringify(result));
+  assert.equal(result.approval.calls[0].operation.command, 'Get-Command gh -All');
+  assert.equal(agent.mcpCalls.length, 0, 'no missing connector should be called');
+  assert.equal(agent.searchCalls.length, 0, 'a local CLI inventory is not web search');
+});
+
+test('a failed connected MCP tool can fall back to the authorized project terminal', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-connected-mcp-fallback-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const server = recoveryMcpServer();
+  const tool = recoveryMcpTool(server, 'read_status');
+  let attempts = 0;
+  const agent = harness({
+    filesystemRoots: [root],
+    mcpServers: [server],
+    mcpTools: [tool],
+    callMcpTool: async () => {
+      attempts += 1;
+      throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+    },
+    reply: (payload, count) => {
+      const offered = payload.tools.map((item) => item.function.name);
+      if (count === 1) {
+        assert.ok(offered.includes(tool.name));
+        assert.ok(offered.includes('project_terminal'));
+        return { content: null, tool_calls: [recoveryMcpCall(tool, 'connected-mcp-initial', { query: 'latest issues' })] };
+      }
+      if (offered.length === 1 && offered[0] === tool.name) {
+        assert.ok(payload.messages.some((message) => message.role === 'tool' && message.content.includes('connection reset')));
+        return { content: null, tool_calls: [recoveryMcpCall(tool, 'connected-mcp-retry', { query: 'latest issues' })] };
+      }
+      assert.deepEqual(offered, ['project_terminal']);
+      assert.ok(payload.messages.some((message) => message.role === 'tool' && message.content.includes('connection reset')));
+      assert.ok(payload.messages.some((message) => message.role === 'user' && String(message.content).includes('project_terminal')));
+      return {
+        content: null,
+        tool_calls: [{ id: 'connected-mcp-terminal-fallback', type: 'function', function: {
+          name: 'project_terminal', arguments: JSON.stringify({ command: 'Get-Command gh -All' }),
+        } }],
+      };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '请用 GitHub MCP 读取当前仓库的最新 issue。' }], { projectDirectory: root });
+
+  assert.equal(result.needsApproval, true, JSON.stringify(result));
+  assert.equal(result.approval.calls[0].operation.type, 'project-terminal');
+  assert.equal(result.approval.calls[0].operation.command, 'Get-Command gh -All');
+  assert.equal(attempts, 2, 'the failed read-only MCP call gets one bounded retry before CLI fallback');
+  assert.equal(agent.mcpCalls.length, 2);
+  assert.equal(agent.searchCalls.length, 0);
+});
+
 test('ordinary chat in a selected project does not receive the project terminal tool', async () => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-chat-gate-'));
   try {

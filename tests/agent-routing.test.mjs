@@ -276,6 +276,20 @@ test("local project content and named remote project searches route separately",
   assert.equal(remote.filesystem, false);
   assert.equal(remote.tools.useMcp, true);
 });
+test('project repair and build checks route to the local workspace instead of web search', () => {
+  for (const input of ['帮我修复当前项目的构建错误', '检查本项目中的构建报错并修复']) {
+    const decision = routing.classifyAgentRequest(input, {}, { webMode: 'auto' });
+    assert.equal(decision.intent.mode, 'execute', input);
+    assert.equal(decision.filesystem, true, input);
+    assert.equal(decision.route, 'filesystem', input);
+    assert.equal(decision.tools.useFilesystemMcp, true, input);
+    assert.equal(decision.tools.useNativeWeb, false, input);
+  }
+
+  const discussion = routing.classifyAgentRequest('分析当前项目的商业前景', {}, { webMode: 'auto' });
+  assert.equal(discussion.filesystem, false);
+});
+
 test('local source inspection does not pick up incidental browser navigation verbs', () => {
   const decision = routing.classifyAgentRequest('只在授权代码库里工作，定位 update.json 的 SHA-256 校验调用链；进入实现后搜索并给出路径、行号和原文。');
   assert.equal(decision.filesystem, true);

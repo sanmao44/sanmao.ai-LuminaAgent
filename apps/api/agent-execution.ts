@@ -72,6 +72,9 @@ export type McpCapabilityFollowupOptions = {
   boundAgentContext?: (messages: ToolLoopMessage[], maxChars: number) => ToolLoopMessage[];
   boundToolResult: (content: string) => string;
   mcpTools: readonly unknown[];
+  recoveryFallbackTools?: readonly unknown[];
+  fallbackToolNames?: readonly string[];
+  beforeRecoveryExecution?: (toolNames: readonly string[]) => void;
   maxSteps: number;
   maxCalls: number;
   deadlineMs?: number;
@@ -278,10 +281,12 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
   const failedToolNames = new Set<string>();
   const failedCallsToAvoid: ToolRuntimeCall[] = [];
   const readOnlyToolNames = new Set(options.readOnlyToolNames || []);
+  const fallbackToolNames = new Set(options.fallbackToolNames || []);
+  const recoveryToolSchemas = [...options.mcpTools, ...(options.recoveryFallbackTools || [])];
   const pendingRecoveries: Array<{ call: ToolRuntimeCall; plan: AgentToolRecoveryPlan }> = [];
   const seenCallIds = new Set<string>();
   const completedCalls: ToolRuntimeCall[] = [];
-  const allowedNames = new Set(options.allowedToolNames ?? options.mcpTools.map(modelToolName));
+  const allowedNames = new Set(options.allowedToolNames ?? recoveryToolSchemas.map(modelToolName));
   let stopAfterRecoveries = false;
   const scheduleNextRecovery = () => {
     if (recovery.state !== 'none') return;
@@ -304,8 +309,13 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
     const category = failures[0].category;
     const categoryAttempts = recoveryAttempts.get(category) ?? 0;
     const queuedCategoryAttempts = pendingRecoveries.filter((entry) => entry.plan.category === category).length;
-    const candidates = [...readOnlyToolNames].filter((name) => allowedNames.has(name)
+    const readOnlyCandidates = [...readOnlyToolNames].filter((name) => allowedNames.has(name)
       && !failedToolNames.has(name) && !attemptedReflectionToolNames.has(name));
+    const terminalFallbackCandidates = failures.every((failure) => failure.readOnly === true || failure.category === 'capability_missing')
+      ? [...fallbackToolNames].filter((name) => allowedNames.has(name)
+        && !failedToolNames.has(name) && !attemptedReflectionToolNames.has(name))
+      : [];
+    const candidates = readOnlyCandidates.length ? readOnlyCandidates : terminalFallbackCandidates;
     const totalRecoveries = attemptedFailedCalls.length + reflectionCallAttempts + pendingRecoveries.length;
     if (totalRecoveries >= MAX_MCP_RECOVERIES_PER_TURN
       || categoryAttempts + queuedCategoryAttempts >= MAX_MCP_RECOVERIES_PER_CATEGORY
@@ -330,7 +340,9 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         action: 'reflection',
         category,
         toolNames: candidates,
-        instruction: base.instruction + ' 剩余恢复尝试 ' + remaining + ' 次。',
+        instruction: terminalFallbackCandidates.length
+          ? base.instruction + ' 本轮也提供了本地 project_terminal 兜底：优先选择能直接完成原目标的只读工具；若没有匹配的只读工具，再检查当前授权项目的脚本、依赖或已安装 CLI，并只提出最小必要命令。不得把本机命令冒充远端服务结果或扩大项目范围；终端命令仍走既有授权和审批。剩余恢复尝试 ' + remaining + ' 次。'
+          : base.instruction + ' 剩余恢复尝试 ' + remaining + ' 次。',
       },
     });
   };
@@ -455,8 +467,10 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
       const isReflectionAttempt = recovery.state === 'reflecting';
       const activeRecoveryPlan = recoveryPlan;
       if (isReflectionAttempt && (!recoveryPlan || calls.length !== acceptedCalls.length
-        || acceptedCalls.some((call) => !call.function?.name || !readOnlyToolNames.has(call.function.name)
-          || !call.id || seenCallIds.has(call.id)))) {
+        || acceptedCalls.some((call) => !call.function?.name
+          || (!readOnlyToolNames.has(call.function.name) && !fallbackToolNames.has(call.function.name))
+          || !call.id || seenCallIds.has(call.id))
+        || (acceptedCalls.some((call) => fallbackToolNames.has(String(call.function?.name || ''))) && acceptedCalls.length !== 1))) {
         recovery.state = 'stopped';
         return calls.map((call) => rejectedToolResult(call));
       }
@@ -475,6 +489,9 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         }
         attemptedFailedCalls.push(failedCall);
         recoveryAttempts.set(recoveryPlan.category, (recoveryAttempts.get(recoveryPlan.category) ?? 0) + 1);
+      }
+      if ((isRepairAttempt || isReflectionAttempt) && activeRecoveryPlan) {
+        options.beforeRecoveryExecution?.(activeRecoveryPlan.toolNames);
       }
       const runtimeCalls = acceptedCalls.filter((call): call is ToolRuntimeCall => Boolean(call?.function?.name));
       const execution = await options.toolRuntime.executeCalls(runtimeCalls);
