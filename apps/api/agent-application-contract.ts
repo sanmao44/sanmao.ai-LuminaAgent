@@ -1,3 +1,5 @@
+import type { ModelProviderFailure, ModelProviderInputErrorCode } from '../../packages/contracts/model';
+
 export type AgentAssistantCheckpointInput = {
   phase: 'before_tool' | 'after_tool' | 'waiting' | 'terminal';
   toolCallId?: string;
@@ -40,6 +42,25 @@ export type AgentStreamOutput = {
 };
 
 export type AgentApplicationOutput = AgentJsonOutput | AgentStreamOutput;
+
+/** Resolve only the bounded input code emitted by the application stream. */
+export function publicModelInputErrorForCode(code: unknown): { errorCode: ModelProviderInputErrorCode; message: string } | null {
+  if (code === 'image_input_unsupported') {
+    return {
+      errorCode: code,
+      message: '当前选择的模型不支持图片输入。请切换到支持图片理解的模型（例如 DeepSeek Flash）后重试。',
+    };
+  }
+  return null;
+}
+
+/** Map only known local input validation failures to first-party public copy. */
+export function publicModelInputError(error: unknown) {
+  if (!error || typeof error !== 'object') return null;
+  const failure = error as ModelProviderFailure;
+  if (failure.providerFailureKind !== 'input' || failure.providerResponse !== false) return null;
+  return publicModelInputErrorForCode(failure.providerInputErrorCode);
+}
 
 export function applicationJson(body: Record<string, unknown>, options?: Pick<AgentJsonOutput, 'status' | 'publicError'>): AgentJsonOutput {
   return { kind: 'json', body, ...options };

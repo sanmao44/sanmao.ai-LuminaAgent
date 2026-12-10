@@ -49,3 +49,20 @@ test('local context budget skips do not penalize provider health or candidate or
   health.noteAgentModelFailure(small, { code: 'AGENT_CONTEXT_BUDGET_EXCEEDED' }, 0);
   assert.deepEqual(health.getAgentModelHealthSnapshot(), before);
 });
+
+test('unsupported local image input leaves text model health intact while upstream rejection still counts', () => {
+  const pro = runtime('deepseek-pro');
+  const flash = runtime('deepseek-flash');
+  health.noteAgentModelSuccess(pro, 200);
+  const before = health.getAgentModelHealthSnapshot();
+  health.noteAgentModelFailure(pro, {
+    providerFailureKind: 'input', providerResponse: false,
+    providerInputErrorCode: 'image_input_unsupported', providerStatus: 422,
+  }, 0);
+  assert.deepEqual(health.getAgentModelHealthSnapshot(), before);
+  assert.deepEqual(health.orderAgentModelCandidates([pro, flash]), [pro, flash]);
+  assert.equal(health.isAgentModelCircuitOpen(pro), false);
+
+  health.noteAgentModelFailure(pro, { providerFailureKind: 'http', providerResponse: true, providerStatus: 422 }, 10);
+  assert.equal(health.isAgentModelCircuitOpen(pro), true);
+});

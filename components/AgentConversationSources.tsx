@@ -52,7 +52,11 @@ export default function AgentConversationSources({ messages, Icon, onJump, onPre
                         <div className="agent-source-actions">
                           <button type="button" className="agent-source-row" title={`定位消息：${item.title}`}
                             onClick={() => { drawer.current?.close(); onJump(item.messageId); }}>
-                            <Icon name={icon} size={16} />
+                            {item.previewUrl ? (
+                              <img className="agent-source-thumb" src={item.previewUrl} alt="" aria-hidden="true" />
+                            ) : (
+                              <Icon name={icon} size={16} />
+                            )}
                             <span><strong>{item.title}</strong>{detail && <small>{detail}</small>}</span>
                           </button>
                           {delivery && file && isPreviewableChatFile(file) && (

@@ -106,6 +106,7 @@
 .agent-source-row{display:flex;flex:1;align-items:center;gap:9px;min-width:0;min-height:40px;padding:6px;border:0;border-radius:6px;background:transparent;color:inherit;text-align:start}
 .agent-source-row:hover{background:var(--panel-2)}
 .agent-source-row>svg,.agent-source-actions>.ui-control{flex:none}
+.agent-source-thumb{display:block;width:32px;height:32px;flex:none;object-fit:cover;border:1px solid var(--line);border-radius:6px;background:var(--panel-3)}
 .agent-source-row>span{display:grid;gap:3px;min-width:0}
 .agent-source-row strong,.agent-source-row small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .agent-source-row strong{font-size:13px;font-weight:600}

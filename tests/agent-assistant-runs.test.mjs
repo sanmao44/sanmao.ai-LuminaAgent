@@ -11,6 +11,8 @@ process.env.SANMAO_DATA_DIR = dataDir;
 const requireTs = createTsRequire(process.cwd());
 const { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun, submitAgentAssistantRunGuidance, steerAgentAssistantRun } = requireTs('./apps/api/agent-assistant-runs');
 const { runAgentOfficePdfExport } = requireTs('./apps/api/agent-office-pdf');
+const { applicationJson, publicModelInputError } = requireTs('./apps/api/agent-application-contract');
+const { createAgentStream } = requireTs('./apps/api/agent-stream');
 const { beginAgentRun, reportAgentProgress } = requireTs('./lib/agent/progress');
 const owner = 'local-desktop-session';
 
@@ -751,6 +753,84 @@ test('non-success HTTP application outputs settle as failed assistant runs', asy
   const failed = await waitForRun(runId, 'failed');
   assert.equal(failed.run.error, '助手执行失败，请检查模型或工具连接后重试。');
   assert.deepEqual(failed.result, { error: 'provider unavailable' });
+});
+
+test('unsupported image input keeps its actionable application copy in the managed run and after reload', async () => {
+  const runId = 'assistant-model-image-unsupported';
+  const failure = Object.assign(new Error('private adapter diagnostic with request material'), {
+    providerFailureKind: 'input', providerResponse: false, providerInputErrorCode: 'image_input_unsupported',
+  });
+  const publicInputError = publicModelInputError(failure);
+  assert.ok(publicInputError);
+  await startAgentAssistantRun(
+    { body: { messages: [{ role: 'user', content: '请分析图片' }] }, signal: new AbortController().signal },
+    runId,
+    owner,
+    async () => applicationJson({ error: publicInputError.message, errorCode: publicInputError.errorCode }, {
+      status: 422, publicError: publicInputError.message,
+    }),
+  );
+  const failed = await waitForRun(runId, 'failed');
+  assert.equal(failed.run.error, publicInputError.message);
+  assert.equal(failed.result.error, publicInputError.message);
+  assert.equal(failed.result.errorCode, 'image_input_unsupported');
+  assert.doesNotMatch(JSON.stringify(failed), /private adapter diagnostic|request material/);
+  const reloaded = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  assert.equal((await reloaded.readAgentAssistantRun(owner, runId)).run.error, publicInputError.message);
+});
+
+test('a rejected image model stream thunk preserves actionable input guidance through the managed run', async () => {
+  const runId = 'assistant-stream-image-unsupported';
+  const failure = Object.assign(new Error('private stream adapter diagnostic with request material'), {
+    providerFailureKind: 'input', providerResponse: false, providerInputErrorCode: 'image_input_unsupported',
+  });
+  await startAgentAssistantRun(
+    { body: { messages: [{ role: 'user', content: '请分析图片' }] }, signal: new AbortController().signal },
+    runId,
+    owner,
+    async (_input, execution) => ({ kind: 'stream', body: createAgentStream(
+      async () => { throw failure; },
+      { images: [], files: [], generations: [], model: 'DeepSeek Pro', deliverable: 'TEXT' },
+      execution.signal,
+    ) }),
+  );
+  const failed = await waitForRun(runId, 'failed');
+  const message = publicModelInputError(failure).message;
+  assert.equal(failed.run.error, message);
+  assert.deepEqual(failed.result, { error: message, errorCode: 'image_input_unsupported' });
+  assert.doesNotMatch(JSON.stringify(failed), /private stream adapter|request material/);
+  const reloaded = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  assert.equal((await reloaded.readAgentAssistantRun(owner, runId)).run.error, message);
+});
+
+test('managed stream input guidance is resolved from its known code without copying the event message', async () => {
+  const runId = 'assistant-stream-code-only';
+  const errorEvent = { type: 'error', errorCode: 'image_input_unsupported', message: 'private diagnostic in event.message' };
+  await startAgentAssistantRun({ body: {}, signal: new AbortController().signal }, runId, owner, async () => ({
+    kind: 'stream',
+    body: new Response(`data: ${JSON.stringify(errorEvent)}\n\n`).body,
+  }));
+  const failed = await waitForRun(runId, 'failed');
+  assert.equal(failed.run.error, '当前选择的模型不支持图片输入。请切换到支持图片理解的模型（例如 DeepSeek Flash）后重试。');
+  assert.equal(failed.result.errorCode, 'image_input_unsupported');
+  assert.doesNotMatch(JSON.stringify(failed), /private diagnostic/);
+});
+
+test('unknown model stream failures remain generic in managed run history', async () => {
+  const runId = 'assistant-stream-unknown-input';
+  await startAgentAssistantRun({ body: {}, signal: new AbortController().signal }, runId, owner, async (_input, execution) => ({
+    kind: 'stream',
+    body: createAgentStream(
+      async () => { throw Object.assign(new Error('private unknown stream diagnostic'), {
+        providerFailureKind: 'input', providerResponse: false, providerInputErrorCode: 'unrecognized_input',
+      }); },
+      { images: [], files: [], generations: [], model: 'Test', deliverable: 'TEXT' },
+      execution.signal,
+    ),
+  }));
+  const failed = await waitForRun(runId, 'failed');
+  assert.equal(failed.run.error, '助手执行失败，请检查模型或工具连接后重试。');
+  assert.doesNotMatch(JSON.stringify(failed), /private unknown stream diagnostic|unrecognized_input/);
 });
 
 test('managed command receipts show the running process and preserve a real failure across reload', async () => {

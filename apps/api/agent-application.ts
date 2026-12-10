@@ -90,7 +90,7 @@ import { planAgentRequest } from '@/packages/agent-core/request-planning';
 import { isExecutableImageIntent, isImageDeliverable, resolveImageTurnIntent } from '@/packages/tool-runtime/image-turn-policy';
 import { mcpFollowupIncompleteMessage, mcpFollowupPartialMessage, mcpFollowupStopMessage, mcpFollowupSummaryPrompt, recoverInitialToolCalls, runCapabilityFollowups, runMcpCapabilityFollowup } from '@/apps/api/agent-execution';
 import type { AgentHttpInput } from '@/apps/api/agent-http-contract';
-import { applicationJson as createApplicationJson, type AgentAssistantCheckpointInput } from '@/apps/api/agent-application-contract';
+import { applicationJson as createApplicationJson, publicModelInputError, type AgentAssistantCheckpointInput } from '@/apps/api/agent-application-contract';
 import { formatAgentCapabilitySnapshot } from '@/packages/agent-core/capability-snapshot';
 import type { YtDlpDownloadRequest } from '@/lib/yt-dlp-adapter';
 import { is65535ClaudeModelProvider } from '@/lib/providers';
@@ -4595,7 +4595,8 @@ const auditMcpCall = (
         ...await finishExecutionProgress('cancelled'),
       }, { status: 499 });
     }
-    llmFailure = describeProviderFailure(error);
+    const inputError = publicModelInputError(error);
+    llmFailure = inputError?.message || describeProviderFailure(error);
     const providerPossiblyAccepted = Boolean((error as { providerPossiblyAccepted?: boolean; providerAcceptedTask?: boolean } | null)?.providerPossiblyAccepted || (error as { providerAcceptedTask?: boolean } | null)?.providerAcceptedTask);
     if (providerPossiblyAccepted) {
       const message = '本轮没有收到可核验的服务商响应。请求可能已被服务商接收；Agent 已结束本轮，且未自动重试以避免重复计费。请先核对原任务记录后再决定是否重试。';
@@ -4617,7 +4618,15 @@ const auditMcpCall = (
     if (!streamOwnsRuntimeRequest) await settleLlmLog?.({ status: 'error', responseChars: llmResponseChars, error: llmFailure });
     if (error instanceof RuntimeDrainingError) return applicationJson({ error: error.message, retryable: true }, { status: 409 });
     const cancelled = requestController.signal.aborted || (error instanceof Error && error.message === 'AGENT_CANCELLED');
-    return applicationJson({ error: cancelled ? '本轮 Agent 已停止。' : describeProviderFailure(error), cancelled, ...await finishExecutionProgress(cancelled ? 'cancelled' : 'failed') }, { status: cancelled ? 499 : 502 });
+    return applicationJson({
+      error: cancelled ? '本轮 Agent 已停止。' : llmFailure,
+      cancelled,
+      ...(!cancelled && inputError ? { errorCode: inputError.errorCode } : {}),
+      ...await finishExecutionProgress(cancelled ? 'cancelled' : 'failed'),
+    }, {
+      status: cancelled ? 499 : inputError ? 422 : 502,
+      ...(!cancelled && inputError ? { publicError: inputError.message } : {}),
+    });
   } finally {
     if (!streamOwnsRuntimeRequest) {
       await finishAgentRun(agentRunId, { outcome: requestController.signal.aborted ? 'cancelled' : llmFailure ? 'failed' : 'completed' });

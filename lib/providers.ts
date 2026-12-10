@@ -2796,10 +2796,15 @@ function deepSeekResponsesModel(rawModelId: string) {
 
 function deepSeekImageUrl(value: string) {
   const urlValue = value.trim();
-  if (!urlValue || Array.from(urlValue).length > 8192) {
+  if (!urlValue) throw new Error('DeepSeek Responses API 的 image_url 必须为 1 至 8192 个字符');
+  // The 8192-character limit applies to fetchable HTTP URLs. Inline image
+  // data URLs contain the image bytes themselves and are commonly much larger
+  // than 8 KiB; rejecting them here made real screenshots fail before the
+  // request reached DeepSeek.
+  if (/^data:[^,]+,/i.test(urlValue)) return urlValue;
+  if (Array.from(urlValue).length > 8192) {
     throw new Error('DeepSeek Responses API 的 image_url 必须为 1 至 8192 个字符');
   }
-  if (/^data:[^,]+,/i.test(urlValue)) return urlValue;
   let url: URL;
   try { url = new URL(urlValue); }
   catch { throw new Error('DeepSeek Responses API 的 image_url 只接受 HTTP、HTTPS 或 data URL'); }
@@ -2807,6 +2812,15 @@ function deepSeekImageUrl(value: string) {
     throw new Error('DeepSeek Responses API 的 image_url 只接受 HTTP、HTTPS 或 data URL');
   }
   return urlValue;
+}
+
+function unsupportedImageInputError(message: string) {
+  return decorateProviderFailure(new Error(message), {
+    providerFailureKind: 'input',
+    providerInputErrorCode: 'image_input_unsupported',
+    providerStatus: 422,
+    providerResponse: false,
+  });
 }
 
 function responseMessageContent(
@@ -2835,7 +2849,7 @@ function responseMessageContent(
     }
     if (part.type === 'input_image' || part.type === 'image_url') {
       if (role === 'assistant') throw new Error('DeepSeek Responses API 不支持 assistant 消息中的 input_image；请不要把图片放回 assistant 历史消息');
-      if (!allowImages) throw new Error('DeepSeek Responses API 的 deepseek-v4-pro 不支持 input_image；图生文请使用 deepseek-flash');
+      if (!allowImages) throw unsupportedImageInputError('DeepSeek Responses API 的 deepseek-v4-pro 不支持 input_image；图生文请使用 deepseek-flash');
       const image = part.type === 'image_url' && part.image_url && typeof part.image_url === 'object'
         ? part.image_url as Record<string, unknown>
         : part;
@@ -2874,7 +2888,7 @@ function responseToolOutput(content: DeepSeekResponsesMessage['content'], allowI
       throw new Error('DeepSeek Responses API 的工具输出不支持 input_file');
     }
     if (part.type === 'input_image' || part.type === 'image_url') {
-      if (!allowImages) throw new Error('DeepSeek Responses API 的 deepseek-v4-pro 不支持工具输出中的 input_image；图生文请使用 deepseek-flash');
+      if (!allowImages) throw unsupportedImageInputError('DeepSeek Responses API 的 deepseek-v4-pro 不支持工具输出中的 input_image；图生文请使用 deepseek-flash');
       const image = part.type === 'image_url' && part.image_url && typeof part.image_url === 'object'
         ? part.image_url as Record<string, unknown>
         : part;
@@ -3916,7 +3930,7 @@ export async function chatCompletion(provider: RuntimeProvider, rawModelId: stri
     return normalizeAgnesResponse(data, request.protocol);
   }
   if (provider.platform === 'deepseek' && deepSeekResponsesModel(rawModelId) === 'deepseek-v4-pro' && deepSeekMessagesContainImage(payload.messages)) {
-    throw new Error('DeepSeek deepseek-v4-pro 不支持图像输入；图生文请切换到 deepseek-flash');
+    throw unsupportedImageInputError('DeepSeek deepseek-v4-pro 不支持图像输入；图生文请切换到 deepseek-flash');
   }
   if (supportsDeepSeekResponsesInput(provider, rawModelId, payload.messages)) {
     const messages = await prepareProviderChatMessages(payload.messages, preparePublicMediaUrl, { prepareDataUrls: false });
@@ -4066,7 +4080,7 @@ export async function chatCompletionStream(provider: RuntimeProvider, rawModelId
     }), { headers: { 'Content-Type': 'text/event-stream' } });
   }
   if (provider.platform === 'deepseek' && deepSeekResponsesModel(rawModelId) === 'deepseek-v4-pro' && deepSeekMessagesContainImage(payload.messages)) {
-    throw new Error('DeepSeek deepseek-v4-pro 不支持图像输入；图生文请切换到 deepseek-flash');
+    throw unsupportedImageInputError('DeepSeek deepseek-v4-pro 不支持图像输入；图生文请切换到 deepseek-flash');
   }
   if (supportsDeepSeekResponsesInput(provider, rawModelId, payload.messages)) {
     const messages = await prepareProviderChatMessages(payload.messages, preparePublicMediaUrl, { prepareDataUrls: false });

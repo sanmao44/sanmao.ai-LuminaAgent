@@ -6,18 +6,21 @@ const { agentConversationSources } = createTsRequire(process.cwd())('./component
 
 test('conversation sources group real attachments, deliveries and recorded searches by their originating message', () => {
   const file = { id: 'doc', name: 'Brief.txt', mimeType: 'text/plain', content: 'Attachment text' };
+  const imageFile = { id: 'image-file', name: 'Source.png', mimeType: 'image/png', downloadUrl: '/api/artifacts/source-image' };
   const html = { id: 'result', name: 'Delivery.html', mimeType: 'text/html', content: '<p>Delivery</p>' };
   const model = agentConversationSources([
-    { id: 'question', role: 'user', content: 'Use the brief', files: [file], references: [
+    { id: 'question', role: 'user', content: 'Use the brief', files: [file, imageFile], references: [
       { id: file.id, kind: 'text', name: file.name },
-      { id: 'image', kind: 'image', name: 'Reference.png' },
+      { id: 'image', kind: 'image', name: 'Reference.png', url: 'data:image/png;base64,fixture' },
     ] },
     { id: 'answer', role: 'assistant', content: 'Result', files: [html], webSearch: { source: 'external', query: 'design reference', resultCount: 2 } },
     { id: 'next', role: 'user', content: 'Next', references: [{ id: 'image', name: 'Reference.png' }] },
   ]);
   assert.deepEqual(model.attachments.map(({ messageId, title }) => [messageId, title]), [
-    ['next', 'Reference.png'], ['question', 'Brief.txt'], ['question', 'Reference.png'],
+    ['next', 'Reference.png'], ['question', 'Brief.txt'], ['question', 'Source.png'], ['question', 'Reference.png'],
   ]);
+  assert.equal(model.attachments.find(({ messageId, title }) => messageId === 'question' && title === 'Reference.png')?.previewUrl, 'data:image/png;base64,fixture');
+  assert.equal(model.attachments.find(({ title }) => title === 'Source.png')?.previewUrl, '/api/artifacts/source-image');
   assert.equal(model.deliveries[0].file, html);
   assert.equal(model.deliveries[0].messageId, 'answer');
   assert.deepEqual(model.searches.map(({ messageId, title }) => [messageId, title]), [['answer', 'design reference']]);

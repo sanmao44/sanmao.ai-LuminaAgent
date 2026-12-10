@@ -16,6 +16,7 @@ const { createProjectTypecheckPort } = requireTs('./agent/project-typecheck');
 const { createProjectCommandPort } = requireTs('./agent/project-command');
 const { createProviderCoordinator } = requireTs('../packages/model-runtime/provider-coordinator');
 const { createAgentModelInvoker } = requireTs('../packages/model-runtime/agent-invoker');
+const realApplicationContract = requireTs('../apps/api/agent-application-contract');
 function harness(options = {}) {
   const calls = [];
   const searchCalls = [];
@@ -339,8 +340,9 @@ function harness(options = {}) {
       },
     },
     '@/apps/api/agent-application-contract': {
-      applicationJson: (body, options = {}) => ({ kind: 'json', body, ...(options.status === undefined ? {} : { status: options.status }) }),
+      applicationJson: realApplicationContract.applicationJson,
       applicationStream: (body) => ({ kind: 'stream', body }),
+      publicModelInputError: realApplicationContract.publicModelInputError,
     },
     '@/lib/providers': {
       is65535ClaudeModelProvider: () => false,
@@ -533,6 +535,46 @@ function harness(options = {}) {
     },
   };
 }
+
+test('unsupported model image input returns actionable first-party copy without leaking the local diagnostic', async () => {
+  const agent = harness({
+    describeProviderFailure: () => { throw new Error('known local input failures do not use the provider diagnostic formatter'); },
+    reply: () => { throw Object.assign(new Error('private request material and adapter diagnostics'), {
+      providerFailureKind: 'input', providerResponse: false, providerInputErrorCode: 'image_input_unsupported',
+    }); },
+  });
+  const output = await agent.postRaw(new Request('http://localhost/api/agent', {
+    method: 'POST',
+    body: JSON.stringify({ model: 'test-chat', webMode: 'off', messages: [{
+      role: 'user', content: '请分析这张图片',
+      references: [{ id: 'image-1', kind: 'image', name: '参考图', url: 'data:image/png;base64,dGVzdA==' }],
+    }] }),
+  }));
+  assert.equal(output.kind, 'json');
+  assert.equal(output.status, 422);
+  assert.equal(output.body.errorCode, 'image_input_unsupported');
+  assert.equal(output.publicError, '当前选择的模型不支持图片输入。请切换到支持图片理解的模型（例如 DeepSeek Flash）后重试。');
+  assert.equal(output.body.error, output.publicError);
+  assert.equal(agent.calls.length, 1);
+  assert.doesNotMatch(JSON.stringify(output), /private request|adapter diagnostics/);
+});
+
+test('provider failures cannot opt into the trusted model input public error channel', async () => {
+  const agent = harness({
+    describeProviderFailure: () => 'sanitized provider failure',
+    reply: () => { throw Object.assign(new Error('private upstream body'), {
+      providerFailureKind: 'http', providerResponse: true, providerInputErrorCode: 'image_input_unsupported',
+    }); },
+  });
+  const output = await agent.postRaw(new Request('http://localhost/api/agent', {
+    method: 'POST', body: JSON.stringify({ model: 'test-chat', webMode: 'off', messages: [{ role: 'user', content: '你好' }] }),
+  }));
+  assert.equal(output.status, 502);
+  assert.equal(output.publicError, undefined);
+  assert.equal(output.body.error, 'sanitized provider failure');
+  assert.equal(output.body.errorCode, undefined);
+  assert.doesNotMatch(JSON.stringify(output), /private upstream body/);
+});
 
 test('SANMAO.AI 平台指南在两个入口实读资料，跳过模型、联网、MCP 路由', async (t) => {
   const skillDataDir = mkdtempSync(path.join(os.tmpdir(), 'sanmao-docs-app-'));

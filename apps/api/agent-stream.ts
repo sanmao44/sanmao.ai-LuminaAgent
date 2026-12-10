@@ -1,4 +1,5 @@
 import { describeProviderFailure } from '../../lib/providers';
+import { publicModelInputError } from './agent-application-contract';
 import type { AgentGeneratedFile, AgentProgressStep } from '@/packages/contracts/agent';
 import { hasInlineToolCallMarkup } from '../../lib/agent/inline-tool-calls';
 import { stripToolCallMarkup } from '../../lib/skills';
@@ -140,10 +141,11 @@ export function createAgentStream(upstream: AgentUpstreamResponse | null | (() =
           : { status: 'error', responseChars: finalText.length, error: finalText, ...streamUsage };
         controller.close();
       } catch (error) {
-        const message = describeProviderFailure(error);
+        const inputError = publicModelInputError(error);
+        const message = inputError?.message || describeProviderFailure(error);
         settlement = { status: 'error', responseChars: text.length, error: signal?.aborted ? '本轮 Agent 已停止。' : message, ...streamUsage };
         if (signal?.aborted) return;
-        send(controller, { type: 'error', message });
+        send(controller, { type: 'error', message, ...(inputError ? { errorCode: inputError.errorCode } : {}) });
         controller.close();
       } finally {
         signal?.removeEventListener('abort', cancel);
