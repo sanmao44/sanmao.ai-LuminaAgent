@@ -51,12 +51,56 @@ const TERMINAL_FAILURES = [
   ['invalid_argument', /\b(?:ERR_INVALID_ARG_TYPE|EINVAL)\b|unknown option|unrecognized (?:option|argument)/iu],
 ] as const;
 
-/** Build a provider-safe projection from fixed categories; shell-provided strings stay local. */
+const TYPESCRIPT_DIAGNOSTIC = /^.+?\.(?:[cm]?[jt]sx?)\((\d+),(\d+)\): error (TS\d{3,5}): (.{1,500})$/u;
+const NPM_ERROR_CODE = /^npm error code ([A-Z0-9_]{2,64})$/iu;
+const MAX_FAILURE_DETAILS = 12;
+
+function safeDiagnosticMessage(value: string) {
+  if (PRIVATE_LINE.test(value) || TOKEN.test(value)) return '';
+  return value
+    .replace(/["'“”‘’`]([^"'“”‘’`\r\n]{80,})["'“”‘’`]/gu, '[具体值已隐藏]')
+    .replace(TOKEN, '[凭据已隐藏]')
+    .replace(/(?:[a-z]:\\|\\\\|\/)[^\s"'<>|]+/giu, '[路径已隐藏]')
+    .replace(/[\u0000-\u001f\u007f]/gu, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+function failureDetails(output: string) {
+  const details: string[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of output.replace(CONTROL_SGR, '').replace(/\r\n?/gu, '\n').split('\n')) {
+    const line = rawLine.trim();
+    if (!line || PRIVATE_LINE.test(line) || TOKEN.test(line)) continue;
+    const typescript = TYPESCRIPT_DIAGNOSTIC.exec(line);
+    if (typescript) {
+      const message = safeDiagnosticMessage(typescript[4]);
+      if (!message) continue;
+      const detail = `TypeScript ${typescript[3]}（第 ${typescript[1]} 行，第 ${typescript[2]} 列）：${message}`;
+      if (!seen.has(detail)) { seen.add(detail); details.push(detail); }
+    }
+    const npmCode = NPM_ERROR_CODE.exec(line);
+    if (npmCode) {
+      const detail = `包管理器错误码：${npmCode[1]}`;
+      if (!seen.has(detail)) { seen.add(detail); details.push(detail); }
+    }
+    if (details.length >= MAX_FAILURE_DETAILS) break;
+  }
+  return details;
+}
+
+/** Give the model bounded, value-redacted diagnostics; keep raw command output local. */
 export function projectTerminalDiagnostics(result: Pick<AgentCommandStep, 'stdout' | 'stderr' | 'outputTruncated' | 'exitCode'>) {
   const output = result.stdout + '\n' + result.stderr;
   const categories = TERMINAL_FAILURES.filter(([, pattern]) => pattern.test(output)).map(([code]) => code);
   const typeScriptCodes = [...new Set(output.match(/\bTS\d{3,5}(?=:|$)/gm) || [])].slice(0, 12);
-  return { exitCode: result.exitCode, outputTruncated: result.outputTruncated, categories, typeScriptCodes };
+  return {
+    exitCode: result.exitCode,
+    outputTruncated: result.outputTruncated,
+    categories,
+    typeScriptCodes,
+    failureDetails: result.exitCode !== 0 ? failureDetails(output) : [],
+  };
 }
 
 export function commandStepPreview(step: AgentCommandStep, project = false): AgentCommandStep {

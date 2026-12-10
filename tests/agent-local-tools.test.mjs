@@ -47,6 +47,8 @@ test('explicit video deliverables auto-route to the local renderer with requeste
   assert.equal(turn.output, 'sanmao-video.mp4');
   assert.equal(selectHyperframesTurn('怎么制作10秒倒计时视频？', []), null);
   assert.equal(selectHyperframesTurn('只给我写一个倒计时视频分镜方案', []), null);
+  assert.equal(selectHyperframesTurn('请把下面的剧本制作成可下载的 HTML 文件：\n\n# 短片分镜\n' + '【镜头】风吹过黄昏里的树。\n'.repeat(110), []), null);
+  assert.equal(selectHyperframesTurn('# 短片剧本\n' + '【镜头1】红土和背光中的画面。\n【音效】风声，远雷。\n'.repeat(80) + '请帮我生成一张海报', []), null);
 });
 
 test('the local guide has explicit entry points and only auto-routes platform help', () => {

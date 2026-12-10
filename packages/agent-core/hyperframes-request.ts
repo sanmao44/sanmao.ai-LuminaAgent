@@ -61,10 +61,13 @@ function creativeTurn(text: string, skillId?: string): HyperframesCreativeTurn |
   const prefix = SKILL_PREFIX.exec(text);
   const skillName = prefix?.[1] || prefix?.[2] || skillId || '';
   const instruction = (prefix ? text.slice(prefix[0].length) : text).trim();
-  // Answers about commands and requests for a storyboard stay in chat.
-  if (QUESTION.test(instruction) || PLAN_ONLY.test(instruction) || !VIDEO_FORMAT.test(instruction)) return null;
+  // Route only when the action and video deliverable appear in the same instruction clause.
+  // Pasted scripts often mention short films and scene directions without requesting a video render.
+  const hasVideoRequest = instruction.split(/[\n。！？!?；;]+/u)
+    .some((clause) => VIDEO_ACTION.test(clause) && VIDEO_FORMAT.test(clause));
   const secondsMatch = TIME.exec(instruction);
-  if (!VIDEO_ACTION.test(instruction) && !(skillName && secondsMatch)) return null;
+  if (QUESTION.test(instruction) || PLAN_ONLY.test(instruction)
+    || (!hasVideoRequest && !(skillName && secondsMatch && VIDEO_FORMAT.test(instruction)))) return null;
   const aspect = /9\s*[:：]\s*16|竖(?:轴|屏|版)|\bvertical\b|\bportrait\b/iu.test(instruction) ? '9:16'
     : /16\s*[:：]\s*9|横(?:屏|版)|\blandscape\b/iu.test(instruction) ? '16:9'
       : /1\s*[:：]\s*1|正方形|\bsquare\b/iu.test(instruction) ? '1:1' : undefined;
