@@ -41,8 +41,11 @@ test('successful image delivery survives a malformed caption', async () => {
   assert.equal(events.at(-1).images[0].url, '/image.png');
 });
 
-test('failed tool evidence overrides model success and unrelated successes do not erase failures', () => {
-  assert.match(outcome.toolOutcomeText('已经成功', [{ name: 'move', key: 'a', ok: false, error: 'denied' }, { name: 'move', key: 'b', ok: true }]), /denied/);
+test('model prose is retained while unresolved tool failures are appended as observations', () => {
+  const text = outcome.toolOutcomeText('已经成功', [{ name: 'move', key: 'a', ok: false, error: 'denied' }, { name: 'move', key: 'b', ok: true }]);
+  assert.match(text, /^已经成功/);
+  assert.match(text, /denied/);
+  assert.match(text, /不能据此断定全部目标完成/);
   assert.equal(outcome.toolOutcomeText('完成', [{ name: 'read', key: 'a', ok: false }, { name: 'read', key: 'a', ok: true }]), '完成');
 
 });

@@ -170,7 +170,7 @@ export async function runCapabilityFollowups(options: CapabilityFollowupOptions)
       skillToolCalls += runtimeCalls.length;
     }
     if (execution.deferredCalls.length) options.setDeferredCalls?.(execution.deferredCalls);
-    return [...rejectedCalls.map(rejectedToolResult), ...execution.results];
+    return [...rejectedCalls.map((call) => rejectedToolResult(call)), ...execution.results];
   };
 
   if (options.skillToolCalls > 0 && options.skillTools.length && !options.hasGenerated && !options.hasGeneratedFiles && !options.hasWebSearch) {
@@ -449,7 +449,7 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         return allowedNames.has(name) && (!recoveryNames || recoveryNames.has(name)) && !replayedFailure;
       });
       const rejectedCalls = calls.filter((call) => !acceptedCalls.includes(call));
-      if (recovery.state === 'stopped') return calls.map(rejectedToolResult);
+      if (recovery.state === 'stopped') return calls.map((call) => rejectedToolResult(call));
       const [recoveryCall] = acceptedCalls;
       const isRepairAttempt = recovery.state === 'repairing';
       const isReflectionAttempt = recovery.state === 'reflecting';
@@ -458,7 +458,7 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         || acceptedCalls.some((call) => !call.function?.name || !readOnlyToolNames.has(call.function.name)
           || !call.id || seenCallIds.has(call.id)))) {
         recovery.state = 'stopped';
-        return calls.map(rejectedToolResult);
+        return calls.map((call) => rejectedToolResult(call));
       }
       if (isReflectionAttempt) {
         reflectionCallAttempts += acceptedCalls.length;
@@ -471,7 +471,7 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
           || sameToolArguments(recoveryCall, failedCall) !== (recoveryPlan.action === 'retry_readonly')
           || completedCalls.some((call) => sameToolArguments(recoveryCall, call))) {
           recovery.state = 'stopped';
-          return calls.map(rejectedToolResult);
+          return calls.map((call) => rejectedToolResult(call));
         }
         attemptedFailedCalls.push(failedCall);
         recoveryAttempts.set(recoveryPlan.category, (recoveryAttempts.get(recoveryPlan.category) ?? 0) + 1);
