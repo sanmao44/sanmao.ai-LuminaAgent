@@ -4,7 +4,7 @@ import { isArchiveToolCall } from '@/lib/tools';
 import { SKILL_TOOL_MAX_CALLS } from '@/lib/skills';
 import { stripToolCallMarkup } from '@/lib/skills';
 import type { ToolLoopTraceStep, ToolLoopCall, ToolLoopMessage, ToolLoopReply } from '@/packages/tool-runtime/tool-loop';
-import type { ToolRuntime, ToolRuntimeBatchExecution, ToolRuntimeCall } from '@/packages/tool-runtime/runtime';
+import type { ToolRuntime, ToolRuntimeBatchExecution, ToolRuntimeCall, ToolRuntimeFailure } from '@/packages/tool-runtime/runtime';
 import { planAgentToolFailureRecovery, type AgentToolRecoveryPlan } from '@/lib/agent/tool-recovery';
 import { parseInlineToolCalls } from '@/lib/agent/inline-tool-calls';
 import type { ModelToolSchema } from '@/lib/tools/registry';
@@ -20,6 +20,9 @@ export type CapabilityFollowupOptions = {
   boundAgentContext?: (messages: ToolLoopMessage[], maxChars: number) => ToolLoopMessage[];
   boundToolResult: (content: string) => string;
   callModel: (input: { messages: ChatMessage[]; tools: unknown[]; step: number }) => Promise<ToolReply>;
+  maxSteps?: number;
+  maxCalls?: number;
+  deadlineMs?: number;
   skillTools: readonly unknown[];
   artifactTools: readonly unknown[];
   skillToolCalls: number;
@@ -56,15 +59,8 @@ export function recoverInitialToolCalls(reply: ToolReply, tools: readonly ModelT
   return valid.length ? valid : parseInlineToolCalls(reply?.content, tools).slice(0, 1);
 }
 
-function rejectedToolResult(call: ToolLoopCall): ToolLoopMessage {
-  return {
-    role: 'tool',
-    tool_call_id: String(call.id || ''),
-    content: JSON.stringify({
-      ok: false,
-      error: '本轮续轮只允许调用当前下发的工具；请不要调用文件、图片或其他未提供的工具，直接根据已有结果继续回答用户。',
-    }),
-  };
+function rejectedToolResult(call: ToolLoopCall, error = '本轮续轮只允许调用当前下发的工具；请不要调用文件、图片或其他未提供的工具，直接根据已有结果继续回答用户。'): ToolLoopMessage {
+  return { role: 'tool', tool_call_id: String(call.id || ''), content: JSON.stringify({ ok: false, error }) };
 }
 
 export type McpCapabilityFollowupOptions = {
@@ -88,6 +84,8 @@ export type McpCapabilityFollowupOptions = {
   setDeferredCalls?: (calls: ToolRuntimeCall[]) => void;
   onExecutedResults?: (results: ToolLoopMessage[]) => void;
   allowedToolNames?: readonly string[];
+  /** Tools explicitly marked read-only by the active MCP capability catalog. */
+  readOnlyToolNames?: readonly string[];
 };
 
 export type McpCapabilityFollowupResult = {
@@ -181,7 +179,9 @@ export async function runCapabilityFollowups(options: CapabilityFollowupOptions)
       contextMaxChars: options.contextMaxChars,
       boundAgentContext: options.boundAgentContext,
       boundToolResult: options.boundToolResult,
-      maxSteps: 2,
+      maxSteps: options.maxSteps,
+      maxCalls: options.maxCalls,
+      deadlineMs: options.deadlineMs,
       signal: options.signal,
       now: options.now,
       callModel: async ({ step, messages }) => options.callModel({ step, messages: messages as ChatMessage[], tools: [...options.skillTools] }),
@@ -210,7 +210,9 @@ export async function runCapabilityFollowups(options: CapabilityFollowupOptions)
       contextMaxChars: options.contextMaxChars,
       boundAgentContext: options.boundAgentContext,
       boundToolResult: options.boundToolResult,
-      maxSteps: repairFileOnly ? 1 : 2,
+      maxSteps: repairFileOnly ? 1 : options.maxSteps,
+      maxCalls: options.maxCalls,
+      deadlineMs: options.deadlineMs,
       signal: options.signal,
       now: options.now,
       callModel: async ({ step, messages }) => options.callModel({ step, messages: messages as ChatMessage[], tools: [...followupArtifactTools] }),
@@ -238,16 +240,22 @@ function sameToolArguments(left: ToolLoopCall, right: ToolLoopCall): boolean {
   }
 }
 
-function hasSuccessfulMcpReceipt(call: ToolLoopCall, results: readonly ToolLoopMessage[]): boolean {
-  if (!call.id) return false;
-  const matching = results.filter((result) => result.role === 'tool' && result.tool_call_id === call.id);
-  if (matching.length !== 1) return false;
+function mcpReceiptStatus(callId: string | undefined, results: readonly ToolLoopMessage[]): boolean | null {
+  if (!callId) return null;
+  const matching = results.filter((result) => result.role === 'tool' && result.tool_call_id === callId);
+  if (matching.length !== 1) return null;
   try {
     const receipt: unknown = JSON.parse(String(matching[0].content || ''));
-    return Boolean(receipt && typeof receipt === 'object' && 'ok' in receipt && receipt.ok === true);
+    return receipt && typeof receipt === 'object' && 'ok' in receipt && typeof receipt.ok === 'boolean'
+      ? receipt.ok
+      : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function hasSuccessfulMcpReceipt(call: ToolLoopCall, results: readonly ToolLoopMessage[]): boolean {
+  return mcpReceiptStatus(call.id, results) === true;
 }
 
 const MAX_MCP_RECOVERIES_PER_TURN = 8;
@@ -260,41 +268,150 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
   let deferredCalls: ToolRuntimeCall[] = [];
   let recoveryPlan: AgentToolRecoveryPlan | null = null;
   let failedCall: ToolRuntimeCall | undefined;
-  const recovery: { state: 'none' | 'repairing' | 'stopped' } = { state: 'none' };
+  const recovery: { state: 'none' | 'repairing' | 'reflecting' | 'stopped' } = { state: 'none' };
   let pendingRecoveryPrompt = '';
   const recoveredCalls: McpCapabilityFollowupResult['recoveredCalls'] = [];
   const recoveryAttempts = new Map<AgentToolRecoveryPlan['category'], number>();
   const attemptedFailedCalls: ToolRuntimeCall[] = [];
+  const attemptedReflectionToolNames = new Set<string>();
+  let reflectionCallAttempts = 0;
+  const failedToolNames = new Set<string>();
+  const failedCallsToAvoid: ToolRuntimeCall[] = [];
+  const readOnlyToolNames = new Set(options.readOnlyToolNames || []);
+  const pendingRecoveries: Array<{ call: ToolRuntimeCall; plan: AgentToolRecoveryPlan }> = [];
   const seenCallIds = new Set<string>();
   const completedCalls: ToolRuntimeCall[] = [];
   const allowedNames = new Set(options.allowedToolNames ?? options.mcpTools.map(modelToolName));
+  let stopAfterRecoveries = false;
+  const scheduleNextRecovery = () => {
+    if (recovery.state !== 'none') return;
+    const next = pendingRecoveries.shift();
+    if (!next) {
+      if (stopAfterRecoveries) recovery.state = 'stopped';
+      return;
+    }
+    recoveryPlan = next.plan;
+    failedCall = next.call;
+    recovery.state = next.plan.action === 'reflection' ? 'reflecting' : 'repairing';
+    pendingRecoveryPrompt = next.plan.instruction;
+  };
+  const scheduleReflection = (failures: readonly ToolRuntimeFailure[], callsById: Map<string, ToolRuntimeCall>) => {
+    if (!failures.length || failures.some((failure) => failure.category === 'policy_blocked')) {
+      recovery.state = 'stopped';
+      return;
+    }
+    for (const failure of failures) if (failure.toolName) failedToolNames.add(failure.toolName);
+    const category = failures[0].category;
+    const categoryAttempts = recoveryAttempts.get(category) ?? 0;
+    const queuedCategoryAttempts = pendingRecoveries.filter((entry) => entry.plan.category === category).length;
+    const candidates = [...readOnlyToolNames].filter((name) => allowedNames.has(name)
+      && !failedToolNames.has(name) && !attemptedReflectionToolNames.has(name));
+    const totalRecoveries = attemptedFailedCalls.length + reflectionCallAttempts + pendingRecoveries.length;
+    if (totalRecoveries >= MAX_MCP_RECOVERIES_PER_TURN
+      || categoryAttempts + queuedCategoryAttempts >= MAX_MCP_RECOVERIES_PER_CATEGORY
+      || !candidates.length) {
+      recovery.state = 'stopped';
+      return;
+    }
+    const base = planAgentToolFailureRecovery(failures);
+    const failed = failures[0].callId ? callsById.get(failures[0].callId) : undefined;
+    if (!base || !failed) {
+      recovery.state = 'stopped';
+      return;
+    }
+    const remaining = Math.min(
+      MAX_MCP_RECOVERIES_PER_TURN - totalRecoveries,
+      MAX_MCP_RECOVERIES_PER_CATEGORY - categoryAttempts - queuedCategoryAttempts,
+    );
+    pendingRecoveries.push({
+      call: failed,
+      plan: {
+        ...base,
+        action: 'reflection',
+        category,
+        toolNames: candidates,
+        instruction: base.instruction + ' 剩余恢复尝试 ' + remaining + ' 次。',
+      },
+    });
+  };
   const observeBatch = (calls: readonly ToolRuntimeCall[], execution: ToolRuntimeBatchExecution) => {
     for (const call of calls) {
       if (call.id) seenCallIds.add(call.id);
       if (hasSuccessfulMcpReceipt(call, execution.results)) completedCalls.push(call);
     }
     if (!execution.failures.length) return;
-    const [failure] = execution.failures;
-    const matches = failure.callId ? calls.filter((call) => call.id === failure.callId) : [];
-    if (recovery.state !== 'none' || execution.failures.length !== 1 || failure.readOnly !== true
-      || execution.deferredCalls.length || execution.stalled || matches.length !== 1
-      || matches[0].function.name !== failure.toolName) {
+    if ((recovery.state !== 'none' && recovery.state !== 'repairing' && recovery.state !== 'reflecting')
+      || execution.deferredCalls.length || execution.stalled || !calls.length) {
       recovery.state = 'stopped';
       return;
     }
-    const plan = planAgentToolFailureRecovery(execution.failures);
-    const failed = matches[0];
-    const categoryAttempts = recoveryAttempts.get(failure.category) ?? 0;
-    if (!plan || plan.action === 'stop' || attemptedFailedCalls.length >= MAX_MCP_RECOVERIES_PER_TURN
-      || categoryAttempts >= MAX_MCP_RECOVERIES_PER_CATEGORY
-      || attemptedFailedCalls.some((call) => sameToolArguments(call, failed))) {
+    if (recovery.state === 'repairing' || recovery.state === 'reflecting') {
+      for (const failure of execution.failures) if (failure.toolName) failedToolNames.add(failure.toolName);
+      recovery.state = 'none';
+      recoveryPlan = null;
+      failedCall = undefined;
+    }
+    const callsById = new Map<string, ToolRuntimeCall>();
+    for (const call of calls) {
+      if (!call.id || callsById.has(call.id)) {
+        recovery.state = 'stopped';
+        return;
+      }
+      callsById.set(call.id, call);
+    }
+    const failuresById = new Map<string, ToolRuntimeFailure>();
+    for (const failure of execution.failures) {
+      if (!failure.callId || failuresById.has(failure.callId)) {
+        recovery.state = 'stopped';
+        return;
+      }
+      failuresById.set(failure.callId, failure);
+    }
+    const fullySettled = calls.every((call) => {
+      const status = mcpReceiptStatus(call.id, execution.results);
+      const failure = call.id ? failuresById.get(call.id) : undefined;
+      return status === true ? !failure : status === false && Boolean(failure?.toolName === call.function.name);
+    }) && failuresById.size === execution.failures.length
+      && execution.results.filter((result) => result.role === 'tool').length === calls.length;
+    if (!fullySettled || [...failuresById.keys()].some((id) => !callsById.has(id))) {
       recovery.state = 'stopped';
       return;
     }
-    recoveryPlan = plan;
-    failedCall = failed;
-    recovery.state = 'repairing';
-    pendingRecoveryPrompt = plan.instruction;
+    for (const failure of execution.failures) {
+      const failed = failure.callId ? callsById.get(failure.callId) : undefined;
+      if (failed && !failedCallsToAvoid.some((call) => sameToolArguments(call, failed))) failedCallsToAvoid.push(failed);
+    }
+    const planned: Array<{ call: ToolRuntimeCall; plan: AgentToolRecoveryPlan }> = [];
+    const reflectionFailures: ToolRuntimeFailure[] = [];
+    for (const failure of execution.failures) {
+      const failed = failure.callId ? callsById.get(failure.callId) : undefined;
+      const plan = planAgentToolFailureRecovery([failure]);
+      const safeArgumentRepair = plan?.action === 'repair_arguments';
+      const safeReadOnlyRetry = plan?.action === 'retry_readonly' && failure.readOnly === true;
+      const reserved = [...pendingRecoveries, ...planned];
+      const categoryAttempts = recoveryAttempts.get(failure.category) ?? 0;
+      const pendingCategoryAttempts = reserved.filter((entry) => entry.plan.category === failure.category).length;
+      const repeated = failed && (attemptedFailedCalls.some((call) => sameToolArguments(call, failed))
+        || reserved.some((entry) => sameToolArguments(entry.call, failed)));
+      if (!failed || failed.function.name !== failure.toolName || !plan || plan.action === 'stop') {
+        recovery.state = 'stopped';
+        return;
+      }
+      if (plan.action === 'reflection' || ((safeArgumentRepair || safeReadOnlyRetry) && repeated)) {
+        reflectionFailures.push(failure);
+        continue;
+      }
+      if ((!safeArgumentRepair && !safeReadOnlyRetry)
+        || attemptedFailedCalls.length + reflectionCallAttempts + reserved.length >= MAX_MCP_RECOVERIES_PER_TURN
+        || categoryAttempts + pendingCategoryAttempts >= MAX_MCP_RECOVERIES_PER_CATEGORY) {
+        recovery.state = 'stopped';
+        return;
+      }
+      planned.push({ call: failed, plan });
+    }
+    pendingRecoveries.push(...planned);
+    if (reflectionFailures.length) scheduleReflection(reflectionFailures, callsById);
+    scheduleNextRecovery();
   };
   if (options.failureRecovery && options.priorBatch) observeBatch(options.priorBatch.calls, options.priorBatch.execution);
   if (options.failureRecovery && recovery.state === 'stopped') {
@@ -315,7 +432,7 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         (messages as ChatMessage[]).push({ role: 'user', content: pendingRecoveryPrompt });
         pendingRecoveryPrompt = '';
       }
-      const toolOptions = recovery.state === 'repairing' && recoveryPlan
+      const toolOptions = (recovery.state === 'repairing' || recovery.state === 'reflecting') && recoveryPlan
         ? { toolNames: recoveryPlan.toolNames }
         : undefined;
       stepMessages = [...(messages as ChatMessage[])];
@@ -323,15 +440,32 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
       return stepReply;
     },
     runCalls: async (calls) => {
-      const recoveryNames = recovery.state === 'repairing' && recoveryPlan ? new Set(recoveryPlan.toolNames) : null;
+      const recoveryNames = (recovery.state === 'repairing' || recovery.state === 'reflecting') && recoveryPlan ? new Set(recoveryPlan.toolNames) : null;
+      const rejectedReplayIds = new Set<string>();
       const acceptedCalls = calls.filter((call) => {
         const name = String(call?.function?.name || '');
-        return allowedNames.has(name) && (!recoveryNames || recoveryNames.has(name));
+        const replayedFailure = recovery.state === 'none' && failedCallsToAvoid.some((failed) => sameToolArguments(call as ToolRuntimeCall, failed));
+        if (replayedFailure && call.id) rejectedReplayIds.add(call.id);
+        return allowedNames.has(name) && (!recoveryNames || recoveryNames.has(name)) && !replayedFailure;
       });
       const rejectedCalls = calls.filter((call) => !acceptedCalls.includes(call));
       if (recovery.state === 'stopped') return calls.map(rejectedToolResult);
       const [recoveryCall] = acceptedCalls;
       const isRepairAttempt = recovery.state === 'repairing';
+      const isReflectionAttempt = recovery.state === 'reflecting';
+      const activeRecoveryPlan = recoveryPlan;
+      if (isReflectionAttempt && (!recoveryPlan || calls.length !== acceptedCalls.length
+        || acceptedCalls.some((call) => !call.function?.name || !readOnlyToolNames.has(call.function.name)
+          || !call.id || seenCallIds.has(call.id)))) {
+        recovery.state = 'stopped';
+        return calls.map(rejectedToolResult);
+      }
+      if (isReflectionAttempt) {
+        reflectionCallAttempts += acceptedCalls.length;
+        for (const call of acceptedCalls) attemptedReflectionToolNames.add(String(call.function?.name || ''));
+        const category = recoveryPlan?.category || 'unclassified';
+        recoveryAttempts.set(category, (recoveryAttempts.get(category) ?? 0) + 1);
+      }
       if (isRepairAttempt) {
         if (!failedCall?.id || !recoveryPlan || calls.length !== 1 || !recoveryCall?.id || seenCallIds.has(recoveryCall.id)
           || sameToolArguments(recoveryCall, failedCall) !== (recoveryPlan.action === 'retry_readonly')
@@ -345,6 +479,20 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
       const runtimeCalls = acceptedCalls.filter((call): call is ToolRuntimeCall => Boolean(call?.function?.name));
       const execution = await options.toolRuntime.executeCalls(runtimeCalls);
       if (options.failureRecovery) observeBatch(runtimeCalls, execution);
+      if (isReflectionAttempt && recovery.state === 'reflecting' && recoveryPlan === activeRecoveryPlan) {
+        const recoverySucceeded = acceptedCalls.length > 0 && !execution.deferredCalls.length && !execution.stalled
+          && execution.results.length === acceptedCalls.length
+          && acceptedCalls.every((call) => hasSuccessfulMcpReceipt(call, execution.results));
+        if (recoverySucceeded) {
+          recovery.state = 'none';
+          recoveryPlan = null;
+          failedCall = undefined;
+          pendingRecoveryPrompt = '只读替代调用已返回成功回执。保留之前所有成功结果，继续完成原任务剩余步骤；不得把只读回执当成写操作或最终效果已验证。';
+          scheduleNextRecovery();
+        } else if (!execution.failures.length) {
+          recovery.state = 'stopped';
+        }
+      }
       if (isRepairAttempt && recovery.state === 'repairing') {
         const recoverySucceeded = !execution.deferredCalls.length && !execution.stalled
           && execution.results.length === 1 && hasSuccessfulMcpReceipt(recoveryCall, execution.results);
@@ -354,6 +502,7 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
           recoveryPlan = null;
           failedCall = undefined;
           pendingRecoveryPrompt = '这一步恢复成功。保留已核验的结果，继续完成原任务剩余步骤。不要重跑已完成的操作。全部完成后再交付。';
+          scheduleNextRecovery();
         } else {
           recovery.state = 'stopped';
         }
@@ -363,7 +512,9 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         options.setDeferredCalls?.(deferredCalls);
       }
       if (execution.results.length) options.onExecutedResults?.(execution.results as ToolLoopMessage[]);
-      return [...rejectedCalls.map(rejectedToolResult), ...execution.results] as ToolLoopMessage[];
+      return [...rejectedCalls.map((call) => rejectedReplayIds.has(String(call.id || ''))
+        ? rejectedToolResult(call, '这条调用与本轮已失败的工具和参数完全相同，为避免重复空转已拦截。请使用尚未尝试的只读替代工具，或根据现有观察说明阻塞点。')
+        : rejectedToolResult(call)), ...execution.results] as ToolLoopMessage[];
     },
     shouldContinue: () => recovery.state !== 'stopped' && options.shouldContinue(),
     continueOnEmpty: () => options.continueOnEmpty?.() || false,

@@ -26,6 +26,15 @@ test('注册表登记全部内置工具，且每个工具都声明了 schema / �
   }
 });
 
+test('文件交付与联网工具描述提供可执行的失败恢复规则', () => {
+  const file = tools.TOOL_REGISTRY.find((tool) => tool.name === 'file_generate');
+  const web = tools.TOOL_REGISTRY.find((tool) => tool.name === 'web_search');
+  assert.match(file.description, /onFailure：只补失败文件/);
+  assert.match(file.description, /逐份调用 file_verify/);
+  assert.match(web.description, /onFailure：调整检索词或缩小范围再查/);
+  assert.match(web.description, /不得编造检索结果/);
+});
+
 test('门控由注册表统一决定：普通对话不下发任何工具', () => {
   assert.deepEqual(namesFor(NONE), []);
   assert.deepEqual(namesFor({ ...NONE, imageAllowed: true }), ['image_generate', 'image_edit']);

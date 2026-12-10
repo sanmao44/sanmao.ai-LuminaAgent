@@ -1782,12 +1782,12 @@ test('the MCP loop continues after two independent recoveries and delivers all o
   const server = recoveryMcpServer();
   const status = recoveryMcpTool(server, 'read_status');
   const details = recoveryMcpTool(server, 'read_profile');
-  const work = ['base', 'transport', 'transport', 'schema', 'fourth', 'fifth', 'sixth'];
+  const work = ['base', 'transport', 'transport', 'schema', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth', 'eleventh', 'twelfth', 'thirteenth'];
   for (const source of ['chat', 'canvas']) await t.test(source, async () => {
     let transportAttempts = 0;
     let modelRound = 0;
     const agent = harness({
-      mcpServers: [server], mcpTools: [status, details],
+      mcpServers: [server], mcpTools: [status, details], mcpToolMaxCallsPerTurn: 24,
       async callMcpTool(_server, _name, args) {
         if (args.query === 'transport' && ++transportAttempts === 1) {
           throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
@@ -1811,20 +1811,24 @@ test('the MCP loop continues after two independent recoveries and delivers all o
             return deliveryReply(recoveryMcpCall(details, 'schema-repaired', { query: 'schema' }));
           case 4:
             assert.ok(receipts.some((message) => message.tool_call_id === 'schema-repaired' && message.content.includes('confirmed schema')));
-            return deliveryReply(...['fourth', 'fifth', 'sixth'].map((query) => recoveryMcpCall(status, query, { query })));
-          default:
+            return deliveryReply(recoveryMcpCall(status, 'fourth', { query: 'fourth' }));
+          default: {
+            const remainingQueries = ['fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth', 'eleventh', 'twelfth', 'thirteenth'];
+            const query = remainingQueries[round - 5];
+            if (query) return deliveryReply(recoveryMcpCall(status, query, { query }));
             assert.deepEqual(receipts.filter((message) => message.content.includes('confirmed ')).map((message) => message.tool_call_id), [
-              'base', 'transport-repaired', 'schema-repaired', 'fourth', 'fifth', 'sixth',
+              'base', 'transport-repaired', 'schema-repaired', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth', 'eleventh', 'twelfth', 'thirteenth',
             ]);
-            return { content: '六项仓库资料均已核验。' };
+            return { content: '十三项仓库资料均已核验。' };
+          }
         }
       },
     });
     const options = source === 'canvas' ? { source, executionMode: 'agent-dock' } : {};
     const result = await agent.post([{ role: 'user', content: '请查询 GitHub 仓库当前状态和资料，并说明结果。' }], options);
-    assert.equal(result.message, '六项仓库资料均已核验。');
+    assert.equal(result.message, '十三项仓库资料均已核验。');
     assert.deepEqual(agent.mcpCalls.map((call) => call.args.query), work);
-    assert.equal(modelRound, 6);
+    assert.equal(modelRound, 15);
     assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
   });
 });
@@ -1853,7 +1857,7 @@ test('MCP 首轮多个失败不会被误判为单工具成功', async () => {
   assert.match(data.message, /任务尚未全部完成|任务未完成|尚未完成/);
   assert.equal(attempts, 2);
   assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['read_status', 'read_profile']);
-  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'auto').length, 1);
+  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'auto').length, 2);
   assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'none').length, 1);
   assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
 });
@@ -2232,7 +2236,7 @@ test('recoverable Filesystem read errors do not hide why a continuation stopped'
       },
     });
     const result = await agent.post([filesystemReadTestMessage]);
-    const stop = providerError ? /^任务未完成：模型续轮请求失败/ : /^任务未完成：达到工具续轮上限/;
+    const stop = providerError ? /^任务未完成：模型续轮请求失败/ : /^任务未完成：达到工具调用次数上限/;
     assert.match(result.message, stop);
     assert.doesNotMatch(result.message, /ENOENT|行号超出有效范围/);
     assert.equal(result.mcpTools[0].ok, false);
@@ -2241,7 +2245,7 @@ test('recoverable Filesystem read errors do not hide why a continuation stopped'
   }
 });
 
-test('MCP continuation limit gets one tool-free summary and settles as incomplete for JSON and SSE', async () => {
+test('MCP call limit gets one tool-free summary and settles as incomplete for JSON and SSE', async () => {
   for (const stream of [false, true]) {
     const agent = harness({
       mcpToolMaxCallsPerTurn: 18,
@@ -2271,7 +2275,7 @@ test('MCP continuation limit gets one tool-free summary and settles as incomplet
       assert.equal(output.kind, 'json');
       message = output.body.message;
     }
-    assert.match(message, /^任务未完成：达到工具续轮上限（8 轮）/);
+    assert.match(message, /^任务未完成：达到工具调用次数上限/);
     assert.match(message, /已根据工具结果读取到仓库记录/);
     const summaries = agent.modelCalls.filter((call) => call.payload.tool_choice === 'none');
     assert.equal(summaries.length, 1);
@@ -2279,7 +2283,8 @@ test('MCP continuation limit gets one tool-free summary and settles as incomplet
     assert.ok(summaries[0].payload.messages.some((entry) => entry.role === 'tool'));
     assert.ok(summaries[0].payload.messages.at(-1).content.includes('明确说明用户请求仍未完成'));
     assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
-    assert.match(agent.generationLogFinishes.at(-1).error, /达到工具续轮上限/);
+    assert.match(agent.generationLogFinishes.at(-1).error, /达到工具调用次数上限/);
+    assert.equal(agent.mcpCalls.length, 18);
   }
 });
 

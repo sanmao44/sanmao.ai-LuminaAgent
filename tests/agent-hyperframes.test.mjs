@@ -124,7 +124,7 @@ test('approved rendering claims once, keeps partial delivery, and has its own bo
   assert.match(body.message, /已保留通过校验的 HTML/);
   assert.deepEqual(body.files, [file]);
   assert.equal(timeouts.length, 2);
-  assert.ok(timeouts.every((ms) => ms > RESUME_TIMEOUT_MS && ms < 600_000));
+  assert.deepEqual(timeouts, [390_000, 390_000]);
 
   const ordinary = createApproval({ model: '', provider: '', messages: [], assistant: { content: null, tool_calls: [] }, pending: [], executed: [], gating: {} });
   assert.equal((await resumeAgentRun({ id: ordinary.id, action: 'reject', executeHyperframes })).body.rejected, true);

@@ -5,7 +5,7 @@ import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(path.join(process.cwd(), 'lib'));
 const { normalizeDocument, createAngleNode, createMedia, createPrompt, createUpscaleNode } = load('./canvas/model');
-const { canRecoverCanvasTaskInBackground, canvasBackgroundTaskTargets, canvasGenerationLogRecoveryStatus, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasCurrentTask, canvasNodeHasTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds, canvasNodeTracksTask, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, markCanvasTaskObservationEnded, recoverCanvasTask, recoverCanvasUpscaleTask, mergeCanvasTaskImages, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } = load('./canvas/task-recovery');
+const { canRecoverCanvasTaskInBackground, canvasBackgroundTaskTargets, canvasGenerationLogRecoveryStatus, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasCurrentTask, canvasNodeHasTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds, canvasNodeTracksTask, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, markCanvasTaskObservationEnded, recoverCanvasTask, recoverCanvasUpscaleTask, canvasUpscaleTaskImageUrl, mergeCanvasTaskImages, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } = load('./canvas/task-recovery');
 const { applyCanvasTaskRecordRecovery, applyCanvasVideoTaskRecovery, inspectCanvasTaskRecord } = load('./canvas/task-record-recovery');
 const { variantStatesFor } = load('./canvas/node-card');
 const params = { kind: 'image', model: 'test', aspect: '1:1' };
@@ -646,6 +646,23 @@ test('upscale task snapshots update the existing node only after a retained outp
   assert.equal(recoverCanvasUpscaleTask(completed, {
     nodeId: 'upscale-node', taskId: 'worker-task', requestId: 'request-key', status: 'succeeded', imageUrl: '/upscaled.png',
   }), completed);
+});
+
+test('upscale recovery falls back to the generation log when a succeeded Worker snapshot has no image URL', () => {
+  const upscale = createUpscaleNode({ x: 40, y: 60 });
+  upscale.id = 'upscale-node';
+  upscale.data.status = 'running';
+  upscale.data.jobId = 'worker-task';
+  upscale.data.upscaleRequestId = 'request-key';
+  const document = normalizeDocument({ nodes: [upscale], edges: [], groups: [] });
+  const snapshot = { task: { status: 'succeeded', localImageUrl: '', remoteImageUrl: '' }, images: [] };
+  const imageUrl = canvasUpscaleTaskImageUrl(snapshot, { imageUrls: ['/stored/upscaled.png'] });
+
+  const recovered = recoverCanvasUpscaleTask(document, {
+    nodeId: 'upscale-node', taskId: 'worker-task', requestId: 'request-key', status: 'succeeded', imageUrl,
+  });
+  assert.equal(recovered.nodes[0].data.url, '/stored/upscaled.png');
+  assert.equal(recovered.nodes[0].data.status, 'completed');
 });
 
 test('upscale generation logs recover accepted results when no Worker task id was returned', () => {

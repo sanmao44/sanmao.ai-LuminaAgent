@@ -252,6 +252,16 @@ export function mergeCanvasTaskImages(document: CanvasDocument, nodeId: string, 
   return next;
 }
 
+/** Resolve an upscale result from its Worker snapshot, falling back to the persisted generation log. */
+export function canvasUpscaleTaskImageUrl(
+  snapshot: { images?: readonly { url?: unknown }[]; task?: { localImageUrl?: unknown; remoteImageUrl?: unknown } } | null | undefined,
+  log?: { imageUrls?: readonly unknown[] } | null,
+) {
+  return [snapshot?.images?.[0]?.url, snapshot?.task?.localImageUrl, snapshot?.task?.remoteImageUrl, ...(log?.imageUrls || [])]
+    .map((url) => String(url || '').trim())
+    .find(Boolean) || '';
+}
+
 /** Project a read-only Worker snapshot onto its existing upscale node. */
 export function recoverCanvasUpscaleTask(document: CanvasDocument, input: {
   nodeId: string;

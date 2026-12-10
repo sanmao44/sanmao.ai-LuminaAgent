@@ -38,8 +38,8 @@ import { createPinnedPublicMcpRequest } from './public-remote';
  * 次数要够走完一串连贯操作（打开网页 → 看页面 → 点击 → 输入 → 再看结果），
  * 否则助手会在半路撞上限额；真正兜底的是下面的总时长。
  */
-export const MCP_TOOL_MAX_CALLS_PER_TURN = 18;
-export const MCP_TURN_TIME_BUDGET_MS = 180_000;
+export const MCP_TOOL_MAX_CALLS_PER_TURN = 60;
+export const MCP_TURN_TIME_BUDGET_MS = 600_000;
 
 type JsonRpcMessage = { jsonrpc?: string; id?: unknown; result?: any; error?: { code?: number; message?: string }; method?: string };
 type McpClientOptions = { fetchImpl?: typeof fetch; now?: () => number; timeouts?: McpTimeouts };

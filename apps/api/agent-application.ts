@@ -65,7 +65,7 @@ import type { CreativeRoute } from '@/packages/contracts/creative';
 import { artifactRouteIsGenerated, canUseCompactPlainTurn, classifyAgentRequest, isCommandExecutionToolName, isExplicitControlledCommandExecutionRequest, selectLocalProjectCommand, needsMcpCapabilityDiscovery, parseAgentExternalRouteDecision, resolveAgentToolPlan, routeNeedsSemanticReview, routeToolSummary, selectAgentContextMessages, type AgentExternalRoute } from '@/lib/agent-routing';
 import { contextualImagePrompt, isBareImageExecution, isImageAspectRatioCorrection } from '@/lib/agent-context';
 import { normalizeCreativeReferences, type CreativeReference } from '@/lib/creative-references';
-import { memoryContextMessage } from '@/lib/agent-memory';
+import { agentTaskOutcomesFromMessages, createAgentTaskState, memoryContextMessage, observeAgentTaskOutcomes, syncAgentTaskStateMessage } from '@/lib/agent-memory';
 import { appendPersonaToSystem, personaContextMessage } from '@/lib/agent-persona';
 import { normalizeWorkspaceContext } from '@/lib/workspace-context';
 import { filesystemEditPreviewRecoveryText, toolOutcomeKey, toolOutcomeText, type ToolOutcome } from '@/lib/agent/tool-outcome';
@@ -215,7 +215,7 @@ const HTML_PROGRESS_MESSAGES = {
  * 打开网页 → 看页面 → 点击 → 输入 → 再看结果，少一轮就断在半路，所以给得比技能宽一些；
  * 次数与总时长仍由 MCP_TOOL_MAX_CALLS_PER_TURN 和 MCP_TURN_TIME_BUDGET_MS 卡住。
  */
-const MCP_TOOL_FOLLOWUP_MAX_ROUNDS = 8;
+const MCP_TOOL_FOLLOWUP_MAX_ROUNDS = 40;
 /**
  * 浏览器自动化是用户明确交代的一串动作：打开、搜索、验证、点赞、回复往往需要
  * 比普通 MCP 查询更多的快照和恢复轮次。单独放宽浏览器上限，避免把「还没回复」
@@ -610,6 +610,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
   };
   let agentExecutionContext: AgentExecutionContext | undefined;
   let structuredDecision: AgentStructuredDecision | undefined;
+  const toolOutcomes: ToolOutcome[] = [];
   let parallelReviews: AgentReviewReceipt[] = [];
   const reviewResult = (): AgentParallelReviewResult => parallelReviews.length ? { parallelReviews } : {};
   const checkpoint = (completedToolCall = false, metadata?: AgentAssistantCheckpointInput, savedImageDelivery?: AgentSavedImageDelivery) => execution?.checkpoint({
@@ -2221,6 +2222,14 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       tools: resolvedToolPlan,
     });
     let system = appendPersonaToSystem(buildSystem(initialWebInstructions, ''), body.persona);
+    const agentTaskState = createAgentTaskState({
+      goal: structuredDecision?.objective || latestInstruction,
+      constraints: [...(structuredDecision?.constraints || []), ...(creativeProjectBrief?.constraints ? [creativeProjectBrief.constraints] : [])],
+      acceptanceCriteria: structuredDecision?.acceptanceCriteria,
+    });
+    const refreshAgentTaskState = (messages: ChatMessage[]) => {
+      syncAgentTaskStateMessage(messages, observeAgentTaskOutcomes(agentTaskState, [...agentTaskOutcomesFromMessages(messages), ...toolOutcomes]));
+    };
     if (videoDownloadRequest) {
       system += `\n\n视频下载规则：用户已明确提供公开视频地址并要求下载。必须调用 video_download，参数中的 url 只能使用本轮或紧邻上一条用户消息提供的 HTTP/HTTPS 地址；本轮可用地址为：${requestedVideoUrl}。不要调用浏览器下载，不要执行任意 shell 命令，也不要在工具成功前声称已经保存或生成。工具返回成功后再展示项目内视频地址。`;
       system += '\n浏览器会话规则：cookiesFromBrowser 默认省略。只有用户明确授权为本次 URL 读取其指定浏览器的登录 cookie，并将匹配 cookie 发给该视频站点时，才可设置该参数；授权不明确或 401/403 后尚未授权时，先询问并说明数据去向。仅用于用户账号本来有权访问的内容，不得绕过付费墙、DRM 或访问限制。';
@@ -3118,6 +3127,7 @@ const auditMcpCall = (
       }
     }
     const useTools = !isReversePromptTask && !isOneTakeVideoPromptTask && !isSmartVariantPlanningTask && !isPromptOptimizationTask && !identityQuestion;
+    refreshAgentTaskState(llmMessages);
     reportProgress({ stage: 'thinking', message: needsWebSearch ? '正在判断是否需要联网…' : '正在理解你的需求…' });
     /* 首轮模型调用之前的说明：工具轮里每一步都会再刷新（见下方 reportToolProgress）。 */
     progressToolCalls = 0;
@@ -3403,7 +3413,6 @@ const auditMcpCall = (
     /** 其中来自浏览器下载的份数：下载是 MCP 调用的正常结果，不算「这一轮已经产出交付物」。 */
     let browserDownloadCount = 0;
     const toolResults: ChatMessage[] = [];
-    const toolOutcomes: ToolOutcome[] = [];
     const usedSkills: Array<{ id: string; name: string }> = [];
     /** 这一轮真正落到外部 MCP 服务上的调用，回给前端做审计展示。 */
     type UsedMcpTool = { server: string; name: string; readOnly: boolean; ok: boolean; preview?: boolean };
@@ -3452,8 +3461,8 @@ const auditMcpCall = (
     const mcpTurnBudgetLimit = extendedMcpRequest ? MCP_BROWSER_TURN_TIME_BUDGET_MS : MCP_TURN_TIME_BUDGET_MS;
     const mcpToolCallLimit = extendedMcpRequest
       ? MCP_BROWSER_TOOL_MAX_CALLS_PER_TURN
-      : callableFilesystemRead ? Math.max(MCP_TOOL_MAX_CALLS_PER_TURN, 30) : MCP_TOOL_MAX_CALLS_PER_TURN;
-    const mcpFollowupMaxRounds = extendedMcpRequest ? MCP_BROWSER_TOOL_FOLLOWUP_MAX_ROUNDS : callableFilesystemRead ? 12 : MCP_TOOL_FOLLOWUP_MAX_ROUNDS;
+      : MCP_TOOL_MAX_CALLS_PER_TURN;
+    const mcpFollowupMaxRounds = extendedMcpRequest ? MCP_BROWSER_TOOL_FOLLOWUP_MAX_ROUNDS : MCP_TOOL_FOLLOWUP_MAX_ROUNDS;
     let mcpTurnBudget = mcpTurnBudgetLimit;
 
     const executionCalls = [...toolCalls].sort((left: any, right: any) => Number(isArchiveToolCall(left)) - Number(isArchiveToolCall(right)));
@@ -4090,6 +4099,7 @@ const auditMcpCall = (
         now: activeNow,
         signal: requestController.signal,
         callModel: async (messages, remainingMs) => {
+          refreshAgentTaskState(messages);
           const next = await withAgentOperationDeadline(requestController.signal, remainingMs, '文本交付', (callSignal) => trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, {
             messages, tools: initialCallableTools, tool_choice: 'auto',
           }, callSignal));
@@ -4170,6 +4180,7 @@ const auditMcpCall = (
         toolRuntime,
         now: activeNow,
         callModel: async ({ messages, tools }) => {
+          refreshAgentTaskState(messages);
           const followup = await trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, {
             messages: messages as ChatMessage[],
             tools,
@@ -4216,6 +4227,9 @@ const auditMcpCall = (
     const mcpFollowupAllowedToolNames = filesystemRecoveryTools.length
       ? filesystemRecoveryTools.map((tool: any) => String(tool?.function?.name || '')).filter(Boolean)
       : undefined;
+    const mcpFollowupReadOnlyToolNames = mcpTools.filter((tool) => tool.mcp?.readOnly === true && !tool.mcp.blocked)
+      .map((tool) => String(tool.name || ''))
+      .filter((name) => mcpFollowupTools.some((schema: any) => schema?.function?.name === name));
     /** 只有生成工具产出的文件才算这一轮已经收尾；浏览器下载出来的文件不该挡住后面的操作。 */
     const generatedDeliveryCount = generatedFiles.length - browserDownloadCount;
     const failedMcpToolNames = new Set(mcpTools.map((tool) => String(tool.name || '')));
@@ -4237,6 +4251,7 @@ const auditMcpCall = (
         now: activeNow,
         signal: requestController.signal,
         callModel: async (messages, toolMode) => {
+          refreshAgentTaskState(messages);
           const callTools = toolMode
             ? mcpFollowupTools.filter((tool) => toolMode.toolNames.includes(String((tool as { function?: { name?: string } })?.function?.name || '')))
             : mcpFollowupTools;
@@ -4294,6 +4309,7 @@ const auditMcpCall = (
         setDeferredCalls: (calls) => { deferredCalls = calls; },
         onExecutedResults: (results) => { stepResults.push(...results as ChatMessage[]); },
         allowedToolNames: mcpFollowupAllowedToolNames,
+        readOnlyToolNames: mcpFollowupReadOnlyToolNames,
       });
       const { stepMessages, stepReply } = mcpLoop;
       for (const { failedCallId, successfulCallId } of mcpLoop.recoveredCalls) {
@@ -4544,6 +4560,7 @@ const auditMcpCall = (
       if ((artifactGenerationRequest || fileGenerationRequest) && (generatedDeliveryCount > 0 || generatedFiles.length > 0) && !generated.length && !webSearchData) return streamResult(null, { fallback: finalText, images: generated, batchItems, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName, webSearch: searchMetadata(), webSearchDecision: searchDecisionMetadata(), skills: usedSkills, mcpTools: usedMcpTools, toolTrace, ...(canvasPatch ? { canvasPatch } : {}), statuses: [{ type: 'status', stage: 'answering', message: '文件已生成，正在返回下载信息…' }] });
       try {
         if (generated.length && preparedCaption) return streamResult(null, { fallback: finalText, images: generated, batchItems, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName, webSearch: searchMetadata(), webSearchDecision: searchDecisionMetadata(), skills: usedSkills, mcpTools: usedMcpTools, toolTrace, ...(canvasPatch ? { canvasPatch } : {}), statuses: [{ type: 'status', ...imagePostGenerationStatus }] });
+        refreshAgentTaskState(secondMessages);
         const secondStream = await trackedChatCompletionStream(agentRuntime.provider, agentRuntime.model.rawId, { messages: secondMessages, tool_choice: 'none' }, requestController.signal);
         return streamResult(secondStream, { images: generated, batchItems, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName, webSearch: searchMetadata(), webSearchDecision: searchDecisionMetadata(), skills: usedSkills, mcpTools: usedMcpTools, toolTrace, ...(canvasPatch ? { canvasPatch } : {}), statuses: [{ type: 'status', ...(generated.length ? imagePostGenerationStatus : { stage: 'answering', message: '正在整理回复…' }) }] });
       } catch (error) {
@@ -4564,6 +4581,7 @@ const auditMcpCall = (
     else if (followupText || artifactFollowupText || mcpFollowupText) finalText = followupText || artifactFollowupText || mcpFollowupText;
     try {
        if (!followupText && !artifactFollowupText && !mcpFollowupText && !usePreparedImageDelivery && !((artifactGenerationRequest || fileGenerationRequest) && (generatedDeliveryCount > 0 || generatedFiles.length > 0) && !generated.length && !webSearchData)) {
+        refreshAgentTaskState(secondMessages);
         const second = await trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, { messages: secondMessages, tool_choice: 'none' }, requestController.signal);
         const secondText = stripToolCallMarkup(String(second?.choices?.[0]?.message?.content || '')).trim();
         if (secondText) finalText = secondText;

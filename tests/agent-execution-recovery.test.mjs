@@ -1,0 +1,360 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createTsRequire } from './ts-require.mjs';
+
+const load = createTsRequire(process.cwd(), {
+  '@/lib/tools': { isArchiveToolCall: () => false },
+  '@/lib/skills': { SKILL_TOOL_MAX_CALLS: 24, stripToolCallMarkup: (text) => text },
+  '@/lib/agent/inline-tool-calls': { parseInlineToolCalls: () => [] },
+});
+const { runMcpCapabilityFollowup } = load('./apps/api/agent-execution');
+const { runToolLoop } = load('./packages/tool-runtime/tool-loop');
+
+function toolCall(id, name, args) {
+  return { id, function: { name, arguments: JSON.stringify(args) } };
+}
+
+function toolReceipt(call, ok, extra = {}) {
+  return {
+    role: 'tool',
+    tool_call_id: call.id,
+    content: JSON.stringify({ ok, ...extra }),
+  };
+}
+
+function invalidArgumentFailure(call) {
+  return {
+    callId: call.id,
+    toolName: call.function.name,
+    category: 'model_misuse',
+    code: 'INVALID_ARGUMENTS',
+    message: '路径参数无效',
+    retryable: false,
+    recovery: 'repair_arguments',
+    readOnly: false,
+    evidence: [{ kind: 'arguments', detail: '路径参数无效', signal: 'validation_code', value: 'INVALID_ARGUMENTS' }],
+  };
+}
+
+test('批量调用里多个参数失败时保留成功结果并逐个恢复', async () => {
+  const firstFailed = toolCall('bad-1', 'filesystem_read', { path: '' });
+  const secondFailed = toolCall('bad-2', 'filesystem_read', { path: null });
+  const completed = toolCall('good-1', 'filesystem_read', { path: '/verified.txt' });
+  const firstRepair = toolCall('repair-1', 'filesystem_read', { path: '/found/first.txt' });
+  const secondRepair = toolCall('repair-2', 'filesystem_read', { path: '/found/second.txt' });
+  const pendingCalls = [firstRepair, secondRepair];
+  const prompts = [];
+  const observedMessages = [];
+  let modelCalls = 0;
+  const executed = [];
+  const messages = [
+    { role: 'assistant', tool_calls: [firstFailed, secondFailed, completed] },
+    toolReceipt(firstFailed, false),
+    toolReceipt(secondFailed, false),
+    toolReceipt(completed, true, { content: '已有成功结果' }),
+  ];
+
+  const outcome = await runMcpCapabilityFollowup({
+    messages,
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async (calls) => {
+        executed.push(...calls.map((call) => call.id));
+        return { results: calls.map((call) => toolReceipt(call, true, { content: call.id })), deferredCalls: [], stalled: false, failures: [] };
+      },
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [{ function: { name: 'filesystem_read' } }],
+    maxSteps: 4,
+    maxCalls: 4,
+    deadlineMs: 10_000,
+    failureRecovery: true,
+    priorBatch: {
+      calls: [firstFailed, secondFailed, completed],
+      execution: {
+        results: [toolReceipt(firstFailed, false), toolReceipt(secondFailed, false), toolReceipt(completed, true)],
+        deferredCalls: [],
+        stalled: false,
+        failures: [invalidArgumentFailure(firstFailed), invalidArgumentFailure(secondFailed)],
+      },
+    },
+    shouldContinue: () => true,
+    callModel: async (stepMessages, toolOptions) => {
+      modelCalls += 1;
+      prompts.push(String(stepMessages.at(-1)?.content || ''));
+      observedMessages.push(stepMessages);
+      if (pendingCalls.length) return { content: null, tool_calls: [pendingCalls.shift()] };
+      return { content: '两个路径都已修复，保留并完成已有结果。', tool_calls: [] };
+    },
+  });
+
+  assert.equal(outcome.stopReason, 'no_tool_calls');
+  assert.equal(outcome.text, '两个路径都已修复，保留并完成已有结果。');
+  assert.equal(modelCalls, 3);
+  assert.ok(observedMessages[0].some((message) => message.role === 'tool' && message.tool_call_id === completed.id && JSON.parse(message.content).ok === true), 'the acknowledged success remains in the model history during recovery');
+  assert.deepEqual(executed, ['repair-1', 'repair-2']);
+  assert.deepEqual(outcome.recoveredCalls, [
+    { failedCallId: 'bad-1', successfulCallId: 'repair-1' },
+    { failedCallId: 'bad-2', successfulCallId: 'repair-2' },
+  ]);
+  assert.match(prompts[0], /只允许修正参数/);
+  assert.match(prompts[1], /只允许修正参数/);
+});
+
+test('工具失败后只允许改走已下发的只读替代工具，并把失败观察保留给模型', async () => {
+  const failed = toolCall('missing-1', 'missing_lookup', { query: 'target' });
+  const alternate = toolCall('list-1', 'list_directory', { path: '/project' });
+  const prompts = [];
+  const observedMessages = [];
+  let modelCalls = 0;
+  const outcome = await runMcpCapabilityFollowup({
+    messages: [
+      { role: 'assistant', tool_calls: [failed] },
+      toolReceipt(failed, false, { error: 'CAPABILITY_MISSING' }),
+    ],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async (calls) => ({
+        results: calls.map((call) => toolReceipt(call, true, { entries: ['package.json'] })),
+        deferredCalls: [],
+        stalled: false,
+        failures: [],
+      }),
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [{ function: { name: 'missing_lookup' } }, { function: { name: 'list_directory' } }],
+    readOnlyToolNames: ['list_directory'],
+    maxSteps: 4,
+    maxCalls: 4,
+    deadlineMs: 10_000,
+    failureRecovery: true,
+    priorBatch: {
+      calls: [failed],
+      execution: {
+        results: [toolReceipt(failed, false, { error: 'CAPABILITY_MISSING' })],
+        deferredCalls: [],
+        stalled: false,
+        failures: [{
+          callId: failed.id,
+          toolName: failed.function.name,
+          category: 'capability_missing',
+          code: 'CAPABILITY_MISSING',
+          message: '没有对应能力',
+          retryable: false,
+          recovery: 'provide_tool',
+          readOnly: false,
+          evidence: [{ kind: 'policy', detail: '能力缺失', signal: 'policy_decision', value: 'allowed' }],
+        }],
+      },
+    },
+    shouldContinue: () => true,
+    callModel: async (messages, toolOptions) => {
+      modelCalls += 1;
+      prompts.push({ instruction: String(messages.at(-1)?.content || ''), toolOptions });
+      observedMessages.push(messages);
+      return modelCalls === 1
+        ? { content: null, tool_calls: [alternate] }
+        : { content: '我通过目录列表找到了 package.json。', tool_calls: [] };
+    },
+  });
+
+  assert.equal(outcome.stopReason, 'no_tool_calls');
+  assert.equal(outcome.text, '我通过目录列表找到了 package.json。');
+  assert.equal(modelCalls, 2);
+  assert.deepEqual(prompts[0].toolOptions, { toolNames: ['list_directory'] });
+  assert.match(prompts[0].instruction, /只读替代工具/);
+  assert.ok(observedMessages[0].some((message) => message.role === 'tool'
+    && message.tool_call_id === failed.id && JSON.parse(message.content).ok === false));
+  assert.deepEqual(outcome.trace[0].calls, ['list_directory']);
+});
+
+test('审批或策略拦截保持硬停止，不进入自动恢复', async () => {
+  const blocked = toolCall('blocked-1', 'filesystem_write', { path: '/protected.txt', content: 'x' });
+  let modelCalls = 0;
+  let executions = 0;
+  const outcome = await runMcpCapabilityFollowup({
+    messages: [{ role: 'assistant', tool_calls: [blocked] }, toolReceipt(blocked, false)],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async () => { executions += 1; return { results: [], deferredCalls: [], stalled: false, failures: [] }; },
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [{ function: { name: 'filesystem_write' } }],
+    maxSteps: 4,
+    maxCalls: 4,
+    failureRecovery: true,
+    priorBatch: {
+      calls: [blocked],
+      execution: {
+        results: [toolReceipt(blocked, false)],
+        deferredCalls: [],
+        stalled: false,
+        failures: [{
+          ...invalidArgumentFailure(blocked),
+          category: 'policy_blocked',
+          code: 'WRITE_APPROVAL_REQUIRED',
+          recovery: 'request_authorization',
+          evidence: [{ kind: 'policy', detail: '需要审批', signal: 'policy_decision', value: 'defer' }],
+        }],
+      },
+    },
+    shouldContinue: () => true,
+    callModel: async () => { modelCalls += 1; return { content: '不应运行', tool_calls: [] }; },
+  });
+
+  assert.equal(outcome.stopReason, 'tool_failure');
+  assert.equal(outcome.text, '');
+  assert.equal(modelCalls, 0);
+  assert.equal(executions, 0);
+});
+
+
+test('incomplete or ambiguous batch receipts block every automatic recovery', async () => {
+  const failed = toolCall('failed-1', 'filesystem_read', { path: '' });
+  const other = toolCall('other-1', 'filesystem_read', { path: '/verified.txt' });
+  const failure = invalidArgumentFailure(failed);
+  const scenarios = [
+    {
+      name: 'unmatched requested call',
+      calls: [failed, other],
+      execution: { results: [toolReceipt(failed, false)], failures: [failure] },
+    },
+    {
+      name: 'missing failure call id',
+      calls: [failed],
+      execution: { results: [toolReceipt(failed, false)], failures: [{ ...failure, callId: undefined }] },
+    },
+    {
+      name: 'ambiguous duplicate call id',
+      calls: [failed, { ...failed, function: { ...failed.function, arguments: '{"path":null}' } }],
+      execution: { results: [toolReceipt(failed, false)], failures: [failure] },
+    },
+    {
+      name: 'category recovery budget exceeded',
+      calls: ['', null, '/missing-a', '/missing-b'].map((path, index) => toolCall(`failed-${index}`, 'filesystem_read', { path })),
+      execution: {
+        results: ['', null, '/missing-a', '/missing-b'].map((path, index) => toolReceipt(toolCall(`failed-${index}`, 'filesystem_read', { path }), false)),
+        failures: ['', null, '/missing-a', '/missing-b'].map((path, index) => invalidArgumentFailure(toolCall(`failed-${index}`, 'filesystem_read', { path }))),
+      },
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    let modelCalls = 0;
+    let executions = 0;
+    const outcome = await runMcpCapabilityFollowup({
+      messages: [],
+      toolRuntime: {
+        runLoop: runToolLoop,
+        executeCalls: async () => { executions += 1; return { results: [], deferredCalls: [], stalled: false, failures: [] }; },
+      },
+      boundToolResult: (content) => content,
+      mcpTools: [{ function: { name: 'filesystem_read' } }],
+      maxSteps: 4,
+      maxCalls: 4,
+      failureRecovery: true,
+      priorBatch: {
+        calls: scenario.calls,
+        execution: { ...scenario.execution, deferredCalls: [], stalled: false },
+      },
+      shouldContinue: () => true,
+      callModel: async () => { modelCalls += 1; return { content: '不应继续', tool_calls: [] }; },
+    });
+
+    assert.equal(outcome.stopReason, 'tool_failure', scenario.name);
+    assert.equal(outcome.text, '', scenario.name);
+    assert.equal(modelCalls, 0, scenario.name);
+    assert.equal(executions, 0, scenario.name);
+  }
+});
+
+test('mixed environment and policy failures stop before any retry call', async () => {
+  const read = toolCall('read-1', 'filesystem_read', { path: '/temporary.txt' });
+  const write = toolCall('write-1', 'filesystem_write', { path: '/protected.txt', content: 'x' });
+  const transportFailure = {
+    callId: read.id,
+    toolName: read.function.name,
+    category: 'environment',
+    code: 'ECONNRESET',
+    message: 'connection reset',
+    retryable: true,
+    recovery: 'inspect_and_retry',
+    readOnly: true,
+    evidence: [{ kind: 'execution', detail: 'connection reset', signal: 'network_error_code', value: 'ECONNRESET' }],
+  };
+  const policyFailure = {
+    ...invalidArgumentFailure(write),
+    category: 'policy_blocked',
+    code: 'WRITE_APPROVAL_REQUIRED',
+    message: '需要审批',
+    recovery: 'request_authorization',
+    evidence: [{ kind: 'policy', detail: '需要审批', signal: 'policy_decision', value: 'defer' }],
+  };
+  let modelCalls = 0;
+  let executions = 0;
+  const outcome = await runMcpCapabilityFollowup({
+    messages: [{ role: 'assistant', tool_calls: [read, write] }, toolReceipt(read, false), toolReceipt(write, false)],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async () => { executions += 1; return { results: [], deferredCalls: [], stalled: false, failures: [] }; },
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [{ function: { name: 'filesystem_read' } }, { function: { name: 'filesystem_write' } }],
+    maxSteps: 4,
+    maxCalls: 4,
+    failureRecovery: true,
+    priorBatch: {
+      calls: [read, write],
+      execution: {
+        results: [toolReceipt(read, false), toolReceipt(write, false)],
+        deferredCalls: [],
+        stalled: false,
+        failures: [transportFailure, policyFailure],
+      },
+    },
+    shouldContinue: () => true,
+    callModel: async () => { modelCalls += 1; return { content: '不应重试受保护操作', tool_calls: [] }; },
+  });
+
+  assert.equal(outcome.stopReason, 'tool_failure');
+  assert.equal(modelCalls, 0);
+  assert.equal(executions, 0, 'neither the denied write nor the unrelated read is executed during recovery');
+});
+
+test('a recovery cannot replay a successful operation under a changed call id', async () => {
+  const failed = toolCall('failed-1', 'filesystem_read', { path: '' });
+  const completed = toolCall('completed-1', 'filesystem_read', { path: '/verified.txt' });
+  let modelCalls = 0;
+  let executions = 0;
+  const outcome = await runMcpCapabilityFollowup({
+    messages: [{ role: 'assistant', tool_calls: [failed, completed] }, toolReceipt(failed, false), toolReceipt(completed, true, { content: '已有结果' })],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async () => { executions += 1; return { results: [], deferredCalls: [], stalled: false, failures: [] }; },
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [{ function: { name: 'filesystem_read' } }],
+    maxSteps: 4,
+    maxCalls: 4,
+    failureRecovery: true,
+    priorBatch: {
+      calls: [failed, completed],
+      execution: {
+        results: [toolReceipt(failed, false), toolReceipt(completed, true)],
+        deferredCalls: [],
+        stalled: false,
+        failures: [invalidArgumentFailure(failed)],
+      },
+    },
+    shouldContinue: () => true,
+    callModel: async () => {
+      modelCalls += 1;
+      return { content: null, tool_calls: [toolCall('completed-2', 'filesystem_read', { path: '/verified.txt' })] };
+    },
+  });
+
+  assert.equal(outcome.stopReason, 'tool_failure');
+  assert.equal(outcome.text, '');
+  assert.equal(modelCalls, 1);
+  assert.equal(executions, 0);
+});

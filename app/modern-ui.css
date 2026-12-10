@@ -780,3 +780,25 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
   .agent-composer-settings-panel { width: min(360px, calc(100vw - 24px)); max-height: min(58dvh, 470px); }
   .agent-composer .composer-utility-group > .icon-upload { width: 38px; min-width: 38px; height: 38px; min-height: 38px; }
 }
+
+/* Compact settings use a viewport portal so composer stacking and overflow cannot clip them. */
+.agent-composer-more-settings { position: relative; z-index: auto; }
+.agent-composer-more-settings-trigger { position: relative; display: inline-grid; place-items: center; box-sizing: border-box; width: 36px; min-width: 36px; height: 36px; padding: 0; border: 1px solid var(--modern-line); border-radius: var(--radius-control); background: var(--modern-panel-2); color: var(--modern-secondary); cursor: pointer; }
+.agent-composer-more-settings-trigger:hover, .agent-composer-more-settings-trigger:focus-visible, .agent-composer-more-settings-trigger.is-open { border-color: var(--modern-focus); background: var(--modern-accent-soft); color: var(--modern-ink); outline: none; }
+.agent-composer-more-settings-trigger i { position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--modern-accent); }
+.agent-composer-settings-panel { position: fixed; z-index: 400; display: grid; gap: 7px; width: min(340px, calc(100vw - 24px)); overflow-x: hidden; overflow-y: auto; padding: 10px; border: 1px solid var(--modern-line-strong); border-radius: 13px; background: var(--agent-composer-bg); color: var(--modern-ink); box-shadow: var(--modern-composer-shadow); }
+.agent-composer-settings-section { display: grid; grid-template-columns: 74px minmax(0, 1fr); align-items: center; gap: 7px; min-width: 0; }
+.agent-composer-settings-section + .agent-composer-settings-section { padding-top: 7px; border-top: 1px solid var(--modern-line); }
+.agent-composer-settings-section > small { color: var(--text-2); font-size: 11px; font-weight: 700; }
+.agent-composer-setting-model, .agent-composer-setting-model > .model-dropdown.compact, .agent-composer-setting-model .model-picker-trigger { width: 100%; min-width: 0; }
+.agent-composer-skill-button { justify-self: start; min-width: 104px; min-height: 34px; padding-inline: 9px; white-space: nowrap; }
+.agent-web-mode-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); min-width: 0; padding: 3px; gap: 2px; border: 1px solid var(--modern-line); border-radius: var(--radius-control); background: var(--modern-panel-2); }
+.agent-web-mode-option { min-width: 0; min-height: 28px; padding: 0 5px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font: inherit; font-size: 11px; cursor: pointer; }
+.agent-web-mode-option:hover { background: var(--modern-accent-soft); color: var(--modern-ink); }
+.agent-web-mode-option[aria-pressed="true"] { background: var(--modern-accent-soft); color: var(--modern-ink); font-weight: 700; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--modern-focus) 40%, transparent); }
+.agent-composer-settings-panel .composer-reasoning { width: 100%; min-width: 0; }
+@media (max-width: 780px) {
+  .agent-composer-more-settings-trigger { width: 38px; min-width: 38px; height: 38px; }
+  .agent-composer-settings-panel { width: min(340px, calc(100vw - 24px)); }
+  .agent-composer-settings-section { grid-template-columns: 64px minmax(0, 1fr); gap: 6px; }
+}
