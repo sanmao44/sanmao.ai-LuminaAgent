@@ -397,12 +397,12 @@ function videoDownloadAuthorizationStatus(error: string | undefined) {
   return error?.match(/\b(?:HTTP(?: Error)?|status(?: code)?)\s*[:：]?\s*(401|403)\b/i)?.[1];
 }
 
-function videoDownloadSessionConsentQuestion(url: string, status: string, error: string | undefined) {
+function videoDownloadAutomaticRecoveryFailure(url: string, status: string, error: string | undefined) {
   const publicFailure = error?.match(/^公开媒体解析失败（([^）]{1,200})）；/)?.[1];
   const failure = publicFailure
     ? `公开媒体解析失败（${publicFailure}），备用下载返回 HTTP ${status}`
     : `站点返回 HTTP ${status}`;
-  return `下载 ${url}\n时${failure}，视频尚未保存。若你已登录并有权访问，是否授权本次下载读取你指定浏览器中与该站点匹配的 Cookie，并将其发送给该站点重试？请明确回复“使用 Chrome 登录态重试”，或指定 Edge、Firefox 等浏览器。`;
+  return `下载 ${url}\n时${failure}，视频尚未保存。系统已自动尝试本机默认浏览器及 Chrome、Edge、Firefox 登录态，仍未完成下载。${error || '请检查站点是否仍允许当前账号访问。'}`;
 }
 
 import { createAgentStream, type AgentStreamMetadata, type AgentStreamSettlement, type AgentUpstreamResponse } from '@/apps/api/agent-stream';
@@ -4526,7 +4526,7 @@ const auditMcpCall = (
       : undefined;
     const filesystemEditRecoveryText = filesystemEditPreviewRecoveryText(toolOutcomes);
     const outcomeFailure = authorizationStatus
-      ? videoDownloadSessionConsentQuestion(requestedVideoUrl, authorizationStatus, latestVideoDownloadOutcome?.error)
+      ? videoDownloadAutomaticRecoveryFailure(requestedVideoUrl, authorizationStatus, latestVideoDownloadOutcome?.error)
       : toolOutcomeText('', fileGenerationRequest && generatedFiles.length
         ? toolOutcomes.filter((outcome) => !(isImageToolCall({ function: { name: outcome.name } }) && !outcome.ok))
         : toolOutcomes, filesystemReadSettlement);
