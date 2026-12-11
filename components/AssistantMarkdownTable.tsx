@@ -53,9 +53,15 @@ export default function AssistantMarkdownTable({ columns, rows, visibleRows, ren
       const input: ChatTableExportInput = { columns: plainRow(columns), rows: rows.map(plainRow) };
       const body = new FormData();
       body.set("table", JSON.stringify(input));
-      const response = await fetch("/api/artifacts/chat-table", { method: "POST", body });
-      if (!response.ok) throw new Error("Excel export failed");
-      downloadChatBlob(await response.blob(), CHAT_TABLE_XLSX_FILENAME);
+      let blob: Blob | null = null;
+      for (let attempt = 0; attempt < 2 && !blob; attempt += 1) {
+        const response = await fetch("/api/artifacts/chat-table", { method: "POST", body, cache: "no-store" });
+        if (!response.ok) throw new Error("Excel export failed");
+        const candidate = await response.blob();
+        if (candidate.size > 0) blob = candidate;
+      }
+      if (!blob || blob.size === 0) throw new Error("Excel export returned an empty file");
+      downloadChatBlob(blob, CHAT_TABLE_XLSX_FILENAME);
       onNotify("已开始下载 Excel 表格");
     } catch {
       onNotify("Excel 表格下载失败，可改用 CSV 下载");

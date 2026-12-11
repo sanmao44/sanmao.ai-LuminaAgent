@@ -32,8 +32,10 @@ export async function POST(request: Request) {
 
   try {
     const { buffer } = await buildChatTableSpreadsheet(input);
+    if (!buffer.length) return new Response(null, { status: 422 });
     return new Response(new Uint8Array(buffer), { headers: {
       'Content-Type': ARTIFACT_MIME_TYPES.spreadsheet,
+      'Content-Length': String(buffer.length),
       'Content-Disposition': contentDisposition(CHAT_TABLE_XLSX_FILENAME),
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
