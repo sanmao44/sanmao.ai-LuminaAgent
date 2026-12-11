@@ -1,10 +1,11 @@
 "use client";
 
-import { type Dispatch, type SetStateAction } from "react";
+import { useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { createPortal } from "react-dom";
 import type { SmartVariantSource } from "@/lib/canvas/model";
 import type { SmartVariantPlan } from "@/lib/canvas/smart-variant";
 import { smartVariantSourceUnits } from "@/lib/canvas/model";
+import CanvasActionIcon from "@/components/canvas/CanvasActionIcon";
 
 export type CanvasSmartVariantDialogProps = {
   open: boolean;
@@ -23,6 +24,39 @@ export type CanvasSmartVariantDialogProps = {
 };
 
 export default function CanvasSmartVariantDialog({ open, sources, currentSources, plan, loading, error, busy, chatModelsAvailable, onClose, onCancel, onReanalyze, onApply, onPlanChange }: CanvasSmartVariantDialogProps) {
+  const [copyFeedback, setCopyFeedback] = useState<{ key: string; success: boolean } | null>(null);
+  const copyFeedbackTimer = useRef<number | null>(null);
+
+  async function copySourceText(key: string, text: string) {
+    if (!text.trim()) return;
+    let success = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      success = true;
+    } catch {
+      const textarea = document.createElement("textarea");
+      textarea.value = text;
+      textarea.setAttribute("readonly", "true");
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      try {
+        document.body.appendChild(textarea);
+        textarea.select();
+        success = document.execCommand("copy");
+      } catch {
+        success = false;
+      } finally {
+        textarea.remove();
+      }
+    }
+    setCopyFeedback({ key, success });
+    if (copyFeedbackTimer.current !== null) window.clearTimeout(copyFeedbackTimer.current);
+    copyFeedbackTimer.current = window.setTimeout(() => {
+      setCopyFeedback(null);
+      copyFeedbackTimer.current = null;
+    }, 1600);
+  }
+
   if (!open) return null;
   return createPortal(
                   <div className="smart-variant-backdrop" role="dialog" aria-modal="true" aria-label="智能一键变体"
@@ -44,7 +78,15 @@ export default function CanvasSmartVariantDialog({ open, sources, currentSources
                   <section>
                     <b>分析来源</b>
                     {JSON.stringify(sources) !== JSON.stringify(currentSources) && <p role="status">原文已更新；当前显示上次分析来源。</p>}
-                    {sources.map((source) => <details key={source.id} open><summary>{source.name}</summary><p>{source.text}</p></details>)}
+                    {sources.map((source) => <details key={source.id} open>
+                      <summary>{source.name}</summary>
+                      <div className="smart-variant-source-body">
+                        <p className="smart-variant-selectable-text">{source.text}</p>
+                        <button type="button" className="smart-variant-copy" onClick={() => void copySourceText(`source:${source.id}`, source.text)} disabled={!source.text.trim()} title="复制分析来源">
+                          <CanvasActionIcon name="copy" />{copyFeedback?.key === `source:${source.id}` ? copyFeedback.success ? "已复制" : "复制失败" : "复制"}
+                        </button>
+                      </div>
+                    </details>)}
                     <b>识别分类</b>
                     <div className="smart-variant-tags">{plan.categories.map((category) => <span key={category}>{category}</span>)}</div>
                   </section>
@@ -54,7 +96,15 @@ export default function CanvasSmartVariantDialog({ open, sources, currentSources
                       {plan.variants.map((variant, index) => <article key={index}>
                         <div><span>{index + 1}</span><input value={variant.category || ""} placeholder="分类" onChange={(event) => onPlanChange((current) => current && ({ ...current, variants: current.variants.map((item, itemIndex) => itemIndex === index ? { ...item, category: event.target.value } : item) }))} /></div>
                         <textarea value={variant.instruction} onChange={(event) => onPlanChange((current) => current && ({ ...current, variants: current.variants.map((item, itemIndex) => itemIndex === index ? { ...item, instruction: event.target.value } : item) }))} />
-                        {variant.sources?.length ? <details><summary>查看来源片段</summary><p>{variant.sources.join("\n")}</p></details> : null}
+                        {variant.sources?.length ? <details>
+                          <summary>查看来源片段</summary>
+                          <div className="smart-variant-source-body">
+                            <p className="smart-variant-selectable-text">{variant.sources.join("\n")}</p>
+                            <button type="button" className="smart-variant-copy" onClick={() => void copySourceText(`fragment:${index}`, variant.sources?.join("\n") || "")} title="复制来源片段">
+                              <CanvasActionIcon name="copy" />{copyFeedback?.key === `fragment:${index}` ? copyFeedback.success ? "已复制" : "复制失败" : "复制"}
+                            </button>
+                          </div>
+                        </details> : null}
                       </article>)}
                     </div>
                   </section>
