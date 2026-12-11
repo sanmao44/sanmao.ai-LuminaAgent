@@ -4,11 +4,14 @@ export const MEDIA_MODEL_INPUT_NOT_SUBMITTED = 'MEDIA_MODEL_INPUT_NOT_SUBMITTED'
 export type ModelProviderFailureCode = typeof MEDIA_MODEL_INPUT_NOT_SUBMITTED;
 
 export type ModelProviderFailureKind = 'http' | 'transport' | 'timeout' | 'input';
+export type ModelProviderInputErrorCode = 'image_input_unsupported';
 
 export type ModelProviderFailure = {
   providerResponse?: boolean;
   providerFailureKind?: ModelProviderFailureKind;
   providerFailureCode?: ModelProviderFailureCode;
+  /** Local validation code; applications own any public copy for this condition. */
+  providerInputErrorCode?: ModelProviderInputErrorCode;
   providerStatus?: number;
   status?: number;
   message?: string;

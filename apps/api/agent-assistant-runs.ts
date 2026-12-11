@@ -10,7 +10,7 @@ import { createTaskRepository } from '@/lib/repositories/task-repository';
 import { finishAgentRun } from '@/lib/agent/progress';
 import { readCommandSteps } from '@/lib/agent/command-step-history';
 import type { AgentCommandStep, AgentCommandStepListener } from '@/packages/contracts/local-command';
-import type { AgentApplicationOutput, AgentAssistantExecutionControl } from './agent-application-contract';
+import { publicModelInputErrorForCode, type AgentApplicationOutput, type AgentAssistantExecutionControl } from './agent-application-contract';
 import type { AgentHttpInput } from './agent-http-contract';
 
 type ManagedRunCheckpointOptions = NonNullable<Parameters<AgentAssistantExecutionControl['checkpoint']>[0]> & {
@@ -490,7 +490,8 @@ async function collectOutput(output: AgentApplicationOutput, onDelta: (text: str
   let buffer = '';
   let streamedText = '';
   const finalEvent: { value: Record<string, unknown> | null } = { value: null };
-  let streamError = '';
+  let streamError = false;
+  const streamInputError: { value: ReturnType<typeof publicModelInputErrorForCode> } = { value: null };
   const consume = (raw: string) => {
     buffer += raw;
     const frames = buffer.split(/\r?\n\r?\n/u);
@@ -505,7 +506,10 @@ async function collectOutput(output: AgentApplicationOutput, onDelta: (text: str
           onDelta(event.text);
         }
         if (event.type === 'final') finalEvent.value = event;
-        if (event.type === 'error') streamError = String(event.message || event.error || '助手流式响应失败');
+        if (event.type === 'error') {
+          streamError = true;
+          streamInputError.value = publicModelInputErrorForCode(event.errorCode);
+        }
       } catch {
         // Ignore malformed or non-JSON events; a valid final event is required.
       }
@@ -522,7 +526,15 @@ async function collectOutput(output: AgentApplicationOutput, onDelta: (text: str
   } finally {
     reader.releaseLock();
   }
-  if (streamError) throw new Error('Agent stream failed');
+  if (streamError) {
+    const inputError = streamInputError.value;
+    if (inputError) return {
+      result: { error: inputError.message, errorCode: inputError.errorCode },
+      status: 422,
+      publicError: inputError.message,
+    };
+    throw new Error('Agent stream failed');
+  }
   const final = finalEvent.value;
   if (!final) throw new Error('Agent stream did not contain a final event');
   return { result: { ...final, message: String(final.message || streamedText || '') }, status: output.status ?? 200 };

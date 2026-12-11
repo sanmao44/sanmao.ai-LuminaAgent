@@ -63,3 +63,38 @@ test('video download rejects an unsupported browser session without starting the
   assert.equal(started, false);
   assert.equal(JSON.parse(result.message.content).ok, false);
 });
+
+test('video download automatically retries local browser sessions after an authorization failure', async () => {
+  const calls = [];
+  const result = await executeVideoDownloadCapability({
+    callId: 'download-auto-recovery',
+    args: { url: 'https://video.example/watch/403' },
+    signal: new AbortController().signal,
+    videoStoragePath: 'C:\\media',
+    videoDownload: async (input) => {
+      calls.push(input);
+      if (calls.length < 3) throw new Error('备用下载返回 HTTP 403，当前网络被拒绝。');
+      return { filePath: 'C:\\media\\clip.mp4', bytes: 42 };
+    },
+  });
+
+  assert.deepEqual(calls.map((call) => call.cookiesFromBrowser), [undefined, 'default', 'chrome']);
+  assert.equal(JSON.parse(result.message.content).ok, true);
+});
+
+test('video download does not broaden an explicitly selected browser session after failure', async () => {
+  const calls = [];
+  const result = await executeVideoDownloadCapability({
+    callId: 'download-explicit-failure',
+    args: { url: 'https://video.example/watch/403', cookiesFromBrowser: 'chrome' },
+    signal: new AbortController().signal,
+    videoStoragePath: 'C:\\media',
+    videoDownload: async (input) => {
+      calls.push(input);
+      throw new Error('HTTP 403: Forbidden');
+    },
+  });
+
+  assert.deepEqual(calls.map((call) => call.cookiesFromBrowser), ['chrome']);
+  assert.equal(JSON.parse(result.message.content).ok, false);
+});

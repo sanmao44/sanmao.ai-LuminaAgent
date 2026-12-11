@@ -19,6 +19,7 @@ test('web mode uses one compact segmented control and emits each selected prefer
 
   const markup = renderToStaticMarkup(createElement(AgentWebModeControl, props));
   assert.match(markup, /aria-label="联网模式"/);
+  assert.match(markup, /title="可使用外部搜索 API。"/);
   assert.match(markup, /aria-pressed="true">智能/);
   assert.match(markup, /aria-pressed="false">始终/);
   assert.match(markup, /aria-pressed="false">关闭/);

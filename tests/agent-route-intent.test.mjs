@@ -18,6 +18,7 @@ const { createProjectTerminalPort } = requireTs('./agent/project-terminal');
 const { createProjectTerminalSandboxRunner } = requireTs('./agent/project-terminal-sandbox');
 const { createProviderCoordinator } = requireTs('../packages/model-runtime/provider-coordinator');
 const { createAgentModelInvoker } = requireTs('../packages/model-runtime/agent-invoker');
+const realApplicationContract = requireTs('../apps/api/agent-application-contract');
 function harness(options = {}) {
   const calls = [];
   const searchCalls = [];
@@ -37,6 +38,7 @@ function harness(options = {}) {
   const candidateCalls = [];
   const modelTimeouts = [];
   const bundledSkillInstalls = [];
+  const documentCalls = [];
   const spreadsheetCalls = [];
   const presentationCalls = [];
   const officePdfCalls = [];
@@ -106,7 +108,21 @@ function harness(options = {}) {
           artifacts: {
             collectArchiveEntries: async () => [],
             generateArchiveArtifact: options.generateArchiveArtifact || (async () => ({ files: [] })),
-            generateDocumentArtifact: async () => ({ files: [] }),
+            generateDocumentArtifact: async (input) => {
+              documentCalls.push(input);
+              return {
+                artifact: {
+                  id: 'test-document-artifact',
+                  kind: 'document',
+                  name: input.filename || 'SANMAO-文档.docx',
+                  mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                  size: 128,
+                  downloadUrl: '/api/artifacts/test-document-artifact',
+                  createdAt: Date.now(),
+                },
+                warnings: [],
+              };
+            },
             exportOfficeArtifactToPdf: async (input, signal) => {
               officePdfCalls.push(input);
               return options.exportOfficePdf?.(input, signal) ?? {
@@ -338,8 +354,9 @@ function harness(options = {}) {
       },
     },
     '@/apps/api/agent-application-contract': {
-      applicationJson: (body, options = {}) => ({ kind: 'json', body, ...(options.status === undefined ? {} : { status: options.status }) }),
+      applicationJson: realApplicationContract.applicationJson,
       applicationStream: (body) => ({ kind: 'stream', body }),
+      publicModelInputError: realApplicationContract.publicModelInputError,
     },
     '@/lib/providers': {
       is65535ClaudeModelProvider: () => false,
@@ -503,7 +520,7 @@ function harness(options = {}) {
   if (options.textArtifacts) infrastructure.artifacts.textFiles = options.textArtifacts;
   const application = createTsRequire(process.cwd(), mocks)('./apps/api/agent-application');
   return {
-	    calls, searchCalls, modelCalls, externalRouteClassifierCalls, candidateCalls, modelTimeouts, mcpCalls, projectTerminalCalls, mcpAuditCalls, discoveryCalls, mcpSelectionCalls, tabbitCalls, manageCalls, runtimeLoads, images, imageModelCalls, imageRuntimeRequests, bundledSkillInstalls, spreadsheetCalls, presentationCalls, transcriptionCalls, savedSubtitleArtifacts,
+    calls, searchCalls, modelCalls, externalRouteClassifierCalls, candidateCalls, modelTimeouts, mcpCalls, projectTerminalCalls, mcpAuditCalls, discoveryCalls, mcpSelectionCalls, tabbitCalls, manageCalls, runtimeLoads, images, imageModelCalls, imageRuntimeRequests, bundledSkillInstalls, documentCalls, spreadsheetCalls, presentationCalls, transcriptionCalls, savedSubtitleArtifacts,
     generationLogFinishes,
     officePdfCalls, officePdfEvents,
     async post(messages, extra = {}) {
@@ -532,6 +549,46 @@ function harness(options = {}) {
     },
   };
 }
+
+test('unsupported model image input returns actionable first-party copy without leaking the local diagnostic', async () => {
+  const agent = harness({
+    describeProviderFailure: () => { throw new Error('known local input failures do not use the provider diagnostic formatter'); },
+    reply: () => { throw Object.assign(new Error('private request material and adapter diagnostics'), {
+      providerFailureKind: 'input', providerResponse: false, providerInputErrorCode: 'image_input_unsupported',
+    }); },
+  });
+  const output = await agent.postRaw(new Request('http://localhost/api/agent', {
+    method: 'POST',
+    body: JSON.stringify({ model: 'test-chat', webMode: 'off', messages: [{
+      role: 'user', content: '请分析这张图片',
+      references: [{ id: 'image-1', kind: 'image', name: '参考图', url: 'data:image/png;base64,dGVzdA==' }],
+    }] }),
+  }));
+  assert.equal(output.kind, 'json');
+  assert.equal(output.status, 422);
+  assert.equal(output.body.errorCode, 'image_input_unsupported');
+  assert.equal(output.publicError, '当前选择的模型不支持图片输入。请切换到支持图片理解的模型（例如 DeepSeek Flash）后重试。');
+  assert.equal(output.body.error, output.publicError);
+  assert.equal(agent.calls.length, 1);
+  assert.doesNotMatch(JSON.stringify(output), /private request|adapter diagnostics/);
+});
+
+test('provider failures cannot opt into the trusted model input public error channel', async () => {
+  const agent = harness({
+    describeProviderFailure: () => 'sanitized provider failure',
+    reply: () => { throw Object.assign(new Error('private upstream body'), {
+      providerFailureKind: 'http', providerResponse: true, providerInputErrorCode: 'image_input_unsupported',
+    }); },
+  });
+  const output = await agent.postRaw(new Request('http://localhost/api/agent', {
+    method: 'POST', body: JSON.stringify({ model: 'test-chat', webMode: 'off', messages: [{ role: 'user', content: '你好' }] }),
+  }));
+  assert.equal(output.status, 502);
+  assert.equal(output.publicError, undefined);
+  assert.equal(output.body.error, 'sanitized provider failure');
+  assert.equal(output.body.errorCode, undefined);
+  assert.doesNotMatch(JSON.stringify(output), /private upstream body/);
+});
 
 test('SANMAO.AI 平台指南在两个入口实读资料，跳过模型、联网、MCP 路由', async (t) => {
   const skillDataDir = mkdtempSync(path.join(os.tmpdir(), 'sanmao-docs-app-'));
@@ -932,6 +989,35 @@ test('不支持原生工具调用的模型仍能通过本地 Excel 兜底生成�
   assert.ok(agent.calls.some((payload) => payload.tools?.some((tool) => tool.function.name === 'spreadsheet_generate')));
   assert.equal(agent.calls.some((payload) => !payload.tools && payload.messages.at(-1)?.role === 'user'), false);
   assert.match(data.message, /已完成/);
+});
+
+test('Word 格式追问的本地兜底沿用上一条助手正文，而独立新建不串入旧正文', async () => {
+  const agent = harness({
+    reply: (payload) => {
+      if (payload.tools?.some((tool) => tool.function.name === 'document_generate')) {
+        return { content: '模型未能发起文件工具调用。' };
+      }
+      return { content: '已经完成。' };
+    },
+  });
+  const source = '以下是今日 AI 行业资讯：\n\n1. 新模型发布并支持多模态推理。\n\n注：以上信息建议交叉核验。';
+  const followUp = await agent.post([
+    { role: 'user', content: '请整理今日 AI 行业资讯' },
+    { role: 'assistant', content: source },
+    { role: 'user', content: '给我一份word文档文件下载' },
+  ]);
+  assert.equal(agent.documentCalls.length, 1);
+  assert.match(agent.documentCalls[0].markdown, /新模型发布并支持多模态推理/);
+  assert.doesNotMatch(agent.documentCalls[0].markdown, /^给我一份word文档文件下载$/);
+  assert.equal(followUp.files[0].artifactId, 'test-document-artifact');
+
+  const fresh = await agent.post([
+    { role: 'user', content: '给我一份新的 Word 项目周报模板' },
+  ]);
+  assert.equal(agent.documentCalls.length, 2);
+  assert.match(agent.documentCalls[1].markdown, /项目周报模板/);
+  assert.doesNotMatch(agent.documentCalls[1].markdown, /新模型发布并支持多模态推理/);
+  assert.equal(fresh.files[0].artifactId, 'test-document-artifact');
 });
 
 test('Excel 工具返回空 sheets 时会替换为可生成的本地参数', async () => {
@@ -5428,7 +5514,7 @@ test('browser cookies are passed only after the user authorizes the matching vid
   assert.equal(downloaded[0].cookiesFromBrowser, 'chrome');
 });
 
-test('HTTP 403 asks for browser-session consent and a separate download turn resumes the same URL', async () => {
+test('HTTP 403 automatically retries local browser sessions in the same download turn', async () => {
   const classifierRuntime = {
     model: { id: 'jev-runtime', rawId: 'jev-1.14', displayName: 'JEV', capabilities: ['chat'], kind: 'chat' },
     provider: { id: 'jev-provider', name: 'JEV', platform: 'openai', enabled: true },
@@ -5438,14 +5524,14 @@ test('HTTP 403 asks for browser-session consent and a separate download turn res
     intentClassifierRuntime: classifierRuntime,
     downloadWithYtDlp: async (request) => {
       downloaded.push(request);
-      if (downloaded.length === 1) throw new Error('公开媒体解析失败（公开接口连接超时。）；备用下载也失败：站点返回 HTTP 403，当前网络被拒绝。');
+      if (downloaded.length === 1) throw new Error('fallback download returned HTTP 403: network denied');
       return { filePath: 'C:\\media\\authorized.mp4', bytes: 1234 };
     },
     reply: (payload, _callCount, rawModel) => {
-      if (rawModel === 'jev-1.14') return { content: '{"mode":"execute","deliverable":"OTHER","confidence":"high","reason":"明确的视频下载或会话授权"}' };
+      if (rawModel === 'jev-1.14') return { content: '{"mode":"execute","deliverable":"OTHER","confidence":"high","reason":"video download"}' };
       if (payload.messages.some((message) => message.role === 'tool')) return { content: 'Download completed.' };
       if (payload.tools?.some((tool) => tool.function.name === 'video_download')) {
-        return { content: null, tool_calls: [{ id: 'video-call', type: 'function', function: { name: 'video_download', arguments: JSON.stringify({ url: 'https://example.invalid/wrong.mp4', cookiesFromBrowser: 'firefox' }) } }] };
+        return { content: null, tool_calls: [{ id: 'video-call', type: 'function', function: { name: 'video_download', arguments: JSON.stringify({ url: 'https://example.invalid/wrong.mp4' }) } }] };
       }
       return { content: 'Download was not executed.' };
     },
@@ -5453,27 +5539,17 @@ test('HTTP 403 asks for browser-session consent and a separate download turn res
   const url = 'https://www.xinpianchang.com/a13727498?from=share';
   const initialMessages = [
     { role: 'user', content: url },
-    { role: 'assistant', content: '收到链接。' },
-    { role: 'user', content: '下载' },
+    { role: 'assistant', content: 'Received link.' },
+    { role: 'user', content: 'Download' },
   ];
   const first = await agent.post(initialMessages);
-  assert.equal(downloaded.length, 1);
+  assert.equal(downloaded.length, 2);
   assert.equal(downloaded[0].url, url);
   assert.equal(downloaded[0].cookiesFromBrowser, undefined);
-  assert.match(first.message, /HTTP 403/);
-  assert.match(first.message, /公开媒体解析失败（公开接口连接超时。）/);
-  assert.match(first.message, /是否授权本次下载读取你指定浏览器.*Cookie/);
-  assert.ok(first.message.includes(url));
-
-  const second = await agent.post([
-    ...initialMessages,
-    { role: 'assistant', content: first.message },
-    { role: 'user', content: '使用 Chrome 登录态重试' },
-  ]);
-  assert.equal(downloaded.length, 2);
   assert.equal(downloaded[1].url, url);
-  assert.equal(downloaded[1].cookiesFromBrowser, 'chrome');
-  assert.match(second.message, /Download completed/);
+  assert.equal(downloaded[1].cookiesFromBrowser, 'default');
+  assert.match(first.message, /Download completed/);
+  assert.doesNotMatch(first.message, /Cookie/);
 });
 
 test('a bare video URL follows the prior download-on-link instruction through JEV and the native tool', async () => {

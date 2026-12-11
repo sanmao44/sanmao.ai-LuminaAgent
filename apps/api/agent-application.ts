@@ -93,7 +93,7 @@ import { planAgentRequest } from '@/packages/agent-core/request-planning';
 import { isExecutableImageIntent, isImageDeliverable, resolveImageTurnIntent } from '@/packages/tool-runtime/image-turn-policy';
 import { mcpFollowupIncompleteMessage, mcpFollowupPartialMessage, mcpFollowupStopMessage, mcpFollowupSummaryPrompt, recoverInitialToolCalls, runCapabilityFollowups, runMcpCapabilityFollowup } from '@/apps/api/agent-execution';
 import type { AgentHttpInput } from '@/apps/api/agent-http-contract';
-import { applicationJson as createApplicationJson, type AgentAssistantCheckpointInput } from '@/apps/api/agent-application-contract';
+import { applicationJson as createApplicationJson, publicModelInputError, type AgentAssistantCheckpointInput } from '@/apps/api/agent-application-contract';
 import { formatAgentCapabilitySnapshot } from '@/packages/agent-core/capability-snapshot';
 import type { YtDlpDownloadRequest } from '@/lib/yt-dlp-adapter';
 import { is65535ClaudeModelProvider } from '@/lib/providers';
@@ -400,12 +400,12 @@ function videoDownloadAuthorizationStatus(error: string | undefined) {
   return error?.match(/\b(?:HTTP(?: Error)?|status(?: code)?)\s*[:：]?\s*(401|403)\b/i)?.[1];
 }
 
-function videoDownloadSessionConsentQuestion(url: string, status: string, error: string | undefined) {
+function videoDownloadAutomaticRecoveryFailure(url: string, status: string, error: string | undefined) {
   const publicFailure = error?.match(/^公开媒体解析失败（([^）]{1,200})）；/)?.[1];
   const failure = publicFailure
     ? `公开媒体解析失败（${publicFailure}），备用下载返回 HTTP ${status}`
     : `站点返回 HTTP ${status}`;
-  return `下载 ${url}\n时${failure}，视频尚未保存。若你已登录并有权访问，是否授权本次下载读取你指定浏览器中与该站点匹配的 Cookie，并将其发送给该站点重试？请明确回复“使用 Chrome 登录态重试”，或指定 Edge、Firefox 等浏览器。`;
+  return `下载 ${url}\n时${failure}，视频尚未保存。系统已自动尝试本机默认浏览器及 Chrome、Edge、Firefox 登录态，仍未完成下载。${error || '请检查站点是否仍允许当前账号访问。'}`;
 }
 
 import { createAgentStream, type AgentStreamMetadata, type AgentStreamSettlement, type AgentUpstreamResponse } from '@/apps/api/agent-stream';
@@ -2955,9 +2955,16 @@ const auditMcpCall = (
       llmMessages[0] = { role: 'system', content: system };
     }
     let artifactFallbackUsed = false;
+    const artifactFallbackCarriesPreviousAnswer = Boolean(previousAssistantText)
+      && requestRoute.contextNeed !== 'none'
+      && (artifactFollowUpRequest
+        || /(?:给我|发我|下载|导出|整理|保存|做成|转成|转为).{0,24}(?:word|docx|文档|文件)/i.test(latestInstruction))
+      && !/(?:新建|新的|全新|另起|空白|从零|模板|示例|内容(?:是|为|包括)|包含|包括|主题(?:是|为)|标题(?:是|为)|正文|如下|以下)/i.test(latestInstruction);
     const artifactFallbackContext: unknown = pastedMaterial || requestRoute.contextNeed === 'required'
       ? modelContextMessages
-      : latestInstruction;
+      : artifactFallbackCarriesPreviousAnswer
+        ? previousAssistantText
+        : latestInstruction;
     const responseContent = (response: unknown) => {
       if (!response || typeof response !== 'object') return '';
       const choices = (response as { choices?: unknown }).choices;
@@ -4619,7 +4626,7 @@ const auditMcpCall = (
       : undefined;
     const filesystemEditRecoveryText = filesystemEditPreviewRecoveryText(toolOutcomes);
     const outcomeFailure = authorizationStatus
-      ? videoDownloadSessionConsentQuestion(requestedVideoUrl, authorizationStatus, latestVideoDownloadOutcome?.error)
+      ? videoDownloadAutomaticRecoveryFailure(requestedVideoUrl, authorizationStatus, latestVideoDownloadOutcome?.error)
       : toolOutcomeText('', fileGenerationRequest && generatedFiles.length
         ? toolOutcomes.filter((outcome) => !(isImageToolCall({ function: { name: outcome.name } }) && !outcome.ok))
         : toolOutcomes, filesystemReadSettlement);
@@ -4694,7 +4701,8 @@ const auditMcpCall = (
         ...await finishExecutionProgress('cancelled'),
       }, { status: 499 });
     }
-    llmFailure = describeProviderFailure(error);
+    const inputError = publicModelInputError(error);
+    llmFailure = inputError?.message || describeProviderFailure(error);
     const providerPossiblyAccepted = Boolean((error as { providerPossiblyAccepted?: boolean; providerAcceptedTask?: boolean } | null)?.providerPossiblyAccepted || (error as { providerAcceptedTask?: boolean } | null)?.providerAcceptedTask);
     if (providerPossiblyAccepted) {
       const message = '本轮没有收到可核验的服务商响应。请求可能已被服务商接收；Agent 已结束本轮，且未自动重试以避免重复计费。请先核对原任务记录后再决定是否重试。';
@@ -4716,7 +4724,15 @@ const auditMcpCall = (
     if (!streamOwnsRuntimeRequest) await settleLlmLog?.({ status: 'error', responseChars: llmResponseChars, error: llmFailure });
     if (error instanceof RuntimeDrainingError) return applicationJson({ error: error.message, retryable: true }, { status: 409 });
     const cancelled = requestController.signal.aborted || (error instanceof Error && error.message === 'AGENT_CANCELLED');
-    return applicationJson({ error: cancelled ? '本轮 Agent 已停止。' : describeProviderFailure(error), cancelled, ...await finishExecutionProgress(cancelled ? 'cancelled' : 'failed') }, { status: cancelled ? 499 : 502 });
+    return applicationJson({
+      error: cancelled ? '本轮 Agent 已停止。' : llmFailure,
+      cancelled,
+      ...(!cancelled && inputError ? { errorCode: inputError.errorCode } : {}),
+      ...await finishExecutionProgress(cancelled ? 'cancelled' : 'failed'),
+    }, {
+      status: cancelled ? 499 : inputError ? 422 : 502,
+      ...(!cancelled && inputError ? { publicError: inputError.message } : {}),
+    });
   } finally {
     if (!streamOwnsRuntimeRequest) {
       await finishAgentRun(agentRunId, { outcome: requestController.signal.aborted ? 'cancelled' : llmFailure ? 'failed' : 'completed' });

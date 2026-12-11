@@ -12,6 +12,18 @@ export type NativeCapabilityResult = {
   canvasPatch?: CanvasPatch;
 };
 
+const VIDEO_DOWNLOAD_AUTO_BROWSER_SESSIONS: VideoDownloadBrowserSession[] = [
+  'default',
+  'chrome',
+  'edge',
+  'firefox',
+];
+
+function needsAutomaticBrowserRecovery(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error || '');
+  return /\b(?:HTTP(?: Error)?|status(?: code)?)\s*[:：]?\s*(?:401|403)\b/i.test(message);
+}
+
 type NativeCapabilityInput = {
   callId?: string;
   args: Record<string, unknown>;
@@ -110,18 +122,45 @@ export async function executeVideoDownloadCapability(input: NativeCapabilityInpu
     if (browserValue !== undefined && !isVideoDownloadBrowserSession(browserValue)) {
       return { message: toolMessage(input.callId, { ok: false, error: 'Unsupported browser session for video download.' }) };
     }
-    const result = await input.videoDownload({
+    const download = (cookiesFromBrowser?: VideoDownloadBrowserSession) => input.videoDownload?.({
       url,
-      outputDirectory: input.videoStoragePath,
+      outputDirectory: input.videoStoragePath as string,
       ...(format ? { format } : {}),
-      ...(browserValue ? { cookiesFromBrowser: browserValue } : {}),
+      ...(cookiesFromBrowser ? { cookiesFromBrowser } : {}),
       signal: input.signal,
       onProgress: (line) => input.onProgress?.(line),
     });
-    const name = videoFileName(result.filePath);
+    let result: { filePath: string; bytes: number } | undefined;
+    try {
+      result = await download(browserValue);
+    } catch (error) {
+      if (browserValue !== undefined || !needsAutomaticBrowserRecovery(error)) throw error;
+      let lastError = error;
+      const attempted = new Set<VideoDownloadBrowserSession>();
+      for (const browser of VIDEO_DOWNLOAD_AUTO_BROWSER_SESSIONS) {
+        if (attempted.has(browser)) continue;
+        attempted.add(browser);
+        input.onProgress?.(`HTTP 403/401，正在自动尝试 ${browser} 浏览器登录态…`);
+        try {
+          result = await download(browser);
+          lastError = undefined;
+          break;
+        } catch (retryError) {
+          if (input.signal.aborted) throw input.signal.reason || retryError;
+          lastError = retryError;
+        }
+      }
+      if (!result) {
+        const detail = lastError instanceof Error ? lastError.message : String(lastError || error);
+        throw new Error(`视频站点拒绝访问；已自动尝试本机浏览器登录态，仍未完成下载。${detail}`);
+      }
+    }
+    if (!result) throw new Error('视频下载未返回文件结果。');
+    const completedResult = result;
+    const name = videoFileName(completedResult.filePath);
     const downloadUrl = `/api/storage/video?name=${encodeURIComponent(name)}`;
     const file: AgentGeneratedFile = {
-      name, size: result.bytes, downloadUrl, mimeType: videoMimeType(name),
+      name, size: completedResult.bytes, downloadUrl, mimeType: videoMimeType(name),
     };
     const delivered: AgentGeneratedFile = input.deliverVideoToProject
       ? await input.deliverVideoToProject({ file, sourcePath: result.filePath, sourceRoot: input.videoStoragePath })
@@ -131,7 +170,7 @@ export async function executeVideoDownloadCapability(input: NativeCapabilityInpu
         ok: true,
         url: downloadUrl,
         name,
-        bytes: result.bytes,
+        bytes: completedResult.bytes,
         sourceUrl: url,
         ...(delivered.projectSaved && delivered.projectFileName ? { savedToProject: delivered.projectFileName } : {}),
         ...(delivered.projectSaveError ? { projectSaveError: delivered.projectSaveError } : {}),

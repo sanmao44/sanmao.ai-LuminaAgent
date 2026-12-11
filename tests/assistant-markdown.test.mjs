@@ -166,7 +166,10 @@ test("the workbook endpoint preserves multiline text and rejects invalid or untr
   assert.equal((await POST(tableExportRequest(input, { "sec-fetch-site": "cross-site" }))).status, 401);
   assert.equal((await POST(tableExportRequest({ columns: ["A"], rows: [[{ formula: "1+2" }]] }))).status, 400);
   assert.equal((await POST(tableExportRequest({ columns: ["A", "B"], rows: [["一列"]] }))).status, 400);
-  assert.equal((await POST(tableExportRequest({ columns: ["A"], rows: [["x".repeat(2 * 1024 * 1024)]] }))).status, 413);
+  assert.equal((await POST(tableExportRequest(
+    { columns: ["A"], rows: [["x".repeat(2 * 1024 * 1024)]] },
+    { "content-length": String(2 * 1024 * 1024 + 1) },
+  ))).status, 413);
 });
 
 test("the table dialog opens with all rows, closes, and returns focus to its own trigger", async () => {

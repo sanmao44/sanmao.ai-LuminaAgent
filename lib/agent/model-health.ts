@@ -1,4 +1,5 @@
 import type { RuntimeProvider } from '@/lib/providers';
+import type { ModelProviderFailure } from '@/packages/contracts/model';
 
 type ProviderFailureKind = 'http' | 'transport' | 'timeout';
 
@@ -100,6 +101,8 @@ export function noteAgentModelFailure(runtime: RuntimeModel, error: unknown, lat
   if (isAbortError(error)) return;
   // Local capacity validation can skip a candidate before contacting its provider.
   if ((error as { code?: unknown } | null)?.code === 'AGENT_CONTEXT_BUDGET_EXCEEDED') return;
+  const failure = error as ModelProviderFailure | null;
+  if (failure?.providerFailureKind === 'input' && failure.providerResponse === false) return;
   const current = health.get(keyFor(runtime)) || { modelName: runtime.model.displayName, providerName: runtime.provider.name, consecutiveFailures: 0 };
   current.modelName = runtime.model.displayName;
   current.providerName = runtime.provider.name;

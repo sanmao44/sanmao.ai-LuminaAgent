@@ -403,6 +403,50 @@ test('DeepSeek Responses validates image URL protocol and length', () => {
   );
 });
 
+test('DeepSeek Responses sends real inline PNG and JPEG images beyond the HTTP URL length limit', async (t) => {
+  const pixels = Buffer.alloc(128 * 128 * 3);
+  let seed = 7;
+  for (let index = 0; index < pixels.length; index += 1) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    pixels[index] = seed >>> 24;
+  }
+  const provider = { id: 'deepseek', name: 'DeepSeek', type: 'openai-compatible', platform: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', apiKey: 'test-key' };
+  for (const format of ['png', 'jpeg']) {
+    await t.test(format, async () => {
+      const bytes = await sharp(pixels, { raw: { width: 128, height: 128, channels: 3 } }).toFormat(format).toBuffer();
+      const inline = `data:image/${format};base64,${bytes.toString('base64')}`;
+      assert.ok(inline.length > 8192, 'the fixture must exceed the HTTP URL limit');
+      const requests = [];
+      const previousFetch = globalThis.fetch;
+      globalThis.fetch = async (url, init) => {
+        const body = JSON.parse(init.body);
+        requests.push({ url: String(url), body });
+        const response = { model: 'deepseek-flash', status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'Image received.' }] }] };
+        return body.stream
+          ? new Response(`event: response.completed\ndata: ${JSON.stringify({ type: 'response.completed', response })}\n\n`, { headers: { 'content-type': 'text/event-stream' } })
+          : new Response(JSON.stringify(response), { headers: { 'content-type': 'application/json' } });
+      };
+      try {
+        const messages = [{ role: 'user', content: [{ type: 'text', text: 'Describe this image.' }, { type: 'image_url', image_url: { url: inline } }] }];
+        const reply = await providers.chatCompletion(provider, 'deepseek-v4-flash', { messages });
+        assert.equal(reply.choices[0].message.content, 'Image received.');
+        const stream = await providers.chatCompletionStream(provider, 'deepseek-flash', { messages });
+        assert.match(await stream.text(), /Image received\./);
+        await providers.responsesCompletion(provider, 'deepseek-flash', [{ role: 'user', content: [{ type: 'input_image', image_url: inline }] }]);
+      } finally {
+        globalThis.fetch = previousFetch;
+      }
+      assert.equal(requests.length, 3);
+      for (const { url, body } of requests) {
+        assert.equal(url, 'https://api.deepseek.com/responses');
+        assert.equal(body.model, 'deepseek-flash');
+        const image = body.input[0].content.find((part) => part.type === 'input_image');
+        assert.deepEqual(image, { type: 'input_image', image_url: inline });
+      }
+    });
+  }
+});
+
 test('DeepSeek Responses validates file roles and tool-output content according to the API contract', () => {
   assert.deepEqual(providers.serializeDeepSeekResponsesInput([
     { role: 'user', content: [{ type: 'input_file', file_id: 'file-user-1' }] },
@@ -930,6 +974,35 @@ test('DeepSeek v4-pro streaming rejects image input before opening the Responses
   }
 });
 
+test('DeepSeek Pro image rejection exposes a local input code across request paths without submitting', async () => {
+  const previousFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    throw new Error('unsupported input must not reach the provider');
+  };
+  const provider = { id: 'deepseek', name: 'DeepSeek', type: 'openai-compatible', platform: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', apiKey: 'test-key' };
+  const messages = [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAA' } }] }];
+  const localInputFailure = (error) => {
+    assert.equal(error.providerFailureKind, 'input');
+    assert.equal(error.providerInputErrorCode, 'image_input_unsupported');
+    assert.equal(error.providerStatus, 422);
+    assert.equal(error.providerResponse, false);
+    return true;
+  };
+  try {
+    await assert.rejects(providers.chatCompletion(provider, 'deepseek-v4-pro', { messages }), localInputFailure);
+    await assert.rejects(providers.chatCompletionStream(provider, 'deepseek-v4-pro', { messages }), localInputFailure);
+    await assert.rejects(providers.responsesCompletion(provider, 'deepseek-v4-pro', messages), localInputFailure);
+    assert.throws(() => providers.serializeDeepSeekResponsesInput([
+      { role: 'tool', tool_call_id: 'call-image', content: [{ type: 'input_image', file_id: 'file-image' }] },
+    ], 'deepseek-v4-pro'), localInputFailure);
+    assert.equal(calls, 0);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
 test('DeepSeek Responses streaming bridges text, tool arguments and terminal usage', async () => {
   const previousFetch = globalThis.fetch;
   const events = [
@@ -1449,6 +1522,15 @@ test('uses the OpenAI video task status default for a custom compatible provider
     videoTransport: 'openai-videos',
   });
   assert.equal(config.videoTaskStatusPath, '/v1/videos/{id}');
+});
+
+test('preserves an explicitly edited preset API address', () => {
+  const config = presets.resolveProviderConfiguration({
+    platform: 'openai',
+    baseUrl: 'https://proxy.example/v1',
+  });
+  assert.equal(config.baseUrl, 'https://proxy.example/v1');
+  assert.equal(presets.resolveProviderConfiguration({ platform: 'openai' }).baseUrl, 'https://api.openai.com/v1');
 });
 
 test('creative task protocol defaults for its preset and is explicit for other providers', () => {

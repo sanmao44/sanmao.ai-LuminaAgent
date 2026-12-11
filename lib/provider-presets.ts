@@ -134,7 +134,7 @@ export function normalizeProviderBaseUrl(value: string, preset: ProviderPreset) 
     }
     return preset.baseUrl;
   }
-  if (!preset.needsBaseUrl) return preset.baseUrl;
+  if (!candidate) return preset.needsBaseUrl ? '' : preset.baseUrl;
   return candidate
     .trim()
     .replace(/\/(models|chat\/completions|images\/(generations|edits))\/?$/i, '')

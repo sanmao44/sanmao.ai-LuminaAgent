@@ -17,10 +17,10 @@ export default function MessageReferencePreviewModal({ preview, Icon, onClose }:
       <div className="reference-preview surface" role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
         <div className="reference-preview-head">
           <div>
-            <span>鍙傝€冨浘棰勮</span>
+            <span>参考图预览</span>
             <h3>{preview.name}</h3>
           </div>
-          <button type="button" className="icon-button" onClick={onClose} aria-label="鍏抽棴棰勮">
+          <button type="button" className="icon-button" onClick={onClose} aria-label="关闭预览">
             <Icon name="close" />
           </button>
         </div>
@@ -34,9 +34,9 @@ export default function MessageReferencePreviewModal({ preview, Icon, onClose }:
           )}
         </div>
         <div className="reference-preview-footer">
-          <small>瀹屾暟姣斾緥鏄剧ず锛屼笉瑁佸壀</small>
+          <small>{preview.kind === "text" ? "完整文本内容" : "完整比例显示，不裁剪"}</small>
           <button type="button" className="secondary-action compact" onClick={onClose}>
-            鍏抽棴
+            关闭
           </button>
         </div>
       </div>

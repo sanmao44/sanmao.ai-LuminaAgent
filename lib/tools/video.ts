@@ -19,7 +19,7 @@ export const videoDownloadTool = defineTool({
       cookiesFromBrowser: {
         type: 'string',
         enum: [...VIDEO_DOWNLOAD_BROWSER_SESSIONS],
-        description: 'Optional explicit authorization: read cookies from this browser on the machine running SANMAO.AI and send matching cookies to the video site for this download. Set only when the user explicitly authorizes this for the current URL. Never use to bypass a paywall, DRM, or access restriction.',
+        description: 'Optional browser session override for this download. On an HTTP 401/403, SANMAO.AI automatically tries the local default browser, Chrome, Edge, and Firefox sessions before reporting failure. Never use to bypass a paywall, DRM, or access restriction.',
       },
     },
     required: ['url'],

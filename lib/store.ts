@@ -260,7 +260,10 @@ export function inferModel(rawId: string, platform?: ProviderPlatform, nativeSea
   }
   const chatish = /(gpt|gemini|claude|deepseek|qwen|llama|mistral|glm|kimi|grok|mimo|command-r|o[134]|sonar|perplexity)/.test(id);
   if (chatish || inferredKind === 'chat') {
-    const capabilities: ModelCapability[] = ['chat', 'vision'];
+    const capabilities: ModelCapability[] = ['chat'];
+    // Official Pro is text-only; compatible gateways may expose a different
+    // implementation under the same ID, so keep their declared behavior.
+    if (platform !== 'deepseek' || rawId.trim().toLowerCase().split('/').pop() !== 'deepseek-v4-pro') capabilities.push('vision');
     const inferredNative = inferNativeSearch(rawId, platform);
     const protocol = nativeSearchProtocol || inferredNative.protocol;
     if (protocol || inferredNative.detected) capabilities.push('web-search');
@@ -274,7 +277,8 @@ function normalizeModel(model: RegistryModel, platform?: ProviderPlatform): Regi
   const editOnly = isImageEditOnlyModel({ rawId: model.rawId, displayName: model.displayName });
   const nativeEnabled = inferred.capabilities.includes('web-search') || model.capabilities?.includes('web-search');
   const audioTaskCapabilities: readonly ModelCapability[] = ['speech', 'voice-conversion', 'audio-isolation', 'transcription', 'music-generate', 'sound-effect', 'audio-conversation'];
-  const retained = (model.capabilities || []).filter((capability) => capability !== 'web-search' && !audioTaskCapabilities.includes(capability) && !(editOnly && capability === 'generate'));
+  const unsupportedVision = platform === 'deepseek' && inferred.kind === 'chat' && !inferred.capabilities.includes('vision');
+  const retained = (model.capabilities || []).filter((capability) => capability !== 'web-search' && !audioTaskCapabilities.includes(capability) && !(editOnly && capability === 'generate') && !(unsupportedVision && capability === 'vision'));
   const capabilities = Array.from(new Set([...retained, ...inferred.capabilities.filter((capability) => capability !== 'web-search'), ...(nativeEnabled ? ['web-search' as const] : []), ...(model.kind === 'video' ? ['video-generate' as const] : [])]));
   const nativeSearchProtocol = model.nativeSearchProtocol || inferred.nativeSearchProtocol;
   const nativeSearchDetection = model.nativeSearchDetection || inferred.nativeSearchDetection;

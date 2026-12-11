@@ -564,11 +564,12 @@ test('provider connection fields preserve controlled inputs and Agnes guide data
   const children = tree.props.children;
   const nameField = children[0];
   nameField.props.children[1].props.onChange({ target: { value: 'Backup' } });
-  const fixedUrl = children[1];
-  assert.equal(fixedUrl.props.className, 'provider-fixed-url wide');
+  const baseField = children[1];
+  assert.equal(baseField.type, 'label');
+  baseField.props.children[1].props.onChange({ target: { value: 'https://proxy.test/v1' } });
   const keyField = children[2];
   keyField.props.children[1].props.onChange({ target: { value: 'sk-new' } });
   const guide = children[3];
   guide.props.onUseDomesticEndpoint();
-  assert.deepEqual(values, [['name', 'Backup'], ['key', 'sk-new'], ['agnes']]);
+  assert.deepEqual(values, [['name', 'Backup'], ['base', 'https://proxy.test/v1'], ['key', 'sk-new'], ['agnes']]);
 });
