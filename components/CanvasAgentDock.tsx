@@ -9,6 +9,7 @@ import { buildChatFilePreviewContent, getChatFilePreviewContent, isHtmlChatFile,
 import AgentReasoningControl, { AgentParallelReviewControl } from "@/components/AgentReasoningControl";
 import AgentParallelReviewDetails from "@/components/AgentParallelReviewDetails";
 import ModelPicker from "@/components/ModelPicker";
+import AgentModelKindSwitch from "@/components/AgentModelKindSwitch";
 import { isCanvasAgentDockCompositionEvent, shouldSubmitCanvasAgentDockEnter } from "@/components/canvas/agent-dock-keyboard";
 import SkillManager from "@/components/SkillManager";
 import SkillIcon from "@/components/SkillIcon";
@@ -3428,22 +3429,7 @@ export default function CanvasAgentDock({
             </button>
             {/* 模型类型只切换要编辑的模型；Agent 仍按提示词自动判断任务。 */}
             <div className="canvas-agent-dock-model-control">
-              <div className="canvas-agent-dock-model-kind" role="group" aria-label="选择要设置的模型类型">
-                <button
-                  type="button"
-                  aria-pressed={modelChoiceKind === "chat"}
-                  disabled={busy}
-                  title="设置本轮 LLM 对话模型"
-                  onClick={() => setModelChoiceKind("chat")}
-                >LLM</button>
-                <button
-                  type="button"
-                  aria-pressed={modelChoiceKind === "image"}
-                  disabled={busy}
-                  title="设置图像生成模型；不会覆盖 LLM 模型"
-                  onClick={() => setModelChoiceKind("image")}
-                >图像</button>
-              </div>
+              <AgentModelKindSwitch value={modelChoiceKind} onChange={setModelChoiceKind} disabled={busy} />
               {modelChoiceKind === "chat" ? (
                 <div className={`canvas-agent-dock-model-wrap${busy ? " is-busy" : ""}`} inert={busy ? true : undefined}>
                   <ModelPicker

@@ -8,6 +8,7 @@ import ModelPicker from '@/components/ModelPicker';
 import AgentReasoningControl from '@/components/AgentReasoningControl';
 import AgentProjectAccessControl from '@/components/AgentProjectAccessControl';
 import AgentComposerMoreMenu from '@/components/AgentComposerMoreMenu';
+import AgentComposerModelPicker from '@/components/AgentComposerModelPicker';
 import { useAgentProjectAccess } from '@/components/useAgentProjectAccess';
 import { selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
 import { reasoningEffortForModel, type AgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
@@ -10148,31 +10149,6 @@ export default function Page() {
                                                                             active: Boolean(agentSkillId || agentWebMode !== 'auto' || activeAgentImageModelId !== 'auto' || agentReasoningEffort !== 'auto'),
                                                                             children: /*#__PURE__*/ _jsxs(_Fragment, {
                                                                                 children: [
-                                                                                    (liveAgentIntent.deliverable === 'IMAGE' || liveAgentIntent.deliverable === 'BOTH') && /*#__PURE__*/ _jsxs("section", {
-                                                                                        className: "agent-composer-settings-section",
-                                                                                        children: [
-                                                                                            /*#__PURE__*/ _jsx("small", { children: "创作模型" }),
-                                                                                            /*#__PURE__*/ _jsx("div", {
-                                                                                                className: `agent-composer-setting-model${activeAgentBusy ? " is-busy" : ""}`,
-                                                                                                inert: activeAgentBusy ? true : undefined,
-                                                                                                children: /*#__PURE__*/ _jsx(ModelPicker, {
-                                                                                                    models: availableAgentImageModels,
-                                                                                                    value: activeAgentImageModelId,
-                                                                                                    capability: agentCreativeCapability,
-                                                                                                    health: state.agentHealth || [],
-                                                                                                    defaultProviderId: state.settings.defaultProviderId,
-                                                                                                    defaultProviderName: defaultProvider?.name,
-                                                                                                    defaultModelId: state.settings.defaultImageModelId,
-                                                                                                    automaticHint: agentCreativeCapability === 'edit' ? '根据当前改图任务自动选择支持 edit 的模型' : '根据当前生图任务自动选择支持 generate 的模型',
-                                                                                                    triggerPrefix: "创作",
-                                                                                                    placeholder: "选择创作模型",
-                                                                                                    onChange: setAgentImageModelId,
-                                                                                                    portalZIndex: 520,
-                                                                                                    className: "model-dropdown compact"
-                                                                                                })
-                                                                                            })
-                                                                                        ]
-                                                                                    }),
                                                                                     /*#__PURE__*/ _jsxs("section", {
                                                                                         className: "agent-composer-settings-section",
                                                                                         children: [
@@ -10270,17 +10246,25 @@ export default function Page() {
                                                                 })
                                                             ]
                                                         }),
-                                                        /*#__PURE__*/ _jsx(ModelPicker, {
-                                                            models: availableChatModels,
-                                                            value: activeAgentModelId,
-                                                            capability: "chat",
-                                                            automaticHint: agentModelId !== 'auto' && activeAgentModelId === 'auto' ? '此对话保存的模型暂不可用，当前使用自动选择' : undefined,
+                                                        /*#__PURE__*/ _jsx(AgentComposerModelPicker, {
                                                             health: state.agentHealth || [],
                                                             defaultProviderId: state.settings.defaultProviderId,
                                                             defaultProviderName: defaultProvider?.name,
-                                                            defaultModelId: state.settings.agentModelId,
-                                                            onChange: handleAgentModelChange,
-                                                            className: "model-dropdown compact composer-main-model"
+                                                            chat: {
+                                                                models: availableChatModels,
+                                                                value: activeAgentModelId,
+                                                                defaultModelId: state.settings.agentModelId,
+                                                                automaticHint: agentModelId !== 'auto' && activeAgentModelId === 'auto' ? '此对话保存的模型暂不可用，当前使用自动选择' : undefined,
+                                                                onChange: handleAgentModelChange
+                                                            },
+                                                            image: {
+                                                                models: availableAgentImageModels,
+                                                                value: activeAgentImageModelId,
+                                                                capability: agentCreativeCapability,
+                                                                defaultModelId: state.settings.defaultImageModelId,
+                                                                automaticHint: agentCreativeCapability === 'edit' ? '自动选择支持改图的模型' : '自动选择支持生图的模型',
+                                                                onChange: setAgentImageModelId
+                                                            }
                                                         }),
                                                         /*#__PURE__*/ _jsx(AgentSendButton, {
                                                                     busy: activeAgentBusy,

@@ -582,7 +582,11 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
   flex: 0 1 auto;
 }
 .composer-state-group .agent-orb-status { flex: 0 1 auto; margin-left: 0; }
-.composer-footer > .composer-main-model { width: clamp(116px, 14vw, 184px); min-width: 0; flex: 0 1 auto; }
+.composer-footer > .composer-main-model {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px;
+  width: clamp(216px, 24vw, 308px); min-width: 0; flex: 0 1 auto;
+}
+.composer-main-model > .model-dropdown.compact { width: 100%; min-width: 0; }
 .composer-utility-group { display: flex; align-items: center; gap: 3px; min-width: 0; flex: 0 0 auto; }
 .composer-project-context { position: relative; z-index: 50; min-width: 0; flex: 0 0 auto; }
 .agent-project-context-trigger {
@@ -668,7 +672,8 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
     flex: 1 1 100%;
     flex-wrap: wrap;
   }
-  .agent-composer .composer-footer > .composer-main-model { grid-column: 2; grid-row: 1; width: 100%; }
+  .agent-composer .composer-footer > .composer-main-model { grid-column: 1 / -1; grid-row: 1; width: 100%; }
+  .composer-main-model > .agent-model-kind button { height: 36px; }
   .agent-composer .composer-footer > .composer-main-model .model-picker-trigger { min-height: 44px; }
   .composer-left > .composer-utility-group {
     grid-column: 1; grid-row: 2; justify-self: start; display: flex; align-items: center; gap: 3px; min-width: 0;
@@ -759,9 +764,6 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
   font-size: 10px;
   font-weight: 700;
 }
-.agent-composer-setting-model,
-.agent-composer-setting-model > .model-dropdown.compact,
-.agent-composer-setting-model .model-picker-trigger { width: 100%; min-width: 0; }
 .agent-composer-setting-pair { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .agent-composer-setting-pair > .agent-web-toggle-wrap { flex: 1 1 auto; min-width: 0; }
 .agent-composer-setting-pair .agent-web-mode-trigger { width: 100%; justify-content: space-between; }
@@ -790,7 +792,6 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
 .agent-composer-settings-section { display: grid; grid-template-columns: 74px minmax(0, 1fr); align-items: center; gap: 7px; min-width: 0; }
 .agent-composer-settings-section + .agent-composer-settings-section { padding-top: 7px; border-top: 1px solid var(--modern-line); }
 .agent-composer-settings-section > small { color: var(--text-2); font-size: 11px; font-weight: 700; }
-.agent-composer-setting-model, .agent-composer-setting-model > .model-dropdown.compact, .agent-composer-setting-model .model-picker-trigger { width: 100%; min-width: 0; }
 .agent-composer-skill-button { justify-self: start; min-width: 104px; min-height: 34px; padding-inline: 9px; white-space: nowrap; }
 .agent-web-mode-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); min-width: 0; padding: 3px; gap: 2px; border: 1px solid var(--modern-line); border-radius: var(--radius-control); background: var(--modern-panel-2); }
 .agent-web-mode-option { min-width: 0; min-height: 28px; padding: 0 5px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font: inherit; font-size: 11px; cursor: pointer; }
