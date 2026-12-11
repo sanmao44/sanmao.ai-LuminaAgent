@@ -10,9 +10,18 @@ import { CHAT_TABLE_XLSX_FILENAME, type ChatTableExportInput } from '@/packages/
 export const runtime = 'nodejs';
 
 const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
-const cell = z.string().max(SPREADSHEET_MAX_CELL_CHARS);
+const richRun = z.object({
+  text: z.string().max(SPREADSHEET_MAX_CELL_CHARS),
+  bold: z.boolean().optional(),
+  italic: z.boolean().optional(),
+  code: z.boolean().optional(),
+});
+const cell = z.union([
+  z.string().max(SPREADSHEET_MAX_CELL_CHARS),
+  z.object({ richText: z.array(richRun).max(64) }),
+]);
 const tableInput = z.object({
-  columns: z.array(cell).min(1).max(SPREADSHEET_MAX_COLUMNS),
+  columns: z.array(z.string().max(SPREADSHEET_MAX_CELL_CHARS)).min(1).max(SPREADSHEET_MAX_COLUMNS),
   rows: z.array(z.array(cell).max(SPREADSHEET_MAX_COLUMNS)).max(SPREADSHEET_MAX_ROWS_PER_SHEET),
 }).refine(({ columns, rows }) => rows.length * columns.length <= SPREADSHEET_MAX_CELLS
   && rows.every((row) => row.length === columns.length));

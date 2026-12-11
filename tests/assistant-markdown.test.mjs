@@ -140,10 +140,13 @@ test("each table exports its own complete rows as a styled workbook and keeps CS
   const sheet = sheets[1];
   assert.equal(sheet.rowCount, 23);
   assert.equal(sheet.getCell("A2").value, "01");
-  assert.equal(sheet.getCell("B2").value, '特写, "风声"');
+  assert.deepEqual(sheet.getCell("B2").value.richText.map((run) => ({ text: run.text, bold: run.font?.bold || false })), [
+    { text: "特写", bold: true },
+    { text: ', "风声"', bold: false },
+  ]);
   assert.equal(sheet.getCell("B3").value, longCell);
-  assert.equal(sheet.getCell("B23").value, "=仅作文字");
-  assert.equal(sheet.getCell("B23").type, ValueType.String);
+  assert.equal(sheet.getCell("B23").value.richText[0].text, "=仅作文字");
+  assert.equal(sheet.getCell("B23").value.richText[0].font.name, "Consolas");
   assert.ok(sheet.getColumn(2).width > sheet.getColumn(1).width);
   assert.equal(sheet.getCell("B3").alignment.wrapText, true);
   assert.ok(sheet.getRow(3).height > sheet.getRow(2).height);

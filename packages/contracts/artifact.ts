@@ -15,7 +15,9 @@ export type SpreadsheetInput = Record<string, unknown>;
 export type PresentationInput = Record<string, unknown>;
 
 export const CHAT_TABLE_XLSX_FILENAME = 'SANMAO-表格.xlsx';
-export type ChatTableExportInput = { columns: string[]; rows: string[][] };
+export type ChatTableRichTextRun = { text: string; bold?: boolean; italic?: boolean; code?: boolean };
+export type ChatTableCell = string | { richText: ChatTableRichTextRun[] };
+export type ChatTableExportInput = { columns: string[]; rows: ChatTableCell[][] };
 
 export const TEXT_FILE_MAX_PER_CALL = 8;
 export const TEXT_FILE_VERIFY_TOOL = 'file_verify';
