@@ -3387,7 +3387,7 @@ const auditMcpCall = (
       && isSelectedProjectDirectory(projectDirectory, projectCommand.listAuthorizedRoots())
       && !isCinematicDirectorTask && !desktopAutomationRequest && !browserAutomationRequest
       && !assetDiscoveryRequest && !videoDownloadRequest
-      && (mcpExecutionRequest || filesystemActionRequest);
+      && (mcpExecutionRequest || filesystemActionRequest || commandExecutionRequest);
     if (canAttemptProjectTerminalRecovery) {
       terminalRecoveryAttempted = true;
       reportProgress({ stage: 'tool', message: '连接工具未形成有效调用，正在尝试项目内 CLI 兜底…' });

@@ -6615,6 +6615,50 @@ test('Filesystem recovery keeps the authorized project terminal selectable after
   assert.deepEqual(agent.projectTerminalCalls.map((call) => call.command), ['Get-ChildItem -Name missing.ts']);
   assert.equal(agent.mcpCalls.length, 1);
 });
+test('explicit command request falls back to the project OS sandbox when the model omits tool calls', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-command-terminal-fallback-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const actualCommands = [];
+  const sandbox = createProjectTerminalSandboxRunner();
+  const projectTerminalPort = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    runSandboxedCommand: (request, options) => {
+      actualCommands.push(request.command);
+      return sandbox(request, options);
+    },
+  });
+  const command = 'node --version';
+  let fallbackPromptSeen = false;
+  const agent = harness({
+    filesystemRoots: [root],
+    projectTerminalPort,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: (payload) => {
+      const receipt = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'command-terminal-fallback');
+      if (receipt) {
+        assert.match(receipt.content, /"ok":true/u);
+        assert.match(receipt.content, /"exitCode":0/u);
+        return { content: '项目命令已在 OS 沙箱中执行并返回成功退出码。' };
+      }
+      const lastUserMessage = [...payload.messages].reverse().find((message) => message.role === 'user');
+      if (String(lastUserMessage?.content || '').includes('前两次都没有形成有效的插件/MCP 调用')) {
+        fallbackPromptSeen = true;
+        assert.deepEqual(payload.tools.map((tool) => tool.function.name), ['project_terminal']);
+        return { content: null, tool_calls: [{ id: 'command-terminal-fallback', type: 'function', function: {
+          name: 'project_terminal', arguments: JSON.stringify({ command }),
+        } }] };
+      }
+      return { content: '我会继续尝试当前项目的命令行路径。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '请在当前项目里用命令行运行 node --version，并告诉我真实结果。' }], { projectDirectory: root });
+
+  assert.equal(fallbackPromptSeen, true, 'the application must enter the dedicated project CLI recovery turn');
+  assert.equal(result.message, '项目命令已在 OS 沙箱中执行并返回成功退出码。');
+  assert.deepEqual(actualCommands, [command]);
+});
+
 test('full-access terminal recovery keeps the sandbox tool available through verification', async (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-repair-verify-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
