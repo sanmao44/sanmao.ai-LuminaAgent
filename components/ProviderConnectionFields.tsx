@@ -58,21 +58,21 @@ export default function ProviderConnectionFields({
         <input value={name} onChange={(event) => onNameChange(event.target.value)} placeholder="例如：主接口 / 备用接口" />
         <small>只用于列表识别，修改名称不会影响接口配置。</small>
       </label>
-      {needsBaseUrl ? (
-        <label className="wide">
-          <span>2. API 地址</span>
-          <input value={baseUrl} onChange={(event) => onBaseUrlChange(event.target.value)} placeholder="粘贴服务商控制台提供的 API 地址" />
-          <small>可以粘贴根地址或完整接口地址，系统会自动整理。</small>
-        </label>
-      ) : (
-        <div className="provider-fixed-url wide">
-          <span>API 地址（已内置）</span>
-          <strong>{baseUrl || presetBaseUrl}</strong>
-          <small>{platform === "agnes" && baseUrl && baseUrl !== presetBaseUrl ? "当前保留已选 Agnes 区域地址；请让它与 API Key 所属站点一致。" : "官方地址已经内置，无需填写。"}</small>
-        </div>
-      )}
       <label className="wide">
-        <span>{needsBaseUrl ? "3" : "2"}. API Key</span>
+        <span>2. API 地址</span>
+        <input
+          value={baseUrl}
+          onChange={(event) => onBaseUrlChange(event.target.value)}
+          placeholder={presetBaseUrl || "粘贴服务商控制台提供的 API 地址"}
+        />
+        <small>
+          {presetBaseUrl
+            ? "已填入默认地址；如果服务商提供了新线路、代理或兼容网关，可以直接修改。"
+            : "请粘贴服务商控制台提供的 API 地址；可以填写根地址或完整接口地址，系统会自动整理。"}
+        </small>
+      </label>
+      <label className="wide">
+        <span>3. API Key</span>
         <input
           type="password"
           autoComplete="off"

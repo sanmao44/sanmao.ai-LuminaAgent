@@ -1524,6 +1524,15 @@ test('uses the OpenAI video task status default for a custom compatible provider
   assert.equal(config.videoTaskStatusPath, '/v1/videos/{id}');
 });
 
+test('preserves an explicitly edited preset API address', () => {
+  const config = presets.resolveProviderConfiguration({
+    platform: 'openai',
+    baseUrl: 'https://proxy.example/v1',
+  });
+  assert.equal(config.baseUrl, 'https://proxy.example/v1');
+  assert.equal(presets.resolveProviderConfiguration({ platform: 'openai' }).baseUrl, 'https://api.openai.com/v1');
+});
+
 test('creative task protocol defaults for its preset and is explicit for other providers', () => {
   const cangyuan = presets.resolveProviderConfiguration({ platform: 'cangyuan' });
   assert.equal(cangyuan.creativeTaskProtocol, 'cangyuan-creative-v1');
