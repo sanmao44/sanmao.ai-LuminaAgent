@@ -109,45 +109,13 @@ git push origin main                 # 这样别人 pull main 才能拿到
 - DMG 不提交到源码仓库；优先使用 macOS runner/CI 构建。发布前确认 DMG 内的应用拖入“应用程序”后可以独立启动。
 - 共享媒体 Worker / R2 是可选部署，不是发布前提。`relay/default-config.json` 留空时，各平台启动器会在已配置服务商需要公网媒体地址时按需使用免费临时通道；如配置共享地址，则必须是公网 HTTPS 根地址。ZIP 和 DMG workflow 均验证该配置。
 
-```powershell
-# 1) 确认 main 是最新、改动都在
-git checkout main
-git pull origin main
-git push origin main
+1. 核对本地与远端的 `main`，从最新正式版递增。更新 `package.json`、`package-lock.json`、`update.json` 里的版本和下载地址，并更新发布说明。
+2. 暂存本次发布源文件，用 `git write-tree` 得到源码树，再用 `npm run build:release-zip -- --ref <源码树> --output "<ZIP 路径>"` 打包。ZIP 使用固定归档时间，不包含保存其 SHA-256 的根目录 `update.json`。脚本检查中文文件名的 UTF-8 标志和 `relay/default-config.json`。
+3. 用 `node scripts/verify-release.mjs --file "<ZIP 路径>" --write` 填入实际 SHA-256，再运行一次同一命令（去掉 `--write`）确认校验通过。暂存 `update.json`，运行 `npm run check`，提交发布源码。用这个提交重新打 ZIP，确认校验值相同。
+4. 在 GitHub Actions 中运行 **Build macOS DMG**，将 `ref` 设为同一提交的完整 SHA，`version` 设为不带 `v` 的版本号。确认 DMG 复制到「应用程序」后能独立启动。
+5. 为同一提交创建发布标签，上传 ZIP 和 DMG，核对两份资产的 SHA-256 与大小，再公开发布。公开后用 `node scripts/verify-release.mjs --file "<ZIP 路径>" --repo sanmao44/sanmao.ai-LuminaAgent --tag "<vX.Y.Z>"` 核对 GitHub 上的 ZIP。
 
-# 2) 升级版本号：把 package.json 与 update.json 里的版本改成 0.7.25
-#    改完后提交并推送
-git add package.json update.json
-git commit -m "bump version to 0.7.25"
-git push origin main
-
-# 3) 打 git tag（标记这个版本）并推送
-git tag v0.7.25
-git push origin v0.7.25
-
-# 4) 创建 GitHub Release，并同时上传 ZIP 和 DMG（真正发布/通知用户）
-gh release create v0.7.25 `
-  "C:\path\to\SANMAO.AI-0.7.25.zip" `
-  "C:\path\to\SANMAO.AI-0.7.25.dmg" `
-  --repo sanmao44/sanmao.ai-LuminaAgent --title "SANMAO.AI v0.7.25" --notes "本次更新说明..."
-```
-
-> 如果想**全自动**：配好 `.github/workflows` 里的 CI，之后**只要打 tag / 推分支**，GitHub 就会自动从 `main` 打包 ZIP 和 DMG 并出 Release，不用手动 `gh release create`。
-> ZIP 必须用仓库脚本生成，避免 Windows 资源管理器把中文文件名显示成乱码：
-> ```powershell
-> npm run build:release-zip -- --ref <发布源 commit 或 tag> --output "C:\path\to\SANMAO.AI-x.y.z.zip"
-> ```
-> 该脚本使用 `git archive` 并在生成后检查 ZIP 中文文件名的 UTF-8 标志；校验失败时不会保留错误压缩包。打包前还会校验所选 ref 的 `relay/default-config.json`（允许留空；非空时必须是有效公网 HTTPS 地址）；DMG workflow 执行相同检查。
-> **发布前必做校验（避免“SHA-256 校验失败”）：**
-> `npm run check` 和 GitHub CI 会强制检查 `update.json`：`latestVersion` 必须与 `package.json` 一致，`packageUrl`、`releaseUrl` 和非全零 SHA-256 必须完整且版本一致。未生成真实 ZIP 校验值前，不要把发布准备提交推到 `main`。
-> 上传 zip 后，在仓库根目录运行：
-> ```powershell
-> node scripts/verify-release.mjs --file "<SANMAO.AI-x.y.z.zip 的完整路径>" --repo sanmao44/sanmao.ai-LuminaAgent --tag "v0.7.26"
-> ```
-> 脚本会用**实际压缩包**计算 SHA-256，并与 `update.json` 及 GitHub Release 资产 digest 交叉比对。
-> 只要出现“✗ 校验不通过”，就说明 `update.json` 的 `sha256` 与 zip 不一致，**必须用 `--write` 修正后再提交**，
-> 否则用户端会一直提示“更新包 SHA-256 校验失败，已拒绝执行”（正是本次 v0.7.26 出现的问题）。
-
+最终 `main`、发布标签与两个安装包的源码提交一致。应用内更新使用远端 `update.json`，其中的版本号、下载地址和 SHA-256 需与已上传的 ZIP 一致。
 
 ---
 

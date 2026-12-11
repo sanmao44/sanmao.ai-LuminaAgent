@@ -129,3 +129,72 @@ test('放不下的摘要块不会挡住后面能放下的块', () => {
   const injected = JSON.parse(context.content.split('\n')[1]).conversationSummary;
   assert.equal(injected, tail);
 });
+
+test('structured task state is bounded and keeps acceptance criteria separate from call receipts', () => {
+  const state = memory.createAgentTaskState({
+    goal: '统计项目依赖并交付报告',
+    constraints: ['只读项目文件', '不要修改 package.json'],
+    acceptanceCriteria: ['依赖数量与 package.json 一致', '生成 Markdown 报告'],
+  });
+  assert.equal(state.goal, '统计项目依赖并交付报告');
+  assert.deepEqual(state.constraints, ['只读项目文件', '不要修改 package.json']);
+  assert.deepEqual(state.done, []);
+  assert.equal(state.todo.length, 2);
+  assert.equal(state.keyFacts.length, 0);
+});
+
+test('task state records successful receipts without treating the goal as completed', () => {
+  const initial = memory.createAgentTaskState({ goal: '生成并验证报告', acceptanceCriteria: ['报告已保存', '内容已核对'] });
+  const state = memory.observeAgentTaskOutcomes(initial, [
+    { name: 'file_read', callId: 'read-1', ok: false, failureCode: 'PATH_NOT_FOUND' },
+    { name: 'list_dir', callId: 'list-1', ok: true },
+    { name: 'file_read', callId: 'read-2', recoveredFailureCallId: 'read-1', ok: true },
+  ]);
+  assert.deepEqual(state.done, ['list_dir', 'file_read']);
+  assert.deepEqual(state.todo, ['报告已保存', '内容已核对']);
+  assert.match(state.keyFacts[0], /PATH_NOT_FOUND/);
+  assert.match(state.keyFacts[0], /已有 file_read 成功回执/);
+  assert.doesNotMatch(state.keyFacts.join(' '), /用户目标已完成/);
+});
+
+test('task state replaces its prior system block instead of growing each model round', () => {
+  const messages = [{ role: 'system', content: 'base instruction' }, { role: 'user', content: 'do work' }];
+  const initial = memory.createAgentTaskState({ goal: 'do work', acceptanceCriteria: ['check output'] });
+  memory.syncAgentTaskStateMessage(messages, initial);
+  const next = memory.observeAgentTaskOutcomes(initial, [{ name: 'file_read', ok: true }]);
+  memory.syncAgentTaskStateMessage(messages, next);
+  assert.equal(messages.filter((message) => message.role === 'system').length, 1);
+  assert.equal((messages[0].content.match(/\[SANMAO_AGENT_TASK_STATE_V1\]/g) || []).length, 1);
+  assert.match(messages[0].content, /file_read/);
+  assert.match(messages[0].content, /check output/);
+  assert.equal(messages[1].content, 'do work');
+});
+test('task state refresh reads MCP receipts between model rounds from call-linked messages', () => {
+  const initial = memory.createAgentTaskState({ goal: '读取文件后整理报告', acceptanceCriteria: ['文件内容已核验'] });
+  const messages = [
+    { role: 'assistant', tool_calls: [{ id: 'mcp-1', function: { name: 'filesystem__read_file' } }] },
+    { role: 'tool', tool_call_id: 'mcp-1', content: JSON.stringify({ ok: true, content: 'read result' }) },
+    { role: 'assistant', tool_calls: [{ id: 'mcp-2', function: { name: 'filesystem__search_files' } }] },
+    { role: 'tool', tool_call_id: 'mcp-2', content: JSON.stringify({ ok: false, errorCode: 'PATH_NOT_FOUND' }) },
+    { role: 'tool', tool_call_id: 'unpaired', content: JSON.stringify({ ok: true }) },
+  ];
+  const observations = memory.agentTaskOutcomesFromMessages(messages);
+  assert.deepEqual(observations.map((item) => [item.name, item.ok]), [
+    ['filesystem__read_file', true],
+    ['filesystem__search_files', false],
+  ]);
+  const state = memory.observeAgentTaskOutcomes(initial, observations);
+  assert.deepEqual(state.done, ['filesystem__read_file']);
+  assert.match(state.keyFacts[0], /PATH_NOT_FOUND/);
+  assert.deepEqual(state.todo, ['文件内容已核验']);
+});
+test('task state merges the same receipt from tool outcomes and conversation without duplicate failures', () => {
+  const state = memory.createAgentTaskState({ goal: 'recover and verify', acceptanceCriteria: ['verify output'] });
+  const failure = { name: 'file_read', callId: 'read-1', ok: false, failureCode: 'NOT_FOUND' };
+  const recovery = { name: 'search_files', callId: 'search-1', recoveredFailureCallId: 'read-1', ok: true };
+  const merged = memory.observeAgentTaskOutcomes(state, [failure, { ...failure }, recovery, { ...recovery }]);
+  assert.equal(merged.keyFacts.length, 1);
+  assert.match(merged.keyFacts[0], /NOT_FOUND/);
+  assert.match(merged.keyFacts[0], /已有 search_files 成功回执/);
+  assert.deepEqual(merged.done, ['search_files']);
+});

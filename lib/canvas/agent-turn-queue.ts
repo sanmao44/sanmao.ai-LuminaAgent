@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { MAX_QUEUED_AGENT_TURNS } from "@/lib/agent/turn-queue";
 import type { AgentAssistantRunStatus } from "@/packages/contracts/agent";
-import type { AgentQueuedReference, AgentQueuedTurn } from "@/packages/contracts/agent-queue";
+import type { AgentQueuedFile, AgentQueuedReference, AgentQueuedTurn } from "@/packages/contracts/agent-queue";
 import { AGENT_REASONING_EFFORTS, type AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
 import type { AgentParallelReviewOptions } from "@/packages/contracts/agent-parallel-review";
 import { normalizeCreativeProjectBrief, type CreativeProjectBrief } from "@/packages/contracts/creative";
@@ -17,12 +17,23 @@ const referenceSchema = z.object({
   mimeType: z.string().optional(),
   nodeId: z.string().optional(),
 }).refine((ref) => ref.kind === "text" ? Boolean(ref.text?.trim()) : localMedia.test(ref.url || ""));
+const fileSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  mimeType: z.string().min(1),
+  content: z.string().max(4 * 1024 * 1024).optional(),
+  encoding: z.enum(["utf8", "base64"]).optional(),
+  size: z.number().int().nonnegative().optional(),
+  artifactId: z.string().optional(),
+  downloadUrl: z.string().optional(),
+});
 const turnSchema = z.object({
   id: z.string().regex(/^[a-zA-Z0-9_-]{1,120}$/),
   content: z.string().min(1).max(120_000),
   createdAt: z.number().positive(),
   references: z.array(referenceSchema).max(16),
   pastedReferences: z.array(referenceSchema).max(16),
+  files: z.array(fileSchema).max(8).default([]),
   canvasNodeIds: z.array(z.string()),
   contextBlock: z.string(),
   model: z.string(),
@@ -39,12 +50,14 @@ const turnSchema = z.object({
     constraints: z.string(),
     deliverable: z.enum(["auto", "video", "image", "audio", "copy", "freeform"]).optional(),
   }).nullable().optional(),
-}).refine((turn) => turn.references.length + turn.pastedReferences.length <= 16);
+}).refine((turn) => turn.references.length + turn.pastedReferences.length <= 16)
+  .refine((turn) => turn.files.reduce((total, file) => total + (file.size ?? new TextEncoder().encode(file.content || "").length), 0) <= 4 * 1024 * 1024);
 
 type QueueReference = Pick<AgentQueuedReference, "id" | "kind" | "name" | "url" | "text" | "mimeType" | "nodeId">;
 export type CanvasQueuedTurn = Pick<AgentQueuedTurn, "id" | "content" | "createdAt" | "skillId"> & AgentReasoningOptions & AgentParallelReviewOptions & {
   references: QueueReference[];
   pastedReferences: QueueReference[];
+  files: AgentQueuedFile[];
   canvasNodeIds: string[];
   contextBlock: string;
   model: string;
@@ -79,6 +92,7 @@ export async function snapshotCanvasQueuedTurn(
     ...turn,
     references: turn.references.map(snapshotRef),
     pastedReferences: turn.pastedReferences.map(snapshotRef),
+    files: turn.files ?? [],
   });
   if (!snapshot.success) throw new Error("这条消息的引用或设置无法恢复，请检查后再排队。");
   return { ...snapshot.data, projectBrief: normalizeCreativeProjectBrief(snapshot.data.projectBrief) };

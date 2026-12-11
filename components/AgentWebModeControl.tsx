@@ -1,72 +1,42 @@
-import type { ComponentType } from 'react';
-
 export type AgentWebMode = 'auto' | 'always' | 'off';
 
 type AgentWebModeControlProps = {
   mode: AgentWebMode;
-  menuOpen: boolean;
   nativeSearchActive: boolean;
   externalSearchConfigured: boolean;
-  Icon: ComponentType<{ name: string; size?: number }>;
-  onToggleMenu: () => void;
   onChange: (mode: AgentWebMode) => void;
 };
 
-/** Agent web-search preference control; persistence and request behavior remain page-owned. */
+const options: { value: AgentWebMode; label: string }[] = [
+  { value: 'auto', label: '智能' },
+  { value: 'always', label: '始终' },
+  { value: 'off', label: '关闭' },
+];
+
+/** Compact, non-nested control for the Agent's web-search policy. */
 export default function AgentWebModeControl({
   mode,
-  menuOpen,
   nativeSearchActive,
   externalSearchConfigured,
-  Icon,
-  onToggleMenu,
   onChange,
 }: AgentWebModeControlProps) {
-  const modeLabel = mode === 'auto' ? '智能' : mode === 'always' ? '始终' : '关闭';
   const searchHint = nativeSearchActive
     ? externalSearchConfigured ? '优先使用模型搜索，失败可回退外部搜索 API。' : '可使用模型自带搜索。'
     : externalSearchConfigured ? '可使用外部搜索 API。' : '可在设置中配置搜索，平台指南可离线查询。';
-  const autoHint = `需要外部资料时才查询。${searchHint}`;
-  const alwaysHint = nativeSearchActive || externalSearchConfigured ? '每轮优先查询，回复可能较慢。' : '需要外部搜索 API 或支持联网的模型。';
-  const offHint = '不查询在线资料。';
-  const options: Array<[AgentWebMode, string, string]> = [
-    ['auto', '智能联网', autoHint],
-    ['always', '始终联网', alwaysHint],
-    ['off', '关闭联网', offHint],
-  ];
 
   return (
-    <div className="agent-web-toggle-wrap">
-      <button
-        type="button"
-        className={`agent-web-mode-trigger ${mode}`}
-        onClick={onToggleMenu}
-        aria-label={`联网模式：${modeLabel}`}
-        aria-description={searchHint}
-        title={`联网：${modeLabel} · ${searchHint}`}
-        aria-expanded={menuOpen}
-      >
-        <Icon name="globe" size={14} />
-        <span>联网：{modeLabel}</span>
-        <Icon name="down" size={13} />
-      </button>
-      {menuOpen && (
-        <div className="agent-web-mode-menu" role="menu">
-          {options.map(([value, label, description]) => (
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-checked={mode === value}
-              className={mode === value ? 'active' : ''}
-              onClick={() => onChange(value)}
-              key={value}
-            >
-              <strong>{label}</strong>
-              <small>{description}</small>
-            </button>
-          ))}
-        </div>
-      )}
+    <div className="agent-web-mode-options" role="group" aria-label="联网模式" title={searchHint}>
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          className="agent-web-mode-option"
+          aria-pressed={mode === option.value}
+          onClick={() => onChange(option.value)}
+        >
+          {option.label}
+        </button>
+      ))}
     </div>
   );
 }

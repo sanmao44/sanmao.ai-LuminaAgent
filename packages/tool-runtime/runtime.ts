@@ -1,14 +1,15 @@
 import { parseToolArguments, resolveExtraToolPolicy, type ToolDefinition, type ToolGatingContext, type ToolPolicyDecision, type ToolPolicyResolver } from '../contracts/tool';
+import { AGENT_PROJECT_TERMINAL_EXIT_NONZERO } from '../contracts/project-terminal';
 import { runToolLoop, type RunToolLoopOptions, type ToolLoopCall, type ToolLoopMessage, type ToolLoopTraceStep } from './tool-loop';
 import type { RuntimeObserver } from '../contracts/observability';
 
 export type ToolRuntimeCall = ToolLoopCall & { function: { name: string; arguments?: string } };
-export type ToolFailureCategory = 'capability_missing' | 'policy_blocked' | 'model_misuse' | 'environment' | 'unclassified';
+export type ToolFailureCategory = 'capability_missing' | 'policy_blocked' | 'model_misuse' | 'environment' | 'command' | 'unclassified';
 export type ToolFailureRecovery = 'provide_tool' | 'request_authorization' | 'repair_arguments' | 'retry' | 'inspect_and_retry' | 'stop';
 export type ToolFailureEvidence = {
   kind: 'policy' | 'arguments' | 'execution' | 'result';
   detail: string;
-  signal?: 'policy_decision' | 'authorization_decision' | 'json_parse' | 'network_error_code' | 'environment_error_code' | 'http_status' | 'validation_code' | 'classification_unknown';
+  signal?: 'policy_decision' | 'authorization_decision' | 'json_parse' | 'network_error_code' | 'environment_error_code' | 'process_exit_code' | 'http_status' | 'validation_code' | 'classification_unknown';
   value?: string | number;
 };
 export type ToolRuntimeFailure = {
@@ -285,6 +286,13 @@ export class ToolRuntime {
           }
           if (PROJECT_COMMAND_CAPABILITY_CODES.has(code)) {
             return { category: 'capability_missing', code, message: messageText, retryable: false, recovery: 'provide_tool', evidence: [...boundaryEvidence, { kind: 'result', detail: messageText, signal: 'validation_code', value: code }] } as ToolRuntimeFailure;
+          }
+          if (code === AGENT_PROJECT_TERMINAL_EXIT_NONZERO) {
+            const exitCode = typeof parsed.exitCode === 'number' && Number.isInteger(parsed.exitCode) ? parsed.exitCode : null;
+            if (call.function.name === 'project_terminal' && exitCode !== null && exitCode !== 0) {
+              return { category: 'command', code, message: messageText, retryable: false, recovery: 'stop', evidence: [...boundaryEvidence, { kind: 'result', detail: 'project_terminal returned a confirmed process exit code', signal: 'process_exit_code', value: exitCode }] } as ToolRuntimeFailure;
+            }
+            return { category: 'unclassified', code, message: messageText, retryable: false, recovery: 'stop', evidence: [...boundaryEvidence, { kind: 'result', detail: 'terminal failure lacked a confirmed nonzero exit code', signal: 'classification_unknown', value: code }] } as ToolRuntimeFailure;
           }
           if (code === 'PROJECT_COMMAND_EXITED_NONZERO') {
             return { category: 'unclassified', code, message: messageText, retryable: false, recovery: 'stop', evidence: [...boundaryEvidence, { kind: 'result', detail: messageText, signal: 'classification_unknown', value: code }] } as ToolRuntimeFailure;

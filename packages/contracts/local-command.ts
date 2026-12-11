@@ -1,9 +1,9 @@
-import type { VideoComposition } from './video-composition';
+import type { VideoComposition, VideoFrameRate, VideoResolution } from './video-composition';
 
 export const HYPERFRAMES_TOOL = 'hyperframes_render';
 export const HYPERFRAMES_VERSION = '0.9.107';
 
-export type HyperframesRequest = { project: string; output: string; composition?: VideoComposition };
+export type HyperframesRequest = { project: string; output: string; composition?: VideoComposition; resolution?: VideoResolution; fps?: VideoFrameRate };
 
 export type AgentCommandStep = {
   id: string;

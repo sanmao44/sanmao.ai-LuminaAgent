@@ -144,6 +144,40 @@ test('DeepSeek Responses server tool history follows assistant tool calls into t
   assert.deepEqual(messages[0].server_tool_calls, serverToolCalls);
 });
 
+test('默认预算支持长工具循环并保留总调用上限', async () => {
+  assert.equal(loop.TOOL_LOOP_DEFAULT_MAX_STEPS, 40);
+  assert.equal(loop.TOOL_LOOP_DEFAULT_MAX_CALLS, 60);
+  assert.equal(loop.TOOL_LOOP_DEFAULT_DEADLINE_MS, 600_000);
+
+  const stepMessages = [];
+  let step = 0;
+  const longRun = await loop.runToolLoop({
+    messages: [],
+    callModel: async () => ({ content: null, tool_calls: [toolCall('skill_read', `step-${step++}`)] }),
+    runCalls: async (calls) => {
+      stepMessages.push(...calls);
+      return calls.map((call) => ({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: true }) }));
+    },
+  });
+  assert.equal(longRun.stopReason, 'max_steps');
+  assert.equal(longRun.steps, 40);
+  assert.equal(longRun.toolCallCount, 40);
+  assert.equal(stepMessages.length, 40);
+
+  let batch = 0;
+  const callLimited = await loop.runToolLoop({
+    messages: [],
+    callModel: async () => {
+      const current = batch++;
+      return { content: null, tool_calls: [toolCall('first', `first-${current}`), toolCall('second', `second-${current}`)] };
+    },
+    runCalls: async (calls) => calls.map((call) => ({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: true }) })),
+  });
+  assert.equal(callLimited.stopReason, 'max_calls');
+  assert.equal(callLimited.toolCallCount, 60);
+  assert.equal(callLimited.steps, 31);
+});
+
 test('模型一直要工具时，最多跑到 maxSteps 就停', async () => {
   const messages = [];
   const { executed, runCalls } = recorder();
@@ -376,10 +410,10 @@ test('模型调用失败（返回 null）时当作没有工具调用，不抛异
   assert.deepEqual(messages, []);
 });
 
-test('默认上限是保守值，避免工具循环失控', () => {
-  assert.equal(loop.TOOL_LOOP_DEFAULT_MAX_STEPS, 4);
-  assert.equal(loop.TOOL_LOOP_DEFAULT_MAX_CALLS, 12);
-  assert.equal(loop.TOOL_LOOP_DEFAULT_DEADLINE_MS, 180_000);
+test('默认上限支持长链路并保留小于硬上限的退出', () => {
+  assert.equal(loop.TOOL_LOOP_DEFAULT_MAX_STEPS, 40);
+  assert.equal(loop.TOOL_LOOP_DEFAULT_MAX_CALLS, 60);
+  assert.equal(loop.TOOL_LOOP_DEFAULT_DEADLINE_MS, 600_000);
 });
 
 test('调用指纹：同 server + 同工具 + 同参数才算同一个，参数键序不影响', () => {

@@ -71,7 +71,12 @@ function mcpToolDescription(server: McpServerConfig, tool: McpRemoteTool, modelN
     filesystemGuidance = 'If the user says to show the diff and apply it after approval, use dryRun=false. SANMAO shows a diff with an Allow button before writing. Use dryRun=true only when the user wants a preview only. Do not ask for approval in chat or invent an undo action. ';
   }
   const remoteName = modelName.startsWith('_') ? `${tool.name}: ` : '';
-  return `[MCP · ${server.name}] ${remoteName}${guidance}${filesystemGuidance}${upstream}`.slice(0, MCP_MAX_TOOL_DESCRIPTION_CHARS);
+  const onFailure = ' onFailure：先根据错误证据使用未尝试且已授权的替代路径；只读调用仅在瞬时故障时有限重试。不得绕过权限或重放结果不明的写操作；回执不明确时先核验。';
+  const prefix = `[MCP · ${server.name}] ${remoteName}${guidance}${filesystemGuidance}`;
+  const prefixLimit = Math.max(0, MCP_MAX_TOOL_DESCRIPTION_CHARS - onFailure.length);
+  const boundedPrefix = prefix.slice(0, prefixLimit);
+  const upstreamLimit = Math.max(0, MCP_MAX_TOOL_DESCRIPTION_CHARS - boundedPrefix.length - onFailure.length);
+  return `${boundedPrefix}${upstream.slice(0, upstreamLimit)}${onFailure}`.slice(0, MCP_MAX_TOOL_DESCRIPTION_CHARS);
 }
 
 /** 注册表里的运行时 id，和模型看到的名字分开记：名字是给人看的，id 给审计用。 */

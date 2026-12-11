@@ -987,9 +987,34 @@ html[data-theme="dark"] .canvas-workspace{
 /* 面板贴在屏幕底部，@ 菜单必须向上展开，并贴着输入框宽度。 */
 .canvas-agent-dock-mention-menu{min-width:0;max-width:100%}
 .canvas-agent-dock-composer:focus-within{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 16%,transparent)}
-.canvas-agent-dock-composer-row{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;min-width:0}
-.canvas-agent-dock-composer-selectors{display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,1.18fr) auto;align-items:center;gap:6px;min-width:0}
-.canvas-agent-dock-composer-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;width:100%;min-width:0}
+.canvas-agent-dock-draft-files{display:flex;flex-wrap:wrap;gap:5px;min-width:0}
+.canvas-agent-dock-draft-files>span{display:inline-flex;align-items:center;gap:5px;max-width:100%;height:27px;padding:0 5px 0 8px;border:1px solid color-mix(in srgb,var(--accent) 28%,var(--line));border-radius:8px;background:color-mix(in srgb,var(--accent) 7%,var(--panel));color:var(--text-2);font-size:9px}
+.canvas-agent-dock-draft-files>span>strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:9px}
+.canvas-agent-dock-draft-files>span>small{flex:none;color:var(--muted);font-size:8px}
+.canvas-agent-dock-draft-files>span>button{flex:none;width:20px;height:20px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--muted);font-size:15px;line-height:1;cursor:pointer}
+.canvas-agent-dock-draft-files>span>button:hover{background:var(--danger-soft);color:var(--danger)}
+.canvas-agent-dock-file-input{display:none}
+.canvas-agent-dock-composer-menu-root{display:inline-flex;flex:none;min-width:0}
+.canvas-agent-dock-menu-trigger{position:relative;display:inline-grid;place-items:center;flex:none;width:34px;height:34px;padding:0;border:1px solid var(--line);border-radius:9px;background:var(--panel-2);color:var(--text-2);cursor:pointer;transition:border-color .16s,background .16s,color .16s}
+.canvas-agent-dock-menu-trigger svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.canvas-agent-dock-menu-trigger:hover,.canvas-agent-dock-menu-trigger.is-open,.canvas-agent-dock-menu-trigger.is-active{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-text)}
+.canvas-agent-dock-settings-trigger.has-settings:after{position:absolute;top:4px;right:4px;width:6px;height:6px;border:1px solid var(--panel-2);border-radius:50%;background:var(--accent);content:""}
+.canvas-agent-dock-composer-popover{position:absolute;z-index:var(--canvas-z-local-menu);left:8px;bottom:calc(100% + 8px);display:grid;gap:4px;width:min(250px,calc(100vw - 32px));max-height:min(320px,55vh);overflow:auto;padding:7px;border:1px solid var(--line-strong);border-radius:12px;background:color-mix(in srgb,var(--panel) 98%,transparent);box-shadow:var(--shadow);backdrop-filter:blur(16px)}
+.canvas-agent-dock-composer-popover>button[role="menuitem"]{display:flex;align-items:center;gap:9px;min-height:43px;padding:6px 8px;border:0;border-radius:8px;background:transparent;color:var(--text-2);text-align:left;cursor:pointer}
+.canvas-agent-dock-composer-popover>button[role="menuitem"]:hover,.canvas-agent-dock-composer-popover>button[role="menuitem"]:focus-visible{background:var(--accent-soft);color:var(--accent-text);outline:0}
+.canvas-agent-dock-composer-popover>button[role="menuitem"]>span:last-child{display:grid;gap:2px;min-width:0}
+.canvas-agent-dock-composer-popover>button[role="menuitem"] strong{font-size:10px}
+.canvas-agent-dock-composer-popover>button[role="menuitem"] small{color:var(--muted);font-size:8px}
+.canvas-agent-dock-settings-popover{right:8px;left:auto;width:min(280px,calc(100vw - 32px));gap:7px}
+.canvas-agent-dock-popover-heading{color:var(--muted);font-size:8px;font-weight:800;letter-spacing:.04em;text-transform:uppercase}
+.canvas-agent-dock-settings-popover .canvas-agent-dock-web{display:grid;justify-items:start;gap:3px;width:100%;height:auto;min-height:38px;padding:7px 9px;text-align:left}
+.canvas-agent-dock-settings-popover .canvas-agent-dock-web>span{font-weight:750}
+.canvas-agent-dock-settings-popover .canvas-agent-dock-web>small{color:var(--muted);font-size:8px;font-weight:400;line-height:1.4;white-space:normal}
+.canvas-agent-dock-settings-popover .canvas-agent-dock-reasoning{width:100%}
+.canvas-agent-dock-settings-popover .canvas-agent-dock-reasoning .select-menu-trigger{width:100%;justify-content:space-between}
+.canvas-agent-dock-composer-row{display:flex;align-items:center;gap:6px;min-width:0}
+.canvas-agent-dock-composer-selectors{display:flex;align-items:center;flex:1 1 auto;gap:5px;min-width:0}
+.canvas-agent-dock-composer-actions{display:flex;flex:0 0 auto;flex-wrap:nowrap;align-items:center;gap:5px;width:auto;min-width:0}
 .canvas-agent-dock-reasoning{display:inline-flex;width:auto;min-width:0;flex:none}
 .canvas-agent-dock-reasoning .select-menu-trigger,.canvas-agent-dock-parallel-review{height:36px;padding:0 8px;border:1px solid var(--line);border-radius:9px;background:var(--panel-2);color:var(--text-2);font:inherit;font-size:var(--type-caption,12px)}
 .canvas-agent-dock-reasoning .select-menu-trigger:focus-visible,.canvas-agent-dock-parallel-review:focus-visible{border-color:var(--accent);outline:2px solid var(--accent);outline-offset:1px}
@@ -1000,8 +1025,10 @@ html[data-theme="dark"] .canvas-workspace{
 .canvas-agent-dock-review-details ul{display:grid;gap:8px;list-style:none;padding:0;margin:8px 0 0}
 .canvas-agent-dock-review-details p{margin:4px 0;white-space:pre-wrap}
 .canvas-agent-dock-review-details small{display:block;color:var(--muted)}
-.canvas-agent-dock-model-wrap{display:flex;flex:1 1 0;min-width:0}
-.canvas-agent-dock-creative-model-wrap{flex:1.18 1 0;min-width:0}
+.canvas-agent-dock-model-control{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;flex:1 1 auto;gap:5px;min-width:0}
+.canvas-agent-dock-model-control > .agent-model-kind button{font-size:9px}
+.canvas-agent-dock-model-wrap{display:flex;min-width:0}
+.canvas-agent-dock-creative-model-wrap{min-width:0}
 .canvas-agent-dock-model-wrap.is-busy{opacity:.5}
 .canvas-agent-dock-model{min-width:0;flex:1}
 .canvas-agent-dock-model .model-picker{min-width:0;width:100%}
@@ -1030,7 +1057,8 @@ html[data-theme="dark"] .canvas-workspace{
 .canvas-agent-dock-send.is-busy{background:linear-gradient(145deg,var(--danger),color-mix(in srgb,var(--danger) 74%,#7d1c10));box-shadow:0 7px 18px color-mix(in srgb,var(--danger) 26%,transparent)}
 @media(min-width:1001px){
   .canvas-agent-dock .canvas-agent-dock-mention-editor .reference-mention-editor-content{min-height:64px;padding:7px 6px;font-size:var(--type-body,14px);line-height:1.5}
-  .canvas-agent-dock-composer-selectors{grid-template-columns:auto minmax(0,1.25fr) minmax(0,1.1fr) auto}
+  .canvas-agent-dock-composer-selectors{grid-template-columns:auto minmax(0,1fr) auto}
+  .canvas-agent-dock-model-control > .agent-model-kind button{height:30px;font-size:10px}
   .canvas-agent-dock-model .model-picker-trigger{height:var(--control-height-sm,36px);min-height:var(--control-height-sm,36px);padding:0 6px;border-radius:var(--radius-control,8px)}
   .canvas-agent-dock-model .model-picker-trigger-copy>b{padding:2px 5px;font-size:9px}
   .canvas-agent-dock-model .model-picker-trigger-copy>span{font-size:var(--type-caption,12px)}
@@ -1070,22 +1098,25 @@ html[data-theme="dark"] .canvas-workspace{
   .canvas-agent-dock-head-actions>button{width:44px;height:44px;flex:none}
   .canvas-agent-dock-empty button{min-height:44px;display:flex;align-items:center}
   .canvas-agent-dock-quick button{height:auto;min-height:44px;display:inline-flex;align-items:center;justify-content:center;line-height:1.35}
-  .canvas-agent-dock-composer-row{display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
-  .canvas-agent-dock-composer-selectors{display:grid;grid-template-columns:44px minmax(0,1fr) minmax(0,1fr) 48px;align-items:center;gap:4px;min-width:0}
-  .canvas-agent-dock-composer-selectors>.canvas-agent-dock-skill{grid-column:1;width:44px;min-width:44px;height:44px;justify-content:center;padding:0}
-  .canvas-agent-dock-composer-selectors>.canvas-agent-dock-model-wrap:not(.canvas-agent-dock-creative-model-wrap){grid-column:2;min-width:0;flex:none}
-  .canvas-agent-dock-composer-selectors>.canvas-agent-dock-creative-model-wrap{grid-column:3;min-width:0;flex:none}
-  .canvas-agent-dock-composer-selectors>.canvas-agent-dock-web{grid-column:4;width:48px;min-width:48px;height:44px;padding-inline:4px;font-size:8px}
+  .canvas-agent-dock-composer-row{display:flex;align-items:center;gap:4px;min-width:0}
+  .canvas-agent-dock-composer-selectors{display:flex;flex:1 1 auto;gap:4px;min-width:0}
+  .canvas-agent-dock-menu-trigger{width:40px;height:40px}
+  .canvas-agent-dock-composer-selectors>.canvas-agent-dock-model-control{flex:1 1 auto;min-width:0}
+  .canvas-agent-dock-composer-actions{flex:0 0 auto;gap:4px;width:auto;min-width:0}
+  .canvas-agent-dock-composer-actions>.canvas-agent-dock-composer-menu-root>.canvas-agent-dock-menu-trigger{width:40px;height:40px}
+  .canvas-agent-dock-model-control{grid-template-columns:auto minmax(0,1fr);gap:3px}
+  .canvas-agent-dock-model-control > .agent-model-kind{gap:1px;padding:2px;border-radius:9px}
+  .canvas-agent-dock-model-control > .agent-model-kind button{height:38px;min-width:30px;padding-inline:5px;border-radius:7px;font-size:8px}
   .canvas-agent-dock-model .model-picker-trigger{height:44px;min-height:44px;padding-inline:6px;gap:4px}
   .canvas-agent-dock-model .model-picker-trigger-copy{min-width:0}
   .canvas-agent-dock-model .model-picker-trigger-copy>b{display:none}
   .canvas-agent-dock-model .model-picker-trigger-copy>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .canvas-agent-dock-composer-actions{display:flex;align-items:center;gap:6px;width:100%;min-width:0}
-  .canvas-agent-dock-reasoning .select-menu-trigger,.canvas-agent-dock-parallel-review{height:44px;font-size:10px}
-  .canvas-agent-dock-auto{height:44px;min-height:44px;flex:1 1 auto;min-width:0;gap:6px;font-size:8px;white-space:nowrap}
-  .canvas-agent-dock-send{height:44px;min-width:72px;flex:0 0 72px;padding-inline:9px;font-size:9px}
+  .canvas-agent-dock-reasoning .select-menu-trigger,.canvas-agent-dock-parallel-review{height:40px;font-size:10px}
+  .canvas-agent-dock-auto{height:40px;min-height:40px;flex:0 0 auto;min-width:0;gap:4px;padding-inline:6px;font-size:8px;white-space:nowrap}
+  .canvas-agent-dock-auto>span{display:none}
+  .canvas-agent-dock-send{height:40px;min-width:64px;flex:0 0 64px;padding-inline:7px;font-size:9px}
 }
-@media(max-width:540px){.canvas-agent-dock-help-steps{grid-template-columns:1fr}.canvas-agent-dock-help-examples>div{grid-template-columns:1fr}}
+@media(max-width:540px){.canvas-agent-dock-model-control{gap:2px}.canvas-agent-dock-model-control>.agent-model-kind{gap:0}.canvas-agent-dock-model .model-picker-trigger{padding-inline:4px}.canvas-agent-dock-composer-selectors{gap:3px}.canvas-agent-dock-menu-trigger{width:36px;height:40px}.canvas-agent-dock-composer-actions>.canvas-agent-dock-composer-menu-root>.canvas-agent-dock-menu-trigger{width:36px}.canvas-agent-dock-help-steps{grid-template-columns:1fr}.canvas-agent-dock-help-examples>div{grid-template-columns:1fr}}
 
 /* Node-first editor surface: the canvas remains the layout, each node owns
    its prompt, inputs, references, parameters and submit action. */

@@ -20,7 +20,7 @@ import {
   type SetStateAction,
 } from "react";
 import { useRouter } from "next/navigation";
-import { canRecoverCanvasTaskInBackground, canvasGenerationLogRecoveryStatus, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasCurrentTask, canvasNodeHasTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, mergeCanvasTaskImages, recoverCanvasTask, recoverCanvasUpscaleTask, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } from "@/lib/canvas/task-recovery";
+import { canRecoverCanvasTaskInBackground, canvasGenerationLogRecoveryStatus, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasCurrentTask, canvasNodeHasTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, mergeCanvasTaskImages, recoverCanvasTask, recoverCanvasUpscaleTask, canvasUpscaleTaskImageUrl, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } from "@/lib/canvas/task-recovery";
 import { canvasAudioGenerationRecoveryDraft, canvasImageGenerationRecoveryDraft, createCanvasAudioRecoveryDraftNode } from "@/lib/canvas/task-context-recovery";
 import { retryCanvasVideoLogs, type CanvasVideoRetryResult } from "@/lib/canvas/batch-video-retry";
 import { retryCanvasUpscaleLogs, type CanvasUpscaleRetryResult } from "@/lib/canvas/batch-upscale-retry";
@@ -2383,24 +2383,26 @@ export default function SuperCanvas() {
           if (!requestId) continue;
           const workerTaskId = String(currentNode.data.jobId || "").trim();
           const snapshot = workerTaskId ? await getCanvasUpscaleTask(workerTaskId).catch(() => null) : null;
+          const snapshotImageUrl = canvasUpscaleTaskImageUrl(snapshot);
+          const log = snapshotImageUrl ? null : await getCanvasAgentGeneration(requestId).catch(() => null);
+          const imageUrl = canvasUpscaleTaskImageUrl(snapshot, log);
           if (snapshot?.task) {
-            const imageUrl = String(snapshot.images?.[0]?.url || snapshot.task.localImageUrl || snapshot.task.remoteImageUrl || "").trim();
             updateDoc((value) => recoverCanvasUpscaleTask(value, {
               nodeId: node.id,
               taskId: workerTaskId,
               requestId,
-              status: snapshot.task.status,
+              status: imageUrl ? "succeeded" : snapshot.task.status,
               imageUrl,
               modelName: snapshot.model?.name,
               error: snapshot.task.error,
             }));
             continue;
           }
-          const log = await getCanvasAgentGeneration(requestId).catch(() => null);
-          const imageUrl = String(log?.imageUrls?.[0] || "").trim();
-          const status: "succeeded" | "failed" | "processing" = imageUrl || log?.status === "success"
+          const recoveredLog = log ?? await getCanvasAgentGeneration(requestId).catch(() => null);
+          const fallbackImageUrl = canvasUpscaleTaskImageUrl(null, recoveredLog);
+          const status: "succeeded" | "failed" | "processing" = fallbackImageUrl || recoveredLog?.status === "success"
             ? "succeeded"
-            : log?.status === "error"
+            : recoveredLog?.status === "error"
               ? "failed"
               : "processing";
           updateDoc((value) => recoverCanvasUpscaleTask(value, {
@@ -2408,8 +2410,8 @@ export default function SuperCanvas() {
             taskId: workerTaskId || requestId,
             requestId,
             status,
-            imageUrl,
-            error: log?.error,
+            imageUrl: fallbackImageUrl,
+            error: recoveredLog?.error,
           }));
           continue;
         }

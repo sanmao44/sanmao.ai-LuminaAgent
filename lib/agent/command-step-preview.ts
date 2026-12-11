@@ -42,23 +42,6 @@ export function commandOutputPreview(output: Pick<AgentCommandStep, 'stdout' | '
   return { stdout: out.text, stderr: err.text, outputTruncated: output.outputTruncated || out.limited || err.limited };
 }
 
-const TERMINAL_FAILURES = [
-  ['missing_command', /command not found|not recognized as (?:the name of )?(?:a cmdlet|an internal or external command)|CommandNotFoundException/iu],
-  ['missing_file', /\bENOENT\b|no such file or directory|cannot find path/iu],
-  ['missing_module', /\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND)\b|cannot find module/iu],
-  ['missing_script', /missing script:/iu],
-  ['permission_denied', /\b(?:EACCES|EPERM)\b|access (?:is )?denied|permission denied/iu],
-  ['invalid_argument', /\b(?:ERR_INVALID_ARG_TYPE|EINVAL)\b|unknown option|unrecognized (?:option|argument)/iu],
-] as const;
-
-/** Build a provider-safe projection from fixed categories; shell-provided strings stay local. */
-export function projectTerminalDiagnostics(result: Pick<AgentCommandStep, 'stdout' | 'stderr' | 'outputTruncated' | 'exitCode'>) {
-  const output = result.stdout + '\n' + result.stderr;
-  const categories = TERMINAL_FAILURES.filter(([, pattern]) => pattern.test(output)).map(([code]) => code);
-  const typeScriptCodes = [...new Set(output.match(/\bTS\d{3,5}(?=:|$)/gm) || [])].slice(0, 12);
-  return { exitCode: result.exitCode, outputTruncated: result.outputTruncated, categories, typeScriptCodes };
-}
-
 export function commandStepPreview(step: AgentCommandStep, project = false): AgentCommandStep {
   return {
     id: step.id, label: step.label, executable: step.executable, args: step.args, directory: step.directory,

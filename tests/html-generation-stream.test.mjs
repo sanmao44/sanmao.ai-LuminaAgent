@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
-const { readChatCompletionStream } = createTsRequire(process.cwd())('./lib/agent/html-generation-stream');
+const { getInterruptedChatCompletionContent, readChatCompletionStream } = createTsRequire(process.cwd())('./lib/agent/html-generation-stream');
 const encoder = new TextEncoder();
 
 function sseResponse(chunks) {
@@ -42,6 +42,54 @@ test('HTML stream reader rejects an early close and never returns partial file c
     assert.equal(error.providerFailureKind, 'transport');
     assert.equal(error.providerPossiblyAccepted, true);
     assert.match(error.message, /提前结束/);
+    assert.equal(getInterruptedChatCompletionContent(error), '<!doctype html><html>partial');
+    assert.equal(Object.prototype.propertyIsEnumerable.call(error, 'providerPartialContent'), false);
+    assert.doesNotMatch(JSON.stringify(error), /<html>partial/);
+    return true;
+  });
+});
+
+test('HTML stream reader keeps a bounded private prefix when the upstream read fails', async () => {
+  const prefix = '<!doctype html><html><body>already received';
+  let sentPrefix = false;
+  const response = new Response(new ReadableStream({
+    pull(controller) {
+      if (!sentPrefix) {
+        sentPrefix = true;
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: prefix }, finish_reason: null }] })}\n\n`));
+        return;
+      }
+      controller.error(new Error('upstream connection reset'));
+    },
+  }), { headers: { 'content-type': 'text/event-stream' } });
+
+  await assert.rejects(readChatCompletionStream(response), (error) => {
+    assert.equal(getInterruptedChatCompletionContent(error), prefix);
+    assert.equal(Object.keys(error).includes('providerPartialContent'), false);
+    return true;
+  });
+});
+
+test('HTML stream reader retains a private prefix when a provider response deadline aborts', async () => {
+  const controller = new AbortController();
+  const timeout = Object.assign(new Error('provider deadline exceeded'), { name: 'TimeoutError', providerFailureKind: 'timeout' });
+  const prefix = '<!doctype html><html><body>already received';
+  let sentPrefix = false;
+  const response = new Response(new ReadableStream({
+    pull(streamController) {
+      if (sentPrefix) return new Promise(() => {});
+      sentPrefix = true;
+      streamController.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: prefix }, finish_reason: null }] })}\n\n`));
+    },
+  }), { headers: { 'content-type': 'text/event-stream' } });
+  const reading = readChatCompletionStream(response, controller.signal);
+  await new Promise((resolve) => setImmediate(resolve));
+  controller.abort(timeout);
+
+  await assert.rejects(reading, (error) => {
+    assert.equal(error, timeout);
+    assert.equal(getInterruptedChatCompletionContent(error), prefix);
+    assert.equal(Object.keys(error).includes('providerPartialContent'), false);
     return true;
   });
 });

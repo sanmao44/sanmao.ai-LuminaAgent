@@ -803,6 +803,26 @@ test('a rejected image model stream thunk preserves actionable input guidance th
   assert.equal((await reloaded.readAgentAssistantRun(owner, runId)).run.error, message);
 });
 
+test('a failed managed text stream retains its last verified partial answer for review', async () => {
+  const runId = 'assistant-stream-partial-failure';
+  const partial = 'received answer prefix '.repeat(24);
+  const encoder = new TextEncoder();
+  await startAgentAssistantRun({ body: {}, signal: new AbortController().signal }, runId, owner, async (_input, execution) => ({
+    kind: 'stream',
+    body: createAgentStream({ body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: partial }, finish_reason: null }] })}\n\n`));
+        controller.close();
+      },
+    }) }, { images: [], files: [], generations: [], model: 'Test', deliverable: 'TEXT' }, execution.signal),
+  }));
+
+  const failed = await waitForRun(runId, 'failed');
+  assert.ok(failed.partialText?.length > 0);
+  assert.ok(partial.startsWith(failed.partialText));
+  assert.equal(failed.result, undefined);
+});
+
 test('managed stream input guidance is resolved from its known code without copying the event message', async () => {
   const runId = 'assistant-stream-code-only';
   const errorEvent = { type: 'error', errorCode: 'image_input_unsupported', message: 'private diagnostic in event.message' };

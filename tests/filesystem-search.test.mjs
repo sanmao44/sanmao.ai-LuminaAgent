@@ -175,6 +175,6 @@ test('search escapes control characters in paths so they cannot forge evidence l
 
   const result = await search(root, 'MATCH_ME', scope);
   assert.equal(result.isError, false);
-  assert.match(result.text, /bad\\u000Aname\.txt:1: MATCH_ME/);
-  assert.doesNotMatch(result.text, /bad\nname\.txt:1:/);
+  assert.match(result.text, /bad\\nname\.txt:1: MATCH_ME/);
+  assert.equal(result.text.split('\n').length, 2, 'the filename cannot insert an extra evidence line');
 });

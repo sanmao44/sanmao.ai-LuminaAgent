@@ -5,7 +5,7 @@ export const fileGenerateTool = defineTool({
   id: nativeToolId('file_generate'),
   risk: 'write',
   name: 'file_generate',
-  description: '只用于文本/代码类文件：Markdown、TXT、JSON、CSV、HTML、CSS、SVG、XML、YAML、代码。Word/Excel/PPT/ZIP 必须用专用工具，不允许把 Office 或 ZIP 内容编码成 base64 塞进来。',
+  description: '只用于文本/代码类文件：Markdown、TXT、JSON、CSV、HTML、CSS、SVG、XML、YAML、代码。Word/Excel/PPT/ZIP 必须用专用工具，不允许把 Office 或 ZIP 内容编码成 base64 塞进来。onFailure：只补失败文件；成功后逐份调用 file_verify，未核验不得声称已交付。',
   permissions: ['artifact:write'],
   tags: ['file'],
   source: 'native',

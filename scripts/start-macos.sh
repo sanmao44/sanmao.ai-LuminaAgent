@@ -12,7 +12,7 @@ if [ -z "${SANMAO_DATA_DIR:-}" ] && [ -z "${SANMAO_INSTALL_MODE:-}" ] && [ -z "$
   export SANMAO_INSTALL_MODE
 fi
 
-# Prefer a system Node.js 22.13+, but bootstrap an app-owned runtime when a
+# Prefer a supported system Node.js 24/26, but bootstrap an app-owned runtime when a
 # newly installed computer has no Node.js/PATH yet.
 NODE_RUNTIME_BIN=`sanmao_data_dir "$ROOT_DIR"`
 if [ -f "$SCRIPT_DIR/ensure-node-runtime.sh" ]; then
@@ -313,18 +313,15 @@ printf '%s\n' '========================================'
 
 printf '\n==> 检查 Node.js\n'
 if ! command -v node >/dev/null 2>&1; then
-  fail '没有检测到 Node.js。请先安装 Node.js 22.13.0 或更高版本，然后重新双击启动器。'
+  fail '未找到可用的 Node.js 24.x 或 26.x 运行时；请检查应用内运行时准备步骤。'
 fi
 
 NODE_VERSION=`node --version 2>/dev/null || true`
 NODE_VERSION=`printf '%s' $NODE_VERSION | sed 's/^v//'`
 NODE_MAJOR=`printf '%s' $NODE_VERSION | cut -d. -f1`
 NODE_MINOR=`printf '%s' $NODE_VERSION | cut -d. -f2`
-if [ $NODE_MAJOR -lt 22 ]; then
-  fail 'SANMAO.AI 需要 Node.js 22.13.0 或更高版本。'
-fi
-if [ $NODE_MAJOR -eq 22 ] && [ $NODE_MINOR -lt 13 ]; then
-  fail 'SANMAO.AI 需要 Node.js 22.13.0 或更高版本。'
+if [ "$NODE_MAJOR" -ne 24 ] && [ "$NODE_MAJOR" -ne 26 ]; then
+  fail 'SANMAO.AI 需要受支持的 Node.js 24.x 或 26.x。'
 fi
 printf 'Node.js：v%s\n' $NODE_VERSION
 
@@ -334,10 +331,10 @@ fi
 printf 'npm：%s\n' `npm --version`
 
 # package-lock.json carries the app version in its root entry, so every release
-# rewrote it; compare the declared dependencies instead of the lock file so a
-# version-only update does not trigger a full reinstall.
+# rewrote it; compare the declared Node engine and dependencies instead, so
+# runtime or dependency changes trigger an install but version-only updates do not.
 dependency_fingerprint() {
-  node -e 'const fs=require("fs");const crypto=require("crypto");const p=JSON.parse(fs.readFileSync("package.json","utf8"));const lines=[];for(const s of ["dependencies","optionalDependencies","peerDependencies","devDependencies"]){const d=p[s]||{};for(const n of Object.keys(d).sort())lines.push(s+"/"+n+"@"+d[n]);}process.stdout.write(crypto.createHash("sha256").update(lines.join("\n")).digest("hex").toUpperCase());' 2>/dev/null || true
+  node -e 'const fs=require("fs");const crypto=require("crypto");const p=JSON.parse(fs.readFileSync("package.json","utf8"));const lines=["engines/node@"+((p.engines||{}).node||"")];for(const s of ["dependencies","optionalDependencies","peerDependencies","devDependencies"]){const d=p[s]||{};for(const n of Object.keys(d).sort())lines.push(s+"/"+n+"@"+d[n]);}process.stdout.write(crypto.createHash("sha256").update(lines.join("\n")).digest("hex").toUpperCase());' 2>/dev/null || true
 }
 
 ffmpeg_binary_ready() {
@@ -489,7 +486,7 @@ DEPS_READY=1
 if [ "$SKIP_BUILD" = 1 ]; then
   printf '%s\n' '回滚模式：保留当前依赖，不执行 npm install。'
 else
-  if [ ! -x node_modules/.bin/next ] || [ ! -x node_modules/ffmpeg-static/ffmpeg ] || [ ! -f node_modules/typescript/package.json ] || [ ! -f node_modules/@types/node/package.json ] || [ ! -f node_modules/@types/react/package.json ] || [ ! -f node_modules/@types/react-dom/package.json ]; then
+  if [ ! -x node_modules/.bin/next ] || [ ! -x node_modules/ffmpeg-static/ffmpeg ] || [ ! -f node_modules/@microsoft/mxc-sdk/package.json ] || [ ! -f node_modules/typescript/package.json ] || [ ! -f node_modules/@types/node/package.json ] || [ ! -f node_modules/@types/react/package.json ] || [ ! -f node_modules/@types/react-dom/package.json ]; then
     DEPS_READY=0
   fi
   DEPS_FINGERPRINT=`dependency_fingerprint`

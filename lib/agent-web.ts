@@ -154,7 +154,7 @@ const filesystemDiffPreviewPattern = /(?:预览|展示|显示|生成|返回|提�
 export function likelyFilesystemRequest(input: string, previousAssistant = '') {
   const text = String(input || '').replace(/\s+/g, ' ').trim();
   if (!text) return false;
-  const target = /(?:本地文件|文件夹|目录|项目(?:文件|目录|里|首页)|代码库|本地代码|文件系统|工作区|workspace|filesystem|file system|[a-z]:[\\/]|\S\.(?:png|jpg|jpeg|webp|gif|svg|pdf|txt|md|json|csv|xml|yaml|yml|html|css|scss|js|jsx|ts|tsx|mjs|cjs|ps1|sh|docx|xlsx|pptx))/i.test(text);
+  const target = /(?:本地文件|文件夹|目录|项目(?:文件|目录|里|中|首页)|(?:(?:本地|当前|这个|本|选中(?:的)?)项目)(?:的|中|里)?(?:代码|仓库|构建|测试|脚本|依赖|报错|错误|源码)|代码库|本地代码|文件系统|工作区|workspace|filesystem|file system|[a-z]:[\\/]|\S\.(?:png|jpg|jpeg|webp|gif|svg|pdf|txt|md|json|csv|xml|yaml|yml|html|css|scss|js|jsx|ts|tsx|mjs|cjs|ps1|sh|docx|xlsx|pptx))/i.test(text);
   const action = /(?:读取|读一下|读一读|读下|查看|列出|分析|搜索|找到|找出|定位|追踪|发我|给我|给出|打开|创建|重命名|改名|移动|重构|运行|启动|检查|说明|目录结构|文件内容|代码|调用链|行号|工作|操作|处理)/i.test(text);
   const renameReply = /(?:改名|重命名)/.test(previousAssistant) && /^(?:[^\\/\r\n]+\.[a-z0-9]{1,8}|可以|好的|就这个)[。!！]*$/i.test(text);
   return (target && (action || filesystemEditActionPattern.test(text))) || renameReply || /^(?:改名|重命名)(?:可以吗|吧|一下|为|成|[?？])/.test(text);

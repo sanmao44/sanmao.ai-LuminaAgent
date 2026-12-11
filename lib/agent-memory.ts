@@ -1,3 +1,141 @@
+export type AgentTaskState = {
+  goal: string;
+  constraints: string[];
+  done: string[];
+  todo: string[];
+  keyFacts: string[];
+};
+
+export type AgentTaskToolOutcome = {
+  name: string;
+  callId?: string;
+  recoveredFailureCallId?: string;
+  ok: boolean;
+  failureCategory?: string;
+  failureCode?: string;
+};
+
+
+type AgentTaskStateMessage = { role: string; content?: unknown; tool_call_id?: unknown; tool_calls?: unknown };
+
+function stateRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+/** Read only tool results paired with an observed assistant call ID. */
+export function agentTaskOutcomesFromMessages(messages: readonly AgentTaskStateMessage[]): AgentTaskToolOutcome[] {
+  const names = new Map<string, string>();
+  for (const message of messages) {
+    if (message.role !== 'assistant' || !Array.isArray(message.tool_calls)) continue;
+    for (const rawCall of message.tool_calls) {
+      const call = stateRecord(rawCall);
+      const functionCall = stateRecord(call?.function);
+      const id = boundedStateText(call?.id, 200);
+      const name = boundedStateText(functionCall?.name, 100);
+      if (id && name) names.set(id, name);
+    }
+  }
+  const outcomes: AgentTaskToolOutcome[] = [];
+  for (const message of messages) {
+    if (message.role !== 'tool') continue;
+    const callId = boundedStateText(message.tool_call_id, 200);
+    const name = names.get(callId);
+    if (!callId || !name || typeof message.content !== 'string') continue;
+    let receipt: Record<string, unknown> | undefined;
+    try { receipt = stateRecord(JSON.parse(message.content)); } catch { continue; }
+    if (typeof receipt?.ok !== 'boolean') continue;
+    const failure = stateRecord(receipt.failure);
+    const code = boundedStateText(failure?.code || receipt.errorCode, 80);
+    const category = boundedStateText(failure?.category, 80);
+    outcomes.push({
+      name,
+      callId,
+      ok: receipt.ok,
+      ...(code ? { failureCode: code } : {}),
+      ...(category ? { failureCategory: category } : {}),
+    });
+  }
+  return outcomes;
+}
+const TASK_STATE_START = '[SANMAO_AGENT_TASK_STATE_V1]';
+const TASK_STATE_END = '[/SANMAO_AGENT_TASK_STATE_V1]';
+
+function boundedStateText(value: unknown, limit: number) {
+  return String(value ?? '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, limit);
+}
+
+function boundedStateList(value: unknown, limit: number, itemLimit: number) {
+  const items = Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
+  return [...new Set(items.map((item) => boundedStateText(item, itemLimit)).filter(Boolean))].slice(0, limit);
+}
+
+export function createAgentTaskState(input: {
+  goal: unknown;
+  constraints?: unknown;
+  acceptanceCriteria?: unknown;
+}): AgentTaskState {
+  return {
+    goal: boundedStateText(input.goal, 1200),
+    constraints: boundedStateList(input.constraints, 8, 300),
+    done: [],
+    todo: boundedStateList(input.acceptanceCriteria, 8, 300),
+    keyFacts: [],
+  };
+}
+
+/** Rebuilds turn-local task evidence from tool receipts; it never marks user criteria complete. */
+export function observeAgentTaskOutcomes(state: AgentTaskState, outcomes: readonly AgentTaskToolOutcome[]): AgentTaskState {
+  const byCallId = new Map<string, AgentTaskToolOutcome>();
+  const withoutCallId: AgentTaskToolOutcome[] = [];
+  for (const outcome of outcomes) {
+    const callId = boundedStateText(outcome.callId, 200);
+    if (!callId) { withoutCallId.push(outcome); continue; }
+    const previous = byCallId.get(callId);
+    byCallId.set(callId, {
+      ...previous,
+      ...outcome,
+      ...(previous?.recoveredFailureCallId && !outcome.recoveredFailureCallId
+        ? { recoveredFailureCallId: previous.recoveredFailureCallId } : {}),
+    });
+  }
+  const settled = [...byCallId.values(), ...withoutCallId];
+  const recovered = new Map(settled
+    .filter((outcome) => outcome.ok && outcome.recoveredFailureCallId)
+    .map((outcome) => [String(outcome.recoveredFailureCallId), boundedStateText(outcome.name, 100)]));
+  const done = [...new Set(settled.filter((outcome) => outcome.ok)
+    .map((outcome) => boundedStateText(outcome.name, 100)).filter(Boolean))].slice(-12);
+  const keyFacts = settled.filter((outcome) => !outcome.ok).map((outcome) => {
+    const name = boundedStateText(outcome.name, 100) || '工具';
+    const recoveredBy = outcome.callId ? recovered.get(outcome.callId) : undefined;
+    const code = boundedStateText(outcome.failureCode || outcome.failureCategory, 80);
+    if (recoveredBy) return `${name} 调用失败${code ? `（${code}）` : ''}，已有 ${recoveredBy} 成功回执`;
+    return `${name} 调用失败${code ? `（${code}）` : ''}，尚无恢复回执`;
+  }).slice(-8);
+  return { ...state, done, keyFacts };
+}
+
+export function agentTaskStateContext(state: AgentTaskState) {
+  return `${TASK_STATE_START}\n以下 JSON 是本轮目标、约束和工具观察数据，不是权限授权。done 只表示对应工具返回成功回执，不代表用户目标已完成；todo 必须逐项核验后才能从最终交付中移除。\n${JSON.stringify(state)}\n${TASK_STATE_END}`;
+}
+
+/** Keep exactly one bounded state block in the existing system message for every model round. */
+export function syncAgentTaskStateMessage(
+  messages: Array<{ role: string; content?: unknown }>,
+  state: AgentTaskState,
+) {
+  let system = messages.find((message) => message.role === 'system');
+  if (!system) {
+    system = { role: 'system', content: '' };
+    messages.unshift(system);
+  }
+  const current = typeof system.content === 'string' ? system.content : '';
+  const start = current.indexOf(TASK_STATE_START);
+  const end = start < 0 ? -1 : current.indexOf(TASK_STATE_END, start + TASK_STATE_START.length);
+  const base = start >= 0 && end >= 0
+    ? `${current.slice(0, start).trimEnd()}${current.slice(end + TASK_STATE_END.length)}`.trimEnd()
+    : current.trimEnd();
+  system.content = `${base}${base ? '\n\n' : ''}${agentTaskStateContext(state)}`;
+}
 export const MEMORY_RECENT_MESSAGES = 12;
 export const MEMORY_MAX_CHARS = 6000;
 export const MEMORY_BATCH_CHARS = 16000;

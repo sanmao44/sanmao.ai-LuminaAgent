@@ -1,10 +1,13 @@
 import type { VideoComposition } from '@/packages/contracts/video-composition';
-import { videoDimensions } from '@/packages/contracts/video-composition';
+import { videoDimensionsFor, type VideoResolution } from '@/packages/contracts/video-composition';
 
 type Layer = VideoComposition['scenes'][number]['layers'][number];
 export type VideoNarration = { file: string; seconds: number };
 
 const htmlText = (text: string) => text.replace(/[&<>]/g, (char) => char === '&' ? '&amp;' : char === '<' ? '&lt;' : '&gt;');
+const scriptJson = (value: unknown) => JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, (char) => ({
+  '<': '\\u003c', '>': '\\u003e', '&': '\\u0026', '\u2028': '\\u2028', '\u2029': '\\u2029',
+})[char]!);
 
 function visual(layer: Layer) {
   switch (layer.kind) {
@@ -15,8 +18,8 @@ function visual(layer: Layer) {
   }
 }
 
-export function hyperframesCompositionHtml(composition: VideoComposition, narration: ReadonlyMap<number, VideoNarration>) {
-  const [width, height] = videoDimensions[composition.aspect];
+export function hyperframesCompositionHtml(composition: VideoComposition, narration: ReadonlyMap<number, VideoNarration>, resolution: VideoResolution = '720p') {
+  const [width, height] = videoDimensionsFor(composition.aspect, resolution);
   const clips: string[] = [];
   const initial: string[] = [];
   const tweens: string[] = [];
@@ -24,6 +27,13 @@ export function hyperframesCompositionHtml(composition: VideoComposition, narrat
   for (const [index, scene] of composition.scenes.entries()) {
     const layers = scene.layers.map((layer, layerIndex) => {
       const id = `piece-${index}-${layerIndex}`;
+      if (layer.sequence) {
+        const { values, seconds } = layer.sequence;
+        values.forEach((value, valueIndex) => {
+          const at = start + seconds * valueIndex / values.length;
+          tweens.push(`tl.call(()=>{document.querySelector('#${id} .text').textContent=${scriptJson(value)}},[],${at});`);
+        });
+      }
       if (layer.motion) {
         const { delay, seconds, type, x, y } = layer.motion;
         const motion: Record<typeof type, { from: object; to: object; ease: string }> = {
@@ -38,7 +48,8 @@ export function hyperframesCompositionHtml(composition: VideoComposition, narrat
         initial.push(`gsap.set('#${id}',${JSON.stringify(from)});`);
         tweens.push(`tl.to('#${id}',${JSON.stringify({ ...to, ease, duration: type === 'sway' ? seconds / 2 : seconds })},${start + delay});`);
       }
-      const style = `left:${layer.x}%;top:${layer.y}%;width:${layer.width}%;height:${layer.height}%;color:${layer.color};opacity:${layer.opacity ?? 1};transform:rotate(${layer.rotation ?? 0}deg);font-size:${(layer.size ?? 6) * Math.min(width, height) / 100}px`;
+      const glow = layer.glow ? `;filter:drop-shadow(0 0 ${(layer.glow * Math.min(width, height) / 400).toFixed(2)}px ${layer.color})` : '';
+      const style = `left:${layer.x}%;top:${layer.y}%;width:${layer.width}%;height:${layer.height}%;color:${layer.color};opacity:${layer.opacity ?? 1};transform:rotate(${layer.rotation ?? 0}deg);font-size:${(layer.size ?? 6) * Math.min(width, height) / 100}px${glow}`;
       return `<div class="layer" style="${style}"><div class="piece" id="${id}">${visual(layer)}</div></div>`;
     });
     const timing = `data-start="${start}" data-duration="${scene.seconds}"`;

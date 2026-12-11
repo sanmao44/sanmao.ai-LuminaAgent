@@ -145,18 +145,21 @@ test('asset discovery is deterministic and does not follow links or read unautho
   });
 });
 
-test('asset directory selection refuses ambiguity and only uses authorized roots', () => {
-  const port = createAssetDiscoveryPort({ listAuthorizedRoots: () => ['C:\\assets-a', 'C:\\assets-b'] });
-  assert.deepEqual(port.selectDirectory({ instruction: '盘点素材目录', cwd: 'C:\\workspace', authorizedRoots: ['C:\\assets-a', 'C:\\assets-b'] }), {
+test('asset directory selection refuses ambiguity and only uses authorized roots', () => withAssetRoot(async ({ base, root }) => {
+  const otherRoot = path.join(base, 'other assets');
+  await mkdir(otherRoot);
+  const authorizedRoots = [root, otherRoot].map((directory) => realpathSync.native(directory));
+  const port = createAssetDiscoveryPort({ listAuthorizedRoots: () => authorizedRoots });
+  const select = (instruction) => port.selectDirectory({ instruction, cwd: base, authorizedRoots });
+  const ambiguous = {
     ok: false,
-    reason: '当前有多个已授权目录，无法自动判断素材目录；请在 asset_discovery 的 directory 参数中指定一个：C:\\assets-a、C:\\assets-b',
+    reason: '当前有多个已授权目录，无法自动判断素材目录；请在 asset_discovery 的 directory 参数中指定一个：' + authorizedRoots.join('、'),
     errorCode: 'ASSET_DIRECTORY_AMBIGUOUS',
-  });
-  assert.deepEqual(port.selectDirectory({ instruction: 'C:\\assets-b', cwd: 'C:\\workspace', authorizedRoots: ['C:\\assets-a', 'C:\\assets-b'] }), {
-    ok: true,
-    directory: 'C:\\assets-b',
-  });
-});
+  };
+  assert.deepEqual(select('盘点素材目录'), ambiguous);
+  assert.deepEqual(select('盘点 "' + authorizedRoots[1] + '"'), { ok: true, directory: authorizedRoots[1] });
+  assert.deepEqual(select('盘点 "' + path.join(base, 'outside') + '"'), ambiguous);
+}));
 
 test('asset discovery capability and tool metadata keep read-only authorization explicit', async () => {
   assert.deepEqual(assetDiscoveryTool.permissions, ['fs:read']);

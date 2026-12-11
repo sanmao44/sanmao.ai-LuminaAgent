@@ -1,19 +1,49 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import test from 'node:test';
+import { createTsRequire } from './ts-require.mjs';
 
-const page = await readFile(new URL('../app/page.tsx', import.meta.url), 'utf8');
-const control = await readFile(new URL('../components/AgentWebModeControl.tsx', import.meta.url), 'utf8');
-const styles = await readFile(new URL('../app/globals.css', import.meta.url), 'utf8');
+const load = createTsRequire(process.cwd());
+const { default: AgentWebModeControl } = load('@/components/AgentWebModeControl');
+const { calculateAgentComposerSettingsPosition } = load('@/components/AgentComposerMoreMenu');
 
-test('Agent web mode control keeps the three preference choices and page-owned persistence', () => {
-  assert.match(page, /import AgentWebModeControl from '@\/components\/AgentWebModeControl';/);
-  assert.match(page, /setAgentWebModePreference\(mode\)/);
-  assert.match(control, /type AgentWebMode = 'auto' \| 'always' \| 'off'/);
-  assert.match(control, /role="menuitemradio"/);
-  assert.match(control, /aria-description=\{searchHint\}/);
-  assert.match(control, /title=\{`联网：\$\{modeLabel\} · \$\{searchHint\}`\}/);
-  assert.match(page, /localStorage\.setItem\('sanmao-agent-web-mode', nextMode\)/);
-  assert.match(styles, /\.agent-web-mode-trigger\{min-width:112px;flex:none;white-space:nowrap\}/);
-  assert.match(styles, /\.composer-left:has\(\.agent-web-mode-menu\)\{overflow:visible\}/);
+test('web mode uses one compact segmented control and emits each selected preference', () => {
+  const changes = [];
+  const props = {
+    mode: 'auto',
+    nativeSearchActive: false,
+    externalSearchConfigured: true,
+    onChange: (mode) => changes.push(mode),
+  };
+
+  const markup = renderToStaticMarkup(createElement(AgentWebModeControl, props));
+  assert.match(markup, /aria-label="联网模式"/);
+  assert.match(markup, /title="可使用外部搜索 API。"/);
+  assert.match(markup, /aria-pressed="true">智能/);
+  assert.match(markup, /aria-pressed="false">始终/);
+  assert.match(markup, /aria-pressed="false">关闭/);
+  assert.doesNotMatch(markup, /agent-web-mode-menu|role="menuitemradio"/);
+
+  const element = AgentWebModeControl(props);
+  for (const option of element.props.children) option.props.onClick();
+  assert.deepEqual(changes, ['auto', 'always', 'off']);
+});
+
+test('composer settings panel stays within the viewport and above the composer', () => {
+  const narrow = calculateAgentComposerSettingsPosition({
+    anchorLeft: 600,
+    composerTop: 300,
+    viewportWidth: 700,
+    viewportHeight: 800,
+  });
+  assert.deepEqual(narrow, { left: 348, bottom: 510, maxHeight: 278 });
+
+  const compact = calculateAgentComposerSettingsPosition({
+    anchorLeft: 4,
+    composerTop: 110,
+    viewportWidth: 390,
+    viewportHeight: 844,
+  });
+  assert.deepEqual(compact, { left: 12, bottom: 744, maxHeight: 88 });
 });

@@ -51,9 +51,10 @@ if (!ref || !outputArgument) {
   process.exit(1);
 }
 
+const tree = execFileSync('git', ['rev-parse', '--verify', '--end-of-options', `${ref}^{tree}`], { encoding: 'utf8' }).trim();
 let releaseRelayConfig;
 try {
-  const serialized = execFileSync('git', ['show', `${ref}:relay/default-config.json`], { encoding: 'utf8' });
+  const serialized = execFileSync('git', ['show', `${tree}:relay/default-config.json`], { encoding: 'utf8' });
   releaseRelayConfig = JSON.parse(serialized);
 } catch {
   throw new Error(`发布源码 ${ref} 缺少 relay/default-config.json，无法验证共享中转配置`);
@@ -64,7 +65,11 @@ if (!isReleaseMediaRelayConfigValid(releaseRelayConfig)) {
 
 const output = resolve(outputArgument);
 if (existsSync(output)) unlinkSync(output);
-execFileSync('git', ['archive', '--format=zip', `--output=${output}`, ref], { stdio: 'inherit' });
+// Keep the server-side manifest out of its own checksum and avoid embedding a commit ID.
+execFileSync('git', [
+  'archive', '--format=zip', '--mtime=2000-01-01T00:00:00Z', `--output=${output}`, tree,
+  '--', '.', ':(exclude,top,literal)update.json',
+], { stdio: 'inherit', env: { ...process.env, TZ: 'UTC0' } });
 
 const entries = readCentralDirectory(readFileSync(output));
 const nonUtf8Names = entries.filter((entry) => entry.hasNonAsciiName && !entry.utf8Flag);

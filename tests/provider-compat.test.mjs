@@ -1371,6 +1371,44 @@ test('OpenAI-compatible chat keeps inline data URLs without a relay conversion',
   assert.equal(requests[0].messages[0].content[1].image_url.url, inline);
 });
 
+test('OpenAI-compatible chat forwards the requested output token budget for both response modes', async () => {
+  const requests = [];
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    requests.push(JSON.parse(init.body));
+    return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'ok' } }] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  const provider = {
+    id: '65535', name: '65535', type: 'openai-compatible', platform: '65535',
+    baseUrl: 'https://api2.65535.space/v1', apiKey: 'test-key',
+  };
+  try {
+    await providers.chatCompletion(provider, 'gemini-4-neon', {
+      messages: [{ role: 'user', content: '生成完整 HTML' }],
+      maxOutputTokens: 32_768,
+    });
+    await providers.chatCompletionStream(provider, 'gemini-4-neon', {
+      messages: [{ role: 'user', content: '生成完整 HTML' }],
+      maxOutputTokens: 32_768,
+    });
+    await providers.chatCompletion({ ...provider, platform: 'openai' }, 'gpt-5.4', {
+      messages: [{ role: 'user', content: 'Generate complete HTML' }],
+      maxOutputTokens: 32_768,
+    });
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+  assert.equal(requests.length, 3);
+  assert.equal(requests[0].max_tokens, 32_768);
+  assert.equal(requests[1].max_tokens, 32_768);
+  assert.equal(requests[1].stream, true);
+  assert.equal(requests[2].max_completion_tokens, 32_768);
+  assert.equal(requests[2].max_tokens, undefined);
+});
+
 test('normalizes assistant tool calls before replaying a tool follow-up', async () => {
   const requests = [];
   const previousFetch = globalThis.fetch;

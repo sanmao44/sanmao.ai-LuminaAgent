@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { createTsRequire } from './ts-require.mjs';
 
 const requireTs = createTsRequire(fileURLToPath(new URL('../lib', import.meta.url)));
-const { formatHtmlFileRequirementIssues, htmlFileRequirementIssues, isHtmlFileGenerationRequested, isRepairableHtmlDraft, isTextFileFallbackRequested, makeTextFileFallbackCall, textFileFallbackRepairUserPrompt, textFileFallbackUserPrompt, isTextFileContextSizeFailure } = requireTs('./agent/text-file-fallback');
+const { formatHtmlFileRequirementIssues, htmlFileRequirementIssues, isHtmlFileGenerationRequested, isRepairableHtmlDraft, isResumableHtmlStreamPrefix, isTextFileFallbackRequested, makeTextFileFallbackCall, textFileFallbackContinuationUserPrompt, textFileFallbackRepairUserPrompt, textFileFallbackUserPrompt, isTextFileContextSizeFailure } = requireTs('./agent/text-file-fallback');
 
 test('text file fallback validates and converts a complete HTML envelope', () => {
   const result = makeTextFileFallbackCall({
@@ -110,6 +110,21 @@ test('HTML repair only accepts a complete HTML draft with feature gaps', () => {
   assert.equal(isRepairableHtmlDraft(instruction, '<html><body>截断', ['complete-html', 'animation']), false);
   assert.equal(isRepairableHtmlDraft(instruction, '模型无法生成', ['animation']), false);
   assert.equal(isRepairableHtmlDraft(instruction, '', ['animation']), false);
+});
+
+test('HTML stream continuation is limited to bounded, substantial HTML prefixes', () => {
+  const instruction = '生成一个 HTML 网页，命名为 resumed.html';
+  const prefix = `<!doctype html><html><body>${'已收到内容'.repeat(100)}`;
+  assert.equal(isResumableHtmlStreamPrefix(instruction, prefix), true);
+  assert.equal(isResumableHtmlStreamPrefix(instruction, '<html>short'), false);
+  assert.equal(isResumableHtmlStreamPrefix(instruction, `<!doctype html><html>${'x'.repeat(120_001)}`), false);
+  assert.equal(isResumableHtmlStreamPrefix(instruction, `<!doctype html><body>${'x'.repeat(600)}`), false);
+
+  const prompt = textFileFallbackContinuationUserPrompt(instruction, prefix);
+  assert.match(prompt, /唯一一次续写/);
+  assert.match(prompt, /已收到的不完整 HTML 前缀/);
+  assert.ok(prompt.includes(JSON.stringify(prefix)));
+  assert.doesNotMatch(textFileFallbackContinuationUserPrompt(instruction, 'x'.repeat(120_001)), /x{100}/);
 });
 
 test('HTML requirement gaps can be formatted for a user-facing failure reason', () => {

@@ -24,6 +24,8 @@ test('chunked tool markup never becomes a visible delta or a false success', asy
   const chunks = ['<tool_', 'call>{"name":"image_generate",', '"arguments":{"prompt":"test"}}</tool_call>'];
   const upstream = new Response(new ReadableStream({ start(controller) {
     for (const content of chunks) controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`));
+    controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`));
+    controller.enqueue(encoder.encode('data: [DONE]\n\n'));
     controller.close();
   } }));
   let settled;
@@ -41,9 +43,20 @@ test('successful image delivery survives a malformed caption', async () => {
   assert.equal(events.at(-1).images[0].url, '/image.png');
 });
 
-test('failed tool evidence overrides model success and unrelated successes do not erase failures', () => {
-  assert.match(outcome.toolOutcomeText('已经成功', [{ name: 'move', key: 'a', ok: false, error: 'denied' }, { name: 'move', key: 'b', ok: true }]), /denied/);
+test('model prose is retained while unresolved tool failures are appended as observations', () => {
+  const text = outcome.toolOutcomeText('已经成功', [{ name: 'move', key: 'a', ok: false, error: 'denied' }, { name: 'move', key: 'b', ok: true }]);
+  assert.match(text, /^已经成功/);
+  assert.match(text, /denied/);
+  assert.match(text, /不能据此断定全部目标完成/);
   assert.equal(outcome.toolOutcomeText('完成', [{ name: 'read', key: 'a', ok: false }, { name: 'read', key: 'a', ok: true }]), '完成');
+  assert.equal(outcome.toolOutcomeText('已改用 npm.cmd，命令运行成功。', [
+    { name: 'project_terminal', key: 'failed-command', callId: 'npm-ps1', failureCategory: 'command', failureCode: 'PROJECT_TERMINAL_EXIT_NONZERO', ok: false, error: '非零退出' },
+    { name: 'project_terminal', key: 'recovered-command', callId: 'npm-cmd', recoveredFailureCallId: 'npm-ps1', ok: true },
+  ]), '已改用 npm.cmd，命令运行成功。');
+  assert.match(outcome.toolOutcomeText('已改用别的命令。', [
+    { name: 'project_terminal', callId: 'npm-ps1', failureCategory: 'command', key: 'failed-timeout', failureCode: 'PROJECT_TERMINAL_TIMEOUT', ok: false, error: '命令超时' },
+    { name: 'project_terminal', callId: 'npm-cmd', recoveredFailureCallId: 'npm-ps1', ok: true },
+  ]), /命令超时/);
 
 });
 

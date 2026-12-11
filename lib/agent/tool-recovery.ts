@@ -6,7 +6,7 @@ export type AgentToolFailureRecord = ToolRuntimeFailure & {
 };
 
 export type AgentToolRecoveryPlan = {
-  action: 'repair_arguments' | 'retry_readonly' | 'stop';
+  action: 'repair_arguments' | 'retry_readonly' | 'reflection' | 'stop';
   category: ToolRuntimeFailure['category'];
   toolNames: string[];
   instruction: string;
@@ -30,10 +30,20 @@ export function planAgentToolFailureRecovery(
   const unique = new Set(failures.map(failureSignature));
   const first = failures[0];
   if (failures.length !== 1 || unique.size > 1 || !first.toolName) {
+    const toolNames = [...new Set(failures.map((failure) => failure.toolName).filter((name): name is string => Boolean(name)))];
+    if (toolNames.length && !failures.some((failure) => failure.category === 'policy_blocked')) {
+      return {
+        action: 'reflection',
+        category: first.category,
+        toolNames,
+        instruction: '上一步工具执行出现失败。把失败和已成功回执当作观察证据，说明最可能原因，选择尚未尝试且已授权的只读替代工具；不要重放失败调用，不要把未核验的操作说成完成。若没有可用替代路径，说明具体阻塞点。',
+        userMessage: '工具调用失败，Agent 将检查已授权的只读替代路径。',
+      };
+    }
     return {
       action: 'stop',
       category: first.category,
-      toolNames: [...new Set(failures.map((failure) => failure.toolName).filter((name): name is string => Boolean(name)))],
+      toolNames,
       instruction: '工具本轮出现多个失败或同一失败重复出现。不要继续试探或重放调用；整理已确认的结果和失败证据，说明需要用户决定的下一步。',
       userMessage: '本轮出现重复或不同类型的工具失败，已停止自动重试，避免继续空转或重复产生外部副作用。请根据失败证据决定是否更换工具、补充权限或提供新线索。',
     };
@@ -63,11 +73,16 @@ export function planAgentToolFailureRecovery(
       userMessage: `工具 ${first.toolName} 遇到可确认的环境故障。Agent 将对同一只读调用重试一次，若仍失败会停止并给出排除证据。`,
     };
   }
-  const categoryMessage = first.category === 'policy_blocked'
-    ? '权限或策略拦截，不能通过重复调用绕过。'
-    : first.category === 'capability_missing'
-      ? '当前没有可用的对应工具能力。'
-      : '失败缺少足够的安全恢复证据，不能自动重放。';
+  if (first.category !== 'policy_blocked') {
+    return {
+      action: 'reflection',
+      category: first.category,
+      toolNames: [first.toolName],
+      instruction: `工具 ${first.toolName} 执行失败。把错误当作观察证据，说明最可能原因，并选择一个尚未尝试且已授权的只读替代工具继续；不要重放失败调用或扩大原请求范围。若没有可用替代路径，说明具体阻塞点。`,
+      userMessage: `工具 ${first.toolName} 执行失败，Agent 将检查已授权的只读替代路径。`,
+    };
+  }
+  const categoryMessage = '权限或策略拦截，不能通过重复调用或替代调用绕过。';
   return {
     action: 'stop',
     category: first.category,

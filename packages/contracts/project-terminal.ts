@@ -2,6 +2,7 @@ import type { AgentCommandReceipt } from './local-command';
 import type { AgentProjectCommandSelection } from './project-command';
 
 export const AGENT_PROJECT_TERMINAL_COMMAND_MAX_LENGTH = 2_048;
+export const AGENT_PROJECT_TERMINAL_EXIT_NONZERO = 'PROJECT_TERMINAL_EXIT_NONZERO';
 
 /** Shell text is intentionally explicit and requires per-run approval. */
 export type AgentProjectTerminalRequest = { command: string; directory: string };

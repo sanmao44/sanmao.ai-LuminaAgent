@@ -137,7 +137,8 @@ function replyOf(record: AgentAssistantRunExecutionRecord, live?: Pick<LiveRun, 
     ? record.recoveryInputRequest
     : undefined;
   const commandSteps = readCommandSteps(live?.commandSteps.size ? [...live.commandSteps.values()] : record.commandSteps, isActive(record.state));
-  const partialText = isActive(record.state) ? live?.partialText : record.state === 'cancelled' ? record.partialText : undefined;
+  const partialText = isActive(record.state) ? live?.partialText
+    : ['cancelled', 'failed'].includes(record.state) ? record.partialText : undefined;
   return {
     run: {
       runId: record.runId,
@@ -695,7 +696,7 @@ function launchLiveRun(
       }
       const persisted = await writeRun(live, {
         state: terminal,
-        ...(terminal === 'cancelled' && live.partialText ? { partialText: live.partialText } : {}),
+        ...(terminal !== 'succeeded' && live.partialText ? { partialText: live.partialText } : {}),
         ...(terminal === 'failed' ? {
           error: providerResultUnconfirmed
             ? '本轮没有收到可核验的服务商响应。请求可能已被服务商接收；Agent 已结束本轮，且未自动重试以避免重复计费。请先核对原任务记录后再决定是否重试。'
@@ -719,7 +720,7 @@ function launchLiveRun(
         : await finishAgentRun(record.runId, { outcome: cancelled ? 'cancelled' : 'failed' });
       const persisted = await writeRun(live, {
         state: cancelled ? 'cancelled' : 'failed',
-        ...(cancelled && live.partialText ? { partialText: live.partialText } : {}),
+        ...(live.partialText ? { partialText: live.partialText } : {}),
         ...(cancelled ? { error: undefined } : { error: failureMessage }),
         inputRequest: undefined,
         savedImageDelivery: undefined,

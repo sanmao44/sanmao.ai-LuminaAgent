@@ -31,6 +31,16 @@ function serverConfig(overrides = {}) {
   return { id: 'gh', name: 'GitHub', url: 'https://mcp.example.com/mcp', enabled: true, allowWrite: false, ...overrides };
 }
 
+test('模型可见的每个 MCP 工具都带有受权限约束的失败恢复指引', () => {
+  const longTool = { ...READ_TOOL, description: '查找并返回服务数据。'.repeat(100) };
+  const [definition] = mcp.mcpToolDefinitions(serverConfig(), [longTool]);
+  assert.ok(definition.description.length <= 600);
+  assert.ok(definition.description.indexOf('onFailure：') > definition.description.indexOf('查找并返回服务数据。'));
+  assert.match(definition.description, /未尝试且已授权的替代路径/);
+  assert.match(definition.description, /不得绕过权限或重放结果不明的写操作/);
+  assert.ok(definition.description.endsWith('回执不明确时先核验。'));
+});
+
 test('MCP 配置只接受 http(s) 地址，且不允许把凭据塞进 URL', () => {
   assert.throws(() => mcp.normalizeMcpServerInput({ name: 'x', url: 'ftp://a.com/mcp' }), /http\(s\)/);
   assert.throws(() => mcp.normalizeMcpServerInput({ name: '  ', url: 'https://a.com/mcp' }), /名称/);
@@ -352,7 +362,7 @@ test('远程工具翻译成注册表条目：命名带前缀、权限由 annotat
   assert.deepEqual(definitions[0].permissions, ['network']);
   assert.deepEqual(definitions[1].permissions, ['network', 'external:write']);
   assert.deepEqual(definitions[0].tags, ['mcp']);
-  assert.match(definitions[0].description, /^\[MCP · GitHub\] 搜索仓库$/);
+  assert.match(definitions[0].description, /^\[MCP · GitHub\] 搜索仓库 onFailure：/);
   assert.equal(definitions[0].mcp.readOnly, true);
   assert.equal(definitions[0].mcp.blocked, false);
   assert.equal(definitions[1].mcp.readOnly, false);

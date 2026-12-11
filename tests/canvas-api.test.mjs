@@ -1129,6 +1129,25 @@ test('canvas agent generation marks the request as canvas-originated', async () 
   });
 });
 
+test('canvas agent sends only the current turn file attachments', async () => {
+  let request;
+  await withFetch(async (input, options) => {
+    request = { input, options };
+    return jsonResponse({ ok: true, message: '已完成' });
+  }, () => api.generateCanvasAgent({
+    messages: [
+      { role: 'user', content: '上一轮' },
+      { role: 'assistant', content: '收到' },
+      { role: 'user', content: '分析这个文件', files: [{ name: 'brief.md', mimeType: 'text/markdown', content: '# Brief', encoding: 'utf8', size: 8 }] },
+    ],
+  }));
+
+  const payload = JSON.parse(request.options.body);
+  assert.deepEqual(payload.messages.map((message) => message.files), [[], [], [{
+    name: 'brief.md', mimeType: 'text/markdown', content: '# Brief', encoding: 'utf8', size: 8,
+  }]]);
+});
+
 test('waiting for a background canvas task responds to local cancellation', async () => {
   const controller = new AbortController();
   const abortReason = new DOMException('Stopped waiting', 'AbortError');

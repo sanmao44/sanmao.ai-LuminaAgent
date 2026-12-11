@@ -8,7 +8,7 @@ import { artifactStore } from '@/lib/artifacts/storage';
 import { persistVideoBuffer } from '@/lib/video-storage';
 import { getPublicState } from '@/lib/store';
 import { OFFLINE_SPEECH_WINDOWS_SCRIPT } from '@/lib/clone/offline-speech';
-import { videoDimensions, type VideoComposition } from '@/packages/contracts/video-composition';
+import { videoDimensionsFor, type VideoComposition, type VideoFrameRate, type VideoResolution } from '@/packages/contracts/video-composition';
 import { hyperframesCompositionHtml, type VideoNarration } from './hyperframes-composition';
 import { runLocalCommand } from './local-command-process';
 import { commandStepPreview } from './command-step-preview';
@@ -68,22 +68,25 @@ function commandEnvironment(work: string, browser: string, ffmpeg: string, ffpro
   };
 }
 
-function verifiedVideo(text: string, composition?: VideoComposition) {
+function verifiedVideo(text: string, composition?: VideoComposition, resolution: VideoResolution = '720p', fps: VideoFrameRate = 30) {
   try {
-    const meta = JSON.parse(text) as { streams?: Array<{ codec_name?: string; codec_type?: string; width?: number; height?: number }>; format?: { duration?: string; format_name?: string } };
+    const meta = JSON.parse(text) as { streams?: Array<{ codec_name?: string; codec_type?: string; width?: number; height?: number; avg_frame_rate?: string; r_frame_rate?: string }>; format?: { duration?: string; format_name?: string } };
     const video = meta.streams?.find((stream) => stream.codec_type === 'video');
     const duration = Number(meta.format?.duration);
     if (!video || video.codec_name !== 'h264' || !Number.isSafeInteger(video.width) || Number(video.width) <= 0
       || !Number.isSafeInteger(video.height) || Number(video.height) <= 0
       || !meta.format?.format_name?.split(',').includes('mp4') || !Number.isFinite(duration) || duration <= 0) return null;
+    const rate = (video.avg_frame_rate || video.r_frame_rate || '').split('/').map(Number);
+    const actualFps = rate.length === 2 && rate[1] > 0 ? rate[0] / rate[1] : Number.NaN;
+    if (!Number.isFinite(actualFps) || Math.abs(actualFps - fps) > 0.01) return null;
     const audio = Boolean(meta.streams?.some((stream) => stream.codec_type === 'audio'));
     if (composition) {
-      const [width, height] = videoDimensions[composition.aspect];
+      const [width, height] = videoDimensionsFor(composition.aspect, resolution);
       const seconds = composition.scenes.reduce((sum, scene) => sum + scene.seconds, 0);
       if (video.width !== width || video.height !== height || Math.abs(duration - seconds) > 0.12
         || (composition.speech !== 'none' && !audio)) return null;
     }
-    return `H.264 MP4 · ${video.width} × ${video.height} · ${duration.toFixed(2)} 秒 · ${audio ? '有音轨' : '无音轨'}`;
+    return `H.264 MP4 · ${video.width} × ${video.height} · ${actualFps} fps · ${duration.toFixed(2)} 秒 · ${audio ? '有音轨' : '无音轨'}`;
   } catch { return null; }
 }
 
@@ -114,7 +117,7 @@ export const runHyperframes: HyperframesPort = async (input, options) => {
       const publicStep = (status: AgentCommandStep) => {
         const verification = key === 'lint' || key === 'check';
         const report = verification && status.state !== 'running' ? hyperframesCheckReceipt(status.stdout, key) : null;
-        const probe = key === 'verify' && status.state === 'succeeded' ? verifiedVideo(status.stdout, composition) : null;
+        const probe = key === 'verify' && status.state === 'succeeded' ? verifiedVideo(status.stdout, composition, input.resolution ?? '720p', input.fps ?? 30) : null;
         const invalidReceipt = status.state === 'succeeded' && (verification ? report?.ok !== true : key === 'verify' && !probe);
         return commandStepPreview({ ...status, ...(invalidReceipt ? { state: 'failed', error: key === 'verify'
           ? 'FFprobe 未确认符合要求的 H.264 MP4、画幅、时长或音轨。' : '未确认完整校验通过。' } : {}),
@@ -193,7 +196,7 @@ export const runHyperframes: HyperframesPort = async (input, options) => {
       }
     }
     const html = await fileStep('write', '写入完整场景', 'index.html', async () => {
-      const source = composition ? hyperframesCompositionHtml(composition, narration)
+      const source = composition ? hyperframesCompositionHtml(composition, narration, input.resolution ?? '720p')
         : (await readFile(entry, 'utf8')).replace(`<script src="${GSAP_URL}"></script>`, '<script src="./gsap.min.js"></script>');
       if (!source.includes('<script src="./gsap.min.js"></script>')) throw new Error('Unexpected local template');
       await writeFile(entry, source, { encoding: 'utf8', signal: options.signal });
@@ -220,7 +223,7 @@ export const runHyperframes: HyperframesPort = async (input, options) => {
       files.push({ name: saved.name, mimeType: 'text/html', size: saved.size, downloadUrl: saved.downloadUrl, artifactId: saved.id });
     });
 
-    const render = await step('render', '渲染 MP4', 'hyperframes', ['render', '--output', input.output, '--workers', '1', '--refuse-outside-files'], projectDir, 150_000);
+    const render = await step('render', '渲染 MP4', 'hyperframes', ['render', '--output', input.output, '--fps', String(input.fps ?? 30), '--workers', '1', '--refuse-outside-files'], projectDir, 150_000);
     if (render.state === 'timed_out' && process.platform === 'win32' && path.basename(browser) !== 'chrome-headless-shell.exe') {
       return incomplete('渲染超时，已终止进程。请在平台目录运行 npx --no-install hyperframes browser ensure，安装兼容的渲染浏览器后重试。');
     }
