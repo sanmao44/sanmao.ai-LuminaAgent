@@ -4,15 +4,15 @@
 )
 
 $ErrorActionPreference = 'Stop'
-$nodeVersion = '22.13.0'
+$nodeVersion = '26.15.0'
 
 function Test-SanmaoNode([string]$NodePath) {
   if (-not $NodePath -or -not (Test-Path -LiteralPath $NodePath -PathType Leaf)) { return $false }
   try { $versionText = (& $NodePath --version 2>$null).Trim() } catch { return $false }
-  if ($versionText -notmatch '^v(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)') { return $false }
+  if ($versionText -notmatch '^v(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)$') { return $false }
   $major = [int]$Matches.major
   $minor = [int]$Matches.minor
-  return $major -gt 22 -or ($major -eq 22 -and $minor -ge 13)
+  return ($major -eq 24 -and $minor -ge 21) -or ($major -eq 26 -and $minor -ge 8)
 }
 
 function Test-SanmaoNpm([string]$NodeRoot) {

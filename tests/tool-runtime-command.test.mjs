@@ -4,8 +4,10 @@ import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd());
 const { executeProjectCommandCapability } = load('./packages/tool-runtime/project-command-capability');
+const { executeProjectTerminalCapability } = load('./packages/tool-runtime/project-terminal-capability');
 const { ToolRuntime } = load('./packages/tool-runtime/runtime');
 const { projectCommandTool } = load('./lib/tools/command');
+const { projectTerminalTool } = load('./lib/tools/terminal');
 
 const context = {
   fileGeneration: false,
@@ -114,4 +116,38 @@ test('Tool Runtime classifies project command failures with evidence instead of 
   const missingCapability = await executeResult({ ok: false, error: '当前没有可用的受控项目命令能力。', errorCode: 'CAPABILITY_MISSING' });
   assert.equal(missingCapability.failure.category, 'capability_missing');
   assert.equal(missingCapability.failure.recovery, 'provide_tool');
+});
+
+test('project terminal sends only redacted diagnostics and classifies only a confirmed nonzero exit as recoverable', async () => {
+  const call = { id: 'terminal-nonzero', function: { name: 'project_terminal', arguments: JSON.stringify({ command: 'npm test' }) } };
+  const policy = { allowed: true, reason: '', name: projectTerminalTool.name, source: projectTerminalTool.source, permissions: projectTerminalTool.permissions, tool: projectTerminalTool };
+  const port = {
+    listAuthorizedRoots: () => ['C:\\authorized'],
+    validateDirectory: (directory, roots) => roots.includes(directory) ? { ok: true, directory } : { ok: false, reason: 'denied' },
+    run: async () => ({ command: 'npm test', directory: 'C:\\authorized', exitCode: 2, stdout: String.raw`C:\\private\\src\\a.ts(3,2): error TS2304: Cannot find name 'Widget'.\nTOKEN=fixture-private-token\n`, stderr: '', durationMs: 5, timedOut: false, cancelled: false, outputTruncated: false }),
+  };
+  const capability = await executeProjectTerminalCapability({ call, args: { command: 'npm test' }, signal: new AbortController().signal, port, directory: 'C:\\authorized' });
+  assert.doesNotMatch(capability.message.content, /fixture-private-token|C:\\\\private/u);
+  assert.match(capability.message.content, /TS2304/u);
+
+  const runtime = new ToolRuntime({
+    context, extraTools: [projectTerminalTool], resolvePolicy: () => policy,
+    execute: async () => ({ results: [capability.message] }),
+  });
+  const executed = await runtime.execute(call);
+  assert.equal(executed.failure.category, 'command');
+  assert.equal(executed.failure.code, 'PROJECT_TERMINAL_EXIT_NONZERO');
+  assert.ok(executed.failure.evidence.some((item) => item.signal === 'process_exit_code' && item.value === 2));
+
+  const timeout = await executeProjectTerminalCapability({
+    call: { ...call, id: 'terminal-timeout' }, args: { command: 'npm test' },
+    signal: new AbortController().signal, directory: 'C:\\authorized',
+    port: { ...port, run: async () => ({ command: 'npm test', directory: 'C:\\authorized', exitCode: null, stdout: 'TOKEN=fixture-private-token', stderr: '', durationMs: 5, timedOut: true, cancelled: false, outputTruncated: false, error: 'timeout' }) },
+  });
+  assert.equal(JSON.parse(timeout.message.content).errorCode, 'PROJECT_TERMINAL_TIMEOUT');
+  const timeoutRuntime = new ToolRuntime({ context, extraTools: [projectTerminalTool], resolvePolicy: () => policy, execute: async () => ({ results: [timeout.message] }) });
+  const timeoutResult = await timeoutRuntime.execute({ ...call, id: 'terminal-timeout' });
+  assert.notEqual(timeoutResult.failure.category, 'command');
+  assert.ok(!timeoutResult.failure.evidence.some((item) => item.signal === 'process_exit_code'));
+  assert.doesNotMatch(timeout.message.content, /fixture-private-token/u);
 });

@@ -358,3 +358,294 @@ test('a recovery cannot replay a successful operation under a changed call id', 
   assert.equal(modelCalls, 1);
   assert.equal(executions, 0);
 });
+
+function terminalExitFailure(call, exitCode = 2) {
+  return {
+    callId: call.id, toolName: 'project_terminal', category: 'command', code: 'PROJECT_TERMINAL_EXIT_NONZERO',
+    message: '命令以明确的非零退出码结束。', retryable: false, recovery: 'stop', readOnly: false,
+    evidence: [{ kind: 'result', detail: 'confirmed terminal process exit', signal: 'process_exit_code', value: exitCode }],
+  };
+}
+
+test('full-access terminal recovery permits one different command after a confirmed nonzero exit', async () => {
+  const failed = toolCall('terminal-first', 'project_terminal', { command: 'npm test' });
+  const recovery = toolCall('terminal-recovery', 'project_terminal', { command: 'npm run check' });
+  const executions = [];
+  const modelPrompts = [];
+  let modelCalls = 0;
+  const outcome = await runMcpCapabilityFollowup({
+    messages: [{ role: 'assistant', tool_calls: [failed] }, toolReceipt(failed, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 2, failureDetails: ['包管理器错误码：ELIFECYCLE'] })],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async (calls) => {
+        executions.push(...calls.map((call) => call.function.arguments));
+        return { results: calls.map((call) => toolReceipt(call, true, { exitCode: 0 })), deferredCalls: [], stalled: false, failures: [] };
+      },
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [], recoveryFallbackTools: [{ function: { name: 'project_terminal' } }],
+    fallbackToolNames: ['project_terminal'], terminalCommandRecovery: { toolName: 'project_terminal', failureCode: 'PROJECT_TERMINAL_EXIT_NONZERO' },
+    maxSteps: 4, maxCalls: 4, failureRecovery: true,
+    priorBatch: { calls: [failed], execution: { results: [toolReceipt(failed, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 2 })], deferredCalls: [], stalled: false, failures: [terminalExitFailure(failed)] } },
+    shouldContinue: () => true,
+    callModel: async (messages, toolOptions) => {
+      modelCalls += 1; modelPrompts.push(String(messages.at(-1)?.content || ''));
+      if (modelCalls === 1) {
+        assert.deepEqual(toolOptions?.toolNames, ['project_terminal']);
+        assert.match(modelPrompts[0], /不同的、最小必要/u);
+        return { content: null, tool_calls: [recovery] };
+      }
+      return { content: '核验命令成功，任务完成。', tool_calls: [] };
+    },
+  });
+  assert.equal(outcome.stopReason, 'no_tool_calls');
+  assert.equal(outcome.text, '核验命令成功，任务完成。');
+  assert.equal(modelCalls, 2);
+  assert.equal(executions.length, 1);
+  assert.deepEqual(JSON.parse(executions[0]), { command: 'npm run check' });
+});
+
+test('PowerShell execution-policy recovery links only the matching CLI wrapper result', async () => {
+  const failed = toolCall('npm-policy-first', 'project_terminal', { command: 'npm --version' });
+  const recovered = toolCall('npm-policy-cmd', 'project_terminal', { command: 'npm.cmd --version' });
+  let modelCalls = 0;
+  const outcome = await runMcpCapabilityFollowup({
+    messages: [toolReceipt(failed, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 1, categories: ['execution_policy_blocked'] })],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async (calls) => ({ results: calls.map((call) => toolReceipt(call, true, { exitCode: 0 })), deferredCalls: [], stalled: false, failures: [] }),
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [],
+    recoveryFallbackTools: [{ function: { name: 'project_terminal' } }],
+    fallbackToolNames: ['project_terminal'],
+    terminalCommandRecovery: { toolName: 'project_terminal', failureCode: 'PROJECT_TERMINAL_EXIT_NONZERO' },
+    maxSteps: 4,
+    maxCalls: 4,
+    failureRecovery: true,
+    priorBatch: {
+      calls: [failed],
+      execution: {
+        results: [toolReceipt(failed, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 1, categories: ['execution_policy_blocked'] })],
+        deferredCalls: [], stalled: false, failures: [terminalExitFailure(failed, 1)],
+      },
+    },
+    shouldContinue: () => true,
+    callModel: async () => {
+      modelCalls += 1;
+      return modelCalls === 1 ? { content: null, tool_calls: [recovered] } : { content: '已核验 npm.cmd 版本。', tool_calls: [] };
+    },
+  });
+  assert.equal(outcome.stopReason, 'no_tool_calls');
+  assert.equal(outcome.text, '已核验 npm.cmd 版本。');
+  assert.equal(modelCalls, 2);
+  assert.deepEqual(outcome.recoveredCalls, [{ failedCallId: 'npm-policy-first', successfulCallId: 'npm-policy-cmd' }]);
+});
+
+test('terminal recovery blocks the original command and never retries timeouts or unconfirmed states', async () => {
+  const failed = toolCall('terminal-original', 'project_terminal', { command: 'npm test' });
+  const same = toolCall('terminal-same', 'project_terminal', { command: 'npm test' });
+  let sameCalls = 0;
+  let sameExecutions = 0;
+  const common = {
+    toolRuntime: { runLoop: runToolLoop, executeCalls: async () => { sameExecutions += 1; return { results: [], deferredCalls: [], stalled: false, failures: [] }; } },
+    boundToolResult: (content) => content, mcpTools: [], recoveryFallbackTools: [{ function: { name: 'project_terminal' } }],
+    fallbackToolNames: ['project_terminal'], terminalCommandRecovery: { toolName: 'project_terminal', failureCode: 'PROJECT_TERMINAL_EXIT_NONZERO' },
+    maxSteps: 3, maxCalls: 3, failureRecovery: true, shouldContinue: () => true,
+  };
+  const sameOutcome = await runMcpCapabilityFollowup({
+    ...common, messages: [{ role: 'assistant', tool_calls: [failed] }, toolReceipt(failed, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 2 })],
+    priorBatch: { calls: [failed], execution: { results: [toolReceipt(failed, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 2 })], deferredCalls: [], stalled: false, failures: [terminalExitFailure(failed)] } },
+    callModel: async () => { sameCalls += 1; return { content: null, tool_calls: [same] }; },
+  });
+  assert.equal(sameOutcome.stopReason, 'tool_failure');
+  assert.equal(sameCalls, 1);
+  assert.equal(sameExecutions, 0);
+
+  const timeoutFailure = { ...terminalExitFailure(failed), category: 'environment', code: 'PROJECT_TERMINAL_TIMEOUT', evidence: [{ kind: 'result', detail: 'timeout', signal: 'environment_error_code', value: 'PROJECT_TERMINAL_TIMEOUT' }] };
+  let timeoutCalls = 0;
+  const timeoutOutcome = await runMcpCapabilityFollowup({
+    ...common, messages: [{ role: 'assistant', tool_calls: [failed] }, toolReceipt(failed, false, { errorCode: 'PROJECT_TERMINAL_TIMEOUT' })],
+    priorBatch: { calls: [failed], execution: { results: [toolReceipt(failed, false, { errorCode: 'PROJECT_TERMINAL_TIMEOUT' })], deferredCalls: [], stalled: false, failures: [timeoutFailure] } },
+    callModel: async () => { timeoutCalls += 1; return { content: 'must not retry', tool_calls: [] }; },
+  });
+  assert.equal(timeoutOutcome.stopReason, 'tool_failure');
+  assert.equal(timeoutCalls, 0);
+  assert.equal(sameExecutions, 0);
+});
+
+
+test('full-access terminal recovery repeats repair and verification until the command passes', async () => {
+  const failed = toolCall('terminal-loop-original', 'project_terminal', { command: 'npm test' });
+  const repairOne = toolCall('terminal-loop-repair-1', 'project_terminal', { command: 'npm.cmd --version' });
+  const verifyOne = toolCall('terminal-loop-verify-1', 'project_terminal', { command: 'npm test' });
+  const repairTwo = toolCall('terminal-loop-repair-2', 'project_terminal', { command: 'node --version' });
+  const verifyTwo = toolCall('terminal-loop-verify-2', 'project_terminal', { command: 'npm test' });
+  const executedCommands = [];
+  const prompts = [];
+  let verificationAttempts = 0;
+  let modelCalls = 0;
+
+  const outcome = await runMcpCapabilityFollowup({
+    messages: [{ role: 'assistant', tool_calls: [failed] }, toolReceipt(failed, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 2 })],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async (calls) => {
+        const results = [];
+        const failures = [];
+        for (const call of calls) {
+          const command = JSON.parse(call.function.arguments).command;
+          executedCommands.push(command);
+          if (command === 'npm test' && verificationAttempts++ === 0) {
+            results.push(toolReceipt(call, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 1 }));
+            failures.push(terminalExitFailure(call, 1));
+          } else {
+            results.push(toolReceipt(call, true, { exitCode: 0 }));
+          }
+        }
+        return { results, deferredCalls: [], stalled: false, failures };
+      },
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [],
+    recoveryFallbackTools: [{ function: { name: 'project_terminal' } }],
+    fallbackToolNames: ['project_terminal'],
+    terminalCommandRecovery: { toolName: 'project_terminal', failureCode: 'PROJECT_TERMINAL_EXIT_NONZERO' },
+    maxSteps: 8,
+    maxCalls: 5,
+    failureRecovery: true,
+    priorBatch: {
+      calls: [failed],
+      execution: {
+        results: [toolReceipt(failed, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 2 })],
+        deferredCalls: [],
+        stalled: false,
+        failures: [terminalExitFailure(failed)],
+      },
+    },
+    shouldContinue: () => true,
+    callModel: async (messages) => {
+      modelCalls += 1;
+      prompts.push(String(messages.at(-1)?.content || ''));
+      if (modelCalls === 1) return { content: null, tool_calls: [repairOne] };
+      if (modelCalls === 2) return { content: null, tool_calls: [verifyOne] };
+      if (modelCalls === 3) return { content: null, tool_calls: [repairTwo] };
+      if (modelCalls === 4) return { content: null, tool_calls: [verifyTwo] };
+      return { content: 'npm test 已成功，任务完成。', tool_calls: [] };
+    },
+  });
+
+  assert.equal(outcome.stopReason, 'no_tool_calls');
+  assert.equal(outcome.text, 'npm test 已成功，任务完成。');
+  assert.equal(verificationAttempts, 2);
+  assert.equal(modelCalls, 5);
+  assert.deepEqual(executedCommands, ['npm.cmd --version', 'npm test', 'node --version', 'npm test']);
+  assert.equal(prompts.some((prompt) => /依据新输出继续/u.test(prompt)), true);
+  assert.equal(outcome.recoveredCalls.some((call) => call.successfulCallId === 'terminal-loop-verify-2'), true);
+});
+
+test('terminal recovery normalizes command casing on Windows and whitespace before a repair succeeds', async () => {
+  const replayCommand = process.platform === 'win32' ? 'npm    TEST' : 'npm    test';
+  const failedCheck = toolCall('terminal-replay-check', 'project_terminal', { command: 'npm test' });
+  const failedRepair = toolCall('terminal-replay-repair', 'project_terminal', { command: 'npm --version' });
+  let modelCalls = 0;
+  let executions = 0;
+  const outcome = await runMcpCapabilityFollowup({
+    messages: [{ role: 'assistant', tool_calls: [failedCheck] }, toolReceipt(failedCheck, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 2 })],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async (calls) => {
+        executions += calls.length;
+        return {
+          results: calls.map((call) => toolReceipt(call, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 1 })),
+          deferredCalls: [], stalled: false, failures: calls.map((call) => terminalExitFailure(call, 1)),
+        };
+      },
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [],
+    recoveryFallbackTools: [{ function: { name: 'project_terminal' } }],
+    fallbackToolNames: ['project_terminal'],
+    terminalCommandRecovery: { toolName: 'project_terminal', failureCode: 'PROJECT_TERMINAL_EXIT_NONZERO' },
+    maxSteps: 6, maxCalls: 4, failureRecovery: true,
+    priorBatch: {
+      calls: [failedCheck],
+      execution: {
+        results: [toolReceipt(failedCheck, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 2 })],
+        deferredCalls: [], stalled: false, failures: [terminalExitFailure(failedCheck)],
+      },
+    },
+    shouldContinue: () => true,
+    callModel: async () => {
+      modelCalls += 1;
+      return modelCalls === 1
+        ? { content: null, tool_calls: [failedRepair] }
+        : { content: null, tool_calls: [toolCall('terminal-replay-check-again', 'project_terminal', { command: replayCommand })] };
+    },
+  });
+
+  assert.equal(outcome.stopReason, 'tool_failure');
+  assert.equal(outcome.text, '');
+  assert.equal(modelCalls, 2);
+  assert.equal(executions, 1, 'the earlier failed check is blocked despite equivalent casing or whitespace');
+});
+
+test('terminal recovery budget exhaustion stops without accepting unsupported success text', async () => {
+  const failed = toolCall('terminal-budget-original', 'project_terminal', { command: 'npm test' });
+  let modelCalls = 0;
+  let terminalCalls = 0;
+  const outcome = await runMcpCapabilityFollowup({
+    messages: [{ role: 'assistant', tool_calls: [failed] }, toolReceipt(failed, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 2 })],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async (calls) => {
+        terminalCalls += calls.length;
+        const results = [];
+        const failures = [];
+        for (const call of calls) {
+          const command = JSON.parse(call.function.arguments).command;
+          if (command === 'npm test') {
+            results.push(toolReceipt(call, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 1 }));
+            failures.push(terminalExitFailure(call, 1));
+          } else {
+            results.push(toolReceipt(call, true, { exitCode: 0 }));
+          }
+        }
+        return { results, deferredCalls: [], stalled: false, failures };
+      },
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [],
+    recoveryFallbackTools: [{ function: { name: 'project_terminal' } }],
+    fallbackToolNames: ['project_terminal'],
+    terminalCommandRecovery: { toolName: 'project_terminal', failureCode: 'PROJECT_TERMINAL_EXIT_NONZERO' },
+    maxSteps: 8,
+    maxCalls: 8,
+    failureRecovery: true,
+    priorBatch: {
+      calls: [failed],
+      execution: {
+        results: [toolReceipt(failed, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 2 })],
+        deferredCalls: [],
+        stalled: false,
+        failures: [terminalExitFailure(failed)],
+      },
+    },
+    shouldContinue: () => true,
+    callModel: async () => {
+      modelCalls += 1;
+      if (modelCalls === 1) return { content: null, tool_calls: [toolCall('terminal-budget-repair-1', 'project_terminal', { command: 'npm --version' })] };
+      if (modelCalls === 2) return { content: null, tool_calls: [toolCall('terminal-budget-verify-1', 'project_terminal', { command: 'npm test' })] };
+      if (modelCalls === 3) return { content: null, tool_calls: [toolCall('terminal-budget-repair-2', 'project_terminal', { command: 'node --version' })] };
+      if (modelCalls === 4) return { content: null, tool_calls: [toolCall('terminal-budget-verify-2', 'project_terminal', { command: 'npm test' })] };
+      if (modelCalls === 5) return { content: null, tool_calls: [toolCall('terminal-budget-repair-3', 'project_terminal', { command: 'git --version' })] };
+      if (modelCalls === 6) return { content: null, tool_calls: [toolCall('terminal-budget-verify-3', 'project_terminal', { command: 'npm test' })] };
+      return { content: '任务已经成功完成。', tool_calls: [] };
+    },
+  });
+
+  assert.equal(outcome.stopReason, 'tool_failure');
+  assert.equal(outcome.text, '');
+  assert.equal(terminalCalls, 6, 'three repair commands and three verification attempts exhaust the bounded recovery budget');
+  assert.equal(modelCalls, 6, 'the model never gets a chance to claim success after the final failed verification');
+});

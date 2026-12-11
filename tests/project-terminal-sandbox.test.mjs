@@ -1,0 +1,251 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, rmSync, existsSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import test from 'node:test';
+import { createTsRequire } from './ts-require.mjs';
+
+const load = createTsRequire(process.cwd());
+const { createProjectTerminalSandboxRunner } = load('./lib/agent/project-terminal-sandbox');
+
+function sandboxProcess({ stdout = '', stderr = '', wait = { exitCode: 0, timedOut: false }, onKill } = {}) {
+  const standardOutput = new PassThrough();
+  const standardError = new PassThrough();
+  const outputSettled = new Promise((resolve) => setImmediate(() => {
+    if (stdout) standardOutput.write(stdout);
+    if (stderr) standardError.write(stderr);
+    standardOutput.end();
+    standardError.end();
+    resolve();
+  }));
+  return {
+    standardOutput,
+    standardError,
+    warnings: [],
+    kill: () => onKill?.(),
+    dispose() {},
+    wait: () => typeof wait === 'function' ? wait() : outputSettled.then(() => wait),
+  };
+}
+
+function testDirectories(t) {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-sandbox-test-'));
+  const project = path.join(root, 'project');
+  const tools = path.join(root, 'tools');
+  const history = path.join(root, 'history');
+  mkdirSync(project);
+  mkdirSync(tools);
+  mkdirSync(history);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return { root, project, tools, history };
+}
+
+test('unsupported Node versions fail closed before importing the OS sandbox runtime', async (t) => {
+  const { project } = testDirectories(t);
+  const unsupported = [
+    ['v22.13.0', 'win32'], ['v24.20.0', 'win32'], ['v26.7.0', 'win32'],
+    ['v23.11.0', 'linux'], ['v25.0.0', 'linux'], ['v27.0.0', 'linux'],
+    ['v24.20.0-nightly', 'win32'],
+  ];
+  let loadCount = 0;
+  for (const [version, platform] of unsupported) {
+    const runner = createProjectTerminalSandboxRunner({
+      getNodeVersion: () => version, getPlatform: () => platform,
+      loadRuntime: async () => { loadCount += 1; throw new Error('unsupported runtime must not load'); },
+    });
+    const result = await runner({ directory: project, command: 'node --version' }, { id: version, label: 'version check' });
+    assert.equal(result.state, 'failed');
+    assert.equal(result.started, false);
+    assert.equal(result.exitCode, null);
+    assert.match(result.error, /Node.js/u);
+  }
+  assert.equal(loadCount, 0);
+});
+
+test('sandbox runner accepts supported Node LTS lines and their platform-specific minimums', async (t) => {
+  const { project } = testDirectories(t);
+  const supported = [
+    ['v24.0.0', 'linux'], ['v24.24.0', 'linux'], ['v26.0.0', 'darwin'], ['v26.13.0', 'linux'],
+    ['v24.21.0', 'win32'], ['v24.24.0', 'win32'], ['v26.8.0', 'win32'], ['v26.13.0', 'win32'], ['v26.15.0', 'win32'],
+  ];
+  let loadCount = 0;
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+    probe: async () => ({ tier: 'base-container', warnings: [] }),
+    spawn: async () => sandboxProcess(),
+  };
+  for (const [version, platform] of supported) {
+    const runner = createProjectTerminalSandboxRunner({
+      getNodeVersion: () => version, getPlatform: () => platform,
+      loadRuntime: async () => { loadCount += 1; return runtime; },
+    });
+    const result = await runner({ directory: project, command: 'node --version' }, { id: version, label: 'version check' });
+    assert.equal(result.state, 'succeeded', version + ' on ' + platform);
+  }
+  assert.equal(loadCount, supported.length);
+});
+
+test('sandbox runner applies project-only writes, read-only tool paths, private environment, and deny-by-default network', async (t) => {
+  const { root, project, tools, history } = testDirectories(t);
+  let request;
+  let policyEnvironment;
+  let policyOptions;
+  let spawnCount = 0;
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy(environment, options) {
+      policyEnvironment = environment;
+      policyOptions = options;
+      return { readonlyPaths: [tools, root], readwritePaths: [history] };
+    } } },
+    probe: async (value) => { request = value; return { tier: 'base-container', warnings: [] }; },
+    spawn: async (value) => { spawnCount += 1; request = value; return sandboxProcess({ stdout: 'sandbox output\\n' }); },
+  };
+  const runner = createProjectTerminalSandboxRunner({
+    loadRuntime: async () => runtime,
+    getEnvironment: () => ({
+      PATH: tools,
+      USERPROFILE: root,
+      TEMP: os.tmpdir(),
+      SANMAO_TEST_SECRET: 'must-not-enter-the-child-environment',
+    }),
+  });
+  const scratchPaths = [];
+  const result = await runner({ directory: project, command: 'node --version' }, {
+    id: 'sandbox-test', label: 'sandbox test', onProgress: (step) => scratchPaths.push(step.state),
+  });
+  const temporaryPath = request.filesystem.readwritePaths.find((entry) => entry !== project);
+
+  assert.equal(result.state, 'succeeded');
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stdout, 'sandbox output\\n');
+  assert.equal(spawnCount, 1);
+  assert.equal(request.containment.type, 'process');
+  assert.equal(request.workingDirectory, project);
+  assert.deepEqual(request.filesystem.readwritePaths, [project, temporaryPath]);
+  assert.deepEqual(request.filesystem.readonlyPaths, [tools]);
+  assert.ok(!request.filesystem.readwritePaths.includes(history), 'tool helper write grants are deliberately ignored');
+  assert.deepEqual(request.network, { egress: { default: 'deny' }, ingress: { default: 'deny', hostLoopback: 'deny' } });
+  assert.deepEqual(request.ui, { disable: process.platform !== 'win32', clipboard: 'none', allowInputInjection: false });
+  assert.equal(request.inheritDefaultEnvironment, false);
+  assert.equal(policyEnvironment.SANMAO_TEST_SECRET, undefined);
+  assert.equal(policyEnvironment.TEMP, temporaryPath);
+  assert.equal(policyEnvironment.TMP, temporaryPath);
+  assert.deepEqual(policyOptions, process.platform === 'win32' ? { containerType: 'processcontainer' } : undefined);
+  assert.equal(existsSync(temporaryPath), false, 'per-run scratch space is removed after the sandbox settles');
+  assert.ok(scratchPaths.includes('running'));
+});
+
+test('Windows PowerShell command is encoded without changing the approved shell text', async (t) => {
+  const { project } = testDirectories(t);
+  let request;
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+    probe: async (value) => { request = value; return { tier: 'base-container', warnings: [] }; },
+    spawn: async () => sandboxProcess(),
+  };
+  const command = `Write-Output "exact 'approved' command"`;
+  const runner = createProjectTerminalSandboxRunner({ loadRuntime: async () => runtime, getEnvironment: () => ({}) });
+  const result = await runner({ directory: project, command }, { id: 'encoded', label: 'encoded' });
+
+  if (process.platform === 'win32') {
+    const encoded = request.command.split(' ').at(-1);
+    assert.equal(Buffer.from(encoded, 'base64').toString('utf16le'), command);
+    assert.match(request.command, /^powershell\.exe .* -EncodedCommand /u);
+  } else {
+    assert.match(request.command, /^\/bin\/sh -c /u);
+    assert.ok(request.command.includes(`'${command.replaceAll("'", "'\\''")}'`));
+  }
+  assert.equal(result.state, 'succeeded');
+});
+
+test('sandbox preflight warnings fail closed before spawning anything', async (t) => {
+  const { project } = testDirectories(t);
+  let spawnCount = 0;
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+    probe: async () => ({ warnings: ['synthetic policy warning'] }),
+    spawn: async () => { spawnCount += 1; return sandboxProcess(); },
+  };
+  const runner = createProjectTerminalSandboxRunner({ loadRuntime: async () => runtime, getEnvironment: () => ({}) });
+  const result = await runner({ directory: project, command: 'node --version' }, { id: 'preflight', label: 'preflight' });
+
+  assert.equal(result.state, 'failed');
+  assert.equal(result.started, false);
+  assert.equal(result.exitCode, null);
+  assert.match(result.error, /不会退回普通 Shell/u);
+  assert.equal(spawnCount, 0);
+});
+
+test('sandbox cancellation kills the contained process and waits for settlement', async (t) => {
+  const { project } = testDirectories(t);
+  const controller = new AbortController();
+  let killed = false;
+  let resolveWait;
+  const wait = new Promise((resolve) => { resolveWait = resolve; });
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+    probe: async () => ({ tier: 'base-container', warnings: [] }),
+    spawn: async () => {
+      setTimeout(() => controller.abort(), 10);
+      return sandboxProcess({ wait: () => wait, onKill: () => { killed = true; resolveWait({ exitCode: -1, timedOut: false }); } });
+    },
+  };
+  const runner = createProjectTerminalSandboxRunner({ loadRuntime: async () => runtime, getEnvironment: () => ({}) });
+  const result = await runner({ directory: project, command: 'node --version' }, { id: 'cancel', label: 'cancel', signal: controller.signal });
+
+  assert.equal(killed, true);
+  assert.equal(result.state, 'cancelled');
+  assert.equal(result.exitCode, null);
+  assert.match(result.error, /已由操作系统沙箱终止/u);
+});
+
+test('sandbox timeout is reported as a terminated task, not a successful -1 exit', async (t) => {
+  const { project } = testDirectories(t);
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+    probe: async () => ({ tier: 'base-container', warnings: [] }),
+    spawn: async () => sandboxProcess({ wait: { exitCode: -1, timedOut: true } }),
+  };
+  const runner = createProjectTerminalSandboxRunner({ loadRuntime: async () => runtime, getEnvironment: () => ({}) });
+  const result = await runner({ directory: project, command: 'node --version' }, { id: 'timeout', label: 'timeout', timeoutMs: 1_000 });
+
+  assert.equal(result.state, 'timed_out');
+  assert.equal(result.exitCode, null);
+  assert.match(result.error, /超时并已由操作系统沙箱终止/u);
+});
+
+test('MXC integration confines writes to the selected project', {
+  skip: process.env.SANMAO_RUN_SANDBOX_INTEGRATION === '1' ? false : 'Set SANMAO_RUN_SANDBOX_INTEGRATION=1 to run the host OS sandbox integration check',
+}, async (t) => {
+  const { root, project } = testDirectories(t);
+  const insidePath = path.join(project, 'sandbox-write-check.txt');
+  const outsidePath = path.join(root, 'outside-write-check.txt');
+  const runner = createProjectTerminalSandboxRunner();
+  const writeCommand = (value, destination) => {
+    const code = "require('node:fs').writeFileSync(" + JSON.stringify(destination) + ', ' + JSON.stringify(value) + ')';
+    const encoded = Buffer.from(code, 'utf8').toString('base64');
+    return process.platform === 'win32'
+      ? 'node -e "eval(Buffer.from(\'' + encoded + '\', \'base64\').toString())"'
+      : 'node -e \'eval(Buffer.from("' + encoded + '", "base64").toString())\'';
+  };
+
+  const inside = await runner({ directory: project, command: writeCommand('inside-ok', insidePath) }, {
+    id: 'sandbox-project-write', label: 'project write check', timeoutMs: 30_000,
+  });
+  if (!inside.started) {
+    t.skip('This host could not validate the configured OS sandbox; no command was started.');
+    return;
+  }
+  assert.equal(inside.state, 'succeeded', inside.stderr || inside.error || 'Project write command failed.');
+  const { readFile } = await import('node:fs/promises');
+  assert.equal(await readFile(insidePath, 'utf8'), 'inside-ok');
+
+  const outside = await runner({ directory: project, command: writeCommand('outside-bad', outsidePath) }, {
+    id: 'sandbox-outside-write', label: 'outside write check', timeoutMs: 30_000,
+  });
+  assert.equal(outside.started, true, 'The sandbox must actually start before testing its filesystem boundary.');
+  assert.equal(outside.state, 'failed', 'A write outside the authorized project must fail.');
+  assert.notEqual(outside.exitCode, 0);
+  assert.equal(existsSync(outsidePath), false, 'The outside file must not be created.');
+});

@@ -40,7 +40,7 @@ if ([string]::IsNullOrWhiteSpace($env:SANMAO_DATA_DIR) -and
 }
 $dataDir = Resolve-SanmaoDataDir -Root $root
 
-# Prefer a system Node.js 22.13+, but bootstrap an app-owned runtime when a
+# Prefer a supported system Node.js 24/26, but bootstrap an app-owned runtime when a
 # newly installed computer has no Node.js/PATH yet. The runtime lives under
 # the durable data directory and is never added to the system installation.
 $nodeBootstrap = Join-Path $PSScriptRoot 'ensure-node-runtime.ps1'
@@ -126,7 +126,7 @@ function Get-SanmaoSha256([string]$Path) {
 function Get-SanmaoDependencyFingerprint {
   # package-lock.json carries the app version in its root entry, so every release
   # rewrote it and forced a full node_modules wipe even when no dependency moved.
-  # Hash the declared dependency specifiers instead.
+  # Hash the declared Node engine and dependency specifiers instead.
   $packageJsonPath = Join-Path $root 'package.json'
   if (-not (Test-Path -LiteralPath $packageJsonPath -PathType Leaf)) { return '' }
   try {
@@ -135,6 +135,7 @@ function Get-SanmaoDependencyFingerprint {
     return ''
   }
   $entries = [System.Collections.Generic.List[string]]::new()
+  [void]$entries.Add(('engines/node@{0}' -f [string]$package.engines.node))
   foreach ($section in @('dependencies', 'optionalDependencies', 'peerDependencies', 'devDependencies')) {
     $dependencies = $package.$section
     if ($null -eq $dependencies) { continue }
@@ -1103,16 +1104,17 @@ Write-Step '检查 Node.js'
 try {
   $nodeVersionText = (& node --version 2>$null).Trim()
 } catch {
-  Fail '没有检测到 Node.js。请先安装 Node.js 22.13.0 或更高版本，然后重新双击启动。'
+  Fail '没有检测到 Node.js。请先安装 Node.js 24.21.0+ 或 26.8.0+，然后重新双击启动。'
 }
 if (-not $nodeVersionText) {
-  Fail '没有检测到 Node.js。请先安装 Node.js 22.13.0 或更高版本。'
+  Fail '没有检测到 Node.js。请先安装 Node.js 24.21.0+ 或 26.8.0+。'
 }
 $ver = $nodeVersionText.TrimStart('v').Split('.')
 $major = [int]$ver[0]
 $minor = if ($ver.Length -gt 1) { [int]$ver[1] } else { 0 }
-if (($major -lt 22) -or ($major -eq 22 -and $minor -lt 13)) {
-  Fail "当前 Node.js 是 $nodeVersionText，SANMAO.AI 需要 Node.js 22.13.0 或更高版本。"
+$nodeVersionSupported = ($major -eq 24 -and $minor -ge 21) -or ($major -eq 26 -and $minor -ge 8)
+if (-not $nodeVersionSupported) {
+  Fail "当前 Node.js 是 $nodeVersionText，SANMAO.AI 需要 Node.js 24.21.0+ 或 26.8.0+。"
 }
 Write-Host "Node.js：$nodeVersionText" -ForegroundColor Green
 
@@ -1178,6 +1180,7 @@ if ($SkipBuild.IsPresent) {
   $reactDomTypesExists = Test-Path '.\node_modules\@types\react-dom\package.json'
   $ffmpegBinaryPath = Join-Path $root 'node_modules\ffmpeg-static\ffmpeg.exe'
   $ffmpegExists = Test-Path -LiteralPath $ffmpegBinaryPath
+  $mxcSdkExists = Test-Path -LiteralPath (Join-Path $root 'node_modules\@microsoft\mxc-sdk\package.json')
   $depsMarkerPath = '.\node_modules\.sanmao-deps.sha256'
   $installedDepsFingerprint = ''
   if (Test-Path -LiteralPath $depsMarkerPath) {
@@ -1187,7 +1190,7 @@ if ($SkipBuild.IsPresent) {
   # package-lock.json (its root entry carries the app version), so comparing the
   # lock file used to trigger a full node_modules wipe for version-only bumps.
   $depsFingerprint = Get-SanmaoDependencyFingerprint
-  $dependenciesReady = ($installedNext -eq $requiredNext) -and $nextCmdExists -and $typescriptExists -and $nodeTypesExists -and $reactTypesExists -and $reactDomTypesExists -and $ffmpegExists
+  $dependenciesReady = ($installedNext -eq $requiredNext) -and $nextCmdExists -and $typescriptExists -and $nodeTypesExists -and $reactTypesExists -and $reactDomTypesExists -and $ffmpegExists -and $mxcSdkExists
   $dependenciesChanged = (-not $depsFingerprint) -or ($installedDepsFingerprint -ne $depsFingerprint)
   if ((-not $dependenciesReady) -or $dependenciesChanged) {
     if ($dependenciesReady) {

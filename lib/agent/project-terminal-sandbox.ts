@@ -1,0 +1,310 @@
+import { mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import type { AgentCommandStep, AgentCommandStepListener } from '@/packages/contracts/local-command';
+import type { AgentProjectTerminalRequest } from '@/packages/contracts/project-terminal';
+import { projectProcessEnvironment } from './project-command';
+
+const OUTPUT_LIMIT_BYTES = 64 * 1024;
+const DEFAULT_TIMEOUT_MS = 120_000;
+const MAX_TIMEOUT_MS = 300_000;
+const SAFE_ENVIRONMENT_KEYS = [
+  'NODE_ENV', 'PATH', 'PATHEXT', 'ComSpec', 'SystemRoot', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
+  'HOME', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME',
+] as const;
+
+type MxcSdk = typeof import('@microsoft/mxc-sdk/v1');
+type MxcRuntime = Pick<MxcSdk, 'probe' | 'spawn' | 'policy'>;
+export type ProjectTerminalSandboxStep = AgentCommandStep & { started: boolean };
+export type ProjectTerminalSandboxOptions = {
+  id: string;
+  label: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  onProgress?: AgentCommandStepListener;
+};
+export type ProjectTerminalSandboxRunner = (
+  input: AgentProjectTerminalRequest,
+  options: ProjectTerminalSandboxOptions,
+) => Promise<ProjectTerminalSandboxStep>;
+
+type SandboxDependencies = {
+  loadRuntime?: () => Promise<MxcRuntime>;
+  getEnvironment?: () => NodeJS.ProcessEnv;
+  getNodeVersion?: () => string;
+  getPlatform?: () => NodeJS.Platform;
+};
+
+function isSupportedRuntime(version: string, platform: NodeJS.Platform): boolean {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)$/u.exec(version);
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  if (major === 24) return platform !== 'win32' || minor >= 21;
+  if (major === 26) return platform !== 'win32' || minor >= 8;
+  return false;
+}
+
+function safeEnvironment(source: NodeJS.ProcessEnv, tempDirectory: string): Record<string, string> {
+  const environment = Object.fromEntries(SAFE_ENVIRONMENT_KEYS.flatMap((key) => {
+    const value = source[key];
+    return value === undefined ? [] : [[key, value]];
+  }));
+  if (process.platform === 'win32') {
+    environment.TEMP = tempDirectory;
+    environment.TMP = tempDirectory;
+  } else {
+    environment.TMPDIR = tempDirectory;
+  }
+  return environment;
+}
+
+function localDirectory(candidate: string): string | undefined {
+  if (!path.isAbsolute(candidate)) return undefined;
+  if (process.platform === 'win32' && !/^[a-z]:[\\/]/iu.test(candidate)) return undefined;
+  try {
+    const canonical = realpathSync.native(path.resolve(candidate));
+    return statSync(canonical).isDirectory() ? canonical : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isInside(target: string, parent: string): boolean {
+  const relative = path.relative(parent, target);
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
+function overlaps(first: string, second: string): boolean {
+  return isInside(first, second) || isInside(second, first);
+}
+
+function toolReadPaths(paths: readonly string[], writablePaths: readonly string[]): string[] {
+  const writable = writablePaths.map(localDirectory).filter((entry): entry is string => Boolean(entry));
+  const result = new Set<string>();
+  for (const candidate of paths) {
+    const canonical = localDirectory(candidate);
+    if (!canonical || writable.some((allowed) => overlaps(canonical, allowed))) continue;
+    result.add(canonical);
+  }
+  return [...result];
+}
+
+function windowsArgument(command: string): string {
+  const encoded = Buffer.from(command, 'utf16le').toString('base64');
+  return `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${encoded}`;
+}
+
+function shellArgument(command: string): string {
+  return `'${command.replaceAll("'", "'\\''")}'`;
+}
+
+function sandboxCommand(command: string): string {
+  return process.platform === 'win32'
+    ? windowsArgument(command)
+    : `/bin/sh -c ${shellArgument(command)}`;
+}
+
+function commandCapture() {
+  const chunks: Buffer[] = [];
+  let byteLength = 0;
+  let truncated = false;
+  return {
+    append(chunk: Buffer | string) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      const accepted = buffer.subarray(0, Math.max(0, OUTPUT_LIMIT_BYTES - byteLength));
+      if (accepted.length) chunks.push(accepted);
+      byteLength += accepted.length;
+      truncated ||= accepted.length < buffer.length;
+    },
+    read(completeLines = false) {
+      const buffer = Buffer.concat(chunks, byteLength);
+      const decoder = new StringDecoder('utf8');
+      const text = truncated || completeLines ? decoder.write(buffer) : decoder.end(buffer);
+      return { text: completeLines ? text.slice(0, text.lastIndexOf('\n') + 1) : text, truncated };
+    },
+  };
+}
+
+function safeFailureCode(error: unknown): string {
+  if (!error || typeof error !== 'object') return 'SANDBOX_START_FAILED';
+  const code = 'code' in error ? error.code : undefined;
+  return typeof code === 'string' && /^[A-Z0-9_]{2,48}$/u.test(code) ? code : 'SANDBOX_START_FAILED';
+}
+
+function terminalStep(base: AgentCommandStep, started: boolean, state: AgentCommandStep['state'], fields: Partial<AgentCommandStep> = {}): ProjectTerminalSandboxStep {
+  return { ...base, ...fields, started, state };
+}
+
+export function createProjectTerminalSandboxRunner(dependencies: SandboxDependencies = {}): ProjectTerminalSandboxRunner {
+  const loadRuntime = dependencies.loadRuntime || (() => import('@microsoft/mxc-sdk/v1'));
+  const getEnvironment = dependencies.getEnvironment || projectProcessEnvironment;
+  const getNodeVersion = dependencies.getNodeVersion || (() => process.version);
+  const getPlatform = dependencies.getPlatform || (() => process.platform);
+
+  return async (input, options) => {
+    const createdAt = performance.now();
+    const timeoutMs = Math.max(1_000, Math.min(options.timeoutMs || DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS));
+    const displayExecutable = process.platform === 'win32' ? 'PowerShell（MXC 操作系统沙箱）' : 'POSIX Shell（MXC 操作系统沙箱）';
+    const base: AgentCommandStep = {
+      id: options.id,
+      label: options.label,
+      executable: displayExecutable,
+      args: [input.command],
+      directory: input.directory,
+      state: 'running',
+      exitCode: null,
+      durationMs: 0,
+      stdout: '',
+      stderr: '',
+      outputTruncated: false,
+    };
+    if (options.signal?.aborted) return terminalStep(base, false, 'cancelled');
+    if (!isSupportedRuntime(getNodeVersion(), getPlatform())) {
+      const requirement = getPlatform() === 'win32'
+        ? 'Windows requires Node.js 24.21.0+ or 26.8.0+'
+        : 'macOS and Linux require Node.js 24.x or 26.x';
+      return terminalStep(base, false, 'failed', {
+        durationMs: Math.round(performance.now() - createdAt),
+        error: `Project terminal sandbox unavailable: ${requirement}. The command was not started and no host-shell fallback was used.`,
+      });
+    }
+
+    let tempDirectory: string | undefined;
+    let processHandle: Awaited<ReturnType<MxcRuntime['spawn']>> | undefined;
+    let settled = false;
+    let cancelled = false;
+    let progressTimer: ReturnType<typeof setTimeout> | undefined;
+    let previousOutput = '';
+    const stdout = commandCapture();
+    const stderr = commandCapture();
+    const publishOutput = () => {
+      progressTimer = undefined;
+      if (!processHandle || cancelled || !options.onProgress) return;
+      const out = stdout.read(true);
+      const err = stderr.read(true);
+      const signature = out.text + '\0' + err.text + out.truncated + err.truncated;
+      if (signature === previousOutput || (!out.text && !err.text)) return;
+      previousOutput = signature;
+      options.onProgress({
+        ...base,
+        durationMs: Math.round(performance.now() - createdAt),
+        stdout: out.text,
+        stderr: err.text,
+        outputTruncated: out.truncated || err.truncated,
+      });
+    };
+    const scheduleOutput = () => {
+      if (options.onProgress && !progressTimer) progressTimer = setTimeout(publishOutput, 250);
+    };
+    const abort = () => {
+      cancelled = true;
+      try { processHandle?.kill(); } catch { /* Completion is still checked through wait(). */ }
+    };
+
+    try {
+      tempDirectory = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'sanmao-agent-sandbox-')));
+      const environment = safeEnvironment(getEnvironment(), tempDirectory);
+      const writablePaths = [input.directory, tempDirectory];
+      const runtime = await loadRuntime();
+      const discovered = runtime.policy.filesystem.getAvailableToolsPolicy(
+        environment,
+        process.platform === 'win32' ? { containerType: 'processcontainer' } : undefined,
+      );
+      const readonlyPaths = toolReadPaths(discovered.readonlyPaths, writablePaths);
+      const request: Parameters<MxcRuntime['spawn']>[0] = {
+        containment: { type: 'process' },
+        command: sandboxCommand(input.command),
+        workingDirectory: input.directory,
+        timeoutMs,
+        environment,
+        inheritDefaultEnvironment: false,
+        filesystem: { readwritePaths: writablePaths, readonlyPaths },
+        network: { egress: { default: 'deny' }, ingress: { default: 'deny', hostLoopback: 'deny' } },
+        ui: { disable: process.platform !== 'win32', clipboard: 'none', allowInputInjection: false },
+      };
+      const preflight = await runtime.probe(request);
+      if (!preflight.tier || preflight.error || (preflight.warnings?.length ?? 0) > 0) {
+        const reason = preflight.warnings?.length ? 'POLICY_WARNING' : 'SANDBOX_UNAVAILABLE';
+        const error = `操作系统沙箱未能验证（${reason}）；命令没有启动，也不会退回普通 Shell。`;
+        const result = terminalStep(base, false, 'failed', { error, durationMs: Math.round(performance.now() - createdAt) });
+        return result;
+      }
+      if (options.signal?.aborted) return terminalStep(base, false, 'cancelled');
+
+      options.signal?.addEventListener('abort', abort, { once: true });
+      if (options.signal?.aborted) abort();
+      processHandle = await runtime.spawn(request);
+      processHandle.standardOutput?.on('data', (chunk: Buffer | string) => { stdout.append(chunk); scheduleOutput(); });
+      processHandle.standardError?.on('data', (chunk: Buffer | string) => { stderr.append(chunk); scheduleOutput(); });
+      if (cancelled) abort();
+      options.onProgress?.({ ...base });
+
+      if (processHandle.warnings.length > 0) {
+        processHandle.kill();
+        await processHandle.wait();
+        settled = true;
+        const result = terminalStep(base, true, 'failed', {
+          exitCode: null,
+          durationMs: Math.round(performance.now() - createdAt),
+          stdout: stdout.read().text,
+          stderr: stderr.read().text,
+          outputTruncated: stdout.read().truncated || stderr.read().truncated,
+          error: '沙箱执行期间报告了隔离策略警告，命令已终止；请重试或更换受支持的运行环境。',
+        });
+        return result;
+      }
+
+      const waitResult = await processHandle.wait();
+      settled = true;
+      const timedOut = waitResult.timedOut;
+      const wasCancelled = cancelled || options.signal?.aborted === true;
+      const state: AgentCommandStep['state'] = timedOut ? 'timed_out'
+        : wasCancelled ? 'cancelled'
+          : waitResult.exitCode === 0 ? 'succeeded' : 'failed';
+      const out = stdout.read();
+      const err = stderr.read();
+      const error = timedOut ? '命令超时并已由操作系统沙箱终止。'
+        : wasCancelled ? '命令已取消并已由操作系统沙箱终止。'
+          : undefined;
+      const result = terminalStep(base, true, state, {
+        exitCode: timedOut || wasCancelled ? null : waitResult.exitCode,
+        durationMs: Math.round(performance.now() - createdAt),
+        stdout: out.text,
+        stderr: err.text,
+        outputTruncated: out.truncated || err.truncated,
+        ...(error ? { error } : {}),
+      });
+      return result;
+    } catch (error) {
+      if (processHandle && !settled) {
+        try {
+          processHandle.kill();
+          await processHandle.wait();
+          settled = true;
+        } catch { /* Preserve unknown state and the temporary files if cleanup is unconfirmed. */ }
+      }
+      const result = terminalStep(base, Boolean(processHandle), processHandle && !settled ? 'unknown' : 'failed', {
+        exitCode: null,
+        durationMs: Math.round(performance.now() - createdAt),
+        stdout: stdout.read().text,
+        stderr: stderr.read().text,
+        outputTruncated: stdout.read().truncated || stderr.read().truncated,
+        error: processHandle && !settled
+          ? '沙箱进程结束状态无法确认；没有退回普通 Shell，请核对后再运行。'
+          : `安全沙箱启动或执行失败（${safeFailureCode(error)}）；没有退回普通 Shell。`,
+      });
+      return result;
+    } finally {
+      options.signal?.removeEventListener('abort', abort);
+      clearTimeout(progressTimer);
+      try { processHandle?.dispose(); } catch { /* Preserve the command result. */ }
+      if (tempDirectory && (!processHandle || settled)) {
+        try { rmSync(tempDirectory, { recursive: true, force: true }); } catch { /* The workspace remains safely outside the project. */ }
+      }
+    }
+  };
+}
+
+export const runProjectTerminalCommandInSandbox = createProjectTerminalSandboxRunner();

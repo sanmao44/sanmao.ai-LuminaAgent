@@ -14,7 +14,7 @@ done
 
 ROOT_DIR=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 DATA_DIR=${DATA_DIR:-$ROOT_DIR/.data}
-NODE_VERSION=22.13.0
+NODE_VERSION=26.15.0
 
 version_ok() {
   CANDIDATE=$1
@@ -26,7 +26,8 @@ version_ok() {
   MINOR=${REST%%.*}
   case "$MAJOR" in ''|*[!0-9]*) return 1 ;; esac
   case "$MINOR" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$MAJOR" -gt 22 ] || { [ "$MAJOR" -eq 22 ] && [ "$MINOR" -ge 13 ]; }
+  if [ "$MAJOR" -eq 24 ] || [ "$MAJOR" -eq 26 ]; then return 0; fi
+  return 1
 }
 
 runtime_ok() {

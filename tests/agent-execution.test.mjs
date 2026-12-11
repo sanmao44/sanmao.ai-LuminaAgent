@@ -47,6 +47,14 @@ test('model prose is retained while unresolved tool failures are appended as obs
   assert.match(text, /denied/);
   assert.match(text, /不能据此断定全部目标完成/);
   assert.equal(outcome.toolOutcomeText('完成', [{ name: 'read', key: 'a', ok: false }, { name: 'read', key: 'a', ok: true }]), '完成');
+  assert.equal(outcome.toolOutcomeText('已改用 npm.cmd，命令运行成功。', [
+    { name: 'project_terminal', key: 'failed-command', callId: 'npm-ps1', failureCategory: 'command', failureCode: 'PROJECT_TERMINAL_EXIT_NONZERO', ok: false, error: '非零退出' },
+    { name: 'project_terminal', key: 'recovered-command', callId: 'npm-cmd', recoveredFailureCallId: 'npm-ps1', ok: true },
+  ]), '已改用 npm.cmd，命令运行成功。');
+  assert.match(outcome.toolOutcomeText('已改用别的命令。', [
+    { name: 'project_terminal', callId: 'npm-ps1', failureCategory: 'command', key: 'failed-timeout', failureCode: 'PROJECT_TERMINAL_TIMEOUT', ok: false, error: '命令超时' },
+    { name: 'project_terminal', callId: 'npm-cmd', recoveredFailureCallId: 'npm-ps1', ok: true },
+  ]), /命令超时/);
 
 });
 

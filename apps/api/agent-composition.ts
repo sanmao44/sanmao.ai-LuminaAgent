@@ -104,6 +104,8 @@ import type { AgentProjectTypecheckPort } from '@/packages/contracts/agent';
 import { createProjectTypecheckPort } from '@/lib/agent/project-typecheck';
 import type { AgentProjectCommandPort } from '@/packages/contracts/project-command';
 import { createProjectCommandPort } from '@/lib/agent/project-command';
+import type { AgentProjectTerminalPort } from '@/packages/contracts/project-terminal';
+import { createProjectTerminalPort } from '@/lib/agent/project-terminal';
 import { createAgentImageReviewer, verifySavedAgentImage } from '@/lib/creative-review/image';
 import { reviewCreativeVisualsLocally } from '@/lib/creative-review/local-vision';
 import { reviewImageConsistencyLocally } from '@/lib/creative-review/local-image-consistency';
@@ -153,6 +155,7 @@ export type AgentMcpDiscovery = typeof discoverMcpForRequest;
 export type AgentApplicationInfrastructure = {
   projectTypecheck: AgentProjectTypecheckPort;
   projectCommand: AgentProjectCommandPort;
+  projectTerminal: AgentProjectTerminalPort;
   assetDiscovery: AgentAssetDiscoveryPort;
   creativeReview: { reviewImageArtifact: CreativeImageReviewer };
   provider: {
@@ -309,6 +312,7 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
   return {
     projectTypecheck: createProjectTypecheckPort({ listAuthorizedRoots: listFilesystemRoots }),
     projectCommand: createProjectCommandPort({ listAuthorizedRoots: listFilesystemRoots }),
+    projectTerminal: createProjectTerminalPort({ listAuthorizedRoots: listFilesystemRoots }),
     assetDiscovery: createAssetDiscoveryPort({
       listAuthorizedRoots: listFilesystemRoots,
       dataDir: resolveLocalDataDir(),

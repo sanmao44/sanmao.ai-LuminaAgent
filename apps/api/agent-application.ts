@@ -5,7 +5,8 @@ import { runGithubSkillInstall } from '@/apps/api/agent-skill-install';
 import { selectSanmaoDocsRequest } from '@/packages/agent-core/sanmao-docs-request';
 import { prepareHyperframesApproval, prepareHyperframesComposition, runLocalProjectCommandTurn, selectAgentProjectCommandDirectory } from '@/apps/api/agent-local-command';
 import { isSelectedProjectDirectory, projectFilesystemWriteRoots } from '@/lib/agent/project-typecheck';
-import { isValidAgentProjectTerminalCommand } from '@/packages/contracts/project-terminal';
+import { AGENT_PROJECT_TERMINAL_EXIT_NONZERO, isValidAgentProjectTerminalCommand } from '@/packages/contracts/project-terminal';
+import type { AgentCommandStep } from '@/packages/contracts/local-command';
 import { projectTerminalTool } from '@/lib/tools/terminal';
 import { PROJECT_TERMINAL_FALLBACK_INSTRUCTIONS, shouldOfferProjectTerminalFallback } from '@/lib/agent/project-terminal-fallback';
 import { selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
@@ -70,6 +71,7 @@ import { agentTaskOutcomesFromMessages, createAgentTaskState, memoryContextMessa
 import { appendPersonaToSystem, personaContextMessage } from '@/lib/agent-persona';
 import { normalizeWorkspaceContext } from '@/lib/workspace-context';
 import { filesystemEditPreviewRecoveryText, toolOutcomeKey, toolOutcomeText, type ToolOutcome } from '@/lib/agent/tool-outcome';
+import { commandStepPreview } from '@/lib/agent/command-step-preview';
 import { artifactFallbackKindFor, artifactInputHasContent, makeArtifactFallbackCall } from '@/lib/agent/artifact-fallback';
 import { formatHtmlFileRequirementIssues, isHtmlFileGenerationRequested, isRepairableHtmlDraft, isTextFileFallbackRequested, makeTextFileFallbackCall, textFileFallbackRepairUserPrompt, textFileFallbackSystemPrompt, textFileFallbackUserPrompt, isToolSchemaProviderFailure, isTextFileContextSizeFailure, isCompleteTextFileContent } from '@/lib/agent/text-file-fallback';
 import { readChatCompletionStream } from '@/lib/agent/html-generation-stream';
@@ -569,6 +571,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     transcription: transcriptionInfrastructure,
     projectTypecheck,
     projectCommand,
+    projectTerminal,
     assetDiscovery,
     creativeReview,
   } = infrastructure;
@@ -2669,6 +2672,14 @@ ${imageModelText}`;
     // state loading on ordinary turns.
     const executionPublicState = publicState as NonNullable<typeof publicState>;
     let executionApprovalPolicy = publicState?.settings.mcpApprovalPolicy;
+    const canAutomaticallyRunProjectTerminal = () => {
+      if (normalizeMcpApprovalPolicy(executionApprovalPolicy) !== 'full'
+        || toolApprovalPolicy(projectTerminalTool.id) === 'block'
+        || typeof projectDirectory !== 'string') return false;
+      const roots = projectTerminal.listAuthorizedRoots();
+      const selected = projectTerminal.validateDirectory(projectDirectory, roots);
+      return selected.ok && selected.directory === projectDirectory;
+    };
     // MCP 工具是运行时按已配置服务拉取的远程工具：best-effort，没配置或连不上就当没有，
     // 绝不能让外部服务的可用性影响到普通对话。
     /* 拉取外部工具表可能是这一轮最慢的一步，先给用户一个交代。 */
@@ -2899,7 +2910,7 @@ const auditMcpCall = (
       return callableTools.some((schema) => schema.function.name === tool.name);
     });
     if (agentSystemPromptInUse && projectTerminalToolAvailable) {
-      system += '\n\n本地项目终端规则：命令只会在用户确认审批卡后启动；每次只提交一条完整命令，工作目录固定为当前项目。必须根据真实退出码和工具回执核验结果，不得只凭命令文本声称已完成。';
+      system += '\n\n本地项目终端规则：命令只在当前已授权项目的 OS 沙箱中执行，工作目录固定为当前项目；默认审批档要求确认，完全访问档在项目授权仍有效且未封锁该工具时可自动运行。沙箱不可用时不得退回宿主 Shell。只依据真实退出码与筛选后的脱敏诊断决定下一步；仅明确非零退出码允许一次不同命令的自动恢复，超时、取消或沙箱错误不得重试。不得只凭命令文本声称完成。';
       if (requestRoute.tools.useMcp || requestRoute.tools.useSkills || requestRoute.tools.useNativeArtifact) {
         system += '\n\n' + PROJECT_TERMINAL_FALLBACK_INSTRUCTIONS;
       }
@@ -3368,6 +3379,32 @@ const auditMcpCall = (
       toolCalls = recoverInitialToolCalls(retryMessage, recoveryTools);
       if (toolCalls.length) toolCallMessage = { ...retryMessage, content: null, tool_calls: toolCalls };
     }
+    const terminalRecoveryTools = initialCallableTools.filter((tool) => tool.function.name === projectTerminalTool.name);
+    let terminalRecoveryAttempted = false;
+    const canAttemptProjectTerminalRecovery = !textDelivery && requiresInitialToolCall && !toolCalls.length
+      && terminalRecoveryTools.length > 0 && requestModeAllowsExecution && !isCanvasNodeExecution
+      && typeof projectDirectory === 'string'
+      && isSelectedProjectDirectory(projectDirectory, projectCommand.listAuthorizedRoots())
+      && !isCinematicDirectorTask && !desktopAutomationRequest && !browserAutomationRequest
+      && !assetDiscoveryRequest && !videoDownloadRequest
+      && (mcpExecutionRequest || filesystemActionRequest);
+    if (canAttemptProjectTerminalRecovery) {
+      terminalRecoveryAttempted = true;
+      reportProgress({ stage: 'tool', message: '连接工具未形成有效调用，正在尝试项目内 CLI 兜底…' });
+      const terminalRetry = await trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, {
+        messages: [...llmMessages, {
+          role: 'user',
+          content: '前两次都没有形成有效的插件/MCP 调用。不要停在“没有工具/没有能力”：本轮现在只提供 project_terminal，请在当前授权项目中检查 package.json 脚本、依赖和可用 CLI，选择一个最小且与原任务相关的命令并发出结构化工具调用。不要伪装远程账号或外部服务结果；若需要登录、付费服务或远端授权，只能根据真实 CLI 回执说明阻塞。不要把凭据写入命令。终端调用仍遵守应用现有审批策略，不能扩大项目目录权限。',
+        }],
+        tools: terminalRecoveryTools,
+        tool_choice: 'auto',
+      }, requestController.signal);
+      requestController.signal.throwIfAborted();
+      const terminalRetryMessage = terminalRetry?.choices?.[0]?.message;
+      toolCalls = recoverInitialToolCalls(terminalRetryMessage, terminalRecoveryTools)
+        .filter((call) => call.function.name === projectTerminalTool.name);
+      if (toolCalls.length) toolCallMessage = { ...terminalRetryMessage, content: null, tool_calls: toolCalls };
+    }
     if (!textDelivery && !toolCalls.length) {
       let plainMessage = messageContent;
       // A text-only repair is appropriate for a text turn. An action turn
@@ -3410,7 +3447,7 @@ const auditMcpCall = (
           const failure = commandExecutionRequest
             ? '命令未执行：本轮已提供命令执行工具，但模型没有调用它；没有真实退出码、stdout 或 stderr。'
             : recoveryTools.length
-              ? '本次操作尚未执行。当前模型已收到本轮工具，两次响应都未形成有效调用。可重试或切换对话模型。'
+              ? `本次操作尚未执行。当前模型已收到本轮工具${terminalRecoveryAttempted ? '，并尝试了一次项目 CLI 兜底' : ''}，仍未形成有效结构化调用。可重试或切换对话模型。`
               : unavailableMcpCount > 0 || (selectedMcpServers.length > 0 && !mcpRuntime.tools.length)
                 ? '本次操作尚未执行。未能从选定连接加载工具，可在「工具」面板测试连接并查看回执。'
                 : mcpExecutionRequest && !configuredMcpServers.some((server) => server.enabled)
@@ -3550,7 +3587,7 @@ const auditMcpCall = (
       state: toolExecutionState,
       assetDiscovery,
       observer: runtimeObserver,
-      toolExecutionKind, mcpTools, toolDefinitions: requestToolDefinitions, reportToolProgress, agentToolProgress, webDecision, latest, requestController, searchWeb, formatWebSearchContext, normalizeGeneratedFile, skillContext, skillPorts, skillInstaller: { kind: 'agent', name: '画布助手', detail: 'agent' }, canvasDocument, parseToolArguments, validateCanvasPatch, agentRunId, projectCommand, saveArtifactToProject: projectArtifacts.saveArtifact, deliverGeneratedFile: projectArtifacts.file, deliverVideoToProject: ({ file, sourcePath, sourceRoot }: { file: AgentGeneratedFile; sourcePath: string; sourceRoot: string }) => projectArtifacts.localFile(file, sourcePath, sourceRoot), MCP_MANAGE_LABELS, isMcpRuntimeAction, runMcpRuntimeAction, latestInstruction, runMcpManageAction, executionPublicState, runTabbitBrowserAction, mcpToolCallLimit, browserMetrics, auditMcpCall, mcpServerById, isBrowserMutationTool, browserToolName, browserMutationBatches, mcpTurnBudgetLimit, mcpFilesystemRoots, localDataDir, persistImageBuffer, mcpRepeatTracker, agentTurnStartedAt, ARTIFACT_MAX_PER_TURN, appendPageContext, reportProgress, videoDownload: async (request: YtDlpDownloadRequest) => { const ffmpeg = resolveFfmpeg ? await resolveFfmpeg() : undefined; const result = await downloadWithYtDlp({ ...request, ...(ffmpeg ? { ffmpegPath: ffmpeg.command } : {}) }); return { filePath: result.filePath, bytes: result.bytes }; }, videoStoragePath: executionPublicState.settings.videoStoragePath || getDefaultVideoStoragePath(), imagePorts: {
+      toolExecutionKind, mcpTools, toolDefinitions: requestToolDefinitions, reportToolProgress, agentToolProgress, webDecision, latest, requestController, searchWeb, formatWebSearchContext, normalizeGeneratedFile, skillContext, skillPorts, skillInstaller: { kind: 'agent', name: '画布助手', detail: 'agent' }, canvasDocument, parseToolArguments, validateCanvasPatch, agentRunId, projectCommand, projectTerminal, projectTerminalDirectory: typeof projectDirectory === 'string' ? projectDirectory : undefined, onProjectTerminalStep: (step: AgentCommandStep) => execution?.recordCommandStep?.(commandStepPreview(step, true)), saveArtifactToProject: projectArtifacts.saveArtifact, deliverGeneratedFile: projectArtifacts.file, deliverVideoToProject: ({ file, sourcePath, sourceRoot }: { file: AgentGeneratedFile; sourcePath: string; sourceRoot: string }) => projectArtifacts.localFile(file, sourcePath, sourceRoot), MCP_MANAGE_LABELS, isMcpRuntimeAction, runMcpRuntimeAction, latestInstruction, runMcpManageAction, executionPublicState, runTabbitBrowserAction, mcpToolCallLimit, browserMetrics, auditMcpCall, mcpServerById, isBrowserMutationTool, browserToolName, browserMutationBatches, mcpTurnBudgetLimit, mcpFilesystemRoots, localDataDir, persistImageBuffer, mcpRepeatTracker, agentTurnStartedAt, ARTIFACT_MAX_PER_TURN, appendPageContext, reportProgress, videoDownload: async (request: YtDlpDownloadRequest) => { const ffmpeg = resolveFfmpeg ? await resolveFfmpeg() : undefined; const result = await downloadWithYtDlp({ ...request, ...(ffmpeg ? { ffmpegPath: ffmpeg.command } : {}) }); return { filePath: result.filePath, bytes: result.bytes }; }, videoStoragePath: executionPublicState.settings.videoStoragePath || getDefaultVideoStoragePath(), imagePorts: {
         observer: runtimeObserver,
         latest,
         requestController,
@@ -3702,7 +3739,11 @@ const auditMcpCall = (
           if (reason) return { deny: reason };
         }
         const meta = policy.tool?.mcp;
-        if (policy.tool?.tags.includes('command')) return 'defer';
+        if (policy.tool?.tags.includes('command')) {
+          if (policy.tool.name !== projectTerminalTool.name) return 'defer';
+          if (toolApprovalPolicy(policy.tool.id) === 'block') return { deny: '你已将项目终端设为阻止；这条命令不会执行。' };
+          return canAutomaticallyRunProjectTerminal() ? { allow: true } : 'defer';
+        }
         if (!meta) return 'allow';
         const server = mcpServerById.get(meta.serverId);
         if (server?.catalogId === 'windows-mcp') {
@@ -3946,7 +3987,7 @@ const auditMcpCall = (
             callId: call.id, name: deferredPolicy.tool.name, toolId: deferredPolicy.tool.id,
             serverId: 'native:project_terminal', serverName: '本地终端', toolName: '项目终端命令',
             readOnly: false, risk: 'dangerous',
-            reason: '命令会在选中项目目录以桌面应用当前用户权限运行。目录绑定不是操作系统沙箱，命令仍可访问项目外文件；请核对命令文本。',
+            reason: '命令将在当前项目的操作系统沙箱中运行；默认策略需确认，完全访问策略下仅在项目授权仍有效时自动执行。沙箱限制项目外写入并默认禁网。',
             args: { command }, projectTerminal: { command, directory: projectDirectory },
           });
           continue;
@@ -4245,12 +4286,12 @@ const auditMcpCall = (
       })
       : [];
     const mcpFollowupTools = filesystemRecoveryTools.length ? filesystemRecoveryTools : allMcpFollowupTools;
-    const mcpRecoveryFallbackTools = mcpExecutionRequest && projectTerminalToolAvailable
+    const mcpRecoveryFallbackTools = (mcpExecutionRequest || filesystemActionRequest || commandExecutionRequest) && projectTerminalToolAvailable
       ? callableTools.filter((tool: any) => tool?.function?.name === projectTerminalTool.name)
       : [];
     const mcpRecoveryToolSchemas = [...mcpFollowupTools, ...mcpRecoveryFallbackTools];
     const mcpFollowupAllowedToolNames = filesystemRecoveryTools.length
-      ? filesystemRecoveryTools.map((tool: any) => String(tool?.function?.name || '')).filter(Boolean)
+      ? [...filesystemRecoveryTools, ...mcpRecoveryFallbackTools].map((tool: any) => String(tool?.function?.name || '')).filter(Boolean)
       : undefined;
     const mcpFollowupReadOnlyToolNames = mcpTools.filter((tool) => tool.mcp?.readOnly === true && !tool.mcp.blocked)
       .map((tool) => String(tool.name || ''))
@@ -4259,7 +4300,14 @@ const auditMcpCall = (
     const generatedDeliveryCount = generatedFiles.length - browserDownloadCount;
     const failedMcpToolNames = new Set(mcpTools.map((tool) => String(tool.name || '')));
     const hasInitialMcpFailure = initialExecution.failures.some((failure) => failure.toolName && failedMcpToolNames.has(failure.toolName));
-    if (!followupText && !artifactFollowupText && !generated.length && !generatedDeliveryCount && !webSearchData && (mcpToolCallCount > 0 || hasInitialMcpFailure) && mcpFollowupTools.length) {
+    const hasInitialTerminalExitFailure = canAutomaticallyRunProjectTerminal() && initialExecution.failures.some((failure) =>
+      failure.toolName === projectTerminalTool.name && failure.category === 'command'
+      && failure.code === AGENT_PROJECT_TERMINAL_EXIT_NONZERO
+      && failure.evidence.some((item) => item.kind === 'result' && item.signal === 'process_exit_code' && typeof item.value === 'number' && item.value !== 0));
+    const hasRecoverableInitialToolFailure = mcpToolCallCount > 0 || hasInitialMcpFailure || hasInitialTerminalExitFailure;
+    const hasRecoveryToolSchema = mcpFollowupTools.length > 0
+      || (hasInitialTerminalExitFailure && mcpRecoveryFallbackTools.length > 0);
+    if (!followupText && !artifactFollowupText && !generated.length && !generatedDeliveryCount && !webSearchData && hasRecoverableInitialToolFailure && hasRecoveryToolSchema) {
       /** 这一步（补轮的一轮）之前的历史、模型回复与已执行结果：撞上确认时要用它们存档。 */
       let stepResults: ChatMessage[] = [];
       const ordinaryMcp = !desktopAutomationRequest && !browserAutomationRequest && filesystemRecoveryTools.length === 0;
@@ -4287,7 +4335,7 @@ const auditMcpCall = (
           refreshAgentTaskState(messages);
           const callTools = toolMode
             ? mcpRecoveryToolSchemas.filter((tool) => toolMode.toolNames.includes(String((tool as { function?: { name?: string } })?.function?.name || '')))
-            : mcpFollowupTools;
+            : mcpRecoveryToolSchemas;
           const reply = await trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, {
             messages,
             tools: callTools,
@@ -4343,6 +4391,9 @@ const auditMcpCall = (
         onExecutedResults: (results) => { stepResults.push(...results as ChatMessage[]); },
         allowedToolNames: mcpFollowupAllowedToolNames,
         readOnlyToolNames: mcpFollowupReadOnlyToolNames,
+        ...(canAutomaticallyRunProjectTerminal() ? { terminalCommandRecovery: {
+          toolName: projectTerminalTool.name, failureCode: AGENT_PROJECT_TERMINAL_EXIT_NONZERO,
+        } } : {}),
       });
       const { stepMessages, stepReply } = mcpLoop;
       for (const { failedCallId, successfulCallId } of mcpLoop.recoveredCalls) {
