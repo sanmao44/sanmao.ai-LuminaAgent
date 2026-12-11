@@ -16,6 +16,7 @@ type Props = {
   Icon: ComponentType<{ name: string; size?: number }>;
   active?: boolean;
   children: ReactNode;
+  variant?: 'settings' | 'add';
 };
 
 type SettingsPosition = { left: number; bottom: number; maxHeight: number };
@@ -25,6 +26,7 @@ type SettingsGeometry = {
   composerTop: number;
   viewportWidth: number;
   viewportHeight: number;
+  panelWidth?: number;
 };
 
 export function calculateAgentComposerSettingsPosition({
@@ -32,8 +34,9 @@ export function calculateAgentComposerSettingsPosition({
   composerTop,
   viewportWidth,
   viewportHeight,
+  panelWidth: requestedPanelWidth = 340,
 }: SettingsGeometry): SettingsPosition {
-  const panelWidth = Math.min(340, Math.max(180, viewportWidth - 24));
+  const panelWidth = Math.min(requestedPanelWidth, Math.max(180, viewportWidth - 24));
   return {
     left: Math.max(12, Math.min(anchorLeft, viewportWidth - panelWidth - 12)),
     bottom: Math.max(12, viewportHeight - composerTop + 10),
@@ -42,7 +45,7 @@ export function calculateAgentComposerSettingsPosition({
 }
 
 /** Keeps optional Agent preferences out of the typing/action row and above the composer. */
-export default function AgentComposerMoreMenu({ Icon, active = false, children }: Props) {
+export default function AgentComposerMoreMenu({ Icon, active = false, children, variant = 'settings' }: Props) {
   const id = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -67,6 +70,7 @@ export default function AgentComposerMoreMenu({ Icon, active = false, children }
         composerTop: composer.top,
         viewportWidth: document.documentElement.clientWidth || window.innerWidth,
         viewportHeight: window.innerHeight,
+        panelWidth: variant === 'add' ? 224 : 340,
       }));
     };
 
@@ -87,7 +91,7 @@ export default function AgentComposerMoreMenu({ Icon, active = false, children }
       window.visualViewport?.removeEventListener('resize', updatePosition);
       window.visualViewport?.removeEventListener('scroll', updatePosition);
     };
-  }, [open]);
+  }, [open, variant]);
 
   useEffect(() => {
     if (!open) return;
@@ -123,24 +127,24 @@ export default function AgentComposerMoreMenu({ Icon, active = false, children }
       <button
         ref={triggerRef}
         type="button"
-        className={`agent-composer-more-settings-trigger${open ? ' is-open' : ''}`}
-        title="更多设置：联网、技能、推理强度"
-        aria-label="更多设置"
+        className={`agent-composer-more-settings-trigger agent-composer-more-settings-trigger--${variant}${open ? ' is-open' : ''}`}
+        title={variant === 'add' ? '添加到本轮：图片、文件或指定技能' : '更多设置：联网与推理强度'}
+        aria-label={variant === 'add' ? '添加到本轮' : '更多设置'}
         aria-haspopup="true"
         aria-expanded={open}
         aria-controls={id}
         onClick={() => open ? close() : setOpen(true)}
       >
-        <Icon name="settings" size={15} />
+        <Icon name={variant === 'add' ? 'plus' : 'settings'} size={15} />
         {active && <i aria-hidden="true" />}
       </button>
       {open && position && typeof document !== 'undefined' && createPortal(
         <div
           ref={panelRef}
           id={id}
-          className="agent-composer-settings-panel"
+          className={`agent-composer-settings-panel${variant === 'add' ? ' agent-composer-settings-panel--add' : ''}`}
           role="group"
-          aria-label="Agent 可选设置"
+          aria-label={variant === 'add' ? 'Agent 添加操作' : 'Agent 可选设置'}
           style={{ left: position.left, bottom: position.bottom, maxHeight: position.maxHeight }}
           onClick={closeAfterAction}
         >

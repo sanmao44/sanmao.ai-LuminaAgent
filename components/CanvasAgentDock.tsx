@@ -735,11 +735,17 @@ export default function CanvasAgentDock({
   const [draftImages, setDraftImages] = useState<DraftPastedImage[]>([]);
   const [draftFiles, setDraftFiles] = useState<ChatFile[]>([]);
   const [composerMenu, setComposerMenu] = useState<"add" | "settings" | null>(null);
+  const composerSettingsRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!composerMenu) return;
     const closeOnOutsidePointer = (event: PointerEvent) => {
       const target = event.target;
-      if (target instanceof Element && target.closest(".canvas-agent-dock-composer-menu-root")) return;
+      if (target instanceof Element) {
+        if (target.closest(".canvas-agent-dock-composer-menu-root")) return;
+        // The reasoning listbox is portaled; it still belongs to these settings.
+        const listboxId = composerSettingsRef.current?.querySelector('[aria-haspopup="listbox"][aria-expanded="true"]')?.getAttribute("aria-controls");
+        if (listboxId && document.getElementById(listboxId)?.contains(target)) return;
+      }
       setComposerMenu(null);
     };
     document.addEventListener("pointerdown", closeOnOutsidePointer, true);
@@ -770,6 +776,7 @@ export default function CanvasAgentDock({
     setModel(next);
   }
   const [autoApply, setAutoApply] = useState(true);
+  const composerReasoningLabel = draftReasoningEffort === "auto" ? "自动" : draftReasoningEffort;
   const [memory, setMemory] = useState<CanvasAgentDockMemory | undefined>();
   const sessionScopeKey = `${context.creativeProjectId || "default"}:${context.canvasId || "default"}`;
   const queueBarrier = canvasQueueBarrier(messages, sessionScopeKey);
@@ -3596,15 +3603,20 @@ export default function CanvasAgentDock({
             </div>
           </div>
           <div className="canvas-agent-dock-composer-actions" role="group" aria-label="本轮选项与发送">
-            <div className="canvas-agent-dock-composer-menu-root">
-              <button type="button" className={`canvas-agent-dock-menu-trigger canvas-agent-dock-settings-trigger${composerMenu === "settings" ? " is-open" : ""}${webMode !== "off" || draftReasoningEffort !== "auto" || draftParallelReview ? " has-settings" : ""}`}
-                title={`运行设置：${WEB_MODE_LABELS[webMode]} · 推理 ${draftReasoningEffort === "auto" ? "自动" : draftReasoningEffort}${draftParallelReview ? " · 并行复核" : ""}`}
-                aria-label={`运行设置，当前联网${WEB_MODE_LABELS[webMode]}，推理${draftReasoningEffort === "auto" ? "自动" : draftReasoningEffort}`}
+            <div ref={composerSettingsRef} className="canvas-agent-dock-composer-menu-root" onKeyDown={(event) => {
+              if (event.key !== "Escape" || event.defaultPrevented || composerMenu !== "settings") return;
+              event.preventDefault();
+              setComposerMenu(null);
+              event.currentTarget.querySelector<HTMLButtonElement>(".canvas-agent-dock-settings-trigger")?.focus();
+            }}>
+              <button type="button" className={`canvas-agent-dock-menu-trigger canvas-agent-dock-settings-trigger${composerMenu === "settings" ? " is-open" : ""}${!autoApply || webMode !== "off" || draftReasoningEffort !== "auto" || draftParallelReview ? " has-settings" : ""}`}
+                title={`运行设置：${WEB_MODE_LABELS[webMode]} · 推理 ${composerReasoningLabel}${draftParallelReview ? " · 并行复核" : ""}${autoApply ? "" : " · 自动写回已关闭"}`}
+                aria-label={`运行设置，当前联网${WEB_MODE_LABELS[webMode]}，推理${composerReasoningLabel}${draftParallelReview ? "，并行复核" : ""}${autoApply ? "" : "，自动写回已关闭"}`}
                 aria-haspopup="dialog" aria-expanded={composerMenu === "settings"}
                 onClick={() => { closeSkillMenu(); setComposerMenu((current) => current === "settings" ? null : "settings"); }}>
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.4 2.8h3.2l.5 2a5.6 5.6 0 0 1 1.2.7l1.9-.8 1.6 2.8-1.5 1.4a5.7 5.7 0 0 1 0 1.5l1.5 1.4-1.6 2.8-1.9-.8a5.6 5.6 0 0 1-1.2.7l-.5 2H8.4l-.5-2a5.6 5.6 0 0 1-1.2-.7l-1.9.8-1.6-2.8 1.5-1.4a5.7 5.7 0 0 1 0-1.5L3.2 7.5l1.6-2.8 1.9.8a5.6 5.6 0 0 1 1.2-.7z"/><circle cx="10" cy="10" r="2.3" /></svg>
               </button>
-              {composerMenu === "settings" ? <div className="canvas-agent-dock-composer-popover canvas-agent-dock-settings-popover" role="dialog" aria-label="联网和推理设置">
+              {composerMenu === "settings" ? <div className="canvas-agent-dock-composer-popover canvas-agent-dock-settings-popover" role="dialog" aria-label="Agent 运行设置">
                 <span className="canvas-agent-dock-popover-heading">联网模式</span>
                 <button type="button" className={`canvas-agent-dock-web ${webMode}`} onClick={cycleWebMode} disabled={busy}
                   aria-label={`联网模式：${WEB_MODE_LABELS[webMode]}`} title={`${WEB_MODE_HINTS[webMode]}；点击切换到「${WEB_MODE_LABELS[nextWebMode]}」`}>
@@ -3615,17 +3627,12 @@ export default function CanvasAgentDock({
                   onChange={setReasoningEffort} onModelChange={changeChatModel}
                   modelSelectionDisabled={busy} portalZIndex={CANVAS_Z_INDEX.modalPopover} />
                 <AgentParallelReviewControl visible={draftReasoningEffort === "max"} enabled={parallelReview} onChange={setParallelReview} />
+                <label className="canvas-agent-dock-auto" title="开启后，图片和不含删除的 Patch 会自动写入；删除操作与复杂画布计划始终需要确认。明确要求保存时，文字回复也会创建节点。">
+                  <input type="checkbox" checked={autoApply} onChange={(event) => setAutoApply(event.target.checked)} />
+                  <span>自动写回</span>
+                </label>
               </div> : null}
             </div>
-            <label className="canvas-agent-dock-auto" title="开启后，图片和不含删除的 Patch 会自动写入；删除操作与复杂画布计划始终需要确认。明确要求保存时，文字回复也会创建节点。">
-              <input
-                type="checkbox"
-                aria-label="自动写回"
-                checked={autoApply}
-                onChange={(event) => setAutoApply(event.target.checked)}
-              />
-              <span>自动写回</span>
-            </label>
             {busy ? (
               <button type="button" className="canvas-agent-dock-stop" onClick={stop}>停止当前任务</button>
             ) : null}

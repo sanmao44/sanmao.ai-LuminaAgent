@@ -10120,33 +10120,53 @@ export default function Page() {
                                                                     className: "composer-utility-group",
                                                                     children: [
                                                                         /*#__PURE__*/ _jsx(AgentProjectAccessControl, { ...projectAccess, directory: agentProjectDirectory, onSelectDirectory: (directory)=>handleAgentProjectChange(directory, activeChatId, projectSelectionDraftScope) }, activeChatId),
-                                                                        /*#__PURE__*/ _jsxs("label", {
-                                                                    className: "icon-upload",
-                                                                    "aria-label": "添加图片或文件",
-                                                                    title: "添加图片或文件",
-                                                                    children: [
-                                                                        /*#__PURE__*/ _jsx("input", {
-                                                                            type: "file",
-                                                                            hidden: true,
-                                                                            accept: agentUploadAccept,
-                                                                            multiple: true,
-                                                                            onChange: (e)=>{
-                                                                                if (e.target.files) void addAgentAttachments(e.target.files);
-                                                                                e.currentTarget.value = '';
-                                                                            }
-                                                                        }),
-                                                                        /*#__PURE__*/ _jsx(Icon, {
-                                                                            name: "plus",
-                                                                            size: 16
-                                                                        }),
-                                                                        /*#__PURE__*/ _jsx("span", {
-                                                                            children: "图片 / 文件"
-                                                                        })
-                                                                    ]
-                                                                }),
                                                                         /*#__PURE__*/ _jsxs(AgentComposerMoreMenu, {
                                                                             Icon: Icon,
-                                                                            active: Boolean(agentSkillId || agentWebMode !== 'auto' || activeAgentImageModelId !== 'auto' || agentReasoningEffort !== 'auto'),
+                                                                            variant: "add",
+                                                                            active: Boolean(agentSkillId || agentSkillMenuOpen),
+                                                                            children: /*#__PURE__*/ _jsxs("section", {
+                                                                                className: "agent-composer-add-section",
+                                                                                children: [
+                                                                                    /*#__PURE__*/ _jsx("small", { children: "添加到本轮" }),
+                                                                                    /*#__PURE__*/ _jsxs("label", {
+                                                                                        className: "agent-composer-add-action",
+                                                                                        "aria-label": "添加图片或文件",
+                                                                                        title: "添加图片或文件",
+                                                                                        children: [
+                                                                                            /*#__PURE__*/ _jsx("input", {
+                                                                                                type: "file",
+                                                                                                hidden: true,
+                                                                                                accept: agentUploadAccept,
+                                                                                                multiple: true,
+                                                                                                onChange: (e)=>{
+                                                                                                    if (e.target.files) void addAgentAttachments(e.target.files);
+                                                                                                    e.currentTarget.value = '';
+                                                                                                }
+                                                                                            }),
+                                                                                            /*#__PURE__*/ _jsx(Icon, { name: "upload", size: 15 }),
+                                                                                            /*#__PURE__*/ _jsx("span", { children: "图片 / 文件" })
+                                                                                        ]
+                                                                                    }),
+                                                                                    /*#__PURE__*/ _jsxs("button", {
+                                                                                        type: "button",
+                                                                                        className: `agent-composer-add-action agent-composer-skill-button${agentSkillMenuOpen ? " active" : ""}`,
+                                                                                        "data-agent-settings-dismiss": "true",
+                                                                                        disabled: activeAgentBusy,
+                                                                                        onClick: ()=>agentSkillMenuOpen ? closeAgentSkillMenu() : openAgentSkillMenu(''),
+                                                                                        title: "默认由助手自动选择；需要时可指定，也可在输入框输入 / 呼出",
+                                                                                        "aria-label": "选择本轮技能",
+                                                                                        children: [
+                                                                                            /*#__PURE__*/ _jsx(SkillIcon, { size: 14 }),
+                                                                                            /*#__PURE__*/ _jsx("span", { children: "选择技能" }),
+                                                                                            /*#__PURE__*/ _jsx("small", { children: agentSkillId ? "已指定" : "自动" })
+                                                                                        ]
+                                                                                    })
+                                                                                ]
+                                                                            })
+                                                                        }),
+                                                                        /*#__PURE__*/ _jsxs(AgentComposerMoreMenu, {
+                                                                            Icon: Icon,
+                                                                            active: Boolean(agentWebMode !== 'auto' || activeAgentImageModelId !== 'auto' || agentReasoningEffort !== 'auto'),
                                                                             children: /*#__PURE__*/ _jsxs(_Fragment, {
                                                                                 children: [
                                                                                     /*#__PURE__*/ _jsxs("section", {
@@ -10160,25 +10180,6 @@ export default function Page() {
                                                                                                 onChange: (mode)=>{
                                                                                                     setAgentWebModePreference(mode);
                                                                                                 }
-                                                                                            })
-                                                                                        ]
-                                                                                    }),
-                                                                                    /*#__PURE__*/ _jsxs("section", {
-                                                                                        className: "agent-composer-settings-section",
-                                                                                        children: [
-                                                                                            /*#__PURE__*/ _jsx("small", { children: "技能" }),
-                                                                                            /*#__PURE__*/ _jsxs("button", {
-                                                                                                type: "button",
-                                                                                                className: `agent-quick-button agent-composer-skill-button${agentSkillMenuOpen ? " active" : ""}`,
-                                                                                                "data-agent-settings-dismiss": "true",
-                                                                                                disabled: activeAgentBusy,
-                                                                                                onClick: ()=>agentSkillMenuOpen ? closeAgentSkillMenu() : openAgentSkillMenu(''),
-                                                                                                title: "默认由助手自动选择；点击可指定，也可在输入框输入 / 呼出",
-                                                                                                "aria-label": "选择本轮技能",
-                                                                                                children: [
-                                                                                                    /*#__PURE__*/ _jsx(SkillIcon, { size: 14 }),
-                                                                                                    /*#__PURE__*/ _jsx("span", { children: agentSkillId ? "已指定" : "自动匹配" })
-                                                                                                ]
                                                                                             })
                                                                                         ]
                                                                                     }),

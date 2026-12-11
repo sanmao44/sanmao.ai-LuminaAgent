@@ -46,4 +46,13 @@ test('composer settings panel stays within the viewport and above the composer',
     viewportHeight: 844,
   });
   assert.deepEqual(compact, { left: 12, bottom: 744, maxHeight: 88 });
+
+  const addMenu = calculateAgentComposerSettingsPosition({
+    anchorLeft: 600,
+    composerTop: 300,
+    viewportWidth: 700,
+    viewportHeight: 800,
+    panelWidth: 224,
+  });
+  assert.deepEqual(addMenu, { left: 464, bottom: 510, maxHeight: 278 });
 });
