@@ -21,11 +21,21 @@ version_ok() {
   [ -x "$CANDIDATE" ] || return 1
   VERSION=$("$CANDIDATE" --version 2>/dev/null || true)
   VERSION=${VERSION#v}
+  # Match the sandbox runtime's stable semver gate. A prerelease can satisfy a
+  # major-only launcher check but is rejected by the OS sandbox before spawn.
+  case "$VERSION" in
+    *[!0-9.]*|.*|*..*|*.) return 1 ;;
+  esac
   MAJOR=${VERSION%%.*}
   REST=${VERSION#*.}
+  [ "$REST" != "$VERSION" ] || return 1
   MINOR=${REST%%.*}
+  PATCH=${REST#*.}
+  [ "$PATCH" != "$REST" ] || return 1
+  case "$PATCH" in *.*) return 1 ;; esac
   case "$MAJOR" in ''|*[!0-9]*) return 1 ;; esac
   case "$MINOR" in ''|*[!0-9]*) return 1 ;; esac
+  case "$PATCH" in ''|*[!0-9]*) return 1 ;; esac
   if [ "$MAJOR" -eq 24 ] || [ "$MAJOR" -eq 26 ]; then return 0; fi
   return 1
 }
