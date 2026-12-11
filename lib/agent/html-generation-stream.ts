@@ -1,4 +1,5 @@
 type JsonRecord = Record<string, unknown>;
+const MAX_RETAINED_PARTIAL_CONTENT_CHARS = 120_000;
 
 type StreamedCompletion = {
   model?: string;
@@ -9,15 +10,29 @@ type StreamedCompletion = {
   usage?: unknown;
 };
 
+export function getInterruptedChatCompletionContent(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null;
+  const content = (error as { providerPartialContent?: unknown }).providerPartialContent;
+  return typeof content === 'string' ? content : null;
+}
+
 function record(value: unknown): JsonRecord | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonRecord : null;
 }
 
-function interruptedStreamError(message: string, cause?: unknown) {
-  return Object.assign(new Error(message, cause === undefined ? undefined : { cause }), {
+function retainPartialContent(error: Error, partialContent?: string) {
+  if (partialContent && partialContent.length <= MAX_RETAINED_PARTIAL_CONTENT_CHARS) {
+    Object.defineProperty(error, 'providerPartialContent', { value: partialContent });
+  }
+  return error;
+}
+
+function interruptedStreamError(message: string, cause?: unknown, partialContent?: string) {
+  const error = Object.assign(new Error(message, cause === undefined ? undefined : { cause }), {
     providerFailureKind: 'transport' as const,
     providerPossiblyAccepted: true,
   });
+  return retainPartialContent(error, partialContent);
 }
 
 function providerStreamError(value: unknown, accepted = false) {
@@ -31,7 +46,7 @@ function providerStreamError(value: unknown, accepted = false) {
   });
 }
 
-function signalFailure(signal: AbortSignal, fallback: unknown) {
+function signalFailure(signal: AbortSignal, fallback: unknown, partialContent?: string) {
   const reason = signal.reason instanceof Error
     ? signal.reason
     : fallback instanceof Error
@@ -40,12 +55,13 @@ function signalFailure(signal: AbortSignal, fallback: unknown) {
   const failure = reason as Error & { providerFailureKind?: string; providerPossiblyAccepted?: boolean };
   if (failure.name === 'TimeoutError' || failure.providerFailureKind === 'timeout') {
     failure.providerPossiblyAccepted = true;
+    retainPartialContent(failure, partialContent);
   }
   return failure;
 }
 
-function throwIfAborted(signal: AbortSignal | undefined, fallback?: unknown): void {
-  if (signal?.aborted) throw signalFailure(signal, fallback);
+function throwIfAborted(signal: AbortSignal | undefined, fallback?: unknown, partialContent?: string): void {
+  if (signal?.aborted) throw signalFailure(signal, fallback, partialContent);
 }
 
 function normalizeJsonCompletion(value: unknown): StreamedCompletion {
@@ -143,13 +159,13 @@ export async function readChatCompletionStream(
 
   try {
     while (true) {
-      throwIfAborted(signal);
+      throwIfAborted(signal, undefined, content.join(''));
       let part: ReadableStreamReadResult<Uint8Array>;
       try { part = await reader.read(); } catch (error) {
-        if (signal?.aborted) throw signalFailure(signal, error);
-        throw interruptedStreamError('服务商在文本生成过程中中断了流式响应。', error);
+        if (signal?.aborted) throw signalFailure(signal, error, content.join(''));
+        throw interruptedStreamError('服务商在文本生成过程中中断了流式响应。', error, content.join(''));
       }
-      throwIfAborted(signal);
+      throwIfAborted(signal, undefined, content.join(''));
       if (part.done) {
         readingDone = true;
         break;
@@ -160,7 +176,7 @@ export async function readChatCompletionStream(
     buffer += decoder.decode();
     if (buffer.trim()) consumeFrame(buffer);
     if (!doneMarker && !finishReason) {
-      throw interruptedStreamError('服务商流式响应提前结束，未收到完整文本。');
+      throw interruptedStreamError('服务商流式响应提前结束，未收到完整文本。', undefined, content.join(''));
     }
     return {
       ...(model ? { model } : {}),

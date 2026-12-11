@@ -3917,6 +3917,16 @@ async function prepareDeepSeekResponsesInput(input: DeepSeekResponsesInput): Pro
   return prepared;
 }
 
+function chatOutputTokenOption(provider: Pick<RuntimeProvider, 'platform'>, rawModelId: string, maxOutputTokens: number | undefined) {
+  if (maxOutputTokens === undefined) return {};
+  const modelId = rawModelId.trim().toLowerCase().split('/').pop() || '';
+  const usesCompletionTokenName = provider.platform === 'openai'
+    && /^(?:gpt-5(?:[-.]|$)|o[134](?:[-.]|$))/u.test(modelId);
+  return usesCompletionTokenName
+    ? { max_completion_tokens: maxOutputTokens }
+    : { max_tokens: maxOutputTokens };
+}
+
 export async function chatCompletion(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none'; reasoningEffort?: ChatCompletionReasoningEffort; maxOutputTokens?: number; temperature?: number; topP?: number; topLogprobs?: number; text?: Record<string, unknown>; safetyCheck?: DeepSeekSafetyCheck; title?: DeepSeekResponseTitle; user?: string }, signal?: AbortSignal, options: { timeoutMs?: number } = {}) {
   const requestTimeoutMs = Math.max(1_000, Math.min(600_000, Math.trunc(options.timeoutMs || 180_000)));
   if (is65535ClaudeModelProvider(provider, rawModelId)) {
@@ -3958,6 +3968,7 @@ export async function chatCompletion(provider: RuntimeProvider, rawModelId: stri
     body: JSON.stringify({
       model: rawModelId,
       messages,
+      ...chatOutputTokenOption(provider, rawModelId, payload.maxOutputTokens),
       ...(payload.tools?.length ? { tools: payload.tools, tool_choice: payload.tool_choice || 'auto' } : {}),
       ...(payload.reasoningEffort && payload.reasoningEffort !== 'enabled' && supportsChatReasoningEffort(provider, rawModelId, messages, payload.reasoningEffort)
         ? { reasoning_effort: payload.reasoningEffort } : {}),
@@ -4118,6 +4129,7 @@ export async function chatCompletionStream(provider: RuntimeProvider, rawModelId
       model: rawModelId,
       messages,
       stream: true,
+      ...chatOutputTokenOption(provider, rawModelId, payload.maxOutputTokens),
       ...(payload.tools?.length ? { tools: payload.tools, tool_choice: payload.tool_choice || 'auto' } : {}),
       ...(payload.reasoningEffort && payload.reasoningEffort !== 'enabled' && supportsChatReasoningEffort(provider, rawModelId, messages, payload.reasoningEffort)
         ? { reasoning_effort: payload.reasoningEffort } : {}),

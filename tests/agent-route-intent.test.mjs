@@ -4623,6 +4623,54 @@ test('filesystem success prose is rejected when no tool has executed', async () 
   assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
 });
 
+test('managed plain-text turns recover one interrupted tool-free stream without repeating the prefix', async () => {
+  const prefix = 'A'.repeat(512);
+  const encoder = new TextEncoder();
+  let attempts = 0;
+  const response = (chunks) => new Response(new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      controller.close();
+    },
+  }));
+  const agent = harness({
+    streamReply: async () => {
+      attempts += 1;
+      return attempts === 1
+        ? response([`data: ${JSON.stringify({ choices: [{ delta: { content: prefix }, finish_reason: null }] })}\n\n`])
+        : response([
+          `data: ${JSON.stringify({ choices: [{ delta: { content: ' continued' }, finish_reason: null }] })}\n\n`,
+          `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`,
+        ]);
+    },
+  });
+  const request = new Request('http://localhost/api/agent', {
+    method: 'POST',
+    body: JSON.stringify({
+      managedRun: true, runId: 'managed-stream-recovery-test', stream: false, webMode: 'off',
+      messages: [{ role: 'user', content: '解释一个复杂的编程概念' }],
+    }),
+  });
+  const execution = {
+    signal: request.signal,
+    now: Date.now,
+    checkpoint: async () => {},
+    readSteering: () => [],
+    recordCommandStep: () => {},
+  };
+  const output = await agent.postRaw(request, execution);
+  assert.equal(output.kind, 'stream');
+  const events = (await new Response(output.body).text()).trim().split(/\r?\n\r?\n/)
+    .map((frame) => JSON.parse(frame.replace(/^data:\s*/, '')));
+
+  assert.equal(attempts, 2);
+  assert.equal(events.find((event) => event.type === 'final')?.message, `${prefix} continued`);
+  assert.equal(events.some((event) => event.type === 'error'), false);
+  assert.equal(agent.modelCalls[1].payload.tool_choice, 'none');
+  assert.ok(agent.modelCalls[1].payload.messages.some((message) => message.role === 'assistant' && message.content === prefix));
+  assert.equal(agent.calls.some((call) => call.tools?.length), false);
+});
+
 test('ordinary chat keeps the standard provider response deadline', async () => {
   const agent = harness();
   await agent.post([{ role: 'user', content: '你好' }]);
@@ -5232,11 +5280,79 @@ test('HTML generation uses one tool-free full-document call with an extended dea
   assert.equal(data.files?.[0]?.name, 'SANMAO-交付物.html');
   assert.equal(data.files?.[0]?.mimeType, 'text/html;charset=utf-8');
   assert.equal(data.files?.[0]?.content, content);
+  assert.equal(agent.modelCalls[0].payload.maxOutputTokens, 32_768, 'HTML requests reserve a large output budget');
   assert.equal(agent.images.length, 0, 'SVG visuals embedded in an HTML page do not launch image generation');
   assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
 });
 
 
+test('HTML generation continues one length-limited model output and delivers only the complete file', async () => {
+  const partial = `<!doctype html><html><head><title>length-marker</title></head><body><main>${'已生成的页面内容'.repeat(80)}`;
+  let streamAttempts = 0;
+  const agent = harness({
+    htmlStreamResponse: (payload) => {
+      streamAttempts += 1;
+      assert.equal(payload.maxOutputTokens, 32_768);
+      const content = streamAttempts === 1 ? partial : animatedInteractiveHtml;
+      if (streamAttempts === 2) {
+        assert.match(payload.messages.at(-1).content, /唯一一次续写/);
+        assert.ok(payload.messages.at(-1).content.includes(JSON.stringify(partial)));
+      }
+      const finishReason = streamAttempts === 1 ? 'length' : 'stop';
+      return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: finishReason }] })}\n\ndata: [DONE]\n\n`, {
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    },
+  });
+  const data = await agent.post(requestedHtml);
+
+  assert.equal(data.error, undefined, JSON.stringify(data));
+  assert.equal(data.files.length, 1);
+  assert.equal(data.files[0].content, animatedInteractiveHtml);
+  assert.equal(streamAttempts, 2, 'a length finish gets at most one completion request');
+  assert.equal(agent.modelCalls.length, 2);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
+});
+
+test('a long incomplete HTML response gets one completion pass before any file is delivered', async () => {
+  const partial = `<!doctype html><html><head><title>unfinished</title></head><body><main>${'页面结构'.repeat(300)}`;
+  let streamAttempts = 0;
+  const agent = harness({
+    htmlStreamResponse: (payload) => {
+      streamAttempts += 1;
+      const content = streamAttempts === 1 ? partial : animatedInteractiveHtml;
+      if (streamAttempts === 2) assert.ok(payload.messages.at(-1).content.includes(JSON.stringify(partial)));
+      return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`, {
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    },
+  });
+  const data = await agent.post(requestedHtml);
+
+  assert.equal(data.error, undefined, JSON.stringify(data));
+  assert.equal(data.files.length, 1);
+  assert.equal(data.files[0].content, animatedInteractiveHtml);
+  assert.equal(streamAttempts, 2);
+});
+
+test('a second length-limited HTML output is rejected without a partial download or third call', async () => {
+  const partial = `<!doctype html><html><head><title>still-truncated</title></head><body>${'内容'.repeat(300)}`;
+  let streamAttempts = 0;
+  const agent = harness({
+    htmlStreamResponse: () => {
+      streamAttempts += 1;
+      return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: partial }, finish_reason: 'length' }] })}\n\ndata: [DONE]\n\n`, {
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    },
+  });
+  const data = await agent.post(requestedHtml);
+
+  assert.equal(streamAttempts, 2);
+  assert.equal(agent.modelCalls.length, 2);
+  assert.equal(data.files?.length || 0, 0);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
+});
 test('HTML generation preserves provider failures and never duplicates a timed-out full output request', async () => {
   const failure = Object.assign(new Error('模型在 180 秒内没有返回响应'), { name: 'TimeoutError', providerFailureKind: 'timeout' });
   const agent = harness({ describeProviderFailure: (error) => error.message, reply: () => { throw failure; } });
@@ -5311,6 +5427,56 @@ test('an incomplete HTML provider stream is not saved or submitted again', async
   assert.equal(data.files?.length || 0, 0);
   assert.match(data.error, /未自动重试以避免重复计费/);
   assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
+});
+
+test('an interrupted HTML stream continues once from its bounded prefix and delivers the validated file', async () => {
+  const partial = `<!doctype html><html><head><title>resume-marker</title></head><body><main>${'已生成的页面内容'.repeat(80)}`;
+  let streamAttempts = 0;
+  const agent = harness({
+    htmlStreamResponse: (payload) => {
+      streamAttempts += 1;
+      if (streamAttempts === 1) {
+        return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: partial }, finish_reason: null }] })}\n\n`, {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      const continuation = String(payload.messages[1]?.content || '');
+      assert.match(continuation, /唯一一次续写/);
+      assert.ok(continuation.includes(JSON.stringify(partial)));
+      assert.equal(payload.tools, undefined);
+      return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: animatedInteractiveHtml }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`, {
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    },
+  });
+  const data = await agent.post(requestedHtml);
+
+  assert.equal(data.error, undefined);
+  assert.equal(data.files.length, 1);
+  assert.equal(data.files[0].content, animatedInteractiveHtml);
+  assert.equal(streamAttempts, 2);
+  assert.equal(agent.modelCalls.length, 2);
+});
+
+test('an interrupted HTML continuation does not loop or save a second partial result', async () => {
+  const partial = `<!doctype html><html><body><main>${'已生成的页面内容'.repeat(80)}`;
+  let streamAttempts = 0;
+  const agent = harness({
+    htmlStreamResponse: () => {
+      streamAttempts += 1;
+      const content = streamAttempts === 1 ? partial : `${partial}续写仍未闭合`;
+      return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: null }] })}\n\n`, {
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    },
+  });
+  const data = await agent.post(requestedHtml);
+
+  assert.equal(streamAttempts, 2);
+  assert.equal(agent.modelCalls.length, 2);
+  assert.equal(data.errorCode, 'provider_result_unconfirmed');
+  assert.equal(data.files?.length || 0, 0);
+  assert.doesNotMatch(data.error, /resume-marker|已生成的页面内容/);
 });
 
 test('HTML delivery keeps the current instruction without sending unrelated old context or tools', async () => {

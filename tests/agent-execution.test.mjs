@@ -24,6 +24,8 @@ test('chunked tool markup never becomes a visible delta or a false success', asy
   const chunks = ['<tool_', 'call>{"name":"image_generate",', '"arguments":{"prompt":"test"}}</tool_call>'];
   const upstream = new Response(new ReadableStream({ start(controller) {
     for (const content of chunks) controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`));
+    controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`));
+    controller.enqueue(encoder.encode('data: [DONE]\n\n'));
     controller.close();
   } }));
   let settled;

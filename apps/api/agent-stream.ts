@@ -14,11 +14,34 @@ import type { AgentParallelReviewResult } from '../../packages/contracts/agent-p
 export type GeneratedFile = AgentGeneratedFile;
 
 export type MetadataValue<T> = T | (() => T);
-export type AgentStreamMetadata = AgentParallelReviewResult & { images: Array<{ url: string; revisedPrompt?: string; modelId?: string; modelName?: string; providerName?: string; batchId?: string; batchIndex?: number; batchTotal?: number; batchPrompt?: string; batchStatus?: 'succeeded' | 'failed'; batchError?: string; creativeReview?: CreativeReviewReport }>; batchItems?: Array<{ batchId: string; index: number; total: number; prompt: string; status: 'succeeded' | 'failed'; error?: string; imageCount?: number }>; files: GeneratedFile[]; generations: Array<{ prompt: string; aspectRatio: string; modelId: string; modelName: string; providerName: string; mode: 'generate' | 'edit' }>; model: MetadataValue<string>; modelId?: MetadataValue<string | undefined>; providerName?: MetadataValue<string | undefined>; fallbackFrom?: MetadataValue<string | undefined>; deliverable: AgentDeliverable; needsInput?: boolean; intentPreview?: AgentIntentPreview; durationSeconds?: number; fallback?: string; webSearch?: WebSearchMeta | null; webSearchDecision?: WebSearchDecisionMeta; statuses?: Array<Record<string, unknown>>; skills?: Array<{ id: string; name: string }>; mcpTools?: Array<{ server: string; name: string; readOnly: boolean; ok: boolean; preview?: boolean }>; toolTrace?: ToolLoopTraceStep[]; canvasPatch?: CanvasPatch; progressSteps?: AgentProgressStep[]; resultState?: 'partial'; finalize?: (text: string) => Promise<string> | string; approval?: { id: string; expiresAt: number; message: string; calls: Array<Record<string, unknown>> }; streamBufferChars?: number; emptyMessage?: string; };
+export type AgentStreamMetadata = AgentParallelReviewResult & { images: Array<{ url: string; revisedPrompt?: string; modelId?: string; modelName?: string; providerName?: string; batchId?: string; batchIndex?: number; batchTotal?: number; batchPrompt?: string; batchStatus?: 'succeeded' | 'failed'; batchError?: string; creativeReview?: CreativeReviewReport }>; batchItems?: Array<{ batchId: string; index: number; total: number; prompt: string; status: 'succeeded' | 'failed'; error?: string; imageCount?: number }>; files: GeneratedFile[]; generations: Array<{ prompt: string; aspectRatio: string; modelId: string; modelName: string; providerName: string; mode: 'generate' | 'edit' }>; model: MetadataValue<string>; modelId?: MetadataValue<string | undefined>; providerName?: MetadataValue<string | undefined>; fallbackFrom?: MetadataValue<string | undefined>; deliverable: AgentDeliverable; needsInput?: boolean; intentPreview?: AgentIntentPreview; durationSeconds?: number; fallback?: string; webSearch?: WebSearchMeta | null; webSearchDecision?: WebSearchDecisionMeta; statuses?: Array<Record<string, unknown>>; skills?: Array<{ id: string; name: string }>; mcpTools?: Array<{ server: string; name: string; readOnly: boolean; ok: boolean; preview?: boolean }>; toolTrace?: ToolLoopTraceStep[]; canvasPatch?: CanvasPatch; progressSteps?: AgentProgressStep[]; resultState?: 'partial'; finalize?: (text: string) => Promise<string> | string; approval?: { id: string; expiresAt: number; message: string; calls: Array<Record<string, unknown>> }; streamBufferChars?: number; continueAfterInterruption?: (partialText: string) => Promise<AgentUpstreamResponse | null>; emptyMessage?: string; };
 
 export type AgentUsage = { promptTokens?: number; completionTokens?: number; totalTokens?: number };
 export type AgentStreamSettlement = { status: 'success' | 'error'; responseChars: number; error?: string } & AgentUsage;
 export type AgentUpstreamResponse = { body: ReadableStream<Uint8Array> | null };
+
+const MIN_STREAM_CONTINUATION_PREFIX_CHARS = 512;
+const MAX_STREAM_CONTINUATION_PREFIX_CHARS = 60_000;
+const MAX_STREAM_CONTINUATION_OVERLAP_CHARS = 4_096;
+
+function continuationOverlapLength(previous: string, continuation: string) {
+  const pattern = Array.from(continuation.slice(0, MAX_STREAM_CONTINUATION_OVERLAP_CHARS).split(''));
+  if (!pattern.length) return 0;
+  const prefix = new Array<number>(pattern.length).fill(0);
+  for (let index = 1, matched = 0; index < pattern.length; index += 1) {
+    while (matched > 0 && pattern[index] !== pattern[matched]) matched = prefix[matched - 1]!;
+    if (pattern[index] === pattern[matched]) matched += 1;
+    prefix[index] = matched;
+  }
+  const suffix = previous.slice(-MAX_STREAM_CONTINUATION_OVERLAP_CHARS).split('');
+  let matched = 0;
+  for (let index = 0; index < suffix.length; index += 1) {
+    while (matched > 0 && suffix[index] !== pattern[matched]) matched = prefix[matched - 1]!;
+    if (suffix[index] === pattern[matched]) matched += 1;
+    if (matched === pattern.length && index < suffix.length - 1) matched = prefix[matched - 1]!;
+  }
+  return matched;
+}
 
 export function createAgentStream(upstream: AgentUpstreamResponse | null | (() => Promise<AgentUpstreamResponse | null>), metadata: AgentStreamMetadata, signal?: AbortSignal, onSettled?: (result: AgentStreamSettlement) => Promise<void> | void) {
   const encoder = new TextEncoder();
@@ -35,6 +58,7 @@ export function createAgentStream(upstream: AgentUpstreamResponse | null | (() =
       let text = '';
       let emitted = 0;
       let streamUsage: AgentUsage = {};
+      let receivedTerminalSignal = false;
       const emitSafeText = () => {
         const clean = stripToolCallMarkup(text);
         const safe = clean.slice(0, Math.max(0, clean.length - (metadata.streamBufferChars ?? 96)));
@@ -64,20 +88,40 @@ export function createAgentStream(upstream: AgentUpstreamResponse | null | (() =
           text = metadata.fallback || '';
           if (text) emitSafeText();
         } else {
-          reader = upstreamResponse.body.getReader();
-          let buffer = '';
-          const consume = (raw: string) => {
-            buffer += raw;
-            const events = buffer.split(/\r?\n\r?\n/);
-            buffer = events.pop() || '';
-            for (const event of events) {
+          const readUpstream = async (response: AgentUpstreamResponse, appendVisibleText: boolean) => {
+            if (!response.body) return { content: '', terminal: false, finishReason: '', error: undefined as unknown };
+            reader = response.body.getReader();
+            const streamDecoder = new TextDecoder();
+            let content = '';
+            let buffer = '';
+            let terminal = false;
+            let finishReason = '';
+            let readError: unknown;
+            let readingDone = false;
+            const consumeEvent = (event: string) => {
               const dataLine = event.split(/\r?\n/).find((line) => line.startsWith('data:'));
-              if (!dataLine) continue;
+              if (!dataLine) return;
               const value = dataLine.slice(5).trim();
-              if (!value || value === '[DONE]') continue;
+              if (!value) return;
+              if (value === '[DONE]') {
+                terminal = true;
+                return;
+              }
               try {
                 const parsed = JSON.parse(value);
                 const payload = parsed?.data || parsed;
+                if (payload?.error) {
+                  readError = Object.assign(new Error('服务商流式响应未能完成。'), {
+                    providerFailureKind: 'upstream',
+                    providerPossiblyAccepted: true,
+                  });
+                  return;
+                }
+                const choice = payload?.choices?.[0];
+                if (typeof choice?.finish_reason === 'string' && choice.finish_reason.trim()) {
+                  finishReason = choice.finish_reason.trim().toLowerCase();
+                  terminal = true;
+                }
                 const usage = payload?.usage;
                 if (usage && typeof usage === 'object') {
                   const prompt = Number(usage.prompt_tokens ?? usage.input_tokens);
@@ -92,27 +136,110 @@ export function createAgentStream(upstream: AgentUpstreamResponse | null | (() =
                     ...(hasTotal ? { totalTokens: total } : hasPrompt && hasCompletion ? { totalTokens: prompt + completion } : {}),
                   };
                 }
-                const delta = payload?.choices?.[0]?.delta?.content || payload?.choices?.[0]?.message?.content || '';
-                if (typeof delta === 'string' && delta) { text += delta; emitSafeText(); }
+                const delta = choice?.delta?.content || choice?.message?.content || '';
+                if (typeof delta === 'string' && delta) {
+                  content += delta;
+                  if (appendVisibleText) {
+                    text += delta;
+                    emitSafeText();
+                  }
+                }
               } catch {}
-            }
-          };
-          while (true) {
-            if (signal?.aborted) return;
-            const part = await reader.read();
-            if (part.done) break;
-            if (signal?.aborted) return;
-            consume(decoder.decode(part.value, { stream: true }));
-          }
-          if (signal?.aborted) return;
-          consume(decoder.decode());
-          if (!text && buffer.trim()) {
+            };
+            const consume = (raw: string, flush = false) => {
+              buffer += raw;
+              const events = buffer.split(/\r?\n\r?\n/);
+              const pending = events.pop() || '';
+              buffer = flush ? '' : pending;
+              for (const event of events) consumeEvent(event);
+              if (flush && pending.trim()) consumeEvent(pending);
+            };
             try {
-              const parsed = JSON.parse(buffer.trim().replace(/^data:\s*/, ''));
-              const payload = parsed?.data || parsed;
-              text = payload?.choices?.[0]?.message?.content || payload?.choices?.[0]?.text || '';
-              if (text) emitSafeText();
-            } catch {}
+              while (true) {
+                if (signal?.aborted) break;
+                const part = await reader.read();
+                if (part.done) {
+                  readingDone = true;
+                  break;
+                }
+                if (signal?.aborted) break;
+                consume(streamDecoder.decode(part.value, { stream: true }));
+                if (readError) break;
+              }
+              if (!signal?.aborted) {
+                consume(streamDecoder.decode());
+                const trailing = buffer.trim();
+                consume('', true);
+                if (!content && trailing) {
+                  try {
+                    const parsed = JSON.parse(trailing.replace(/^data:\s*/, ''));
+                    const payload = parsed?.data || parsed;
+                    const choice = payload?.choices?.[0];
+                    const completeJsonText = choice?.message?.content || choice?.text || '';
+                    if (typeof completeJsonText === 'string' && completeJsonText) {
+                      content = completeJsonText;
+                      terminal = true;
+                      finishReason = typeof choice?.finish_reason === 'string' ? choice.finish_reason.toLowerCase() : 'stop';
+                      if (appendVisibleText) {
+                        text += completeJsonText;
+                        emitSafeText();
+                      }
+                    }
+                  } catch {}
+                }
+              }
+            } catch (error) {
+              readError = publicModelInputError(error) ? error : Object.assign(new Error('服务商流式响应在生成过程中中断。', { cause: error }), {
+                providerFailureKind: 'transport',
+                providerPossiblyAccepted: true,
+              });
+            } finally {
+              if (!readingDone) {
+                try { await reader.cancel(readError); } catch { /* stream may already be closed */ }
+              }
+              try { reader.releaseLock(); } catch { /* reader may already be released */ }
+            }
+            return { content, terminal, finishReason, error: readError };
+          };
+          const isIncomplete = (result: Awaited<ReturnType<typeof readUpstream>>) => Boolean(result.error)
+            || !result.terminal
+            || ['length', 'max_tokens', 'max_output_tokens', 'incomplete'].includes(result.finishReason);
+          const incompleteStreamError = (error?: unknown) => error && typeof error === 'object' && 'providerFailureKind' in error
+            ? error
+            : Object.assign(new Error('服务商流式响应未收到完整结束标记。'), {
+              providerFailureKind: 'transport',
+              providerPossiblyAccepted: true,
+              ...(error ? { cause: error } : {}),
+            });
+          const canResumeInterruptedStream = (error: unknown) => {
+            if (!error) return true;
+            if (typeof error !== 'object') return false;
+            const failure = error as { providerFailureKind?: unknown; providerPossiblyAccepted?: unknown };
+            return failure.providerFailureKind === 'transport' && failure.providerPossiblyAccepted === true;
+          };
+
+          let result = await readUpstream(upstreamResponse, true);
+          if (signal?.aborted) return;
+          if (isIncomplete(result)) {
+            const canContinue = Boolean(metadata.continueAfterInterruption)
+              && text.length >= MIN_STREAM_CONTINUATION_PREFIX_CHARS
+              && text.length <= MAX_STREAM_CONTINUATION_PREFIX_CHARS
+              && !hasInlineToolCallMarkup(text)
+              && !publicModelInputError(result.error)
+              && canResumeInterruptedStream(result.error)
+              && !signal?.aborted;
+            if (!canContinue) throw incompleteStreamError(result.error);
+
+            send(controller, { type: 'status', stage: 'answering', message: '回答流中断，正在从已收到的位置续写一次…' });
+            const continuedResponse = await metadata.continueAfterInterruption!(text);
+            if (signal?.aborted) return;
+            if (!continuedResponse?.body) throw incompleteStreamError();
+            result = await readUpstream(continuedResponse, false);
+            if (signal?.aborted) return;
+            if (isIncomplete(result) || !result.content.trim()) throw incompleteStreamError(result.error);
+            const overlap = continuationOverlapLength(text, result.content);
+            text += result.content.slice(overlap);
+            emitSafeText();
           }
         }
         if (signal?.aborted) return;
