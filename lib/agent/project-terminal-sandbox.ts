@@ -51,12 +51,9 @@ function safeEnvironment(source: NodeJS.ProcessEnv, tempDirectory: string): Reco
     const value = source[key];
     return value === undefined ? [] : [[key, value]];
   }));
-  if (process.platform === 'win32') {
-    environment.TEMP = tempDirectory;
-    environment.TMP = tempDirectory;
-  } else {
-    environment.TMPDIR = tempDirectory;
-  }
+  environment.TEMP = tempDirectory;
+  environment.TMP = tempDirectory;
+  environment.TMPDIR = tempDirectory;
   return environment;
 }
 

@@ -10,6 +10,7 @@ import type {
   AssetDiscoveryResult,
   AssetVideoMetadata,
 } from '@/packages/contracts/asset-discovery';
+import { scanProjectPathMentions } from '@/packages/agent-core/local-project-check';
 import { filesystemApprovalReason, filesystemPathProblem } from './mcp/filesystem-policy';
 
 export const ASSET_DISCOVERY_LIMITS = {
@@ -138,7 +139,9 @@ function resultFor(
 }
 
 function selectionFromInstruction(instruction: string, roots: readonly string[]) {
-  const matches = instruction.match(/(?:[A-Za-z]:[\\/][^"'<>|?*\r\n]+|\\\\[^"'<>|?*\r\n]+)/g) || [];
+  const matches = process.platform === 'win32'
+    ? instruction.match(/(?:[A-Za-z]:[\\/][^"'<>|?*\r\n]+|\\\\[^"'<>|?*\r\n]+)/g) || []
+    : scanProjectPathMentions(instruction).candidates;
   const explicit = matches
     .map((value) => value.replace(/[，。！？?!；;]+$/u, '').trim())
     .find((value) => roots.some((root) => filesystemPathProblem(value, { roots: [root] }) === null));

@@ -1,19 +1,21 @@
 {
   "schemaVersion": 1,
-  "latestVersion": "0.7.109",
-  "releaseUrl": "https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/tag/v0.7.109",
+  "latestVersion": "0.7.110",
+  "releaseUrl": "https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/tag/v0.7.110",
   "projectUrl": "https://github.com/sanmao44/sanmao.ai-LuminaAgent",
-  "packageUrl": "https://ghfast.top/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.109/SANMAO.AI-0.7.109.zip",
+  "packageUrl": "https://ghfast.top/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.110/SANMAO.AI-0.7.110.zip",
   "mirrorUrls": [
-    "https://ghfast.top/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.109/SANMAO.AI-0.7.109.zip",
-    "https://gh-proxy.com/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.109/SANMAO.AI-0.7.109.zip",
-    "https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.109/SANMAO.AI-0.7.109.zip"
+    "https://ghfast.top/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.110/SANMAO.AI-0.7.110.zip",
+    "https://gh-proxy.com/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.110/SANMAO.AI-0.7.110.zip",
+    "https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.110/SANMAO.AI-0.7.110.zip"
   ],
-  "sha256": "f009c181f39093d16018179452224024115947609b1e3afc9301a151507a53a4",
+  "sha256": "78299e6dd87a3e67757a9a7b2bf39944edf82a2150ce1268bd6f5fd11622e0a9",
   "notes": [
-    "新增空白画布首次使用引导，支持从导入素材、创建节点或让 Agent 起稿开始工作。",
-    "改进画布三维生成参考图绑定、上传与多视图交换，删除或替换源图片时保持引用一致。",
-    "修复克隆语音引擎与音速参数校验，保留用户选择的音色和引擎并给出明确错误提示。",
-    "延长文件生成 Agent 的首轮完成时限，降低复杂文件交付因模型生成参数较慢而超时的概率。"
+    "主界面 Agent 和超级画布提供 LLM／图像双入口，可分别选择对话模型和图像模型。",
+    "改进 Excel、Word、PPT 和 HTML 的附件交付、预览与项目保存，优化 Excel 下载后的列宽、换行和表头排版。",
+    "任务成功或失败时播放一次短提示音，减少重复提醒。技能面板在任务运行时也可关闭。",
+    "改进 Agent 的请求路由、受授权的项目终端命令和失败反馈，方便继续中断的工作。",
+    "改进超级画布的图片超分、扩图和视频任务恢复，刷新或断开后可从已有任务取回结果。",
+    "修复 Linux 和 macOS 启动脚本的换行格式，支持从对话中识别已授权的本地素材目录。"
   ]
 }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -30,7 +30,7 @@ function sandboxProcess({ stdout = '', stderr = '', wait = { exitCode: 0, timedO
 }
 
 function testDirectories(t) {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-sandbox-test-'));
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-sandbox-test-')));
   const project = path.join(root, 'project');
   const tools = path.join(root, 'tools');
   const history = path.join(root, 'history');
@@ -107,6 +107,8 @@ test('sandbox runner applies project-only writes, read-only tool paths, private 
       PATH: tools,
       USERPROFILE: root,
       TEMP: os.tmpdir(),
+      TMP: os.tmpdir(),
+      TMPDIR: os.tmpdir(),
       SANMAO_TEST_SECRET: 'must-not-enter-the-child-environment',
     }),
   });
@@ -131,6 +133,7 @@ test('sandbox runner applies project-only writes, read-only tool paths, private 
   assert.equal(policyEnvironment.SANMAO_TEST_SECRET, undefined);
   assert.equal(policyEnvironment.TEMP, temporaryPath);
   assert.equal(policyEnvironment.TMP, temporaryPath);
+  assert.equal(policyEnvironment.TMPDIR, temporaryPath);
   assert.deepEqual(policyOptions, process.platform === 'win32' ? { containerType: 'processcontainer' } : undefined);
   assert.equal(existsSync(temporaryPath), false, 'per-run scratch space is removed after the sandbox settles');
   assert.ok(scratchPaths.includes('running'));

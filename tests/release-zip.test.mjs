@@ -50,6 +50,8 @@ test('发布 ZIP 允许无共享 Worker 并保留空地址配置', async () => {
     const entries = unzipSync(await readFile(output));
     const relayConfig = JSON.parse(new TextDecoder().decode(entries['relay/default-config.json']));
     assert.equal(relayConfig.defaultMediaRelayUrl, '');
+    assert.ok(entries['package.json'], 'the archive contains the application version');
+    assert.equal(entries['update.json'], undefined, 'the archive cannot embed its own SHA-256');
   } finally {
     await rm(temporaryDirectory, { recursive: true, force: true });
   }

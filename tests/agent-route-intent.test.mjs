@@ -6691,11 +6691,21 @@ test('Filesystem recovery keeps the authorized project terminal selectable after
   assert.deepEqual(agent.projectTerminalCalls.map((call) => call.command), ['Get-ChildItem -Name missing.ts']);
   assert.equal(agent.mcpCalls.length, 1);
 });
-test('explicit command request falls back to the project OS sandbox when the model omits tool calls', async (t) => {
+test('explicit command request falls back through the project sandbox adapter when the model omits tool calls', async (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-command-terminal-fallback-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const actualCommands = [];
-  const sandbox = createProjectTerminalSandboxRunner();
+  const sandboxRequests = [];
+  const sandbox = createProjectTerminalSandboxRunner({
+    loadRuntime: async () => ({
+      policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+      probe: async () => ({ tier: 'base-container', warnings: [] }),
+      spawn: async (request) => {
+        sandboxRequests.push(request);
+        return { warnings: [], async wait() { return { exitCode: 0, timedOut: false }; } };
+      },
+    }),
+  });
   const projectTerminalPort = createProjectTerminalPort({
     listAuthorizedRoots: () => [root],
     runSandboxedCommand: (request, options) => {
@@ -6733,6 +6743,9 @@ test('explicit command request falls back to the project OS sandbox when the mod
   assert.equal(fallbackPromptSeen, true, 'the application must enter the dedicated project CLI recovery turn');
   assert.equal(result.message, '项目命令已在 OS 沙箱中执行并返回成功退出码。');
   assert.deepEqual(actualCommands, [command]);
+  assert.equal(sandboxRequests.length, 1);
+  assert.equal(sandboxRequests[0].containment.type, 'process');
+  assert.equal(sandboxRequests[0].network.egress.default, 'deny');
 });
 
 test('full-access terminal recovery keeps the sandbox tool available through verification', async (t) => {

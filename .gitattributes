@@ -1,3 +1,4 @@
-scripts/free-relay-common.sh text eol=lf
+*.sh text eol=lf
+*.command text eol=lf
 SANMAO.AI.app/Contents/MacOS/SANMAO.AI text eol=lf
 public/local-models/** -text
