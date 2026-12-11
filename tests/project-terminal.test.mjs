@@ -64,6 +64,33 @@ test('project terminal executes in the authorized project, streams a step, and r
   assert.match(denied.error, /授权/);
   assert.equal(executions.length, 1, 'an unauthorized directory never reaches the sandbox runner');
 });
+test('project terminal summarizes TAP and runtime failures while redacting stack paths and secret values', () => {
+  const result = projectTerminalDiagnostics({
+    exitCode: 1,
+    outputTruncated: false,
+    stdout: 'not ok 2 - writes the project artifact\n# fail 1\n',
+    stderr: 'AssertionError [ERR_ASSERTION]: expected "sk-12345678901234567890abcdef"\n    at TestContext.<anonymous> (C:\\Users\\wc103\\private-project\\fixture.test.mjs:41:17)',
+  });
+
+  assert.deepEqual(result.categories, ['test_failure', 'assertion_failure']);
+  assert.deepEqual(result.failureDetails, [
+    '测试失败 #2：writes the project artifact',
+    '测试失败数：1',
+    '运行时错误：AssertionError（ERR_ASSERTION）',
+    '代码位置：第 41 行，第 17 列',
+  ]);
+  assert.doesNotMatch(JSON.stringify(result), /private-project|sk-1234567890|fixture\\.test\\.mjs/u);
+
+  const specReporter = projectTerminalDiagnostics({
+    exitCode: 1,
+    outputTruncated: false,
+    stdout: '✖ renders a missing value (0.3ms)\n',
+    stderr: '',
+  });
+  assert.ok(specReporter.categories.includes('test_failure'));
+  assert.deepEqual(specReporter.failureDetails, ['测试失败：renders a missing value']);
+});
+
 test('project terminal sends bounded compiler diagnostics to the model without exposing source paths or credential values', () => {
   const result = projectTerminalDiagnostics({
     exitCode: 2,

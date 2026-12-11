@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createTsRequire } from './ts-require.mjs';
@@ -14,6 +14,8 @@ const filesystemEdit = requireTs('./mcp/filesystem-edit');
 const filesystemPolicy = requireTs('./mcp/filesystem-policy');
 const { createProjectTypecheckPort } = requireTs('./agent/project-typecheck');
 const { createProjectCommandPort } = requireTs('./agent/project-command');
+const { createProjectTerminalPort } = requireTs('./agent/project-terminal');
+const { createProjectTerminalSandboxRunner } = requireTs('./agent/project-terminal-sandbox');
 const { createProviderCoordinator } = requireTs('../packages/model-runtime/provider-coordinator');
 const { createAgentModelInvoker } = requireTs('../packages/model-runtime/agent-invoker');
 function harness(options = {}) {
@@ -6624,7 +6626,7 @@ test('full-access terminal recovery keeps the sandbox tool available through ver
       if (request.command === 'Get-Command gh -All') {
         validationRuns += 1;
         return { command: request.command, directory: request.directory, exitCode: validationRuns === 1 ? 1 : 0,
-          stdout: validationRuns === 1 ? '' : 'gh.exe found', stderr: validationRuns === 1 ? 'gh was not found' : '', durationMs: 5,
+          stdout: validationRuns === 1 ? 'not ok 1 - resolves the configured CLI\n# fail 1\n' : 'gh.exe found', stderr: validationRuns === 1 ? 'AssertionError [ERR_ASSERTION]: gh was not found\n    at Object.<anonymous> (C:\\Users\\wc103\\private-project\\check.test.mjs:8:3)' : '', durationMs: 5,
           timedOut: false, cancelled: false, outputTruncated: false };
       }
       return { command: request.command, directory: request.directory, exitCode: 0, stdout: 'gh.exe found', stderr: '',
@@ -6648,6 +6650,10 @@ test('full-access terminal recovery keeps the sandbox tool available through ver
       }
       if (receipt('terminal-validation-initial')) {
         assert.match(receipt('terminal-validation-initial').content, /exitCode/u);
+        assert.match(receipt('terminal-validation-initial').content, /failureDetails/u, 'the model receives bounded diagnostics to guide recovery');
+        assert.match(receipt('terminal-validation-initial').content, /测试失败 #1：resolves the configured CLI/u, 'the model receives the failed test name');
+        assert.match(receipt('terminal-validation-initial').content, /代码位置：第 8 行，第 3 列/u, 'the model receives a useful stack location without the path');
+        assert.doesNotMatch(receipt('terminal-validation-initial').content, /private-project|check.test.mjs/u);
         assert.ok(offered.includes('project_terminal'), 'the model receives the authorized terminal for repair');
         return { content: null, tool_calls: [{ id: 'terminal-repair', type: 'function', function: {
           name: 'project_terminal', arguments: JSON.stringify({ command: 'where.exe gh' }),
@@ -6667,6 +6673,86 @@ test('full-access terminal recovery keeps the sandbox tool available through ver
   assert.deepEqual(agent.projectTerminalCalls.map((call) => call.command), ['Get-Command gh -All', 'where.exe gh', 'Get-Command gh -All']);
   assert.equal(validationRuns, 2, 'the original verification is rerun after the repair');
 });
+test('real project OS sandbox closes the Agent repair and verification loop', {
+  skip: process.env.SANMAO_RUN_AGENT_SANDBOX_LOOP_INTEGRATION === '1'
+    ? false : 'Set SANMAO_RUN_AGENT_SANDBOX_LOOP_INTEGRATION=1 to run the Agent + host OS sandbox integration check',
+}, async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-agent-sandbox-loop-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const marker = path.join(root, '.agent-loop-repair');
+  const checkFile = path.join(root, 'check.cjs');
+  writeFileSync(checkFile,
+    "const fs = require('node:fs');\nif (!fs.existsSync('.agent-loop-repair')) throw new Error('project repair marker is missing');\nconsole.log('verification-passed');\n",
+    'utf8');
+  const makeNodeCommand = (code) => {
+    const encoded = Buffer.from(code, 'utf8').toString('base64');
+    return process.platform === 'win32'
+      ? "node -e \"eval(Buffer.from('" + encoded + "', 'base64').toString())\""
+      : "node -e 'eval(Buffer.from(\"" + encoded + "\", \"base64\").toString())'";
+  };
+  const initialCommand = 'node check.cjs';
+  const repairCommand = makeNodeCommand("require('node:fs').writeFileSync('.agent-loop-repair', 'fixed')");
+  const actualCommands = [];
+  const sandbox = createProjectTerminalSandboxRunner();
+  const projectTerminalPort = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    runSandboxedCommand: (request, options) => { actualCommands.push(request.command); return sandbox(request, options); },
+  });
+  let initialCheckIssued = false;
+  const agent = harness({
+    filesystemRoots: [root],
+    projectTerminalPort,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: (payload, count) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      const receipt = (id) => payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === id);
+      const verified = receipt('agent-loop-check-verified');
+      if (verified) {
+        assert.match(verified.content, /"ok":true/u);
+        assert.match(verified.content, /"exitCode":0/u);
+        assert.equal(existsSync(marker), true, 'the repair was written inside the selected project');
+        assert.equal(readFileSync(marker, 'utf8'), 'fixed');
+        return { content: '已在项目 OS 沙箱内修复并重新运行验证，检查通过。' };
+      }
+      if (receipt('agent-loop-repair')) {
+        assert.match(receipt('agent-loop-repair').content, /"ok":true/u);
+        assert.ok(offered.includes('project_terminal'), 'the terminal remains available for the original verification');
+        return { content: null, tool_calls: [{ id: 'agent-loop-check-verified', type: 'function', function: {
+          name: 'project_terminal', arguments: JSON.stringify({ command: initialCommand }),
+        } }] };
+      }
+      const failed = receipt('agent-loop-check-initial');
+      if (failed) {
+        assert.match(failed.content, /"ok":false/u);
+        assert.match(failed.content, /"runtime_exception"/u, 'the nonzero run is identified as a runtime failure');
+        assert.match(failed.content, /运行时错误：Error：project repair marker is missing/u);
+        assert.match(failed.content, /代码位置：第 2 行/u);
+        assert.doesNotMatch(failed.content, /check\.cjs|sanmao-agent-sandbox-loop/u,
+          'the model receives useful diagnostics without host paths');
+        assert.ok(offered.includes('project_terminal'), 'the model can issue a bounded repair command');
+        return { content: null, tool_calls: [{ id: 'agent-loop-repair', type: 'function', function: {
+          name: 'project_terminal', arguments: JSON.stringify({ command: repairCommand }),
+        } }] };
+      }
+      if (!initialCheckIssued && offered.includes('project_terminal')) {
+        initialCheckIssued = true;
+        return { content: null, tool_calls: [{ id: 'agent-loop-check-initial', type: 'function', function: {
+          name: 'project_terminal', arguments: JSON.stringify({ command: initialCommand }),
+        } }] };
+      }
+      if (count <= 2) return { content: '我先检查项目里的实际验证结果。' };
+      return { content: '项目终端未在本轮提供，不能声称已运行验证。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '在当前项目里用命令行运行 node check.cjs；若失败，依据报错修复并重新验证。' }], { projectDirectory: root });
+
+  assert.equal(result.needsApproval, undefined, JSON.stringify(result));
+  assert.equal(result.message, '已在项目 OS 沙箱内修复并重新运行验证，检查通过。');
+  assert.deepEqual(actualCommands, [initialCommand, repairCommand, initialCommand]);
+  assert.equal(existsSync(marker), true);
+});
+
 test('full-access project CLI fallback executes in the authorized sandbox and returns only filtered diagnostics', async (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-full-access-fallback-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

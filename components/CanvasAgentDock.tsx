@@ -720,6 +720,7 @@ export default function CanvasAgentDock({
   const [workspaceSteps, setWorkspaceSteps] = useState<AgentProgressStep[]>([]);
   const [model, setModel] = useState("auto");
   const [imageModelId, setImageModelId] = useState("auto");
+  const [modelChoiceKind, setModelChoiceKind] = useState<"chat" | "image">("chat");
   const [webMode, setWebMode] = useState<AgentWebMode>("off");
   const [reasoningEffort, setReasoningEffort] = useState<AgentReasoningEffort>("auto");
   const [parallelReview, setParallelReview] = useState(false);
@@ -3425,40 +3426,61 @@ export default function CanvasAgentDock({
               <SkillIcon size={14} />
               <span>技能</span>
             </button>
-            {/* 模型选择复用全站同一套 ModelPicker：搜索、收藏、最近调用、按服务商筛选都在里面。 */}
-            <div className={`canvas-agent-dock-model-wrap${busy ? " is-busy" : ""}`} inert={busy ? true : undefined}>
-              <ModelPicker
-                models={runtime?.models || []}
-                value={model}
-                capability="chat"
-                portalZIndex={CANVAS_Z_INDEX.modalPopover}
-                dialogPortalZIndex={CANVAS_Z_INDEX.modelDialog}
-                defaultProviderId={runtime?.settings.defaultProviderId}
-                defaultProviderName={runtime?.providers.find((item) => item.id === runtime?.settings.defaultProviderId)?.name}
-                defaultModelId={runtime?.settings.agentModelId}
-                triggerLabelMode="model"
-                placeholder="选择对话模型"
-                onChange={changeChatModel}
-                className="canvas-agent-dock-model"
-              />
-            </div>
-            <div className={`canvas-agent-dock-model-wrap canvas-agent-dock-creative-model-wrap${busy ? " is-busy" : ""}`} inert={busy ? true : undefined}>
-              <ModelPicker
-                models={creativeModelPickerModels}
-                value={imageModelId}
-                capability={liveCreativeCapability}
-                portalZIndex={CANVAS_Z_INDEX.modalPopover}
-                dialogPortalZIndex={CANVAS_Z_INDEX.modelDialog}
-                defaultProviderId={runtime?.settings.defaultProviderId}
-                defaultProviderName={runtime?.providers.find((item) => item.id === runtime?.settings.defaultProviderId)?.name}
-                defaultModelId={runtime?.settings.defaultImageModelId}
-                automaticHint="自动按当前生图或改图任务选择模型"
-                triggerPrefix="创作"
-                triggerLabelMode="model"
-                placeholder="选择创作模型"
-                onChange={setImageModelId}
-                className="canvas-agent-dock-model canvas-agent-dock-creative-model"
-              />
+            {/* 模型类型只切换要编辑的模型；Agent 仍按提示词自动判断任务。 */}
+            <div className="canvas-agent-dock-model-control">
+              <div className="canvas-agent-dock-model-kind" role="group" aria-label="选择要设置的模型类型">
+                <button
+                  type="button"
+                  aria-pressed={modelChoiceKind === "chat"}
+                  disabled={busy}
+                  title="设置本轮 LLM 对话模型"
+                  onClick={() => setModelChoiceKind("chat")}
+                >LLM</button>
+                <button
+                  type="button"
+                  aria-pressed={modelChoiceKind === "image"}
+                  disabled={busy}
+                  title="设置图像生成模型；不会覆盖 LLM 模型"
+                  onClick={() => setModelChoiceKind("image")}
+                >图像</button>
+              </div>
+              {modelChoiceKind === "chat" ? (
+                <div className={`canvas-agent-dock-model-wrap${busy ? " is-busy" : ""}`} inert={busy ? true : undefined}>
+                  <ModelPicker
+                    models={runtime?.models || []}
+                    value={model}
+                    capability="chat"
+                    portalZIndex={CANVAS_Z_INDEX.modalPopover}
+                    dialogPortalZIndex={CANVAS_Z_INDEX.modelDialog}
+                    defaultProviderId={runtime?.settings.defaultProviderId}
+                    defaultProviderName={runtime?.providers.find((item) => item.id === runtime?.settings.defaultProviderId)?.name}
+                    defaultModelId={runtime?.settings.agentModelId}
+                    triggerLabelMode="model"
+                    placeholder="选择对话模型"
+                    onChange={changeChatModel}
+                    className="canvas-agent-dock-model"
+                  />
+                </div>
+              ) : (
+                <div className={`canvas-agent-dock-model-wrap canvas-agent-dock-creative-model-wrap${busy ? " is-busy" : ""}`} inert={busy ? true : undefined}>
+                  <ModelPicker
+                    models={creativeModelPickerModels}
+                    value={imageModelId}
+                    capability={liveCreativeCapability}
+                    portalZIndex={CANVAS_Z_INDEX.modalPopover}
+                    dialogPortalZIndex={CANVAS_Z_INDEX.modelDialog}
+                    defaultProviderId={runtime?.settings.defaultProviderId}
+                    defaultProviderName={runtime?.providers.find((item) => item.id === runtime?.settings.defaultProviderId)?.name}
+                    defaultModelId={runtime?.settings.defaultImageModelId}
+                    automaticHint="自动按当前生图或改图任务选择模型"
+                    triggerPrefix="图像"
+                    triggerLabelMode="model"
+                    placeholder="选择图像模型"
+                    onChange={setImageModelId}
+                    className="canvas-agent-dock-model canvas-agent-dock-creative-model"
+                  />
+                </div>
+              )}
             </div>
             <button
               type="button"

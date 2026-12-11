@@ -12,6 +12,9 @@ const TERMINAL_FAILURES = [
   ['permission_denied', /\b(?:EACCES|EPERM)\b|access (?:is )?denied|permission denied/iu],
   ['invalid_argument', /\b(?:ERR_INVALID_ARG_TYPE|EINVAL)\b|unknown option|unrecognized (?:option|argument)/iu],
   ['execution_policy_blocked', /PSSecurityException|about_Execution_Policies|running scripts is disabled|禁止运行脚本/iu],
+  ['test_failure', /^(?:not ok\s+\d+|✖(?:\s+\d+)?)(?:\s+-|\s|$)/mu],
+  ['assertion_failure', /\b(?:AssertionError|ERR_ASSERTION)\b/u],
+  ['runtime_exception', /^(?:Error|TypeError|ReferenceError|SyntaxError|RangeError|URIError):/mu],
 ] as const;
 
 const TYPESCRIPT_DIAGNOSTIC = /^.+?\.(?:[cm]?[jt]sx?)\((\d+),(\d+)\): error (TS\d{3,5}): (.{1,500})$/u;
@@ -32,20 +35,49 @@ function safeDiagnosticMessage(value: string) {
 function failureDetails(output: string) {
   const details: string[] = [];
   const seen = new Set<string>();
+  let locationAdded = false;
+  const add = (value: string) => {
+    const detail = value.slice(0, 500);
+    if (detail && !seen.has(detail) && details.length < MAX_FAILURE_DETAILS) {
+      seen.add(detail);
+      details.push(detail);
+    }
+  };
+  const testFailure = /^(?:not ok\s+(\d+)(?:\s+-\s*|\s+)|✖(?:\s+(\d+))?(?:\s+-\s*|\s+)?)(.+?)(?:\s+\(\d+(?:\.\d+)?\s*ms\))?$/u;
+  const testFailureCount = /^(?:ℹ\s+|#\s*)?fail\s+([1-9]\d*)$/iu;
+  const runtimeError = /^(AssertionError|TypeError|ReferenceError|SyntaxError|RangeError|URIError|Error)(?:\s+\[([A-Z][A-Z0-9_]{2,63})\])?:\s*(.{1,700})$/u;
+  const location = /:(\d{1,6}):(\d{1,6})[)'"\s,]*$/u;
   for (const rawLine of output.replace(CONTROL_SGR, '').replace(/\r\n?/gu, '\n').split('\n')) {
     const line = rawLine.trim();
-    if (!line || PRIVATE_LINE.test(line) || TOKEN.test(line)) continue;
+    if (!line) continue;
     const typescript = TYPESCRIPT_DIAGNOSTIC.exec(line);
     if (typescript) {
       const message = safeDiagnosticMessage(typescript[4]);
       if (!message) continue;
-      const detail = `TypeScript ${typescript[3]}（第 ${typescript[1]} 行，第 ${typescript[2]} 列）：${message}`;
-      if (!seen.has(detail)) { seen.add(detail); details.push(detail); }
+      add('TypeScript ' + typescript[3] + '（第 ' + typescript[1] + ' 行，第 ' + typescript[2] + ' 列）：' + message);
     }
     const npmCode = NPM_ERROR_CODE.exec(line);
-    if (npmCode) {
-      const detail = `包管理器错误码：${npmCode[1]}`;
-      if (!seen.has(detail)) { seen.add(detail); details.push(detail); }
+    if (npmCode) add('包管理器错误码：' + npmCode[1]);
+    const failedTest = testFailure.exec(line);
+    if (failedTest) {
+      const title = failedTest[3] ? safeDiagnosticMessage(failedTest[3]) : '';
+      const number = failedTest[1] || failedTest[2];
+      add('测试失败' + (number ? ' #' + number : '') + (title ? '：' + title : ''));
+    }
+    const failCount = testFailureCount.exec(line);
+    if (failCount) add('测试失败数：' + failCount[1]);
+    if (!locationAdded && /^(?:at\b|location:)/iu.test(line)) {
+      const position = location.exec(line);
+      if (position) {
+        add('代码位置：第 ' + position[1] + ' 行，第 ' + position[2] + ' 列');
+        locationAdded = true;
+      }
+    }
+    const exception = runtimeError.exec(line);
+    if (exception) {
+      const message = safeDiagnosticMessage(exception[3]);
+      const identity = exception[1] + (exception[2] ? '（' + exception[2] + '）' : '');
+      add('运行时错误：' + identity + (message ? '：' + message : ''));
     }
     if (details.length >= MAX_FAILURE_DETAILS) break;
   }
