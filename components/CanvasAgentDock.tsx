@@ -5,6 +5,8 @@ import type { ClipboardEvent as ReactClipboardEvent, PointerEvent as ReactPointe
 import AgentApprovalCard, { type AgentApprovalOutcome } from "@/components/AgentApprovalCard";
 import AgentApprovalResult from "@/components/AgentApprovalResult";
 import { ChatFilePreviewPortal, type ChatFilePreview } from "@/components/ChatFilePreviewDialog";
+import type { ChatFile } from "@/lib/client-history";
+import { readAgentChatFile } from "@/lib/agent/attachment-client";
 import { buildChatFilePreviewContent, getChatFilePreviewContent, isHtmlChatFile, loadHtmlArtifactPreview } from "@/lib/chat-file-preview";
 import AgentReasoningControl, { AgentParallelReviewControl } from "@/components/AgentReasoningControl";
 import AgentParallelReviewDetails from "@/components/AgentParallelReviewDetails";
@@ -120,6 +122,8 @@ export type CanvasAgentDockMessage = AgentParallelReviewResult & {
   references?: CanvasAgentDockReference[];
   canvasReferences?: CanvasAgentDockReference[];
   pastedReferences?: CanvasAgentDockReference[];
+  /** Files supplied by the user; distinct from generated output files. */
+  userFiles?: ChatFile[];
   batchItems?: Array<{
     batchId: string;
     index: number;
@@ -177,6 +181,7 @@ type CanvasAgentDockSession = AgentReasoningOptions & AgentParallelReviewOptions
   messages: CanvasAgentDockMessage[];
   queuedTurns?: CanvasQueuedTurn[];
   draftInput?: string;
+  draftFiles?: ChatFile[];
   memory?: CanvasAgentDockMemory;
 };
 
@@ -476,6 +481,23 @@ function readStoredFiles(value: unknown): AgentGeneratedFile[] {
     .slice(0, 8);
 }
 
+function readStoredUserFiles(value: unknown): ChatFile[] {
+  if (!Array.isArray(value)) return [];
+  const files = (value as Array<Partial<ChatFile>>)
+    .filter((file) => Boolean(file) && typeof file === "object" && typeof file.id === "string" && typeof file.name === "string" && typeof file.mimeType === "string")
+    .slice(0, 8)
+    .map((file) => ({
+      id: file.id!, name: file.name!, mimeType: file.mimeType!,
+      ...(typeof file.content === "string" ? { content: file.content } : {}),
+      ...(file.encoding === "base64" ? { encoding: "base64" as const } : file.content !== undefined ? { encoding: "utf8" as const } : {}),
+      ...(typeof file.size === "number" && Number.isFinite(file.size) && file.size >= 0 ? { size: file.size } : {}),
+      ...(typeof file.artifactId === "string" ? { artifactId: file.artifactId } : {}),
+      ...(typeof file.downloadUrl === "string" ? { downloadUrl: file.downloadUrl } : {}),
+    }));
+  const totalBytes = files.reduce((total, file) => total + (file.size ?? new TextEncoder().encode(file.content || "").length), 0);
+  return totalBytes <= 4 * 1024 * 1024 ? files : [];
+}
+
 function readStoredCanvasPatch(value: unknown): CanvasPatch | undefined {
   if (!value || typeof value !== "object") return undefined;
   const patch = value as Partial<CanvasPatch>;
@@ -664,6 +686,7 @@ function readSession(context: WorkspaceContext): CanvasAgentDockSession | null {
       messages,
       queuedTurns: readCanvasQueuedTurns(parsed.queuedTurns),
       ...(normalizeCanvasAgentDockDraft(parsed.draftInput) ? { draftInput: normalizeCanvasAgentDockDraft(parsed.draftInput) } : {}),
+      ...(readStoredUserFiles(parsed.draftFiles).length ? { draftFiles: readStoredUserFiles(parsed.draftFiles) } : {}),
       ...(parsed.memory && validCanvasAgentDockMemory(parsed.memory, messages) ? { memory: parsed.memory } : {}),
     };
   } catch {
@@ -710,6 +733,19 @@ export default function CanvasAgentDock({
   const draftInput = composeAgentDraft(input, longPaste);
   const [draftRestored, setDraftRestored] = useState(false);
   const [draftImages, setDraftImages] = useState<DraftPastedImage[]>([]);
+  const [draftFiles, setDraftFiles] = useState<ChatFile[]>([]);
+  const [composerMenu, setComposerMenu] = useState<"add" | "settings" | null>(null);
+  useEffect(() => {
+    if (!composerMenu) return;
+    const closeOnOutsidePointer = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest(".canvas-agent-dock-composer-menu-root")) return;
+      setComposerMenu(null);
+    };
+    document.addEventListener("pointerdown", closeOnOutsidePointer, true);
+    return () => document.removeEventListener("pointerdown", closeOnOutsidePointer, true);
+  }, [composerMenu]);
+
   const [uploadingPastedImages, setUploadingPastedImages] = useState(false);
   const uploadingPastedImagesRef = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -737,7 +773,7 @@ export default function CanvasAgentDock({
   const [memory, setMemory] = useState<CanvasAgentDockMemory | undefined>();
   const sessionScopeKey = `${context.creativeProjectId || "default"}:${context.canvasId || "default"}`;
   const queueBarrier = canvasQueueBarrier(messages, sessionScopeKey);
-  const hasDraft = Boolean(draftInput.trim() || draftImages.length);
+  const hasDraft = Boolean(draftInput.trim() || draftImages.length || draftFiles.length);
   const recoveredGuidanceTarget = useMemo(
     () => latestCanvasInterruptedGuidance(messages, sessionScopeKey),
     [messages, sessionScopeKey],
@@ -770,7 +806,8 @@ export default function CanvasAgentDock({
   const [skills, setSkills] = useState<SkillPickerEntry[]>([]);
   const [selectedSkill, setSelectedSkill] = useState<SkillPickerEntry | null>(null);
   const draftSkillId = selectedSkill && draftInput.trimStart().startsWith(skillTriggerText(selectedSkill.name, selectedSkill.selectionKind)) ? selectedSkill.id : undefined;
-  const skillTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const composerAddTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [chipOrder, setChipOrder] = useState<string[]>([]);
   const [expandedMessages, setExpandedMessages] = useState<ReadonlySet<string>>(() => new Set());
   const [filePreview, setFilePreview] = useState<{ file: ChatFilePreview; kind: "html" | "video" } | null>(null);
@@ -832,6 +869,7 @@ export default function CanvasAgentDock({
   const mentionEditorRef = useRef<HTMLDivElement | null>(null);
   const attachmentObjectUrlsRef = useRef<Set<string>>(new Set());
   const inputBeforeEditImagesRef = useRef<DraftPastedImage[]>([]);
+  const inputBeforeEditFilesRef = useRef<ChatFile[]>([]);
   const skillMenuFromSlashRef = useRef(false);
   const guidanceSubmitInFlightRef = useRef(false);
   /* 生成是异步的：收尾时要按「此刻面板开着没有」决定要不要点亮 rail。 */
@@ -853,6 +891,8 @@ export default function CanvasAgentDock({
     setQueuedTurns(queueRef.current);
     setQueueStorageBlocked(false);
     setSelectedSkill(null);
+    setDraftFiles(stored?.draftFiles || []);
+    setComposerMenu(null);
     setInput(stored?.draftInput || "");
     setLongPaste("");
     setDraftRestored(Boolean(stored?.draftInput?.trim()));
@@ -867,7 +907,7 @@ export default function CanvasAgentDock({
     setHydrated(true);
   }, [sessionScopeKey]);
 
-  const persistSession = useCallback((transcript: CanvasAgentDockMessage[], queue = queueRef.current, draft = inputRef.current) => {
+  const persistSession = useCallback((transcript: CanvasAgentDockMessage[], queue = queueRef.current, draft = inputRef.current, files = draftFiles) => {
     // Do not write before hydration or after leaving the source canvas.
     // if (!hydrated || typeof window === "undefined") return;
     if (!mountedRef.current || !hydrated || loadedScopeKey !== sessionScopeKey || sessionScopeKeyRef.current !== sessionScopeKey || typeof window === "undefined") return false;
@@ -878,20 +918,21 @@ export default function CanvasAgentDock({
         messages: transcript.slice(-MESSAGE_LIMIT),
         ...(queue.length ? { queuedTurns: queue } : {}),
         ...(draftInput ? { draftInput } : {}),
+        ...(files.length ? { draftFiles: files } : {}),
         ...(memory ? { memory } : {}),
       }));
       return true;
     } catch {
       return false;
     }
-  }, [autoApply, context, hydrated, imageModelId, loadedScopeKey, memory, model, parallelReview, reasoningEffort, sessionScopeKey, webMode]);
+  }, [autoApply, context, draftFiles, hydrated, imageModelId, loadedScopeKey, memory, model, parallelReview, reasoningEffort, sessionScopeKey, webMode]);
 
   useEffect(() => {
     persistSession(messages);
   }, [messages, persistSession]);
 
-  const saveQueue = useCallback((next: CanvasQueuedTurn[], transcript = messagesRef.current, draft = inputRef.current) => {
-    if (!persistSession(transcript, next, draft)) {
+  const saveQueue = useCallback((next: CanvasQueuedTurn[], transcript = messagesRef.current, draft = inputRef.current, files = draftFiles) => {
+    if (!persistSession(transcript, next, draft, files)) {
       setQueueStorageBlocked(true);
       notify("无法保存排队状态，请检查浏览器存储后再试。", "error");
       return false;
@@ -900,7 +941,7 @@ export default function CanvasAgentDock({
     setQueuedTurns(next);
     setQueueStorageBlocked(false);
     return true;
-  }, [notify, persistSession]);
+  }, [draftFiles, notify, persistSession]);
 
   /* Keep the unsent prompt recoverable without serializing pasted File objects or
      writing the full conversation on every keystroke. */
@@ -915,13 +956,15 @@ export default function CanvasAgentDock({
         const normalizedDraft = normalizeCanvasAgentDockDraft(draftInput);
         if (normalizedDraft) parsed.draftInput = normalizedDraft;
         else delete parsed.draftInput;
+        if (draftFiles.length) parsed.draftFiles = draftFiles;
+        else delete parsed.draftFiles;
         window.localStorage.setItem(key, JSON.stringify(parsed));
       } catch {
         /* Draft persistence is best effort; the live editor remains usable. */
       }
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [context, draftInput, hydrated, loadedScopeKey, sessionScopeKey]);
+  }, [context, draftFiles, draftInput, hydrated, loadedScopeKey, sessionScopeKey]);
 
   // Kept as a named dependency contract for the persistence regression guard.
   // Context-scoped storage is the actual key; this expression makes the
@@ -1133,7 +1176,7 @@ export default function CanvasAgentDock({
   }, []);
 
   const restoreSkillTriggerFocus = useCallback(() => {
-    skillTriggerRef.current?.focus();
+    composerAddTriggerRef.current?.focus();
   }, []);
 
   const openSkillMenu = useCallback(
@@ -1197,6 +1240,7 @@ export default function CanvasAgentDock({
     (message: CanvasAgentDockMessage) => {
       inputBeforeEditRef.current = draftInput;
       inputBeforeEditImagesRef.current = draftImages;
+      inputBeforeEditFilesRef.current = draftFiles;
       setLongPaste("");
       setEditingMessageId(message.id);
       setDraftRestored(false);
@@ -1204,9 +1248,10 @@ export default function CanvasAgentDock({
       setDraftImages((message.pastedReferences || []).flatMap((reference) => reference.kind === "image" && reference.url
         ? [{ id: reference.id, name: reference.name, url: reference.url, previewUrl: reference.url }]
         : []));
+      setDraftFiles(message.userFiles || []);
       focusEditorEnd();
     },
-    [draftImages, draftInput, focusEditorEnd],
+    [draftFiles, draftImages, draftInput, focusEditorEnd],
   );
 
   /* 取消编辑＝放弃这次改写，输入框还原成点「编辑」之前的内容。 */
@@ -1216,6 +1261,7 @@ export default function CanvasAgentDock({
     setLongPaste("");
     setInput(inputBeforeEditRef.current);
     setDraftImages(inputBeforeEditImagesRef.current);
+    setDraftFiles(inputBeforeEditFilesRef.current);
     focusEditorEnd();
   }, [focusEditorEnd]);
 
@@ -1257,6 +1303,50 @@ export default function CanvasAgentDock({
       if (removed && attachmentObjectUrlsRef.current.delete(removed.previewUrl)) URL.revokeObjectURL(removed.previewUrl);
       return current.filter((image) => image.id !== id);
     });
+  }, []);
+
+  const addComposerFiles = useCallback(async (files: FileList | null) => {
+    const incoming = Array.from(files || []);
+    if (!incoming.length) return;
+    if (uploadingPastedImagesRef.current) {
+      notify("附件正在准备中，请稍候再添加。", "error");
+      return;
+    }
+    const images = incoming.filter((file) => file.type.startsWith("image/"));
+    const documents = incoming.filter((file) => !file.type.startsWith("image/"));
+    const imageRoom = Math.max(0, MAX_DOCK_PASTED_IMAGES - draftImages.length);
+    const fileRoom = Math.max(0, 8 - draftFiles.length);
+    if (images.length > imageRoom || documents.length > fileRoom) {
+      notify(`每轮最多添加 ${MAX_DOCK_PASTED_IMAGES} 张图片和 8 个文档附件。`, "error");
+      return;
+    }
+    if (images.some((file) => file.size > 100 * 1024 * 1024)) {
+      notify("图片超过 100 MB，无法附加。", "error");
+      return;
+    }
+    try {
+      const parsedFiles: ChatFile[] = [];
+      for (const file of documents) parsedFiles.push(await readAgentChatFile(file, (prefix) => `${prefix}-${createId()}`));
+      const totalBytes = [...draftFiles, ...parsedFiles].reduce(
+        (total, file) => total + (file.size || new TextEncoder().encode(file.content || "").length), 0,
+      );
+      if (totalBytes > 4 * 1024 * 1024) throw new Error("本轮文本文件总大小不能超过 4MB，请减少文件数量或拆分后上传。");
+      const addedImages = images.map((file) => {
+        const previewUrl = URL.createObjectURL(file);
+        attachmentObjectUrlsRef.current.add(previewUrl);
+        return { id: createId(), name: file.name, file, previewUrl };
+      });
+      setDraftFiles((current) => [...current, ...parsedFiles]);
+      setDraftImages((current) => [...current, ...addedImages]);
+      setComposerMenu(null);
+      if (incoming.length > 1 && parsedFiles.length + addedImages.length < incoming.length) notify("部分文件未添加，请检查格式与附件上限。", "error");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "读取附件失败。", "error");
+    }
+  }, [draftFiles, draftImages, notify]);
+
+  const removeDraftFile = useCallback((id: string) => {
+    setDraftFiles((current) => current.filter((file) => file.id !== id));
   }, []);
 
   useEffect(() => {
@@ -1540,7 +1630,7 @@ export default function CanvasAgentDock({
     }
   }, [busy, draftInput, notify, recoveredGuidanceTarget, reconcileManagedRunResult, updateManagedRunStatus]);
 
-  const clearSubmittedDraft = useCallback((sentText: string, sentImages: DraftPastedImage[]) => {
+  const clearSubmittedDraft = useCallback((sentText: string, sentImages: DraftPastedImage[], sentFiles: ChatFile[] = []) => {
     if (inputRef.current === sentText) {
       inputRef.current = "";
       setSelectedSkill(null);
@@ -1553,6 +1643,8 @@ export default function CanvasAgentDock({
       if (attachmentObjectUrlsRef.current.delete(previewUrl)) URL.revokeObjectURL(previewUrl);
     }
     setDraftImages((current) => current.filter(({ id }) => !sentIds.has(id)));
+    const sentFileIds = new Set(sentFiles.map(({ id }) => id));
+    setDraftFiles((current) => current.filter(({ id }) => !sentFileIds.has(id)));
   }, []);
 
   const uploadPastedReferences = useCallback(async (images: DraftPastedImage[]) => Promise.all(
@@ -1571,7 +1663,7 @@ export default function CanvasAgentDock({
       return;
     }
     const content = draftInput.trim();
-    if (!content && !draftImages.length) return;
+    if (!content && !draftImages.length && !draftFiles.length) return;
     const invalid = invalidReferenceMentionNumbers(content, orderedReferences);
     if (invalid.length) {
       notify(`引用编号无效：${invalid.map((number) => `@${number}`).join("、")}`, "error");
@@ -1582,10 +1674,11 @@ export default function CanvasAgentDock({
     try {
       const turn = await snapshotCanvasQueuedTurn({
         id: globalThis.crypto?.randomUUID?.() || createId(),
-        content: content || "请查看我粘贴的图片。",
+        content: content || (draftFiles.length ? "请分析我上传的文件。" : "请查看我粘贴的图片。"),
         createdAt: Date.now(),
         references: orderedReferences,
         pastedReferences: await uploadPastedReferences(draftImages),
+        files: draftFiles,
         canvasNodeIds: orderedSelectedNodeIds,
         contextBlock, model, imageModelId, webMode, skillId: draftSkillId, reasoningEffort: draftReasoningEffort, parallelReview: draftParallelReview, autoApply, projectBrief: projectBrief ?? null,
       }, archiveCanvasImages);
@@ -1596,9 +1689,11 @@ export default function CanvasAgentDock({
         : messagesRef.current;
       const nextQueue = options.position === "front" ? [turn, ...queueRef.current] : [...queueRef.current, turn];
       // Queue acceptance preserves the latest result and the user's edits made during uploads.
-      if (saveQueue(nextQueue, transcript, remainingDraft)) {
+      const sentFileIds = new Set(draftFiles.map((file) => file.id));
+      const remainingFiles = draftFiles.filter((file) => !sentFileIds.has(file.id));
+      if (saveQueue(nextQueue, transcript, remainingDraft, remainingFiles)) {
         if (options.releaseMessageId) setMessages(transcript);
-        clearSubmittedDraft(draftInput, draftImages);
+        clearSubmittedDraft(draftInput, draftImages, draftFiles);
         closeSkillMenu();
       }
     } catch (error) {
@@ -1607,7 +1702,7 @@ export default function CanvasAgentDock({
       uploadingPastedImagesRef.current = false;
       setUploadingPastedImages(false);
     }
-  }, [autoApply, clearSubmittedDraft, closeSkillMenu, contextBlock, draftImages, draftInput, draftParallelReview, draftReasoningEffort, draftSkillId, editingMessageId, hydrated, imageModelId, loadedScopeKey, model, notify, orderedReferences, orderedSelectedNodeIds, saveQueue, sessionScopeKey, uploadPastedReferences, webMode]);
+  }, [autoApply, clearSubmittedDraft, closeSkillMenu, contextBlock, draftFiles, draftImages, draftInput, draftParallelReview, draftReasoningEffort, draftSkillId, editingMessageId, hydrated, imageModelId, loadedScopeKey, model, notify, orderedReferences, orderedSelectedNodeIds, saveQueue, sessionScopeKey, uploadPastedReferences, webMode]);
 
   const removeQueuedTurn = useCallback((id: string) => {
     const next = queueRef.current.filter((turn) => turn.id !== id);
@@ -1631,6 +1726,7 @@ export default function CanvasAgentDock({
       batchPrompts?: string[];
       references?: CanvasAgentDockReference[];
       pastedReferences?: CanvasAgentDockReference[];
+      files?: ChatFile[];
       canvasNodeIds?: string[];
       retry?: boolean;
       queuedTurn?: CanvasQueuedTurn;
@@ -1646,6 +1742,7 @@ export default function CanvasAgentDock({
       const sourceMessage = turnSourceMessageId
         ? messages.find((message) => message.id === sourceMessageId)
         : undefined;
+      const turnFiles = queued?.files ?? options.files ?? (editingMessageId ? draftFiles : options.retry || sourceMessageId ? sourceMessage?.userFiles || [] : draftFiles);
       const hasDraftImageState = !queued && raw === undefined && (draftImages.length > 0 || editingMessageId !== null);
       const retryPastedSnapshot = options.retry ? sourceMessage?.retryPastedReferences : undefined;
       const pastedReferenceSnapshot = queued?.pastedReferences ?? options.pastedReferences ?? (hasDraftImageState ? undefined : options.retry ? retryPastedSnapshot : sourceMessage?.pastedReferences);
@@ -1659,8 +1756,8 @@ export default function CanvasAgentDock({
         ?? (options.retry ? sourceMessage?.retryCanvasNodeIds : undefined)
         ?? sourceMessage?.canvasNodeIds
         ?? orderedSelectedNodeIds;
-      if (!text && !draftImages.length && !(pastedReferenceSnapshot?.length) && !suppliedReferences.length) {
-        notify("先输入要问 Agent 的内容，或粘贴一张图片。", "error");
+      if (!text && !draftImages.length && !turnFiles.length && !(pastedReferenceSnapshot?.length) && !suppliedReferences.length) {
+        notify("先输入要问 Agent 的内容，或添加参考素材/文件。", "error");
         return;
       }
       const mentionReferences = queued?.references ?? options.references ?? sourceMessage?.canvasReferences ?? (sourceMessage ? suppliedReferences : orderedReferences);
@@ -1670,7 +1767,7 @@ export default function CanvasAgentDock({
         return;
       }
       if (!queued) closeSkillMenu();
-      const promptText = text || "请查看我粘贴的图片。";
+      const promptText = text || (turnFiles.length ? "请分析我上传的文件。" : "请查看我粘贴的图片。");
       let pastedReferences = pastedReferenceSnapshot || [];
       if (hasDraftImageState) {
         uploadingPastedImagesRef.current = true;
@@ -1739,6 +1836,7 @@ export default function CanvasAgentDock({
         ...(turnNodeReferences.length ? { canvasReferences: turnNodeReferences } : {}),
         ...(turnNodeIds.length ? { canvasNodeIds: turnNodeIds } : {}),
         ...(pastedReferences.length ? { pastedReferences } : {}),
+        ...(turnFiles.length ? { userFiles: turnFiles } : {}),
       };
       const replyingToClarification = !queued && !sourceMessageId && queueBarrier?.needsInput ? queueBarrier.id : undefined;
       const historyBase = replyingToClarification
@@ -1747,7 +1845,7 @@ export default function CanvasAgentDock({
       const history = [...historyBase, userMessage];
       if (!queued) {
         setMessages(history);
-        if (raw === undefined) clearSubmittedDraft(draftInput, draftImages);
+        if (raw === undefined) clearSubmittedDraft(draftInput, draftImages, turnFiles);
         setEditingMessageId(null);
       }
       const finishQueuedLocally = (reply: CanvasAgentDockMessage) => {
@@ -1937,7 +2035,7 @@ export default function CanvasAgentDock({
         const outbound = [...memoryContext, ...selectedHistory].map((message, index, all) => ({
           role: message.role as "user" | "assistant",
           content: index === all.length - 1 ? composeCanvasAgentDockMessage(requestText, turnContextBlock) : message.content,
-          ...(index === all.length - 1 ? { references: turnReferences } : {}),
+          ...(index === all.length - 1 ? { references: turnReferences, ...(turnFiles.length ? { files: turnFiles } : {}) } : {}),
         }));
         const response = await generateCanvasAgent(
           {
@@ -2152,7 +2250,7 @@ export default function CanvasAgentDock({
         }
       }
     },
-    [autoApply, busy, canvasDocument, clearSubmittedDraft, closeSkillMenu, context, contextBlock, draftImages, draftInput, draftParallelReview, draftReasoningEffort, draftSkillId, editingMessageId, imageModelId, loadedScopeKey, memory, messages, model, notify, onApplyCanvasPatch, onApplyImages, onApplyPlan, onApplyText, onFocusNodes, orderedReferences, orderedSelectedNodeIds, projectBrief, queueBarrier, saveQueue, selectedTotal, sessionScopeKey, updateManagedRunStatus, uploadPastedReferences, webMode],
+    [autoApply, busy, canvasDocument, clearSubmittedDraft, closeSkillMenu, context, contextBlock, draftFiles, draftImages, draftInput, draftParallelReview, draftReasoningEffort, draftSkillId, editingMessageId, imageModelId, loadedScopeKey, memory, messages, model, notify, onApplyCanvasPatch, onApplyImages, onApplyPlan, onApplyText, onFocusNodes, orderedReferences, orderedSelectedNodeIds, projectBrief, queueBarrier, saveQueue, selectedTotal, sessionScopeKey, updateManagedRunStatus, uploadPastedReferences, webMode],
   );
 
   const submitComposer = useCallback(() => {
@@ -2425,12 +2523,16 @@ export default function CanvasAgentDock({
       } else if (!window.confirm("清空当前对话？画布内容不受影响。")) return;
     }
     stop();
-    if (!saveQueue([], [])) return;
+    if (!saveQueue([], [], "", [])) return;
     setMessages([]);
     setMemory(undefined);
     setDraftRestored(false);
     setInput("");
     setLongPaste("");
+    setDraftFiles([]);
+    attachmentObjectUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    attachmentObjectUrlsRef.current.clear();
+    setDraftImages([]);
     setStreamText("");
     setExpandedMessages(new Set());
     notify("已开始新的 Agent 对话");
@@ -2468,6 +2570,7 @@ export default function CanvasAgentDock({
         void send(messages[cursor].content, {
           fromMessageId: messages[cursor].id,
           references: messages[cursor].canvasReferences,
+          files: messages[cursor].userFiles || [],
           pastedReferences: messages[cursor].pastedReferences,
           canvasNodeIds: messages[cursor].canvasNodeIds,
         });
@@ -2874,6 +2977,14 @@ export default function CanvasAgentDock({
                 ) : null)}
               </div>
             ) : null}
+            {message.userFiles?.length ? (
+              <div className="canvas-agent-dock-files" aria-label="本条消息的上传附件">
+                {message.userFiles.map((file) => <article key={`${message.id}-input-${file.id}`} className="canvas-agent-dock-file">
+                  <div className="canvas-agent-dock-file-info"><strong title={file.name}>{file.name}</strong>
+                    <small>{`${canvasAgentDockFileKind(file as AgentGeneratedFile)} · ${formatAgentFileSize(file.size || 0)} · 已作为输入发送`}</small></div>
+                </article>)}
+              </div>
+            ) : null}
             {message.files?.length ? (
               <div className="canvas-agent-dock-files">
                 {message.files.map((file, index) => (
@@ -3089,6 +3200,7 @@ export default function CanvasAgentDock({
               {message.error && message.retryText ? (
                 <button type="button" disabled={busy} onClick={() => void send(message.retryText, {
                   references: message.retryReferences || [],
+                  files: message.userFiles || [],
                   pastedReferences: message.retryPastedReferences || [],
                   canvasNodeIds: message.retryCanvasNodeIds || [],
                   retry: true,
@@ -3302,6 +3414,10 @@ export default function CanvasAgentDock({
             onRemove={() => setLongPaste("")}
           />
         ) : null}
+        {draftFiles.length ? <div className="canvas-agent-dock-draft-files" aria-label="待发送文件">
+          {draftFiles.map((file) => <span key={file.id} title={file.name}><span aria-hidden="true">▤</span><strong>{file.name}</strong><small>{formatAgentFileSize(file.size || 0)}</small>
+            <button type="button" onClick={() => removeDraftFile(file.id)} aria-label={`移除附件 ${file.name}`}>×</button></span>)}
+        </div> : null}
         {draftImages.length ? (
           <div className="canvas-agent-dock-pasted-images" aria-label="待发送图片">
             {draftImages.map((image) => (
@@ -3360,6 +3476,11 @@ export default function CanvasAgentDock({
             }
           }}
           onKeyDown={(event) => {
+            if (event.key === "Escape" && composerMenu) {
+              event.preventDefault();
+              setComposerMenu(null);
+              return;
+            }
             if (skillMenuOpen) {
               const visibleSkills = filterSkills(skills, skillQuery);
               if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -3414,19 +3535,24 @@ export default function CanvasAgentDock({
         />
         <div className="canvas-agent-dock-composer-row">
           <div className="canvas-agent-dock-composer-selectors" role="group" aria-label="本轮设置">
-            <button
-              ref={skillTriggerRef}
-              type="button"
-              className={`canvas-agent-dock-skill ${skillMenuOpen ? "is-active" : ""}`}
-              onClick={() => (skillMenuOpen ? closeSkillMenu() : openSkillMenu(""))}
-              title="选择技能：把某个技能指定给本轮任务"
-              aria-haspopup="listbox"
-              aria-expanded={skillMenuOpen}
-              aria-controls={skillMenuOpen ? "canvas-agent-dock-skill-menu" : undefined}
-            >
-              <SkillIcon size={14} />
-              <span>技能</span>
-            </button>
+            <div className="canvas-agent-dock-composer-menu-root">
+              <button ref={composerAddTriggerRef} type="button" className={`canvas-agent-dock-menu-trigger${composerMenu === "add" ? " is-open" : ""}${skillMenuOpen || draftSkillId ? " is-active" : ""}`}
+                title={draftSkillId ? `本轮已选择技能：${selectedSkill?.name || "技能"}` : "添加文件或选择技能"} aria-label="添加附件或技能" aria-haspopup="menu" aria-expanded={composerMenu === "add"}
+                onClick={() => { closeSkillMenu(); setComposerMenu((current) => current === "add" ? null : "add"); }}>
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5v13M3.5 10h13" /></svg>
+              </button>
+              {composerMenu === "add" ? <div className="canvas-agent-dock-composer-popover" role="menu" aria-label="添加到本轮">
+                <button type="button" role="menuitem" onClick={() => { setComposerMenu(null); fileInputRef.current?.click(); }}>
+                  <span aria-hidden="true">↥</span><span><strong>上传文件</strong><small>图片、文本、Office、PDF</small></span>
+                </button>
+                <button type="button" role="menuitem" onClick={() => { setComposerMenu(null); openSkillMenu(""); }}>
+                  <SkillIcon size={14} /><span><strong>选择技能</strong><small>指定本轮使用的技能</small></span>
+                </button>
+              </div> : null}
+            </div>
+            <input ref={fileInputRef} className="canvas-agent-dock-file-input" type="file" multiple
+              accept="image/png,image/jpeg,image/webp,.txt,.md,.markdown,.json,.csv,.tsv,.html,.htm,.css,.js,.jsx,.ts,.tsx,.py,.java,.sql,.xml,.svg,.yaml,.yml,.sh,.ps1,.docx,.xlsx,.pptx,.pdf"
+              aria-label="上传画布 Agent 附件" onChange={(event) => { void addComposerFiles(event.currentTarget.files); event.currentTarget.value = ""; }} />
             {/* 模型类型只切换要编辑的模型；Agent 仍按提示词自动判断任务。 */}
             <div className="canvas-agent-dock-model-control">
               <AgentModelKindSwitch value={modelChoiceKind} onChange={setModelChoiceKind} disabled={busy} />
@@ -3468,25 +3594,33 @@ export default function CanvasAgentDock({
                 </div>
               )}
             </div>
-            <button
-              type="button"
-              className={`canvas-agent-dock-web ${webMode}`}
-              onClick={cycleWebMode}
-              disabled={busy}
-              aria-label={`联网模式：${WEB_MODE_LABELS[webMode]}`}
-              title={`联网：${WEB_MODE_LABELS[webMode]} · ${WEB_MODE_HINTS[webMode]} · 点击切换到「${WEB_MODE_LABELS[nextWebMode]}」`}
-            >
-              {WEB_MODE_LABELS[webMode]}
-            </button>
           </div>
-          <div className="canvas-agent-dock-composer-actions" role="group" aria-label="推理强度、结果处理与发送">
-            <AgentReasoningControl value={draftReasoningEffort} modelId={model} models={runtime?.models || []}
-              onChange={setReasoningEffort} onModelChange={changeChatModel}
-              modelSelectionDisabled={busy} portalZIndex={CANVAS_Z_INDEX.modalPopover} />
-            <AgentParallelReviewControl visible={draftReasoningEffort === "max"} enabled={parallelReview} onChange={setParallelReview} />
+          <div className="canvas-agent-dock-composer-actions" role="group" aria-label="本轮选项与发送">
+            <div className="canvas-agent-dock-composer-menu-root">
+              <button type="button" className={`canvas-agent-dock-menu-trigger canvas-agent-dock-settings-trigger${composerMenu === "settings" ? " is-open" : ""}${webMode !== "off" || draftReasoningEffort !== "auto" || draftParallelReview ? " has-settings" : ""}`}
+                title={`运行设置：${WEB_MODE_LABELS[webMode]} · 推理 ${draftReasoningEffort === "auto" ? "自动" : draftReasoningEffort}${draftParallelReview ? " · 并行复核" : ""}`}
+                aria-label={`运行设置，当前联网${WEB_MODE_LABELS[webMode]}，推理${draftReasoningEffort === "auto" ? "自动" : draftReasoningEffort}`}
+                aria-haspopup="dialog" aria-expanded={composerMenu === "settings"}
+                onClick={() => { closeSkillMenu(); setComposerMenu((current) => current === "settings" ? null : "settings"); }}>
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.4 2.8h3.2l.5 2a5.6 5.6 0 0 1 1.2.7l1.9-.8 1.6 2.8-1.5 1.4a5.7 5.7 0 0 1 0 1.5l1.5 1.4-1.6 2.8-1.9-.8a5.6 5.6 0 0 1-1.2.7l-.5 2H8.4l-.5-2a5.6 5.6 0 0 1-1.2-.7l-1.9.8-1.6-2.8 1.5-1.4a5.7 5.7 0 0 1 0-1.5L3.2 7.5l1.6-2.8 1.9.8a5.6 5.6 0 0 1 1.2-.7z"/><circle cx="10" cy="10" r="2.3" /></svg>
+              </button>
+              {composerMenu === "settings" ? <div className="canvas-agent-dock-composer-popover canvas-agent-dock-settings-popover" role="dialog" aria-label="联网和推理设置">
+                <span className="canvas-agent-dock-popover-heading">联网模式</span>
+                <button type="button" className={`canvas-agent-dock-web ${webMode}`} onClick={cycleWebMode} disabled={busy}
+                  aria-label={`联网模式：${WEB_MODE_LABELS[webMode]}`} title={`${WEB_MODE_HINTS[webMode]}；点击切换到「${WEB_MODE_LABELS[nextWebMode]}」`}>
+                  <span>{WEB_MODE_LABELS[webMode]}</span><small>{WEB_MODE_HINTS[webMode]}</small>
+                </button>
+                <span className="canvas-agent-dock-popover-heading">推理强度</span>
+                <AgentReasoningControl value={draftReasoningEffort} modelId={model} models={runtime?.models || []}
+                  onChange={setReasoningEffort} onModelChange={changeChatModel}
+                  modelSelectionDisabled={busy} portalZIndex={CANVAS_Z_INDEX.modalPopover} />
+                <AgentParallelReviewControl visible={draftReasoningEffort === "max"} enabled={parallelReview} onChange={setParallelReview} />
+              </div> : null}
+            </div>
             <label className="canvas-agent-dock-auto" title="开启后，图片和不含删除的 Patch 会自动写入；删除操作与复杂画布计划始终需要确认。明确要求保存时，文字回复也会创建节点。">
               <input
                 type="checkbox"
+                aria-label="自动写回"
                 checked={autoApply}
                 onChange={(event) => setAutoApply(event.target.checked)}
               />
@@ -3511,7 +3645,7 @@ export default function CanvasAgentDock({
           onSelect={applySkill}
           onClose={closeSkillMenu}
           onRestoreFocus={restoreSkillTriggerFocus}
-          emptyHint="还没有启用中的技能。点右上角的「技能」按钮可以安装或启用。"
+          emptyHint="还没有启用中的技能。请先到技能面板安装或启用。"
         />
         <AgentSkillMenu
           id="canvas-agent-dock-skill-menu"
@@ -3524,7 +3658,7 @@ export default function CanvasAgentDock({
           onSelect={applySkill}
           onClose={closeSkillMenu}
           onRestoreFocus={restoreSkillTriggerFocus}
-          emptyHint="还没有启用中的技能。点右上角的「技能」按钮可以安装或启用。"
+          emptyHint="还没有启用中的技能。请先到技能面板安装或启用。"
         />
       </form>
       {filePreview && <ChatFilePreviewPortal file={filePreview.file} kind={filePreview.kind} onClose={closeFilePreview} zIndex={CANVAS_Z_INDEX.assetPreview} />}

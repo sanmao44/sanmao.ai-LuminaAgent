@@ -495,10 +495,12 @@ test("the collapsed rail yields to the expanded topbar and reads horizontally", 
   assert.match(styles, /\.canvas-agent-dock-rail\{[^}]*display:inline-flex[^}]*gap:7px/);
 });
 
-test("the web mode button keeps one width so the composer row never reflows", () => {
-  // measured: the 3-character label used to fit on one line while the 4-character
-  // ones pushed the send button onto a second row, so the whole composer jumped.
-  assert.match(styles, /\.canvas-agent-dock-web\{[^}]*flex:none[^}]*min-width:calc\(20px \+ 4em\)/);
+test("the composer keeps its controls on one row and moves optional modes into settings", () => {
+  assert.match(styles, /\.canvas-agent-dock-composer-row\{display:flex/);
+  assert.match(styles, /\.canvas-agent-dock-composer-actions\{[^}]*flex-wrap:nowrap/);
+  assert.match(component, /aria-label=\{`运行设置，当前联网/);
+  assert.match(component, /className="canvas-agent-dock-composer-popover canvas-agent-dock-settings-popover"/);
+  assert.match(component, /className=\{`canvas-agent-dock-web \$\{webMode\}`\}/);
   assert.match(component, /off: "[\s\S]*?auto: "[\s\S]*?always: "/);
 });
 
@@ -522,10 +524,12 @@ test("the save and sync badges keep the max-content topbar at a stable width", (
 test("the dock composer calls the shared skill picker with slash and a toolbar button", () => {
   assert.match(component, /import AgentSkillMenu from "@\/components\/AgentSkillMenu";/);
   assert.match(component, /const slashQuery = skillSlashQuery\(value\);/);
-  assert.match(component, /className=\{`canvas-agent-dock-skill \$\{skillMenuOpen \? "is-active" : ""\}`\}/);
+  assert.match(component, /aria-label="添加附件或技能"/);
+  assert.match(component, /className="canvas-agent-dock-composer-popover" role="menu" aria-label="添加到本轮"/);
+  assert.match(component, /openSkillMenu\(""\)/);
   assert.match(component, /setInput\(\(value\) => skillMessageValue\(value, skill\.name, skill\.selectionKind\)\)/);
-  assert.match(component, /<AgentSkillMenu[\s\S]*?emptyHint="还没有启用中的技能。点右上角的「技能」按钮可以安装或启用。"/);
-  assert.match(styles, /\.canvas-agent-dock-skill\{/);
+  assert.match(component, /<AgentSkillMenu[\s\S]*?emptyHint="还没有启用中的技能。请先到技能面板安装或启用。"/);
+  assert.match(styles, /\.canvas-agent-dock-menu-trigger\{/);
   assert.match(styles, /\.canvas-agent-dock-composer \.agent-skill-menu\{/);
 });
 
@@ -950,7 +954,7 @@ test("the dock names the web modes the way the rest of the app does", async () =
   assert.doesNotMatch(component, /按需联网|总是联网|不联网/);
   // 这枚按钮是循环切换：提示要写清当前状态，并预告下一档。
   assert.match(component, /const WEB_MODE_ORDER: AgentWebMode\[\] = \["off", "auto", "always"\];/);
-  assert.ok(component.includes("title={`联网：${WEB_MODE_LABELS[webMode]}"));
+  assert.ok(component.includes("title={`${WEB_MODE_HINTS[webMode]}；点击切换到「${WEB_MODE_LABELS[nextWebMode]}」`}"));
   assert.ok(component.includes("aria-label={`联网模式：${WEB_MODE_LABELS[webMode]}`}"));
   assert.match(styles, /\.canvas-agent-dock-web\.always:not\(:disabled\)\{/);
   const params = await readFile(new URL("../components/CreationParameterEditor.tsx", import.meta.url), "utf8");

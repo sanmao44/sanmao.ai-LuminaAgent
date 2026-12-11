@@ -11,6 +11,7 @@ import { canvasInlineImageUrls, replaceCanvasMediaUrls } from './inline-images';
 export { canvasInlineImageUrls, replaceCanvasMediaUrls } from './inline-images';
 import {
   requestAgent,
+  type AgentClientFile,
   type AgentExecutionMode,
   type AgentResponse,
   type AgentStreamEvent,
@@ -1221,7 +1222,7 @@ export async function waitForCanvasAgentGeneration(taskId: string, maxWaitMs = 3
 
 export async function generateCanvasAgent(
   input: AgentReasoningOptions & AgentParallelReviewOptions & {
-    messages: Array<{ role: "user" | "assistant"; content: string; references?: Array<Pick<CreativeReference, "id" | "kind" | "name" | "url" | "text" | "mimeType" | "nodeId">> }>;
+    messages: Array<{ role: "user" | "assistant"; content: string; references?: Array<Pick<CreativeReference, "id" | "kind" | "name" | "url" | "text" | "mimeType" | "nodeId">>; files?: AgentClientFile[] }>;
     memory?: string;
     model?: string;
     imageModelId?: string;
@@ -1270,7 +1271,15 @@ export async function generateCanvasAgent(
       references: index === all.length - 1
         ? preparedReferences
         : (message.references || []).map((reference) => ({ ...reference })),
-      files: [],
+      files: index === all.length - 1 ? (message.files || []).map((file) => ({
+        name: file.name,
+        ...(file.mimeType ? { mimeType: file.mimeType } : {}),
+        ...(file.content !== undefined ? { content: file.content } : {}),
+        ...(file.encoding ? { encoding: file.encoding } : {}),
+        ...(file.size !== undefined ? { size: file.size } : {}),
+        ...(file.artifactId ? { artifactId: file.artifactId } : {}),
+        ...(file.downloadUrl ? { downloadUrl: file.downloadUrl } : {}),
+      })) : [],
     }));
     try {
       controller.signal.throwIfAborted();

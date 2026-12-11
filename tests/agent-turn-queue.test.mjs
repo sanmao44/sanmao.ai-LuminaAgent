@@ -169,6 +169,14 @@ test('only ambiguous dispatched runs require manual review', () => {
 });
 
 
+test('Canvas queue snapshots preserve bounded user file attachments across refresh', async () => {
+  const file = { id: 'file-1', name: 'brief.md', mimeType: 'text/markdown', content: '# Brief', encoding: 'utf8', size: 7 };
+  const queued = await canvasQueue.snapshotCanvasQueuedTurn(canvasTurn('q-files', '分析附件', { files: [file] }));
+  assert.deepEqual(canvasQueue.readCanvasQueuedTurns(JSON.parse(JSON.stringify([queued])))[0].files, [file]);
+  assert.deepEqual(canvasQueue.readCanvasQueuedTurns([{ ...queued, files: [{ ...file, content: 'x'.repeat(4 * 1024 * 1024 + 1) }] }]), []);
+  assert.deepEqual(canvasQueue.readCanvasQueuedTurns([{ ...queued, files: Array.from({ length: 9 }, (_, index) => ({ ...file, id: `f-${index}` })) }]), []);
+});
+
 test('Canvas queues keep opt-in and opt-out for parallel review across refresh', async () => {
   const draft = canvasTurn('q-parallel-review', '准备创意方案', { reasoningEffort: 'max', parallelReview: true });
   const saved = await canvasQueue.snapshotCanvasQueuedTurn(draft);
