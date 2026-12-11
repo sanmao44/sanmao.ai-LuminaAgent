@@ -133,6 +133,62 @@ export type AgentGeneratedFile = {
   projectSaveError?: string;
 };
 
+export type AgentFollowUpKind = 'question' | 'image-edit';
+export type AgentFollowUpRisk = 'none' | 'confirm';
+
+/** A bounded, explicit next action. The UI never derives actions from prose. */
+export type AgentFollowUpSuggestion = {
+  id: string;
+  label: string;
+  prompt: string;
+  kind: AgentFollowUpKind;
+  risk: AgentFollowUpRisk;
+  sourceMessageId?: string;
+};
+
+export const AGENT_FOLLOW_UP_LIMIT = 3;
+export const AGENT_FOLLOW_UP_LABEL_MAX_LENGTH = 120;
+export const AGENT_FOLLOW_UP_PROMPT_MAX_LENGTH = 500;
+
+const followUpUnsafeActionPattern = /(?:删除|付款|支付|购买|提交|发送|上传|运行|执行命令|打开链接|修改文件|覆盖文件|delete|pay|purchase|submit|send|upload|run command|execute command|open link|modify file|overwrite file)/iu;
+
+function boundedFollowUpText(value: unknown, maxLength: number) {
+  return typeof value === 'string' ? value.replace(/\s+/gu, ' ').trim().slice(0, maxLength).trim() : '';
+}
+
+function stableFollowUpId(prompt: string, index: number) {
+  let hash = 2166136261;
+  for (const character of prompt) {
+    hash ^= character.codePointAt(0) || 0;
+    hash = Math.imul(hash, 16777619);
+  }
+  return `follow-up-${(hash >>> 0).toString(36)}-${index + 1}`;
+}
+
+/** Validate untrusted model/application data before it crosses the UI boundary. */
+export function sanitizeAgentFollowUps(value: unknown): AgentFollowUpSuggestion[] {
+  if (!Array.isArray(value)) return [];
+  const result: AgentFollowUpSuggestion[] = [];
+  const seen = new Set<string>();
+  for (const raw of value) {
+    if (result.length >= AGENT_FOLLOW_UP_LIMIT || typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue;
+    const record = raw as Record<string, unknown>;
+    const prompt = boundedFollowUpText(record.prompt, AGENT_FOLLOW_UP_PROMPT_MAX_LENGTH);
+    if (!prompt || followUpUnsafeActionPattern.test(prompt)) continue;
+    const kind = record.kind === 'image-edit' || record.kind === 'question' ? record.kind : null;
+    const risk = record.risk === 'confirm' || record.risk === 'none' ? record.risk : null;
+    if (!kind || !risk || (kind === 'question' && risk !== 'none') || (kind === 'image-edit' && risk !== 'confirm')) continue;
+    const key = prompt.toLocaleLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const label = boundedFollowUpText(record.label, AGENT_FOLLOW_UP_LABEL_MAX_LENGTH) || prompt;
+    const id = boundedFollowUpText(record.id, 120) || stableFollowUpId(prompt, result.length);
+    const sourceMessageId = boundedFollowUpText(record.sourceMessageId, 160);
+    result.push({ id, label, prompt, kind, risk, ...(sourceMessageId ? { sourceMessageId } : {}) });
+  }
+  return result;
+}
+
 export type AgentProgressStep = {
   stage: AgentProgressStage;
   message: string;

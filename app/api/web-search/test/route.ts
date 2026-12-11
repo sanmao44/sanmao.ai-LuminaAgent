@@ -17,13 +17,12 @@ export async function POST(request: Request) {
     if (!['anysearch', 'baidu-qianfan'].includes(provider)) return Response.json({ error: '不支持的联网搜索服务商。' }, { status: 400 });
     const envKey = provider === 'anysearch' ? process.env.ANYSEARCH_API_KEY?.trim() : process.env.QIANFAN_API_KEY?.trim();
     const stored = await getWebSearchApiConfig();
-    const anonymousAnySearch = provider === 'anysearch' && !apiKey && !envKey && !(stored?.provider === 'anysearch' && stored.apiKey);
     const config = apiKey
       ? { provider, apiKey }
       : body.useStored === true
-        ? stored?.provider === provider ? stored : envKey ? { provider, apiKey: envKey } : anonymousAnySearch ? { provider, apiKey: '' } : null
-        : envKey ? { provider, apiKey: envKey } : anonymousAnySearch ? { provider, apiKey: '' } : null;
-    if (!config || config.provider !== provider || (provider !== 'anysearch' && !config.apiKey)) return Response.json({ error: provider === 'anysearch' ? 'AnySearch 可直接使用匿名免费额度；如需更高额度，可设置 ANYSEARCH_API_KEY。' : '请先填写、保存或设置 QIANFAN_API_KEY。' }, { status: 400 });
+        ? stored?.provider === provider ? stored : envKey ? { provider, apiKey: envKey } : null
+        : envKey ? { provider, apiKey: envKey } : null;
+    if (!config || config.provider !== provider || !config.apiKey) return Response.json({ error: provider === 'anysearch' ? '请先填写并保存 AnySearch API Key，或设置 ANYSEARCH_API_KEY。' : '请先填写、保存或设置 QIANFAN_API_KEY。' }, { status: 400 });
     return Response.json({ ok: true, ...(await testWebSearchApi(config)) });
   } catch (error) {
     if (error instanceof RuntimeDrainingError) return Response.json({ error: error.message, retryable: true }, { status: 409 });

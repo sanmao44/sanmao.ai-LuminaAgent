@@ -66,6 +66,18 @@ test('a complete JSON completion remains accepted by the existing stream fallbac
   assert.equal(events.some((event) => event.type === 'error'), false);
 });
 
+test('a successful final event carries bounded structured follow-ups', async () => {
+  const events = await eventsFrom(streamAgentResult(responseWith([
+    delta('回答正文\n\n### 你还可以继续\n1. 比较两种方案'),
+    `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`,
+  ]), {
+    ...metadata,
+    followUps: [{ label: '比较方案', prompt: '比较两种方案', kind: 'question', risk: 'none' }],
+  }));
+
+  assert.deepEqual(events.find((event) => event.type === 'final')?.followUps?.map((item) => item.prompt), ['比较两种方案']);
+});
+
 
 test('a bounded interrupted text stream continues once without repeating an already emitted prefix', async () => {
   const prefix = 'A'.repeat(512);

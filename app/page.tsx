@@ -12,6 +12,7 @@ import AgentComposerModelPicker from '@/components/AgentComposerModelPicker';
 import { useAgentProjectAccess } from '@/components/useAgentProjectAccess';
 import { selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
 import { reasoningEffortForModel, type AgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
+import { sanitizeAgentFollowUps } from '@/packages/contracts/agent';
 import { isAgentProjectDirectory } from '@/packages/contracts/project-command';
 import { hasProjectCommandExit, readCommandSteps } from '@/lib/agent/command-step-history';
 import ModelLibraryProviderPicker from '@/components/ModelLibraryProviderPicker';
@@ -293,6 +294,34 @@ function emptyProviderForm() {
 }
 function uid(prefix = 'id') {
     return `${prefix}-${crypto.randomUUID()}`;
+}
+function followUpsForMessage(value, sourceMessageId) {
+    if (!Array.isArray(value)) return null;
+    return sanitizeAgentFollowUps(value).map((followUp) => ({
+        ...followUp,
+        sourceMessageId: followUp.sourceMessageId || sourceMessageId
+    }));
+}
+function followUpForMessage(message, label) {
+    const source = String(message?.content || '').trim();
+    if (!source) return undefined;
+    const match = Array.isArray(message?.followUps)
+        ? sanitizeAgentFollowUps(message.followUps).find((followUp) => followUp.label === label || followUp.prompt === label)
+        : undefined;
+    return { messageId: match?.sourceMessageId || message.id, role: message.role, content: source };
+}
+function followUpPromptForMessage(message, label) {
+    if (!Array.isArray(message?.followUps)) return label;
+    const match = sanitizeAgentFollowUps(message.followUps).find((followUp) => followUp.label === label || followUp.prompt === label);
+    return match?.prompt || label;
+}
+function directionsForMessage(message, kind) {
+    if (!message || message.role !== 'assistant' || message.pending || message.interrupted || message.retrying || message.agentError || message.needsInput || message.approval || message.approvalResult || !String(message.content || '').trim()) return [];
+    if (Array.isArray(message?.followUps)) {
+        return (followUpsForMessage(message.followUps, message.id) || [])
+            .filter((followUp) => kind === 'image' ? followUp.kind === 'image-edit' : followUp.kind === 'question');
+    }
+    return kind === 'image' ? extractAgentDirections(message?.content) : extractChatDirections(message?.content);
 }
 function clampNumber(value, min, max) {
     return Math.max(min, Math.min(max, value));
@@ -2593,12 +2622,19 @@ export default function Page() {
     const [webSearchApiKey, setWebSearchApiKey] = useState('');
     const [webSearchApiBusy, setWebSearchApiBusy] = useState(false);
     const [webSearchApiResult, setWebSearchApiResult] = useState('');
+    const [webSearchApiResultOk, setWebSearchApiResultOk] = useState(false);
     const webSearchProviderMenuRef = useRef(null);
     const webSearchAnySearchSelected = webSearchApiProvider === 'anysearch';
     const webSearchAnySearchKeyConfigured = Boolean(state.settings.webSearchAnySearchConfigured);
     const selectedWebSearchConfigured = webSearchAnySearchSelected
-        ? true
+        ? webSearchAnySearchKeyConfigured || (state.settings.webSearchProvider === 'anysearch' && Boolean(state.settings.webSearchStoredConfigured))
         : Boolean(state.settings.webSearchQianfanConfigured);
+    const webSearchApiKeyUrl = webSearchAnySearchSelected
+        ? 'https://www.anysearch.com/console/api-keys'
+        : 'https://console.bce.baidu.com/qianfan/ais/console/apiKey';
+    const webSearchApiKeyGuide = webSearchAnySearchSelected
+        ? '没有 AnySearch Key？注册或登录后，在 API Keys 页面创建。'
+        : '没有百度千帆 Key？登录控制台后，在 API Key 页面创建。';
     useEffect(()=>{
         if (!webSearchProviderMenuOpen) return;
         const closeMenu = (event)=>{
@@ -4893,13 +4929,14 @@ export default function Page() {
     }
     async function testWebSearchApiConnection() {
         const key = webSearchApiKey.trim();
-        if (webSearchAnySearchSelected && !key && !selectedWebSearchConfigured) {
-            setWebSearchApiResult('尚未配置 ANYSEARCH_API_KEY，请在 .env.local 或系统环境变量中设置后再测试');
+        if (!key && !selectedWebSearchConfigured) {
+            setWebSearchApiResult(webSearchAnySearchSelected ? '请先填写并保存 AnySearch API Key，或设置 ANYSEARCH_API_KEY' : '请先配置当前服务商的 API Key');
+            setWebSearchApiResultOk(false);
             return;
         }
-        if (!key && !selectedWebSearchConfigured) return notify('请先配置当前服务商的 API Key');
         setWebSearchApiBusy(true);
         setWebSearchApiResult('');
+        setWebSearchApiResultOk(false);
         try {
             const res = await fetch('/api/web-search/test', {
                 method: 'POST',
@@ -4914,9 +4951,10 @@ export default function Page() {
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || '搜索 API 测试失败');
+            setWebSearchApiResultOk(true);
             const sample = Array.isArray(data.sample) ? data.sample.map((item)=>item.title).filter(Boolean).slice(0, 2).join('、') : '';
             const providerLabel = webSearchApiProvider === 'anysearch' ? 'AnySearch' : '百度千帆';
-            if (!webSearchAnySearchSelected && key) {
+            if (key) {
                 await saveWebSearchApi(false, {
                     successMessage: `${providerLabel}搜索可用，测试成功，已自动保存；返回设置后仍会保持连接`,
                     failurePrefix: `${providerLabel}搜索测试成功，但自动保存失败：`,
@@ -4926,18 +4964,16 @@ export default function Page() {
             setWebSearchApiResult(`${providerLabel}搜索可用，返回 ${data.resultCount || 0} 条结果${sample ? `：${sample}` : ''}`);
         } catch (error) {
             setWebSearchApiResult(error instanceof Error ? error.message : '搜索 API 测试失败');
+            setWebSearchApiResultOk(false);
         } finally{
             setWebSearchApiBusy(false);
         }
     }
     async function saveWebSearchApi(clear = false, options = {}) {
-        if (webSearchAnySearchSelected) {
-            setWebSearchApiResult('AnySearch 仅通过 ANYSEARCH_API_KEY 环境变量配置，不在页面保存 Key');
-            return;
-        }
-        if (!clear && !webSearchApiKey.trim() && !selectedWebSearchConfigured) return notify('请先填写百度千帆 API Key');
+        if (!clear && !webSearchApiKey.trim() && !selectedWebSearchConfigured) return notify(`请先填写${webSearchAnySearchSelected ? 'AnySearch' : '百度千帆'} API Key`);
         setWebSearchApiBusy(true);
         setWebSearchApiResult('');
+        setWebSearchApiResultOk(false);
         try {
             const res = await fetch('/api/settings', {
                 method: 'PATCH',
@@ -4956,11 +4992,13 @@ export default function Page() {
             if (!res.ok) throw new Error(data.error || '保存搜索 API 失败');
             setState(data.state);
             setWebSearchApiKey('');
-            setWebSearchApiResult(clear ? '已清除百度千帆本地配置；若设置了环境变量，仍会继续可用' : options.successMessage || '百度千帆 API 已保存；AnySearch 环境变量存在时会优先使用 AnySearch，失败后自动切换百度千帆');
+            setWebSearchApiResult(clear ? `已清除${webSearchAnySearchSelected ? 'AnySearch' : '百度千帆'}页面保存的 Key；若设置了环境变量，仍会继续可用` : options.successMessage || `${webSearchAnySearchSelected ? 'AnySearch' : '百度千帆'} API Key 已加密保存`);
+            setWebSearchApiResultOk(!clear);
             return true;
         } catch (error) {
             const message = error instanceof Error ? error.message : '保存搜索 API 失败';
             setWebSearchApiResult(`${options.failurePrefix || ''}${message}`);
+            setWebSearchApiResultOk(false);
             return false;
         } finally{
             setWebSearchApiBusy(false);
@@ -7058,11 +7096,12 @@ export default function Page() {
             }, undefined, undefined, request.runId);
         }
         const files = agentGeneratedChatFiles(data.files, () => uid('file'));
+        const followUps = followUpsForMessage(data.followUps, pendingMessage.id);
         const completed = current.map((message) => {
             if (message.id !== request.pendingId) return message;
             if (request.kind === 'retry') {
                 const versions = messageVersionsFor(message).map((version) => version.id === request.retryVersionId ? {
-                    ...version, content: data.message || '已完成。', images, files, progressSteps: data.progressSteps || undefined, commandSteps: data.commandSteps || undefined, webSearch: data.webSearch || undefined,
+                    ...version, content: data.message || '已完成。', images, files, ...(followUps ? { followUps } : {}), progressSteps: data.progressSteps || undefined, commandSteps: data.commandSteps || undefined, webSearch: data.webSearch || undefined,
                     webSearchDecision: data.webSearchDecision || undefined, skills: Array.isArray(data.skills) && data.skills.length ? data.skills : undefined,
                     mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined, approval: data.approval || undefined,
                     deliverable: data.deliverable || 'TEXT', needsInput, intentPreview: data.intentPreview || undefined, interrupted: data.cancelled || undefined
@@ -7070,11 +7109,11 @@ export default function Page() {
                 const { assistantRun: _assistantRun, pending: _pending, pendingSince: _pendingSince, agentRunStatus: _agentRunStatus, ...rest } = message;
                 const result = applyMessageVersion({ ...rest, activity: undefined, retrying: false }, versions, versions.findIndex((version) => version.id === request.retryVersionId));
                 const { agentError: _agentError, agentErrorModelId: _agentErrorModelId, ...clean } = result;
-                return clean;
+                return { ...clean, ...(followUps ? { followUps } : {}) };
             }
             const { assistantRun: _assistantRun, pending: _pending, activity: _activity, pendingSince: _pendingSince, ...rest } = message;
             return {
-                ...rest, content: data.message || '已完成。', images, files, progressSteps: data.progressSteps || undefined, commandSteps: data.commandSteps || undefined, webSearch: data.webSearch || undefined,
+                ...rest, content: data.message || '已完成。', images, files, ...(followUps ? { followUps } : {}), progressSteps: data.progressSteps || undefined, commandSteps: data.commandSteps || undefined, webSearch: data.webSearch || undefined,
                 webSearchDecision: data.webSearchDecision || undefined, skills: Array.isArray(data.skills) && data.skills.length ? data.skills : undefined,
                 mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined, fallbackFrom: data.fallbackFrom || undefined,
                 approval: data.approval || undefined, deliverable: data.deliverable || message.deliverable || 'TEXT', needsInput, intentPreview: data.intentPreview || undefined,
@@ -7518,26 +7557,35 @@ export default function Page() {
         const image = latestAssistantImage([
             message
         ]);
-        if (!image) return;
+        if (!image) return false;
         const sessionId = activeChatIdRef.current;
-        if (sessionId && busyChatIdsRef.current.has(sessionId)) return notify('当前对话正在回答，请等本轮完成后再续图');
+        if (sessionId && busyChatIdsRef.current.has(sessionId)) {
+            notify('当前对话正在回答，请等本轮完成后再续图');
+            return false;
+        }
         markHistoryImageViewed(image);
         try {
             const reference = await galleryItemToReference(image);
             setSection('agent');
-            await sendAgent(buildContinuationPrompt(direction), undefined, [
+            const result = await sendAgent(buildContinuationPrompt(followUpPromptForMessage(message, direction)), undefined, [
                 reference
-            ]);
+            ], undefined, undefined, undefined, undefined, undefined, undefined, followUpForMessage(message, direction));
+            return result === true;
         } catch (error) {
             notify(error instanceof Error ? error.message : '读取上一张生成图片失败，暂时不能续图');
+            return false;
         }
     }
     async function continueAgentFromChat(message, direction) {
-        if (!direction?.trim()) return;
+        if (!direction?.trim()) return false;
         const sessionId = activeChatIdRef.current;
-        if (sessionId && busyChatIdsRef.current.has(sessionId)) return notify('当前对话正在回答，请等本轮完成后再继续');
+        if (sessionId && busyChatIdsRef.current.has(sessionId)) {
+            notify('当前对话正在回答，请等本轮完成后再继续');
+            return false;
+        }
         setSection('agent');
-        await sendAgent(direction);
+        const result = await sendAgent(followUpPromptForMessage(message, direction), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, followUpForMessage(message, direction));
+        return result === true;
     }
     async function retryAgentMessage(message, modelOverride = activeAgentModelId) {
         if (message.retrying) return;
@@ -7726,6 +7774,7 @@ export default function Page() {
                 const versions = messageVersionsFor(item).map((version)=>version.id === retryVersionId ? {
                         ...version,
                         content: data.message || '已完成。',
+                        ...(followUpsForMessage(data.followUps, message.id) ? { followUps: followUpsForMessage(data.followUps, message.id) } : {}),
                         images,
                         files,
                         progressSteps: data.progressSteps || undefined,
@@ -7781,7 +7830,7 @@ export default function Page() {
             }
         }
     }
-    async function sendAgent(text = agentDraftValue, task, overrideRefs, deliverableOverride, durationSeconds, queuedTurn, sessionIdOverride, storedMessages) {
+    async function sendAgent(text = agentDraftValue, task, overrideRefs, deliverableOverride, durationSeconds, queuedTurn, sessionIdOverride, storedMessages, sourceFollowUp) {
         closeAgentSkillMenu();
         const selectedSkill = agentSkills.find((skill)=>skill.id === agentSkillId);
         const explicitSkillId = queuedTurn ? queuedTurn.skillId : (selectedSkill && text.trimStart().startsWith(skillTriggerText(selectedSkill.name, selectedSkill.selectionKind)) ? selectedSkill.id : '');
@@ -7884,10 +7933,13 @@ export default function Page() {
                 try {
                     await persistAgentSession(sessionId, currentSessionMessages);
                     void startNextQueuedAgentTurn(sessionId);
+                    // The turn is accepted only after the queue snapshot is
+                    // durable, so a failed save can unlock the action again.
+                    return true;
                 } catch {
                     notify('排队消息保存失败，请不要刷新页面');
+                    return false;
                 }
-                return;
             }
             const requestIntent = classifyAgentDeliverable(requestContent, {
             messages: currentSessionMessages,
@@ -7912,7 +7964,7 @@ export default function Page() {
             files,
             ...(subtitleRequested ? { audioTask: 'subtitle' as const } : {}),
             ...(subtitleRequested && transcriptionSelection.modelId ? { audioTranscriptionModelId: transcriptionSelection.modelId } : {}),
-            followUp: followUp || undefined
+            followUp: sourceFollowUp || followUp || undefined
         };
         const pendingId = uid('msg');
         const progressRunId = queuedTurn?.id || uid('run');
@@ -8148,6 +8200,7 @@ export default function Page() {
                     id: pendingId,
                     role: 'assistant',
                     content: data.message || '已完成。',
+                    ...(followUpsForMessage(data.followUps, pendingId) ? { followUps: followUpsForMessage(data.followUps, pendingId) } : {}),
                     images: items,
                     files,
                     progressSteps: data.progressSteps || undefined,
@@ -9746,14 +9799,14 @@ export default function Page() {
                                                                     onNotify: notify,
                                                                     directionPicker: message.images?.length ? {
                                                                         kind: 'image',
-                                                                        directions: extractAgentDirections(message.content),
+                                                                        directions: directionsForMessage(message, 'image'),
                                                                          disabled: activeAgentBusy || agentMessageSelectionActive || message.retrying,
-                                                                        onSelect: (direction)=>void continueAgentFromImage(message, direction)
+                                                                        onSelect: (direction)=>continueAgentFromImage(message, direction),
                                                                     } : {
                                                                         kind: 'chat',
-                                                                        directions: extractChatDirections(message.content),
+                                                                        directions: directionsForMessage(message, 'chat'),
                                                                          disabled: activeAgentBusy || agentMessageSelectionActive || message.retrying,
-                                                                        onSelect: (direction)=>void continueAgentFromChat(message, direction)
+                                                                        onSelect: (direction)=>continueAgentFromChat(message, direction),
                                                                     }
                                                                 }) : message.role === 'assistant' && message.pending ? /*#__PURE__*/ _jsx(AgentMessagePending, {
                                                                     content: waitingAssistantRunStatus?.runId === message.assistantRun?.runId && waitingAssistantRunStatus ? '等待补充信息…' : message.content,
@@ -12517,7 +12570,7 @@ export default function Page() {
                                                             })
                                                         ]
                                                     }),
-                                                    /*#__PURE__*/ _jsxs(_Fragment, { children: [ _jsx("p", { className: "settings-card-note", children: "优先使用模型原生联网；不可用时自动回退到外部搜索。AnySearch 可使用匿名额度，百度千帆可配置备用 Key。" }), _jsxs("details", { className: "settings-help-details", children: [ _jsx("summary", { children: "搜索优先级与 Key 配置" }), _jsx("p", { children: "联网搜索支持模型原生搜索、AnySearch 和百度千帆。当前模型带“原生联网”能力时会优先调用模型自身搜索；原生搜索失败、限流或无结果时自动回退外部搜索 API。没有原生搜索能力的模型直接使用 AnySearch/百度千帆。AnySearch 默认可使用匿名免费额度，配置 ANYSEARCH_API_KEY 后可获得更高额度；百度千帆 Key 会加密保存在本机服务端，也可使用 QIANFAN_API_KEY。" }) ] }) ] }),
+                                                    /*#__PURE__*/ _jsxs(_Fragment, { children: [ _jsx("p", { className: "settings-card-note", children: "优先使用模型原生联网；不可用时自动回退到外部搜索。AnySearch 和百度千帆都支持配置 Key，Key 会加密保存在本机服务端。" }), _jsxs("details", { className: "settings-help-details", children: [ _jsx("summary", { children: "搜索优先级与 Key 配置" }), _jsx("p", { children: "联网搜索支持模型原生搜索、AnySearch 和百度千帆。当前模型带“原生联网”能力时会优先调用模型自身搜索；原生搜索失败、限流或无结果时自动回退外部搜索 API。没有原生搜索能力的模型直接使用已配置的外部搜索服务。AnySearch 需要 API Key，可通过环境变量 ANYSEARCH_API_KEY 或页面加密保存；百度千帆 Key 也会加密保存在本机服务端，或使用 QIANFAN_API_KEY。" }) ] }) ] }),
                                                     /*#__PURE__*/ _jsxs("div", {
                                                         className: "settings-api-grid",
                                                         children: [
@@ -12549,7 +12602,7 @@ export default function Page() {
                                                                                                 children: webSearchAnySearchSelected ? "AnySearch" : "百度千帆"
                                                                                             }),
                                                                                             /*#__PURE__*/ _jsx("small", {
-                                                                                                children: webSearchAnySearchSelected ? webSearchAnySearchKeyConfigured ? "环境变量 Key" : "匿名免费额度" : "Key 可加密保存"
+                                                                                                children: webSearchAnySearchSelected ? webSearchAnySearchKeyConfigured ? "Key 已配置" : "需要 API Key" : "Key 可加密保存"
                                                                                             })
                                                                                         ]
                                                                                     }),
@@ -12587,7 +12640,7 @@ export default function Page() {
                                                                                                         children: "AnySearch"
                                                                                                     }),
                                                                                                     /*#__PURE__*/ _jsx("small", {
-                                                                                                        children: "主源 · Key 可选"
+                                                                                                        children: "主源 · 需要 API Key"
                                                                                                     })
                                                                                                 ]
                                                                                             }),
@@ -12645,15 +12698,15 @@ export default function Page() {
                                                                     /*#__PURE__*/ _jsx("input", {
                                                                         type: "password",
                                                                         autoComplete: "off",
-                                                                        disabled: webSearchAnySearchSelected || webSearchApiBusy,
-                                                                        value: webSearchAnySearchSelected ? '' : webSearchApiKey,
+                                                                        disabled: webSearchApiBusy,
+                                                                        value: webSearchApiKey,
                                                                         onChange: (e)=>{
                                                                             setWebSearchApiKey(e.target.value);
                                                                             setWebSearchApiResult('');
                                                                         },
                                                                         placeholder: webSearchAnySearchSelected
-                                                                            ? webSearchAnySearchKeyConfigured ? '已配置 ANYSEARCH_API_KEY · 页面不显示 Key' : '未配置 Key，将使用匿名免费额度（可选配置 ANYSEARCH_API_KEY）'
-                                                                        : selectedWebSearchConfigured ? `已配置 ${state.settings.webSearchKeyMasked || '••••••••'}，留空保持不变` : '粘贴百度千帆控制台 API Key（通常以 bce-v3/ 开头）'
+                                                                            ? selectedWebSearchConfigured ? `已配置 ${state.settings.webSearchProvider === 'anysearch' && state.settings.webSearchStoredConfigured ? state.settings.webSearchKeyMasked || '••••••••' : '环境变量 Key'}，留空保持不变` : '粘贴 AnySearch API Key，可加密保存（也可使用 ANYSEARCH_API_KEY）'
+                                                                        : selectedWebSearchConfigured ? `已配置 ${state.settings.webSearchProvider === 'baidu-qianfan' ? state.settings.webSearchKeyMasked || '••••••••' : '环境变量 Key'}，留空保持不变` : '粘贴百度千帆控制台 API Key（通常以 bce-v3/ 开头）'
                                                                     })
                                                                 ]
                                                             })
@@ -12662,45 +12715,54 @@ export default function Page() {
                                                     /*#__PURE__*/ _jsxs("div", {
                                                         className: "settings-api-actions",
                                                         children: [
-                                                            !webSearchAnySearchSelected && /*#__PURE__*/ _jsx("a", {
-                                                                className: "primary-small settings-api-apply",
-                                                                href: "https://console.bce.baidu.com/qianfan/ais/console/apiKey",
-                                                                target: "_blank",
-                                                                rel: "noreferrer",
-                                                                children: "↗ 申请百度千帆 Key"
+                                                            /*#__PURE__*/ _jsxs("div", {
+                                                                className: "settings-api-help",
+                                                                children: [
+                                                                    /*#__PURE__*/ _jsx("a", {
+                                                                        className: "primary-small settings-api-apply",
+                                                                        href: webSearchApiKeyUrl,
+                                                                        target: "_blank",
+                                                                        rel: "noreferrer",
+                                                                        children: webSearchAnySearchSelected ? "↗ 获取 AnySearch API Key" : "↗ 获取百度千帆 API Key"
+                                                                    }),
+                                                                    /*#__PURE__*/ _jsx("span", {
+                                                                        className: "settings-api-help-copy",
+                                                                        children: webSearchApiKeyGuide
+                                                                    })
+                                                                ]
                                                             }),
-                                                            webSearchAnySearchSelected && /*#__PURE__*/ _jsx("span", {
+                                                            /*#__PURE__*/ _jsx("span", {
                                                                 className: "settings-api-env-hint",
-                                                                children: webSearchAnySearchKeyConfigured ? "AnySearch Key 已从环境变量读取" : "AnySearch 使用匿名免费额度，可选配置 Key"
+                                                                children: webSearchAnySearchSelected ? webSearchAnySearchKeyConfigured ? "Key 已配置，可测试或更新" : "Key 会加密保存在本机服务端" : "Key 会加密保存在本机服务端"
                                                             }),
                                                             /*#__PURE__*/ _jsx("button", {
                                                                 type: "button",
                                                                 className: "secondary-action compact",
                                                                 disabled: webSearchApiBusy || !webSearchApiKey.trim() && !selectedWebSearchConfigured,
                                                                 onClick: ()=>void testWebSearchApiConnection(),
-                                                                children: webSearchApiBusy ? '测试中…' : webSearchAnySearchSelected ? '测试 AnySearch' : webSearchApiKey.trim() ? '测试并保存百度千帆' : '测试已保存的连接'
+                                                                children: webSearchApiBusy ? '测试中…' : webSearchApiKey.trim() ? `测试并保存${webSearchAnySearchSelected ? ' AnySearch' : '百度千帆'}` : '测试已保存的连接'
                                                             }),
-                                                            !webSearchAnySearchSelected && /*#__PURE__*/ _jsx("button", {
+                                                            /*#__PURE__*/ _jsx("button", {
                                                                 type: "button",
                                                                 className: "primary-small",
                                                                 disabled: webSearchApiBusy || !webSearchApiKey.trim(),
                                                                 onClick: ()=>void saveWebSearchApi(),
-                                                                children: webSearchApiBusy ? '保存中…' : '保存百度千帆'
+                                                                children: webSearchApiBusy ? '保存中…' : `保存${webSearchAnySearchSelected ? ' AnySearch' : '百度千帆'}`
                                                             }),
-                                                            !webSearchAnySearchSelected && state.settings.webSearchQianfanConfigured && /*#__PURE__*/ _jsx("button", {
+                                                            selectedWebSearchConfigured && state.settings.webSearchStoredConfigured && state.settings.webSearchProvider === webSearchApiProvider && /*#__PURE__*/ _jsx("button", {
                                                                 type: "button",
                                                                 className: "ghost-button",
                                                                 disabled: webSearchApiBusy,
                                                                 onClick: ()=>void saveWebSearchApi(true),
-                                                                children: "清除已保存的 Key"
+                                                                children: "清除页面保存的 Key"
                                                             })
                                                         ]
                                                     }),
                                                     /*#__PURE__*/ _jsx("div", {
                                                         role: "status",
-                                                        className: `settings-api-status ${webSearchApiResult.includes('可用') || webSearchApiResult.includes('已保存') ? 'ok' : ''}`,
+                                                        className: `settings-api-status ${webSearchApiResultOk ? 'ok' : ''}`,
                                                         children: webSearchApiResult || (webSearchAnySearchSelected
-                                                            ? webSearchAnySearchKeyConfigured ? 'AnySearch 已配置，将作为主源；失败、限流或无结果时自动切换百度千帆' : 'AnySearch 将使用匿名免费额度作为主源；失败、限流或无结果时自动切换百度千帆'
+                                                            ? selectedWebSearchConfigured ? 'AnySearch 已配置，将作为主源；失败、限流或无结果时自动切换百度千帆' : 'AnySearch 尚未配置，将无法使用外部搜索，请先保存 API Key'
                                                             : selectedWebSearchConfigured ? '百度千帆已配置，将作为备用源；AnySearch 环境变量存在时会优先使用 AnySearch' : '当前未配置百度千帆，请粘贴 Key 保存，或设置 QIANFAN_API_KEY')
                                                     })
                                                 ]

@@ -157,6 +157,8 @@ export function prepareCanvasImageReferenceRequest(input: {
   defaultReferences?: readonly CanvasReferenceDraft[];
   params: ImageCreationSettings;
   imageOperation: ImageRequestMode;
+  /** Variant prompts already contain their complete instruction and must not receive source-text context. */
+  appendTextReferenceContext?: boolean;
 }): CanvasImageReferenceRequest {
   const naturalPrompt = replaceNaturalReferenceLabels(input.prompt, input.references);
   const resolution = resolveCreativeReferenceRoles(naturalPrompt.value, input.references);
@@ -197,7 +199,9 @@ export function prepareCanvasImageReferenceRequest(input: {
   return {
     ok: true,
     imageOperation,
-    prompt: appendTextReferenceContext(resolution.prompt, references),
+    prompt: input.appendTextReferenceContext === false
+      ? resolution.prompt
+      : appendTextReferenceContext(resolution.prompt, references),
     params: resolvedParams.params,
     references: [...references],
     imageReferences,

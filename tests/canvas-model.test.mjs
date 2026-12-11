@@ -1171,10 +1171,57 @@ test('locks smart variant units to authored headings before AI planning', () => 
     text: '开场说明\n\n## 01 首屏视觉\n保留夜景和产品主体。\n\n## 02 材质与工艺\n突出金属边框。\n\n## 03 RGB 灯效\n强调多彩动态灯效。',
   }]);
   assert.deepEqual(units.map(({ id, sourceId, sourceName, text }) => ({ id, sourceId, sourceName, text })), [
-    { id: 'agent-copy:section-1', sourceId: 'agent-copy', sourceName: '产品文案', text: '开场说明\n\n## 01 首屏视觉\n保留夜景和产品主体。' },
+    { id: 'agent-copy:section-1', sourceId: 'agent-copy', sourceName: '产品文案', text: '## 01 首屏视觉\n保留夜景和产品主体。' },
     { id: 'agent-copy:section-2', sourceId: 'agent-copy', sourceName: '产品文案', text: '## 02 材质与工艺\n突出金属边框。' },
     { id: 'agent-copy:section-3', sourceId: 'agent-copy', sourceName: '产品文案', text: '## 03 RGB 灯效\n强调多彩动态灯效。' },
   ]);
+});
+
+test('keeps seven authored Markdown roles independent and drops the lead-in', () => {
+  const markdown = [
+    '以下是七位角色的独立视觉设定，请逐条生成，不要合并。',
+    '',
+    '### 1. 玄鸟 · 夜行信使',
+    '**设定**：黑羽短斗篷，银色信标，冷蓝月光。',
+    '**Prompt**：Full-body portrait of Xuan Niao, black feather cloak and silver beacon under blue moonlight.',
+    '',
+    '### 2. 白泽 · 云端学者',
+    '**设定**：白色长发，玉简，云海高台。',
+    '**Prompt**：Full-body portrait of Bai Ze, white hair and jade scroll on a cloud terrace.',
+    '',
+    '### 3. 赤狐 · 灯笼商旅',
+    '**设定**：赤色狐耳，暖金灯笼，古城夜市。',
+    '**Prompt**：Full-body portrait of Chi Hu, red fox ears and a warm lantern in an old night market.',
+    '',
+    '### 4. 青鸾 · 风中舞者',
+    '**设定**：青羽披帛，风纹长裙，山谷晨雾。',
+    '**Prompt**：Full-body portrait of Qing Luan, teal feathers and a wind-pattern dress in morning mist.',
+    '',
+    '### 5. 金乌 · 曜日骑士',
+    '**设定**：金色羽冠，日轮长枪，沙海日出。',
+    '**Prompt**：Full-body portrait of Jin Wu, golden crown and a sun-wheel spear at desert sunrise.',
+    '',
+    '### 6. 灵鹿 · 森林医者',
+    '**设定**：琥珀鹿角，药草包，萤火森林。',
+    '**Prompt**：Full-body portrait of Ling Lu, amber antlers and a herb satchel in a firefly forest.',
+    '',
+    '### 7. 玄武 · 深海守卫',
+    '**设定**：玄黑鳞甲，龟甲盾，深海遗迹。',
+    '**Prompt**：Full-body portrait of Xuan Wu, black scaled armor and a tortoise shield in a deep-sea ruin.',
+  ].join('\n');
+
+  const units = model.smartVariantSourceUnits([{
+    id: 'seven-roles',
+    name: '七角色设定',
+    text: markdown,
+  }]);
+
+  assert.equal(units.length, 7);
+  assert.deepEqual(units.map((unit) => unit.id), Array.from({ length: 7 }, (_, index) => `seven-roles:section-${index + 1}`));
+  assert.equal(units[0].text.startsWith('### 1. 玄鸟'), true);
+  assert.equal(units[0].text.includes('以下是七位角色'), false);
+  assert.equal(units[6].text.includes('玄武'), true);
+  assert.equal(units[6].text.includes('Xuan Wu'), true);
 });
 
 test('uses blank paragraphs as smart variant units when headings are absent', () => {

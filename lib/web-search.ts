@@ -221,26 +221,9 @@ function friendlySearchErrorMessage(providerLabel: string, status: number, code:
     return '百度千帆 API Key 无效或鉴权格式不正确，请粘贴控制台中的纯 API Key 后重试';
   }
   if (providerLabel === 'AnySearch' && status === 402) {
-    return 'AnySearch 当前匿名入口需要 API Key 或可用额度，请配置 ANYSEARCH_API_KEY 后重试';
+    return 'AnySearch 返回 HTTP 402：需要有效 API Key 或可用额度，请检查 Key 和账户额度后重试';
   }
   return sanitizeUpstreamErrorMessage(detail);
-}
-
-function extractAnySearchApiKey(data: any) {
-  const directCandidates = [
-    data?.api_key,
-    data?.apiKey,
-    data?.data?.api_key,
-    data?.data?.apiKey,
-    data?.error?.api_key,
-    data?.error?.apiKey,
-  ];
-  const messageCandidates = [data?.message, data?.error_msg, data?.error?.message, data?.error?.msg];
-  const fromMessage = messageCandidates
-    .filter((value) => typeof value === 'string')
-    .map((value) => value.match(/\bapi[\s_-]*key\s*[:=]\s*([^\s,;]+)/i)?.[1] || '')
-    .find(Boolean);
-  return normalizeSearchApiKey(directCandidates.find((value) => String(value || '').trim()) || fromMessage || '');
 }
 
 async function fetchJson(url: string, init: RequestInit, timeoutMs = 12_000, providerLabel = '搜索', signal?: AbortSignal) {
@@ -395,8 +378,6 @@ async function searchWithBaiduQianfan(query: string, config: ApiConfig, news: bo
   return [];
 }
 
-let anonymousAnySearchKey = '';
-
 async function requestAnySearch(endpoint: string, body: string, apiKey: string, signal?: AbortSignal) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
@@ -406,7 +387,8 @@ async function requestAnySearch(endpoint: string, body: string, apiKey: string, 
 
 async function searchWithAnySearch(query: string, config: ApiConfig, signal?: AbortSignal) {
   const body = JSON.stringify({ query: Array.from(query.trim()).slice(0, 220).join(''), zone: 'cn', max_results: 8 });
-  let workingKey = normalizeSearchApiKey(config.apiKey) || anonymousAnySearchKey;
+  const workingKey = normalizeSearchApiKey(config.apiKey);
+  if (!workingKey) throw new Error('AnySearch 尚未配置 API Key，请在搜索服务设置中填写并保存 Key');
   let lastError: unknown = null;
   let hadSuccessfulEmptyResponse = false;
   for (const endpoint of ['https://api.anysearch.com/v1/search', 'https://api.anysearch.com/search']) {
@@ -417,20 +399,6 @@ async function searchWithAnySearch(query: string, config: ApiConfig, signal?: Ab
     } catch (error) {
       lastError = error;
       throwIfAborted(signal);
-      if (error instanceof SearchApiError && error.status === 402 && !workingKey) {
-        const generatedKey = extractAnySearchApiKey(error.data);
-        if (generatedKey) {
-          anonymousAnySearchKey = generatedKey;
-          workingKey = generatedKey;
-          try {
-            const rows = await requestAnySearch(endpoint, body, workingKey, signal);
-            if (rows.length) return rows;
-            hadSuccessfulEmptyResponse = true;
-          } catch (retryError) {
-            lastError = retryError;
-          }
-        }
-      }
       if (error instanceof SearchApiError && ![400, 402, 404].includes(error.status || 0)) throw error;
     }
   }
@@ -495,7 +463,6 @@ async function getSearchApiConfigs(): Promise<ApiConfig[]> {
   const storedConfig = stored?.apiKey ? { ...stored, apiKey: normalizeSearchApiKey(stored.apiKey) } : null;
   if (anySearchKey) configs.push({ provider: 'anysearch', apiKey: anySearchKey });
   else if (storedConfig?.provider === 'anysearch' && storedConfig.apiKey) configs.push(storedConfig);
-  else configs.push({ provider: 'anysearch', apiKey: '' });
   if (qianfanEnvKey) configs.push({ provider: 'baidu-qianfan', apiKey: qianfanEnvKey });
   else if (storedConfig?.provider === 'baidu-qianfan' && storedConfig.apiKey) configs.push(storedConfig);
   return configs;
@@ -955,7 +922,7 @@ export async function searchWeb(query: string, signal?: AbortSignal, timezone = 
 
   const apiConfigs = await getSearchApiConfigs();
   throwIfAborted(signal);
-  if (!apiConfigs.length) throw new Error('AnySearch 匿名搜索暂不可用；可稍后重试，或设置 ANYSEARCH_API_KEY / QIANFAN_API_KEY 后继续使用');
+  if (!apiConfigs.length) throw new Error('尚未配置外部搜索 API Key，请在搜索服务设置中填写 AnySearch 或百度千帆 Key');
   const allResults: WebSearchResult[] = [];
   const trace: SearchTrace[] = [];
   const attemptedQueries: string[] = [];
@@ -1040,6 +1007,9 @@ export async function searchWeb(query: string, signal?: AbortSignal, timezone = 
 }
 
 export async function testWebSearchApi(config: ApiConfig) {
+  if (!normalizeSearchApiKey(config.apiKey)) {
+    throw new Error(`${config.provider === 'anysearch' ? 'AnySearch' : '百度千帆'} 尚未配置 API Key，请先填写并保存 Key`);
+  }
   const results = await searchWithApi(config.provider === 'anysearch' ? '2026年8月国内AI大模型新闻' : '百度千帆 AI 搜索 API 最新文档', config, false);
   if (!results.length) throw new Error(`${config.provider === 'anysearch' ? 'AnySearch' : '百度千帆'}接口已响应，但没有返回可用搜索结果，请检查搜索权限或免费额度状态。`);
   return { provider: config.provider, resultCount: results.length, sample: results.slice(0, 3) };

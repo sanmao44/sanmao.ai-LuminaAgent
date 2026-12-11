@@ -25,7 +25,7 @@ import { buildCinematicDirectorInstructions } from '@/lib/cinematic-shock-openin
 import { isValidOneTakeDuration, normalizeOneTakeDuration, ONE_TAKE_DEFAULT_DURATION } from '@/lib/one-take-video-duration';
 import { beginRuntimeRequest, RuntimeDrainingError } from '@/lib/runtime-operation';
 import { referenceRecordsForLog } from '@/lib/reference-images';
-import { extractGithubInstallRequest, extractGithubMcpInstallRequest, isArtifactFollowUpRequest, isImageContinuationRequest, likelyArtifactGenerationRequest, likelyBrowserAutomationRequest, likelyFilesystemRequest, likelyFileGenerationRequest, likelyVideoDownloadRequest, videoDownloadBrowserSessionAuthorization, videoDownloadUrl, likelyMcpManagementRequest, resolveAgentWebMode, standaloneBrowserUrl, type AgentWebDecision } from '@/lib/agent-web';
+import { extractAgentDirections, extractChatDirections, extractGithubInstallRequest, extractGithubMcpInstallRequest, isArtifactFollowUpRequest, isImageContinuationRequest, likelyArtifactGenerationRequest, likelyBrowserAutomationRequest, likelyFilesystemRequest, likelyFileGenerationRequest, likelyVideoDownloadRequest, videoDownloadBrowserSessionAuthorization, videoDownloadUrl, likelyMcpManagementRequest, resolveAgentWebMode, standaloneBrowserUrl, type AgentWebDecision } from '@/lib/agent-web';
 import { getToolDefinition, isArchiveToolCall, isArtifactToolCall, isImageToolCall, isSkillToolCall, toolExecutionKind, toolSchemasFor } from '@/lib/tools';
 import { assetDiscoveryTool } from '@/lib/tools/asset-discovery';
 import { fileVerifyTool } from '@/lib/tools/file';
@@ -54,7 +54,7 @@ import { createBrowserMetricsCollector } from '@/lib/agent/browser-metrics';
 import { browserMutationObservationGap, browserToolName, isBrowserMutationTool } from '@/lib/agent/browser-freshness';
 import { hasInlineToolCallMarkup, parseInlineToolCalls } from '@/lib/agent/inline-tool-calls';
 import { agentToolProgress, beginAgentRun, finishAgentRun, reportAgentProgress, type AgentProgressPatch } from '@/lib/agent/progress';
-import { htmlGenerationSteps, workspaceExecutionSteps, type AgentGeneratedFile, type AgentProgressOutcome } from '@/packages/contracts/agent';
+import { htmlGenerationSteps, sanitizeAgentFollowUps, workspaceExecutionSteps, type AgentGeneratedFile, type AgentFollowUpSuggestion, type AgentProgressOutcome } from '@/packages/contracts/agent';
 import { packageAgentHtml } from './agent-html-bundle';
 import { runAgentSpreadsheetDelivery } from './agent-spreadsheet-delivery';
 import { selectSpreadsheetDelivery } from '@/packages/agent-core/spreadsheet-delivery';
@@ -544,14 +544,29 @@ export type AgentApplicationInput = AgentHttpInput & {
 
 export async function runAgentApplication(input: AgentApplicationInput, infrastructure: AgentApplicationInfrastructure): Promise<AgentApplicationOutput> {
   let buildIntentPreview: (() => AgentIntentPreview) | null = null;
+  const followUpsFromText = (text: string, kind: 'chat' | 'image' = 'chat'): AgentFollowUpSuggestion[] => {
+    const directions = kind === 'image' ? extractAgentDirections(text) : extractChatDirections(text);
+    return sanitizeAgentFollowUps(directions.map((prompt, index) => ({
+      id: `legacy-follow-up-${index + 1}`,
+      label: prompt,
+      prompt,
+      kind: kind === 'image' ? 'image-edit' : 'question',
+      risk: kind === 'image' ? 'confirm' : 'none',
+    })));
+  };
   const applicationJson = (body: Record<string, unknown>, options?: Parameters<typeof createApplicationJson>[1]) => {
     const withIntentPreview = buildIntentPreview && typeof body.message === 'string'
       ? { ...body, intentPreview: buildIntentPreview() }
       : body;
+    const existing = Array.isArray(withIntentPreview.followUps) ? sanitizeAgentFollowUps(withIntentPreview.followUps) : [];
+    const generated = !existing.length && withIntentPreview.ok !== false && typeof withIntentPreview.message === 'string'
+      ? followUpsFromText(withIntentPreview.message, Array.isArray(withIntentPreview.images) && withIntentPreview.images.length ? 'image' : 'chat')
+      : existing;
+    const output = withIntentPreview.deliverable === 'CLARIFY'
+      ? { ...withIntentPreview, needsInput: true, ...(generated.length ? { followUps: generated } : {}) }
+      : { ...withIntentPreview, ...(generated.length ? { followUps: generated } : {}) };
     return createApplicationJson(
-      withIntentPreview.deliverable === 'CLARIFY'
-        ? { ...withIntentPreview, needsInput: true }
-        : withIntentPreview,
+      output,
       options,
     );
   };
@@ -1287,7 +1302,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       metadata: Omit<AgentStreamMetadata, 'deliverable'>,
     ) => {
       const release = releaseRuntimeRequest;
-      const response = createAgentStream(upstream, { ...metadata, ...oneTakeResponseFields, ...reviewResult(), deliverable: requestedDeliverable, ...(buildIntentPreview ? { intentPreview: buildIntentPreview() } : {}) }, requestController.signal, async (result) => {
+      const response = createAgentStream(upstream, { ...metadata, ...oneTakeResponseFields, ...reviewResult(), deliverable: requestedDeliverable, ...(buildIntentPreview ? { intentPreview: buildIntentPreview() } : {}), followUpsFromText: metadata.followUpsFromText || ((text: string) => [...followUpsFromText(text, 'chat'), ...followUpsFromText(text, 'image')]) }, requestController.signal, async (result) => {
         signal.removeEventListener('abort', abortFromClient);
         await finishAgentRun(agentRunId, { outcome: requestController.signal.aborted ? 'cancelled' : result.status === 'error' ? 'failed' : 'completed' });
         await settleLlmLog?.(result);

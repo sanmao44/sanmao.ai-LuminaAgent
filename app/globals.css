@@ -905,6 +905,8 @@ body:has(.settings-page){overflow:visible}
 .settings-api-grid input:disabled{opacity:.72;cursor:not-allowed;color:var(--muted)}
 .settings-api-grid input:focus,.settings-api-grid select:focus{outline:none;border-color:var(--control-hover-border);box-shadow:0 0 0 3px var(--control-focus-ring)}
 .settings-api-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.settings-api-help{display:flex;align-items:center;gap:8px;flex:1 1 100%;min-width:0}
+.settings-api-help-copy{color:var(--muted);font-size:9px;line-height:1.35}
 .settings-api-actions .compact{height:36px;padding:0 13px}
 .settings-api-apply{height:36px;text-decoration:none;white-space:nowrap;padding:0 13px}
 .settings-api-status{min-height:17px;color:var(--muted);font-size:8px;line-height:1.45}

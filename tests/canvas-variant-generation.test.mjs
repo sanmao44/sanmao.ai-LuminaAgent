@@ -153,6 +153,68 @@ test("prepares each image variant with its own visual refs and layout ratio", ()
   assert.equal(square.params.aspect, "自动");
 });
 
+test("uses only each non-empty image variant instruction and preserves the legacy blank requirement", () => {
+  const source = { id: "source", type: "prompt", x: 0, y: 0, data: { text: "整篇 Agent 原稿，不应追加到智能变体图片提示词", name: "Agent 回复" } };
+  const image = { id: "image", type: "media", x: 20, y: 0, data: { kind: "image", url: "/style.png", name: "style" } };
+  const generator = { id: "generator-3", type: "generator", x: 100, y: 0, data: { prompt: "共同提示词也不应覆盖拆分正文" } };
+  const params = {
+    kind: "image",
+    model: "image-model",
+    aspect: "自动",
+    customAspectWidth: 1,
+    customAspectHeight: 1,
+    sizeMode: "system",
+    resolution: "2K",
+    width: 1024,
+    height: 1024,
+    count: 1,
+    quality: "自动",
+    outputFormat: "png",
+    backgroundMode: "auto",
+    upscaleScale: 2,
+    upscaleTarget: "auto",
+    upscaleSeed: 1,
+    upscaleColorCorrection: "wavelet",
+    upscaleAlgorithm: "lanczos",
+  };
+  const document = {
+    version: "test",
+    nodes: [source, image, generator],
+    edges: [
+      { id: "edge-source", source: "source", target: "generator-3", kind: "context" },
+      { id: "edge-image", source: "image", target: "generator-3", kind: "reference" },
+    ],
+    groups: [],
+    camera: { x: 0, y: 0, zoom: 1 },
+  };
+  const prepared = generation.prepareCanvasVariantGeneration({
+    document,
+    generator,
+    requirements: ["拆分后的第一条完整出图提示词"],
+    mentionCandidates: [source, image],
+    imageParams: params,
+  });
+  assert.equal(prepared.imageRequests.length, 1);
+  const request = prepared.imageRequests[0];
+  assert.equal(request.ok, true);
+  if (!request.ok) return;
+  assert.equal(request.prompt, "拆分后的第一条完整出图提示词");
+  assert.doesNotMatch(request.prompt, /共同提示词|整篇 Agent 原稿/);
+  assert.deepEqual(request.imageReferences, [{ url: "/style.png", name: "style" }]);
+
+  const legacy = generation.prepareCanvasVariantGeneration({
+    document,
+    generator,
+    requirements: [""],
+    mentionCandidates: [source, image],
+    imageParams: params,
+  }).imageRequests[0];
+  assert.equal(legacy.ok, true);
+  if (!legacy.ok) return;
+  assert.match(legacy.prompt, /共同提示词/);
+  assert.match(legacy.prompt, /整篇 Agent 原稿/);
+});
+
 test("keeps masked image variants on the edit operation", () => {
   const base = {
     taskId: "task-1",

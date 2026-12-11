@@ -86,17 +86,21 @@ export function prepareCanvasVariantGeneration(
     .filter((reference) => reference.url);
   const imageParams = input.imageParams;
   const imageRequests = imageParams
-    ? input.requirements.map((requirement) =>
-        prepareCanvasImageReferenceRequest({
-          prompt: [commonPrompt, requirement.trim()].filter(Boolean).join("\n"),
+    ? input.requirements.map((requirement) => {
+        const instruction = requirement.trim();
+        return prepareCanvasImageReferenceRequest({
+          // A blank legacy requirement means the generator prompt is still the
+          // only instruction. Non-blank smart variants are already complete.
+          prompt: instruction || commonPrompt,
           references: candidateReferences,
           defaultReferences: incoming
             .map((node) => createCanvasReferenceDraft(node))
             .filter((reference): reference is CanvasReferenceDraft => Boolean(reference)),
           params: imageParams,
           imageOperation: canvasImageRequestOperation(imageParams),
-        }),
-      )
+          appendTextReferenceContext: !instruction,
+        });
+      })
     : undefined;
   const prompts = naturalRequirements.map((requirement) => {
     const instruction = requirement.value || "";

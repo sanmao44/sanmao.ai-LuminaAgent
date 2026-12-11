@@ -246,3 +246,23 @@ test("a long search digest separates each summary from its complete original exc
   assert.match(normal, /<h1>长篇方案<\/h1>/u);
   assert.doesNotMatch(normal, /<details>|查看全部来源/u);
 });
+
+test("a long search digest keeps sources and follow-up actions visible together", () => {
+  const content = Array.from({ length: 3 }, (_, i) => [
+    `${i + 1}. 样例来源 ${i + 1}`, "", `**摘要：** 重点 ${i + 1}`, "正文片段：",
+    `${"页面资料。".repeat(180)} 摘录结尾 ${i + 1}`,
+  ].join("\n")).join("\n\n");
+  const markup = renderToStaticMarkup(createElement(AssistantMarkdown, {
+    content,
+    Icon,
+    onNotify() {},
+    directionPicker: {
+      kind: "chat",
+      directions: ["请比较两种常见方案"],
+      onSelect() {},
+    },
+  }));
+  assert.match(markup, /agent-direction-section/u);
+  assert.match(markup, /assistant-search-sources/u);
+  assert.match(markup, /查看全部来源 · 3 条/u);
+});

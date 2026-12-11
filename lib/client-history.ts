@@ -2,7 +2,7 @@ import type { ClientReferenceImage, ReferenceImageRecord, WebSearchDecisionMeta,
 import type { AngleCameraState } from './angle-control';
 import { emitWorkspaceChange, emitWorkspaceMutation } from './workspace-events';
 import type { StorageWriteGuard } from '@/packages/contracts';
-import type { AgentAssistantRunStatus, AgentProgressStep } from '@/packages/contracts/agent';
+import type { AgentAssistantRunStatus, AgentFollowUpSuggestion, AgentProgressStep } from '@/packages/contracts/agent';
 import type { AgentQueuedTurn } from '@/packages/contracts/agent-queue';
 import type { AgentProjectContext } from '@/packages/contracts/project-command';
 import type { AgentReasoningOptions } from '@/packages/contracts/agent-reasoning';
@@ -85,6 +85,7 @@ export type ChatMessageVersion = {
   interrupted?: boolean;
   /** The assistant is waiting for a user clarification before execution. */
   needsInput?: boolean;
+  followUps?: AgentFollowUpSuggestion[];
   webSearch?: WebSearchMeta;
   webSearchDecision?: WebSearchDecisionMeta;
   createdAt: number;
@@ -109,6 +110,7 @@ export type ChatHistoryMessage = AgentProjectContext & {
   versions?: ChatMessageVersion[];
   activeVersion?: number;
   followUp?: ChatFollowUp;
+  followUps?: AgentFollowUpSuggestion[];
   webSearch?: WebSearchMeta;
   webSearchDecision?: WebSearchDecisionMeta;
   /** The active assistant response requires user clarification. */

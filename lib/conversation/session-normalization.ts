@@ -67,6 +67,7 @@ export function messageVersionsFor(message: ConversationMessage): ConversationVe
       ...(message.commandSteps?.length ? { commandSteps: message.commandSteps } : {}),
       interrupted: message.interrupted,
       ...(message.needsInput !== undefined ? { needsInput: message.needsInput } : {}),
+      ...(message.followUps?.length ? { followUps: message.followUps } : {}),
       webSearch: message.webSearch,
       webSearchDecision: message.webSearchDecision,
       task: message.task,
@@ -95,7 +96,7 @@ export function applyMessageVersion(
 ): ConversationMessage {
   const version = versions[activeVersion];
   const hasVersionSearch = versions.some((entry) => entry.webSearch || entry.webSearchDecision);
-  const { needsInput: _messageNeedsInput, progressSteps: _oldProgressSteps, commandSteps: _oldCommandSteps, ...messageWithoutVersionFields } = message;
+  const { needsInput: _messageNeedsInput, followUps: _messageFollowUps, progressSteps: _oldProgressSteps, commandSteps: _oldCommandSteps, ...messageWithoutVersionFields } = message;
   return {
     ...messageWithoutVersionFields,
     content: version.content,
@@ -105,6 +106,12 @@ export function applyMessageVersion(
     ...(version.commandSteps?.length ? { commandSteps: version.commandSteps } : {}),
     interrupted: version.interrupted,
     ...(Object.prototype.hasOwnProperty.call(version, 'needsInput') ? { needsInput: version.needsInput } : {}),
+    // Follow-up suggestions belong to the selected response version. A retry
+    // creates a new version without the old suggestions until the new result
+    // supplies them, so do not leak the previous version's buttons here.
+    ...(Object.prototype.hasOwnProperty.call(version, 'followUps')
+      ? { followUps: version.followUps }
+      : {}),
     webSearch: hasVersionSearch ? version.webSearch : message.webSearch,
     webSearchDecision: hasVersionSearch ? version.webSearchDecision : message.webSearchDecision,
     task: version.task ?? message.task,
