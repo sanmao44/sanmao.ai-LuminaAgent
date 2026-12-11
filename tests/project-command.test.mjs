@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
@@ -103,7 +105,7 @@ test('auto-selects the only current authorized project when directory is omitted
   }), { ok: true, directory: project });
 });
 
-test('does not spawn after cancellation and stops a running command on timeout', async (t) => {
+test('does not spawn after cancellation and maps a confirmed process timeout', async (t) => {
   const root = fixtureDirectory(t);
   const project = createProject(root, 'slow', {
     test: 'node -e "setTimeout(() => {}, 10000)"',
@@ -117,11 +119,113 @@ test('does not spawn after cancellation and stops a running command on timeout',
   assert.equal(beforeStart.exitCode, null);
   assert.equal(beforeStart.errorCode, 'COMMAND_CANCELLED');
 
-  const timedOut = await port.run({ commandId: 'test', directory: project }, { timeoutMs: 1_000 });
-  assert.equal(timedOut.timedOut, true);
+  // Verify timeout mapping without depending on npm startup speed or changes
+  // to its subprocess tree while Windows taskkill enumerates descendants.
+  const timeoutLoad = createTsRequire(process.cwd(), {
+    './local-command-process': {
+      runLocalCommand: async (options) => {
+        assert.equal(options.timeoutMs, 1_000);
+        assert.equal(options.directory, project);
+        return { id: options.id, label: options.label, directory: options.directory,
+          executable: options.executable, args: options.args, started: true,
+          state: 'timed_out', exitCode: null, durationMs: 1_000,
+          stdout: '', stderr: '', outputTruncated: false };
+      },
+    },
+  });
+  const timeoutPort = timeoutLoad('./lib/agent/project-command').createProjectCommandPort({ listAuthorizedRoots: () => [root] });
+  const timedOut = await timeoutPort.run({ commandId: 'test', directory: project }, { timeoutMs: 1_000 });
+  assert.equal(timedOut.timedOut, true, JSON.stringify(timedOut));
   assert.equal(timedOut.cancelled, false);
   assert.equal(timedOut.exitCode, null);
   assert.equal(timedOut.errorCode, 'COMMAND_TIMEOUT');
+});
+
+function useWindowsPlatform(t) {
+  const platform = Object.getOwnPropertyDescriptor(globalThis.process, 'platform');
+  Object.defineProperty(globalThis.process, 'platform', { ...platform, value: 'win32' });
+  t.after(() => Object.defineProperty(globalThis.process, 'platform', platform));
+}
+
+function controlledWindowsCommand(t) {
+  const spawns = [];
+  const command = Object.assign(new EventEmitter(), {
+    pid: 54321, exitCode: null, signalCode: null,
+    stdout: new PassThrough(), stderr: new PassThrough(),
+    kills: [], kill(signal) { this.kills.push(signal); }, unref() {},
+  });
+  const killer = new EventEmitter();
+  const processLoad = createTsRequire(globalThis.process.cwd(), {
+    'node:child_process': {
+      spawn(executable, args, options) {
+        spawns.push({ executable, args, options });
+        return spawns.length === 1 ? command : killer;
+      },
+    },
+  });
+  return {
+    run: processLoad('./lib/agent/local-command-process').runLocalCommand,
+    command, killer, spawns,
+    fireTimeout: (delay) => t.mock.timers.tick(delay),
+  };
+}
+
+test('Windows command timeout requires a successful tree cleanup and closed command in either order', async (t) => {
+  useWindowsPlatform(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const cleanupFirst of [false, true]) {
+    const process = controlledWindowsCommand(t);
+    const pending = process.run({ id: 'timeout', label: 'slow', directory: 'C:\\project', executable: 'cmd.exe', args: [], timeoutMs: 1_000 });
+    let settled = false;
+    void pending.then(() => { settled = true; });
+    process.command.emit('spawn');
+    process.fireTimeout(1_000);
+    assert.match(process.spawns[1].executable, /taskkill\.exe$/u);
+    assert.deepEqual(process.spawns[1].args, ['/PID', '54321', '/T', '/F']);
+    if (cleanupFirst) {
+      process.killer.emit('close', 0);
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(settled, false, 'tree cleanup alone cannot confirm that the command has closed');
+      process.command.emit('close', 1);
+    } else {
+      process.command.emit('close', 1);
+      await Promise.resolve();
+      assert.equal(settled, false, 'command closure alone cannot confirm that descendants were cleaned up');
+      process.killer.emit('close', 0);
+    }
+    const result = await pending;
+    assert.equal(result.state, 'timed_out', JSON.stringify(result));
+    assert.equal(result.exitCode, null);
+    assert.equal(result.started, true);
+  }
+});
+
+test('Windows command timeout keeps failed tree cleanup unconfirmed even after the command closes', async (t) => {
+  useWindowsPlatform(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const process = controlledWindowsCommand(t);
+  const pending = process.run({ id: 'timeout', label: 'slow', directory: 'C:\\project', executable: 'cmd.exe', args: [], timeoutMs: 1_000 });
+  process.command.emit('spawn');
+  process.fireTimeout(1_000);
+  process.command.emit('close', 1);
+  process.killer.emit('close', 128);
+  const result = await pending;
+  assert.equal(result.state, 'unknown', JSON.stringify(result));
+  assert.equal(result.exitCode, null);
+  assert.match(result.error, /无法确认所有子进程均已退出/u);
+  assert.deepEqual(process.command.kills, ['SIGKILL']);
+
+  const root = fixtureDirectory(t);
+  const project = createProject(root, 'unconfirmed', { test: 'node -e ""' });
+  const unknownLoad = createTsRequire(globalThis.process.cwd(), {
+    './local-command-process': { runLocalCommand: async () => result },
+  });
+  const port = unknownLoad('./lib/agent/project-command').createProjectCommandPort({ listAuthorizedRoots: () => [root] });
+  const mapped = await port.run({ commandId: 'test', directory: project }, { timeoutMs: 1_000 });
+  assert.equal(mapped.timedOut, false);
+  assert.equal(mapped.errorCode, 'PROCESS_TERMINATED');
+  assert.match(mapped.error, /无法确认所有子进程均已退出/u);
 });
 
 test('bounds captured output without corrupting accepted UTF-8 bytes', async (t) => {

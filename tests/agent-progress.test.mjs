@@ -201,7 +201,8 @@ test("progress contract covers capability stages and closes after completion", a
 test("正文开始后进度仍持续更新，并在 done 快照后停止", async () => {
   const originalWindow = globalThis.window;
   const originalFetch = globalThis.fetch;
-  globalThis.window = { setTimeout: (fn, ms) => setTimeout(fn, ms) };
+  const scheduled = [];
+  globalThis.window = { setTimeout: (fn) => { scheduled.push(fn); return scheduled.length; } };
   const snapshots = [
     { runId: "run-helper-2", stage: "artifact", message: "正在生成PPT 演示文稿…", toolCalls: 1, startedAt: Date.now() - 6000, updatedAt: 1, done: false },
     { runId: "run-helper-2", stage: "answering", message: "正在整理回复…", toolCalls: 1, startedAt: Date.now() - 6000, updatedAt: 2, done: false },
@@ -210,13 +211,22 @@ test("正文开始后进度仍持续更新，并在 done 快照后停止", async
   let calls = 0;
   globalThis.fetch = async () => ({ ok: true, json: async () => ({ progress: snapshots[calls++] }) });
   const ticks = [];
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
   try {
     const stopTicking = clientModule.pollAgentProgress("run-helper-2", {
       intervalMs: 5,
       maxPolls: 10,
       onProgress: (item) => ticks.push(item),
     });
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await flush();
+    for (let expectedCalls = 2; expectedCalls <= snapshots.length; expectedCalls += 1) {
+      const next = scheduled.shift();
+      assert.equal(typeof next, "function", `读到第 ${calls} 条快照后应继续轮询`);
+      next();
+      await flush();
+      assert.equal(calls, expectedCalls);
+    }
+    assert.equal(scheduled.length, 0, "done 快照后不应再安排下一轮");
     stopTicking();
   } finally {
     globalThis.fetch = originalFetch;
