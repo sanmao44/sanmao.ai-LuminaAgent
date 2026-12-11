@@ -66,9 +66,10 @@ esac
 FILE_NAME="node-v$NODE_VERSION-$PLATFORM.tar.gz"
 RUNTIME_ROOT="$DATA_DIR/runtime"
 RUNTIME_PATH="$RUNTIME_ROOT/node-v$NODE_VERSION-$PLATFORM"
-RUNTIME_NODE="$RUNTIME_PATH/bin/node"
+RUNTIME_BIN="$RUNTIME_PATH/bin"
+RUNTIME_NODE="$RUNTIME_BIN/node"
 if runtime_ok "$RUNTIME_NODE"; then
-  [ "$PRINT_BIN" -eq 1 ] && printf '%s\n' "$RUNTIME_PATH" || printf '%s\n' "应用内 Node.js 已就绪。"
+  [ "$PRINT_BIN" -eq 1 ] && printf '%s\n' "$RUNTIME_BIN" || printf '%s\n' "应用内 Node.js 已就绪。"
   exit 0
 fi
 
@@ -93,7 +94,7 @@ try_download() {
       rm -rf "$RUNTIME_PATH"
       mkdir -p "$(dirname "$RUNTIME_PATH")"
       mv "$EXTRACTED" "$RUNTIME_PATH"
-      [ "$PRINT_BIN" -eq 1 ] && printf '%s\n' "$RUNTIME_PATH" || printf '%s\n' "已自动准备应用内 Node.js。"
+      [ "$PRINT_BIN" -eq 1 ] && printf '%s\n' "$RUNTIME_BIN" || printf '%s\n' "已自动准备应用内 Node.js。"
       exit 0
     fi
     LAST_ERROR='Node.js 下载文件无法运行'
