@@ -1,5 +1,5 @@
 import { copyFile, mkdir, open, readFile, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { cancelRuntimeDrain, beginRuntimeDrain, waitForRuntimeIdle } from './runtime-operation';
 import { withSnapshotMediaStoreLock } from './local-snapshot-media-store';
@@ -163,20 +163,21 @@ export class BackupRestoreTransaction {
     }
   }
 
+  private relativeTargetPath(target: string) {
+    const relative = path.relative(this.dataRoot, target);
+    if (relative && !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)) return relative;
+    // Encoding the full external path can exceed a single filename's length limit.
+    // Recovery reads the exact backup path recorded in the journal, including old paths.
+    const key = createHash('sha256').update(path.resolve(target)).digest('hex');
+    return path.join('external', key);
+  }
+
   private backupPath(target: string) {
-    const rawRelative = path.relative(this.dataRoot, target);
-    const relative = rawRelative.replace(/\\/g, '/');
-    if (rawRelative && !path.isAbsolute(rawRelative) && rawRelative !== '..' && !relative.startsWith('../')) return path.join(this.root, relative);
-    return path.join(this.root, 'external', Buffer.from(path.resolve(target), 'utf8').toString('base64url'));
+    return path.join(this.root, this.relativeTargetPath(target));
   }
 
   private stagePath(target: string) {
-    const rawRelative = path.relative(this.dataRoot, target);
-    const relative = rawRelative.replace(/\\/g, '/');
-    const safe = rawRelative && !path.isAbsolute(rawRelative) && rawRelative !== '..' && !relative.startsWith('../')
-      ? relative
-      : path.join('external', Buffer.from(path.resolve(target), 'utf8').toString('base64url'));
-    return path.join(this.root, 'staged', safe);
+    return path.join(this.root, 'staged', this.relativeTargetPath(target));
   }
 
   private async capture(target: string) {

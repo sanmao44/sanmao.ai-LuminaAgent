@@ -405,6 +405,56 @@ test('multi-root cutover failure after capture restores every physical root', as
 });
 
 
+test('long external media paths can commit and recover without sharing staging files', async (t) => {
+  const sandbox = await mkdtemp(path.join(os.tmpdir(), 'sanmao-long-restore-'));
+  t.after(() => rm(sandbox, { recursive: true, force: true }));
+  const dataRoot = path.join(sandbox, 'data');
+  const filename = 'image-'.repeat(14) + '.png';
+  const left = path.join(sandbox, 'media', 'first-' + 'a'.repeat(94), filename);
+  const right = path.join(sandbox, 'media', 'other-' + 'b'.repeat(94), filename);
+  for (const file of [left, right]) {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, 'original');
+  }
+  const source = path.join(sandbox, 'incoming');
+  await writeFile(source, 'left');
+
+  const first = new transactionModule.BackupRestoreTransaction(dataRoot, 'long-commit');
+  await first.copy(source, left);
+  await first.write(right, 'right');
+  assert.deepEqual(await first.commit(), { committed: true });
+  assert.equal(await readFile(left, 'utf8'), 'left');
+  assert.equal(await readFile(right, 'utf8'), 'right');
+
+  const interrupted = new transactionModule.BackupRestoreTransaction(dataRoot, 'long-recover');
+  await interrupted.write(left, 'new-left');
+  await interrupted.write(right, 'new-right');
+  await assert.rejects(() => interrupted.commit({ failAfterCapture: true }), /Injected restore cutover failure/);
+  await assert.rejects(readFile(left), { code: 'ENOENT' });
+  await assert.rejects(readFile(right), { code: 'ENOENT' });
+  assert.deepEqual(await transactionModule.BackupRestoreTransaction.recover(dataRoot), {});
+  assert.equal(await readFile(left, 'utf8'), 'left');
+  assert.equal(await readFile(right, 'utf8'), 'right');
+});
+
+test('recovers an external backup recorded with the old encoded path', async (t) => {
+  const sandbox = await mkdtemp(path.join(os.tmpdir(), 'sanmao-old-external-'));
+  t.after(() => rm(sandbox, { recursive: true, force: true }));
+  const dataRoot = path.join(sandbox, 'data');
+  const target = path.join(sandbox, 'image.png');
+  const root = path.join(dataRoot, '.restore-rollback-old-external');
+  const backup = path.join(root, 'external', Buffer.from(target).toString('base64url'));
+  await mkdir(path.dirname(backup), { recursive: true });
+  await writeFile(backup, 'original');
+  await writeFile(path.join(root, 'journal.json'), JSON.stringify({ version: 1, phase: 'active', entries: [{
+    target, existed: true, backup, captured: true, sha256: createHash('sha256').update('original').digest('hex'),
+  }] }));
+
+  assert.deepEqual(await transactionModule.BackupRestoreTransaction.recover(dataRoot), {});
+  assert.equal(await readFile(target, 'utf8'), 'original');
+  await assert.rejects(readFile(backup), { code: 'ENOENT' });
+});
+
 test('missing captured backup refuses rollback and preserves live state and recovery journal', async (t) => {
   const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'sanmao-transaction-missing-backup-'));
   t.after(() => rm(dataRoot, { recursive: true, force: true }));
