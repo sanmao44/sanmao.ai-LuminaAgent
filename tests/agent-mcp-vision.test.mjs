@@ -146,6 +146,8 @@ test('actual selected model is rechecked after failover; failed or unrelated rec
   const downgraded = ctx.vision.messages(history, []);
   assert.equal(imageParts(downgraded).length, 0);
   assert.match(downgraded.at(-1).content, /未注入/);
+  assert.deepEqual(ctx.vision.imageCallIds(history), [toolCall.id]);
+  assert.deepEqual(ctx.vision.modelInputCallIds(history, []), []);
   assert.equal(imageParts(ctx.vision.messages([{ role: 'tool', tool_call_id: toolCall.id, content: '{"ok":false}' }], ['vision'])).length, 0);
   assert.equal(imageParts(ctx.vision.messages([{ ...history[0], tool_call_id: 'different-call' }], ['vision'])).length, 0);
 });

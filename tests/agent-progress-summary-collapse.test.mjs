@@ -4,7 +4,10 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createTsRequire } from './ts-require.mjs';
 
-const AgentProgressSummary = createTsRequire(new URL('..', import.meta.url).pathname)('./components/AgentProgressSummary').default;
+const load = createTsRequire(new URL('..', import.meta.url).pathname);
+const AgentProgressSummary = load('./components/AgentProgressSummary').default;
+const AgentCommandSteps = load('./components/AgentCommandSteps').default;
+const { readCommandSteps } = load('./lib/agent/command-step-history');
 
 const command = {
   id: 'command-1', label: '检查项目', executable: 'npm', args: ['run', 'typecheck'],
@@ -78,4 +81,27 @@ test('empty history stays absent and generation history retains its existing col
     assertClosedDetails(markup, 0);
     assert.ok(markup.includes(collapsible ? '处理过程 · 1 个阶段' : '查看生成过程（1 个阶段）'));
   }
+});
+
+
+test('tool, screenshot, and Ultra delegation receipts survive sanitization and remain individually expandable', () => {
+  const steps = readCommandSteps([
+    { id: 'mcp-capture', kind: 'tool', label: 'MCP 调用', toolName: 'desktop__screenshot', state: 'succeeded', durationMs: 24 },
+    { id: 'observed-image', kind: 'image', label: '收到 MCP 图像', toolName: 'desktop__screenshot', imageCount: 1,
+      previewUrls: ['/api/storage/file?name=screen.png'], modelInput: 'received', state: 'succeeded', durationMs: 35 },
+    { id: 'child-run-123456', kind: 'delegation', label: '子智能体 1', parentRunId: 'parent-run-123456',
+      modelId: 'test-model', index: 1, state: 'succeeded', durationMs: 82, totalTokens: 91, toolCalls: 1,
+      finding: 'CLI 回执显示入口文件为 src/index.ts。' },
+  ]);
+  const markup = render({ commandSteps: steps });
+
+  assert.match(markup, /执行过程 · 1 次工具调用 · 1 次图像观察 · 1 个子智能体/);
+  assert.match(markup, /desktop__screenshot/);
+  assert.match(markup, /智能体查看的图像 1/);
+  assert.match(markup, /CLI 回执显示入口文件为 src\/index\.ts/);
+  assert.match(markup, /<dt>工具调用<\/dt><dd>1<\/dd>/);
+  assert.equal((markup.match(/class="agent-command-step"/g) || []).length, 3);
+  assert.equal((markup.match(/class="agent-command-step"[^>]*open=""/g) || []).length, 0);
+  assert.doesNotMatch(markup, /<details class="agent-progress-summary" open/);
+  assert.match(renderToStaticMarkup(createElement(AgentCommandSteps, { steps })), /图像已随视觉模型请求发送；Provider 已返回响应/);
 });

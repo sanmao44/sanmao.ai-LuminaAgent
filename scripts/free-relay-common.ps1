@@ -15,6 +15,27 @@ function Test-SanmaoFreeRelayRequested {
   return $MediaRelayRequired -and -not $SharedMediaRelayConfigured
 }
 
+function Get-SanmaoFreeRelayRetryDelaySeconds {
+  param([Parameter(Mandatory = $true)][int]$FailureCount)
+
+  if ($FailureCount -le 0) { return 0 }
+  switch ([Math]::Min($FailureCount, 5)) {
+    1 { return 30 }
+    2 { return 60 }
+    3 { return 120 }
+    4 { return 240 }
+    default { return 300 }
+  }
+}
+
+function Test-SanmaoFreeRelayRetryDue {
+  param(
+    [Parameter(Mandatory = $true)][datetime]$Now,
+    [Parameter(Mandatory = $true)][datetime]$NextRetryAt
+  )
+
+  return $Now -ge $NextRetryAt
+}
 function Get-SanmaoFreeRelayPreferencePath {
   param([Parameter(Mandatory = $true)][string]$Root)
 

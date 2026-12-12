@@ -1,7 +1,7 @@
 "use client";
 
 import AgentCommandSteps from "@/components/AgentCommandSteps";
-import type { AgentCommandStep } from "@/packages/contracts/local-command";
+import type { AgentExecutionStep } from "@/packages/contracts/agent-execution-step";
 import { useState } from "react";
 import { resumeAgentRun, type AgentFilesystemUndo } from "@/lib/agent-client";
 import type { AgentApprovalOutcome } from "@/components/AgentApprovalCard";
@@ -9,7 +9,7 @@ import type { AgentApprovalOutcome } from "@/components/AgentApprovalCard";
 type Props = {
   message: string;
   filesystemUndos?: AgentFilesystemUndo[];
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
   onResolved?: (outcome: AgentApprovalOutcome) => void;
 };
 

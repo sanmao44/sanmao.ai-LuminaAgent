@@ -1,6 +1,7 @@
 import type { ChatHistoryMessage, ChatSession } from '@/lib/client-history';
 import type { AgentFilesystemUndo } from '@/packages/contracts/agent';
-import type { AgentCommandFile, AgentCommandStep } from '@/packages/contracts/local-command';
+import type { AgentCommandFile } from '@/packages/contracts/local-command';
+import type { AgentExecutionStep } from '@/packages/contracts/agent-execution-step';
 import type { AgentApprovalCall } from '@/packages/contracts/agent';
 
 export type AgentApprovalSessionOutcome = {
@@ -9,7 +10,7 @@ export type AgentApprovalSessionOutcome = {
   rejected?: boolean;
   mcpTools?: unknown[];
   filesystemUndos?: AgentFilesystemUndo[];
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
   files?: AgentCommandFile[];
 };
 
@@ -26,7 +27,7 @@ type ApprovalMessage = ChatHistoryMessage & {
   };
   approvalResult?: string;
   resolvedApprovalId?: string;
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
   filesystemUndos?: AgentFilesystemUndo[];
   mcpTools?: unknown[];
 };

@@ -1,5 +1,5 @@
 import type { AgentAssistantRunStatus, AgentProgressStep } from "@/packages/contracts/agent";
-import type { AgentCommandStep } from "@/packages/contracts/local-command";
+import type { AgentExecutionStep } from "@/packages/contracts/agent-execution-step";
 import { readCommandSteps } from "@/lib/agent/command-step-history";
 
 type AssistantRunMessageVersion = {
@@ -7,7 +7,7 @@ type AssistantRunMessageVersion = {
   content: string;
   interrupted?: boolean;
   progressSteps?: AgentProgressStep[];
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
 };
 
 type AssistantRunMessage = {
@@ -15,7 +15,7 @@ type AssistantRunMessage = {
   pending?: boolean;
   pendingSince?: number;
   progressSteps?: AgentProgressStep[];
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
   activity?: unknown;
   interrupted?: boolean;
   retrying?: boolean;
@@ -38,7 +38,7 @@ export type ManagedAssistantRunOutcome = {
   reason?: string;
   partialText?: string;
   progressSteps?: AgentProgressStep[];
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
 };
 
 /**
@@ -125,7 +125,7 @@ export function managedAssistantRunOutcome(
     name?: unknown;
     terminalState?: unknown;
     progressSteps?: AgentProgressStep[];
-    commandSteps?: AgentCommandStep[];
+    commandSteps?: AgentExecutionStep[];
     agentRunStatus?: AgentAssistantRunStatus;
   } : {};
   const status = candidate.agentRunStatus || options.status;

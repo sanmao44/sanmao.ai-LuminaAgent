@@ -32,7 +32,7 @@ import { workspaceExecutionSteps, type AgentAssistantRunAction, type AgentAssist
 import AgentProgressSummary from "@/components/AgentProgressSummary";
 import { parseHyperframesRequest } from "@/packages/agent-core/hyperframes-request";
 import { readCommandSteps } from "@/lib/agent/command-step-history";
-import type { AgentCommandStep } from "@/packages/contracts/local-command";
+import type { AgentExecutionStep } from "@/packages/contracts/agent-execution-step";
 import { isAgentReasoningEffort, reasoningEffortForModel, type AgentReasoningEffort, type AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
 import { readAgentReviewReceipts, type AgentParallelReviewOptions, type AgentParallelReviewResult } from "@/packages/contracts/agent-parallel-review";
 import { assistantRunGuidance as getAssistantRunGuidance, canControlAssistantRun, controlAssistantRun, pollAgentProgress, sendAssistantRunGuidance, shouldAcceptAssistantRunStatus, waitForAssistantRun } from "@/lib/agent-client";
@@ -152,7 +152,7 @@ export type CanvasAgentDockMessage = AgentParallelReviewResult & {
   approval?: AgentApproval;
   /** 用户处理过确认之后的结果文案：刷新后继续显示结果，而不是又冒出按钮。 */
   approvalResult?: string;
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
   progressSteps?: AgentProgressStep[];
   filesystemUndos?: AgentFilesystemUndo[];
   /** 这一轮真正落到外部服务上的调用：让用户看得见助手用了哪个外部工具。 */

@@ -9,7 +9,7 @@ import type { AgentAssistantRunReviewSnapshot } from '@/packages/contracts/agent
 import { createTaskRepository } from '@/lib/repositories/task-repository';
 import { finishAgentRun } from '@/lib/agent/progress';
 import { readCommandSteps } from '@/lib/agent/command-step-history';
-import type { AgentCommandStep, AgentCommandStepListener } from '@/packages/contracts/local-command';
+import type { AgentExecutionStep, AgentExecutionStepListener } from '@/packages/contracts/agent-execution-step';
 import { publicModelInputErrorForCode, type AgentApplicationOutput, type AgentAssistantExecutionControl } from './agent-application-contract';
 import type { AgentHttpInput } from './agent-http-contract';
 
@@ -19,7 +19,7 @@ type ManagedRunCheckpointOptions = NonNullable<Parameters<AgentAssistantExecutio
 
 export type AgentManagedExecutionControl = Omit<AgentAssistantExecutionControl, 'checkpoint'> & {
   checkpoint(options?: ManagedRunCheckpointOptions): Promise<void>;
-  recordCommandStep?: AgentCommandStepListener;
+  recordCommandStep?: AgentExecutionStepListener;
 };
 
 export type AgentAssistantRunInvoker = (
@@ -51,7 +51,7 @@ export type AgentAssistantRunExecutionRecord = {
   inputSnapshot?: AgentAssistantRunReviewSnapshot;
   error?: string;
   result?: Record<string, unknown>;
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
   inputRequest?: AgentAssistantRunInputRequest;
   /** Kept privately across restart so a safe waiting run can accept its original answer. */
   recoveryInputRequest?: AgentAssistantRunInputRequest;
@@ -71,7 +71,7 @@ type LiveRun = {
   executionGeneration: number;
   controller: AbortController;
   record: AgentAssistantRunExecutionRecord;
-  commandSteps: Map<string, AgentCommandStep>;
+  commandSteps: Map<string, AgentExecutionStep>;
   partialText: string;
   pauseRequested: boolean;
   pauseWaiter: Deferred | null;
@@ -554,7 +554,7 @@ function launchLiveRun(
     executionGeneration: Number.isInteger(record.executionGeneration) ? record.executionGeneration as number : 0,
     controller,
     record,
-    commandSteps: new Map(),
+    commandSteps: new Map(readCommandSteps(record.commandSteps).map((step) => [step.id, step])),
     partialText: '',
     pauseRequested: false,
     pauseWaiter: null,

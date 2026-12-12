@@ -8,7 +8,8 @@
 import type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
 import type { AgentExecutionContext } from './agent-execution-context';
 import type { AgentProjectCommandRequest, AgentProjectContext } from './project-command';
-import type { AgentCommandReceipt, AgentCommandStep } from './local-command';
+import type { AgentCommandReceipt } from './local-command';
+import type { AgentExecutionStep } from './agent-execution-step';
 
 export type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
 
@@ -165,7 +166,7 @@ export type AgentAssistantRunReply = {
   /** Bounded prefix of the assistant's visible answer, including after a stop. */
   partialText?: string;
   result?: Record<string, unknown>;
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
 };
 
 export type AgentRunState =

@@ -16,7 +16,8 @@ import type { CanvasDocument } from "./canvas/types";
 import type { CanvasPatch } from "./canvas/patch";
 import type { CanvasAgentTarget } from "./canvas/run-context";
 import type { AudioTranscriptionModelSelection } from "@/packages/contracts/audio-transcription";
-import type { AgentCommandStep, AgentCommandStepListener, AgentCommandFile } from "@/packages/contracts/local-command";
+import type { AgentCommandFile } from "@/packages/contracts/local-command";
+import type { AgentExecutionStep, AgentExecutionStepListener } from "@/packages/contracts/agent-execution-step";
 import { AGENT_PROJECT_GRANT_HEADER, isAgentProjectGrantRevision } from "@/packages/contracts/project-command";
 import { readCommandSteps } from "./agent/command-step-history";
 import type { OfficePdfSource } from "@/packages/contracts/artifact";
@@ -157,7 +158,7 @@ export type AgentResumeResult = {
   mcpTools?: AgentMcpToolUse[];
   filesystemUndos?: AgentFilesystemUndo[];
   projectTypecheckResult?: AgentProjectTypecheckResult;
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
   files?: AgentCommandFile[];
   resumeStatus?: number;
   error?: string;
@@ -188,7 +189,7 @@ export type AgentResponse = AgentParallelReviewResult & {
   files?: AgentGeneratedFile[];
   /** 可展开查看的固定阶段摘要；不包含模型思考内容。 */
   progressSteps?: AgentProgressStep[];
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
   resultState?: "partial";
   generations?: Array<Record<string, unknown>>;
   webSearch?: Record<string, unknown> | null;
@@ -216,7 +217,7 @@ export type AgentResponse = AgentParallelReviewResult & {
 export type AgentStreamEvent = Omit<AgentResponse, "message"> & {
   message?: string;
   type?: "status" | "delta" | "final" | "error" | "approval_required" | "command_step";
-  commandStep?: AgentCommandStep;
+  commandStep?: AgentExecutionStep;
   stage?: string;
   text?: string;
 };
@@ -232,7 +233,7 @@ export type AgentAssistantRunStatusView = AgentAssistantRunStatus & {
 export type AgentRequestOptions = {
   signal?: AbortSignal;
   projectGrantRevision?: string;
-  onCommandSteps?: (steps: AgentCommandStep[]) => void;
+  onCommandSteps?: (steps: AgentExecutionStep[]) => void;
   onEvent?: (event: AgentStreamEvent) => void;
   onRunStatus?: (status: AgentAssistantRunStatusView) => void;
   onRunConnectionIssue?: (message: string) => void;
@@ -243,7 +244,7 @@ type AgentInterruptedRunError = Error & {
   terminalState?: AgentAssistantRunStatus['state'];
   resultUnconfirmed?: boolean;
   progressSteps?: AgentProgressStep[];
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
 };
 
 function abortError(signal: AbortSignal) {
@@ -320,7 +321,7 @@ export async function readAgentEventStream(
 export async function resumeAgentRun(
   id: string,
   action: "approve" | "reject" | "undo",
-  options: { signal?: AbortSignal; onCommandStep?: AgentCommandStepListener } = {},
+  options: { signal?: AbortSignal; onCommandStep?: AgentExecutionStepListener } = {},
 ): Promise<AgentResumeResult> {
   const response = await fetch(`/api/agent/runs/${encodeURIComponent(id)}`, {
     cache: "no-store",

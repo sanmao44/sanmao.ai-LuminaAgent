@@ -2,7 +2,8 @@
 
 import { useRef, useState } from "react";
 import { AgentCommandRunning } from "@/components/AgentCommandSteps";
-import type { AgentCommandFile, AgentCommandStep } from "@/packages/contracts/local-command";
+import type { AgentCommandFile } from "@/packages/contracts/local-command";
+import type { AgentExecutionStep } from "@/packages/contracts/agent-execution-step";
 import { resumeAgentRun, type AgentApproval, type AgentFilesystemUndo, type AgentMcpToolUse } from "@/lib/agent-client";
 
 export type AgentApprovalOutcome = {
@@ -11,7 +12,7 @@ export type AgentApprovalOutcome = {
   rejected?: boolean;
   mcpTools?: AgentMcpToolUse[];
   filesystemUndos?: AgentFilesystemUndo[];
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
   files?: AgentCommandFile[];
 };
 
@@ -47,7 +48,7 @@ type Props = {
  */
 export default function AgentApprovalCard({ approval, onResolved }: Props) {
   const [busy, setBusy] = useState(false);
-  const [steps, setSteps] = useState<AgentCommandStep[]>([]);
+  const [steps, setSteps] = useState<AgentExecutionStep[]>([]);
   const active = useRef<AbortController | null>(null);
   const [error, setError] = useState("");
   const expired = Number(approval?.expiresAt || 0) <= Date.now();
@@ -59,10 +60,10 @@ export default function AgentApprovalCard({ approval, onResolved }: Props) {
     if (active.current) return;
     const controller = new AbortController();
     active.current = controller;
-    const observed = new Map<string, AgentCommandStep>();
+    const observed = new Map<string, AgentExecutionStep>();
     setBusy(true);
     setError("");
-    const onCommandStep = (step: AgentCommandStep) => {
+    const onCommandStep = (step: AgentExecutionStep) => {
       observed.set(step.id, step);
       setSteps([...observed.values()]);
     };

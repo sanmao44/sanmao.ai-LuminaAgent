@@ -18,7 +18,7 @@ import {
 } from "../agent-client";
 import type { AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
 import type { AgentParallelReviewOptions } from "@/packages/contracts/agent-parallel-review";
-import type { AgentCommandStep } from "@/packages/contracts/local-command";
+import type { AgentExecutionStep } from "@/packages/contracts/agent-execution-step";
 import { videoTaskOutputUrl } from "../video-task-output";
 import { getCangyuanVideoModelProfile } from "../cangyuan-video-capabilities";
 import type { UpscaleRetryDisposition } from "../upscale-task-retry-policy";
@@ -1189,12 +1189,12 @@ export async function generateCanvasUpscale(input: {
   });
 }
 
-export async function getCanvasUpscaleTask(taskId: string) {
+export async function getCanvasUpscaleTask(taskId: string, signal?: AbortSignal) {
   return request<{
     task: { id: string; status: "queued" | "processing" | "succeeded" | "failed" | "cancelled"; error?: string; errorCode?: string; sourceImageId?: string; localImageUrl?: string; remoteImageUrl?: string; providerTaskId?: string; retryDisposition?: UpscaleRetryDisposition };
     images: Array<{ url: string; revisedPrompt?: string }>;
     model?: { id?: string; name?: string; provider?: string };
-  }>(`/api/upscale/tasks/${encodeURIComponent(taskId)}?refresh=false`, { cache: "no-store" });
+  }>(`/api/upscale/tasks/${encodeURIComponent(taskId)}?refresh=false`, { cache: "no-store", signal });
 }
 
 export type CanvasAgentResponse = AgentResponse;
@@ -1202,10 +1202,10 @@ export type CanvasAgentStreamEvent = AgentStreamEvent;
 
 export const CANVAS_AGENT_MAX_WAIT_MS = 5 * 60 * 1000;
 
-export async function getCanvasAgentGeneration(taskId: string) {
-  const response = await fetch(`/api/generation-logs?taskId=${encodeURIComponent(taskId)}`, { cache: "no-store" });
+export async function getCanvasAgentGeneration(taskId: string, signal?: AbortSignal) {
+  const response = await fetch(`/api/generation-logs?taskId=${encodeURIComponent(taskId)}`, { cache: "no-store", signal });
   if (!response.ok) return null;
-  const body = await response.json().catch(() => null) as { log?: { status?: string; mode?: string; taskKind?: string; createdAt?: string; imageUrls?: string[]; error?: string; errorCode?: string; providerTaskId?: string; retryDisposition?: UpscaleRetryDisposition; operation?: ImageRequestOperation } | null } | null;
+  const body = await response.json().catch(() => null) as { log?: { status?: string; mode?: string; taskKind?: string; createdAt?: string; imageUrls?: string[]; error?: string; errorCode?: string; providerTaskId?: string; retryDisposition?: UpscaleRetryDisposition; modelId?: string; modelName?: string; providerName?: string; operation?: ImageRequestOperation } | null } | null;
   return body?.log || null;
 }
 
@@ -1263,7 +1263,7 @@ export async function generateCanvasAgent(
     managedRun?: boolean;
     onManagedRunDispatch?: () => void;
     onRunStatus?: (status: import('@/packages/contracts/agent').AgentAssistantRunStatus) => void;
-    onCommandSteps?: (steps: AgentCommandStep[]) => void;
+    onCommandSteps?: (steps: AgentExecutionStep[]) => void;
     onRunConnectionIssue?: (message: string) => void;
   },
   onEvent?: (event: CanvasAgentStreamEvent) => void,

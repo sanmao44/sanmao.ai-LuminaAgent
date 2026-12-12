@@ -3,7 +3,7 @@ import { beginRuntimeRequest } from '@/lib/runtime-operation';
 import { resumeAgentRun } from '@/lib/agent/resume';
 import { approvedHyperframesExecutor } from '@/apps/api/agent-local-command';
 import { runHyperframes } from '@/lib/agent/hyperframes';
-import type { AgentCommandStep, AgentCommandStepListener } from '@/packages/contracts/local-command';
+import type { AgentExecutionStep, AgentExecutionStepListener } from '@/packages/contracts/agent-execution-step';
 
 export const runtime = 'nodejs';
 
@@ -29,8 +29,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const { id } = await context.params;
   const controller = new AbortController();
   const signal = AbortSignal.any([request.signal, controller.signal]);
-  const steps = new Map<string, AgentCommandStep>();
-  async function run(onStep?: AgentCommandStepListener) {
+  const steps = new Map<string, AgentExecutionStep>();
+  async function run(onStep?: AgentExecutionStepListener) {
     try {
       const outcome = await resumeAgentRun({
         id: decode(id),

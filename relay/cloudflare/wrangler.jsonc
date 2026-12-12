@@ -4,10 +4,12 @@
   "main": "src/index.mjs",
   "compatibility_date": "2026-11-11",
   "workers_dev": true,
-  "r2_buckets": [
+  "d1_databases": [
     {
-      "binding": "MEDIA_BUCKET",
-      "bucket_name": "sanmao-media-relay"
+      "binding": "MEDIA_DB",
+      "database_name": "sanmao-media-relay",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
     }
   ],
   "vars": {
@@ -23,6 +25,9 @@
       }
     }
   ],
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
   "observability": {
     "enabled": true
   }

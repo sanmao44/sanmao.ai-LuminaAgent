@@ -6,7 +6,7 @@ import type { AgentAssistantRunStatus, AgentProgressStep } from '@/packages/cont
 import type { AgentQueuedTurn } from '@/packages/contracts/agent-queue';
 import type { AgentProjectContext } from '@/packages/contracts/project-command';
 import type { AgentReasoningOptions } from '@/packages/contracts/agent-reasoning';
-import type { AgentCommandStep } from '@/packages/contracts/local-command';
+import type { AgentExecutionStep } from '@/packages/contracts/agent-execution-step';
 import type { UpscaleOutputFormat } from './types';
 import type { LocalEditAnnotation } from './local-edit';
 import type { ConversationMemory } from './agent-memory';
@@ -81,7 +81,7 @@ export type ChatMessageVersion = {
   images?: GalleryItem[];
   files?: ChatFile[];
   progressSteps?: AgentProgressStep[];
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
   interrupted?: boolean;
   /** The assistant is waiting for a user clarification before execution. */
   needsInput?: boolean;
@@ -101,9 +101,11 @@ export type ChatHistoryMessage = AgentProjectContext & {
   role: 'user' | 'assistant';
   content: string;
   images?: GalleryItem[];
+  /** Agent run ID used to recover this turn's image result from its original task log. */
+  generationTaskId?: string;
   files?: ChatFile[];
   progressSteps?: AgentProgressStep[];
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
   references?: ClientReferenceImage[];
   interrupted?: boolean;
   versions?: ChatMessageVersion[];

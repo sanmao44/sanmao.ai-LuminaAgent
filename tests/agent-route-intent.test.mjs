@@ -3613,6 +3613,84 @@ test('batch generation with a reference uses generate mode and shares the refere
   assert.equal(data.images.length, 2);
 });
 
+test('a clear requested image quantity and listed views override a one-image model call', async () => {
+  const reference = { id: 'character', nodeId: 'character', kind: 'image', name: '角色参考图', url: 'data:image/png;base64,dGVzdA==' };
+  const agent = harness({ imageCapabilities: ['generate', 'reference'], reply: (payload) => payload.tools
+    ? { tool_calls: [{ id: 'one-image', type: 'function', function: {
+      name: 'image_generate',
+      arguments: JSON.stringify({ prompt: '生成参考角色的高质量角色图', aspectRatio: '4:5', count: 1 }),
+    } }] }
+    : { content: '三张独立图片已生成。' } });
+  const request = '生成该角色的三视图，包括正面、侧面和背面，共三张独立图片。一样的比例。';
+  const data = await agent.post([{ role: 'user', content: request, references: [reference] }], {
+    source: 'canvas', executionMode: 'agent-dock', intentText: request, deliverable: 'IMAGE',
+    context: { schemaVersion: 1, creativeProjectId: 'creative-1', selectedNodeIds: [reference.nodeId], assetIds: [] },
+    canvasTarget: { nodeIds: [reference.nodeId], kind: 'image', operation: 'generate' },
+    canvasDocument: {
+      version: 'test', edges: [], groups: [], camera: { x: 0, y: 0, zoom: 1 },
+      nodes: [{ id: reference.nodeId, type: 'media', x: 0, y: 0, data: { kind: 'image', name: reference.name, url: reference.url } }],
+    },
+  });
+
+  assert.equal(agent.images.length, 3, 'the provider receives one independent generation call per requested view');
+  assert.deepEqual(agent.images.map((image) => image.aspectRatio), ['4:5', '4:5', '4:5']);
+  assert.ok(agent.images.every((image) => image.count === 1));
+  assert.ok(agent.images.every((image) => image.references?.includes(reference.url)));
+  assert.match(agent.images[0].prompt, /正面/);
+  assert.match(agent.images[1].prompt, /侧面/);
+  assert.match(agent.images[2].prompt, /背面/);
+  assert.ok(agent.images.every((image) => /不要.*(?:拼图|多角度)|不得.*(?:拼|同一张图)/.test(image.prompt)));
+  assert.equal(data.images.length, 3);
+  assert.equal(data.batchItems.length, 3);
+  assert.ok(data.batchItems.every((item) => item.total === 3 && item.status === 'succeeded'));
+});
+test('explicit image quantity keeps per-call settings when distributing the batch', async () => {
+  const agent = harness({ reply: (payload) => payload.tools
+    ? { tool_calls: [
+      { id: 'first-group', type: 'function', function: { name: 'image_generate', arguments: JSON.stringify({ prompt: '正面角色图', aspectRatio: '4:5', count: 1 }) } },
+      { id: 'second-group', type: 'function', function: { name: 'image_generate', arguments: JSON.stringify({ prompt: '背面角色图', aspectRatio: '9:16', count: 1 }) } },
+    ] }
+    : { content: '四张图片已生成。' } });
+  const data = await agent.post([{ role: 'user', content: '请生成四张互相独立的角色图片，不要拼图。' }]);
+
+  assert.equal(agent.images.length, 4);
+  assert.deepEqual(agent.images.map((image) => image.aspectRatio), ['4:5', '4:5', '9:16', '9:16']);
+  assert.ok(agent.images.every((image) => image.count === 1));
+  assert.equal(data.images.length, 4);
+});
+
+test('an image count mentioned inside a single collage brief is not treated as an output count', async () => {
+  const prompt = '一张含三格照片的拼贴海报';
+  const agent = harness({ reply: (payload) => payload.tools
+    ? { tool_calls: [{ id: 'single-collage', type: 'function', function: {
+      name: 'image_generate', arguments: JSON.stringify({ prompt }),
+    } }] }
+    : { content: '拼贴海报已生成。' } });
+  const request = '请生成一张包含三张小照片的拼贴海报，成品就是一张图。';
+  const data = await agent.post([{ role: 'user', content: request }]);
+
+  assert.equal(agent.images.length, 1);
+  assert.equal(agent.images[0].count, 1);
+  assert.equal(data.images.length, 1);
+});
+
+test('an explicit one-image multi-view request is not expanded into a batch', async () => {
+  const reference = { id: 'character', kind: 'image', name: '角色参考图', url: 'data:image/png;base64,dGVzdA==' };
+  const prompt = '一张角色三视图设定图，同时展示正面、侧面和背面';
+  const agent = harness({ imageCapabilities: ['generate', 'reference'], reply: (payload) => payload.tools
+    ? { tool_calls: [{ id: 'one-composite', type: 'function', function: {
+      name: 'image_generate', arguments: JSON.stringify({ prompt, count: 3 }),
+    } }] }
+    : { content: '单张三视图已生成。' } });
+  const request = '请生成一张角色三视图设定图，图片中同时展示正面、侧面和背面。';
+  const data = await agent.post([{ role: 'user', content: request, references: [reference] }]);
+
+  assert.equal(agent.images.length, 1);
+  assert.equal(agent.images[0].count, 1);
+  assert.equal(agent.images[0].prompt, prompt);
+  assert.equal(data.images.length, 1);
+});
+
 test('explicit PPT auto-illustration generates an image first and passes its stored ref into the deck', async () => {
   const imageRef = '/api/storage/file?name=generated-ppt-visual.png';
   const agent = harness({
@@ -6557,9 +6635,16 @@ test('project code work executes each authorized CLI step instead of reading thr
     mcpServers: [filesystemReadTestServer],
     mcpTools: filesystemReadTestTools,
     publicSettings: { mcpApprovalPolicy: 'full' },
-    runProjectTerminal: async (request) => {
+    runProjectTerminal: async (request, runOptions) => {
       executed.push(request);
-      return { command: request.command, directory: request.directory, exitCode: 0, stdout: 'bounded fixture output\n', stderr: '', durationMs: 8, timedOut: false, cancelled: false, outputTruncated: false };
+      const [executable, ...args] = request.command.split(/\s+/u);
+      const receipt = runOptions.receipt;
+      const started = { id: receipt.id, label: '沙箱终端命令', executable, args, directory: request.directory,
+        state: 'running', exitCode: null, durationMs: 0, stdout: '', stderr: '', outputTruncated: false, started: true };
+      receipt.onStep(started);
+      const stdout = request.command === 'npm test' ? '# tests 2\n# pass 2\n' : 'src\n';
+      receipt.onStep({ ...started, state: 'succeeded', exitCode: 0, durationMs: 8, stdout, started: true });
+      return { command: request.command, directory: request.directory, exitCode: 0, stdout, stderr: '', durationMs: 8, timedOut: false, cancelled: false, outputTruncated: false };
     },
     reply: (payload) => {
       const offered = (payload.tools || []).map((tool) => tool.function.name);
@@ -6595,6 +6680,11 @@ test('project code work executes each authorized CLI step instead of reading thr
   assert.deepEqual(executed.map((request) => request.command), ['Get-ChildItem -Name src', 'npm test']);
   assert.ok(executed.every((request) => request.directory === root), 'each CLI call stays in the selected project');
   assert.equal(agent.projectTerminalCalls.length, 2, 'both steps reached the project terminal port');
+  assert.deepEqual(result.commandSteps?.map((step) => ({ command: [step.executable, ...step.args].join(' '), state: step.state, exitCode: step.exitCode })), [
+    { command: 'Get-ChildItem -Name src', state: 'succeeded', exitCode: 0 },
+    { command: 'npm test', state: 'succeeded', exitCode: 0 },
+  ]);
+  assert.deepEqual(result.commandSteps?.map((step) => step.stdout), ['src\n', '# tests 2\n# pass 2\n']);
   assert.equal(agent.mcpCalls.length, 0, 'Filesystem MCP was not invoked');
 });
 
@@ -7179,6 +7269,10 @@ test('real project OS sandbox closes the Agent repair and verification loop', {
   assert.equal(result.message, '已在项目 OS 沙箱内修复并重新运行验证，检查通过。');
   assert.deepEqual(actualCommands, [initialCommand, repairCommand, initialCommand]);
   assert.equal(existsSync(marker), true);
+  assert.deepEqual(result.commandSteps?.map((step) => [ [step.executable, ...step.args].join(' '), step.state, step.exitCode ]), [
+    [initialCommand, 'failed', 1], [repairCommand, 'succeeded', 0], [initialCommand, 'succeeded', 0],
+  ], 'the expandable history is built from the three real sandbox process receipts');
+  assert.match(result.commandSteps?.at(-1)?.stdout || '', /verification-passed/u);
 });
 
 test('full-access project CLI fallback executes in the authorized sandbox and returns only filtered diagnostics', async (t) => {

@@ -10,59 +10,47 @@ Windows 本机、Windows 局域网、macOS 和 Linux 启动器会检查已配置
 
 发布 ZIP 和 macOS DMG 时，打包校验允许共享地址留空；非空时必须是公网 HTTPS 根地址。不要把 `MEDIA_SIGNING_KEY` 写入该文件或任何应用包，它只应保存在自托管 Worker secret 中。
 
-## 可选：Cloudflare Worker + R2 部署
+## 可选：Cloudflare Workers Free + D1 共享部署
 
-以下步骤只适用于希望维护稳定共享中转服务的项目维护者。普通用户安装和使用发行版无需完成这些步骤。
+适合需要一个全体用户共用的固定 HTTPS 中转地址的维护者。服务使用 `workers.dev`，不需要自购域名或 R2；图片、音频、视频按 1.9 MB 分块保存在 D1，签名链接 30 分钟失效，Worker 每 5 分钟清除过期数据。
 
-1. 安装 Wrangler 并登录目标 Cloudflare 账号：
+1. 安装 Wrangler 并登录 Cloudflare：
 
 ```bash
 npm install --global wrangler
 npx wrangler login
 ```
 
-2. 在该账号中创建 R2 bucket，名称与 `wrangler.jsonc` 中的 `bucket_name` 一致：
+2. 创建 D1 数据库：
 
 ```bash
-npx wrangler r2 bucket create sanmao-media-relay
+npx wrangler d1 create sanmao-media-relay --config relay/cloudflare/wrangler.jsonc
 ```
 
-3. 检查 `relay/cloudflare/wrangler.jsonc` 里的 `ratelimits[0].namespace_id`。它必须是当前账号内未使用过的正整数 ID；多人协作时先协调这个值，避免与其他 Worker 共用计数器。当前限额为每个客户端 IP 每分钟 10 次上传，是防滥用措施，不是全局账单上限。Cloudflare 的限流按边缘位置近似执行，请求可能超过阈值，也可能让共享出口 IP 的用户共同触发限制；详见 [Rate limiting bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)。
-
-4. 首次部署 Worker：
+把命令返回的 `database_id` 填入 `relay/cloudflare/wrangler.jsonc` 的 `d1_databases[0].database_id`，然后应用表结构并部署：
 
 ```bash
+npx wrangler d1 migrations apply sanmao-media-relay --remote --config relay/cloudflare/wrangler.jsonc
 npx wrangler deploy --config relay/cloudflare/wrangler.jsonc
 ```
 
-5. 为签名链接设置至少 32 字节的随机密钥。`secret put` 会立即部署一个新版本：
+3. 给 Worker 设置一个至少 32 字节的随机签名密钥。不要把密钥写入仓库或发行包：
 
 ```bash
 npx wrangler secret put MEDIA_SIGNING_KEY --config relay/cloudflare/wrangler.jsonc
 ```
 
-6. 对 R2 bucket 添加 `media/` 前缀的一天生命周期规则，作为对象清理机制：
+`secret put` 会发布新 Worker 版本。部署后用 `https://<worker-host>/api/health` 确认返回 `200`、`"ok":true`、`"relay":"d1"`，并实际测试图片、音频、视频上传和签名链接回读。
 
-```bash
-npx wrangler r2 bucket lifecycle add sanmao-media-relay expire-media-after-one-day media/ --expire-days 1
-```
+4. 验证通过后，把 Worker 的 HTTPS 根地址填入仓库根目录 `relay/default-config.json` 的 `defaultMediaRelayUrl`。该地址会由应用发行版内置，普通用户安装/更新应用后自动共用，不需要自己注册、配置域名或复制地址。
 
-生命周期是异步清理；链接在 30 分钟后即不可读，而对象删除通常会在生命周期到期后 24 小时内完成。详见 [R2 object lifecycles](https://developers.cloudflare.com/r2/buckets/object-lifecycles/)。部署后确认规则存在：
+## 免费额度和停用
 
-```bash
-npx wrangler r2 bucket lifecycle list sanmao-media-relay
-```
-
-7. 检查 `https://<worker-host>/api/health` 返回 `200` 和 `"ok":true`，再用 SANMAO.AI 测试图片、音频、视频的上传及回读。
-
-8. 将 Worker 的稳定 HTTPS 根地址写入仓库根目录 `relay/default-config.json` 的 `defaultMediaRelayUrl` 字段。它是公开地址，不包含签名密钥。先确认 `/api/health`、上传和签名媒体回读均成功，再从包含该配置的 `main` 构建 ZIP 和 DMG。
-
-## 费用、滥用与停用
-
-- 公开匿名上传入口按本站产品策略限制图片为 30 MiB、音频和视频各为 25 MiB，并通过 Cloudflare Rate Limiting 按 IP 约束频率。这些是本站中转限制，不代表上游模型厂商的通用格式或大小限制。该计数是按 Cloudflare 位置分布的近似值，可能超出阈值，也可能让共享出口 IP 的用户共同触发限流；它不是硬性的用量或费用封顶。
-- 上线前启用 Cloudflare 账号的用量/账单通知，并定期查看 Worker 请求量、CPU 错误和 R2 存储与操作量。Worker 可观测性已开启。不要对外承诺服务永久免费或绝对可用。
-- 暂停新上传：在 Worker 的变量中将 `MEDIA_UPLOADS_ENABLED` 设为 `false` 并部署。健康检查和新上传会返回 `503`，已有签名媒体仍可读到各自 30 分钟到期。完全停服可删除 Worker；R2 lifecycle 规则仍负责清理存量对象。
-- 图片、音频和视频会经过 Cloudflare Worker 并存入项目方的 R2 bucket。签名链接无需登录即可在有效期内读取，因此不要上传不应交给所选模型服务商处理的媒体。
+- 账户必须保持 Cloudflare Workers Free 方案；不要启用 Workers Paid 或 R2。免费方案额度耗尽时请求会失败并等待额度重置，不会自动切换到付费资源。
+- 为保护免费的 D1 共享容量，中转按滚动 24 小时限制最多 300 MiB 上传量、最多 3,000 次上传；并保留每 IP 每分钟 10 次限流。达到项目方共享上限时，新上传返回 `429`，稍后再试。平台自身免费额度也可能因账户其他资源消耗而提前用尽。
+- 30 分钟后签名媒体不可读；清理任务每 5 分钟运行。不要上传不应交给所选模型服务商处理的媒体。
+- 暂停新上传：在 Worker 变量中将 `MEDIA_UPLOADS_ENABLED` 设为 `false` 并部署。健康检查和新上传会返回 `503`，已经签名的媒体仍可读取到各自 30 分钟到期。完全停服可删除 Worker 与其 D1 数据库。
+- 免费服务仍受 Cloudflare 平台故障、免费额度和账号限制影响；不能承诺绝对不停机或无限容量。
 
 ## 高级用户自托管 Docker relay
 

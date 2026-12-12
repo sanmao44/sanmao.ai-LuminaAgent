@@ -6,7 +6,8 @@ import { selectSanmaoDocsRequest } from '@/packages/agent-core/sanmao-docs-reque
 import { prepareHyperframesApproval, prepareHyperframesComposition, runLocalProjectCommandTurn, selectAgentProjectCommandDirectory } from '@/apps/api/agent-local-command';
 import { isSelectedProjectDirectory, projectFilesystemWriteRoots } from '@/lib/agent/project-typecheck';
 import { AGENT_PROJECT_TERMINAL_EXIT_NONZERO, isValidAgentProjectTerminalCommand } from '@/packages/contracts/project-terminal';
-import type { AgentCommandStep } from '@/packages/contracts/local-command';
+import { type AgentExecutionStep, type AgentImageStep, type AgentToolStep } from '@/packages/contracts/agent-execution-step';
+import { readCommandSteps } from '@/lib/agent/command-step-history';
 import { projectTerminalTool } from '@/lib/tools/terminal';
 import { PROJECT_TERMINAL_FALLBACK_INSTRUCTIONS, isExecutableProjectCodeRequest, shouldOfferProjectTerminalFallback, shouldPreferProjectTerminalForCodeWork } from '@/lib/agent/project-terminal-fallback';
 import { selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
@@ -29,7 +30,8 @@ import { extractGithubInstallRequest, extractGithubMcpInstallRequest, isArtifact
 import { getToolDefinition, isArchiveToolCall, isArtifactToolCall, isImageToolCall, isSkillToolCall, toolExecutionKind, toolSchemasFor } from '@/lib/tools';
 import { assetDiscoveryTool } from '@/lib/tools/asset-discovery';
 import { fileVerifyTool } from '@/lib/tools/file';
-import { agentParallelReviewTool } from '@/lib/tools/agent-parallel-review';
+import { agentDelegationTool, agentParallelReviewTool } from '@/lib/tools/agent-parallel-review';
+import { createAgentDelegation } from './agent-delegation';
 import { resolveToolPolicy } from '@/lib/tools/policy';
 import { tabbitBrowserTool } from '@/lib/tools';
 import { parseToolArguments } from '@/lib/tools/call-arguments';
@@ -93,6 +95,7 @@ import { createAgentExecutionContext } from '@/packages/agent-core/execution-con
 import { applyAgentPlanToolEvent, createAgentExecutionPlan, replanAgentExecutionPlan } from '@/packages/agent-core/execution-plan';
 import { planAgentRequest } from '@/packages/agent-core/request-planning';
 import { isExecutableImageIntent, isImageDeliverable, resolveImageTurnIntent } from '@/packages/tool-runtime/image-turn-policy';
+import { normalizeImagePromptBatch } from '@/packages/tool-runtime/image-capability';
 import { mcpFollowupIncompleteMessage, mcpFollowupPartialMessage, mcpFollowupStopMessage, mcpFollowupSummaryPrompt, recoverInitialToolCalls, runCapabilityFollowups, runMcpCapabilityFollowup } from '@/apps/api/agent-execution';
 import type { AgentHttpInput } from '@/apps/api/agent-http-contract';
 import { applicationJson as createApplicationJson, publicModelInputError, type AgentAssistantCheckpointInput } from '@/apps/api/agent-application-contract';
@@ -546,14 +549,31 @@ export type AgentApplicationInput = AgentHttpInput & {
 
 export async function runAgentApplication(input: AgentApplicationInput, infrastructure: AgentApplicationInfrastructure): Promise<AgentApplicationOutput> {
   let buildIntentPreview: (() => AgentIntentPreview) | null = null;
+  const executionSteps = new Map<string, AgentExecutionStep>();
+  const mcpImageStepsByCallId = new Map<string, AgentImageStep>();
+  const recordExecutionStep = (step: AgentExecutionStep) => {
+    executionSteps.set(step.id, step);
+    input.execution?.recordCommandStep?.(step);
+  };
+  const settleMcpImageSteps = (callIds: readonly string[], modelInput: AgentImageStep['modelInput']) => {
+    for (const callId of callIds) {
+      const step = mcpImageStepsByCallId.get(callId);
+      if (step && step.modelInput !== modelInput) {
+        const updated = { ...step, modelInput };
+        mcpImageStepsByCallId.set(callId, updated);
+        recordExecutionStep(updated);
+      }
+    }
+  };
+  const publicExecutionSteps = () => readCommandSteps([...executionSteps.values()]);
   const applicationJson = (body: Record<string, unknown>, options?: Parameters<typeof createApplicationJson>[1]) => {
     const withIntentPreview = buildIntentPreview && typeof body.message === 'string'
       ? { ...body, intentPreview: buildIntentPreview() }
       : body;
+    const steps = publicExecutionSteps();
     return createApplicationJson(
-      withIntentPreview.deliverable === 'CLARIFY'
-        ? { ...withIntentPreview, needsInput: true }
-        : withIntentPreview,
+      { ...withIntentPreview, ...(withIntentPreview.deliverable === 'CLARIFY' ? { needsInput: true } : {}),
+        ...(steps.length && !input.execution ? { commandSteps: steps } : {}) },
       options,
     );
   };
@@ -1062,18 +1082,40 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       onModelHealthSuccess: noteAgentModelSuccess,
       onModelHealthFailure: noteAgentModelFailure,
       onCurrent: (runtime) => { agentRuntime = runtime; },
-      invokeProvider: (runtime, payload, signal) => chatCompletion(
-        runtime.provider, runtime.model.rawId, boundChatPayload(payload, runtime.model), signal,
-        directHtmlFileGenerationRequested && textFileFallbackInProgress
-          ? { timeoutMs: AGENT_HTML_FILE_GENERATION_TIMEOUT_MS }
-          : undefined,
-      ).catch(redactModelImageError),
-      invokeProviderStream: (runtime, payload, signal) => chatCompletionStream(
-        runtime.provider, runtime.model.rawId, boundChatPayload(payload, runtime.model), signal,
-        directHtmlFileGenerationRequested && textFileFallbackInProgress
-          ? { timeoutMs: AGENT_HTML_FILE_GENERATION_TIMEOUT_MS }
-          : undefined,
-      ).catch(redactModelImageError),
+      invokeProvider: (runtime, payload, signal) => {
+        const imageCallIds = mcpVision.modelInputCallIds(payload.messages, runtime.model.capabilities);
+        const pendingImageCallIds = mcpVision.imageCallIds(payload.messages);
+        return chatCompletion(
+          runtime.provider, runtime.model.rawId, boundChatPayload(payload, runtime.model), signal,
+          directHtmlFileGenerationRequested && textFileFallbackInProgress
+            ? { timeoutMs: AGENT_HTML_FILE_GENERATION_TIMEOUT_MS }
+            : undefined,
+        ).then((response) => {
+          settleMcpImageSteps(imageCallIds, response ? 'received' : 'unavailable');
+          settleMcpImageSteps(pendingImageCallIds.filter((callId) => !imageCallIds.includes(callId)), 'unavailable');
+          return response;
+        }, (error) => {
+          settleMcpImageSteps(pendingImageCallIds, 'unavailable');
+          return redactModelImageError(error);
+        });
+      },
+      invokeProviderStream: (runtime, payload, signal) => {
+        const imageCallIds = mcpVision.modelInputCallIds(payload.messages, runtime.model.capabilities);
+        const pendingImageCallIds = mcpVision.imageCallIds(payload.messages);
+        return chatCompletionStream(
+          runtime.provider, runtime.model.rawId, boundChatPayload(payload, runtime.model), signal,
+          directHtmlFileGenerationRequested && textFileFallbackInProgress
+            ? { timeoutMs: AGENT_HTML_FILE_GENERATION_TIMEOUT_MS }
+            : undefined,
+        ).then((response) => {
+          settleMcpImageSteps(imageCallIds, response?.body ? 'received' : 'unavailable');
+          settleMcpImageSteps(pendingImageCallIds.filter((callId) => !imageCallIds.includes(callId)), 'unavailable');
+          return response;
+        }, (error) => {
+          settleMcpImageSteps(pendingImageCallIds, 'unavailable');
+          return redactModelImageError(error);
+        });
+      },
     });
     runtimeObserver = composition.observer;
     if (!agentRuntime) return applicationJson({ error: '还没有可用的对话模型。请先到“模型库”勾选一个对话模型。' }, { status: 400 });
@@ -1313,7 +1355,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       metadata: Omit<AgentStreamMetadata, 'deliverable'>,
     ) => {
       const release = releaseRuntimeRequest;
-      const response = createAgentStream(upstream, { ...metadata, ...oneTakeResponseFields, ...reviewResult(), deliverable: requestedDeliverable, ...(buildIntentPreview ? { intentPreview: buildIntentPreview() } : {}) }, requestController.signal, async (result) => {
+      const response = createAgentStream(upstream, { ...metadata, ...oneTakeResponseFields, ...reviewResult(), commandSteps: publicExecutionSteps, deliverable: requestedDeliverable, ...(buildIntentPreview ? { intentPreview: buildIntentPreview() } : {}) }, requestController.signal, async (result) => {
         signal.removeEventListener('abort', abortFromClient);
         await finishAgentRun(agentRunId, { outcome: requestController.signal.aborted ? 'cancelled' : result.status === 'error' ? 'failed' : 'completed' });
         await settleLlmLog?.(result);
@@ -2271,6 +2313,14 @@ ${imageModelText}`;
       && !browserAutomationRequest && !filesystemRequest && !assetDiscoveryRequest && !mcpAdminRequest
       && !commandExecutionRequest && !videoDownloadRequest && !requestRoute.desktopAutomation
       ? agentParallelReviewBrief(body.intentText) : null;
+    const explicitDelegation = /(?:子智能体|多智能体|sub[- ]?agents?|delegate|并行分工)/iu.test(latestInstruction);
+    const delegationDisabled = /(?:不要|不用|无需|禁止|别|不允许)(?:启用|调用|启动|使用)?(?:子智能体|多智能体|并行分工)|(?:without|do not use|no) sub[- ]?agents?/iu.test(latestInstruction);
+    const delegationBrief = body.reasoningEffort === 'ultra' && !isCanvasNodeExecution
+      && !body.task && !body.skillId && !body.agentRecovery && !identityQuestion && !capabilityQuestion
+      && !delegationDisabled && (explicitDelegation || projectCodeExecutionRequest || (requestModeAllowsExecution
+        && (filesystemActionRequest || (!imageToolsRequested && !fileGenerationRequest && !videoDownloadRequest && latestInstruction.length >= 100))))
+      && !needsWebSearch && !imageToolsRequested && !videoDownloadRequest && !mcpAdminRequest
+      ? agentParallelReviewBrief(latestInstruction) : null;
     const compactPlainTurn = canUseCompactPlainTurn({
       isCanvasSource,
       isCanvasNodeExecution,
@@ -2391,7 +2441,7 @@ ${imageModelText}`;
     // decisions, so it still respects image/file/browser/web classification.
     // The normal tool path below remains the fallback for every ambiguous or
     // executable request.
-    const canUseEarlyPlainTurn = compactPlainTurn && !reviewBrief;
+    const canUseEarlyPlainTurn = compactPlainTurn && !reviewBrief && !delegationBrief;
     if (canUseEarlyPlainTurn && (wantsStream || (execution && !isCanvasSource))) {
       if (execution) await checkpoint();
       return streamResult(
@@ -2714,6 +2764,7 @@ ${imageModelText}`;
       videoDownload: videoDownloadRequest,
       assetDiscovery: assetDiscoveryRequest,
       parallelReview: Boolean(reviewBrief),
+      delegation: Boolean(delegationBrief),
     };
     const mcpAllowedThisTurn = !videoDownloadRequest && !assetDiscoveryRequest && requestModeAllowsExecution && requestRoute.policy.allowMcp
       && (resolvedToolPlan.useMcp || mcpAdminRequest);
@@ -2802,12 +2853,13 @@ ${imageModelText}`;
       ? declaredTextArtifacts(latestInstruction) : [];
     const textArtifacts = artifactInfrastructure.textFiles;
     const mcpTools = (tabbitAvailable ? [...mcpRuntime.tools, tabbitBrowserTool] : mcpRuntime.tools)
-      .filter((tool) => tool.name !== agentParallelReviewTool.name && tool.name !== fileVerifyTool.name
+      .filter((tool) => tool.name !== agentParallelReviewTool.name && tool.name !== agentDelegationTool.name && tool.name !== fileVerifyTool.name
         && !(projectDirectory && tool.mcp?.toolName === 'list_allowed_directories'
           && mcpRuntime.servers.some((server) => server.id === tool.mcp?.serverId && server.catalogId === 'filesystem')));
     const requestNativeTools = [
       // Keep the native name reserved even when the review gate is closed.
       agentParallelReviewTool,
+      agentDelegationTool,
       ...(textArtifacts && textManifest.length ? [fileVerifyTool] : []),
       ...(assetDiscoveryRequest ? [assetDiscoveryTool] : []),
     ];
@@ -2938,7 +2990,7 @@ const auditMcpCall = (
       requestText: latestInstruction,
     });
     const initialCallableTools = projectTerminalFirstRequest
-      ? selectedCallableTools.filter((schema) => schema.function.name === projectTerminalTool.name)
+      ? selectedCallableTools.filter((schema) => schema.function.name === projectTerminalTool.name || schema.function.name === agentDelegationTool.name)
       : selectedCallableTools;
     const projectTerminalToolAvailable = initialCallableTools.some((tool) => tool.function.name === projectTerminalTool.name);
     const callableFilesystemToolAvailable = mcpTools.some((tool) => {
@@ -2985,6 +3037,11 @@ const auditMcpCall = (
       if (!tool.mcp || mcpServerById.get(tool.mcp.serverId)?.catalogId !== 'filesystem') return false;
       return callableTools.some((schema) => schema.function.name === tool.name);
     });
+    if (initialCallableTools.some((schema) => schema.function.name === agentDelegationTool.name)) {
+      const guidance = '\n\nUltra 协作：复杂任务有两项可以独立核查时，用 agent_delegate 委派两个具体且不同的只读子任务，然后根据真实回执继续主任务。用户明确要求分工时请调用。只读子智能体不负责实际修改。';
+      llmMessages[0] = { role: 'system', content: String(llmMessages[0]?.content || system) + guidance };
+      system += guidance;
+    }
     if (agentSystemPromptInUse && projectTerminalToolAvailable) {
       system += '\n\n本地项目终端规则：命令只在当前已授权项目的 OS 沙箱中执行，工作目录固定为当前项目；默认审批档要求确认，完全访问档在项目授权仍有效且未封锁该工具时可自动运行。沙箱不可用时不得退回宿主 Shell。只依据真实退出码与筛选后的脱敏诊断决定下一步；仅明确非零退出码允许一次不同命令的自动恢复，超时、取消或沙箱错误不得重试。不得只凭命令文本声称完成。';
       if (requestRoute.tools.useMcp || requestRoute.tools.useSkills || requestRoute.tools.useNativeArtifact) {
@@ -3493,10 +3550,12 @@ const auditMcpCall = (
       toolCallMessage = { ...message, content: toolCalls.length ? null : message?.content || null, tool_calls: toolCalls };
     }
     const requiresInitialToolCall = commandExecutionRequest || filesystemActionRequest || projectCodeExecutionRequest || assetDiscoveryRequest
-      || browserAutomationRequest || mcpExecutionRequest || artifactGenerationRequest;
+      || browserAutomationRequest || mcpExecutionRequest || artifactGenerationRequest
+      || (explicitDelegation && initialCallableTools.some((tool) => tool.function.name === agentDelegationTool.name));
     const recoveryTools = initialCallableTools.filter(({ function: { name } }) => {
       const meta = mcpTools.find((tool) => tool.name === name)?.mcp;
       const catalogId = meta ? mcpServerById.get(meta.serverId)?.catalogId : undefined;
+      if (name === agentDelegationTool.name && (projectTerminalFirstRequest || explicitDelegation)) return true;
       if (commandExecutionRequest) return isCommandExecutionToolName(name);
       if (assetDiscoveryRequest) return name === assetDiscoveryTool.name;
       if (desktopAutomationRequest && catalogId === 'windows-mcp') return true;
@@ -3673,6 +3732,57 @@ const auditMcpCall = (
     const mcpFollowupMaxRounds = extendedMcpRequest ? MCP_BROWSER_TOOL_FOLLOWUP_MAX_ROUNDS : MCP_TOOL_FOLLOWUP_MAX_ROUNDS;
     let mcpTurnBudget = mcpTurnBudgetLimit;
 
+    let imageBatchQuantityPreplanned = false;
+    if (imageGenerationRequest && !presentationImageGenerationRequest) {
+      const imageCallIndexes = toolCalls.flatMap((call, index) => isImageToolCall(call) ? [index] : []);
+      if (imageCallIndexes.length) {
+        const imagePromptEntries = imageCallIndexes.flatMap((index) => {
+          const args = parseToolArguments(toolCalls[index]?.function?.arguments || '{}');
+          if (!args || typeof args !== 'object' || Array.isArray(args)) return [];
+          const record = args as Record<string, unknown>;
+          const prompts = Array.isArray(record.prompts)
+            ? record.prompts.map((value) => String(value || '').trim()).filter(Boolean)
+            : [];
+          return prompts.length ? prompts : typeof record.prompt === 'string' && record.prompt.trim() ? [record.prompt.trim()] : [];
+        }).slice(0, 20);
+
+        const batchPlan = normalizeImagePromptBatch({
+          args: { prompts: imagePromptEntries },
+          latestInstruction,
+          batchPlanContent,
+          fallbackImagePrompt,
+          isBareImageExecution,
+          extractBatchPrompts,
+        });
+        if (batchPlan.requestedQuantity && batchPlan.effectiveRequestedPrompts.length) {
+          let promptOffset = 0;
+          let remainingCalls = imageCallIndexes.length;
+          const revisedCalls = new Map<number, ToolRuntimeCall>();
+          for (const index of imageCallIndexes) {
+            if (promptOffset >= batchPlan.effectiveRequestedPrompts.length) break;
+            const promptsRemaining = batchPlan.effectiveRequestedPrompts.length - promptOffset;
+            const promptCount = Math.ceil(promptsRemaining / remainingCalls);
+            const parsedCallArgs = parseToolArguments(toolCalls[index]?.function?.arguments || '{}');
+            const baseArgs = parsedCallArgs && typeof parsedCallArgs === 'object' && !Array.isArray(parsedCallArgs)
+              ? parsedCallArgs as Record<string, unknown>
+              : {};
+            const callArgs: Record<string, unknown> = { ...baseArgs, prompts: batchPlan.effectiveRequestedPrompts.slice(promptOffset, promptOffset + promptCount) };
+            delete callArgs.prompt;
+            delete callArgs.count;
+            revisedCalls.set(index, { ...toolCalls[index], function: { ...toolCalls[index].function, arguments: JSON.stringify(callArgs) } });
+            promptOffset += promptCount;
+            remainingCalls -= 1;
+          }
+          toolCalls = toolCalls.flatMap((call, index) => {
+            if (!isImageToolCall(call)) return [call];
+            const revised = revisedCalls.get(index);
+            return revised ? [revised] : [];
+          });
+          imageBatchQuantityPreplanned = true;
+          toolCallMessage = { ...toolCallMessage, content: null, tool_calls: toolCalls };
+        }
+      }
+    }
     const executionCalls = [...toolCalls].sort((left: any, right: any) => Number(isArchiveToolCall(left)) - Number(isArchiveToolCall(right)));
     let continuationMessages: ChatMessage[] | null = null;
     const refreshExecutionPlanMessage = () => {
@@ -3737,12 +3847,13 @@ const auditMcpCall = (
       state: toolExecutionState,
       assetDiscovery,
       observer: runtimeObserver,
-      toolExecutionKind, mcpTools, toolDefinitions: requestToolDefinitions, reportToolProgress, agentToolProgress, webDecision, latest, requestController, searchWeb, formatWebSearchContext, normalizeGeneratedFile, skillContext, skillPorts, skillInstaller: { kind: 'agent', name: '画布助手', detail: 'agent' }, canvasDocument, parseToolArguments, validateCanvasPatch, agentRunId, projectCommand, projectTerminal, projectTerminalDirectory: typeof projectDirectory === 'string' ? projectDirectory : undefined, onProjectTerminalStep: (step: AgentCommandStep) => execution?.recordCommandStep?.(commandStepPreview(step, true)), saveArtifactToProject: projectArtifacts.saveArtifact, deliverGeneratedFile: projectArtifacts.file, deliverVideoToProject: ({ file, sourcePath, sourceRoot }: { file: AgentGeneratedFile; sourcePath: string; sourceRoot: string }) => projectArtifacts.localFile(file, sourcePath, sourceRoot), MCP_MANAGE_LABELS, isMcpRuntimeAction, runMcpRuntimeAction, latestInstruction, runMcpManageAction, executionPublicState, runTabbitBrowserAction, mcpToolCallLimit, browserMetrics, auditMcpCall, mcpServerById, isBrowserMutationTool, browserToolName, browserMutationBatches, mcpTurnBudgetLimit, mcpFilesystemRoots, localDataDir, persistImageBuffer, mcpRepeatTracker, agentTurnStartedAt, ARTIFACT_MAX_PER_TURN, appendPageContext, reportProgress, videoDownload: async (request: YtDlpDownloadRequest) => { const ffmpeg = resolveFfmpeg ? await resolveFfmpeg() : undefined; const result = await downloadWithYtDlp({ ...request, ...(ffmpeg ? { ffmpegPath: ffmpeg.command } : {}) }); return { filePath: result.filePath, bytes: result.bytes }; }, videoStoragePath: executionPublicState.settings.videoStoragePath || getDefaultVideoStoragePath(), imagePorts: {
+      toolExecutionKind, mcpTools, toolDefinitions: requestToolDefinitions, reportToolProgress, agentToolProgress, webDecision, latest, requestController, searchWeb, formatWebSearchContext, normalizeGeneratedFile, skillContext, skillPorts, skillInstaller: { kind: 'agent', name: '画布助手', detail: 'agent' }, canvasDocument, parseToolArguments, validateCanvasPatch, agentRunId, projectCommand, projectTerminal, projectTerminalDirectory: typeof projectDirectory === 'string' ? projectDirectory : undefined, onProjectTerminalStep: recordExecutionStep, saveArtifactToProject: projectArtifacts.saveArtifact, deliverGeneratedFile: projectArtifacts.file, deliverVideoToProject: ({ file, sourcePath, sourceRoot }: { file: AgentGeneratedFile; sourcePath: string; sourceRoot: string }) => projectArtifacts.localFile(file, sourcePath, sourceRoot), MCP_MANAGE_LABELS, isMcpRuntimeAction, runMcpRuntimeAction, latestInstruction, runMcpManageAction, executionPublicState, runTabbitBrowserAction, mcpToolCallLimit, browserMetrics, auditMcpCall, mcpServerById, isBrowserMutationTool, browserToolName, browserMutationBatches, mcpTurnBudgetLimit, mcpFilesystemRoots, localDataDir, persistImageBuffer, mcpRepeatTracker, agentTurnStartedAt, ARTIFACT_MAX_PER_TURN, appendPageContext, reportProgress, videoDownload: async (request: YtDlpDownloadRequest) => { const ffmpeg = resolveFfmpeg ? await resolveFfmpeg() : undefined; const result = await downloadWithYtDlp({ ...request, ...(ffmpeg ? { ffmpegPath: ffmpeg.command } : {}) }); return { filePath: result.filePath, bytes: result.bytes }; }, videoStoragePath: executionPublicState.settings.videoStoragePath || getDefaultVideoStoragePath(), imagePorts: {
         observer: runtimeObserver,
         latest,
         requestController,
         imageToolsAllowed,
         batchPlanContent,
+        imageBatchQuantityPreplanned,
         isBareImageExecution,
         extractBatchPrompts,
         fallbackImagePrompt,
@@ -3839,7 +3950,51 @@ const auditMcpCall = (
       onStart: () => reportToolProgress({ stage: 'tool', message: '两位文字复核员正在并行检查…' }),
       onSettled: (receipts) => { parallelReviews = receipts; },
     }) : null;
+    const delegationRuntime = agentRuntime;
+    const executeDelegation = delegationBrief ? createAgentDelegation({
+      parentRunId: agentRunId || randomUUID(),
+      modelId: agentRuntime.model.id,
+      brief: delegationBrief,
+      signal: requestController.signal,
+      invokeModel: (payload, signal) => composition.invokeSpecificChatModel(delegationRuntime, payload, signal),
+      recordUsage: (usage) => recordLlmUsage({ usage }),
+      onStep: (receipt) => recordExecutionStep({ kind: 'delegation', id: receipt.runId, label: `子智能体 ${receipt.index}`,
+        parentRunId: receipt.parentRunId, modelId: receipt.modelId, index: receipt.index, state: receipt.state,
+        durationMs: receipt.durationMs, totalTokens: receipt.totalTokens, toolCalls: receipt.toolCalls,
+        ...(receipt.finding ? { finding: receipt.finding } : {}) }),
+      ...(projectTerminalToolAvailable && typeof projectDirectory === 'string' ? { terminal: {
+        port: projectTerminal, directory: projectDirectory,
+        authorize: async () => canAutomaticallyRunProjectTerminal()
+          && normalizeMcpApprovalPolicy((await getPublicState()).settings.mcpApprovalPolicy) === 'full',
+        onCommandStep: recordExecutionStep,
+      } } : {}),
+    }) : null;
     let workspaceStep: { message: string; startedAt: number } | undefined;
+    let toolStep: { receipt: AgentToolStep; startedAt: number } | undefined;
+    const recordMcpImageStep = async (callId: string, toolName: string) => {
+      const images = mcpVision.imagesForCall(callId);
+      if (!images.length) return;
+      const startedAt = activeNow();
+      const step: AgentImageStep = {
+        id: randomUUID(), kind: 'image', label: '收到 MCP 图像', toolName: toolName.slice(0, 180), imageCount: images.length,
+        previewUrls: [], modelInput: 'pending', state: 'running', durationMs: 0,
+      };
+      mcpImageStepsByCallId.set(callId, step);
+      recordExecutionStep(step);
+      const previewUrls: string[] = [];
+      for (const image of images) {
+        try {
+          if (typeof persistImageBuffer !== 'function') continue;
+          const saved = await persistImageBuffer(Buffer.from(image.data, 'base64'), image.mimeType, executionPublicState.settings.imageStoragePath);
+          if (typeof saved?.url === 'string' && /^\/api\/storage\/file\?name=[\w.-]{1,180}\.(?:png|jpe?g|webp|gif)$/iu.test(saved.url)) previewUrls.push(saved.url);
+        } catch {
+          // A preview failure must not discard the already accepted MCP vision input.
+        }
+      }
+      const completed: AgentImageStep = { ...step, previewUrls, state: 'succeeded', durationMs: activeNow() - startedAt };
+      mcpImageStepsByCallId.set(callId, completed);
+      recordExecutionStep(completed);
+    };
     const toolRuntime = new ToolRuntime({
       context: gatingContext,
       observer: runtimeObserver,
@@ -3857,6 +4012,13 @@ const auditMcpCall = (
           : policy;
       },
       beforeCall: async ({ call, executionContext }) => {
+        requestController.signal.throwIfAborted();
+        const name = String(call.function.name);
+        const policy = resolveToolPolicy(name, gatingContext, requestToolDefinitions);
+        const label = policy.source === 'mcp' ? 'MCP 调用' : '工具调用';
+        const receipt: AgentToolStep = { id: randomUUID(), kind: 'tool', label, toolName: policy.tool?.mcp?.toolName || name, state: 'running', durationMs: 0 };
+        toolStep = { receipt, startedAt: activeNow() };
+        recordExecutionStep(receipt);
         if (execution) {
           agentPlan = applyAgentPlanToolEvent(agentPlan, {
             phase: 'started',
@@ -3896,6 +4058,9 @@ const auditMcpCall = (
           if (toolApprovalPolicy(policy.tool.id) === 'block') return { deny: '你已将项目终端设为阻止；这条命令不会执行。' };
           return canAutomaticallyRunProjectTerminal() ? { allow: true } : 'defer';
         }
+        if (policy.tool?.id === agentDelegationTool.id && toolApprovalPolicy(agentDelegationTool.id) === 'block') {
+          return { deny: '子智能体委派已被阻止。' };
+        }
         if (!meta) return 'allow';
         const server = mcpServerById.get(meta.serverId);
         if (server?.catalogId === 'windows-mcp') {
@@ -3932,14 +4097,26 @@ const auditMcpCall = (
         if (policy.tool?.id === agentParallelReviewTool.id && executeParallelReview) {
           return executeParallelReview(call.id, args);
         }
+        if (policy.tool?.id === agentDelegationTool.id && executeDelegation) return executeDelegation(call.id, args);
         return executeToolCallAdapter({ call, policy, args, executionContext });
       },
       onExecuted: async ({ call, result, policy, executionContext }) => {
+        if (toolStep) {
+          const outcome = result.deferred ? 'approval' : result.failure?.category === 'policy_blocked' ? 'denied' : result.stalled ? 'stalled' : undefined;
+          recordExecutionStep({ ...toolStep.receipt, durationMs: activeNow() - toolStep.startedAt,
+            state: requestController.signal.aborted ? 'cancelled' : result.deferred ? 'unknown' : result.failure || result.stalled ? 'failed' : 'succeeded',
+            ...(outcome ? { outcome: outcome as AgentToolStep['outcome'] } : {}) });
+          toolStep = undefined;
+        }
         if (workspaceStep && agentRunId) {
           await reportAgentProgress(agentRunId, { stage: 'workspace_tool', message: workspaceStep.message, toolCalls: progressToolCalls,
             toolStatus: requestController.signal.aborted ? 'cancelled' : result.deferred ? 'waiting' : result.failure || result.stalled ? 'failed' : 'completed',
             durationMs: activeNow() - workspaceStep.startedAt });
           workspaceStep = undefined;
+        }
+        if (!result.failure && !result.deferred && !result.stalled) {
+          const meta = policy.tool?.mcp;
+          if (meta) await recordMcpImageStep(String(call.id), `${meta.serverName} / ${meta.toolName || call.function.name}`);
         }
         textDelivery?.observe(call, result.results, boundToolResult);
         webSearchData = toolExecutionState.webSearchData; webSearchError = toolExecutionState.webSearchError; canvasPatch = toolExecutionState.canvasPatch; mcpToolCallCount = toolExecutionState.mcpToolCallCount; mcpTurnBudget = toolExecutionState.mcpTurnBudget; browserRecoveryNeeded = toolExecutionState.browserRecoveryNeeded; browserDownloadCount = toolExecutionState.browserDownloadCount; stalledMcpReason = toolExecutionState.stalledMcpReason; preparedCaption = toolExecutionState.preparedCaption; skillToolCalls = toolExecutionState.skillToolCalls; skillInstalls = toolExecutionState.skillInstalls; generatedArtifactCount = toolExecutionState.generatedArtifactCount;
@@ -4344,7 +4521,7 @@ const auditMcpCall = (
     }
 
     const initialExecution = await toolRuntime.executeCalls(executionCalls);
-    if (reviewBrief) requestController.signal.throwIfAborted();
+    requestController.signal.throwIfAborted();
     toolResults.push(...initialExecution.results as ChatMessage[]);
     deferredCalls = initialExecution.deferredCalls;
 
@@ -4462,7 +4639,7 @@ const auditMcpCall = (
       && failure.code === AGENT_PROJECT_TERMINAL_EXIT_NONZERO
       && failure.evidence.some((item) => item.kind === 'result' && item.signal === 'process_exit_code' && typeof item.value === 'number' && item.value !== 0));
     const shouldContinueProjectTerminalSteps = projectTerminalFirstRequest
-      && executionCalls.some((call: ToolLoopCall) => call?.function?.name === projectTerminalTool.name);
+      && executionCalls.some((call: ToolLoopCall) => call?.function?.name === projectTerminalTool.name || call?.function?.name === agentDelegationTool.name);
     const hasRecoverableInitialToolFailure = mcpToolCallCount > 0 || hasInitialMcpFailure || hasInitialTerminalExitFailure;
     const hasRecoveryToolSchema = mcpFollowupTools.length > 0
       || (hasInitialTerminalExitFailure && mcpRecoveryFallbackTools.length > 0);

@@ -46,6 +46,7 @@ export type ImageCapabilityPorts = {
   /** Canvas delivery and explicit prompt delivery use an evidence-based caption. */
   skipCaption?: boolean;
   includeGenerationPrompt?: boolean;
+  imageBatchQuantityPreplanned?: boolean;
   executionPublicState: { settings: { imageStoragePath?: string } };
 };
 
@@ -91,13 +92,67 @@ function projectConfirmedCreativeReview(report: CreativeReviewReport): Confirmed
   };
 }
 
-export function normalizeImagePromptBatch(input: { args: Record<string, unknown>; latestInstruction: string; batchPlanContent?: string; fallbackImagePrompt: string; isBareImageExecution: (value: string) => boolean; extractBatchPrompts: (value: string) => string[] }) {
+function parseRequestedImageQuantity(instruction: string) {
+  const number = '(\\d{1,2}|[零一二两三四五六七八九十]{1,3})';
+  const explicit = [...instruction.matchAll(new RegExp('(?:共|一共|总共|总计|合计|需要|我想要|我要|(?:请|帮我|麻烦|给我)?(?:生成|制作|绘制|出图|生图|画)(?:给我|一组|一套)?)\\s*' + number + '\\s*张', 'gu'))];
+  const initial = instruction.match(new RegExp('^\\s*' + number + '\\s*张', 'u'));
+  const raw = explicit.at(-1)?.[1] || initial?.[1];
+  if (!raw) return null;
+  const digits: Record<string, number> = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  const quantity = /^\\d+$/.test(raw)
+    ? Number(raw)
+    : raw === '十'
+      ? 10
+      : raw.startsWith('十')
+        ? 10 + (digits[raw.slice(1)] || 0)
+        : raw.includes('十')
+          ? (digits[raw[0]] || 0) * 10 + (digits[raw.slice(2)] || 0)
+          : digits[raw];
+  return Number.isInteger(quantity) && quantity > 0 && quantity <= 20 ? quantity : null;
+}
+
+function requestedImageViews(instruction: string) {
+  const views: Array<{ key: string; label: string }> = [];
+  const viewPattern = /正面|正视|前视|front(?:\s+view)?|侧面|侧视|侧向|侧身|side(?:\s+view)?|背面|背视|后视|背影|后方|back(?:\s+view)?/giu;
+  const labels: Record<string, { key: string; label: string }> = {
+    正面: { key: 'front', label: '正面视角' }, 正视: { key: 'front', label: '正面视角' }, 前视: { key: 'front', label: '正面视角' }, front: { key: 'front', label: '正面视角' },
+    侧面: { key: 'side', label: '侧面视角' }, 侧视: { key: 'side', label: '侧面视角' }, 侧向: { key: 'side', label: '侧面视角' }, 侧身: { key: 'side', label: '侧面视角' }, side: { key: 'side', label: '侧面视角' },
+    背面: { key: 'back', label: '背面视角' }, 背视: { key: 'back', label: '背面视角' }, 后视: { key: 'back', label: '背面视角' }, 背影: { key: 'back', label: '背面视角' }, 后方: { key: 'back', label: '背面视角' }, back: { key: 'back', label: '背面视角' },
+  };
+  for (const match of instruction.matchAll(viewPattern)) {
+    const view = labels[match[0].toLocaleLowerCase()];
+    if (view && !views.some((item) => item.key === view.key)) views.push(view);
+  }
+  return views;
+}
+
+export function normalizeImagePromptBatch(input: { args: Record<string, unknown>; latestInstruction: string; batchPlanContent?: string; fallbackImagePrompt: string; isBareImageExecution: (value: string) => boolean; extractBatchPrompts: (value: string) => string[]; honorRequestedQuantity?: boolean }) {
   const { args, latestInstruction, batchPlanContent, fallbackImagePrompt, isBareImageExecution, extractBatchPrompts } = input;
   const requestedPrompts = Array.isArray(args.prompts) ? args.prompts.map((value: unknown) => String(value || '').trim()).filter(Boolean).slice(0, 20) : [];
   const deterministicBatchPrompts = batchPlanContent && (isBareImageExecution(latestInstruction) || /(?:套图|详情图|批量生图|批量出图|一套图|一组图|系列图|多张图|组图)/i.test(latestInstruction)) ? extractBatchPrompts(batchPlanContent) : [];
-  const effectiveRequestedPrompts = deterministicBatchPrompts.length ? deterministicBatchPrompts : requestedPrompts;
+  const modelPrompts = deterministicBatchPrompts.length ? deterministicBatchPrompts : requestedPrompts;
+  const quantity = input.honorRequestedQuantity === false ? null : parseRequestedImageQuantity(latestInstruction);
+  const views = quantity ? requestedImageViews(latestInstruction) : [];
+  const onePrompt = modelPrompts[0] || String(args.prompt || '').trim() || fallbackImagePrompt;
+  // A clear user-specified count outranks a model's single-image count. Splitting
+  // it into count=1 prompt jobs also works with providers that ignore count > 1.
+  const quantityPrompts = quantity
+    ? quantity === 1
+      ? [onePrompt]
+      : views.length === quantity
+        ? views.map((view, index) => (modelPrompts[index] || onePrompt) + '\n\n独立图片视角：' + view.label + '。只呈现此角度的一张完整图片；保持同一主体、参考图中的身份特征和整体风格，不得把多个视角拼在同一张图内。')
+        : modelPrompts.length >= quantity
+          ? modelPrompts.slice(0, quantity)
+          : Array.from({ length: quantity }, (_unused, index) => {
+            const itemPrompt = modelPrompts[index] || onePrompt;
+            return index < modelPrompts.length
+              ? itemPrompt
+              : itemPrompt + '\n\n请单独生成同主题的第 ' + (index + 1) + ' 张图片；与同批其他图片保持主体和整体风格一致，同时呈现不同构图或视觉细节，禁止拼图或把多张图片合成一张。';
+          })
+    : [];
+  const effectiveRequestedPrompts = quantityPrompts.length ? quantityPrompts : modelPrompts;
   const prompts = effectiveRequestedPrompts.length ? effectiveRequestedPrompts : [!args.prompt || isBareImageExecution(String(args.prompt)) ? fallbackImagePrompt : String(args.prompt)];
-  return { requestedPrompts, effectiveRequestedPrompts, prompts, prompt: prompts[0], count: effectiveRequestedPrompts.length ? 1 : Math.max(1, Math.min(8, Number(args.count || 1))) };
+  return { requestedPrompts, effectiveRequestedPrompts, prompts, prompt: prompts[0], requestedQuantity: quantity, count: effectiveRequestedPrompts.length ? 1 : Math.max(1, Math.min(8, Number(args.count || 1))) };
 }
 
 export async function executeImageCapability(input: ImageCapabilityInput): Promise<{ results: ChatMessage[] }> {
@@ -109,11 +164,11 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
     trackedChatCompletion, agentRuntime, requestedAgentImageModelId, getRuntimeImageGenerationModel,
     getRuntimeImageModelForCapability, appendGenerationLog, sourceForLog, taskContext, startGenerationLog,
     referenceRecords, getRuntimeImageModelCandidates, editImage, generateImage, generateImageWithReferences,
-    persistGenerationResult, imageDownloadAuth, finishGenerationLog, reviewImageArtifact, localReviewEnabled, deliverImageToProject, onSavedImageDelivery, latestInstruction, agentRunId, skipCaption, includeGenerationPrompt, executionPublicState,
+    persistGenerationResult, imageDownloadAuth, finishGenerationLog, reviewImageArtifact, localReviewEnabled, deliverImageToProject, onSavedImageDelivery, latestInstruction, agentRunId, skipCaption, includeGenerationPrompt, imageBatchQuantityPreplanned, executionPublicState,
   } = input.ports;
   let { generated, preparedCaption, batchItems, generations } = state;
       const startedAt = Date.now();
-      const promptBatch = normalizeImagePromptBatch({ args, latestInstruction: latestInstruction || '', batchPlanContent, fallbackImagePrompt, isBareImageExecution, extractBatchPrompts });
+      const promptBatch = normalizeImagePromptBatch({ args, latestInstruction: latestInstruction || '', batchPlanContent, fallbackImagePrompt, isBareImageExecution, extractBatchPrompts, honorRequestedQuantity: !imageBatchQuantityPreplanned });
       const { effectiveRequestedPrompts, prompts, prompt, count } = promptBatch;
       const aspectRatio = String(
         latestInstruction?.match(/\b(?:1:1|2:3|3:2|3:4|4:3|9:16|16:9|21:9)\b/g)?.at(-1)

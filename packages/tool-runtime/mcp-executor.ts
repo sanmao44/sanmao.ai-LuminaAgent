@@ -9,10 +9,26 @@ export function createMcpVisionContext(capabilities: () => readonly string[], si
   let count = 0;
   let bytes = 0;
   const supportsVision = () => capabilities().includes('vision');
+  const matchedPixels = <T extends ChatMessage>(messages: T[]) => {
+    const callIds = new Set(messages.filter((message) => {
+      if (message.role !== 'tool' || typeof message.content !== 'string') return false;
+      try { return (JSON.parse(message.content) as { ok?: unknown }).ok === true; } catch { return false; }
+    }).map((message) => message.tool_call_id));
+    return [...pixels].filter(([id]) => callIds.has(id));
+  };
   signal?.addEventListener('abort', () => pixels.clear(), { once: true });
   return {
     supportsVision,
     redact: (text: string) => redactMcpBinaryText(text, [...pixels.values()].flat()),
+    imagesForCall(callId: string): readonly McpImageContent[] {
+      return (pixels.get(callId) || []).map((image) => ({ ...image }));
+    },
+    imageCallIds<T extends ChatMessage>(messages: T[]): string[] {
+      return matchedPixels(messages).map(([id]) => id);
+    },
+    modelInputCallIds<T extends ChatMessage>(messages: T[], modelCapabilities: readonly string[]): string[] {
+      return modelCapabilities.includes('vision') ? matchedPixels(messages).map(([id]) => id) : [];
+    },
     accept(callId: string | undefined, result: McpCallResult): McpImageInputStatus | undefined {
       signal?.throwIfAborted();
       const incoming = result.images || [];
@@ -36,11 +52,7 @@ export function createMcpVisionContext(capabilities: () => readonly string[], si
     },
     messages<T extends ChatMessage>(messages: T[], modelCapabilities: readonly string[]): Array<T | ChatMessage> {
       signal?.throwIfAborted();
-      const callIds = new Set(messages.filter((message) => {
-        if (message.role !== 'tool' || typeof message.content !== 'string') return false;
-        try { return (JSON.parse(message.content) as { ok?: unknown }).ok === true; } catch { return false; }
-      }).map((message) => message.tool_call_id));
-      const matched = [...pixels].filter(([id]) => callIds.has(id));
+      const matched = matchedPixels(messages);
       if (!matched.length) return messages;
       if (!modelCapabilities.includes('vision')) return [...messages, { role: 'user', content: '当前模型未明确支持 vision；本轮 MCP 图片未注入，请勿声称已查看图片。' }];
       return [...messages, { role: 'user', content: matched.flatMap(([id, images]) => [

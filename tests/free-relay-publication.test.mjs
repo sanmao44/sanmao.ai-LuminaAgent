@@ -8,6 +8,76 @@ import { fileURLToPath } from 'node:url';
 
 const relayHelper = fileURLToPath(new URL('../scripts/free-relay-common.ps1', import.meta.url));
 
+test('Windows relay retry delay backs off and caps after repeated provisioning failures', {
+  skip: process.platform !== 'win32',
+}, () => {
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    '. $env:SANMAO_RELAY_TEST_HELPER',
+    '0..7 | ForEach-Object { Get-SanmaoFreeRelayRetryDelaySeconds -FailureCount $_ }',
+  ].join('\n');
+  const output = execFileSync('powershell.exe', [
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand',
+    Buffer.from(script, 'utf16le').toString('base64'),
+  ], {
+    encoding: 'utf8',
+    timeout: 15_000,
+    env: { ...process.env, SANMAO_RELAY_TEST_HELPER: relayHelper },
+  });
+  assert.deepEqual(output.trim().split(/\s+/), ['0', '30', '60', '120', '240', '300', '300', '300']);
+});
+
+test('macOS and Linux relay retry delay backs off and caps after repeated provisioning failures', {
+  skip: process.platform === 'win32',
+}, () => {
+  const helper = fileURLToPath(new URL('../scripts/free-relay-common.sh', import.meta.url));
+  const script = '. "$SANMAO_RELAY_TEST_HELPER"; for count in 1 2 3 4 5 6 7; do free_relay_retry_delay "$count"; echo; done';
+  const output = execFileSync('/bin/sh', ['-c', script], {
+    encoding: 'utf8',
+    timeout: 15_000,
+    env: { ...process.env, SANMAO_RELAY_TEST_HELPER: helper },
+  });
+  assert.deepEqual(output.trim().split(/\s+/), ['30', '60', '120', '240', '300', '300', '300']);
+});
+
+test('Windows relay retry gate waits until the scheduled retry time', {
+  skip: process.platform !== 'win32',
+}, () => {
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    '. $env:SANMAO_RELAY_TEST_HELPER',
+    "$now = [datetime]'2026-01-01 00:00:00'",
+    'Test-SanmaoFreeRelayRetryDue -Now $now -NextRetryAt $now.AddSeconds(30)',
+    'Test-SanmaoFreeRelayRetryDue -Now $now.AddSeconds(30) -NextRetryAt $now.AddSeconds(30)',
+  ].join('\n');
+  const output = execFileSync('powershell.exe', [
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand',
+    Buffer.from(script, 'utf16le').toString('base64'),
+  ], {
+    encoding: 'utf8',
+    timeout: 15_000,
+    env: { ...process.env, SANMAO_RELAY_TEST_HELPER: relayHelper },
+  });
+  assert.deepEqual(output.trim().split(/\s+/), ['False', 'True']);
+});
+
+test('macOS and Linux relay retry gate waits until the scheduled retry time', {
+  skip: process.platform === 'win32',
+}, () => {
+  const helper = fileURLToPath(new URL('../scripts/free-relay-common.sh', import.meta.url));
+  const script = [
+    '. "$SANMAO_RELAY_TEST_HELPER"',
+    'free_relay_retry_due 100 130 || echo waiting',
+    'free_relay_retry_due 130 130 && echo due',
+  ].join('\n');
+  const output = execFileSync('/bin/sh', ['-c', script], {
+    encoding: 'utf8',
+    timeout: 15_000,
+    env: { ...process.env, SANMAO_RELAY_TEST_HELPER: helper },
+  });
+  assert.deepEqual(output.trim().split(/\s+/), ['waiting', 'due']);
+});
+
 test('Windows direct restarts preserve an already configured required media relay', {
   skip: process.platform !== 'win32',
 }, async () => {

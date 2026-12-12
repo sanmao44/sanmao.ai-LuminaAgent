@@ -486,7 +486,8 @@ button,input,textarea{font:inherit;color:inherit} button{cursor:pointer;-webkit-
 .message-body>p .skill-inline-mention{margin-bottom:0}
 .legacy-reference-mention-input{display:none!important}
 .agent-composer .reference-mention-editor{min-height:58px}
-.agent-composer .reference-mention-editor-content{min-height:58px;max-height:320px;padding:12px 72px 12px 13px;border:1px solid var(--agent-composer-divider);border-radius:14px;background:var(--agent-input-bg);overflow-y:auto;font-size:14px;line-height:1.65;transition:border-color .16s ease,background-color .16s ease,box-shadow .16s ease}
+/* Parent R=14px; d_top=1px+12px=13px and d_side=1px+14px=15px. Both use r=0.5R=7px; footer-separated lower corners stay B=14px. */
+.agent-composer .reference-mention-editor-content{min-height:58px;max-height:320px;padding:12px 72px 12px 13px;border:1px solid var(--agent-composer-divider);border-radius:7px 7px 14px 14px;background:var(--agent-input-bg);overflow-y:auto;font-size:14px;line-height:1.65;transition:border-color .16s ease,background-color .16s ease,box-shadow .16s ease}
 .agent-composer .reference-mention-editor-content:hover{border-color:color-mix(in srgb,var(--accent) 25%,var(--agent-composer-divider))}
 .agent-composer .reference-mention-editor-content:focus{border-color:color-mix(in srgb,var(--accent) 65%,var(--agent-composer-border));background:var(--agent-composer-inner);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}
 .agent-composer .reference-mention-editor-content[contenteditable="false"]{cursor:wait;opacity:.78}

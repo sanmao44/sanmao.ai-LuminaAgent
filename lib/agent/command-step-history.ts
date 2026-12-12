@@ -1,37 +1,90 @@
+import { AGENT_EXECUTION_OUTPUT_CHARS, AGENT_EXECUTION_STEP_LIMIT, isAgentCommandStep, type AgentExecutionStep } from '@/packages/contracts/agent-execution-step';
 import type { AgentCommandStep } from '@/packages/contracts/local-command';
+import { AGENT_REVIEW_MAX_FINDING_CHARS } from '@/packages/contracts/agent-parallel-review';
 
-const states = new Set(['running', 'succeeded', 'failed', 'timed_out', 'cancelled', 'unknown']);
+const states = new Set<AgentCommandStep['state']>(['running', 'succeeded', 'failed', 'timed_out', 'cancelled', 'unknown']);
 const MAX_STORED_COMMAND_ARGUMENT_CHARS = 2_048;
-const MAX_STORED_OUTPUT_CHARS = 4_000;
+const previewPath = /^\/api\/storage\/file\?name=[\w.-]{1,180}\.(?:png|jpe?g|webp|gif)$/iu;
+
+type StoredFields = Partial<AgentCommandStep> & Record<string, unknown>;
+
+function integer(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
+}
+
+function readStep(raw: unknown, live: boolean): AgentExecutionStep | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const step = raw as StoredFields;
+  if (typeof step.id !== 'string' || typeof step.label !== 'string' || !step.state || !states.has(step.state)) return null;
+  const base = {
+    id: step.id.slice(0, 160), label: step.label.slice(0, 120),
+    state: step.state === 'running' && !live ? 'unknown' as const : step.state,
+    durationMs: typeof step.durationMs === 'number' && Number.isFinite(step.durationMs) ? Math.max(0, step.durationMs) : 0,
+  };
+  const kind = (raw as { kind?: unknown }).kind;
+  if (kind === 'image' && typeof step.toolName === 'string' && integer(step.imageCount, 0, 4)) {
+    const previewUrls = Array.isArray(step.previewUrls)
+      ? step.previewUrls.filter((url): url is string => typeof url === 'string' && previewPath.test(url)).slice(0, step.imageCount)
+      : [];
+    return { ...base, kind, toolName: step.toolName.slice(0, 180), imageCount: step.imageCount, previewUrls,
+      modelInput: step.modelInput === 'received' ? 'received' : step.modelInput === 'pending' && live ? 'pending' : 'unavailable' };
+  }
+  if (kind === 'delegation' && typeof step.parentRunId === 'string' && typeof step.modelId === 'string' && integer(step.index, 1, 2)) {
+    return { ...base, kind, parentRunId: step.parentRunId.slice(0, 120), modelId: step.modelId.slice(0, 180),
+      index: step.index, totalTokens: integer(step.totalTokens, 0) ? step.totalTokens : null,
+      toolCalls: integer(step.toolCalls, 0, 64) ? step.toolCalls : 0,
+      ...(base.state === 'succeeded' && typeof step.finding === 'string' ? { finding: step.finding.slice(0, AGENT_REVIEW_MAX_FINDING_CHARS) } : {}) };
+  }
+  if (kind === 'tool' && typeof step.toolName === 'string') {
+    const outcome = step.outcome;
+    return { ...base, kind, toolName: step.toolName.slice(0, 180),
+      ...(outcome === 'denied' || outcome === 'approval' || outcome === 'stalled' ? { outcome } : {}) };
+  }
+  if (kind === 'omitted' && integer(step.count, 1)) return { ...base, kind, count: step.count };
+  if ((kind !== undefined && kind !== 'file') || typeof step.directory !== 'string' || typeof step.executable !== 'string'
+    || !Array.isArray(step.args) || !step.args.every((arg) => typeof arg === 'string')) return null;
+  const stdout = typeof step.stdout === 'string' ? step.stdout : '';
+  const stderr = typeof step.stderr === 'string' ? step.stderr : '';
+  return {
+    ...base, directory: step.directory.slice(0, 640),
+    ...(kind === 'file' ? { kind } : {}),
+    ...(typeof step.agentRunId === 'string' && /^[A-Za-z0-9_-]{6,64}$/u.test(step.agentRunId) ? { agentRunId: step.agentRunId } : {}),
+    ...(typeof step.started === 'boolean' ? { started: step.started } : {}),
+    executable: step.executable.slice(0, 120), args: step.args.slice(0, 16).map((arg: string) => arg.slice(0, MAX_STORED_COMMAND_ARGUMENT_CHARS)),
+    exitCode: typeof step.exitCode === 'number' && Number.isInteger(step.exitCode) ? step.exitCode : null,
+    stdout: stdout.slice(0, AGENT_EXECUTION_OUTPUT_CHARS), stderr: stderr.slice(0, AGENT_EXECUTION_OUTPUT_CHARS),
+    outputTruncated: step.outputTruncated === true || stdout.length > AGENT_EXECUTION_OUTPUT_CHARS || stderr.length > AGENT_EXECUTION_OUTPUT_CHARS,
+    ...(step.args.length > 16 || step.args.some((arg) => arg.length > MAX_STORED_COMMAND_ARGUMENT_CHARS) || step.argumentsTruncated === true ? { argumentsTruncated: true } : {}),
+    ...(typeof step.error === 'string' ? { error: step.error.slice(0, 320) } : {}),
+  };
+}
 
 /** A non-zero exit is a settled local run, unlike an unconfirmed outcome. */
 export function hasProjectCommandExit(value: unknown): boolean {
-  const steps = readCommandSteps(value);
+  const steps = readCommandSteps(value).filter((step) => isAgentCommandStep(step) && step.kind !== 'file').filter(isAgentCommandStep);
   return steps.length > 0 && steps.every((step) => (step.state === 'succeeded' || step.state === 'failed') && step.exitCode !== null);
 }
 
-export function readCommandSteps(value: unknown, live = false): AgentCommandStep[] {
+export function readCommandSteps(value: unknown, live = false): AgentExecutionStep[] {
   if (!Array.isArray(value)) return [];
-  return value.slice(0, 24).flatMap((raw: unknown) => {
-    if (!raw || typeof raw !== 'object') return [];
-    const step = raw as Partial<AgentCommandStep>;
-    if (typeof step.id !== 'string' || typeof step.label !== 'string' || typeof step.directory !== 'string'
-      || typeof step.executable !== 'string' || !Array.isArray(step.args) || !step.args.every((arg) => typeof arg === 'string')
-      || !step.state || !states.has(step.state)) return [];
-    const stdout = typeof step.stdout === 'string' ? step.stdout : '';
-    const stderr = typeof step.stderr === 'string' ? step.stderr : '';
-    return [{
-      id: step.id.slice(0, 160), label: step.label.slice(0, 120), directory: step.directory.slice(0, 640),
-      ...(step.kind === 'file' ? { kind: 'file' as const } : {}),
-      ...(typeof step.agentRunId === 'string' && /^[A-Za-z0-9_-]{6,64}$/u.test(step.agentRunId) ? { agentRunId: step.agentRunId } : {}),
-      executable: step.executable.slice(0, 120), args: step.args.slice(0, 16).map((arg: string) => arg.slice(0, MAX_STORED_COMMAND_ARGUMENT_CHARS)),
-      state: step.state === 'running' && !live ? 'unknown' as const : step.state,
-      exitCode: typeof step.exitCode === 'number' && Number.isInteger(step.exitCode) ? step.exitCode : null,
-      durationMs: typeof step.durationMs === 'number' && Number.isFinite(step.durationMs) ? Math.max(0, step.durationMs) : 0,
-      stdout: stdout.slice(0, MAX_STORED_OUTPUT_CHARS),
-      stderr: stderr.slice(0, MAX_STORED_OUTPUT_CHARS),
-      outputTruncated: step.outputTruncated === true || stdout.length > MAX_STORED_OUTPUT_CHARS || stderr.length > MAX_STORED_OUTPUT_CHARS,
-      ...(typeof step.error === 'string' ? { error: step.error.slice(0, 320) } : {}),
-    }];
-  });
+  const steps: AgentExecutionStep[] = [];
+  let omitted = 0;
+  for (const raw of value) {
+    const step = readStep(raw, live);
+    if (!step) continue;
+    if (step.kind === 'omitted') omitted += step.count;
+    else if (steps.length < AGENT_EXECUTION_STEP_LIMIT) steps.push(step);
+    else omitted += 1;
+  }
+  if (omitted) steps.push({ kind: 'omitted', id: 'omitted-execution-steps', label: '部分步骤未保留', state: 'unknown', durationMs: 0, count: omitted });
+  return steps;
+}
+
+export function mergeCommandSteps(previous: unknown, next: unknown): AgentExecutionStep[] {
+  const merged = new Map(readCommandSteps(previous).map((step) => [step.id, step]));
+  for (const step of readCommandSteps(next)) {
+    const prior = merged.get(step.id);
+    merged.set(step.id, step.kind === 'omitted' && prior?.kind === 'omitted' ? { ...step, count: prior.count + step.count } : step);
+  }
+  return readCommandSteps([...merged.values()]);
 }

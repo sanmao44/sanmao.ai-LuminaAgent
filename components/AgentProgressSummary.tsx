@@ -1,8 +1,9 @@
 import type { AgentProgressStep } from '@/packages/contracts/agent';
-import type { AgentCommandStep } from '@/packages/contracts/local-command';
+import type { AgentExecutionStep } from '@/packages/contracts/agent-execution-step';
+import { isAgentCommandStep } from '@/packages/contracts/agent-execution-step';
 import AgentCommandSteps from './AgentCommandSteps';
 
-type Props = { steps?: readonly AgentProgressStep[]; commandSteps?: readonly AgentCommandStep[]; live?: boolean; collapsible?: boolean };
+type Props = { steps?: readonly AgentProgressStep[]; commandSteps?: readonly AgentExecutionStep[]; live?: boolean; collapsible?: boolean };
 
 export function AgentProgressStepList({ steps = [], live = true }: Props) {
   if (!steps.length) return null;
@@ -23,12 +24,20 @@ export function AgentProgressStepList({ steps = [], live = true }: Props) {
 /** The reply keeps the observed stages without exposing model reasoning or draft output. */
 export default function AgentProgressSummary({ steps = [], commandSteps = [], live = false, collapsible = false }: Props) {
   if (commandSteps.length || steps.some((step) => step.stage === 'workspace_tool')) {
-    const commandCount = commandSteps.filter((step) => step.kind !== 'file').length;
-    const fileCount = commandSteps.length - commandCount;
+    const commandCount = commandSteps.filter(isAgentCommandStep).filter((step) => step.kind !== 'file').length;
+    const fileCount = commandSteps.filter((step) => isAgentCommandStep(step) && step.kind === 'file').length;
+    const toolCount = commandSteps.filter((step) => step.kind === 'tool').length;
+    const imageCount = commandSteps.filter((step) => step.kind === 'image').length;
+    const delegationCount = commandSteps.filter((step) => step.kind === 'delegation').length;
+    const omittedCount = commandSteps.reduce((count, step) => count + (step.kind === 'omitted' ? step.count : 0), 0);
     const workspaceStepCount = steps.filter((step) => step.stage === 'workspace_tool').length;
     const counts = [
       commandCount ? `${commandCount} 条命令` : '',
       fileCount ? `${fileCount} 次文件操作` : '',
+      toolCount ? `${toolCount} 次工具调用` : '',
+      imageCount ? `${imageCount} 次图像观察` : '',
+      delegationCount ? `${delegationCount} 个子智能体` : '',
+      omittedCount ? `另有 ${omittedCount} 条省略记录` : '',
       workspaceStepCount ? `${workspaceStepCount} 个工作区步骤` : '',
     ].filter(Boolean);
     return (

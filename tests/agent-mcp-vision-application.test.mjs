@@ -14,6 +14,7 @@ const imageParts = (messages) => messages.flatMap((message) => Array.isArray(mes
 
 function harness(capabilities, { failAfterImage = false, deferAfterImage = false } = {}) {
   const bodies = [];
+  const persistedPreviews = [];
   const audits = [];
   const logs = [];
   const approvals = [];
@@ -51,7 +52,10 @@ function harness(capabilities, { failAfterImage = false, deferAfterImage = false
       BROWSER_TOOL_GUIDE: '', TABBIT_BROWSER_TOOL_GUIDE: '', isMcpRuntimeAction: () => false,
     },
     browser: { isTabbitCliAvailable: () => false },
-    filesystem: { isLocalImageRead: () => false, isFilesystemEditCall: () => false },
+    filesystem: { isLocalImageRead: () => false, isFilesystemEditCall: () => false, persistImageBuffer: async (buffer, mimeType) => {
+      persistedPreviews.push({ bytes: buffer.byteLength, mimeType });
+      return { url: '/api/storage/file?name=mcp-observation-preview.png' };
+    } },
     skills: { createCapabilityPorts: () => ({}), buildAgentSkillContext: () => ({ settings: { enabled: false }, skills: [], indexSection: '', toolHint: '' }),
       routeSkillRequest: () => ({ enabled: false, matched: false, confidence: 'none' }), stripToolCallMarkup: (text) => String(text || '') },
     search: { nativeSearchIsEnabled: () => false }, data: { resolveLocalDataDir: () => '/unused-vision-test' },
@@ -85,7 +89,7 @@ function harness(capabilities, { failAfterImage = false, deferAfterImage = false
       : { tool_calls: [call, ...(deferAfterImage ? [{ id: 'write-call', type: 'function', function: { name: writeTool.name, arguments: '{}' } }] : [])] } }] }),
     { headers: { 'content-type': 'application/json' } });
   };
-  return { bodies, audits, logs, approvals, fetchStub,
+  return { bodies, audits, logs, approvals, persistedPreviews, fetchStub,
     run: () => runAgentApplication({ body: { model: model.id, webMode: 'off', stream: false,
       messages: [{ role: 'user', content: '使用 MCP observation 服务的 capture 工具获取观测图片，然后描述图中内容。' }] }, signal: new AbortController().signal }, infrastructure) };
 }
@@ -102,6 +106,13 @@ test('Agent Application wiring injects real pixels at the provider boundary and 
       const images = imageParts(ctx.bodies[1].messages);
       assert.equal(images.length, capabilities.length ? 1 : 0);
       if (images.length) assert.equal(images[0].image_url.url, `data:image/png;base64,${PNG}`);
+      const imageSteps = output.body.commandSteps?.filter((step) => step.kind === 'image') || [];
+      if (capabilities.length) {
+        assert.equal(imageSteps.length, 1);
+        assert.equal(imageSteps[0].modelInput, 'received');
+        assert.deepEqual(imageSteps[0].previewUrls, ['/api/storage/file?name=mcp-observation-preview.png']);
+        assert.deepEqual(ctx.persistedPreviews, [{ bytes: Buffer.from(PNG, 'base64').byteLength, mimeType: 'image/png' }]);
+      } else assert.equal(imageSteps.length, 0, 'an unsupported model is never described as having received the image');
       assert.equal(JSON.stringify({ output, audits: ctx.audits, logs: ctx.logs }).includes(PNG), false);
       assert.equal(ctx.bodies[1].messages.filter((message) => message.role === 'tool').some((message) => message.content.includes(PNG)), false);
     }
@@ -130,6 +141,7 @@ test('a rejected provider request cannot echo MCP image base64 into user output 
     const output = await ctx.run();
     assert.equal(ctx.bodies.length, 2);
     assert.equal(imageParts(ctx.bodies[1].messages).length, 1);
+    assert.equal(output.body.commandSteps?.find((step) => step.kind === 'image')?.modelInput, 'unavailable');
     assert.equal(JSON.stringify({ output, audits: ctx.audits, logs: ctx.logs }).includes(PNG), false);
   } finally { globalThis.fetch = originalFetch; }
 });

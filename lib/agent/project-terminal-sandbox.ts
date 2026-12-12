@@ -187,6 +187,7 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
       previousOutput = signature;
       options.onProgress({
         ...base,
+        started: true,
         durationMs: Math.round(performance.now() - createdAt),
         stdout: out.text,
         stderr: err.text,
@@ -240,7 +241,7 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
       processHandle.standardOutput?.on('data', (chunk: Buffer | string) => { stdout.append(chunk); scheduleOutput(); });
       processHandle.standardError?.on('data', (chunk: Buffer | string) => { stderr.append(chunk); scheduleOutput(); });
       if (cancelled) abort();
-      options.onProgress?.({ ...base });
+      options.onProgress?.({ ...base, started: true });
 
       if (processHandle.warnings.length > 0) {
         processHandle.kill();

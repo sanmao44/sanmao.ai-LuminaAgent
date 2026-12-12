@@ -22,6 +22,7 @@ import {
 import { useRouter } from "next/navigation";
 import { canRecoverCanvasTaskInBackground, markCanvasTaskObservationEnded, canvasUpscaleTaskIdentityMissing, canvasUpscaleTaskRequiresRecovery, canvasGenerationLogRecoveryStatus, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasCurrentTask, canvasNodeHasTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, canvasUpscaleRecoveryStatus, mergeCanvasTaskImages, recoverCanvasTask, recoverCanvasUpscaleTask, canvasUpscaleTaskImageUrl, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } from "@/lib/canvas/task-recovery";
 import { canvasAudioGenerationRecoveryDraft, canvasImageGenerationRecoveryDraft, createCanvasAudioRecoveryDraftNode } from "@/lib/canvas/task-context-recovery";
+import { waitForCanvasUpscaleResult } from "@/lib/canvas/upscale-result-polling";
 import { retryCanvasVideoLogs, type CanvasVideoRetryResult } from "@/lib/canvas/batch-video-retry";
 import { retryCanvasUpscaleLogs, type CanvasUpscaleRetryResult } from "@/lib/canvas/batch-upscale-retry";
 import { applyCanvasTaskRecordRecovery, applyCanvasVideoTaskRecovery, inspectCanvasTaskRecord } from "@/lib/canvas/task-record-recovery";
@@ -767,13 +768,11 @@ function formatPercent(value: number) {
   return `${Math.round(value * 100)}%`;
 }
 
-async function waitForCanvasUpscaleTask(taskId: string) {
-  for (let attempt = 0; attempt < 120; attempt += 1) {
-    await new Promise<void>((resolve) => window.setTimeout(resolve, attempt === 0 ? 800 : 2000));
-    const latest = await getCanvasUpscaleTask(taskId);
-    if (canvasUpscaleTaskImageUrl(latest) || ["succeeded", "failed", "cancelled"].includes(latest?.task?.status)) return latest;
-  }
-  throw new Error("超分结果尚未确认");
+async function waitForCanvasUpscaleTask(taskId: string, requestId: string) {
+  return waitForCanvasUpscaleResult(taskId, requestId, {
+    readTask: (id) => getCanvasUpscaleTask(id, AbortSignal.timeout(10_000)),
+    readLog: (id) => getCanvasAgentGeneration(id, AbortSignal.timeout(10_000)),
+  });
 }
 
 function isGenerationPendingError(error: unknown): error is Error & { generationPending?: boolean; agentPending?: boolean; providerAcceptedTask?: boolean; providerPossiblyAccepted?: boolean; taskId?: string } {
@@ -2381,8 +2380,8 @@ export default function SuperCanvas() {
           if (!canvasUpscaleTaskRequiresRecovery(currentNode)) continue;
           const requestId = String(currentNode.data.upscaleRequestId || "").trim();
           const workerTaskId = String(currentNode.data.jobId || "").trim();
-          const snapshot = workerTaskId ? await getCanvasUpscaleTask(workerTaskId).catch(() => null) : null;
-          const log = canvasUpscaleTaskImageUrl(snapshot) ? null : await getCanvasAgentGeneration(requestId).catch(() => null);
+          const snapshot = workerTaskId ? await getCanvasUpscaleTask(workerTaskId, AbortSignal.timeout(10_000)).catch(() => null) : null;
+          const log = canvasUpscaleTaskImageUrl(snapshot) ? null : await getCanvasAgentGeneration(requestId, AbortSignal.timeout(10_000)).catch(() => null);
           const imageUrl = canvasUpscaleTaskImageUrl(snapshot, log);
           updateDoc((value) => canvasUpscaleTaskRequiresRecovery(nodeById(value, node.id))
             ? recoverCanvasUpscaleTask(value, {
@@ -11827,7 +11826,7 @@ export default function SuperCanvas() {
         });
       }
       const snapshot = submittedTaskId && (submitted?.status === "queued" || submitted?.status === "processing")
-        ? await waitForCanvasUpscaleTask(submittedTaskId)
+        ? await waitForCanvasUpscaleTask(submittedTaskId, requestTaskId)
         : null;
       const result = snapshot || submitted;
       const resultUrl = canvasUpscaleTaskImageUrl(result);
@@ -15473,3 +15472,4 @@ export default function SuperCanvas() {
 // node/edge/group collections. Keep node cards out of that render path; this
 // matters most when a canvas contains many image previews and rich text.
 export { MemoizedCanvasNodeCard } from "@/components/canvas/CanvasNodeCard";
+

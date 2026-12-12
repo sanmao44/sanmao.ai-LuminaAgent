@@ -55,6 +55,7 @@ import { classifyAgentDeliverable, resolveCreativeRoute } from '@/lib/agent-inte
 import { isImageDeliverable } from '@/packages/tool-runtime/image-turn-policy';
 import { selectSpreadsheetDelivery } from '@/packages/agent-core/spreadsheet-delivery';
 import { conversationImage, conversationMessageText } from '@/lib/agent-context';
+import { isImageResultRecoveryRequest, planImageResultRecovery, resolveImageResultRecovery } from '@/lib/conversation/image-result-recovery';
 import { agentGeneratedChatFiles, controlAssistantRun, pollAgentProgress, requestAgent, sendAssistantRunGuidance, shouldAcceptAssistantRunStatus, waitForAssistantRun } from '@/lib/agent-client';
 import AgentRunPauseButton from '@/components/AgentRunPauseButton';
 import { editConversationMemory, prepareConversationMemory, selectRelevantConversationMessages, validConversationMemory } from '@/lib/agent-memory';
@@ -8036,6 +8037,7 @@ export default function Page() {
             content: likelyImageRequest ? '正在构思画面…' : '正在准备回答…',
             pending: true,
             assistantRun: { runId: progressRunId, pendingSince, task: requestTask, durationSeconds: oneTakeDuration, deliverable: selectedDeliverable, model: requestModelId, imageModelId: requestImageModelId, projectDirectory },
+            generationTaskId: progressRunId,
             pendingSince,
             activity: likelyImageRequest ? { stage: 'image_planning', message: '正在构思画面…', imageFlow: true } : { stage: 'answering', message: '正在准备回答…' }
         };
@@ -8050,6 +8052,80 @@ export default function Page() {
         ];
         const shouldShowSession = !sessionIdOverride || activeChatIdRef.current === sessionId;
         if (shouldShowSession) activeChatIdRef.current = sessionId;
+        const imageRecoveryPlan = !requestTask && !refs.length && !files.length
+            && isImageResultRecoveryRequest(requestContent)
+            ? planImageResultRecovery(currentSessionMessages)
+            : null;
+        if (imageRecoveryPlan) {
+            setChatBusy(sessionId, true);
+            const recoveryPending = { id: pendingId, role: 'assistant', content: '正在核对本轮图片任务…', pending: true, generationTaskId: imageRecoveryPlan.kind === 'task' ? imageRecoveryPlan.taskId : undefined };
+            const recoveryWorking = [...nextMessages, recoveryPending];
+            pendingChatMessagesRef.current.set(sessionId, recoveryWorking);
+            if (shouldShowSession) {
+                setActiveChatId(sessionId);
+                setMessages(recoveryWorking);
+                setActiveAssistantRunStatus(null);
+            }
+            if (!queuedTurn) {
+                setAgentInput('');
+                setAgentLongPaste('');
+                setAgentSkillId('');
+                setAgentInputBeforeOptimization(null);
+                setAgentRefs([]);
+                setAgentFiles([]);
+                setAgentFollowUp(null);
+            }
+            try {
+                const recovery = await resolveImageResultRecovery(currentSessionMessages, (taskId) => getGenerationLog(taskId));
+                let recoveredImages = [];
+                let recoveryMessage = '没有找到与这条回复关联的可恢复图片；原任务未重新提交。请在任务日志中核对该次结果。';
+                if (recovery.kind === 'recovered' && recovery.source === 'conversation') {
+                    recoveredImages = [...recovery.images];
+                    recoveryMessage = '已把当前对话上一条回复中已有的图片重新显示；没有重新调用图片模型。';
+                } else if (recovery.kind === 'recovered' && recovery.source === 'task') {
+                    try {
+                        recoveredImages = await recordImages(recovery.urls.map((url) => ({ url })), {
+                            prompt: recovery.log.prompt || requestContent,
+                            modelId: recovery.log.modelId,
+                            modelName: recovery.log.modelName,
+                            providerName: recovery.log.providerName,
+                            aspectRatio: recovery.log.aspectRatio || '自动',
+                            outputSize: recovery.log.outputSize,
+                            source: 'agent',
+                        }, undefined, undefined, recovery.taskId);
+                        recoveryMessage = '已从当前对话这条原任务记录找回图片；没有重新调用图片模型。';
+                    } catch {
+                        recoveryMessage = '已找到原任务成功记录，但读取图片失败；没有重新提交任务，请检查原图文件后再试。';
+                    }
+                } else if (recovery.kind === 'waiting') {
+                    recoveryMessage = '原任务目前还没有可交付的图片结果；我没有重新提交，避免重复计费。请稍后再核对任务日志。';
+                } else if (recovery.kind === 'not_found') {
+                    recoveryMessage = '没有找到与这条回复关联的原任务记录；我没有重新提交图片任务。请在任务日志中核对结果。';
+                } else if (recovery.kind === 'failed') {
+                    recoveryMessage = '原任务记录里没有成功图片结果；我没有自动重试。确认任务状态后再决定是否重试。';
+                } else if (recovery.reason === 'task_unreadable') {
+                    recoveryMessage = '暂时无法读取原任务记录；没有重新提交图片任务，请稍后再核对。';
+                }
+                const completed = [...nextMessages, {
+                    id: pendingId, role: 'assistant', content: recoveryMessage, images: recoveredImages, files: [],
+                    generationTaskId: imageRecoveryPlan.kind === 'task' ? imageRecoveryPlan.taskId : undefined,
+                    deliverable: recoveredImages.length ? 'IMAGE' : 'OTHER',
+                }];
+                pendingChatMessagesRef.current.set(sessionId, completed);
+                if (activeChatIdRef.current === sessionId) setMessages(completed);
+                await persistAgentSession(sessionId, completed, agentModelId, projectDirectory, requestReasoningEffort).catch(() => {
+                    if (activeChatIdRef.current === sessionId) setMessages(completed);
+                    notify('图片已核对，但对话记录保存失败；请稍后重试保存。');
+                });
+                void refreshGenerationLogs();
+                return true;
+            } finally {
+                pendingChatMessagesRef.current.delete(sessionId);
+                if (agentRequestsRef.current.get(sessionId)?.requestId === requestId) agentRequestsRef.current.delete(sessionId);
+                setChatBusy(sessionId, false);
+                void startNextQueuedAgentTurn(sessionId);
+            }
+        }
         pendingChatMessagesRef.current.set(sessionId, [
             ...nextMessages,
             pending
@@ -8267,6 +8343,7 @@ export default function Page() {
                     role: 'assistant',
                     content: data.message || '已完成。',
                     images: items,
+                    generationTaskId: progressRunId,
                     files,
                     progressSteps: data.progressSteps || undefined,
                     commandSteps: data.commandSteps || undefined,
@@ -8321,6 +8398,7 @@ export default function Page() {
                     id: pendingId,
                     role: 'assistant',
                     content: `请求失败：${error instanceof Error ? error.message : '未知错误'}`,
+                    generationTaskId: progressRunId,
                     agentError: true,
                     agentErrorModelId: requestModelId,
                     ...(error?.commandSteps?.length ? { commandSteps: error.commandSteps } : {}),
