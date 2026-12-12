@@ -209,3 +209,87 @@ test('disk extraction validates options before creating staging', async () => {
     }
   });
 });
+
+test('disk extraction rejects truncated tar and nonzero terminator tails and removes staging', async () => {
+  const tar = gunzipSync(await archive.createBackupArchive([{ name: 'a', data: Buffer.from('ok') }]));
+  for (const length of [0, 1, 511, 512, 513, 514, 1023, 1024, 1535, 1536, 2047]) {
+    await withArchive(gzipSync(tar.subarray(0, length)), async ({ archivePath, stage }) => {
+      await rejectsWithoutStaging(archivePath, stage, {}, /备份归档内容不完整/);
+    });
+  }
+  for (const offset of [1536, 2047, 2048, 2 * 1024 * 1024]) {
+    const invalid = Buffer.alloc(Math.max(tar.length, offset + 1));
+    tar.copy(invalid);
+    invalid[offset] = 1;
+    await withArchive(gzipSync(invalid), async ({ archivePath, stage }) => {
+      await rejectsWithoutStaging(archivePath, stage, {}, /备份归档内容无效/);
+    });
+  }
+  await withArchive(gzipSync(Buffer.concat([tar, Buffer.alloc(17)])), async ({ archivePath, stage }) => {
+    assert.equal((await archive.extractBackupArchiveFile(archivePath, stage))[0].size, 2);
+  });
+});
+
+for (const mode of ['return', 'throw', 'pipeline failure']) {
+  test(`archive generator settles after downstream ${mode} under backpressure`, { timeout: 10000 }, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'sanmao-backup-cancel-'));
+    let timer;
+    let input;
+    let iterator;
+    try {
+      const { randomBytes } = await import('node:crypto');
+      const filePath = join(root, 'source.bin');
+      const data = randomBytes(8 * 1024 * 1024);
+      await writeFile(filePath, data);
+      iterator = archive.createBackupArchiveStream([{ name: 'source.bin', filePath, size: data.length }]);
+      const failure = new Error('downstream failed');
+      let operation;
+      if (mode === 'pipeline failure') {
+        input = Readable.from(iterator);
+        const output = new Writable({ write(_chunk, _encoding, callback) { callback(failure); } });
+        operation = assert.rejects(pipeline(input, output), (error) => error === failure);
+      } else {
+        assert.equal((await iterator.next()).done, false);
+        // Let gzip fill its readable buffer and block the writer on drain.
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        operation = mode === 'return' ? iterator.return() : assert.rejects(iterator.throw(failure), (error) => error === failure);
+      }
+      await Promise.race([operation, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('archive cancellation did not settle')), 2000);
+      })]);
+      if (input) assert.equal(input.destroyed, true);
+    } finally {
+      clearTimeout(timer);
+      input?.destroy();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test('archive cancellation closes an idle file input before settling', async (t) => {
+  const { default: fs } = await import('node:fs');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const root = await mkdtemp(join(tmpdir(), 'sanmao-backup-idle-'));
+  const input = new Readable({ read() {} });
+  const readMock = t.mock.method(fs, 'createReadStream', () => input);
+  syncBuiltinESMExports();
+  let timer;
+  let completion;
+  try {
+    const iterator = archive.createBackupArchiveStream([{ name: 'idle', filePath: join(root, 'input'), size: 1 }]);
+    assert.equal((await iterator.next()).done, false);
+    completion = iterator.return();
+    await Promise.race([completion, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('idle file input did not close')), 2000);
+    })]);
+    assert.equal(input.destroyed, true);
+    assert.equal(input.closed, true);
+  } finally {
+    clearTimeout(timer);
+    input.destroy();
+    await completion?.catch(() => undefined);
+    readMock.mock.restore();
+    syncBuiltinESMExports();
+    await rm(root, { recursive: true, force: true });
+  }
+});

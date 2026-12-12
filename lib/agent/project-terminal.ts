@@ -27,7 +27,7 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
       const timeoutMs = Math.max(1_000, Math.min(runOptions.timeoutMs || DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS));
       const report = (step: Parameters<typeof commandStepPreview>[0]) => runOptions.receipt?.onStep(commandStepPreview(step, true));
       const step = await runSandboxedCommand({ command, directory: checked.directory }, {
-        id: runOptions.receipt?.id || 'project-terminal', label: '沙箱终端命令', signal: runOptions.signal, timeoutMs,
+        id: runOptions.receipt?.id || 'project-terminal', label: '沙箱终端命令', signal: runOptions.signal, timeoutMs, readOnly: runOptions.readOnly,
         ...(runOptions.receipt ? { onProgress: report } : {}),
       });
       const error = step.error || (step.state === 'timed_out' ? '命令超时并已由操作系统沙箱终止。'

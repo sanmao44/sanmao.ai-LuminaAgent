@@ -132,3 +132,28 @@ for (const [label, extract] of bufferExtractors) {
     }
   });
 }
+
+for (const [label, extract] of bufferExtractors) {
+  test(`${label} rejects truncated tar headers, content, padding and incomplete terminators`, async () => {
+    const tar = gunzipSync(await archive.createBackupArchive([{ name: 'a', data: Buffer.from('ok') }]));
+    for (const length of [0, 1, 511, 512, 513, 514, 1023, 1024, 1535, 1536, 2047]) {
+      await assert.rejects(async () => extract(gzipSync(tar.subarray(0, length))), /备份归档内容不完整/, `tar length ${length}`);
+    }
+    const empty = gunzipSync(await archive.createBackupArchive([]));
+    for (const length of [0, 511, 512, 1023]) {
+      await assert.rejects(async () => extract(gzipSync(empty.subarray(0, length))), /备份归档内容不完整/);
+    }
+    assert.deepEqual(await extract(gzipSync(empty)), []);
+  });
+
+  test(`${label} rejects nonzero data after either terminator block including later gzip chunks`, async () => {
+    const tar = gunzipSync(await archive.createBackupArchive([{ name: 'a', data: Buffer.from('ok') }]));
+    for (const offset of [1536, 2047, 2048, 2 * 1024 * 1024]) {
+      const invalid = Buffer.alloc(Math.max(tar.length, offset + 1));
+      tar.copy(invalid);
+      invalid[offset] = 1;
+      await assert.rejects(async () => extract(gzipSync(invalid)), /备份归档内容无效/, `nonzero offset ${offset}`);
+    }
+    assert.equal((await extract(gzipSync(Buffer.concat([tar, Buffer.alloc(17)]))))[0].data.toString(), 'ok');
+  });
+}

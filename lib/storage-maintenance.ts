@@ -102,7 +102,7 @@ export async function getStorageUsage(configuredPath?: string, configuredVideoPa
   await scan(dataDir, (file, root) => profileCategory(path.relative(root, file)));
   // A linked worktree may share provider state with the main checkout. Count
   // only provider-owned files there, not the other checkout's whole profile.
-  for (const name of ['state.json', 'master.key']) {
+  for (const name of ['state.json', 'master.key', 'snapshot.key']) {
     await scan(path.join(resolveProviderConfigDir(), name), () => 'state');
   }
   const mediaRoots = [...getStorageRoots(imagePath), ...getVideoStorageRoots(videoPath), ...getAudioStorageRoots()];

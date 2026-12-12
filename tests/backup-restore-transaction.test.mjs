@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, readdir, rm, writeFile, mkdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -401,4 +402,421 @@ test('multi-root cutover failure after capture restores every physical root', as
     await rm(dataRoot, { recursive: true, force: true });
     await rm(externalRoot, { recursive: true, force: true });
   }
+});
+
+
+test('missing captured backup refuses rollback and preserves live state and recovery journal', async (t) => {
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'sanmao-transaction-missing-backup-'));
+  t.after(() => rm(dataRoot, { recursive: true, force: true }));
+  const target = path.join(dataRoot, 'state.json');
+  const rollbackRoot = path.join(dataRoot, '.restore-rollback-missing-backup');
+  const backup = path.join(rollbackRoot, 'state.json');
+  await writeFile(target, 'old');
+  const tx = new transactionModule.BackupRestoreTransaction(dataRoot, 'missing-backup');
+  await tx.write(target, 'new');
+  await assert.rejects(() => tx.commit({ failAfterCapture: true }), /Injected restore cutover failure/);
+  await rm(backup, { force: true });
+  await writeFile(target, 'live-after-interruption');
+
+  await assert.rejects(() => tx.rollback(), /恢复回滚副本缺失/);
+  assert.equal(await readFile(target, 'utf8'), 'live-after-interruption');
+  assert.equal(JSON.parse(await readFile(path.join(rollbackRoot, 'journal.json'), 'utf8')).phase, 'active');
+  await assert.rejects(() => transactionModule.BackupRestoreTransaction.recover(dataRoot), /恢复回滚副本缺失/);
+  assert.equal(await readFile(target, 'utf8'), 'live-after-interruption');
+  assert.equal(JSON.parse(await readFile(path.join(rollbackRoot, 'journal.json'), 'utf8')).phase, 'active');
+});
+
+test('malformed restore journal refuses recovery without cleaning transaction evidence', async (t) => {
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'sanmao-transaction-malformed-journal-'));
+  t.after(() => rm(dataRoot, { recursive: true, force: true }));
+  const rollbackRoot = path.join(dataRoot, '.restore-rollback-malformed');
+  const target = path.join(dataRoot, 'state.json');
+  const journal = path.join(rollbackRoot, 'journal.json');
+  await mkdir(rollbackRoot, { recursive: true });
+  await writeFile(target, 'current');
+  await writeFile(journal, JSON.stringify({ phase: 'active', entries: 'not-an-array', operations: [] }));
+
+  await assert.rejects(() => transactionModule.BackupRestoreTransaction.recover(dataRoot), /恢复事务日志条目无效/);
+  assert.equal(await readFile(target, 'utf8'), 'current');
+  assert.equal((await readFile(journal, 'utf8')).includes('not-an-array'), true);
+  assert.deepEqual((await readdir(dataRoot)).sort(), ['.restore-rollback-malformed', 'state.json']);
+});
+
+test('same-volume rollback needs no second payload copy when copies fail with ENOSPC', async (t) => {
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'sanmao-rollback-enospc-'));
+  t.after(() => rm(dataRoot, { recursive: true, force: true }));
+  const target = path.join(dataRoot, 'large.bin');
+  const original = Buffer.alloc(2 * 1024 * 1024, 17);
+  let copies = 0;
+  const { BackupRestoreTransaction } = createTsRequire(process.cwd(), {
+    'node:fs/promises': {
+      ...filesystem,
+      async copyFile() {
+        copies += 1;
+        throw Object.assign(new Error('Injected full-volume copy failure'), { code: 'ENOSPC' });
+      },
+    },
+  })('./lib/backup-restore-transaction');
+  await writeFile(target, original);
+  const tx = new BackupRestoreTransaction(dataRoot, 'enospc');
+  await tx.write(target, 'replacement');
+  await assert.rejects(() => tx.commit({ failAfterCapture: true }), /Injected restore cutover failure/);
+  await writeFile(target, 'partial cutover');
+  await tx.rollback();
+  assert.deepEqual(await readFile(target), original);
+  assert.equal(copies, 0);
+  await assert.rejects(readFile(path.join(dataRoot, '.restore-rollback-enospc', 'journal.json')), { code: 'ENOENT' });
+});
+
+test('legacy rollback interrupted after moving its backup is explicitly unverified and keeps evidence', async (t) => {
+  for (const format of ['array', 'object']) {
+    await t.test(format, async (t) => {
+      const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'sanmao-rollback-legacy-'));
+      t.after(() => rm(dataRoot, { recursive: true, force: true }));
+      const target = path.join(dataRoot, 'state.json');
+      const rollbackRoot = path.join(dataRoot, '.restore-rollback-legacy');
+      const backup = path.join(rollbackRoot, 'state.json');
+      const journal = path.join(rollbackRoot, 'journal.json');
+      const entries = [{ target, existed: true, backup, captured: true }];
+      await mkdir(rollbackRoot);
+      await writeFile(backup, 'original');
+      await writeFile(journal, JSON.stringify(format === 'array' ? entries : { phase: 'active', entries, operations: [] }));
+      // Reproduce the old implementation's rename-before-progress crash window.
+      await filesystem.rename(backup, target);
+      const warnings = [];
+      t.mock.method(console, 'warn', (message) => warnings.push(message));
+      assert.deepEqual(await transactionModule.BackupRestoreTransaction.recover(dataRoot), {
+        integrityWarning: 'RESTORE_LEGACY_INTEGRITY_UNVERIFIED',
+      });
+      assert.equal(await readFile(target, 'utf8'), 'original');
+      const recovered = JSON.parse(await readFile(journal, 'utf8'));
+      assert.equal(recovered.phase, 'rolled-back');
+      assert.deepEqual(recovered.legacyUnverifiedTargets, [target]);
+      assert.ok(warnings.some((message) => message.includes('RESTORE_LEGACY_INTEGRITY_UNVERIFIED')));
+      assert.ok(warnings.every((message) => !message.includes(target)));
+      await writeFile(target, 'later-write');
+      await transactionModule.BackupRestoreTransaction.recover(dataRoot);
+      assert.equal(await readFile(target, 'utf8'), 'later-write');
+      assert.equal(JSON.parse(await readFile(journal, 'utf8')).phase, 'rolled-back');
+    });
+  }
+});
+
+test('durable digest and intent resume a consumed backup after rename or progress-write interruption', async (t) => {
+  for (const interruption of ['rename', 'progress']) {
+    for (const resume of ['rollback', 'recover', 'tampered target']) {
+      await t.test(`${interruption}: ${resume}`, async (t) => {
+        const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'sanmao-rollback-durable-'));
+        t.after(() => rm(dataRoot, { recursive: true, force: true }));
+        const target = path.join(dataRoot, 'state.json');
+        const rollbackRoot = path.join(dataRoot, '.restore-rollback-durable');
+        const backup = path.join(rollbackRoot, 'state.json');
+        const journal = path.join(rollbackRoot, 'journal.json');
+        const digest = createHash('sha256').update('original').digest('hex');
+        let interrupt = true;
+        let restored = false;
+        const { BackupRestoreTransaction } = createTsRequire(process.cwd(), {
+          'node:fs/promises': {
+            ...filesystem,
+            async writeFile(filename, contents, options) {
+              if (filename === journal + '.tmp') assert.equal(options.flush, true);
+              return writeFile(filename, contents, options);
+            },
+            async rename(source, destination) {
+              if (source === backup && destination === target) {
+                const durable = JSON.parse(await readFile(journal, 'utf8'));
+                assert.equal(durable.version, 1);
+                assert.equal(durable.entries[0].sha256, digest);
+                assert.equal(durable.entries[0].rollbackStarted, true);
+                await filesystem.rename(source, destination);
+                restored = true;
+                if (interrupt && interruption === 'rename') {
+                  interrupt = false;
+                  throw new Error('Injected interruption after rollback rename');
+                }
+                return;
+              }
+              if (interrupt && interruption === 'progress' && restored && destination === journal) {
+                interrupt = false;
+                throw new Error('Injected interruption before progress publication');
+              }
+              return filesystem.rename(source, destination);
+            },
+          },
+        })('./lib/backup-restore-transaction');
+        await writeFile(target, 'original');
+        const tx = new BackupRestoreTransaction(dataRoot, 'durable');
+        await tx.write(target, 'replacement');
+        await assert.rejects(() => tx.commit({ failAfterCapture: true }), /Injected restore cutover failure/);
+        await assert.rejects(() => tx.rollback(), /Injected interruption/);
+        await assert.rejects(readFile(backup), { code: 'ENOENT' });
+        assert.equal(await readFile(target, 'utf8'), 'original');
+        assert.equal(JSON.parse(await readFile(journal, 'utf8')).entries[0].rollbackStarted, true);
+        if (resume === 'tampered target') {
+          await writeFile(target, 'tampered');
+          await assert.rejects(() => transactionModule.BackupRestoreTransaction.recover(dataRoot), /目标摘要不匹配/);
+          await assert.rejects(() => tx.rollback(), /目标摘要不匹配/);
+          assert.equal(await readFile(target, 'utf8'), 'tampered');
+          assert.equal(JSON.parse(await readFile(journal, 'utf8')).phase, 'active');
+        } else {
+          if (resume === 'rollback') await tx.rollback();
+          else await transactionModule.BackupRestoreTransaction.recover(dataRoot);
+          assert.equal(await readFile(target, 'utf8'), 'original');
+          await assert.rejects(readFile(journal), { code: 'ENOENT' });
+        }
+      });
+    }
+  }
+});
+
+test('ENOSPC writing rollback intent preserves the original and allows a later retry', async (t) => {
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'sanmao-rollback-intent-full-'));
+  t.after(() => rm(dataRoot, { recursive: true, force: true }));
+  const target = path.join(dataRoot, 'state.json');
+  const rollbackRoot = path.join(dataRoot, '.restore-rollback-full');
+  const journal = path.join(rollbackRoot, 'journal.json');
+  let failIntent = true;
+  const { BackupRestoreTransaction } = createTsRequire(process.cwd(), {
+    'node:fs/promises': {
+      ...filesystem,
+      async writeFile(filename, contents, options) {
+        if (filename === journal + '.tmp' && failIntent && JSON.parse(contents).entries.some((entry) => entry.rollbackStarted)) {
+          failIntent = false;
+          throw Object.assign(new Error('Injected metadata ENOSPC'), { code: 'ENOSPC' });
+        }
+        return writeFile(filename, contents, options);
+      },
+    },
+  })('./lib/backup-restore-transaction');
+  await writeFile(target, 'original');
+  const tx = new BackupRestoreTransaction(dataRoot, 'full');
+  await tx.write(target, 'replacement');
+  await assert.rejects(() => tx.commit({ failAfterCapture: true }), /Injected restore cutover failure/);
+  await writeFile(target, 'partial');
+  await assert.rejects(() => tx.rollback(), { code: 'ENOSPC' });
+  assert.equal(await readFile(path.join(rollbackRoot, 'state.json'), 'utf8'), 'original');
+  assert.equal(await readFile(target, 'utf8'), 'partial');
+  assert.equal(JSON.parse(await readFile(journal, 'utf8')).entries[0].rollbackStarted, undefined);
+  await transactionModule.BackupRestoreTransaction.recover(dataRoot);
+  assert.equal(await readFile(target, 'utf8'), 'original');
+});
+
+test('new journals reject a corrupted backup or missing backup without durable rollback intent', async (t) => {
+  for (const scenario of ['corrupted backup', 'missing backup']) {
+    await t.test(scenario, async (t) => {
+      const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'sanmao-rollback-strict-'));
+      t.after(() => rm(dataRoot, { recursive: true, force: true }));
+      const target = path.join(dataRoot, 'state.json');
+      const rollbackRoot = path.join(dataRoot, '.restore-rollback-strict');
+      const backup = path.join(rollbackRoot, 'state.json');
+      const journal = path.join(rollbackRoot, 'journal.json');
+      await writeFile(target, 'original');
+      const tx = new transactionModule.BackupRestoreTransaction(dataRoot, 'strict');
+      await tx.write(target, 'replacement');
+      await assert.rejects(() => tx.commit({ failAfterCapture: true }), /Injected restore cutover failure/);
+      // Even a matching target cannot explain a consumed backup without intent.
+      await writeFile(target, 'original');
+      if (scenario === 'missing backup') await rm(backup);
+      else await writeFile(backup, 'tampered');
+      const unchangedJournal = await readFile(journal, 'utf8');
+      const pattern = scenario === 'missing backup' ? /回滚副本缺失/ : /副本摘要不匹配/;
+      await assert.rejects(() => tx.rollback(), pattern);
+      await assert.rejects(() => transactionModule.BackupRestoreTransaction.recover(dataRoot), pattern);
+      assert.equal(await readFile(target, 'utf8'), 'original');
+      assert.equal(await readFile(journal, 'utf8'), unchangedJournal);
+    });
+  }
+});
+
+test('versioned journals cannot fall back to undigested legacy recovery', async (t) => {
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'sanmao-rollback-version-'));
+  t.after(() => rm(dataRoot, { recursive: true, force: true }));
+  const target = path.join(dataRoot, 'state.json');
+  const rollbackRoot = path.join(dataRoot, '.restore-rollback-version');
+  const journal = path.join(rollbackRoot, 'journal.json');
+  const entry = { target, backup: path.join(rollbackRoot, 'state.json'), existed: true, captured: true };
+  await mkdir(rollbackRoot);
+  await writeFile(target, 'preserve');
+  for (const invalid of [
+    { version: 1, phase: 'active', entries: [entry] },
+    { version: 1, phase: 'active', entries: [{ ...entry, sha256: 'invalid' }] },
+    { version: 1, phase: 'active', entries: [{ ...entry, rollbackStarted: true }] },
+    { version: 1, phase: 'active', entries: [{ ...entry, sha256: '0'.repeat(64), rollbackStarted: 'yes' }] },
+    { version: 1, phase: 'rolled-back', entries: [], legacyUnverifiedTargets: [target] },
+    { version: 2, phase: 'committed', entries: [] },
+    { version: null, phase: 'active', entries: [entry] },
+    { version: '1', phase: 'active', entries: [entry] },
+  ]) {
+    const contents = JSON.stringify(invalid);
+    await writeFile(journal, contents);
+    await assert.rejects(() => transactionModule.BackupRestoreTransaction.recover(dataRoot), /日志.*无效/);
+    assert.equal(await readFile(journal, 'utf8'), contents);
+    assert.equal(await readFile(target, 'utf8'), 'preserve');
+  }
+});
+
+test('legacy missing backups still refuse absent or non-file targets', async (t) => {
+  for (const kind of ['missing', 'directory']) {
+    await t.test(kind, async (t) => {
+      const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'sanmao-rollback-legacy-missing-'));
+      t.after(() => rm(dataRoot, { recursive: true, force: true }));
+      const target = path.join(dataRoot, 'state.json');
+      const rollbackRoot = path.join(dataRoot, '.restore-rollback-missing');
+      const journal = path.join(rollbackRoot, 'journal.json');
+      await mkdir(rollbackRoot);
+      if (kind === 'directory') await mkdir(target);
+      const contents = JSON.stringify([{ target, existed: true, captured: true, backup: path.join(rollbackRoot, 'state.json') }]);
+      await writeFile(journal, contents);
+      await assert.rejects(() => transactionModule.BackupRestoreTransaction.recover(dataRoot), /回滚副本缺失/);
+      assert.equal(await readFile(journal, 'utf8'), contents);
+    });
+  }
+});
+
+test('cross-volume rollback keeps its backup across ENOSPC and interrupted progress', async (t) => {
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'sanmao-rollback-exdev-'));
+  t.after(() => rm(dataRoot, { recursive: true, force: true }));
+  const target = path.join(dataRoot, 'state.json');
+  const rollbackRoot = path.join(dataRoot, '.restore-rollback-exdev');
+  const backup = path.join(rollbackRoot, 'state.json');
+  const journal = path.join(rollbackRoot, 'journal.json');
+  let failCopy = true;
+  let copied = false;
+  let failProgress = true;
+  const { BackupRestoreTransaction } = createTsRequire(process.cwd(), {
+    'node:fs/promises': {
+      ...filesystem,
+      async rename(source, destination) {
+        if (source === backup && destination === target) throw Object.assign(new Error('Injected cross-device rename'), { code: 'EXDEV' });
+        if (destination === journal && copied && failProgress) {
+          failProgress = false;
+          throw new Error('Injected cross-volume progress failure');
+        }
+        return filesystem.rename(source, destination);
+      },
+      async copyFile(source, destination) {
+        if (failCopy) {
+          failCopy = false;
+          throw Object.assign(new Error('Injected cross-volume ENOSPC'), { code: 'ENOSPC' });
+        }
+        await filesystem.copyFile(source, destination);
+        copied = true;
+      },
+    },
+  })('./lib/backup-restore-transaction');
+  await writeFile(target, 'original');
+  const tx = new BackupRestoreTransaction(dataRoot, 'exdev');
+  await tx.write(target, 'replacement');
+  await assert.rejects(() => tx.commit({ failAfterCapture: true }), /Injected restore cutover failure/);
+  await writeFile(target, 'partial');
+  await assert.rejects(() => tx.rollback(), { code: 'ENOSPC' });
+  assert.equal(await readFile(backup, 'utf8'), 'original');
+  assert.equal(await readFile(target, 'utf8'), 'partial');
+  await assert.rejects(() => tx.rollback(), /Injected cross-volume progress failure/);
+  assert.equal(await readFile(backup, 'utf8'), 'original');
+  assert.equal(await readFile(target, 'utf8'), 'original');
+  assert.equal(JSON.parse(await readFile(journal, 'utf8')).entries[0].rollbackStarted, true);
+  await transactionModule.BackupRestoreTransaction.recover(dataRoot);
+  assert.equal(await readFile(target, 'utf8'), 'original');
+  await assert.rejects(readFile(journal), { code: 'ENOENT' });
+});
+
+test('replacement fallback can recover a crash after removing the conflicting target', async (t) => {
+  for (const code of ['EEXIST', 'EPERM']) {
+    await t.test(code, async (t) => {
+      const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'sanmao-rollback-replace-'));
+      t.after(() => rm(dataRoot, { recursive: true, force: true }));
+      const target = path.join(dataRoot, 'state.json');
+      const backup = path.join(dataRoot, '.restore-rollback-replace', 'state.json');
+      let attempts = 0;
+      const { BackupRestoreTransaction } = createTsRequire(process.cwd(), {
+        'node:fs/promises': {
+          ...filesystem,
+          async rename(source, destination) {
+            if (source === backup && destination === target) {
+              if (++attempts === 1) throw Object.assign(new Error('Injected target conflict'), { code });
+              throw new Error('Injected interruption after target removal');
+            }
+            return filesystem.rename(source, destination);
+          },
+        },
+      })('./lib/backup-restore-transaction');
+      await writeFile(target, 'original');
+      const tx = new BackupRestoreTransaction(dataRoot, 'replace');
+      await tx.write(target, 'replacement');
+      await assert.rejects(() => tx.commit({ failAfterCapture: true }), /Injected restore cutover failure/);
+      await writeFile(target, 'partial');
+      await assert.rejects(() => tx.rollback(), /Injected interruption after target removal/);
+      await assert.rejects(readFile(target), { code: 'ENOENT' });
+      assert.equal(await readFile(backup, 'utf8'), 'original');
+      await transactionModule.BackupRestoreTransaction.recover(dataRoot);
+      assert.equal(await readFile(target, 'utf8'), 'original');
+    });
+  }
+});
+
+test('versioned pre-capture journals require the unchanged original digest', async (t) => {
+  for (const tampered of [false, true]) {
+    await t.test(tampered ? 'mismatch' : 'matching original', async (t) => {
+      const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'sanmao-rollback-pre-capture-'));
+      t.after(() => rm(dataRoot, { recursive: true, force: true }));
+      const target = path.join(dataRoot, 'state.json');
+      const rollbackRoot = path.join(dataRoot, '.restore-rollback-pre-capture');
+      const journal = path.join(rollbackRoot, 'journal.json');
+      await mkdir(rollbackRoot);
+      await writeFile(target, tampered ? 'tampered' : 'original');
+      await writeFile(journal, JSON.stringify({ version: 1, phase: 'active', entries: [{
+        target, existed: true, captured: false, backup: path.join(rollbackRoot, 'state.json'),
+        sha256: createHash('sha256').update('original').digest('hex'),
+      }] }));
+      if (tampered) {
+        await assert.rejects(() => transactionModule.BackupRestoreTransaction.recover(dataRoot), /目标摘要不匹配/);
+        assert.equal(await readFile(target, 'utf8'), 'tampered');
+        assert.equal(JSON.parse(await readFile(journal, 'utf8')).phase, 'active');
+      } else {
+        assert.deepEqual(await transactionModule.BackupRestoreTransaction.recover(dataRoot), {});
+        assert.equal(await readFile(target, 'utf8'), 'original');
+        await assert.rejects(readFile(journal), { code: 'ENOENT' });
+      }
+    });
+  }
+});
+
+test('legacy backups gain a strict retry digest without claiming original integrity', async (t) => {
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'sanmao-rollback-legacy-digest-'));
+  t.after(() => rm(dataRoot, { recursive: true, force: true }));
+  const target = path.join(dataRoot, 'state.json');
+  const rollbackRoot = path.join(dataRoot, '.restore-rollback-legacy-digest');
+  const backup = path.join(rollbackRoot, 'state.json');
+  const journal = path.join(rollbackRoot, 'journal.json');
+  const warnings = [];
+  t.mock.method(console, 'warn', (message) => warnings.push(message));
+  await mkdir(rollbackRoot);
+  await writeFile(backup, 'original');
+  await writeFile(journal, JSON.stringify([{ target, existed: true, captured: true, backup }]));
+  const { BackupRestoreTransaction } = createTsRequire(process.cwd(), {
+    'node:fs/promises': {
+      ...filesystem,
+      async rename(source, destination) {
+        await filesystem.rename(source, destination);
+        if (source === backup && destination === target) throw new Error('Injected legacy rename interruption');
+      },
+    },
+  })('./lib/backup-restore-transaction');
+  await assert.rejects(() => BackupRestoreTransaction.recover(dataRoot), /Injected legacy rename interruption/);
+  const durable = JSON.parse(await readFile(journal, 'utf8'));
+  assert.equal(durable.version, undefined);
+  assert.equal(durable.entries[0].sha256, createHash('sha256').update('original').digest('hex'));
+  assert.equal(durable.entries[0].rollbackStarted, true);
+  assert.deepEqual(durable.legacyUnverifiedTargets, [target]);
+  await writeFile(target, 'tampered');
+  await assert.rejects(() => transactionModule.BackupRestoreTransaction.recover(dataRoot), /目标摘要不匹配/);
+  assert.equal(await readFile(target, 'utf8'), 'tampered');
+  assert.equal(JSON.parse(await readFile(journal, 'utf8')).phase, 'active');
+  await writeFile(target, 'original');
+  assert.deepEqual(await transactionModule.BackupRestoreTransaction.recover(dataRoot), {
+    integrityWarning: 'RESTORE_LEGACY_INTEGRITY_UNVERIFIED',
+  });
+  assert.equal(JSON.parse(await readFile(journal, 'utf8')).phase, 'rolled-back');
+  assert.ok(warnings.some((message) => message.includes('RESTORE_LEGACY_INTEGRITY_UNVERIFIED')));
 });

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createWriteStream, existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
@@ -15,7 +15,8 @@ import { encryptSecret } from './store';
 import { resolveLocalDataDir, resolveProviderConfigDir } from './data-paths';
 import { BackupRestoreTransaction, withStorageMaintenance } from './backup-restore-transaction';
 import { validateWorkspaceShape } from './workspace-format';
-import { isSqliteActive, listSqliteRecords, markSqliteDatabaseChanged, openSqliteDatabase, readSqliteRecord, replaceSqliteDomain, sqliteDatabasePath } from './database/sqlite';
+import { parseBackupMcpConfig } from './backup-schema';
+import { assertSqliteRestoreCanReplace, isSqliteActive, listSqliteRecords, markSqliteDatabaseChanged, openSqliteDatabase, readSqliteRecord, replaceSqliteDomain, sqliteDatabasePath } from './database/sqlite';
 import { getStoredStateForBackup } from './store';
 import { readAuthoritativeWorkspace } from './repositories/server-workspace-repository';
 
@@ -25,15 +26,20 @@ const snapshotDir = path.join(dataDir, 'backups', 'auto');
 const statePath = path.join(providerConfigDir, 'state.json');
 const workspacePath = path.join(dataDir, 'workspace.json');
 const keyPath = path.join(providerConfigDir, 'master.key');
+const snapshotKeyPath = path.join(providerConfigDir, 'snapshot.key');
 const SNAPSHOT_FORMAT = 'sanmao-ai-auto-snapshot';
 const SNAPSHOT_SCHEMA_VERSION = 2;
 const SNAPSHOT_METADATA_SUFFIX = '.meta.json';
-const KEEP_SNAPSHOTS = 7;
+const KEEP_SNAPSHOTS = 3;
 /** 快照失败后的退避时长：心跳每 2 秒触发一次，不能失败一次就重试一次。 */
 const SNAPSHOT_RETRY_BACKOFF_MS = 30 * 60 * 1000;
 let snapshotRetryAfter = 0;
 /** Local snapshots deduplicate encrypted media blobs by plaintext SHA-256. */
-const SNAPSHOT_TOTAL_MAX_BYTES = Number(process.env.SANMAO_SNAPSHOT_TOTAL_MAX_BYTES || 8 * 1024 * 1024 * 1024);
+const configuredSnapshotMaxBytes = Number(process.env.SANMAO_SNAPSHOT_TOTAL_MAX_BYTES);
+const SNAPSHOT_TOTAL_MAX_BYTES = Number.isSafeInteger(configuredSnapshotMaxBytes) && configuredSnapshotMaxBytes > 0
+  ? configuredSnapshotMaxBytes : 8 * 1024 * 1024 * 1024;
+// Conservative allowance for one encrypted blob envelope plus its archive reference.
+const MEDIA_OVERHEAD_BYTES = 1024;
 const SNAPSHOT_MIN_FREE_BYTES = Number(process.env.SANMAO_SNAPSHOT_MIN_FREE_BYTES || 1536 * 1024 * 1024);
 const SNAPSHOT_SIGNATURE_PATH = path.join(snapshotDir, 'content-signature.json');
 /** 任务队列与 MCP 配置体积很小，恢复后缺了会丢状态，快照里一并带上。 */
@@ -52,10 +58,13 @@ type SnapshotMediaPlanItem = { name: string; file: string; size: number; sha256:
 type SnapshotMediaPlan = { items: SnapshotMediaPlanItem[]; bytes: number; skipped: number; signature: string[] };
 
 /** Hash media content so unchanged files deduplicate even when names or timestamps change. */
-async function planSnapshotMedia(settings: { imageStoragePath?: string; videoStoragePath?: string }): Promise<SnapshotMediaPlan> {
+async function planSnapshotMedia(settings: { imageStoragePath?: string; videoStoragePath?: string }, mediaBudget: number): Promise<SnapshotMediaPlan> {
   const items: SnapshotMediaPlanItem[] = [];
   const signature: string[] = [];
   let bytes = 0;
+  let skipped = 0;
+  const maxMediaBudget = mediaBudget;
+  const included = new Set<string>();
   const targets = [
     { folder: 'videos' as const, pattern: SNAPSHOT_MEDIA_PATTERNS.videos, roots: getVideoStorageRoots(String(settings.videoStoragePath || getDefaultVideoStoragePath())) },
     { folder: 'audio' as const, pattern: SNAPSHOT_MEDIA_PATTERNS.audio, roots: getAudioStorageRoots(getDefaultAudioStoragePath()) },
@@ -71,6 +80,7 @@ async function planSnapshotMedia(settings: { imageStoragePath?: string; videoSto
         seenRelative.add(relative);
         const info = await stat(file);
         if (!info.isFile()) continue;
+        if (info.size + MEDIA_OVERHEAD_BYTES > maxMediaBudget) { skipped += 1; continue; }
         const content = await hashSnapshotMedia(file);
         candidates.push({ relative, file, size: content.bytes, sha256: content.sha256 });
       }
@@ -78,12 +88,16 @@ async function planSnapshotMedia(settings: { imageStoragePath?: string; videoSto
     candidates.sort((left, right) => left.relative.localeCompare(right.relative));
     for (const candidate of candidates) {
       const name = target.folder + '/' + candidate.relative;
+      const cost = MEDIA_OVERHEAD_BYTES + Buffer.byteLength(name) + (included.has(candidate.sha256) ? 0 : candidate.size);
+      if (cost > mediaBudget) { skipped += 1; continue; }
+      mediaBudget -= cost;
+      included.add(candidate.sha256);
       items.push({ name, file: candidate.file, size: candidate.size, sha256: candidate.sha256, kind: target.folder });
       signature.push(name + ':' + candidate.size + ':' + candidate.sha256);
       bytes += candidate.size;
     }
   }
-  return { items, bytes, skipped: 0, signature };
+  return { items, bytes, skipped, signature };
 }
 type LocalSnapshotResult = {
   path: string;
@@ -97,7 +111,7 @@ type LocalSnapshotResult = {
   /** 素材与上次快照完全一致时跳过重复打包。 */
   skipped?: boolean;
 };
-let snapshotInFlight: Promise<LocalSnapshotResult> | null = null;
+const snapshotsInFlight = new Map<string, Promise<LocalSnapshotResult>>();
 
 function jsonBuffer(value: unknown) { return Buffer.from(JSON.stringify(value, null, 2), 'utf8'); }
 
@@ -116,16 +130,44 @@ async function listFiles(root: string): Promise<string[]> {
   }
 }
 async function snapshotPassword() {
+  const readSnapshotKey = async () => {
+    try {
+      const value = (await readFile(snapshotKeyPath, 'utf8')).trim();
+      if (/^[a-f0-9]{64}$/i.test(value)) return value;
+      throw new Error('Local snapshot key format is invalid; existing recovery points were preserved.');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+      throw error;
+    }
+  };
+  const stable = await readSnapshotKey();
+  if (stable) return stable;
+
+  // Preserve the external-key contract: use the passphrase as supplied, never write it to disk.
   const external = process.env.SANMAO_MASTER_KEY?.trim();
   if (external) return external;
-  try {
-    const raw = (await readFile(keyPath, 'utf8')).trim();
-    if (/^[a-f0-9]{64}$/i.test(raw)) return raw;
-  } catch {}
-  await encryptSecret('SANMAO snapshot key initialization');
-  return (await readFile(keyPath, 'utf8')).trim();
-}
 
+  // Preserve the file-backed snapshot key before a portable restore can rotate master.key.
+  let candidate: string | undefined;
+  try { candidate = (await readFile(keyPath, 'utf8')).trim(); }
+  catch (error) { if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error; }
+  if (!candidate || !/^[a-f0-9]{64}$/i.test(candidate)) {
+    await encryptSecret('SANMAO snapshot key initialization');
+    candidate = (await readFile(keyPath, 'utf8')).trim();
+  }
+  if (!/^[a-f0-9]{64}$/i.test(candidate)) throw new Error('Local snapshot key is unavailable.');
+
+  await mkdir(providerConfigDir, { recursive: true });
+  try {
+    await writeFile(snapshotKeyPath, candidate + '\n', { encoding: 'utf8', mode: 0o600, flag: 'wx', flush: true });
+    return candidate;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error;
+    const raced = await readSnapshotKey();
+    if (!raced) throw new Error('Local snapshot key could not be initialized safely.');
+    return raced;
+  }
+}
 function snapshotName() { return 'snapshot-v2-' + new Date().toISOString().replace(/[:.]/g, '-') + '.sanmao-snapshot'; }
 
 async function createLocalSnapshotInternal(reason: string, protectedSnapshotName?: string) {
@@ -141,13 +183,16 @@ async function createLocalSnapshotInternal(reason: string, protectedSnapshotName
   const durable = new Map<string, Buffer>();
   for (const name of SNAPSHOT_DURABLE_FILES) {
     const data = sqliteActive
-      ? (() => { const records = listSqliteRecords<Record<string, unknown>>('task:' + name, dataDir); return records.length ? jsonBuffer(records.map((record) => record.value)) : Buffer.alloc(0); })()
-      : await readFile(path.join(dataDir, name)).catch((error) => (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? Buffer.alloc(0) : Promise.reject(error));
-    if (data.length) durable.set(name, data);
+      ? jsonBuffer(listSqliteRecords<Record<string, unknown>>('task:' + name, dataDir).map((record) => record.value))
+      : await readFile(path.join(dataDir, name)).catch((error) => (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? jsonBuffer([]) : Promise.reject(error));
+    validateDurableTaskRecords(JSON.parse(data.toString('utf8')) as unknown, name);
+    durable.set(name, data);
   }
+  const emptyMcpConfig = { version: 1, servers: [] };
   const mcpConfig = sqliteActive
-    ? (() => { const value = readSqliteRecord<{ version?: number; servers?: unknown[] }>('mcp', 'primary', dataDir); return value ? jsonBuffer(value) : Buffer.alloc(0); })()
-    : await readFile(path.join(dataDir, 'mcp', 'servers.json')).catch((error) => (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? Buffer.alloc(0) : Promise.reject(error));
+    ? jsonBuffer(readSqliteRecord('mcp', 'primary', dataDir) ?? emptyMcpConfig)
+    : await readFile(path.join(dataDir, 'mcp', 'servers.json')).catch((error) => (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? jsonBuffer(emptyMcpConfig) : Promise.reject(error));
+  parseBackupMcpConfig(mcpConfig);
   const logFiles = (await readdir(dataDir).catch((error) => (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? [] : Promise.reject(error))).filter((value) => /^generation-logs(?:-\d+)?\.jsonl$/.test(value));
   const logData = new Map<string, Buffer>();
   for (const name of logFiles) {
@@ -156,7 +201,12 @@ async function createLocalSnapshotInternal(reason: string, protectedSnapshotName
   }
   const key = process.env.SANMAO_MASTER_KEY?.trim() ? Buffer.alloc(0) : await readFile(keyPath).catch((error) => (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? Buffer.alloc(0) : Promise.reject(error));
   const stateObject = JSON.parse(state.toString('utf8')) as { settings?: { imageStoragePath?: string; videoStoragePath?: string } };
-  const mediaPlan = await planSnapshotMedia(stateObject.settings || {});
+  const dataBytes = state.byteLength + workspace.byteLength + mcpConfig.byteLength
+    + [...durable.values()].reduce((sum, data) => sum + data.byteLength, 0)
+    + [...logData.values()].reduce((sum, data) => sum + data.byteLength, 0) + key.byteLength;
+  const protection = reason === 'before-restore' || reason === 'before-snapshot-restore';
+  const mediaBudget = reason === 'scheduled' ? Math.max(0, SNAPSHOT_TOTAL_MAX_BYTES - dataBytes - 4096) : Infinity;
+  const mediaPlan = await planSnapshotMedia(stateObject.settings || {}, mediaBudget);
 
   const signature = createHash('sha256').update(JSON.stringify({
     state: sha256(state),
@@ -166,14 +216,18 @@ async function createLocalSnapshotInternal(reason: string, protectedSnapshotName
     logs: [...logData].map(([name, data]) => [name, sha256(data)]),
     key: key.length ? sha256(key) : null,
     media: mediaPlan.signature,
+    skipped: mediaPlan.skipped,
   })).digest('hex');
 
   if (reason === 'scheduled') {
     const previous = await readSnapshotSignature();
     if (previous && previous.signature === signature) {
       const existing = (await listLocalSnapshots()).find((item) => item.name === previous.snapshot);
-      if (existing) {
+      if (existing && (await readSnapshotManifest(existing.path, password).catch(() => null))?.signature === signature) {
+        const checkedBlobs = new Set<string>();
         for (const item of mediaPlan.items) {
+          if (checkedBlobs.has(item.sha256)) continue;
+          checkedBlobs.add(item.sha256);
           await ensureSnapshotMediaBlob({ filePath: item.file, storeRoot: snapshotDir, bytes: item.size, sha256: item.sha256, password });
         }
         await writeSnapshotSignature(signature, previous.snapshot);
@@ -182,29 +236,23 @@ async function createLocalSnapshotInternal(reason: string, protectedSnapshotName
     }
   }
 
-  const existingBlobHashes = new Set((await listSnapshotMediaBlobs(snapshotDir)).map((blob) => blob.sha256));
-  const newBlobSizes = new Map<string, number>();
-  for (const item of mediaPlan.items) if (!existingBlobHashes.has(item.sha256)) newBlobSizes.set(item.sha256, item.size);
-  const dataBytes = state.byteLength + workspace.byteLength + mcpConfig.byteLength
-    + [...durable.values()].reduce((sum, data) => sum + data.byteLength, 0)
-    + [...logData.values()].reduce((sum, data) => sum + data.byteLength, 0) + key.byteLength;
-  const plannedBytes = [...newBlobSizes.values()].reduce((sum, size) => sum + size + 1024, dataBytes * 2 + 1024 * 1024);
+  const existingBlobs = new Map((await listSnapshotMediaBlobs(snapshotDir)).map((blob) => [blob.sha256, blob.bytes]));
+  const blobSizes = new Map<string, number>();
+  for (const item of mediaPlan.items) blobSizes.set(item.sha256, existingBlobs.get(item.sha256) ?? (item.size + MEDIA_OVERHEAD_BYTES));
+  let newBlobBytes = 0;
+  let snapshotBlobBytes = 0;
+  for (const [hash, bytes] of blobSizes) {
+    snapshotBlobBytes += bytes;
+    if (!existingBlobs.has(hash)) newBlobBytes += bytes;
+  }
+  const plannedBytes = newBlobBytes + dataBytes * 2 + 1024 * 1024;
   if (!await reserveSnapshotSpace(plannedBytes)) {
     throw new Error('磁盘剩余空间不足，已跳过本次快照；现有快照不会被提前删除');
   }
 
   const media: SnapshotMediaStats = { videos: 0, audio: 0, images: 0, skipped: mediaPlan.skipped };
   const mediaFiles: Array<{ name: string; bytes: number; sha256: string; blob: string }> = [];
-  const blobsByHash = new Map<string, string>();
-  let storedMediaBytes = 0;
   for (const item of mediaPlan.items) {
-    let blobPath = blobsByHash.get(item.sha256);
-    if (!blobPath) {
-      const blob = await ensureSnapshotMediaBlob({ filePath: item.file, storeRoot: snapshotDir, bytes: item.size, sha256: item.sha256, password });
-      blobPath = blob.path;
-      blobsByHash.set(item.sha256, blobPath);
-      storedMediaBytes += blob.storedBytes;
-    }
     mediaFiles.push({ name: item.name, bytes: item.size, sha256: item.sha256, blob: 'media/' + item.sha256 + '.blob' });
     media[item.kind] += 1;
   }
@@ -239,14 +287,42 @@ async function createLocalSnapshotInternal(reason: string, protectedSnapshotName
     await pipeline(Readable.from(createBackupArchiveStream(archiveEntries)), createWriteStream(archivePath, { flags: 'wx' }));
     await encryptBackupFile(archivePath, encryptedPath, password);
     const encryptedInfo = await stat(encryptedPath);
+    if (!protection && encryptedInfo.size + snapshotBlobBytes > SNAPSHOT_TOTAL_MAX_BYTES) {
+      throw new Error('单份快照超过容量上限；现有恢复点未裁剪。请使用便携备份或调整快照容量上限。');
+    }
+    await rm(archivePath, { force: true });
+    const previousSnapshots = await listLocalSnapshots();
+    const projectedBytes = previousSnapshots.reduce((sum, snapshot) => sum + snapshot.bytes, encryptedInfo.size + newBlobBytes)
+      + [...existingBlobs.values()].reduce((sum, bytes) => sum + bytes, 0);
+    let references: Awaited<ReturnType<typeof snapshotReferenceIndex>> = null;
+    if (previousSnapshots.length >= KEEP_SNAPSHOTS || projectedBytes > SNAPSHOT_TOTAL_MAX_BYTES) {
+      references = await snapshotReferenceIndex(previousSnapshots, password);
+      if (!references) {
+        if (!protection && projectedBytes > SNAPSHOT_TOTAL_MAX_BYTES) {
+          throw new Error('快照目录将超过容量上限，且旧恢复点无法验证；未写入新快照，也未删除旧恢复点。');
+        }
+        console.warn('[Snapshot] 快照引用无法验证，已跳过自动裁剪。');
+      }
+    }
+    let storedMediaBytes = 0;
+    const stored = new Set<string>();
+    for (const item of mediaPlan.items) {
+      if (stored.has(item.sha256)) continue;
+      stored.add(item.sha256);
+      const blob = await ensureSnapshotMediaBlob({ filePath: item.file, storeRoot: snapshotDir, bytes: item.size, sha256: item.sha256, password });
+      storedMediaBytes += blob.storedBytes;
+    }
     const metadata = { storageVersion: 2, skippedMediaCount: media.skipped, imageCount: media.images, videoCount: media.videos, audioCount: media.audio, mediaBytes: mediaPlan.bytes, storedMediaBytes, updatedAt: createdAt };
     await writeFile(metadataTemp, JSON.stringify(metadata, null, 2) + '\n', { flag: 'wx', flush: true });
     await rename(metadataTemp, metadataPath);
     try { await rename(encryptedPath, file); }
     catch (error) { await rm(metadataPath, { force: true }).catch(() => undefined); throw error; }
-    await rm(archivePath, { force: true });
-    try { await pruneLocalSnapshots(protectedSnapshotName); }
-    catch { console.warn('[Snapshot] 自动快照清理失败；新快照和既有恢复点均已保留。'); }
+    if (references) {
+      const current = { name: path.basename(file), path: file, bytes: encryptedInfo.size };
+      references.set(current.name, new Set(blobSizes.keys()));
+      try { await pruneLocalSnapshots([current, ...previousSnapshots], references, [current.name, protectedSnapshotName]); }
+      catch { console.warn('[Snapshot] 自动快照清理未完成；新快照已保留。'); }
+    }
     await writeSnapshotSignature(signature, path.basename(file));
     return {
       path: file,
@@ -330,62 +406,64 @@ async function readSnapshotManifest(snapshotPath: string, password: string) {
   }
 }
 
-async function referencedSnapshotMedia(snapshots: Array<{ name: string; path: string }>, password: string) {
-  const referenced = new Set<string>();
+async function snapshotReferenceIndex(snapshots: Array<{ name: string; path: string }>, password: string) {
+  // null values are authenticated, self-contained legacy restore points. Do not auto-evict them.
+  const index = new Map<string, Set<string> | null>();
   try {
     for (const snapshot of snapshots) {
-      if (!snapshot.name.startsWith('snapshot-v2-')) continue;
       const manifest = await readSnapshotManifest(snapshot.path, password);
-      if (manifest.format !== SNAPSHOT_FORMAT || manifest.version !== 2 || manifest.schemaVersion !== SNAPSHOT_SCHEMA_VERSION) return null;
-      for (const media of validateSnapshotMediaReferences(manifest.mediaFiles)) referenced.add(media.sha256);
+      if (manifest.format !== SNAPSHOT_FORMAT) return null;
+      if (manifest.version === 1 && (manifest.schemaVersion === undefined || manifest.schemaVersion === 1)) {
+        index.set(snapshot.name, null);
+        continue;
+      }
+      if (manifest.version !== 2 || manifest.schemaVersion !== SNAPSHOT_SCHEMA_VERSION) return null;
+      index.set(snapshot.name, new Set(validateSnapshotMediaReferences(manifest.mediaFiles).map((media) => media.sha256)));
     }
-    return referenced;
+    return index;
   } catch {
-    // An unreadable retained snapshot makes garbage collection unsafe; preserve all blobs.
     return null;
   }
 }
 
-async function removeSnapshot(snapshot: { path: string }) {
-  await rm(snapshot.path, { force: true });
-  await rm(snapshot.path + SNAPSHOT_METADATA_SUFFIX, { force: true });
+function countSnapshotMedia(index: Map<string, Set<string> | null>) {
+  const counts = new Map<string, number>();
+  for (const refs of index.values()) {
+    if (refs) for (const hash of refs) counts.set(hash, (counts.get(hash) ?? 0) + 1);
+  }
+  return counts;
 }
 
-async function snapshotStorageBytes(snapshots: Array<{ bytes: number }>) {
-  const archives = snapshots.reduce((sum, snapshot) => sum + snapshot.bytes, 0);
-  const blobs = (await listSnapshotMediaBlobs(snapshotDir)).reduce((sum, blob) => sum + blob.bytes, 0);
-  return archives + blobs;
-}
+/** Count shared blobs once, and open each archive at most once during retention. */
+async function pruneLocalSnapshots(
+  snapshots: Array<{ name: string; path: string; bytes: number }>,
+  index: Map<string, Set<string> | null>,
+  protectedNames: Array<string | undefined>,
+) {
+  const protectedSet = new Set(protectedNames);
+  const rolling = snapshots.filter((snapshot) => index.get(snapshot.name) !== null);
+  const counts = countSnapshotMedia(index);
+  const blobs = new Map((await listSnapshotMediaBlobs(snapshotDir)).map((blob) => [blob.sha256, blob.bytes]));
+  let remaining = rolling.length;
+  let totalBytes = rolling.reduce((sum, snapshot) => sum + snapshot.bytes, 0);
+  for (const hash of counts.keys()) totalBytes += blobs.get(hash) ?? 0;
 
-/** Retain seven recovery points; count shared encrypted blobs once toward the byte cap. */
-async function pruneLocalSnapshots(protectedName?: string) {
-  let snapshots = await listLocalSnapshots();
-  const oldestRemovable = () => {
-    for (let index = snapshots.length - 1; index >= 0; index -= 1) {
-      if (snapshots[index].name !== protectedName) return snapshots[index];
+  for (const snapshot of rolling.reverse()) {
+    if (remaining <= 1 || (remaining <= KEEP_SNAPSHOTS && totalBytes <= SNAPSHOT_TOTAL_MAX_BYTES)) break;
+    if (protectedSet.has(snapshot.name)) continue;
+    await rm(snapshot.path);
+    await rm(snapshot.path + SNAPSHOT_METADATA_SUFFIX, { force: true });
+    remaining -= 1;
+    totalBytes -= snapshot.bytes;
+    for (const hash of index.get(snapshot.name) ?? []) {
+      const count = counts.get(hash) ?? 0;
+      if (count > 1) counts.set(hash, count - 1);
+      else { counts.delete(hash); totalBytes -= blobs.get(hash) ?? 0; }
     }
-    return null;
-  };
-  while (snapshots.length > KEEP_SNAPSHOTS) {
-    const oldest = oldestRemovable();
-    if (!oldest) break;
-    await removeSnapshot(oldest);
-    snapshots = await listLocalSnapshots();
   }
-  let referenced = await referencedSnapshotMedia(snapshots, await snapshotPassword());
-  if (referenced) await collectUnreferencedSnapshotMedia(snapshotDir, referenced);
-  let totalBytes = await snapshotStorageBytes(snapshots);
-  while (snapshots.length > 1 && totalBytes > SNAPSHOT_TOTAL_MAX_BYTES) {
-    const oldest = oldestRemovable();
-    if (!oldest) break;
-    await removeSnapshot(oldest);
-    snapshots = await listLocalSnapshots();
-    referenced = await referencedSnapshotMedia(snapshots, await snapshotPassword());
-    if (!referenced) break;
-    await collectUnreferencedSnapshotMedia(snapshotDir, referenced);
-    totalBytes = await snapshotStorageBytes(snapshots);
-  }
+  await collectUnreferencedSnapshotMedia(snapshotDir, new Set(counts.keys()));
 }
+
 async function readSnapshotSignature() {
   try {
     const value = JSON.parse(await readFile(SNAPSHOT_SIGNATURE_PATH, 'utf8')) as { signature?: unknown; snapshot?: unknown; checkedAt?: unknown };
@@ -405,18 +483,20 @@ export async function createLocalSnapshotUnderLock(reason = 'scheduled', protect
   try { return await createLocalSnapshotInternal(reason, protectedSnapshotName); }
   catch (error) {
     try {
-      const retained = await referencedSnapshotMedia(await listLocalSnapshots(), await snapshotPassword());
-      if (retained) await collectUnreferencedSnapshotMedia(snapshotDir, retained);
+      const retained = await snapshotReferenceIndex(await listLocalSnapshots(), await snapshotPassword());
+      if (retained) await collectUnreferencedSnapshotMedia(snapshotDir, new Set(countSnapshotMedia(retained).keys()));
     } catch { /* Cleanup must not replace the original snapshot failure. */ }
     throw error;
   }
 }
 
 export async function createLocalSnapshot(reason = 'scheduled') {
-  if (snapshotInFlight) return snapshotInFlight;
-  const operation = withSnapshotMediaStoreLock(snapshotDir, () => createLocalSnapshotUnderLock(reason));
-  snapshotInFlight = operation.finally(() => { snapshotInFlight = null; });
-  return snapshotInFlight;
+  const existing = snapshotsInFlight.get(reason);
+  if (existing) return existing;
+  const operation = withSnapshotMediaStoreLock(snapshotDir, () => createLocalSnapshotUnderLock(reason))
+    .finally(() => { snapshotsInFlight.delete(reason); });
+  snapshotsInFlight.set(reason, operation);
+  return operation;
 }
 
 export async function ensureLocalSnapshot() {
@@ -448,7 +528,7 @@ export async function listLocalSnapshots() {
     if (!/^snapshot-.*\.sanmao-snapshot$/.test(name)) continue;
     const file = path.join(snapshotDir, name);
     let info: Awaited<ReturnType<typeof stat>>;
-    try { info = await stat(file); } catch (error) {
+    try { info = await lstat(file); } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
       throw error;
     }
@@ -456,7 +536,10 @@ export async function listLocalSnapshots() {
     try { metadata = JSON.parse(await readFile(`${file}${SNAPSHOT_METADATA_SUFFIX}`, 'utf8')) as typeof metadata; } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') metadata = {};
     }
-    result.push({ name, path: file, createdAt: new Date(info.mtimeMs).toISOString(), bytes: info.size, ...metadata });
+    if (!info.isFile()) throw new Error('快照路径不是普通文件');
+    result.push({ name, path: file, createdAt: new Date(info.mtimeMs).toISOString(), bytes: info.size,
+      skippedMediaCount: metadata?.skippedMediaCount, imageCount: metadata?.imageCount,
+      videoCount: metadata?.videoCount, audioCount: metadata?.audioCount });
   }
   return result.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
@@ -510,7 +593,18 @@ async function validateEntries(entries: BackupArchiveFileEntry[]) {
   const workspaceEntry = byName.get('client/client.json') || (legacyWorkspaceEntry ? byName.get('server/workspace.json') : undefined);
   if (workspaceEntry) validateWorkspaceShape(JSON.parse(await readFile(workspaceEntry.filePath, 'utf8')));
   const mediaFiles = manifest.version === 2 ? validateSnapshotMediaReferences(manifest.mediaFiles) : [];
-  return { byName, state, legacyWorkspaceEntry, manifest, mediaFiles };
+  const tasks = new Map<string, ReturnType<typeof validateDurableTaskRecords>>();
+  for (const name of SNAPSHOT_DURABLE_FILES) {
+    const task = byName.get('server/tasks/' + name);
+    if (!task) continue;
+    let records: unknown;
+    try { records = JSON.parse(await readFile(task.filePath, 'utf8')) as unknown; }
+    catch { throw new Error('快照任务文件 JSON 无效：' + name); }
+    tasks.set(name, validateDurableTaskRecords(records, name));
+  }
+  const mcpEntry = byName.get('server/mcp/servers.json');
+  const mcp = mcpEntry ? parseBackupMcpConfig(await readFile(mcpEntry.filePath)) : null;
+  return { byName, state, legacyWorkspaceEntry, manifest, mediaFiles, tasks, mcp };
 }
 
 export async function restoreLocalSnapshot(snapshotPath: string, configuredStoragePath = '') {
@@ -533,29 +627,27 @@ async function restoreLocalSnapshotInternal(snapshotPath: string, configuredStor
     const entriesPath = path.join(temporary, 'entries');
     await decryptBackupFile(snapshotPath, archivePath, password);
     const entries = await extractBackupArchiveFile(archivePath, entriesPath);
-    const { byName, state, legacyWorkspaceEntry, manifest, mediaFiles } = await validateEntries(entries);
+    const { byName, state, legacyWorkspaceEntry, manifest, mediaFiles, tasks, mcp } = await validateEntries(entries);
+    const stagedMediaByHash = await stageSnapshotMedia(mediaFiles, temporary, password);
     await BackupRestoreTransaction.recover(dataDir);
+    const sqliteActive = isSqliteActive(dataDir);
+    if (sqliteActive) assertSqliteRestoreCanReplace(dataDir);
     await createLocalSnapshotUnderLock('before-snapshot-restore', protectedSnapshotName);
     state.settings = { ...state.settings, imageStoragePath: configuredStoragePath };
     await mkdir(providerConfigDir, { recursive: true });
-    const sqliteActive = isSqliteActive(dataDir);
     if (sqliteActive) {
-      const stagedDatabase = path.join(dataDir, '.restore-snapshot-db-' + process.pid + '-' + Date.now() + '.sqlite');
-      await (await import('node:fs/promises')).copyFile(sqliteDatabasePath(dataDir), stagedDatabase);
+      assertSqliteRestoreCanReplace(dataDir);
+      const stagedDatabase = path.join(temporary, 'snapshot.sqlite');
+      await copyFile(sqliteDatabasePath(dataDir), stagedDatabase);
       const db = openSqliteDatabase(stagedDatabase);
       try {
         replaceSqliteDomain(db, 'provider-config', [{ key: 'primary', value: state }]);
         const workspace = byName.get('client/client.json') || (legacyWorkspaceEntry ? byName.get('server/workspace.json') : undefined);
         if (workspace) replaceSqliteDomain(db, 'workspace', [{ key: 'primary', value: JSON.parse(await readFile(workspace.filePath, 'utf8')) }]);
-        for (const name of SNAPSHOT_DURABLE_FILES) {
-          const entry = byName.get('server/tasks/' + name);
-          if (!entry) continue;
-          const raw = JSON.parse(await readFile(entry.filePath, 'utf8')) as unknown;
-          const records = validateDurableTaskRecords(raw, name);
-          replaceSqliteDomain(db, 'task:' + name, records.map((value) => ({ key: String(value.id), value })));
+        for (const [name, records] of tasks) {
+          replaceSqliteDomain(db, 'task:' + name, records.map((value) => ({ key: value.id, value })));
         }
-        const mcp = byName.get('server/mcp/servers.json');
-        replaceSqliteDomain(db, 'mcp', mcp ? [{ key: 'primary', value: JSON.parse(await readFile(mcp.filePath, 'utf8')) }] : []);
+        if (mcp) replaceSqliteDomain(db, 'mcp', [{ key: 'primary', value: mcp }]);
         db.exec('BEGIN IMMEDIATE');
         markSqliteDatabaseChanged(db);
         db.exec('COMMIT');
@@ -586,7 +678,6 @@ async function restoreLocalSnapshotInternal(snapshotPath: string, configuredStor
     const imageRoot = path.resolve(configuredStoragePath.trim() || getDefaultStoragePath());
     const videoRoot = path.resolve(process.env.SANMAO_VIDEO_STORAGE_PATH?.trim() || getDefaultVideoStoragePath());
     const audioRoot = path.resolve(process.env.SANMAO_AUDIO_STORAGE_PATH?.trim() || getDefaultAudioStoragePath());
-    const stagedMediaByHash = new Map<string, string>();
     let restoredImages = 0;
     let restoredVideos = 0;
     let restoredAudio = 0;
@@ -595,10 +686,11 @@ async function restoreLocalSnapshotInternal(snapshotPath: string, configuredStor
       restoredVideos = await restoreSnapshotMedia(transaction, entries, 'videos', videoRoot, SNAPSHOT_MEDIA_PATTERNS.videos);
       restoredAudio = await restoreSnapshotMedia(transaction, entries, 'audio', audioRoot, SNAPSHOT_MEDIA_PATTERNS.audio);
     } else {
-      restoredImages = await restoreSnapshotMediaReferences(transaction, mediaFiles, 'images', imageRoot, temporary, password, stagedMediaByHash);
-      restoredVideos = await restoreSnapshotMediaReferences(transaction, mediaFiles, 'videos', videoRoot, temporary, password, stagedMediaByHash);
-      restoredAudio = await restoreSnapshotMediaReferences(transaction, mediaFiles, 'audio', audioRoot, temporary, password, stagedMediaByHash);
+      restoredImages = await restoreSnapshotMediaReferences(transaction, mediaFiles, 'images', imageRoot, stagedMediaByHash);
+      restoredVideos = await restoreSnapshotMediaReferences(transaction, mediaFiles, 'videos', videoRoot, stagedMediaByHash);
+      restoredAudio = await restoreSnapshotMediaReferences(transaction, mediaFiles, 'audio', audioRoot, stagedMediaByHash);
     }
+    if (sqliteActive) assertSqliteRestoreCanReplace(dataDir);
     await transaction.commit();
     return { restoredImages, restoredVideos, restoredAudio, restoredTasks, restoredMcpConfig: Boolean(mcpConfig), restoredWorkspace: Boolean(workspace), skippedMediaCount: Number(manifest.media?.skipped || 0), state };
   } catch (error) {
@@ -624,7 +716,21 @@ async function restoreSnapshotMedia(transaction: BackupRestoreTransaction, entri
   return restored;
 }
 
-async function restoreSnapshotMediaReferences(transaction: BackupRestoreTransaction, references: SnapshotMediaReference[], folder: 'images' | 'videos' | 'audio', root: string, temporary: string, password: string, stagedByHash: Map<string, string>) {
+async function stageSnapshotMedia(references: SnapshotMediaReference[], temporary: string, password: string) {
+  const staged = new Map<string, string>();
+  for (const reference of references) {
+    if (staged.has(reference.sha256)) continue;
+    const outputPath = path.join(temporary, 'media-' + reference.sha256 + '.raw');
+    await restoreSnapshotMediaBlob({
+      blobPath: path.join(snapshotDir, reference.blob), outputPath, password,
+      bytes: reference.bytes, sha256: reference.sha256,
+    });
+    staged.set(reference.sha256, outputPath);
+  }
+  return staged;
+}
+
+async function restoreSnapshotMediaReferences(transaction: BackupRestoreTransaction, references: SnapshotMediaReference[], folder: 'images' | 'videos' | 'audio', root: string, stagedByHash: Map<string, string>) {
   await mkdir(root, { recursive: true });
   let restored = 0;
   for (const reference of references.filter((item) => item.name.startsWith(folder + '/'))) {
@@ -632,18 +738,8 @@ async function restoreSnapshotMediaReferences(transaction: BackupRestoreTransact
     if (!relative || relative.startsWith('/') || relative.split('/').includes('..')) continue;
     const target = path.resolve(root, relative);
     if (target !== root && !target.startsWith(root + path.sep)) continue;
-    let staged = stagedByHash.get(reference.sha256);
-    if (!staged) {
-      staged = path.join(temporary, 'media-' + reference.sha256 + '.raw');
-      await restoreSnapshotMediaBlob({
-        blobPath: path.join(snapshotDir, reference.blob),
-        outputPath: staged,
-        password,
-        bytes: reference.bytes,
-        sha256: reference.sha256,
-      });
-      stagedByHash.set(reference.sha256, staged);
-    }
+    const staged = stagedByHash.get(reference.sha256);
+    if (!staged) throw new Error('快照媒体预检遗漏了文件');
     await transaction.copy(staged, target);
     restored += 1;
   }

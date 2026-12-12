@@ -18,8 +18,10 @@ import {
 } from "../agent-client";
 import type { AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
 import type { AgentParallelReviewOptions } from "@/packages/contracts/agent-parallel-review";
+import type { AgentCommandStep } from "@/packages/contracts/local-command";
 import { videoTaskOutputUrl } from "../video-task-output";
 import { getCangyuanVideoModelProfile } from "../cangyuan-video-capabilities";
+import type { UpscaleRetryDisposition } from "../upscale-task-retry-policy";
 
 export type CanvasAsset = {
   id: string;
@@ -346,6 +348,15 @@ export class CanvasApiError extends Error {
     super(message);
     this.name = "CanvasApiError";
   }
+}
+
+/** An HTTP status alone cannot prove that the provider did not take the job. */
+export function canvasUpscaleCanResubmitAfterError(error: unknown) {
+  const receipt = error instanceof CanvasApiError ? error.responseBody : error;
+  if (!receipt || typeof receipt !== "object") return false;
+  if ("providerPossiblyAccepted" in receipt && receipt.providerPossiblyAccepted === true) return false;
+  return ("upscaleRequestNotSubmitted" in receipt && receipt.upscaleRequestNotSubmitted === true)
+    || ("upscaleTaskTerminal" in receipt && receipt.upscaleTaskTerminal === true);
 }
 
 type CanvasVideoGenerateResponse = { task: VideoTaskSnapshot };
@@ -1139,7 +1150,14 @@ export async function generateCanvasUpscale(input: {
   outputFormat?: "png" | "jpg" | "bmp";
   outputQuality?: number;
 }) {
-  const reference = await asDataUrl(input.referenceUrl);
+  let reference: string;
+  try {
+    reference = await asDataUrl(input.referenceUrl);
+  } catch (error) {
+    const failure = error instanceof Error ? error : new Error(String(error || "无法读取超分原图"));
+    Object.assign(failure, { upscaleRequestNotSubmitted: true as const });
+    throw failure;
+  }
   return request<{
     images: Array<{ url: string; revisedPrompt?: string }>;
     model?: { id?: string; name?: string; provider?: string };
@@ -1173,7 +1191,7 @@ export async function generateCanvasUpscale(input: {
 
 export async function getCanvasUpscaleTask(taskId: string) {
   return request<{
-    task: { id: string; status: "queued" | "processing" | "succeeded" | "failed" | "cancelled"; error?: string; errorCode?: string; sourceImageId?: string; localImageUrl?: string; remoteImageUrl?: string };
+    task: { id: string; status: "queued" | "processing" | "succeeded" | "failed" | "cancelled"; error?: string; errorCode?: string; sourceImageId?: string; localImageUrl?: string; remoteImageUrl?: string; providerTaskId?: string; retryDisposition?: UpscaleRetryDisposition };
     images: Array<{ url: string; revisedPrompt?: string }>;
     model?: { id?: string; name?: string; provider?: string };
   }>(`/api/upscale/tasks/${encodeURIComponent(taskId)}?refresh=false`, { cache: "no-store" });
@@ -1187,7 +1205,7 @@ export const CANVAS_AGENT_MAX_WAIT_MS = 5 * 60 * 1000;
 export async function getCanvasAgentGeneration(taskId: string) {
   const response = await fetch(`/api/generation-logs?taskId=${encodeURIComponent(taskId)}`, { cache: "no-store" });
   if (!response.ok) return null;
-  const body = await response.json().catch(() => null) as { log?: { status?: string; mode?: string; taskKind?: string; createdAt?: string; imageUrls?: string[]; error?: string; errorCode?: string; operation?: ImageRequestOperation } | null } | null;
+  const body = await response.json().catch(() => null) as { log?: { status?: string; mode?: string; taskKind?: string; createdAt?: string; imageUrls?: string[]; error?: string; errorCode?: string; providerTaskId?: string; retryDisposition?: UpscaleRetryDisposition; operation?: ImageRequestOperation } | null } | null;
   return body?.log || null;
 }
 
@@ -1245,6 +1263,7 @@ export async function generateCanvasAgent(
     managedRun?: boolean;
     onManagedRunDispatch?: () => void;
     onRunStatus?: (status: import('@/packages/contracts/agent').AgentAssistantRunStatus) => void;
+    onCommandSteps?: (steps: AgentCommandStep[]) => void;
     onRunConnectionIssue?: (message: string) => void;
   },
   onEvent?: (event: CanvasAgentStreamEvent) => void,
@@ -1311,7 +1330,7 @@ export async function generateCanvasAgent(
           ...(input.canvasDocument ? { canvasDocument: input.canvasDocument } : {}),
           ...(input.canvasTarget ? { canvasTarget: input.canvasTarget } : {}),
         },
-        { signal: controller.signal, onEvent, onRunStatus: input.onRunStatus, onRunConnectionIssue: input.onRunConnectionIssue },
+        { signal: controller.signal, onEvent, onCommandSteps: input.onCommandSteps, onRunStatus: input.onRunStatus, onRunConnectionIssue: input.onRunConnectionIssue },
       );
     } catch (error) {
       if (input.signal?.aborted) throw input.signal.reason || error;

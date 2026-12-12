@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdir } from 'node:fs/promises';
-import { existsSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import path from 'node:path';
 import { resolveLocalDataDir } from '../data-paths';
 
@@ -17,6 +17,7 @@ export type SqliteDatabaseMarker = {
   databasePath: string;
   rollbackPath: string;
   legacyRoots: string[];
+  rollbackManifestSha256?: string;
 };
 
 export function sqliteDatabasePath(dataDir = resolveLocalDataDir()) {
@@ -27,9 +28,41 @@ export function sqliteMarkerPath(dataDir = resolveLocalDataDir()) {
   return path.join(dataDir, SQLITE_MARKER_FILE);
 }
 
+/** Both restore paths stage and replace a single database file, not its journal. */
+export function assertSqliteRestoreCanReplace(dataDir = resolveLocalDataDir()) {
+  const file = sqliteDatabasePath(dataDir);
+  if (['-wal', '-shm', '-journal'].some((suffix) => lstatSync(file + suffix, { throwIfNoEntry: false }))) {
+    throw new Error('SQLite 仍有事务日志，不能安全恢复。请关闭其他实例后重试，不要手动删除日志文件。');
+  }
+  const handle = openSync(file, 'r');
+  try {
+    // Read/write format versions 1 = rollback journal, 2 = WAL, even with no sidecars.
+    const header = Buffer.alloc(20);
+    if (readSync(handle, header, 0, header.length, 0) !== header.length || header[18] !== 1 || header[19] !== 1) {
+      throw new Error('SQLite 日志模式不支持在线恢复，现有数据库未替换。');
+    }
+  } finally { closeSync(handle); }
+}
+
+function validateCoreTables(db: DatabaseSync) {
+  const tables = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map(({ name }) => name));
+  const missing = ['sanmao_meta', 'sanmao_records', 'sanmao_media_files'].filter((name) => !tables.has(name));
+  if (missing.length) throw new Error(`SQLite 权威数据库核心表缺失：${missing.join(', ')}`);
+}
+
 export function openSqliteDatabase(file: string) {
+  const existed = existsSync(file);
   const db = new DatabaseSync(file);
   db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  if (existed) {
+    try {
+      validateCoreTables(db);
+      return db;
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
   db.exec(`
     CREATE TABLE IF NOT EXISTS sanmao_meta (
       key TEXT PRIMARY KEY NOT NULL,
@@ -62,7 +95,8 @@ function parseSqliteMarker(raw: string, dataDir: string): SqliteDatabaseMarker {
     || marker.schemaVersion !== SQLITE_SCHEMA_VERSION || typeof marker.migrationId !== 'string'
     || !marker.migrationId || typeof marker.activatedAt !== 'string'
     || typeof marker.databasePath !== 'string' || typeof marker.rollbackPath !== 'string'
-    || !Array.isArray(marker.legacyRoots) || marker.legacyRoots.some((root) => typeof root !== 'string')) {
+    || !Array.isArray(marker.legacyRoots) || marker.legacyRoots.some((root) => typeof root !== 'string')
+    || (marker.rollbackManifestSha256 !== undefined && (typeof marker.rollbackManifestSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(marker.rollbackManifestSha256)))) {
     throw new Error('SQLite 权威标记版本或字段无效，已拒绝回退旧 JSON');
   }
   return marker as SqliteDatabaseMarker;
@@ -71,9 +105,12 @@ function parseSqliteMarker(raw: string, dataDir: string): SqliteDatabaseMarker {
 function validateSqliteDatabase(file: string) {
   if (!existsSync(file)) throw new Error('SQLite 权威数据库文件缺失，已拒绝回退旧 JSON');
   let db: DatabaseSync;
+  // SQLite needs write access to recover a hot journal after an interrupted
+  // transaction. Open directly: validation must never initialize missing tables.
   try { db = new DatabaseSync(file); }
   catch (error) { throw new Error('SQLite 权威数据库无法打开，已拒绝回退旧 JSON', { cause: error }); }
   try {
+    validateCoreTables(db);
     const schema = db.prepare("SELECT value FROM sanmao_meta WHERE key = 'schemaVersion'").get() as { value?: string } | undefined;
     const canonical = db.prepare("SELECT value FROM sanmao_meta WHERE key = 'canonical'").get() as { value?: string } | undefined;
     if (schema?.value !== String(SQLITE_SCHEMA_VERSION) || canonical?.value !== 'sqlite') {

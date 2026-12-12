@@ -38,6 +38,8 @@ import type { AgentBrowserToolUse as BrowserToolUse, AgentMcpAuditDecision as Mc
 import { type McpRepeatTracker, type ToolLoopCall, type ToolLoopMessage, type ToolLoopTraceStep } from '@/packages/tool-runtime/tool-loop';
 import { createToolExecutionAdapter, type ToolExecutionAdapterDependencies } from '@/packages/tool-runtime/adapter';
 import { ToolRuntime, type ToolRuntimeCall } from '@/packages/tool-runtime/runtime';
+import { createMcpVisionContext } from '@/packages/tool-runtime/mcp-executor';
+import { redactMcpBinaryText } from '@/packages/contracts/mcp';
 import { createTextArtifactDelivery, declaredTextArtifacts } from '@/packages/tool-runtime/text-artifact-delivery';
 import type { RuntimeObserver } from '@/packages/contracts/observability';
 import type { AgentParallelReviewResult, AgentReviewReceipt } from '@/packages/contracts/agent-parallel-review';
@@ -630,6 +632,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
   });
   let llmResponseChars = 0;
   let llmFailure = '';
+  let redactMcpPixels = redactMcpBinaryText;
   let forcedLlmSettlementError = '';
   let settleLlmLog: ((result: AgentStreamSettlement) => Promise<void>) | null = null;
   let recordProviderUsage: ((usage: unknown) => void) | null = null;
@@ -683,7 +686,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     if (body.reasoningEffort !== undefined && !isAgentReasoningEffort(body.reasoningEffort)) {
       return applicationJson({ error: '推理强度必须是自动、低、高、最高或开启思考，请从输入框重新选择。' }, { status: 400 });
     }
-    const taskReasoningEffort = body.reasoningEffort === 'auto' ? undefined : body.reasoningEffort;
+    const taskReasoningEffort = body.reasoningEffort === 'auto' || body.reasoningEffort === 'ultra' ? undefined : body.reasoningEffort;
     if (body.parallelReview !== undefined && typeof body.parallelReview !== 'boolean') {
       return applicationJson({ error: '并行复核开关必须为布尔值。' }, { status: 400 });
     }
@@ -1012,13 +1015,19 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
 
     const orderedRuntimeCandidates = reasoningCandidates || await loadRuntimeCandidates();
     let agentRuntime = orderedRuntimeCandidates[0]!;
+    const mcpVision = createMcpVisionContext(() => agentRuntime.model.capabilities, requestController.signal);
+    redactMcpPixels = mcpVision.redact;
+    const redactModelImageError = (error: unknown): never => {
+      if (error instanceof Error) error.message = redactMcpPixels(error.message);
+      throw error;
+    };
     const automaticChatModel = requestedChatModelId === 'auto';
     let modelFallbackFrom = '';
     let llmCallCount = 0;
     let currentUserMessage: ChatMessage | undefined;
-    const boundChatPayload = (payload: Parameters<typeof chatCompletion>[2], model: AgentCompositionRuntime['model']) => {
+    const boundChatPayload = (payload: Parameters<typeof chatCompletion>[2], model: AgentCompositionRuntime['model'], includeMcpImages = true) => {
       const currentTurnStart = currentUserMessage ? payload.messages.indexOf(currentUserMessage) : -1;
-      return boundAgentChatPayload(payload, model, { currentTurnStart });
+      return boundAgentChatPayload({ ...payload, messages: includeMcpImages ? mcpVision.messages(payload.messages, model.capabilities) : payload.messages }, model, { currentTurnStart });
     };
     const composition = createAgentApplicationComposition<NonNullable<typeof agentRuntime>>({
       requestedModelId: requestedChatModelId,
@@ -1058,13 +1067,13 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         directHtmlFileGenerationRequested && textFileFallbackInProgress
           ? { timeoutMs: AGENT_HTML_FILE_GENERATION_TIMEOUT_MS }
           : undefined,
-      ),
+      ).catch(redactModelImageError),
       invokeProviderStream: (runtime, payload, signal) => chatCompletionStream(
         runtime.provider, runtime.model.rawId, boundChatPayload(payload, runtime.model), signal,
         directHtmlFileGenerationRequested && textFileFallbackInProgress
           ? { timeoutMs: AGENT_HTML_FILE_GENERATION_TIMEOUT_MS }
           : undefined,
-      ),
+      ).catch(redactModelImageError),
     });
     runtimeObserver = composition.observer;
     if (!agentRuntime) return applicationJson({ error: '还没有可用的对话模型。请先到“模型库”勾选一个对话模型。' }, { status: 400 });
@@ -3770,6 +3779,7 @@ const auditMcpCall = (
         executionPublicState,
       }, mcpPorts: {
         observer: runtimeObserver,
+        vision: mcpVision,
         requestController,
         agentRunId,
         latestInstruction,
@@ -4242,7 +4252,7 @@ const auditMcpCall = (
       let approvalPayload: { id: string; expiresAt: number; message: string; policy: string; calls: Array<Record<string, unknown>> } | null = null;
       try {
         const approvalTail: ChatMessage[] = [{ role: 'assistant', ...input.assistant }, ...input.executed];
-        const modelMessages = boundChatPayload({ messages: [...input.messages, ...approvalTail] }, agentRuntime.model).messages;
+        const modelMessages = boundChatPayload({ messages: [...input.messages, ...approvalTail] }, agentRuntime.model, false).messages;
         const approvalMetadata = {
           provider: agentRuntime.provider.name,
           model: agentRuntime.model.id,
@@ -4828,7 +4838,7 @@ const auditMcpCall = (
       }
     } catch (error) {
       if (requestController.signal.aborted) throw requestController.signal.reason || error;
-      llmFailure = error instanceof Error ? error.message : String(error);
+      llmFailure = redactMcpPixels(error instanceof Error ? error.message : String(error));
       console.error('[Agent] 工具轮之后的回答失败：', llmFailure);
       finalText = `${finalText}（整理回答失败：${llmFailure.slice(0, 200)}）`;
       await settleLlmLog?.({ status: 'error', responseChars: 0, error: llmFailure });
@@ -4847,7 +4857,7 @@ const auditMcpCall = (
       }, { status: 499 });
     }
     const inputError = publicModelInputError(error);
-    llmFailure = inputError?.message || describeProviderFailure(error);
+    llmFailure = inputError?.message || redactMcpPixels(describeProviderFailure(error));
     const providerPossiblyAccepted = Boolean((error as { providerPossiblyAccepted?: boolean; providerAcceptedTask?: boolean } | null)?.providerPossiblyAccepted || (error as { providerAcceptedTask?: boolean } | null)?.providerAcceptedTask);
     if (providerPossiblyAccepted) {
       const message = '本轮没有收到可核验的服务商响应。请求可能已被服务商接收；Agent 已结束本轮，且未自动重试以避免重复计费。请先核对原任务记录后再决定是否重试。';

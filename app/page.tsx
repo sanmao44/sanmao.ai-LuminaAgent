@@ -4760,7 +4760,7 @@ export default function Page() {
                             const data = await res.json();
                             if (!res.ok) throw new Error(data.error || '恢复完整备份失败');
                             await restoreClientBackup(data.client);
-                            notify(`${data.includesSecrets ? (data.externalMasterKey ? '完整备份恢复完成，但原备份依赖 SANMAO_MASTER_KEY；请在当前环境配置相同主密钥。' : '完整加密备份恢复完成') : '内容备份恢复完成（API Key 未包含，已保留当前设备密钥）'}：${data.restoredImages || 0} 个图片文件、${data.restoredSkills || 0} 个技能，正在重新加载`);
+                            notify(`${data.includesSecrets ? (data.externalMasterKey ? '完整备份恢复完成，但原备份依赖 SANMAO_MASTER_KEY；请在当前环境配置相同主密钥。' : '完整加密备份恢复完成') : '内容备份恢复完成（保留匹配的本机接口凭据；旧包可能包含 MCP 配置）'}：${data.restoredImages || 0} 个图片文件、${data.restoredSkills || 0} 个技能，正在重新加载`);
                             window.setTimeout(()=>window.location.reload(), 700);
                         } catch (error) {
                             notify(error instanceof Error ? error.message : '恢复完整备份失败');
@@ -7853,7 +7853,7 @@ export default function Page() {
             notify('已生成新的文本版本');
         } catch (error) {
             const errorName = error instanceof Error ? error.name : '';
-            const errorMessage = error instanceof Error ? error.message : '';
+            const errorMessage = error instanceof Error ? error.message : '重新生成失败';
             const cancelled = agentRequest.stopped || requestController.signal.aborted || errorName === 'AbortError' || errorMessage === 'AGENT_CANCELLED';
             if (cancelled) {
                 if (isCurrentRequest()) {
@@ -7881,7 +7881,6 @@ export default function Page() {
             pendingChatMessagesRef.current.delete(sessionId);
             if (activeChatIdRef.current === sessionId) setMessages(restoredMessages);
             await persistAgentSession(sessionId, restoredMessages).catch(()=>undefined);
-            const errorMessage = error instanceof Error ? error.message : '重新生成失败';
             notify(retryCommandSteps.length
                 ? `${errorMessage}（已将失败尝试和 ${retryCommandSteps.length} 条实际执行步骤保存在新版本中）`
                 : errorMessage);
@@ -12863,7 +12862,7 @@ export default function Page() {
                                                     }),
                                                     /*#__PURE__*/ _jsx("p", {
                                                         className: "settings-card-note",
-                                                         children: "完整备份包含接口配置、加密密钥、日志、图库索引、助手对话、界面参数、服务端图片/视频/音频、任务队列、MCP 配置和已安装技能，并使用独立密码加密；自动快照覆盖同样的配置与素材，但不含已安装技能和附件。密码不会保存，请务必妥善保管。"
+                                                         children: "完整备份可用于迁移，包含接口配置、密钥、日志、历史、媒体、任务、MCP 配置和已安装技能。自动快照用于本机恢复：新版通常保留最近 3 个恢复点，媒体去重，不含已安装技能和附件。"
                                                     }),
                                                     /*#__PURE__*/ _jsxs("div", {
                                                         className: "settings-backup-summary",
@@ -12940,9 +12939,9 @@ export default function Page() {
                                                              }),
                                                              /*#__PURE__*/ _jsxs("span", {
                                                                  children: [
-                                                                     "快照占用 ",
+                                                                     "备份目录占用 ",
                                                                      /*#__PURE__*/ _jsx("b", {
-                                                                         children: formatStorageBytes(localSnapshots.reduce((sum, item)=>sum + Number(item.bytes || 0), 0))
+                                                                         children: typeof storageUsage?.snapshots?.bytes === 'number' ? formatStorageBytes(storageUsage.snapshots.bytes) : '—'
                                                                      })
                                                                  ]
                                                              }),
@@ -12950,7 +12949,7 @@ export default function Page() {
                                                      }),
                                                      /*#__PURE__*/ _jsx("small", {
                                                          className: "settings-backup-latest",
-                                                         children: localSnapshots[0] ? `最近快照 ${new Date(localSnapshots[0].createdAt).toLocaleString()} · ${formatStorageBytes(localSnapshots[0].bytes)}` : '尚无自动快照'
+                                                         children: localSnapshots[0] ? `最近快照归档 ${new Date(localSnapshots[0].createdAt).toLocaleString()} · ${formatStorageBytes(localSnapshots[0].bytes)}` : '尚无自动快照'
                                                      }),
                                                      localSnapshots[0]?.skippedMediaCount ? /*#__PURE__*/ _jsx("small", {
                                                          className: "settings-backup-warning",
@@ -13020,7 +13019,7 @@ export default function Page() {
                                                     }),
                                                     /*#__PURE__*/ _jsx("small", {
                                                         className: "settings-backup-warning",
-                                                         children: "内容备份不包含 API Key；完整加密备份会在明确确认后包含可迁移密钥。两种备份都使用独立密码加密，请妥善保存备份文件和密码。"
+                                                         children: "新内容备份不导出已保存的接口凭据或 MCP 配置；完整备份可包含这两项。两种备份都用独立密码加密，请妥善保存文件和密码。"
                                                     })
                                                 ]
                                             }),

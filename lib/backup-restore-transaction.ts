@@ -1,8 +1,9 @@
-import { copyFile, mkdir, readFile, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, open, readFile, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { cancelRuntimeDrain, beginRuntimeDrain, waitForRuntimeIdle } from './runtime-operation';
 import { withSnapshotMediaStoreLock } from './local-snapshot-media-store';
+import { sha256File } from './backup-archive';
 
 /** Serialize all restore entrypoints with snapshot publication and media GC. */
 export function withBackupRestoreLock<T>(dataRoot: string, action: () => Promise<T>) {
@@ -22,8 +23,69 @@ export async function withStorageMaintenance<T>(dataRoot: string, action: () => 
     await cancelRuntimeDrain(operationId);
   }
 }
+const RESTORE_TRANSACTION_PREFIX = '.restore-rollback-';
+
+async function restoreTransactionDirectories(dataRoot: string) {
+  const entries = await readdir(dataRoot, { withFileTypes: true }).catch((error) => {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return [];
+    throw error;
+  });
+  return entries.filter((entry) => entry.isDirectory() && entry.name.startsWith(RESTORE_TRANSACTION_PREFIX));
+}
+
+/** Recovery precedes any production worker work; a clean startup does not write runtime state. */
+export async function recoverInterruptedStorageRestore(dataRoot: string) {
+  if (!(await restoreTransactionDirectories(dataRoot)).length) return;
+  const recovery = await withStorageMaintenance(dataRoot, () => BackupRestoreTransaction.recover(dataRoot));
+  if (recovery.integrityWarning || recovery.cleanupWarning) {
+    console.warn('[backup-restore] startup recovery retained transaction evidence:', recovery.integrityWarning ?? recovery.cleanupWarning);
+  }
+}
+
 type RestorePhase = 'active' | 'committed' | 'rolled-back';
 type CleanupResult = { cleanupWarning?: 'RESTORE_CLEANUP_PENDING' };
+type RecoveryResult = CleanupResult & { integrityWarning?: 'RESTORE_LEGACY_INTEGRITY_UNVERIFIED' };
+type CapturedEntry = { target: string; existed: boolean; backup?: string; captured: boolean; sha256?: string; rollbackStarted?: boolean };
+
+function validateCapturedEntries(value: unknown, transactionRoot: string, version: 1 | undefined): CapturedEntry[] {
+  if (!Array.isArray(value)) throw new Error('恢复事务日志条目无效');
+  const targets = new Set<string>();
+  const root = path.resolve(transactionRoot);
+  return value.map((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('恢复事务日志条目无效');
+    const entry = item as Partial<CapturedEntry>;
+    if (typeof entry.target !== 'string' || !path.isAbsolute(entry.target)
+      || typeof entry.existed !== 'boolean' || typeof entry.captured !== 'boolean'
+      || targets.has(path.resolve(entry.target))) throw new Error('恢复事务日志条目无效');
+    targets.add(path.resolve(entry.target));
+    if (entry.existed) {
+      if (typeof entry.backup !== 'string' || !path.isAbsolute(entry.backup)) throw new Error('恢复事务日志条目无效');
+      const relativeBackup = path.relative(root, path.resolve(entry.backup));
+      if (!relativeBackup || relativeBackup === '..' || relativeBackup.startsWith('..' + path.sep) || path.isAbsolute(relativeBackup)) {
+        throw new Error('恢复事务日志回滚路径无效');
+      }
+    } else if (entry.backup !== undefined) {
+      throw new Error('恢复事务日志条目无效');
+    }
+    if ((entry.sha256 !== undefined && (typeof entry.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(entry.sha256)))
+      || (version === 1 && entry.existed && entry.sha256 === undefined)
+      || (entry.rollbackStarted !== undefined && entry.rollbackStarted !== true)
+      || (entry.rollbackStarted && !entry.sha256)
+      || (!entry.existed && (entry.sha256 !== undefined || entry.rollbackStarted !== undefined))) {
+      throw new Error('恢复事务日志摘要或回滚进度无效；事务现场已保留');
+    }
+    return { target: entry.target, existed: entry.existed, backup: entry.backup, captured: entry.captured,
+      sha256: entry.sha256, rollbackStarted: entry.rollbackStarted };
+  });
+}
+
+async function syncDirectory(directory: string) {
+  // Windows does not expose directory fsync through Node. Journal file data is
+  // still flushed there; directory durability depends on the filesystem.
+  if (process.platform === 'win32') return;
+  const handle = await open(directory, 'r');
+  try { await handle.sync(); } finally { await handle.close(); }
+}
 
 async function copyFileAtomically(source: string, target: string) {
   const temporary = `${target}.tmp-${process.pid}-${randomUUID()}`;
@@ -53,26 +115,38 @@ export class BackupRestoreTransaction {
   private readonly root: string;
   private readonly journal: string;
   private phase: RestorePhase = 'active';
-  private readonly captured = new Map<string, { target: string; existed: boolean; backup?: string; captured: boolean }>();
+  private version: 1 | undefined = 1;
+  private legacyUnverifiedTargets: string[] = [];
+  private readonly captured = new Map<string, CapturedEntry>();
   private readonly operations = new Map<string, { target: string; type: 'write' | 'remove'; stage?: string }>();
 
   constructor(private readonly dataRoot: string, id = `${process.pid}-${Date.now()}`) {
-    this.root = path.join(dataRoot, `.restore-rollback-${id}`);
+    this.root = path.join(dataRoot, RESTORE_TRANSACTION_PREFIX + id);
     this.journal = path.join(this.root, 'journal.json');
   }
 
   private async writeJournal(phase: RestorePhase = this.phase) {
     await mkdir(this.root, { recursive: true });
     const temporary = `${this.journal}.tmp`;
-    await writeFile(temporary, JSON.stringify({ phase, entries: [...this.captured.values()], operations: [...this.operations.values()] }, null, 2), { flush: true });
+    await writeFile(temporary, JSON.stringify({ version: this.version, phase, entries: [...this.captured.values()], operations: [...this.operations.values()],
+      ...(this.legacyUnverifiedTargets.length ? { legacyUnverifiedTargets: this.legacyUnverifiedTargets } : {}) }, null, 2), { flush: true });
     await rename(temporary, this.journal);
+    await syncDirectory(this.root);
   }
 
   private assertActive() {
     if (this.phase !== 'active') throw new Error('Restore transaction is already finalized');
   }
 
-  private async cleanup(): Promise<CleanupResult> {
+  private async cleanup(): Promise<RecoveryResult> {
+    if (this.legacyUnverifiedTargets.length) {
+      // Legacy logs cannot prove integrity at capture. A digest computed now
+      // protects retries only; a missing-backup target is merely presumed restored.
+      // Retain the terminal journal for manual inspection; retries must not
+      // touch later writes or silently discard this uncertainty.
+      console.warn('[backup-restore] RESTORE_LEGACY_INTEGRITY_UNVERIFIED: legacy rollback has no original digest; journal retained for manual verification.');
+      return { integrityWarning: 'RESTORE_LEGACY_INTEGRITY_UNVERIFIED' };
+    }
     try {
       // Keep the terminal journal until payload cleanup succeeds, so recovery
       // can distinguish leftovers from a transaction that still needs undo.
@@ -107,30 +181,30 @@ export class BackupRestoreTransaction {
 
   private async capture(target: string) {
     if (this.captured.has(target)) return;
-    try {
-      const info = await stat(target);
-      if (!info.isFile()) throw new Error(`恢复目标不是普通文件：${target}`);
-      const backup = this.backupPath(target);
-      await mkdir(path.dirname(backup), { recursive: true });
-      this.captured.set(target, { target, existed: true, backup, captured: false });
-      await this.writeJournal();
-      try {
-        await rename(target, backup);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code !== 'EXDEV') throw error;
-        await copyFileAtomically(target, backup);
-        await unlink(target);
-      }
-      this.captured.set(target, { target, existed: true, backup, captured: true });
-      await this.writeJournal();
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
-        this.captured.set(target, { target, existed: false, captured: true });
-        await this.writeJournal();
-        return;
-      }
+    const info = await stat(target).catch((error) => {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
       throw error;
+    });
+    if (!info) {
+      this.captured.set(target, { target, existed: false, captured: true });
+      await this.writeJournal();
+      return;
     }
+    if (!info.isFile()) throw new Error(`恢复目标不是普通文件：${target}`);
+    const backup = this.backupPath(target);
+    const entry: CapturedEntry = { target, existed: true, backup, captured: false, sha256: await sha256File(target) };
+    await mkdir(path.dirname(backup), { recursive: true });
+    this.captured.set(target, entry);
+    await this.writeJournal();
+    try {
+      await rename(target, backup);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'EXDEV') throw error;
+      await copyFileAtomically(target, backup);
+      await unlink(target);
+    }
+    entry.captured = true;
+    await this.writeJournal();
   }
 
   async write(target: string, data: Buffer | string) {
@@ -162,40 +236,92 @@ export class BackupRestoreTransaction {
     // terminal outcome permits touching live targets again.
     if (this.phase !== 'active') return;
     for (const entry of [...this.captured.values()].reverse()) {
-      // A journal entry is written before the live file is moved. If the
-      // process fails after the move but before the second journal write, the
-      // rollback file is the evidence that capture completed.
-      if (entry.existed && entry.backup) {
-        try { if (!(await stat(entry.backup)).isFile()) throw new Error(`恢复回滚副本不是普通文件：${entry.target}`); }
+      if (entry.existed) {
+        if (!entry.backup) throw new Error('恢复回滚副本路径缺失；事务现场已保留');
+        let backupExists = false;
+        try {
+          const backupInfo = await stat(entry.backup);
+          if (!backupInfo.isFile()) throw new Error('恢复回滚副本不是普通文件；事务现场已保留');
+          backupExists = true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+        }
+        if (!backupExists) {
+          // New journals need either a pre-capture target or durable rollback
+          // intent AND a matching original digest to explain a missing backup.
+          // Unversioned logs cannot prove the old rename already restored it.
+          if (!entry.captured || entry.rollbackStarted || (this.version === undefined && !entry.sha256)) {
+            const targetInfo = await stat(entry.target).catch((error) => {
+              if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+              throw error;
+            });
+            if (targetInfo?.isFile()) {
+              if (entry.sha256) {
+                if (await sha256File(entry.target) !== entry.sha256) throw new Error('恢复回滚目标摘要不匹配；事务现场已保留');
+              } else if (!this.legacyUnverifiedTargets.includes(entry.target)) {
+                this.legacyUnverifiedTargets.push(entry.target);
+              }
+              await this.recordRollbackProgress(entry);
+              continue;
+            }
+          }
+          throw new Error('恢复回滚副本缺失；事务现场已保留，拒绝清理');
+        }
+        const digest = await sha256File(entry.backup);
+        if (entry.sha256 && digest !== entry.sha256) throw new Error('恢复回滚副本摘要不匹配；事务现场已保留');
+        if (this.version === undefined && !entry.sha256 && !this.legacyUnverifiedTargets.includes(entry.target)) {
+          this.legacyUnverifiedTargets.push(entry.target);
+        }
+        const previousDigest = entry.sha256;
+        const previousStarted = entry.rollbackStarted;
+        entry.sha256 = digest;
+        entry.rollbackStarted = true;
+        // Flush intent and digest BEFORE consuming the backup. A crash after
+        // rename is retryable by hashing the target, without a second disk copy.
+        try { await this.writeJournal(); }
         catch (error) {
-          if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+          entry.sha256 = previousDigest;
+          entry.rollbackStarted = previousStarted;
           throw error;
         }
-      } else if (!entry.captured) {
-        continue;
-      }
-      if (!entry.existed) {
-        await rm(entry.target, { force: true });
-      } else if (entry.backup) {
-        await rm(entry.target, { force: true });
         await mkdir(path.dirname(entry.target), { recursive: true });
         try {
-          await rename(entry.backup, entry.target);
+          try { await rename(entry.backup, entry.target); }
+          catch (error) {
+            if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST' && (error as NodeJS.ErrnoException)?.code !== 'EPERM') throw error;
+            await rm(entry.target, { force: true });
+            await rename(entry.backup, entry.target);
+          }
         } catch (error) {
           if ((error as NodeJS.ErrnoException)?.code !== 'EXDEV') throw error;
+          // Cross-volume restores still need a copy. Keep the backup until the
+          // progress marker is durable, including when copy fails with ENOSPC.
           await copyFileAtomically(entry.backup, entry.target);
-          await unlink(entry.backup);
         }
+        await syncDirectory(path.dirname(entry.target));
+        await syncDirectory(path.dirname(entry.backup));
+      } else {
+        if (!entry.captured) throw new Error('恢复事务日志状态无效；事务现场已保留');
+        await rm(entry.target, { force: true });
       }
       // Persist progress so a failed rollback can resume without removing
       // targets already restored by an earlier attempt.
-      this.captured.delete(entry.target);
-      await this.writeJournal();
+      await this.recordRollbackProgress(entry);
     }
     this.captured.clear();
     await this.writeJournal('rolled-back');
     this.phase = 'rolled-back';
-    await this.cleanup();
+    return this.cleanup();
+  }
+
+  private async recordRollbackProgress(entry: CapturedEntry) {
+    this.captured.delete(entry.target);
+    try { await this.writeJournal(); }
+    catch (error) {
+      // Keep the same instance retryable as well as the on-disk journal.
+      this.captured.set(entry.target, entry);
+      throw error;
+    }
   }
 
   async commit(options: { failAfterCapture?: boolean } = {}): Promise<{ committed: true } & CleanupResult> {
@@ -223,37 +349,59 @@ export class BackupRestoreTransaction {
     return { committed: true, ...await this.cleanup() };
   }
 
-  /** Recover a transaction interrupted by process termination. If a journal
-   * was written before a rename, the target is left untouched when no backup
-   * exists. If the backup exists, the old file is restored atomically where
-   * possible. */
+  /** Recover interrupted capture/rollback using the persisted original digest.
+   * Legacy entries without an original digest remain explicitly unverified:
+   * return a warning and retain their terminal journal for manual verification. */
   static async recover(dataRoot: string) {
-    const candidates = await readdir(dataRoot, { withFileTypes: true }).catch((error) => (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? [] : Promise.reject(error));
-    for (const candidate of candidates) {
-      if (!candidate.isDirectory() || !candidate.name.startsWith('.restore-rollback-')) continue;
+    const result: RecoveryResult = {};
+    for (const candidate of await restoreTransactionDirectories(dataRoot)) {
       const root = path.join(dataRoot, candidate.name);
       const journal = path.join(root, 'journal.json');
-      let entries: Array<{ target: string; existed: boolean; backup?: string; captured: boolean }>;
+      let entries: CapturedEntry[];
       let phase: RestorePhase = 'active';
-      try {
-        const parsed = JSON.parse(await readFile(journal, 'utf8')) as { phase?: RestorePhase; entries?: typeof entries } | typeof entries;
-        if (Array.isArray(parsed)) entries = parsed;
-        else {
-          entries = Array.isArray(parsed.entries) ? parsed.entries : [];
-          phase = parsed.phase === 'committed' || parsed.phase === 'rolled-back' ? parsed.phase : 'active';
-        }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') throw new Error(`恢复事务日志缺失：${candidate.name}`, { cause: error });
-        throw new Error(`恢复事务日志损坏：${candidate.name}`, { cause: error });
+      let version: 1 | undefined;
+      let legacyUnverifiedTargets: string[] = [];
+      let parsed: unknown;
+      try { parsed = JSON.parse(await readFile(journal, 'utf8')) as unknown; }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') throw new Error('恢复事务日志缺失：' + candidate.name, { cause: error });
+        throw new Error('恢复事务日志损坏：' + candidate.name, { cause: error });
       }
-      const transaction = new BackupRestoreTransaction(dataRoot, candidate.name.slice('.restore-rollback-'.length));
+      if (Array.isArray(parsed)) {
+        entries = validateCapturedEntries(parsed, root, undefined);
+      } else if (parsed && typeof parsed === 'object') {
+        const journalState = parsed as { version?: unknown; phase?: unknown; entries?: unknown; legacyUnverifiedTargets?: unknown };
+        if (Object.hasOwn(journalState, 'version')) {
+          if (journalState.version !== 1) throw new Error('恢复事务日志版本无效；事务现场已保留');
+          version = 1;
+        }
+        if (!Array.isArray(journalState.entries)) throw new Error('恢复事务日志条目无效；事务现场已保留');
+        if (journalState.phase !== 'active' && journalState.phase !== 'committed' && journalState.phase !== 'rolled-back') {
+          throw new Error('恢复事务日志阶段无效；事务现场已保留');
+        }
+        entries = validateCapturedEntries(journalState.entries, root, version);
+        phase = journalState.phase;
+        if (journalState.legacyUnverifiedTargets !== undefined) {
+          const targets = journalState.legacyUnverifiedTargets;
+          if (version !== undefined || phase === 'committed' || !Array.isArray(targets)
+            || !targets.every((target: unknown) => typeof target === 'string' && path.isAbsolute(target))
+            || new Set(targets).size !== targets.length) throw new Error('恢复事务旧日志核验状态无效；事务现场已保留');
+          legacyUnverifiedTargets = targets;
+        }
+      } else {
+        throw new Error('恢复事务日志格式无效；事务现场已保留');
+      }
+      const transaction = new BackupRestoreTransaction(dataRoot, candidate.name.slice(RESTORE_TRANSACTION_PREFIX.length));
       transaction.phase = phase;
+      transaction.version = version;
+      transaction.legacyUnverifiedTargets = legacyUnverifiedTargets;
       if (phase !== 'active') {
-        await transaction.cleanup();
+        Object.assign(result, await transaction.cleanup());
         continue;
       }
       for (const entry of entries) transaction.captured.set(entry.target, entry);
-      await transaction.rollback();
+      Object.assign(result, await transaction.rollback());
     }
+    return result;
   }
 }

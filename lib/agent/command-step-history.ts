@@ -23,6 +23,7 @@ export function readCommandSteps(value: unknown, live = false): AgentCommandStep
     return [{
       id: step.id.slice(0, 160), label: step.label.slice(0, 120), directory: step.directory.slice(0, 640),
       ...(step.kind === 'file' ? { kind: 'file' as const } : {}),
+      ...(typeof step.agentRunId === 'string' && /^[A-Za-z0-9_-]{6,64}$/u.test(step.agentRunId) ? { agentRunId: step.agentRunId } : {}),
       executable: step.executable.slice(0, 120), args: step.args.slice(0, 16).map((arg: string) => arg.slice(0, MAX_STORED_COMMAND_ARGUMENT_CHARS)),
       state: step.state === 'running' && !live ? 'unknown' as const : step.state,
       exitCode: typeof step.exitCode === 'number' && Number.isInteger(step.exitCode) ? step.exitCode : null,

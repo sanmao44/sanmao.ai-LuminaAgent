@@ -110,8 +110,90 @@ test('rejects corrupted v1 ciphertext, removes partial output, and preserves a p
     await assert.rejects(readFile(output), { code: 'ENOENT' });
 
     await writeFile(output, 'preserve-existing-output');
-    await assert.rejects(crypto.decryptBackupFile(input, output, 'correct-local-password'), /密码错误或备份文件已被篡改/);
+    await assert.rejects(crypto.decryptBackupFile(input, output, 'correct-local-password'), { code: 'EEXIST' });
     assert.equal(await readFile(output, 'utf8'), 'preserve-existing-output');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+for (const code of ['ENOSPC', 'EIO']) {
+  test(`encryption closes a pending input and preserves downstream ${code}`, async (t) => {
+    const { default: fs } = await import('node:fs');
+    const { syncBuiltinESMExports } = await import('node:module');
+    const { Readable } = await import('node:stream');
+    const root = await mkdtemp(join(tmpdir(), 'sanmao-crypto-io-'));
+    const input = new Readable({ read() {} });
+    const failure = Object.assign(new Error('simulated write failure'), { code });
+    const createOutput = fs.createWriteStream;
+    let output;
+    const readMock = t.mock.method(fs, 'createReadStream', () => input);
+    const writeMock = t.mock.method(fs, 'createWriteStream', (path, options) => {
+      output = createOutput(path, { ...options, fs: {
+        ...fs,
+        write(_fd, _buffer, _offset, _length, _position, callback) { setImmediate(callback, failure); },
+      } });
+      return output;
+    });
+    syncBuiltinESMExports();
+    let timer;
+    let operation;
+    try {
+      operation = crypto.encryptBackupFile(join(root, 'input'), join(root, 'output'), 'correct-local-password');
+      await Promise.race([
+        assert.rejects(operation, (error) => error === failure),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('encryption write failure did not settle')), 1000); }),
+      ]);
+      assert.equal(input.destroyed, true);
+      assert.equal(input.closed, true);
+      assert.equal(output.closed, true);
+      await assert.rejects(readFile(join(root, 'output')), { code: 'ENOENT' });
+    } finally {
+      clearTimeout(timer);
+      input.destroy();
+      await operation?.catch(() => undefined);
+      readMock.mock.restore();
+      writeMock.mock.restore();
+      syncBuiltinESMExports();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test('file crypto keeps missing-input and exclusive-output errors classified as I/O', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sanmao-crypto-io-classification-'));
+  try {
+    const input = join(root, 'input');
+    const output = join(root, 'output');
+    const missing = join(root, 'missing');
+    await assert.rejects(crypto.encryptBackupFile(missing, output, 'correct-local-password'), { code: 'ENOENT' });
+    await assert.rejects(readFile(output), { code: 'ENOENT' });
+    await assert.rejects(crypto.decryptBackupFile(missing, output, 'correct-local-password'), { code: 'ENOENT' });
+    await assert.rejects(readFile(output), { code: 'ENOENT' });
+    await assert.rejects(crypto.verifyEncryptedBackupFile(missing, 'correct-local-password'), { code: 'ENOENT' });
+    await writeFile(input, crypto.encryptBackupPayload(Buffer.from('payload'), 'correct-local-password'));
+    await writeFile(output, 'preserve');
+    await assert.rejects(crypto.decryptBackupFile(input, output, 'correct-local-password'), { code: 'EEXIST' });
+    assert.equal(await readFile(output, 'utf8'), 'preserve');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('file encryption preserves the v1 envelope and expected digest on success', async () => {
+  const { createHash } = await import('node:crypto');
+  const root = await mkdtemp(join(tmpdir(), 'sanmao-crypto-roundtrip-'));
+  try {
+    for (const payload of [Buffer.alloc(0), Buffer.alloc(2 * 1024 * 1024 + 31, 6)]) {
+      const input = join(root, 'input');
+      const output = join(root, 'output');
+      const expected = { bytes: payload.length, sha256: createHash('sha256').update(payload).digest('hex') };
+      await writeFile(input, payload);
+      await crypto.encryptBackupFile(input, output, 'correct-local-password', expected);
+      assert.deepEqual(crypto.decryptBackupPayload(await readFile(output), 'correct-local-password'), payload);
+      assert.deepEqual(await crypto.verifyEncryptedBackupFile(output, 'correct-local-password', expected), expected);
+      await rm(output);
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

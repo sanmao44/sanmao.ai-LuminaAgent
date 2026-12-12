@@ -2058,10 +2058,15 @@ async function waitForApimartTask(provider: RuntimeProvider, initial: any, signa
   throw acceptedProviderTaskError(new Error('APIMart 图片任务等待超时，请稍后到服务商后台查看任务状态'), taskId);
 }
 
-function upscaleStatusEndpoint(provider: RuntimeProvider, taskId: string, initial?: any) {
-  const configured = String(provider.imageUpscaleStatusPath || initial?.status_url || (provider.platform === '65535' ? '/v1/tasks/{taskId}' : '')).trim();
-  if (!configured) return '';
-  const path = configured.includes('{taskId}') ? configured.replaceAll('{taskId}', encodeURIComponent(taskId)) : `${configured.replace(/\/+$/, '')}/${encodeURIComponent(taskId)}`;
+function upscaleStatusEndpoint(provider: RuntimeProvider, taskId: string, initial: { status_url?: unknown }) {
+  const configured = String(provider.imageUpscaleStatusPath || '').trim();
+  const receiptUrl = typeof initial?.status_url === 'string' ? initial.status_url.trim() : '';
+  const target = configured || receiptUrl || (is65535Provider(provider) ? '/v1/tasks/{taskId}' : '');
+  if (!target) return '';
+  const id = encodeURIComponent(taskId);
+  const path = /\{(?:taskId|task_id|id)\}/.test(target)
+    ? target.replace(/\{(?:taskId|task_id|id)\}/g, id)
+    : configured ? `${target.replace(/\/+$/, '')}/${id}` : target;
   if (/^https?:\/\//i.test(path)) return path;
   const base = runtimeBaseUrl(provider).replace(/\/+$/, '');
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
@@ -2073,9 +2078,10 @@ function upscaleStatusEndpoint(provider: RuntimeProvider, taskId: string, initia
   return `${base}${suffix.startsWith('/') ? suffix : `/${suffix}`}`;
 }
 
-async function waitForUpscaleTask(provider: RuntimeProvider, initial: any, signal?: AbortSignal) {
+async function waitForUpscaleTask(provider: RuntimeProvider, initial: any, signal?: AbortSignal, onTaskAccepted?: (taskId: string) => Promise<void>) {
   const taskId = taskIdFrom(initial);
   if (!taskId) return normalizeImages(initial);
+  await onTaskAccepted?.(taskId);
   const statusUrl = upscaleStatusEndpoint(provider, taskId, initial);
   if (!statusUrl) throw acceptedProviderTaskError(new Error(`服务商返回了异步任务 ${taskId}，请在“接口服务 → 高级兼容设置”填写图片超分任务查询路径，例如 /tasks/{taskId}`), taskId);
   const deadline = Date.now() + IMAGE_REQUEST_TIMEOUT;
@@ -2119,7 +2125,7 @@ async function waitForUpscaleTask(provider: RuntimeProvider, initial: any, signa
     const images = extractImages(data);
     if (images.length) return normalizeImages(data);
     const status = taskStatusFrom(data);
-    if (/(fail|error|cancel|reject)/.test(status)) throw new Error(String(data?.error_message || data?.error?.message || data?.error || data?.message || `超分任务失败：${status}`));
+    if (/(?:^|[_ -])(?:fail(?:ed|ure)?|error|cancel(?:led|ed)|rejected)$/.test(status.trim())) throw terminalProviderTaskError(String(data?.error_message || data?.error?.message || data?.error || data?.message || `超分任务失败：${status}`));
   }
   throw acceptedProviderTaskError(new Error('图片超分任务等待超时，请稍后到服务商控制台查看任务状态'), taskId);
 }
@@ -2403,7 +2409,7 @@ export async function generateImageWithReferences(provider: RuntimeProvider, raw
   return editImage(provider, rawModelId, { ...input, fidelity: input.fidelity || 'high' }, signal);
 }
 
-export async function upscaleImage(provider: RuntimeProvider, rawModelId: string, input: { reference: string; size: string; prompt?: string; seed?: number; colorCorrection?: string; resizeMethod?: string }, signal?: AbortSignal): Promise<GeneratedImage[]> {
+export async function upscaleImage(provider: RuntimeProvider, rawModelId: string, input: { reference: string; size: string; prompt?: string; seed?: number; colorCorrection?: string; resizeMethod?: string; onTaskAccepted?: (taskId: string) => Promise<void> }, signal?: AbortSignal): Promise<GeneratedImage[]> {
   if (provider.videoTransport === 'jimeng-cli' || provider.platform === 'jimeng-cli') return (await import('./jimeng-image')).runJimengImageUpscale(provider, input, signal);
   const reference = normalizeReference(input.reference);
   if (!/^\d+x\d+$/i.test(input.size)) throw new Error('SeedVR2 必须提供 WIDTHxHEIGHT 格式的目标尺寸，例如 2048x2048');
@@ -2432,7 +2438,7 @@ export async function upscaleImage(provider: RuntimeProvider, rawModelId: string
       throw error;
     }
     const images = extractImages(data);
-    return images.length ? normalizeImages(data) : await waitForUpscaleTask(provider, data, signal);
+    return images.length ? normalizeImages(data) : await waitForUpscaleTask(provider, data, signal, input.onTaskAccepted);
   }
 
   const jsonBodies: Array<Record<string, unknown>> = [
@@ -2449,7 +2455,7 @@ export async function upscaleImage(provider: RuntimeProvider, rawModelId: string
         throw error;
       }
       const images = extractImages(data);
-      return images.length ? normalizeImages(data) : await waitForUpscaleTask(provider, data, signal);
+      return images.length ? normalizeImages(data) : await waitForUpscaleTask(provider, data, signal, input.onTaskAccepted);
     } catch (error) {
       if (signal?.aborted) throw error;
       if (isAcceptedProviderTask(error) || !canRetryImageRequest(error)) throw error;
@@ -2467,7 +2473,7 @@ export async function upscaleImage(provider: RuntimeProvider, rawModelId: string
     const response = await fetch(endpoint, { method: 'POST', headers: authHeaders(provider), body: form, cache: 'no-store', signal: combineSignals(signal, IMAGE_REQUEST_TIMEOUT) });
     const data = await parseResponse(response);
     const images = extractImages(data);
-    return images.length ? normalizeImages(data) : await waitForUpscaleTask(provider, data, signal);
+    return images.length ? normalizeImages(data) : await waitForUpscaleTask(provider, data, signal, input.onTaskAccepted);
   } catch (error) {
     if (signal?.aborted) throw uncertainProviderSubmissionError(error);
     if (!canRetryImageRequest(error)) throw error;

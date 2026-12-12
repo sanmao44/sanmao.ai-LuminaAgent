@@ -15,7 +15,7 @@ import {
   MCP_PROTOCOL_VERSION,
   McpError,
   negotiateMcpProtocolVersion,
-  resultText,
+  parseMcpCallResult,
   type McpProtocolNegotiation,
   type McpRequestOptions,
   type McpTimeouts,
@@ -374,7 +374,7 @@ export async function callMcpTool(
       method: 'tools/call',
       params: { name: toolName, arguments: args },
     }, { ...options, timeoutMs: options.timeouts?.call ?? MCP_CALL_TIMEOUT_MS, expectReply: true });
-    return { text: resultText(result), isError: Boolean(result?.isError) };
+    return parseMcpCallResult(result);
   });
 }
 

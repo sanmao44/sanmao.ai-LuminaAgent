@@ -6,7 +6,7 @@ import { runPlainAgentTurn } from './agent-entry';
 
 type ReviewInvocation = AgentApplicationComposition<AgentCompositionRuntime>['invokeSpecificChatModel'];
 
-function reportedTokenTotal(value: unknown): number | null {
+export function reportedTokenTotal(value: unknown): number | null {
   if (!value || typeof value !== 'object') return null;
   const usage = value as Record<string, unknown>;
   const count = (entry: unknown) => typeof entry === 'number' && Number.isSafeInteger(entry) && entry >= 0 ? entry : null;

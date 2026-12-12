@@ -1527,6 +1527,45 @@ test('canvas upscale marks the request as canvas-originated', async () => {
   assert.equal(JSON.parse(request.options.body).source, 'canvas');
 });
 
+test('canvas upscale marks original-image read failures as definitely not submitted', async () => {
+  const requests = [];
+  const failure = await withFetch(async (input) => {
+    requests.push(String(input));
+    throw new Error('source image unavailable');
+  }, async () => {
+    try {
+      await api.generateCanvasUpscale({ referenceUrl: 'https://images.invalid/source.png', scale: 2 });
+      assert.fail('image read should fail before the upscale request');
+    } catch (error) {
+      return error;
+    }
+  });
+
+  assert.deepEqual(requests, ['https://images.invalid/source.png']);
+  assert.equal(failure.upscaleRequestNotSubmitted, true);
+  assert.equal(api.canvasUpscaleCanResubmitAfterError(failure), true);
+});
+
+test('canvas upscale never treats a bare 4xx or interrupted wait as confirmed rejection', async () => {
+  for (const [status, body, retryable] of [
+    [499, { error: 'local wait stopped' }, false],
+    [409, { error: 'conflict' }, false],
+    [502, { error: 'lost response', providerPossiblyAccepted: true }, false],
+    [400, { error: 'bad input', upscaleRequestNotSubmitted: true }, true],
+    [502, { error: 'upstream task failed', upscaleTaskTerminal: true }, true],
+  ]) {
+    const requests = [];
+    await withFetch(async (input, options) => {
+      requests.push([input, options.method]);
+      return new Response(JSON.stringify(body), { status });
+    }, () => assert.rejects(
+      api.generateCanvasUpscale({ referenceUrl: 'data:image/png;base64,AA==', scale: 2 }),
+      (error) => api.canvasUpscaleCanResubmitAfterError(error) === retryable,
+    ));
+    assert.deepEqual(requests, [['/api/upscale', 'POST']]);
+  }
+});
+
 test('canvas Tencent upscale sends only the Tencent-supported parameters', async () => {
   let request;
   await withFetch(async (input, options) => {

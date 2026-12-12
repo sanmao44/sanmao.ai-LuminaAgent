@@ -65,6 +65,7 @@ export type ToolGatingContext = {
   /** 本轮明确要求盘点已授权的本地素材目录。 */
   assetDiscovery?: boolean;
   parallelReview?: boolean;
+  delegation?: boolean;
 };
 
 export type ToolDefinition = {

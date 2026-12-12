@@ -21,6 +21,7 @@ export type ProjectTerminalSandboxOptions = {
   id: string;
   label: string;
   timeoutMs?: number;
+  readOnly?: boolean;
   signal?: AbortSignal;
   onProgress?: AgentCommandStepListener;
 };
@@ -203,13 +204,16 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
     try {
       tempDirectory = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'sanmao-agent-sandbox-')));
       const environment = safeEnvironment(getEnvironment(), tempDirectory);
-      const writablePaths = [input.directory, tempDirectory];
+      if (options.readOnly && overlaps(input.directory, tempDirectory)) {
+        throw new Error('Read-only project overlaps the sandbox temporary directory.');
+      }
+      const writablePaths = options.readOnly ? [tempDirectory] : [input.directory, tempDirectory];
       const runtime = await loadRuntime();
       const discovered = runtime.policy.filesystem.getAvailableToolsPolicy(
         environment,
         process.platform === 'win32' ? { containerType: 'processcontainer' } : undefined,
       );
-      const readonlyPaths = toolReadPaths(discovered.readonlyPaths, writablePaths);
+      const readonlyPaths = toolReadPaths(options.readOnly ? [...discovered.readonlyPaths, input.directory] : discovered.readonlyPaths, writablePaths);
       const request: Parameters<MxcRuntime['spawn']>[0] = {
         containment: { type: 'process' },
         command: sandboxCommand(input.command),

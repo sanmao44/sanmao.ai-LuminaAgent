@@ -2790,8 +2790,9 @@ test('upscale never resubmits a billable POST after an ambiguous provider respon
   assert.deepEqual(calls.map((call) => call.method), ['POST']);
 });
 
-test('upscale retries transient polling on the accepted task without another generation POST', async () => {
+test('upscale recognizes a configured 65535 host and retries only GET on the accepted task', async () => {
   const calls = [];
+  const acceptedTaskIds = [];
   const previousFetch = globalThis.fetch;
   const previousSetTimeout = globalThis.setTimeout;
   globalThis.setTimeout = (callback, delay, ...args) => previousSetTimeout(callback, delay === 1800 ? 0 : delay, ...args);
@@ -2802,6 +2803,7 @@ test('upscale retries transient polling on the accepted task without another gen
       status: 202,
       headers: { 'content-type': 'application/json' },
     });
+    assert.deepEqual(acceptedTaskIds, ['upscale-job-1'], 'retain task identity before the first status request');
     if (calls.filter((call) => call.method === 'GET').length === 1) {
       return new Response(JSON.stringify({ error: { message: 'temporarily unavailable' } }), {
         status: 503,
@@ -2815,11 +2817,12 @@ test('upscale retries transient polling on the accepted task without another gen
   };
   try {
     const images = await providers.upscaleImage({
-      id: 'custom', name: 'Custom', type: 'openai-compatible', platform: '65535',
+      id: 'custom', name: 'Custom', type: 'openai-compatible', platform: 'custom',
       baseUrl: 'https://task-api-1-cn.65535.space/v1', apiKey: 'test-key',
     }, 'seedvr2-7b', {
       reference: 'data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAA',
       size: '2048x2048',
+      onTaskAccepted: async (taskId) => { acceptedTaskIds.push(taskId); },
     });
     assert.deepEqual(images, [{ url: 'https://cdn.example.test/upscaled.png' }]);
   } finally {
@@ -2828,6 +2831,31 @@ test('upscale retries transient polling on the accepted task without another gen
   }
   assert.deepEqual(calls.map((call) => call.method), ['POST', 'GET', 'GET']);
   assert.ok(calls.slice(1).every((call) => call.url.endsWith('/v1/tasks/upscale-job-1')));
+});
+
+test('upscale follows the complete receipt status URL without appending another task id', async () => {
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  const originalSetTimeout = globalThis.setTimeout;
+  const statusUrl = 'https://upscale.example.test/v1/tasks/upscale-job-2?projection=output';
+  globalThis.setTimeout = (callback, delay, ...args) => originalSetTimeout(callback, delay === 1800 ? 0 : delay, ...args);
+  globalThis.fetch = async (input, init) => {
+    calls.push([String(input), init.method]);
+    const body = init.method === 'POST'
+      ? { task_id: 'upscale-job-2', status_url: statusUrl, status: 'queued' }
+      : { status: 'SUCCEEDED', output: { images: [{ url: 'https://upscale.example.test/output.png' }] } };
+    return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const images = await providers.upscaleImage({ type: 'openai-compatible', baseUrl: 'https://upscale.example.test/v1', apiKey: 'test-key' }, 'seedvr2-7b', {
+      reference: 'data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAA', size: '2048x2048',
+    });
+    assert.deepEqual(images, [{ url: 'https://upscale.example.test/output.png' }]);
+    assert.deepEqual(calls, [['https://upscale.example.test/v1/images/edits', 'POST'], [statusUrl, 'GET']]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.setTimeout = originalSetTimeout;
+  }
 });
 
 test('manual model dialog does not close from backdrop clicks', () => {

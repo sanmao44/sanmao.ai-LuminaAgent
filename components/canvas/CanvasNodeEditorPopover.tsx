@@ -46,6 +46,7 @@ import { BUILTIN_IMAGE_PRESETS, type CustomImagePreset, type ImagePreset, visibl
 import { IMAGE_QUALITY_OPTIONS, resolveAvailableCreationModel, type CreationSettings, type VideoCreationSettings } from "@/lib/creation/settings";
 import { requestPromptOptimization } from "@/lib/creation/agent";
 import { canvasNodeSupportsImagePresets } from "@/lib/canvas/image-presets";
+import { canvasUpscaleTaskIdentityMissing, canvasUpscaleTaskRequiresRecovery } from "@/lib/canvas/task-recovery";
 import {
   canvasZoomResponsiveNodeEditorWidth,
   placeCanvasNodeEditor,
@@ -102,6 +103,7 @@ export type CanvasNodeEditorPopoverProps = {
     node: CanvasNode,
     options?: { useCurrentImageAsReference?: boolean; presetId?: string; presetName?: string; excludedProjectReferenceAssetIds?: string[] },
   ) => void;
+  onRecoverUpscale: (node: CanvasNode) => void;
   onOneTake: (node: CanvasNode, durationSeconds: number) => void;
   onNotify: (message: string, kind?: "ok" | "error") => void;
   onEditorPromptChange: (node: CanvasNode, value: string) => void;
@@ -182,6 +184,7 @@ function CanvasNodeEditorPopover({
   onLocalEditRemove,
   onToggleEditor,
   onGenerate,
+  onRecoverUpscale,
   projectVisualReferences = [],
   onOneTake,
   onNotify,
@@ -280,7 +283,9 @@ function CanvasNodeEditorPopover({
     ),
   );
   const size = nodeSize(node);
+  const upscaleTaskIdentityMissing = canvasUpscaleTaskIdentityMissing(node);
   const pending = data.status === "queued" || data.status === "running";
+  const upscaleRecoveryAction = upscaleTaskIdentityMissing || canvasUpscaleTaskRequiresRecovery(node);
   const upscaleMissingInput = isUpscaleNode && !isUpscaleResultDraft && !upscaleSourceUrl;
   const editorReferences = node.type === "media" && data.kind === "image"
     ? canvasImageReferencesForContinuation(document, node.id)
@@ -437,6 +442,10 @@ function CanvasNodeEditorPopover({
     return true;
   };
   const submitEditorGeneration = (options?: { useCurrentImageAsReference?: boolean; presetId?: string; presetName?: string; excludedProjectReferenceAssetIds?: string[] }) => {
+    if (upscaleRecoveryAction) {
+      onRecoverUpscale(node);
+      return;
+    }
     if (blockIncompatibleImageModel()) return;
     onGenerate(node, options);
   };
@@ -454,6 +463,13 @@ function CanvasNodeEditorPopover({
     }
     onGenerate(node);
   };
+
+  const upscaleRecoveryTooltip = upscaleTaskIdentityMissing ? "缺少任务编号；请核对服务商记录" : "查询已有结果，不会重复提交";
+  const upscaleRecoveryButton = !promptExpanded && upscaleRecoveryAction ? (
+    <button type="button" className="canvas-node-editor-generate" {...(isDockNode ? { "data-tooltip": upscaleRecoveryTooltip } : { title: upscaleRecoveryTooltip })} onClick={() => onRecoverUpscale(node)}>
+      {upscaleTaskIdentityMissing ? "核对任务编号" : "检查结果"}
+    </button>
+  ) : null;
 
   const hasPresetReferenceImage = canUseCurrentImageAsReference || Boolean(branchDraft?.sourceNodeId && data.url) || editorReferences.some(isCanvasReadyImageSource) || branchReferences.some((reference) => reference.kind === "image" && Boolean(reference.url));
   const supportsImagePresets = isUpscaleResultDraft || canvasNodeSupportsImagePresets(node);
@@ -1178,7 +1194,7 @@ function CanvasNodeEditorPopover({
                   </div>
                 )}
               </div>
-              <button type="button" className="canvas-node-editor-generate" data-tooltip={imageModelCompatibilityError || (promptExpanded ? "保存编辑内容" : upscaleMissingInput ? "请连接一张已完成的图片" : inPlaceVideo ? "生成新的结果卡片" : undefined)} disabled={!promptExpanded && (pending || upscaleMissingInput)} onClick={handleEditorAction}>{editorActionLabel}</button>
+              {upscaleRecoveryButton ?? <button type="button" className="canvas-node-editor-generate" data-tooltip={imageModelCompatibilityError || (promptExpanded ? "保存编辑内容" : upscaleMissingInput ? "请连接一张已完成的图片" : inPlaceVideo ? "生成新的结果卡片" : undefined)} disabled={!promptExpanded && (pending || upscaleMissingInput)} onClick={handleEditorAction}>{editorActionLabel}</button>}
             </div>
             <input ref={imageDockFileRef} hidden type="file" multiple accept={referenceFileAccept} onChange={(event) => { if (event.target.files) onAddReferenceFiles(node.id, [...event.target.files]); event.currentTarget.value = ""; }} />
            </div>
@@ -1332,7 +1348,7 @@ function CanvasNodeEditorPopover({
                 />
               </div>
             )}
-            <button type="button" className="canvas-node-editor-generate" title={imageModelCompatibilityError || (promptExpanded ? "保存编辑内容" : upscaleMissingInput ? "请连接一张已完成的图片" : inPlaceVideo ? "生成新的结果卡片" : undefined)} disabled={!promptExpanded && (pending || upscaleMissingInput)} onClick={handleEditorAction}>{editorActionLabel}</button>
+            {upscaleRecoveryButton ?? <button type="button" className="canvas-node-editor-generate" title={imageModelCompatibilityError || (promptExpanded ? "保存编辑内容" : upscaleMissingInput ? "请连接一张已完成的图片" : inPlaceVideo ? "生成新的结果卡片" : undefined)} disabled={!promptExpanded && (pending || upscaleMissingInput)} onClick={handleEditorAction}>{editorActionLabel}</button>}
           </div>
         </div>}
       </div>

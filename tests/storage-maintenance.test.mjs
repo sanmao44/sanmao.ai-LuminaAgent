@@ -52,12 +52,13 @@ test('counts legacy profile, separate provider state, logs, database sidecars an
   for (const [name, bytes] of Object.entries(entries)) await f.file(name, bytes);
   await f.file('state.json', 79, f.provider);
   await f.file('master.key', 83, f.provider);
+  await f.file('snapshot.key', 89, f.provider);
   await f.file('unrelated-workspace.json', 10000, f.provider);
   await f.file('nested/external.png', 89, f.media);
   await f.file('nested/external.mp4', 97, f.media);
   await f.file('nested/external.wav', 101, f.media);
   const usage = await f.getStorageUsage('', '');
-  assert.equal(usage.state.bytes, 164);
+  assert.equal(usage.state.bytes, 253);
   assert.equal(usage.workspace.bytes, 8);
   assert.equal(usage.tasks.bytes, 7);
   assert.equal(usage.mcp.bytes, 41);
@@ -70,7 +71,7 @@ test('counts legacy profile, separate provider state, logs, database sidecars an
   assert.equal(usage.videos.bytes, 164);
   assert.equal(usage.audio.bytes, 172);
   assert.equal(usage.other.bytes, 73);
-  assert.equal(usage.totalBytes, Object.values(entries).reduce((a, b) => a + b, 0) + 79 + 83 + 89 + 97 + 101);
+  assert.equal(usage.totalBytes, Object.values(entries).reduce((a, b) => a + b, 0) + 79 + 83 + 89 + 89 + 97 + 101);
   assertTotal(usage);
   assert.equal(usage.partial, false);
   assert.equal(f.settingsReads, 0);
@@ -170,7 +171,9 @@ test('real SQLite adapter reads an isolated activated fixture without altering d
   t.after(async () => { db.close(); await rm(base, { recursive: true, force: true }); });
   db.exec('PRAGMA journal_mode = WAL;');
   adapter.replaceSqliteDomain(db, 'provider-config', [{ key: 'primary', value: { settings: { imageStoragePath: customMedia } } }]);
-  const marker = JSON.stringify({ format: 'sanmao-sqlite-database', version: 1, schemaVersion: 1, migrationId: 'isolated-test' });
+  db.prepare("INSERT INTO sanmao_meta(key, value) VALUES ('schemaVersion', ?)").run(String(adapter.SQLITE_SCHEMA_VERSION));
+  db.prepare("INSERT INTO sanmao_meta(key, value) VALUES ('canonical', 'sqlite')").run();
+  const marker = JSON.stringify({ format: 'sanmao-sqlite-database', version: 1, schemaVersion: adapter.SQLITE_SCHEMA_VERSION, migrationId: 'isolated-test', activatedAt: '2026-01-01T00:00:00.000Z', databasePath: adapter.sqliteDatabasePath(data), rollbackPath: path.join(data, 'migrations', 'isolated-test', 'rollback'), legacyRoots: [data, provider] });
   await writeFile(path.join(data, 'database.json'), marker);
   const before = await readFile(path.join(data, 'sanmao.sqlite'));
   const usage = await load('./lib/storage-maintenance').getStorageUsage();

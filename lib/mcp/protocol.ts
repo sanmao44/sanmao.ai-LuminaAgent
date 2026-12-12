@@ -4,6 +4,7 @@
  * 抽出来的原因很实际：远程 HTTP 和本地 stdio 两条传输要共用同一套超时口径和同一份
  * 结果裁剪规则，否则同样是 MCP 工具，走 HTTP 和走 stdio 拿到的行为会不一样。
  */
+import { MCP_IMAGE_LIMITS, redactMcpBinaryText, validateMcpImage, type McpCallResult, type McpImageContent } from '../../packages/contracts/mcp';
 
 export const MCP_PROTOCOL_VERSION = '2025-06-18';
 export const MCP_INIT_TIMEOUT_MS = 10_000;
@@ -92,30 +93,33 @@ export class McpError extends Error {
 
 /**
  * 把 MCP 的 content 数组压成一段文本。
- * 图片/音频这类二进制内容不进上下文，只留一个类型标记，避免把 base64 灌进模型。
+ * Binary image content travels separately, never as a text placeholder claiming observation.
  */
-export function resultText(result: any) {
+export function resultText(result: unknown) {
+  const source = result && typeof result === 'object' ? result as Record<string, unknown> : {};
   const parts: string[] = [];
-  const content = Array.isArray(result?.content) ? result.content : [];
+  const content: Array<{ type?: unknown; text?: unknown; data?: unknown; resource?: { text?: unknown } }> = Array.isArray(source.content) ? source.content : [];
   for (const item of content) {
     if (item?.type === 'text' && typeof item.text === 'string') parts.push(item.text);
     else if (typeof item?.resource?.text === 'string') parts.push(item.resource.text);
+    else if (item?.type === 'image') continue;
     else if (typeof item?.type === 'string') parts.push(`[${item.type}]`);
   }
-  if (result?.structuredContent !== undefined) {
+  if (source.structuredContent !== undefined) {
     try {
-      const structured = result.structuredContent;
+      const structured = source.structuredContent;
       const renderedContent = parts.join('\n').trim();
       const isContentWrapper = structured
         && typeof structured === 'object'
         && !Array.isArray(structured)
         && Object.keys(structured).length === 1
-        && typeof structured.content === 'string'
+        && 'content' in structured && typeof structured.content === 'string'
         && structured.content.trim() === renderedContent;
-      if (!isContentWrapper) parts.push(JSON.stringify(structured));
+      if (!isContentWrapper) parts.push(JSON.stringify(structured, (key, value: unknown) =>
+        /^(?:data|blob|base64|b64_json)$/i.test(key) && typeof value === 'string' ? '（二进制数据已隐藏）' : value));
     } catch {}
   }
-  const text = parts.join('\n').trim();
+  const text = redactMcpBinaryText(parts.join('\n').trim(), content.filter((item) => item?.type === 'image'));
   // 页面快照走另一套预算：普通结果按 8000 截没问题，快照不行——它的「内容」就是元素索引。
   const page = MCP_PAGE_REF_MARKER.test(text);
   const maxChars = page ? MCP_MAX_PAGE_RESULT_CHARS : MCP_MAX_TOOL_RESULT_CHARS;
@@ -127,6 +131,26 @@ export function resultText(result: any) {
   const index = refIndexLines(text.slice(maxChars));
   const notice = `…（页面快照过长已截断：以上是前 ${maxChars} 个字符，全文共 ${text.length} 个字符${index ? '；紧接着是被截断部分里带 ref 的元素' : ''}。要操作的元素两处都没有时，用 depth 或 target 收窄范围重新快照；不要凭记忆猜 ref，也不要自己写 CSS 选择器。）`;
   return index ? `${head}\n${index}\n${notice}` : `${head}\n${notice}`;
+}
+
+/** Shared HTTP/stdio projection: bounded pixels stay out of the text channel. */
+export function parseMcpCallResult(value: unknown): McpCallResult {
+  const source = value && typeof value === 'object' ? value as Record<string, unknown> : {};
+  const images: McpImageContent[] = [];
+  let imageRejections = 0;
+  let totalBytes = 0;
+  for (const item of Array.isArray(source.content) ? source.content : []) {
+    if (!item || typeof item !== 'object' || item.type !== 'image') continue;
+    const image = validateMcpImage(item);
+    if (!image || images.length >= MCP_IMAGE_LIMITS.maxImages || totalBytes + image.byteLength > MCP_IMAGE_LIMITS.maxTotalBytes) {
+      imageRejections += 1;
+      continue;
+    }
+    totalBytes += image.byteLength;
+    images.push(image);
+  }
+  return { text: resultText(source), isError: Boolean(source.isError),
+    ...(images.length ? { images } : {}), ...(imageRejections ? { imageRejections } : {}) };
 }
 
 /**

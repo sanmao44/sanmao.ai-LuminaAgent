@@ -123,7 +123,7 @@ async function analyzeProjectTerminalResult(
   const runtime = await getRuntimeModel(record.model, 'chat').catch(() => null);
   if (!runtime || signal?.aborted) return {};
   const storedReasoning: unknown = record.reasoningEffort;
-  const reasoningEffort = isAgentReasoningEffort(storedReasoning) && storedReasoning !== 'auto'
+  const reasoningEffort = isAgentReasoningEffort(storedReasoning) && storedReasoning !== 'auto' && storedReasoning !== 'ultra'
     && supportsChatReasoningEffort(runtime.provider, runtime.model.rawId, undefined, storedReasoning)
     ? storedReasoning : undefined;
   const followUps = record.terminalFollowUps ?? 0;
@@ -681,7 +681,7 @@ export async function resumeAgentRun(input: {
   const runtime = reviewedFilesystemEditsOnly ? null : await getRuntimeModel(record.model, 'chat').catch(() => null);
   if (!reviewedFilesystemEditsOnly && !runtime) return { status: 409, body: { error: '这轮用的模型已被移除或停用，请重新发一次请求。' } };
   const storedReasoning: unknown = record.reasoningEffort;
-  const reasoningEffort = isAgentReasoningEffort(storedReasoning) && storedReasoning !== 'auto' ? storedReasoning : undefined;
+  const reasoningEffort = isAgentReasoningEffort(storedReasoning) && storedReasoning !== 'auto' && storedReasoning !== 'ultra' ? storedReasoning : undefined;
   if (runtime && reasoningEffort && !supportsChatReasoningEffort(runtime.provider, runtime.model.rawId, undefined, reasoningEffort)) {
     return { status: 409, body: { error: '原对话模型已不支持本轮的推理设置，请调整后重新发送。' } };
   }

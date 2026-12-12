@@ -22,6 +22,7 @@ export async function executeProjectTerminalCapability(input: {
   port?: AgentProjectTerminalPort;
   directory?: string;
   receipt?: AgentCommandReceipt;
+  readOnly?: boolean;
 }) {
   const command = typeof input.args.command === 'string' ? input.args.command.trim() : '';
   if (!isValidAgentProjectTerminalCommand(command)) {
@@ -43,6 +44,7 @@ export async function executeProjectTerminalCapability(input: {
     execution = await input.port.run({ command, directory: input.directory }, {
       signal: input.signal,
       receipt: input.receipt,
+      ...(input.readOnly ? { readOnly: true } : {}),
     });
   } catch {
     const result = { ok: false, error: '沙箱执行未返回可确认结果；未进行自动重试。', errorCode: 'PROJECT_TERMINAL_EXECUTION_UNCONFIRMED' };

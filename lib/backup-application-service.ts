@@ -16,8 +16,8 @@ import { resolveLocalDataDir, resolveProviderConfigDir } from '@/lib/data-paths'
 import { validateWorkspaceShape } from '@/lib/workspace-format';
 import { BackupRestoreTransaction, withStorageMaintenance } from '@/lib/backup-restore-transaction';
 import { getStoredStateForBackup } from '@/lib/store';
-import { isSqliteActive, listSqliteRecords, markSqliteDatabaseChanged, openSqliteDatabase, readSqliteRecord, replaceSqliteDomain, sqliteDatabasePath } from '@/lib/database/sqlite';
-import { CURRENT_BACKUP_SCHEMA_VERSION, validateCurrentBackupManifest } from '@/lib/backup-schema';
+import { assertSqliteRestoreCanReplace, isSqliteActive, listSqliteRecords, markSqliteDatabaseChanged, openSqliteDatabase, readSqliteRecord, replaceSqliteDomain, sqliteDatabasePath } from '@/lib/database/sqlite';
+import { CURRENT_BACKUP_SCHEMA_VERSION, parseBackupMcpConfig, validateCurrentBackupManifest } from '@/lib/backup-schema';
 import { validateDurableTaskRecords } from '@/lib/persistence-domain-registry';
 import type { RuntimeObserver } from '@/packages/contracts/observability';
 
@@ -113,6 +113,9 @@ type BackupManifest = {
   canonical?: { workspace?: string };
   backupMode?: BackupMode;
   externalMasterKey?: boolean;
+  imageCount?: number;
+  videoCount?: number;
+  audioCount?: number;
   files?: Array<{ name: string; bytes: number; sha256: string }>;
 };
 
@@ -259,7 +262,9 @@ async function exportArchive(client: unknown, mode: BackupMode) {
     budget.add(data.byteLength, `server/tasks/${name}`);
     entries.push({ name: `server/tasks/${name}`, data });
   }
-  const mcpConfig = await readMcpForBackup();
+  // MCP headers, env, URLs and arguments can contain credentials. Only the
+  // explicitly selected complete backup may carry the configuration.
+  const mcpConfig = includeSecrets ? await readMcpForBackup() : null;
   if (mcpConfig?.length) { budget.add(mcpConfig.byteLength, 'server/mcp/servers.json'); entries.push({ name: 'server/mcp/servers.json', data: mcpConfig }); }
   await appendDirectory(entries, path.join(dataDir, 'artifacts'), 'artifacts', budget);
 
@@ -281,11 +286,13 @@ async function exportArchive(client: unknown, mode: BackupMode) {
   }
 
   if (entries.length >= 100_000) throw new Error('备份归档文件数超过恢复上限');
-  const files = await Promise.all(entries.map(async (entry) => {
+  const files: Array<{ name: string; bytes: number; sha256: string }> = [];
+  // File-backed entries can number in the thousands. Do not open them all at once.
+  for (const entry of entries) {
     const description = await describeBackupSource(entry);
     if ('filePath' in entry) entry.sha256 = description.sha256;
-    return { name: entry.name, ...description };
-  }));
+    files.push({ name: entry.name, ...description });
+  }
   const manifest = {
     format: 'sanmao-ai-local-backup-archive',
     version: 2,
@@ -324,7 +331,7 @@ async function manifestEntries(entries: RestoreEntry[], manifest: { files?: Arra
   return expected;
 }
 
-async function restoreArchive(entries: RestoreEntry[]) {
+async function prepareArchiveRestore(entries: RestoreEntry[]) {
   const byName = new Map(entries.map((entry) => [entry.name, entry]));
   const manifestEntry = byName.get('manifest.json');
   const stateEntry = byName.get('server/state.json');
@@ -347,6 +354,26 @@ async function restoreArchive(entries: RestoreEntry[]) {
   const workspaceEntry = byName.get('server/workspace.json');
   const workspace = (client.workspace && typeof client.workspace === 'object' ? client.workspace : null) || (workspaceEntry ? JSON.parse((await readEntry(workspaceEntry)).toString('utf8')) : null);
   if (workspace) validateWorkspaceShape(workspace);
+  const tasks = new Map<string, ReturnType<typeof asTaskRecords>>();
+  for (const name of SNAPSHOT_DURABLE_FILES) {
+    const entry = byName.get('server/tasks/' + name);
+    if (entry) tasks.set(name, asTaskRecords(await readEntry(entry), name));
+  }
+  const mcpEntry = byName.get('server/mcp/servers.json');
+  const mcp = mcpEntry ? parseBackupMcpConfig(await readEntry(mcpEntry)) : null;
+  const masterKey = byName.get('server/master.key');
+  if (masterKey && !/^[a-f0-9]{64}$/i.test((await readEntry(masterKey)).toString('utf8').trim())) {
+    throw new Error('备份主密钥格式无效');
+  }
+  return { entries, byName, manifest, state, backupMode, client, workspace, tasks, mcp, mcpEntry, masterKey };
+}
+
+async function restoreArchive(prepared: Awaited<ReturnType<typeof prepareArchiveRestore>>) {
+  const { entries, byName, manifest, state, backupMode, client, workspace, tasks, mcp, mcpEntry, masterKey } = prepared;
+  // Recover any interrupted earlier restore before reading live data for the merge.
+  await BackupRestoreTransaction.recover(dataDir);
+  const sqliteActive = isSqliteActive(dataDir);
+  if (sqliteActive) assertSqliteRestoreCanReplace(dataDir);
   if (backupMode === 'content') {
     const current = await readStateForBackup().then((raw) => raw === null ? null : validateState(raw));
     if (current) {
@@ -368,42 +395,36 @@ async function restoreArchive(entries: RestoreEntry[]) {
   state.settings!.imageStoragePath = '';
   state.settings!.videoStoragePath = '';
   await mkdir(dataDir, { recursive: true });
-  await BackupRestoreTransaction.recover(dataDir);
   await createLocalSnapshotUnderLock('before-restore');
   const transaction = new BackupRestoreTransaction(dataDir);
   let stagedDatabase: string | null = null;
   try {
-    if (isSqliteActive(dataDir)) {
+    if (sqliteActive) {
+      assertSqliteRestoreCanReplace(dataDir);
       stagedDatabase = path.join(dataDir, `.restore-db-${process.pid}-${Date.now()}.sqlite`);
       await copyFile(sqliteDatabasePath(dataDir), stagedDatabase);
       const db = openSqliteDatabase(stagedDatabase);
-      replaceSqliteDomain(db, 'provider-config', [{ key: 'primary', value: state }], false);
-      if (workspace) replaceSqliteDomain(db, 'workspace', [{ key: 'primary', value: workspace }], false);
-      for (const name of SNAPSHOT_DURABLE_FILES) {
-        const entry = byName.get(`server/tasks/${name}`);
-        if (!entry) continue;
-        const records = asTaskRecords(await readEntry(entry), name);
-        replaceSqliteDomain(db, `task:${name}`, records.map((value) => ({ key: String(value.id), value })), false);
-      }
-      const mcp = byName.get('server/mcp/servers.json');
-      replaceSqliteDomain(db, 'mcp', mcp ? [{ key: 'primary', value: JSON.parse((await readEntry(mcp)).toString('utf8')) }] : [], false);
-      // A successful restore changes the authoritative SQLite state even
-      // though it is prepared in a staged image. Close the ordinary rollback
-      // window before swapping the image into place.
-      db.exec('BEGIN IMMEDIATE');
-      markSqliteDatabaseChanged(db);
-      db.exec('COMMIT');
-      db.close();
+      try {
+        replaceSqliteDomain(db, 'provider-config', [{ key: 'primary', value: state }], false);
+        if (workspace) replaceSqliteDomain(db, 'workspace', [{ key: 'primary', value: workspace }], false);
+        for (const [name, records] of tasks) {
+          replaceSqliteDomain(db, 'task:' + name, records.map((value) => ({ key: value.id, value })), false);
+        }
+        // Content exports omit MCP intentionally; explicit legacy entries still restore.
+        if (mcp || backupMode === 'complete') replaceSqliteDomain(db, 'mcp', mcp ? [{ key: 'primary', value: mcp }] : [], false);
+        db.exec('BEGIN IMMEDIATE');
+        markSqliteDatabaseChanged(db);
+        db.exec('COMMIT');
+      } finally { db.close(); }
       await transaction.copy(stagedDatabase, sqliteDatabasePath(dataDir));
     } else {
       await transaction.write(statePath, jsonBuffer(state));
     }
-    if (workspace && !isSqliteActive(dataDir)) await transaction.write(workspacePath, jsonBuffer(workspace));
+    if (workspace && !sqliteActive) await transaction.write(workspacePath, jsonBuffer(workspace));
 
   const restoredLogs = entries.filter((entry) => entry.name.startsWith('server/logs/') && entry.name.endsWith('.jsonl'));
   for (const name of (await readDirectoryIfMissing(dataDir)).filter((value) => /^generation-logs(?:-\d+)?\.jsonl$/.test(value))) await transaction.remove(path.join(dataDir, name));
   for (const entry of restoredLogs) await writeEntry(transaction, path.join(dataDir, path.basename(entry.name)), entry);
-  const masterKey = byName.get('server/master.key');
   if (masterKey && !process.env.SANMAO_MASTER_KEY?.trim()) await writeEntry(transaction, keyPath, masterKey);
 
   const imageRoot = getDefaultStoragePath();
@@ -413,7 +434,8 @@ async function restoreArchive(entries: RestoreEntry[]) {
     const relative = entry.name.slice('images/'.length).replace(/\\/g, '/');
     if (relative && !relative.startsWith('/') && !relative.split('/').includes('..') && isImageFile(relative)) expectedImages.add(path.resolve(imageRoot, relative));
   }
-  await removeStaleFiles(transaction, imageRoot, expectedImages, isImageFile);
+  // An absent domain in a historical archive is not a request to clear the device.
+  if (manifest.imageCount === expectedImages.size) await removeStaleFiles(transaction, imageRoot, expectedImages, isImageFile);
   let restoredImages = 0;
   for (const entry of entries.filter((value) => value.name.startsWith('images/'))) {
     const relative = entry.name.slice('images/'.length).replace(/\\/g, '/');
@@ -432,7 +454,7 @@ async function restoreArchive(entries: RestoreEntry[]) {
     const relative = entry.name.slice('videos/'.length).replace(/\\/g, '/');
     if (relative && !relative.startsWith('/') && !relative.split('/').includes('..') && /\.(mp4|webm|mov|m4v|ogv)$/i.test(relative)) expectedVideos.add(path.resolve(videoRoot, relative));
   }
-  await removeStaleFiles(transaction, videoRoot, expectedVideos, (file) => /\.(mp4|webm|mov|m4v|ogv)$/i.test(file));
+  if (manifest.videoCount === expectedVideos.size) await removeStaleFiles(transaction, videoRoot, expectedVideos, (file) => /\.(mp4|webm|mov|m4v|ogv)$/i.test(file));
   for (const entry of entries.filter((value) => value.name.startsWith('videos/'))) {
     const relative = entry.name.slice('videos/'.length).replace(/\\/g, '/');
     if (!relative || relative.startsWith('/') || relative.split('/').includes('..') || !/\.(mp4|webm|mov|m4v|ogv)$/i.test(relative)) continue;
@@ -449,7 +471,7 @@ async function restoreArchive(entries: RestoreEntry[]) {
     const relative = entry.name.slice('audio/'.length).replace(/\\/g, '/');
     if (relative && !relative.startsWith('/') && !relative.split('/').includes('..') && /\.(mp3|wav|ogg|oga|m4a|aac|flac|opus|pcm|webm)$/i.test(relative)) expectedAudio.add(path.resolve(audioRoot, relative));
   }
-  await removeStaleFiles(transaction, audioRoot, expectedAudio, (file) => isMediaFile(file, 'audio'));
+  if (manifest.audioCount === expectedAudio.size) await removeStaleFiles(transaction, audioRoot, expectedAudio, (file) => isMediaFile(file, 'audio'));
   for (const entry of entries.filter((value) => value.name.startsWith('audio/'))) {
     const relative = entry.name.slice('audio/'.length).replace(/\\/g, '/');
     if (!relative || relative.startsWith('/') || relative.split('/').includes('..') || !isMediaFile(relative, 'audio')) continue;
@@ -474,23 +496,17 @@ async function restoreArchive(entries: RestoreEntry[]) {
     restoredSkillIds.add(relative.split('/')[0]);
   }
 
-  if (!isSqliteActive(dataDir)) {
-    for (const entry of entries.filter((value) => value.name.startsWith('server/tasks/'))) {
-      const name = path.basename(entry.name);
-      if (!(SNAPSHOT_DURABLE_FILES as readonly string[]).includes(name)) continue;
-      asTaskRecords(await readEntry(entry), name);
-      await writeEntry(transaction, path.join(dataDir, name), entry);
+  if (!sqliteActive) {
+    for (const name of tasks.keys()) {
+      const entry = byName.get('server/tasks/' + name);
+      if (entry) await writeEntry(transaction, path.join(dataDir, name), entry);
     }
-  }
-  const restoredMcp = byName.get('server/mcp/servers.json');
-  if (!isSqliteActive(dataDir)) {
-    if (restoredMcp) await writeEntry(transaction, path.join(dataDir, 'mcp', 'servers.json'), restoredMcp);
-    else await transaction.remove(path.join(dataDir, 'mcp', 'servers.json'));
+    if (mcpEntry) await writeEntry(transaction, path.join(dataDir, 'mcp', 'servers.json'), mcpEntry);
+    else if (backupMode === 'complete') await transaction.remove(path.join(dataDir, 'mcp', 'servers.json'));
   }
   let restoredArtifacts = 0;
   const artifactRoot = path.resolve(dataDir, 'artifacts');
-  const expectedArtifacts = new Set(entries.filter((value) => value.name.startsWith('artifacts/')).map((entry) => path.resolve(artifactRoot, entry.name.slice('artifacts/'.length).replace(/\\/g, '/'))));
-  await removeStaleFiles(transaction, artifactRoot, expectedArtifacts, () => true);
+  // Protection snapshots do not include artifacts. Restore listed files without deleting other local artifacts.
   for (const entry of entries.filter((value) => value.name.startsWith('artifacts/'))) {
     const relative = entry.name.slice('artifacts/'.length).replace(/\\/g, '/');
     if (!relative || relative.startsWith('/') || relative.split('/').includes('..')) continue;
@@ -501,6 +517,7 @@ async function restoreArchive(entries: RestoreEntry[]) {
     restoredArtifacts += 1;
   }
 
+    if (sqliteActive) assertSqliteRestoreCanReplace(dataDir);
     await transaction.commit();
     return { client, manifest: { ...manifest, backupMode, schemaVersion: BACKUP_SCHEMA_VERSION }, restoredImages, restoredVideos, restoredAudio, restoredArtifacts, restoredWorkspace: Boolean(workspace), restoredSkills: restoredSkillIds.size, restoredSkillFiles, externalMasterKey: Boolean(manifest.externalMasterKey), includesSecrets: backupMode === 'complete' };
   } catch (error) {
@@ -571,7 +588,8 @@ export async function restoreBackupArchive(uploaded: Buffer, backupPassword: str
   const encrypted = isEncryptedBackup(uploaded);
   const archive = encrypted ? decryptBackupPayload(uploaded, backupPassword) : uploaded;
   if (archive.byteLength > maxArchiveBytes) throw new Error(`Backup archive exceeds ${maxArchiveLabel}`);
-  const result = await withStorageMaintenance(dataDir, async () => restoreArchive(await extractBackupArchiveStreaming(archive)));
+  const prepared = await prepareArchiveRestore(await extractBackupArchiveStreaming(archive));
+  const result = await withStorageMaintenance(dataDir, () => restoreArchive(prepared));
   const output = { legacyUnencrypted: !encrypted, ...result };
   void observer?.emit({ operationId, kind: 'backup', phase: 'completed', at: Date.now(), durationMs: Date.now() - startedAt, status: 'restored', identity: 'buffer' });
   return output;
@@ -601,7 +619,8 @@ export async function restoreBackupArchiveFile(uploadedPath: string, backupPassw
     }
     const info = await stat(archivePath);
     if (info.size > maxArchiveBytes) throw new Error(`Backup archive exceeds ${maxArchiveLabel}`);
-    const result = await withStorageMaintenance(dataDir, async () => restoreArchive(await extractBackupArchiveFile(archivePath, extractDir)));
+    const prepared = await prepareArchiveRestore(await extractBackupArchiveFile(archivePath, extractDir));
+    const result = await withStorageMaintenance(dataDir, () => restoreArchive(prepared));
     const output = { legacyUnencrypted: !encrypted, ...result };
     void observer?.emit({ operationId, kind: 'backup', phase: 'completed', at: Date.now(), durationMs: Date.now() - startedAt, status: 'restored', identity: 'file' });
     return output;

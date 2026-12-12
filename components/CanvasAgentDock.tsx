@@ -1458,6 +1458,7 @@ export default function CanvasAgentDock({
       ...(response.parallelReviews?.length ? { parallelReviews: readAgentReviewReceipts(response.parallelReviews) } : {}),
       ...(response.files?.length ? { files: readStoredFiles(response.files) } : {}),
       progressSteps: workspaceExecutionSteps(response.progressSteps),
+      ...(response.commandSteps?.length ? { commandSteps: response.commandSteps } : {}),
       ...(canvasPatch ? { canvasPatch, ...(canvasPatchApplied ? { canvasPatchApplied: true } : {}), ...(canvasPatchError ? { canvasPatchError } : {}) } : {}),
     };
     setMessages((value) => value.map((message) => message.id === run.pendingId ? stored : message));
@@ -1592,6 +1593,12 @@ export default function CanvasAgentDock({
         wait: (runId, signal) => waitForAssistantRun(runId, {
           signal,
           onRunStatus: observeStatus,
+          onCommandSteps: (steps) => {
+            if (!isCurrentCanvasAssistantRun(activeRunRef.current, active)) return;
+            setMessages((current) => current.map((item) => item.id === message.id
+              ? { ...item, commandSteps: steps }
+              : item));
+          },
           onRunConnectionIssue: (detail) => { if (detail) setProgressDetail(detail); },
         }),
       });
@@ -1608,20 +1615,21 @@ export default function CanvasAgentDock({
     } catch (error) {
       if (controller.signal.aborted) return;
       const interruptedRun = (error as { agentRunStatus?: AgentAssistantRunStatus } | null)?.agentRunStatus;
+      const commandSteps = readCommandSteps((error as { commandSteps?: unknown } | null)?.commandSteps);
       const nextStatus = interruptedRun || observedStatus;
       const reason = error instanceof Error ? error.message : "继续原任务失败，请稍后重试。";
       setMessages((current) => current.map((item) => {
         if (item.id !== message.id) return item;
         if (nextStatus.state === "failed") {
-          return { ...item, pending: undefined, activity: undefined, assistantRun: undefined, interrupted: undefined, error: reason, agentRunStatus: nextStatus, content: "任务执行失败：" + reason };
+          return { ...item, pending: undefined, activity: undefined, assistantRun: undefined, interrupted: undefined, error: reason, agentRunStatus: nextStatus, content: "任务执行失败：" + reason, ...(commandSteps.length ? { commandSteps } : {}) };
         }
         if (nextStatus.state === "cancelled") {
-          return { ...item, pending: undefined, activity: undefined, assistantRun: undefined, interrupted: true, agentRunStatus: nextStatus, content: "这条任务已取消。" };
+          return { ...item, pending: undefined, activity: undefined, assistantRun: undefined, interrupted: true, agentRunStatus: nextStatus, content: "这条任务已取消。", ...(commandSteps.length ? { commandSteps } : {}) };
         }
         if (nextStatus.state === "interrupted") {
-          return { ...item, pending: undefined, activity: undefined, interrupted: true, agentRunStatus: nextStatus };
+          return { ...item, pending: undefined, activity: undefined, interrupted: true, agentRunStatus: nextStatus, ...(commandSteps.length ? { commandSteps } : {}) };
         }
-        return { ...item, pending: true, activity: { stage: "running", message: "正在重新连接原任务…" }, agentRunStatus: nextStatus };
+        return { ...item, pending: true, activity: { stage: "running", message: "正在重新连接原任务…" }, agentRunStatus: nextStatus, ...(commandSteps.length ? { commandSteps } : {}) };
       }));
       if (nextStatus.state !== "interrupted" && nextStatus.state !== "cancelled") notify(reason, "error");
     } finally {
@@ -2074,6 +2082,12 @@ export default function CanvasAgentDock({
               activeRun.remoteRequestStarted = true;
             },
             onRunStatus: (next) => updateManagedRunStatus(next, { runId: progressRunId, scopeKey: runScopeKey, pendingId: assistantMessageId }),
+            onCommandSteps: (steps) => {
+              if (!isCurrent()) return;
+              setMessages((current) => current.map((message) => message.id === assistantMessageId
+                ? { ...message, commandSteps: steps }
+                : message));
+            },
             onRunConnectionIssue: (message) => {
               if (isCurrent()) setProgressDetail(message);
             },
@@ -2203,6 +2217,7 @@ export default function CanvasAgentDock({
         if (!isCurrent()) return;
         const message = error instanceof Error ? error.message : "Agent 请求失败";
         const interruptedRun = (error as { agentRunStatus?: AgentAssistantRunStatus } | null)?.agentRunStatus;
+        const commandSteps = readCommandSteps((error as { commandSteps?: unknown } | null)?.commandSteps);
         const partial = streamTextRef.current.trim();
         const unconfirmed = canvasRunOutcomeUnconfirmed(error, activeRun.remoteRequestStarted);
         const stopped = !unconfirmed && (activeRun.cancelRequested || (error instanceof DOMException && error.name === "AbortError"));
@@ -2222,15 +2237,18 @@ export default function CanvasAgentDock({
               ...item, pending: undefined, activity: undefined, interrupted: true,
               content: partial || "任务在服务重启后中断，请检查原任务的恢复状态。",
               agentRunStatus: interruptedRun, error: undefined,
+              ...(commandSteps.length ? { commandSteps } : {}),
             };
           }
-          if (stopped) return finalizeCanvasAssistantRunMessage(item, partial);
+          if (stopped) return { ...finalizeCanvasAssistantRunMessage(item, partial), ...(commandSteps.length ? { commandSteps } : {}) };
           return {
             ...item, pending: undefined, activity: undefined,
             assistantRun: unconfirmed ? item.assistantRun : undefined,
             outcomeUnconfirmed: unconfirmed || undefined,
             content: unconfirmed ? `原任务结果待核对：${friendly}` : `请求失败：${friendly}`,
             error: message,
+
+            ...(commandSteps.length ? { commandSteps } : {}),
             ...(unconfirmed ? {} : {
               retryText: lastUserTextRef.current,
               ...(turnNodeReferences.length ? { retryReferences: turnNodeReferences } : {}),
@@ -3054,7 +3072,7 @@ export default function CanvasAgentDock({
                 onResolved={(outcome) => resolveMessageApproval(message.id, outcome)}
               />
             ) : null}
-            <AgentProgressSummary steps={message.progressSteps} />
+            <AgentProgressSummary steps={message.progressSteps} commandSteps={message.commandSteps} live={Boolean(message.pending || message.activity)} collapsible />
             {message.images?.length ? (
               message.images.some((image) => image.batchId) || message.batchItems?.length ? (
                 <div className="canvas-agent-dock-batch-summary">

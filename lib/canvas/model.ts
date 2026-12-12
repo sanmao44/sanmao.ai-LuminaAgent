@@ -473,14 +473,10 @@ function normalizeNode(value: unknown): CanvasNode | null {
   }
   if (type === "media" && data.kind === "video")
     data.params = normalizeVideoNodeParams(data);
-  if ((type === "media" || type === "upscale") && data.url && data.status === "failed"
+  if (type === "media" && data.url && data.status === "failed"
     && data.taskTracking !== "stale" && data.taskTracking !== "stopped") {
     data.status = "completed";
-    data.statusLabel = type === "upscale"
-      ? "超分节点生成的结果"
-      : data.kind === "video"
-        ? "视频已完成"
-        : "图片已完成";
+    data.statusLabel = data.kind === "video" ? "视频已完成" : "图片已完成";
     data.progress = 100;
     data.processingStartedAt = undefined;
   }
@@ -1124,20 +1120,20 @@ export function recoverInterruptedCanvasDocument(
     }
 
     if (node.type === "upscale") {
-      if (node.data.jobId && node.data.upscaleRequestId) return node;
-      if (node.data.upscaleRequestId) {
-        return {
-          ...node,
-          data: {
-            ...node.data,
-            status: "failed" as const,
-            statusLabel: "上次超分任务暂时无法连接，正在后台恢复",
-            taskTracking: "stale" as const,
-            processingStartedAt: undefined,
-          },
-        };
-      }
-      return interrupted(node, "上次超分任务已中断，可重试");
+      if (node.data.jobId && node.data.upscaleRequestId && node.data.processingStartedAt) return node;
+      return {
+        ...node,
+        data: {
+          ...node.data,
+          status: "failed" as const,
+          statusLabel: node.data.upscaleRequestId
+            ? "上次超分任务结果待确认，请检查结果，勿重复提交"
+            : "超分任务编号缺失，请先核对服务商记录，勿重复提交",
+          taskTracking: "stale" as const,
+          processingStartedAt: undefined,
+          progress: undefined,
+        },
+      };
     }
 
     if (node.type === "angle")

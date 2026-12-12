@@ -158,7 +158,9 @@ test('客户端完成握手、翻页列工具，并在调用后带回会话 id',
   const call = await mcp.callMcpTool(server, 'search', { q: 'x' }, { fetchImpl });
   assert.equal(call.isError, false);
   assert.match(call.text, /echo:search/);
-  assert.match(call.text, /\[image\]/, '二进制内容只标注类型，不进上下文');
+  assert.equal(call.text, 'echo:search', '图片不文本化为占位符，文本通道只保留工具文本');
+  assert.equal(call.images, undefined, '缺少 MIME 且非有效 base64 的图片不能作为模型图片输入');
+  assert.equal(call.imageRejections, 1, '无效图片必须记录拒绝，不能伪装成已查看');
   assert.equal(seen.filter((item) => item.method === 'initialize').length, 1, '同一服务只握手一次');
 
   const probe = await mcp.probeMcpServer(server, { fetchImpl });

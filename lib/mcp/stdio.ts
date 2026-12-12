@@ -19,7 +19,7 @@ import {
   MCP_PROTOCOL_VERSION,
   McpError,
   negotiateMcpProtocolVersion,
-  resultText,
+  parseMcpCallResult,
   type McpProtocolNegotiation,
   type McpRequestOptions,
 } from './protocol';
@@ -405,7 +405,7 @@ export async function callStdioTool(
       if (typeof content !== 'string') return { text: '文件工具未返回可标记行号的文本。', isError: true };
       return formatFilesystemTextRange(content, range);
     }
-    return { text: resultText(result), isError: Boolean(result?.isError) };
+    return parseMcpCallResult(result);
   });
 }
 

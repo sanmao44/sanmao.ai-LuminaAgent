@@ -128,25 +128,44 @@ export async function describeBackupSource(source: BackupArchiveSource) {
 
 function writeChunk(stream: ReturnType<typeof createGzip>, chunk: Buffer) {
   return new Promise<void>((resolve, reject) => {
-    const onError = (error: Error) => { stream.off('drain', onDrain); reject(error); };
-    const onDrain = () => { stream.off('error', onError); resolve(); };
-    stream.once('error', onError);
-    if (stream.write(chunk)) {
+    const cleanup = () => {
       stream.off('error', onError);
-      resolve();
-    } else stream.once('drain', onDrain);
+      stream.off('drain', onDrain);
+      stream.off('close', onClose);
+    };
+    const onError = (error: Error) => { cleanup(); reject(error); };
+    const onDrain = () => { cleanup(); resolve(); };
+    const onClose = () => onError(stream.errored ?? new Error('备份归档写入流已关闭'));
+    if (stream.destroyed) { onClose(); return; }
+    stream.once('error', onError);
+    stream.once('close', onClose);
+    stream.once('drain', onDrain);
+    try {
+      if (stream.write(chunk)) onDrain();
+    } catch (error) { onError(error instanceof Error ? error : new Error(String(error))); }
   });
 }
 
 async function writeFileSource(stream: ReturnType<typeof createGzip>, source: Extract<BackupArchiveSource, { filePath: string }>, name: string) {
   let bytes = 0;
   const hash = createHash('sha256');
-  for await (const chunk of createReadStream(source.filePath, { highWaterMark: 1024 * 1024 })) {
-    const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    bytes += value.length;
-    if (bytes > source.size) throw new Error(`备份文件在读取期间发生变化：${name}`);
-    hash.update(value);
-    await writeChunk(stream, value);
+  const input = createReadStream(source.filePath, { highWaterMark: 1024 * 1024 });
+  const closed = streamFinished(input, { cleanup: true }).catch(() => undefined);
+  const stopInput = () => { input.destroy(); };
+  stream.once('close', stopInput);
+  if (stream.destroyed) stopInput();
+  try {
+    for await (const chunk of input) {
+      const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      bytes += value.length;
+      if (bytes > source.size) throw new Error(`备份文件在读取期间发生变化：${name}`);
+      hash.update(value);
+      await writeChunk(stream, value);
+    }
+  } finally {
+    stream.off('close', stopInput);
+    input.destroy();
+    await closed;
   }
   const digest = hash.digest('hex');
   if (bytes !== source.size || (source.sha256 !== undefined && digest !== source.sha256)) {
@@ -227,7 +246,12 @@ export function extractBackupArchive(archive: Buffer, options: Partial<BackupArc
   let offset = 0;
   while (offset + 512 <= tar.length) {
     const header = tar.subarray(offset, offset + 512);
-    if (header.every((byte) => byte === 0)) break;
+    if (header.every((byte) => byte === 0)) {
+      const tail = tar.subarray(offset);
+      if (!tail.every((byte) => byte === 0)) throw new Error('备份归档内容无效');
+      if (tail.length < 1024) throw new Error('备份归档内容不完整');
+      return entries;
+    }
     const shortName = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '');
     const prefixText = header.subarray(345, 500).toString('utf8').replace(/\0.*$/, '');
     const name = prefixText ? prefixText + '/' + shortName : shortName;
@@ -242,7 +266,7 @@ export function extractBackupArchive(archive: Buffer, options: Partial<BackupArc
     entries.push({ name, data: tar.subarray(offset, offset + size) });
     offset += Math.ceil(size / 512) * 512;
   }
-  return entries;
+  throw new Error('备份归档内容不完整');
 }
 
 /**
@@ -257,11 +281,15 @@ export async function extractBackupArchiveStreaming(archive: Buffer, options: Pa
   const entries: BackupArchiveEntry[] = [];
   let pending: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   let current: { name: string; size: number; parts: Buffer[]; remaining: number; padding: number } | null = null;
-  let finished = false;
+  let terminatorBytes = 0;
 
   const consume = (chunk: Buffer) => {
     budget.addExpanded(chunk.length);
-    if (finished) return;
+    if (terminatorBytes) {
+      if (!chunk.every((byte) => byte === 0)) throw new Error('备份归档内容无效');
+      terminatorBytes += chunk.length;
+      return;
+    }
     pending = pending.length ? Buffer.concat([pending, chunk]) as Buffer : chunk;
     while (pending.length) {
       if (current) {
@@ -281,7 +309,12 @@ export async function extractBackupArchiveStreaming(archive: Buffer, options: Pa
       if (pending.length < 512) return;
       const header = pending.subarray(0, 512);
       pending = pending.subarray(512);
-      if (header.every((byte) => byte === 0)) { finished = true; return; }
+      if (header.every((byte) => byte === 0)) {
+        if (!pending.every((byte) => byte === 0)) throw new Error('备份归档内容无效');
+        terminatorBytes = 512 + pending.length;
+        pending = Buffer.alloc(0);
+        return;
+      }
       const shortName = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '');
       const prefixText = header.subarray(345, 500).toString('utf8').replace(/\0.*$/, '');
       const name = prefixText ? prefixText + '/' + shortName : shortName;
@@ -302,7 +335,7 @@ export async function extractBackupArchiveStreaming(archive: Buffer, options: Pa
     gunzip.end(archive);
   });
   if (error) throw error;
-  if (current || !finished) throw new Error('备份归档内容不完整');
+  if (current || terminatorBytes < 1024) throw new Error('备份归档内容不完整');
   return entries;
 }
 
@@ -329,7 +362,7 @@ export async function extractBackupArchiveFile(archivePath: string, stagingDir: 
     output: ReturnType<typeof createWriteStream>;
     hash: ReturnType<typeof createHash>;
   } | null = null;
-  let finished = false;
+  let terminatorBytes = 0;
   let index = 0;
 
   const finishEntry = async () => {
@@ -355,7 +388,11 @@ export async function extractBackupArchiveFile(archivePath: string, stagingDir: 
 
   const consume = async (chunk: Buffer) => {
     budget.addExpanded(chunk.length);
-    if (finished) return;
+    if (terminatorBytes) {
+      if (!chunk.every((byte) => byte === 0)) throw new Error('备份归档内容无效');
+      terminatorBytes += chunk.length;
+      return;
+    }
     pending = pending.length ? Buffer.concat([pending, chunk]) as Buffer<ArrayBufferLike> : chunk;
     while (pending.length) {
       if (current) {
@@ -374,7 +411,12 @@ export async function extractBackupArchiveFile(archivePath: string, stagingDir: 
       if (pending.length < 512) return;
       const header = pending.subarray(0, 512);
       pending = pending.subarray(512);
-      if (header.every((byte) => byte === 0)) { finished = true; return; }
+      if (header.every((byte) => byte === 0)) {
+        if (!pending.every((byte) => byte === 0)) throw new Error('备份归档内容无效');
+        terminatorBytes = 512 + pending.length;
+        pending = Buffer.alloc(0);
+        return;
+      }
       const shortName = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '');
       const prefixText = header.subarray(345, 500).toString('utf8').replace(/\0.*$/, '');
       const name = prefixText ? prefixText + '/' + shortName : shortName;
@@ -398,7 +440,7 @@ export async function extractBackupArchiveFile(archivePath: string, stagingDir: 
   try {
     input.pipe(gunzip);
     for await (const chunk of gunzip) await consume(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    if (current || !finished) throw new Error('备份归档内容不完整');
+    if (current || terminatorBytes < 1024) throw new Error('备份归档内容不完整');
     return entries;
   } catch (error) {
     const closed = [streamFinished(input, { cleanup: true }), streamFinished(gunzip, { cleanup: true }), closeEntry()];

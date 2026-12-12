@@ -34,7 +34,7 @@ export default function AgentProgressSummary({ steps = [], commandSteps = [], li
     return (
       <details className="agent-progress-summary">
         <summary>执行过程 · {counts.join(' · ')}</summary>
-        <AgentCommandSteps steps={commandSteps} expandAll />
+        <AgentCommandSteps steps={commandSteps} />
         <AgentProgressStepList steps={steps} live={live} />
       </details>
     );

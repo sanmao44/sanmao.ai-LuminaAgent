@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync, type Cipher, type DecipherGCM } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { Readable, Transform } from 'node:stream';
+import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { open, rm } from 'node:fs/promises';
 
@@ -80,11 +80,12 @@ export async function encryptBackupFile(inputPath: string, outputPath: string, p
   const output = createWriteStream(outputPath, { flags: 'wx' });
   let outputCreated = false;
   output.once('open', () => { outputCreated = true; });
+  const outputClosed = new Promise<void>((resolve) => output.once('close', resolve));
   const sourceHash = expected ? createHash('sha256') : null;
   let sourceBytes = 0;
-  const source = Readable.from((async function* () {
+  const source = async function* (chunks: AsyncIterable<Buffer | string>) {
     yield header;
-    for await (const raw of input) {
+    for await (const raw of chunks) {
       const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
       sourceBytes += chunk.length;
       sourceHash?.update(chunk);
@@ -98,9 +99,9 @@ export async function encryptBackupFile(inputPath: string, outputPath: string, p
     }
     const tail = cipher.final();
     if (tail.length) yield tail;
-  })());
+  };
   try {
-    await pipeline(source, output);
+    await pipeline(input, source, output);
     const tag = cipher.getAuthTag().toString('base64url');
     const finalHeader = Buffer.from(`${JSON.stringify({ ...envelope, tag })}\n`, 'utf8');
     if (finalHeader.length !== header.length) throw new Error('Backup encryption header length changed');
@@ -112,8 +113,8 @@ export async function encryptBackupFile(inputPath: string, outputPath: string, p
     } finally { await handle.close(); }
   } catch (error) {
     input.destroy();
-    source.destroy();
     output.destroy();
+    await outputClosed;
     if (outputCreated) await rm(outputPath, { force: true }).catch(() => undefined);
     throw error instanceof Error ? error : new Error(String(error));
   }
@@ -163,8 +164,9 @@ export async function verifyEncryptedBackupFile(filePath: string, password: stri
     const sha256 = hash.digest('hex');
     if (expected && (bytes !== expected.bytes || sha256 !== expected.sha256)) throw new Error('Backup integrity check failed');
     return { bytes, sha256 };
-  } catch {
+  } catch (error) {
     input.destroy();
+    if (error instanceof Error && 'code' in error && typeof error.code === 'string' && /^E[A-Z0-9]+$/.test(error.code)) throw error;
     throw new Error('Encrypted backup authentication or integrity check failed');
   }
 }
@@ -212,6 +214,7 @@ export async function decryptBackupFile(inputPath: string, outputPath: string, p
   const output = createWriteStream(outputPath, { flags: 'wx' });
   let outputCreated = false;
   output.once('open', () => { outputCreated = true; });
+  const outputClosed = new Promise<void>((resolve) => output.once('close', resolve));
 
   let headerBuffer = Buffer.alloc(0);
   let decipher: DecipherGCM | null = null;
@@ -267,8 +270,10 @@ export async function decryptBackupFile(inputPath: string, outputPath: string, p
     // pipeline consumes stream errors, destroys peers on failure, and settles
     // after the filesystem streams close before the incomplete output is removed.
     await pipeline(input, decryptor, output);
-  } catch {
+  } catch (error) {
+    await outputClosed;
     if (outputCreated) await rm(outputPath, { force: true }).catch(() => undefined);
+    if (error instanceof Error && 'code' in error && typeof error.code === 'string' && /^E[A-Z0-9]+$/.test(error.code)) throw error;
     throw new Error('备份密码错误或备份文件已被篡改');
   }
 }

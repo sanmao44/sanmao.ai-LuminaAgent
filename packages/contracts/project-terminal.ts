@@ -22,7 +22,7 @@ export type AgentProjectTerminalResult = {
 export interface AgentProjectTerminalPort {
   listAuthorizedRoots(): readonly string[];
   validateDirectory(directory: string, authorizedRoots: readonly string[]): AgentProjectCommandSelection;
-  run(input: AgentProjectTerminalRequest, options?: { signal?: AbortSignal; timeoutMs?: number; receipt?: AgentCommandReceipt }): Promise<AgentProjectTerminalResult>;
+  run(input: AgentProjectTerminalRequest, options?: { signal?: AbortSignal; timeoutMs?: number; readOnly?: boolean; receipt?: AgentCommandReceipt }): Promise<AgentProjectTerminalResult>;
 }
 
 /** Reject malformed shell text and obvious literal credentials before it reaches approval storage. */
