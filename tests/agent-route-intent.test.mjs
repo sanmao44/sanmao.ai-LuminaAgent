@@ -1138,7 +1138,28 @@ test('普通问答绕过语义规划和 MCP 能力发现', async () => {
     assert.equal(explanation.modelCalls.length, 1);
     assert.equal(explanation.searchCalls.length, 0);
     assert.equal(explanation.discoveryCalls.length, 0);
+    if (options.source === 'canvas') {
+      const systemPrompt = explanation.modelCalls[0]?.payload?.messages?.find((message) => message.role === 'system')?.content || '';
+      assert.match(systemPrompt, /后续方向/);
+      assert.match(systemPrompt, /### 你还可以继续/);
+    }
   }
+});
+
+test('普通回答只保留模型根据本轮正文生成的后续方向', async () => {
+  const specific = harness({
+    reply: () => ({ content: '关于咖啡萃取的回答。\n\n### 后续方向\n1. 对比浅烘豆和深烘豆的水温差异\n2. 解释研磨度如何影响过萃\n3. 给出手冲参数的排查顺序' }),
+  });
+  const specificResult = await specific.post([{ role: 'user', content: '为什么这杯咖啡会过萃？' }]);
+  assert.deepEqual(specificResult.followUps?.map((item) => item.prompt), [
+    '对比浅烘豆和深烘豆的水温差异',
+    '解释研磨度如何影响过萃',
+    '给出手冲参数的排查顺序',
+  ]);
+
+  const ordinary = harness({ reply: () => ({ content: '这是一个只回答当前问题的简短说明。' }) });
+  const ordinaryResult = await ordinary.post([{ role: 'user', content: '什么是冷萃咖啡？' }]);
+  assert.equal('followUps' in ordinaryResult, false);
 });
 
 const externalRouteClassifierRuntime = {

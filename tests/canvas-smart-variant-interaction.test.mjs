@@ -8,7 +8,7 @@ const planningSource = readFileSync(new URL("../lib/canvas/smart-variant.ts", im
 
 test("smart variant portal isolates native control events from canvas gestures", () => {
   const portal = dialog;
-  for (const event of ["PointerDownCapture", "PointerMoveCapture", "PointerUpCapture", "PointerCancelCapture", "PointerDown", "PointerMove", "PointerUp", "Click", "DoubleClick", "Wheel"]) {
+  for (const event of ["PointerDownCapture", "PointerMoveCapture", "PointerUpCapture", "PointerCancelCapture", "MouseDownCapture", "MouseMoveCapture", "MouseUpCapture", "SelectCapture", "PointerDown", "PointerMove", "PointerUp", "Click", "DoubleClick", "Wheel"]) {
     assert.ok(portal.includes(`on${event}={(event) => event.stopPropagation()}`));
   }
   assert.ok(source.includes("if (!event.currentTarget.contains(event.target as Node)) return;"));
@@ -18,6 +18,9 @@ test("smart variant portal isolates native control events from canvas gestures",
   assert.ok(portal.includes("onContextMenu={(event) => event.stopPropagation()}"));
   assert.ok(portal.includes('className="smart-variant-source-panel"'));
   assert.ok(portal.includes('className="smart-variant-selectable-text"'));
+  assert.ok(portal.includes('style={{ userSelect: "text", WebkitUserSelect: "text", touchAction: "auto" }}'));
+  assert.ok(!portal.includes("smart-variant-copy"));
+  assert.ok(!portal.includes("复制全文"), "the source panel must use native range selection, not a copy-all button");
 });
 
 test("smart variant apply uses the session target instead of current selection", () => {

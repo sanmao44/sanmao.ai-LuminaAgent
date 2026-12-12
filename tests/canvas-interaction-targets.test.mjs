@@ -12,7 +12,13 @@ class FakeElement {
   }
 
   closest(selector) {
-    return selector.split(",").some((item) => this.matches.has(item.trim())) ? this : null;
+    const selectors = new Set(selector.split(",").map((item) => item.trim()));
+    let current = this;
+    while (current) {
+      if (Array.from(current.matches || []).some((item) => selectors.has(item))) return current;
+      current = current.parentElement;
+    }
+    return null;
   }
 }
 
@@ -42,7 +48,11 @@ test("canvas wheel isolation preserves node and overlay rules", () => {
 
 test("native text selection inside an isolated overlay bypasses canvas shortcuts", () => {
   const isolated = new FakeElement(new Set(["[data-canvas-interaction-isolate]"]));
-  const textNode = { parentElement: isolated };
+  const sourcePanel = new FakeElement(new Set([".smart-variant-source-panel"]));
+  sourcePanel.parentElement = isolated;
+  const sourceText = new FakeElement(new Set([".smart-variant-selectable-text"]));
+  sourceText.parentElement = sourcePanel;
+  const textNode = { parentElement: sourceText };
   const outside = new FakeElement();
   assert.equal(interactionTargets.isNativeTextSelectionInsideInteractionIsolation({
     isCollapsed: false,

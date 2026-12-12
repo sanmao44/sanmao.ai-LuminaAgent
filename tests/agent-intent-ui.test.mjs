@@ -54,6 +54,7 @@ test('renders follow-up directions only when the reply provided them', () => {
   assert.match(markup, /agent-direction-section/);
   assert.match(markup, /agent-direction-option/);
   assert.match(markup, /aria-label="[^"]+"/);
+  assert.doesNotMatch(markup, /title="[^"]+"/);
 });
 
 test('cleans Markdown decoration from follow-up button labels', () => {

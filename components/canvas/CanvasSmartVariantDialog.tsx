@@ -30,6 +30,10 @@ export default function CanvasSmartVariantDialog({ open, sources, currentSources
             onPointerMoveCapture={(event) => event.stopPropagation()}
             onPointerUpCapture={(event) => event.stopPropagation()}
             onPointerCancelCapture={(event) => event.stopPropagation()}
+            onMouseDownCapture={(event) => event.stopPropagation()}
+            onMouseMoveCapture={(event) => event.stopPropagation()}
+            onMouseUpCapture={(event) => event.stopPropagation()}
+            onSelectCapture={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onPointerMove={(event) => event.stopPropagation()}
             onPointerUp={(event) => event.stopPropagation()}
@@ -46,7 +50,7 @@ export default function CanvasSmartVariantDialog({ open, sources, currentSources
               </header>
               {loading ? <div className="smart-variant-loading">正在分析共同提示词和直接连接的 Agent 文案…<button type="button" onClick={onCancel}>停止分析</button></div> : error ? <div className="smart-variant-error">{error}</div> : plan && (
                 <div className="smart-variant-grid">
-                  <section className="smart-variant-source-panel">
+                    <section className="smart-variant-source-panel" style={{ userSelect: "text", WebkitUserSelect: "text", touchAction: "auto" }}>
                     <b>分析来源</b>
                     {JSON.stringify(sources) !== JSON.stringify(currentSources) && <p role="status">原文已更新；当前显示上次分析来源。</p>}
                     {sources.map((source) => <details key={source.id} open>
