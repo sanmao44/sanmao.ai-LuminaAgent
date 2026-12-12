@@ -8,6 +8,7 @@ import { createTsRequire } from './ts-require.mjs';
 const load = createTsRequire(process.cwd());
 const { isValidAgentProjectTerminalCommand } = load('./packages/contracts/project-terminal');
 const { projectTerminalDiagnostics } = load('./packages/tool-runtime/project-terminal-diagnostics');
+const { isExecutableProjectCodeRequest, shouldPreferProjectTerminalForCodeWork } = load('./lib/agent/project-terminal-fallback');
 
  test('project terminal accepts bounded shell text but rejects malformed commands and obvious literal credentials', () => {
   assert.equal(isValidAgentProjectTerminalCommand('npm test'), true);
@@ -16,6 +17,28 @@ const { projectTerminalDiagnostics } = load('./packages/tool-runtime/project-ter
   assert.equal(isValidAgentProjectTerminalCommand('echo TOKEN=abcd1234secret'), false);
   assert.equal(isValidAgentProjectTerminalCommand(`echo ${'a'.repeat(2_049)}`), false);
   assert.equal(isValidAgentProjectTerminalCommand('echo sk-12345678901234567890abcdef'), false);
+});
+
+test('CLI-first preference applies only to executable code work with an authorized project terminal', () => {
+  const base = { actionRequested: true, executionAllowed: true, projectSelected: true, terminalAvailable: true };
+  const executable = { executionAllowed: true, projectSelected: true };
+  assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '请检查当前项目代码结构并运行测试' }), true);
+  assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: 'inspect the repository and run npm test' }), true);
+  assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '如何运行 npm test？' }), false);
+  assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: 'Explain how npm test works.' }), false);
+  assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: 'Can you fix the repository bug?' }), true);
+  assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: 'Can you explain how npm test works?' }), false);
+  assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '调用 MCP 读取 GitHub 仓库的最新 issue' }), false);
+  assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '你好，今天怎么样？' }), false);
+  assert.equal(isExecutableProjectCodeRequest({ ...executable, executionAllowed: false, requestText: '修复项目代码' }), false);
+  assert.equal(isExecutableProjectCodeRequest({ ...executable, projectSelected: false, requestText: '修复项目代码' }), false);
+  assert.equal(shouldPreferProjectTerminalForCodeWork({ ...base, requestText: '请检查当前项目代码结构并运行测试' }), true);
+  assert.equal(shouldPreferProjectTerminalForCodeWork({ ...base, requestText: 'inspect the repository and run npm test' }), true);
+  assert.equal(shouldPreferProjectTerminalForCodeWork({ ...base, requestText: '读取项目中的 PNG 截图并总结画面' }), false);
+  assert.equal(shouldPreferProjectTerminalForCodeWork({ ...base, terminalAvailable: false, requestText: '修复项目代码' }), false);
+  assert.equal(shouldPreferProjectTerminalForCodeWork({ ...base, projectSelected: false, requestText: '修复项目代码' }), false);
+  assert.equal(shouldPreferProjectTerminalForCodeWork({ ...base, executionAllowed: false, requestText: '修复项目代码' }), false);
+  assert.equal(shouldPreferProjectTerminalForCodeWork({ ...base, actionRequested: false, requestText: '如何运行 npm test？' }), false);
 });
 
 test('project terminal executes in the authorized project, streams a step, and refuses another directory', async (t) => {
@@ -64,6 +87,30 @@ test('project terminal executes in the authorized project, streams a step, and r
   assert.match(denied.error, /授权/);
   assert.equal(executions.length, 1, 'an unauthorized directory never reaches the sandbox runner');
 });
+test('project terminal returns bounded sanitized output so the Agent can base later steps on actual receipts', () => {
+  const result = projectTerminalDiagnostics({
+    exitCode: 0,
+    outputTruncated: false,
+    stdout: 'README contents\nAPI_KEY=fixture-private-token\nconst answer = 42;\n',
+    stderr: 'C:\\private\\project\\src\\main.ts\n',
+  });
+  assert.equal(result.observedOutput.stdout.includes('README contents'), true);
+  assert.equal(result.observedOutput.stdout.includes('const answer = 42;'), true);
+  assert.match(result.observedOutput.stdout, /敏感行已隐藏/u);
+  assert.equal(result.observedOutput.redactedLineCount, 1);
+  assert.doesNotMatch(JSON.stringify(result), /fixture-private-token|API_KEY=|private\\project/u);
+
+  const large = projectTerminalDiagnostics({
+    exitCode: 0,
+    outputTruncated: false,
+    stdout: 'x'.repeat(5_000),
+    stderr: '',
+  });
+  assert.equal(large.observedOutput.truncated, true);
+  assert.equal(large.outputTruncated, true);
+  assert.ok(large.observedOutput.stdout.length < 4_100);
+});
+
 test('project terminal summarizes TAP and runtime failures while redacting stack paths and secret values', () => {
   const result = projectTerminalDiagnostics({
     exitCode: 1,

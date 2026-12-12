@@ -168,6 +168,46 @@ test('steering joins the original run once at its next model call, with owner an
   assert.equal((await steerAgentAssistantRun(owner, runId, 'queued-turn-2', 'Too late')).status, 409);
 });
 
+test('multiple live guidance messages join one in-progress run before its next model call', async () => {
+  const runId = 'managed-multi-steering';
+  const allowModelCall = deferred();
+  const allowFinish = deferred();
+  let seen;
+  let invocations = 0;
+  await startAgentAssistantRun(
+    { body: { messages: [{ role: 'user', content: '生成一个图' }] } },
+    runId,
+    owner,
+    async (_input, execution) => {
+      invocations += 1;
+      await allowModelCall.promise;
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        seen = execution.readSteering();
+        if (seen.length === 3) break;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      await allowFinish.promise;
+      return { kind: 'json', body: { ok: true, message: '按修正后的要求完成。' } };
+    },
+  );
+  await waitForRun(runId, 'running');
+
+  const submissions = [
+    steerAgentAssistantRun(owner, runId, 'queue-guidance-1', '背景改成蓝色'),
+    steerAgentAssistantRun(owner, runId, 'queue-guidance-2', '主体放大一点'),
+    steerAgentAssistantRun(owner, runId, 'queue-guidance-3', '保留原来的构图'),
+  ];
+  allowModelCall.resolve();
+  const results = await Promise.all(submissions);
+
+  assert.ok(results.every((result) => result.ok));
+  assert.deepEqual([...seen].sort(), ['主体放大一点', '保留原来的构图', '背景改成蓝色'].sort());
+  assert.equal(invocations, 1);
+  allowFinish.resolve();
+  await waitForRun(runId, 'succeeded');
+  assert.equal(invocations, 1);
+});
+
 test('steering after the last model call is not acknowledged or submitted as a new run', async () => {
   const runId = 'managed-steering-late';
   const lastModelCall = deferred();

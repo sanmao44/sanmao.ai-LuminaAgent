@@ -29,7 +29,7 @@ export function canvasAgentImageGenerationIntent(
   if (operation === "edit" || !hasImageReferences || !["image", "mixed"].includes(targetKind)) return false;
   const text = String(instruction || "").replace(/\s+/g, " ").trim();
   if (!text || isPromptOnlyRequest(text) || /(?:为什么|怎么|如何|能不能|是否|请问|解释|分析|讨论|评价)/i.test(text)) return false;
-  const directVisualDesire = /^(?:(?:我)?(?:要|想要|想看)|给我|来(?:一张|一幅|一个|一只|一条|一套|个|张|只|幅)?)\s*.{1,80}$/i.test(text)
+  const directVisualDesire = /^(?:(?:赶紧|快点|马上|立刻|尽快)\s*)?(?:(?:我)?(?:要|想要|想看)|给我|来(?:一张|一幅|一个|一只|一条|一套|个|张|只|幅)?)\s*.{1,80}$/i.test(text)
     && !/(?:建议|意见|方案|思路|说明|提示词|提示语|文案|标题|方向|计划|清单|描述|分析|解释|教程|方法|步骤|策略|文字|内容|回复|答案)/i.test(text)
     && !/^(?:(?:我)?(?:要|想要)(?:知道|了解|确认|询问|问|分析|解释|描述|识别|比较|查看|学习))/i.test(text)
     && !/[?？]/.test(text);
@@ -37,8 +37,8 @@ export function canvasAgentImageGenerationIntent(
   if (operation !== "generate") return false;
   const visualTarget = /(?:图片|图像|画面|海报|封面|插画|配图|banner|poster|image|picture)/i.test(text);
   const visualAction = /(?:生成|生图|出图|画图|做图|创作|制作|设计|绘制|合成|汇总|编排|拼成|做成)/i.test(text);
-  const directCommand = /^(?:请|帮我|给我|将|把|根据|按照|基于|用|直接|制作|创作|生成|绘制|画|合成|汇总|编排|拼|做成)/i.test(text)
-    || /^(?:直接)?(?:生成(?:图片|图像|海报)?|生图|出图|画图|做图)/i.test(text);
+  const directCommand = /^(?:(?:赶紧|快点|马上|立刻|尽快)\s*)?(?:请|帮我|给我|将|把|根据|按照|基于|用|直接|制作|创作|生成|绘制|画|合成|汇总|编排|拼|做成)/i.test(text)
+    || /^(?:(?:赶紧|快点|马上|立刻|尽快)\s*)?(?:直接)?(?:生成(?:图片|图像|海报)?|生图|出图|画图|做图)/i.test(text);
   return visualTarget && visualAction && directCommand;
 }
 

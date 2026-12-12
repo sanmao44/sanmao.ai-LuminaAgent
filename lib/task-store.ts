@@ -38,10 +38,17 @@ export function createTaskStore<T extends TaskRecord>(options: { fileName: strin
   let mutationChain: Promise<unknown> = Promise.resolve();
 
   async function readAll(): Promise<T[]> {
+    let raw: string;
     try {
-      const value = JSON.parse(await readFile(taskPath, 'utf8'));
-      return Array.isArray(value) ? value as T[] : [];
-    } catch { return []; }
+      raw = await readFile(taskPath, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return [];
+      throw error;
+    }
+    // A damaged or unreadable store must never become an empty write base.
+    const value: unknown = JSON.parse(raw);
+    if (!Array.isArray(value)) throw new Error('任务存储格式无效：应为 JSON 数组。');
+    return value as T[];
   }
 
   async function writeAll(tasks: T[]) {

@@ -115,6 +115,8 @@ export type ChatHistoryMessage = AgentProjectContext & {
   needsInput?: boolean;
   /** Link to the active assistant run so this conversation can reconnect after a reload. */
   assistantRun?: AgentProjectContext & { runId: string; retryVersionId?: string; previousVersionIndex?: number; pendingSince: number; task?: string; durationSeconds?: number; deliverable?: string; model?: string; imageModelId?: string };
+  /** A user instruction accepted as live guidance for an in-progress assistant run. */
+  agentGuidance?: { runId: string; queueItemId: string; assistantMessageId?: string };
   /** Latest durable status retained when a managed Agent run reaches a terminal or interrupted state. */
   agentRunStatus?: AgentAssistantRunStatus;
   /** True while this user turn is accepted but waiting for the active Agent run. */

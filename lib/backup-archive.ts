@@ -1,14 +1,57 @@
 import { createHash } from 'node:crypto';
+import { constants as bufferConstants } from 'node:buffer';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
+import { finished as streamFinished } from 'node:stream/promises';
 import { createGunzip, createGzip, gunzipSync } from 'node:zlib';
 
 export type BackupArchiveEntry = { name: string; data: Buffer };
-export type BackupArchiveSource = BackupArchiveEntry | { name: string; filePath: string; size: number };
+export type BackupArchiveSource = BackupArchiveEntry | { name: string; filePath: string; size: number; sha256?: string };
 export type BackupArchiveFileEntry = { name: string; filePath: string; size: number; sha256: string };
 export type ExtractedBackupArchiveEntry = BackupArchiveEntry | BackupArchiveFileEntry;
+
+export type BackupArchiveExtractionLimits = {
+  /** All decompressed tar bytes, including headers, padding and trailing data. */
+  maxExpandedBytes: number;
+  maxEntries: number;
+  maxEntryBytes: number;
+};
+
+// Keep room for large media in a <= 4 GiB compressed backup. The per-entry
+// default is the largest size representable by our existing ustar writer.
+export const DEFAULT_BACKUP_ARCHIVE_EXTRACTION_LIMITS: Readonly<BackupArchiveExtractionLimits> = Object.freeze({
+  maxExpandedBytes: 16 * 1024 ** 3,
+  maxEntries: 100_000,
+  maxEntryBytes: 8 * 1024 ** 3 - 1,
+});
+
+function extractionBudget(options: Partial<BackupArchiveExtractionLimits>) {
+  const limits = { ...DEFAULT_BACKUP_ARCHIVE_EXTRACTION_LIMITS, ...options };
+  for (const [key, value] of Object.entries(limits)) {
+    if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`备份归档解析限额无效：${key}`);
+  }
+  let expanded = 0;
+  let declared = 0;
+  const names = new Set<string>();
+  return {
+    limits,
+    addExpanded(bytes: number) {
+      if (bytes > limits.maxExpandedBytes - expanded) throw new Error(`备份归档展开字节数超过上限 ${limits.maxExpandedBytes}`);
+      expanded += bytes;
+    },
+    addEntry(name: string, size: number) {
+      if (names.has(name)) throw new Error(`备份归档包含重复文件：${name}`);
+      if (names.size >= limits.maxEntries) throw new Error(`备份归档条目数量超过上限 ${limits.maxEntries}`);
+      if (size > limits.maxEntryBytes) throw new Error(`备份归档单条目字节数超过上限 ${limits.maxEntryBytes}`);
+      // Reject impossible declared sizes before allocating or creating a file.
+      if (size > limits.maxExpandedBytes - declared) throw new Error(`备份归档展开字节数超过上限 ${limits.maxExpandedBytes}`);
+      declared += size;
+      names.add(name);
+    },
+  };
+}
 
 /** 单次 hash/cipher update 的入参超过 INT_MAX 会抛 ERR_OUT_OF_RANGE，必须分块。 */
 const HASH_CHUNK_BYTES = 32 * 1024 * 1024;
@@ -95,14 +138,20 @@ function writeChunk(stream: ReturnType<typeof createGzip>, chunk: Buffer) {
   });
 }
 
-async function writeFileSource(stream: ReturnType<typeof createGzip>, filePath: string) {
+async function writeFileSource(stream: ReturnType<typeof createGzip>, source: Extract<BackupArchiveSource, { filePath: string }>, name: string) {
   let bytes = 0;
-  for await (const chunk of createReadStream(filePath, { highWaterMark: 1024 * 1024 })) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(source.filePath, { highWaterMark: 1024 * 1024 })) {
     const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     bytes += value.length;
+    if (bytes > source.size) throw new Error(`备份文件在读取期间发生变化：${name}`);
+    hash.update(value);
     await writeChunk(stream, value);
   }
-  return bytes;
+  const digest = hash.digest('hex');
+  if (bytes !== source.size || (source.sha256 !== undefined && digest !== source.sha256)) {
+    throw new Error(`备份文件在读取期间发生变化：${name}`);
+  }
 }
 
 export async function createBackupArchive(entries: BackupArchiveSource[]) {
@@ -134,10 +183,9 @@ export async function* createBackupArchiveStream(entries: BackupArchiveSource[])
         if (!name || name.split('/').includes('..')) throw new Error('\u5907\u4efd\u6587\u4ef6\u540d\u65e0\u6548');
         const size = 'data' in entry ? entry.data.length : entry.size;
         await writeChunk(gzip, tarHeader(name, size));
-        if (size) {
-          if ('data' in entry) await writeChunk(gzip, entry.data);
-          else if (await writeFileSource(gzip, entry.filePath) !== size) throw new Error(`\u5907\u4efd\u6587\u4ef6\u5728\u8bfb\u53d6\u671f\u95f4\u53d1\u751f\u53d8\u5316\uff1a${name}`);
-        }
+        if ('data' in entry) {
+          if (size) await writeChunk(gzip, entry.data);
+        } else await writeFileSource(gzip, entry, name);
         const padding = (512 - (size % 512)) % 512;
         if (padding) await writeChunk(gzip, Buffer.alloc(padding));
       }
@@ -161,8 +209,20 @@ export async function* createBackupArchiveStream(entries: BackupArchiveSource[])
   }
 }
 
-export function extractBackupArchive(archive: Buffer) {
-  const tar = gunzipSync(archive);
+export function extractBackupArchive(archive: Buffer, options: Partial<BackupArchiveExtractionLimits> = {}) {
+  const budget = extractionBudget(options);
+  // Enforce the byte budget during decompression, before a full tar is allocated.
+  const maxOutputLength = Math.min(budget.limits.maxExpandedBytes, bufferConstants.MAX_LENGTH);
+  let tar: Buffer;
+  try {
+    tar = gunzipSync(archive, { maxOutputLength });
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ERR_BUFFER_TOO_LARGE') {
+      throw new Error(`备份归档展开字节数超过解析上限 ${maxOutputLength}`, { cause: error });
+    }
+    throw error;
+  }
+  budget.addExpanded(tar.length);
   const entries: BackupArchiveEntry[] = [];
   let offset = 0;
   while (offset + 512 <= tar.length) {
@@ -174,6 +234,7 @@ export function extractBackupArchive(archive: Buffer) {
     const sizeText = header.subarray(124, 136).toString('ascii').replace(/\0.*$/, '').trim();
     const size = sizeText ? Number.parseInt(sizeText, 8) : 0;
     if (!name || !Number.isSafeInteger(size) || size < 0 || name.startsWith('/') || name.split('/').includes('..')) throw new Error('备份归档内容无效');
+    budget.addEntry(name, size);
     offset += 512;
     if (offset + size > tar.length) throw new Error('备份归档内容不完整');
     // 直接返回 tar 上的视图。归档可能超过 2GB，再整卷拷一份会让恢复峰值翻倍；
@@ -190,7 +251,8 @@ export function extractBackupArchive(archive: Buffer) {
  * complete uncompressed tar archive. This is intentionally additive so older
  * callers and backup files retain their synchronous compatibility API.
  */
-export async function extractBackupArchiveStreaming(archive: Buffer) {
+export async function extractBackupArchiveStreaming(archive: Buffer, options: Partial<BackupArchiveExtractionLimits> = {}) {
+  const budget = extractionBudget(options);
   const gunzip = createGunzip({ chunkSize: 1024 * 1024 });
   const entries: BackupArchiveEntry[] = [];
   let pending: Buffer<ArrayBufferLike> = Buffer.alloc(0);
@@ -198,6 +260,8 @@ export async function extractBackupArchiveStreaming(archive: Buffer) {
   let finished = false;
 
   const consume = (chunk: Buffer) => {
+    budget.addExpanded(chunk.length);
+    if (finished) return;
     pending = pending.length ? Buffer.concat([pending, chunk]) as Buffer : chunk;
     while (pending.length) {
       if (current) {
@@ -224,6 +288,7 @@ export async function extractBackupArchiveStreaming(archive: Buffer) {
       const sizeText = header.subarray(124, 136).toString('ascii').replace(/\0.*$/, '').trim();
       const size = sizeText ? Number.parseInt(sizeText, 8) : 0;
       if (!name || !Number.isSafeInteger(size) || size < 0 || name.startsWith('/') || name.split('/').includes('..')) throw new Error('备份归档内容无效');
+      budget.addEntry(name, size);
       current = { name, size, parts: [], remaining: size, padding: (512 - (size % 512)) % 512 };
     }
   };
@@ -247,11 +312,12 @@ export async function extractBackupArchiveStreaming(archive: Buffer) {
  * second in-memory copy of a large media archive. The returned file paths are
  * private staging files and must be removed by the caller after restore.
  */
-export async function extractBackupArchiveFile(archivePath: string, stagingDir: string): Promise<BackupArchiveFileEntry[]> {
+export async function extractBackupArchiveFile(archivePath: string, stagingDir: string, options: Partial<BackupArchiveExtractionLimits> = {}): Promise<BackupArchiveFileEntry[]> {
+  const budget = extractionBudget(options);
   await mkdir(stagingDir, { recursive: true });
   const gunzip = createGunzip({ chunkSize: 1024 * 1024 });
   const input = createReadStream(archivePath, { highWaterMark: 1024 * 1024 });
-  input.pipe(gunzip);
+  input.on('error', (error) => gunzip.destroy(error));
   const entries: BackupArchiveFileEntry[] = [];
   let pending: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   let current: {
@@ -268,13 +334,9 @@ export async function extractBackupArchiveFile(archivePath: string, stagingDir: 
 
   const finishEntry = async () => {
     if (!current) return;
-    await new Promise<void>((resolve, reject) => {
-      const onError = (error: Error) => { current?.output.off('finish', onFinish); reject(error); };
-      const onFinish = () => { current?.output.off('error', onError); resolve(); };
-      current!.output.once('error', onError);
-      current!.output.once('finish', onFinish);
-      current!.output.end();
-    });
+    const completion = streamFinished(current.output, { cleanup: true });
+    current.output.end();
+    await completion;
     entries.push({ name: current.name, filePath: current.filePath, size: current.size, sha256: current.hash.digest('hex') });
     current = null;
   };
@@ -292,6 +354,8 @@ export async function extractBackupArchiveFile(archivePath: string, stagingDir: 
   };
 
   const consume = async (chunk: Buffer) => {
+    budget.addExpanded(chunk.length);
+    if (finished) return;
     pending = pending.length ? Buffer.concat([pending, chunk]) as Buffer<ArrayBufferLike> : chunk;
     while (pending.length) {
       if (current) {
@@ -317,20 +381,35 @@ export async function extractBackupArchiveFile(archivePath: string, stagingDir: 
       const sizeText = header.subarray(124, 136).toString('ascii').replace(/\0.*$/, '').trim();
       const size = sizeText ? Number.parseInt(sizeText, 8) : 0;
       if (!name || !Number.isSafeInteger(size) || size < 0 || name.startsWith('/') || name.split('/').includes('..')) throw new Error('备份归档内容无效');
-      if (entries.some((entry) => entry.name === name)) throw new Error(`备份归档包含重复文件：${name}`);
+      budget.addEntry(name, size);
       const filePath = path.join(stagingDir, `${index++}.entry`);
       current = { name, size, remaining: size, padding: (512 - (size % 512)) % 512, filePath, output: createWriteStream(filePath, { flags: 'wx' }), hash: createHash('sha256') };
+      current.output.on('error', (error) => gunzip.destroy(error));
     }
   };
 
+  const closeEntry = async () => {
+    if (!current) return;
+    const closed = streamFinished(current.output, { cleanup: true });
+    current.output.destroy();
+    await closed.catch(() => undefined);
+  };
+
   try {
+    input.pipe(gunzip);
     for await (const chunk of gunzip) await consume(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     if (current || !finished) throw new Error('备份归档内容不完整');
     return entries;
   } catch (error) {
+    const closed = [streamFinished(input, { cleanup: true }), streamFinished(gunzip, { cleanup: true }), closeEntry()];
     input.destroy();
-    gunzip.destroy(error as Error);
-    await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+    gunzip.destroy();
+    await Promise.allSettled(closed);
+    try {
+      await rm(stagingDir, { recursive: true, force: true });
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], '备份归档解析失败且 staging 清理失败');
+    }
     throw error;
   }
 }

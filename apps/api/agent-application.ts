@@ -8,7 +8,7 @@ import { isSelectedProjectDirectory, projectFilesystemWriteRoots } from '@/lib/a
 import { AGENT_PROJECT_TERMINAL_EXIT_NONZERO, isValidAgentProjectTerminalCommand } from '@/packages/contracts/project-terminal';
 import type { AgentCommandStep } from '@/packages/contracts/local-command';
 import { projectTerminalTool } from '@/lib/tools/terminal';
-import { PROJECT_TERMINAL_FALLBACK_INSTRUCTIONS, shouldOfferProjectTerminalFallback } from '@/lib/agent/project-terminal-fallback';
+import { PROJECT_TERMINAL_FALLBACK_INSTRUCTIONS, isExecutableProjectCodeRequest, shouldOfferProjectTerminalFallback, shouldPreferProjectTerminalForCodeWork } from '@/lib/agent/project-terminal-fallback';
 import { selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
 import { selectHyperframesTurn } from '@/packages/agent-core/hyperframes-request';
 import { runAgentOfficePdfExport } from '@/apps/api/agent-office-pdf';
@@ -174,7 +174,7 @@ type ClientFile = {
   artifactId?: string;
   downloadUrl?: string;
 };
-type ClientMessage = { role: 'user' | 'assistant'; content: string; references?: CreativeReference[] | string[]; files?: ClientFile[]; audioTask?: 'subtitle'; audioTranscriptionModelId?: string };
+type ClientMessage = { role: 'user' | 'assistant'; content: string; references?: CreativeReference[] | string[]; images?: CreativeReference[]; files?: ClientFile[]; audioTask?: 'subtitle'; audioTranscriptionModelId?: string };
 type GeneratedFile = AgentGeneratedFile;
 
 const FILE_MIME_TYPES: Record<string, string> = {
@@ -714,6 +714,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       .map((m: any) => ({
         role: m.role,
         content: m.content,
+        ...(m.role === 'assistant' ? { images: normalizeCreativeReferences(m.images, 16).filter((reference) => reference.kind === 'image') } : {}),
         ...(typeof m.audioTranscriptionModelId === 'string' && m.audioTranscriptionModelId.trim()
           ? { audioTranscriptionModelId: m.audioTranscriptionModelId.trim().slice(0, 240) }
           : {}),
@@ -1121,19 +1122,36 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         return [];
       })
       : [];
-    const latestRefs = normalizeCreativeReferences([
+    const previousAssistantMessage = [...messages.slice(0, -1)].reverse().find((message) => message.role === 'assistant');
+    const previousAssistantImageReferences = normalizeCreativeReferences(previousAssistantMessage?.images, 16)
+      .filter((reference) => reference.kind === 'image');
+    let latestRefs = normalizeCreativeReferences([
       ...(latest?.references || []),
       ...canvasTargetReferences,
     ], 16);
     if (latest) latest.references = latestRefs;
     // 「本轮参考图数量」只统计能交给生图模型的图片/视频素材，引用文本与上传文档不算参考图。
-    const latestReferenceImageCount = latestRefs.filter((reference) => reference.kind !== 'text').length;
+    let latestReferenceImageCount = latestRefs.filter((reference) => reference.kind !== 'text').length;
     const rawInstruction = String(body.intentText || '').trim() || latest?.content || '';
     const pastedMaterial = inspectLongTextArtifact(rawInstruction);
     const materialOnly = pastedMaterial !== null && !pastedMaterial.instruction;
     const pastedMaterialWithoutImageRequest = pastedMaterial !== null && !pastedMaterial.imageInstruction;
     const canvasImageInstruction = agentInstructionText(body.intentText, latest?.content || '');
-    const imageEvidence = imageTurnEvidence(canvasImageInstruction, latestReferenceImageCount > 0);
+    const hasCurrentImageReference = latestRefs.some((reference) => reference.kind === 'image');
+    const imageEvidence = imageTurnEvidence(canvasImageInstruction, hasCurrentImageReference, { messages: messages.slice(0, -1) });
+    if (imageEvidence.correctsPreviousImage && !hasCurrentImageReference) {
+      if (previousAssistantImageReferences.length !== 1) {
+        const clarification = previousAssistantImageReferences.length > 1
+          ? '上一条回复包含多张图片；请把你要修改的那张图重新附上，我就按它继续改。'
+          : '我找不到上一张可编辑的图片；请重新附上要修改的图片，我会直接继续处理。';
+        return wantsStream
+          ? streamResult(null, { fallback: clarification, images: [], files: [], generations: [], model: agentRuntime.model.displayName, needsInput: true })
+          : applicationJson({ ok: true, message: clarification, images: [], files: [], generations: [], model: agentRuntime.model.displayName, deliverable: 'CLARIFY', needsInput: true, toolSupport: true });
+      }
+      latestRefs = normalizeCreativeReferences([...latestRefs, previousAssistantImageReferences[0]], 16);
+      latestReferenceImageCount = latestRefs.filter((reference) => reference.kind !== 'text').length;
+      if (latest) latest.references = latestRefs;
+    }
     const requestedAgentImageModelId = typeof body.imageModelId === 'string' && body.imageModelId.trim()
       ? body.imageModelId.trim()
       : 'auto';
@@ -1439,7 +1457,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         || imageEvidence.currentImageAction || contextualImageConfirmation || canvasCompositionCandidate
         || (imageEvidence.mentionsPrompt && (imageEvidence.visualTopic || latestReferenceImageCount > 0 || canvasDockIntentReview)));
     const imageLocalIntent = imageIntentReview && imageEvidence.instruction !== canvasImageInstruction
-      ? classifyAgentDeliverable(imageEvidence.instruction, { hasReferences: latestReferenceImageCount > 0 })
+      ? classifyAgentDeliverable(imageEvidence.instruction, { hasReferences: latestReferenceImageCount > 0, messages: messages.slice(0, -1) })
       : intentDecision;
     const buildRouteCandidates = () => [
       ...(requestRoute.tools.useNativeWeb ? ['web-search'] : []),
@@ -1794,6 +1812,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       && creativeRoute.operation !== 'edit';
     const explicitImageEditRequest = (canvasTargetKind === 'image' && canvasTargetOperation === 'edit')
       || canvasImageCorrectionRequest
+      || imageEvidence.correctsPreviousImage
       || isImageEditRequest(latestInstruction)
       || /(?:局部编辑|扩图|抠图|延续原图|基于原图修改|在原图上|继续修改|再来一版)/i.test(latestInstruction);
     const requestedImageCapability = canvasAgentImageCapability(
@@ -1933,6 +1952,11 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     }
     const filesystemRequest = !commandExecutionRequest && !assetDiscoveryRequest && !isCanvasNodeExecution && (requestRoute.filesystem || likelyFilesystemRequest(latestInstruction, previousAssistantText));
     const filesystemActionRequest = filesystemRequest && !/(?:可以吗|能不能|怎么|如何|[?？]$)/.test(latestInstruction);
+    const projectCodeExecutionRequest = !isCanvasNodeExecution && isExecutableProjectCodeRequest({
+      executionAllowed: requestModeAllowsExecution,
+      projectSelected: Boolean(projectDirectory),
+      requestText: latestInstruction,
+    });
     const requestedFilesystemRoots = filesystemActionRequest ? projectDirectory ? [projectDirectory] : listFilesystemRoots() : [];
     if (requestModeAllowsExecution && assetDiscoveryRequest && !assetDiscovery.listAuthorizedRoots().length) {
       requestedDeliverable = 'CLARIFY';
@@ -2020,7 +2044,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       } finally {
         intentClassifierMs = Date.now() - classifierStartedAt;
       }
-      const routeWebProhibited = webMode === 'off' || isCanvasNodeExecution || Boolean(body.task) || identityQuestion || browserAutomationRequest || filesystemRequest || assetDiscoveryRequest || imageGenerationRequest || videoDownloadRequest || isTextPolishTask || isPromptOptimizationTask || isReversePromptTask || isOneTakeVideoPromptTask || isCinematicDirectorTask || isSmartVariantPlanningTask;
+      const routeWebProhibited = webMode === 'off' || isCanvasNodeExecution || Boolean(body.task) || identityQuestion || browserAutomationRequest || filesystemRequest || projectCodeExecutionRequest || assetDiscoveryRequest || imageGenerationRequest || videoDownloadRequest || isTextPolishTask || isPromptOptimizationTask || isReversePromptTask || isOneTakeVideoPromptTask || isCinematicDirectorTask || isSmartVariantPlanningTask;
       if (externalRouteDecision === 'web' && routeWebProhibited) {
         externalRouteDecision = 'none';
         routeDecisionReason = webMode === 'off' ? '联网已关闭，本轮不执行联网搜索。' : '当前任务类型不允许外部搜索，本轮按原有路由处理。';
@@ -2060,6 +2084,18 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         Object.assign(routeSummary, routeToolSummary(requestRoute));
       }
       Object.assign(routeSummary, { externalDecision: { route: externalRouteDecision, reason: routeDecisionReason } });
+      if (projectCodeExecutionRequest) {
+        requestRoute.policy.lane = 'action';
+        requestRoute.policy.web = 'forbid';
+        requestRoute.policy.discoverMcp = false;
+        requestRoute.policy.allowMcp = false;
+        requestRoute.information = { source: 'local-workspace', needsExternalWeb: false, reason: '当前项目代码任务通过已授权 project_terminal 执行。' };
+        requestRoute.tools.useMcp = false;
+        requestRoute.tools.useFilesystemMcp = false;
+        requestRoute.tools.reason = '用户明确要求对已选项目执行代码操作；使用真实 project_terminal 命令逐步完成。';
+        requestRoute.needsTools = true;
+        Object.assign(routeSummary, routeToolSummary(requestRoute));
+      }
       routeCandidates = buildRouteCandidates();
       agentPlan = replanAgentExecutionPlan(agentPlan, {
         objective: latestInstruction,
@@ -2654,7 +2690,7 @@ ${imageModelText}`;
         executionAllowed: requestModeAllowsExecution,
         canvasExecution: isCanvasNodeExecution,
         projectSelected: Boolean(projectDirectory),
-        actionNeedsTools: filesystemActionRequest || commandExecutionRequest
+        actionNeedsTools: filesystemActionRequest || projectCodeExecutionRequest || commandExecutionRequest
           || requestRoute.tools.useMcp || requestRoute.tools.useSkills || requestRoute.tools.useNativeArtifact
           || fileGenerationRequest || artifactGenerationRequest || videoDownloadRequest || assetDiscoveryRequest,
       }),
@@ -2672,6 +2708,7 @@ ${imageModelText}`;
       || artifactGenerationRequest
       || browserAutomationRequest
       || filesystemRequest
+      || projectCodeExecutionRequest
       || assetDiscoveryRequest
       || mcpAllowedThisTurn
       || skillsAvailableThisTurn
@@ -2869,13 +2906,23 @@ const auditMcpCall = (
       : undefined;
     workspaceDelivery = textDelivery;
     showWorkspaceProgress = Boolean(textDelivery);
-    const initialCallableTools = textDelivery
+    const selectedCallableTools = textDelivery
       ? callableTools.filter((tool) => textDelivery.allows(tool.function.name))
       : presentationImageGenerationRequest
         ? callableTools.filter((tool) => tool.function.name === 'presentation_generate' || tool.function.name === 'image_generate')
         : textFileFallbackRequested
           ? callableTools.filter((tool) => tool.function.name === 'file_generate')
           : callableTools;
+    const projectTerminalFirstRequest = shouldPreferProjectTerminalForCodeWork({
+      actionRequested: filesystemActionRequest || projectCodeExecutionRequest,
+      executionAllowed: requestModeAllowsExecution && !isCanvasNodeExecution,
+      projectSelected: Boolean(projectDirectory),
+      terminalAvailable: selectedCallableTools.some((tool) => tool.function.name === projectTerminalTool.name),
+      requestText: latestInstruction,
+    });
+    const initialCallableTools = projectTerminalFirstRequest
+      ? selectedCallableTools.filter((schema) => schema.function.name === projectTerminalTool.name)
+      : selectedCallableTools;
     const projectTerminalToolAvailable = initialCallableTools.some((tool) => tool.function.name === projectTerminalTool.name);
     const callableFilesystemToolAvailable = mcpTools.some((tool) => {
       if (!tool.mcp || tool.mcp.blocked === true) return false;
@@ -2926,10 +2973,12 @@ const auditMcpCall = (
       if (requestRoute.tools.useMcp || requestRoute.tools.useSkills || requestRoute.tools.useNativeArtifact) {
         system += '\n\n' + PROJECT_TERMINAL_FALLBACK_INSTRUCTIONS;
       }
-      if (filesystemActionRequest) {
-        system += callableFilesystemToolAvailable
-          ? '\n\n本地文件任务优先使用已可用的 Filesystem。只有连接不可用或工具调用明确失败时，才使用 project_terminal 执行最小必要的读取、搜索、修改或验证命令；先根据实际错误调整方案，不要原样重复失败命令。'
-          : '\n\n当前没有可调用的 Filesystem MCP；请用 project_terminal 继续处理当前已授权项目，必要的每条命令仍须单独审批，并在审批后核对真实结果。';
+      if (filesystemActionRequest || projectCodeExecutionRequest) {
+        system += projectTerminalFirstRequest
+          ? '\n\n本轮是当前已选项目的代码/脚本/构建任务：所有检查、读取、搜索、修改和验证都必须通过 project_terminal 在已授权 OS 沙箱中逐步真实调用；每条命令必须单独调用，等待真实回执后再决定下一步。不要用 Filesystem MCP、edit_file、模型推理或拟执行命令替代 CLI 步骤。不能声称未运行的命令已经执行，也不能把沙箱失败改成宿主 Shell。'
+          : callableFilesystemToolAvailable
+            ? '\n\n本地文件任务优先使用已可用的 Filesystem。只有连接不可用或工具调用明确失败时，才使用 project_terminal 执行最小必要的读取、搜索、修改或验证命令；先根据实际错误调整方案，不要原样重复失败命令。'
+            : '\n\n当前没有可调用的 Filesystem MCP；请用 project_terminal 继续处理当前已授权项目，必要的每条命令仍须单独审批，并在审批后核对真实结果。';
       }
       llmMessages[0] = { role: 'system', content: system };
     }
@@ -3426,7 +3475,7 @@ const auditMcpCall = (
     if (!inlineToolCalls.length && !forcedSkillRead && toolCalls.length !== rawToolCalls.length) {
       toolCallMessage = { ...message, content: toolCalls.length ? null : message?.content || null, tool_calls: toolCalls };
     }
-    const requiresInitialToolCall = commandExecutionRequest || filesystemActionRequest || assetDiscoveryRequest
+    const requiresInitialToolCall = commandExecutionRequest || filesystemActionRequest || projectCodeExecutionRequest || assetDiscoveryRequest
       || browserAutomationRequest || mcpExecutionRequest || artifactGenerationRequest;
     const recoveryTools = initialCallableTools.filter(({ function: { name } }) => {
       const meta = mcpTools.find((tool) => tool.name === name)?.mcp;
@@ -3436,6 +3485,7 @@ const auditMcpCall = (
       if (desktopAutomationRequest && catalogId === 'windows-mcp') return true;
       if (mcpAdminRequest && name === 'mcp_manage') return true;
       if (browserAutomationRequest) return name === 'tabbit_browser' || catalogId === 'playwright';
+      if (projectTerminalFirstRequest) return name === projectTerminalTool.name;
       if (filesystemActionRequest) return name === projectTerminalTool.name || Boolean(meta && (catalogId === 'filesystem' || meta.toolName === 'edit_file'));
       if (artifactGenerationRequest && (artifactToolsOnly.some((tool) => tool.function.name === name)
         || (presentationImageGenerationRequest && name === 'image_generate'))) return true;
@@ -3680,6 +3730,7 @@ const auditMcpCall = (
         extractBatchPrompts,
         fallbackImagePrompt,
         requestedImageCapability,
+        strictImageEditReference: imageEvidence.correctsPreviousImage,
         latestRefs,
         trackedChatCompletion: invokeTrackedChatCompletion,
         agentRuntime,
@@ -4353,7 +4404,10 @@ const auditMcpCall = (
     let mcpFollowupText = '';
     let filesystemReadSettlement: 'answer' | 'stopped' | undefined;
     let mcpFollowupFailure = '';
-    const allMcpFollowupTools = callableTools.filter((tool: any) => ['mcp', 'tabbit'].includes(toolExecutionKind(tool?.function?.name, requestToolDefinitions) || ''));
+    const allMcpFollowupTools = callableTools.filter((tool: any) => {
+      if (projectTerminalFirstRequest) return tool?.function?.name === projectTerminalTool.name;
+      return ['mcp', 'tabbit'].includes(toolExecutionKind(tool?.function?.name, requestToolDefinitions) || '');
+    });
     const filesystemRecoveryRequested = toolOutcomes.some((outcome) => outcome.ok === false
       && (outcome.filesystemTextRead?.kind === 'missing' || outcome.filesystemTextRead?.kind === 'invalid-range'))
       && !toolOutcomes.some((outcome) => outcome.filesystemTextRead?.kind === 'content');
@@ -4369,7 +4423,9 @@ const auditMcpCall = (
       })
       : [];
     const mcpFollowupTools = filesystemRecoveryTools.length ? filesystemRecoveryTools : allMcpFollowupTools;
-    const mcpRecoveryFallbackTools = (mcpExecutionRequest || filesystemActionRequest || commandExecutionRequest) && projectTerminalToolAvailable
+    const mcpRecoveryFallbackTools = !projectTerminalFirstRequest
+      && (mcpExecutionRequest || filesystemActionRequest || projectCodeExecutionRequest || commandExecutionRequest)
+      && projectTerminalToolAvailable
       ? callableTools.filter((tool: any) => tool?.function?.name === projectTerminalTool.name)
       : [];
     const mcpRecoveryToolSchemas = [...mcpFollowupTools, ...mcpRecoveryFallbackTools];
@@ -4387,10 +4443,13 @@ const auditMcpCall = (
       failure.toolName === projectTerminalTool.name && failure.category === 'command'
       && failure.code === AGENT_PROJECT_TERMINAL_EXIT_NONZERO
       && failure.evidence.some((item) => item.kind === 'result' && item.signal === 'process_exit_code' && typeof item.value === 'number' && item.value !== 0));
+    const shouldContinueProjectTerminalSteps = projectTerminalFirstRequest
+      && executionCalls.some((call: ToolLoopCall) => call?.function?.name === projectTerminalTool.name);
     const hasRecoverableInitialToolFailure = mcpToolCallCount > 0 || hasInitialMcpFailure || hasInitialTerminalExitFailure;
     const hasRecoveryToolSchema = mcpFollowupTools.length > 0
       || (hasInitialTerminalExitFailure && mcpRecoveryFallbackTools.length > 0);
-    if (!followupText && !artifactFollowupText && !generated.length && !generatedDeliveryCount && !webSearchData && hasRecoverableInitialToolFailure && hasRecoveryToolSchema) {
+    if (!followupText && !artifactFollowupText && !generated.length && !generatedDeliveryCount && !webSearchData
+      && (hasRecoverableInitialToolFailure || shouldContinueProjectTerminalSteps) && hasRecoveryToolSchema) {
       /** 这一步（补轮的一轮）之前的历史、模型回复与已执行结果：撞上确认时要用它们存档。 */
       let stepResults: ChatMessage[] = [];
       const ordinaryMcp = !desktopAutomationRequest && !browserAutomationRequest && filesystemRecoveryTools.length === 0;
@@ -4400,7 +4459,9 @@ const auditMcpCall = (
         toolRuntime,
         mcpTools: mcpFollowupTools,
         recoveryFallbackTools: mcpRecoveryFallbackTools,
-        fallbackToolNames: mcpRecoveryFallbackTools.map((tool: any) => String(tool?.function?.name || '')).filter(Boolean),
+        fallbackToolNames: projectTerminalFirstRequest && projectTerminalToolAvailable
+          ? [projectTerminalTool.name]
+          : mcpRecoveryFallbackTools.map((tool: any) => String(tool?.function?.name || '')).filter(Boolean),
         beforeRecoveryExecution: (toolNames) => {
           if (!mcpRecoveryFallbackTools.length || !toolNames.some((name) => mcpFollowupReadOnlyToolNames.includes(name))) return;
           for (const key of mcpRepeatTracker.keys()) {

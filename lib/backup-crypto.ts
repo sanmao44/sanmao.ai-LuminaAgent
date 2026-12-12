@@ -1,5 +1,7 @@
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync, type Cipher, type DecipherGCM } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync, type Cipher, type DecipherGCM } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { open, rm } from 'node:fs/promises';
 
 const MAGIC = 'SANMAO-ENCRYPTED-BACKUP';
@@ -66,7 +68,7 @@ export function encryptBackupPayload(payload: Buffer, password: string) {
 }
 
 /** Encrypt a disk-backed archive without retaining ciphertext in memory. */
-export async function encryptBackupFile(inputPath: string, outputPath: string, password: string) {
+export async function encryptBackupFile(inputPath: string, outputPath: string, password: string, expected?: { bytes: number; sha256: string }) {
   validateBackupPassword(password);
   const salt = randomBytes(16);
   const iv = randomBytes(12);
@@ -76,32 +78,96 @@ export async function encryptBackupFile(inputPath: string, outputPath: string, p
   const header = Buffer.from(`${JSON.stringify(envelope)}\n`, 'utf8');
   const input = createReadStream(inputPath, { highWaterMark: 1024 * 1024 });
   const output = createWriteStream(outputPath, { flags: 'wx' });
-  try {
-    await writeCryptoChunk(output, header);
+  let outputCreated = false;
+  output.once('open', () => { outputCreated = true; });
+  const sourceHash = expected ? createHash('sha256') : null;
+  let sourceBytes = 0;
+  const source = Readable.from((async function* () {
+    yield header;
     for await (const raw of input) {
       const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+      sourceBytes += chunk.length;
+      sourceHash?.update(chunk);
       for (let offset = 0; offset < chunk.length; offset += CIPHER_CHUNK_BYTES) {
-        const part = cipher.update(chunk.subarray(offset, offset + CIPHER_CHUNK_BYTES));
-        if (part.length) await writeCryptoChunk(output, part);
+        const encrypted = cipher.update(chunk.subarray(offset, offset + CIPHER_CHUNK_BYTES));
+        if (encrypted.length) yield encrypted;
       }
     }
+    if (expected && (sourceBytes !== expected.bytes || sourceHash?.digest('hex') !== expected.sha256)) {
+      throw new Error('Backup source changed while encryption was in progress');
+    }
     const tail = cipher.final();
-    if (tail.length) await writeCryptoChunk(output, tail);
-    await endCryptoOutput(output);
+    if (tail.length) yield tail;
+  })());
+  try {
+    await pipeline(source, output);
     const tag = cipher.getAuthTag().toString('base64url');
     const finalHeader = Buffer.from(`${JSON.stringify({ ...envelope, tag })}\n`, 'utf8');
     if (finalHeader.length !== header.length) throw new Error('Backup encryption header length changed');
     const handle = await open(outputPath, 'r+');
-    try { await handle.write(finalHeader, 0, finalHeader.length, 0); await handle.sync(); }
-    finally { await handle.close(); }
+    try {
+      const { bytesWritten } = await handle.write(finalHeader, 0, finalHeader.length, 0);
+      if (bytesWritten !== finalHeader.length) throw new Error('Backup encryption header write was incomplete');
+      await handle.sync();
+    } finally { await handle.close(); }
   } catch (error) {
     input.destroy();
+    source.destroy();
     output.destroy();
-    await rm(outputPath, { force: true }).catch(() => undefined);
+    if (outputCreated) await rm(outputPath, { force: true }).catch(() => undefined);
     throw error instanceof Error ? error : new Error(String(error));
   }
 }
 
+/** Authenticate and hash an encrypted file without materialising plaintext. */
+export async function verifyEncryptedBackupFile(filePath: string, password: string, expected?: { bytes: number; sha256: string }) {
+  validateBackupPassword(password);
+  const input = createReadStream(filePath, { highWaterMark: 1024 * 1024 });
+  const hash = createHash('sha256');
+  let bytes = 0;
+  let headerBuffer = Buffer.alloc(0);
+  let decipher: DecipherGCM | null = null;
+  let headerRead = false;
+  try {
+    for await (const raw of input) {
+      const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+      let ciphertext = chunk;
+      if (!headerRead) {
+        headerBuffer = Buffer.concat([headerBuffer, chunk]);
+        const newline = headerBuffer.indexOf(0x0a);
+        if (newline < 0) {
+          if (headerBuffer.length > 16 * 1024) throw new Error('Invalid backup envelope');
+          continue;
+        }
+        let envelope: Envelope;
+        try { envelope = JSON.parse(headerBuffer.subarray(0, newline).toString('utf8')) as Envelope; }
+        catch { throw new Error('Invalid backup envelope'); }
+        if (envelope.format !== MAGIC || envelope.version !== VERSION || envelope.kdf !== 'scrypt') throw new Error('Unsupported backup encryption version');
+        decipher = createDecipheriv('aes-256-gcm', deriveKey(password, Buffer.from(envelope.salt, 'base64url')), Buffer.from(envelope.iv, 'base64url'));
+        decipher.setAuthTag(Buffer.from(envelope.tag, 'base64url'));
+        headerRead = true;
+        ciphertext = headerBuffer.subarray(newline + 1);
+      }
+      if (ciphertext.length && decipher) {
+        for (let offset = 0; offset < ciphertext.length; offset += CIPHER_CHUNK_BYTES) {
+          const plaintext = decipher.update(ciphertext.subarray(offset, offset + CIPHER_CHUNK_BYTES));
+          hash.update(plaintext);
+          bytes += plaintext.length;
+        }
+      }
+    }
+    if (!headerRead || !decipher) throw new Error('Invalid backup envelope');
+    const tail = decipher.final();
+    hash.update(tail);
+    bytes += tail.length;
+    const sha256 = hash.digest('hex');
+    if (expected && (bytes !== expected.bytes || sha256 !== expected.sha256)) throw new Error('Backup integrity check failed');
+    return { bytes, sha256 };
+  } catch {
+    input.destroy();
+    throw new Error('Encrypted backup authentication or integrity check failed');
+  }
+}
 export function isEncryptedBackup(payload: Buffer) {
   const newline = payload.indexOf(0x0a);
   if (newline <= 0) return false;
@@ -144,64 +210,65 @@ export async function decryptBackupFile(inputPath: string, outputPath: string, p
   validateBackupPassword(password);
   const input = createReadStream(inputPath, { highWaterMark: 1024 * 1024 });
   const output = createWriteStream(outputPath, { flags: 'wx' });
+  let outputCreated = false;
+  output.once('open', () => { outputCreated = true; });
+
   let headerBuffer = Buffer.alloc(0);
   let decipher: DecipherGCM | null = null;
   let headerRead = false;
+  const decryptor = new Transform({
+    transform(raw, _encoding, callback) {
+      try {
+        const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+        let ciphertext = chunk;
+        if (!headerRead) {
+          headerBuffer = Buffer.concat([headerBuffer, chunk]);
+          const newline = headerBuffer.indexOf(0x0a);
+          if (newline < 0) {
+            if (headerBuffer.length > 16 * 1024) throw new Error('备份加密头无效');
+            callback();
+            return;
+          }
+          let envelope: Envelope;
+          try { envelope = JSON.parse(headerBuffer.subarray(0, newline).toString('utf8')) as Envelope; }
+          catch { throw new Error('备份加密头无效'); }
+          if (envelope.format !== MAGIC || envelope.version !== VERSION || envelope.kdf !== 'scrypt') {
+            throw new Error('不支持的备份加密版本');
+          }
+          decipher = createDecipheriv('aes-256-gcm', deriveKey(password, Buffer.from(envelope.salt, 'base64url')), Buffer.from(envelope.iv, 'base64url'));
+          decipher.setAuthTag(Buffer.from(envelope.tag, 'base64url'));
+          headerRead = true;
+          ciphertext = headerBuffer.subarray(newline + 1);
+        }
+        if (ciphertext.length && decipher) {
+          for (let offset = 0; offset < ciphertext.length; offset += CIPHER_CHUNK_BYTES) {
+            const plaintext = decipher.update(ciphertext.subarray(offset, offset + CIPHER_CHUNK_BYTES));
+            if (plaintext.length) this.push(plaintext);
+          }
+        }
+        callback();
+      } catch (error) {
+        callback(error instanceof Error ? error : new Error(String(error)));
+      }
+    },
+    flush(callback) {
+      try {
+        if (!headerRead || !decipher) throw new Error('备份加密头无效');
+        const tail = decipher.final();
+        if (tail.length) this.push(tail);
+        callback();
+      } catch (error) {
+        callback(error instanceof Error ? error : new Error(String(error)));
+      }
+    },
+  });
+
   try {
-    for await (const raw of input) {
-      const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
-      let ciphertext = chunk;
-      if (!headerRead) {
-        headerBuffer = Buffer.concat([headerBuffer, chunk]);
-        const newline = headerBuffer.indexOf(0x0a);
-        if (newline < 0) {
-          if (headerBuffer.length > 16 * 1024) throw new Error('备份加密头无效');
-          continue;
-        }
-        let envelope: Envelope;
-        try { envelope = JSON.parse(headerBuffer.subarray(0, newline).toString('utf8')) as Envelope; } catch { throw new Error('备份加密头无效'); }
-        if (envelope.format !== MAGIC || envelope.version !== VERSION || envelope.kdf !== 'scrypt') throw new Error('不支持的备份加密版本');
-        decipher = createDecipheriv('aes-256-gcm', deriveKey(password, Buffer.from(envelope.salt, 'base64url')), Buffer.from(envelope.iv, 'base64url'));
-        decipher.setAuthTag(Buffer.from(envelope.tag, 'base64url'));
-        headerRead = true;
-        ciphertext = headerBuffer.subarray(newline + 1);
-      }
-      if (ciphertext.length && decipher) {
-        for (let offset = 0; offset < ciphertext.length; offset += CIPHER_CHUNK_BYTES) {
-          const part = decipher.update(ciphertext.subarray(offset, offset + CIPHER_CHUNK_BYTES));
-          if (part.length) await writeCryptoChunk(output, part);
-        }
-      }
-    }
-    if (!headerRead || !decipher) throw new Error('备份加密头无效');
-    const tail = decipher.final();
-    if (tail.length) await writeCryptoChunk(output, tail);
-    await endCryptoOutput(output);
+    // pipeline consumes stream errors, destroys peers on failure, and settles
+    // after the filesystem streams close before the incomplete output is removed.
+    await pipeline(input, decryptor, output);
   } catch {
-    input.destroy();
-    output.destroy();
-    await rm(outputPath, { force: true }).catch(() => undefined);
+    if (outputCreated) await rm(outputPath, { force: true }).catch(() => undefined);
     throw new Error('备份密码错误或备份文件已被篡改');
   }
 }
-
-function writeCryptoChunk(output: ReturnType<typeof createWriteStream>, chunk: Buffer) {
-  if (output.write(chunk)) return Promise.resolve();
-  return new Promise<void>((resolve, reject) => {
-    const onError = (error: Error) => { output.off('drain', onDrain); reject(error); };
-    const onDrain = () => { output.off('error', onError); resolve(); };
-    output.once('error', onError);
-    output.once('drain', onDrain);
-  });
-}
-
-function endCryptoOutput(output: ReturnType<typeof createWriteStream>) {
-  return new Promise<void>((resolve, reject) => {
-    const onError = (error: Error) => { output.off('finish', onFinish); reject(error); };
-    const onFinish = () => { output.off('error', onError); resolve(); };
-    output.once('error', onError);
-    output.once('finish', onFinish);
-    output.end();
-  });
-}
-

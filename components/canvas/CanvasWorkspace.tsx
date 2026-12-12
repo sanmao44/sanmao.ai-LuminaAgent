@@ -11743,7 +11743,8 @@ export default function SuperCanvas() {
       ? { width: Math.max(1, Math.round(dimensions.width * scale)), height: Math.max(1, Math.round(dimensions.height * scale)) }
       : seedVrTargetSize(dimensions.width, dimensions.height, scale, params.target || "auto");
     const size = isCloudModel ? undefined : `${targetDimensions.width}x${targetDimensions.height}`;
-    const requestTaskId = node.data.status === "running" && node.data.upscaleRequestId
+    const reusingUpscaleRequest = node.data.status === "running" && Boolean(node.data.upscaleRequestId);
+    const requestTaskId = reusingUpscaleRequest
       ? String(node.data.upscaleRequestId)
       : uid("upscale-task");
     const activeKey = `upscale-node:${node.id}`;
@@ -11753,7 +11754,22 @@ export default function SuperCanvas() {
     // the canvas stays usable; selecting the node again can reopen it while
     // the card continues to show progress.
     projectTask.ifActive(() => setExpandedEditorId((current) => current === node.id ? null : current));
-    updateDoc((value) => ({ ...value, nodes: value.nodes.map((item) => item.id === node.id ? { ...item, data: { ...item.data, status: "running", statusLabel: "超分处理中", progress: undefined, processingStartedAt: Date.now(), upscaleRequestId: requestTaskId } } : item) }));
+    const taskStartedAt = Date.now();
+    updateDoc((value) => ({ ...value, nodes: value.nodes.map((item) => item.id === node.id ? {
+      ...item,
+      data: {
+        ...item.data,
+        jobId: reusingUpscaleRequest ? item.data.jobId : undefined,
+        status: "running",
+        statusLabel: "超分处理中",
+        progress: undefined,
+        processingStartedAt: taskStartedAt,
+        taskTracking: undefined,
+        taskUpdatedAt: undefined,
+        upscaleRequestId: requestTaskId,
+        generation: item.data.generation ? { ...item.data.generation, taskId: requestTaskId, updatedAt: taskStartedAt } : item.data.generation,
+      },
+    } : item) }));
     try {
       let result = await generateCanvasUpscale({
         taskId: requestTaskId,

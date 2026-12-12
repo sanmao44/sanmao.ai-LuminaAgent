@@ -1,4 +1,4 @@
-﻿﻿import { copyFile, mkdir, readFile, rename, rm, stat, writeFile, readdir } from 'node:fs/promises';
+﻿import { copyFile, mkdir, readFile, rename, rm, stat, writeFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { resolveLocalDataDir, resolveProviderConfigDir } from '../data-paths';
@@ -6,6 +6,7 @@ import { validateWorkspaceShape } from '../workspace-format';
 import { createHash } from 'node:crypto';
 import { isSqliteActive, openSqliteDatabase, readSqliteMarker, sqliteDatabasePath, SQLITE_DATABASE_FILE, SQLITE_MARKER_FILE, SQLITE_SCHEMA_VERSION, sqlitePostCutoverWrites, type SqliteDatabaseMarker } from './sqlite';
 import type { RuntimeObserver } from '../../packages/contracts/observability';
+import { SQLITE_TASK_FILES } from '../persistence-domain-registry';
 
 export type DatabaseMigrationOptions = {
   dataDir?: string;
@@ -34,16 +35,22 @@ type DatabaseMigrationJournal = {
   updatedAt: string;
 };
 
-const TASK_FILES = ['agent-progress.json', 'clone-jobs.json', 'upscale-tasks.json', 'video-tasks.json'];
+const TASK_FILES = SQLITE_TASK_FILES;
 
 async function readJson(file: string) {
-  try { return JSON.parse(await readFile(file, 'utf8')) as unknown; } catch { return null; }
+  try { return JSON.parse(await readFile(file, 'utf8')) as unknown; } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+    throw new Error(`读取迁移源失败：${path.basename(file)}`, { cause: error });
+  }
 }
 
 function sha256(value: Buffer) { return createHash('sha256').update(value).digest('hex'); }
 
 async function copyIfExists(source: string, target: string) {
-  try { await stat(source); } catch { return false; }
+  try { await stat(source); } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return false;
+    throw error;
+  }
   await mkdir(path.dirname(target), { recursive: true });
   await copyFile(source, target);
   return true;
@@ -55,12 +62,15 @@ async function writeMigrationJournal(file: string, journal: DatabaseMigrationJou
 
 async function recoverDatabaseMigrations(dataDir: string) {
   const migrationsRoot = path.join(dataDir, 'migrations');
-  for (const entry of await readdir(migrationsRoot, { withFileTypes: true }).catch(() => [])) {
+  for (const entry of await readdir(migrationsRoot, { withFileTypes: true }).catch((error) => (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? [] : Promise.reject(error))) {
     if (!entry.isDirectory()) continue;
     const root = path.join(migrationsRoot, entry.name);
     const journalPath = path.join(root, 'journal.json');
     let journal: DatabaseMigrationJournal;
-    try { journal = JSON.parse(await readFile(journalPath, 'utf8')) as DatabaseMigrationJournal; } catch { continue; }
+    try { journal = JSON.parse(await readFile(journalPath, 'utf8')) as DatabaseMigrationJournal; } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+      throw new Error(`数据库迁移日志损坏：${entry.name}`, { cause: error });
+    }
     if ((journal.phase === 'database-installing' || journal.phase === 'database-installed') && !readSqliteMarker(dataDir)) {
       if (path.resolve(journal.databasePath) === path.resolve(sqliteDatabasePath(dataDir))) await rm(journal.databasePath, { force: true });
       await rm(root, { recursive: true, force: true });
@@ -70,7 +80,19 @@ async function recoverDatabaseMigrations(dataDir: string) {
   }
 }
 
-function asArray(value: unknown) { return Array.isArray(value) ? value.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string')) : []; }
+function asArray(value: unknown, file: string) {
+  if (!Array.isArray(value)) throw new Error(`迁移源必须是数组：${path.basename(file)}`);
+  const ids = new Set<string>();
+  return value.map((item, index) => {
+    if (!item || typeof item !== 'object' || typeof (item as { id?: unknown }).id !== 'string' || !(item as { id: string }).id) {
+      throw new Error(`迁移源记录无效：${path.basename(file)}#${index}`);
+    }
+    const id = (item as { id: string }).id;
+    if (ids.has(id)) throw new Error(`迁移源包含重复 ID：${path.basename(file)}#${id}`);
+    ids.add(id);
+    return item as Record<string, unknown>;
+  });
+}
 
 async function migrateLegacyStorageToSqliteInternal(options: DatabaseMigrationOptions = {}): Promise<DatabaseMigrationResult> {
   const dataDir = path.resolve(options.dataDir || resolveLocalDataDir());
@@ -103,17 +125,26 @@ async function migrateLegacyStorageToSqliteInternal(options: DatabaseMigrationOp
   const imported: Record<string, number> = {};
   const insert = db.prepare('INSERT INTO sanmao_records(domain, record_key, value, updated_at, sort_order) VALUES (?, ?, ?, ?, ?)');
   let order = 0;
-  const put = (domain: string, key: string, value: unknown) => { insert.run(domain, key, JSON.stringify(value), now(), order++); imported[domain] = (imported[domain] || 0) + 1; };
+  const put = (domain: string, key: string, value: unknown) => {
+    // Higher sort_order is the first item returned by all repositories.
+    insert.run(domain, key, JSON.stringify(value), now(), 1_000_000_000 - order++);
+    imported[domain] = (imported[domain] || 0) + 1;
+  };
   try {
     db.exec('BEGIN IMMEDIATE');
-    const workspace = await readJson(path.join(dataDir, 'workspace.json'));
+    // Import the immutable rollback copies, not the live JSON files. This makes
+    // the rollback image and the SQLite image describe one consistent cutover.
+    const workspace = await readJson(path.join(rollback, 'data', 'workspace.json'));
     if (workspace) { validateWorkspaceShape(workspace); put('workspace', 'primary', workspace); }
-    const state = await readJson(path.join(providerConfigDir, 'state.json'));
+    const state = await readJson(path.join(rollback, 'provider', 'state.json'));
     if (state) put('provider-config', 'primary', state);
-    const mcp = await readJson(path.join(dataDir, 'mcp', 'servers.json'));
+    const mcp = await readJson(path.join(rollback, 'data', 'mcp', 'servers.json'));
     if (mcp) put('mcp', 'primary', mcp);
     for (const file of TASK_FILES) {
-      const tasks = asArray(await readJson(path.join(dataDir, file)));
+      const source = path.join(rollback, 'data', file);
+      const raw = await readJson(source);
+      if (raw === null) continue;
+      const tasks = asArray(raw, source);
       for (const task of tasks) put(`task:${file}`, String(task.id), task);
     }
     if (options.failAfter === 'stage') throw new Error('Injected database migration failure after staging');
@@ -164,8 +195,13 @@ async function rollbackSqliteMigrationInternal(dataDir = resolveLocalDataDir()) 
     throw new Error('SQLite 已在 cutover 后产生新写入，普通 rollback 已拒绝；请先导出当前数据，再执行 reverse migration。');
   }
   const rollbackRoot = path.resolve(marker.rollbackPath);
+  const rollbackInfo = await stat(rollbackRoot).catch((error) => {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!rollbackInfo?.isDirectory()) throw new Error('SQLite 回滚源缺失或不可读，已拒绝删除当前数据库');
   const restore = async (root: string, relative = '') => {
-    const entries = await (await import('node:fs/promises')).readdir(path.join(root, relative), { withFileTypes: true }).catch(() => []);
+    const entries = await (await import('node:fs/promises')).readdir(path.join(root, relative), { withFileTypes: true }).catch((error) => (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? [] : Promise.reject(error));
     for (const entry of entries) {
       const child = path.join(relative, entry.name);
       if (entry.isDirectory()) { await restore(root, child); continue; }

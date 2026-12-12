@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -37,6 +37,13 @@ test('素材没有变化时不重复打包，变化后重新生成', async () =>
   const third = await snapshots.createLocalSnapshot('scheduled');
   assert.equal(third.skipped, false);
   assert.notEqual(third.path, first.path);
+
+  const old = new Date(Date.now() - 25 * 60 * 60 * 1000);
+  await utimes(third.path, old, old);
+  const checked = await snapshots.ensureLocalSnapshot();
+  assert.equal(checked.path, third.path, 'a recent successful content check avoids rescanning on every heartbeat');
+  const checkedAgain = await snapshots.ensureLocalSnapshot();
+  assert.equal(checkedAgain.path, third.path);
 });
 
 test('超过总字节上限时优先保留最新快照', async () => {

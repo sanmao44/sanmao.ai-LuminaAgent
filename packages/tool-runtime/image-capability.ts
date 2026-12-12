@@ -3,7 +3,7 @@ import type { ToolCall, RuntimeImage, ToolRuntimeState } from './capability-stat
 import type { RuntimeObserver } from '../contracts/observability';
 import type { CreativeReviewEvidence, CreativeReviewReport } from '../contracts/creative-review';
 import type { CreativeImageReviewer } from '../contracts/creative-review-image';
-import { invokeMediaModelCandidates } from '../model-runtime/media';
+import { invokeMediaModelCandidates, isSafeMediaInputFallbackError } from '../model-runtime/media';
 import type { AgentSavedImageDelivery } from '../contracts/agent-image-delivery';
 import type { AgentGeneratedFile } from '../contracts/agent';
 import { captureAgentImageDelivery } from './image-delivery-capability';
@@ -18,6 +18,7 @@ export type ImageCapabilityPorts = {
   extractBatchPrompts: (content: string) => string[];
   fallbackImagePrompt: string;
   requestedImageCapability?: 'generate' | 'edit' | 'reference';
+  strictImageEditReference?: boolean;
   latestRefs: readonly Record<string, unknown>[];
   trackedChatCompletion: (provider: unknown, model: string, payload: Record<string, unknown>, signal?: AbortSignal) => Promise<{ choices?: Array<{ message?: { content?: unknown } }> } | null>;
   agentRuntime: { provider: unknown; model: { rawId: string } };
@@ -104,7 +105,7 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
   if (!input.ports?.imageToolsAllowed) return { results };
   const {
     observer, latest, requestController, imageToolsAllowed, batchPlanContent,
-    isBareImageExecution, extractBatchPrompts, fallbackImagePrompt, requestedImageCapability, latestRefs,
+    isBareImageExecution, extractBatchPrompts, fallbackImagePrompt, requestedImageCapability, strictImageEditReference, latestRefs,
     trackedChatCompletion, agentRuntime, requestedAgentImageModelId, getRuntimeImageGenerationModel,
     getRuntimeImageModelForCapability, appendGenerationLog, sourceForLog, taskContext, startGenerationLog,
     referenceRecords, getRuntimeImageModelCandidates, editImage, generateImage, generateImageWithReferences,
@@ -158,7 +159,7 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
         ? 'reference-generate'
         : requestedCapability;
       const strategyCapabilities: Array<'edit' | 'reference' | 'generate'> = requiredImageCapability === 'edit'
-        ? ['edit', 'reference', 'generate']
+        ? strictImageEditReference ? ['edit', 'reference'] : ['edit', 'reference', 'generate']
         : requiredImageCapability === 'reference' ? ['reference', 'generate'] : ['generate'];
       let imageRuntime: ImageModelCandidate | null = null;
       for (const capability of strategyCapabilities) {
@@ -180,7 +181,9 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
         }
       }
       if (!imageRuntime) {
-        const diagnosis = '当前模型库没有可用的图片生成或图片处理模型。请检查图片模型是否已启用、已发布，所属服务商是否可用。';
+        const diagnosis = strictImageEditReference
+          ? '无法读取上一张图片或当前没有兼容的图片编辑模型；为避免误生成另一张无关图片，本轮未生成。请重新附上要修改的图片后重试。'
+          : '当前模型库没有可用的图片生成或图片处理模型。请检查图片模型是否已启用、已发布，所属服务商是否可用。';
         await appendGenerationLog({ status: 'error', mode: requestedMode, operation: requiredImageCapability, source: sourceForLog, prompt, aspectRatio, count, durationMs: Date.now() - startedAt, error: '没有可用的图片模型', ...taskContext }).catch(() => undefined);
         results.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, error: diagnosis, diagnosis }) });
         return { results };
@@ -201,6 +204,7 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
         count,
         ...taskContext,
       }).catch(() => null);
+      let imageReferenceRejected = false;
       try {
         const images: RuntimeImage[] = [];
         const batchId = effectiveRequestedPrompts.length > 1 ? `agent-batch-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` : undefined;
@@ -278,6 +282,7 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
                 imageCount: resultsByPrompt[promptIndex].length,
               });
             } catch (error) {
+              if (strictImageEditReference && isSafeMediaInputFallbackError(error)) imageReferenceRejected = true;
               if ((error as { providerPossiblyAccepted?: boolean; providerAcceptedTask?: boolean } | null)?.providerPossiblyAccepted
                 || (error as { providerAcceptedTask?: boolean } | null)?.providerAcceptedTask) throw error;
               resultsByPrompt[promptIndex] = [];
@@ -454,9 +459,13 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
           if (requestController.signal.aborted) throw requestController.signal.reason || error;
         }
         const providerError = error instanceof Error ? error.message : '图片工具失败';
+        const referenceUnreadable = strictImageEditReference
+          && (imageReferenceRejected || isSafeMediaInputFallbackError(error));
         const message = possiblyAccepted
           ? '图片生成结果未核验：' + providerError + '。服务商可能已接收任务；为避免重复计费，本轮没有自动重试。'
-          : providerError;
+          : referenceUnreadable
+            ? '上一张图片无法读取或格式不受支持；本轮没有退化成无参考生图。请重新附上要修改的图片后重试。'
+            : providerError;
         const failurePatch = { status: 'error' as const, mode: mode as 'generate' | 'edit', operation, taskKind: 'media' as const, source: sourceForLog, prompt, aspectRatio, modelId: selectedImageRuntime.model.id, modelName: selectedImageRuntime.model.displayName, providerName: String((selectedImageRuntime.provider as { name?: unknown }).name || ''), count, durationMs: Date.now() - startedAt, error: message, ...(possiblyAccepted ? { errorCode: 'provider_result_unconfirmed' } : {}), ...(pendingProviderTaskId ? { providerTaskId: pendingProviderTaskId } : {}), ...taskContext };
         if (mediaLogId) await finishGenerationLog(mediaLogId, failurePatch).catch(() => undefined);
         else await appendGenerationLog(failurePatch).catch(() => undefined);

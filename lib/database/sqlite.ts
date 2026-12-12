@@ -54,26 +54,54 @@ export function openSqliteDatabase(file: string) {
   return db;
 }
 
-export function isSqliteActive(dataDir = resolveLocalDataDir()) {
-  try {
-    const marker = JSON.parse(readFileSync(sqliteMarkerPath(dataDir), 'utf8')) as Partial<SqliteDatabaseMarker>;
-    return marker.format === 'sanmao-sqlite-database'
-      && marker.version === 1
-      && marker.schemaVersion === SQLITE_SCHEMA_VERSION
-      && typeof marker.migrationId === 'string'
-      && existsSync(sqliteDatabasePath(dataDir));
-  } catch {
-    return false;
+function parseSqliteMarker(raw: string, dataDir: string): SqliteDatabaseMarker {
+  let marker: Partial<SqliteDatabaseMarker>;
+  try { marker = JSON.parse(raw) as Partial<SqliteDatabaseMarker>; }
+  catch (error) { throw new Error(`SQLite 权威标记损坏：${sqliteMarkerPath(dataDir)}`, { cause: error }); }
+  if (marker.format !== 'sanmao-sqlite-database' || marker.version !== 1
+    || marker.schemaVersion !== SQLITE_SCHEMA_VERSION || typeof marker.migrationId !== 'string'
+    || !marker.migrationId || typeof marker.activatedAt !== 'string'
+    || typeof marker.databasePath !== 'string' || typeof marker.rollbackPath !== 'string'
+    || !Array.isArray(marker.legacyRoots) || marker.legacyRoots.some((root) => typeof root !== 'string')) {
+    throw new Error('SQLite 权威标记版本或字段无效，已拒绝回退旧 JSON');
   }
+  return marker as SqliteDatabaseMarker;
+}
+
+function validateSqliteDatabase(file: string) {
+  if (!existsSync(file)) throw new Error('SQLite 权威数据库文件缺失，已拒绝回退旧 JSON');
+  let db: DatabaseSync;
+  try { db = new DatabaseSync(file); }
+  catch (error) { throw new Error('SQLite 权威数据库无法打开，已拒绝回退旧 JSON', { cause: error }); }
+  try {
+    const schema = db.prepare("SELECT value FROM sanmao_meta WHERE key = 'schemaVersion'").get() as { value?: string } | undefined;
+    const canonical = db.prepare("SELECT value FROM sanmao_meta WHERE key = 'canonical'").get() as { value?: string } | undefined;
+    if (schema?.value !== String(SQLITE_SCHEMA_VERSION) || canonical?.value !== 'sqlite') {
+      throw new Error('SQLite 权威数据库元数据缺失或版本不兼容，已拒绝回退旧 JSON');
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('已拒绝回退旧 JSON')) throw error;
+    throw new Error('SQLite 权威数据库结构损坏，已拒绝回退旧 JSON', { cause: error });
+  } finally { db.close(); }
+}
+
+export function isSqliteActive(dataDir = resolveLocalDataDir()) {
+  let raw: string;
+  try { raw = readFileSync(sqliteMarkerPath(dataDir), 'utf8'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return false;
+    throw new Error('SQLite 权威标记不可读，已拒绝回退旧 JSON', { cause: error });
+  }
+  parseSqliteMarker(raw, dataDir);
+  validateSqliteDatabase(sqliteDatabasePath(dataDir));
+  return true;
 }
 
 export function readSqliteMarker(dataDir = resolveLocalDataDir()): SqliteDatabaseMarker | null {
-  try {
-    const marker = JSON.parse(readFileSync(sqliteMarkerPath(dataDir), 'utf8')) as SqliteDatabaseMarker;
-    if (marker.format !== 'sanmao-sqlite-database' || marker.version !== 1) return null;
-    return marker;
-  } catch {
-    return null;
+  try { return parseSqliteMarker(readFileSync(sqliteMarkerPath(dataDir), 'utf8'), dataDir); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+    throw error;
   }
 }
 

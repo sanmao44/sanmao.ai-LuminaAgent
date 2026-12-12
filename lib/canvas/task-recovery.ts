@@ -27,7 +27,11 @@ function canvasVideoNodeTaskId(node: CanvasNode) {
 }
 
 export function canvasNodeActiveTaskIds(node: CanvasNode | undefined) {
-  if (!node || node.data.url || node.data.taskTracking === 'stale' || node.data.taskTracking === 'stopped') return [];
+  if (!node || node.data.taskTracking === 'stale' || node.data.taskTracking === 'stopped') return [];
+  const activeUpscaleWithPreviousImage = node.type === 'upscale'
+    && (node.data.status === 'queued' || node.data.status === 'running')
+    && Boolean(node.data.upscaleRequestId);
+  if (node.data.url && !activeUpscaleWithPreviousImage) return [];
   const activeStatus = (status: unknown) => status === 'queued' || status === 'running' || status === 'pending';
   const isActiveId = (value: unknown) => String(value || '').trim();
   if (node.type === 'generator' && node.data.variantStates?.length) {
@@ -139,8 +143,9 @@ export function canvasBackgroundTaskTargets(nodes: readonly CanvasNode[]): Canva
 /** Active videos have their own poller; failed or paused nodes still need late-result checks. */
 export function canRecoverCanvasTaskInBackground(node: CanvasNode) {
   if (node.type === 'upscale') {
+    // A running retry may retain its previous/input image URL; it still needs result reconciliation.
     return (node.data.status === 'running' || node.data.taskTracking === 'stale' || node.data.taskTracking === 'stopped')
-      && Boolean(node.data.jobId || node.data.upscaleRequestId) && Boolean(node.data.upscaleRequestId) && !node.data.url;
+      && Boolean(node.data.jobId || node.data.upscaleRequestId) && Boolean(node.data.upscaleRequestId);
   }
   if (node.type === 'angle') return Boolean(node.data.jobId)
     && (node.data.taskTracking === 'stale' || node.data.taskTracking === 'stopped');
@@ -308,7 +313,25 @@ export function recoverCanvasUpscaleTask(document: CanvasDocument, input: {
     };
   }
 
-  if (input.status === 'queued' || input.status === 'processing' || input.status === 'succeeded') return document;
+  if (input.status === 'queued' || input.status === 'processing') return document;
+  if (input.status === 'succeeded') {
+    const statusLabel = '超分任务已完成，但图片地址暂不可用；正在继续恢复，请勿重复提交';
+    if (current.data.status === 'failed' && current.data.statusLabel === statusLabel) return document;
+    return {
+      ...document,
+      nodes: document.nodes.map((node) => node.id === current.id ? {
+        ...node,
+        data: {
+          ...node.data,
+          status: 'failed' as const,
+          statusLabel,
+          taskTracking: 'stale' as const,
+          progress: undefined,
+          processingStartedAt: undefined,
+        },
+      } : node),
+    };
+  }
   const error = String(input.error || (input.status === 'cancelled' ? '超分任务已取消' : '超分处理失败'));
   if (current.data.status === 'failed' && current.data.statusLabel === error) return document;
   return {

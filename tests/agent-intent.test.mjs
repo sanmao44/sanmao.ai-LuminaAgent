@@ -26,6 +26,28 @@ test('routes explicit visual requests to an image deliverable', () => {
   assert.notEqual(intent.classifyAgentDeliverable('怎么画只猫').deliverable, 'IMAGE');
 });
 
+test('an explicit correction of an existing image remains an executable image task', () => {
+  const messages = [{ role: 'assistant', content: '已生成牛羊对抗图', images: [{ url: '/first-image.png' }] }];
+  const correction = '不是这种感觉的，我要的是拟人化的。';
+
+  assert.equal(intent.classifyAgentDeliverable(correction).deliverable, 'OTHER');
+  assert.equal(intent.classifyAgentDeliverable(correction, { messages }).deliverable, 'IMAGE');
+  assert.equal(intent.imageTurnEvidence(correction, false, { messages }).currentImageAction, true);
+  assert.equal(intent.classifyAgentDeliverable(correction, { hasReferences: true }).deliverable, 'IMAGE');
+  assert.equal(intent.resolveCreativeRoute(correction, { hasReferences: true }).operation, 'edit');
+
+  for (const input of ['你给我生图！', '我都说了，我要图。', '你妈的！我叫你给我出图。']) {
+    assert.equal(intent.classifyAgentDeliverable(input).deliverable, 'IMAGE', input);
+    assert.equal(intent.imageTurnEvidence(input, false).currentImageAction, true, input);
+  }
+
+  assert.equal(intent.classifyAgentDeliverable('这张图不对，请给我写一段文字说明。', { hasReferences: true, messages }).deliverable, 'TEXT');
+
+  const promptOnly = '给我一条拟人化牛羊对战的提示词';
+  assert.equal(intent.classifyAgentDeliverable(promptOnly, { messages, hasReferences: true }).deliverable, 'TEXT');
+  assert.equal(intent.imageTurnEvidence(promptOnly, true, { messages }).currentImageAction, false);
+});
+
 test('routes a contextual image quantity change as an edit when an image is selected', () => {
   const text = '画面上多几只骆驼。';
   const decision = intent.classifyAgentDeliverable(text, { hasReferences: true });

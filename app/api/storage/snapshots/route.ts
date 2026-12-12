@@ -1,5 +1,5 @@
 import { isAdminRequest } from '@/lib/auth';
-import { createLocalSnapshot, ensureLocalSnapshot, listLocalSnapshots, restoreLocalSnapshot } from '@/lib/local-snapshots';
+import { createLocalSnapshot, listLocalSnapshots, restoreLocalSnapshot } from '@/lib/local-snapshots';
 import { getPublicState } from '@/lib/store';
 
 export const runtime = 'nodejs';
@@ -7,7 +7,6 @@ export const runtime = 'nodejs';
 export async function GET(request: Request) {
   if (!isAdminRequest(request)) return Response.json({ error: '需要管理员登录。' }, { status: 401 });
   try {
-    await ensureLocalSnapshot();
     return Response.json({ snapshots: await listLocalSnapshots() }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : '读取自动快照失败' }, { status: 500 });

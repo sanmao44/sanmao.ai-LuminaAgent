@@ -23,11 +23,20 @@ export function AgentProgressStepList({ steps = [], live = true }: Props) {
 /** The reply keeps the observed stages without exposing model reasoning or draft output. */
 export default function AgentProgressSummary({ steps = [], commandSteps = [], live = false, collapsible = false }: Props) {
   if (commandSteps.length || steps.some((step) => step.stage === 'workspace_tool')) {
+    const commandCount = commandSteps.filter((step) => step.kind !== 'file').length;
+    const fileCount = commandSteps.length - commandCount;
+    const workspaceStepCount = steps.filter((step) => step.stage === 'workspace_tool').length;
+    const counts = [
+      commandCount ? `${commandCount} 条命令` : '',
+      fileCount ? `${fileCount} 次文件操作` : '',
+      workspaceStepCount ? `${workspaceStepCount} 个工作区步骤` : '',
+    ].filter(Boolean);
     return (
-      <>
+      <details className="agent-progress-summary">
+        <summary>执行过程 · {counts.join(' · ')}</summary>
         <AgentCommandSteps steps={commandSteps} />
         <AgentProgressStepList steps={steps} live={live} />
-      </>
+      </details>
     );
   }
   if (!steps.length) return null;

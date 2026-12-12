@@ -44,7 +44,7 @@ export function commandOutputPreview(output: Pick<AgentCommandStep, 'stdout' | '
 
 export function commandStepPreview(step: AgentCommandStep, project = false): AgentCommandStep {
   return {
-    id: step.id, label: step.label, executable: step.executable, args: step.args, directory: step.directory,
+    id: step.id, label: step.label, ...(step.kind ? { kind: step.kind } : {}), executable: step.executable, args: step.args, directory: step.directory,
     state: step.state, exitCode: step.exitCode, durationMs: step.durationMs, error: step.error,
     ...commandOutputPreview(step, project),
   };

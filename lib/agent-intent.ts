@@ -75,6 +75,11 @@ const questionOrAnalysisPattern = /(?:为什么|怎么做|如何做|教程|步�
 const imageMetadataQuestionPattern = /(?:这张|这幅|该图|这张图|这幅图|图片|图像|结果|刚才|上一张).{0,36}(?:用什么|哪个|哪种|什么模型|模型名称|模型型号|服务商|供应商|参数|尺寸|比例|来源|生成记录|生成时间|生成信息)/i;
 const vagueCreativePattern = /(?:帮我|给我|请|我要|我想要|麻烦|来|做|搞|弄|生成|制作|创建|设计).{0,16}(?:宣传|推广|营销|广告|活动|新品|内容|方案|套|东西)(?:吧|呢|呀|啊)?$/i;
 const vagueFollowUpPattern = /^(?:继续|再来一个|再来一版|再来几版|这个再|这张再|按刚才|按照刚才|基于这个|基于这张|把它|它再|再短一点|再详细一点|更高级一点|更年轻一点|更简洁一点|优化一下|改一下|换一下|调整一下)/i;
+const directImageDeliveryCommandPattern = /^(?:(?:请|现在|直接|赶紧|快点|马上|立刻|尽快)\s*)?(?:(?:你)?给我|我(?:(?:(?:都)?说了|叫你(?:直接)?给我)\s*[，,]?\s*)?(?:我)?(?:就)?要|我想要|我叫你(?:直接)?给我|帮我)\s*(?:(?:赶紧|快点|马上|立刻|尽快|现在)\s*)?(?:生图|出图|生成(?:一张)?(?:图片?|图像|图)|画(?:图|一张图)|(?:一张)?(?:图片|图像|图))\s*(?:吧|啊|呀|呢)?[!！。.\s]*$/iu;
+function containsDirectImageDeliveryCommand(input: string) {
+  return input.split(/[，,。！？!?；;]/u).some((clause) => directImageDeliveryCommandPattern.test(clause.trim()));
+}
+const imageCorrectionFeedbackPattern = /(?:不是|不对|不符合|不满意|没理解|没懂)[^。！？!?]{0,120}(?:要(?:的是)?|想要|希望|改成|改为|更像|做成|变成)/iu;
 
 // 先判断用户的“请求模式”，再判断交付物。这里识别的是句子的言语行为
 // （询问、讨论、执行、承接上一轮），而不是把某个功能词直接映射到工具。
@@ -320,7 +325,8 @@ export function isImageEditRequest(input: string) {
 }
 
 function latestMessageWithImages(messages: AgentIntentMessage[]) {
-  return [...messages].reverse().find((message) => message?.role === 'assistant' && Array.isArray(message.images) && message.images.length);
+  const latestAssistant = [...messages].reverse().find((message) => message?.role === 'assistant');
+  return latestAssistant && Array.isArray(latestAssistant.images) && latestAssistant.images.length ? latestAssistant : undefined;
 }
 
 function result(deliverable: AgentDeliverable, reason: string, confidence: AgentIntentDecision['confidence'], signals: string[], mode: AgentRequestMode = 'execute'): AgentIntentDecision {
@@ -345,12 +351,15 @@ function classifyAgentDeliverableCore(input: string, context: AgentIntentContext
   const hasReferences = Boolean(context.hasReferences);
   const hasFiles = Boolean(context.hasFiles);
   const requestMode = inferAgentRequestMode(text);
+  const previousImage = latestMessageWithImages(messages);
+  const directImageDelivery = containsDirectImageDeliveryCommand(text);
+  const correctsPreviousImage = Boolean((previousImage || hasReferences) && imageCorrectionFeedbackPattern.test(text));
   if (!text && (hasReferences || hasFiles)) {
     return result('OTHER', hasReferences ? '检测到参考图，默认先分析内容；你可以补充“修改”或“反推提示词”。' : '检测到文件，默认先读取并处理文件内容。', 'medium', [hasReferences ? '参考图' : '文件']);
   }
   if (!text) return result('OTHER', '还没有足够的文字目标。', 'low', []);
 
-  if (requestMode === 'unknown' && isNonExecutableStatement(text)) {
+  if (requestMode === 'unknown' && isNonExecutableStatement(text) && !directImageDelivery && !correctsPreviousImage) {
     return result('OTHER', '用户正在陈述配置、已发生的动作或异常反馈，不把其中提到的能力当成本轮执行指令。', 'high', ['陈述/反馈'], requestMode);
   }
 
@@ -365,6 +374,10 @@ function classifyAgentDeliverableCore(input: string, context: AgentIntentContext
       [requestMode === 'ask' ? '询问模式' : '讨论模式'],
       requestMode,
     );
+  }
+
+  if (directImageDelivery) {
+    return result('IMAGE', '用户明确要求现在实际出图。', 'high', ['明确生图指令']);
   }
 
   // 描述图片/画面是文字交付；不要被通用的“解释/分析”规则吞成普通问答。
@@ -402,6 +415,9 @@ function classifyAgentDeliverableCore(input: string, context: AgentIntentContext
   if (isPromptOnlyRequest(text) && !asksForSeparateCopy) {
     return result('TEXT', '你要的是可复制的提示词，图片只是提示词描述的对象。', 'high', ['提示词交付']);
   }
+  if (correctsPreviousImage && !asksForText) {
+    return result('IMAGE', '用户在纠正上一张已生成图片，按新的视觉要求继续生成。', 'high', ['上一轮图片', '明确修正']);
+  }
   if (imageBatchPattern.test(text) && !asksForVisualText && !asksHowToCreateImage) {
     return result('IMAGE', '用户要求批量生成一套图片，参考图只作为公共视觉参考，不改变生图任务类型。', 'high', ['批量生图']);
   }
@@ -429,7 +445,6 @@ function classifyAgentDeliverableCore(input: string, context: AgentIntentContext
   }
 
   const previousAssistant = [...messages].reverse().find((message) => message?.role === 'assistant' && (clean(message.content) || message.images?.length));
-  const previousImage = latestMessageWithImages(messages);
   if (previousImage && (previousAssistant === previousImage || /(?:图|背景|构图|光线|色彩)/.test(text)) && !questionOrAnalysisPattern.test(text) && (vagueFollowUpPattern.test(text) || imageEditPattern.test(text))) {
     return result('IMAGE', '上一轮产物是图片，本轮表达更像是在继续修改它。', 'medium', ['上一轮图片', '延续修改']);
   }
@@ -483,7 +498,7 @@ export function resolveCreativeRoute(
   const promptRequest = /(?:提示词|prompt|反推|提取提示|优化.*(?:提示词|prompt)|只要.*(?:提示词|prompt))/i.test(text)
     || context.task === 'optimize_prompt'
     || context.task === 'reverse_prompt';
-  const editRequest = hasReference && (isImageEditRequest(text) || /(?:重做|继续改|再来一版|基于.*(?:图|图片|图像)|背景.*(?:换|改)|衣服.*(?:换|改))/i.test(text));
+  const editRequest = hasReference && (isImageEditRequest(text) || imageCorrectionFeedbackPattern.test(text) || /(?:重做|继续改|再来一版|基于.*(?:图|图片|图像)|背景.*(?:换|改)|衣服.*(?:换|改))/i.test(text));
   const followUpEdit = hasReference && /^(?:继续|再来一版|再来一个|换一个|更亮|更暗|更简洁|更复杂)/i.test(text);
   if (decision.deliverable === 'CLARIFY') {
     return { lane: 'clarify', operation: 'none', execution: 'none', confidence: decision.confidence, reason: decision.reason, requiresReference: false };
@@ -536,7 +551,7 @@ export function needsSemanticIntent(input: string, decision: AgentIntentDecision
  * Ground a paid action in a current executable clause, not a quoted example,
  * an input noun or future consent. These are policy signals, not a route.
  */
-export function imageTurnEvidence(input: string, hasReferences: boolean) {
+export function imageTurnEvidence(input: string, hasReferences: boolean, context: Pick<AgentIntentContext, 'messages'> = {}) {
   const unquoted = clean(input.replace(/\x60{3}[\s\S]*?\x60{3}|\x60[^\x60]*\x60|“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gu, ' '));
   // A prompt label introduces content to read or write, including imperatives.
   const promptLabel = unquoted.match(/^([^：:]{0,160}(?:提示词|\bprompts?\b))\s*[:：]/iu);
@@ -544,14 +559,16 @@ export function imageTurnEvidence(input: string, hasReferences: boolean) {
   const mentionsPrompt = promptOnlyPattern.test(text);
   const visualTopic = imageActionPattern.test(unquoted) || imageTargetPattern.test(unquoted) || imageBatchPattern.test(unquoted);
   const evidence = { instruction: text, mentionsPrompt, visualTopic };
-  if (!text) return { ...evidence, currentImageAction: false, blocked: false };
+  if (!text) return { ...evidence, correctsPreviousImage: false, currentImageAction: false, blocked: false };
+  const directImageAction = containsDirectImageDeliveryCommand(unquoted);
+  const contextualImageCorrection = Boolean((hasReferences || latestMessageWithImages(context.messages || [])) && imageCorrectionFeedbackPattern.test(unquoted));
   const clauses = text.split(/[，,。！？!?；;]|然后|接着|随后|并且|顺便|同时|再(?=(?:按|用|根据|生成|制作|创建|出图|生图|画|绘制))/u).map((clause) => clause.trim());
   const defer = /(?:等(?:待)?|待|经过|(?:在|得到|收到)).{0,16}(?:确认|批准|同意)|(?:确认|批准|同意|满意)(?:一下)?(?:后|之后|了再)|(?:如果|假如|要是).{0,24}(?:再|才)(?:生图|出图|生成)|(?:after|until)\s+(?:i|my)\s*(?:approve|confirm|approval|confirmation)/i;
   const deny = /^(?:请|现在|这次|本轮|先|暂时?)*\s*(?:不(?:要|需要|必)?|无需|不用|别|勿|暂不|先不)\s*(?:(?:再|直接|急着|实际|真的)\s*)*(?:出图|生图|画图|绘图|生成(?:[^，。！？!?;；]{0,8})?(?:图片|图像|图|海报|图形)|编辑(?:图片|图像)|画(?:一张|一幅)|做(?:图|一张)|generate\s+(?:an?\s+)?(?:image|picture))/i;
   const blocked = clauses.some((clause) => deny.test(clause)
     || (!/^(?:不用|无需|不必|不需要)\s*(?:等|确认)/u.test(clause) && defer.test(clause)));
   let describesPrompt = false;
-  const currentImageAction = clauses.some((clause) => {
+  const currentImageAction = directImageAction || contextualImageCorrection || clauses.some((clause) => {
     if (/^(?:如果|假如|要是|除非|if\b|unless\b)/i.test(clause)) return false;
     const actionLead = clause.replace(/^(?:然后|接着|同时|再|并且|并)\s*/u, '');
     const action = actionLead.replace(/^(?:(?:请|帮我|麻烦)\s*)?(?:用|使用|按(?:照)?|根据|基于|拿|把|将)\s*[^:：]{0,64}?(?:提示词|\bprompt\b)\s*(?:来|直接)?\s*/iu, '');
@@ -569,7 +586,7 @@ export function imageTurnEvidence(input: string, hasReferences: boolean) {
     return (candidate.mode === 'execute' || candidate.mode === 'follow_up')
       && (candidate.deliverable === 'IMAGE' || candidate.deliverable === 'BOTH');
   });
-  return { ...evidence, currentImageAction, blocked };
+  return { ...evidence, correctsPreviousImage: contextualImageCorrection, currentImageAction, blocked };
 }
 
 export type AgentSemanticDecisionContext = {

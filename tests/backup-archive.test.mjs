@@ -1,4 +1,4 @@
-import { gunzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -78,3 +78,57 @@ test('流式归档解析与兼容解析保持相同条目', async () => {
   assert.deepEqual(streamed.map((entry) => entry.name), legacy.map((entry) => entry.name));
   assert.deepEqual(streamed[1].data, legacy[1].data);
 });
+
+const bufferExtractors = [
+  ['同步', archive.extractBackupArchive],
+  ['流式', archive.extractBackupArchiveStreaming],
+];
+
+test('默认解析限额兼容大媒体且不可被全局修改', () => {
+  assert.deepEqual(archive.DEFAULT_BACKUP_ARCHIVE_EXTRACTION_LIMITS, {
+    maxExpandedBytes: 16 * 1024 ** 3,
+    maxEntries: 100_000,
+    maxEntryBytes: 8 * 1024 ** 3 - 1,
+  });
+  assert.equal(Object.isFrozen(archive.DEFAULT_BACKUP_ARCHIVE_EXTRACTION_LIMITS), true);
+});
+
+for (const [label, extract] of bufferExtractors) {
+  test(`${label}解析拒绝重复文件名（含长路径及空文件）`, async () => {
+    for (const name of ['manifest.json', 'skills/' + 'nested/'.repeat(20) + 'empty.md']) {
+      const created = await archive.createBackupArchive([
+        { name, data: Buffer.alloc(0) },
+        { name, data: Buffer.from('replacement') },
+      ]);
+      await assert.rejects(async () => extract(created), /备份归档包含重复文件/);
+    }
+  });
+
+  test(`${label}解析在限额边界成功，分别拒绝单条目、条目数与展开量超限`, async () => {
+    const entries = [{ name: 'a', data: Buffer.from('1234') }, { name: 'b', data: Buffer.alloc(0) }];
+    const created = await archive.createBackupArchive(entries);
+    const expandedBytes = gunzipSync(created).length;
+    assert.deepEqual(await extract(created, { maxExpandedBytes: expandedBytes, maxEntries: 2, maxEntryBytes: 4 }), entries);
+    await assert.rejects(async () => extract(created, { maxEntryBytes: 3 }), /单条目字节数超过上限 3/);
+    await assert.rejects(async () => extract(created, { maxEntries: 1 }), /条目数量超过上限 1/);
+    await assert.rejects(async () => extract(created, { maxExpandedBytes: expandedBytes - 1 }), /展开字节数超过/);
+    // Each override is per-call; an earlier rejection cannot change defaults.
+    assert.deepEqual(await extract(created), entries);
+  });
+
+  test(`${label}解析将终止块之后的高压缩比数据计入展开预算`, async () => {
+    const valid = gunzipSync(await archive.createBackupArchive([{ name: 'a', data: Buffer.from('ok') }]));
+    const bomb = gzipSync(Buffer.concat([valid, Buffer.alloc(3 * 1024 * 1024)]));
+    await assert.rejects(async () => extract(bomb, { maxExpandedBytes: 2 * 1024 * 1024 }), /展开字节数超过/);
+    assert.equal((await extract(bomb, { maxExpandedBytes: valid.length + 3 * 1024 * 1024 }))[0].data.toString(), 'ok');
+  });
+
+  test(`${label}解析拒绝无效限额`, async () => {
+    const created = await archive.createBackupArchive([]);
+    for (const key of ['maxExpandedBytes', 'maxEntries', 'maxEntryBytes']) {
+      for (const value of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, undefined]) {
+        await assert.rejects(async () => extract(created, { [key]: value }), /解析限额无效/);
+      }
+    }
+  });
+}

@@ -133,6 +133,18 @@ test('a restored command receipt keeps exit evidence and does not claim a runnin
 });
 
 
+test('restored terminal receipts keep a complete bounded command and mark output clipped by history', () => {
+  const command = 'Get-Content -Raw src/index.ts; ' + 'x'.repeat(700);
+  const step = readCommandSteps([{
+    id: 'long-command', label: '项目检查', directory: '/project', executable: 'PowerShell', args: [command],
+    state: 'succeeded', exitCode: 0, durationMs: 2, stdout: 'o'.repeat(4_001), stderr: '', outputTruncated: false,
+  }], true)[0];
+  assert.equal(step.args[0], command, 'the 2,048-character terminal contract is not cut at 320 characters');
+  assert.equal(step.stdout.length, 4_000);
+  assert.equal(step.outputTruncated, true, 'history-level clipping is visible instead of silent');
+  assert.equal(commandStepPreview({ ...step, kind: 'file' }).kind, 'file');
+});
+
 test('agent command output redaction hides generic token assignments before provider analysis', () => {
   const result = commandOutputPreview({ stdout: 'TS2304: Cannot find name\nTOKEN=fixture-private-token\n', stderr: 'Build failed', outputTruncated: false }, false);
   assert.match(result.stdout, /TS2304/);

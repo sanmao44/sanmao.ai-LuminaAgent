@@ -26,7 +26,8 @@ import { saveImagesToDirectory } from '@/lib/browser-image-directory';
 import { defaultResponsesPath, getProviderPreset, normalizeResponsesPath, providerPresets } from '@/lib/provider-presets';
 import { agnesBillingLabel } from '@/lib/agnes';
 import AgnesConnectionGuide from '@/components/AgnesConnectionGuide';
-import { loadImageDirectoryHandle, saveImageDirectoryHandle, clearImageDirectoryHandle, type ChatFile } from '@/lib/client-history';
+import { loadImageDirectoryHandle, saveImageDirectoryHandle, clearImageDirectoryHandle, type ChatFile, type ChatHistoryMessage } from '@/lib/client-history';
+import { appendAgentRunGuidanceMessage, createAgentGuidanceSubmissionTracker, mergeAcceptedAgentRunGuidanceHistory, mergeAgentRunGuidanceMessages } from '@/lib/conversation/agent-guidance-history';
 import { assetRepository } from '@/lib/repositories/asset-repository';
 import Link from 'next/link';
 import LocalEditEditor from '@/components/MaskEditor';
@@ -2650,6 +2651,7 @@ export default function Page() {
     const queuedTurnsBySessionRef = useRef(new Map());
     const queuedDrainRef = useRef(new Set());
     const queueGuidanceRef = useRef(new Set());
+    const queuedGuidanceSubmissionRef = useRef(createAgentGuidanceSubmissionTracker());
     const queuedAgentSenderRef = useRef<typeof sendAgent | null>(null);
     const chatSaveQueuesRef = useRef(new Map());
     useEffect(()=>{
@@ -6764,25 +6766,42 @@ export default function Page() {
             });
         }
     }
-    async function persistAgentSession(id, nextMessages, initialModelId = 'auto', initialProject = null, initialReasoningEffort?: AgentReasoningEffort) {
-        const storedMessages = normalizeAssistantImageSources(nextMessages.filter((message)=>!message.pending || message.assistantRun?.runId).map(({ pending: _pending, activity: _activity, ...message })=>message));
-        if (!storedMessages.length) return;
+    async function persistAgentSession(
+        id,
+        nextMessages,
+        initialModelId = 'auto',
+        initialProject = null,
+        initialReasoningEffort?: AgentReasoningEffort,
+        mergeLatestMessages?: (latest: ChatHistoryMessage[], persisted: ChatHistoryMessage[]) => ChatHistoryMessage[],
+    ) {
+        const suppliedMessages = normalizeAssistantImageSources(nextMessages.filter((message)=>!message.pending || message.assistantRun?.runId).map(({ pending: _pending, activity: _activity, ...message })=>message));
+        if (!suppliedMessages.length) return;
         const now = Date.now();
         const existing = chatSessions.find((session)=>session.id === id);
-        const firstUser = storedMessages.find((message)=>message.role === 'user')?.content.trim() || '新对话';
-        const session = {
-            id,
-            projectId: existing?.projectId || readWorkspaceContext().creativeProjectId,
-            title: existing?.title || firstUser.slice(0, 30),
-            createdAt: existing?.createdAt || now,
-            updatedAt: now,
-            messages: storedMessages,
-            persona: id === activeChatIdRef.current ? (agentPersonaRef.current || existing?.persona || agentPersonaDraft) : existing?.persona || '',
-            memory: validConversationMemory(chatMemoryRef.current.get(id), storedMessages),
-            queuedTurns: normalizeAgentQueuedTurns(queuedTurnsBySessionRef.current.get(id))
-        };
         await queueChatSave(id, async ()=>{
             const persisted = await conversationRepository.get(id);
+            const latestMessages = pendingChatMessagesRef.current.get(id) || suppliedMessages;
+            const sourceMessages = mergeLatestMessages
+                ? mergeLatestMessages(latestMessages, persisted?.messages || [])
+                : nextMessages;
+            const storedMessages = normalizeAssistantImageSources(sourceMessages.filter((message)=>!message.pending || message.assistantRun?.runId).map(({ pending: _pending, activity: _activity, ...message })=>message));
+            if (!storedMessages.length) return;
+            if (mergeLatestMessages) {
+                pendingChatMessagesRef.current.set(id, sourceMessages);
+                if (activeChatIdRef.current === id) setMessages(sourceMessages);
+            }
+            const firstUser = storedMessages.find((message)=>message.role === 'user')?.content.trim() || '新对话';
+            const session = {
+                id,
+                projectId: existing?.projectId || readWorkspaceContext().creativeProjectId,
+                title: existing?.title || firstUser.slice(0, 30),
+                createdAt: existing?.createdAt || now,
+                updatedAt: now,
+                messages: storedMessages,
+                persona: id === activeChatIdRef.current ? (agentPersonaRef.current || existing?.persona || agentPersonaDraft) : existing?.persona || '',
+                memory: validConversationMemory(chatMemoryRef.current.get(id), storedMessages),
+                queuedTurns: normalizeAgentQueuedTurns(queuedTurnsBySessionRef.current.get(id))
+            };
             const messages = mergeResolvedApprovalOutcomes(storedMessages, persisted?.messages || []);
             const next = { ...session, title: persisted?.title || session.title, createdAt: persisted?.createdAt || session.createdAt, updatedAt: Math.max(now, persisted?.updatedAt || 0), agentModelId: agentModelIdForSessionWrite(persisted, initialModelId), reasoningEffort: reasoningEffortForSessionWrite(persisted, initialReasoningEffort), projectDirectory: agentProjectForSessionWrite(persisted, initialProject), messages, memory: validConversationMemory(chatMemoryRef.current.get(id), messages) };
             await conversationRepository.save(next);
@@ -6817,9 +6836,32 @@ export default function Page() {
     function queuedTurnsForSession(sessionId) {
         return normalizeAgentQueuedTurns(queuedTurnsBySessionRef.current.get(sessionId));
     }
+    function recordAcceptedAgentRunGuidance(sessionId, request, guidanceInput) {
+        const guidance = {
+            id: uid('msg'),
+            runId: request.runId,
+            queueItemId: guidanceInput.queueItemId || uid('guidance'),
+            content: guidanceInput.content,
+            projectDirectory: guidanceInput.projectDirectory,
+            assistantMessageId: guidanceInput.assistantMessageId || request.pendingId,
+        };
+        const currentMessages = pendingChatMessagesRef.current.get(sessionId)
+            || (activeChatIdRef.current === sessionId ? messages : chatSessions.find((session)=>session.id === sessionId)?.messages)
+            || [];
+        const updatedMessages = appendAgentRunGuidanceMessage(currentMessages, guidance);
+        pendingChatMessagesRef.current.set(sessionId, updatedMessages);
+        if (activeChatIdRef.current === sessionId) setMessages(updatedMessages);
+        if (guidanceInput.removeQueuedItem) {
+            setQueuedTurns(sessionId, removeQueuedAgentTurn(queuedTurnsForSession(sessionId), guidance.queueItemId));
+        }
+        const mergeLatest = (latest: ChatHistoryMessage[], persisted: ChatHistoryMessage[]) =>
+            mergeAcceptedAgentRunGuidanceHistory(latest, persisted, guidance);
+        void persistAgentSession(sessionId, updatedMessages, 'auto', guidance.projectDirectory, undefined, mergeLatest)
+            .catch(()=>notify('引导已接受并保留在当前页面，但历史保存失败；请勿重复发送。'));
+    }
     async function editQueuedAgentTurn(itemId, action) {
         const sessionId = activeChatIdRef.current;
-        if (!sessionId || queueGuidanceRef.current.has(sessionId)
+        if (!sessionId || queueGuidanceRef.current.has(sessionId) || queuedGuidanceSubmissionRef.current.hasSession(sessionId)
             || (queuedDrainRef.current.has(sessionId) && !agentRequestsRef.current.get(sessionId)?.submitted)) return false;
         const previous = queuedTurnsForSession(sessionId);
         if (!previous.some((turn) => turn.id === itemId)) return false;
@@ -6861,22 +6903,35 @@ export default function Page() {
         }
         if (!request.managed || !request.accepted) return notify('当前任务还未准备好接收引导');
         if ((turn.projectDirectory ?? null) !== (request.projectDirectory ?? null)) return notify('项目不同，这条消息将按原项目继续排队');
+        const tracker = queuedGuidanceSubmissionRef.current;
+        if (!tracker.begin(sessionId, itemId)) return;
         const status = request.runStatus;
-        queueGuidanceRef.current.add(sessionId);
         try {
             if (status?.state === 'waiting_for_input' && status.inputRequest?.questionId) {
-                await submitActiveAssistantGuidance(request.runId, status.inputRequest.questionId, turn.content);
+                await submitActiveAssistantGuidance(request.runId, status.inputRequest.questionId, turn.content, {
+                    queueItemId: itemId,
+                    projectDirectory: turn.projectDirectory,
+                    removeQueuedItem: true,
+                    submissionTracked: true,
+                });
             } else {
                 await sendAssistantRunGuidance(request.runId, '', turn.content, { steerItemId: itemId });
+                recordAcceptedAgentRunGuidance(sessionId, request, {
+                    queueItemId: itemId,
+                    content: turn.content,
+                    projectDirectory: turn.projectDirectory,
+                    assistantMessageId: request.pendingId,
+                    removeQueuedItem: true,
+                });
             }
-            setQueuedTurns(sessionId, removeQueuedAgentTurn(queuedTurnsForSession(sessionId), itemId));
-            await persistAgentSession(sessionId, pendingChatMessagesRef.current.get(sessionId) || messages);
-            notify('引导已交给当前任务');
+            notify('引导已加入历史消息并交给当前任务');
         } catch (error) {
             notify(error instanceof Error ? error.message : '引导提交失败');
         } finally {
-            queueGuidanceRef.current.delete(sessionId);
-            if (!agentRequestsRef.current.has(sessionId)) void startNextQueuedAgentTurn(sessionId);
+            tracker.finish(sessionId, itemId);
+            if (!agentRequestsRef.current.has(sessionId) && !tracker.hasSession(sessionId) && !queueGuidanceRef.current.has(sessionId)) {
+                void startNextQueuedAgentTurn(sessionId);
+            }
         }
     }
     // A run reattached during boot still drains with the current model catalog.
@@ -6887,7 +6942,8 @@ export default function Page() {
         if (!loadingState && activeChatId) void startNextQueuedAgentTurn(activeChatId);
     }, [loadingState, activeChatId]);
     async function startNextQueuedAgentTurn(sessionId, itemId) {
-        if (!queuedAgentSenderRef.current || agentRequestsRef.current.has(sessionId) || queuedDrainRef.current.has(sessionId) || queueGuidanceRef.current.has(sessionId)) return;
+        if (!queuedAgentSenderRef.current || agentRequestsRef.current.has(sessionId) || queuedDrainRef.current.has(sessionId)
+            || queueGuidanceRef.current.has(sessionId) || queuedGuidanceSubmissionRef.current.hasSession(sessionId)) return;
         if (!queuedTurnsForSession(sessionId).length) return;
         queuedDrainRef.current.add(sessionId);
         let next;
@@ -6895,7 +6951,8 @@ export default function Page() {
         try {
             const saved = await queueChatSave(sessionId, () => conversationRepository.get(sessionId));
             const sendQueuedTurn = queuedAgentSenderRef.current;
-            if (!saved || !sendQueuedTurn || agentRequestsRef.current.has(sessionId) || queueGuidanceRef.current.has(sessionId)) return;
+            if (!saved || !sendQueuedTurn || agentRequestsRef.current.has(sessionId) || queueGuidanceRef.current.has(sessionId)
+                || queuedGuidanceSubmissionRef.current.hasSession(sessionId)) return;
             const queue = queuedTurnsForSession(sessionId);
             next = itemId ? queue.find((turn) => turn.id === itemId) : firstQueuedAgentTurn(queue);
             if (!next) return;
@@ -6919,7 +6976,14 @@ export default function Page() {
         request.commandSteps = commandSteps;
         const current = pendingChatMessagesRef.current.get(sessionId);
         if (!current) return;
-        const updated = current.map((message)=>message.id === request.pendingId ? { ...message, commandSteps } : message);
+        const updated = current.map((message)=>{
+            if (message.id !== request.pendingId) return message;
+            if (!request.retryVersionId) return { ...message, commandSteps };
+            const versions = messageVersionsFor(message).map((version)=>version.id === request.retryVersionId
+                ? { ...version, commandSteps }
+                : version);
+            return applyMessageVersion(message, versions, messageVersionIndex(message), true);
+        });
         pendingChatMessagesRef.current.set(sessionId, updated);
         if (activeChatIdRef.current === sessionId) setMessages(updated);
     }
@@ -7046,7 +7110,7 @@ export default function Page() {
         const current = pendingChatMessagesRef.current.get(sessionId) || [];
         const pendingMessage = current.find((message) => message.id === request.pendingId);
         if (!pendingMessage) return;
-        const latestUser = [...current].reverse().find((message) => message.role === 'user');
+        const latestUser = [...current].reverse().find((message) => message.role === 'user' && !message.agentGuidance);
         const references = latestUser?.references || [];
         const needsInput = data.needsInput === true || data.deliverable === 'CLARIFY';
         let images = [];
@@ -7057,8 +7121,10 @@ export default function Page() {
                 providerName: generation?.providerName, aspectRatio: generation?.aspectRatio || '自动', source: 'agent', references
             }, undefined, undefined, request.runId);
         }
+        if (!isCurrentAgentRequest(sessionId, request.requestId)) return;
+        const latestMessages = pendingChatMessagesRef.current.get(sessionId) || current;
         const files = agentGeneratedChatFiles(data.files, () => uid('file'));
-        const completed = current.map((message) => {
+        const completed = latestMessages.map((message) => {
             if (message.id !== request.pendingId) return message;
             if (request.kind === 'retry') {
                 const versions = messageVersionsFor(message).map((version) => version.id === request.retryVersionId ? {
@@ -7179,15 +7245,42 @@ export default function Page() {
             }
         }
     }
-    async function submitActiveAssistantGuidance(runId, questionId, text) {
+    async function submitActiveAssistantGuidance(runId, questionId, text, guidanceOptions?: {
+        queueItemId?: string;
+        projectDirectory?: string | null;
+        removeQueuedItem?: boolean;
+        submissionTracked?: boolean;
+    }) {
         const sessionId = activeChatIdRef.current;
         const request = sessionId && agentRequestsRef.current.get(sessionId);
-        if (!request?.managed || request.runId !== runId || request.runStatus?.state !== 'waiting_for_input'
+        if (!sessionId || !request?.managed || request.runId !== runId || request.runStatus?.state !== 'waiting_for_input'
             || request.runStatus.inputRequest?.questionId !== questionId) {
             throw new Error('当前问题已更新，请查看任务状态。');
         }
-        const reply = await sendAssistantRunGuidance(runId, questionId, text, { signal: request.controller.signal });
-        updateAssistantRunStatus(sessionId, request, reply.run);
+        const queueItemId = guidanceOptions?.queueItemId || uid('guidance');
+        const tracker = queuedGuidanceSubmissionRef.current;
+        const ownsSubmission = !guidanceOptions?.submissionTracked;
+        if (ownsSubmission && !tracker.begin(sessionId, queueItemId)) throw new Error('这条引导正在提交。');
+        try {
+            const reply = await sendAssistantRunGuidance(runId, questionId, text, { signal: request.controller.signal });
+            updateAssistantRunStatus(sessionId, request, reply.run);
+            recordAcceptedAgentRunGuidance(sessionId, request, {
+                queueItemId,
+                content: text,
+                projectDirectory: guidanceOptions && Object.prototype.hasOwnProperty.call(guidanceOptions, 'projectDirectory')
+                    ? guidanceOptions.projectDirectory
+                    : request.projectDirectory,
+                assistantMessageId: request.pendingId,
+                removeQueuedItem: guidanceOptions?.removeQueuedItem,
+            });
+        } finally {
+            if (ownsSubmission) {
+                tracker.finish(sessionId, queueItemId);
+                if (!agentRequestsRef.current.has(sessionId) && !tracker.hasSession(sessionId) && !queueGuidanceRef.current.has(sessionId)) {
+                    void startNextQueuedAgentTurn(sessionId);
+                }
+            }
+        }
     }
     async function controlActiveAssistantRun(action) {
         const sessionId = activeChatIdRef.current;
@@ -7686,6 +7779,7 @@ export default function Page() {
                 }, {
                 signal: requestController.signal,
                 onRunStatus: (status) => updateAssistantRunStatus(sessionId, agentRequest, status),
+                onCommandSteps: (steps) => showAssistantCommandSteps(sessionId, agentRequest, steps),
                 onEvent: (event)=>{
                     if (event.type === 'status') updateRetryActivity({
                         stage: event.stage || 'answering',
@@ -7721,6 +7815,7 @@ export default function Page() {
             }
             if (requestController.signal.aborted || !isCurrentRequest()) return;
             const files = agentGeneratedChatFiles(data.files, () => uid('file'));
+            const retryCommandSteps = readCommandSteps(Array.isArray(data.commandSteps) && data.commandSteps.length ? data.commandSteps : agentRequest.commandSteps);
             const completedMessages = (pendingChatMessagesRef.current.get(sessionId) || workingMessages).map((item)=>{
                 if (item.id !== message.id) return item;
                 const versions = messageVersionsFor(item).map((version)=>version.id === retryVersionId ? {
@@ -7729,6 +7824,7 @@ export default function Page() {
                         images,
                         files,
                         progressSteps: data.progressSteps || undefined,
+                        ...(retryCommandSteps.length ? { commandSteps: retryCommandSteps } : {}),
                         webSearch: data.webSearch || undefined,
                         webSearchDecision: data.webSearchDecision || undefined,
                         skills: Array.isArray(data.skills) && data.skills.length ? data.skills : undefined,
@@ -7753,7 +7849,7 @@ export default function Page() {
                 restoreMessageViewport(message.id, beforeTop);
             }
             await persistAgentSession(sessionId, completedMessages);
-            notify(`已生成第 ${workingVersions.length} 个文本版本`);
+            notify('已生成新的文本版本');
         } catch (error) {
             const errorName = error instanceof Error ? error.name : '';
             const errorMessage = error instanceof Error ? error.message : '';
@@ -7766,11 +7862,28 @@ export default function Page() {
                 return;
             }
             if (!isCurrentRequest()) return;
-            const restoredMessages = messages.map((item)=>item.id === message.id ? applyMessageVersion(item, originalVersions, originalActiveVersion) : item);
+            const latestMessages = pendingChatMessagesRef.current.get(sessionId) || messages;
+            const retryCommandSteps = readCommandSteps(agentRequest.commandSteps);
+            const restoredMessages = latestMessages.map((item)=>{
+                if (item.id !== message.id) return item;
+                if (!retryCommandSteps.length) return applyMessageVersion(item, originalVersions, originalActiveVersion);
+                const failedAttemptVersion = {
+                    ...retryVersion,
+                    content: agentRequest.partialText?.trim() || '本次重新生成失败；已保留实际命令执行步骤。',
+                    ...(Array.isArray(agentRequest.progressSteps) && agentRequest.progressSteps.length ? { progressSteps: agentRequest.progressSteps } : {}),
+                    commandSteps: retryCommandSteps,
+                };
+                const versions = [...originalVersions, failedAttemptVersion];
+                const { assistantRun: _assistantRun, pendingSince: _pendingSince, ...rest } = item;
+                return applyMessageVersion({ ...rest, activity: undefined, retrying: false }, versions, versions.length - 1);
+            });
             pendingChatMessagesRef.current.delete(sessionId);
             if (activeChatIdRef.current === sessionId) setMessages(restoredMessages);
             await persistAgentSession(sessionId, restoredMessages).catch(()=>undefined);
-            notify(error instanceof Error ? error.message : '重新生成失败');
+            const errorMessage = error instanceof Error ? error.message : '重新生成失败';
+            notify(retryCommandSteps.length
+                ? `${errorMessage}（已将失败尝试和 ${retryCommandSteps.length} 条实际执行步骤保存在新版本中）`
+                : errorMessage);
             void refreshGenerationLogs();
             void refreshAgentModelHealth();
         } finally{
@@ -8142,8 +8255,13 @@ export default function Page() {
             }
             if (requestController.signal.aborted || !isCurrentRequest()) return;
             const files = agentGeneratedChatFiles(data.files, () => uid('file'));
+            const completedHistory = mergeAgentRunGuidanceMessages(
+                nextMessages,
+                pendingChatMessagesRef.current.get(sessionId) || [],
+                progressRunId,
+            );
             const completed = [
-                ...nextMessages,
+                ...completedHistory,
                 {
                     id: pendingId,
                     role: 'assistant',
@@ -8192,8 +8310,13 @@ export default function Page() {
                 return;
             }
             if (!isCurrentRequest()) return;
+            const failedHistory = mergeAgentRunGuidanceMessages(
+                nextMessages,
+                pendingChatMessagesRef.current.get(sessionId) || [],
+                progressRunId,
+            );
             const failed = [
-                ...nextMessages,
+                ...failedHistory,
                 {
                     id: pendingId,
                     role: 'assistant',
@@ -9963,9 +10086,6 @@ export default function Page() {
                                                 agentFiles.length > 0 && /*#__PURE__*/ _jsx(AgentChatFileList, {
                                                     files: agentFiles,
                                                     Icon,
-                                                    onDownload: (file)=>{
-                                                        void downloadChatFile(file).catch(()=>notify('文件下载失败'));
-                                                    },
                                                     isPreviewable: isPreviewableChatFile,
                                                     fileTypeLabel: (file)=>isAgentAudioAttachment(file) ? '音频 ' : chatFileTypeLabel(file),
                                                     formatSize: formatFileSize,

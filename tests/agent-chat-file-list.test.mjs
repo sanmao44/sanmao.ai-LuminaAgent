@@ -35,7 +35,7 @@ test('chat file list renders preview and download actions from page-owned callba
   assert.match(markup, /下载/);
 });
 
-test('chat file list omits preview and download when page says they are unavailable', () => {
+test('chat file list keeps source files non-downloadable even when a handler is supplied', () => {
   const markup = renderToStaticMarkup(createElement(AgentChatFileList, {
     files: [{ ...file, sourceSize: 64 }],
     Icon,
@@ -45,5 +45,17 @@ test('chat file list omits preview and download when page says they are unavaila
     formatSize: () => '64 B',
   }));
   assert.match(markup, /report\.html/);
-  assert.doesNotMatch(markup, /message-file-preview|message-file-download|预览|下载/);
+  assert.doesNotMatch(markup, /message-file-download|下载/);
+});
+
+test('chat file list omits download for a local upload when no download action is available', () => {
+  const markup = renderToStaticMarkup(createElement(AgentChatFileList, {
+    files: [file],
+    Icon,
+    isPreviewable: () => false,
+    fileTypeLabel: () => '',
+    formatSize: () => '2.0 KB',
+  }));
+  assert.match(markup, /report\.html/);
+  assert.doesNotMatch(markup, /message-file-download|下载/);
 });

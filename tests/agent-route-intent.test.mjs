@@ -4615,6 +4615,84 @@ test('a changed nonvisual topic does not silently resume an older image task', a
   assert.equal(agent.images.length, 0);
 });
 
+test('correcting the previous assistant image edits it without requiring another upload', async () => {
+  const previousImageRef = '/api/storage/file?name=first-image.png';
+  const agent = harness({
+    imageCapabilities: ['generate', 'edit'],
+    reply: (payload) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      if (offered.includes('image_edit')) {
+        return { content: '<tool_call>' + JSON.stringify({ name: 'image_edit', arguments: { prompt: '16:9 漫画风，牛和羊都是完整拟人化动漫角色。' } }) + '</tool_call>' };
+      }
+      if (offered.includes('image_generate')) {
+        return { content: '<tool_call>' + JSON.stringify({ name: 'image_generate', arguments: { prompt: '16:9 漫画风，牛和羊都是完整拟人化动漫角色。' } }) + '</tool_call>' };
+      }
+      return { content: '我会按修正要求直接交付图片。' };
+    },
+  });
+  const data = await agent.post([
+    { role: 'user', content: '画一个动漫风格的牛和羊打架，漫画风，16:9' },
+    { role: 'assistant', content: '已生成一张牛羊漫画图。', images: [{ url: previousImageRef }] },
+    { role: 'user', content: '不是这种感觉的，我要的是拟人化的。' },
+  ], { imageModelId: 'test-image' });
+
+  assert.equal(data.deliverable, 'IMAGE');
+  assert.equal(agent.images.length, 1);
+  assert.equal(agent.images[0].mode, 'edit');
+  assert.deepEqual(agent.images[0].references, [previousImageRef]);
+  assert.deepEqual(agent.imageRuntimeRequests, [{ capability: 'edit', id: 'test-image' }]);
+  assert.match(agent.images[0].prompt, /拟人化/);
+  assert.match(agent.images[0].prompt, /16:9/);
+  assert.equal(data.images.length, 1);
+  assert.equal(data.images[0].url, '/test.png');
+});
+
+test('an unreadable prior image correction does not fall back to an unreferenced generation', async () => {
+  const invalidReference = Object.assign(new Error('本地图片文件已不存在'), {
+    providerFailureKind: 'input', providerFailureCode: 'MEDIA_MODEL_INPUT_NOT_SUBMITTED', providerResponse: false,
+  });
+  const agent = harness({
+    imageCapabilities: ['generate', 'edit', 'reference'],
+    editImageError: () => invalidReference,
+    generateImageError: () => invalidReference,
+    reply: (payload) => {
+      const failedTool = payload.messages.find((message) => message.role === 'tool' && message.content.includes('上一张图片无法读取'));
+      if (failedTool) return { content: '上一张图片无法读取，请重新附上图片后我再编辑。' };
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      if (offered.includes('image_edit')) {
+        return { content: '<tool_call>' + JSON.stringify({ name: 'image_edit', arguments: { prompt: '保持牛羊主题，将它们改为拟人化角色。' } }) + '</tool_call>' };
+      }
+      return { content: '上一张图片无法读取，请重新附上图片后我再编辑。' };
+    },
+  });
+  const data = await agent.post([
+    { role: 'assistant', content: '已生成图片。', images: [{ url: '/api/storage/file?name=missing.png' }] },
+    { role: 'user', content: '不是这种感觉的，我要的是拟人化的。' },
+  ]);
+
+  assert.equal(data.images.length, 0);
+  assert.match(data.message, /无法读取|重新附上/);
+  assert.ok(agent.images.length >= 1);
+  assert.ok(agent.images.every((image) => image.references?.length === 1), 'every attempted fallback must keep the source reference');
+  assert.equal(agent.images.some((image) => image.mode === 'generate' && image.references?.length === 0), false);
+});
+
+test('ambiguous correction of a multi-image assistant result asks which image to edit', async () => {
+  const agent = harness({ imageCapabilities: ['generate', 'edit'] });
+  const data = await agent.post([
+    { role: 'assistant', content: '已生成两张图片。', images: [
+      { url: '/api/storage/file?name=first.png' },
+      { url: '/api/storage/file?name=second.png' },
+    ] },
+    { role: 'user', content: '这都不是我想要的，按拟人化重新来。' },
+  ]);
+
+  assert.equal(data.deliverable, 'CLARIFY');
+  assert.equal(data.needsInput, true);
+  assert.equal(agent.images.length, 0);
+  assert.match(data.message, /多张|哪一张/u);
+});
+
 test('filesystem success prose is rejected when no tool has executed', async () => {
   const agent = harness();
   const data = await agent.post([{ role: 'user', content: '把项目中的 INTJ.png 改名为 INTJ_极简风.png' }]);
@@ -6470,6 +6548,57 @@ test('main Agent scopes native asset discovery to explicit inventory requests', 
 });
 
 
+test('project code work executes each authorized CLI step instead of reading through Filesystem MCP', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-cli-first-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const executed = [];
+  const agent = harness({
+    filesystemRoots: [root],
+    mcpServers: [filesystemReadTestServer],
+    mcpTools: filesystemReadTestTools,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    runProjectTerminal: async (request) => {
+      executed.push(request);
+      return { command: request.command, directory: request.directory, exitCode: 0, stdout: 'bounded fixture output\n', stderr: '', durationMs: 8, timedOut: false, cancelled: false, outputTruncated: false };
+    },
+    reply: (payload) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      const first = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'project-cli-inspect');
+      const second = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'project-cli-test');
+      if (second) {
+        assert.match(second.content, /"ok":true/u);
+        assert.match(second.content, /"exitCode":0/u);
+        return { content: '已按真实 CLI 回执完成项目检查和测试。' };
+      }
+      if (first) {
+        assert.match(first.content, /"ok":true/u);
+        assert.ok(offered.includes('project_terminal'));
+        return { content: null, tool_calls: [{ id: 'project-cli-test', type: 'function', function: {
+          name: 'project_terminal', arguments: JSON.stringify({ command: 'npm test' }),
+        } }] };
+      }
+      assert.ok(offered.includes('project_terminal'), 'the authorized CLI is actually callable');
+      assert.equal(offered.some((name) => name.startsWith('filesystem-test__')), false, 'Filesystem reads are not a hidden substitute for code inspection');
+      assert.equal(offered.some((name) => /(?:^|__)edit_file$/u.test(name)), false, 'file edits are not a hidden substitute for CLI steps');
+      const system = payload.messages.find((message) => message.role === 'system')?.content || '';
+      assert.match(system, /所有检查、读取、搜索、修改和验证都必须通过 project_terminal/u);
+      assert.match(system, /每条命令必须单独调用/u);
+      return { content: null, tool_calls: [{ id: 'project-cli-inspect', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'Get-ChildItem -Name src' }),
+      } }] };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '请检查当前项目代码结构，搜索 src 中的初始化入口并运行测试，再根据真实执行结果指出下一步。' }], { projectDirectory: root });
+
+  assert.equal(result.message, '已按真实 CLI 回执完成项目检查和测试。');
+  assert.deepEqual(executed.map((request) => request.command), ['Get-ChildItem -Name src', 'npm test']);
+  assert.ok(executed.every((request) => request.directory === root), 'each CLI call stays in the selected project');
+  assert.equal(agent.projectTerminalCalls.length, 2, 'both steps reached the project terminal port');
+  assert.equal(agent.mcpCalls.length, 0, 'Filesystem MCP was not invoked');
+});
+
+
 test('local file requests fall back to an approved project terminal when Filesystem is unavailable', async (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-filesystem-fallback-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -7131,4 +7260,42 @@ test('full-access project CLI recovers a PowerShell script-policy failure with t
   assert.equal(result.needsApproval, undefined, JSON.stringify(result));
   assert.equal(result.message, '已改用 npm.cmd，项目命令运行成功。');
   assert.deepEqual(agent.projectTerminalCalls.map((call) => call.command), ['npm --version', 'npm.cmd --version']);
+});
+
+
+test('Canvas urgent direct image command is honored after JEV clarification and uses the selected reference model', async () => {
+  const reference = 'https://assets.test/source-character.png';
+  const classifierRuntime = {
+    model: { id: 'jev-runtime', rawId: 'jev-1.14', displayName: 'JEV', capabilities: ['chat'], kind: 'chat' },
+    provider: { id: 'jev-provider', name: 'JEV', platform: 'openai', enabled: true },
+  };
+  const agent = harness({
+    intentClassifierRuntime: classifierRuntime,
+    imageCapabilities: ['generate', 'reference'],
+    reply: (_payload, _callCount, rawModel) => rawModel === 'jev-1.14'
+      ? { content: JSON.stringify({ mode: 'unknown', deliverable: 'CLARIFY', confidence: 'high', reason: '分类器未能确定' }) }
+      : { content: '图片已经生成。' },
+  });
+  const text = '赶紧给我出图吧，我不想听你废话';
+  const data = await agent.post([{ role: 'user', content: text }], {
+    source: 'canvas',
+    executionMode: 'agent-dock',
+    intentText: text,
+    imageModelId: 'test-image',
+    context: { schemaVersion: 1, creativeProjectId: 'creative-1', selectedNodeIds: ['character-1'], assetIds: [] },
+    canvasTarget: { nodeIds: ['character-1'], kind: 'image', operation: 'none' },
+    canvasDocument: {
+      version: 'test', edges: [], groups: [], camera: { x: 0, y: 0, zoom: 1 },
+      nodes: [{ id: 'character-1', type: 'media', x: 0, y: 0, data: { kind: 'image', name: '角色参考', url: reference } }],
+    },
+  });
+
+  assert.equal(agent.modelCalls.filter((call) => call.model === 'jev-1.14').length, 1, 'the configured JEV decision model is consulted');
+  assert.equal(data.deliverable, 'IMAGE', 'a clear image command is not converted into a user clarification');
+  assert.equal(agent.images.length, 1);
+  assert.equal(agent.images[0].mode, 'generate');
+  assert.deepEqual(agent.images[0].references, [reference]);
+  assert.deepEqual(agent.imageRuntimeRequests, [{ capability: 'reference', id: 'test-image' }]);
+  assert.equal(data.images.length, 1);
+  assert.doesNotMatch(data.message, /提示词、图片还是两者都要|无法可靠判断/u);
 });

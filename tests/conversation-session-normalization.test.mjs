@@ -201,3 +201,23 @@ test('reply history only shows the progress of the selected version', () => {
   assert.deepEqual(html.progressSteps, progressSteps);
   assert.deepEqual(normalization.normalizeChatSession(session([html]), 'project').messages[0].progressSteps, progressSteps);
 });
+
+test('command receipts stay attached to the version that actually ran them', () => {
+  const commandStep = {
+    id: 'retry-command-1', label: '检查项目', executable: 'node', args: ['--version'], directory: 'C:/repo',
+    state: 'succeeded', exitCode: 0, durationMs: 12, stdout: 'v22.0.0', stderr: '', outputTruncated: false,
+  };
+  const result = normalization.normalizeChatSession(session([{
+    id: 'assistant', role: 'assistant', content: '重试未完成', activeVersion: 1,
+    versions: [
+      { id: 'answer', content: '上一版回答', createdAt: 1 },
+      { id: 'failed-retry', content: '重试未完成', commandSteps: [commandStep], createdAt: 2 },
+    ],
+  }]), 'project').messages[0];
+
+  assert.deepEqual(result.commandSteps, [commandStep]);
+  const previous = normalization.applyMessageVersion(result, result.versions, 0);
+  assert.equal(previous.commandSteps, undefined);
+  const retry = normalization.applyMessageVersion(previous, result.versions, 1);
+  assert.deepEqual(retry.commandSteps, [commandStep]);
+});
