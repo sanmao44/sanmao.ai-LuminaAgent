@@ -378,11 +378,12 @@ export async function getPublicState(): Promise<PublicState> {
     upscaleModels: buildPublicUpscaleModels(connectedProviders),
     settings: {
       ...state.settings,
-      webSearchProvider: 'anysearch',
-      webSearchConfigured: true,
+      webSearchProvider: state.webSearch?.provider || 'anysearch',
+      webSearchConfigured: Boolean(anySearchConfigured || qianfanEnvConfigured || webSearchKey),
       webSearchKeyMasked: webSearchKey ? maskKey(webSearchKey) : anySearchConfigured || qianfanEnvConfigured ? '环境变量已配置' : '',
-      webSearchAnySearchConfigured: anySearchConfigured,
+      webSearchAnySearchConfigured: Boolean(anySearchConfigured || (webSearchKey && state.webSearch?.provider === 'anysearch')),
       webSearchQianfanConfigured: Boolean(qianfanEnvConfigured || (webSearchKey && state.webSearch?.provider === 'baidu-qianfan')),
+      webSearchStoredConfigured: Boolean(webSearchKey),
     },
   };
 }

@@ -62,7 +62,7 @@ test('sends the documented AnySearch POST payload', async () => {
   });
 });
 
-test('supports anonymous AnySearch access without an Authorization header', async () => {
+test('rejects AnySearch test requests without an API key', async () => {
   delete process.env.ANYSEARCH_API_KEY;
   delete process.env.QIANFAN_API_KEY;
   const calls = [];
@@ -71,28 +71,28 @@ test('supports anonymous AnySearch access without an Authorization header', asyn
     return new Response(JSON.stringify(resultPayload()), { status: 200, headers: { 'content-type': 'application/json' } });
   };
 
-  const response = await webSearch.testWebSearchApi({ provider: 'anysearch', apiKey: '' });
-  assert.equal(response.provider, 'anysearch');
-  assert.equal(calls[0].url, 'https://api.anysearch.com/v1/search');
-  assert.equal('Authorization' in calls[0].init.headers, false);
+  await assert.rejects(
+    webSearch.testWebSearchApi({ provider: 'anysearch', apiKey: '' }),
+    /AnySearch 尚未配置 API Key/,
+  );
+  assert.equal(calls.length, 0);
 });
 
-test('retries anonymous AnySearch with the generated key without exposing credentials', async () => {
+test('does not retry AnySearch 402 responses with credentials returned by the server', async () => {
   delete process.env.ANYSEARCH_API_KEY;
   delete process.env.QIANFAN_API_KEY;
   const calls = [];
   globalThis.fetch = async (url, init) => {
     calls.push({ url: String(url), init });
-    if (calls.length === 1) {
-      return new Response(JSON.stringify({ message: 'Use the API key below. username=alice password=secret api_key=generated-anysearch-key' }), { status: 402 });
-    }
-    return new Response(JSON.stringify(resultPayload()), { status: 200, headers: { 'content-type': 'application/json' } });
+    return new Response(JSON.stringify({ message: 'Use the API key below. username=alice password=secret api_key=generated-anysearch-key' }), { status: 402 });
   };
 
-  const response = await webSearch.testWebSearchApi({ provider: 'anysearch', apiKey: '' });
-  assert.equal(response.resultCount, 1);
+  await assert.rejects(
+    webSearch.testWebSearchApi({ provider: 'anysearch', apiKey: 'configured-anysearch-key' }),
+    /AnySearch 返回 HTTP 402：需要有效 API Key 或可用额度/,
+  );
   assert.equal(calls.length, 2);
-  assert.equal(calls[1].init.headers.Authorization, 'Bearer generated-anysearch-key');
+  assert.equal(calls.every((call) => call.init.headers.Authorization === 'Bearer configured-anysearch-key'), true);
 });
 
 test('normalizes copied authorization prefixes before calling Baidu Qianfan', async () => {

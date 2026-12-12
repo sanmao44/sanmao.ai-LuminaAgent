@@ -1,4 +1,11 @@
-import type { ClipboardEvent as ReactClipboardEvent, FocusEvent, PointerEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ClipboardEvent as ReactClipboardEvent,
+  type FocusEvent,
+  type PointerEvent,
+} from "react";
 import type { CanvasGenerationStatus, CanvasNode } from "@/lib/canvas/types";
 import AgentOrb from "@/components/AgentOrb";
 import CanvasProcessingIndicator, {
@@ -58,6 +65,30 @@ export default function CanvasAgentNodeCard({
   renaming,
   onRenamingChange,
 }: CanvasAgentNodeCardProps) {
+  const [selectingResponseText, setSelectingResponseText] = useState(false);
+  const [selectedText, setSelectedText] = useState("");
+  const [copyFeedback, setCopyFeedback] = useState("");
+  const copyRevisionRef = useRef(0);
+  const canSelectResponseText = Boolean(agentResponse && status === "completed" && !editing);
+
+  useEffect(() => {
+    copyRevisionRef.current += 1;
+    setSelectingResponseText(false);
+    setSelectedText("");
+    setCopyFeedback("");
+  }, [node.id, agentResponse, status, editing]);
+
+  const copySelectedText = async () => {
+    if (!selectedText) return;
+    const revision = copyRevisionRef.current;
+    try {
+      await navigator.clipboard.writeText(selectedText);
+      if (revision === copyRevisionRef.current) setCopyFeedback("已复制选段");
+    } catch {
+      if (revision === copyRevisionRef.current) setCopyFeedback("复制失败，请按 Ctrl+C / ⌘C");
+    }
+  };
+
   return (
     <div className="canvas-prompt-card">
       <div className="canvas-node-kicker">
@@ -102,6 +133,24 @@ export default function CanvasAgentNodeCard({
           }}
           onPointerDown={(event: PointerEvent<HTMLDivElement>) => event.stopPropagation()}
         />
+      ) : selectingResponseText && canSelectResponseText ? (
+        <textarea
+          className="canvas-agent-response-selection"
+          aria-label="选择 Agent 回复文字"
+          value={agentResponse}
+          readOnly
+          autoFocus
+          spellCheck={false}
+          onPointerDown={(event) => event.stopPropagation()}
+          onDoubleClick={(event) => event.stopPropagation()}
+          onContextMenu={(event) => event.stopPropagation()}
+          onSelect={(event) => {
+            const field = event.currentTarget;
+            copyRevisionRef.current += 1;
+            setSelectedText(field.value.slice(field.selectionStart, field.selectionEnd));
+            setCopyFeedback("");
+          }}
+        />
       ) : (
         <div className="canvas-prompt-preview">{String(node.data.text || "双击输入 Agent 任务")}</div>
       )}
@@ -114,32 +163,71 @@ export default function CanvasAgentNodeCard({
               ? `对话模型 · ${String(model)}`
               : "可连接为对话上下文，也可作为图片或视频提示词"}
       </small>
-      {agentResponse && status === "completed" && (
-        <div className="canvas-agent-response-tools">
-          <span>{agentResponse.length.toLocaleString()} 字</span>
-          <button
-            type="button"
-            title="将 Agent 回复填入图片提示词"
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation();
-              onUseAsImagePrompt();
-            }}
-          >
-            ↗ 转图片
-          </button>
-          <button
-            type="button"
-            title="放大查看 Agent 回复"
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation();
-              onTextPreview();
-            }}
-          >
-            ⛶ 放大查看
-          </button>
-        </div>
+      {canSelectResponseText && (
+        <>
+          <div className="canvas-agent-response-select-action">
+            <button
+              type="button"
+              className={selectingResponseText ? "active" : ""}
+              aria-pressed={selectingResponseText}
+              title="开启后可以在回复内容上拖选文字并按 Ctrl+C 或 ⌘C 复制"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                copyRevisionRef.current += 1;
+                setSelectingResponseText((active) => !active);
+                setSelectedText("");
+                setCopyFeedback("");
+              }}
+            >
+              {selectingResponseText ? "退出选字" : "选择文字"}
+            </button>
+            {selectingResponseText && (
+              <button
+                type="button"
+                disabled={!selectedText}
+                onPointerDown={(event) => {
+                  event.stopPropagation();
+                  event.preventDefault();
+                }}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void copySelectedText();
+                }}
+              >
+                复制选段
+              </button>
+            )}
+            <span role="status" aria-live="polite">
+              {copyFeedback || (selectingResponseText ? "拖选后复制 · Ctrl+C / ⌘C" : "开启后可鼠标框选复制")}
+            </span>
+          </div>
+          <div className="canvas-agent-response-tools">
+            <span>{agentResponse.length.toLocaleString()} 字</span>
+            <button
+              type="button"
+              title="将 Agent 回复填入图片提示词"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                onUseAsImagePrompt();
+              }}
+            >
+              ↗ 转图片
+            </button>
+            <button
+              type="button"
+              title="放大查看 Agent 回复"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                onTextPreview();
+              }}
+            >
+              ⛶ 放大查看
+            </button>
+          </div>
+        </>
       )}
     </div>
   );

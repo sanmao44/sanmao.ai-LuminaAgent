@@ -4,7 +4,7 @@ import type { AgentDeliverable } from "./agent-intent";
 import type { ChatFile } from "./client-history";
 import type { AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
 import type { AgentParallelReviewOptions, AgentParallelReviewResult } from "@/packages/contracts/agent-parallel-review";
-import type { AgentApprovalCall, AgentAssistantRunAction, AgentAssistantRunReply, AgentAssistantRunStatus, AgentFilesystemUndo, AgentGeneratedFile as AgentGeneratedFileContract, AgentProjectTypecheckResult } from "@/packages/contracts/agent";
+import type { AgentApprovalCall, AgentAssistantRunAction, AgentAssistantRunReply, AgentAssistantRunStatus, AgentFilesystemUndo, AgentFollowUpSuggestion, AgentGeneratedFile as AgentGeneratedFileContract, AgentProjectTypecheckResult } from "@/packages/contracts/agent";
 import type { CreativeRoute } from "@/packages/contracts/creative";
 import type { CreativeReviewReport } from "@/packages/contracts/creative-review";
 import type { AgentAssistantRunImageDeliveryStatus } from "@/packages/contracts/agent-image-delivery";
@@ -176,6 +176,7 @@ export type AgentResponse = AgentParallelReviewResult & {
   /** Streamed or JSON response requires the user to provide clarification before execution. */
   needsInput?: boolean;
   intentPreview?: AgentIntentPreview;
+  followUps?: AgentFollowUpSuggestion[];
   images?: AgentGeneratedImage[];
   batchItems?: Array<{
     batchId: string;

@@ -67,6 +67,36 @@ test('projects legacy assistant messages into one virtual version and clamps ind
   assert.equal(normalization.messageVersionIndex(message), 0);
 });
 
+test('projects structured follow-ups through legacy and stored assistant versions', () => {
+  const followUps = [{ id: 'fu-1', label: '继续', prompt: '继续展开', kind: 'question', risk: 'none' }];
+  const legacy = normalization.messageVersionsFor({ id: 'assistant-1', role: 'assistant', content: '回答', followUps });
+  assert.deepEqual(legacy[0].followUps, followUps);
+  const projected = normalization.applyMessageVersion(
+    { id: 'assistant-2', role: 'assistant', content: '旧回答', followUps },
+    [{ id: 'v1', content: '新回答', followUps, createdAt: 1 }],
+    0,
+  );
+  assert.deepEqual(projected.followUps, followUps);
+});
+
+test('does not leak follow-ups when switching to a version without suggestions', () => {
+  const followUps = [{ id: 'fu-1', label: '继续', prompt: '继续展开', kind: 'question', risk: 'none' }];
+  const message = {
+    id: 'assistant-follow-ups',
+    role: 'assistant',
+    content: '有建议',
+    followUps,
+  };
+  const versions = [
+    { id: 'v1', content: '有建议', followUps, createdAt: 1 },
+    { id: 'v2', content: '没有建议', createdAt: 2 },
+  ];
+
+  const withoutSuggestions = normalization.applyMessageVersion(message, versions, 1);
+  assert.equal('followUps' in withoutSuggestions, false);
+  assert.equal(normalization.applyMessageVersion(withoutSuggestions, versions, 0).followUps, followUps);
+});
+
 test('applies a version while retaining message-level search metadata', () => {
   const message = {
     id: 'assistant',

@@ -30,10 +30,18 @@ test('uses the shared deliverable as the only main Agent image-loading route', (
   assert.equal(page.includes('likelyImageGenerationRequest(requestContent)'), false);
 });
 
-test('automatically persists a Qianfan key after a successful connection test', () => {
-  assert.match(page, /if \(!webSearchAnySearchSelected && key\) \{\s*await saveWebSearchApi\(false, \{/s);
+test('automatically persists either search provider key after a successful connection test', () => {
+  assert.match(page, /if \(key\) \{\s*await saveWebSearchApi\(false, \{/s);
   assert.ok(page.includes('测试成功，已自动保存'));
   assert.ok(page.includes('搜索测试成功，但自动保存失败'));
+  assert.ok(page.includes('const [webSearchApiResultOk, setWebSearchApiResultOk] = useState(false)'));
+  assert.ok(page.includes("className: `settings-api-status ${webSearchApiResultOk ? 'ok' : ''}`"));
+  assert.ok(page.includes("https://www.anysearch.com/console/api-keys"));
+  assert.ok(page.includes('获取 AnySearch API Key'));
+  assert.ok(page.includes('获取百度千帆 API Key'));
+  assert.ok(page.includes('注册或登录后，在 API Keys 页面创建'));
+  assert.equal(page.includes('匿名免费额度'), false);
+  assert.equal(page.includes('AnySearch 可使用匿名额度'), false);
 });
 
 test('renders follow-up directions only when the reply provided them', () => {
@@ -46,4 +54,21 @@ test('renders follow-up directions only when the reply provided them', () => {
   assert.match(markup, /agent-direction-section/);
   assert.match(markup, /agent-direction-option/);
   assert.match(markup, /aria-label="[^"]+"/);
+  assert.doesNotMatch(markup, /title="[^"]+"/);
+});
+
+test('cleans Markdown decoration from follow-up button labels', () => {
+  const markup = renderToStaticMarkup(createElement(AssistantMarkdown, {
+    content: '### 你还可以继续\n\n1. **方法论与工具流**：深入比较两种方案',
+    Icon,
+    onNotify: () => {},
+    directionPicker: {
+      kind: 'chat',
+      directions: [{ label: '**方法论与工具流**：深入比较两种方案', prompt: '深入比较两种方案' }],
+      disabled: false,
+      onSelect: () => {},
+    },
+  }));
+  assert.match(markup, /class="agent-direction-option-copy">方法论与工具流：深入比较两种方案<\/span>/);
+  assert.doesNotMatch(markup, /\*\*方法论/);
 });

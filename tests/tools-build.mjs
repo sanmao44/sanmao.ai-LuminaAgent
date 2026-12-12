@@ -22,6 +22,7 @@ const MODULES = [
   'packages/contracts/project-terminal',
   'packages/contracts/sanmao-docs',
   'packages/contracts/plugin',
+  'packages/contracts/agent',
   'packages/contracts/video-download',
   'lib/skills',
   'lib/agent-intent',

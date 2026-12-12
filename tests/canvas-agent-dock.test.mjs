@@ -453,7 +453,7 @@ test("the stage keeps the dock interactive so the panel never clears the selecti
     interactionTargetsSource,
     /"\.canvas-agent-dock",\s*\n\s*"\.canvas-agent-dock-rail",\s*\n\s*"\.canvas-workbench",/,
   );
-  assert.match(canvas, /\.canvas-node-editor-popover\.is-prompt-expanded,\.canvas-agent-dock",/);
+  assert.match(canvas, /\.canvas-node-editor-popover\.is-prompt-expanded,\.canvas-agent-dock,\[data-canvas-interaction-isolate\]",/);
 });
 
 test("the dock session is persisted only after hydration so reloads keep the conversation", () => {

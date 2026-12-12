@@ -1,4 +1,5 @@
 import { isVideoDownloadBrowserSession, type VideoDownloadBrowserSession } from '../packages/contracts/video-download';
+import { defaultAgentImageFollowUps, sanitizeAgentFollowUps, type AgentFollowUpSuggestion } from '../packages/contracts/agent';
 import { isMcpServiceManagementInstruction, isMcpUsageQuestion, isPromptOnlyRequest } from './agent-intent';
 
 export type AgentWebMode = 'auto' | 'always' | 'off';
@@ -162,7 +163,7 @@ export function likelyFilesystemRequest(input: string, previousAssistant = '') {
 
 const directionItemPattern = /^\s*(?:(?:[-*+•])\s*|\d+[.)、]\s*)(.+?)\s*$/;
 const directionHeadingPattern = /(?:下一版|下个版本|后续).{0,24}(?:可尝试|尝试方向|调整方向|方向)/i;
-const chatDirectionHeadingPattern = /(?:你还可以继续|还可以继续|接下来(?:可以|还能)|继续聊什么|进一步(?:了解|讨论|展开))/i;
+const chatDirectionHeadingPattern = /(?:你还可以继续|还可以继续|后续方向|可继续方向|接下来(?:可以|还能)|继续聊什么|进一步(?:了解|讨论|展开)|(?:下一步|下一个阶段)(?:可以|可|能|还能)?(?:继续|深入|探索|了解|讨论|展开)?(?:的)?(?:方向|话题|方案)|(?:可|可以|还能|还可)继续(?:深入|探索|了解|讨论|展开)?(?:的)?(?:方向|话题|方案))/i;
 const visualTargetPattern = '(?:图|图片|图像|画面|海报|封面|风格|构图|版式|布局|光线|色彩|视觉|细节|背景|主体|文字|标题|信息层级|插画|插图|漫画|头像|壁纸|表情包|图标|logo|徽标|banner|横幅|配图|信息图|流程图|概念图|效果图|渲染图|视觉稿|主视觉|宣传图|广告图|缩略图|写真|艺术图|绘画|素描|草图|分镜)';
 const editVerbPattern = '(?:修改|调整|改图|修图|重绘|重制|重做|换|替换|做成|变成|改成|画成|转成|转为|排成|扩图|补图|抠图|上色|着色|换风格|换色|优化|强化|弱化|增加|减少|去掉|删除|保持|延续|继续|尝试)';
 const imageTargetPattern = '(?:图|图片|图像|画|画面|海报|封面|插画|插图|漫画|头像|壁纸|表情包|图标|logo|徽标|banner|横幅|配图|信息图|流程图|概念图|效果图|渲染图|视觉稿|主视觉|宣传图|广告图|缩略图|写真|艺术图|绘画|素描|草图|分镜|立绘|人设|场景图|原画|美术图|image|picture|photo|poster|cover|illustration|avatar|wallpaper|icon)';
@@ -217,6 +218,36 @@ export function extractChatDirections(content: string) {
 
 export function isChatDirectionHeading(line: string) {
   return chatDirectionHeadingPattern.test(String(line || ''));
+}
+
+/**
+ * Resolve direction text or the safe image defaults used when the transport
+ * has no usable structured follow-ups. Ordinary chat deliberately stays empty
+ * when the model did not provide a current, answer-specific direction list;
+ * injecting a generic template makes unrelated replies look identical.
+ */
+export function fallbackAgentFollowUps(message: {
+  role?: string;
+  content?: string;
+  images?: unknown[];
+}, kind: 'chat' | 'image'): AgentFollowUpSuggestion[] {
+  if (message?.role && message.role !== 'assistant') return [];
+  const hasImage = kind === 'image' && Array.isArray(message?.images) && message.images.length > 0;
+  if (!String(message?.content || '').trim() && !hasImage) return [];
+  const prompts = kind === 'image' ? extractAgentDirections(message.content || '') : extractChatDirections(message.content || '');
+  if (prompts.length) {
+    return sanitizeAgentFollowUps(prompts.map((prompt, index) => ({
+      id: `legacy-follow-up-${index + 1}`,
+      label: prompt,
+      prompt,
+      kind: kind === 'image' ? 'image-edit' : 'question',
+      risk: kind === 'image' ? 'confirm' : 'none',
+    })));
+  }
+  if (kind === 'image') {
+    return hasImage ? defaultAgentImageFollowUps() : [];
+  }
+  return [];
 }
 
 /** Hide the textual direction list when the image message already renders it as buttons. */

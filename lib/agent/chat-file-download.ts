@@ -1,13 +1,19 @@
 import type { ChatFile } from '@/lib/client-history';
 
+const DOWNLOAD_URL_REVOKE_DELAY_MS = 60_000;
+
 function triggerDownload(url: string, filename: string, revoke = false) {
     const anchor = document.createElement('a');
     anchor.href = url;
     anchor.download = filename;
     document.body.appendChild(anchor);
     anchor.click();
-    anchor.remove();
-    if (revoke) window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    // Keep the anchor alive for one task turn. Some Windows browsers defer
+    // starting the download until after the click handler has returned.
+    window.setTimeout(() => anchor.remove(), 0);
+    // Some Windows browsers and security scanners read a blob URL after the
+    // click returns. Revoking it after 1.5s can leave a zero-byte download.
+    if (revoke) window.setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_URL_REVOKE_DELAY_MS);
 }
 
 export function downloadChatBlob(blob: Blob, filename: string) {
@@ -33,7 +39,9 @@ export async function downloadChatFile(file: ChatFile): Promise<void> {
         if (!response.ok) {
             throw new Error(response.status === 404 ? '文件已过期或被清理，请重新生成' : '文件下载失败');
         }
-        downloadChatBlob(await response.blob(), file.name || 'SANMAO-file');
+        const blob = await response.blob();
+        if (blob.size === 0) throw new Error('文件下载内容为空');
+        downloadChatBlob(blob, file.name || 'SANMAO-file');
         return;
     }
 

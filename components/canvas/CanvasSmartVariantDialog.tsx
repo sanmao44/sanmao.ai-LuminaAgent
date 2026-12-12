@@ -25,12 +25,21 @@ export type CanvasSmartVariantDialogProps = {
 export default function CanvasSmartVariantDialog({ open, sources, currentSources, plan, loading, error, busy, chatModelsAvailable, onClose, onCancel, onReanalyze, onApply, onPlanChange }: CanvasSmartVariantDialogProps) {
   if (!open) return null;
   return createPortal(
-                  <div className="smart-variant-backdrop" role="dialog" aria-modal="true" aria-label="智能一键变体"
+                  <div className="smart-variant-backdrop" data-canvas-interaction-isolate role="dialog" aria-modal="true" aria-label="智能一键变体"
+            onPointerDownCapture={(event) => event.stopPropagation()}
+            onPointerMoveCapture={(event) => event.stopPropagation()}
+            onPointerUpCapture={(event) => event.stopPropagation()}
+            onPointerCancelCapture={(event) => event.stopPropagation()}
+            onMouseDownCapture={(event) => event.stopPropagation()}
+            onMouseMoveCapture={(event) => event.stopPropagation()}
+            onMouseUpCapture={(event) => event.stopPropagation()}
+            onSelectCapture={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onPointerMove={(event) => event.stopPropagation()}
             onPointerUp={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
             onDoubleClick={(event) => event.stopPropagation()}
+            onContextMenu={(event) => event.stopPropagation()}
             onWheel={(event) => event.stopPropagation()}
             onKeyDown={(event) => { event.stopPropagation(); if (event.key === "Escape") onClose(); }}
           >
@@ -41,10 +50,13 @@ export default function CanvasSmartVariantDialog({ open, sources, currentSources
               </header>
               {loading ? <div className="smart-variant-loading">正在分析共同提示词和直接连接的 Agent 文案…<button type="button" onClick={onCancel}>停止分析</button></div> : error ? <div className="smart-variant-error">{error}</div> : plan && (
                 <div className="smart-variant-grid">
-                  <section>
+                    <section className="smart-variant-source-panel" style={{ userSelect: "text", WebkitUserSelect: "text", touchAction: "auto" }}>
                     <b>分析来源</b>
                     {JSON.stringify(sources) !== JSON.stringify(currentSources) && <p role="status">原文已更新；当前显示上次分析来源。</p>}
-                    {sources.map((source) => <details key={source.id} open><summary>{source.name}</summary><p>{source.text}</p></details>)}
+                    {sources.map((source) => <details key={source.id} open>
+                      <summary>{source.name}</summary>
+                      <p className="smart-variant-selectable-text">{source.text}</p>
+                    </details>)}
                     <b>识别分类</b>
                     <div className="smart-variant-tags">{plan.categories.map((category) => <span key={category}>{category}</span>)}</div>
                   </section>
@@ -54,7 +66,10 @@ export default function CanvasSmartVariantDialog({ open, sources, currentSources
                       {plan.variants.map((variant, index) => <article key={index}>
                         <div><span>{index + 1}</span><input value={variant.category || ""} placeholder="分类" onChange={(event) => onPlanChange((current) => current && ({ ...current, variants: current.variants.map((item, itemIndex) => itemIndex === index ? { ...item, category: event.target.value } : item) }))} /></div>
                         <textarea value={variant.instruction} onChange={(event) => onPlanChange((current) => current && ({ ...current, variants: current.variants.map((item, itemIndex) => itemIndex === index ? { ...item, instruction: event.target.value } : item) }))} />
-                        {variant.sources?.length ? <details><summary>查看来源片段</summary><p>{variant.sources.join("\n")}</p></details> : null}
+                        {variant.sources?.length ? <details>
+                          <summary>查看来源片段</summary>
+                          <p className="smart-variant-selectable-text">{variant.sources.join("\n")}</p>
+                        </details> : null}
                       </article>)}
                     </div>
                   </section>

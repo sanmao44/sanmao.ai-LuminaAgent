@@ -80,9 +80,8 @@ export function smartVariantSourceUnits(sources: readonly SmartVariantSource[]):
     }, []);
     const sections = headingIndexes.length
       ? headingIndexes.map((start, index) => {
-          const prefix = index === 0 ? lines.slice(0, start) : [];
           const end = headingIndexes[index + 1] ?? lines.length;
-          return [...prefix, ...lines.slice(start, end)].join("\n").trim();
+          return lines.slice(start, end).join("\n").trim();
         }).filter(Boolean)
       : text.split(/\n\s*\n+/).map((part) => part.trim()).filter(Boolean);
     return sections.map((section, index) => ({

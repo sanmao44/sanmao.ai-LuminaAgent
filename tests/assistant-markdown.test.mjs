@@ -140,10 +140,13 @@ test("each table exports its own complete rows as a styled workbook and keeps CS
   const sheet = sheets[1];
   assert.equal(sheet.rowCount, 23);
   assert.equal(sheet.getCell("A2").value, "01");
-  assert.equal(sheet.getCell("B2").value, '特写, "风声"');
+  assert.deepEqual(sheet.getCell("B2").value.richText.map((run) => ({ text: run.text, bold: run.font?.bold || false })), [
+    { text: "特写", bold: true },
+    { text: ', "风声"', bold: false },
+  ]);
   assert.equal(sheet.getCell("B3").value, longCell);
-  assert.equal(sheet.getCell("B23").value, "=仅作文字");
-  assert.equal(sheet.getCell("B23").type, ValueType.String);
+  assert.equal(sheet.getCell("B23").value.richText[0].text, "=仅作文字");
+  assert.equal(sheet.getCell("B23").value.richText[0].font.name, "Consolas");
   assert.ok(sheet.getColumn(2).width > sheet.getColumn(1).width);
   assert.equal(sheet.getCell("B3").alignment.wrapText, true);
   assert.ok(sheet.getRow(3).height > sheet.getRow(2).height);
@@ -242,4 +245,24 @@ test("a long search digest separates each summary from its complete original exc
   const normal = renderToStaticMarkup(createElement(AssistantMarkdown, { ...props, content: `# 长篇方案\n\n${content}` }));
   assert.match(normal, /<h1>长篇方案<\/h1>/u);
   assert.doesNotMatch(normal, /<details>|查看全部来源/u);
+});
+
+test("a long search digest keeps sources and follow-up actions visible together", () => {
+  const content = Array.from({ length: 3 }, (_, i) => [
+    `${i + 1}. 样例来源 ${i + 1}`, "", `**摘要：** 重点 ${i + 1}`, "正文片段：",
+    `${"页面资料。".repeat(180)} 摘录结尾 ${i + 1}`,
+  ].join("\n")).join("\n\n");
+  const markup = renderToStaticMarkup(createElement(AssistantMarkdown, {
+    content,
+    Icon,
+    onNotify() {},
+    directionPicker: {
+      kind: "chat",
+      directions: ["请比较两种常见方案"],
+      onSelect() {},
+    },
+  }));
+  assert.match(markup, /agent-direction-section/u);
+  assert.match(markup, /assistant-search-sources/u);
+  assert.match(markup, /查看全部来源 · 3 条/u);
 });

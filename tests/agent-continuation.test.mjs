@@ -44,6 +44,60 @@ test('extracts clickable follow-ups from ordinary assistant replies', () => {
   assert.deepEqual(continuation.extractChatDirections('只有普通回答'), []);
 });
 
+test('recognizes natural next-step headings used by ordinary answers', () => {
+  const directions = continuation.extractChatDirections([
+    '个人知识管理系统是一套帮助收集、整理和复用信息的方法。',
+    '',
+    '### 三个下一步可以深入的方向：',
+    '1. 工具选型与架构设计',
+    '2. 方法论选择',
+    '3. 自动化与集成',
+  ].join('\n'));
+
+  assert.deepEqual(directions, ['工具选型与架构设计', '方法论选择', '自动化与集成']);
+  assert.equal(continuation.isChatDirectionHeading('### 三个下一步可以深入的方向：'), true);
+});
+
+test('recognizes the concise follow-up heading used by the answer contract', () => {
+  assert.deepEqual(continuation.extractChatDirections([
+    '### 后续方向',
+    '1. 围绕本次回答中的核心结论补充一个反例',
+    '2. 把其中的限制条件展开成判断标准',
+    '3. 根据当前场景给出下一步验证方法',
+  ].join('\n')), [
+    '围绕本次回答中的核心结论补充一个反例',
+    '把其中的限制条件展开成判断标准',
+    '根据当前场景给出下一步验证方法',
+  ]);
+});
+
+test('falls back to prose directions when structured metadata is empty', () => {
+  const message = {
+    role: 'assistant',
+    content: '说明。\n\n3 个可以继续深入的方向：\n1. 工具选型\n2. 方法论\n3. 自动化',
+  };
+  assert.deepEqual(continuation.fallbackAgentFollowUps(message, 'chat').map((item) => item.prompt), ['工具选型', '方法论', '自动化']);
+});
+
+test('offers safe image defaults when a completed image has no direction text', () => {
+  const result = continuation.fallbackAgentFollowUps({ role: 'assistant', content: '已生成图片。', images: [{ url: '/image.png' }] }, 'image');
+  assert.equal(result.length, 3);
+  assert.ok(result.every((item) => item.kind === 'image-edit' && item.risk === 'confirm'));
+});
+
+test('offers safe image defaults when the provider returns an empty message', () => {
+  const result = continuation.fallbackAgentFollowUps({ role: 'assistant', content: '', images: [{ url: '/image.png' }] }, 'image');
+  assert.equal(result.length, 3);
+  assert.deepEqual(result.map((item) => item.label), ['优化光线和色彩', '强化细节质感', '尝试另一种风格']);
+});
+
+test('does not inject identical text defaults when an answer has no direction text', () => {
+  const first = continuation.fallbackAgentFollowUps({ role: 'assistant', content: '这是一个完整的回答。' }, 'chat');
+  const second = continuation.fallbackAgentFollowUps({ role: 'assistant', content: '这是另一个完全不同的回答。' }, 'chat');
+  assert.deepEqual(first, []);
+  assert.deepEqual(second, []);
+});
+
 test('suggestions never send assistant instructions as if the user said them', () => {
   assert.deepEqual(continuation.extractChatDirections('### 你还可以继续\n1. 把图片拖入对话框，我帮你分析或描述画面内容\n2. 分析这张图片'), ['分析这张图片']);
   assert.equal(continuation.likelyFilesystemRequest('到项目文件夹找到 INTJ.png 这张图发我'), true);

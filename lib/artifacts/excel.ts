@@ -13,7 +13,15 @@ import type { ArtifactBuild } from './types';
 
 type FormulaCell = { formula: string };
 type HyperlinkCell = { url: string; text?: string };
-export type SpreadsheetCellValue = string | number | boolean | null | FormulaCell | HyperlinkCell;
+type RichTextRun = {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  code?: boolean;
+  font?: { bold?: boolean; italic?: boolean; name?: string; color?: { argb: string } };
+};
+type RichTextCell = { richText: RichTextRun[] };
+export type SpreadsheetCellValue = string | number | boolean | null | FormulaCell | HyperlinkCell | RichTextCell;
 export type SpreadsheetRow = Record<string, SpreadsheetCellValue> | SpreadsheetCellValue[];
 
 /** 合计行支持的聚合方式；限定白名单，避免写出 Excel 不认识的函数名。 */
@@ -90,6 +98,10 @@ function isHyperlinkCell(value: unknown): value is HyperlinkCell {
   return Boolean(value) && typeof value === 'object' && typeof (value as HyperlinkCell).url === 'string';
 }
 
+function isRichTextCell(value: unknown): value is RichTextCell {
+  return Boolean(value) && typeof value === 'object' && Array.isArray((value as RichTextCell).richText);
+}
+
 function normalizeCells(row: SpreadsheetRow, keys: string[]) {
   if (Array.isArray(row)) return keys.map((_, index) => row[index] ?? null);
   if (!row || typeof row !== 'object') return keys.map(() => null);
@@ -153,6 +165,21 @@ function toCellValue(value: SpreadsheetCellValue, warnings: string[], location: 
     }
     return { formula, result: undefined } as ExcelJS.CellValue;
   }
+  if (isRichTextCell(value)) {
+    const richText = value.richText
+      .filter((run) => run && typeof run.text === 'string' && run.text.length > 0)
+      .map((run) => ({
+        text: checkedCellText(run.text, location),
+        font: {
+          ...(run.bold ? { bold: true } : {}),
+          ...(run.italic ? { italic: true } : {}),
+          ...(run.code ? { name: 'Consolas' } : {}),
+          ...(run.font || {}),
+        },
+      }));
+    if (!richText.length) return null;
+    return { richText } as ExcelJS.CellValue;
+  }
   if (isHyperlinkCell(value)) {
     const text = checkedCellText(String(value.text || value.url), location);
     if (!/^https?:\/\//i.test(value.url)) {
@@ -169,7 +196,9 @@ function cellText(value: ExcelJS.CellValue) {
   if (value === null || value === undefined) return '';
   if (typeof value === 'object') {
     if ('text' in value && typeof (value as { text?: unknown }).text === 'string') return String((value as { text: string }).text);
-    if ('richText' in value) return '';
+    if ('richText' in value && Array.isArray((value as { richText?: unknown }).richText)) {
+      return (value as { richText: Array<{ text?: unknown }> }).richText.map((run) => String(run.text || '')).join('');
+    }
     if ('result' in value && (value as { result?: unknown }).result !== undefined) return String((value as { result: unknown }).result);
     return '';
   }

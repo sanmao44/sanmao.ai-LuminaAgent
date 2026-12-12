@@ -2,7 +2,7 @@
 
 import { isValidElement, useEffect, useId, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { downloadChatBlob, downloadChatFile } from "@/lib/agent/chat-file-download";
-import { CHAT_TABLE_XLSX_FILENAME, type ChatTableExportInput } from "@/packages/contracts/artifact";
+import { CHAT_TABLE_XLSX_FILENAME, type ChatTableCell, type ChatTableExportInput, type ChatTableRichTextRun } from "@/packages/contracts/artifact";
 
 type Props = {
   columns: string[];
@@ -19,6 +19,34 @@ function delimitedCell(text: string, separator: string) {
   return value.includes(separator) || /["\r\n]/u.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 }
 
+type RunStyle = Pick<ChatTableRichTextRun, "bold" | "italic" | "code">;
+
+function richTextRuns(nodes: ReactNode[], style: RunStyle = {}): ChatTableRichTextRun[] {
+  const runs: ChatTableRichTextRun[] = [];
+  const append = (text: string, nextStyle: RunStyle) => {
+    if (!text) return;
+    const previous = runs[runs.length - 1];
+    if (previous && previous.bold === nextStyle.bold && previous.italic === nextStyle.italic && previous.code === nextStyle.code) {
+      previous.text += text;
+    } else runs.push({ text, ...nextStyle });
+  };
+  const visit = (node: ReactNode, nextStyle: RunStyle) => {
+    if (node === null || node === undefined || typeof node === "boolean") return;
+    if (typeof node === "string" || typeof node === "number") { append(String(node), nextStyle); return; }
+    if (Array.isArray(node)) { node.forEach((child) => visit(child, nextStyle)); return; }
+    if (!isValidElement<{ children?: ReactNode }>(node)) return;
+    const type = node.type;
+    const merged: RunStyle = {
+      bold: nextStyle.bold || type === "strong" || undefined,
+      italic: nextStyle.italic || type === "em" || undefined,
+      code: nextStyle.code || type === "code" || undefined,
+    };
+    visit(node.props.children, merged);
+  };
+  nodes.forEach((node) => visit(node, style));
+  return runs;
+}
+
 export default function AssistantMarkdownTable({ columns, rows, visibleRows, renderCell, Icon, onNotify }: Props) {
   const [expanded, setExpanded] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -30,9 +58,17 @@ export default function AssistantMarkdownTable({ columns, rows, visibleRows, ren
     if (expanded && !dialog.current?.open) dialog.current?.showModal();
   }, [expanded]);
 
+  function richRow(row: string[]): ChatTableCell[] {
+    return columns.map((_, index) => {
+      const runs = richTextRuns(renderCell(row[index] ?? ""));
+      return runs.length === 1 && !runs[0].bold && !runs[0].italic && !runs[0].code
+        ? runs[0].text
+        : { richText: runs };
+    });
+  }
+
   function plainRow(row: string[]) {
-    return columns.map((_, index) => renderCell(row[index] ?? "")
-      .map((node) => isValidElement<{ children: string }>(node) ? node.props.children : node).join(""));
+    return richRow(row).map((cell) => typeof cell === "string" ? cell : cell.richText.map((run) => run.text).join(""));
   }
 
   function serialize(separator: string) {
@@ -50,12 +86,18 @@ export default function AssistantMarkdownTable({ columns, rows, visibleRows, ren
   async function downloadExcel() {
     setDownloading(true);
     try {
-      const input: ChatTableExportInput = { columns: plainRow(columns), rows: rows.map(plainRow) };
+      const input: ChatTableExportInput = { columns: plainRow(columns), rows: rows.map(richRow) };
       const body = new FormData();
       body.set("table", JSON.stringify(input));
-      const response = await fetch("/api/artifacts/chat-table", { method: "POST", body });
-      if (!response.ok) throw new Error("Excel export failed");
-      downloadChatBlob(await response.blob(), CHAT_TABLE_XLSX_FILENAME);
+      let blob: Blob | null = null;
+      for (let attempt = 0; attempt < 2 && !blob; attempt += 1) {
+        const response = await fetch("/api/artifacts/chat-table", { method: "POST", body, cache: "no-store" });
+        if (!response.ok) throw new Error("Excel export failed");
+        const candidate = await response.blob();
+        if (candidate.size > 0) blob = candidate;
+      }
+      if (!blob || blob.size === 0) throw new Error("Excel export returned an empty file");
+      downloadChatBlob(blob, CHAT_TABLE_XLSX_FILENAME);
       onNotify("已开始下载 Excel 表格");
     } catch {
       onNotify("Excel 表格下载失败，可改用 CSV 下载");

@@ -198,6 +198,7 @@ export type AppSettings = {
   webSearchKeyMasked?: string;
   webSearchAnySearchConfigured?: boolean;
   webSearchQianfanConfigured?: boolean;
+  webSearchStoredConfigured?: boolean;
   skillsEnabled?: boolean;
   skillsAutoApprove?: boolean;
   /** MCP 工具的审批档位：每次确认 / 标准信任 / 完全访问，缺省按标准信任。 */

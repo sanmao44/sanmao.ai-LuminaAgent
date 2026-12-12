@@ -134,6 +134,125 @@ export type AgentGeneratedFile = {
   projectSaveError?: string;
 };
 
+export type AgentFollowUpKind = 'question' | 'image-edit';
+export type AgentFollowUpRisk = 'none' | 'confirm';
+
+/** A bounded, explicit next action. The UI never derives actions from prose. */
+export type AgentFollowUpSuggestion = {
+  id: string;
+  label: string;
+  prompt: string;
+  kind: AgentFollowUpKind;
+  risk: AgentFollowUpRisk;
+  sourceMessageId?: string;
+};
+
+/** Safe defaults for completed text replies that do not contain their own direction section. */
+export const DEFAULT_CHAT_FOLLOW_UPS: readonly AgentFollowUpSuggestion[] = [
+  {
+    id: 'default-chat-follow-up-example',
+    label: '展开一个具体例子',
+    prompt: '把上面的核心内容展开成一个具体例子。',
+    kind: 'question',
+    risk: 'none',
+  },
+  {
+    id: 'default-chat-follow-up-compare',
+    label: '比较方案和适用场景',
+    prompt: '比较上面提到的不同方案，并说明各自适用场景。',
+    kind: 'question',
+    risk: 'none',
+  },
+  {
+    id: 'default-chat-follow-up-steps',
+    label: '整理成执行清单',
+    prompt: '把上面的内容整理成可以直接执行的步骤清单。',
+    kind: 'question',
+    risk: 'none',
+  },
+];
+
+export function defaultAgentChatFollowUps(): AgentFollowUpSuggestion[] {
+  return DEFAULT_CHAT_FOLLOW_UPS.map((item) => ({ ...item }));
+}
+
+/**
+ * Safe defaults for completed image replies that do not contain their own
+ * continuation section. These prompts preserve the source image's subject and
+ * composition and are always routed through the confirmation based image edit
+ * path before any provider call.
+ */
+export const DEFAULT_IMAGE_FOLLOW_UPS: readonly AgentFollowUpSuggestion[] = [
+  {
+    id: 'default-image-follow-up-lighting',
+    label: '优化光线和色彩',
+    prompt: '优化光线和色彩，保持主体、构图和画面比例不变。',
+    kind: 'image-edit',
+    risk: 'confirm',
+  },
+  {
+    id: 'default-image-follow-up-detail',
+    label: '强化细节质感',
+    prompt: '强化画面细节和质感，保持主体、构图和画面比例不变。',
+    kind: 'image-edit',
+    risk: 'confirm',
+  },
+  {
+    id: 'default-image-follow-up-style',
+    label: '尝试另一种风格',
+    prompt: '尝试一种更精致的视觉风格，保持主体、构图和核心内容不变。',
+    kind: 'image-edit',
+    risk: 'confirm',
+  },
+];
+
+export function defaultAgentImageFollowUps(): AgentFollowUpSuggestion[] {
+  return DEFAULT_IMAGE_FOLLOW_UPS.map((item) => ({ ...item }));
+}
+
+export const AGENT_FOLLOW_UP_LIMIT = 3;
+export const AGENT_FOLLOW_UP_LABEL_MAX_LENGTH = 120;
+export const AGENT_FOLLOW_UP_PROMPT_MAX_LENGTH = 500;
+
+const followUpUnsafeActionPattern = /(?:删除|付款|支付|购买|提交|发送|上传|运行|执行命令|打开链接|修改文件|覆盖文件|delete|pay|purchase|submit|send|upload|run command|execute command|open link|modify file|overwrite file)/iu;
+
+function boundedFollowUpText(value: unknown, maxLength: number) {
+  return typeof value === 'string' ? value.replace(/\s+/gu, ' ').trim().slice(0, maxLength).trim() : '';
+}
+
+function stableFollowUpId(prompt: string, index: number) {
+  let hash = 2166136261;
+  for (const character of prompt) {
+    hash ^= character.codePointAt(0) || 0;
+    hash = Math.imul(hash, 16777619);
+  }
+  return `follow-up-${(hash >>> 0).toString(36)}-${index + 1}`;
+}
+
+/** Validate untrusted model/application data before it crosses the UI boundary. */
+export function sanitizeAgentFollowUps(value: unknown): AgentFollowUpSuggestion[] {
+  if (!Array.isArray(value)) return [];
+  const result: AgentFollowUpSuggestion[] = [];
+  const seen = new Set<string>();
+  for (const raw of value) {
+    if (result.length >= AGENT_FOLLOW_UP_LIMIT || typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue;
+    const record = raw as Record<string, unknown>;
+    const prompt = boundedFollowUpText(record.prompt, AGENT_FOLLOW_UP_PROMPT_MAX_LENGTH);
+    if (!prompt || followUpUnsafeActionPattern.test(prompt)) continue;
+    const kind = record.kind === 'image-edit' || record.kind === 'question' ? record.kind : null;
+    const risk = record.risk === 'confirm' || record.risk === 'none' ? record.risk : null;
+    if (!kind || !risk || (kind === 'question' && risk !== 'none') || (kind === 'image-edit' && risk !== 'confirm')) continue;
+    const key = prompt.toLocaleLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const label = boundedFollowUpText(record.label, AGENT_FOLLOW_UP_LABEL_MAX_LENGTH) || prompt;
+    const id = boundedFollowUpText(record.id, 120) || stableFollowUpId(prompt, result.length);
+    const sourceMessageId = boundedFollowUpText(record.sourceMessageId, 160);
+    result.push({ id, label, prompt, kind, risk, ...(sourceMessageId ? { sourceMessageId } : {}) });
+  }
+  return result;
+}
+
 export type AgentProgressStep = {
   stage: AgentProgressStage;
   message: string;
