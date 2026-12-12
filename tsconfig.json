@@ -40,7 +40,9 @@
     ".next-agent-composer-20261207-qa/types/**/*.ts",
     ".next-agent-composer-20261207-qa/dev/types/**/*.ts",
     ".next-agent-execution-check-20261211/types/**/*.ts",
-    ".next-agent-execution-check-20261211/dev/types/**/*.ts"
+    ".next-agent-execution-check-20261211/dev/types/**/*.ts",
+    ".data/free-relay/build-verify-20261213-02/types/**/*.ts",
+    ".data/free-relay/build-verify-20261213-02/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules",

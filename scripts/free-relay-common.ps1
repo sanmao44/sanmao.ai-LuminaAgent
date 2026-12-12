@@ -220,10 +220,15 @@ function Start-SanmaoFreeRelayTunnel {
       $publicUrl = $match.Value.TrimEnd('/')
       # Probe the candidate directly; the app must not see it until healthy.
       $reachable = $false
-      for ($probeAttempt = 0; $probeAttempt -lt 40; $probeAttempt++) {
+      # Cloudflare may publish the hostname before its edge route is reachable.
+      # Keep the connected tunnel alive for a bounded propagation window instead
+      # of discarding it after a few fast probes.
+      $probeDeadline = (Get-Date).AddSeconds(90)
+      while ((Get-Date) -lt $probeDeadline) {
         if ($process.HasExited) { break }
         if (Test-SanmaoFreeRelayReachable -Root $Root -PublicUrl $publicUrl) { $reachable = $true; break }
-        Start-Sleep -Milliseconds 500
+        $remainingMs = [int][Math]::Max(0, ($probeDeadline - (Get-Date)).TotalMilliseconds)
+        if ($remainingMs -gt 0) { Start-Sleep -Milliseconds ([Math]::Min(1000, $remainingMs)) }
       }
       if ($reachable) {
         Set-Content -LiteralPath (Join-Path $stateRoot 'public-url.txt') -Value $publicUrl -Encoding ASCII

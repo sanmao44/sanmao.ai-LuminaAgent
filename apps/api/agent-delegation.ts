@@ -51,11 +51,12 @@ export function createAgentDelegation(input: {
       const runId = randomUUID();
       const startedAt = Date.now();
       let totalTokens: number | null = 0;
+      let modelCalls = 0;
       let toolCalls = 0;
       const base = { runId, parentRunId: input.parentRunId, modelId: input.modelId, index: index + 1 };
       const publish = (state: AgentDelegationReceipt['state'], finding?: string) => {
         const receipt: AgentDelegationReceipt = { ...base, state, durationMs: Date.now() - startedAt, totalTokens: state === 'running' ? null : totalTokens,
-          toolCalls, ...(finding ? { finding } : {}) };
+          task: task.trim(), modelCalls, toolCalls, ...(finding ? { finding } : {}) };
         input.onStep(receipt);
         return receipt;
       };
@@ -94,6 +95,8 @@ export function createAgentDelegation(input: {
           maxSteps: CHILD_TOOL_LIMIT + 1, maxCalls: CHILD_TOOL_LIMIT, deadlineMs: timeoutMs, signal,
           callModel: async ({ messages, step }) => {
             const offered = step < CHILD_TOOL_LIMIT ? tools : [];
+            modelCalls += 1;
+            publish('running');
             const reply = await input.invokeModel({ messages: messages as AgentChatMessage[], maxOutputTokens: AGENT_REVIEW_MAX_OUTPUT_TOKENS,
               ...(offered.length ? { tools: offered, tool_choice: 'auto' } : { tool_choice: 'none' }) }, signal);
             recordUsage(reply.usage);

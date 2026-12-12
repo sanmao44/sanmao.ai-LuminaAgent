@@ -140,6 +140,7 @@ function Start-Process {
   return [pscustomobject]@{ Id = 765432; HasExited = $false }
 }
 $script:probeCount = 0
+function Start-Sleep { param([int]$Milliseconds, [int]$Seconds) }
 function Test-SanmaoFreeRelayReachable {
   [CmdletBinding()]
   param([string]$Root, [string]$PublicUrl = '')
@@ -147,11 +148,11 @@ function Test-SanmaoFreeRelayReachable {
   if (Test-Path -LiteralPath $published) { throw 'unhealthy tunnel was published before probing' }
   if ($PublicUrl -ne 'https://relay-candidate.trycloudflare.com') { throw 'health probe did not receive the candidate URL' }
   $script:probeCount++
-  return $script:probeCount -ge 2
+  return $script:probeCount -ge 45
 }
 $result = Start-SanmaoFreeRelayTunnel -Root $env:SANMAO_RELAY_TEST_ROOT -OriginPort 3210
 $published = Join-Path (Join-Path $env:SANMAO_DATA_DIR 'free-relay') 'public-url.txt'
-if ($script:probeCount -ne 2) { throw 'expected one failed and one successful health probe' }
+if ($script:probeCount -ne 45) { throw 'expected the tunnel to remain alive until a delayed health probe succeeds' }
 if ($result.PublicUrl -ne 'https://relay-candidate.trycloudflare.com') { throw 'unexpected returned tunnel URL' }
 if ((Get-Content -LiteralPath $published -Raw).Trim() -ne $result.PublicUrl) { throw 'healthy tunnel URL was not published' }
 Write-Output 'PASS'
@@ -188,6 +189,8 @@ free_relay_stop() { rm -f "$DATA_ROOT/free-relay/cloudflared.pid" "$DATA_ROOT/fr
 free_relay_download() { printf 'cloudflared'; }
 cloudflared() { printf '%s\\n' 'https://relay-candidate.trycloudflare.com'; exec sleep 30; }
 free_relay_pid_is_cloudflared() { kill -0 "$1" 2>/dev/null; }
+sleep() { :; }
+date() { printf '%s' '100'; }
 PROBE_COUNT=0
 free_relay_probe() {
   candidate=$2
@@ -197,11 +200,11 @@ free_relay_probe() {
   fi
   [ "$candidate" = 'https://relay-candidate.trycloudflare.com' ] || return 1
   PROBE_COUNT=$((PROBE_COUNT + 1))
-  [ "$PROBE_COUNT" -ge 2 ]
+  [ "$PROBE_COUNT" -ge 45 ]
 }
 mkdir -p "$SANMAO_RELAY_TEST_ROOT"
 free_relay_start "$SANMAO_RELAY_TEST_ROOT" 3210 > "$SANMAO_RELAY_TEST_ROOT/result.txt"
-test "$PROBE_COUNT" -eq 2
+test "$PROBE_COUNT" -eq 45
 test "$(cat "$DATA_ROOT/free-relay/public-url.txt")" = 'https://relay-candidate.trycloudflare.com'
 test "$(cat "$SANMAO_RELAY_TEST_ROOT/result.txt")" = 'https://relay-candidate.trycloudflare.com'
 kill "$CLOUDFLARED_PID" 2>/dev/null || true

@@ -154,9 +154,12 @@ test('steering joins the original run once at its next model call, with owner an
   await waitForRun(runId, 'running');
   try {
     assert.equal((await steerAgentAssistantRun('other-owner', runId, 'queued-turn-1', 'Foreign request')).status, 404);
-    const accepted = steerAgentAssistantRun(owner, runId, 'queued-turn-1', 'Add a concise conclusion');
+    const accepted = await steerAgentAssistantRun(owner, runId, 'queued-turn-1', 'Add a concise conclusion');
+    assert.equal(accepted.ok, true, 'guidance is accepted before the next model call starts');
     startModel();
-    assert.equal((await accepted).ok, true);
+    for (let attempt = 0; attempt < 100 && !seen?.length; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
     assert.deepEqual(seen, ['Add a concise conclusion']);
     assert.equal((await steerAgentAssistantRun(owner, runId, 'queued-turn-1', 'Add a concise conclusion')).ok, true);
     assert.equal(invocations, 1);
@@ -192,23 +195,37 @@ test('multiple live guidance messages join one in-progress run before its next m
   );
   await waitForRun(runId, 'running');
 
-  const submissions = [
-    steerAgentAssistantRun(owner, runId, 'queue-guidance-1', '背景改成蓝色'),
-    steerAgentAssistantRun(owner, runId, 'queue-guidance-2', '主体放大一点'),
-    steerAgentAssistantRun(owner, runId, 'queue-guidance-3', '保留原来的构图'),
-  ];
-  allowModelCall.resolve();
-  const results = await Promise.all(submissions);
+  try {
+    const submissions = [
+      steerAgentAssistantRun(owner, runId, 'queue-guidance-1', '背景改成蓝色'),
+      steerAgentAssistantRun(owner, runId, 'queue-guidance-2', '主体放大一点'),
+      steerAgentAssistantRun(owner, runId, 'queue-guidance-3', '保留原来的构图'),
+    ];
+    let timeout;
+    const acceptedBeforeModelCall = await Promise.race([
+      Promise.all(submissions),
+      new Promise((resolve) => { timeout = setTimeout(() => resolve(null), 1_000); }),
+    ]);
+    clearTimeout(timeout);
+    assert.ok(acceptedBeforeModelCall, 'all guidance should be accepted while context preparation still blocks the next model call');
+    assert.ok(acceptedBeforeModelCall.every((result) => result.ok));
 
-  assert.ok(results.every((result) => result.ok));
-  assert.deepEqual([...seen].sort(), ['主体放大一点', '保留原来的构图', '背景改成蓝色'].sort());
-  assert.equal(invocations, 1);
-  allowFinish.resolve();
+    allowModelCall.resolve();
+    for (let attempt = 0; attempt < 100 && seen?.length !== 3; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.deepEqual([...seen].sort(), ['主体放大一点', '保留原来的构图', '背景改成蓝色'].sort());
+    assert.equal(invocations, 1);
+    allowFinish.resolve();
+  } finally {
+    allowModelCall.resolve();
+    allowFinish.resolve();
+  }
   await waitForRun(runId, 'succeeded');
   assert.equal(invocations, 1);
 });
 
-test('steering after the last model call is not acknowledged or submitted as a new run', async () => {
+test('steering after the run settles is rejected and never starts a new run', async () => {
   const runId = 'managed-steering-late';
   const lastModelCall = deferred();
   const completion = deferred();
@@ -221,10 +238,10 @@ test('steering after the last model call is not acknowledged or submitted as a n
     return { kind: 'json', body: { ok: true, message: 'Done' } };
   });
   await lastModelCall.promise;
-  const steering = steerAgentAssistantRun(owner, runId, 'queued-late', 'For the next call');
   completion.resolve();
-  assert.deepEqual({ ok: (await steering).ok, status: (await steering).status }, { ok: false, status: 409 });
   await waitForRun(runId, 'succeeded');
+  const steering = await steerAgentAssistantRun(owner, runId, 'queued-late', 'For the next call');
+  assert.deepEqual({ ok: steering.ok, status: steering.status }, { ok: false, status: 409 });
   assert.equal(invocations, 1);
   assert.equal(await readAgentAssistantRun(owner, 'queued-late'), null);
 });
@@ -596,6 +613,7 @@ test('a waiting text-only run accepts its answer after a process restart without
   assert.equal(interrupted.run.state, 'interrupted');
   assert.equal(interrupted.run.recovery, 'safe_to_continue');
   assert.equal(interrupted.run.resumeCapability, 'text_only');
+  assert.equal('contextCompaction' in interrupted, false, 'private summary is not exposed in the public run reply');
   assert.equal(interrupted.run.checkpoint?.phase, 'waiting');
   assert.equal(interrupted.run.checkpoint?.outcome, 'deferred');
   assert.equal(interrupted.run.checkpoint?.replay, 'safe');
@@ -645,6 +663,7 @@ test('a text-only interrupted run can be explicitly resumed once from its redact
     runId,
     owner,
     async (_input, execution) => {
+      await execution.saveContextCompaction?.({ version: 1, historyDigest: 'a'.repeat(64), summary: '先前已确认：报告主题为蓝色。' });
       await execution.checkpoint({ checkpoint: {
         phase: 'after_tool', toolCallId: 'read-1', toolName: 'read_text_file', idempotencyKey: 'step-1', outputDigest: 'digest-1',
         outcome: 'completed', replay: 'safe',
@@ -661,8 +680,9 @@ test('a text-only interrupted run can be explicitly resumed once from its redact
   assert.equal(interrupted.run.state, 'interrupted');
   assert.equal(interrupted.run.recovery, 'safe_to_continue');
   assert.equal(interrupted.run.resumeCapability, 'text_only');
+  assert.equal('contextCompaction' in interrupted, false, 'private summary is not exposed in the public run reply');
 
-  const invoke = async (input) => {
+  const invoke = async (input, execution) => {
     resumedInvocations += 1;
     assert.deepEqual(input.body.messages, [{ role: 'user', content: '读取配置并给出结论' }]);
     assert.equal(input.body.managedRun, true);
@@ -673,6 +693,7 @@ test('a text-only interrupted run can be explicitly resumed once from its redact
     assert.equal(input.body.agentRecovery.idempotencyKey, 'step-1');
     assert.equal(input.body.agentRecovery.outputDigest, 'digest-1');
     assert.equal(input.body.agentRecovery.checkpoint.sequence, 1);
+    assert.deepEqual(execution.readContextCompaction(), { version: 1, historyDigest: 'a'.repeat(64), summary: '先前已确认：报告主题为蓝色。', checkpointSequence: 0 });
     resumedStarted.resolve();
     await allowResumed.promise;
     return { kind: 'json', body: { ok: true, resumed: true } };

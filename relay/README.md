@@ -1,6 +1,6 @@
-# SANMAO.AI 临时媒体中转服务
+# SANMAO.AI 公共媒体中转服务
 
-公共媒体中转让远程模型读取用户电脑上的参考图片、音频和视频。发行版在确有需要时会按需启动免费临时通道，不要求用户订阅、注册账号或配置域名。Cloudflare Worker + R2 是可选的稳定共享部署方案，不是发布或使用本应用的前置条件。
+公共媒体中转让远程模型读取用户电脑上的参考图片、音频和视频。发行版默认使用 `relay/default-config.json` 配置的 Cloudflare Workers Free + D1 共享服务；普通用户无需注册 Cloudflare、配置域名或自行部署。没有共享地址的旧版本/自建版本仍会按需尝试免费临时通道。免费服务仍受平台额度、账号限制和可用性影响，不能保证绝不中断。
 
 ## 面向普通用户
 
@@ -10,7 +10,9 @@ Windows 本机、Windows 局域网、macOS 和 Linux 启动器会检查已配置
 
 发布 ZIP 和 macOS DMG 时，打包校验允许共享地址留空；非空时必须是公网 HTTPS 根地址。不要把 `MEDIA_SIGNING_KEY` 写入该文件或任何应用包，它只应保存在自托管 Worker secret 中。
 
-## 可选：Cloudflare Workers Free + D1 共享部署
+## 当前共享服务与维护部署
+
+当前共享服务地址由 `relay/default-config.json` 配置，已部署至 Cloudflare Workers Free + D1。新构建会自动内置这个地址；已经安装的旧版需要通过正式更新获得配置，不需要每位用户单独设置。以下步骤仅供维护者重建或迁移共享 Worker。
 
 适合需要一个全体用户共用的固定 HTTPS 中转地址的维护者。服务使用 `workers.dev`，不需要自购域名或 R2；图片、音频、视频按 1.9 MB 分块保存在 D1，签名链接 30 分钟失效，Worker 每 5 分钟清除过期数据。
 

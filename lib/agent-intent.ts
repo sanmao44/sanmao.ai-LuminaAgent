@@ -79,6 +79,8 @@ const directImageDeliveryCommandPattern = /^(?:(?:请|现在|直接|赶紧|快�
 function containsDirectImageDeliveryCommand(input: string) {
   return input.split(/[，,。！？!?；;]/u).some((clause) => directImageDeliveryCommandPattern.test(clause.trim()));
 }
+const shortImageOfferAcceptancePattern = /^(?:(?:快点|赶紧|马上|立刻|现在|继续|就按这个|照做|别废话|快|好|好的|行|可以)(?:[，,、!！。.…\s]*(?:快点|赶紧|马上|立刻|现在|继续))*)[!！。.…\s]*$/iu;
+const imageGenerationOfferPattern = /(?:我(?:可以|能|会|马上|现在就)|可以为你|我可以为你)[^。！？!?]{0,72}(?:生图|出图|生成(?:一张)?(?:图片?|图像|图)?)/iu;
 const imageCorrectionFeedbackPattern = /(?:不是|不对|不符合|不满意|没理解|没懂)[^。！？!?]{0,120}(?:要(?:的是)?|想要|希望|改成|改为|更像|做成|变成)/iu;
 
 // 先判断用户的“请求模式”，再判断交付物。这里识别的是句子的言语行为
@@ -329,6 +331,12 @@ function latestMessageWithImages(messages: AgentIntentMessage[]) {
   return latestAssistant && Array.isArray(latestAssistant.images) && latestAssistant.images.length ? latestAssistant : undefined;
 }
 
+function acceptsPendingImageGenerationOffer(text: string, messages: AgentIntentMessage[]) {
+  if (!shortImageOfferAcceptancePattern.test(text)) return false;
+  const latestAssistant = [...messages].reverse().find((message) => message?.role === 'assistant' && typeof message.content === 'string');
+  return Boolean(latestAssistant && imageGenerationOfferPattern.test(clean(latestAssistant.content)));
+}
+
 function result(deliverable: AgentDeliverable, reason: string, confidence: AgentIntentDecision['confidence'], signals: string[], mode: AgentRequestMode = 'execute'): AgentIntentDecision {
   const metadata: Record<AgentDeliverable, { label: string; summary: string }> = {
     IMAGE: { label: imageLabel, summary: '我会优先准备图片生成或图片编辑能力。' },
@@ -353,6 +361,7 @@ function classifyAgentDeliverableCore(input: string, context: AgentIntentContext
   const requestMode = inferAgentRequestMode(text);
   const previousImage = latestMessageWithImages(messages);
   const directImageDelivery = containsDirectImageDeliveryCommand(text);
+  const acceptsImageOffer = acceptsPendingImageGenerationOffer(text, messages);
   const correctsPreviousImage = Boolean((previousImage || hasReferences) && imageCorrectionFeedbackPattern.test(text));
   if (!text && (hasReferences || hasFiles)) {
     return result('OTHER', hasReferences ? '检测到参考图，默认先分析内容；你可以补充“修改”或“反推提示词”。' : '检测到文件，默认先读取并处理文件内容。', 'medium', [hasReferences ? '参考图' : '文件']);
@@ -378,6 +387,9 @@ function classifyAgentDeliverableCore(input: string, context: AgentIntentContext
 
   if (directImageDelivery) {
     return result('IMAGE', '用户明确要求现在实际出图。', 'high', ['明确生图指令']);
+  }
+  if (acceptsImageOffer) {
+    return result('IMAGE', '用户确认了助手刚提出的生图操作，沿用当前提示词继续生成。', 'high', ['确认待执行的生图提议'], 'follow_up');
   }
 
   // 描述图片/画面是文字交付；不要被通用的“解释/分析”规则吞成普通问答。
@@ -474,11 +486,13 @@ export function classifyAgentDeliverable(input: string, context: AgentIntentCont
   // a direct creative/document command whose wording does not start with a
   // typical imperative (for example “画一只猫” or “做一份周报”). It never
   // upgrades OTHER, and questions/discussions have already returned above.
-  const effectiveMode = mode === 'unknown'
-    && decision.confidence === 'high'
-    && decision.deliverable !== 'OTHER'
-    ? 'execute'
-    : mode;
+  const effectiveMode = decision.mode === 'follow_up'
+    ? 'follow_up'
+    : mode === 'unknown'
+      && decision.confidence === 'high'
+      && decision.deliverable !== 'OTHER'
+      ? 'execute'
+      : mode;
   return effectiveMode === decision.mode ? decision : { ...decision, mode: effectiveMode };
 }
 
@@ -561,6 +575,7 @@ export function imageTurnEvidence(input: string, hasReferences: boolean, context
   const evidence = { instruction: text, mentionsPrompt, visualTopic };
   if (!text) return { ...evidence, correctsPreviousImage: false, currentImageAction: false, blocked: false };
   const directImageAction = containsDirectImageDeliveryCommand(unquoted);
+  const acceptsImageOffer = acceptsPendingImageGenerationOffer(unquoted, context.messages || []);
   const contextualImageCorrection = Boolean((hasReferences || latestMessageWithImages(context.messages || [])) && imageCorrectionFeedbackPattern.test(unquoted));
   const clauses = text.split(/[，,。！？!?；;]|然后|接着|随后|并且|顺便|同时|再(?=(?:按|用|根据|生成|制作|创建|出图|生图|画|绘制))/u).map((clause) => clause.trim());
   const defer = /(?:等(?:待)?|待|经过|(?:在|得到|收到)).{0,16}(?:确认|批准|同意)|(?:确认|批准|同意|满意)(?:一下)?(?:后|之后|了再)|(?:如果|假如|要是).{0,24}(?:再|才)(?:生图|出图|生成)|(?:after|until)\s+(?:i|my)\s*(?:approve|confirm|approval|confirmation)/i;
@@ -568,7 +583,7 @@ export function imageTurnEvidence(input: string, hasReferences: boolean, context
   const blocked = clauses.some((clause) => deny.test(clause)
     || (!/^(?:不用|无需|不必|不需要)\s*(?:等|确认)/u.test(clause) && defer.test(clause)));
   let describesPrompt = false;
-  const currentImageAction = directImageAction || contextualImageCorrection || clauses.some((clause) => {
+  const currentImageAction = directImageAction || acceptsImageOffer || contextualImageCorrection || clauses.some((clause) => {
     if (/^(?:如果|假如|要是|除非|if\b|unless\b)/i.test(clause)) return false;
     const actionLead = clause.replace(/^(?:然后|接着|同时|再|并且|并)\s*/u, '');
     const action = actionLead.replace(/^(?:(?:请|帮我|麻烦)\s*)?(?:用|使用|按(?:照)?|根据|基于|拿|把|将)\s*[^:：]{0,64}?(?:提示词|\bprompt\b)\s*(?:来|直接)?\s*/iu, '');

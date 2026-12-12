@@ -1,4 +1,5 @@
 import type { ModelProviderFailure, ModelProviderInputErrorCode } from '../../packages/contracts/model';
+import type { AgentContextCompactionSnapshot } from '../../packages/contracts/agent-context-compaction';
 
 export type AgentAssistantCheckpointInput = {
   phase: 'before_tool' | 'after_tool' | 'waiting' | 'terminal';
@@ -15,6 +16,9 @@ export type AgentAssistantCheckpointInput = {
 export type AgentAssistantExecutionControl = {
   signal: AbortSignal;
   readSteering?(): readonly string[];
+  /** Private, bounded model-generated history summary retained with a managed run. */
+  readContextCompaction?(): AgentContextCompactionSnapshot | null;
+  saveContextCompaction?(snapshot: Omit<AgentContextCompactionSnapshot, 'checkpointSequence'>): Promise<void>;
   checkpoint(options?: {
     completedToolCall?: boolean;
     checkpoint?: AgentAssistantCheckpointInput;

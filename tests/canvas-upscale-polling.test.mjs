@@ -13,10 +13,10 @@ function clock() {
   };
 }
 
-test('a completed generation log recovers the original upscale while Worker status is still processing', async () => {
+test('a completed Worker-task-keyed log recovers the upscale while Worker status is still processing', async () => {
   const time = clock();
   let taskReads = 0;
-  let logReads = 0;
+  const logReads = [];
   const result = await waitForCanvasUpscaleResult('worker-task', 'canvas-request', {
     readTask: async (id) => {
       assert.equal(id, 'worker-task');
@@ -24,19 +24,18 @@ test('a completed generation log recovers the original upscale while Worker stat
       return { task: { id, status: 'processing' }, images: [] };
     },
     readLog: async (id) => {
-      assert.equal(id, 'canvas-request');
-      logReads += 1;
-      return logReads === 1 ? { status: 'pending' } : {
-        status: 'success', imageUrls: ['/api/storage/file?name=upscaled.png'], modelId: 'seedvr2-7b', modelName: 'SeedVR2',
-      };
+      logReads.push(id);
+      if (id === 'canvas-request') return { status: 'pending' };
+      assert.equal(id, 'worker-task');
+      return { status: 'success', imageUrls: ['/api/storage/file?name=upscaled.png'], modelId: 'seedvr2-7b', modelName: 'SeedVR2' };
     },
   }, { now: time.now, delay: time.delay, initialDelayMs: 0, pollIntervalMs: 1, logPollEvery: 2, maxWaitMs: 20 });
 
   assert.equal(result.task.status, 'succeeded');
   assert.equal(result.images[0].url, '/api/storage/file?name=upscaled.png');
   assert.equal(result.model?.name, 'SeedVR2');
-  assert.equal(taskReads, 4);
-  assert.equal(logReads, 2);
+  assert.equal(taskReads, 2);
+  assert.deepEqual(logReads, ['canvas-request', 'worker-task']);
 });
 
 test('a successful generation log is still recovered when the Worker snapshot read fails', async () => {

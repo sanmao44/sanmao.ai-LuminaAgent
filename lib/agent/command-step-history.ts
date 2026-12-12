@@ -1,6 +1,6 @@
 import { AGENT_EXECUTION_OUTPUT_CHARS, AGENT_EXECUTION_STEP_LIMIT, isAgentCommandStep, type AgentExecutionStep } from '@/packages/contracts/agent-execution-step';
 import type { AgentCommandStep } from '@/packages/contracts/local-command';
-import { AGENT_REVIEW_MAX_FINDING_CHARS } from '@/packages/contracts/agent-parallel-review';
+import { AGENT_DELEGATION_TASK_MAX_CHARS, AGENT_REVIEW_MAX_FINDING_CHARS } from '@/packages/contracts/agent-parallel-review';
 
 const states = new Set<AgentCommandStep['state']>(['running', 'succeeded', 'failed', 'timed_out', 'cancelled', 'unknown']);
 const MAX_STORED_COMMAND_ARGUMENT_CHARS = 2_048;
@@ -32,6 +32,8 @@ function readStep(raw: unknown, live: boolean): AgentExecutionStep | null {
   if (kind === 'delegation' && typeof step.parentRunId === 'string' && typeof step.modelId === 'string' && integer(step.index, 1, 2)) {
     return { ...base, kind, parentRunId: step.parentRunId.slice(0, 120), modelId: step.modelId.slice(0, 180),
       index: step.index, totalTokens: integer(step.totalTokens, 0) ? step.totalTokens : null,
+      ...(typeof step.task === 'string' ? { task: step.task.slice(0, AGENT_DELEGATION_TASK_MAX_CHARS) } : {}),
+      ...(integer(step.modelCalls, 0, 128) ? { modelCalls: step.modelCalls } : {}),
       toolCalls: integer(step.toolCalls, 0, 64) ? step.toolCalls : 0,
       ...(base.state === 'succeeded' && typeof step.finding === 'string' ? { finding: step.finding.slice(0, AGENT_REVIEW_MAX_FINDING_CHARS) } : {}) };
   }

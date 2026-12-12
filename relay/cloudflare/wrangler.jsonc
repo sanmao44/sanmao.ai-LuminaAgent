@@ -8,7 +8,7 @@
     {
       "binding": "MEDIA_DB",
       "database_name": "sanmao-media-relay",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "ebafe7a1-0457-403c-9ab5-78cf62d1a91b",
       "migrations_dir": "migrations"
     }
   ],

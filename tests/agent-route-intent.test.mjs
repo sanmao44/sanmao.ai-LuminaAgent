@@ -333,6 +333,12 @@ function harness(options = {}) {
           invokeChatModelStream: async (payload, signal) => invoker.invokeWith(payload,
             (runtime, callSignal) => (options.invokeProviderStream || ((runtime, payload, signal) => providerApi.chatCompletionStream(runtime.provider, runtime.model.rawId, payload, signal)))(runtime, payload, callSignal), signal),
           invokeSpecificChatModel: invoker.invokeSpecific,
+          invokeContextSummaryModel: (runtime, payload, signal) => invoker.invokeSpecificWith(
+            runtime,
+            payload,
+            (selectedRuntime, callSignal) => invoke(selectedRuntime, payload, callSignal),
+            signal,
+          ),
           invokeSpecificChatModelStream: (runtime, payload, signal, consume) => invoker.invokeSpecificWith(
             runtime,
             payload,
@@ -550,6 +556,27 @@ function harness(options = {}) {
   };
 }
 
+test('Agent compacts oversized plain-text history through a real observed model call', async () => {
+  const agent = harness({
+    contextWindow: 8_192,
+    reply: (payload) => payload.messages?.[0]?.content?.startsWith('你只负责压缩历史对话')
+      ? { content: '已确认目标是完成一份简短报告，保留蓝色主题。' }
+      : { content: '已按当前要求继续。' },
+  });
+  const response = await agent.post([
+    { role: 'user', content: '需求'.repeat(900) },
+    { role: 'assistant', content: '答复'.repeat(900) },
+    { role: 'user', content: '继续' },
+  ], { memory: 'm'.repeat(4_400), persona: 'p'.repeat(8_000) });
+  const summaryCall = agent.calls.find((payload) => payload.messages?.[0]?.content?.startsWith('你只负责压缩历史对话'));
+  assert.ok(summaryCall, 'the application must call the selected model to create, not fabricate, a summary');
+  assert.equal(summaryCall.tools, undefined, 'the history summarizer cannot invoke tools');
+  assert.equal(summaryCall.tool_choice, 'none');
+  const mainCall = agent.calls.find((payload) => payload.messages?.some((message) => typeof message.content === 'string' && message.content.includes('以下是模型生成的旧对话摘要')));
+  assert.ok(mainCall, 'the real model-generated summary must be present in the following model request');
+  assert.equal(mainCall.messages.some((message) => message.content === '需求'.repeat(900) || message.content === '答复'.repeat(900)), false);
+  assert.equal(response.message, '已按当前要求继续。');
+});
 test('unsupported model image input returns actionable first-party copy without leaking the local diagnostic', async () => {
   const agent = harness({
     describeProviderFailure: () => { throw new Error('known local input failures do not use the provider diagnostic formatter'); },
@@ -5133,6 +5160,27 @@ test('HTML delivery does not repair or publish output explicitly truncated by th
   assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
 });
 
+test('verb-first HTML delivery for a detailed SVG animation uses the validated long-generation lane', async () => {
+  const content = animatedInteractiveHtml;
+  const fence = String.fromCharCode(96).repeat(3);
+  const agent = harness({
+    reply: (payload) => {
+      assert.equal(payload.tool_choice, 'none');
+      assert.equal(payload.tools, undefined);
+      return { content: `${fence}html\n${content}\n${fence}` };
+    },
+  });
+  const data = await agent.post([{
+    role: 'user',
+    content: '帮我做一个SVG动画，画面是一个老奶奶骑着鸵鸟在沙漠中奔跑。要求画面精致、细节丰富，并加入一些交互效果。“请交付HTML。',
+  }]);
+
+  assert.equal(data.files?.length, 1);
+  assert.equal(data.files[0].mimeType, 'text/html;charset=utf-8');
+  assert.equal(data.files[0].content, content);
+  assert.deepEqual(agent.modelTimeouts.map((entry) => entry.timeoutMs), [600_000]);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
+});
 test('HTML delivery returns a downloadable chat file after file_generate succeeds', async () => {
   const content = animatedInteractiveHtml;
   const fence = String.fromCharCode(96).repeat(3);
@@ -7394,4 +7442,33 @@ test('Canvas urgent direct image command is honored after JEV clarification and 
   assert.deepEqual(agent.imageRuntimeRequests, [{ capability: 'reference', id: 'test-image' }]);
   assert.equal(data.images.length, 1);
   assert.doesNotMatch(data.message, /提示词、图片还是两者都要|无法可靠判断/u);
+});
+
+test('a brief confirmation of an explicit image offer continues through the image tool', async () => {
+  const imageRef = '/api/storage/file?name=humanized-animals.png';
+  const agent = harness({
+    imageCapabilities: ['generate'],
+    generatedImageRef: imageRef,
+    reply: (payload) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      if (offered.includes('image_generate')) return { content: null, tool_calls: [{
+        id: 'accepted-image-offer', type: 'function', function: {
+          name: 'image_generate', arguments: JSON.stringify({ prompt: '拟人化动漫牛羊角色对战，16:9。' }),
+        },
+      }] };
+      return { content: '我会继续处理。' };
+    },
+  });
+  const data = await agent.post([
+    { role: 'user', content: '画一个动漫风格的牛和羊打架，漫画风，16:9。' },
+    { role: 'assistant', content: '如果你愿意，我可以直接继续按这个提示词生成。' },
+    { role: 'user', content: '快点！快点！' },
+  ], { imageModelId: 'test-image' });
+
+  assert.equal(data.deliverable, 'IMAGE');
+  assert.equal(agent.images.length, 1);
+  assert.equal(agent.images[0].mode, 'generate');
+  assert.match(agent.images[0].prompt, /拟人化动漫牛羊/u);
+  assert.equal(agent.imageRuntimeRequests[0].id, 'test-image');
+  assert.deepEqual(data.images.map((image) => image.url), [imageRef]);
 });

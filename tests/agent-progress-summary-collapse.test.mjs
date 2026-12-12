@@ -90,17 +90,23 @@ test('tool, screenshot, and Ultra delegation receipts survive sanitization and r
     { id: 'observed-image', kind: 'image', label: '收到 MCP 图像', toolName: 'desktop__screenshot', imageCount: 1,
       previewUrls: ['/api/storage/file?name=screen.png'], modelInput: 'received', state: 'succeeded', durationMs: 35 },
     { id: 'child-run-123456', kind: 'delegation', label: '子智能体 1', parentRunId: 'parent-run-123456',
-      modelId: 'test-model', index: 1, state: 'succeeded', durationMs: 82, totalTokens: 91, toolCalls: 1,
+      modelId: 'test-model', index: 1, task: '通过 CLI 运行真实测试并报告退出码', modelCalls: 2,
+      state: 'succeeded', durationMs: 82, totalTokens: 91, toolCalls: 1,
       finding: 'CLI 回执显示入口文件为 src/index.ts。' },
+    { id: 'child-cli-123456', agentRunId: 'child-run-123456', label: '子智能体 CLI', executable: 'npm', args: ['test'],
+      directory: 'C:/project', state: 'succeeded', exitCode: 0, durationMs: 72, stdout: '真实测试通过', stderr: '', outputTruncated: false },
   ]);
   const markup = render({ commandSteps: steps });
 
-  assert.match(markup, /执行过程 · 1 次工具调用 · 1 次图像观察 · 1 个子智能体/);
+  assert.match(markup, /执行过程 · 1 条命令 · 1 次工具调用 · 1 次图像观察 · 1 个子智能体/);
   assert.match(markup, /desktop__screenshot/);
   assert.match(markup, /智能体查看的图像 1/);
   assert.match(markup, /CLI 回执显示入口文件为 src\/index\.ts/);
   assert.match(markup, /<dt>工具调用<\/dt><dd>1<\/dd>/);
-  assert.equal((markup.match(/class="agent-command-step"/g) || []).length, 3);
+  assert.match(markup, /<dt>分工<\/dt><dd>通过 CLI 运行真实测试并报告退出码<\/dd>/);
+  assert.match(markup, /<dt>实际模型调用<\/dt><dd>2<\/dd>/);
+  assert.match(markup, /CLI 执行步骤 · 1/);
+  assert.equal((markup.match(/class="agent-command-step"/g) || []).length, 4);
   assert.equal((markup.match(/class="agent-command-step"[^>]*\bopen=""/g) || []).length, 0);
   assert.doesNotMatch(markup, /<details class="agent-progress-summary" open/);
   assert.match(renderToStaticMarkup(createElement(AgentCommandSteps, { steps })), /图像已随视觉模型请求发送；Provider 已返回响应/);

@@ -440,6 +440,8 @@ export type AgentApplicationCompositionOptions<TRuntime extends AgentComposition
   onCurrent?: (runtime: TRuntime) => void;
   onUsage?: (response: ChatResponse) => void;
   invokeProvider?: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
+  /** Separate observed provider call for optional, model-generated history summaries. */
+  invokeContextSummary?: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
   invokeProviderStream?: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<StreamResponse>;
   infrastructure?: AgentApplicationInfrastructure;
 };
@@ -450,6 +452,7 @@ export type AgentApplicationComposition<TRuntime extends AgentCompositionRuntime
   invokeChatModel: (payload: ChatPayload, signal?: AbortSignal) => Promise<ChatResponse>;
   invokeChatModelStream: (payload: ChatPayload, signal?: AbortSignal) => Promise<StreamResponse>;
   invokeSpecificChatModel: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
+  invokeContextSummaryModel: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
   invokeSpecificChatModelStream<TResult>(
     runtime: TRuntime,
     payload: ChatPayload,
@@ -512,6 +515,13 @@ export function createAgentApplicationComposition<TRuntime extends AgentComposit
     invokeChatModelStream: (payload, signal) => invoker.invokeWith(
       payload,
       (runtime, callSignal) => (options.invokeProviderStream || ((selected, body, streamSignal) => chatCompletionStream(selected.provider, selected.model.rawId, body, streamSignal)))(runtime, payload, callSignal),
+      signal,
+    ),
+    invokeContextSummaryModel: (runtime, payload, signal) => invoker.invokeSpecificWith(
+      runtime,
+      payload,
+      (selectedRuntime, callSignal) => (options.invokeContextSummary
+        || ((selected, body, invokeSignal) => chatCompletion(selected.provider, selected.model.rawId, body, invokeSignal)))(selectedRuntime, payload, callSignal),
       signal,
     ),
     invokeSpecificChatModel: (runtime, payload, signal) => invoker.invokeSpecificWith(

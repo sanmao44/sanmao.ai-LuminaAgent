@@ -285,6 +285,70 @@ test('image capability normalizes ordered prompt batches at the runtime boundary
   assert.equal(result.count, 1);
 });
 
+test('image capability executes explicit four-, five-, and six-image requests as separate generation calls', async () => {
+  const image = load('./packages/tool-runtime/image-capability');
+  const cases = [
+    ['我要四张图', 4], ['我要五张图', 5], ['我要六张图', 6],
+    ['我要4张图', 4], ['我要5张图', 5], ['我要6张图', 6],
+  ];
+
+  for (const [latestInstruction, expectedCount] of cases) {
+    const calls = [];
+    const result = await image.executeImageCapability({
+      state: { generated: [], batchItems: [], generations: [], generatedFiles: [] },
+      call: { id: `image-batch-${expectedCount}`, function: { name: 'image_generate' } },
+      args: { prompt: 'A fox in a forest, cinematic lighting' },
+      results: [],
+      ports: {
+        requestController: new AbortController(),
+        imageToolsAllowed: true,
+        isBareImageExecution: () => false,
+        extractBatchPrompts: () => [],
+        fallbackImagePrompt: 'fallback',
+        latestRefs: [],
+        trackedChatCompletion: async () => ({ choices: [{ message: { content: '' } }] }),
+        agentRuntime: { provider: { name: 'chat' }, model: { rawId: 'chat-model' } },
+        requestedAgentImageModelId: 'auto',
+        getRuntimeImageGenerationModel: async () => ({
+          provider: { name: 'image-provider' },
+          model: { id: 'image-model', rawId: 'image-raw', displayName: 'Image' },
+        }),
+        getRuntimeImageModelForCapability: async () => null,
+        appendGenerationLog: async () => {},
+        sourceForLog: 'agent',
+        taskContext: {},
+        startGenerationLog: async () => `media-log-${expectedCount}`,
+        referenceRecords: [],
+        getRuntimeImageModelCandidates: () => [],
+        editImage: async () => [],
+        generateImage: async (_provider, _model, input) => {
+          calls.push(input);
+          return [{ url: `provider-image-${calls.length}` }];
+        },
+        generateImageWithReferences: async () => [],
+        persistGenerationResult: async ({ images }) => ({
+          images: images.map((item, index) => ({ ...item, url: `saved-image-${index}` })),
+        }),
+        imageDownloadAuth: () => undefined,
+        finishGenerationLog: async () => {},
+        latestInstruction,
+        skipCaption: true,
+        executionPublicState: { settings: {} },
+      },
+    });
+
+    const payload = JSON.parse(String(result.results[0].content));
+    assert.equal(payload.ok, true, latestInstruction);
+    assert.equal(calls.length, expectedCount, latestInstruction);
+    assert.equal(payload.count, expectedCount, latestInstruction);
+    assert.equal(payload.images.length, expectedCount, latestInstruction);
+    assert.ok(calls.every((call) => call.count === 1), `${latestInstruction}: each provider request should generate one image`);
+    assert.equal(new Set(calls.map((call) => call.prompt)).size, expectedCount, `${latestInstruction}: every image should have its own prompt`);
+    for (let index = 2; index <= expectedCount; index += 1) {
+      assert.ok(calls.some((call) => call.prompt.includes(`第 ${index} 张图片`)), `${latestInstruction}: missing prompt for image ${index}`);
+    }
+  }
+});
 test('reference image provider acceptance without a confirmed result is not marked as running', async () => {
   const image = load('./packages/tool-runtime/image-capability');
   const accepted = Object.assign(new Error('provider accepted'), {

@@ -19,6 +19,7 @@ type GenerationLogSnapshot = {
   modelId?: string;
   modelName?: string;
   providerName?: string;
+  error?: string;
 };
 
 type CanvasUpscalePollOptions = {
@@ -30,10 +31,31 @@ type CanvasUpscalePollOptions = {
   delay?: (milliseconds: number) => Promise<void>;
 };
 
+/** Resolve logs written by either the canvas request ID or the Worker task ID. */
+export async function readCanvasUpscaleGenerationLog(
+  requestId: string,
+  taskId: string,
+  readLog: (id: string) => Promise<GenerationLogSnapshot | null>,
+): Promise<GenerationLogSnapshot | null> {
+  const requestLog = requestId ? await readLog(requestId).catch(() => null) : null;
+  const requestHasImage = requestLog?.status === 'success'
+    && (requestLog.imageUrls || []).some((url) => typeof url === 'string' && Boolean(url.trim()));
+  if (requestHasImage) return requestLog;
+
+  const taskLog = taskId && taskId !== requestId ? await readLog(taskId).catch(() => null) : null;
+  const taskHasImage = taskLog?.status === 'success'
+    && (taskLog.imageUrls || []).some((url) => typeof url === 'string' && Boolean(url.trim()));
+  if (taskHasImage) return taskLog;
+  if (taskLog?.status === 'error') return taskLog;
+  if (requestLog?.status === 'error') return requestLog;
+  if (taskLog?.status === 'success') return taskLog;
+  if (requestLog?.status === 'success') return requestLog;
+  return taskLog || requestLog;
+}
+
 /**
- * Poll the canonical task snapshot, but also accept its persisted success log.
- * The log is keyed by the client request id and can be complete while the
- * Worker snapshot still reports processing or is temporarily unavailable.
+ * Poll the canonical task snapshot, but also accept persisted success logs
+ * keyed by either the client request id or Worker task id.
  */
 export async function waitForCanvasUpscaleResult(
   taskId: string,
@@ -72,7 +94,7 @@ export async function waitForCanvasUpscaleResult(
       || latest?.task.status === 'cancelled';
     const shouldReadLog = taskReadFailed || !latest || terminal || attempt % logPollEvery === 0;
     if (shouldReadLog) {
-      const log = await readers.readLog(requestId).catch(() => null);
+      const log = await readCanvasUpscaleGenerationLog(requestId, taskId, readers.readLog);
       const urls = (log?.imageUrls || []).map((url) => String(url || '').trim()).filter(Boolean);
       if (log?.status === 'success' && urls.length) {
         return {

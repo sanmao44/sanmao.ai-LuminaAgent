@@ -248,16 +248,19 @@ free_relay_start() {
     if [ -n "$PUBLIC_URL" ]; then
       # cloudflared prints the URL before the edge is ready. Only publish a
       # tunnel after the public health endpoint reaches the local service.
-      PROBE_ATTEMPT=0
-      while [ $PROBE_ATTEMPT -lt 40 ]; do
+      # Quick Tunnel hostnames can be issued before Cloudflare's edge route is
+      # ready. Probe for a bounded window, without killing a connected tunnel
+      # after a short burst of failed health checks.
+      PROBE_DEADLINE=$(($(date +%s) + 90))
+      while [ "$(date +%s)" -lt "$PROBE_DEADLINE" ]; do
         if ! free_relay_pid_is_cloudflared "$CLOUDFLARED_PID"; then break; fi
         if free_relay_probe "$ROOT_TO_USE" "$PUBLIC_URL"; then
           printf '%s\n' "$PUBLIC_URL" > "$STATE_ROOT/public-url.txt"
           printf '%s' "$PUBLIC_URL"
           return 0
         fi
-        PROBE_ATTEMPT=$((PROBE_ATTEMPT + 1))
-        sleep 0.5
+        [ "$(date +%s)" -lt "$PROBE_DEADLINE" ] || break
+        sleep 1
       done
       free_relay_stop "$ROOT_TO_USE"
       printf '%s\n' 'Media relay address was not reachable; retrying.' >&2

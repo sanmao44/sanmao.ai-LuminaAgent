@@ -139,8 +139,8 @@ test('media relay policy includes enabled vision chats and keeps native video lo
   assert.equal(requiresMediaRelay({ providers: [{ id: 'native', apiKey: 'configured', videoTransport: 'native-task' }], models: [{ providerId: 'native', kind: 'video', capabilities: ['video-generate'] }] }), false);
   assert.equal(requiresMediaRelay({ providers: [visionProvider], models: [{ providerId: 'deepseek', kind: 'video', capabilities: ['video-generate'] }] }), true);
   assert.equal(hasDefaultMediaRelay({ SANMAO_DEFAULT_MEDIA_RELAY_URL: 'https://relay.example' }), true);
-  assert.equal(hasDefaultMediaRelay({ SANMAO_DEFAULT_MEDIA_RELAY_URL: 'http://relay.example' }), false);
-  assert.equal(hasDefaultMediaRelay({ SANMAO_DEFAULT_MEDIA_RELAY_URL: 'https://localhost' }), false);
+  assert.equal(hasDefaultMediaRelay({ SANMAO_DEFAULT_MEDIA_RELAY_URL: 'http://relay.example' }, ''), false);
+  assert.equal(hasDefaultMediaRelay({ SANMAO_DEFAULT_MEDIA_RELAY_URL: 'https://localhost' }, ''), false);
   assert.equal(getDefaultMediaRelayUrl({}, 'https://release-relay.example/'), 'https://release-relay.example');
   assert.equal(getDefaultMediaRelayUrl({ SANMAO_DEFAULT_MEDIA_RELAY_URL: 'https://override.example/' }, 'https://release-relay.example'), 'https://override.example');
   assert.equal(getDefaultMediaRelayUrl({ SANMAO_DEFAULT_MEDIA_RELAY_URL: 'http://invalid.example' }, 'https://release-relay.example'), 'https://release-relay.example');

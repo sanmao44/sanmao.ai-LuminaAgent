@@ -214,7 +214,7 @@ function ensureAutomaticRelayBypass(value: string) {
   } catch {}
 }
 
-async function publicRelayReachable(relay: string, timeoutMs = 2_500) {
+async function publicRelayReachable(relay: string, timeoutMs = 10_000) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {

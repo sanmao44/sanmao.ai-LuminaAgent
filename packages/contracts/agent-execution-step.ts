@@ -22,6 +22,10 @@ export type AgentImageStep = StepIdentity & {
 
 export type AgentDelegationStep = StepIdentity & Pick<AgentDelegationReceipt, 'parentRunId' | 'modelId' | 'index' | 'totalTokens' | 'finding' | 'toolCalls'> & {
   kind: 'delegation';
+  /** Optional to keep older persisted execution receipts readable. */
+  task?: string;
+  /** Optional because older persisted receipts did not track actual provider attempts. */
+  modelCalls?: number;
 };
 
 export type AgentOmittedStep = StepIdentity & { kind: 'omitted'; count: number };

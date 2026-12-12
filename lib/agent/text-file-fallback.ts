@@ -30,6 +30,10 @@ function requestedExtension(instruction: string) {
   if (explicitExtension) return explicitExtension;
 
   // Prefer the format adjacent to a delivery verb: e.g. “SVG 动画，HTML 交付”.
+  // A verb-first declaration names the outer deliverable: “SVG 动画……请交付 HTML”.
+  // Prefer it over an earlier embedded SVG mention.
+  const htmlDelivery = instruction.match(/(?:交付|输出|提供|返回|导出|下载|保存)(?:为|成)?\s*["“「]?\s*(html?)(?=$|[^a-z0-9])/iu)?.[1]?.toLowerCase();
+  if (htmlDelivery) return htmlDelivery;
   const deliveryFormat = instruction.match(/(?:html?|css|svg|xml|ya?ml|json|csv|tsv|markdown|md|txt|jsx?|tsx?|py|java|sql|sh|ps1)\s*(?:格式|交付|文件|附件|输出|下载|保存|导出)/iu)?.[0];
   const deliveredExtension = deliveryFormat?.match(/^(html?|css|svg|xml|ya?ml|json|csv|tsv|markdown|md|txt|jsx?|tsx?|py|java|sql|sh|ps1)/iu)?.[0]?.toLowerCase() || '';
   if (deliveredExtension) return deliveredExtension;

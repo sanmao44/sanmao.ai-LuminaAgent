@@ -137,10 +137,10 @@ test('restored terminal receipts keep a complete bounded command and mark output
   const command = 'Get-Content -Raw src/index.ts; ' + 'x'.repeat(700);
   const step = readCommandSteps([{
     id: 'long-command', label: '项目检查', directory: '/project', executable: 'PowerShell', args: [command],
-    state: 'succeeded', exitCode: 0, durationMs: 2, stdout: 'o'.repeat(4_001), stderr: '', outputTruncated: false,
+    state: 'succeeded', exitCode: 0, durationMs: 2, stdout: 'o'.repeat(16_001), stderr: '', outputTruncated: false,
   }], true)[0];
   assert.equal(step.args[0], command, 'the 2,048-character terminal contract is not cut at 320 characters');
-  assert.equal(step.stdout.length, 4_000);
+  assert.equal(step.stdout.length, 16_000);
   assert.equal(step.outputTruncated, true, 'history-level clipping is visible instead of silent');
   assert.equal(commandStepPreview({ ...step, kind: 'file' }).kind, 'file');
 });

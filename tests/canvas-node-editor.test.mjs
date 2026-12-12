@@ -460,7 +460,14 @@ test("expanded editor stays below its node and remains responsive", () => {
 
 test("editor surface clips shell corners while floating controls can escape", () => {
   assert.match(component, /className="canvas-node-editor-surface"/);
-  assert.match(styles, /\.canvas-node-editor-surface\{[^}]*overflow:hidden[^}]*border-radius:inherit/);
+  assert.match(styles, /\.canvas-node-editor-surface\{[^}]*overflow:hidden[^}]*border-radius:max\(0px,calc\(var\(--canvas-node-editor-shell-radius,18px\) - 1px\)\)/);
+  assert.match(styles, /\.canvas-node-editor-popover\[data-placement="right"\]>\.canvas-node-editor-surface\{border-top-left-radius:inherit;border-bottom-left-radius:inherit\}/);
+  assert.match(styles, /\.canvas-node-editor-popover\[data-placement="left"\]>\.canvas-node-editor-surface\{border-top-right-radius:inherit;border-bottom-right-radius:inherit\}/);
+  assert.match(styles, /\.canvas-node-editor-popover\[data-placement="bottom"\]>\.canvas-node-editor-surface\{border-top-left-radius:inherit;border-top-right-radius:inherit\}/);
+  assert.match(styles, /\.canvas-node-editor-popover\[data-placement="top"\]>\.canvas-node-editor-surface\{border-bottom-left-radius:inherit;border-bottom-right-radius:inherit\}/);
+  const editorRadiusRules = styles.slice(styles.lastIndexOf("/* Keep the editor's clipped inner surface"));
+  assert.match(editorRadiusRules, /\.canvas-node-editor-popover\.is-prompt-expanded\{--canvas-node-editor-shell-radius:22px\}/);
+  assert.doesNotMatch(editorRadiusRules, /@media\(max-width:720px\)\{[^}]*\.canvas-node-editor-popover\.is-prompt-expanded\{--canvas-node-editor-shell-radius:/);
   assert.match(styles, /\.canvas-node-editor-popover:has\(\.canvas-parameter-drawer\)>\.canvas-node-editor-surface,\s*\.canvas-node-editor-popover:has\(\.canvas-node-editor-dock-drawer\)>\.canvas-node-editor-surface,\s*\.canvas-node-editor-popover:has\(\.reference-mention-menu\)>\.canvas-node-editor-surface\{\s*overflow:visible;?\s*\}/);
   assert.match(styles, /\.canvas-node-editor-surface>\.canvas-node-editor-head\{[^}]*border-top-left-radius:inherit[^}]*border-top-right-radius:inherit[^}]*background-clip:padding-box/);
   assert.match(styles, /\.canvas-node-editor-surface>\.canvas-node-editor-actions\{[^}]*border-bottom-left-radius:inherit[^}]*border-bottom-right-radius:inherit[^}]*background-clip:padding-box/);

@@ -22,7 +22,7 @@ import {
 import { useRouter } from "next/navigation";
 import { canRecoverCanvasTaskInBackground, markCanvasTaskObservationEnded, canvasUpscaleTaskIdentityMissing, canvasUpscaleTaskRequiresRecovery, canvasGenerationLogRecoveryStatus, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasCurrentTask, canvasNodeHasTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, canvasUpscaleRecoveryStatus, mergeCanvasTaskImages, recoverCanvasTask, recoverCanvasUpscaleTask, canvasUpscaleTaskImageUrl, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } from "@/lib/canvas/task-recovery";
 import { canvasAudioGenerationRecoveryDraft, canvasImageGenerationRecoveryDraft, createCanvasAudioRecoveryDraftNode } from "@/lib/canvas/task-context-recovery";
-import { waitForCanvasUpscaleResult } from "@/lib/canvas/upscale-result-polling";
+import { readCanvasUpscaleGenerationLog, waitForCanvasUpscaleResult } from "@/lib/canvas/upscale-result-polling";
 import { retryCanvasVideoLogs, type CanvasVideoRetryResult } from "@/lib/canvas/batch-video-retry";
 import { retryCanvasUpscaleLogs, type CanvasUpscaleRetryResult } from "@/lib/canvas/batch-upscale-retry";
 import { applyCanvasTaskRecordRecovery, applyCanvasVideoTaskRecovery, inspectCanvasTaskRecord } from "@/lib/canvas/task-record-recovery";
@@ -2381,7 +2381,11 @@ export default function SuperCanvas() {
           const requestId = String(currentNode.data.upscaleRequestId || "").trim();
           const workerTaskId = String(currentNode.data.jobId || "").trim();
           const snapshot = workerTaskId ? await getCanvasUpscaleTask(workerTaskId, AbortSignal.timeout(10_000)).catch(() => null) : null;
-          const log = canvasUpscaleTaskImageUrl(snapshot) ? null : await getCanvasAgentGeneration(requestId, AbortSignal.timeout(10_000)).catch(() => null);
+          const log = canvasUpscaleTaskImageUrl(snapshot) ? null : await readCanvasUpscaleGenerationLog(
+            requestId,
+            workerTaskId,
+            (id) => getCanvasAgentGeneration(id, AbortSignal.timeout(10_000)),
+          );
           const imageUrl = canvasUpscaleTaskImageUrl(snapshot, log);
           updateDoc((value) => canvasUpscaleTaskRequiresRecovery(nodeById(value, node.id))
             ? recoverCanvasUpscaleTask(value, {

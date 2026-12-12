@@ -99,7 +99,7 @@ function parseRequestedImageQuantity(instruction: string) {
   const raw = explicit.at(-1)?.[1] || initial?.[1];
   if (!raw) return null;
   const digits: Record<string, number> = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
-  const quantity = /^\\d+$/.test(raw)
+  const quantity = /^\d+$/.test(raw)
     ? Number(raw)
     : raw === '十'
       ? 10

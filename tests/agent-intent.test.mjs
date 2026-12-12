@@ -230,6 +230,15 @@ test('supports both deliverables and asks for clarification when the format is m
   assert.equal(intent.classifyAgentDeliverable('帮我做个新品宣传').deliverable, 'CLARIFY');
 });
 
+test('a short assent accepts only the latest explicit image-generation offer', () => {
+  const offeredImage = [{ role: 'assistant', content: '如果你愿意，我可以直接继续按这个提示词生成。' }];
+  const accepted = intent.classifyAgentDeliverable('快点！快点！', { messages: offeredImage });
+  assert.equal(accepted.deliverable, 'IMAGE');
+  assert.equal(accepted.mode, 'follow_up');
+
+  assert.notEqual(intent.classifyAgentDeliverable('快点！快点！', { messages: [{ role: 'assistant', content: '我可以继续帮你优化提示词。' }] }).deliverable, 'IMAGE');
+  assert.notEqual(intent.classifyAgentDeliverable('快点！快点！', { messages: [{ role: 'assistant', content: '已生成图片。', images: [{ url: '/api/storage/file?name=old.png' }] }] }).deliverable, 'IMAGE');
+});
 test('uses the latest output as context for short follow-ups', () => {
   assert.equal(intent.classifyAgentDeliverable('背景换成黑色', {
     messages: [{ role: 'assistant', content: '已完成第一版。', images: [{ id: 'image-1' }] }],

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentAssistantRunAction, AgentAssistantRunCheckpoint, AgentAssistantRunInputRequest, AgentAssistantRunInputSnapshot, AgentAssistantRunRecovery, AgentAssistantRunRecoveryContext, AgentAssistantRunReply, AgentAssistantRunResumeCapability } from '@/packages/contracts/agent';
 import type { AgentExecutionContext } from '@/packages/contracts/agent-execution-context';
+import { isAgentContextCompactionSnapshot, type AgentContextCompactionSnapshot } from '@/packages/contracts/agent-context-compaction';
 import { isAgentImageToolCheckpoint, SAVED_IMAGE_UNVERIFIABLE, type AgentSavedImageDelivery, type AgentAssistantRunImageDeliveryStatus } from '@/packages/contracts/agent-image-delivery';
 import { savedAgentImageAtCheckpoint } from '@/packages/tool-runtime/image-delivery-capability';
 import { isAgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
@@ -42,6 +43,8 @@ export type AgentAssistantRunExecutionRecord = {
   completedToolCalls: number;
   updatedAt: string;
   checkpoint?: AgentAssistantRunCheckpoint;
+  /** Private continuation data; never included in public run replies. */
+  contextCompaction?: AgentContextCompactionSnapshot;
   /** Private receipt, atomically bound to the last completed image tool. */
   savedImageDelivery?: AgentSavedImageDelivery;
   /** Last bounded routing context observed at a durable checkpoint. */
@@ -81,7 +84,7 @@ type LiveRun = {
   initialIntentText: string;
   initialUserAttachments: InitialUserAttachments;
   guidanceTexts: string[];
-  steering: Map<string, { text: string; ready: Deferred; applied: boolean }>;
+  steering: Map<string, { text: string }>;
   invoke: AgentAssistantRunInvoker;
   execute?: (input: AgentHttpInput) => Promise<void>;
   writeChain: Promise<unknown>;
@@ -582,12 +585,20 @@ function launchLiveRun(
         void writeRun(live, { commandSteps: readCommandSteps([...live.commandSteps.values()], true) }).catch(() => undefined);
       }
     },
+    readContextCompaction() {
+      const saved = live.record.contextCompaction;
+      const checkpointSequence = live.record.checkpoint?.sequence || 0;
+      return isAgentContextCompactionSnapshot(saved) && saved.checkpointSequence <= checkpointSequence ? saved : null;
+    },
+    async saveContextCompaction(snapshot) {
+      if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
+      const contextCompaction = { ...snapshot, checkpointSequence: live.record.checkpoint?.sequence || 0 };
+      if (!isAgentContextCompactionSnapshot(contextCompaction)) throw new Error('Invalid Agent context compaction snapshot');
+      const persisted = await writeRun(live, { contextCompaction });
+      if (!persisted) throw controller.signal.reason || new Error('AGENT_RUN_CHECKPOINT_UNAVAILABLE');
+    },
     readSteering() {
       if (controller.signal.aborted || live.record.state !== 'running') return [];
-      for (const entry of live.steering.values()) {
-        entry.applied = true;
-        entry.ready.resolve();
-      }
       return [...live.steering.values()].map((entry) => entry.text);
     },
     async checkpoint(options = {}) {
@@ -653,7 +664,6 @@ function launchLiveRun(
       // A provider can finish without a later tool checkpoint. Keep its result
       // in this invocation until the requested pause has been resumed.
       if (live.pauseRequested) await execution.checkpoint();
-      for (const entry of live.steering.values()) entry.ready.resolve();
       const explicitFailure = status >= 400 || result.ok === false;
       const waiting = canCommit() && !explicitFailure && live.record.completedToolCalls === completedToolCallsAtStart
         ? inputRequestFromResult(result)
@@ -708,12 +718,12 @@ function launchLiveRun(
         } : { error: undefined }),
         inputRequest: undefined,
         savedImageDelivery: undefined,
+        contextCompaction: undefined,
         result,
       }, () => liveRuns.get(record.id) === live && (terminal === 'cancelled' || !controller.signal.aborted));
       if (persisted && liveRuns.get(record.id) === live) liveRuns.delete(record.id);
     } catch (error: unknown) {
       live.settling = true;
-      for (const entry of live.steering.values()) entry.ready.resolve();
       const cancelled = controller.signal.aborted;
       const failureMessage = safeFailureMessage();
       const progress = managedInput.body.source === 'canvas' ? undefined
@@ -724,6 +734,7 @@ function launchLiveRun(
         ...(cancelled ? { error: undefined } : { error: failureMessage }),
         inputRequest: undefined,
         savedImageDelivery: undefined,
+        contextCompaction: undefined,
         ...(progress?.steps?.length ? { result: { progressSteps: progress.steps } } : {}),
       }, () => liveRuns.get(record.id) === live);
       if (persisted && liveRuns.get(record.id) === live) liveRuns.delete(record.id);
@@ -1014,19 +1025,11 @@ export async function steerAgentAssistantRun(owner: string, runId: string, itemI
   const previous = live.steering.get(itemId);
   if (previous && previous.text !== text) return unavailable;
   if (!previous && live.steering.size >= 5) return unavailable;
-  const entry = previous || { text, ready: deferred(), applied: false };
-  live.steering.set(itemId, entry);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([entry.ready.promise, new Promise<void>((resolve) => { timer = setTimeout(resolve, 12_000); })]);
-    if (!entry.applied) {
-      live.steering.delete(itemId);
-      return unavailable;
-    }
-    return { ok: true, reply: replyOf(live.record) };
-  } finally {
-    clearTimeout(timer);
-  }
+  if (!previous) live.steering.set(itemId, { text });
+  // Accept the steering on the live run immediately. Context preparation or a
+  // long provider call may delay the next model boundary; the UI must not wait
+  // for readSteering() (or time out and silently remove an accepted message).
+  return { ok: true, reply: replyOf(live.record) };
 }
 
 /**

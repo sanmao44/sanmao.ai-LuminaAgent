@@ -47,9 +47,11 @@ export type AgentDelegationReceipt = {
   parentRunId: string;
   modelId: string;
   index: number;
+  task: string;
   state: 'running' | 'succeeded' | 'failed' | 'timed_out' | 'cancelled';
   durationMs: number;
   totalTokens: number | null;
+  modelCalls: number;
   toolCalls: number;
   finding?: string;
 };
