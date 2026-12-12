@@ -101,7 +101,7 @@ test('tool, screenshot, and Ultra delegation receipts survive sanitization and r
   assert.match(markup, /CLI 回执显示入口文件为 src\/index\.ts/);
   assert.match(markup, /<dt>工具调用<\/dt><dd>1<\/dd>/);
   assert.equal((markup.match(/class="agent-command-step"/g) || []).length, 3);
-  assert.equal((markup.match(/class="agent-command-step"[^>]*open=""/g) || []).length, 0);
+  assert.equal((markup.match(/class="agent-command-step"[^>]*\bopen=""/g) || []).length, 0);
   assert.doesNotMatch(markup, /<details class="agent-progress-summary" open/);
   assert.match(renderToStaticMarkup(createElement(AgentCommandSteps, { steps })), /图像已随视觉模型请求发送；Provider 已返回响应/);
 });
