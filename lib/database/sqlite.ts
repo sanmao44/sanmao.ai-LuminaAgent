@@ -89,7 +89,10 @@ export function isSqliteActive(dataDir = resolveLocalDataDir()) {
   let raw: string;
   try { raw = readFileSync(sqliteMarkerPath(dataDir), 'utf8'); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return false;
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      if (existsSync(sqliteDatabasePath(dataDir))) throw new Error('SQLite 数据库存在但权威标记缺失，已拒绝回退旧 JSON');
+      return false;
+    }
     throw new Error('SQLite 权威标记不可读，已拒绝回退旧 JSON', { cause: error });
   }
   parseSqliteMarker(raw, dataDir);
@@ -231,7 +234,7 @@ export function replaceSqliteDomain<T>(db: DatabaseSync, domain: string, records
     const insert = db.prepare(`INSERT INTO sanmao_records(domain, record_key, value, updated_at, sort_order)
       VALUES (?, ?, ?, ?, ?)`);
     const now = new Date().toISOString();
-    records.forEach((record, index) => insert.run(domain, record.key, JSON.stringify(record.value), now, index));
+    records.forEach((record, index) => insert.run(domain, record.key, JSON.stringify(record.value), now, records.length - index));
     if (countAsPostCutoverWrite) markSqliteDatabaseChanged(db);
     db.exec('COMMIT');
   } catch (error) {

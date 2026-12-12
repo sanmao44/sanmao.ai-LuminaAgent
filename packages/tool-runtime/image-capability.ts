@@ -316,9 +316,11 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
             .sort((a, b) => Number(a.index) - Number(b.index))
             .map((item) => `${Number(item.index) + 1}：${String(item.error)}`)
             .join('；');
-          throw new Error(details
+          throw Object.assign(new Error(details
             ? `图片服务未返回可交付结果：${details}`
-            : '图片服务没有返回图片，本轮未生成成功');
+            : '图片服务没有返回图片，本轮未生成成功'), {
+            imageReferenceRejected: strictImageEditReference && imageReferenceRejected,
+          });
         }
         const successfulRuntime = images.find((image) => image.itemRuntime)?.itemRuntime;
         if (successfulRuntime) {
@@ -460,7 +462,8 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
         }
         const providerError = error instanceof Error ? error.message : '图片工具失败';
         const referenceUnreadable = strictImageEditReference
-          && (imageReferenceRejected || isSafeMediaInputFallbackError(error));
+          && ((error as { imageReferenceRejected?: unknown } | null)?.imageReferenceRejected === true
+            || isSafeMediaInputFallbackError(error));
         const message = possiblyAccepted
           ? '图片生成结果未核验：' + providerError + '。服务商可能已接收任务；为避免重复计费，本轮没有自动重试。'
           : referenceUnreadable

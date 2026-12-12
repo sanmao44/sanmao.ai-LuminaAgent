@@ -8,13 +8,12 @@ import { createBackupArchiveStream, extractBackupArchiveFile, sha256, sha256File
 import { decryptBackupFile, encryptBackupFile } from './backup-crypto';
 import { collectUnreferencedSnapshotMedia, ensureSnapshotMediaBlob, hashSnapshotMedia, listSnapshotMediaBlobs, restoreSnapshotMediaBlob, withSnapshotMediaStoreLock } from './local-snapshot-media-store';
 import { getDefaultStoragePath, getStorageRoots } from './image-storage';
-import { getVideoStorageRoots } from './video-storage';
 import { getDefaultAudioStoragePath, getAudioStorageRoots } from './audio-storage';
-import { PORTABLE_TASK_FILES } from './persistence-domain-registry';
+import { PORTABLE_TASK_FILES, validateDurableTaskRecords } from './persistence-domain-registry';
 import { getDefaultVideoStoragePath, getVideoStorageRoots } from './video-storage';
 import { encryptSecret } from './store';
 import { resolveLocalDataDir, resolveProviderConfigDir } from './data-paths';
-import { BackupRestoreTransaction } from './backup-restore-transaction';
+import { BackupRestoreTransaction, withStorageMaintenance } from './backup-restore-transaction';
 import { validateWorkspaceShape } from './workspace-format';
 import { isSqliteActive, listSqliteRecords, markSqliteDatabaseChanged, openSqliteDatabase, readSqliteRecord, replaceSqliteDomain, sqliteDatabasePath } from './database/sqlite';
 import { getStoredStateForBackup } from './store';
@@ -129,7 +128,7 @@ async function snapshotPassword() {
 
 function snapshotName() { return 'snapshot-v2-' + new Date().toISOString().replace(/[:.]/g, '-') + '.sanmao-snapshot'; }
 
-async function createLocalSnapshotInternal(reason: string) {
+async function createLocalSnapshotInternal(reason: string, protectedSnapshotName?: string) {
   await mkdir(snapshotDir, { recursive: true });
   const password = await snapshotPassword();
   const sqliteActive = isSqliteActive(dataDir);
@@ -246,7 +245,7 @@ async function createLocalSnapshotInternal(reason: string) {
     try { await rename(encryptedPath, file); }
     catch (error) { await rm(metadataPath, { force: true }).catch(() => undefined); throw error; }
     await rm(archivePath, { force: true });
-    try { await pruneLocalSnapshots(); }
+    try { await pruneLocalSnapshots(protectedSnapshotName); }
     catch { console.warn('[Snapshot] 自动快照清理失败；新快照和既有恢复点均已保留。'); }
     await writeSnapshotSignature(signature, path.basename(file));
     return {
@@ -402,8 +401,8 @@ async function writeSnapshotSignature(signature: string, snapshot: string) {
   await writeFile(SNAPSHOT_SIGNATURE_PATH, `${JSON.stringify({ signature, snapshot, checkedAt, updatedAt: checkedAt }, null, 2)}\n`, 'utf8').catch(() => undefined);
 }
 
-export async function createLocalSnapshotUnderLock(reason = 'scheduled') {
-  try { return await createLocalSnapshotInternal(reason); }
+export async function createLocalSnapshotUnderLock(reason = 'scheduled', protectedSnapshotName?: string) {
+  try { return await createLocalSnapshotInternal(reason, protectedSnapshotName); }
   catch (error) {
     try {
       const retained = await referencedSnapshotMedia(await listLocalSnapshots(), await snapshotPassword());
@@ -448,12 +447,16 @@ export async function listLocalSnapshots() {
   for (const name of await readdir(snapshotDir).catch((error) => (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? [] : Promise.reject(error))) {
     if (!/^snapshot-.*\.sanmao-snapshot$/.test(name)) continue;
     const file = path.join(snapshotDir, name);
-    try {
-      const info = await stat(file);
-      let metadata: { skippedMediaCount?: number; imageCount?: number; videoCount?: number; audioCount?: number } = {};
-      try { metadata = JSON.parse(await readFile(`${file}${SNAPSHOT_METADATA_SUFFIX}`, 'utf8')) as typeof metadata; } catch {}
-      result.push({ name, path: file, createdAt: new Date(info.mtimeMs).toISOString(), bytes: info.size, ...metadata });
-    } catch {}
+    let info: Awaited<ReturnType<typeof stat>>;
+    try { info = await stat(file); } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+      throw error;
+    }
+    let metadata: { skippedMediaCount?: number; imageCount?: number; videoCount?: number; audioCount?: number } = {};
+    try { metadata = JSON.parse(await readFile(`${file}${SNAPSHOT_METADATA_SUFFIX}`, 'utf8')) as typeof metadata; } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') metadata = {};
+    }
+    result.push({ name, path: file, createdAt: new Date(info.mtimeMs).toISOString(), bytes: info.size, ...metadata });
   }
   return result.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
@@ -511,10 +514,15 @@ async function validateEntries(entries: BackupArchiveFileEntry[]) {
 }
 
 export async function restoreLocalSnapshot(snapshotPath: string, configuredStoragePath = '') {
-  return withSnapshotMediaStoreLock(snapshotDir, () => restoreLocalSnapshotInternal(snapshotPath, configuredStoragePath));
+  return withStorageMaintenance(dataDir, async () => {
+    const name = path.basename(snapshotPath);
+    const selected = (await listLocalSnapshots()).find((item) => item.name === name && path.resolve(item.path) === path.resolve(snapshotPath));
+    if (!selected) throw new Error('指定快照不存在');
+    return restoreLocalSnapshotInternal(selected.path, configuredStoragePath, selected.name);
+  });
 }
 
-async function restoreLocalSnapshotInternal(snapshotPath: string, configuredStoragePath = '') {
+async function restoreLocalSnapshotInternal(snapshotPath: string, configuredStoragePath = '', protectedSnapshotName?: string) {
   if (!existsSync(snapshotPath)) throw new Error('快照文件不存在');
   await mkdir(dataDir, { recursive: true });
   const password = await snapshotPassword();
@@ -526,9 +534,10 @@ async function restoreLocalSnapshotInternal(snapshotPath: string, configuredStor
     await decryptBackupFile(snapshotPath, archivePath, password);
     const entries = await extractBackupArchiveFile(archivePath, entriesPath);
     const { byName, state, legacyWorkspaceEntry, manifest, mediaFiles } = await validateEntries(entries);
+    await BackupRestoreTransaction.recover(dataDir);
+    await createLocalSnapshotUnderLock('before-snapshot-restore', protectedSnapshotName);
     state.settings = { ...state.settings, imageStoragePath: configuredStoragePath };
     await mkdir(providerConfigDir, { recursive: true });
-    await BackupRestoreTransaction.recover(dataDir);
     const sqliteActive = isSqliteActive(dataDir);
     if (sqliteActive) {
       const stagedDatabase = path.join(dataDir, '.restore-snapshot-db-' + process.pid + '-' + Date.now() + '.sqlite');
@@ -540,8 +549,9 @@ async function restoreLocalSnapshotInternal(snapshotPath: string, configuredStor
         if (workspace) replaceSqliteDomain(db, 'workspace', [{ key: 'primary', value: JSON.parse(await readFile(workspace.filePath, 'utf8')) }]);
         for (const name of SNAPSHOT_DURABLE_FILES) {
           const entry = byName.get('server/tasks/' + name);
-          const raw = entry ? JSON.parse(await readFile(entry.filePath, 'utf8')) as unknown : [];
-          const records = Array.isArray(raw) ? raw.filter((value): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && typeof (value as { id?: unknown }).id === 'string')) : [];
+          if (!entry) continue;
+          const raw = JSON.parse(await readFile(entry.filePath, 'utf8')) as unknown;
+          const records = validateDurableTaskRecords(raw, name);
           replaceSqliteDomain(db, 'task:' + name, records.map((value) => ({ key: String(value.id), value })));
         }
         const mcp = byName.get('server/mcp/servers.json');

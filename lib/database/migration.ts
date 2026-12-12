@@ -1,9 +1,8 @@
-﻿import { copyFile, mkdir, readFile, rename, rm, stat, writeFile, readdir } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rename, rm, stat, writeFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { resolveLocalDataDir, resolveProviderConfigDir } from '../data-paths';
 import { validateWorkspaceShape } from '../workspace-format';
-import { createHash } from 'node:crypto';
 import { isSqliteActive, openSqliteDatabase, readSqliteMarker, sqliteDatabasePath, SQLITE_DATABASE_FILE, SQLITE_MARKER_FILE, SQLITE_SCHEMA_VERSION, sqlitePostCutoverWrites, type SqliteDatabaseMarker } from './sqlite';
 import type { RuntimeObserver } from '../../packages/contracts/observability';
 import { SQLITE_TASK_FILES } from '../persistence-domain-registry';
@@ -43,8 +42,6 @@ async function readJson(file: string) {
     throw new Error(`读取迁移源失败：${path.basename(file)}`, { cause: error });
   }
 }
-
-function sha256(value: Buffer) { return createHash('sha256').update(value).digest('hex'); }
 
 async function copyIfExists(source: string, target: string) {
   try { await stat(source); } catch (error) {

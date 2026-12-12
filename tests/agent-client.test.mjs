@@ -281,6 +281,32 @@ test('managed reply polling delivers only new text and delivers the last prefix 
   assert.deepEqual(text, ['第一段', '第二段']);
 });
 
+test('reattaching a managed run reports each observed command receipt and returns the final receipt', async () => {
+  const runId = 'reattach-command-receipts';
+  const runningStep = {
+    id: 'compile', label: 'compile', executable: 'npm', args: ['run', 'check'], directory: '/fixture',
+    state: 'running', exitCode: null, durationMs: 0, stdout: '', stderr: '', outputTruncated: false,
+  };
+  const completedStep = { ...runningStep, state: 'succeeded', exitCode: 0, durationMs: 120, stdout: 'check passed' };
+  const snapshots = [
+    { run: { runId, state: 'running', completedToolCalls: 1, updatedAt: new Date().toISOString() }, commandSteps: [runningStep] },
+    { run: { runId, state: 'succeeded', completedToolCalls: 1, updatedAt: new Date().toISOString() }, commandSteps: [completedStep], result: { ok: true, message: 'done' } },
+  ];
+  const observed = [];
+  let statusReads = 0;
+  const result = await withFetch(async (input) => {
+    assert.match(String(input), new RegExp('/api/agent/runs/' + runId + '/execution$'));
+    statusReads += 1;
+    const snapshot = snapshots.shift();
+    assert.ok(snapshot, 'must not poll after the terminal receipt');
+    return Response.json(snapshot);
+  }, () => client.waitForAssistantRun(runId, { onCommandSteps: (steps) => observed.push(steps) }, 0));
+
+  assert.equal(statusReads, 2);
+  assert.deepEqual(observed, [[runningStep], [completedStep]]);
+  assert.deepEqual(result.commandSteps, [completedStep]);
+});
+
 test('managed cancellation returns its partial file delivery when the server has verified it', async () => {
   const run = { runId: 'cancel-verified-files', state: 'cancelled', completedToolCalls: 3, updatedAt: new Date().toISOString() };
   const result = { ok: false, cancelled: true, resultState: 'partial', message: '本轮已停止。', files: [{ name: 'b.md' }] };

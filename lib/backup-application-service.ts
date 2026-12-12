@@ -10,14 +10,15 @@ import { decryptBackupFile, decryptBackupPayload, encryptBackupFile, encryptBack
 import { getDefaultStoragePath, getStorageRoots } from '@/lib/image-storage';
 import { getAudioStorageRoots, getDefaultAudioStoragePath } from '@/lib/audio-storage';
 import { getDefaultVideoStoragePath, getVideoStorageRoots } from '@/lib/video-storage';
-import { createLocalSnapshot, SNAPSHOT_DURABLE_FILES } from '@/lib/local-snapshots';
+import { createLocalSnapshotUnderLock, SNAPSHOT_DURABLE_FILES } from '@/lib/local-snapshots';
 import { listInstalledSkillDirs, listSkillFilesForBackup, resolveSkillArchivePath, resolveSkillsDir, shouldSkipSkillPath } from '@/lib/skills';
 import { resolveLocalDataDir, resolveProviderConfigDir } from '@/lib/data-paths';
 import { validateWorkspaceShape } from '@/lib/workspace-format';
-import { BackupRestoreTransaction, withBackupRestoreLock } from '@/lib/backup-restore-transaction';
+import { BackupRestoreTransaction, withStorageMaintenance } from '@/lib/backup-restore-transaction';
 import { getStoredStateForBackup } from '@/lib/store';
 import { isSqliteActive, listSqliteRecords, markSqliteDatabaseChanged, openSqliteDatabase, readSqliteRecord, replaceSqliteDomain, sqliteDatabasePath } from '@/lib/database/sqlite';
 import { CURRENT_BACKUP_SCHEMA_VERSION, validateCurrentBackupManifest } from '@/lib/backup-schema';
+import { validateDurableTaskRecords } from '@/lib/persistence-domain-registry';
 import type { RuntimeObserver } from '@/packages/contracts/observability';
 
 
@@ -58,11 +59,11 @@ async function readStateForBackup(): Promise<Buffer | null> {
 async function readDurableTaskForBackup(name: string) {
   if (isSqliteActive()) {
     const records = listSqliteRecords<Record<string, unknown>>(`task:${name}`);
-    return jsonBuffer(records.map((record) => record.value));
+    return jsonBuffer(validateDurableTaskRecords(records.map((record) => record.value), name));
   }
   const raw = await readOptional(path.join(dataDir, name));
   if (raw === null) return jsonBuffer([]);
-  if (!Array.isArray(JSON.parse(raw.toString('utf8')))) throw new Error(`任务存储格式无效：${name}`);
+  validateDurableTaskRecords(JSON.parse(raw.toString('utf8')) as unknown, name);
   return raw;
 }
 
@@ -117,11 +118,8 @@ type BackupManifest = {
 
 type RestoreEntry = BackupArchiveEntry | BackupArchiveFileEntry;
 
-function asTaskRecords(raw: Buffer) {
-  const parsed = JSON.parse(raw.toString('utf8')) as unknown;
-  return Array.isArray(parsed)
-    ? parsed.filter((value): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && typeof (value as { id?: unknown }).id === 'string'))
-    : [];
+function asTaskRecords(raw: Buffer, name: string) {
+  return validateDurableTaskRecords(JSON.parse(raw.toString('utf8')) as unknown, name);
 }
 
 function entryBytes(entry: RestoreEntry) {
@@ -370,10 +368,11 @@ async function restoreArchive(entries: RestoreEntry[]) {
   state.settings!.imageStoragePath = '';
   state.settings!.videoStoragePath = '';
   await mkdir(dataDir, { recursive: true });
+  await BackupRestoreTransaction.recover(dataDir);
+  await createLocalSnapshotUnderLock('before-restore');
   const transaction = new BackupRestoreTransaction(dataDir);
   let stagedDatabase: string | null = null;
   try {
-    await BackupRestoreTransaction.recover(dataDir);
     if (isSqliteActive(dataDir)) {
       stagedDatabase = path.join(dataDir, `.restore-db-${process.pid}-${Date.now()}.sqlite`);
       await copyFile(sqliteDatabasePath(dataDir), stagedDatabase);
@@ -382,7 +381,8 @@ async function restoreArchive(entries: RestoreEntry[]) {
       if (workspace) replaceSqliteDomain(db, 'workspace', [{ key: 'primary', value: workspace }], false);
       for (const name of SNAPSHOT_DURABLE_FILES) {
         const entry = byName.get(`server/tasks/${name}`);
-        const records = entry ? asTaskRecords(await readEntry(entry)) : [];
+        if (!entry) continue;
+        const records = asTaskRecords(await readEntry(entry), name);
         replaceSqliteDomain(db, `task:${name}`, records.map((value) => ({ key: String(value.id), value })), false);
       }
       const mcp = byName.get('server/mcp/servers.json');
@@ -449,10 +449,10 @@ async function restoreArchive(entries: RestoreEntry[]) {
     const relative = entry.name.slice('audio/'.length).replace(/\\/g, '/');
     if (relative && !relative.startsWith('/') && !relative.split('/').includes('..') && /\.(mp3|wav|ogg|oga|m4a|aac|flac|opus|pcm|webm)$/i.test(relative)) expectedAudio.add(path.resolve(audioRoot, relative));
   }
-  await removeStaleFiles(transaction, audioRoot, expectedAudio, (file) => /\.(mp3|wav|ogg|oga|m4a|aac|flac|opus)$/i.test(file));
+  await removeStaleFiles(transaction, audioRoot, expectedAudio, (file) => isMediaFile(file, 'audio'));
   for (const entry of entries.filter((value) => value.name.startsWith('audio/'))) {
     const relative = entry.name.slice('audio/'.length).replace(/\\/g, '/');
-    if (!relative || relative.startsWith('/') || relative.split('/').includes('..') || !/\.(mp3|wav|ogg|oga|m4a|aac|flac|opus)$/i.test(relative)) continue;
+    if (!relative || relative.startsWith('/') || relative.split('/').includes('..') || !isMediaFile(relative, 'audio')) continue;
     const target = path.resolve(audioRoot, relative);
     if (target !== audioRoot && !target.startsWith(`${audioRoot}${path.sep}`)) continue;
     await mkdir(path.dirname(target), { recursive: true });
@@ -478,6 +478,7 @@ async function restoreArchive(entries: RestoreEntry[]) {
     for (const entry of entries.filter((value) => value.name.startsWith('server/tasks/'))) {
       const name = path.basename(entry.name);
       if (!(SNAPSHOT_DURABLE_FILES as readonly string[]).includes(name)) continue;
+      asTaskRecords(await readEntry(entry), name);
       await writeEntry(transaction, path.join(dataDir, name), entry);
     }
   }
@@ -570,8 +571,7 @@ export async function restoreBackupArchive(uploaded: Buffer, backupPassword: str
   const encrypted = isEncryptedBackup(uploaded);
   const archive = encrypted ? decryptBackupPayload(uploaded, backupPassword) : uploaded;
   if (archive.byteLength > maxArchiveBytes) throw new Error(`Backup archive exceeds ${maxArchiveLabel}`);
-  await createLocalSnapshot('before-restore');
-  const result = await withBackupRestoreLock(dataDir, async () => restoreArchive(await extractBackupArchiveStreaming(archive)));
+  const result = await withStorageMaintenance(dataDir, async () => restoreArchive(await extractBackupArchiveStreaming(archive)));
   const output = { legacyUnencrypted: !encrypted, ...result };
   void observer?.emit({ operationId, kind: 'backup', phase: 'completed', at: Date.now(), durationMs: Date.now() - startedAt, status: 'restored', identity: 'buffer' });
   return output;
@@ -601,8 +601,7 @@ export async function restoreBackupArchiveFile(uploadedPath: string, backupPassw
     }
     const info = await stat(archivePath);
     if (info.size > maxArchiveBytes) throw new Error(`Backup archive exceeds ${maxArchiveLabel}`);
-    await createLocalSnapshot('before-restore');
-    const result = await withBackupRestoreLock(dataDir, async () => restoreArchive(await extractBackupArchiveFile(archivePath, extractDir)));
+    const result = await withStorageMaintenance(dataDir, async () => restoreArchive(await extractBackupArchiveFile(archivePath, extractDir)));
     const output = { legacyUnencrypted: !encrypted, ...result };
     void observer?.emit({ operationId, kind: 'backup', phase: 'completed', at: Date.now(), durationMs: Date.now() - startedAt, status: 'restored', identity: 'file' });
     return output;

@@ -20,7 +20,6 @@ const TERMINAL_FAILURES = [
 const TYPESCRIPT_DIAGNOSTIC = /^.+?\.(?:[cm]?[jt]sx?)\((\d+),(\d+)\): error (TS\d{3,5}): (.{1,500})$/u;
 const NPM_ERROR_CODE = /^npm error code ([A-Z0-9_]{2,64})$/iu;
 const MAX_FAILURE_DETAILS = 12;
-const MAX_MODEL_OUTPUT_PER_STREAM = 4_000;
 
 function safeDiagnosticMessage(value: string) {
   if (PRIVATE_LINE.test(value) || TOKEN.test(value)) return '';
@@ -31,25 +30,6 @@ function safeDiagnosticMessage(value: string) {
     .replace(/[\u0000-\u001f\u007f]/gu, ' ')
     .replace(/\s+/gu, ' ')
     .trim();
-}
-
-function observedOutput(value: string) {
-  let redactedLineCount = 0;
-  const lines = value.replace(CONTROL_SGR, '').replace(/\r\n?/gu, '\n').split('\n').map((line) => {
-    if (!line.trim()) return '';
-    const safe = safeDiagnosticMessage(line);
-    if (!safe) {
-      redactedLineCount += 1;
-      return '[敏感行已隐藏]';
-    }
-    return safe;
-  });
-  const joined = lines.join('\n').trim();
-  const truncated = joined.length > MAX_MODEL_OUTPUT_PER_STREAM;
-  const text = truncated
-    ? joined.slice(0, MAX_MODEL_OUTPUT_PER_STREAM) + '\n…（模型可见输出已截断）'
-    : joined;
-  return { text, redactedLineCount, truncated };
 }
 
 function failureDetails(output: string) {
@@ -104,11 +84,9 @@ function failureDetails(output: string) {
   return details;
 }
 
-/** Give the model bounded, value-redacted output and diagnostics so later commands can use observed results. */
+/** Return only structured, redacted diagnostics to the model; full output stays in local command receipts. */
 export function projectTerminalDiagnostics(result: Pick<AgentCommandStep, 'stdout' | 'stderr' | 'outputTruncated' | 'exitCode'>) {
   const output = result.stdout + '\n' + result.stderr;
-  const stdout = observedOutput(result.stdout);
-  const stderr = observedOutput(result.stderr);
   const categories = TERMINAL_FAILURES.filter(([, pattern]) => pattern.test(output)).map(([code]) => code);
   const typeScriptCodes = [...new Set(output.match(/\bTS\d{3,5}(?=:|$)/gm) || [])].slice(0, 12);
   const details = result.exitCode !== 0 ? failureDetails(output) : [];
@@ -117,13 +95,7 @@ export function projectTerminalDiagnostics(result: Pick<AgentCommandStep, 'stdou
   }
   return {
     exitCode: result.exitCode,
-    outputTruncated: result.outputTruncated || stdout.truncated || stderr.truncated,
-    observedOutput: {
-      stdout: stdout.text,
-      stderr: stderr.text,
-      redactedLineCount: stdout.redactedLineCount + stderr.redactedLineCount,
-      truncated: stdout.truncated || stderr.truncated,
-    },
+    outputTruncated: result.outputTruncated,
     categories,
     typeScriptCodes,
     failureDetails: details.slice(0, MAX_FAILURE_DETAILS),

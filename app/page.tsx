@@ -7221,6 +7221,7 @@ export default function Page() {
             const result = await waitForAssistantRun(request.runId, {
                 signal: request.controller.signal,
                 onRunStatus: (nextStatus) => updateAssistantRunStatus(sessionId, request, nextStatus),
+                onCommandSteps: (steps) => showAssistantCommandSteps(sessionId, request, steps),
                 onEvent: (event) => appendReattachedAgentReply(sessionId, request, event),
                 onRunConnectionIssue: (detail) => { request.connectionIssue = detail; }
             });

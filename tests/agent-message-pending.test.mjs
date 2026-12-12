@@ -80,8 +80,8 @@ test('main chat displays real command receipts separately from ordinary processi
       state: 'failed', exitCode: 2, durationMs: 350, stdout: 'TAP version 13', stderr: 'TS2322', outputTruncated: true,
     }],
   }));
-  assert.match(markup, /^<details class="agent-progress-summary"><summary>执行过程 · 1 条命令<\/summary><div class="agent-command-steps" aria-label="命令执行步骤"><details class="agent-command-step" data-state="failed"><summary/);
-  assert.doesNotMatch(markup, /<details\b[^>]*\bopen(?:[\s=>])/);
+  assert.match(markup, /^<details class="agent-progress-summary"><summary>执行过程 · 1 条命令<\/summary><div class="agent-command-steps" aria-label="命令执行步骤"><details class="agent-command-step" data-state="failed" open=""><summary/);
+  assert.doesNotMatch(markup.match(/^<details[^>]*>/)?.[0] || '', /\bopen(?:[\s=>])/);
   assert.match(markup, /npm run test/);
   assert.match(markup, /工作目录<\/dt><dd>\/fixture<\/dd>/);
   assert.match(markup, /退出码<\/dt><dd>2<\/dd>/);
@@ -107,9 +107,10 @@ test('mixed live execution counts only received workspace steps, commands and fi
     ],
   }));
   assert.match(markup, /^<details class="agent-progress-summary"><summary>执行过程 · 1 条命令 · 1 次文件操作 · 2 个工作区步骤<\/summary>/);
-  assert.doesNotMatch(markup, /<details\b[^>]*\bopen(?:[\s=>])/);
+  assert.doesNotMatch(markup.match(/^<details[^>]*>/)?.[0] || '', /\bopen(?:[\s=>])/);
   assert.equal((markup.match(/class="agent-progress-summary"/g) || []).length, 1);
   assert.equal((markup.match(/class="agent-command-step"/g) || []).length, 2);
+  assert.equal((markup.match(/class="agent-command-step"[^>]*\bopen=""/g) || []).length, 2);
   assert.equal((markup.match(/<li /g) || []).length, 3);
   assert.match(markup, /npm run check/);
   assert.match(markup, /文件操作<\/dt><dd><code>read_file README\.md<\/code>/);
@@ -126,7 +127,9 @@ test('file-only receipts do not imply CLI commands or workspace progress', () =>
     }],
   }));
   assert.match(markup, /^<details class="agent-progress-summary"><summary>执行过程 · 1 次文件操作<\/summary>/);
-  assert.doesNotMatch(markup, /<details\b[^>]*\bopen(?:[\s=>])|条命令|个工作区步骤|<ol|退出码/);
+  assert.doesNotMatch(markup, /条命令|个工作区步骤|<ol|退出码/);
+  assert.doesNotMatch(markup.match(/^<details[^>]*>/)?.[0] || '', /\bopen(?:[\s=>])/);
+  assert.match(markup, /class="agent-command-step"[^>]*\bopen=""/);
   assert.match(markup, /Observed file content/);
 });
 

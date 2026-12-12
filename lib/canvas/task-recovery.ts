@@ -257,6 +257,18 @@ export function mergeCanvasTaskImages(document: CanvasDocument, nodeId: string, 
   return next;
 }
 
+/** Prefer a retained image or a terminal success log over a lagging Worker snapshot. */
+export function canvasUpscaleRecoveryStatus(
+  snapshotStatus: 'queued' | 'processing' | 'succeeded' | 'failed' | 'cancelled' | undefined,
+  logStatus: 'success' | 'error' | undefined,
+  hasImageUrl: boolean,
+): 'queued' | 'processing' | 'succeeded' | 'failed' | 'cancelled' {
+  if (hasImageUrl || snapshotStatus === 'succeeded' || logStatus === 'success') return 'succeeded';
+  if (snapshotStatus === 'failed' || snapshotStatus === 'cancelled') return snapshotStatus;
+  if (logStatus === 'error') return 'failed';
+  return snapshotStatus || 'processing';
+}
+
 /** Resolve an upscale result from its Worker snapshot, falling back to the persisted generation log. */
 export function canvasUpscaleTaskImageUrl(
   snapshot: { images?: readonly { url?: unknown }[]; task?: { localImageUrl?: unknown; remoteImageUrl?: unknown } } | null | undefined,
@@ -280,7 +292,8 @@ export function recoverCanvasUpscaleTask(document: CanvasDocument, input: {
   const current = nodeById(document, input.nodeId);
   if (current?.type !== 'upscale'
     || (String(current.data.jobId || '') !== input.taskId && String(current.data.upscaleRequestId || '') !== input.taskId)
-    || String(current.data.upscaleRequestId || '') !== input.requestId) return document;
+    || String(current.data.upscaleRequestId || '') !== input.requestId
+    || (current.data.status === 'completed' && current.data.url)) return document;
 
   const imageUrl = String(input.imageUrl || '').trim();
   if (imageUrl) {

@@ -1,11 +1,26 @@
 import { copyFile, mkdir, readFile, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { cancelRuntimeDrain, beginRuntimeDrain, waitForRuntimeIdle } from './runtime-operation';
 import { withSnapshotMediaStoreLock } from './local-snapshot-media-store';
 
 /** Serialize all restore entrypoints with snapshot publication and media GC. */
 export function withBackupRestoreLock<T>(dataRoot: string, action: () => Promise<T>) {
   return withSnapshotMediaStoreLock(path.join(dataRoot, 'backups', 'auto'), action);
+}
+
+/** Stop new tracked writes, wait for in-flight work, then serialize restore/snapshot maintenance. */
+export async function withStorageMaintenance<T>(dataRoot: string, action: () => Promise<T>, timeoutMs = 60_000): Promise<T> {
+  const operationId = `storage-maintenance-${randomUUID()}`;
+  const drain = await beginRuntimeDrain(operationId);
+  if (!drain) throw new Error('已有运行时维护任务正在进行，请稍后重试');
+  try {
+    const idle = await waitForRuntimeIdle(timeoutMs);
+    if (idle.activeRequests > 0) throw new Error('仍有任务正在写入，已取消恢复；请稍后重试');
+    return await withBackupRestoreLock(dataRoot, action);
+  } finally {
+    await cancelRuntimeDrain(operationId);
+  }
 }
 type RestorePhase = 'active' | 'committed' | 'rolled-back';
 type CleanupResult = { cleanupWarning?: 'RESTORE_CLEANUP_PENDING' };

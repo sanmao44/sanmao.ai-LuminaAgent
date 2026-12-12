@@ -5,7 +5,7 @@ import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(path.join(process.cwd(), 'lib'));
 const { normalizeDocument, createAngleNode, createMedia, createPrompt, createUpscaleNode } = load('./canvas/model');
-const { canRecoverCanvasTaskInBackground, canvasBackgroundTaskTargets, canvasGenerationLogRecoveryStatus, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasCurrentTask, canvasNodeHasTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds, canvasNodeTracksTask, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, markCanvasTaskObservationEnded, recoverCanvasTask, recoverCanvasUpscaleTask, canvasUpscaleTaskImageUrl, mergeCanvasTaskImages, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } = load('./canvas/task-recovery');
+const { canRecoverCanvasTaskInBackground, canvasBackgroundTaskTargets, canvasUpscaleRecoveryStatus, canvasGenerationLogRecoveryStatus, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasCurrentTask, canvasNodeHasTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds, canvasNodeTracksTask, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, markCanvasTaskObservationEnded, recoverCanvasTask, recoverCanvasUpscaleTask, canvasUpscaleTaskImageUrl, mergeCanvasTaskImages, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } = load('./canvas/task-recovery');
 const { applyCanvasTaskRecordRecovery, applyCanvasVideoTaskRecovery, inspectCanvasTaskRecord } = load('./canvas/task-record-recovery');
 const { variantStatesFor } = load('./canvas/node-card');
 const params = { kind: 'image', model: 'test', aspect: '1:1' };
@@ -619,6 +619,14 @@ test('late video variant recovery updates its original generator batch but canno
   assert.equal(newer.nodes[0].data.variantStates[0].status, 'failed');
 });
 
+test('upscale recovery status honors log success when the Worker snapshot is still processing', () => {
+  assert.equal(canvasUpscaleRecoveryStatus('processing', 'success', false), 'succeeded');
+  assert.equal(canvasUpscaleRecoveryStatus('processing', undefined, false), 'processing');
+  assert.equal(canvasUpscaleRecoveryStatus('processing', 'error', false), 'processing');
+  assert.equal(canvasUpscaleRecoveryStatus('failed', 'success', false), 'succeeded');
+  assert.equal(canvasUpscaleRecoveryStatus('processing', undefined, true), 'succeeded');
+});
+
 test('upscale task snapshots update the existing node only after a retained output is available', () => {
   const upscale = load('./canvas/model').createUpscaleNode({ x: 40, y: 60 });
   upscale.id = 'upscale-node';
@@ -682,6 +690,10 @@ test('a completed upscale without a recoverable image URL stops the spinner but 
   assert.equal(recovered.nodes[0].data.taskTracking, 'stale');
   assert.equal(recovered.nodes[0].data.url, '/previous.png');
   assert.equal(canRecoverCanvasTaskInBackground(recovered.nodes[0]), true);
+  assert.equal(normalizeDocument(recovered).nodes[0].data.status, 'failed', 'normalization must not present the retained old image as the new completed result');
+  assert.equal(recoverCanvasUpscaleTask(recovered, {
+    nodeId: 'upscale-node', taskId: 'worker-task', requestId: 'request-key', status: 'succeeded',
+  }), recovered, 'a late no-URL receipt cannot downgrade a completed recovery');
 });
 
 test('upscale generation logs recover accepted results when no Worker task id was returned', () => {
@@ -738,6 +750,19 @@ test('a replacement upscale result cannot reuse the previous result mask', () =>
   assert.equal(replaced.nodes[0].data.url, '/replacement.png');
   assert.equal(replaced.nodes[0].data.mask, undefined);
   assert.deepEqual(replaced.nodes[0].data.params, document.nodes[0].data.params);
+});
+
+test('an upscale request key alone survives refresh normalization and remains recoverable', () => {
+  const upscale = createUpscaleNode({ x: 40, y: 60 });
+  upscale.id = 'upscale-node';
+  upscale.data.status = 'running';
+  upscale.data.upscaleRequestId = 'request-key';
+  const document = normalizeDocument({ nodes: [upscale], edges: [], groups: [] });
+
+  const recovered = load('./canvas/model').recoverInterruptedCanvasDocument(document);
+  assert.equal(recovered.document.nodes[0].data.status, 'failed');
+  assert.equal(recovered.document.nodes[0].data.taskTracking, 'stale');
+  assert.deepEqual(canvasBackgroundTaskTargets(recovered.document.nodes), [{ nodeId: 'upscale-node', taskId: 'request-key' }]);
 });
 
 test('a previous Worker task cannot overwrite a newly started upscale retry with its retained image URL', () => {

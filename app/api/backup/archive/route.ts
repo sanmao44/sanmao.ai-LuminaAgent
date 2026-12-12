@@ -102,6 +102,8 @@ export async function PUT(request: Request) {
     const uploadedPath = path.join(staging, 'uploaded.backup');
     try {
       const uploadedBytes = await stageRequestBody(request, uploadedPath, maxArchiveBytes);
+      await releaseRuntimeRequest();
+      releaseRuntimeRequest = async () => {};
       const result = await restoreBackupArchiveFile(uploadedPath, backupPassword, uploadedBytes, runtimeObserver);
       return Response.json({ ok: true, ...result });
     } finally {

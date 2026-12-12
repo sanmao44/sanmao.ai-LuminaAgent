@@ -4,12 +4,12 @@ const STATUS: Record<AgentCommandStep['state'], string> = {
   running: '运行中', succeeded: '成功', failed: '失败', timed_out: '超时', cancelled: '已取消', unknown: '待核对',
 };
 
-export default function AgentCommandSteps({ steps }: { steps: readonly AgentCommandStep[] }) {
+export default function AgentCommandSteps({ steps, expandAll = false }: { steps: readonly AgentCommandStep[]; expandAll?: boolean }) {
   if (!steps.length) return null;
   return (
     <div className="agent-command-steps" aria-label="命令执行步骤">
       {steps.map((step) => (
-        <details key={step.id} className="agent-command-step" data-state={step.state}>
+        <details key={step.id} className="agent-command-step" data-state={step.state} open={expandAll || undefined}>
           <summary title={[step.executable, ...step.args].join(' ')}>
             <span className="agent-command-caret" aria-hidden="true">›</span>
             <span className="agent-command-label">

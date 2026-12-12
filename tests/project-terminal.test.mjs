@@ -87,18 +87,18 @@ test('project terminal executes in the authorized project, streams a step, and r
   assert.match(denied.error, /授权/);
   assert.equal(executions.length, 1, 'an unauthorized directory never reaches the sandbox runner');
 });
-test('project terminal returns bounded sanitized output so the Agent can base later steps on actual receipts', () => {
+test('project terminal keeps full output in local receipts and sends only structured diagnostics to the Agent', () => {
   const result = projectTerminalDiagnostics({
     exitCode: 0,
     outputTruncated: false,
     stdout: 'README contents\nAPI_KEY=fixture-private-token\nconst answer = 42;\n',
     stderr: 'C:\\private\\project\\src\\main.ts\n',
   });
-  assert.equal(result.observedOutput.stdout.includes('README contents'), true);
-  assert.equal(result.observedOutput.stdout.includes('const answer = 42;'), true);
-  assert.match(result.observedOutput.stdout, /敏感行已隐藏/u);
-  assert.equal(result.observedOutput.redactedLineCount, 1);
-  assert.doesNotMatch(JSON.stringify(result), /fixture-private-token|API_KEY=|private\\project/u);
+  assert.deepEqual(result, {
+    exitCode: 0, outputTruncated: false, categories: [], typeScriptCodes: [], failureDetails: [],
+  });
+  assert.equal('observedOutput' in result, false);
+  assert.doesNotMatch(JSON.stringify(result), /README contents|const answer|fixture-private-token|API_KEY=|private\\project/u);
 
   const large = projectTerminalDiagnostics({
     exitCode: 0,
@@ -106,9 +106,8 @@ test('project terminal returns bounded sanitized output so the Agent can base la
     stdout: 'x'.repeat(5_000),
     stderr: '',
   });
-  assert.equal(large.observedOutput.truncated, true);
-  assert.equal(large.outputTruncated, true);
-  assert.ok(large.observedOutput.stdout.length < 4_100);
+  assert.equal(large.outputTruncated, false, 'output limits are reported from the actual command receipt, not a model preview');
+  assert.equal('observedOutput' in large, false);
 });
 
 test('project terminal summarizes TAP and runtime failures while redacting stack paths and secret values', () => {

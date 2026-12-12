@@ -1139,18 +1139,17 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     const canvasImageInstruction = agentInstructionText(body.intentText, latest?.content || '');
     const hasCurrentImageReference = latestRefs.some((reference) => reference.kind === 'image');
     const imageEvidence = imageTurnEvidence(canvasImageInstruction, hasCurrentImageReference, { messages: messages.slice(0, -1) });
+    let previousImageClarification: string | null = null;
     if (imageEvidence.correctsPreviousImage && !hasCurrentImageReference) {
       if (previousAssistantImageReferences.length !== 1) {
-        const clarification = previousAssistantImageReferences.length > 1
+        previousImageClarification = previousAssistantImageReferences.length > 1
           ? '上一条回复包含多张图片；请把你要修改的那张图重新附上，我就按它继续改。'
           : '我找不到上一张可编辑的图片；请重新附上要修改的图片，我会直接继续处理。';
-        return wantsStream
-          ? streamResult(null, { fallback: clarification, images: [], files: [], generations: [], model: agentRuntime.model.displayName, needsInput: true })
-          : applicationJson({ ok: true, message: clarification, images: [], files: [], generations: [], model: agentRuntime.model.displayName, deliverable: 'CLARIFY', needsInput: true, toolSupport: true });
+      } else {
+        latestRefs = normalizeCreativeReferences([...latestRefs, previousAssistantImageReferences[0]], 16);
+        latestReferenceImageCount = latestRefs.filter((reference) => reference.kind !== 'text').length;
+        if (latest) latest.references = latestRefs;
       }
-      latestRefs = normalizeCreativeReferences([...latestRefs, previousAssistantImageReferences[0]], 16);
-      latestReferenceImageCount = latestRefs.filter((reference) => reference.kind !== 'text').length;
-      if (latest) latest.references = latestRefs;
     }
     const requestedAgentImageModelId = typeof body.imageModelId === 'string' && body.imageModelId.trim()
       ? body.imageModelId.trim()
@@ -1315,6 +1314,15 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       releaseRuntimeRequest = async () => {};
       return applicationStream(response);
     };
+    if (previousImageClarification) {
+      requestedDeliverable = 'CLARIFY';
+      requestedIntentReason = '无法唯一确定可编辑的上一张图片，需要用户重新附图或选择图片。';
+      intentPreviewMode = 'ask';
+      intentPreviewConfidence = 'high';
+      return wantsStream
+        ? streamResult(null, { fallback: previousImageClarification, images: [], files: [], generations: [], model: agentRuntime.model.displayName, needsInput: true })
+        : applicationJson({ ok: true, message: previousImageClarification, images: [], files: [], generations: [], model: agentRuntime.model.displayName, deliverable: 'CLARIFY', needsInput: true, toolSupport: true });
+    }
     const referenceRecords = referenceRecordsForLog(body.referenceImages || latestRefs.filter((reference) => reference.kind === 'image'));
     llmLogPromise = startGenerationLog({
       mode: 'llm',

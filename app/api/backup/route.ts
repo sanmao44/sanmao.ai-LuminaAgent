@@ -4,7 +4,8 @@ import { isAdminRequest } from '@/lib/auth';
 import { resolveLocalDataDir, resolveProviderConfigDir } from '@/lib/data-paths';
 import { isSqliteActive } from '@/lib/database/sqlite';
 import { getStoredStateForBackup, type StoreData } from '@/lib/store';
-import { BackupRestoreTransaction, withBackupRestoreLock } from '@/lib/backup-restore-transaction';
+import { BackupRestoreTransaction, withStorageMaintenance } from '@/lib/backup-restore-transaction';
+import { createLocalSnapshotUnderLock } from '@/lib/local-snapshots';
 import { markSqliteDatabaseChanged, openSqliteDatabase, replaceSqliteDomain, sqliteDatabasePath } from '@/lib/database/sqlite';
 
 export const runtime = 'nodejs';
@@ -16,7 +17,10 @@ const keyPath = path.join(providerConfigDir, 'master.key');
 const logPath = path.join(dataDir, 'generation-logs.jsonl');
 
 async function readOptional(file: string) {
-  try { return await readFile(file, 'utf8'); } catch { return ''; }
+  try { return await readFile(file, 'utf8'); } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return '';
+    throw error;
+  }
 }
 
 function validateState(raw: string) {
@@ -61,8 +65,9 @@ export async function POST(request: Request) {
     if (masterKey && !/^[a-f0-9]{64}$/i.test(masterKey)) throw new Error('备份中的主密钥格式无效');
 
     await mkdir(dataDir, { recursive: true });
-    await withBackupRestoreLock(dataDir, async () => {
+    await withStorageMaintenance(dataDir, async () => {
       await BackupRestoreTransaction.recover(dataDir);
+      await createLocalSnapshotUnderLock('before-legacy-restore');
       const transaction = new BackupRestoreTransaction(dataDir, `legacy-backup-${process.pid}-${Date.now()}`);
       let stagedDatabase = '';
       try {

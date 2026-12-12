@@ -473,7 +473,8 @@ function normalizeNode(value: unknown): CanvasNode | null {
   }
   if (type === "media" && data.kind === "video")
     data.params = normalizeVideoNodeParams(data);
-  if ((type === "media" || type === "upscale") && data.url && data.status === "failed") {
+  if ((type === "media" || type === "upscale") && data.url && data.status === "failed"
+    && data.taskTracking !== "stale" && data.taskTracking !== "stopped") {
     data.status = "completed";
     data.statusLabel = type === "upscale"
       ? "超分节点生成的结果"
@@ -1124,6 +1125,18 @@ export function recoverInterruptedCanvasDocument(
 
     if (node.type === "upscale") {
       if (node.data.jobId && node.data.upscaleRequestId) return node;
+      if (node.data.upscaleRequestId) {
+        return {
+          ...node,
+          data: {
+            ...node.data,
+            status: "failed" as const,
+            statusLabel: "上次超分任务暂时无法连接，正在后台恢复",
+            taskTracking: "stale" as const,
+            processingStartedAt: undefined,
+          },
+        };
+      }
       return interrupted(node, "上次超分任务已中断，可重试");
     }
 
