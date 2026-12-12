@@ -6680,11 +6680,11 @@ test('project code work executes each authorized CLI step instead of reading thr
   assert.deepEqual(executed.map((request) => request.command), ['Get-ChildItem -Name src', 'npm test']);
   assert.ok(executed.every((request) => request.directory === root), 'each CLI call stays in the selected project');
   assert.equal(agent.projectTerminalCalls.length, 2, 'both steps reached the project terminal port');
-  assert.deepEqual(result.commandSteps?.map((step) => ({ command: [step.executable, ...step.args].join(' '), state: step.state, exitCode: step.exitCode })), [
+  assert.deepEqual(result.commandSteps?.filter((step) => step.kind === undefined).map((step) => ({ command: [step.executable, ...step.args].join(' '), state: step.state, exitCode: step.exitCode })), [
     { command: 'Get-ChildItem -Name src', state: 'succeeded', exitCode: 0 },
     { command: 'npm test', state: 'succeeded', exitCode: 0 },
   ]);
-  assert.deepEqual(result.commandSteps?.map((step) => step.stdout), ['src\n', '# tests 2\n# pass 2\n']);
+  assert.deepEqual(result.commandSteps?.filter((step) => step.kind === undefined).map((step) => step.stdout), ['src\n', '# tests 2\n# pass 2\n']);
   assert.equal(agent.mcpCalls.length, 0, 'Filesystem MCP was not invoked');
 });
 
@@ -7269,10 +7269,12 @@ test('real project OS sandbox closes the Agent repair and verification loop', {
   assert.equal(result.message, '已在项目 OS 沙箱内修复并重新运行验证，检查通过。');
   assert.deepEqual(actualCommands, [initialCommand, repairCommand, initialCommand]);
   assert.equal(existsSync(marker), true);
-  assert.deepEqual(result.commandSteps?.map((step) => [ [step.executable, ...step.args].join(' '), step.state, step.exitCode ]), [
+  assert.deepEqual(result.commandSteps?.filter((step) => step.kind === undefined).map((step) => [ step.args.join(' '), step.state, step.exitCode ]), [
     [initialCommand, 'failed', 1], [repairCommand, 'succeeded', 0], [initialCommand, 'succeeded', 0],
   ], 'the expandable history is built from the three real sandbox process receipts');
-  assert.match(result.commandSteps?.at(-1)?.stdout || '', /verification-passed/u);
+  const verifiedStep = result.commandSteps?.filter((step) => step.kind === undefined).at(-1);
+  assert.equal(verifiedStep?.stdout, '[部分项目输出已隐藏]', 'project-script text is redacted in the visible receipt');
+  assert.equal(verifiedStep?.outputTruncated, true, 'the receipt discloses that non-structured project output was omitted');
 });
 
 test('full-access project CLI fallback executes in the authorized sandbox and returns only filtered diagnostics', async (t) => {

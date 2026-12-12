@@ -454,11 +454,14 @@ test('rejects shared D1 usage after the free rolling window budget is exhausted'
   assert.equal(database.chunks.size, 0);
 });
 
-test('scheduled D1 cleanup removes expired media and preserves live media', async () => {
+test('scheduled D1 cleanup removes expired media while preserving live media', async () => {
   const { env, database } = makeEnvironment();
   const expired = await worker.fetch(await rawUploadRequest(), env);
   const expiredPayload = await expired.json();
   const expiredId = new URL(expiredPayload.url).pathname.split('/').at(-1).split('.')[0];
+  const live = await worker.fetch(await rawUploadRequest(), env);
+  const livePayload = await live.json();
+  const liveId = new URL(livePayload.url).pathname.split('/').at(-1).split('.')[0];
   const expiredObject = database.objects.get(expiredId);
   expiredObject.expires_at = Date.now() - 1;
   for (const chunk of database.chunks.get(expiredId)) chunk.expires_at = expiredObject.expires_at;
@@ -469,7 +472,11 @@ test('scheduled D1 cleanup removes expired media and preserves live media', asyn
 
   assert.equal(database.objects.has(expiredId), false);
   assert.equal(database.chunks.has(expiredId), false);
-  assert.equal(database.objects.size, 0);
+  assert.equal(database.objects.has(liveId), true);
+  assert.ok((database.chunks.get(liveId) || []).length > 0);
+  const preserved = await worker.fetch(new Request(livePayload.url), env);
+  assert.equal(preserved.status, 200);
+  assert.deepEqual(new Uint8Array(await preserved.arrayBuffer()), new Uint8Array(PNG_1X1));
 });
 test('can pause public uploads without disabling reads of existing media', async () => {
   const { env } = makeEnvironment();
