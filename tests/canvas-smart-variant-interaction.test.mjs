@@ -8,12 +8,16 @@ const planningSource = readFileSync(new URL("../lib/canvas/smart-variant.ts", im
 
 test("smart variant portal isolates native control events from canvas gestures", () => {
   const portal = dialog;
-  for (const event of ["PointerDown", "PointerMove", "PointerUp", "Click", "DoubleClick", "Wheel"]) {
+  for (const event of ["PointerDownCapture", "PointerMoveCapture", "PointerUpCapture", "PointerCancelCapture", "PointerDown", "PointerMove", "PointerUp", "Click", "DoubleClick", "Wheel"]) {
     assert.ok(portal.includes(`on${event}={(event) => event.stopPropagation()}`));
   }
   assert.ok(source.includes("if (!event.currentTarget.contains(event.target as Node)) return;"));
   assert.ok(portal.includes("sources.map"));
   assert.ok(portal.includes("<article key={index}>"));
+  assert.ok(portal.includes("data-canvas-interaction-isolate"));
+  assert.ok(portal.includes("onContextMenu={(event) => event.stopPropagation()}"));
+  assert.ok(portal.includes('className="smart-variant-source-panel"'));
+  assert.ok(portal.includes('className="smart-variant-selectable-text"'));
 });
 
 test("smart variant apply uses the session target instead of current selection", () => {

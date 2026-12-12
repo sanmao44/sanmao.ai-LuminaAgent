@@ -146,6 +146,69 @@ export type AgentFollowUpSuggestion = {
   sourceMessageId?: string;
 };
 
+/** Safe defaults for completed text replies that do not contain their own direction section. */
+export const DEFAULT_CHAT_FOLLOW_UPS: readonly AgentFollowUpSuggestion[] = [
+  {
+    id: 'default-chat-follow-up-example',
+    label: '展开一个具体例子',
+    prompt: '把上面的核心内容展开成一个具体例子。',
+    kind: 'question',
+    risk: 'none',
+  },
+  {
+    id: 'default-chat-follow-up-compare',
+    label: '比较方案和适用场景',
+    prompt: '比较上面提到的不同方案，并说明各自适用场景。',
+    kind: 'question',
+    risk: 'none',
+  },
+  {
+    id: 'default-chat-follow-up-steps',
+    label: '整理成执行清单',
+    prompt: '把上面的内容整理成可以直接执行的步骤清单。',
+    kind: 'question',
+    risk: 'none',
+  },
+];
+
+export function defaultAgentChatFollowUps(): AgentFollowUpSuggestion[] {
+  return DEFAULT_CHAT_FOLLOW_UPS.map((item) => ({ ...item }));
+}
+
+/**
+ * Safe defaults for completed image replies that do not contain their own
+ * continuation section. These prompts preserve the source image's subject and
+ * composition and are always routed through the confirmation based image edit
+ * path before any provider call.
+ */
+export const DEFAULT_IMAGE_FOLLOW_UPS: readonly AgentFollowUpSuggestion[] = [
+  {
+    id: 'default-image-follow-up-lighting',
+    label: '优化光线和色彩',
+    prompt: '优化光线和色彩，保持主体、构图和画面比例不变。',
+    kind: 'image-edit',
+    risk: 'confirm',
+  },
+  {
+    id: 'default-image-follow-up-detail',
+    label: '强化细节质感',
+    prompt: '强化画面细节和质感，保持主体、构图和画面比例不变。',
+    kind: 'image-edit',
+    risk: 'confirm',
+  },
+  {
+    id: 'default-image-follow-up-style',
+    label: '尝试另一种风格',
+    prompt: '尝试一种更精致的视觉风格，保持主体、构图和核心内容不变。',
+    kind: 'image-edit',
+    risk: 'confirm',
+  },
+];
+
+export function defaultAgentImageFollowUps(): AgentFollowUpSuggestion[] {
+  return DEFAULT_IMAGE_FOLLOW_UPS.map((item) => ({ ...item }));
+}
+
 export const AGENT_FOLLOW_UP_LIMIT = 3;
 export const AGENT_FOLLOW_UP_LABEL_MAX_LENGTH = 120;
 export const AGENT_FOLLOW_UP_PROMPT_MAX_LENGTH = 500;

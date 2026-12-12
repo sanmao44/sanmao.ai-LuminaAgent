@@ -41,3 +41,19 @@ test('requires confirmation risk for image edits and rejects unsafe question act
     { prompt: '发送这条消息', label: '发送', kind: 'question', risk: 'none' },
   ]).map((item) => item.risk), ['confirm']);
 });
+
+test('provides three safe defaults for completed image replies', () => {
+  const defaults = contract.defaultAgentImageFollowUps();
+  assert.equal(defaults.length, 3);
+  assert.deepEqual(defaults.map((item) => item.kind), ['image-edit', 'image-edit', 'image-edit']);
+  assert.deepEqual(defaults.map((item) => item.risk), ['confirm', 'confirm', 'confirm']);
+  assert.equal(contract.sanitizeAgentFollowUps(defaults).length, 3);
+});
+
+test('provides three safe defaults for completed text replies', () => {
+  const defaults = contract.defaultAgentChatFollowUps();
+  assert.equal(defaults.length, 3);
+  assert.deepEqual(defaults.map((item) => item.kind), ['question', 'question', 'question']);
+  assert.deepEqual(defaults.map((item) => item.risk), ['none', 'none', 'none']);
+  assert.equal(contract.sanitizeAgentFollowUps(defaults).length, 3);
+});

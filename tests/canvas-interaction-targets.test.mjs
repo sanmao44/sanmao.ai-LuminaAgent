@@ -24,8 +24,10 @@ globalThis.window = { getComputedStyle: () => ({ overflowY: "visible", overflowX
 test("canvas interaction targets resolve connection ids and editable controls", () => {
   const connectable = new FakeElement(new Set(["[data-canvas-connectable-id]"]), { canvasConnectableId: "node-1" });
   const editable = new FakeElement(new Set(["input"]));
+  const isolated = new FakeElement(new Set(["[data-canvas-interaction-isolate]"]));
   assert.equal(interactionTargets.canvasConnectableId(connectable), "node-1");
   assert.equal(interactionTargets.isEditableTarget(editable), true);
+  assert.equal(interactionTargets.isEditableTarget(isolated), true);
   assert.equal(interactionTargets.isEditableTarget(new FakeElement()), false);
 });
 
@@ -36,4 +38,25 @@ test("canvas wheel isolation preserves node and overlay rules", () => {
   assert.equal(interactionTargets.isCanvasWheelIsolatedTargetWithOptions(node, true), false);
   assert.equal(interactionTargets.isCanvasWheelIsolatedTargetWithOptions(overlay, true), true);
   assert.match(interactionTargets.CANVAS_CREATE_MENU_INTERACTIVE_SELECTOR, /canvas-node-editor/);
+});
+
+test("native text selection inside an isolated overlay bypasses canvas shortcuts", () => {
+  const isolated = new FakeElement(new Set(["[data-canvas-interaction-isolate]"]));
+  const textNode = { parentElement: isolated };
+  const outside = new FakeElement();
+  assert.equal(interactionTargets.isNativeTextSelectionInsideInteractionIsolation({
+    isCollapsed: false,
+    anchorNode: textNode,
+    focusNode: textNode,
+  }), true);
+  assert.equal(interactionTargets.isNativeTextSelectionInsideInteractionIsolation({
+    isCollapsed: true,
+    anchorNode: textNode,
+    focusNode: textNode,
+  }), false);
+  assert.equal(interactionTargets.isNativeTextSelectionInsideInteractionIsolation({
+    isCollapsed: false,
+    anchorNode: { parentElement: outside },
+    focusNode: { parentElement: outside },
+  }), false);
 });

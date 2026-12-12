@@ -20,7 +20,7 @@ import {
   type SetStateAction,
 } from "react";
 import { useRouter } from "next/navigation";
-import { canRecoverCanvasTaskInBackground, canvasGenerationLogRecoveryStatus, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasCurrentTask, canvasNodeHasTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, mergeCanvasTaskImages, recoverCanvasTask, recoverCanvasUpscaleTask, canvasUpscaleTaskImageUrl, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } from "@/lib/canvas/task-recovery";
+import { canRecoverCanvasTaskInBackground, canvasBackgroundTaskTargets, canvasGenerationLogRecoveryStatus, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasCurrentTask, canvasNodeHasTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, mergeCanvasTaskImages, recoverCanvasTask, recoverCanvasUpscaleTask, canvasUpscaleTaskImageUrl, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } from "@/lib/canvas/task-recovery";
 import { canvasAudioGenerationRecoveryDraft, canvasImageGenerationRecoveryDraft, createCanvasAudioRecoveryDraftNode } from "@/lib/canvas/task-context-recovery";
 import { retryCanvasVideoLogs, type CanvasVideoRetryResult } from "@/lib/canvas/batch-video-retry";
 import { retryCanvasUpscaleLogs, type CanvasUpscaleRetryResult } from "@/lib/canvas/batch-upscale-retry";
@@ -521,6 +521,7 @@ import {
   isCanvasWheelIsolatedTarget,
   isCanvasWheelIsolatedTargetWithOptions,
   isEditableTarget,
+  isNativeTextSelectionInsideInteractionIsolation,
 } from "@/lib/canvas/interaction-targets";
 import {
   bindCanvasPinchZoom,
@@ -2370,9 +2371,16 @@ export default function SuperCanvas() {
     const projectTask = captureProjectTask();
     const { updateDoc, readDocument } = projectTask;
     if (!ready || !mountedRef.current) return;
-    const candidates = readDocument().nodes.filter(canRecoverCanvasTaskInBackground);
-    for (const node of candidates) {
-      const taskId = String(node.data.jobId || node.data.generation?.taskId || (node.type === "upscale" ? node.data.upscaleRequestId : "") || "").trim();
+    const document = readDocument();
+    const candidates = document.nodes.flatMap((node) => {
+      const directTaskId = String(node.data.jobId || node.data.generation?.taskId || (node.type === "upscale" ? node.data.upscaleRequestId : "") || "").trim();
+      const taskIds = canRecoverCanvasTaskInBackground(node)
+        ? (directTaskId ? [directTaskId] : [])
+        : canvasBackgroundTaskTargets([node]).map((target) => target.taskId);
+      return taskIds.map((taskId) => ({ node, taskId }));
+    });
+    for (const candidate of candidates) {
+      const { node, taskId } = candidate;
       const recoveryKey = `${projectTask.projectId}:${node.id}:${taskId}`;
       if (!taskId || recoveryTasksRef.current.has(recoveryKey)) continue;
       recoveryTasksRef.current.add(recoveryKey);
@@ -3141,6 +3149,10 @@ export default function SuperCanvas() {
   );
   const handleStagePointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
+      // React portals still bubble through the CanvasWorkspace tree even when
+      // their DOM lives under document.body. Never turn a dialog text drag
+      // into a canvas marquee/pan gesture.
+      if (!event.currentTarget.contains(event.target as Node)) return;
       const middleButtonDown = event.button === 1 || (event.buttons & 4) !== 0;
       if (event.button !== 0 && !middleButtonDown) return;
       const target = event.target as HTMLElement;
@@ -12082,7 +12094,7 @@ export default function SuperCanvas() {
         if (window.document.querySelector(".canvas-node-quick-menu")) return;
         const target = event.target instanceof Element ? event.target : null;
         if (target?.closest(
-          ".reference-mention-editor,.canvas-node-mention-menu,.canvas-parameter-collection.open,.canvas-parameter-drawer,.select-menu.open,.select-menu-popover,.model-picker-trigger.open,.model-picker-panel,.model-picker-dialog-backdrop,.media-viewer-backdrop,.canvas-asset-preview-backdrop,.mask-editor-backdrop,.canvas-compose-backdrop,.canvas-node-editor-popover.is-prompt-expanded,.canvas-agent-dock",
+          ".reference-mention-editor,.canvas-node-mention-menu,.canvas-parameter-collection.open,.canvas-parameter-drawer,.select-menu.open,.select-menu-popover,.model-picker-trigger.open,.model-picker-panel,.model-picker-dialog-backdrop,.media-viewer-backdrop,.canvas-asset-preview-backdrop,.mask-editor-backdrop,.canvas-compose-backdrop,.canvas-node-editor-popover.is-prompt-expanded,.canvas-agent-dock,[data-canvas-interaction-isolate]",
         )) return;
         event.preventDefault();
         event.stopPropagation();
@@ -12159,6 +12171,7 @@ export default function SuperCanvas() {
       // shortcut handler receive Ctrl/Cmd+Z instead of undoing canvas nodes
       // and stopping propagation first.
       if (maskNodeId) return;
+      if (isNativeTextSelectionInsideInteractionIsolation(window.getSelection())) return;
       if (isEditableTarget(event.target)) return;
       const modifier = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
@@ -12260,6 +12273,7 @@ export default function SuperCanvas() {
 
   const handleContextMenu = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
+      if (!event.currentTarget.contains(event.target as Node)) return;
       if (referencePicker) {
         event.preventDefault();
         return;
@@ -14280,6 +14294,7 @@ export default function SuperCanvas() {
         onPointerCancel={cancelPointerInteraction}
         onLostPointerCapture={cancelPointerInteraction}
         onDoubleClick={(event) => {
+          if (!event.currentTarget.contains(event.target as Node)) return;
           // Pointer capture used for node dragging can retarget the native
           // dblclick to the stage. Resolve the node from the pointer position
           // so double-clicking a media card always opens its full viewer.

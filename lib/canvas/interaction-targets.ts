@@ -5,7 +5,7 @@ export function canvasConnectableId(target: EventTarget | null) {
 }
 
 export const CANVAS_CREATE_MENU_INTERACTIVE_SELECTOR =
-  "button,textarea,input,select,[contenteditable=\"true\"],.canvas-node,.canvas-node-asset-drag-handle,.canvas-node-resize,.canvas-node-editor,.canvas-node-editor-popover,.canvas-node-parameters,.canvas-node-quick-toolbar,.canvas-group,.canvas-group-label,.canvas-edge-layer,.canvas-floating,.canvas-deck,.canvas-selection-toolbar,.canvas-selection-layout-toolbar,.canvas-minimap,.canvas-agent-dock,.canvas-agent-dock-rail,.canvas-context-menu,.canvas-connection-picker,.canvas-angle-workbench,.select-menu,.select-menu-popover,.model-picker,.model-picker-panel,.model-picker-dialog-backdrop";
+  "button,textarea,input,select,[contenteditable=\"true\"],[data-canvas-interaction-isolate],.canvas-node,.canvas-node-asset-drag-handle,.canvas-node-resize,.canvas-node-editor,.canvas-node-editor-popover,.canvas-node-parameters,.canvas-node-quick-toolbar,.canvas-group,.canvas-group-label,.canvas-edge-layer,.canvas-floating,.canvas-deck,.canvas-selection-toolbar,.canvas-selection-layout-toolbar,.canvas-minimap,.canvas-agent-dock,.canvas-agent-dock-rail,.canvas-context-menu,.canvas-connection-picker,.canvas-angle-workbench,.select-menu,.select-menu-popover,.model-picker,.model-picker-panel,.model-picker-dialog-backdrop";
 
 /** Keep wheel scrolling inside controls from becoming a canvas zoom gesture. */
 export function isCanvasWheelIsolatedTarget(target: EventTarget | null) {
@@ -22,6 +22,7 @@ export function isCanvasWheelIsolatedTargetWithOptions(
     "input",
     "select",
     "[contenteditable=\"true\"]",
+    "[data-canvas-interaction-isolate]",
     !allowNodeSurface ? ".canvas-node" : "",
     ".canvas-node-editor-popover",
     ".canvas-node-quick-toolbar",
@@ -56,6 +57,19 @@ export function isCanvasWheelIsolatedTargetWithOptions(
 export function isEditableTarget(target: EventTarget | null) {
   return (
     target instanceof HTMLElement &&
-    Boolean(target.closest('input,textarea,select,[contenteditable="true"]'))
+    Boolean(target.closest('input,textarea,select,[contenteditable="true"],[data-canvas-interaction-isolate]'))
   );
+}
+
+/**
+ * Native text selection inside an overlay must keep the browser's copy and
+ * keyboard behavior. A window capture listener can otherwise see `body` as
+ * the key target and mistake Ctrl/Cmd+C for the canvas copy shortcut.
+ */
+export function isNativeTextSelectionInsideInteractionIsolation(selection: Selection | null) {
+  if (!selection || selection.isCollapsed) return false;
+  return [selection.anchorNode, selection.focusNode].some((node) => {
+    const element = node instanceof Element ? node : node?.parentElement;
+    return Boolean(element?.closest("[data-canvas-interaction-isolate]"));
+  });
 }

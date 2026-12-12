@@ -1,0 +1,10 @@
+
+> sanmao-ai-studio@0.7.110 start
+> next start -p 3210
+
+▲ Next.js 16.2.12
+- Local:         http://localhost:3210
+- Network:       http://192.168.110.133:3210
+✓ Ready in 202ms
+(node:39804) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)

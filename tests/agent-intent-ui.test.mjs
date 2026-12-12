@@ -55,3 +55,19 @@ test('renders follow-up directions only when the reply provided them', () => {
   assert.match(markup, /agent-direction-option/);
   assert.match(markup, /aria-label="[^"]+"/);
 });
+
+test('cleans Markdown decoration from follow-up button labels', () => {
+  const markup = renderToStaticMarkup(createElement(AssistantMarkdown, {
+    content: '### 你还可以继续\n\n1. **方法论与工具流**：深入比较两种方案',
+    Icon,
+    onNotify: () => {},
+    directionPicker: {
+      kind: 'chat',
+      directions: [{ label: '**方法论与工具流**：深入比较两种方案', prompt: '深入比较两种方案' }],
+      disabled: false,
+      onSelect: () => {},
+    },
+  }));
+  assert.match(markup, /class="agent-direction-option-copy">方法论与工具流：深入比较两种方案<\/span>/);
+  assert.doesNotMatch(markup, /\*\*方法论/);
+});

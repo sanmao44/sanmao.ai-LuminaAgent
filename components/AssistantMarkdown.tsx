@@ -16,6 +16,18 @@ type DirectionPicker = {
 };
 type AssistantMarkdownProps = { content: string; Icon: ComponentType<{ name: string; size?: number }>; onNotify: (message: string) => void; directionPicker?: DirectionPicker };
 
+function directionDisplayLabel(direction: FollowUpDirection) {
+  const raw = typeof direction === "string" ? direction : direction.label;
+  const cleaned = raw
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned || raw;
+}
+
 function renderInlineMarkdown(text: string): ReactNode[] {
   const pattern = /(\*\*[^*]+\*\*|__[^_]+__|`[^`]+`|\[[^\]]+\]\((?:https?:\/\/[^)\s]+|\/builtin-skills\/sanmao-docs\/references\/[a-z]+\.md)\)|\*[^*]+\*|_[^_]+_)/g;
   const nodes: ReactNode[] = [];
@@ -132,7 +144,7 @@ function DirectionPicker({ picker, Icon }: { picker: DirectionPicker; Icon: Assi
   const locked = picker.disabled || Boolean(picker.pendingDirection) || Boolean(localPendingDirection);
   return <div className="agent-direction-options" role="list">{picker.directions.map((direction, index) => {
     const prompt = typeof direction === "string" ? direction : direction.prompt;
-    const label = typeof direction === "string" ? direction : direction.label;
+    const label = directionDisplayLabel(direction);
     const pending = picker.pendingDirection === prompt || localPendingDirection === prompt;
     const completed = submitted.has(prompt);
     const status = pending ? "处理中" : completed ? "已发送" : "";

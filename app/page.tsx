@@ -50,7 +50,7 @@ import { galleryReferences, normalizeReferenceRecords, referenceCount } from '@/
 import { createShareConversationPreview } from '@/lib/share-conversation-workflow';
 import { buildShareConversationGroups, flattenSelectedShareMessages } from '@/lib/share-conversation-selection';
 import { downloadCanvasShareImage } from '@/lib/canvas/share';
-import { buildContinuationPrompt, extractAgentDirections, extractChatDirections, isImageContinuationRequest, retainGithubInstallContext, latestAssistantImage } from '@/lib/agent-web';
+import { buildContinuationPrompt, fallbackAgentFollowUps, isImageContinuationRequest, retainGithubInstallContext, latestAssistantImage } from '@/lib/agent-web';
 import { classifyAgentDeliverable, resolveCreativeRoute } from '@/lib/agent-intent';
 import { isImageDeliverable } from '@/packages/tool-runtime/image-turn-policy';
 import { selectSpreadsheetDelivery } from '@/packages/agent-core/spreadsheet-delivery';
@@ -316,12 +316,14 @@ function followUpPromptForMessage(message, label) {
     return match?.prompt || label;
 }
 function directionsForMessage(message, kind) {
-    if (!message || message.role !== 'assistant' || message.pending || message.interrupted || message.retrying || message.agentError || message.needsInput || message.approval || message.approvalResult || !String(message.content || '').trim()) return [];
+    const hasImage = kind === 'image' && Array.isArray(message?.images) && message.images.length > 0;
+    if (!message || message.role !== 'assistant' || message.pending || message.interrupted || message.retrying || message.agentError || message.needsInput || message.approval || message.approvalResult || (!String(message.content || '').trim() && !hasImage)) return [];
     if (Array.isArray(message?.followUps)) {
-        return (followUpsForMessage(message.followUps, message.id) || [])
+        const structured = (followUpsForMessage(message.followUps, message.id) || [])
             .filter((followUp) => kind === 'image' ? followUp.kind === 'image-edit' : followUp.kind === 'question');
+        if (structured.length) return structured;
     }
-    return kind === 'image' ? extractAgentDirections(message?.content) : extractChatDirections(message?.content);
+    return fallbackAgentFollowUps(message, kind);
 }
 function clampNumber(value, min, max) {
     return Math.max(min, Math.min(max, value));

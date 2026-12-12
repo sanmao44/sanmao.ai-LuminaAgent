@@ -25,12 +25,17 @@ export type CanvasSmartVariantDialogProps = {
 export default function CanvasSmartVariantDialog({ open, sources, currentSources, plan, loading, error, busy, chatModelsAvailable, onClose, onCancel, onReanalyze, onApply, onPlanChange }: CanvasSmartVariantDialogProps) {
   if (!open) return null;
   return createPortal(
-                  <div className="smart-variant-backdrop" role="dialog" aria-modal="true" aria-label="智能一键变体"
+                  <div className="smart-variant-backdrop" data-canvas-interaction-isolate role="dialog" aria-modal="true" aria-label="智能一键变体"
+            onPointerDownCapture={(event) => event.stopPropagation()}
+            onPointerMoveCapture={(event) => event.stopPropagation()}
+            onPointerUpCapture={(event) => event.stopPropagation()}
+            onPointerCancelCapture={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onPointerMove={(event) => event.stopPropagation()}
             onPointerUp={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
             onDoubleClick={(event) => event.stopPropagation()}
+            onContextMenu={(event) => event.stopPropagation()}
             onWheel={(event) => event.stopPropagation()}
             onKeyDown={(event) => { event.stopPropagation(); if (event.key === "Escape") onClose(); }}
           >
@@ -41,7 +46,7 @@ export default function CanvasSmartVariantDialog({ open, sources, currentSources
               </header>
               {loading ? <div className="smart-variant-loading">正在分析共同提示词和直接连接的 Agent 文案…<button type="button" onClick={onCancel}>停止分析</button></div> : error ? <div className="smart-variant-error">{error}</div> : plan && (
                 <div className="smart-variant-grid">
-                  <section>
+                  <section className="smart-variant-source-panel">
                     <b>分析来源</b>
                     {JSON.stringify(sources) !== JSON.stringify(currentSources) && <p role="status">原文已更新；当前显示上次分析来源。</p>}
                     {sources.map((source) => <details key={source.id} open>
