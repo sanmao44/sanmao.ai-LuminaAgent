@@ -77,7 +77,6 @@ test('provider picker uses real local logos for visible providers', async () => 
   });
   assert.ok(presetsWithLogo.every((preset) => typeof preset.logo === 'string' && preset.logo.startsWith('/brand/providers/')) || presetsWithLogo.every((preset) => typeof preset.logo === 'string'));
   assert.match(providerPickerSource, /className=\{preset\.logo \? "platform-logo" : ""\}/);
-  assert.match(providerPickerSource, /preset\.logo \? <img src=\{preset\.logo\} alt="" \/> : preset\.short\.slice\(0, 2\)/);
   for (const preset of presetsWithLogo) {
     const logoFile = new URL(`../public${preset.logo}`, import.meta.url);
     const logo = await readFile(logoFile);

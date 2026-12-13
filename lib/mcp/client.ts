@@ -234,8 +234,9 @@ async function post(
     if (response.status >= 400) throw new McpError(server.name, `MCP 服务返回 ${response.status}`, `MCP_HTTP_${response.status}`);
     if (!options.expectReply) return null;
     const messages = await parseMcpResponse(server, response);
-    const message = messages.find((item) => item && item.id !== undefined && String(item.id) === String(payload.id)) || messages.find((item) => item?.result || item?.error) || null;
-    if (!message) throw new McpError(server.name, 'MCP 服务没有返回结果');
+    const replies = messages.filter(item => item && item.id !== undefined && String(item.id) === String(payload.id));
+    if (replies.length !== 1) throw new McpError(server.name, 'MCP 服务没有返回唯一匹配的结果', 'MCP_INVALID_REPLY');
+    const [message] = replies;
     if (message.error) throw new McpError(server.name, String(message.error.message || 'MCP 调用失败'));
     return message.result ?? null;
   } catch (error) {
@@ -270,8 +271,8 @@ async function ensureSession(server: McpServerConfig, options: McpClientOptions 
   if (!result || typeof result !== 'object') throw new McpError(server.name, 'MCP 服务没有完成握手');
   // 版本对不上只记下来（面板上标注），不当成错误：连得上比版本号一致更重要。
   negotiations.set(key, negotiateMcpProtocolVersion(result?.protocolVersion, requested));
-  // 规范要求的确认通知；服务端不回内容，失败也不影响后续调用。
-  await post(server, { jsonrpc: '2.0', method: 'notifications/initialized' }, { ...options, timeoutMs: options.timeouts?.init ?? MCP_INIT_TIMEOUT_MS, expectReply: false }).catch(() => null);
+  // A failed handshake has not submitted the tool. Never retain a rejected session.
+  await post(server, { jsonrpc: '2.0', method: 'notifications/initialized' }, { ...options, timeoutMs: options.timeouts?.init ?? MCP_INIT_TIMEOUT_MS, expectReply: false });
 }
 
 /**
@@ -290,8 +291,9 @@ async function withSession<T>(server: McpServerConfig, options: McpCallOptions, 
     options.signal?.throwIfAborted();
     return await run();
   } catch (error) {
-    if (options.retry === false || !(error instanceof McpError) || options.signal?.aborted) throw error;
-    if (/^(?:MCP_AUTH|MCP_ENDPOINT|MCP_OVERSIZE|MCP_HTTP_4\d\d)$/u.test(error.code || '')) throw error;
+    if (!ready || (error instanceof McpError && error.code === 'MCP_AUTH')) sessions.delete(sessionKey(server));
+    if ((ready && options.retry === false) || !(error instanceof McpError) || options.signal?.aborted) throw error;
+    if (/^(?:MCP_AUTH|MCP_ENDPOINT|MCP_OVERSIZE|MCP_INVALID_REPLY|MCP_HTTP_4\d\d)$/u.test(error.code || '')) throw error;
     // Initial transport failure used to bypass session recovery entirely. Never replay a write.
     if (!ready && !/^(?:MCP_HTTP_5\d\d|MCP_TIMEOUT|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|UND_ERR_CONNECT_TIMEOUT)$/u.test(error.code || '')) throw error;
     options.onReconnect?.();

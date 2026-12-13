@@ -69,6 +69,29 @@ const ToolsMenu = load("@/components/canvas/CanvasToolsContextMenu").default;
 const ConnectionOverlay = load("@/components/canvas/CanvasConnectionOverlay").default;
 const Selection = load("@/components/canvas/CanvasSelectionToolbar").default;
 const AgentWelcome = load("@/components/AgentWelcome").default;
+const ProviderPlatformPicker = load("@/components/ProviderPlatformPicker").default;
+
+test("provider picker renders logos, a fallback icon, key links and selected state", () => {
+  const selected = [];
+  const TestIcon = ({ name, size }) => React.createElement("svg", { "data-icon": name, width: size, height: size });
+  const presets = [
+    { value: "openai", label: "OpenAI", description: "官方平台", logo: "/brand/providers/openai.svg", recommended: true, needsBaseUrl: false, apiKeyUrl: "https://example.test/key" },
+    { value: "custom", label: "其他兼容平台", description: "自定义地址", recommended: false, needsBaseUrl: true },
+  ];
+  const tree = expand(React.createElement(ProviderPlatformPicker, {
+    presets, selectedPlatform: "custom", Icon: TestIcon, onSelect: value => selected.push(value),
+  }));
+  const [openAi, custom] = findAll(tree, node => node.type === "button");
+  assert.equal(openAi.props["aria-pressed"], false);
+  assert.equal(custom.props["aria-pressed"], true);
+  assert.deepEqual(findAll(openAi, node => node.type === "img").map(node => node.props.src), [presets[0].logo]);
+  assert.deepEqual(iconNames(custom), ["plug", "check"]);
+  const [keyLink] = findAll(tree, node => node.type === "a");
+  assert.equal(keyLink.props.href, presets[0].apiKeyUrl);
+  assert.deepEqual(iconNames(keyLink), ["upRight"]);
+  openAi.props.onClick();
+  assert.deepEqual(selected, ["openai"]);
+});
 
 test("desktop vectors inherit the control color, are decorative and have a safe fallback", () => {
   for (const name of Object.keys(workspaceSymbols)) {
@@ -84,6 +107,41 @@ test("desktop vectors inherit the control color, are decorative and have a safe 
     assert.ok(findAll(icon, item => ["path", "circle", "rect"].includes(item.type)).length, name);
   }
   assert.deepEqual(iconNames(expand(React.createElement(Icon, { name: "constructor" }))), ["more"]);
+});
+
+test("preset badges retain saved keys and use distinct artwork without changing the clear action", () => {
+  const { CanvasImagePresetBadge } = load("@/components/canvas/CanvasImagePresetControl");
+  const { IMAGE_PRESET_ICONS, BUILTIN_IMAGE_PRESETS } = load("@/lib/creation/image-presets");
+  const icons = new Set();
+  let clears = 0;
+  for (const key of IMAGE_PRESET_ICONS) {
+    const preset = BUILTIN_IMAGE_PRESETS.find(item => item.icon === key) ?? { label: "自定义", icon: key };
+    const badge = expand(React.createElement(CanvasImagePresetBadge, { preset, onClear: () => clears++ }));
+    const [icon, close] = iconNames(badge);
+    assert.ok(icon && icon !== "more", key);
+    assert.equal(close, "close");
+    assert.equal(preset.icon, key);
+    assert.ok(textContent(badge).startsWith(preset.label));
+    icons.add(icon);
+    buttonWithLabel(badge, "移除图片预设引用").props.onClick();
+  }
+  assert.equal(icons.size, IMAGE_PRESET_ICONS.length);
+  assert.equal(clears, IMAGE_PRESET_ICONS.length);
+});
+
+test("reference thumbnails preserve media previews and give text a readable tooltip", () => {
+  const { ReferenceMentionThumbnail } = load("@/components/ReferenceMentionMenu");
+  const render = reference => expand(React.createElement(ReferenceMentionThumbnail, { reference }));
+  const reference = { kind: "text", text: "分镜  \n  第三场" };
+  const file = render(reference);
+  assert.deepEqual(iconNames(file), ["file"]);
+  assert.equal(file.props.title, "分镜 第三场");
+  for (const kind of ["image", "video"]) {
+    assert.deepEqual(iconNames(render({ kind })), [kind]);
+    const media = render({ ...reference, thumbnailKind: kind, thumbnailUrl: "/example" });
+    assert.equal(media.type, kind === "video" ? "video" : "img");
+    assert.equal(media.props.src, "/example");
+  }
 });
 
 test("empty views have distinct non-interactive illustrations, with node media in canvas guidance", () => {
@@ -167,6 +225,17 @@ test("multi-selection arranges via the grid control and shows disabled download 
     const download = buttonWithLabel(render(busy), "批量下载 2 张图片");
     assert.equal(download.props.disabled, busy);
     assert.deepEqual(iconNames(download), [busy ? "waiting" : "download"]);
+  }
+});
+
+test("image cards show one status and retain the selected model name when available", () => {
+  const Card = load("@/components/canvas/CanvasMediaNodeCard").default;
+  for (const model of [undefined, "测试模型"]) {
+    const card = expand(React.createElement(Card, {
+      node: { id: "image", data: { kind: "image", model } }, mediaFooterStatus: "等待生成图片",
+    }));
+    const [footer] = findAll(card, el => el.props.className === "canvas-node-footer");
+    assert.equal(textContent(footer), (model ?? "") + "等待生成图片");
   }
 });
 

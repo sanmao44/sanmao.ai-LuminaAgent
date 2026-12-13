@@ -4,7 +4,7 @@
  * 抽出来的原因很实际：远程 HTTP 和本地 stdio 两条传输要共用同一套超时口径和同一份
  * 结果裁剪规则，否则同样是 MCP 工具，走 HTTP 和走 stdio 拿到的行为会不一样。
  */
-import { MCP_IMAGE_LIMITS, redactMcpBinaryText, validateMcpImage, type McpCallResult, type McpImageContent } from '../../packages/contracts/mcp';
+import { MCP_IMAGE_LIMITS, readMcpJobReceipt, redactMcpBinaryText, validateMcpImage, type McpCallResult, type McpImageContent } from '../../packages/contracts/mcp';
 
 export const MCP_PROTOCOL_VERSION = '2025-06-18';
 export const MCP_INIT_TIMEOUT_MS = 10_000;
@@ -150,7 +150,9 @@ export function parseMcpCallResult(value: unknown): McpCallResult {
     totalBytes += image.byteLength;
     images.push(image);
   }
-  return { text: resultText(source), isError: Boolean(source.isError),
+  const single = Array.isArray(source.content) && source.content.length === 1 ? source.content[0] : undefined;
+  const job = !source.isError ? readMcpJobReceipt(source.structuredContent ?? (single?.type === 'text' ? single.text : undefined)) : undefined;
+  return { text: resultText(source), isError: Boolean(source.isError), ...(job ? { job } : {}),
     ...(images.length ? { images } : {}), ...(imageRejections ? { imageRejections } : {}) };
 }
 

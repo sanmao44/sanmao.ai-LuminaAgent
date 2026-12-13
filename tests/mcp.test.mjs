@@ -918,3 +918,75 @@ test('plugin MCP reinstall is idempotent, preserves local authorization, and kee
   assert.equal(mcp.listMcpServers({ dataDir }).length, 2, '同名但来源不同的插件不得合并');
   rmSync(dataDir, { recursive: true, force: true });
 });
+
+test('首次握手断线后限次重连，授权拒绝不重试且诊断不含服务正文', async () => {
+  for (const auth of [false, true]) {
+    mcp.resetMcpSessions();
+    let attempts = 0, reconnects = 0;
+    const remote = fakeMcpServer({ onInitialize: payload => {
+      attempts++;
+      if (auth) return new Response('private body', { status: 403, headers: { 'mcp-session-id': 'invalid' } });
+      if (attempts === 1) throw Object.assign(new Error('temporary'), { cause: { code: 'ECONNREFUSED' } });
+      return jsonRpc(payload.id, { protocolVersion: mcp.MCP_PROTOCOL_VERSION });
+    } });
+    const result = await mcp.loadMcpToolRuntime({ servers: [serverConfig()], cache: false, fetchImpl: remote.fetchImpl, onReconnect: () => reconnects++ });
+    assert.equal(attempts, auth ? 1 : 2);
+    assert.equal(reconnects, auth ? 0 : 1);
+    assert.equal(result.tools.length, auth ? 0 : 1);
+    assert.deepEqual(result.issues, auth ? [{ serverId: 'gh', reason: 'auth' }] : undefined);
+    if (auth) {
+      await assert.rejects(mcp.listMcpServerTools(serverConfig(), { fetchImpl: remote.fetchImpl }), /拒绝访问/);
+      assert.equal(attempts, 2);
+    }
+  }
+});
+
+test('MCP 工具缓存不跨账号、授权和工具范围，空列表可立即恢复', async () => {
+  mcp.resetMcpSessions(); mcp.clearMcpToolCache();
+  const remote = fakeMcpServer({ tools: [READ_TOOL, WRITE_TOOL] });
+  const load = overrides => mcp.loadMcpToolRuntime({ servers: [serverConfig(overrides)], fetchImpl: remote.fetchImpl });
+  assert.equal((await load({ allowWrite: true })).tools[1].mcp.blocked, false);
+  assert.equal((await load({ allowWrite: false })).tools[1].mcp.blocked, true);
+  assert.equal((await load({ enabledTools: ['search'] })).tools.length, 1);
+  await load({ enabledTools: ['search'], headers: { authorization: 'different-account' } });
+  await load({ enabledTools: ['search'], headers: { authorization: 'different-account' } });
+  assert.equal(remote.seen.filter(p => p.method === 'tools/list').length, 4);
+  const empty = await mcp.loadMcpToolRuntime({ servers: [serverConfig()], fetchImpl: fakeMcpServer({ tools: [] }).fetchImpl });
+  assert.deepEqual(empty.issues, [{ serverId: 'gh', reason: 'empty' }]);
+  assert.equal((await load({})).tools.length, 2);
+});
+
+test('MCP 能力发现收到取消后不返回空清单也不再次握手', async () => {
+  mcp.resetMcpSessions();
+  const controller = new AbortController();
+  let attempts = 0;
+  await assert.rejects(mcp.loadMcpToolRuntime({ servers: [serverConfig()], cache: false, signal: controller.signal, fetchImpl: async () => {
+    attempts++;
+    controller.abort(new Error('cancelled'));
+    throw new Error('offline');
+  } }), /cancelled/);
+  assert.equal(attempts, 1);
+});
+
+test('写入前握手可以恢复，通知拒绝及写入后的错号响应不得引发重放', async () => {
+  for (const failure of ['handshake', 'denied', 'wrong-id', 'write-disconnect']) {
+    mcp.resetMcpSessions();
+    let initialized = 0, writes = 0;
+    const fetchImpl = async (_url, init) => {
+      const payload = JSON.parse(init.body);
+      if (payload.method === 'initialize') {
+        if (++initialized === 1 && failure === 'handshake') throw Object.assign(new Error('offline'), { cause: { code: 'ECONNREFUSED' } });
+        return jsonRpc(payload.id, { protocolVersion: mcp.MCP_PROTOCOL_VERSION }, { 'mcp-session-id': 'test' });
+      }
+      if (payload.method === 'notifications/initialized') return new Response(null, { status: failure === 'denied' ? 401 : 202 });
+      writes++;
+      if (failure === 'write-disconnect') throw Object.assign(new Error('offline'), { cause: { code: 'ECONNRESET' } });
+      return jsonRpc(failure === 'wrong-id' ? 'other' : payload.id, { content: [{ type: 'text', text: 'accepted' }], structuredContent: { task_id: 'a1', status: 'queued' } });
+    };
+    const sending = mcp.callMcpTool(serverConfig({ allowWrite: true }), 'submit', {}, { fetchImpl, retry: false });
+    if (failure === 'handshake') assert.deepEqual((await sending).job, { kind: 'task', id: 'a1', state: 'pending' });
+    else await assert.rejects(sending, e => e.code === ({ denied: 'MCP_AUTH', 'wrong-id': 'MCP_INVALID_REPLY', 'write-disconnect': 'ECONNRESET' })[failure]);
+    assert.equal(initialized, failure === 'handshake' ? 2 : 1);
+    assert.equal(writes, failure === 'denied' ? 0 : 1);
+  }
+});

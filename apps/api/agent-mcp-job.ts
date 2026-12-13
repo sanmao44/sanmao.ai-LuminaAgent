@@ -1,0 +1,82 @@
+import { randomUUID, createHash } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { McpServerConfig } from '@/packages/contracts/mcp';
+import type { AgentVerificationGap, AgentVerificationTarget } from '@/packages/contracts/agent-plan';
+import { observedMcpJob, mcpJobReader } from '@/packages/agent-core/mcp-job';
+import type { ToolLoopMessage, ToolLoopTraceStep } from '@/packages/tool-runtime/tool-loop';
+import type { ToolRuntimeCall } from '@/packages/tool-runtime/runtime';
+
+/** Saved only in the private approval record. Never save endpoint credentials with the approval. */
+export function approvalServerDigest(server: McpServerConfig) {
+  return createHash('sha256').update(JSON.stringify(server)).digest('hex');
+}
+
+type JobResult = { message: string; verificationGap?: AgentVerificationGap; trace: ToolLoopTraceStep[] };
+
+/** Use the caller's normal authorized tool path. This boundary has no write or provider port. */
+export async function verifyMcpJob(input: {
+  calls: readonly { id?: string; name: string }[];
+  receipts: readonly ToolLoopMessage[];
+  tools: readonly AgentVerificationTarget[];
+  signal?: AbortSignal;
+  remaining: number;
+  deadline?: number;
+  now?: () => number;
+  canContinue: () => boolean;
+  read: (call: ToolRuntimeCall) => Promise<readonly ToolLoopMessage[]>;
+  progress?: (message: string) => void;
+  wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}): Promise<JobResult | undefined> {
+  const receiptFor = (id: string | undefined, results: readonly ToolLoopMessage[]) => {
+    const matches = results.filter(item => id && item.role === 'tool' && item.tool_call_id === id);
+    return matches.length === 1 ? observedMcpJob(matches[0].content) : undefined;
+  };
+  const writes = input.calls.filter(call => !input.tools.find(tool => tool.name === call.name)?.readOnly);
+  const submission = writes.find(call => receiptFor(call.id, input.receipts));
+  if (!submission) return;
+  const trace: ToolLoopTraceStep[] = [];
+  const incomplete = (message: string, verificationGap: AgentVerificationGap = 'unconfirmed'): JobResult => ({
+    message: `${message} 本轮没有重复提交，请先核对原任务记录。`, verificationGap, trace,
+  });
+  const targets = input.tools.filter(tool => tool.name === submission.name && !tool.readOnly && !tool.filesystem);
+  const job = receiptFor(submission.id, input.receipts);
+  if (!job || targets.length !== 1 || writes.length !== 1 || input.calls.length !== input.receipts.length
+    || new Set(input.calls.map(call => call.id)).size !== input.calls.length || input.calls.some(call => {
+      const matches = input.receipts.filter(item => call.id && item.role === 'tool' && item.tool_call_id === call.id);
+      try { return matches.length !== 1 || JSON.parse(String(matches[0].content))?.ok !== true; } catch { return true; }
+    })) return incomplete('外部操作的回执不完整或存在多个写入，无法单独确认交付。');
+  const reader = mcpJobReader(job, targets[0].serverId, input.tools);
+  const now = input.now ?? Date.now;
+  const deadline = Math.min(input.deadline ?? Infinity, now() + 120_000);
+  const wait = input.wait ?? ((ms, signal) => delay(ms, undefined, { signal }));
+  const limit = Math.min(12, input.remaining);
+  const label = `外部任务 ${job.id}`;
+  let current = job;
+  for (let i = 0; ; i++) {
+    input.signal?.throwIfAborted();
+    if (current.state === 'failed') return incomplete(`${label}返回失败或取消状态。`, 'tool_incomplete');
+    if (current.state === 'completed' && current.output) {
+      return { message: `${label}已返回成果链接，任务编号与完成状态已核对。\n\n[打开远端成果](${current.output})\n\n未下载到本机，尚未检查文件内容或画面质量。`, trace };
+    }
+    if (!reader) return incomplete(`${label}已受理，当前没有唯一可用且已授权的只读查询工具。`);
+    const backoff = i === 0 ? 0 : Math.min(12_000, 800 * 2 ** (i - 1));
+    if (i >= limit || now() + backoff >= deadline || !input.canContinue()) {
+      return incomplete(current.state === 'completed' ? `${label}已结束，但没有可核验的成果链接。` : `${label}已受理，查询预算已用完，尚未收到最终成果。`, 'readback');
+    }
+    input.progress?.(`外部服务已受理，正在查询原任务进度（${i + 1}/${limit}）…`);
+    if (backoff) await wait(backoff, input.signal);
+    input.signal?.throwIfAborted();
+    if (now() >= deadline || !input.canContinue()) return incomplete(`${label}已受理，本轮核验时间已用完。`, 'readback');
+    const id = `verify_${randomUUID()}`;
+    const startedAt = now();
+    const results = await input.read({ id, function: { name: reader.name, arguments: JSON.stringify(reader.args) } });
+    input.signal?.throwIfAborted();
+    const observed = receiptFor(id, results);
+    trace.push({ step: i, calls: [reader.name], durationMs: now() - startedAt, continued: observed?.state === 'pending' });
+    if (!observed || observed.kind !== job.kind || observed.id !== job.id || results.length !== 1) {
+      return incomplete(`${label}已受理，但查询没有返回与原任务一致的有效回执。`);
+    }
+    current = observed;
+    if (current.state === 'completed' && !current.output) return incomplete(`${label}已结束，但没有可核验的成果链接。`, 'readback');
+  }
+}

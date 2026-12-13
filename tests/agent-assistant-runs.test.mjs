@@ -1440,3 +1440,22 @@ test('a new tool attempt retires the previous summary and a restart shows it onl
     await waitForRun(runId, 'succeeded');
   }
 });
+test('补充授权后在同一任务继续，保留最近一次指令和附件，排除历史任务和旧预览', async () => {
+  const runId = 'connector-reauthorize-same-run';
+  const text = '用星云插件生成短片';
+  const files = [{ name: 'current.txt', content: 'current' }];
+  const captured = [];
+  await startAgentAssistantRun({ body: { messages: [
+    { role: 'user', content: '旧任务', files: [{ name: 'old.txt', content: 'old' }] },
+    { role: 'assistant', content: '旧回答' }, { role: 'user', content: text, files },
+  ] }, signal: new AbortController().signal }, runId, owner, async (input, execution) => {
+    captured.push([execution.runId, input.body.intentText, execution.readClarifiedInstruction(), input.body.messages.at(-1).files]);
+    return applicationJson(captured.length === 1 ? { ok: true, needsInput: true, message: '请检查授权' } : { ok: true, message: '已恢复' });
+  });
+  const waiting = await waitForRun(runId, 'waiting_for_input');
+  const questionId = waiting.run.inputRequest.questionId;
+  assert.equal((await submitAgentAssistantRunGuidance(owner, runId, questionId, '继续')).ok, true);
+  await waitForRun(runId, 'succeeded');
+  assert.deepEqual(captured, [[runId, undefined, undefined, files], [runId, text + '\n\n继续', text + '\n\n继续', files]]);
+  assert.equal((await submitAgentAssistantRunGuidance(owner, runId, questionId, '继续')).ok, false);
+});

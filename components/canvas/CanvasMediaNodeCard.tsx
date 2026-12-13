@@ -110,7 +110,7 @@ export default function CanvasMediaNodeCard({
               <div className="canvas-media-state draft">
                 <span><WorkspaceIcon name={mediaIcon} size={26} /></span>
                 <b>{data.kind === "video" ? "空视频节点" : data.kind === "audio" ? "空音频节点" : "空图片节点"}</b>
-                 <small>{data.kind === "audio" ? "等待导入音频" : "选中后在下方生成"}</small>
+                <small>{data.kind === "audio" ? "等待导入音频" : "选中后在下方生成"}</small>
               </div>
             ) : mediaUnavailable ? (
               <div className={`canvas-media-state ${mediaLoadMessage === "missing" ? "missing" : "temporary"}`}>
@@ -303,7 +303,9 @@ export default function CanvasMediaNodeCard({
                 onEditingChange={onRenamingChange}
                 className="canvas-inline-name-editor canvas-node-name"
               />
-              <small>{data.model || (data.kind === "video" ? "视频" : data.kind === "audio" ? `${data.mimeType || "音频"}${data.durationMs ? ` · ${formatCanvasAudioDuration(data.durationMs)}` : ""}` : mediaFooterStatus)}</small>
+              {(data.model || data.kind === "audio" || data.kind === "video") && (
+                <small>{data.model || (data.kind === "video" ? "视频" : `${data.mimeType || "音频"}${data.durationMs ? ` · ${formatCanvasAudioDuration(data.durationMs)}` : ""}`)}</small>
+              )}
             </span>
             <em className={data.kind === "video" ? "video-status" : data.kind === "audio" ? "audio-status" : undefined}>
               {data.kind === "audio" && data.url ? "已就绪" : mediaFooterStatus}

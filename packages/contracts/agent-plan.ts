@@ -111,6 +111,8 @@ export type AgentVerificationTarget = {
   operation: string;
   readOnly: boolean;
   filesystem: boolean;
+  /** Only for an offered remote read tool. Never persisted in verification summaries. */
+  schema?: Record<string, unknown>;
   /** Local adapter with authoritative receipt evidence. */
   localReadback?: true;
 };
@@ -129,4 +131,5 @@ export type AgentVerificationScope = {
   projectWork: boolean;
   terminalName: string;
   tools: readonly AgentVerificationTarget[];
+  mediaServerId?: string;
 };

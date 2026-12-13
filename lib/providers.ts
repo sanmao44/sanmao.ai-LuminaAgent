@@ -496,12 +496,18 @@ function combineStreamSignals(signal: AbortSignal, timeoutSignal: AbortSignal) {
   return controller.signal;
 }
 
+function providerConnectionCode(error: unknown) {
+  const source = error instanceof Error ? error : undefined;
+  const cause = source?.cause && typeof source.cause === 'object' ? source.cause as { code?: unknown } : undefined;
+  return String(cause?.code || (source as { code?: unknown } | undefined)?.code || '').toUpperCase();
+}
+
 function connectionFailure(url: string, error: unknown, method = 'GET') {
   const host = (() => { try { return new URL(url).host; } catch { return url; } })();
   const path = (() => { try { return new URL(url).pathname || '/'; } catch { return url; } })();
   const source = error instanceof Error ? error : new Error(String(error));
   const cause = source.cause && typeof source.cause === 'object' ? source.cause as { code?: unknown; message?: unknown } : undefined;
-  const code = String(cause?.code || (source as { code?: unknown }).code || '').toUpperCase();
+  const code = providerConnectionCode(source);
   const detail = String(cause?.message || source.message || '').trim();
   const lowLevel = code || source.name || 'FETCH_FAILED';
   // Only transport codes that establish a failed connection are safe to replay.
@@ -547,7 +553,7 @@ async function fetchJson(url: string, init: RequestInit, timeout = 120000, signa
   } catch (error) {
     if (signal?.aborted) throw signal.reason || error;
     if (error instanceof Error && (error as Error & { providerResponse?: boolean }).providerResponse) throw error;
-    if (error instanceof Error && (error.name === 'TimeoutError' || /timed out/i.test(error.message))) throw providerTimeoutFailure(url, timeout, method);
+    if (error instanceof Error && !providerConnectionCode(error) && (error.name === 'TimeoutError' || /timed out/i.test(error.message))) throw providerTimeoutFailure(url, timeout, method);
     throw connectionFailure(url, error, method);
   }
 }
@@ -4067,7 +4073,7 @@ async function fetchStreamingResponse(url: string, init: RequestInit, timeout: n
     if (parentSignal?.aborted) throw parentSignal.reason || error;
     if (timeoutController.signal.aborted) throw providerTimeoutFailure(url, timeout, method);
     if (error instanceof Error && (error as ProviderFailure).providerResponse) throw error;
-    if (error instanceof Error && (error.name === 'TimeoutError' || /timed out/i.test(error.message))) {
+    if (error instanceof Error && !providerConnectionCode(error) && (error.name === 'TimeoutError' || /timed out/i.test(error.message))) {
       throw providerTimeoutFailure(url, timeout, method);
     }
     throw connectionFailure(url, error, method);

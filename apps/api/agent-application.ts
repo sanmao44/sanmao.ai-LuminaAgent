@@ -109,7 +109,8 @@ import { connectorBlocker, connectorDirective, connectorInstruction, resolveConn
 import { planAgentRequest } from '@/packages/agent-core/request-planning';
 import { isExecutableImageIntent, isImageDeliverable, resolveImageTurnIntent } from '@/packages/tool-runtime/image-turn-policy';
 import { normalizeImagePromptBatch } from '@/packages/tool-runtime/image-capability';
-import { mcpFollowupIncompleteMessage, mcpFollowupPartialMessage, mcpFollowupStopMessage, mcpFollowupSummaryPrompt, recoverInitialToolCalls, runCapabilityFollowups, runMcpCapabilityFollowup } from '@/apps/api/agent-execution';
+import { approvalServerDigest } from '@/apps/api/agent-mcp-job';
+import { uniqueMcpWrites, mcpFollowupIncompleteMessage, mcpFollowupPartialMessage, mcpFollowupStopMessage, mcpFollowupSummaryPrompt, recoverInitialToolCalls, runCapabilityFollowups, runMcpCapabilityFollowup } from '@/apps/api/agent-execution';
 import type { AgentHttpInput } from '@/apps/api/agent-http-contract';
 import { applicationJson as createApplicationJson, publicModelInputError, type AgentAssistantCheckpointInput } from '@/apps/api/agent-application-contract';
 import { formatAgentCapabilitySnapshot } from '@/packages/agent-core/capability-snapshot';
@@ -811,6 +812,10 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       return applicationJson({ ok: true, needsInput: true, deliverable: 'CLARIFY',
         message: `${message} 尚未提交操作。处理后回复“继续”，我会重新检查连接。`, files: [], images: [] });
     };
+    const waitingConnector = clarified && execution?.waitingConnector?.();
+    if (waitingConnector && (!connector || connector.state !== 'ready' || connector.serverId !== waitingConnector)) {
+      return waitForConnector('原连接已停用、变更或无法唯一匹配。请恢复原连接，若要改用其他账号请另起任务。');
+    }
     if (connector && connector.state !== 'ready') return waitForConnector(connectorBlocker(connector, [])!);
     const standaloneInstruction = latestMessage && !connector && !isCanvasNodeExecution && !body.task
       ? (typeof body.intentText === 'string' && body.intentText.trim() ? body.intentText : latestMessage.content)
@@ -2839,7 +2844,7 @@ ${imageModelText}`;
       mcpAdmin: mcpAdminRequest,
       canvas: canvasPatchRequest,
       commandExecution: commandExecutionRequest,
-      projectTerminalExecution: !connector && shouldOfferProjectTerminalFallback({
+      projectTerminalExecution: shouldOfferProjectTerminalFallback({
         executionAllowed: requestModeAllowsExecution,
         canvasExecution: isCanvasNodeExecution,
         projectSelected: Boolean(projectDirectory),
@@ -2921,6 +2926,7 @@ ${imageModelText}`;
       ? await loadMcpToolRuntime({
         signal: requestController.signal,
         servers: selectedMcpServers,
+        ...(clarified && connector ? { cache: false } : {}),
         onReconnect: () => reportProgress({ stage: 'tool', message: '连接暂时中断，正在重新连接并核对工具清单…' }),
         ...(priorityServerIds.length ? { priorityServerIds } : {}),
       }).catch(() => ({ servers: [], tools: [] }))
@@ -3048,12 +3054,15 @@ const auditMcpCall = (
     const lazyGroupKeywords = lazyMcpGroupKeywords(mcpRuntime.servers, mcpTools);
     const toolSelectionText = toolSelectionIsolated ? '' : `${mcpTurnText}\n${priorityServerIds.join(' ')}`;
     const callableTools = toolSchemasFor(gatingContext, requestToolDefinitions, toolSelectionText, lazyGroupKeywords)
-      .filter(schema => !connector || (connector.state === 'ready' && mcpTools.some(tool => tool.name === schema.function.name
+      .filter(schema => !connector || (!connector.generatesMedia && schema.function.name === projectTerminalTool.name) || (connector.state === 'ready' && mcpTools.some(tool => tool.name === schema.function.name
         && tool.mcp?.serverId === connector.serverId && !tool.mcp.blocked && !getToolDefinition(tool.name))));
     if (connector) {
       const available = new Set(callableTools.map(schema => schema.function.name));
-      const blocker = connectorBlocker(connector, mcpTools.flatMap(tool => tool.mcp && (tool.mcp.blocked || available.has(tool.name)) ? [tool.mcp] : []), mcpRuntime.issues);
-      if (blocker) return waitForConnector(blocker);
+      const blocker = connectorBlocker(connector, mcpTools.flatMap(tool => tool.mcp && (tool.mcp.blocked || available.has(tool.name)) ? [tool.mcp] : []), mcpRuntime.issues, configuredMcpServers[0]?.allowWrite);
+      if (blocker) {
+        if (connector.state === 'ready') execution?.rememberWaitingConnector?.(connector.serverId);
+        return waitForConnector(blocker);
+      }
     }
     if (planning.contentOnly) callableTools.splice(0, callableTools.length);
     // Text/code delivery is a hard file lane.  Do not expose Office or archive
@@ -3525,25 +3534,10 @@ const auditMcpCall = (
         && (isTextFileContextSizeFailure(error));
       if (failureStatus === 413 && !textFileRecoveryAllowed) throw error;
       if (failureStatus !== 413 && /413|request entity too large|请求内容过大|请求内容超过服务商限制/i.test(error instanceof Error ? error.message : '')) throw error;
-        const providerFailureKind = (error as { providerFailureKind?: unknown } | null)?.providerFailureKind;
-        const isProviderTimeout = (error instanceof Error && error.name === 'TimeoutError') || providerFailureKind === 'timeout';
-        if (fileGenerationRequest && isTextFileFallbackRequested(latestInstruction) && (isToolSchemaProviderFailure(error) || isProviderTimeout || textFileRecoveryAllowed)) {
-          try {
-            const fallback = await requestTextFileFallback();
-            if (fallback.ok) {
-              first = { model: agentRuntime.model.rawId, choices: [{ message: { content: null, tool_calls: [fallback.call] } }] };
-            } else if (isProviderTimeout) {
-              throw new Error('本轮没有生成可下载文件：模型响应超时后未返回可验证的文本文件内容。请重试，或切换到支持文件工具的对话模型。');
-            } else {
-              throw error;
-            }
-          } catch (fallbackError) {
-            if (requestController.signal.aborted) throw requestController.signal.reason || fallbackError;
-            // Keep the original upstream timeout visible when recovery also
-            // times out; it is the most useful provider-side diagnosis.
-            if (isProviderTimeout && fallbackError instanceof Error && fallbackError.name === 'TimeoutError') throw error;
-            throw fallbackError;
-          }
+        if (fileGenerationRequest && isTextFileFallbackRequested(latestInstruction) && (isToolSchemaProviderFailure(error) || textFileRecoveryAllowed)) {
+          const fallback = await requestTextFileFallback();
+          if (!fallback.ok) throw error;
+          first = { model: agentRuntime.model.rawId, choices: [{ message: { content: null, tool_calls: [fallback.call] } }] };
         } else if (imageGenerationRequest) {
          first = { model: agentRuntime.model.rawId, choices: [{ message: { content: null, tool_calls: [makeFallbackImageToolCall({ prompt: fallbackImagePrompt, mode: requestedImageCapability === 'edit' ? 'edit' : 'generate', batchContent: batchPlanContent })] } }] };
         } else if (artifactFallbackKind) {
@@ -3922,6 +3916,13 @@ const auditMcpCall = (
       toolCalls = toolCalls.slice(0, 1);
       toolCallMessage = { ...toolCallMessage, tool_calls: toolCalls };
     }
+    const remoteWrites = new Set(mcpTools.filter(tool => tool.mcp && !tool.mcp.readOnly
+      && !['filesystem', 'windows-mcp', 'playwright'].includes(mcpServerById.get(tool.mcp.serverId)?.catalogId || '')
+      && tool.mcp.serverId !== 'tabbit').map(tool => tool.name));
+    if (toolCalls.length > 1 && remoteWrites.size) {
+      toolCalls = uniqueMcpWrites(toolCalls, remoteWrites, connector?.generatesMedia);
+      toolCallMessage = { ...toolCallMessage, tool_calls: toolCalls };
+    }
     const executionCalls = [...toolCalls].sort((left: any, right: any) => Number(isArchiveToolCall(left)) - Number(isArchiveToolCall(right)));
     let continuationMessages: ChatMessage[] | null = null;
     const refreshExecutionPlanMessage = () => {
@@ -4149,6 +4150,9 @@ const auditMcpCall = (
       extraTools: requestToolDefinitions,
       resolvePolicy: (name, context, tools) => {
         const policy = resolveToolPolicy(name, context, tools);
+        if (connector && !offeredToolNames.has(String(name))) {
+          return { ...policy, allowed: false, reason: '该调用超出本轮已选择的工具范围。' };
+        }
         if (textDelivery && !offeredToolNames.has(String(name))) {
           return { ...policy, allowed: false, reason: '本轮只提供已授权的资料读取、文件生成和核验工具。' };
         }
@@ -4559,6 +4563,9 @@ const auditMcpCall = (
           serverName: deferredMeta.serverName,
           toolName: deferredMeta.toolName,
           readOnly: deferredMeta.readOnly,
+          ...(remoteWrites.has(deferredPolicy.tool.name) && mcpServerById.has(deferredMeta.serverId)
+            ? { serverConfigDigest: approvalServerDigest(mcpServerById.get(deferredMeta.serverId)!) } : {}),
+          ...(connector?.generatesMedia ? { requiresMediaReceipt: true as const } : {}),
           risk: filesystemEdit ? 'write' : deferredAssessment.risk,
           reason: filesystemEdit ? '请核对下方差异，确认后只修改这个文件。' : deferredAssessment.reason || '这一步需要你确认',
           args: deferredArgs,
@@ -4835,9 +4842,11 @@ const auditMcpCall = (
           plan: agentPlan,
           projectWork: projectTerminalFirstRequest || (projectCodeExecutionRequest && projectTerminalToolAvailable),
           terminalName: projectTerminalTool.name,
-          tools: mcpTools.flatMap(({ name, mcp }) => !mcp || mcp.blocked
+          ...(connector?.state === 'ready' && connector.generatesMedia ? { mediaServerId: connector.serverId } : {}),
+          tools: mcpTools.flatMap(({ name, mcp, schema }) => !mcp || mcp.blocked
             || (requestedFilesystemEditMode === 'preview' && mcp.toolName === 'edit_file') ? [] : [{
               name, serverId: mcp.serverId, operation: mcp.toolName, readOnly: mcp.readOnly,
+              ...(mcp.readOnly && offeredToolNames.has(name) ? { schema } : {}),
               filesystem: mcpServerById.get(mcp.serverId)?.catalogId === 'filesystem',
               ...(mcp.readOnly && mcpServerById.get(mcp.serverId)?.transport === 'stdio' ? { localReadback: true as const } : {}),
             }]),
@@ -4920,6 +4929,15 @@ const auditMcpCall = (
       mcpFollowupText = mcpLoop.text;
       if (!desktopAutomationRequest && !browserAutomationRequest && mcpLoop.text.trim()) filesystemReadSettlement = 'answer';
       toolTrace.push(...mcpLoop.trace);
+      if (mcpLoop.jobMessage && !deferredCalls.length) {
+        const message = mcpLoop.jobMessage;
+        if (mcpLoop.verificationGap) failVerification(mcpLoop.verificationGap, message);
+        llmResponseChars = message.length;
+        const delivery = { images: generated, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName,
+          mcpTools: usedMcpTools, toolTrace };
+        return wantsStream ? streamResult(null, { ...delivery, fallback: message })
+          : applicationJson({ ok: true, message, ...delivery, deliverable: requestedDeliverable });
+      }
       if (mcpLoop.verificationGap && !deferredCalls.length) {
         requestController.signal.throwIfAborted();
         const pending = retestTracker && mcpLoop.verificationGap === 'retest' && mcpLoop.stopReason === 'verification_gap'

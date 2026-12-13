@@ -92,6 +92,7 @@ export const workspaceSymbols = {
   copy: <><rect className="icon-plane" x="8" y="8" width="13" height="13" rx="3" /><path d="M15 5a2 2 0 0 0-2-2H6a3 3 0 0 0-3 3v7a2 2 0 0 0 2 2" /></>,
   full: <><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" /></>,
   shrink: <><path d="M8 3v5H3m18 0h-5V3M16 21v-5h5M3 16h5v5" /></>,
+  portrait: <><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3" /><circle className="icon-plane" cx="12" cy="9" r="3" /><path d="M7.5 17a4.8 4.2 0 0 1 9 0" /></>,
   user: <><circle className="icon-plane" cx="12" cy="7.2" r="4" /><path className="icon-plane" d="M4.3 20a7.7 6.4 0 0 1 15.4 0Z" /></>,
   brain: <><path className="icon-plane" d="M12 6a3 3 0 0 0-5.9-.7 4.5 4.5 0 0 0-2.5 6.8 4 4 0 0 0 2.3 6.5A3.1 3.1 0 0 0 12 18V6Zm0 0a3 3 0 0 1 5.9-.7 4.5 4.5 0 0 1 2.5 6.8 4 4 0 0 1-2.3 6.5A3.1 3.1 0 0 1 12 18Z" /><path d="M4 12a3 3 0 0 1 3-1M20 12a3 3 0 0 0-3-1M9 15a3 3 0 0 0 3-3m3-3a3 3 0 0 1-3-3" /></>,
   preview: <><path d="M3.5 12s3.1-5 8.5-5 8.5 5 8.5 5-3.1 5-8.5 5-8.5-5-8.5-5Z" /><circle cx="12" cy="12" r="2.5" /></>,

@@ -303,6 +303,11 @@ html[data-theme="dark"] .agent-orb {
   --aorb-halo-breathe-amp: 1;
 }
 
+.agent-orb.agent-idle-mark { perspective: none; transform-style: flat; transition: none; }
+.agent-idle-mark::after { content: none; }
+.agent-idle-mark > .workspace-icon { width: 100%; height: 100%; }
+.canvas-agent-dock-rail .agent-idle-mark > .workspace-icon { width: 21px; height: 21px; }
+
 .agent-orb[data-state='connecting'] .agent-orb-halo-a,
 .agent-orb[data-state='connecting'] .agent-orb-halo-b,
 .agent-orb[data-state='connecting'] .agent-orb-orbit::before,

@@ -173,6 +173,7 @@
   .canvas-video-editor-workbench .canvas-video-editor-timeline-shell { height: clamp(260px, 35vh, 340px); }
   .canvas-video-editor-workbench .canvas-video-editor-timeline { min-height: 0; padding-bottom: 0; }
   .canvas-video-editor-workbench .canvas-video-editor-preview-column { justify-content: center; }
+  .canvas-video-editor-workbench .canvas-video-editor-preview-empty { box-sizing: border-box; max-width: 100%; padding-inline: 14px; line-height: 1.55; text-wrap: balance; }
   .canvas-video-editor-workbench .canvas-video-editor-playbar { flex: none; }
   .canvas-video-editor-workbench .canvas-workbench-head-actions .canvas-video-editor-create { font-size: var(--type-caption) !important; }
   .canvas-video-editor-card { gap: 9px; }
@@ -197,6 +198,7 @@
   .canvas-video-editor-workbench .canvas-video-editor-project-setting { height: 30px; font-size: 11px; font-weight: 500; }
   .canvas-video-editor-workbench .canvas-video-editor-project-setting .select-menu-trigger { min-height: 26px; }
   .canvas-video-editor-workbench .canvas-video-editor-timeline-layout { grid-template-columns: 166px minmax(0,1fr); }
+  .canvas-video-editor-workbench :is(.canvas-video-editor-timeline-content, .canvas-video-editor-timeline-ruler, .canvas-video-editor-track-lane) { min-width: 100%; }
   .canvas-video-editor-workbench .canvas-video-editor-track-label { gap: 5px; }
   .canvas-video-editor-workbench .canvas-video-editor-track-label-column { min-height: 0; }
   .canvas-video-editor-workbench .canvas-video-editor-track-label b { white-space: normal; line-height: 1.3; text-wrap: balance; }
@@ -207,7 +209,7 @@
   .canvas-video-editor-workbench :is(.canvas-video-editor-shortcuts, .canvas-video-editor-timeline-actions) kbd { font-size: 11px; font-weight: 500; }
   .canvas-video-editor-workbench .canvas-video-editor-timeline-ruler > span:first-of-type { transform: translateX(4px); }
   .canvas-video-editor-workbench .canvas-video-editor-timeline-ruler, .canvas-video-editor-workbench .canvas-video-editor-ruler-label-spacer {
-    position: sticky; top: 0; z-index: var(--canvas-z-local-overlay); background-color: var(--panel);
+    position: sticky; top: 0; z-index: var(--canvas-z-local-label); background-color: var(--panel);
   }
   .canvas-video-editor-workbench .canvas-video-editor-timeline-actions > button:focus-visible { outline: 2px solid var(--modern-focus); outline-offset: 1px; }
 }

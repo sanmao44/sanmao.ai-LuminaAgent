@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef } from 'react';
 import type { CSSProperties, Ref, RefObject } from 'react';
+import WorkspaceIcon from '@/components/WorkspaceIcon';
 
 /** 与 voiceorbs 共享的七态契约（MIT），颜色与动效参数由项目主题接管。 */
 export type AgentOrbState =
@@ -77,6 +78,10 @@ function useOrbLevel(ref: RefObject<HTMLDivElement | null>, state: AgentOrbState
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
+    if (state === 'idle' && !levelRef) {
+      el.style.removeProperty('--aorb-level');
+      return;
+    }
 
     let raf = 0;
     let last: number | null = null;
@@ -103,7 +108,7 @@ function useOrbLevel(ref: RefObject<HTMLDivElement | null>, state: AgentOrbState
     };
 
     const wake = () => {
-      if (!enabled || !inView) return;
+      if (!enabled || !inView || document.hidden) return;
       if (raf === 0) raf = requestAnimationFrame(frame);
     };
 
@@ -177,6 +182,7 @@ export default function AgentOrb({
   useOrbLevel(innerRef, state, levelRef);
 
   const decorative = label === '';
+  const idleMark = state === 'idle' && !levelRef;
   const style = {
     '--aorb-speed': String(speed),
     ...(typeof size === 'number' ? { '--aorb-size': `${size}px` } : null),
@@ -188,20 +194,24 @@ export default function AgentOrb({
     <div
       ref={setRef}
       data-state={state}
-      className={['agent-orb', className].filter(Boolean).join(' ')}
+      className={['agent-orb', idleMark && 'agent-idle-mark', className].filter(Boolean).join(' ')}
       style={style}
       {...(decorative
         ? { 'aria-hidden': true }
         : { role: 'img', 'aria-label': label ?? STATE_LABELS[state] })}
     >
-      <span className="agent-orb-glow" />
-      <span className="agent-orb-halo agent-orb-halo-b" />
-      <span className="agent-orb-halo agent-orb-halo-a" />
-      <span className="agent-orb-disc" />
-      <span className="agent-orb-core" />
-      <span className="agent-orb-orbit agent-orb-orbit-a" />
-      <span className="agent-orb-orbit agent-orb-orbit-b" />
-      <span className="agent-orb-sparks" />
+      {idleMark ? <WorkspaceIcon name="agent" size={size ?? 36} /> : (
+        <>
+          <span className="agent-orb-glow" />
+          <span className="agent-orb-halo agent-orb-halo-b" />
+          <span className="agent-orb-halo agent-orb-halo-a" />
+          <span className="agent-orb-disc" />
+          <span className="agent-orb-core" />
+          <span className="agent-orb-orbit agent-orb-orbit-a" />
+          <span className="agent-orb-orbit agent-orb-orbit-b" />
+          <span className="agent-orb-sparks" />
+        </>
+      )}
     </div>
   );
 }

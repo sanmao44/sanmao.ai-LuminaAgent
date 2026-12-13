@@ -1,6 +1,6 @@
 "use client";
 
-import WorkspaceIcon from "@/components/WorkspaceIcon";
+import WorkspaceIcon, { type WorkspaceIconName } from "@/components/WorkspaceIcon";
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -28,6 +28,25 @@ export type CanvasImagePresetControlProps = {
   onNotify: (message: string, kind?: "ok" | "error") => void;
 };
 
+// Preset packages keep their original keys, independent of the artwork.
+type PresetKey = typeof IMAGE_PRESET_ICONS[number];
+const presetSymbols = {
+  "◎": ["portrait", "脸部"], "♙": ["user", "角色"], "↔": ["horizontal", "多视图"],
+  "⌂": ["image", "场景"], "▣": ["cube", "产品"], "▦": ["grid", "九宫格"],
+  "◌": ["adjust", "质感"], "☼": ["sun", "光影"], "◉": ["globe", "全景"],
+  "+3": ["redo", "3 秒后"], "-5": ["undo", "5 秒前"],
+  "✦": ["tag", "标签"], "✎": ["edit", "绘制"], "✧": ["mask", "局部编辑"], "◆": ["model", "组合"],
+} satisfies Record<PresetKey, [WorkspaceIconName, string]>;
+
+function PresetIcon({ icon }: { icon: string }) {
+  const key = IMAGE_PRESET_ICONS.find(value => value === icon) ?? "✦";
+  return (
+    <span className="canvas-preset-icon" aria-hidden="true">
+      <WorkspaceIcon name={presetSymbols[key][0]} size={17} />
+    </span>
+  );
+}
+
 const EMPTY_PRESET: CustomImagePreset = {
   id: "custom_new",
   label: "",
@@ -46,7 +65,7 @@ export function CanvasImagePresetBadge({
 }) {
   return (
     <div className="canvas-image-preset-reference" role="status">
-      <span className="canvas-preset-icon" aria-hidden="true">{preset.icon}</span>
+      <PresetIcon icon={preset.icon} />
       <span><b>{preset.label}</b><small>已引用预设 · 生成时自动应用</small></span>
       <button type="button" aria-label="移除图片预设引用" title="移除预设引用" onClick={onClear}><WorkspaceIcon name="close" size={15} /></button>
     </div>
@@ -222,7 +241,7 @@ export default function CanvasImagePresetControl({
     <>
       <div ref={presetPanelRef} className="canvas-node-editor-dock-preset-wrap">
         <button type="button" className="canvas-node-editor-dock-chip" onClick={() => setPresetPanelOpen((value) => !value)} aria-label="图片生成预设" aria-expanded={presetPanelOpen} aria-controls="canvas-image-dock-presets" data-tooltip="图片生成预设">
-          <span aria-hidden="true"><WorkspaceIcon name="agent" size={15} /></span> 预设
+          <span aria-hidden="true"><WorkspaceIcon name="tag" size={15} /></span> 预设
         </button>
         {presetPanelOpen && (
           <div id="canvas-image-dock-presets" className="canvas-node-editor-dock-popover canvas-node-editor-dock-drawer is-presets" role="dialog" aria-label="图片生成预设" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()}>
@@ -237,15 +256,15 @@ export default function CanvasImagePresetControl({
                   <div className="canvas-preset-grid">
                     {BUILTIN_IMAGE_PRESETS.map((preset) => {
                       const disabled = preset.requiresImage && !hasReferenceImage;
-                      return <button type="button" key={preset.id} className={`canvas-preset-item${selectedPresetId === preset.id ? " active" : ""}`} disabled={disabled} title={disabled ? "请先选择一张参考图片" : preset.description} onClick={() => choosePreset(preset)}><span className="canvas-preset-icon" aria-hidden="true">{preset.icon}</span><span><b>{preset.label}</b><small>{preset.description}</small></span></button>;
+                      return <button type="button" key={preset.id} className={`canvas-preset-item${selectedPresetId === preset.id ? " active" : ""}`} disabled={disabled} title={disabled ? "请先选择一张参考图片" : preset.description} onClick={() => choosePreset(preset)}><PresetIcon icon={preset.icon} /><span><b>{preset.label}</b><small>{preset.description}</small></span></button>;
                     })}
                   </div>
                 </div>
               </section>
               <section className="canvas-preset-column">
-                <div className="canvas-preset-section-head"><span className="canvas-preset-section-title">我的预设</span><div className="canvas-preset-actions"><button type="button" disabled={!imagePresets.length} title={!imagePresets.length ? "没有可导出的自定义预设" : "导出我的图片预设"} onClick={exportPresets}>导出</button><button ref={importButtonRef} type="button" title="导入图片预设 JSON" onClick={() => importInputRef.current?.click()}>导入</button><button type="button" className="canvas-preset-add" onClick={openNewPresetEditor}>＋ 新建</button><input ref={importInputRef} className="canvas-preset-file-input" type="file" accept="application/json,.json" aria-label="导入图片预设 JSON 文件" onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) void readImportFile(file); }} /></div></div>
+                <div className="canvas-preset-section-head"><span className="canvas-preset-section-title">我的预设</span><div className="canvas-preset-actions"><button type="button" disabled={!imagePresets.length} title={!imagePresets.length ? "没有可导出的自定义预设" : "导出我的图片预设"} onClick={exportPresets}>导出</button><button ref={importButtonRef} type="button" title="导入图片预设 JSON" onClick={() => importInputRef.current?.click()}>导入</button><button type="button" className="canvas-preset-add" onClick={openNewPresetEditor}><WorkspaceIcon name="plus" size={14} />新建</button><input ref={importInputRef} className="canvas-preset-file-input" type="file" accept="application/json,.json" aria-label="导入图片预设 JSON 文件" onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) void readImportFile(file); }} /></div></div>
                 <div className="canvas-preset-column-list">
-                  {imagePresets.length ? <div className="canvas-preset-grid">{imagePresets.map((preset) => <div className={`canvas-preset-item-row${selectedPresetId === preset.id ? " active" : ""}`} key={preset.id}><button type="button" className="canvas-preset-item" title={preset.description} onClick={() => choosePreset(preset)}><span className="canvas-preset-icon" aria-hidden="true">{preset.icon}</span><span><b>{preset.label}</b><small>{preset.description}</small></span></button><button type="button" className="canvas-preset-edit" aria-label={`编辑${preset.label}`} onClick={() => openEditPresetEditor(preset)}><WorkspaceIcon name="edit" size={15} /></button><button type="button" className="canvas-preset-delete" aria-label={`删除${preset.label}`} onClick={() => onDelete(preset.id)}><WorkspaceIcon name="close" size={15} /></button></div>)}</div> : <small className="canvas-preset-empty">还没有自定义预设</small>}
+                  {imagePresets.length ? <div className="canvas-preset-grid">{imagePresets.map((preset) => <div className={`canvas-preset-item-row${selectedPresetId === preset.id ? " active" : ""}`} key={preset.id}><button type="button" className="canvas-preset-item" title={preset.description} onClick={() => choosePreset(preset)}><PresetIcon icon={preset.icon} /><span><b>{preset.label}</b><small>{preset.description}</small></span></button><button type="button" className="canvas-preset-edit" aria-label={`编辑${preset.label}`} onClick={() => openEditPresetEditor(preset)}><WorkspaceIcon name="edit" size={15} /></button><button type="button" className="canvas-preset-delete" aria-label={`删除${preset.label}`} onClick={() => onDelete(preset.id)}><WorkspaceIcon name="trash" size={15} /></button></div>)}</div> : <small className="canvas-preset-empty">还没有自定义预设</small>}
                 </div>
               </section>
             </div>
@@ -262,7 +281,13 @@ export default function CanvasImagePresetControl({
             </div>
             <label><span>名称</span><input ref={presetNameInputRef} value={presetDraft.label} maxLength={40} onChange={(event) => setPresetDraft((value) => ({ ...value, label: event.target.value }))} placeholder="例如：日系人像" /></label>
             <label><span>提示词</span><textarea value={presetDraft.prompt} maxLength={12000} onChange={(event) => setPresetDraft((value) => ({ ...value, prompt: event.target.value }))} placeholder="输入要保存的完整提示词" /></label>
-            <div className="canvas-preset-icon-picker"><span>图标</span><div>{IMAGE_PRESET_ICONS.map((icon) => <button type="button" key={icon} className={presetDraft.icon === icon ? "active" : ""} onClick={() => setPresetDraft((value) => ({ ...value, icon }))}>{icon}</button>)}</div></div>
+            <div className="canvas-preset-icon-picker"><span>图标</span><div>{IMAGE_PRESET_ICONS.map((icon) => (
+              <button type="button" key={icon} aria-label={presetSymbols[icon][1]} title={presetSymbols[icon][1]}
+                aria-pressed={presetDraft.icon === icon} className={presetDraft.icon === icon ? "active" : ""}
+                onClick={() => setPresetDraft((value) => ({ ...value, icon }))}>
+                <PresetIcon icon={icon} />
+              </button>
+            ))}</div></div>
             <div className="canvas-preset-editor-actions"><button type="button" onClick={closePresetEditor}>取消</button><button type="button" className="primary" onClick={savePresetDraft}>保存预设</button></div>
           </div>
         </div>,

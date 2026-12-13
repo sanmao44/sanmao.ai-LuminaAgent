@@ -11,6 +11,7 @@
  * - 续跑只继续给只读工具：确认一次只换来一次写入，写工具绝不在续跑里再下发；
  *   模型想「再看看结果」时可以继续读，不需要用户再补一句需求。
  */
+import { approvalServerDigest, verifyMcpJob } from '@/apps/api/agent-mcp-job';
 import { verifyApprovedFiles } from '@/apps/api/agent-approved-files';
 import { chatCompletion, supportsChatReasoningEffort, type ChatMessage } from '@/lib/providers';
 import { isAgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
@@ -735,9 +736,14 @@ export async function resumeAgentRun(input: {
   }
 
   // 等待期间用户可能改过 MCP 配置（地址、凭据、允许写入），所以这里重新读一次，按现在的配置判断。
-  const mcpRuntime = await loadMcpToolRuntime({ signal: input.signal }).catch(() => ({ servers: [], tools: [] as const }));
+  const approvedIds = new Set(record.pending.map(call => call.serverId));
+  const selected = listMcpServers().filter(server => server.enabled && approvedIds.has(server.id)
+    && record.pending.every(call => call.serverId !== server.id || !call.serverConfigDigest || call.serverConfigDigest === approvalServerDigest(server)));
+  const mcpRuntime = await loadMcpToolRuntime({ servers: selected, cache: false, signal: input.signal }).catch(() => ({ servers: [], tools: [] as const }));
+  input.signal?.throwIfAborted();
   const servers = new Map(mcpRuntime.servers.map((server) => [server.id, server] as const));
-  const mcpTools = isTabbitCliAvailable() ? [...mcpRuntime.tools, tabbitBrowserTool] : mcpRuntime.tools;
+  const scoped = mcpRuntime.tools.filter(tool => tool.mcp && approvedIds.has(tool.mcp.serverId));
+  const mcpTools = approvedIds.has('tabbit') && isTabbitCliAvailable() ? [...scoped, tabbitBrowserTool] : scoped;
   const userInstruction = lastUserInstruction(record.messages);
   const desktopInstructionPolicy = classifyDesktopInstruction(userInstruction);
   const desktopAutomationRequest = record.pending.some((pending) => servers.get(pending.serverId)?.catalogId === 'windows-mcp');
@@ -892,7 +898,9 @@ export async function resumeAgentRun(input: {
     const policy = resolveToolPolicy(pending.name, record.gating, mcpTools);
     const meta = policy.tool?.mcp;
     const server = meta ? servers.get(meta.serverId) : undefined;
-    if (!policy.allowed || !meta || (!server && meta.serverId !== 'tabbit')) {
+    if (!policy.allowed || !meta || meta.serverId !== pending.serverId || meta.toolName !== pending.toolName || meta.readOnly !== pending.readOnly
+      || (pending.serverConfigDigest && (!server || pending.serverConfigDigest !== approvalServerDigest(server)))
+      || (!server && meta.serverId !== 'tabbit')) {
       executed.push(toolFailure(pending, '这一步已经不能执行了：服务被移除、停用，或者写入权限被改过。请重新发起。'));
       continue;
     }
@@ -1062,10 +1070,26 @@ export async function resumeAgentRun(input: {
         onAudit: ({ meta: auditMeta, allowed, ok, durationMs, summary }) => auditResumeCall(auditMeta, 'read', { allowed, decision: 'approval', ok, durationMs, summary }),
       },
     });
+    budget -= result.durationMs;
     recordDesktopEvidence(meta, args, result.message);
     return result.message;
   };
 
+  const job = await verifyMcpJob({
+    calls: record.pending.map(call => ({ id: call.callId, name: call.name })), receipts: executed.slice(firstApprovedOutcome),
+    tools: mcpTools.flatMap(tool => !tool.mcp || tool.mcp.blocked ? [] : [{
+      name: tool.name, serverId: tool.mcp.serverId, operation: tool.mcp.toolName, readOnly: tool.mcp.readOnly,
+      filesystem: servers.get(tool.mcp.serverId)?.catalogId === 'filesystem', schema: tool.schema,
+    }]),
+    signal: input.signal, remaining: MCP_TOOL_MAX_CALLS_PER_TURN - callCount, deadline: Date.now() + budget,
+    canContinue: () => !input.signal?.aborted && budget > 0, read: async call => [await runContinuationCall(call)],
+  });
+  if (job) return { status: 200, body: { ok: true, message: job.message, verificationGap: job.verificationGap,
+    mcpTools: usedMcpTools, toolTrace: job.trace, ...(filesystemUndos.length ? { filesystemUndos } : {}) } };
+  if (record.pending.some(call => call.requiresMediaReceipt)) return { status: 200, body: {
+    ok: true, verificationGap: 'unconfirmed', mcpTools: usedMcpTools,
+    message: '没有取得本次生成的有效回执，可能是连接或权限已变更。请核对原服务的任务记录，本轮未自动重提。',
+  } };
   const fileCheck = await verifyApprovedFiles({
     pending: record.pending, receipts: executed.slice(firstApprovedOutcome),
     tools: mcpTools.flatMap(tool => {

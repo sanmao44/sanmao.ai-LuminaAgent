@@ -1215,8 +1215,6 @@ html[data-theme="dark"] .canvas-workspace{
 .reference-mention-menu.canvas-mention-menu button>.reference-mention-thumb>img,.reference-mention-menu.canvas-mention-menu button>.reference-mention-thumb>video,.reference-mention-menu.canvas-node-mention-menu button>.reference-mention-thumb>img,.reference-mention-menu.canvas-node-mention-menu button>.reference-mention-thumb>video{width:100%;height:100%;display:block;object-fit:cover}
 .reference-mention-menu.canvas-mention-menu button>.reference-mention-thumb>b,.reference-mention-menu.canvas-node-mention-menu button>.reference-mention-thumb>b{position:absolute;right:2px;bottom:2px;min-width:0;padding:2px 3px;border-radius:4px;background:rgba(15,16,22,.78);color:#fff;font-size:7px;line-height:1}
 .reference-mention-menu.canvas-mention-menu button>.reference-mention-index,.reference-mention-menu.canvas-node-mention-menu button>.reference-mention-index{display:inline-flex;align-items:center;min-width:0;color:var(--accent-text);font-size:11px;font-weight:900;line-height:1}
-.reference-mention-text-thumbnail{display:grid;align-content:center;gap:2px;width:100%;height:100%;padding:4px;color:var(--accent-text);background:linear-gradient(145deg,color-mix(in srgb,var(--accent) 18%,var(--panel-3)),var(--panel-3));font-size:8px}
-.reference-mention-text-thumbnail>b{font-size:7px;letter-spacing:.08em}.reference-mention-text-thumbnail>small{overflow:hidden;display:block;color:var(--text-2);font-size:6px;line-height:1.25;word-break:break-word}.reference-mention-fallback-thumbnail{font-size:16px}
 /* Portaled mention menu: the canvas node editors render the mention picker
    into document.body so it escapes the dock/expanded-modal overflow clipping.
    The wrapper is fixed-positioned at the caret; the menu itself re-flows to a
@@ -1906,8 +1904,6 @@ div.canvas-deck.legacy-deck-hidden{display:none!important}
 .reference-inline-mention-thumb img,.reference-inline-mention-thumb video{display:block;width:100%;height:100%;object-fit:cover}
 .reference-inline-mention-label{display:inline-flex;align-items:center;gap:3px;min-width:0;max-width:214px;overflow:hidden}
 .reference-inline-mention-label b{flex:none;color:var(--accent-text);font-size:.9em;font-weight:850}
-.reference-inline-mention .reference-mention-text-thumbnail{font-size:6px}
-.reference-inline-mention .reference-mention-text-thumbnail small{font-size:5px}
 .canvas-prompt-input-wrap>.reference-mention-editor{align-self:stretch}
 .canvas-deck-main .reference-mention-editor-content{position:relative;z-index:var(--canvas-z-local-overlay);min-height:82px;max-height:320px;padding:6px 8px 6px 10px;font-size:11px;line-height:1.45;overflow-y:auto}
 .canvas-deck-main .reference-mention-editor-content:focus{outline:0}

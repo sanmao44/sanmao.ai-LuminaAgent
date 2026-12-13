@@ -1,6 +1,6 @@
 import type { ChatMessage } from '../contracts/chat';
 import type { McpCallResult, McpServerConfig, McpToolMeta } from '../contracts/mcp';
-import { MCP_IMAGE_LIMITS, redactMcpBinaryText, validateMcpImage, type McpImageContent, type McpImageInputStatus } from '../contracts/mcp';
+import { MCP_IMAGE_LIMITS, readMcpJobReceipt, redactMcpBinaryText, validateMcpImage, type McpImageContent, type McpImageInputStatus } from '../contracts/mcp';
 import type { RuntimeObserver } from '../contracts/observability';
 
 /** Request-local pixel channel. Tool history/checkpoints contain metadata only. */
@@ -143,7 +143,10 @@ export async function executeMcpTool(input: {
       } else moveVerified = true;
     }
     // Strip pixels before decorating, observing or returning any tool receipt.
-    const safeResult: McpCallResult = { isError: result.isError, text: redactMcpBinaryText(result.text, result.images),
+    const job = !result.isError && !['filesystem', 'playwright', 'windows-mcp'].includes(server.catalogId || '')
+      ? result.job ?? readMcpJobReceipt(result.text) : undefined;
+    const safeResult: McpCallResult = { isError: result.isError,
+      text: job ? JSON.stringify(job) : redactMcpBinaryText(result.text, result.images), ...(job ? { job } : {}),
       ...(result.errorCode ? { errorCode: result.errorCode } : {}), ...(result.fileTextEvidence === false ? { fileTextEvidence: false } : {}) };
     const ok = !result.isError;
     const info = { ...base, args: effectiveArgs, result: safeResult, durationMs: Date.now() - startedAt, ok, text: safeResult.text };
@@ -166,6 +169,7 @@ export async function executeMcpTool(input: {
       untrusted: true,
       content: safeResult.text || '（该工具没有返回文本内容）',
       ...display,
+      ...(job ? { job } : {}),
       ...(moveVerified ? { moveVerified: true } : {}),
       ...(ok && server.catalogId === 'filesystem' && server.transport === 'stdio' && meta.toolName === 'edit_file'
         && result.editVerified === true && /^[a-f0-9]{64}$/u.test(result.editBaseSha256 || '')

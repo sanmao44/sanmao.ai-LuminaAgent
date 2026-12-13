@@ -35,9 +35,8 @@ export function ReferenceMentionThumbnail({ reference }: { reference: ReferenceM
   }
   if (reference.kind === "text") {
     return (
-      <span className="reference-mention-text-thumbnail">
-        <b>TXT</b>
-        <small>{previewText(reference.text || "", 42)}</small>
+      <span className="reference-mention-text-thumbnail" title={previewText(reference.text || "", 42)}>
+        <WorkspaceIcon name="file" size={18} />
       </span>
     );
   }

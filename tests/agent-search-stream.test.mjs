@@ -150,3 +150,65 @@ test('provider coordinator keeps explicitly selected model single-homed', async 
     throw new Error('selected provider failed');
   }), /selected provider failed/);
 });
+
+function providerTestRig(requestedModelId = 'auto') {
+  const controller = new AbortController();
+  const candidates = ['one', 'two', 'three', 'four'].map(id => ({ model: { id, displayName: id }, provider: { id, name: id } }));
+  const retries = [], transitions = [], events = [];
+  let n = 0;
+  const coordinator = load('./packages/model-runtime/provider-coordinator').createProviderCoordinator({
+    requestedModelId, candidates, signal: controller.signal, operationIdPrefix: 'recovery', nextAttempt: () => ++n,
+    timeoutMs: 2000, failoverTimeoutMs: 2000, idleTimeoutMs: null, timeoutError: () => new Error('timeout'),
+    observer: { emit: e => events.push(e.phase) }, reportFallback: (from, to) => transitions.push([from.model.id, to.model.id]),
+    reportRetry: kind => retries.push(kind),
+  });
+  return { controller, coordinator, retries, transitions, events, candidates };
+}
+
+test('shared model recovery retries one confirmed connection failure, including a pinned tool call', async () => {
+  const { coordinator, controller, retries, transitions, events } = providerTestRig('one');
+  const result = await coordinator.invoke({ tools: [{}] }, controller.signal, async runtime => {
+    if (!retries.length) throw Object.assign(new Error(), { providerFailureKind: 'transport', providerPossiblyAccepted: false });
+    return runtime.model.id;
+  });
+  assert.equal(result, 'one');
+  assert.deepEqual(retries, ['reconnect']);
+  assert.deepEqual(transitions, []);
+  assert.deepEqual(events, ['started','failed','started','completed']);
+});
+
+test('pinned model honors a short rate-limit delay once and cancels backoff immediately', async () => {
+  for (const cancel of [false, true]) {
+    const { coordinator, controller, candidates, retries, transitions } = providerTestRig();
+    const wait = Promise.withResolvers();
+    let calls = 0;
+    const operation = coordinator.invokeSpecific(candidates[0], controller.signal, async () => {
+      if (++calls > 1) return 'done';
+      wait.resolve();
+      throw Object.assign(new Error('rate'), { providerFailureKind: 'http', providerStatus: 429, providerRetryAfterMs: cancel ? 2000 : 1 });
+    });
+    await wait.promise;
+    if (cancel) {
+      await new Promise(resolve => setImmediate(resolve));
+      controller.abort(new Error('cancelled'));
+      await assert.rejects(operation, /cancelled/);
+    } else assert.equal(await operation, 'done');
+    assert.deepEqual(retries, ['rate']);
+    assert.deepEqual(transitions, []);
+    assert.equal(calls, cancel ? 1 : 2);
+  }
+});
+
+test('automatic mode never repeats uncertain or denied submissions across model candidates', async () => {
+  for (const fixture of [{ providerPossiblyAccepted: true }, { providerTaskId: 'receipt' }, { providerAcceptedTask: true },
+    { providerFailureKind: 'timeout' }, { providerFailureKind: 'http', providerStatus: 403 }, { name: 'AbortError' }]) {
+    const { coordinator, controller, events } = providerTestRig();
+    await assert.rejects(coordinator.invoke({}, controller.signal, async () => { throw Object.assign(new Error('stop'), fixture); }), /stop/);
+    assert.deepEqual(events, ['started', 'failed']);
+  }
+  const { coordinator, controller, transitions } = providerTestRig();
+  await assert.rejects(coordinator.invoke({ tools: [{}] }, controller.signal, async () => {
+    throw Object.assign(new Error('missing'), { providerStatus: 404, providerFailureKind: 'http' });
+  }), /missing/);
+  assert.deepEqual(transitions, [['one','two'],['two','three']]);
+});

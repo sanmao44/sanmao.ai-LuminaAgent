@@ -410,7 +410,7 @@ function CanvasNodeEditorPopover({
             ? "当前图片作参考 · 右侧生成新图"
             : node.type === "generator"
               ? "共同提示词 + 逐条编辑、回车新增"
-              : "Ctrl/Cmd + Enter 生成";
+              : "";
   const promptPlaceholder = isAgentNode
     ? "输入 Agent 任务… 输入 @ 引用节点"
     : isVideoNode
@@ -1061,7 +1061,7 @@ function CanvasNodeEditorPopover({
                 </div>
               )}
               {smartVariantAction}
-              <span className="canvas-node-editor-dock-hint">{dockHint}</span>
+              {dockHint && <span className="canvas-node-editor-dock-hint">{dockHint}</span>}
             </div>
             {projectReferencePreviewKind && <CanvasProjectReferencePreview
               references={projectVisualReferences}

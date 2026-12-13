@@ -17,6 +17,18 @@
   .agent-composer .agent-project-context-trigger, .agent-composer .agent-model-kind button { font-size: var(--type-caption); }
   .agent-composer .composer-main-model { width: clamp(340px, 26vw, 420px); }
   .agent-composer .composer-main-model .model-dropdown.compact { width: auto; }
+  .topbar .super-canvas-entry { background: var(--action-solid); box-shadow: none; }
+  .topbar .super-canvas-entry:is(:hover, :focus-visible) { background: var(--action-solid-hover); box-shadow: none; }
+  .agent-composer .agent-prompt-mention-editor .reference-mention-editor-content {
+    border-color: transparent; background: transparent; box-shadow: none; font-size: 15px; padding: 8px 62px 8px 4px;
+  }
+  .agent-composer .agent-prompt-mention-editor .reference-mention-editor-content:focus { outline: none; }
+  .agent-composer:focus-within { border-color: var(--modern-focus); box-shadow: 0 0 0 2px color-mix(in srgb, var(--modern-focus) 14%, transparent); }
+  .agent-textarea-wrap .agent-input-clear, .prompt-field .prompt-clear {
+    height: 28px; font-size: 11px; font-weight: 500; color: var(--muted); background: transparent; border-color: transparent;
+  }
+  .agent-textarea-wrap .agent-input-clear { right: 2px; top: 5px; }
+  .agent-textarea-wrap .agent-input-clear:hover, .prompt-field .prompt-clear:hover { color: var(--danger); background: var(--danger-soft); }
 
   /* Pickers are used both inline and in floating panels. */
   .app-shell .model-picker .model-picker-trigger-copy { flex: 1; min-width: 0; }
@@ -231,6 +243,71 @@
   .clone-dialog .clone-button { font-weight: 600; }
   .clone-dialog .clone-import-row .clone-button { background: var(--action-solid); color: white; border: 0; box-shadow: none; }
   .clone-dialog .clone-import-row .clone-button:enabled:hover { background: var(--action-solid-hover); }
+  .reference-mention-editor .reference-inline-mention { border-radius: 7px; border-color: color-mix(in srgb, var(--accent) 24%, var(--line)); }
+  .reference-inline-mention .reference-inline-mention-thumb { border-radius: 4px; border: 0; }
+  .reference-inline-mention .reference-inline-mention-label b { font-weight: 600; }
+  .canvas-node .canvas-media-state > b { font-size: var(--type-control); font-weight: 600; }
+  .canvas-node .canvas-media-state > small, .canvas-node .canvas-node-title small, .canvas-node .canvas-node-footer em { font-size: 11px; }
+  .canvas-node .canvas-node-footer { padding-right: 30px; }
+  .canvas-node .canvas-node-footer em { max-width: 38%; color: var(--node-text); background: none; border: 0; padding-inline: 0; }
+  .canvas-workspace .canvas-node.selected { outline-offset: 0; }
+  .canvas-node-quick-toolbar .canvas-node-quick-title :is(b, small), .canvas-node-quick-toolbar .canvas-node-quick-actions button { font-size: 11px; font-weight: 600; }
+  .canvas-node-quick-toolbar .canvas-node-quick-actions button { padding-inline: 7px; gap: 4px; background: transparent; border-color: transparent; border-radius: 7px; }
+  .canvas-node-quick-toolbar .canvas-node-quick-actions button > .canvas-node-quick-icon {
+    width: 18px; height: 18px; color: inherit; background: none; border: 0; box-shadow: none;
+  }
+  .canvas-node-quick-toolbar .canvas-node-quick-actions button.danger { color: var(--danger); }
+  .canvas-node-quick-toolbar .canvas-node-quick-actions button:enabled:is(:hover, :focus-visible) {
+    color: var(--accent-text); background: var(--accent-soft); box-shadow: none; border-color: transparent; transform: none;
+  }
+  .canvas-node-quick-toolbar .canvas-node-quick-actions button.danger:enabled:is(:hover, :focus-visible) { color: var(--danger); background: var(--danger-soft); }
+  .canvas-node-editor-popover.is-image-dock .canvas-node-editor-prompt-label > span:first-child { font-size: var(--type-caption); font-weight: 600; }
+  .canvas-node-editor-popover.is-image-dock .canvas-node-editor-prompt-label small,
+  .canvas-node-editor-popover.is-image-dock .canvas-node-editor-dock-hint { font-size: 11px; }
+  .canvas-node-editor-popover.is-image-dock:not(.is-prompt-expanded) .canvas-node-editor-prompt-wrap > .reference-mention-editor .reference-mention-editor-content { font-size: var(--type-control); }
+  .canvas-node-editor-popover.is-image-dock .canvas-node-editor-dock-chip { border-radius: var(--radius-control); font-size: var(--type-caption); font-weight: 600; }
+  .canvas-node-editor-popover .canvas-node-editor-head .canvas-node-editor-head-actions > span,
+  .canvas-node-editor-popover.is-image-dock .canvas-editor-reference-items .canvas-editor-reference-empty,
+  .canvas-node-editor-popover.is-image-dock .canvas-node-editor-dock-tool.params small,
+  .canvas-node-editor-popover.is-image-dock .model-picker-trigger .model-picker-trigger-copy > b { font-size: 11px; }
+  .canvas-node-editor-popover.is-image-dock .model-picker-trigger .model-picker-trigger-copy > span,
+  .canvas-node-editor-popover.is-image-dock .canvas-node-editor-dock-tool.params b { font-size: var(--type-caption); font-weight: 600; }
+  .canvas-node-editor-popover.is-image-dock .canvas-node-editor-dock-tool .model-picker-trigger { max-width: 212px; height: 36px; }
+  .canvas-node-editor-popover.is-image-dock .canvas-node-editor-dock-tool.params { height: 36px; background: var(--panel-2); border-color: var(--line); }
+  .canvas-node-editor-popover.is-image-dock .canvas-node-editor-dock-tool.params:is(:hover, [aria-expanded="true"]) { background: var(--accent-soft); border-color: var(--accent); }
+  .canvas-node-editor-popover.is-image-dock .canvas-node-editor-dock-toolbar > .canvas-node-editor-generate { background: var(--action-solid); color: white; box-shadow: none; }
+  .canvas-node-editor-popover.is-image-dock .canvas-node-editor-dock-toolbar > .canvas-node-editor-generate:enabled:hover { background: var(--action-solid-hover); }
+  .canvas-node-editor-popover.is-image-dock .canvas-node-editor-dock-preset-wrap > .canvas-node-editor-dock-popover.is-presets {
+    background: var(--panel); border-color: var(--line-strong); box-shadow: var(--modern-shadow); backdrop-filter: none;
+  }
+  .canvas-node-editor-dock-popover.is-presets .canvas-node-editor-dock-popover-head small { color: var(--muted); }
+  .canvas-node-editor-dock-popover.is-presets .canvas-node-editor-dock-popover-head :is(b, small) { display: block; line-height: 1.5; }
+  .canvas-node-editor-dock-popover.is-presets .canvas-node-editor-dock-popover-head b, .canvas-preset-editor .canvas-preset-editor-head b { font-size: var(--type-body); font-weight: 600; }
+  .canvas-node-editor-dock-popover.is-presets :is(small, .canvas-preset-hint), .canvas-image-preset-reference small,
+  .canvas-preset-editor :is(.canvas-preset-editor-head small, .canvas-preset-import-list) { font-size: 11px; line-height: 1.45; }
+  .canvas-node-editor-dock-popover.is-presets :is(.canvas-preset-section-title, .canvas-preset-item b, .canvas-preset-actions > button),
+  .canvas-image-preset-reference b, .canvas-preset-editor :is(label > span, .canvas-preset-icon-picker > span, .canvas-preset-editor-actions button) { font-size: var(--type-caption); font-weight: 600; }
+  .canvas-preset-editor :is(input, textarea) { font-size: var(--type-control); }
+  .canvas-preset-editor-backdrop .canvas-preset-editor { box-shadow: var(--modern-shadow); border-color: var(--line-strong); }
+  .canvas-preset-editor :is(input, textarea):focus-visible { outline: 2px solid var(--modern-focus); outline-offset: -1px; box-shadow: none; border-color: transparent; }
+  .canvas-preset-editor .canvas-preset-editor-actions button.primary { background: var(--action-solid); border-color: transparent; box-shadow: none; color: white; }
+  .canvas-preset-editor .canvas-preset-editor-actions button.primary:enabled:hover { background: var(--action-solid-hover); }
+  .canvas-preset-column > .canvas-preset-section-title, .canvas-preset-section-head { display: flex; align-items: center; min-height: 28px; }
+  .canvas-preset-column .canvas-preset-grid { gap: 2px; grid-template-columns: minmax(0, 1fr); }
+  .canvas-preset-column .canvas-preset-item, .canvas-preset-column .canvas-preset-item-row { border: 0; border-radius: 7px; }
+  .canvas-preset-column .canvas-preset-item-row:not(.active) { background: transparent; }
+  .canvas-preset-column .canvas-preset-item:enabled:hover, .canvas-preset-column .canvas-preset-actions button:enabled:hover { background: var(--panel-3); }
+  .canvas-preset-column .canvas-preset-item:disabled { opacity: .68; }
+  .canvas-preset-actions .canvas-preset-add { display: inline-flex; align-items: center; gap: 3px; }
+  .canvas-preset-actions > button { min-height: 26px; border-radius: 5px; }
+  .canvas-preset-item-row :is(.canvas-preset-edit, .canvas-preset-delete) { width: 28px; border: 0; color: var(--muted); }
+  .canvas-preset-item-row .canvas-preset-delete:hover { color: var(--danger); }
+  .canvas-preset-item-row .canvas-preset-edit:hover { color: var(--accent-text); }
+  .canvas-preset-icon-picker .canvas-preset-icon, .canvas-preset-column .canvas-preset-icon { background: transparent; color: inherit; }
+  .canvas-preset-icon-picker button { display: grid; place-items: center; }
+  .canvas-preset-icon-picker button.active { box-shadow: none; }
+  .canvas-preset-icon-picker > div { justify-content: space-between; }
+  .canvas-node-editor-dock-popover.is-presets button:focus-visible, .canvas-preset-editor button:focus-visible { outline: var(--focus-width) solid var(--modern-focus); outline-offset: -2px; }
   :is(.canvas-asset-drawer, .canvas-project-popover, .canvas-side-panel, .canvas-video-editor-workbench, .clone-dialog, .canvas-minimap) button:focus-visible {
     outline: var(--focus-width) solid var(--modern-focus); outline-offset: 1px;
   }

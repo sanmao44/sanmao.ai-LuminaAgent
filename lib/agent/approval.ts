@@ -121,6 +121,8 @@ export type PendingToolCall = {
   reason: string;
   args: unknown;
   filesystemEdit?: FilesystemEditApproval;
+  serverConfigDigest?: string;
+  requiresMediaReceipt?: true;
   projectTypecheck?: AgentProjectTypecheckRequest;
   projectCommand?: AgentProjectCommandRequest;
   projectTerminal?: AgentProjectTerminalRequest;

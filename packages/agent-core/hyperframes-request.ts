@@ -59,7 +59,7 @@ export type HyperframesCreativeTurn = {
 type TurnMessage = { role: 'user' | 'assistant'; content: string };
 
 function creativeTurn(text: string, skillId?: string): HyperframesCreativeTurn | null {
-  if (connectorDirective(text)?.explicit) return null;
+  if (connectorDirective(text)?.explicit || /(?:不要|别|禁止)\s*(?:用|使用|做|调用)|(?:视频|动画|短片)(?:的)?(?:提示词|脚本|分镜|文案|方案|教程)(?:[。！.!]|$)/u.test(text)) return null;
   const prefix = SKILL_PREFIX.exec(text);
   const skillName = prefix?.[1] || prefix?.[2] || skillId || '';
   const instruction = (prefix ? text.slice(prefix[0].length) : text).trim();
@@ -103,6 +103,7 @@ export function selectHyperframesTurn(instruction: string, messages: readonly Tu
   for (const message of recentUsers) {
     const previous = message.content.trim();
     if (FOLLOWUP.test(previous)) continue;
+    if (connectorDirective(previous)) return null;
     const recipe = parseHyperframesRequest(previous);
     return recipe ? { kind: 'recipe', request: recipe } as const : creativeTurn(previous);
   }

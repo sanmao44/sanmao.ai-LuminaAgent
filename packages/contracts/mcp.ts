@@ -48,7 +48,54 @@ export type McpToolMeta = {
   blockedReason?: string;
 };
 
+/** Normalized remote receipt, bound to a specific server by the Tool Runtime. */
+export type McpJobReceipt = {
+  id: string | number;
+  kind: 'task' | 'job' | 'generation';
+  state: 'pending' | 'completed' | 'failed';
+  output?: string;
+};
+
+/** Only exact JSON fields are evidence. Never infer a job from prose or a generic request ID. */
+export function readMcpJobReceipt(raw: unknown): McpJobReceipt | undefined {
+  if (typeof raw === 'string' && raw.length <= 64_000) {
+    try { raw = JSON.parse(raw); } catch { return; }
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+  const fields = raw as Record<string, unknown>;
+  const ids = Object.keys(fields).filter(key => /^(task|job|generation)(?:_id|Id)$/u.test(key));
+  if (ids.length !== 1 || fields.error || fields.success === false || fields.ok === false) return;
+  const rawId = fields[ids[0]];
+  let id: McpJobReceipt['id'];
+  if (typeof rawId === 'string') {
+    if (!/^[\w-][\w.-]{0,127}$/u.test(rawId)) return;
+    id = rawId;
+  } else if (typeof rawId === 'number' && Number.isSafeInteger(rawId) && rawId >= 0) {
+    id = rawId;
+  } else return;
+  if (fields.id !== undefined && fields.id !== id) return;
+  const kind: McpJobReceipt['kind'] = ids[0].startsWith('task') ? 'task' : ids[0].startsWith('job') ? 'job' : 'generation';
+  const statuses = new Set([fields.status, fields.state].filter(v => v !== undefined).map(v => typeof v === 'string' ? v.toLowerCase() : ''));
+  if (statuses.size !== 1) return;
+  const [status] = statuses;
+  if (/^(?:pending|submitted|queued|accepted|in_progress|running|processing|starting)$/u.test(status)) return { kind, id, state: 'pending' };
+  if (/^(?:failed|rejected|error|cancelled|canceled|expired)$/u.test(status)) return { kind, id, state: 'failed' };
+  if (!/^(?:completed|succeeded|success|done|finished)$/u.test(status)) return;
+  const urls = new Set(Object.entries(fields).filter(([key]) => /^(?:output|result|video|image|audio|download)(?:_url|Url)$/u.test(key)).map(([, value]) => value));
+  const [candidate] = urls;
+  const completed = { kind, id, state: 'completed' } as const;
+  // Only present a plain output URL. Never follow it, strip a signature, or pass tokens into history.
+  if (urls.size !== 1 || typeof candidate !== 'string' || candidate.length > 2048
+    || !/^https:\/\/[a-z0-9.-]+(?::\d+)?\/[a-z0-9._~%/+\-]+$/iu.test(candidate)) return completed;
+  try {
+    const url = new URL(candidate);
+    if (url.pathname === '/' || url.hostname === 'localhost' || !url.hostname.includes('.')) return completed;
+    return { ...completed, output: url.href };
+  } catch { return completed; }
+}
+
 export type McpCallResult = {
+  job?: McpJobReceipt;
   isError: boolean;
   text: string;
   /** Server-only pixels. Never serialize into a tool receipt, audit or checkpoint. */

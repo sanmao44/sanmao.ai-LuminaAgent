@@ -15,6 +15,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import {
   insertReferenceMention,
   referenceMentionRange,
@@ -217,13 +218,15 @@ function mentionThumbnailHtml(reference: ReferenceMentionOption) {
   }
   if (thumbnailUrl) return `<img src="${escapeHtml(thumbnailUrl)}" alt="">`;
   if (reference.kind === "text") {
-    return `<span class="reference-mention-text-thumbnail"><b>TXT</b><small>${escapeHtml((reference.text || "").replace(/\s+/g, " ").trim().slice(0, 42) || "文本引用")}</small></span>`;
+    const preview = (reference.text || "").replace(/\s+/g, " ").trim().slice(0, 42) || "文本引用";
+    return `<span class="reference-mention-text-thumbnail" title="${escapeHtml(preview)}" data-inline-icon="file"></span>`;
   }
-  return `<span class="reference-mention-fallback-thumbnail">${reference.kind === "video" ? "▶" : "✦"}</span>`;
+  return `<span class="reference-mention-fallback-thumbnail" data-inline-icon="${reference.kind === "video" ? "video" : "image"}"></span>`;
 }
 
-function skillChipHtml(name: string, raw: string) {
-  return `<span class="skill-inline-mention" contenteditable="false" data-skill-name="${escapeHtml(name)}" data-skill-text="${escapeHtml(raw)}" title="${escapeHtml(`技能 · ${name}`)}"><i aria-hidden="true">✦</i><b>${escapeHtml(name)}</b></span>`;
+function skillChipHtml(name: string, raw: string, kind: "skill" | "plugin") {
+  const label = kind === "plugin" ? "插件" : "技能";
+  return `<span class="skill-inline-mention" contenteditable="false" data-skill-name="${escapeHtml(name)}" data-skill-kind="${kind}" data-skill-text="${escapeHtml(raw)}" title="${escapeHtml(`${label} · ${name}`)}"><i aria-hidden="true" data-inline-icon="${kind}"></i><b>${escapeHtml(name)}</b></span>`;
 }
 
 /** 普通文本按「用 X 技能：」切成文本 + 技能 chip，序列化时再由 chip 原样还原。 */
@@ -234,7 +237,7 @@ function renderSkillChipHtml(value: string) {
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(value))) {
     if (match.index > cursor) html += escapeHtml(value.slice(cursor, match.index));
-    html += skillChipHtml(match[1].trim(), match[0]);
+    html += skillChipHtml(match[1].trim(), match[0], match[2] === "插件" ? "plugin" : "skill");
     cursor = match.index + match[0].length;
   }
   if (cursor < value.length || !html) html += escapeHtml(value.slice(cursor));
@@ -309,6 +312,7 @@ const ReferenceMentionEditor = forwardRef<HTMLDivElement, ReferenceMentionEditor
   menuPortal = false,
 }, forwardedRef) {
   const editorRef = useRef<HTMLDivElement | null>(null);
+  const iconTemplates = useRef<HTMLSpanElement | null>(null);
   const pendingCursor = useRef<number | null>(null);
   const forceRenderRef = useRef(false);
   const skipRenderRef = useRef(false);
@@ -394,6 +398,11 @@ const ReferenceMentionEditor = forwardRef<HTMLDivElement, ReferenceMentionEditor
       ));
     if (shouldRender) {
       editor.innerHTML = renderMentionHtml(value, references);
+      // Clone only on a rebuild. React must not own children inside contentEditable.
+      for (const slot of editor.querySelectorAll<HTMLElement>("[data-inline-icon]")) {
+        const icon = iconTemplates.current?.querySelector(`[data-icon="${slot.dataset.inlineIcon}"]`);
+        if (icon) slot.append(icon.cloneNode(true));
+      }
       hasRenderedRef.current = true;
       latestValueRef.current = value;
     } else {
@@ -570,6 +579,13 @@ const ReferenceMentionEditor = forwardRef<HTMLDivElement, ReferenceMentionEditor
         }}
         onPaste={handlePaste}
       />
+      {(references.length > 0 || value.includes("用「")) && <span hidden aria-hidden="true" ref={iconTemplates}>
+        <WorkspaceIcon name="skill" size={14} />
+        <WorkspaceIcon name="plugin" size={14} />
+        <WorkspaceIcon name="file" size={16} />
+        <WorkspaceIcon name="image" size={16} />
+        <WorkspaceIcon name="video" size={16} />
+      </span>}
       {menuPortal ? (
         createPortal(
           <div

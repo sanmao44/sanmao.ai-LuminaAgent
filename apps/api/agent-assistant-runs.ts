@@ -1,3 +1,4 @@
+import { connectorInstruction } from '@/packages/agent-core/connector-request';
 import { projectRetestAtCheckpoint } from '@/packages/agent-core/project-retest';
 import type { ProjectRetest, ProjectRetestReceipt } from '@/packages/contracts/agent-project-retest';
 import { readAgentVerificationSummary, type AgentVerificationSummary } from '@/packages/contracts/agent-plan';
@@ -26,6 +27,9 @@ export type AgentManagedExecutionControl = Omit<AgentAssistantExecutionControl, 
   readonly runId?: string;
   /** The original user message and answers to server-issued clarification questions. */
   readClarifiedInstruction?: () => string | undefined;
+  /** Pin a preflight selection across replies. This does not authorize a tool. */
+  waitingConnector?: () => string | undefined;
+  rememberWaitingConnector?: (id: string) => void;
   checkpoint(options?: ManagedRunCheckpointOptions): Promise<void>;
   recordCommandStep?: AgentExecutionStepListener;
   takeProjectRetest?: () => ProjectRetest | undefined;
@@ -71,6 +75,8 @@ export type AgentAssistantRunExecutionRecord = {
   inputRequest?: AgentAssistantRunInputRequest;
   /** Kept privately across restart so a safe waiting run can accept its original answer. */
   recoveryInputRequest?: AgentAssistantRunInputRequest;
+  waitingConnectorId?: string;
+  clarificationTurnIndex?: number;
 };
 
 export type AgentAssistantRunActionOutcome = AgentAssistantRunReply | null;
@@ -623,12 +629,18 @@ function launchLiveRun(
   };
   liveRuns.set(record.id, live);
 
+  let waitingConnectorId = record.waitingConnectorId;
   const execution: AgentManagedExecutionControl = {
     runId: record.runId,
+    waitingConnector: () => waitingConnectorId,
+    rememberWaitingConnector(id) { waitingConnectorId ??= id; },
     readClarifiedInstruction() {
-      if (!live.guidanceTexts.length || live.record.completedToolCalls) return;
-      const original = initialUserMessage(initialBody)?.content;
-      return typeof original === 'string' ? [original, ...live.guidanceTexts].join('\n\n') : undefined;
+      if (live.record.completedToolCalls) return;
+      const start = live.record.clarificationTurnIndex;
+      if (start === undefined || start < 0) return;
+      const turns = inputMessages(live.input.body).slice(start).filter(message => message.role === 'user');
+      if (turns.length < 2 || turns.some(message => typeof message.content !== 'string')) return;
+      return turns.map(message => connectorInstruction(String(message.content), initialBody.source === 'canvas')).join('\n\n');
     },
     signal: controller.signal,
     now: Date.now,
@@ -774,6 +786,8 @@ function launchLiveRun(
           checkpoint: waitingCheckpoint,
           savedImageDelivery: undefined,
           inputRequest: waiting,
+          waitingConnectorId,
+          clarificationTurnIndex: live.record.clarificationTurnIndex ?? inputMessages(live.input.body).findLastIndex(message => message.role === 'user'),
           result,
         }, canCommit);
         if (!persisted) return;

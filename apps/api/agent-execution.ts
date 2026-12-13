@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { verifyMcpJob } from './agent-mcp-job';
 import { isDeepStrictEqual } from 'node:util';
 import { createDeliveryVerification } from '@/packages/agent-core/delivery-verification';
 import { directProjectChecks, nextProjectCheck, testReportContradictsSuccess } from '@/packages/agent-core/project-verification';
@@ -107,6 +108,7 @@ export type McpCapabilityFollowupResult = {
   trace: ToolLoopTraceStep[];
   stopReason: string;
   verificationGap?: AgentVerificationGap;
+  jobMessage?: string;
   stepMessages: ChatMessage[];
   stepReply: ToolLoopReply | null;
   deferredCalls: ToolRuntimeCall[];
@@ -316,6 +318,17 @@ function sameToolArguments(left: ToolLoopCall, right: ToolLoopCall): boolean {
   }
 }
 
+/** Collapse equivalent remote submissions before the first execution or approval is created. */
+export function uniqueMcpWrites(calls: ToolRuntimeCall[], writes: ReadonlySet<string>, singleSubmission = false) {
+  const sent: ToolRuntimeCall[] = [];
+  return calls.filter(call => {
+    if (!writes.has(call.function.name)) return true;
+    if ((singleSubmission && sent.length) || sent.some(previous => sameToolArguments(call, previous))) return false;
+    sent.push(call);
+    return true;
+  });
+}
+
 function mcpReceiptStatus(callId: string | undefined, results: readonly ToolLoopMessage[]): boolean | null {
   if (!callId) return null;
   const matching = results.filter((result) => result.role === 'tool' && result.tool_call_id === callId);
@@ -392,6 +405,34 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
   const allowedNames = new Set(options.allowedToolNames ?? recoveryToolSchemas.map(modelToolName));
   const readbackNames = new Set(options.mcpTools.map(modelToolName).filter((name) => allowedNames.has(name) && readOnlyToolNames.has(name)));
   let callsLeft = options.maxCalls;
+  const mediaServer = options.verification?.mediaServerId;
+  const isMediaWrite = (name?: string) => Boolean(mediaServer && options.verification?.tools.some(tool =>
+    tool.serverId === mediaServer && !tool.readOnly && tool.name === name));
+  let mediaPrompted = false;
+  let jobResult: Awaited<ReturnType<typeof verifyMcpJob>>;
+  const deadline = (options.now ?? Date.now)() + (options.deadlineMs ?? 600_000);
+  const checkJobs = async (calls: readonly ToolRuntimeCall[], batch: ToolRuntimeBatchExecution) => {
+    if (!options.failureRecovery || !options.verification || batch.deferredCalls.length || !calls.some(call => deliveryCheck.isWrite(call.function.name))) return;
+    jobResult = await verifyMcpJob({
+      calls: calls.map(call => ({ id: call.id, name: call.function.name })), receipts: batch.results,
+      tools: options.verification.tools.filter(tool => !tool.readOnly || readbackNames.has(tool.name)),
+      signal: options.signal, now: options.now, deadline, remaining: Math.min(callsLeft, options.maxSteps),
+      canContinue: options.shouldContinue, progress: options.onVerification,
+      read: async call => {
+        const result = await options.toolRuntime.executeCalls([call]);
+        return result.stalled || result.failures.length || result.deferredCalls.length ? [] : result.results;
+      },
+    });
+    if (jobResult && (gap() || recovery.state !== 'none' || batch.stalled || batch.failures.length)) {
+      jobResult.verificationGap ??= gap() || 'tool_incomplete';
+      jobResult.message += ' 其他步骤尚未全部核验。';
+    }
+  };
+  const settleJob = (result: NonNullable<typeof jobResult>, trace: ToolLoopTraceStep[]): McpCapabilityFollowupResult => ({
+    text: result.message, jobMessage: result.message, verificationGap: result.verificationGap,
+    trace: [...trace, ...result.trace.map(step => ({ ...step, step: trace.length + step.step }))],
+    stopReason: result.verificationGap ? 'verification_gap' : 'no_tool_calls', stepMessages, stepReply, deferredCalls, recoveredCalls,
+  });
   let checkingFiles = false;
   let stopAfterRecoveries = false;
   const scheduleNextRecovery = () => {
@@ -592,6 +633,8 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
     await options.saveVerificationSummary(summary, lastId, singleRepair ? original.call.id : undefined);
   };
   if (options.failureRecovery && options.priorBatch) {
+    await checkJobs(options.priorBatch.calls, options.priorBatch.execution);
+    if (jobResult) return settleJob(jobResult, []);
     observeBatch(options.priorBatch.calls, options.priorBatch.execution);
     await saveBatch(options.priorBatch.calls, options.priorBatch.execution);
   }
@@ -669,6 +712,8 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
             done.function.name === name && sameProjectTerminalCommand(call, done))))) return false;
         if (checkMode === 'readback' && !readOnlyToolNames.has(name)) return false;
         if (checkMode && checkMode !== 'readback' && name !== (options.verification?.terminalName ?? options.terminalCommandRecovery?.toolName)) return false;
+        if (isMediaWrite(name) && (completedCalls.some(done => isMediaWrite(done.function.name))
+          || calls.slice(0, index).some(prior => isMediaWrite(prior.function?.name)))) return false;
         if (deliveryCheck.isWrite(name) && (completedCalls.some((done) => sameToolArguments(call, done))
           || calls.slice(0, index).some((prior) => sameToolArguments(call, prior)))) return false;
         const terminalHistory = name === options.terminalCommandRecovery?.toolName
@@ -736,6 +781,8 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
       const runtimeCalls = acceptedCalls.filter((call): call is ToolRuntimeCall => Boolean(call?.function?.name));
       if (terminalVerificationAttempt) options.onVerification?.('正在重新执行原失败检查，核对退出状态…');
       const execution = await options.toolRuntime.executeCalls(runtimeCalls);
+      await checkJobs(runtimeCalls, execution);
+      if (jobResult) return execution.results;
       if (options.failureRecovery) observeBatch(runtimeCalls, execution);
       for (const call of runtimeCalls) {
         if (call.function.name === options.terminalCommandRecovery?.toolName && hasSuccessfulMcpReceipt(call, execution.results)) {
@@ -815,16 +862,25 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         ? rejectedToolResult(call, '这条调用与本轮已失败的工具和参数完全相同，为避免重复空转已拦截。请使用尚未尝试的只读替代工具，或根据现有观察说明阻塞点。')
         : rejectedToolResult(call)), ...execution.results] as ToolLoopMessage[];
     },
-    shouldContinue: () => recovery.state !== 'stopped' && gap() !== 'unconfirmed' && options.shouldContinue(),
+    shouldContinue: () => !jobResult && recovery.state !== 'stopped' && gap() !== 'unconfirmed' && options.shouldContinue(),
     continueOnEmpty: ({ reply }) => continueVerification(reply) || options.continueOnEmpty?.() || false,
-    continueOnText: ({ text, reply }) => continueVerification(reply) || options.continueOnText?.({ text }) || false,
+    continueOnText: ({ text, reply }) => {
+      if (mediaServer && !mediaPrompted && recovery.state === 'none' && !gap() && !failedToolNames.size
+        && !completedCalls.some(call => isMediaWrite(call.function.name))) {
+        mediaPrompted = true;
+        return '当前只有只读查询，尚未提交本轮生成任务。请核对用户要求并使用已授权的生成工具。若缺少必要条件请说明，不得虚报完成。';
+      }
+      return continueVerification(reply) || options.continueOnText?.({ text }) || false;
+    },
     finalText: (reply) => stripToolCallMarkup(String(reply?.content || '')).trim(),
   });
+  if (jobResult) return settleJob(jobResult, outcome.trace);
   // A recovery turn that answers in prose, reaches its budget, or otherwise
   // stops without executing its required recovery call is still a failure.
   // Never expose the recovery model's unsupported text as a completed result.
   if (options.failureRecovery && (recovery.state === 'repairing' || recovery.state === 'reflecting')) recovery.state = 'stopped';
-  const verificationGap = !deferredCalls.length && outcome.stopReason !== 'signal' ? gap() : undefined;
+  const verificationGap = !deferredCalls.length && outcome.stopReason !== 'signal'
+    ? gap() ?? (mediaServer ? 'tool_incomplete' : undefined) : undefined;
   const stopReason = options.failureRecovery && recovery.state === 'stopped' && !deferredCalls.length
     ? 'tool_failure'
     : verificationGap && ['no_tool_calls', 'stopped'].includes(outcome.stopReason) ? 'verification_gap' : outcome.stopReason;

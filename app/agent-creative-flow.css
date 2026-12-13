@@ -1,10 +1,8 @@
 /* Empty conversation. Keep the input and starter actions in one reading column. */
 .agent-welcome-heading { display: flex; align-items: center; gap: 15px; text-align: left; margin-bottom: 24px; }
 .agent-welcome-heading .agent-welcome-orb { --aorb-size: 48px; margin: 0; flex: none; }
-.agent-welcome-heading .agent-welcome-orb[data-state="idle"] { --aorb-color-to: #4786c3; }
-.agent-welcome-heading .agent-welcome-orb[data-state="idle"] > span,
-.agent-welcome-heading .agent-welcome-orb[data-state="idle"] > span::before { animation: none; }
-.agent-welcome-heading .agent-welcome-orb[data-state="idle"] :is(.agent-orb-glow, .agent-orb-sparks) { display: none; }
+.agent-welcome-heading .agent-idle-mark { color: var(--modern-accent-ink); border-radius: 14px; background: var(--modern-accent-soft); }
+.agent-welcome-heading .agent-idle-mark .workspace-icon { width: 30px; height: 30px; }
 .agent-welcome-heading h1 { font-size: 24px; line-height: 1.35; font-weight: 650; letter-spacing: 0; margin: 0 0 4px; }
 .agent-welcome-heading p { margin: 0; color: var(--modern-muted); font-size: var(--type-control); line-height: 1.6; }
 .agent-welcome .creative-flow-grid {
