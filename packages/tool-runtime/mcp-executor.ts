@@ -134,12 +134,13 @@ export async function executeMcpTool(input: {
       timeouts: { call: Math.max(5_000, input.timeoutMs) },
     });
     input.signal?.throwIfAborted();
+    let moveVerified = false;
     if (!result.isError && server.catalogId === 'filesystem' && meta.toolName === 'move_file' && dependencies.verifyFilesystemMove) {
       const problem = await dependencies.verifyFilesystemMove(effectiveArgs);
       if (problem) {
         result.isError = true;
         result.text = problem;
-      }
+      } else moveVerified = true;
     }
     // Strip pixels before decorating, observing or returning any tool receipt.
     const safeResult: McpCallResult = { isError: result.isError, text: redactMcpBinaryText(result.text, result.images),
@@ -158,12 +159,19 @@ export async function executeMcpTool(input: {
     else dependencies.onRemoteFailure?.(server, safeResult.text, { onlyAuth: true });
     void dependencies.observer?.emit({ operationId, kind: 'mcp', phase: ok ? 'completed' : 'failed', at: Date.now(), durationMs, status: ok ? 'completed' : 'failed', identity: `${meta.serverId}:${meta.toolName}`, ...(ok ? {} : { errorClass: 'RemoteError' }) });
     dependencies.onAudit?.({ ...info, durationMs, allowed: true, ok, summary: safeResult.text });
+    const { editVerified: _edit, editBaseSha256: _base, moveVerified: _move, fileTextSha256: _read, ...display } = extra;
     const content = {
       ok,
       source: `MCP · ${meta.serverName}`,
       untrusted: true,
       content: safeResult.text || '（该工具没有返回文本内容）',
-      ...extra,
+      ...display,
+      ...(moveVerified ? { moveVerified: true } : {}),
+      ...(ok && server.catalogId === 'filesystem' && server.transport === 'stdio' && meta.toolName === 'edit_file'
+        && result.editVerified === true && /^[a-f0-9]{64}$/u.test(result.editBaseSha256 || '')
+        ? { editVerified: true, editBaseSha256: result.editBaseSha256 } : {}),
+      ...(ok && result.fileTextSha256 && server.catalogId === 'filesystem' && server.transport === 'stdio'
+        && ['read_file', 'read_text_file'].includes(meta.toolName) ? { fileTextSha256: result.fileTextSha256 } : {}),
       ...(imageInput ? { imageInput, imageInputNotice: 'pending_model_input 仅表示图片等待传入下一次视觉模型请求，不代表模型已查看；其他状态均未注入图片。' } : {}),
       ...(result.isError && result.errorCode ? { errorCode: result.errorCode } : {}),
       ...(result.fileTextEvidence === false ? { fileTextEvidence: false } : {}),

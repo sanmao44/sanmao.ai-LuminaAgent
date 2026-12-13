@@ -448,6 +448,28 @@ test('explicit HTML delivery selects the file route when the request also descri
   assert.equal(routing.routeDeliverable(decision.route, decision.intent.deliverable), 'TEXT');
 });
 
+test('a named HTML output does not turn visual movement into a filesystem operation', () => {
+  for (const instruction of [
+    '生成一个 HTML 动画，画一个向右移动的红色圆形，命名为 motion.html',
+    '创建一个 HTML 文件，展示移动的小猫，文件名为 猫咪.html',
+    '给我做一个 HTML 动画，命名为“motion.html”，检查能否运行',
+  ]) {
+    const decision = routing.classifyAgentRequest(instruction, {}, { webMode: 'off' });
+    assert.equal(decision.filesystem, false, instruction);
+    assert.equal(decision.route, 'file', instruction);
+    assert.equal(decision.tools.useFilesystemMcp, false, instruction);
+    assert.equal(decision.tools.useNativeArtifact, true, instruction);
+  }
+  for (const instruction of [
+    '移动 motion.html 到工作区', '将现有页面重命名为 motion.html',
+    '读取 old.html，生成一个 HTML 动画，命名为 motion.html',
+    '读取名为 source.html 的文件，生成一个 HTML 动画',
+    '读取本地文件名为 source.html，生成一个 HTML 动画',
+    '在项目目录创建一个 HTML 动画，命名为 motion.html',
+    '创建 HTML 文件，命名为 src/motion.html',
+  ]) assert.equal(modules.web.exports.likelyFilesystemRequest(instruction), true, instruction);
+});
+
 test('compact plain turns stay out of every executable path', () => {
   const base = {
     isCanvasSource: false,

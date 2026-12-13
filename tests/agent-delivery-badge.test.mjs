@@ -18,3 +18,11 @@ test('an approval with no delivered file shows only the approval status', () => 
   assert.equal(render({ deliverable: 'TEXT', hasApproval: true }), '');
   assert.match(render({ deliverable: 'TEXT' }), /交付：文字产物/);
 });
+
+test('a candidate or incomplete task never gets a successful delivery label', () => {
+  const candidate = render({ deliverable: 'IMAGE', verificationGap: 'visual_review' });
+  assert.match(candidate, /候选稿 · 尚未通过验收/u);
+  assert.doesNotMatch(candidate, /交付：/u);
+  assert.match(render({ verificationGap: 'browser_incomplete' }), /验收未通过/u);
+  assert.equal(render({ verificationGap: 'retest', hasApproval: true }), '');
+});

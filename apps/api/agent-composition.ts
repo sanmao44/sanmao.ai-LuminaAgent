@@ -1,3 +1,5 @@
+import type { HtmlReviewPort } from '@/packages/contracts/agent-html-review';
+import { createHtmlReviewer } from '@/lib/agent/html-review';
 import {
   chatCompletion,
   intentClassificationCompletion,
@@ -108,6 +110,7 @@ import type { AgentProjectTerminalPort } from '@/packages/contracts/project-term
 import { createProjectTerminalPort } from '@/lib/agent/project-terminal';
 import { createAgentImageReviewer, verifySavedAgentImage } from '@/lib/creative-review/image';
 import { reviewCreativeVisualsLocally } from '@/lib/creative-review/local-vision';
+import type { CreativeVisualReviewer } from '@/packages/contracts/creative-review-visual';
 import { reviewImageConsistencyLocally } from '@/lib/creative-review/local-image-consistency';
 import type { CreativeImageReviewer } from '@/packages/contracts/creative-review-image';
 import type { AgentSavedImageDelivery } from '@/packages/contracts/agent-image-delivery';
@@ -157,7 +160,7 @@ export type AgentApplicationInfrastructure = {
   projectCommand: AgentProjectCommandPort;
   projectTerminal: AgentProjectTerminalPort;
   assetDiscovery: AgentAssetDiscoveryPort;
-  creativeReview: { reviewImageArtifact: CreativeImageReviewer };
+  creativeReview: { reviewImageArtifact: CreativeImageReviewer; reviewHtml: HtmlReviewPort };
   provider: {
     chatCompletion: typeof chatCompletion;
     intentClassificationCompletion?: typeof intentClassificationCompletion;
@@ -286,6 +289,7 @@ export async function runComposedSavedAgentImageDelivery(receipt: AgentSavedImag
 }
 
 export function createAgentApplicationInfrastructure(): AgentApplicationInfrastructure {
+  const reviewAgentVisuals: CreativeVisualReviewer = (input) => reviewCreativeVisualsLocally(input, { deadlineMs: 45_000 });
   const routeSkillRequest = (input: string, options: { dataDir?: string } & SkillRouteOptions = {}) => {
     const routeOptions: SkillRouteOptions = {
       ...(options.explicitSkillId ? { explicitSkillId: options.explicitSkillId } : {}),
@@ -323,8 +327,8 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
         return durationSeconds === null ? null : { durationSeconds };
       },
     }),
-    creativeReview: { reviewImageArtifact: createAgentImageReviewer({
-      visualReviewer: reviewCreativeVisualsLocally, consistencyReviewer: reviewImageConsistencyLocally,
+    creativeReview: { reviewHtml: createHtmlReviewer(reviewAgentVisuals), reviewImageArtifact: createAgentImageReviewer({
+      visualReviewer: reviewAgentVisuals, consistencyReviewer: reviewImageConsistencyLocally,
     }) },
     provider: { chatCompletion, intentClassificationCompletion, externalRouteClassificationCompletion, chatCompletionStream, supportsChatReasoningEffort, describeProviderFailure, editImage, generateImage, generateImageWithReferences, imageDownloadAuth },
     artifacts: {

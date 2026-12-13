@@ -1,3 +1,5 @@
+import { readAgentVerificationSummary, type AgentVerificationSummary } from '@/packages/contracts/agent-plan';
+import { verificationReasons } from '@/packages/agent-core/delivery-verification';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentAssistantRunAction, AgentAssistantRunCheckpoint, AgentAssistantRunInputRequest, AgentAssistantRunInputSnapshot, AgentAssistantRunRecovery, AgentAssistantRunRecoveryContext, AgentAssistantRunReply, AgentAssistantRunResumeCapability } from '@/packages/contracts/agent';
 import type { AgentExecutionContext } from '@/packages/contracts/agent-execution-context';
@@ -21,6 +23,7 @@ type ManagedRunCheckpointOptions = NonNullable<Parameters<AgentAssistantExecutio
 export type AgentManagedExecutionControl = Omit<AgentAssistantExecutionControl, 'checkpoint'> & {
   checkpoint(options?: ManagedRunCheckpointOptions): Promise<void>;
   recordCommandStep?: AgentExecutionStepListener;
+  saveVerificationSummary?: (summary: AgentVerificationSummary, lastCallId: string) => Promise<void>;
 };
 
 export type AgentAssistantRunInvoker = (
@@ -41,8 +44,11 @@ export type AgentAssistantRunExecutionRecord = {
   /** Last visible answer prefix saved only if the user stops. */
   partialText?: string;
   completedToolCalls: number;
+  /** Private, cumulative replay permission, persisted with each tool checkpoint. */
+  requestReplaySafe?: boolean;
   updatedAt: string;
   checkpoint?: AgentAssistantRunCheckpoint;
+  verificationSummary?: AgentAssistantRunReply['run']['verificationSummary'];
   /** Private continuation data; never included in public run replies. */
   contextCompaction?: AgentContextCompactionSnapshot;
   /** Private receipt, atomically bound to the last completed image tool. */
@@ -133,6 +139,12 @@ function isActive(state: AgentAssistantRunExecutionRecord['state']) {
 }
 
 function replyOf(record: AgentAssistantRunExecutionRecord, live?: Pick<LiveRun, 'commandSteps' | 'partialText'>): AgentAssistantRunReply & { run: AgentAssistantRunImageDeliveryStatus } {
+  const verification = readAgentVerificationSummary(record.verificationSummary);
+  const sequence = record.verificationSummary?.checkpointSequence;
+  const currentSequence = record.checkpoint?.sequence ?? 0;
+  // A crash mid-batch may leave only an earlier observation. Only show it as history on interruption.
+  const showVerification = sequence !== undefined && Number.isSafeInteger(sequence) && sequence > 0
+    && (sequence === currentSequence || (record.state === 'interrupted' && sequence < currentSequence));
   const recoveryInputRequest = record.state === 'interrupted'
     && record.recovery === 'safe_to_continue'
     && record.checkpoint?.phase === 'waiting'
@@ -148,7 +160,10 @@ function replyOf(record: AgentAssistantRunExecutionRecord, live?: Pick<LiveRun, 
       state: record.state,
       completedToolCalls: record.completedToolCalls,
       updatedAt: record.updatedAt,
+      ...(record.state === 'failed' && typeof record.result?.verificationGap === 'string' && Object.hasOwn(verificationReasons, record.result.verificationGap)
+        ? { verificationGap: record.result.verificationGap as keyof typeof verificationReasons } : {}),
       ...(record.checkpoint ? { checkpoint: record.checkpoint } : {}),
+      ...(verification && showVerification ? { verificationSummary: { ...verification, checkpointSequence: sequence } } : {}),
       ...(record.state === 'interrupted' && record.recovery === 'safe_to_continue'
         && savedAgentImageAtCheckpoint(record.checkpoint, record.savedImageDelivery) ? { savedImageDeliveryAvailable: true as const } : {}),
       ...(record.recovery ? { recovery: record.recovery } : {}),
@@ -167,6 +182,26 @@ function deferred(): Deferred {
   let resolvePromise!: () => void;
   const promise = new Promise<void>((resolve) => { resolvePromise = resolve; });
   return { promise, resolve: resolvePromise };
+}
+
+function canReplayRequest(record: AgentAssistantRunExecutionRecord) {
+  // A legacy multi-step run only retained the latest receipt; its history cannot be proven read-only.
+  return record.requestReplaySafe ?? (record.completedToolCalls <= 1 && record.checkpoint?.replay === 'safe');
+}
+
+function replayBarrier(current: AgentAssistantRunExecutionRecord, patch: Partial<AgentAssistantRunExecutionRecord>) {
+  const checkpoint = patch.checkpoint;
+  if (checkpoint?.phase !== 'before_tool' && checkpoint?.phase !== 'after_tool' && patch.completedToolCalls === undefined) return {};
+  const unfinished = current.checkpoint?.phase === 'before_tool'
+    && (checkpoint?.phase !== 'after_tool' || current.checkpoint.toolCallId !== checkpoint.toolCallId);
+  const requestReplaySafe = canReplayRequest(current) && !unfinished && (checkpoint?.phase === 'before_tool'
+    || (checkpoint?.phase === 'after_tool' && checkpoint.outcome === 'completed'
+      && checkpoint.replay === 'safe' && !isAgentImageToolCheckpoint(checkpoint)));
+  // A bound image receipt authorizes delivery only, never a fresh provider invocation.
+  if (!requestReplaySafe && checkpoint?.replay === 'safe' && !patch.savedImageDelivery) {
+    return { requestReplaySafe, checkpoint: { ...checkpoint, replay: 'manual' as const } };
+  }
+  return { requestReplaySafe };
 }
 
 async function writeRun(
@@ -192,6 +227,7 @@ async function writeRun(
       const next = {
         ...current,
         ...patch,
+        ...replayBarrier(current, patch),
         executionGeneration: run.executionGeneration,
         updatedAt: nowIso(),
         id: run.storageId,
@@ -590,6 +626,17 @@ function launchLiveRun(
       const checkpointSequence = live.record.checkpoint?.sequence || 0;
       return isAgentContextCompactionSnapshot(saved) && saved.checkpointSequence <= checkpointSequence ? saved : null;
     },
+    async saveVerificationSummary(summary, lastCallId) {
+      if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
+      const safe = readAgentVerificationSummary(summary);
+      const checkpoint = live.record.checkpoint;
+      if (!safe || checkpoint?.phase !== 'after_tool' || !lastCallId || checkpoint.toolCallId !== lastCallId) return;
+      const persisted = await writeRun(live, { verificationSummary: { ...safe, checkpointSequence: checkpoint.sequence } },
+        () => !controller.signal.aborted && live.record.checkpoint?.sequence === checkpoint.sequence);
+      if (!persisted && live.record.checkpoint?.sequence === checkpoint.sequence) {
+        throw controller.signal.reason || new Error('AGENT_RUN_CHECKPOINT_UNAVAILABLE');
+      }
+    },
     async saveContextCompaction(snapshot) {
       if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
       const contextCompaction = { ...snapshot, checkpointSequence: live.record.checkpoint?.sequence || 0 };
@@ -664,7 +711,10 @@ function launchLiveRun(
       // A provider can finish without a later tool checkpoint. Keep its result
       // in this invocation until the requested pause has been resumed.
       if (live.pauseRequested) await execution.checkpoint();
-      const explicitFailure = status >= 400 || result.ok === false;
+      const gap = result.verificationGap;
+      const verificationFailure = typeof gap === 'string' && Object.hasOwn(verificationReasons, gap)
+        ? `任务未完成：${verificationReasons[gap as keyof typeof verificationReasons]}。` : undefined;
+      const explicitFailure = status >= 400 || result.ok === false || Boolean(verificationFailure);
       const waiting = canCommit() && !explicitFailure && live.record.completedToolCalls === completedToolCallsAtStart
         ? inputRequestFromResult(result)
         : null;
@@ -676,7 +726,7 @@ function launchLiveRun(
         // Once a prior tool has completed, replaying the whole request is no
         // longer safe: keep the run review-only instead of risking a duplicate.
         const previousCheckpoint = live.record.checkpoint;
-        const canReplayWaitingRun = live.record.completedToolCalls === 0
+        const canReplayWaitingRun = canReplayRequest(live.record) && live.record.completedToolCalls === 0
           && (!previousCheckpoint || previousCheckpoint.phase === 'waiting');
         const waitingCheckpoint: AgentAssistantRunCheckpoint = {
           sequence: (live.record.checkpoint?.sequence || 0) + 1,
@@ -714,7 +764,7 @@ function launchLiveRun(
               ? '本轮没有收到可核验的最终结果；任务已结束。'
               : live.record.savedImageDelivery && result.errorCode === SAVED_IMAGE_UNVERIFIABLE && typeof result.message === 'string'
                 ? result.message
-                : publicError ?? safeFailureMessage(),
+                : verificationFailure ?? publicError ?? safeFailureMessage(),
         } : { error: undefined }),
         inputRequest: undefined,
         savedImageDelivery: undefined,
@@ -761,7 +811,7 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
       ? 'cannot_resume'
       : ((candidate.checkpoint.phase === 'after_tool' && candidate.checkpoint.outcome === 'completed')
         || (candidate.checkpoint.phase === 'waiting' && candidate.checkpoint.outcome === 'deferred'))
-        && candidate.checkpoint.replay === 'safe'
+        && candidate.state !== 'cancelling' && canReplayRequest(candidate) && candidate.checkpoint.replay === 'safe'
         ? 'safe_to_continue'
         : 'needs_review';
     return candidate.resumeCapability !== 'text_only' ? 'cannot_resume' : checkpointRecovery;
@@ -855,6 +905,7 @@ export async function startAgentAssistantRun(
     instanceId: INSTANCE_ID,
     state: 'running',
     completedToolCalls: 0,
+    requestReplaySafe: true,
     updatedAt: createdAt,
     resumeCapability: snapshot.capability,
     ...(snapshot.snapshot ? { inputSnapshot: snapshot.snapshot } : {}),
@@ -974,7 +1025,7 @@ export async function resumeInterruptedAgentAssistantRun(
     const imageCheckpoint = isAgentImageToolCheckpoint(record.checkpoint);
     const imageReceipt = imageCheckpoint ? savedAgentImageAtCheckpoint(record.checkpoint, record.savedImageDelivery) : undefined;
     const inputSnapshot = record.inputSnapshot;
-    if (imageCheckpoint ? !imageReceipt || !deliverImage : record.resumeCapability !== 'text_only' || !inputSnapshot) {
+    if (imageCheckpoint ? !imageReceipt || !deliverImage : !canReplayRequest(record) || record.resumeCapability !== 'text_only' || !inputSnapshot) {
       return { ok: false, status: 409, error: '当前缺少安全续跑所需的已保存回执或文本上下文；请先核对原任务记录。' };
     }
 
@@ -992,6 +1043,7 @@ export async function resumeInterruptedAgentAssistantRun(
         error: undefined,
         inputRequest: undefined,
         recoveryInputRequest: undefined,
+        verificationSummary: undefined,
         result: undefined,
         updatedAt: nowIso(),
       };
@@ -1109,6 +1161,7 @@ export async function submitAgentAssistantRunGuidance(
           error: undefined,
           inputRequest: undefined,
           recoveryInputRequest: undefined,
+          verificationSummary: undefined,
           result: undefined,
           updatedAt: nowIso(),
         };
@@ -1177,6 +1230,7 @@ export async function submitAgentAssistantRunGuidance(
       error: undefined,
       inputRequest: undefined,
       recoveryInputRequest: undefined,
+      verificationSummary: undefined,
       result: undefined,
       resumeCapability: latestSnapshot.capability,
       ...(latestSnapshot.snapshot ? { inputSnapshot: latestSnapshot.snapshot } : { inputSnapshot: undefined }),

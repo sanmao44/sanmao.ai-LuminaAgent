@@ -290,7 +290,7 @@ function harness(options = {}) {
           },
           search: {
             nativeSearchIsEnabled: nativeSearchApi.nativeSearchIsEnabled,
-            runNativeWebSearch: async () => ({ query: '', text: '', citations: [] }),
+            runNativeWebSearch: options.runNativeWebSearch ?? (async () => ({ query: '', text: '', citations: [] })),
             stripNativeSearchProcess: (text) => String(text || ''),
           },
           data: { resolveLocalDataDir: () => options.skillDataDir || '/unused-test-data' },
@@ -457,7 +457,7 @@ function harness(options = {}) {
     '@/lib/agent/progress': options.progress || { beginAgentRun: async (runId) => runId ? { runId: String(runId) } : null, finishAgentRun: noOp, reportAgentProgress: noOp, agentToolProgress: () => null },
     '@/lib/reference-images': { referenceRecordsForLog: () => [] },
     '@/lib/web-search': { planSearch: () => ({ intent: { entities: [] }, queries: [] }) },
-    '@/lib/native-web-search': { nativeSearchIsEnabled: () => false },
+    '@/lib/native-web-search': { nativeSearchIsEnabled: () => Boolean(options.runNativeWebSearch) },
     '@/lib/mcp/store': { listMcpServers: () => options.mcpServers || [] },
     '@/lib/mcp/discovery': { discoverMcpForRequest: async (input) => { discoveryCalls.push(input.servers.map((server) => server.id)); return { serverIds: options.discoveredMcpIds ?? input.servers.map((server) => server.id), unavailable: [] }; } },
     '@/lib/mcp/tools': {
@@ -523,6 +523,14 @@ function harness(options = {}) {
 
   if (options.mcpInfrastructure) Object.assign(infrastructure.mcp, options.mcpInfrastructure);
   if (options.assetDiscoveryPort) infrastructure.assetDiscovery = options.assetDiscoveryPort;
+  if (options.projectArtifactDelivery) mocks['@/lib/agent/project-artifact-delivery'] = { projectArtifactDelivery: options.projectArtifactDelivery };
+  infrastructure.creativeReview = { reviewImageArtifact: options.reviewImageArtifact ?? (async ({ artifactRef }) => ({
+    version: 'p1', mediaKind: 'image', artifactRef, checkedAt: new Date().toISOString(),
+    capability: { status: 'pass', evidence: ['image_decode', 'pixel_dimensions', 'brief_visual_compliance'].map((dimension) => ({
+      dimension, criterion: 'fixture', reason: 'fixture', source: 'rule', observed: 'fixture', status: 'pass',
+    })) }, safety: { status: 'unknown', evidence: [{ dimension: 'content_safety', status: 'unknown', source: 'rule', criterion: 'fixture', reason: 'fixture' }] },
+  })),
+    reviewHtml: options.reviewHtml || (async ({ animation }) => ({ runtime: 'pass', motion: animation ? 'pass' : 'not-requested', visual: 'pass', issues: [] })) };
   if (options.textArtifacts) infrastructure.artifacts.textFiles = options.textArtifacts;
   const application = createTsRequire(process.cwd(), mocks)('./apps/api/agent-application');
   return {
@@ -804,6 +812,7 @@ test('successful searches return provider links as source records without copyin
   const result = await agent.post([{ role: 'user', content: '搜索项目的最新公告' }], { webMode: 'always' });
   assert.equal(result.webSearchDecision.status, 'searched');
   assert.equal(result.webSearch.resultCount, 2);
+  assert.equal(result.verificationGap, undefined);
   assert.deepEqual(result.webSearch.sourceLinks, [safe]);
   assert.equal(agent.runtimeLoads.length, 0);
 });
@@ -834,10 +843,117 @@ test('research and PPT delivery share one turn and use only successful sources',
   const failure = harness({ searchWeb: async () => { throw new Error('search unavailable'); } });
   const result = await failure.post(request, { webMode: 'auto' });
   assert.equal(result.webSearchDecision.status, 'failed');
+  assert.equal(result.verificationGap, 'search_incomplete');
+  assert.equal(result.resultState, 'partial');
   assert.match(result.message, /尚未生成文件/);
   assert.deepEqual(result.files, []);
   assert.equal(failure.presentationCalls.length, 0);
   assert.equal(failure.modelCalls.length, 0);
+});
+
+test('required search without results settles as unverified in JSON and SSE without exposing provider diagnostics', async () => {
+  for (const stream of [false, true]) {
+    const agent = harness({ searchWeb: async () => { throw new Error('timeout: private-fixture-diagnostic'); } });
+    const output = await agent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
+      messages: [{ role: 'user', content: '搜索项目的最新公告' }], webMode: 'always', stream,
+    }) }));
+    assert.equal(output.kind, stream ? 'stream' : 'json');
+    const result = !stream ? output.body : (await new Response(output.body).text()).trim().split(/\r?\n\r?\n/u)
+      .map((frame) => JSON.parse(frame.replace(/^data:\s*/u, ''))).find((event) => event.type === 'final');
+    assert.equal(result.verificationGap, 'search_incomplete');
+    assert.equal(result.resultState, 'partial');
+    assert.equal(result.webSearchDecision.status, 'failed');
+    assert.match(result.webSearchDecision.reason, /超时/u);
+    assert.doesNotMatch(JSON.stringify(result), /private-fixture-diagnostic/u);
+    assert.equal(agent.searchCalls.length, 1);
+    assert.equal(agent.modelCalls.length, 0);
+    assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
+  }
+});
+
+test('unsubstantiated native search prose falls back once and uses the external evidence', async () => {
+  let nativeRequests = 0;
+  const source = { title: '项目公告', url: 'https://example.test/news' };
+  const agent = harness({
+    runNativeWebSearch: async () => {
+      nativeRequests += 1;
+      return { resultCount: 0, citations: [], structuredCitations: [], text: 'unsupported-fixture-answer' };
+    },
+    searchWeb: async (query) => ({ provider: 'test-search', query, intent: { entities: [] }, resultCount: 1,
+      status: 'SEARCH_SUCCESS', results: [source] }),
+    reply: (payload) => {
+      assert.ok(payload.messages.some((message) => message.content?.includes(source.url)));
+      assert.doesNotMatch(JSON.stringify(payload), /unsupported-fixture-answer/u);
+      return { content: '已核对外部来源。' };
+    },
+  });
+  const result = await agent.post([{ role: 'user', content: '搜索项目的最新公告' }], { webMode: 'always' });
+  assert.equal(nativeRequests, 1);
+  assert.equal(agent.searchCalls.length, 1);
+  assert.equal(result.webSearchDecision.status, 'searched');
+  assert.equal(result.webSearch.fallbackFrom, 'native');
+  assert.deepEqual(result.webSearch.sourceLinks, [source]);
+  assert.equal(result.message, '已核对外部来源。');
+  assert.equal(result.verificationGap, undefined);
+  assert.equal(agent.runtimeLoads.length, 0);
+});
+
+test('out-of-range or undated search hits stay visible as leads without validating the answer or generating a PPT', async () => {
+  const source = { title: '候选公告', url: 'https://example.test/old-news' };
+  for (const stream of [false, true]) {
+    const agent = harness({
+      searchWeb: async (query) => ({ provider: 'test-search', query, intent: { entities: [] }, resultCount: 1,
+        status: 'SEARCH_DATE_MISMATCH', rounds: 3, coverage: { datedResults: stream ? 0 : 1, matchedTimeRange: 0 },
+        results: [{ ...source, snippet: 'unverified-fixture-body' }] }),
+      reply: () => ({ content: '今天的公告已经核对完毕。' }),
+    });
+    const content = stream ? '搜索今天的项目公告' : '查一下 2026 年国内 AI 视频模型有哪些，做成 PPT';
+    const output = await agent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
+      messages: [{ role: 'user', content }], webMode: 'always', stream,
+    }) }));
+    assert.equal(output.kind, stream ? 'stream' : 'json');
+    const result = !stream ? output.body : (await new Response(output.body).text()).trim().split(/\r?\n\r?\n/u)
+      .map((frame) => JSON.parse(frame.replace(/^data:\s*/u, ''))).find((event) => event.type === 'final');
+    assert.equal(result.verificationGap, 'search_incomplete');
+    assert.equal(result.resultState, 'partial');
+    assert.equal(result.webSearchDecision.status, 'failed');
+    assert.match(result.webSearchDecision.reason, stream ? /发布时间/u : /时间范围/u);
+    assert.match(result.message, /线索/u);
+    if (!stream) assert.match(result.message, /尚未生成文件/u);
+    assert.deepEqual(result.webSearch.sourceLinks, [source]);
+    assert.doesNotMatch(JSON.stringify(result), /unverified-fixture-body|今天的公告已经核对完毕/u);
+    assert.equal(agent.searchCalls.length, 1);
+    assert.equal(agent.presentationCalls.length, 0);
+    assert.equal(agent.modelCalls.length, 0);
+    assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
+  }
+});
+
+test('a positive search count without a usable source or relevant result is insufficient', async () => {
+  for (const status of ['SEARCH_SUCCESS', 'SEARCH_LOW_RELEVANCE']) {
+    const agent = harness({ searchWeb: async (query) => ({ provider: 'test-search', query, intent: { entities: [] }, resultCount: 1,
+      status, coverage: { highQualityResults: 0 }, results: status === 'SEARCH_SUCCESS' ? [] : [{ title: '无关线索', url: 'https://example.test/other' }] }),
+      reply: () => ({ content: '已全部核实。' }),
+    });
+    const result = await agent.post([{ role: 'user', content: '搜索项目的最新公告' }], { webMode: 'always' });
+    assert.equal(result.verificationGap, 'search_incomplete');
+    assert.equal(result.webSearchDecision.status, 'failed');
+    assert.equal(agent.modelCalls.length, 0);
+  }
+});
+
+test('limited search coverage with a matching source keeps a supported answer available', async () => {
+  const agent = harness({ searchWeb: async (query) => ({ provider: 'test-search', query, intent: { entities: [] }, resultCount: 1,
+    status: 'SEARCH_DATE_MISMATCH', coverage: { datedResults: 1, matchedTimeRange: 1 }, results: [{ title: '公告', url: 'https://example.test/news' }] }),
+    reply: (payload) => {
+      assert.ok(payload.messages.some((message) => message.content?.includes('时间范围内的来源数量不足')));
+      return { content: '仅核对到一条公告，覆盖有限。' };
+    },
+  });
+  const result = await agent.post([{ role: 'user', content: '搜索今天的项目公告' }], { webMode: 'always' });
+  assert.equal(result.webSearchDecision.status, 'searched');
+  assert.match(result.message, /仅核对到一条公告/u);
+  assert.equal(result.verificationGap, undefined);
 });
 
 test('always-mode news search calls the search adapter and reports failure without a model denial', async () => {
@@ -1667,7 +1783,7 @@ test('configured decision model can route an ambiguous request to web without pr
     intentClassifierRuntime: externalRouteClassifierRuntime,
     mcpServers: [{ id: 'windows-test', name: 'Windows', enabled: true, allowWrite: true }],
     reply: externalRouteReply('web'),
-    searchWeb: async (query) => ({ query, intent: { entities: [] }, results: [{ title: '结果', url: 'https://example.test', snippet: '结果内容' }], status: 'ok', resultCount: 1, rounds: 1 }),
+    searchWeb: async (query) => ({ query, intent: { entities: [] }, results: [{ title: '结果', url: 'https://example.test', snippet: '结果内容' }], status: 'SEARCH_SUCCESS', resultCount: 1, rounds: 1 }),
   });
   await agent.post([{ role: 'user', content: '帮我处理一下这个任务' }], { webMode: 'auto' });
   assert.equal(agent.searchCalls.length, 1);
@@ -2134,6 +2250,7 @@ test('workspace delivery never writes after only one of two required sources is 
   const result = await harness({ ...fixture.toolOptions, reply: (_payload, count) => replies[count - 1] || { content: '假称已完成' } }).post(deliveryInput);
   assert.equal(result.ok, true);
   assert.equal(result.resultState, 'partial');
+  assert.equal(result.verificationGap, 'files_incomplete');
   assert.match(result.message, /仍缺少可确认的资料读取结果/);
   assert.deepEqual(fixture.saves, []);
   assert.deepEqual(result.files, []);
@@ -2151,6 +2268,7 @@ test('workspace delivery keeps verified downloads when the model cannot finish t
   assert.equal(result.ok, true);
   assert.equal(result.resultState, 'partial');
   assert.match(result.message, /已核验 1\/2 份文件/);
+  assert.equal(result.verificationGap, 'files_incomplete');
   assert.deepEqual(fixture.saves, ['b.md']);
   assert.deepEqual(result.files.map(({ name }) => name), ['b.md']);
 });
@@ -2574,16 +2692,19 @@ test('MCP provider continuation failure skips fallback summary and settles as in
       body: JSON.stringify({ messages: [{ role: 'user', content: '帮我搜索 GitHub 项目列表并说明查到什么' }], webMode: 'off', ...(stream ? { stream: true } : {}) }),
     });
     const output = await agent.postRaw(request);
-    let message;
+    let response;
     if (stream) {
       assert.equal(output.kind, 'stream');
       const events = (await new Response(output.body).text()).trim().split(/\r?\n\r?\n/).map((frame) => JSON.parse(frame.slice(6)));
-      message = events.find((event) => event.type === 'final')?.message;
+      response = events.find((event) => event.type === 'final');
     } else {
       assert.equal(output.kind, 'json');
-      message = output.body.message;
+      response = output.body;
     }
 
+    const { message } = response;
+    assert.equal(response.resultState, 'partial');
+    assert.equal(response.verificationGap, 'tool_incomplete');
     assert.deepEqual(agent.mcpCalls, [{ server: 'github', toolName: 'search_repositories', args: { query: 'sanmao-ai' } }]);
     const failedContinuation = agent.modelCalls.find((call) => call.payload.tool_choice === 'auto' && call.payload.messages.some((entry) => entry.role === 'tool'));
     assert.ok(failedContinuation, 'the failing continuation must occur after the MCP result was returned');
@@ -3142,6 +3263,25 @@ test('English browser follow-ups discover Browser MCP and re-observe after a cli
   assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['browser_click', 'browser_snapshot']);
   assert.ok(agent.calls.some((call) => call.messages.some((message) => /最近一次页面变更之后还没有新的成功页面观察/.test(String(message.content || '')))));
   assert.match(result.message, /收藏已完成/);
+  assert.equal(result.verificationGap, undefined);
+});
+
+test('browser Agent cannot settle a click as completed without a fresh observation', async () => {
+  const agent = harness({
+    tabbitAvailable: true,
+    tabbitBrowserToolGuide: realBrowserGuidance.TABBIT_BROWSER_TOOL_GUIDE,
+    runTabbitBrowserAction: async () => ({ ok: true, response: { action: '收藏已点击' } }),
+    reply: (_payload, count) => count === 1
+      ? { tool_calls: [{ id: 'write', function: { name: 'tabbit_browser', arguments: JSON.stringify({
+        action: 'nodejs', requestId: 'write-1', code: 'await page.getByRole("button", { name: "收藏" }).click()', readOnly: false,
+      }) } }] } : { content: '收藏已完成。' },
+  });
+  const result = await agent.post([{ role: 'user', content: '请用 Tabbit 浏览器访问 https://example.com 并点击收藏按钮' }]);
+  assert.equal(agent.tabbitCalls.length, 1);
+  assert.equal(result.resultState, 'partial');
+  assert.equal(result.verificationGap, 'browser_incomplete');
+  assert.match(result.message, /尚未重新观察页面状态/);
+  assert.doesNotMatch(result.message, /收藏已完成/);
 });
 
 test('Tabbit Agent re-observes after a mutating nodejs script before reporting completion', async () => {
@@ -3425,6 +3565,8 @@ test('desktop Agent does not report success when requested typing is still missi
   const result = await agent.post([{ role: 'user', content: '请打开记事本，输入 SANMAO_MCP_AGENT_CHECK，然后截图核验' }]);
   assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['App']);
   assert.match(result.message, /任务未完成/);
+  assert.equal(result.resultState, 'partial');
+  assert.equal(result.verificationGap, 'desktop_incomplete');
   assert.match(result.message, /还没有成功的 Type/);
   assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
   assert.match(agent.generationLogFinishes.at(-1).error, /还没有成功的 Type/);
@@ -5099,7 +5241,7 @@ test('HTML delivery reports real progress before completion and packages the sam
   assert.equal(agent.modelCalls.length, 1);
   assert.deepEqual(result.progressSteps.map(({ stage, status }) => [stage, status]), [
     ['html_preparation', 'completed'], ['html_generation', 'completed'], ['html_receiving', 'completed'],
-    ['html_validation', 'completed'], ['html_packaging', 'completed'], ['html_delivery', 'completed'],
+    ['html_validation', 'completed'], ['html_runtime', 'completed'], ['html_packaging', 'completed'], ['html_delivery', 'completed'],
   ]);
   assert.equal((await progress.readAgentProgress(runId)).done, true);
   assert.equal(result.files.length, 2);
@@ -7492,4 +7634,194 @@ test('a brief confirmation of an explicit image offer continues through the imag
   assert.match(agent.images[0].prompt, /拟人化动漫牛羊/u);
   assert.equal(agent.imageRuntimeRequests[0].id, 'test-image');
   assert.deepEqual(data.images.map((image) => image.url), [imageRef]);
+});
+
+test('runtime review repairs the HTML candidate before packaging and retests delivered bytes', async () => {
+  const inspected = [];
+  const broken = animatedInteractiveHtml.replace('单轮车小丑', '初稿');
+  const agent = harness({
+    progress: htmlProgressFixture(),
+    reviewHtml: async ({ html }) => {
+      inspected.push(html);
+      return html === broken ? { runtime: 'fail', issues: ['script-error'], visual: 'unknown', motion: 'unknown' }
+        : { runtime: 'pass', issues: [], visual: 'unknown', motion: 'pass' };
+    },
+    reply(payload, count) {
+      if (count === 1) return { content: broken };
+      assert.match(payload.messages.at(-1).content, /未捕获的脚本错误/u);
+      return { content: animatedInteractiveHtml };
+    },
+  });
+  const result = await agent.post(requestedHtml, { runId: 'run-html-runtime-retest' });
+  assert.equal(result.ok, true);
+  assert.deepEqual(inspected, [broken, animatedInteractiveHtml]);
+  assert.equal(result.files[0].content, inspected.at(-1));
+  assert.equal(result.resultState, 'partial');
+  assert.equal(result.verificationGap, 'visual_review');
+  assert.equal(agent.modelCalls.length, 2);
+  assert.match(result.message, /多帧画面有变化。画面与需求是否相符尚未确认/u);
+  assert.doesNotMatch(JSON.stringify(result.progressSteps), /初稿/u);
+  assert.deepEqual(result.progressSteps.filter((step) => step.stage === 'html_runtime').map((step) => step.status), ['failed', 'completed']);
+});
+
+test('persistent runtime defects prevent delivery and do not start another repair cycle', async () => {
+  let packaged = false;
+  const agent = harness({
+    describeProviderFailure: (error) => error.message,
+    reviewHtml: async () => ({ runtime: 'pass', issues: ['still-frame'], visual: 'unknown', motion: 'fail' }),
+    reply: () => ({ content: animatedInteractiveHtml }),
+    generateArchiveArtifact: async () => { packaged = true; },
+  });
+  const result = await agent.post(requestedHtml);
+  assert.equal(agent.modelCalls.length, 2);
+  assert.equal(packaged, false);
+  assert.equal(result.files, undefined);
+  assert.match(result.error, /未见动画变化/u);
+});
+
+test('standalone chat image enables local visual review and keeps a failed draft without another image request', async () => {
+  let localReview;
+  const agent = harness({
+    intentClassifierRuntime: creativeDecisionModel,
+    reply: (_payload, _number, model) => model === 'jev-1.14'
+      ? creativeDecision('IMAGE') : { content: null, tool_calls: [creativeDecisionImageCall] },
+    reviewImageArtifact: async (input) => {
+      localReview = input.localReview;
+      return { version: 'p1', mediaKind: 'image', artifactRef: input.artifactRef, checkedAt: new Date().toISOString(),
+        capability: { status: 'fail', evidence: [{ source: 'vision', dimension: 'brief_visual_compliance', status: 'fail', reason: '主体不符', criterion: '主体', observed: '未见指定主体' }] },
+        safety: { status: 'unknown', evidence: [{ source: 'rule', dimension: 'content_safety', status: 'unknown', reason: '未确认', criterion: '安全' }] } };
+    },
+  });
+  const result = await agent.post([{ role: 'user', content: '画一张小猫' }]);
+  assert.equal(localReview?.edit, false);
+  assert.equal(agent.images.length, 1);
+  assert.equal(result.images[0].creativeReview.capability.status, 'fail');
+  assert.equal(result.resultState, 'partial');
+  assert.match(result.message, /候选稿/u);
+  assert.equal(result.verificationGap, 'image_review');
+});
+
+test('project verification gap is visible in JSON and SSE instead of an unsupported final answer', async () => {
+  const root = process.cwd();
+  for (const stream of [false, true]) {
+    const agent = harness({ filesystemRoots: [root], publicSettings: { mcpApprovalPolicy: 'full' },
+      reply: (payload) => payload.messages.some((item) => item.tool_call_id === 'inspect-only')
+        ? { content: '所有测试已经通过。' }
+        : { content: null, tool_calls: [{ id: 'inspect-only', type: 'function', function: { name: 'project_terminal', arguments: JSON.stringify({ command: 'Get-ChildItem -Name src' }) } }] },
+    });
+    const summaries = [];
+    const output = await agent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
+      messages: [{ role: 'user', content: '请检查当前项目代码结构，搜索 src 中的初始化入口并运行测试，再根据真实执行结果指出下一步。' }],
+      webMode: 'off', projectDirectory: root, stream,
+    }) }), stream ? undefined : {
+      signal: new AbortController().signal, now: Date.now, checkpoint: async () => {},
+      saveVerificationSummary: async (summary, callId) => { summaries.push({ ...summary, callId }); },
+    });
+    if (!stream) assert.deepEqual(summaries.map(({ pending, callId }) => [pending, callId]), [[['test'], 'inspect-only']]);
+    const result = !stream ? output.body : (await new Response(output.body).text()).trim().split(/\r?\n\r?\n/u)
+      .map((frame) => JSON.parse(frame.replace(/^data:\s*/u, ''))).find((event) => event.type === 'final');
+    assert.equal(result.verificationGap, 'project_check');
+    assert.equal(result.resultState, 'partial');
+    assert.doesNotMatch(result.message, /所有测试已经通过/u);
+    assert.equal(agent.projectTerminalCalls.length, 1);
+    assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
+  }
+});
+
+test('standalone chat image with inconclusive evidence remains a candidate without copying to a project', async () => {
+  let copies = 0;
+  const root = process.cwd();
+  const agent = harness({ generatedImageRef: '/api/storage/file?name=candidate.png', filesystemRoots: [root],
+    projectArtifactDelivery: { copyGeneratedImage: async () => { copies += 1; } },
+    intentClassifierRuntime: creativeDecisionModel,
+    reply: (_payload, _number, model) => model === 'jev-1.14'
+      ? creativeDecision('IMAGE') : { content: null, tool_calls: [creativeDecisionImageCall] },
+    reviewImageArtifact: async (input) => {
+      const unknown = { source: 'vision', status: 'unknown', reason: '未确认', criterion: '视觉' };
+      return { version: 'p1', mediaKind: 'image', artifactRef: input.artifactRef, checkedAt: new Date().toISOString(),
+        capability: { status: 'unknown', evidence: [{ ...unknown, dimension: 'brief_visual_compliance' }] },
+        safety: { status: 'unknown', evidence: [{ ...unknown, dimension: 'content_safety' }] } };
+    },
+  });
+  const result = await agent.post([{ role: 'user', content: '画一张小猫' }], { projectDirectory: root });
+  assert.equal(agent.images.length, 1);
+  assert.equal(result.images.length, 1);
+  assert.equal(copies, 0);
+  assert.equal(result.verificationGap, 'visual_review');
+  assert.match(result.message, /未自动写入项目目录/u);
+});
+
+test('unavailable HTML runtime keeps a downloadable draft, no project copy or billable repair', async () => {
+  const root = process.cwd();
+  let copies = 0;
+  const agent = harness({ progress: htmlProgressFixture(), filesystemRoots: [root],
+    projectArtifactDelivery: { save: async () => { copies += 1; } },
+    reviewHtml: async () => ({ runtime: 'unknown', motion: 'unknown', visual: 'unknown', issues: [] }),
+    reply: () => ({ content: animatedInteractiveHtml }),
+  });
+  const result = await agent.post(requestedHtml, { runId: 'runtime-missing-browser', projectDirectory: root });
+  assert.equal(result.verificationGap, 'html_runtime');
+  assert.equal(result.files[0].content, animatedInteractiveHtml);
+  assert.equal(copies, 0);
+  assert.equal(result.progressSteps.find((step) => step.stage === 'html_runtime').status, 'failed');
+  assert.equal(result.progressSteps.at(-1).status, 'failed');
+  assert.equal(agent.modelCalls.length, 1);
+});
+
+test('Canvas HTML keeps an inconclusive review visible even without the chat progress panel', async () => {
+  const agent = harness({
+    reviewHtml: async () => ({ runtime: 'pass', motion: 'pass', visual: 'unknown', issues: [] }),
+    reply: () => ({ content: animatedInteractiveHtml }),
+  });
+  const result = await agent.post(requestedHtml, { source: 'canvas', executionMode: 'agent-dock' });
+  assert.equal(result.verificationGap, 'visual_review');
+  assert.equal(result.resultState, 'partial');
+  assert.equal(result.files[0].content, animatedInteractiveHtml);
+  assert.match(result.message, /候选稿/u);
+  assert.equal(agent.modelCalls.length, 1);
+});
+
+test('real browser review and ZIP packaging deliver only the retested HTML after a script error', {
+  skip: requireTs('./agent/browser-executable').browserExecutable() ? false : 'Local Chromium unavailable', timeout: 70_000,
+}, async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-html-repair-zip-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { createArtifactStore, generateArchiveArtifact, readArchiveEntries } = requireTs('./artifacts/index');
+  const store = createArtifactStore({ root, cleanup: false });
+  const { createHtmlReviewer } = requireTs('./agent/html-review');
+  const check = createHtmlReviewer(async ({ frames }) => ({ status: 'pass', criterion: 'fixture', observed: `${frames.length} frames`, reason: 'mocked visual assessment' }));
+  const broken = animatedInteractiveHtml.replace('<script>', '<script>throw new Error("synthetic-script-error");');
+  const inspections = [];
+  let packaged = 0;
+  const agent = harness({
+    progress: htmlProgressFixture(),
+    generateArchiveArtifact: (input) => { packaged += 1; return generateArchiveArtifact(input, store); },
+    reviewHtml: async (input) => {
+      const review = await check(input);
+      inspections.push(review);
+      return review;
+    },
+    reply(payload, count) {
+      if (count === 1) return { content: broken };
+      assert.match(payload.messages.at(-1).content, /未捕获的脚本错误/u);
+      return { content: animatedInteractiveHtml };
+    },
+  });
+  const result = await agent.post([{ role: 'user', content: '生成一个带交互的 HTML 动画，展示向右移动的单轮车小丑，命名为 motion.html' }], { runId: 'run-html-repair-zip' });
+  assert.equal(result.files?.[0]?.name, 'motion.html');
+  assert.equal(agent.mcpCalls.length, 0);
+  assert.equal(agent.projectTerminalCalls.length, 0);
+  assert.equal(result.ok, true);
+  assert.equal(result.verificationGap, undefined);
+  assert.deepEqual(inspections.map((inspection) => inspection.issues), [['script-error'], []]);
+  assert.equal(inspections[1].motion, 'pass');
+  assert.equal(agent.modelCalls.length, 2);
+  assert.equal(packaged, 1);
+  const [html, zip] = result.files;
+  assert.equal(html.content, animatedInteractiveHtml);
+  const artifact = await store.read(zip.artifactId);
+  const entries = readArchiveEntries(readFileSync(artifact.filePath));
+  assert.deepEqual(Object.keys(entries), [html.name]);
+  assert.deepEqual(Buffer.from(entries[html.name]), Buffer.from(animatedInteractiveHtml, 'utf8'));
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
 });

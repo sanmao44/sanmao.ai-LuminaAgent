@@ -28,6 +28,27 @@ test('explicit mismatch fails, while incomplete visual coverage stays unknown', 
   assert.match(incomplete.reason, /静帧/);
 });
 
+test('conflicting visual evidence cannot trigger a rewrite or pass delivery based on a label alone', () => {
+  const brief = '红色的圆形向右移动';
+  const actual = '红色圆形物体在连续帧中位置发生了移动，整体呈现向右平移的趋势。';
+  const decide = (result, summary, observation = actual) => localVision.interpretVisualAssessment({
+    coverage: 'complete', summary, checks: [{ dimension: '动作', requirement: brief, observation, result }],
+  }, brief);
+  const contradictory = decide('mismatch', actual);
+  assert.equal(contradictory.status, 'unknown');
+  assert.match(contradictory.reason, /未说明具体差异/);
+  assert.equal(decide('match', '移动方向与要求不符。').status, 'unknown');
+  assert.equal(decide('mismatch', '无法确认是否存在差异。', '不确定，未见明显运动。').status, 'unknown');
+  assert.equal(decide('match', '').status, 'unknown');
+  assert.equal(decide('match', '画面符合要求。', '无法确认运动方向。').status, 'unknown');
+  assert.equal(decide('mismatch', '移动方向与要求不符。', '物体向左移动而非向右。').status, 'fail');
+  assert.equal(decide('match', '红色圆形向右移动。').status, 'pass');
+  const raw = { index: 0, dimension: '动作', observation: actual, result: 'match' };
+  for (const [coverage, result] of [[['complete'], 'match'], ['complete', ['match']]]) {
+    assert.equal(localVision.parseAssessment(JSON.stringify({ coverage, summary: actual, checks: [{ ...raw, result }] }), [brief]), null);
+  }
+});
+
 test('check-list output without coverage metadata remains uncertain', () => {
   const assessment = localVision.parseAssessment(JSON.stringify([{
     dimension: '商品主体', requirement: '商品', observation: '画面中看到人物', result: 'match',
@@ -272,7 +293,7 @@ test('returns unknown at the deadline and retains queued calls until uncancellab
   }
 });
 
-test('serializes concurrent image reviews instead of dropping the later output', async () => {
+test('shares one CPU slot while honoring separate Agent and default review deadlines', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'creative-review-queue-'));
   const previousPath = process.env.SANMAO_CREATIVE_REVIEW_MODEL_DIR;
   process.env.SANMAO_CREATIVE_REVIEW_MODEL_DIR = directory;
@@ -295,6 +316,7 @@ test('serializes concurrent image reviews instead of dropping the later output',
       }],
     });
     const reviewer = localVision.createLocalCreativeVisualReviewer({
+      deadlineMs: 30,
       loadRuntime: async () => ({
         processor,
         model: { generate: async () => {
@@ -311,9 +333,13 @@ test('serializes concurrent image reviews instead of dropping the later output',
         readImage: async () => ({ image: true }),
       }),
     });
-    const first = reviewer({ mediaKind: 'image', brief: '展示第一件商品', frames: [frame()] });
-    const second = reviewer({ mediaKind: 'image', brief: '展示第二件商品', frames: [frame()] });
+    const agentBudget = { deadlineMs: 5_000 };
+    const first = reviewer({ mediaKind: 'image', brief: '展示第一件商品', frames: [frame()] }, agentBudget);
     await firstStarted;
+    const second = reviewer({ mediaKind: 'image', brief: '展示第二件商品', frames: [frame()] }, agentBudget);
+    const expired = await reviewer({ mediaKind: 'video', brief: '默认时限', frames: [frame()] });
+    assert.equal(expired.status, 'unknown');
+    assert.match(expired.reason, /30 毫秒 deadline/);
     assert.equal(generateCalls, 1, 'the second request waits for the single CPU model slot');
     resolveFirst();
     const results = await Promise.all([first, second]);

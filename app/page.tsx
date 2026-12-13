@@ -157,6 +157,7 @@ import AgentMessageReferences from '@/components/AgentMessageReferences';
 import AgentMessageTools from '@/components/AgentMessageTools';
 import AgentMessagePending from '@/components/AgentMessagePending';
 import AgentProgressSummary from '@/components/AgentProgressSummary';
+import AgentImageReview from '@/components/AgentImageReview';
 import AgentMessageLabel from '@/components/AgentMessageLabel';
 import AgentIntentPreview from '@/components/AgentIntentPreview';
 import AgentDeliveryBadge from '@/components/AgentDeliveryBadge';
@@ -5783,6 +5784,7 @@ export default function Page() {
             storedImages.map((image)=>({
                 url: image.url,
                 localFileName: image.localFileName,
+                creativeReview: image.creativeReview,
                 revisedPrompt: image.revisedPrompt
             })),
             {
@@ -7173,7 +7175,7 @@ export default function Page() {
                     ...version, content: data.message || '已完成。', images, files, ...(followUps ? { followUps } : {}), progressSteps: data.progressSteps || undefined, commandSteps: data.commandSteps || undefined, webSearch: data.webSearch || undefined,
                     webSearchDecision: data.webSearchDecision || undefined, skills: Array.isArray(data.skills) && data.skills.length ? data.skills : undefined,
                     mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined, approval: data.approval || undefined,
-                    deliverable: data.deliverable || 'TEXT', needsInput, intentPreview: data.intentPreview || undefined, interrupted: data.cancelled || undefined
+                    deliverable: data.deliverable || 'TEXT', needsInput, verificationGap: data.verificationGap, intentPreview: data.intentPreview || undefined, interrupted: data.cancelled || undefined
                 } : version);
                 const { assistantRun: _assistantRun, pending: _pending, pendingSince: _pendingSince, agentRunStatus: _agentRunStatus, ...rest } = message;
                 const result = applyMessageVersion({ ...rest, activity: undefined, retrying: false }, versions, versions.findIndex((version) => version.id === request.retryVersionId));
@@ -7185,7 +7187,7 @@ export default function Page() {
                 ...rest, content: data.message || '已完成。', images, files, ...(followUps ? { followUps } : {}), progressSteps: data.progressSteps || undefined, commandSteps: data.commandSteps || undefined, webSearch: data.webSearch || undefined,
                 webSearchDecision: data.webSearchDecision || undefined, skills: Array.isArray(data.skills) && data.skills.length ? data.skills : undefined,
                 mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined, fallbackFrom: data.fallbackFrom || undefined,
-                approval: data.approval || undefined, deliverable: data.deliverable || message.deliverable || 'TEXT', needsInput, intentPreview: data.intentPreview || undefined,
+                approval: data.approval || undefined, deliverable: data.deliverable || message.deliverable || 'TEXT', needsInput, verificationGap: data.verificationGap, intentPreview: data.intentPreview || undefined,
                 interrupted: data.cancelled || undefined, agentRunStatus: data.cancelled ? request.runStatus : undefined,
                 ...(message.task ? { task: message.task, durationSeconds: data.durationSeconds || message.durationSeconds } : {})
             };
@@ -7884,6 +7886,7 @@ export default function Page() {
                         mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined,
                         approval: data.approval || undefined,
                         deliverable: data.deliverable || 'TEXT',
+                        verificationGap: data.verificationGap,
                         needsInput: data.needsInput === true || data.deliverable === 'CLARIFY',
                         interrupted: data.cancelled || undefined,
                         intentPreview: data.intentPreview || undefined,
@@ -8409,6 +8412,7 @@ export default function Page() {
                     fallbackFrom: data.fallbackFrom || undefined,
                     approval: data.approval || undefined,
                     deliverable: data.deliverable || selectedDeliverable,
+                    verificationGap: data.verificationGap,
                     needsInput: data.needsInput === true || data.deliverable === 'CLARIFY',
                     interrupted: data.cancelled || undefined,
                     agentRunStatus: data.cancelled ? agentRequest.runStatus : undefined,
@@ -9922,7 +9926,8 @@ export default function Page() {
                                                                              className: "message-needs-input-badge",
                                                                              children: "等待补充信息"
                                                                          }),
-                                                                         message.role === 'assistant' && !message.pending && !message.intentPreview && /*#__PURE__*/ _jsx(AgentDeliveryBadge, {
+                                                                         message.role === 'assistant' && !message.pending && (!message.intentPreview || message.verificationGap) && /*#__PURE__*/ _jsx(AgentDeliveryBadge, {
+                                                                             verificationGap: message.verificationGap,
                                                                              deliverable: message.deliverable,
                                                                              files: message.files,
                                                                              hasApproval: Boolean(message.approval || message.approvalResult)
@@ -9975,6 +9980,7 @@ export default function Page() {
                                                                                 ])
                                                                         }, item.id)
                                                                 }) : null,
+                                                                message.role === 'assistant' && message.images?.length ? _jsx(AgentImageReview, { images: message.images }) : null,
                                                                 message.role === 'assistant' && /*#__PURE__*/ _jsx(AgentProgressSummary, {
                                                                     collapsible: true,
                                                                     live: message.pending || message.retrying,

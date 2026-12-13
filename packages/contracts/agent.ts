@@ -6,6 +6,7 @@
  */
 
 import type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
+import type { AgentVerificationGap, AgentVerificationSummary } from './agent-plan';
 import type { AgentExecutionContext } from './agent-execution-context';
 import type { AgentProjectCommandRequest, AgentProjectContext } from './project-command';
 import type { AgentCommandReceipt } from './local-command';
@@ -107,6 +108,8 @@ export type AgentAssistantRunStatus = {
   recovery?: AgentAssistantRunRecovery;
   resumeCapability?: AgentAssistantRunResumeCapability;
   error?: string;
+  verificationGap?: AgentVerificationGap;
+  verificationSummary?: AgentVerificationSummary & { checkpointSequence: number };
   /** Current live clarification; absent after the run is interrupted. */
   inputRequest?: AgentAssistantRunInputRequest;
   /** Safe-to-resume clarification retained after a service restart. */
@@ -116,7 +119,7 @@ export type AgentAssistantRunStatus = {
 /** User-visible execution stages. These records contain status labels only. */
 export type AgentProgressStage =
   | 'thinking' | 'web_search' | 'tool' | 'artifact' | 'skill' | 'mcp' | 'image' | 'answering' | 'workspace_tool'
-  | 'html_preparation' | 'html_generation' | 'html_receiving' | 'html_validation' | 'html_repair' | 'html_packaging' | 'html_delivery';
+  | 'html_preparation' | 'html_generation' | 'html_receiving' | 'html_validation' | 'html_runtime' | 'html_repair' | 'html_packaging' | 'html_delivery';
 
 export type AgentProgressOutcome = 'completed' | 'failed' | 'cancelled';
 

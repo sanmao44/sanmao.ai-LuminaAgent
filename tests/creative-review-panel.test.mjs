@@ -121,3 +121,19 @@ test('measured uncalibrated embeddings are displayed as reference signals, never
   assert.match(html, /第 2 行、第 3 列/u);
   assert.doesNotMatch(html, /发现问题|发现 \d+ 项问题|验收通过|综合分|总分/u);
 });
+
+test('chat self-review is bound to the actual image, including unknown and failed findings', () => {
+  const AgentImageReview = createTsRequire(process.cwd())('./components/AgentImageReview').default;
+  const render = (creativeReview, url = 'task-1:1') => renderToStaticMarkup(createElement(AgentImageReview, { images: [{ url, creativeReview }] }));
+  const image = report({ mediaKind: 'image' });
+  assert.equal(render(image, 'other.png'), '');
+  assert.equal(render({ ...image, capability: {} }), '');
+  assert.equal(render(report()), '');
+  assert.match(render(image), /图片自检 · 发现问题/u);
+  for (const status of ['unknown', 'pass']) {
+    const entry = evidence({ status, dimension: 'brief_visual_compliance', reason: '本次抽检', source: 'vision' });
+    const html = render({ ...image, capability: { status, evidence: [entry] } });
+    assert.match(html, status === 'unknown' ? /是否相符尚未确认/u : /画面符合需求/u);
+    assert.match(html, /本次抽检/u);
+  }
+});

@@ -59,3 +59,11 @@ test("gallery projection keeps per-image model overrides and provenance", () => 
   assert.equal(item.source, "edit");
   assert.deepEqual(item.provenance, [{ relation: "derived-from", fromId: "source", id: "provenance:derived-from:source:gallery-2", toId: "gallery-2" }]);
 });
+
+test('only the gallery item matching the reviewed artifact carries its evidence', () => {
+  const report = { artifactRef: 'original' };
+  const items = gallery.buildGalleryItems([{ url: 'original', creativeReview: report }, { url: 'other', creativeReview: report }],
+    { prompt: 'fixture' }, { createdAt: 1, createId: (_, i) => String(i) });
+  assert.deepEqual(items[0].creativeReview, report);
+  assert.equal(items[1].creativeReview, undefined);
+});

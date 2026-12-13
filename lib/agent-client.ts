@@ -1,5 +1,6 @@
 "use client";
 
+import { readAgentVerificationSummary, type AgentVerificationCheck } from "@/packages/contracts/agent-plan";
 import type { AgentDeliverable } from "./agent-intent";
 import type { ChatFile } from "./client-history";
 import type { AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
@@ -192,6 +193,7 @@ export type AgentResponse = AgentParallelReviewResult & {
   progressSteps?: AgentProgressStep[];
   commandSteps?: AgentExecutionStep[];
   resultState?: "partial";
+  verificationGap?: AgentAssistantRunStatus['verificationGap'];
   generations?: Array<Record<string, unknown>>;
   webSearch?: Record<string, unknown> | null;
   webSearchDecision?: Record<string, unknown>;
@@ -514,8 +516,30 @@ export type AgentAssistantRunGuidance = {
   inputPlaceholder?: string;
 };
 
+const checkNames: Record<AgentVerificationCheck, string> = {
+  test: '测试', build: '构建', typecheck: '类型检查', lint: '代码规范检查', verify: '项目检查',
+};
+
+function verificationHistory(status: AgentAssistantRunStatus) {
+  const summary = readAgentVerificationSummary(status.verificationSummary);
+  const sequence = status.verificationSummary?.checkpointSequence;
+  const current = status.checkpoint?.sequence;
+  if (!summary || !sequence || !Number.isSafeInteger(sequence) || sequence < 1 || !current || sequence > current) return '';
+  const { passed, pending, verifiedReadbacks, pendingReadbacks, pendingRetests, unconfirmed } = summary;
+  const parts = [
+    passed.length && `已通过${passed.map((key) => checkNames[key]).join('、')}`,
+    pending.length && `待检查${pending.map((key) => checkNames[key]).join('、')}`,
+    verifiedReadbacks && `已读回核对 ${verifiedReadbacks} 次`,
+    pendingReadbacks && `${pendingReadbacks} 个目标待读回`,
+    pendingRetests && `${pendingRetests} 项失败检查待复测`,
+    unconfirmed && '存在未确认的工具回执',
+  ].filter(Boolean);
+  const caveat = sequence < current ? '后续步骤尚未核验，以上记录可能已过期。' : '继续后需重新核验。';
+  return ` 上次验收记录中，${parts.join('，')}。${caveat}`;
+}
+
 /** Shared user-facing guidance for both the main chat and Canvas Agent. */
-export function assistantRunGuidance(status: AgentAssistantRunStatus): AgentAssistantRunGuidance {
+export function assistantRunGuidance(status: AgentAssistantRunImageDeliveryStatus): AgentAssistantRunGuidance {
   if (status.state === "paused") return {
     kind: "paused",
     label: "任务已暂停",
@@ -551,6 +575,12 @@ export function assistantRunGuidance(status: AgentAssistantRunStatus): AgentAssi
     label: "停止中",
     detail: "正在等待当前步骤结束。",
   };
+  if (status.state === 'interrupted' && status.savedImageDeliveryAvailable && canControlAssistantRun(status, 'resume_interrupted')) return {
+    kind: 'terminal', label: '图片已保存，交付中断', detail: '继续时会核对原图并交付，不会重新生成或再次计费。',
+  };
+  if (status.state === 'failed' && status.verificationGap) return {
+    kind: 'terminal', label: '验收未通过', detail: status.error || '尚未取得完成任务所需的证据。',
+  };
   if (["succeeded", "failed", "cancelled", "interrupted"].includes(status.state)) return {
     kind: "terminal",
     label: status.state === "succeeded"
@@ -560,7 +590,7 @@ export function assistantRunGuidance(status: AgentAssistantRunStatus): AgentAssi
         : status.state === "cancelled"
           ? "任务已取消"
           : "任务已中断",
-    detail: status.state === "succeeded"
+    detail: (status.state === "succeeded"
       ? status.error || "这轮任务已经结束。"
       : status.state === "failed"
         ? status.error || "这轮任务执行失败，未生成可交付结果。"
@@ -570,7 +600,8 @@ export function assistantRunGuidance(status: AgentAssistantRunStatus): AgentAssi
             ? "上一个工具步骤已确认完成；不会自动重放，可显式从检查点继续。"
             : status.recovery === "needs_review"
               ? "任务停在可能产生外部副作用的工具步骤；请先检查已有产物，再决定是否重试。"
-              : status.error || "任务缺少可重建的执行上下文，请检查已有产物后再决定是否重新提交。",
+              : status.error || "任务缺少可重建的执行上下文，请检查已有产物后再决定是否重新提交。")
+      + (status.state === 'interrupted' ? verificationHistory(status) : ''),
   };
   return {
     kind: "working",
@@ -711,6 +742,12 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
       throw Object.assign(new DOMException("已停止这一轮回答。", "AbortError"), {
         terminalState: "cancelled", progressSteps: reply.result?.progressSteps, commandSteps: steps,
       });
+    }
+    // Keep failed verification visible without hiding the user's saved candidate or command history.
+    if (reply.run.state === 'failed' && reply.run.verificationGap && reply.result?.ok !== false
+      && reply.result?.resultState === 'partial' && reply.result.verificationGap === reply.run.verificationGap
+      && typeof reply.result.message === 'string' && reply.result.message.trim()) {
+      return { ...(reply.result as AgentResponse), ...(steps.length ? { commandSteps: steps } : {}) };
     }
     if (reply.run.state === "failed" || reply.run.state === "interrupted") {
       const error = new Error(reply.run.error || String(reply.result?.error || "助手任务未完成。")) as AgentInterruptedRunError;

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, access } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, access, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { join, resolve } from 'node:path';
@@ -41,11 +41,18 @@ test('发布 ZIP 允许无共享 Worker 并保留空地址配置', async () => {
   const temporaryDirectory = await mkdtemp(join(resolve('.data'), 'release-zip-test-'));
   const output = join(temporaryDirectory, 'release.zip');
   try {
-    const sourceRef = await execFileAsync('git', ['rev-parse', '--verify', 'HEAD^'], { cwd: resolve('.') })
-      .then(({ stdout }) => stdout.trim(), () => 'HEAD');
+    // HEAD^ can already contain a configured relay. Exercise a real empty-config Git tree independently of history.
+    const cwd = temporaryDirectory;
+    await execFileAsync('git', ['init', '--quiet'], { cwd });
+    await mkdir(join(cwd, 'relay'));
+    await writeFile(join(cwd, 'relay/default-config.json'), JSON.stringify({ defaultMediaRelayUrl: '' }));
+    await writeFile(join(cwd, 'package.json'), JSON.stringify({ version: '1.0.0' }));
+    await writeFile(join(cwd, 'update.json'), '{}');
+    await execFileAsync('git', ['add', '--force', 'relay/default-config.json', 'package.json', 'update.json'], { cwd });
+    const { stdout } = await execFileAsync('git', ['write-tree'], { cwd });
     await execFileAsync(process.execPath, [
-      'scripts/build-release-zip.mjs', '--ref', sourceRef, '--output', output,
-    ], { cwd: resolve('.') });
+      resolve('scripts/build-release-zip.mjs'), '--ref', stdout.trim(), '--output', output,
+    ], { cwd });
     await access(output, constants.F_OK);
     const entries = unzipSync(await readFile(output));
     const relayConfig = JSON.parse(new TextDecoder().decode(entries['relay/default-config.json']));

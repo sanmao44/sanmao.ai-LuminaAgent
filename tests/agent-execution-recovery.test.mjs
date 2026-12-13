@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd(), {
@@ -183,6 +184,7 @@ test('审批或策略拦截保持硬停止，不进入自动恢复', async () =>
     maxSteps: 4,
     maxCalls: 4,
     failureRecovery: true,
+    verification: { projectWork: true, plan: { objective: '运行测试', acceptanceCriteria: [] }, terminalName: 'project_terminal', tools: [] },
     priorBatch: {
       calls: [blocked],
       execution: {
@@ -203,6 +205,7 @@ test('审批或策略拦截保持硬停止，不进入自动恢复', async () =>
   });
 
   assert.equal(outcome.stopReason, 'tool_failure');
+  assert.equal(outcome.verificationGap, undefined);
   assert.equal(outcome.text, '');
   assert.equal(modelCalls, 0);
   assert.equal(executions, 0);
@@ -367,7 +370,7 @@ function terminalExitFailure(call, exitCode = 2) {
   };
 }
 
-test('full-access terminal recovery permits one different command after a confirmed nonzero exit', async () => {
+test('full-access terminal recovery rejects success prose after a different command without a passing retest', async () => {
   const failed = toolCall('terminal-first', 'project_terminal', { command: 'npm test' });
   const recovery = toolCall('terminal-recovery', 'project_terminal', { command: 'npm run check' });
   const executions = [];
@@ -398,9 +401,11 @@ test('full-access terminal recovery permits one different command after a confir
       return { content: '核验命令成功，任务完成。', tool_calls: [] };
     },
   });
-  assert.equal(outcome.stopReason, 'no_tool_calls');
-  assert.equal(outcome.text, '核验命令成功，任务完成。');
-  assert.equal(modelCalls, 2);
+  assert.equal(outcome.stopReason, 'verification_gap');
+  assert.equal(outcome.verificationGap, 'retest');
+  assert.equal(outcome.text, '');
+  assert.match(modelPrompts[2], /复测/u);
+  assert.equal(modelCalls, 3);
   assert.equal(executions.length, 1);
   assert.deepEqual(JSON.parse(executions[0]), { command: 'npm run check' });
 });
@@ -483,6 +488,7 @@ test('full-access terminal recovery repeats repair and verification until the co
   const verifyTwo = toolCall('terminal-loop-verify-2', 'project_terminal', { command: 'npm test' });
   const executedCommands = [];
   const prompts = [];
+  const summaries = [];
   let verificationAttempts = 0;
   let modelCalls = 0;
 
@@ -514,6 +520,8 @@ test('full-access terminal recovery repeats repair and verification until the co
     maxSteps: 8,
     maxCalls: 5,
     failureRecovery: true,
+    verification: { projectWork: true, plan: { objective: '运行测试', acceptanceCriteria: [] }, terminalName: 'project_terminal', tools: [] },
+    saveVerificationSummary: async (summary, callId) => { summaries.push({ ...summary, callId }); },
     priorBatch: {
       calls: [failed],
       execution: {
@@ -538,10 +546,40 @@ test('full-access terminal recovery repeats repair and verification until the co
   assert.equal(outcome.stopReason, 'no_tool_calls');
   assert.equal(outcome.text, 'npm test 已成功，任务完成。');
   assert.equal(verificationAttempts, 2);
+  assert.deepEqual(summaries.map((s) => s.pendingRetests), [1, 1, 1, 1, 0]);
+  assert.deepEqual(summaries.at(-1).passed, ['test']);
+  assert.equal(summaries.at(-1).callId, verifyTwo.id);
   assert.equal(modelCalls, 5);
   assert.deepEqual(executedCommands, ['npm.cmd --version', 'npm test', 'node --version', 'npm test']);
   assert.equal(prompts.some((prompt) => /依据新输出继续/u.test(prompt)), true);
   assert.equal(outcome.recoveredCalls.some((call) => call.successfulCallId === 'terminal-loop-verify-2'), true);
+});
+
+test('a resolved terminal failure can be checked again after a later edit invalidates its pass', async () => {
+  const cmd = (id, command) => toolCall(id, 'project_terminal', { command });
+  const failed = cmd('first', 'npm test');
+  const replies = [cmd('repair', 'node fix.cjs'), cmd('retest', 'npm test'), cmd('last-edit', 'node finish.cjs'),
+    '已经完成', cmd('final-check', 'npm test'), '已复测最终版本'];
+  const executed = [];
+  const result = await runMcpCapabilityFollowup({
+    messages: [], mcpTools: [], recoveryFallbackTools: [{ function: { name: 'project_terminal' } }],
+    fallbackToolNames: ['project_terminal'], terminalCommandRecovery: { toolName: 'project_terminal', failureCode: 'PROJECT_TERMINAL_EXIT_NONZERO' },
+    verification: { projectWork: true, plan: { objective: '修复项目并运行测试', acceptanceCriteria: [] }, terminalName: 'project_terminal', tools: [] },
+    failureRecovery: true, maxSteps: 8, maxCalls: 6, boundToolResult: (text) => text, shouldContinue: () => true,
+    priorBatch: { calls: [failed], execution: { results: [toolReceipt(failed, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 2 })],
+      deferredCalls: [], stalled: false, failures: [terminalExitFailure(failed)] } },
+    toolRuntime: { runLoop: runToolLoop, executeCalls: async (calls) => {
+      executed.push(...calls.map((call) => call.id));
+      return { results: calls.map((call) => toolReceipt(call, true, { exitCode: 0 })), deferredCalls: [], stalled: false, failures: [] };
+    } },
+    callModel: async () => {
+      const next = replies.shift();
+      return typeof next === 'string' ? { content: next } : { tool_calls: [next] };
+    },
+  });
+  assert.deepEqual(executed, ['repair', 'retest', 'last-edit', 'final-check']);
+  assert.equal(result.text, '已复测最终版本');
+  assert.equal(result.verificationGap, undefined);
 });
 
 test('terminal recovery normalizes command casing on Windows and whitespace before a repair succeeds', async () => {
@@ -648,4 +686,74 @@ test('terminal recovery budget exhaustion stops without accepting unsupported su
   assert.equal(outcome.text, '');
   assert.equal(terminalCalls, 6, 'three repair commands and three verification attempts exhaust the bounded recovery budget');
   assert.equal(modelCalls, 6, 'the model never gets a chance to claim success after the final failed verification');
+});
+
+function verificationFixture({ objective = '', criteria = [], initial, replies, outputs = {}, signal = new AbortController().signal }) {
+  const names = ['write', 'read', 'other', 'project_terminal'];
+  const receipts = (calls) => ({ deferredCalls: [], stalled: false, failures: [], results: calls.map((call) => toolReceipt(call, true,
+    call.function.name === 'project_terminal' ? { exitCode: 0 } : { content: outputs[call.id] || 'content', fileTextSha256: createHash('sha256').update(outputs[call.id] || 'content').digest('hex') })) });
+  const executed = [];
+  const prompts = [];
+  const progress = [];
+  const summaries = [];
+  return runMcpCapabilityFollowup({
+    saveVerificationSummary: async (summary, callId) => { summaries.push({ ...summary, callId }); },
+    messages: [], signal, mcpTools: names.map((name) => ({ function: { name } })),
+    readOnlyToolNames: ['read', 'other'], failureRecovery: true,
+    verification: { plan: { objective, acceptanceCriteria: criteria }, projectWork: Boolean(objective), terminalName: 'project_terminal',
+      tools: names.slice(0, 3).map((name) => ({ name, serverId: name === 'other' ? '2' : '1', filesystem: true,
+        operation: name === 'write' ? 'write_file' : 'read_text_file', readOnly: name !== 'write' })) },
+    priorBatch: { calls: initial, execution: receipts(initial) },
+    toolRuntime: { runLoop: runToolLoop, executeCalls: async (calls) => { executed.push(...calls.map((c) => c.id)); return receipts(calls); } },
+    onVerification: (message) => progress.push(message),
+    boundToolResult: (text) => text, shouldContinue: () => true, maxCalls: 12, maxSteps: 12,
+    callModel: async (messages, tools) => {
+      prompts.push({ content: messages.at(-1)?.content, tools });
+      const next = replies.shift();
+      return typeof next === 'string' ? { content: next } : { tool_calls: next };
+    },
+  }).then((result) => ({ ...result, executed, prompts, progress, summaries }));
+}
+
+test('post-write verification requires the same service, target and written bytes; cannot replay an acknowledged write', async () => {
+  const args = { path: 'index.txt', content: 'new' };
+  const write = toolCall('write-1', 'write', args);
+  const result = await verificationFixture({ initial: [write], replies: ['已经完成', [toolCall('repeat', 'write', args),
+    toolCall('unrelated', 'other', { path: args.path }), toolCall('wrong', 'read', { path: 'other.txt' }), toolCall('old', 'read', { path: args.path })],
+    '看起来没问题', [toolCall('verified', 'read', { path: args.path })], '核对完成'], outputs: { unrelated: 'new', wrong: 'new', old: 'old', verified: 'new' } });
+  assert.deepEqual(result.executed, ['unrelated', 'wrong', 'old', 'verified']);
+  assert.deepEqual(result.prompts[1].tools.toolNames, ['read', 'other']);
+  assert.equal(result.text, '核对完成');
+  assert.equal(result.progress.length, 2);
+  assert.equal(result.verificationGap, undefined);
+  assert.deepEqual(result.summaries.map((s) => [s.pendingReadbacks, s.verifiedReadbacks]), [[1, 0], [1, 0], [0, 1]]);
+  assert.doesNotMatch(JSON.stringify(result.summaries), /index.txt|content|new/);
+});
+
+test('project execution must check each requested criterion after the latest change', async () => {
+  const cmd = (id, command) => toolCall(id, 'project_terminal', { command });
+  const result = await verificationFixture({ objective: '修复代码并运行测试', criteria: ['类型检查通过'],
+    initial: [cmd('early', 'npm test'), cmd('edit', 'node repair.cjs')],
+    replies: ['完成', [cmd('diagnosis', 'echo npm test'), cmd('check', 'npm run typecheck')], '完成', [cmd('recheck', 'npm test')], '两项通过'] });
+  assert.equal(result.text, '两项通过');
+  assert.deepEqual(result.summaries.map((s) => s.passed), [[], ['typecheck'], ['test', 'typecheck']]);
+  assert.deepEqual(result.summaries.map((s) => s.pending), [['test', 'typecheck'], ['test'], []]);
+  assert.match(result.prompts[1].content, /test、typecheck/u);
+  assert.match(result.prompts[3].content, /（test）/u);
+  assert.deepEqual(result.executed, ['check', 'recheck'], 'a verification nudge cannot execute an unrelated command');
+});
+
+test('no new evidence stops verification nudges; read-only questions and cancellation do not trigger extra work', async () => {
+  const initial = [toolCall('first', 'write', { path: 'a.txt', content: 'value' })];
+  const stop = await verificationFixture({ initial, replies: ['', '虚假的成功'] });
+  assert.equal(stop.text, '');
+  assert.equal(stop.verificationGap, 'readback');
+  assert.equal(stop.prompts.length, 2);
+  const read = await verificationFixture({ initial: [toolCall('one', 'read', { path: 'a' })], replies: ['回答'] });
+  assert.equal(read.text, '回答');
+  assert.equal(read.prompts.length, 1);
+  assert.deepEqual(read.summaries, []);
+  const cancelled = await verificationFixture({ initial, replies: [], signal: AbortSignal.abort() });
+  assert.equal(cancelled.stopReason, 'signal');
+  assert.equal(cancelled.prompts.length, 0);
 });

@@ -15,6 +15,7 @@ const MODULES = [
   'packages/contracts/artifact',
   'packages/contracts/mcp',
   'packages/contracts/agent-execution-step',
+  'packages/contracts/agent-plan',
   'packages/contracts/agent-parallel-review',
   'packages/contracts/agent-context-compaction',
   'packages/contracts/mcp-runtime',

@@ -50,6 +50,10 @@ export type McpCallResult = {
   imageRejections?: number;
   errorCode?: 'FILESYSTEM_INVALID_TEXT_RANGE';
   fileTextEvidence?: false;
+  /** Only the local adapter may attest an unabridged read or an applied edit. */
+  fileTextSha256?: string;
+  editVerified?: true;
+  editBaseSha256?: string;
 };
 
 export const MCP_IMAGE_LIMITS = { maxImages: 4, maxImageBytes: 2 * 1024 * 1024, maxTotalBytes: 3 * 1024 * 1024 } as const;

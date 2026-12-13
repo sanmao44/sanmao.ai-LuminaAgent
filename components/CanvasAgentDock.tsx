@@ -3246,20 +3246,13 @@ export default function CanvasAgentDock({
                     <small>在下方输入答案即可继续这条任务。</small>
                   </div>
                 ) : (
-                  <>
-                    <AgentRunPauseButton
-                      status={message.agentRunStatus}
-                      busy={busy}
-                      onAction={(action) => action === "resume_interrupted"
-                        ? void resumeInterruptedManagedRun(message)
-                        : void controlManagedRun(action)}
-                    />
-                    {!canControlAssistantRun(message.agentRunStatus, "resume_interrupted") ? (
-                      <small className="canvas-agent-dock-run-guidance" role="status">
-                        {getAssistantRunGuidance(message.agentRunStatus).detail}
-                      </small>
-                    ) : null}
-                  </>
+                  <AgentRunPauseButton
+                    status={message.agentRunStatus}
+                    busy={busy}
+                    onAction={(action) => action === "resume_interrupted"
+                      ? void resumeInterruptedManagedRun(message)
+                      : void controlManagedRun(action)}
+                  />
                 )
               ) : null}
               {message.interrupted && message.id === lastAssistantId && !message.agentRunStatus ? (

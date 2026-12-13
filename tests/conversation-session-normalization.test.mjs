@@ -251,3 +251,13 @@ test('command receipts stay attached to the version that actually ran them', () 
   const retry = normalization.applyMessageVersion(previous, result.versions, 1);
   assert.deepEqual(retry.commandSteps, [commandStep]);
 });
+
+test('verification belongs to the selected version after retry and reload', () => {
+  const draft = { id: 'draft', role: 'assistant', verificationGap: 'visual_review', content: '待验收' };
+  const versions = [...normalization.messageVersionsFor(draft), { id: 'verified', content: '已核验', createdAt: 1 }];
+  const fixed = normalization.applyMessageVersion(draft, versions, 1);
+  assert.equal(fixed.verificationGap, undefined);
+  const restored = normalization.normalizeChatSession(session([{ ...fixed, activeVersion: 0 }])).messages[0];
+  assert.equal(restored.verificationGap, 'visual_review');
+  assert.equal(normalization.applyMessageVersion(restored, versions, 1).verificationGap, undefined);
+});

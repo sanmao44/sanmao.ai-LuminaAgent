@@ -63,6 +63,9 @@
 .message-label{flex-wrap:wrap}
 .message-label>span{flex:none}
 .message-label>small{flex:none;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+/* Keep verification gaps and requests for input visible when narrow screens hide secondary metadata. */
+.message-label>.message-needs-input-badge{display:inline-flex;margin-left:0;opacity:1;color:var(--warning);font-size:var(--type-caption,12px)}
+.message-body .creative-review-panel-content>p{margin:0;line-height:1.55;overflow-wrap:anywhere}
 .agent-mcp-detail-dock{display:block;margin-top:10px;padding-top:10px;border-top:1px solid var(--agent-composer-divider)}
 .message-mcp-detail-panel{display:grid;gap:8px;width:100%;max-width:100%;padding:10px 11px;border:1px solid color-mix(in srgb,var(--accent-2) 34%,var(--line));border-radius:12px;background:var(--panel-2);box-shadow:0 8px 22px color-mix(in srgb,#0b1020 10%,transparent)}
 .message-mcp-detail-head{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--muted);font-size:8px;font-weight:850;letter-spacing:.02em}

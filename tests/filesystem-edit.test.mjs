@@ -42,7 +42,9 @@ test('reviewed edit preserves UTF-8 bytes and line endings outside the replaceme
   assert.match(approved.diff, /-old line\n\+longer new line/);
   assert.deepEqual(readFileSync(target), original);
   let undo;
-  assert.equal((await approvedEdit(args, scope, approved, (record) => { undo = record; })).isError, false);
+  const result = await approvedEdit(args, scope, approved, (record) => { undo = record; });
+  assert.equal(result.isError, false);
+  assert.equal(result.editVerified, true);
   assert.deepEqual(readFileSync(target), expected);
 
   assert.equal((await undoFilesystemEdit(undo, scope)).isError, false);

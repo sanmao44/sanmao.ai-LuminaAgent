@@ -1,3 +1,4 @@
+import type { HtmlReviewIssue } from '@/packages/contracts/agent-html-review';
 import { prohibitsFileDelivery } from '../agent-web';
 
 export type TextFileFallbackCall = {
@@ -6,7 +7,7 @@ export type TextFileFallbackCall = {
   function: { name: 'file_generate'; arguments: string };
 };
 
-export type HtmlFileRequirementIssue = 'complete-html' | 'svg-graphic' | 'animation' | 'interactive-control' | 'interaction-handler';
+export type HtmlFileRequirementIssue = HtmlReviewIssue | 'complete-html' | 'svg-graphic' | 'animation' | 'interactive-control' | 'interaction-handler';
 
 export type TextFileFallbackResult =
   | { ok: true; call: TextFileFallbackCall }
@@ -24,8 +25,12 @@ function extensionFromName(value: string) {
   return (TEXT_FILE_EXTENSIONS as readonly string[]).includes(extension) ? extension : '';
 }
 
+function explicitOutputFilename(instruction: string) {
+  return instruction.match(/(?:文件名(?:为)?|命名为|保存为|叫做|名为|filename)\s*[:：]?\s*["“「]?([^\s"”」,，。！？!?]+\.[a-z0-9]+)(?:$|[\s"”」,，。！？!?])/iu)?.[1];
+}
+
 function requestedExtension(instruction: string) {
-  const explicitFilename = instruction.match(/(?:文件名|命名为|保存为|叫做|名为|filename)\s*[:：]?\s*["“「]?([^\s"”」]+\.[a-z0-9]+)(?:$|[\s"”」,，。！？!?])/iu)?.[1];
+  const explicitFilename = explicitOutputFilename(instruction);
   const explicitExtension = explicitFilename ? extensionFromName(explicitFilename) : '';
   if (explicitExtension) return explicitExtension;
 
@@ -52,7 +57,7 @@ function requestedExtension(instruction: string) {
 
 export function isTextFileFallbackRequested(instruction: string) {
   if (prohibitsFileDelivery(instruction)) return false;
-  const explicitFilename = instruction.match(/(?:文件名|命名为|保存为|叫做|名为|filename)\s*[:：]?\s*["“「]?([^\s"”」]+\.[a-z0-9]+)(?:$|[\s"”」,，。！？!?])/iu)?.[1];
+  const explicitFilename = explicitOutputFilename(instruction);
   if (explicitFilename) return Boolean(extensionFromName(explicitFilename));
   if (/^(?:如何|怎么|能否|能不能|可不可以|可以吗|是否可以)/iu.test(instruction.trim())) return false;
   if (/\.(?:docx|xlsx|pptx|zip)(?:$|[\s"”」,，。！？!?])/iu.test(instruction)) return false;
@@ -68,7 +73,7 @@ export function isHtmlFileGenerationRequested(instruction: string) {
 }
 
 function requestedFilename(instruction: string, extension: string, modelFilename: unknown) {
-  const explicit = instruction.match(/(?:文件名|命名为|保存为|叫做|名为|filename)\s*[:：]?\s*["“「]?([^\s"”」]+\.[a-z0-9]+)(?:$|[\s"”」,，。！？!?])/iu)?.[1];
+  const explicit = explicitOutputFilename(instruction);
   const candidate = explicit || (typeof modelFilename === 'string' ? modelFilename : '');
   const basename = candidate.split(/[\\/]/u).at(-1) || '';
   const safeBase = basename
@@ -112,6 +117,11 @@ function parseRawDocument(value: string, extension: string) {
 
 const HTML_ISSUE_DESCRIPTIONS: Record<HtmlFileRequirementIssue, string> = {
   'complete-html': 'HTML 文档不完整或缺少闭合标签',
+  'script-error': '隔离预览出现未捕获的脚本错误；检查初始化顺序、元素引用和外部依赖，确保离线运行',
+  'blank-frame': '隔离预览画面为空或仅有纯色，请确保首屏能直接看到主体',
+  'still-frame': '隔离预览连续采样未见动画变化，请确保加载后主体可见并立即运动',
+  'wrong-direction': '隔离预览中主体连续两次位移均与要求相反，请修正运动方向并保持原有外观',
+  'visual-mismatch': '本地视觉复核发现画面与原始要求不符，请逐项核对主体、构图和动作',
   'svg-graphic': '缺少用户要求的 SVG 图形',
   animation: '缺少可识别的动画实现（CSS keyframes/transition、SVG animate 或 JavaScript 动画）',
   'interactive-control': '缺少可操作的交互控件',
@@ -128,12 +138,16 @@ const htmlInteractiveControlPattern = /<(?:button|input|select|textarea)\b|\brol
 const htmlInteractionHandlerPattern = /\bon(?:click|pointerdown|pointerup|keydown|keyup|change|input)\s*=|\baddEventListener\s*\(|\b(?:onclick|onpointerdown|onkeydown)\s*=/iu;
 
 /** Static delivery sanity checks only; this does not execute scripts or claim visual quality. */
+export function requestsHtmlAnimation(instruction: string) {
+  return /(?:动画|动效|动态效果|animate|animation)/iu.test(instruction);
+}
+
 export function htmlFileRequirementIssues(instruction: string, content: string): HtmlFileRequirementIssue[] {
   if (!['html', 'htm'].includes(requestedExtension(instruction))) return [];
   const issues: HtmlFileRequirementIssue[] = [];
   if (!isCompleteTextFileContent(content, 'html')) issues.push('complete-html');
   if (/\bsvg\b|矢量图/iu.test(instruction) && !/<svg\b[\s\S]*?<\/svg\s*>/iu.test(content)) issues.push('svg-graphic');
-  if (/(?:动画|动效|动态效果|animate|animation)/iu.test(instruction) && !htmlAnimationPattern.test(content)) issues.push('animation');
+  if (requestsHtmlAnimation(instruction) && !htmlAnimationPattern.test(content)) issues.push('animation');
   if (/(?:交互|互动|控件|按钮|可操作)/iu.test(instruction)) {
     if (!htmlInteractiveControlPattern.test(content)) issues.push('interactive-control');
     if (!htmlInteractionHandlerPattern.test(content)) issues.push('interaction-handler');

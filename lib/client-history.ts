@@ -1,3 +1,4 @@
+import type { CreativeReviewReport } from '@/packages/contracts/creative-review';
 import type { ClientReferenceImage, ReferenceImageRecord, WebSearchDecisionMeta, WebSearchMeta } from './types';
 import type { AngleCameraState } from './angle-control';
 import { emitWorkspaceChange, emitWorkspaceMutation } from './workspace-events';
@@ -21,6 +22,7 @@ export type GalleryLocalEditMask = {
 };
 
 export type GalleryItem = {
+  creativeReview?: CreativeReviewReport;
   id: string;
   url: string;
   localFileName?: string;
@@ -85,6 +87,7 @@ export type ChatMessageVersion = {
   interrupted?: boolean;
   /** The assistant is waiting for a user clarification before execution. */
   needsInput?: boolean;
+  verificationGap?: AgentAssistantRunStatus['verificationGap'];
   followUps?: AgentFollowUpSuggestion[];
   webSearch?: WebSearchMeta;
   webSearchDecision?: WebSearchDecisionMeta;
@@ -117,6 +120,7 @@ export type ChatHistoryMessage = AgentProjectContext & {
   webSearchDecision?: WebSearchDecisionMeta;
   /** The active assistant response requires user clarification. */
   needsInput?: boolean;
+  verificationGap?: AgentAssistantRunStatus['verificationGap'];
   /** Link to the active assistant run so this conversation can reconnect after a reload. */
   assistantRun?: AgentProjectContext & { runId: string; retryVersionId?: string; previousVersionIndex?: number; pendingSince: number; task?: string; durationSeconds?: number; deliverable?: string; model?: string; imageModelId?: string };
   /** A user instruction accepted as live guidance for an in-progress assistant run. */

@@ -317,3 +317,17 @@ test('managed cancellation returns its partial file delivery when the server has
     await assert.rejects(client.waitForAssistantRun(run.runId), (error) => error.name === 'AbortError' && error.terminalState === 'cancelled');
   });
 });
+
+test('failed verification returns only the matching candidate and preserves the terminal failure label', async () => {
+  const run = { runId: 'review-candidate', state: 'failed', verificationGap: 'visual_review', completedToolCalls: 1, updatedAt: new Date().toISOString() };
+  const result = { ok: true, resultState: 'partial', verificationGap: 'visual_review', message: '保留候选稿', images: [{ url: 'candidate.png' }] };
+  assert.equal(client.assistantRunGuidance(run).label, '验收未通过');
+  await withFetch(async () => Response.json({ run, result }), async () => {
+    assert.deepEqual(await client.waitForAssistantRun(run.runId), result);
+  });
+  for (const patch of [{ verificationGap: 'retest' }, { resultState: 'complete' }, { ok: false }, { message: '' }]) {
+    await withFetch(async () => Response.json({ run, result: { ...result, ...patch } }), async () => {
+      await assert.rejects(client.waitForAssistantRun(run.runId), (error) => error.terminalState === 'failed');
+    });
+  }
+});

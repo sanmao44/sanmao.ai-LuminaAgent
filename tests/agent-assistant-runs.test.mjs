@@ -656,6 +656,7 @@ test('a text-only interrupted run can be explicitly resumed once from its redact
   const resumedStarted = deferred();
   const allowResumed = deferred();
   const runId = 'assistant-interrupted-resume-16';
+  const verification = { passed: ['test'], pending: ['build'], verifiedReadbacks: 0, pendingReadbacks: 0, pendingRetests: 0, unconfirmed: false };
   let resumedInvocations = 0;
 
   await startAgentAssistantRun(
@@ -668,6 +669,9 @@ test('a text-only interrupted run can be explicitly resumed once from its redact
         phase: 'after_tool', toolCallId: 'read-1', toolName: 'read_text_file', idempotencyKey: 'step-1', outputDigest: 'digest-1',
         outcome: 'completed', replay: 'safe',
       }, completedToolCall: true });
+      await execution.saveVerificationSummary({ ...verification, rawArgs: 'must not persist', checkpointSequence: 99 }, 'read-1');
+      await execution.saveVerificationSummary({ ...verification, passed: ['secret'] }, 'read-1');
+      await execution.saveVerificationSummary({ ...verification, unconfirmed: true }, 'other-call');
       checkpointed.resolve();
       await holdOriginal.promise;
       return { kind: 'json', body: { ok: true, message: '原进程不应覆盖恢复结果。' } };
@@ -682,6 +686,7 @@ test('a text-only interrupted run can be explicitly resumed once from its redact
   assert.equal(interrupted.run.resumeCapability, 'text_only');
   assert.equal('contextCompaction' in interrupted, false, 'private summary is not exposed in the public run reply');
 
+  assert.deepEqual(interrupted.run.verificationSummary, { ...verification, checkpointSequence: 1 });
   const invoke = async (input, execution) => {
     resumedInvocations += 1;
     assert.deepEqual(input.body.messages, [{ role: 'user', content: '读取配置并给出结论' }]);
@@ -693,6 +698,7 @@ test('a text-only interrupted run can be explicitly resumed once from its redact
     assert.equal(input.body.agentRecovery.idempotencyKey, 'step-1');
     assert.equal(input.body.agentRecovery.outputDigest, 'digest-1');
     assert.equal(input.body.agentRecovery.checkpoint.sequence, 1);
+    assert.equal(input.body.agentRecovery.verificationSummary, undefined);
     assert.deepEqual(execution.readContextCompaction(), { version: 1, historyDigest: 'a'.repeat(64), summary: '先前已确认：报告主题为蓝色。', checkpointSequence: 0 });
     resumedStarted.resolve();
     await allowResumed.promise;
@@ -703,6 +709,7 @@ test('a text-only interrupted run can be explicitly resumed once from its redact
   const secondResume = isolatedRuns.resumeInterruptedAgentAssistantRun(owner, runId, invoke);
   const [first, second] = await Promise.all([firstResume, secondResume]);
   assert.equal(first.ok, true);
+  assert.equal(first.reply.run.verificationSummary, undefined);
   assert.equal(second.ok, false);
   assert.equal(second.status, 409);
   allowResumed.resolve();
@@ -715,6 +722,7 @@ test('a text-only interrupted run can be explicitly resumed once from its redact
   assert.equal(completed?.run?.state, 'succeeded');
   assert.deepEqual(completed.result, { ok: true, resumed: true });
   assert.equal(resumedInvocations, 1);
+  assert.equal(completed.run.verificationSummary, undefined);
 
   // The original process may finish after the recovery claim. Its late
   // terminal write must be fenced out instead of replacing the resumed result.
@@ -1318,3 +1326,92 @@ test('HTTP execution control rejects a JSON null body without throwing', async (
   assert.equal(response.status, 400);
 });
 
+
+test('a later read cannot re-enable replay of a prior write or uncertain operation after restart', async () => {
+  for (const first of ['write', 'unknown', 'read']) {
+    const runId = `assistant-history-barrier-${first}`;
+    const ready = deferred();
+    const hold = deferred();
+    const isolated = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+    await startAgentAssistantRun({ body: { source: 'agent', messages: [{ role: 'user', content: '执行并检查' }] }, signal: new AbortController().signal }, runId, owner, async (_input, execution) => {
+      for (const [index, kind] of [first, 'read', 'read'].entries()) {
+        const tool = { toolCallId: `tool-${index}`, toolName: kind };
+        await execution.checkpoint({ checkpoint: { ...tool, phase: 'before_tool', outcome: 'unknown', replay: 'manual' } });
+        await execution.checkpoint({ completedToolCall: kind !== 'unknown', checkpoint: {
+          ...tool, phase: 'after_tool', outcome: kind === 'unknown' ? 'unknown' : 'completed', replay: kind === 'read' ? 'safe' : 'manual',
+        } });
+      }
+      ready.resolve();
+      await hold.promise;
+      return applicationJson({ ok: true });
+    });
+    await ready.promise;
+    try {
+      const { run } = await isolated.readAgentAssistantRun(owner, runId);
+      assert.equal(run.recovery, first === 'read' ? 'safe_to_continue' : 'needs_review');
+      assert.equal(run.checkpoint.replay, first === 'read' ? 'safe' : 'manual');
+      assert.equal('requestReplaySafe' in run, false);
+      if (first !== 'read') {
+        let invoked = false;
+        const resumed = await isolated.resumeInterruptedAgentAssistantRun(owner, runId, async () => { invoked = true; });
+        assert.equal(resumed.status, 409);
+        assert.equal(invoked, false);
+      }
+    } finally { hold.resolve(); }
+  }
+});
+
+test('managed runs do not mark a verification gap as successful, even when transport succeeded', async () => {
+  const runId = 'assistant-unverified-completion';
+  await startAgentAssistantRun({ body: { messages: [{ role: 'user', content: '修复并测试' }] }, signal: new AbortController().signal },
+    runId, owner, async () => applicationJson({ ok: true, message: '验收未通过', resultState: 'partial', verificationGap: 'retest' }));
+  const reply = await waitForRun(runId, 'failed');
+  assert.match(reply.run.error, /复测/u);
+  assert.equal(reply.result.verificationGap, 'retest');
+  assert.equal(reply.run.verificationGap, 'retest');
+});
+
+test('a streamed failed verification remains failed on reload and keeps the final explanation', async () => {
+  const runId = 'assistant-unverified-stream';
+  await startAgentAssistantRun({ body: { messages: [{ role: 'user', content: '点击后检查结果' }] }, signal: new AbortController().signal },
+    runId, owner, async (_input, execution) => ({ kind: 'stream', body: createAgentStream(null, {
+      images: [], files: [], generations: [], model: 'fixture', deliverable: 'TEXT', fallback: '等待页面核验，请勿重复操作。',
+      resultState: 'partial', verificationGap: 'browser_incomplete',
+    }, execution.signal) }));
+  const failed = await waitForRun(runId, 'failed');
+  assert.equal(failed.run.verificationGap, 'browser_incomplete');
+  assert.match(failed.run.error, /浏览器操作/);
+  assert.equal(failed.result.resultState, 'partial');
+  const reloaded = await createTsRequire(process.cwd())('./apps/api/agent-assistant-runs').readAgentAssistantRun(owner, runId);
+  assert.equal(reloaded.run.state, 'failed');
+  assert.equal(reloaded.result.message, '等待页面核验，请勿重复操作。');
+  assert.equal(reloaded.run.verificationGap, failed.run.verificationGap);
+});
+
+test('a new tool attempt retires the previous summary and a restart shows it only as history', async () => {
+  const runId = 'assistant-summary-in-flight';
+  const ready = deferred();
+  const hold = deferred();
+  const isolated = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  await startAgentAssistantRun({ body: { messages: [{ role: 'user', content: '执行并检查' }] }, signal: new AbortController().signal },
+    runId, owner, async (_input, execution) => {
+      await execution.checkpoint({ completedToolCall: true, checkpoint: {
+        toolCallId: 'test', phase: 'after_tool', outcome: 'completed', replay: 'manual',
+      } });
+      await execution.saveVerificationSummary({ passed: ['test'], pending: [], verifiedReadbacks: 0,
+        pendingReadbacks: 0, pendingRetests: 0, unconfirmed: false }, 'test');
+      await execution.checkpoint({ checkpoint: { toolCallId: 'edit', phase: 'before_tool', outcome: 'unknown', replay: 'manual' } });
+      ready.resolve();
+      await hold.promise;
+      return applicationJson({ ok: true });
+    });
+  await ready.promise;
+  try {
+    assert.equal((await readAgentAssistantRun(owner, runId)).run.verificationSummary, undefined);
+    const { run } = await isolated.readAgentAssistantRun(owner, runId);
+    assert.equal(run.recovery, 'needs_review');
+    assert.equal(run.checkpoint.sequence, 2);
+    assert.equal(run.verificationSummary.checkpointSequence, 1);
+    assert.deepEqual(run.verificationSummary.passed, ['test']);
+  } finally { hold.resolve(); }
+});

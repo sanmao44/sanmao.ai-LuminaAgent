@@ -6,7 +6,7 @@ import type { CreativeImageReviewer } from '../contracts/creative-review-image';
 import { invokeMediaModelCandidates, isSafeMediaInputFallbackError } from '../model-runtime/media';
 import type { AgentSavedImageDelivery } from '../contracts/agent-image-delivery';
 import type { AgentGeneratedFile } from '../contracts/agent';
-import { captureAgentImageDelivery } from './image-delivery-capability';
+import { agentImageVerificationGap, captureAgentImageDelivery } from './image-delivery-capability';
 
 export type ImageCapabilityPorts = {
   observer?: RuntimeObserver;
@@ -37,6 +37,7 @@ export type ImageCapabilityPorts = {
   persistGenerationResult: (options: Record<string, unknown>) => Promise<{ images: RuntimeImage[] }>;
   reviewImageArtifact?: CreativeImageReviewer;
   localReviewEnabled?: boolean;
+  requireVerifiedProjectImage?: boolean;
   deliverImageToProject?: (artifactRef: string, storagePath?: string) => Promise<AgentGeneratedFile | null>;
   onSavedImageDelivery?: (callId: string, receipt: AgentSavedImageDelivery) => void;
   imageDownloadAuth: (provider: unknown) => unknown;
@@ -454,7 +455,10 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
             generatedImageOutputs[index].url = report.artifactRef;
           }
         });
-        const projectFiles = deliverImageToProject
+        requestController.signal.throwIfAborted();
+        const candidateOnly = input.ports.requireVerifiedProjectImage && reviewSingleImageLocally
+          && agentImageVerificationGap(String(generatedImageOutputs[0].url || ''), creativeReviews[0]);
+        const projectFiles = deliverImageToProject && !candidateOnly
           ? await Promise.all(generatedImageOutputs.map((image) => deliverImageToProject(String(image.url || ''), executionPublicState.settings.imageStoragePath)))
           : [];
         for (const file of projectFiles) if (file) state.generatedFiles.push(file);

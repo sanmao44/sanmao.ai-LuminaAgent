@@ -8,7 +8,7 @@ export type CreativeImageReviewRequest = {
   generationPrompt?: string;
   autoCorrectAspectRatio?: boolean;
   signal?: AbortSignal;
-  /** Production local review on a bounded, single-image Canvas delivery. */
+  /** Production local review on a bounded, single-image delivery. */
   localReview?: { edit: boolean; editReference?: string };
 };
 

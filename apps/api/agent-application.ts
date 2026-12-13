@@ -51,6 +51,7 @@ import type { AgentStructuredDecision } from '@/packages/contracts/agent-decisio
 import { isAgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
 import type { VideoDownloadBrowserSession } from '@/packages/contracts/video-download';
 import type { CreativeReviewReport } from '@/packages/contracts/creative-review';
+import { agentImageVerificationGap } from '@/packages/tool-runtime/image-delivery-capability';
 import type { AgentSavedImageDelivery } from '@/packages/contracts/agent-image-delivery';
 import type { AgentManagedExecutionControl } from '@/apps/api/agent-assistant-runs';
 import { AGENT_INLINE_TEXT_MAX_CHARS, AgentContextBudgetExceededError, boundAgentChatPayload, boundAgentContext, boundToolResult, compactAgentChatPayload } from '@/lib/agent/context-budget';
@@ -77,6 +78,8 @@ import { normalizeWorkspaceContext } from '@/lib/workspace-context';
 import { filesystemEditPreviewRecoveryText, toolOutcomeKey, toolOutcomeText, type ToolOutcome } from '@/lib/agent/tool-outcome';
 import { commandStepPreview } from '@/lib/agent/command-step-preview';
 import { artifactFallbackKindFor, artifactInputHasContent, makeArtifactFallbackCall } from '@/lib/agent/artifact-fallback';
+import { inspectAgentHtml } from './agent-html-verification';
+import { assessSearchSources } from './agent-search-verification';
 import { formatHtmlFileRequirementIssues, isHtmlFileGenerationRequested, isRepairableHtmlDraft, isResumableHtmlStreamPrefix, isTextFileFallbackRequested, makeTextFileFallbackCall, textFileFallbackContinuationUserPrompt, textFileFallbackRepairUserPrompt, textFileFallbackSystemPrompt, textFileFallbackUserPrompt, isToolSchemaProviderFailure, isTextFileContextSizeFailure, isCompleteTextFileContent } from '@/lib/agent/text-file-fallback';
 import { getInterruptedChatCompletionContent, readChatCompletionStream } from '@/lib/agent/html-generation-stream';
 import { ARTIFACT_MAX_PER_TURN } from '@/lib/artifacts/limits';
@@ -92,6 +95,8 @@ import { noteAgentModelFailure, noteAgentModelSuccess, orderAgentModelCandidates
 import { prepareAgentRequestContext } from '@/packages/agent-core/request-context';
 import { creativeProjectBriefInstruction } from '@/packages/agent-core/project-brief';
 import { createAgentExecutionContext } from '@/packages/agent-core/execution-context';
+import type { AgentVerificationGap } from '@/packages/contracts/agent-plan';
+import { verificationReasons } from '@/packages/agent-core/delivery-verification';
 import { applyAgentPlanToolEvent, createAgentExecutionPlan, replanAgentExecutionPlan } from '@/packages/agent-core/execution-plan';
 import { planAgentRequest } from '@/packages/agent-core/request-planning';
 import { isExecutableImageIntent, isImageDeliverable, resolveImageTurnIntent } from '@/packages/tool-runtime/image-turn-policy';
@@ -211,6 +216,7 @@ const HTML_PROGRESS_MESSAGES = {
   html_generation: '等待模型输出 HTML',
   html_receiving: '接收 HTML 正文',
   html_validation: '校验 HTML 完整性和生成要求',
+  html_runtime: '在隔离浏览器试运行并抽帧复核画面',
   html_repair: '定向修复 HTML（本轮仅一次）',
   html_packaging: '生成并校验 ZIP 下载包',
   html_delivery: '准备预览及下载',
@@ -576,6 +582,13 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       risk: kind === 'image' ? 'confirm' : 'none',
     })));
   };
+  // Keep the run, generation log and both response transports on the same settlement.
+  let failedVerification: { gap: AgentVerificationGap; reason: string } | undefined;
+  const failVerification = (gap: AgentVerificationGap, reason = verificationReasons[gap]) => {
+    failedVerification ??= { gap, reason };
+  };
+  const verificationFields = () => failedVerification
+    ? { resultState: 'partial' as const, verificationGap: failedVerification.gap } : {};
   const applicationJson = (body: Record<string, unknown>, options?: Parameters<typeof createApplicationJson>[1]) => {
     const withIntentPreview = buildIntentPreview && typeof body.message === 'string'
       ? { ...body, intentPreview: buildIntentPreview() }
@@ -589,7 +602,9 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       ? { ...withIntentPreview, needsInput: true, ...(generated.length ? { followUps: generated } : {}) }
       : { ...withIntentPreview, ...(generated.length ? { followUps: generated } : {}) };
     return createApplicationJson(
-      { ...output, ...(steps.length && !input.execution ? { commandSteps: steps } : {}) },
+      { ...(body.ok === true && !body.needsApproval && !body.needsInput && !body.cancelled
+        && body.imageResultConfirmed !== false && body.deliverable !== 'CLARIFY' ? verificationFields() : {}),
+        ...output, ...(steps.length && !input.execution ? { commandSteps: steps } : {}) },
       options,
     );
   };
@@ -669,7 +684,6 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
   let llmResponseChars = 0;
   let llmFailure = '';
   let redactMcpPixels = redactMcpBinaryText;
-  let forcedLlmSettlementError = '';
   let settleLlmLog: ((result: AgentStreamSettlement) => Promise<void>) | null = null;
   let recordProviderUsage: ((usage: unknown) => void) | null = null;
   const abortFromClient = () => requestController.abort(signal.reason || new Error('AGENT_CANCELLED'));
@@ -1373,8 +1387,8 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       if (!llmLogId && llmLogPromise) llmLogId = await llmLogPromise;
       if (!llmLogId) return;
       llmLogSettled = true;
-      const effectiveResult = forcedLlmSettlementError && result.status === 'success'
-        ? { ...result, status: 'error' as const, error: forcedLlmSettlementError }
+      const effectiveResult = failedVerification && result.status === 'success'
+        ? { ...result, status: 'error' as const, error: failedVerification.reason }
         : result;
       if (Number.isFinite(effectiveResult.promptTokens) && Number(effectiveResult.promptTokens) >= 0) llmPromptTokens += Number(effectiveResult.promptTokens);
       if (Number.isFinite(effectiveResult.completionTokens) && Number(effectiveResult.completionTokens) >= 0) llmCompletionTokens += Number(effectiveResult.completionTokens);
@@ -1414,9 +1428,9 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       metadata: Omit<AgentStreamMetadata, 'deliverable'>,
     ) => {
       const release = releaseRuntimeRequest;
-      const response = createAgentStream(upstream, { ...metadata, ...oneTakeResponseFields, ...reviewResult(), commandSteps: publicExecutionSteps, deliverable: requestedDeliverable, ...(buildIntentPreview ? { intentPreview: buildIntentPreview() } : {}), followUpsFromText: metadata.followUpsFromText || ((text: string) => [...followUpsFromText(text, 'chat'), ...followUpsFromText(text, 'image')]) }, requestController.signal, async (result) => {
+      const response = createAgentStream(upstream, { ...(metadata.approval || metadata.needsInput ? {} : verificationFields()), ...metadata, ...oneTakeResponseFields, ...reviewResult(), commandSteps: publicExecutionSteps, deliverable: requestedDeliverable, ...(buildIntentPreview ? { intentPreview: buildIntentPreview() } : {}), followUpsFromText: metadata.followUpsFromText || ((text: string) => [...followUpsFromText(text, 'chat'), ...followUpsFromText(text, 'image')]) }, requestController.signal, async (result) => {
         signal.removeEventListener('abort', abortFromClient);
-        await finishAgentRun(agentRunId, { outcome: requestController.signal.aborted ? 'cancelled' : result.status === 'error' ? 'failed' : 'completed' });
+        await finishAgentRun(agentRunId, { outcome: requestController.signal.aborted ? 'cancelled' : result.status === 'error' || failedVerification ? 'failed' : 'completed' });
         await settleLlmLog?.(result);
         await release();
       });
@@ -1517,6 +1531,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       } catch (error) {
         if (requestController.signal.aborted) throw requestController.signal.reason || error;
         const message = `安装失败：${error instanceof Error ? error.message : '无法安装这个 MCP 仓库'}`;
+        failVerification('tool_incomplete');
         await settleLlmLog?.({ status: 'error', responseChars: message.length, error: message });
         return wantsStream
           ? streamResult(null, { fallback: message, images: [], files: [], generations: [], model: agentRuntime.model.displayName, mcpTools: [{ ...mcpTools[0], ok: false }], statuses: [{ type: 'status', stage: 'answering', message: 'MCP 安装失败' }] })
@@ -2711,7 +2726,7 @@ ${imageModelText}`;
           (searchSignal) => trackedNativeWebSearch(agentRuntime.provider, agentRuntime.model, llmMessages, plannedNativeQuery, searchSignal),
         );
         webSearchMs += Date.now() - searchStartedAt;
-        if (nativeResult && (nativeResult.resultCount > 0 || nativeResult.text?.trim() || nativeResult.citations.length)) nativeSearchData = nativeResult;
+        if (nativeResult && agentSearchSourceLinks(nativeResult.citations).length) nativeSearchData = nativeResult;
         else {
           nativeSearchError = '模型原生联网搜索未返回可核验内容';
           llmWebSearchStatus = 'failed';
@@ -2719,7 +2734,7 @@ ${imageModelText}`;
       } catch (error) {
         webSearchMs += Date.now() - searchStartedAt;
         if (requestController.signal.aborted) throw requestController.signal.reason || error;
-        nativeSearchError = error instanceof Error ? error.message : '模型原生搜索失败';
+        nativeSearchError = error instanceof Error && /timeout|timed out|超时/iu.test(error.message) ? '原生搜索超时' : '原生搜索不可用';
         llmWebSearchStatus = 'failed';
       }
     }
@@ -2739,23 +2754,14 @@ ${imageModelText}`;
       catch (error) {
         webSearchMs += Date.now() - searchStartedAt;
         if (requestController.signal.aborted) throw requestController.signal.reason || error;
-        webSearchError = error instanceof Error ? error.message : '联网搜索失败';
+        webSearchError = error instanceof Error && /timeout|timed out|超时/iu.test(error.message) ? '搜索请求超时' : '联网搜索失败';
         llmWebSearchStatus = 'failed';
       }
       if (webSearchData) webSearchMs += Date.now() - searchStartedAt;
-      if (webSearchData && webSearchData.status !== 'SEARCH_SUCCESS') llmWebSearchStatus = 'failed';
-      if (webSearchData && webSearchData.status !== 'SEARCH_SUCCESS') {
-        webSearchError = webSearchData.status === 'SEARCH_API_ERROR'
-          ? `${webSearchData.provider === 'anysearch' ? 'AnySearch' : '百度千帆'} 搜索 API 请求失败`
-          : webSearchData.status === 'SEARCH_TIMEOUT'
-            ? '搜索请求超时'
-            : webSearchData.status === 'SEARCH_DATE_MISMATCH'
-              ? webSearchData.coverage.datedResults > 0
-                ? '搜索结果的发布时间没有落在用户要求的时间范围内'
-                : '搜索结果缺少可核验的发布时间，无法确认是否符合用户要求的时间范围'
-              : webSearchData.status === 'SEARCH_ZERO_RESULTS'
-                ? `${webSearchData.provider === 'anysearch' ? 'AnySearch' : '百度千帆'} 返回零条结果`
-                : '搜索结果相关性或覆盖度不足';
+      if (webSearchData) {
+        const assessment = assessSearchSources(webSearchData);
+        llmWebSearchStatus = assessment.usable ? 'searched' : 'failed';
+        webSearchError = assessment.reason;
       }
       if (nativeSearchError) webSearchError = `模型原生搜索失败：${nativeSearchError}${webSearchError ? `；${webSearchError}` : ''}`;
     }
@@ -3186,6 +3192,8 @@ const auditMcpCall = (
       }
       return call as ToolRuntimeCall | null;
     };
+    let htmlReviewNote = '';
+    let htmlGap: AgentVerificationGap | undefined;
     const requestTextFileFallback = async (primaryHtmlGeneration = false) => {
       textFileFallbackInProgress = true;
       try {
@@ -3193,6 +3201,15 @@ const auditMcpCall = (
         reportHtmlProgress('html_preparation');
         if (!showHtmlProgress) reportProgress({ stage: 'tool', message: primaryHtmlGeneration ? '正在流式生成完整 HTML 文件，并检查要求是否齐全…' : '模型未能调用文件工具，正在通过文本生成补救交付…' });
         const htmlDeadlineAt = primaryHtmlGeneration ? Date.now() + AGENT_HTML_TOTAL_TIMEOUT_MS : 0;
+        const inspect = async (candidate: ReturnType<typeof makeTextFileFallbackCall>) => {
+          if (!primaryHtmlGeneration || !candidate.ok) return candidate;
+          reportHtmlProgress('html_runtime');
+          const checked = await inspectAgentHtml(candidate, latestInstruction, creativeReview?.reviewHtml,
+            requestController.signal, htmlDeadlineAt);
+          htmlReviewNote = checked.note;
+          htmlGap = checked.gap;
+          return checked.result;
+        };
         const invokeTextFileModel = (userPrompt: string, repairing = false) => {
           const payload: Parameters<typeof chatCompletion>[2] = {
             messages: [
@@ -3238,11 +3255,7 @@ const auditMcpCall = (
             instruction: latestInstruction,
             callId: `sanmao-file-fallback-${agentRunId || Date.now()}-stream`,
           });
-          if (partialGenerated.ok) {
-            reportHtmlProgress('html_validation');
-            return partialGenerated;
-          }
-          if (partialGenerated.htmlIssues?.length && isRepairableHtmlDraft(latestInstruction, partialContent, partialGenerated.htmlIssues)) {
+          if (partialGenerated.ok || (partialGenerated.htmlIssues?.length && isRepairableHtmlDraft(latestInstruction, partialContent, partialGenerated.htmlIssues))) {
             firstResponse = { choices: [{ message: { content: partialContent }, finish_reason: 'stop' }] };
           } else {
             if (!isResumableHtmlStreamPrefix(latestInstruction, partialContent)) throw error;
@@ -3279,6 +3292,7 @@ const auditMcpCall = (
             });
         }
         reportHtmlProgress('html_validation');
+        generated = await inspect(generated);
         if (!continuedIncompleteOutput && !truncated && !generated.ok && directHtmlFileGenerationRequested && generated.htmlIssues?.length && isRepairableHtmlDraft(latestInstruction, content, generated.htmlIssues)) {
           reportProgress({ stage: 'tool', message: '检查发现 HTML 缺少用户要求的内容，正在做最后一次定向修复…' });
           const repairPrompt = textFileFallbackRepairUserPrompt(latestInstruction, content, generated.htmlIssues, pastedMaterial?.text);
@@ -3293,6 +3307,7 @@ const auditMcpCall = (
               instruction: latestInstruction,
               callId: `sanmao-file-fallback-${agentRunId || Date.now()}-repair`,
             });
+          generated = await inspect(generated);
         }
         return generated;
       } finally {
@@ -3304,10 +3319,11 @@ const auditMcpCall = (
       if (webSearchData) return { source: 'external', provider: webSearchData.provider, query: webSearchData.query, rawResultCount: webSearchData.rawResultCount, resultCount: webSearchData.resultCount, sourceLinks: agentSearchSourceLinks(webSearchData.results), status: webSearchData.status, coverageNote: webSearchData.coverageNote, rounds: webSearchData.rounds, warnings: webSearchData.warnings, retryable: webSearchData.retryable, suggestedAction: webSearchData.suggestedAction, fallbackFrom: nativeSearchError ? 'native' : undefined, searchedAt: webSearchData.searchedAt };
       return null;
     };
+    const hasSearchEvidence = () => Boolean(nativeSearchData || (webSearchData && assessSearchSources(webSearchData).usable));
     const searchDecisionMetadata = (): WebSearchDecisionMeta => {
       if (effectiveWebMode === 'off') return { mode: effectiveWebMode, status: 'disabled', reason: '联网已关闭', query: webDecision.query || undefined };
-      if (nativeSearchData || (webSearchData && webSearchData.resultCount > 0)) return { mode: effectiveWebMode, status: 'searched', reason: webDecision.reason, query: webDecision.query || undefined };
-      if (needsWebSearch) return { mode: effectiveWebMode, status: 'failed', reason: webSearchError || nativeSearchError || '未获得可靠搜索结果', query: webDecision.query || undefined };
+      if (hasSearchEvidence()) return { mode: effectiveWebMode, status: 'searched', reason: webDecision.reason, query: webDecision.query || undefined };
+      if (needsWebSearch) return { mode: effectiveWebMode, status: 'failed', reason: searchFailureReason(), query: webDecision.query || undefined };
       return { mode: effectiveWebMode, status: 'not-needed', reason: webDecision.reason, query: webDecision.query || undefined };
     };
     const searchStatusMessage = () => {
@@ -3319,16 +3335,19 @@ const auditMcpCall = (
       return '联网搜索失败，正在如实回答…';
     };
     const searchFailureReason = () => {
-      if (webSearchData?.status === 'SEARCH_TIMEOUT' || /timeout|timed out|超时/i.test(webSearchError)) return '搜索请求超时';
-      if (webSearchData?.status === 'SEARCH_ZERO_RESULTS') return '搜索服务没有返回相关结果';
-      if (webSearchData?.status === 'SEARCH_API_ERROR' || nativeSearchError || webSearchError) return '搜索服务暂不可用';
+      if (webSearchData) return assessSearchSources(webSearchData).reason || '未获得可靠搜索结果';
+      if (/超时/u.test(webSearchError || nativeSearchError)) return '搜索请求超时';
+      if (nativeSearchError || webSearchError) return '搜索服务暂不可用';
       return '未获得可靠搜索结果';
     };
-    if (needsWebSearch && !nativeSearchData && !webSearchData?.resultCount) {
+    if (needsWebSearch && !hasSearchEvidence()) {
+      failVerification('search_incomplete');
+      llmWebSearchStatus = 'failed';
       const reason = searchFailureReason();
-      const message = artifactGenerationRequest
-        ? `联网搜索失败：${reason}。本轮没有获取到可核验来源，尚未生成文件。`
-        : `联网搜索失败：${reason}。本轮没有获取到可核验来源，无法可靠回答。请稍后重试。`;
+      const leads = agentSearchSourceLinks(webSearchData?.results).length;
+      const evidence = leads ? `本轮找到 ${leads} 条候选线索，均未通过本次检索要求` : '本轮没有获取到可核验来源';
+      const outcome = artifactGenerationRequest || fileGenerationRequest ? '尚未生成文件' : '无法可靠回答';
+      const message = `联网搜索失败：${reason}。${evidence}，${outcome}。`;
       llmResponseChars = message.length;
       await settleLlmLog?.({ status: 'error', responseChars: message.length, error: reason });
       const metadata = {
@@ -3902,7 +3921,9 @@ const auditMcpCall = (
      * deferred 表示「这一步要用户点允许」：调用方负责把剩下的调用收成确认卡片。
      */
     // Only a standalone image delivery can finish with no further model/tool calls.
-    const saveImageDeliveryCheckpoint = Boolean(execution && canvasImageDeliveryRequest && requestedDeliverable === 'IMAGE'
+    const standaloneChatImage = !isCanvasSource && imageGenerationRequest && !fileGenerationRequest && !webSearchData
+      && !artifactGenerationRequest && executionCalls.length === 1 && isImageToolCall(executionCalls[0]);
+    const saveImageDeliveryCheckpoint = Boolean(execution && (canvasImageDeliveryRequest || (standaloneChatImage && !includeGenerationPrompt)) && requestedDeliverable === 'IMAGE'
       && creativeToolIsolation && !artifactGenerationRequest && !fileGenerationRequest && !videoDownloadRequest && !commandExecutionRequest
       && executionCalls.length === 1 && isImageToolCall(executionCalls[0]));
     let savedImageDelivery: { callId: string; receipt: AgentSavedImageDelivery } | undefined;
@@ -3911,7 +3932,7 @@ const auditMcpCall = (
       state: toolExecutionState,
       assetDiscovery,
       observer: runtimeObserver,
-      toolExecutionKind, mcpTools, toolDefinitions: requestToolDefinitions, reportToolProgress, agentToolProgress, webDecision, latest, requestController, searchWeb, formatWebSearchContext, normalizeGeneratedFile, skillContext, skillPorts, skillInstaller: { kind: 'agent', name: '画布助手', detail: 'agent' }, canvasDocument, parseToolArguments, validateCanvasPatch, agentRunId, projectCommand, projectTerminal, projectTerminalDirectory: typeof projectDirectory === 'string' ? projectDirectory : undefined, onProjectTerminalStep: recordExecutionStep, saveArtifactToProject: projectArtifacts.saveArtifact, deliverGeneratedFile: projectArtifacts.file, deliverVideoToProject: ({ file, sourcePath, sourceRoot }: { file: AgentGeneratedFile; sourcePath: string; sourceRoot: string }) => projectArtifacts.localFile(file, sourcePath, sourceRoot), MCP_MANAGE_LABELS, isMcpRuntimeAction, runMcpRuntimeAction, latestInstruction, runMcpManageAction, executionPublicState, runTabbitBrowserAction, mcpToolCallLimit, browserMetrics, auditMcpCall, mcpServerById, isBrowserMutationTool, browserToolName, browserMutationBatches, mcpTurnBudgetLimit, mcpFilesystemRoots, localDataDir, persistImageBuffer, mcpRepeatTracker, agentTurnStartedAt, ARTIFACT_MAX_PER_TURN, appendPageContext, reportProgress, videoDownload: async (request: YtDlpDownloadRequest) => { const ffmpeg = resolveFfmpeg ? await resolveFfmpeg() : undefined; const result = await downloadWithYtDlp({ ...request, ...(ffmpeg ? { ffmpegPath: ffmpeg.command } : {}) }); return { filePath: result.filePath, bytes: result.bytes }; }, videoStoragePath: executionPublicState.settings.videoStoragePath || getDefaultVideoStoragePath(), imagePorts: {
+      toolExecutionKind, mcpTools, toolDefinitions: requestToolDefinitions, reportToolProgress, agentToolProgress, webDecision, latest, requestController, searchWeb, formatWebSearchContext, normalizeGeneratedFile, skillContext, skillPorts, skillInstaller: { kind: 'agent', name: '画布助手', detail: 'agent' }, canvasDocument, parseToolArguments, validateCanvasPatch, agentRunId, projectCommand, projectTerminal, projectTerminalDirectory: typeof projectDirectory === 'string' ? projectDirectory : undefined, onProjectTerminalStep: recordExecutionStep, saveArtifactToProject: projectArtifacts.saveArtifact, deliverGeneratedFile: htmlGap ? undefined : projectArtifacts.file, deliverVideoToProject: ({ file, sourcePath, sourceRoot }: { file: AgentGeneratedFile; sourcePath: string; sourceRoot: string }) => projectArtifacts.localFile(file, sourcePath, sourceRoot), MCP_MANAGE_LABELS, isMcpRuntimeAction, runMcpRuntimeAction, latestInstruction, runMcpManageAction, executionPublicState, runTabbitBrowserAction, mcpToolCallLimit, browserMetrics, auditMcpCall, mcpServerById, isBrowserMutationTool, browserToolName, browserMutationBatches, mcpTurnBudgetLimit, mcpFilesystemRoots, localDataDir, persistImageBuffer, mcpRepeatTracker, agentTurnStartedAt, ARTIFACT_MAX_PER_TURN, appendPageContext, reportProgress, videoDownload: async (request: YtDlpDownloadRequest) => { const ffmpeg = resolveFfmpeg ? await resolveFfmpeg() : undefined; const result = await downloadWithYtDlp({ ...request, ...(ffmpeg ? { ffmpegPath: ffmpeg.command } : {}) }); return { filePath: result.filePath, bytes: result.bytes }; }, videoStoragePath: executionPublicState.settings.videoStoragePath || getDefaultVideoStoragePath(), imagePorts: {
         observer: runtimeObserver,
         latest,
         requestController,
@@ -3940,10 +3961,13 @@ const auditMcpCall = (
         generateImageWithReferences,
         persistGenerationResult,
         reviewImageArtifact: creativeReview?.reviewImageArtifact,
-        localReviewEnabled: canvasImageDeliveryRequest,
+        localReviewEnabled: canvasImageDeliveryRequest || standaloneChatImage,
+        requireVerifiedProjectImage: standaloneChatImage,
         deliverImageToProject: projectArtifacts.image,
         onSavedImageDelivery: saveImageDeliveryCheckpoint
-          ? (callId: string, receipt: AgentSavedImageDelivery) => { savedImageDelivery = { callId, receipt }; }
+          ? (callId: string, receipt: AgentSavedImageDelivery) => {
+            if (!standaloneChatImage || !agentImageVerificationGap(receipt.report.artifactRef, receipt.report)) savedImageDelivery = { callId, receipt };
+          }
           : undefined,
         imageDownloadAuth,
         finishGenerationLog,
@@ -4580,7 +4604,7 @@ const auditMcpCall = (
         ...await finishExecutionProgress(result.done ? 'completed' : 'failed'),
         mcpTools: usedMcpTools, toolTrace: loop.trace, ...(result.done ? {} : { resultState: 'partial' as const }) };
       llmResponseChars = result.message.length;
-      if (!result.done) forcedLlmSettlementError = result.message;
+      if (!result.done) failVerification('files_incomplete', result.message);
       return wantsStream ? streamResult(null, { ...metadata, fallback: result.message })
         : applicationJson({ ok: true, ...metadata, message: result.message, deliverable: requestedDeliverable, toolSupport: true });
     }
@@ -4732,6 +4756,18 @@ const auditMcpCall = (
         maxCalls: Math.max(0, mcpToolCallLimit - mcpToolCallCount),
         deadlineMs: extendedMcpRequest ? AGENT_BROWSER_EXECUTION_LIMITS.deadlineMs : undefined,
         failureRecovery: ordinaryMcp,
+        verification: ordinaryMcp ? {
+          plan: agentPlan,
+          projectWork: projectTerminalFirstRequest || (projectCodeExecutionRequest && projectTerminalToolAvailable),
+          terminalName: projectTerminalTool.name,
+          tools: mcpTools.flatMap(({ name, mcp }) => !mcp || mcp.blocked
+            || (requestedFilesystemEditMode === 'preview' && mcp.toolName === 'edit_file') ? [] : [{
+              name, serverId: mcp.serverId, operation: mcp.toolName, readOnly: mcp.readOnly,
+              filesystem: mcpServerById.get(mcp.serverId)?.catalogId === 'filesystem',
+            }]),
+        } : undefined,
+        onVerification: (message) => reportProgress({ stage: 'tool', message }),
+        saveVerificationSummary: execution?.saveVerificationSummary,
         priorBatch: { calls: executionCalls, execution: initialExecution },
         now: activeNow,
         signal: requestController.signal,
@@ -4746,7 +4782,7 @@ const auditMcpCall = (
             tool_choice: 'auto',
           }, requestController.signal).catch((error) => {
             if (requestController.signal.aborted) throw requestController.signal.reason || error;
-            if (desktopAutomationRequest) mcpFollowupFailure = error instanceof Error ? error.message : String(error);
+            if (desktopAutomationRequest) mcpFollowupFailure = '桌面操作的模型续轮请求失败';
             else if (!browserAutomationRequest) mcpFollowupFailure = error instanceof AgentContextBudgetExceededError ? 'context_budget' : 'provider_error';
             return null;
           });
@@ -4807,6 +4843,17 @@ const auditMcpCall = (
       mcpFollowupText = mcpLoop.text;
       if (!desktopAutomationRequest && !browserAutomationRequest && mcpLoop.text.trim()) filesystemReadSettlement = 'answer';
       toolTrace.push(...mcpLoop.trace);
+      if (mcpLoop.verificationGap && !deferredCalls.length) {
+        requestController.signal.throwIfAborted();
+        const reason = verificationReasons[mcpLoop.verificationGap];
+        const message = `任务未完成：${reason}。保留已执行的步骤和回执，未将结果标为已验收。`;
+        failVerification(mcpLoop.verificationGap, message);
+        reportProgress({ stage: 'tool', message: `验收未通过：${reason}` });
+        const delivery = { images: generated, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName,
+          mcpTools: usedMcpTools, toolTrace };
+        if (wantsStream) return streamResult(null, { ...delivery, fallback: message });
+        return applicationJson({ ok: true, message, ...delivery, deliverable: requestedDeliverable });
+      }
       let mcpStop = mcpFollowupFailure === 'context_budget' ? 'context_budget' : mcpLoop.stopReason;
       if (mcpStop === 'stopped' && !desktopAutomationRequest && !browserAutomationRequest && !deferredCalls.length && !stalledMcpReason) {
         if (mcpTurnBudget <= 0) mcpStop = 'deadline';
@@ -4839,7 +4886,7 @@ const auditMcpCall = (
       }
       if (!mcpLoop.text && !deferredCalls.length && !desktopAutomationRequest && !browserAutomationRequest && mcpFollowupText && !filesystemEditPreviewRecoveryText(toolOutcomes)) {
         const stopReason = mcpFollowupFailure === 'provider_error' ? '模型续轮请求失败' : mcpFollowupStopMessage(mcpStop, mcpLoop.trace.length);
-        forcedLlmSettlementError = `任务未完成：${stopReason || '工具续轮未返回最终答案'}`;
+        failVerification('tool_incomplete', `任务未完成：${stopReason || '工具续轮未返回最终答案'}`);
         if (toolOutcomes.some((outcome) => outcome.filesystemTextRead && outcome.filesystemTextRead.kind !== 'content')) filesystemReadSettlement = 'stopped';
       }
       if (desktopAutomationRequest && !deferredCalls.length) {
@@ -4860,7 +4907,7 @@ const auditMcpCall = (
           || (!mcpLoop.text ? '模型未能继续或核验剩余桌面操作' : '');
         if (reason) {
           mcpFollowupText = `${reason}。任务未完成；已执行 ${usedMcpTools.filter((tool) => tool.ok).length} 次桌面工具调用，剩余步骤尚未确认。`;
-          forcedLlmSettlementError = `任务未完成：${reason}`;
+          failVerification('desktop_incomplete', `任务未完成：${reason}`);
         }
       }
       if (browserAutomationRequest && !deferredCalls.length) {
@@ -4880,7 +4927,7 @@ const auditMcpCall = (
           const remaining = gap === 'input' ? '评论尚未输入' : gap === 'submit' ? '评论尚未提交' : gap === 'verify' ? '评论提交结果尚未确认，请勿重复发送' : mutationObservationGap ? '最近一次页面变更后尚未重新观察页面状态' : '尚未确认全部目标完成';
           // Keep the executor's reason: a tool-free model summary must not hide it.
           mcpFollowupText = `${reason}。任务未完成：${remaining}。${blocker ? '请处理后继续。' : ''}`;
-          forcedLlmSettlementError = `任务未完成：${reason}；${remaining}`;
+          failVerification('browser_incomplete', `任务未完成：${reason}；${remaining}`);
         }
       }
       if (deferredCalls.length) {
@@ -4963,20 +5010,43 @@ const auditMcpCall = (
           // result was produced; the file is the requested deliverable.
         } else {
           const failure = `图片未生成成功：${errors.at(-1) || '未收到有效图片结果'}。`;
+          failVerification('tool_incomplete');
           await settleLlmLog?.({ status: 'error', responseChars: failure.length, error: failure });
           if (wantsStream) return streamResult(null, { fallback: failure, images: [], files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName });
           return applicationJson({ ok: false, error: failure, message: failure, images: [], files: generatedFiles, generations, deliverable: requestedDeliverable }, { status: 502 });
         }
       }
     }
+    const verificationGap = standaloneChatImage && generated.length === 1 && batchItems.length === 1
+      ? agentImageVerificationGap(generated[0].url, generated[0].creativeReview) : undefined;
+    if (verificationGap) {
+      let message = verificationGap === 'image_review'
+        ? '图片已保存为候选稿，自检发现问题，尚未验收通过。可展开查看具体问题，本轮没有再次付费生成。'
+        : '图片已保存为候选稿，画面与需求是否相符尚未确认。本轮没有再次付费生成。';
+      if (includeGenerationPrompt && generations[0]?.prompt) message += `\n\n实际使用的图片提示词\n\n${generations[0].prompt}`;
+      if (projectDirectory) message += '\n\n候选稿未自动写入项目目录。';
+      failVerification(verificationGap);
+      const delivery = { images: generated, batchItems, files: generatedFiles, generations,
+        model: actualModel || agentRuntime.model.displayName, toolTrace };
+      if (wantsStream) return streamResult(null, { fallback: message, ...delivery });
+      return applicationJson({ ok: true, message, ...delivery, deliverable: requestedDeliverable });
+    }
+    if (htmlGap && !showHtmlProgress && generatedFiles.length) {
+      failVerification(htmlGap);
+      const message = `HTML 已保留为候选稿，尚未完成验收。${htmlReviewNote}${projectDirectory ? ' 候选稿未自动写入项目目录。' : ''}`;
+      const delivery = { images: generated, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName, toolTrace };
+      if (wantsStream) return streamResult(null, { fallback: message, ...delivery });
+      return applicationJson({ ok: true, ...delivery, message, deliverable: requestedDeliverable, toolSupport: true });
+    }
     if (showHtmlProgress && generatedFiles.length) {
-      reportHtmlProgress('html_packaging');
+      reportHtmlProgress('html_packaging', htmlGap === 'html_runtime' ? 'failed' : undefined);
       let message = 'HTML 已生成，可预览、下载原文件或下载 ZIP 交付包。';
       let partial = false;
       try {
         const source = generatedFiles.find((file) => /\.html?$/i.test(file.name) && typeof file.content === 'string');
         if (!source) throw new Error('没有找到可打包的 HTML 正文');
-        generatedFiles.push(await projectArtifacts.file(await packageAgentHtml(source, generateArchiveArtifact)));
+        const archive = await packageAgentHtml(source, generateArchiveArtifact);
+        generatedFiles.push(htmlGap ? archive : await projectArtifacts.file(archive));
       } catch {
         // The validated HTML remains a valid result when the optional ZIP
         // packaging lane fails. Never turn it into a model failure.
@@ -4984,7 +5054,12 @@ const auditMcpCall = (
         message = `已完成 ${generatedFiles.length} 个文件。HTML 仍可预览和下载原文件；本次未能创建 ZIP 交付包。`;
       }
       reportHtmlProgress('html_delivery', partial ? 'failed' : undefined);
-      const progress = await finishExecutionProgress('completed');
+      if (htmlReviewNote) message += `\n\n${htmlReviewNote}`;
+      if (htmlGap) {
+        message = `候选稿，尚未完成验收。${message}${projectDirectory ? ' 候选稿未自动写入项目目录。' : ''}`;
+        failVerification(htmlGap);
+      }
+      const progress = await finishExecutionProgress(htmlGap ? 'failed' : 'completed');
       llmResponseChars = message.length;
       const delivery = { images: generated, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName, toolTrace, ...progress, ...(partial ? { resultState: 'partial' as const } : {}) };
       if (wantsStream) return streamResult(null, { fallback: message, ...delivery });
@@ -4996,6 +5071,7 @@ const auditMcpCall = (
     }
     if (presentationImageGenerationRequest && generatedDeliveryCount <= 0) {
       const failure = artifactFollowupText || '配图已生成，但 PPT 工具没有返回成功结果，因此没有创建 PPT。';
+      failVerification('files_incomplete');
       await settleLlmLog?.({ status: 'error', responseChars: failure.length, error: failure });
       if (wantsStream) return streamResult(null, { fallback: failure, images: generated, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName, toolTrace });
       return applicationJson({ ok: true, message: failure, images: generated, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName, deliverable: requestedDeliverable, toolSupport: true, toolTrace });
@@ -5030,6 +5106,7 @@ const auditMcpCall = (
     const verifiedFailure = outcomeFailure && (filesystemReadSettlement === 'stopped' || mcpFollowupFailure === 'context_budget')
       ? `${mcpFollowupText}\n\n${outcomeFailure}` : outcomeFailure;
     if (verifiedFailure) {
+      if (!batchItems.some((item) => item.status === 'succeeded')) failVerification('tool_incomplete');
       const combinedFailureText = filesystemEditRecoveryText ? `${verifiedFailure}\n\n${filesystemEditRecoveryText}` : verifiedFailure;
       const normalizedFinalText = String(finalText || '').trim();
       const message = normalizedFinalText && combinedFailureText.startsWith(normalizedFinalText)
@@ -5132,7 +5209,7 @@ const auditMcpCall = (
     });
   } finally {
     if (!streamOwnsRuntimeRequest) {
-      await finishAgentRun(agentRunId, { outcome: requestController.signal.aborted ? 'cancelled' : llmFailure ? 'failed' : 'completed' });
+      await finishAgentRun(agentRunId, { outcome: requestController.signal.aborted ? 'cancelled' : llmFailure || failedVerification ? 'failed' : 'completed' });
       if (!llmFailure) await settleLlmLog?.({ status: 'success', responseChars: llmResponseChars });
       await releaseRuntimeRequest();
     }
