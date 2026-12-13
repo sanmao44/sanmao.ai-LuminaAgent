@@ -84,3 +84,9 @@ test('project recovery explicitly offers verification only and never shows priva
   assert.match(render('interrupted', { status }), /核对项目内容与授权.*只复测，不重做修复/u);
   assert.doesNotMatch(render('interrupted', { status: { ...status, recovery: 'needs_review' } }), /<button/u);
 });
+
+test('interrupted job offers status-only recovery, including non-replayable requests', () => {
+  const status = { runId: 'remote', state: 'interrupted', recovery: 'safe_to_continue', resumeCapability: 'none', mcpJobAvailable: true };
+  assert.match(render('interrupted', { status }), /只查询原任务进度.*<button.*继续查询进度/u);
+  assert.doesNotMatch(render('interrupted', { status: { ...status, recovery: 'needs_review' } }), /<button/u);
+});

@@ -29,7 +29,7 @@ export async function resumeAssistantApproval(input: {
     outcome = await resumeAgentRun({
       id, action, signal, allowLocalProjectTypecheck: true, allowLocalProjectCommand: true, allowLocalProjectTerminal: true,
       ...(input.admin ? { executeHyperframes: approvedHyperframesExecutor(runHyperframes) } : {}),
-      onCommandStep: onStep,
+      onCommandStep: onStep, onJobAccepted: settle?.saveMcpJob,
       executeDeviceInstall: async (claimed, decision) => {
         const [pending] = claimed.pending;
         if (!settle || !local || claimed.assistantRunId !== record?.assistantRunId || claimed.pending.length !== 1
@@ -47,6 +47,6 @@ export async function resumeAssistantApproval(input: {
     outcome = { status: 502, body: { error: '未能核对续跑结果，请先检查实际输出。', consumed: true } };
   }
   const commandSteps = [...steps.values()];
-  await settle?.(outcome.status, outcome.body, commandSteps);
-  return { status: outcome.status, body: { ...outcome.body, ...(steps.size ? { commandSteps } : {}) } };
+  const run = await settle?.(outcome.status, outcome.body, commandSteps);
+  return { status: outcome.status, body: { ...outcome.body, ...(run?.mcpJobAvailable ? { agentRunStatus: run } : {}), ...(steps.size ? { commandSteps } : {}) } };
 }

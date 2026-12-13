@@ -1,4 +1,4 @@
-import { TOOL_LOOP_MCP_REPEAT_LIMIT, mcpCallSignature, trackMcpRepeat } from './tool-loop';
+import { MCP_JOB_READ, TOOL_LOOP_MCP_REPEAT_LIMIT, mcpCallSignature, trackMcpRepeat } from './tool-loop';
 import { executeMcpTool, executeTabbitTool, type McpVisionContext } from './mcp-executor';
 import type { ChatMessage } from '../contracts/chat';
 import { redactMcpBinaryText, type McpCallResult, type McpImageContent } from '../contracts/mcp';
@@ -264,7 +264,10 @@ export async function executeMcpCapability(input: McpCapabilityDependencies): Pr
       for (const key of input.mcpRepeatTracker.keys()) if (key.startsWith('mcp-failure:')) input.mcpRepeatTracker.delete(key);
     }
     const repeatKey = result.isError ? failureKey : `mcp-success:${mcpCallSignature(meta.serverId, meta.toolName, args)}`;
-    const repeats = trackMcpRepeat(input.mcpRepeatTracker, repeatKey, result.text);
+    // A bounded status poll may legitimately return the same progress for many seconds.
+    const job = mcpExecution.result?.job;
+    const polling = meta.readOnly && !result.isError && job?.state === 'pending' && call[MCP_JOB_READ] === job.id;
+    const repeats = polling ? 0 : trackMcpRepeat(input.mcpRepeatTracker, repeatKey, result.text);
     const repeatLimit = result.isError ? 2 : TOOL_LOOP_MCP_REPEAT_LIMIT;
     if (repeats >= repeatLimit) {
       const repeatedKind = result.isError ? '错误' : '结果';

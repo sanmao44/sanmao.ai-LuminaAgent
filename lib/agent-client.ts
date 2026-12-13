@@ -151,6 +151,7 @@ export type AgentApproval = {
 
 /** 用户点过「允许 / 取消」之后，续跑接口回传的结果。 */
 export type AgentResumeResult = {
+  agentRunStatus?: AgentAssistantRunStatus;
   verificationGap?: AgentAssistantRunStatus['verificationGap'];
   ok?: boolean;
   approval?: AgentApproval;
@@ -586,6 +587,9 @@ export function assistantRunGuidance(status: AgentAssistantRunImageDeliveryStatu
     label: "停止中",
     detail: "正在等待当前步骤结束。",
   };
+  if (status.state === 'interrupted' && status.mcpJobAvailable && canControlAssistantRun(status, 'resume_interrupted')) return {
+    kind: 'terminal', label: '外部任务已受理', detail: '继续时只查询原任务进度，不会重新提交。',
+  };
   if (status.state === 'interrupted' && status.projectRetestAvailable && canControlAssistantRun(status, 'resume_interrupted')) return {
     kind: 'terminal', label: '修复后复测中断', detail: '将核对项目内容与授权，只读运行原检查，不会重复修改文件。',
   };
@@ -638,7 +642,7 @@ export function canControlAssistantRun(status: AgentAssistantRunImageDeliverySta
   if (action === "resume") return status.state === "paused";
   if (action === "resume_interrupted") return status.state === "interrupted"
     && status.recovery === "safe_to_continue"
-    && (status.resumeCapability === "text_only" || status.savedImageDeliveryAvailable === true);
+    && (status.resumeCapability === "text_only" || status.savedImageDeliveryAvailable === true || status.mcpJobAvailable === true);
   return status.state === "running" || status.state === "pausing" || status.state === "paused";
 }
 

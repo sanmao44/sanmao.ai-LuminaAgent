@@ -8,7 +8,7 @@ import { canvasVisibleStageWidth } from "@/lib/canvas/menu-layout";
 import { groupBounds, nodeSize } from "@/lib/canvas/model";
 import type { CanvasDocument, CanvasGroup, CanvasNode } from "@/lib/canvas/types";
 import { placeCanvasActionPopover, placeCanvasGroupToolbar, placeCanvasNodeToolbar } from "@/lib/canvas/editor-layout";
-import { nodeLabel } from "@/lib/canvas/menu-labels";
+import { defaultDraftMediaLabel, nodeLabel } from "@/lib/canvas/menu-labels";
 import { CanvasNodeQuickMenu, canvasPromptOrbState, type CanvasQuickAction, type CanvasQuickActionGroup, type CanvasQuickToolbarActions, type CanvasQuickToolbarTarget } from "@/components/canvas/CanvasContextMenu";
 import CanvasActionIcon from "@/components/canvas/CanvasActionIcon";
 type CanvasQuickToolbarPosition = {
@@ -41,6 +41,7 @@ export default function CanvasQuickToolbar({
   const [menuPosition, setMenuPosition] = useState({ x: 0, y: 0 });
   const [popoverPosition, setPopoverPosition] = useState<{ left: number; top: number; width: number } | null>(null);
   const targetId = target.kind === "node" ? target.node.id : target.group.id;
+  const draftLabel = target.kind === "node" ? defaultDraftMediaLabel(target.node) : null;
   const colorAction = actions.primaryActions.find((action) => action.id === "color-group");
 
   const closeMenu = useCallback((returnFocus = false) => {
@@ -255,7 +256,7 @@ export default function CanvasQuickToolbar({
               : target.node.data.kind === "video" ? "video-node"
               : target.node.data.kind === "audio" ? "audio-node" : "image-node"} />}</i>
           <span className="canvas-node-quick-title-copy">
-            <b>{target.kind === "node" ? nodeLabel(target.node) : target.group.name}</b>
+            <b>{target.kind === "group" ? target.group.name : draftLabel ? `${draftLabel}工具` : nodeLabel(target.node)}</b>
             {target.kind === "group" && <small>{target.group.nodeIds.length} 个对象</small>}
           </span>
         </span>

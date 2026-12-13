@@ -990,3 +990,31 @@ test('写入前握手可以恢复，通知拒绝及写入后的错号响应不�
     assert.equal(writes, failure === 'denied' ? 0 : 1);
   }
 });
+
+test('MCP 拒绝重复或类型不符的响应编号，握手重连被拒后重新认证', async () => {
+  for (const mode of ['duplicate', 'wrong-type', 'reconnect']) {
+    mcp.resetMcpSessions();
+    let handshakes = 0, writes = 0;
+    const fetchImpl = async (_url, init) => {
+      const { method, id } = JSON.parse(init.body);
+      if (method === 'initialize') {
+        assert.equal(init.headers['mcp-session-id'], undefined);
+        if (++handshakes === 1 && mode === 'reconnect') return new Response(null, { status: 503 });
+        return jsonRpc(id, { protocolVersion: mcp.MCP_PROTOCOL_VERSION }, { 'mcp-session-id': 'fixture-' + handshakes });
+      }
+      if (method === 'notifications/initialized') return new Response(null, { status: mode === 'reconnect' && handshakes === 2 ? 403 : 202 });
+      writes++;
+      if (mode === 'reconnect') return jsonRpc(id, { content: [{ type: 'text', text: 'OK' }] });
+      const item = { jsonrpc: '2.0', id, result: { content: [] } };
+      return Response.json(mode === 'duplicate' ? [item, item] : { ...item, id: String(id) });
+    };
+    const submit = () => mcp.callMcpTool(serverConfig({ allowWrite: true }), 'submit', {}, { fetchImpl, retry: false });
+    await assert.rejects(submit(), e => e.code === (mode === 'reconnect' ? 'MCP_AUTH' : 'MCP_INVALID_REPLY'));
+    if (mode === 'reconnect') {
+      assert.equal(writes, 0);
+      assert.equal((await submit()).text, 'OK');
+      assert.equal(handshakes, 3);
+    }
+    assert.equal(writes, 1);
+  }
+});

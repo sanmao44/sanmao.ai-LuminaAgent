@@ -96,7 +96,7 @@ test('续跑只继续下发只读工具，写工具一次确认只换来一次�
 
 test('续跑时重新校验配置：服务被移除、停用或写入权限被改过就不执行', () => {
   assert.match(resume, /const policy = resolveToolPolicy\(pending\.name, record\.gating, mcpTools\);/);
-  assert.match(resume, /if \(!policy\.allowed \|\| !meta \|\| \(!server && meta\.serverId !== 'tabbit'\)\) \{/);
+  assert.match(resume, /if \(!policy\.allowed \|\| !meta \|\| \(!server && meta\.serverId !== 'tabbit'\) \|\| meta\.blocked \|\| \(!meta\.readOnly && meta\.serverId !== 'tabbit'\)/);
   assert.match(resume, /这一步已经不能执行了/);
 });
 

@@ -106,7 +106,6 @@
     inset: var(--shell-header-height) auto auto;
     margin-bottom: 16px;
     background: var(--panel);
-    box-shadow: var(--shadow-soft);
     display: grid;
     grid-template-columns: auto minmax(0,1fr) auto;
     gap: 10px 12px;
@@ -118,7 +117,19 @@
   .history-page:not(.logs-page) .history-toolbar .media-filter-chips { width: auto; justify-content: flex-end; }
   .app-shell .history-page .history-toolbar :is(.record-tab-switcher, .media-filter-chips, .filter-chips, .history-controls, .log-toolbar-controls) button,
   .app-shell .history-page .history-toolbar :is(.search-box, .log-search-box) input { font-size: var(--type-caption); }
-  .history-page .history-toolbar :is(.media-filter-chips, .filter-chips) button { min-height: 30px; padding-inline: 10px; }
+  .app-shell .main-column .history-page .history-toolbar.surface { background: var(--panel); border-color: var(--line); box-shadow: none; border-radius: 12px; }
+  .history-page .history-toolbar .record-tab-switcher { border-radius: 10px; }
+  .history-page .history-toolbar .record-tab-switcher button { border-radius: 6px; font-weight: 600; }
+  .history-page .history-toolbar .record-tab-switcher button.active { background: var(--action-solid); color: white; box-shadow: none; }
+  .app-shell .history-page .history-toolbar :is(.media-filter-chips, .filter-chips) button {
+    min-height: 30px; padding-inline: 10px; border-radius: 7px; border-color: transparent;
+    background: transparent; color: var(--muted); font-weight: 500; box-shadow: none;
+  }
+  .app-shell .history-page .history-toolbar :is(.media-filter-chips, .filter-chips) button:enabled:hover:not(.active) { background: var(--panel-2); color: var(--text); }
+  .app-shell .history-page .history-toolbar :is(.media-filter-chips, .filter-chips) button.active {
+    background: var(--accent-soft); color: var(--accent-text); font-weight: 700; transform: none;
+  }
+  .app-shell :is(.history-toolbar, .models-page) :is(button, [role="button"]):focus-visible { outline: 2px solid var(--modern-focus); outline-offset: -2px; }
   .logs-page .history-toolbar button b { font-size: 11px; font-variant-numeric: tabular-nums; }
   .logs-page .logs-toolbar { flex-wrap: wrap; }
   .logs-page .log-toolbar-copy { flex: 1 1 215px; min-width: 0; }
@@ -140,10 +151,37 @@
   .provider-card .provider-logo:has(img) { background: #fff; padding: 6px; }
   .provider-logo img { display: block; width: 28px; height: 28px; object-fit: contain; }
   .management-page .upscale-connection-guide :is(.upscale-connection-steps b, .upscale-connection-bucket strong, .upscale-connection-bucket span) { font-size: 11px; }
-  .models-page .default-models { gap: 12px; padding: 14px; border-color: var(--line); background: var(--panel); }
+  /* Search and bulk actions share one surface. Keep color for selection and review. */
+  .app-shell .management-page.models-page :is(.default-models.surface, .model-toolbar.surface, .model-bulk-actions, .model-library-jev, .model-group, .model-card.surface) {
+    background: var(--panel); border-color: var(--line); border-radius: 12px; box-shadow: none;
+  }
+  .management-page.models-page .management-head { margin-bottom: 14px; }
+  .management-page.models-page .default-models.surface { gap: 12px; padding: 12px 14px; }
   .management-page.models-page .default-models > div { align-content: start; grid-template-columns: minmax(0, 1fr); gap: 8px; background: transparent; padding: 0; border: 0; }
   .management-page.models-page .default-models > div > span { font-size: var(--type-caption); }
-  .models-page :is(.model-toolbar, .model-bulk-actions, .model-kind-tabs) { box-shadow: none; border-color: var(--line); }
+  .models-page .model-library-jev-title strong { font-size: var(--type-control); }
+  .models-page .model-library-jev-title span.ready { background: var(--success-soft); color: var(--success); }
+  .models-page .model-library-jev-title span.offline { background: var(--warning-soft); color: var(--warning); }
+  .app-shell .management-page.models-page .model-toolbar.surface { margin: 0; padding: 12px 14px; border-radius: 12px 12px 0 0; }
+  .app-shell .management-page.models-page .model-bulk-actions.surface { margin-bottom: 8px; padding: 8px 14px; border-radius: 0 0 12px 12px; border-top: 0; }
+  .management-page.models-page :is(.model-quick-filters, .model-bulk-actions) button { font-weight: 600; }
+  .management-page.models-page .model-quick-filters button.active { background: var(--panel); border: 0; color: var(--accent-text); box-shadow: none; }
+  .app-shell .management-page.models-page .model-kind-tabs.surface { background: transparent; border: 0; padding: 0; margin-bottom: 8px; box-shadow: none; border-radius: 0; gap: 2px; }
+  .app-shell .management-page.models-page .model-kind-tabs button { min-width: 0; padding: 0 12px; gap: 6px; border: 0; font-weight: 500; color: var(--modern-secondary); }
+  .app-shell .management-page.models-page .model-kind-tabs button:hover:not(.active) { transform: none; background: var(--panel); }
+  .app-shell .management-page.models-page .model-kind-tabs button.active { position: relative; background: transparent; color: var(--accent-text); font-weight: 700; box-shadow: none; }
+  .app-shell .management-page.models-page .model-kind-tabs button.active::after {
+    content: ''; position: absolute; inset: auto 12px 1px; height: 2px; border-radius: 1px; background: var(--accent); box-shadow: none;
+  }
+  .app-shell .management-page.models-page :is(.model-kind-tabs, .model-quick-filters) button[aria-pressed] b {
+    color: inherit; background: transparent; box-shadow: none; min-width: 0; padding: 0; font-weight: 500; font-variant-numeric: tabular-nums;
+  }
+  .models-page .model-group .model-group-head { background: var(--panel); border-radius: 0; }
+  .models-page .model-group .model-group-head:hover { background: var(--panel-2); }
+  .models-page .model-group .model-group-head > span { background: none; color: var(--muted); border: 0; font-weight: 500; }
+  .models-page .model-group.expanded .model-cards { background: var(--panel-2); gap: 10px; padding: 10px; }
+  .app-shell .management-page.models-page .model-card.surface { grid-template-rows: 1fr auto auto; grid-template-columns: minmax(0, 1fr); border-radius: 9px; }
+  .app-shell .management-page.models-page .model-card.surface:is(:hover, :focus-within) { transform: none; border-color: var(--modern-line-strong); box-shadow: none; }
   .models-page .model-toolbar .search-box input, .models-page .model-group-head :is(p, span), .models-page .model-bulk-actions > span, .models-page .model-library-jev-copy p { font-size: var(--type-caption); }
   .models-page .model-library-jev-copy small, .models-page .model-page-scroll-nav button { font-size: 11px; }
   .models-page .model-group:not(.expanded) .model-cards:empty { display: none; }
@@ -154,6 +192,7 @@
   .models-page .model-page-scroll-nav button b { border: 0; background: transparent; color: inherit; box-shadow: none; }
   .models-page .model-page-scroll-nav button span { display: none; }
   .models-page .model-card .model-card-main { grid-column: 1 / -1; min-width: 0; padding: 0; }
+  .models-page .model-card .model-card-meta small { font-size: var(--type-caption); }
   .models-page .model-card .model-card-title { flex-wrap: wrap; gap: 6px; }
   .models-page .model-card .model-card-title strong {
     flex: 0 0 100%;
@@ -165,8 +204,12 @@
     text-overflow: ellipsis;
     overflow: hidden;
   }
-  .models-page .model-card .model-card-title > span { white-space: nowrap; font-size: 11px; line-height: 1.35; }
-  .models-page .model-card .model-card-main :is(p,small) { font-size: var(--type-caption); }
+  .models-page .model-card .model-card-title > span { max-width: 100%; overflow-wrap: anywhere; font-size: 11px; font-weight: 600; line-height: 1.4; border-radius: 5px; }
+  .models-page .model-card .model-card-title .kind-badge { background: transparent; color: var(--modern-secondary); padding: 0; white-space: normal; }
+  .models-page .model-card .model-source-badge { color: var(--muted); background: var(--panel-2); border-color: var(--line); }
+  .models-page .model-card .model-card-title .model-use-status { background: transparent; color: var(--success); padding: 0; }
+  .models-page .model-card .capability-tags { gap: 4px 12px; }
+  .models-page .model-card .capability-tags span { padding: 0; border: 0; background: none; color: var(--muted); font-weight: 500; }
   .models-page .model-card-favorite { display: grid; place-items: center; padding: 0; }
   .management-page :is(.provider-list-toolbar-actions > span, .jimeng-provider-copy p, .jimeng-provider-status, .jimeng-provider-actions button, .jimeng-account-summary small, .jimeng-account-empty, .jimeng-provider-install, .jimeng-provider-install a, .jimeng-provider-install code, .jimeng-provider-install button) { font-size: var(--type-caption); }
   .management-page .upscale-connection-guide :is(p, a, summary, label span, .upscale-connection-status, .upscale-connection-steps strong, .upscale-connection-cost > *, .upscale-connection-actions button) { font-size: var(--type-caption); line-height: 1.5; }
@@ -251,6 +294,8 @@
   .canvas-node .canvas-node-footer { padding-right: 30px; }
   .canvas-node .canvas-node-footer em { max-width: 38%; color: var(--node-text); background: none; border: 0; padding-inline: 0; }
   .canvas-workspace .canvas-node.selected { outline-offset: 0; }
+  .canvas-node-quick-toolbar .canvas-node-quick-title,
+  .canvas-node-quick-toolbar .canvas-node-quick-title i { background: none; border-color: transparent; box-shadow: none; }
   .canvas-node-quick-toolbar .canvas-node-quick-title :is(b, small), .canvas-node-quick-toolbar .canvas-node-quick-actions button { font-size: 11px; font-weight: 600; }
   .canvas-node-quick-toolbar .canvas-node-quick-actions button { padding-inline: 7px; gap: 4px; background: transparent; border-color: transparent; border-radius: 7px; }
   .canvas-node-quick-toolbar .canvas-node-quick-actions button > .canvas-node-quick-icon {
@@ -261,12 +306,22 @@
     color: var(--accent-text); background: var(--accent-soft); box-shadow: none; border-color: transparent; transform: none;
   }
   .canvas-node-quick-toolbar .canvas-node-quick-actions button.danger:enabled:is(:hover, :focus-visible) { color: var(--danger); background: var(--danger-soft); }
-  .canvas-node-editor-popover.is-image-dock .canvas-node-editor-prompt-label > span:first-child { font-size: var(--type-caption); font-weight: 600; }
-  .canvas-node-editor-popover.is-image-dock .canvas-node-editor-prompt-label small,
+  .canvas-node-editor-popover .canvas-node-editor-surface > .canvas-node-editor-head { box-shadow: none; border-bottom-color: var(--line); }
+  .canvas-node-editor-popover .canvas-node-editor-head .canvas-node-editor-identity b { font-size: var(--type-body); font-weight: 600; }
+  .canvas-node-editor-popover .canvas-node-editor-body .canvas-node-editor-prompt-wrap {
+    background: var(--panel); border-color: var(--line-strong); box-shadow: none;
+  }
+  .canvas-node-editor-popover .canvas-node-editor-body .canvas-node-editor-prompt-wrap:focus-within {
+    border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+  .canvas-node-editor-popover .canvas-node-editor-body .canvas-node-editor-prompt-wrap > .reference-mention-editor .reference-mention-editor-content {
+    border-color: transparent; background: transparent; box-shadow: none; padding-inline: 0; outline: none;
+  }
+  .canvas-node-editor-popover .canvas-node-editor-body .canvas-node-editor-prompt-label > span:first-child { font-size: var(--type-caption); font-weight: 600; }
+  .canvas-node-editor-popover .canvas-node-editor-body .canvas-node-editor-prompt-label small,
   .canvas-node-editor-popover.is-image-dock .canvas-node-editor-dock-hint { font-size: 11px; }
-  .canvas-node-editor-popover.is-image-dock:not(.is-prompt-expanded) .canvas-node-editor-prompt-wrap > .reference-mention-editor .reference-mention-editor-content { font-size: var(--type-control); }
+  .canvas-node-editor-popover:not(.is-prompt-expanded) .canvas-node-editor-body .canvas-node-editor-prompt-wrap > .reference-mention-editor .reference-mention-editor-content { font-size: var(--type-control); }
   .canvas-node-editor-popover.is-image-dock .canvas-node-editor-dock-chip { border-radius: var(--radius-control); font-size: var(--type-caption); font-weight: 600; }
-  .canvas-node-editor-popover .canvas-node-editor-head .canvas-node-editor-head-actions > span,
   .canvas-node-editor-popover.is-image-dock .canvas-editor-reference-items .canvas-editor-reference-empty,
   .canvas-node-editor-popover.is-image-dock .canvas-node-editor-dock-tool.params small,
   .canvas-node-editor-popover.is-image-dock .model-picker-trigger .model-picker-trigger-copy > b { font-size: 11px; }

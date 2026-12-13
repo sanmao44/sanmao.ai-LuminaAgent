@@ -89,7 +89,7 @@ export function readMcpJobReceipt(raw: unknown): McpJobReceipt | undefined {
     || !/^https:\/\/[a-z0-9.-]+(?::\d+)?\/[a-z0-9._~%/+\-]+$/iu.test(candidate)) return completed;
   try {
     const url = new URL(candidate);
-    if (url.pathname === '/' || url.hostname === 'localhost' || !url.hostname.includes('.')) return completed;
+    if (url.pathname === '/' || !url.hostname.includes('.') || /(?:^|\.)(?:localhost|local|internal|\d+)$/iu.test(url.hostname)) return completed;
     return { ...completed, output: url.href };
   } catch { return completed; }
 }
@@ -101,7 +101,7 @@ export type McpCallResult = {
   /** Server-only pixels. Never serialize into a tool receipt, audit or checkpoint. */
   images?: McpImageContent[];
   imageRejections?: number;
-  errorCode?: 'FILESYSTEM_INVALID_TEXT_RANGE';
+  errorCode?: 'FILESYSTEM_INVALID_TEXT_RANGE' | 'MCP_INVALID_REPLY';
   fileTextEvidence?: false;
   /** Only the local adapter may attest an unabridged read or an applied edit. */
   fileTextSha256?: string;
@@ -154,4 +154,14 @@ export type FilesystemEditApproval = {
 /** Server-only reverse changes for one committed edit. Offsets use the original JS string units. */
 export type FilesystemEditUndo = Omit<FilesystemEditApproval, 'diff'> & {
   changes: Array<{ offset: number; removed: string; insertedLength: number }>;
+};
+
+/** Private server-only proof. No original prompt, write arguments, URL, headers or credentials. */
+export type McpJobReadback = {
+  serverId: string;
+  serverConfigDigest: string;
+  kind: McpJobReceipt['kind'];
+  id: McpJobReceipt['id'];
+  reader: string;
+  inputDigest: string;
 };

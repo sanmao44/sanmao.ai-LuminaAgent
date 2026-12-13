@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { verifyMcpJob } from './agent-mcp-job';
+import type { McpJobReadback } from '@/packages/contracts/mcp';
 import { isDeepStrictEqual } from 'node:util';
 import { createDeliveryVerification } from '@/packages/agent-core/delivery-verification';
 import { directProjectChecks, nextProjectCheck, testReportContradictsSuccess } from '@/packages/agent-core/project-verification';
@@ -89,6 +90,8 @@ export type McpCapabilityFollowupOptions = {
   /** Only supplied for a direct, unattached request checked at the application boundary. */
   allowDirectChecks?: () => boolean;
   onVerification?: (message: string) => void;
+  jobServerDigest?: (id: string) => string | undefined;
+  saveMcpJob?: (proof: McpJobReadback, callId: string) => Promise<void>;
   saveVerificationSummary?: (summary: AgentVerificationSummary, lastCallId: string, failedCheckId?: string) => Promise<void>;
   priorBatch?: { calls: readonly ToolRuntimeCall[]; execution: ToolRuntimeBatchExecution };
   shouldContinue: () => boolean;
@@ -109,6 +112,7 @@ export type McpCapabilityFollowupResult = {
   stopReason: string;
   verificationGap?: AgentVerificationGap;
   jobMessage?: string;
+  jobPending?: true;
   stepMessages: ChatMessage[];
   stepReply: ToolLoopReply | null;
   deferredCalls: ToolRuntimeCall[];
@@ -413,12 +417,17 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
   const deadline = (options.now ?? Date.now)() + (options.deadlineMs ?? 600_000);
   const checkJobs = async (calls: readonly ToolRuntimeCall[], batch: ToolRuntimeBatchExecution) => {
     if (!options.failureRecovery || !options.verification || batch.deferredCalls.length || !calls.some(call => deliveryCheck.isWrite(call.function.name))) return;
+    let lastId = calls.at(-1)?.id;
+    const canSave = !gap() && !blockedByPolicy && recovery.state === 'none' && !batch.stalled && !batch.failures.length
+      && !completedCalls.some(done => deliveryCheck.isWrite(done.function.name));
     jobResult = await verifyMcpJob({
+      serverDigest: options.jobServerDigest, onAccepted: canSave ? options.saveMcpJob : undefined,
       calls: calls.map(call => ({ id: call.id, name: call.function.name })), receipts: batch.results,
       tools: options.verification.tools.filter(tool => !tool.readOnly || readbackNames.has(tool.name)),
       signal: options.signal, now: options.now, deadline, remaining: Math.min(callsLeft, options.maxSteps),
       canContinue: options.shouldContinue, progress: options.onVerification,
       read: async call => {
+        lastId = call.id;
         const result = await options.toolRuntime.executeCalls([call]);
         return result.stalled || result.failures.length || result.deferredCalls.length ? [] : result.results;
       },
@@ -427,9 +436,19 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
       jobResult.verificationGap ??= gap() || 'tool_incomplete';
       jobResult.message += ' 其他步骤尚未全部核验。';
     }
+    if (jobResult && lastId && options.saveVerificationSummary) {
+      const prior = deliveryCheck.summary(terminalCommandFailures.filter(e => !e.superseded).map(e => e.call.function.arguments));
+      const verified = !jobResult.verificationGap && jobResult.trace.length > 0;
+      await options.saveVerificationSummary({
+        passed: [], pending: [], pendingRetests: 0, ...prior,
+        verifiedReadbacks: (prior?.verifiedReadbacks ?? 0) + Number(verified),
+        pendingReadbacks: (prior?.pendingReadbacks ?? 0) + Number(jobResult.verificationGap === 'readback'),
+        unconfirmed: Boolean(prior?.unconfirmed || jobResult.verificationGap === 'unconfirmed'),
+      }, lastId);
+    }
   };
   const settleJob = (result: NonNullable<typeof jobResult>, trace: ToolLoopTraceStep[]): McpCapabilityFollowupResult => ({
-    text: result.message, jobMessage: result.message, verificationGap: result.verificationGap,
+    text: result.message, jobMessage: result.message, jobPending: result.pending, verificationGap: result.verificationGap,
     trace: [...trace, ...result.trace.map(step => ({ ...step, step: trace.length + step.step }))],
     stopReason: result.verificationGap ? 'verification_gap' : 'no_tool_calls', stepMessages, stepReply, deferredCalls, recoveredCalls,
   });

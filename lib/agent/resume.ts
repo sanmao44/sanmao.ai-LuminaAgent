@@ -11,6 +11,7 @@
  * - 续跑只继续给只读工具：确认一次只换来一次写入，写工具绝不在续跑里再下发；
  *   模型想「再看看结果」时可以继续读，不需要用户再补一句需求。
  */
+import type { McpJobReadback } from '@/packages/contracts/mcp';
 import { approvalServerDigest, verifyMcpJob } from '@/apps/api/agent-mcp-job';
 import { verifyApprovedFiles } from '@/apps/api/agent-approved-files';
 import { chatCompletion, supportsChatReasoningEffort, type ChatMessage } from '@/lib/providers';
@@ -623,6 +624,7 @@ export async function resumeAgentRun(input: {
   allowLocalProjectCommand?: boolean;
   allowLocalProjectTerminal?: boolean;
   onCommandStep?: AgentCommandStepListener;
+  onJobAccepted?: (proof: McpJobReadback, callId: string) => Promise<void>;
   executeHyperframes?: HyperframesPort;
   executeDeviceInstall?: (record: ToolApprovalRecord, action: 'approve' | 'reject') => Promise<AgentResumeOutcome>;
 }): Promise<AgentResumeOutcome> {
@@ -727,8 +729,9 @@ export async function resumeAgentRun(input: {
 
   const reviewedFilesystemEditsOnly = record.pending.length > 0
     && record.pending.every((pending) => pending.toolName === 'edit_file' && pending.filesystemEdit);
-  const runtime = reviewedFilesystemEditsOnly ? null : await getRuntimeModel(record.model, 'chat').catch(() => null);
-  if (!reviewedFilesystemEditsOnly && !runtime) return { status: 409, body: { error: '这轮用的模型已被移除或停用，请重新发一次请求。' } };
+  const receiptOnly = record.pending.length === 1 && record.pending[0].requiresMediaReceipt === true;
+  const runtime = reviewedFilesystemEditsOnly || receiptOnly ? null : await getRuntimeModel(record.model, 'chat').catch(() => null);
+  if (!reviewedFilesystemEditsOnly && !receiptOnly && !runtime) return { status: 409, body: { error: '这轮用的模型已被移除或停用，请重新发一次请求。' } };
   const storedReasoning: unknown = record.reasoningEffort;
   const reasoningEffort = isAgentReasoningEffort(storedReasoning) && storedReasoning !== 'auto' && storedReasoning !== 'ultra' ? storedReasoning : undefined;
   if (runtime && reasoningEffort && !supportsChatReasoningEffort(runtime.provider, runtime.model.rawId, undefined, reasoningEffort)) {
@@ -954,7 +957,7 @@ export async function resumeAgentRun(input: {
 
   // The local adapter has already checked the exact bytes and recorded any undo.
   // Model narration or another read cannot improve the accuracy of this outcome.
-  if (!runtime) {
+  if (reviewedFilesystemEditsOnly) {
     const resultLines: string[] = [];
     if (filesystemUndos.length === 1) resultLines.push('已写入本次文件修改，可点击下方按钮撤销。');
     if (filesystemUndos.length > 1) resultLines.push(`已写入 ${filesystemUndos.length} 项文件修改，可分别撤销。`);
@@ -971,48 +974,6 @@ export async function resumeAgentRun(input: {
       ...(filesystemUndos.length ? { filesystemUndos } : {}),
     } };
   }
-
-  const messages: ChatMessage[] = [
-    ...(Array.isArray(record.messages) ? (record.messages as ChatMessage[]) : []),
-    {
-      role: 'assistant',
-      content: typeof record.assistant?.content === 'string' ? record.assistant.content : null,
-      tool_calls: Array.isArray(record.assistant?.tool_calls) ? record.assistant.tool_calls : [],
-      ...(record.assistant?.reasoning_content ? { reasoning_content: record.assistant.reasoning_content } : {}),
-      ...(Array.isArray(record.assistant?.server_tool_calls) ? { server_tool_calls: record.assistant.server_tool_calls } : {}),
-    },
-    ...executed,
-  ];
-  // Freeze the saved user turn before the loop adds its own verification prompts.
-  const currentUserMessage = messages.findLast((message) => message.role === 'user');
-  const completeResume = (payload: Parameters<typeof chatCompletion>[2]) => {
-    const boundedPayload = boundAgentChatPayload(reasoningEffort ? { ...payload, reasoningEffort } : payload, runtime.model, {
-      currentTurnStart: currentUserMessage ? payload.messages.indexOf(currentUserMessage) : -1,
-    });
-    return chatCompletion(runtime.provider, runtime.model.rawId, boundedPayload, input.signal ?? AbortSignal.timeout(RESUME_TIMEOUT_MS));
-  };
-
-  // 用户点过「允许」之后，下一步常常是「再看看结果」：这一步不该逼他再补一句需求。
-  // 所以续跑把只读的外部工具继续借给模型，让它把刚执行完的那一步读完、再写回答。
-  const selectedContinuationTools = selectToolsForTurn({
-    context: record.gating,
-    availableTools: mcpTools,
-    userText: userInstruction,
-    groupKeywords: lazyMcpGroupKeywords(mcpRuntime.servers, mcpTools),
-  });
-  const continuationTools = [
-    ...selectedContinuationTools.filter((tool) => {
-      if (tool.mcp?.readOnly !== true || tool.mcp.blocked) return false;
-      const server = servers.get(tool.mcp.serverId);
-      return !desktopInstructionToolDenial({
-        instruction: userInstruction,
-        catalogId: server?.catalogId,
-        toolName: tool.mcp.toolName,
-        args: {},
-      });
-    }),
-    ...selectedContinuationTools.filter((tool) => tool.mcp?.serverId === 'tabbit' && !tool.mcp.blocked),
-  ].map(toModelToolSchema);
 
   const runContinuationCall = async (call: { id?: string; function?: { name?: string; arguments?: string } }): Promise<ChatMessage> => {
     const callId = String(call?.id || '');
@@ -1081,15 +1042,61 @@ export async function resumeAgentRun(input: {
       name: tool.name, serverId: tool.mcp.serverId, operation: tool.mcp.toolName, readOnly: tool.mcp.readOnly,
       filesystem: servers.get(tool.mcp.serverId)?.catalogId === 'filesystem', schema: tool.schema,
     }]),
+    serverDigest: id => { const server = servers.get(id); return server && approvalServerDigest(server); },
+    onAccepted: record.pending.length === 1 ? input.onJobAccepted : undefined,
     signal: input.signal, remaining: MCP_TOOL_MAX_CALLS_PER_TURN - callCount, deadline: Date.now() + budget,
     canContinue: () => !input.signal?.aborted && budget > 0, read: async call => [await runContinuationCall(call)],
   });
-  if (job) return { status: 200, body: { ok: true, message: job.message, verificationGap: job.verificationGap,
+  if (job) return { status: 200, body: { ok: true, message: job.message, ...(job.verificationGap ? { resultState: 'partial', verificationGap: job.verificationGap } : {}),
+    ...(job.pending ? { mcpJobPending: true } : {}),
     mcpTools: usedMcpTools, toolTrace: job.trace, ...(filesystemUndos.length ? { filesystemUndos } : {}) } };
   if (record.pending.some(call => call.requiresMediaReceipt)) return { status: 200, body: {
-    ok: true, verificationGap: 'unconfirmed', mcpTools: usedMcpTools,
+    ok: true, resultState: 'partial', verificationGap: 'unconfirmed', mcpTools: usedMcpTools,
     message: '没有取得本次生成的有效回执，可能是连接或权限已变更。请核对原服务的任务记录，本轮未自动重提。',
   } };
+  if (!runtime) return { status: 409, body: { error: '无法取得续跑模型，未重放已批准步骤。' } };
+  const messages: ChatMessage[] = [
+    ...(Array.isArray(record.messages) ? (record.messages as ChatMessage[]) : []),
+    {
+      role: 'assistant',
+      content: typeof record.assistant?.content === 'string' ? record.assistant.content : null,
+      tool_calls: Array.isArray(record.assistant?.tool_calls) ? record.assistant.tool_calls : [],
+      ...(record.assistant?.reasoning_content ? { reasoning_content: record.assistant.reasoning_content } : {}),
+      ...(Array.isArray(record.assistant?.server_tool_calls) ? { server_tool_calls: record.assistant.server_tool_calls } : {}),
+    },
+    ...executed,
+  ];
+  // Freeze the saved user turn before the loop adds its own verification prompts.
+  const currentUserMessage = messages.findLast((message) => message.role === 'user');
+  const completeResume = (payload: Parameters<typeof chatCompletion>[2]) => {
+    const boundedPayload = boundAgentChatPayload(reasoningEffort ? { ...payload, reasoningEffort } : payload, runtime.model, {
+      currentTurnStart: currentUserMessage ? payload.messages.indexOf(currentUserMessage) : -1,
+    });
+    return chatCompletion(runtime.provider, runtime.model.rawId, boundedPayload, input.signal ?? AbortSignal.timeout(RESUME_TIMEOUT_MS));
+  };
+
+  // 用户点过「允许」之后，下一步常常是「再看看结果」：这一步不该逼他再补一句需求。
+  // 所以续跑把只读的外部工具继续借给模型，让它把刚执行完的那一步读完、再写回答。
+  const selectedContinuationTools = selectToolsForTurn({
+    context: record.gating,
+    availableTools: mcpTools,
+    userText: userInstruction,
+    groupKeywords: lazyMcpGroupKeywords(mcpRuntime.servers, mcpTools),
+  });
+  const continuationTools = [
+    ...selectedContinuationTools.filter((tool) => {
+      if (tool.mcp?.readOnly !== true || tool.mcp.blocked) return false;
+      const server = servers.get(tool.mcp.serverId);
+      return !desktopInstructionToolDenial({
+        instruction: userInstruction,
+        catalogId: server?.catalogId,
+        toolName: tool.mcp.toolName,
+        args: {},
+      });
+    }),
+    ...selectedContinuationTools.filter((tool) => tool.mcp?.serverId === 'tabbit' && !tool.mcp.blocked),
+  ].map(toModelToolSchema);
+
   const fileCheck = await verifyApprovedFiles({
     pending: record.pending, receipts: executed.slice(firstApprovedOutcome),
     tools: mcpTools.flatMap(tool => {

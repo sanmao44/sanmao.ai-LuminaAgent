@@ -1,4 +1,4 @@
-import { createAgentApplicationInfrastructure, runComposedProjectRetest, runComposedSavedAgentImageDelivery } from './agent-composition';
+import { createAgentApplicationInfrastructure, runComposedMcpJobReadback, runComposedProjectRetest, runComposedSavedAgentImageDelivery } from './agent-composition';
 import { runAgentApplication, type AgentApplicationInput } from './agent-application';
 import { resumeInterruptedAgentAssistantRun as resumeRun, type AgentAssistantRunInvoker } from './agent-assistant-runs';
 export { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun, submitAgentAssistantRunGuidance, steerAgentAssistantRun } from './agent-assistant-runs';
@@ -13,5 +13,5 @@ export function runComposedAgentApplication(input: AgentApplicationInput) {
 }
 
 export function resumeInterruptedAgentAssistantRun(owner: string, runId: string, invoke: AgentAssistantRunInvoker) {
-  return resumeRun(owner, runId, invoke, runComposedSavedAgentImageDelivery, runComposedProjectRetest);
+  return resumeRun(owner, runId, invoke, runComposedSavedAgentImageDelivery, runComposedProjectRetest, runComposedMcpJobReadback);
 }

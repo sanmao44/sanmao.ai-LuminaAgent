@@ -553,6 +553,7 @@ function harness(options = {}) {
       const data = output.body;
       return data;
     },
+    invoke: (input, execution) => application.runAgentApplication({ ...input, execution }, infrastructure),
     async postRaw(request, execution, currentProjectGrant, localDevice) {
       return application.runAgentApplication({ body: await request.json(), signal: request.signal, execution, currentProjectGrant, localDevice }, infrastructure);
     },
@@ -8246,5 +8247,173 @@ test('连接指令不从教程、预览意图、画布内容或纯文案节点�
     const data = await agent.post([{ role: 'user', content }], options);
     assert.deepEqual([...agent.runtimeLoads, ...agent.mcpCalls, ...agent.discoveryCalls, ...agent.images], [], content);
     assert.doesNotMatch(data.message || '', /渲染未启动|拒绝访问/);
+  }
+});
+
+function remoteJobAgent(overrides = {}) {
+  const server = { ...namedService, allowWrite: true };
+  const submit = recoveryMcpTool(server, 'create_video', { readOnly: false });
+  const status = { ...recoveryMcpTool(server, 'get_task_status'),
+    schema: { type: 'object', properties: { task_id: { type: 'string' } }, required: ['task_id'] } };
+  const inspect = recoveryMcpTool(server, 'get_quota');
+  const send = id => recoveryMcpCall(submit, id, { query: 'clip' });
+  const agent = harness({ mcpServers: [server], mcpTools: [submit, status, inspect],
+    reply: (_payload, n) => n === 1 ? { content: null, tool_calls: [send('send1'), send('send2')] } : { content: '完成了，已经下载。' },
+    callMcpTool: async (_server, tool) => ({ isError: false, text: JSON.stringify(tool === 'create_video'
+      ? { task_id: 'a1', status: 'queued' } : { task_id: 'a1', status: 'completed', video_url: 'https://cdn.example/clip.mp4' }) }),
+    ...overrides, ...(overrides.script ? { reply: (_payload, n) => overrides.script({ n, send, inspect, status }) } : {}),
+  });
+  return { server, agent, status, run: () => agent.post([{ role: 'user', content: remoteVideoRequest }]) };
+}
+
+test('外部异步交付只提交一次，只在原服务查原编号，跳过未经验证的模型结论', async () => {
+  const { run, agent } = remoteJobAgent();
+  const data = await run();
+  assert.deepEqual(agent.mcpCalls, [
+    { server: namedService.id, toolName: 'create_video', args: { query: 'clip' } },
+    { server: namedService.id, toolName: 'get_task_status', args: { task_id: 'a1' } },
+  ]);
+  assert.equal(data.verificationGap, undefined);
+  assert.match(data.message, /a1.*[\s\S]*https:\/\/cdn.example\/clip.mp4/);
+  assert.match(data.message, /未下载/);
+  assert.equal(agent.modelCalls.length, 1);
+  assert.deepEqual(data.toolTrace.at(-1).calls, ['studio-two__get_task_status']);
+});
+
+test('外部异步交付先查额度后续轮提交，拦截只查询和模型虚报完成', async () => {
+  for (const canSubmit of [true, false]) {
+    const { run, agent } = remoteJobAgent({ script: ({ n, send, inspect }) => {
+      if (n === 1) return { content: null, tool_calls: [recoveryMcpCall(inspect, 'inspect', {})] };
+      if (n === 3 && canSubmit) return { content: null, tool_calls: [send('send3'), send('send4')] };
+      return { content: '已经成功下载到本机' };
+    } });
+    const data = await run();
+    assert.deepEqual(agent.mcpCalls.map(c => c.toolName), canSubmit ? ['get_quota', 'create_video', 'get_task_status'] : ['get_quota']);
+    assert.equal(data.verificationGap, canSubmit ? undefined : 'tool_incomplete');
+    assert.doesNotMatch(data.message, /已经成功下载/);
+    if (canSubmit) assert.match(data.message, /clip.mp4/);
+  }
+});
+
+test('外部异步交付遇到错号、失败、只排队或中断，保留编号且不重复写入', async () => {
+  for (const [status, expected] of [['foreign', 'unconfirmed'], ['failed', 'tool_incomplete'], ['processing', 'readback'], ['offline', 'unconfirmed']]) {
+    const { run, agent } = remoteJobAgent({ mcpToolMaxCallsPerTurn: 2, callMcpTool: async (_server, op) => {
+      if (op === 'create_video') return { isError: false, text: '{"taskId":"a1","status":"pending"}' };
+      if (status === 'offline') throw new Error('private upstream response');
+      return { isError: false, text: JSON.stringify({ taskId: status === 'foreign' ? 'b2' : 'a1', status: status === 'foreign' ? 'completed' : status,
+        videoUrl: 'https://cdn.example/other.mp4' }) };
+    } });
+    const data = await run();
+    assert.equal(data.verificationGap, expected, status);
+    assert.match(data.message, /a1/);
+    assert.doesNotMatch(data.message, /other.mp4|private upstream response|已经下载/);
+    assert.deepEqual(agent.mcpCalls.map(c => c.toolName), ['create_video', 'get_task_status']);
+    assert.equal(agent.modelCalls.length, 1);
+  }
+});
+
+test('外部异步交付审批只绑定原连接，账号发生变化不执行，正常批准后自动查进度', async t => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'sanmao-job-approval-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  for (const changeAccount of [false, true]) {
+    const { run, server, agent } = remoteJobAgent({ publicSettings: { mcpApprovalPolicy: 'always' },
+      resumeMocks: { '@/lib/mcp/catalog-remote': { noteRemoteCatalogCallSuccess() {}, noteRemoteCatalogCallFailure() {} } }, approvalOverrides: {
+      assessToolApproval: realApproval.assessToolApproval,
+      createApproval: record => realApproval.createApproval(record, { dataDir }),
+      claimApproval: id => realApproval.claimApproval(id, { dataDir }),
+    } });
+    const data = await run();
+    assert.equal(data.needsApproval, true);
+    assert.equal(data.approval.calls.length, 1);
+    assert.doesNotMatch(JSON.stringify(data), /serverConfigDigest/);
+    if (changeAccount) server.headers = { 'X-Account': 'other' };
+    const result = (await agent.resumeApproval(data.approval.id, 'approve')).body;
+    assert.deepEqual(agent.mcpCalls.map(c => c.toolName), changeAccount ? [] : ['create_video', 'get_task_status']);
+    if (changeAccount) assert.ok(result.verificationGap);
+    else assert.match(result.message, /a1.*[\s\S]*clip.mp4/);
+    assert.equal((await agent.resumeApproval(data.approval.id, 'approve')).status, 404);
+  }
+});
+
+test('外部异步交付连续三次相同进度后能完成，普通防循环仍不接受模型伪造的轮询标记', async () => {
+  let reads = 0;
+  const { run, agent } = remoteJobAgent({ callMcpTool: async (_server, op) => ({ isError: false, text: JSON.stringify({
+    task_id: 'a1', status: op !== 'create_video' && ++reads === 4 ? 'completed' : 'processing', video_url: 'https://cdn.example/final.mp4',
+  }) }) });
+  const result = await run();
+  assert.match(result.message, /final.mp4/);
+  assert.equal(result.verificationGap, undefined);
+  assert.equal(agent.mcpCalls.length, 5);
+  const forged = remoteJobAgent({ script: ({ n, status }) => ({ content: null, tool_calls: [
+    { ...recoveryMcpCall(status, `verify_${n}`, { task_id: 'a1' }), mcpJobRead: 'a1' },
+  ] }), callMcpTool: async () => ({ isError: false, text: '{"task_id":"a1","status":"queued"}' }) });
+  assert.ok((await forged.run()).verificationGap);
+  assert.equal(forged.agent.mcpCalls.length, 3);
+});
+
+test('受管任务从授权等待到长任务断点，经原始入口和重启后只查原进度，JSON 与 SSE 一致', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-route-job-'));
+  const previous = process.env.SANMAO_DATA_DIR;
+  process.env.SANMAO_DATA_DIR = root;
+  t.after(() => {
+    if (previous === undefined) delete process.env.SANMAO_DATA_DIR;
+    else process.env.SANMAO_DATA_DIR = previous;
+    rmSync(root, { recursive: true, maxRetries: 5, force: true });
+  });
+  const load = createTsRequire(process.cwd());
+  const runs = load('./apps/api/agent-assistant-runs');
+  const { resumeMcpJob } = load('./apps/api/agent-mcp-job-resume');
+  const owner = 'test-owner';
+  for (const stream of [false, true]) {
+    const id = `job-${stream}`;
+    const wait = async (store, state) => {
+      for (let i = 0; i < 300; i++) {
+        const result = await store.readAgentAssistantRun(owner, id);
+        if (result.run.state === state) return result;
+        if (['succeeded', 'failed', 'cancelled', 'interrupted'].includes(result.run.state)) assert.equal(result.run.state, state, result.run.error);
+        await new Promise(resolve => setTimeout(resolve, 15));
+      }
+      assert.fail('run did not reach ' + state);
+    };
+    const { agent, server, status } = remoteJobAgent({ mcpToolMaxCallsPerTurn: 2,
+      callMcpTool: async () => ({ isError: false, text: '{"task_id":"a1","status":"queued"}' }),
+      loadMcpRuntime: async ({ servers }) => ({ servers, tools: server.allowWrite ? [status, recoveryMcpTool(server, 'create_video', { readOnly: false })] : [status] }),
+    });
+    server.allowWrite = false;
+    const body = { messages: [{ role: 'user', content: remoteVideoRequest }], stream, webMode: 'off', managedRun: true, runId: id };
+    await runs.startAgentAssistantRun({ body, signal: new AbortController().signal }, id, owner, agent.invoke);
+    const waiting = await wait(runs, 'waiting_for_input');
+    assert.deepEqual(agent.mcpCalls, []);
+    server.allowWrite = true;
+    assert.equal((await runs.submitAgentAssistantRunGuidance(owner, id, waiting.run.inputRequest.questionId, '继续')).ok, true);
+    const paused = await wait(runs, 'interrupted');
+    assert.equal(paused.run.mcpJobAvailable, true);
+    assert.equal(paused.run.verificationSummary.pendingReadbacks, 1);
+    assert.doesNotMatch(JSON.stringify(paused), /serverConfigDigest|savedMcpJob/);
+    assert.deepEqual(agent.mcpCalls.map(c => c.toolName), ['create_video', 'get_task_status']);
+    const restored = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+    const archived = await restored.readAgentAssistantRun(owner, id);
+    assert.equal(archived.run.mcpJobAvailable, true);
+    const reads = [];
+    let replays = 0;
+    const model = async () => { replays++; throw new Error('model replay'); };
+    const port = { listMcpServers: () => [server], allowed: () => true,
+      loadMcpToolRuntime: async ({ servers }) => ({ servers, tools: [status] }),
+      guardMcpServerCall: (_s, _name, args) => ({ ok: true, args }), recordMcpCall: () => {},
+      callMcpTool: async (s, name, args) => {
+        reads.push([s.id, name, args]);
+        return { isError: false, text: '{"task_id":"a1","status":"completed","video_url":"https://cdn.example/final.mp4"}' };
+      }, MCP_TOOL_MAX_CALLS_PER_TURN: 2, MCP_TURN_TIME_BUDGET_MS: 60000, MCP_CALL_TIMEOUT_MS: 10000 };
+    const resume = () => restored.resumeInterruptedAgentAssistantRun(owner, id, model, undefined, undefined,
+      (proof, execution) => resumeMcpJob(proof, execution, port));
+    assert.equal((await restored.resumeInterruptedAgentAssistantRun(owner, id, model)).status, 409);
+    const attempts = await Promise.all([resume(), resume()]);
+    assert.equal(attempts.filter(r => r.ok).length, 1);
+    const final = await wait(restored, 'succeeded');
+    assert.match(final.result.message, /final.mp4/);
+    assert.equal(final.run.verificationSummary.verifiedReadbacks, 1);
+    assert.equal(final.run.mcpJobAvailable, undefined);
+    assert.deepEqual(reads, [[server.id, 'get_task_status', { task_id: 'a1' }]]);
+    assert.equal(replays, 0);
   }
 });

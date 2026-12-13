@@ -209,7 +209,7 @@ function CanvasNodeCard({
             ? data.generation
               ? "视频生成结果"
               : "视频素材"
-             : "空视频节点"
+            : "等待生成视频"
        : node.type === "media" && data.kind === "audio"
          ? data.url ? "音频素材" : "等待导入音频"
          : nodeStatus(node);

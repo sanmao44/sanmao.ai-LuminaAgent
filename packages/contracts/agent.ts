@@ -112,6 +112,8 @@ export type AgentAssistantRunStatus = {
   verificationSummary?: AgentVerificationSummary & { checkpointSequence: number };
   /** Explicit recovery can only run the original check in a read-only sandbox. */
   projectRetestAvailable?: true;
+  /** Only a status lookup for the existing external job is possible. */
+  mcpJobAvailable?: true;
   /** Current live clarification; absent after the run is interrupted. */
   inputRequest?: AgentAssistantRunInputRequest;
   /** Safe-to-resume clarification retained after a service restart. */

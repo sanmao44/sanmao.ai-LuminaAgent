@@ -6,6 +6,7 @@ import type { AgentExecutionStep } from '@/packages/contracts/agent-execution-st
 import type { AgentApprovalCall } from '@/packages/contracts/agent';
 
 export type AgentApprovalSessionOutcome = {
+  agentRunStatus?: ChatHistoryMessage['agentRunStatus'];
   message?: unknown;
   verificationGap?: ChatHistoryMessage['verificationGap'];
   approval?: { id: string; expiresAt: number; message: string; policy?: string; calls: AgentApprovalCall[] };
@@ -80,6 +81,10 @@ export function applyApprovalOutcomeToSession(
     return {
       ...item,
       ...resolvedApprovalPresentation(item, outcome),
+      ...(outcome?.agentRunStatus?.mcpJobAvailable && outcome.agentRunStatus.state === 'interrupted' ? {
+        assistantRun: { runId: outcome.agentRunStatus.runId, pendingSince: now },
+        agentRunStatus: outcome.agentRunStatus, interrupted: true,
+      } : {}),
       approval: outcome?.approval,
       resolvedApprovalId: operationId,
       ...(operationId ? { resolvedApprovalIds: [...new Set([...(item.resolvedApprovalIds ?? []), operationId])].slice(-64) } : {}),
@@ -117,6 +122,9 @@ export function mergeResolvedApprovalOutcomes(
     return {
       ...item,
       ...resolvedApprovalPresentation(item, { message: resolved.content }),
+      ...(resolved.agentRunStatus?.mcpJobAvailable && resolved.assistantRun && item.approval ? {
+        assistantRun: resolved.assistantRun, agentRunStatus: resolved.agentRunStatus, interrupted: true,
+      } : {}),
       approval: resolved.approval,
       approvalResult: resolved.approvalResult,
       resolvedApprovalId: resolved.resolvedApprovalId,

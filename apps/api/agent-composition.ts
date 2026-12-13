@@ -108,7 +108,9 @@ import type { AgentProjectTypecheckPort } from '@/packages/contracts/agent';
 import { createProjectTypecheckPort, isSelectedProjectDirectory } from '@/lib/agent/project-typecheck';
 import type { ProjectRetestPort, ProjectRetest } from '@/packages/contracts/agent-project-retest';
 import { fingerprintRetestProject } from '@/lib/agent/project-retest-fingerprint';
-import { normalizeMcpApprovalPolicy, toolApprovalPolicy } from '@/lib/agent/approval';
+import { resumeMcpJob } from './agent-mcp-job-resume';
+import type { McpJobReadback } from '@/packages/contracts/mcp';
+import { assessToolApproval, normalizeMcpApprovalPolicy, toolApprovalPolicy } from '@/lib/agent/approval';
 import { projectTerminalTool } from '@/lib/tools/terminal';
 import { runProjectRetest } from './agent-project-retest';
 import type { AgentManagedExecutionControl } from './agent-assistant-runs';
@@ -291,6 +293,22 @@ const projectRetest: ProjectRetestPort = {
   authorize: async (directory) => normalizeMcpApprovalPolicy((await getPublicState()).settings.mcpApprovalPolicy) === 'full'
     && toolApprovalPolicy(projectTerminalTool.id) !== 'block' && isSelectedProjectDirectory(directory, listFilesystemRoots()),
 };
+
+export async function runComposedMcpJobReadback(proof: McpJobReadback, execution: AgentManagedExecutionControl) {
+  const release = await beginRuntimeRequest('agent');
+  try {
+    return await resumeMcpJob(proof, execution, {
+      listMcpServers, loadMcpToolRuntime, callMcpTool, guardMcpServerCall, recordMcpCall,
+      MCP_CALL_TIMEOUT_MS, MCP_TOOL_MAX_CALLS_PER_TURN, MCP_TURN_TIME_BUDGET_MS,
+      allowed: (definition, args) => {
+        if (!definition.gating({ fileGeneration: false, deliveryRequest: false, skillsEnabled: false,
+          imageAllowed: false, mcpAdmin: false, canvas: false })) return false;
+        const assessment = assessToolApproval({ definition, args, policy: 'always', toolPolicy: toolApprovalPolicy(definition.id) });
+        return !assessment.blocked && !assessment.required;
+      },
+    });
+  } finally { await release(); }
+}
 
 export async function runComposedProjectRetest(proof: ProjectRetest, execution: AgentManagedExecutionControl) {
   const release = await beginRuntimeRequest('agent');

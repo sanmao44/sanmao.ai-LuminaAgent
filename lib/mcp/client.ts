@@ -169,7 +169,7 @@ async function readCapped(response: Response, limit = MCP_MAX_RESPONSE_BYTES) {
   return new TextDecoder('utf-8').decode(merged);
 }
 
-/** SSE 响应里每条 data: 是一个 JSON-RPC 报文，取最后一条有效消息。 */
+/** SSE 中保留所有 JSON-RPC 报文，由调用方核对唯一的响应编号。 */
 function parseSseMessages(text: string) {
   const messages: JsonRpcMessage[] = [];
   for (const block of text.split(/\r?\n\r?\n/)) {
@@ -234,7 +234,7 @@ async function post(
     if (response.status >= 400) throw new McpError(server.name, `MCP 服务返回 ${response.status}`, `MCP_HTTP_${response.status}`);
     if (!options.expectReply) return null;
     const messages = await parseMcpResponse(server, response);
-    const replies = messages.filter(item => item && item.id !== undefined && String(item.id) === String(payload.id));
+    const replies = messages.filter(item => item && item.id !== undefined && item.id === payload.id);
     if (replies.length !== 1) throw new McpError(server.name, 'MCP 服务没有返回唯一匹配的结果', 'MCP_INVALID_REPLY');
     const [message] = replies;
     if (message.error) throw new McpError(server.name, String(message.error.message || 'MCP 调用失败'));
@@ -255,6 +255,16 @@ async function post(
 async function ensureSession(server: McpServerConfig, options: McpClientOptions & { signal?: AbortSignal; protocolVersion?: string }) {
   const key = sessionKey(server);
   if (sessions.has(key)) return;
+  try {
+    await initializeSession(server, options, key);
+  } catch (error) {
+    sessions.delete(key);
+    negotiations.delete(key);
+    throw error;
+  }
+}
+
+async function initializeSession(server: McpServerConfig, options: McpClientOptions & { signal?: AbortSignal; protocolVersion?: string }, key: string) {
   // 上一次握手发现服务端版本更新时，这一次直接按它来问；默认仍是本地常量。
   const known = negotiations.get(key);
   const requested = options.protocolVersion || (known?.newerServerVersion ? known.negotiated : MCP_PROTOCOL_VERSION);

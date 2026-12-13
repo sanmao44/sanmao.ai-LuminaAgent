@@ -1,4 +1,5 @@
-import { readMcpJobReceipt, type McpJobReceipt } from '../contracts/mcp';
+import type { AgentAssistantRunCheckpoint } from '../contracts/agent';
+import { readMcpJobReceipt, type McpJobReadback, type McpJobReceipt } from '../contracts/mcp';
 import type { AgentVerificationTarget } from '../contracts/agent-plan';
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -36,4 +37,23 @@ export function mcpJobReader(job: McpJobReceipt, serverId: string, tools: readon
     return [{ name: tool.name, args: { [key]: job.id } }];
   });
   if (candidates.length === 1 && tools.filter(t => t.name === candidates[0].name).length === 1) return candidates[0];
+}
+
+/** A restart may only continue the exact pending status read. A new action invalidates the proof. */
+export function mcpJobAtCheckpoint(record: {
+  requestReplaySafe?: boolean;
+  savedMcpJob?: McpJobReadback & { sequence: number };
+  checkpoint?: AgentAssistantRunCheckpoint;
+}): McpJobReadback | undefined {
+  const { savedMcpJob: proof, checkpoint } = record;
+  if (!proof || !checkpoint || record.requestReplaySafe !== false || proof.sequence !== checkpoint.sequence
+    || checkpoint.replay !== 'manual' || !Number.isSafeInteger(proof.sequence) || proof.sequence < 1
+    || !(checkpoint.phase === 'after_tool' && checkpoint.outcome === 'completed'
+      || checkpoint.phase === 'before_tool' && checkpoint.outcome === 'unknown'
+        && checkpoint.toolName === proof.reader && checkpoint.inputDigest === proof.inputDigest)) return;
+  const { serverId, serverConfigDigest, reader, inputDigest, kind, id } = proof;
+  if (typeof reader !== 'string' || typeof serverId !== 'string' || !/^[\w.-]{1,128}$/u.test(reader)
+    || !/^[\w.-]{1,128}$/u.test(serverId) || ![inputDigest, serverConfigDigest].every(v => typeof v === 'string' && /^[a-f0-9]{64}$/u.test(v))
+    || !['job', 'task', 'generation'].includes(kind) || !readMcpJobReceipt({ [`${kind}_id`]: id, status: 'pending' })) return;
+  return { serverId, serverConfigDigest, reader, inputDigest, kind, id };
 }

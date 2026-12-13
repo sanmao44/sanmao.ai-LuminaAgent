@@ -6694,7 +6694,8 @@ export default function Page() {
         const working = current.map((item) => {
             if (item.id !== message.id) return item;
             const { agentRunStatus: _agentRunStatus, agentRunRecoveryIssue: _agentRunRecoveryIssue, ...rest } = item;
-            return { ...rest, pending: true, interrupted: undefined, activity: { stage: 'answering', message: '正在从检查点继续…' } };
+            return { ...rest, pending: true, interrupted: undefined, ...(status.mcpJobAvailable ? { approvalResult: undefined } : {}),
+                activity: { stage: 'answering', message: status.mcpJobAvailable ? '正在查询原任务进度…' : '正在从检查点继续…' } };
         });
         pendingChatMessagesRef.current.set(sessionId, working);
         if (activeChatIdRef.current === sessionId) setMessages(working);
@@ -7938,10 +7939,11 @@ export default function Page() {
             if (inFlight) pendingChatMessagesRef.current.set(sessionId, mergeResolvedApprovalOutcomes(inFlight, updated.messages));
             if (activeChatIdRef.current === sessionId) {
                 setMessages((current)=>mergeResolvedApprovalOutcomes(current, updated.messages));
+                if (outcome?.agentRunStatus?.mcpJobAvailable && !agentRequestsRef.current.has(sessionId)) setActiveAssistantRunStatus(outcome.agentRunStatus);
             }
             return true;
         });
-        if (resolved) void startNextQueuedAgentTurn(sessionId);
+        if (resolved && !outcome?.agentRunStatus?.mcpJobAvailable) void startNextQueuedAgentTurn(sessionId);
     }
     async function toggleFavorite(item) {
         await assetRepository.patchGallery(item.id, {
@@ -8984,7 +8986,7 @@ export default function Page() {
                                     children: model.displayName
                                 }),
                                 /*#__PURE__*/ _jsx("span", {
-                                className: `kind-badge ${model.kind}`,
+                                    className: `kind-badge ${model.kind}`,
                                     children: modelLibraryCategoryLabel(model)
                                 }),
                                 model.source === 'manual' && /*#__PURE__*/ _jsx("span", {
@@ -9001,16 +9003,17 @@ export default function Page() {
                                     children: agnesBillingLabel(model.billing)
                                 }),
                                 inUse && /*#__PURE__*/ _jsx("span", {
+                                    className: "model-use-status",
                                     children: "使用中"
                                 })
                             ]
                         }),
-                        /*#__PURE__*/ _jsx("p", {
-                            children: model.providerName
-                        }),
-                        /*#__PURE__*/ _jsx("small", {
-                            title: model.rawId,
-                            children: model.rawId
+                        /*#__PURE__*/ _jsxs("div", {
+                            className: "model-card-meta",
+                            children: [
+                                /*#__PURE__*/ _jsx("span", { title: model.providerName, children: model.providerName }),
+                                /*#__PURE__*/ _jsx("small", { title: model.rawId, children: model.rawId })
+                            ]
                         })
                     ]
                 }),
@@ -9018,24 +9021,14 @@ export default function Page() {
                     className: "model-type-control",
                     children: [
                         /*#__PURE__*/ _jsxs("div", {
-                            className: "model-type-control-label",
-                            children: [
-                                /*#__PURE__*/ _jsx("span", {
-                                    children: "模型分类"
-                                }),
-                                /*#__PURE__*/ _jsx("em", {
-                                    className: `model-kind-status ${model.kind}`,
-                                    children: model.kind === 'unknown' ? '待分类' : modelKindLabel(model.kind).replace('模型', '')
-                                })
-                            ]
-                        }),
-                        /*#__PURE__*/ _jsxs("div", {
                             className: "segmented mini model-kind-segmented",
-                            "aria-label": "模型分类",
+                            role: "group",
+                            "aria-label": `${model.displayName} 的模型分类`,
                             children: [
                                 /*#__PURE__*/ _jsx("button", {
                                     type: "button",
                                     className: `model-kind-option chat ${model.kind === 'chat' ? 'active' : ''}`,
+                                    "aria-pressed": model.kind === 'chat',
                                     disabled: modelKindBusy.has(model.id),
                                     onClick: ()=>void setModelKind(model, 'chat'),
                                     children: "对话"
@@ -9043,6 +9036,7 @@ export default function Page() {
                                 /*#__PURE__*/ _jsx("button", {
                                     type: "button",
                                     className: `model-kind-option image ${model.kind === 'image' ? 'active' : ''}`,
+                                    "aria-pressed": model.kind === 'image',
                                     disabled: modelKindBusy.has(model.id),
                                     onClick: ()=>void setModelKind(model, 'image'),
                                     children: "图片"
@@ -9050,6 +9044,7 @@ export default function Page() {
                                 /*#__PURE__*/ _jsx("button", {
                                     type: "button",
                                     className: `model-kind-option video ${model.kind === 'video' ? 'active' : ''}`,
+                                    "aria-pressed": model.kind === 'video',
                                     disabled: modelKindBusy.has(model.id),
                                     onClick: ()=>void setModelKind(model, 'video'),
                                     children: "视频"
@@ -9057,6 +9052,7 @@ export default function Page() {
                                 /*#__PURE__*/ _jsx("button", {
                                     type: "button",
                                     className: `model-kind-option audio ${model.kind === 'audio' ? 'active' : ''}`,
+                                    "aria-pressed": model.kind === 'audio',
                                     disabled: modelKindBusy.has(model.id),
                                     onClick: ()=>void setModelKind(model, 'audio'),
                                     children: "音频"
@@ -9064,6 +9060,7 @@ export default function Page() {
                                 /*#__PURE__*/ _jsx("button", {
                                     type: "button",
                                     className: `model-kind-option 3d ${model.kind === '3d' ? 'active' : ''}`,
+                                    "aria-pressed": model.kind === '3d',
                                     disabled: modelKindBusy.has(model.id),
                                     onClick: ()=>void setModelKind(model, '3d'),
                                     children: "三维"
@@ -12921,7 +12918,7 @@ export default function Page() {
                                                         children: "模型库"
                                                     }),
                                                     /*#__PURE__*/ _jsx("p", {
-                                                        children: "勾选“使用”后，就能在对应工作台选择该模型。"
+                                                        children: "勾选模型后，即可在对应工作台使用。"
                                                     })
                                                 ]
                                             }),
@@ -13016,7 +13013,7 @@ export default function Page() {
                                                                 onChange: (value)=>void patchSettings({ defaultProviderId: value })
                                                             }),
                                                             /*#__PURE__*/ _jsx("small", {
-                                                                children: "自动模式优先使用这里指定的厂商；手动选择模型时不受影响。"
+                                                                children: "仅在自动选择模型时优先使用该厂商。"
                                                             })
                                                         ]
                                                     })
@@ -13182,6 +13179,8 @@ export default function Page() {
                                         children: [
                                             /*#__PURE__*/ _jsx("div", {
                                                 className: "model-kind-tabs surface",
+                                                role: "group",
+                                                "aria-label": "按模型用途筛选",
                                                 children: [
                                                     [
                                                         'all',
@@ -13229,6 +13228,7 @@ export default function Page() {
                                                     ]
                                                 ].map(([kind, label])=>/*#__PURE__*/ _jsxs("button", {
                                                         className: modelKindFilter === kind ? 'active' : '',
+                                                        "aria-pressed": modelKindFilter === kind,
                                                         onClick: ()=>setModelKindFilter(kind),
                                                         children: [
                                                             /*#__PURE__*/ _jsx("span", {

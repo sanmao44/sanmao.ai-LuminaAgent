@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { createTsRequire } from "./ts-require.mjs";
 
 function expand(node) {
@@ -225,6 +226,32 @@ test("multi-selection arranges via the grid control and shows disabled download 
     const download = buttonWithLabel(render(busy), "批量下载 2 张图片");
     assert.equal(download.props.disabled, busy);
     assert.deepEqual(iconNames(download), [busy ? "waiting" : "download"]);
+  }
+});
+
+test("draft media cards keep one editable name and explain what to do next", () => {
+  const realLoad = createTsRequire(import.meta.dirname);
+  const Card = realLoad("@/components/canvas/CanvasMediaNodeCard").default;
+  const { defaultDraftMediaLabel, nodeLabel } = realLoad("@/lib/canvas/menu-labels");
+  for (const [kind, label, hint] of [
+    ["image", "图片", "输入提示词，或添加参考图"],
+    ["video", "视频", "描述镜头动作，或添加参考素材"],
+    ["audio", "音频", "导入音频，或输入文字配音"],
+  ]) {
+    const name = `空${label}节点`;
+    const node = { id: kind, type: "media", data: { kind, name, status: "draft" } };
+    const html = renderToStaticMarkup(React.createElement(Card, { node, onRename() {} }));
+    assert.ok(html.includes(hint));
+    assert.ok(html.includes('aria-label="节点名称"'));
+    assert.equal(html.split(name).length - 1, 1);
+    assert.equal(defaultDraftMediaLabel(node), label);
+    assert.equal(nodeLabel(node), name);
+    for (const change of [{ name: "第一幕" }, { status: "failed" }, { url: "/result" }]) {
+      assert.equal(defaultDraftMediaLabel({ ...node, data: { ...node.data, ...change } }), null);
+    }
+    const failed = renderToStaticMarkup(React.createElement(Card, { node, failed: true }));
+    assert.ok(failed.includes("生成失败"));
+    assert.ok(!failed.includes(hint));
   }
 });
 

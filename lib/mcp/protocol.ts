@@ -151,7 +151,12 @@ export function parseMcpCallResult(value: unknown): McpCallResult {
     images.push(image);
   }
   const single = Array.isArray(source.content) && source.content.length === 1 ? source.content[0] : undefined;
-  const job = !source.isError ? readMcpJobReceipt(source.structuredContent ?? (single?.type === 'text' ? single.text : undefined)) : undefined;
+  const structured = readMcpJobReceipt(source.structuredContent);
+  const textReceipt = single?.type === 'text' ? readMcpJobReceipt(single.text) : undefined;
+  if (!source.isError && structured && textReceipt && JSON.stringify(structured) !== JSON.stringify(textReceipt)) {
+    return { isError: true, errorCode: 'MCP_INVALID_REPLY', text: '外部任务的两份回执冲突，无法确认结果。' };
+  }
+  const job = !source.isError ? (source.structuredContent === undefined ? textReceipt : structured) : undefined;
   return { text: resultText(source), isError: Boolean(source.isError), ...(job ? { job } : {}),
     ...(images.length ? { images } : {}), ...(imageRejections ? { imageRejections } : {}) };
 }

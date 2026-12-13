@@ -264,3 +264,14 @@ test('a completed terminal chain replaces only its original approval prompt, inc
   assert.equal(separate.messages[0].content, '单独的说明');
   assert.equal(separate.messages[0].approvalResult, '执行取消');
 });
+
+test('审批后未结束的外部任务可继续查询，刷新不会恢复写入按钮', () => {
+  const session = chat('pending-job', [ordinaryApproval]);
+  const status = { runId: 'remote-job', state: 'interrupted', recovery: 'safe_to_continue', mcpJobAvailable: true };
+  const saved = applyApprovalOutcomeToSession(session, ordinaryApproval.id, { agentRunStatus: status, message: '查询中', verificationGap: 'readback' }, 200);
+  const [merged] = mergeResolvedApprovalOutcomes(session.messages, saved.messages);
+  assert.equal(merged.assistantRun.runId, status.runId);
+  assert.equal(merged.agentRunStatus.mcpJobAvailable, true);
+  assert.equal(merged.approval, undefined);
+  assert.equal(merged.interrupted, true);
+});

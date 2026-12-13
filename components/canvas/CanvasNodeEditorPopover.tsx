@@ -53,7 +53,7 @@ import {
   placeCanvasNodeEditor,
 } from "@/lib/canvas/editor-layout";
 import { canvasVisibleStageWidth } from "@/lib/canvas/menu-layout";
-import { nodeLabel } from "@/lib/canvas/menu-labels";
+import { defaultDraftMediaLabel, nodeLabel } from "@/lib/canvas/menu-labels";
 import { replaceNaturalReferenceLabels, resolveCreativeReferenceRoles } from "@/lib/creative-references";
 import {
   canvasCurrentImageReferenceDefault,
@@ -412,10 +412,10 @@ function CanvasNodeEditorPopover({
               ? "共同提示词 + 逐条编辑、回车新增"
               : "";
   const promptPlaceholder = isAgentNode
-    ? "输入 Agent 任务… 输入 @ 引用节点"
+    ? "输入要交给 Agent 的任务"
     : isVideoNode
-      ? "描述动作、镜头和声音… 输入 @ 引用节点"
-      : "描述想生成的画面… 输入 @ 引用节点";
+      ? "描述动作、镜头和声音"
+      : "描述画面主体、环境和光线";
   const promptLabelSmall = promptExpanded
     ? "@ 引用节点 · 编辑完成后点击保存"
     : isAgentNode
@@ -590,6 +590,8 @@ function CanvasNodeEditorPopover({
       ? current.filter((id) => id !== assetId)
       : current.includes(assetId) ? current : [...current, assetId]);
   };
+  const draftLabel = defaultDraftMediaLabel(node);
+  const editorTitle = draftLabel ? (audioNode ? "音频创作" : `生成${draftLabel}`) : nodeLabel(node);
   const editorSubtitle = node.type === "generator"
     ? (data.kind === "video" ? "视频变体 · 生成新视频" : "变体 · 生成新图")
     : node.type === "prompt"
@@ -889,15 +891,13 @@ function CanvasNodeEditorPopover({
       <div className="canvas-node-editor-surface">
        <div className="canvas-node-editor-head">
         <div className="canvas-node-editor-identity">
-          <span className="canvas-node-editor-status-dot" aria-hidden="true" />
           <div>
-            <b>{nodeLabel(node)}</b>
-             <small>{editorSubtitle} · 节点内编辑</small>
+            <b>{editorTitle}</b>
+            {(!draftLabel || isOutpaintSource) && editorSubtitle !== editorTitle && <small>{editorSubtitle}</small>}
           </div>
         </div>
         <div className="canvas-node-editor-head-actions">
-          <span>编辑中</span>
-           {!audioNode && node.type !== "upscale" && <button
+          {!audioNode && node.type !== "upscale" && <button
             type="button"
             className="canvas-node-editor-expand"
             title={promptExpanded ? "收回编辑" : "放大编辑"}
@@ -1214,7 +1214,7 @@ function CanvasNodeEditorPopover({
             <div className="canvas-node-editor-prompt-wrap">
               <div className="canvas-node-editor-prompt-label">
                 <span>{node.type === "prompt" ? "Agent 任务" : "提示词"}</span>
-                <small>@ 引用节点 · {promptExpanded ? "编辑完成后点击保存" : node.type === "prompt" ? "Enter 发送" : "Ctrl/Cmd + Enter 生成"}</small>
+                <small>{promptLabelSmall}</small>
                 {promptOptimizationActions}
               </div>
               <ReferenceMentionEditor
@@ -1229,7 +1229,7 @@ function CanvasNodeEditorPopover({
                 onPaste={handleNodePromptPaste}
                 onChange={handleEditorPromptChange}
                 onMentionSelect={(_candidateIndex, value) => handleEditorPromptChange(value)}
-                 placeholder={node.type === "prompt" ? "输入 Agent 任务… 输入 @ 引用节点" : data.kind === "video" ? "描述动作、镜头和声音… 输入 @ 引用节点" : "描述想生成的画面… 输入 @ 引用节点"}
+                placeholder={promptPlaceholder}
                  onKeyDown={(event) => {
                    if (!promptExpanded && event.key === "Enter" && (node.type === "prompt" ? !event.shiftKey : (event.ctrlKey || event.metaKey))) {
                      event.preventDefault();

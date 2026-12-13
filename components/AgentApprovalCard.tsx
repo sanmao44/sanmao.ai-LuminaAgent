@@ -8,6 +8,7 @@ import type { AgentExecutionStep } from "@/packages/contracts/agent-execution-st
 import { resumeAgentRun, type AgentApproval, type AgentResumeResult, type AgentFilesystemUndo, type AgentMcpToolUse } from "@/lib/agent-client";
 
 export type AgentApprovalOutcome = {
+  agentRunStatus?: AgentResumeResult['agentRunStatus'];
   verificationGap?: AgentResumeResult['verificationGap'];
   message: string;
   approval?: AgentApproval;
@@ -80,6 +81,7 @@ export default function AgentApprovalCard({ approval, onResolved }: Props) {
       onResolved?.({
         message: unconfirmed ? "未收到最终执行回执，请先核对实际结果。" : String(result.message || (result.rejected ? "已取消这一步操作，没有执行。" : "已执行完成。")),
         approval: result.approval,
+        agentRunStatus: result.agentRunStatus,
         rejected: result.rejected,
         mcpTools: result.mcpTools,
         filesystemUndos: result.filesystemUndos,

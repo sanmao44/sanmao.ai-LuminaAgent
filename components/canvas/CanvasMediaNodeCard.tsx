@@ -109,8 +109,7 @@ export default function CanvasMediaNodeCard({
             ) : !data.url ? (
               <div className="canvas-media-state draft">
                 <span><WorkspaceIcon name={mediaIcon} size={26} /></span>
-                <b>{data.kind === "video" ? "空视频节点" : data.kind === "audio" ? "空音频节点" : "空图片节点"}</b>
-                <small>{data.kind === "audio" ? "等待导入音频" : "选中后在下方生成"}</small>
+                <b>{data.kind === "video" ? "描述镜头动作，或添加参考素材" : data.kind === "audio" ? "导入音频，或输入文字配音" : "输入提示词，或添加参考图"}</b>
               </div>
             ) : mediaUnavailable ? (
               <div className={`canvas-media-state ${mediaLoadMessage === "missing" ? "missing" : "temporary"}`}>

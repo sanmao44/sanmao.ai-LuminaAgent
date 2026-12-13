@@ -4852,6 +4852,11 @@ const auditMcpCall = (
             }]),
         } : undefined,
         onVerification: (message) => reportProgress({ stage: 'tool', message }),
+        jobServerDigest: id => {
+          const server = mcpServerById.get(id);
+          return server && approvalServerDigest(server);
+        },
+        saveMcpJob: execution?.saveMcpJob,
         saveVerificationSummary: retestTracker?.save ?? (execution?.saveVerificationSummary
           ? (summary, id) => execution.saveVerificationSummary!(summary, id) : undefined),
         priorBatch: { calls: executionCalls, execution: initialExecution },
@@ -4934,7 +4939,7 @@ const auditMcpCall = (
         if (mcpLoop.verificationGap) failVerification(mcpLoop.verificationGap, message);
         llmResponseChars = message.length;
         const delivery = { images: generated, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName,
-          mcpTools: usedMcpTools, toolTrace };
+          mcpTools: usedMcpTools, toolTrace, ...(mcpLoop.jobPending ? { mcpJobPending: true as const } : {}) };
         return wantsStream ? streamResult(null, { ...delivery, fallback: message })
           : applicationJson({ ok: true, message, ...delivery, deliverable: requestedDeliverable });
       }
