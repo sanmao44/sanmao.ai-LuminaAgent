@@ -2,6 +2,7 @@
 /**
  * From the repository root, set SANMAO_QA_DIST_DIR=.next-agent-performance-20261213-qa,
  * then run `npm run build` and `node scripts/smoke-agent-project-retest.mjs`.
+ * Add --ui and set HYPERFRAMES_BROWSER_PATH for a real Chromium run.
  * Starts and kills only its own Next process; all work orders, storage and
  * provider responses are synthetic. Keeps its temporary evidence for review.
  */
@@ -30,20 +31,30 @@ function send(response, data, status = 200) {
 }
 
 
-const projects = ['omit', 'comply', 'interrupt', 'modified', 'revoked'];
+const ui = process.argv.includes('--ui');
+const projects = ui ? ['auto', 'approval', 'reject'] : ['omit', 'comply', 'interrupt', 'modified', 'revoked'];
 const projectRoot = scenario => join(fixture, 'proj-' + scenario);
 const source = 'module.exports = (a,b) => a - b;\n';
 const fixed = 'module.exports = (a,b) => a + b;\n';
 // After a repair, a platform-initiated retest must not be able to write to the project.
 const check = `const sum = require('./sum.cjs'); const assert = require('node:assert/strict');
 assert.equal(sum(4,2),6); assert.equal(sum(-7, 7), 0);`;
+const liveCheck = `const sum = require('./sum.cjs');
+console.log('TAP version 13'); console.log('fixture-private-line'); console.log('TOKEN=do-not-display');
+setTimeout(() => console.log('ok 1 - private-title'), 1600);
+setTimeout(() => {
+  const pass = sum(4,2) === 6;
+  console.log((pass ? 'ok' : 'not ok') + ' 2 - result');
+  console.log('# tests 2'); console.log('# pass ' + (pass ? 2 : 1)); console.log('# fail ' + (pass ? 0 : 1));
+  process.exitCode = pass ? 0 : 1;
+}, 4300);`;
 const probe = `assert.throws(() => require('node:fs').writeFileSync('unexpected-write.txt', 'failure'));`;
 await mkdir(join(dataDir, 'mcp'), { recursive: true });
 for (const scenario of projects) {
   const dir = projectRoot(scenario);
   await mkdir(dir);
   await writeFile(join(dir, 'sum.cjs'), source);
-  await writeFile(join(dir, 'check.cjs'), check + (scenario === 'comply' ? '' : probe));
+  await writeFile(join(dir, 'check.cjs'), ui ? liveCheck : check + (scenario === 'comply' ? '' : probe));
   await writeFile(join(dir, 'repair.cjs'), `const fs = require('node:fs'); fs.writeFileSync('sum.cjs', ${JSON.stringify(fixed)}); fs.appendFileSync('fix-count.txt', '1');`);
 }
 await writeFile(join(dataDir, 'mcp', 'filesystem-roots.json'), JSON.stringify({
@@ -68,6 +79,9 @@ const provider = createServer(async (request, response) => {
       output = [textElement(JSON.stringify({ mode: 'execute', deliverable: 'TEXT', operation: 'edit', toolExecutionRequired: true,
         requiredCapabilities: ['mcp'], requestedScope: { target: 'project' }, constraints: [], acceptanceCriteria: ['运行原始检查'],
         budgetProfile: 'balanced', ambiguities: [], confidence: 'high', reason: 'fixture' }))];
+    } else if (ui && receipt('qa-diagnose') && !receipt('qa-repair')) {
+      assert.equal(JSON.parse(receipt('qa-diagnose').output).exitCode, 0);
+      output = [call('qa-repair', 'node repair.cjs')];
     } else if (receipt('qa-retest')) {
       assert.equal(JSON.parse(receipt('qa-retest').output).exitCode, 0);
       output = [textElement('重新执行检查后通过。')];
@@ -75,11 +89,16 @@ const provider = createServer(async (request, response) => {
       assert.equal(JSON.parse(receipt('qa-repair').output).exitCode, 0);
       if (incoming.includes('只复测已定位')) prompted = true;
       if (restart() && prompted) { held = true; return; }
-      output = prompted && mode === 'comply' ? [call('qa-retest', 'node check.cjs')] : [textElement('所有检查均已成功，可以交付。')];
+      const recheck = ui && body.input.find(item => item.type === 'function_call_output' && item.call_id?.startsWith('retest_'));
+      if (recheck) {
+        assert.equal(JSON.parse(recheck.output).exitCode, 0);
+        output = [textElement('重新执行检查后通过。')];
+      } else output = mode === 'auto' || (prompted && mode === 'comply')
+        ? [call('qa-retest', 'node check.cjs')] : [textElement('所有检查均已成功，可以交付。')];
     } else if (receipt('qa-first')) {
       assert.equal(JSON.parse(receipt('qa-first').output).exitCode, 1);
       assert.ok(terminal, 'repair terminal not offered');
-      output = [call('qa-repair', 'node repair.cjs')];
+      output = mode === 'approval' ? [call('qa-diagnose', 'node --version')] : [call('qa-repair', 'node repair.cjs')];
     } else output = terminal ? [call('qa-first', 'node check.cjs')] : [textElement('我先运行实际检查。')];
     const payload = { object: 'response', model: 'deepseek-flash', status: 'completed', output, usage: { input_tokens: 11, output_tokens: 9, total_tokens: 20 } };
     if (body.stream) {
@@ -110,7 +129,7 @@ await writeFile(guard, `const realFetch = globalThis.fetch; globalThis.fetch = (
 function startApp() {
   const child = spawn(process.execPath, ['--import', pathToFileURL(guard).href, join(cwd, 'node_modules', 'next', 'dist', 'bin', 'next'), 'start', '-H', '127.0.0.1', '-p', String(port)], {
     cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env,
-      SANMAO_QA_DIST_DIR: dist, SANMAO_DATA_DIR: dataDir, SANMAO_PROVIDER_CONFIG_DIR: join(fixture, 'config'),
+      SANMAO_LIFECYCLE: ui ? '1' : '0', SANMAO_QA_DIST_DIR: dist, SANMAO_DATA_DIR: dataDir, SANMAO_PROVIDER_CONFIG_DIR: join(fixture, 'config'),
       SANMAO_MEDIA_ROOT: join(fixture, 'media'), SANMAO_IMAGE_STORAGE_PATH: imageDir, SANMAO_MEDIA_LIBRARY_COPY: '0',
       SANMAO_ADMIN_PASSWORD: '', ANYSEARCH_API_KEY: 'synthetic-local-test', QIANFAN_API_KEY: '', SANMAO_NETWORK_MODE: 'local', NEXT_TELEMETRY_DISABLED: '1', NO_PROXY: '127.0.0.1,localhost',
     },
@@ -149,7 +168,8 @@ try {
   console.log(`BUILD_ID=${buildId} DATA_PROFILE=isolated PROVIDERS=loopback`);
 
 
-  await http('/api/settings', { mcpApprovalPolicy: 'full' }, 200, 'PATCH');
+  await http('/api/settings', { agentModelId: model.id, mcpApprovalPolicy: 'full' }, 200, 'PATCH');
+  if (ui) await http('/api/onboarding', {});
   for (const scenario of projects) {
     mode = scenario;
     count = 0;
@@ -157,6 +177,13 @@ try {
     const projectDirectory = projectRoot(mode);
     const runId = 'qa-project-verify-' + mode;
     const brief = '在当前项目里修复加法代码。请用命令行运行 node check.cjs 验证结果，若失败，依据报错修复并重新验证。';
+    if (ui) {
+      const { checkTerminalUi } = await import('./smoke-agent-terminal-ui.mjs');
+      await http('/api/settings', { mcpApprovalPolicy: mode === 'auto' ? 'full' : 'always' }, 200, 'PATCH');
+      await checkTerminalUi({ origin, mode, brief, projectDirectory, fixture });
+      assert.equal(mockErrors.length, 0);
+      continue;
+    }
     await http('/api/agent', { model: model.id, webMode: 'off', managedRun: true, runId, projectDirectory, messages: [{ role: 'user', content: brief }] }, 202);
     let before;
     if (restart()) {

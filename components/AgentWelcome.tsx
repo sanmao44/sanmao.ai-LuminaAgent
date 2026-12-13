@@ -1,5 +1,6 @@
 import type { AgentOrbState } from '@/components/AgentOrb';
 import AgentOrb from '@/components/AgentOrb';
+import AgentCreativeFlowIcon from '@/components/AgentCreativeFlowIcon';
 
 type AgentWelcomeProps = {
   orbState: AgentOrbState;
@@ -51,11 +52,16 @@ export default function AgentWelcome({ orbState, examples, recentDraft, onSelect
             aria-label={`选择${flow.title}工作流`}
             onClick={() => onSelectExample(flow.prompt, flow.title)}
           >
-            <span className="creative-flow-card-head">
-              <strong>{flow.title}</strong>
-              <span aria-hidden="true">→</span>
+            <AgentCreativeFlowIcon kind={flow.key} />
+            <span className="creative-flow-card-content">
+              <span className="creative-flow-card-head">
+                <strong>{flow.title}</strong>
+                <span className="creative-flow-card-arrow" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" focusable="false"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
+                </span>
+              </span>
+              <small>{flow.detail}</small>
             </span>
-            <small>{flow.detail}</small>
           </button>
         ))}
       </div>
@@ -70,7 +76,7 @@ export default function AgentWelcome({ orbState, examples, recentDraft, onSelect
             <strong>继续最近创作</strong>
             <small>{recentDraft.title}</small>
           </span>
-          <span aria-hidden="true">→</span>
+          <span className="agent-recent-draft-arrow" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M5 12h14M13 6l6 6-6 6" /></svg></span>
         </button>
       ) : null}
       <div className="example-grid agent-example-fallback" aria-label="更多示例">

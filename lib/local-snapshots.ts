@@ -7,10 +7,11 @@ import path from 'node:path';
 import { createBackupArchiveStream, extractBackupArchiveFile, sha256, sha256File, type BackupArchiveFileEntry, type BackupArchiveEntry } from './backup-archive';
 import { decryptBackupFile, encryptBackupFile } from './backup-crypto';
 import { collectUnreferencedSnapshotMedia, ensureSnapshotMediaBlob, hashSnapshotMedia, listSnapshotMediaBlobs, restoreSnapshotMediaBlob, withSnapshotMediaStoreLock } from './local-snapshot-media-store';
-import { getDefaultStoragePath, getStorageRoots } from './image-storage';
-import { getDefaultAudioStoragePath, getAudioStorageRoots } from './audio-storage';
+import { getStorageRoots } from './image-storage';
+import { resolveMediaStoragePaths, type MediaStorageSettings } from './media-paths';
+import { getAudioStorageRoots } from './audio-storage';
 import { PORTABLE_TASK_FILES, validateDurableTaskRecords } from './persistence-domain-registry';
-import { getDefaultVideoStoragePath, getVideoStorageRoots } from './video-storage';
+import { getVideoStorageRoots } from './video-storage';
 import { encryptSecret } from './store';
 import { resolveLocalDataDir, resolveProviderConfigDir } from './data-paths';
 import { BackupRestoreTransaction, withStorageMaintenance } from './backup-restore-transaction';
@@ -58,17 +59,18 @@ type SnapshotMediaPlanItem = { name: string; file: string; size: number; sha256:
 type SnapshotMediaPlan = { items: SnapshotMediaPlanItem[]; bytes: number; skipped: number; signature: string[] };
 
 /** Hash media content so unchanged files deduplicate even when names or timestamps change. */
-async function planSnapshotMedia(settings: { imageStoragePath?: string; videoStoragePath?: string }, mediaBudget: number): Promise<SnapshotMediaPlan> {
+async function planSnapshotMedia(settings: MediaStorageSettings, mediaBudget: number): Promise<SnapshotMediaPlan> {
   const items: SnapshotMediaPlanItem[] = [];
   const signature: string[] = [];
   let bytes = 0;
   let skipped = 0;
   const maxMediaBudget = mediaBudget;
   const included = new Set<string>();
+  const mediaPaths = resolveMediaStoragePaths(settings);
   const targets = [
-    { folder: 'videos' as const, pattern: SNAPSHOT_MEDIA_PATTERNS.videos, roots: getVideoStorageRoots(String(settings.videoStoragePath || getDefaultVideoStoragePath())) },
-    { folder: 'audio' as const, pattern: SNAPSHOT_MEDIA_PATTERNS.audio, roots: getAudioStorageRoots(getDefaultAudioStoragePath()) },
-    { folder: 'images' as const, pattern: SNAPSHOT_MEDIA_PATTERNS.images, roots: getStorageRoots(String(settings.imageStoragePath || getDefaultStoragePath())) },
+    { folder: 'videos' as const, pattern: SNAPSHOT_MEDIA_PATTERNS.videos, roots: getVideoStorageRoots(mediaPaths.video) },
+    { folder: 'audio' as const, pattern: SNAPSHOT_MEDIA_PATTERNS.audio, roots: getAudioStorageRoots(mediaPaths.audio) },
+    { folder: 'images' as const, pattern: SNAPSHOT_MEDIA_PATTERNS.images, roots: getStorageRoots(mediaPaths.image) },
   ];
   for (const target of targets) {
     const candidates: Array<{ relative: string; file: string; size: number; sha256: string }> = [];
@@ -607,16 +609,16 @@ async function validateEntries(entries: BackupArchiveFileEntry[]) {
   return { byName, state, legacyWorkspaceEntry, manifest, mediaFiles, tasks, mcp };
 }
 
-export async function restoreLocalSnapshot(snapshotPath: string, configuredStoragePath = '') {
+export async function restoreLocalSnapshot(snapshotPath: string, configuredStorage: string | (MediaStorageSettings & { mediaStorageUsesLegacyPaths?: boolean }) = '') {
   return withStorageMaintenance(dataDir, async () => {
     const name = path.basename(snapshotPath);
     const selected = (await listLocalSnapshots()).find((item) => item.name === name && path.resolve(item.path) === path.resolve(snapshotPath));
     if (!selected) throw new Error('指定快照不存在');
-    return restoreLocalSnapshotInternal(selected.path, configuredStoragePath, selected.name);
+    return restoreLocalSnapshotInternal(selected.path, configuredStorage, selected.name);
   });
 }
 
-async function restoreLocalSnapshotInternal(snapshotPath: string, configuredStoragePath = '', protectedSnapshotName?: string) {
+async function restoreLocalSnapshotInternal(snapshotPath: string, configuredStorage: string | (MediaStorageSettings & { mediaStorageUsesLegacyPaths?: boolean }) = '', protectedSnapshotName?: string) {
   if (!existsSync(snapshotPath)) throw new Error('快照文件不存在');
   await mkdir(dataDir, { recursive: true });
   const password = await snapshotPassword();
@@ -633,7 +635,23 @@ async function restoreLocalSnapshotInternal(snapshotPath: string, configuredStor
     const sqliteActive = isSqliteActive(dataDir);
     if (sqliteActive) assertSqliteRestoreCanReplace(dataDir);
     await createLocalSnapshotUnderLock('before-snapshot-restore', protectedSnapshotName);
-    state.settings = { ...state.settings, imageStoragePath: configuredStoragePath };
+    const requestedMediaSettings = typeof configuredStorage === 'string'
+      ? { imageStoragePath: configuredStorage, mediaStorageUsesLegacyPaths: true }
+      : configuredStorage;
+    const restoreMediaSettings: MediaStorageSettings = Object.prototype.hasOwnProperty.call(requestedMediaSettings, 'mediaStoragePath')
+      ? { mediaStoragePath: String(requestedMediaSettings.mediaStoragePath || '') }
+      : requestedMediaSettings.mediaStorageUsesLegacyPaths
+        ? {
+          imageStoragePath: requestedMediaSettings.imageStoragePath,
+          videoStoragePath: requestedMediaSettings.videoStoragePath,
+          ...(requestedMediaSettings.audioStoragePath ? { audioStoragePath: requestedMediaSettings.audioStoragePath } : {}),
+        }
+        : { mediaStoragePath: '' };
+    state.settings = { ...state.settings, ...restoreMediaSettings };
+    if (!Object.prototype.hasOwnProperty.call(restoreMediaSettings, 'mediaStoragePath')) delete state.settings.mediaStoragePath;
+    if (!Object.prototype.hasOwnProperty.call(restoreMediaSettings, 'imageStoragePath')) delete state.settings.imageStoragePath;
+    if (!Object.prototype.hasOwnProperty.call(restoreMediaSettings, 'videoStoragePath')) delete state.settings.videoStoragePath;
+    if (!Object.prototype.hasOwnProperty.call(restoreMediaSettings, 'audioStoragePath')) delete state.settings.audioStoragePath;
     await mkdir(providerConfigDir, { recursive: true });
     if (sqliteActive) {
       assertSqliteRestoreCanReplace(dataDir);
@@ -675,9 +693,10 @@ async function restoreLocalSnapshotInternal(snapshotPath: string, configuredStor
     if (masterKey && !process.env.SANMAO_MASTER_KEY?.trim()) await transaction.copy(masterKey.filePath, keyPath);
     const workspace = byName.get('client/client.json') || (legacyWorkspaceEntry ? byName.get('server/workspace.json') : undefined);
     if (workspace && !sqliteActive) await transaction.copy(workspace.filePath, workspacePath);
-    const imageRoot = path.resolve(configuredStoragePath.trim() || getDefaultStoragePath());
-    const videoRoot = path.resolve(process.env.SANMAO_VIDEO_STORAGE_PATH?.trim() || getDefaultVideoStoragePath());
-    const audioRoot = path.resolve(process.env.SANMAO_AUDIO_STORAGE_PATH?.trim() || getDefaultAudioStoragePath());
+    const mediaPaths = resolveMediaStoragePaths(restoreMediaSettings);
+    const imageRoot = mediaPaths.image;
+    const videoRoot = mediaPaths.video;
+    const audioRoot = mediaPaths.audio;
     let restoredImages = 0;
     let restoredVideos = 0;
     let restoredAudio = 0;

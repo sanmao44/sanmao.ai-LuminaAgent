@@ -8,6 +8,9 @@
 
 export type StorageEntity = { id: string };
 
+/** User-selected root for the app media library; media kinds use their own subdirectories. */
+export type MediaLibrarySettings = { mediaStoragePath?: string };
+
 export interface ConversationRepository<TConversation extends StorageEntity = StorageEntity> {
   list(): Promise<readonly TConversation[]>;
   get(id: string): Promise<TConversation | null>;

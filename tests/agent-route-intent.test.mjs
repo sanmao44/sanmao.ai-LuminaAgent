@@ -6349,6 +6349,23 @@ const creativeDecisionImageCall = {
   function: { name: 'image_generate', arguments: JSON.stringify({ prompt: '一只橘猫坐在窗台边，柔和的侧光，暖色胶片摄影。' }) },
 };
 
+test('semantic classifier cannot downgrade a clear direct image request into a clarification', async () => {
+  const agent = harness({
+    intentClassifierRuntime: creativeDecisionModel,
+    reply: (payload, _number, model) => model === 'jev-1.14'
+      ? creativeDecision('TEXT')
+      : payload.tools?.some(({ function: { name } }) => name === 'image_generate')
+        ? { content: null, tool_calls: [creativeDecisionImageCall] }
+        : { content: '我会直接生成图片。' },
+  });
+  const data = await agent.post([{ role: 'user', content: '帮我生成一张16:9的猫咪图片' }]);
+  assert.equal(data.deliverable, 'IMAGE');
+  assert.equal(data.needsInput, undefined);
+  assert.equal(agent.images.length, 1);
+  assert.equal(agent.imageRuntimeRequests.length, 1);
+  assert.doesNotMatch(data.message, /请确认|你希望收到提示词|无法可靠判断/u);
+});
+
 test('creative decision model distinguishes prompt-as-input, prompt-as-deliverable, and both in the main Agent', async () => {
   const cases = new Map([
     ['用这个提示词生成一张图：窗台边的橘猫', 'IMAGE'],
@@ -7909,18 +7926,41 @@ test('managed project falls back to a read-only check when the model gives up af
   }
 });
 
-test('direct local requests do not enter model, video, web or MCP discovery, even with automatic web mode', async () => {
+test('direct local requests resolve contextual disks, expose each read, and avoid model or MCP routing', async () => {
   const actions = [];
+  const executionSteps = [];
   const agent = harness({ device: {
-    disk: async drive => { actions.push(drive); return { root: 'C:', total: 32 * 2 ** 30, available: 8 * 2 ** 30, free: 8 * 2 ** 30 }; },
+    disk: async drive => { actions.push(drive); return { root: (drive || 'C') + ':', total: 32 * 2 ** 30, available: 8 * 2 ** 30, free: 8 * 2 ** 30 }; },
     inspect: async id => { actions.push(id); return { installed: null, available: '1.0' }; },
+    download: async (id, version) => {
+      actions.push('download:' + id);
+      const directory = path.resolve('Downloads', 'SANMAO.AI', id + '_' + version);
+      return { status: 'completed', directory, files: [{ path: path.join(directory, 'ChromeSetup.exe'), size: 42, sha256: 'a'.repeat(64) }] };
+    },
   } });
   const execute = (content, localDevice, extra = {}) => agent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
     messages: [{ role: 'user', content }], webMode: 'auto', webSearch: true, managedRun: true, runId: 'device-action-test', ...extra,
-  }) }), { runId: 'device-action-test', checkpoint: async () => {}, signal: new AbortController().signal }, undefined, localDevice);
+  }) }), { runId: 'device-action-test', checkpoint: async () => {}, recordCommandStep: step => executionSteps.push(step), signal: new AbortController().signal }, undefined, localDevice);
   const binding = { owner: 'safe-owner', origin: 'http://localhost' };
   const disk = '电脑C盘还有多少存储空间？';
   assert.match((await execute(disk, binding)).body.message, /8\.00 GiB/u);
+  const naturalDisk = await execute('我想问一下，D盘还有多少存储空间？', binding);
+  assert.match(naturalDisk.body.message, /本机 D: 可用空间/u);
+  const followUp = await execute('那D盘呢？', binding, { messages: [
+    { role: 'user', content: disk }, { role: 'assistant', content: '我已经读取了 C 盘。' }, { role: 'user', content: '那D盘呢？' },
+  ] });
+  assert.match(followUp.body.message, /本机 D: 可用空间/u);
+  const multiStart = executionSteps.length;
+  const multiDisk = await execute('C盘和D盘还有多少空间？', binding);
+  assert.match(multiDisk.body.message, /本机 C: 可用空间[\s\S]*本机 D: 可用空间/u);
+  assert.deepEqual(executionSteps.slice(multiStart).filter(step => step.state === 'running').map(step => step.label), ['读取并核对 C: 容量', '读取并核对 D: 容量']);
+  const download = await execute('只下载微信安装包，不要安装', binding);
+  assert.equal(download.body.ok, true);
+  assert.match(download.body.message, /已下载并核对 微信/u);
+  const chromeDownload = await execute('帮我下载谷歌浏览器的安装包，放到磁盘上。', binding);
+  assert.equal(chromeDownload.body.ok, true);
+  assert.match(chromeDownload.body.message, /已下载并核对 Google Chrome 1\.0/u);
+  assert.match(chromeDownload.body.message, /ChromeSetup\.exe/u);
   const software = await execute('请帮我下载哔哩哔哩的桌面版应用，并安装到电脑上。', binding);
   assert.equal(software.body.needsApproval, true);
   assert.equal(software.body.approval.calls[0].operation.packageId, 'Bilibili.Bilibili');
@@ -7928,8 +7968,25 @@ test('direct local requests do not enter model, video, web or MCP discovery, eve
     ['请介绍硬盘', binding, { intentText: disk }], [disk, binding, { referenceImages: [{}] }]]) {
     assert.equal((await execute(user, local, extra)).body.verificationGap, 'tool_incomplete');
   }
-  assert.deepEqual(actions, ['C', 'Bilibili.Bilibili']);
+  assert.deepEqual(actions, ['C', 'D', 'D', 'C', 'D', 'Tencent.WeChat', 'download:Tencent.WeChat',
+    'Google.Chrome', 'download:Google.Chrome', 'Bilibili.Bilibili']);
   for (const calls of [agent.modelCalls, agent.searchCalls, agent.discoveryCalls, agent.mcpCalls, agent.externalRouteClassifierCalls, agent.runtimeLoads]) assert.equal(calls.length, 0);
+});
+
+test('a disk follow-up cannot inherit an assistant statement or an unrelated user request', async () => {
+  const actions = [];
+  const agent = harness({ device: {
+    disk: async drive => { actions.push(drive); return { root: (drive || 'C') + ':', total: 10, available: 5, free: 5 }; },
+  } });
+  const response = await agent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
+    messages: [
+      { role: 'user', content: '帮我写一封邮件' },
+      { role: 'assistant', content: '我们可以看看 C 盘的空间。' },
+      { role: 'user', content: '那D盘呢？' },
+    ], webMode: 'off', managedRun: true, runId: 'unrelated-device-context',
+  }) }), { runId: 'unrelated-device-context', checkpoint: async () => {}, signal: new AbortController().signal }, undefined,
+  { owner: 'safe-owner', origin: 'http://localhost' });
+  assert.equal(actions.length, 0);
 });
 
 test('terminal approval chain tracks the original check across diagnosis, repair, missing retest and build', async t => {

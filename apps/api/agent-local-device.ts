@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { localPackageName, validPackageVersion } from '@/packages/agent-core/local-device-request';
-import type { LocalDeviceBinding, LocalDevicePort, LocalDeviceRequest, LocalPackageApproval, LocalPackageState } from '@/packages/contracts/local-device';
+import { LOCAL_PACKAGE_DOWNLOAD_MAX_BYTES, LOCAL_PACKAGE_DOWNLOAD_MAX_FILES } from '@/packages/contracts/local-device';
+import type { LocalDeviceBinding, LocalDevicePort, LocalDeviceRequest, LocalPackageApproval, LocalPackageDownload, LocalPackageState } from '@/packages/contracts/local-device';
 import type { AgentExecutionStepListener, AgentToolStep } from '@/packages/contracts/agent-execution-step';
 import type { RuntimeObserver } from '@/packages/contracts/observability';
 import type { ToolDefinition, ToolGatingContext } from '@/packages/contracts/tool';
@@ -17,6 +19,7 @@ const capability = (name: string, description: string, install = false): ToolDef
   schema: { type: 'object', additionalProperties: false, properties: {} },
 });
 const installTool = capability('device_install', '安装指定版本的应用', true);
+const downloadTool = { ...capability('device_download', '下载并核对本机安装包', true), risk: 'write' as const };
 const inspect = capability('device_package', '核对本机安装状态与软件包版本');
 const facts = capability('device_facts', '读取本机设备信息');
 const gib = (bytes: number) => `${(bytes / 2 ** 30).toFixed(2)} GiB`;
@@ -63,22 +66,49 @@ async function step<T>(options: Options, tool: ToolDefinition, label: string, ac
   }
 }
 
-function inspectPackage(options: Options, id: string, expected?: string) {
+function inspectPackage(options: Options, id: string, expected?: string, includeAvailable = false) {
   return step(options, inspect, expected ? '复查安装后的版本' : inspect.description, async () => {
-    const state = await options.port.inspect(id, options.signal);
+    const state = await options.port.inspect(id, options.signal, includeAvailable);
     if (state.installed !== null && !validPackageVersion(state.installed)
       || state.available !== null && !validPackageVersion(state.available)) throw new Error('INVALID_VERSION');
     return state;
   }, (state: LocalPackageState) => !expected || expected === state.installed);
 }
 
-async function deviceFacts(request: Exclude<LocalDeviceRequest, { kind: 'package' }>, options: Options) {
-  if (request.kind === 'disk') {
-    const { root, available, total, free } = await options.port.disk(request.drive, options.signal);
-    if (![available, total, free].every(Number.isSafeInteger) || total <= 0 || available < 0 || available > free || free > total
-      || (request.drive && root !== `${request.drive}:`)) throw new Error('DISK_UNCONFIRMED');
-    return `本机 ${root} 可用空间 **${gib(available)}**（${(available / total * 100).toFixed(1)}%）。已用 ${gib(total - free)}，总容量 ${gib(total)}。`;
-  }
+function isVerifiedPackageDownload(result: LocalPackageDownload) {
+  if (result.status !== 'completed' || !isAbsolute(result.directory) || !Array.isArray(result.files)
+    || result.files.length === 0 || result.files.length > LOCAL_PACKAGE_DOWNLOAD_MAX_FILES) return false;
+  const directory = resolve(result.directory);
+  const paths = new Set<string>();
+  let totalBytes = 0;
+  return result.files.every((file) => {
+    if (!isAbsolute(file.path) || !Number.isSafeInteger(file.size) || file.size <= 0 || !/^[a-f0-9]{64}$/u.test(file.sha256)) return false;
+    const canonical = resolve(file.path);
+    const child = relative(directory, canonical);
+    if (!child || child === '..' || child.startsWith('..' + sep) || isAbsolute(child) || paths.has(canonical)) return false;
+    if (file.size > LOCAL_PACKAGE_DOWNLOAD_MAX_BYTES - totalBytes) return false;
+    totalBytes += file.size;
+    paths.add(canonical);
+    return true;
+  });
+}
+
+function readableSize(size: number) {
+  if (size < 1024) return size + ' B';
+  const units = ['KiB', 'MiB', 'GiB'];
+  let value = size;
+  let unit = -1;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
+  return value.toFixed(2) + ' ' + units[unit];
+}
+
+async function diskFact(drive: string | undefined, options: Options) {
+  const { root, available, total, free } = await options.port.disk(drive, options.signal);
+  if (![available, total, free].every(Number.isSafeInteger) || total <= 0 || available < 0 || available > free || free > total
+    || (drive && root !== `${drive}:`)) throw new Error('DISK_UNCONFIRMED');
+  return `本机 ${root} 可用空间 **${gib(available)}**（${(available / total * 100).toFixed(1)}%）。已用 ${gib(total - free)}，总容量 ${gib(total)}。`;
+}
+function deviceFacts(request: Extract<LocalDeviceRequest, { kind: 'system' }>, options: Options) {
   const info = options.port.system();
   const details = {
     os: `系统 ${info.os}`, cpu: `处理器 ${info.cpu}，${info.threads} 个逻辑核心`,
@@ -87,32 +117,57 @@ async function deviceFacts(request: Exclude<LocalDeviceRequest, { kind: 'package
   };
   return request.detail === 'all' ? Object.values(details).join('  \n') : details[request.detail];
 }
-
 export async function runDeviceTurn(request: LocalDeviceRequest, options: Options & { runId: string }): Promise<Record<string, unknown>> {
   try {
-    if (request.kind !== 'package') {
-      const message = await step(options, facts, request.kind === 'disk' ? '读取并核对磁盘容量' : facts.description, () => deviceFacts(request, options));
-      return { ok: true, message };
+    if (request.kind === 'disk') {
+      const drives = request.drives ?? [request.drive];
+      if (request.drives && request.drive || drives.length === 0 || drives.length > 26
+        || drives.some(drive => drive !== undefined && !/^[A-Z]$/u.test(drive))
+        || new Set(drives).size !== drives.length) return incomplete('盘符请求无效，未读取本机磁盘。');
+      const readings: string[] = [];
+      for (const drive of drives) {
+        readings.push(await step(options, facts, `读取并核对 ${drive ? `${drive}:` : '系统盘'} 容量`, () => diskFact(drive, options)));
+      }
+      return { ok: true, message: readings.join('\n') };
     }
-    const { packageId, install } = request;
+    if (request.kind === 'system') {
+      const message = await step(options, facts, facts.description, async () => deviceFacts(request, options));
+      return { ok: true, message };
+    }    const { packageId, action } = request;
     const name = localPackageName(packageId);
-    if (!name || (install && toolApprovalPolicy(installTool.id) === 'block')) return incomplete('本机安装策略不允许此次操作，未执行安装。');
-    const { installed, available } = await inspectPackage(options, packageId);
-    if (installed) return { ok: true, message: `已核实本机已安装 ${name} ${installed}，没有重复安装或升级。` };
-    if (!install) return { ok: true, message: `WinGet 未检测到本机安装 ${name}。${available ? `源中可用版本为 ${available}。` : ''}` };
-    if (!available) return incomplete('没有核实可用的精确版本，未安装。');
+    if (!name || action === 'install' && toolApprovalPolicy(installTool.id) === 'block'
+      || action === 'download' && toolApprovalPolicy(downloadTool.id) === 'block') {
+      return incomplete(action === 'download' ? '本机下载策略不允许此次操作，未下载。' : '本机安装策略不允许此次操作，未执行安装。');
+    }
+    const { installed, available } = await inspectPackage(options, packageId, undefined, action === 'download');
+    if (action !== 'download' && installed) return { ok: true, message: '已核实本机已安装 ' + name + ' ' + installed + '，没有重复安装或升级。' };
+    if (action === 'inspect') return { ok: true, message: 'WinGet 未检测到本机安装 ' + name + '。' + (available ? '源中可用版本为 ' + available + '。' : '') };
+    if (!available) return incomplete(action === 'download' ? '没有核实可用的精确版本，未开始下载。' : '没有核实可用的精确版本，未安装。');
+    if (action === 'download') {
+      const receipt = await step(options, downloadTool, '下载并校验 ' + name + ' ' + available, () => options.port.download(packageId, available, options.signal), isVerifiedPackageDownload);
+      if (!isVerifiedPackageDownload(receipt)) {
+        return incomplete(receipt.directory && isAbsolute(receipt.directory)
+          ? '下载结果未通过完整性核验；部分文件保留在 ' + receipt.directory + '，未将其报告为可用安装包。'
+          : '下载结果未通过完整性核验，未将其报告为可用安装包。');
+      }
+      const entries = receipt.files.slice(0, 8).map(file => '- ' + file.path + '（' + readableSize(file.size) + '，SHA-256 ' + file.sha256 + '）');
+      const more = receipt.files.length > entries.length ? '\n另有 ' + (receipt.files.length - entries.length) + ' 个文件。' : '';
+      return { ok: true, message: '已下载并核对 ' + name + ' ' + available + '。文件保存在：' + receipt.directory + '\n' + entries.join('\n') + more, downloadedFiles: receipt.files };
+    }
     const pending: PendingToolCall = { callId: randomUUID(), name: installTool.name, toolId: installTool.id, toolName: '安装应用',
       serverId: 'native', serverName: '本机 · WinGet', args: {}, readOnly: false, risk: 'dangerous',
       reason: '只允许本次指定版本的安装，不会自动升级其他软件。', deviceInstall: { packageId, version: available, binding: options.binding } };
     options.signal.throwIfAborted();
     const approval = createApproval({ assistantRunId: options.runId, provider: '', model: '', messages: [],
       assistant: { content: null, tool_calls: [] }, executed: [], pending: [pending], gating: context });
-    const message = `已核对软件来源和本机状态。确认后将下载并安装 ${name} ${available}。`;
+    const message = '已核对软件来源和本机状态。确认后将下载并安装 ' + name + ' ' + available + '。';
     return { ok: true, needsApproval: true, message, approval: { id: approval.id, expiresAt: approval.expiresAt, message, calls: [describePendingCall(pending)] } };
   } catch {
     options.signal.throwIfAborted();
-    return incomplete(request.kind === 'package' ? '未能核实本机安装状态或 WinGet 来源。未执行安装，请检查 Windows 应用安装程序与网络。'
-      : '未能读取指定设备信息，请检查盘符和本机访问权限。');
+    return incomplete(request.kind === 'package' && request.action === 'download'
+      ? '未能核实软件来源或本机下载目录；没有确认安装包已下载。请检查 Windows 应用安装程序与网络。'
+      : request.kind === 'package' ? '未能核实本机安装状态或 WinGet 来源。未执行安装，请检查 Windows 应用安装程序与网络。'
+        : '未能读取指定设备信息，请检查盘符和本机访问权限。');
   }
 }
 

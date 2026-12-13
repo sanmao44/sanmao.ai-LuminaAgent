@@ -31,7 +31,7 @@ export async function PUT(request: Request) {
     const snapshot = (await listLocalSnapshots()).find((item) => item.name === name);
     if (!snapshot) throw new Error('指定快照不存在');
     const state = await getPublicState();
-    const result = await restoreLocalSnapshot(snapshot.path, state.settings.imageStoragePath || '');
+    const result = await restoreLocalSnapshot(snapshot.path, state.settings);
     return Response.json({ ok: true, ...result });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : '恢复自动快照失败' }, { status: 400 });

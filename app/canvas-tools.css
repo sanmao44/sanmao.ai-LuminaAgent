@@ -5,7 +5,7 @@
 .canvas-tools-context-menu .canvas-menu-item{min-height:39px;gap:8px;padding:5px 6px;border-radius:10px}
 .canvas-tools-context-menu .canvas-menu-item+.canvas-menu-item{margin-top:2px}
 .canvas-tools-context-menu .canvas-menu-icon{width:28px;height:28px;border-radius:8px;font-size:13px}
-.canvas-tools-context-menu .canvas-menu-item-tool .canvas-menu-icon{font-size:15px}
+.canvas-tools-context-menu .canvas-menu-icon>svg{width:15px;height:15px}
 .canvas-tools-context-menu .canvas-menu-item-danger{color:var(--danger)}
 .canvas-tools-context-menu .canvas-menu-item-danger .canvas-menu-icon{border-color:color-mix(in srgb,var(--danger) 34%,var(--line));background:var(--danger-soft);color:var(--danger)}
 .canvas-tools-context-menu .canvas-menu-item-danger .canvas-menu-copy b{color:var(--danger)}

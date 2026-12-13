@@ -185,3 +185,27 @@ test('新快照明确记录空 task/MCP，恢复空状态而非保留恢复点�
   assert.deepEqual(JSON.parse(await readFile(task)), []);
   assert.deepEqual(JSON.parse(await readFile(mcp)), { version: 1, servers: [] });
 });
+
+
+test('统一媒体库设置将快照中的媒体恢复到分类目录', async () => {
+  for (const [folder, name, data] of mediaFiles) {
+    await mkdir(path.join(mediaRoot, folder), { recursive: true });
+    await writeFile(path.join(mediaRoot, folder, name), data);
+  }
+  const snapshot = await snapshots.createLocalSnapshot('unified-media-restore');
+  const restoredRoot = path.join(tmp, 'restored-media-library');
+  for (const [folder, name] of mediaFiles) await rm(path.join(mediaRoot, folder, name), { force: true });
+
+  try {
+    const restored = await snapshots.restoreLocalSnapshot(snapshot.path, { mediaStoragePath: restoredRoot });
+    assert.equal(restored.restoredImages, 4);
+    assert.equal(restored.restoredVideos, 2);
+    assert.equal(restored.restoredAudio, 1);
+    for (const [folder, name, expected] of mediaFiles) {
+      assert.deepEqual(await readFile(path.join(restoredRoot, folder, name)), expected);
+    }
+  } finally {
+    await snapshots.restoreLocalSnapshot(snapshot.path, { mediaStoragePath: '' });
+    await rm(restoredRoot, { recursive: true, force: true });
+  }
+});

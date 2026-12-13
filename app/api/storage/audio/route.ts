@@ -11,8 +11,8 @@ export async function GET(request: Request) {
   // 后台把历史运行目录里的素材并入固定媒体库，不阻塞本次读取。
   void ensureMediaLibrary();
   const name = new URL(request.url).searchParams.get('name') || '';
-  await getPublicState();
-  const file = resolveStoredAudioFileWithFallback('', name);
+  const state = await getPublicState();
+  const file = resolveStoredAudioFileWithFallback(state.settings.audioStoragePath || '', name);
   if (!file) return new Response('Invalid file path', { status: 400 });
   try {
     const data = await readFile(file);

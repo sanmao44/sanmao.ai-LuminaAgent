@@ -794,7 +794,9 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     const standaloneInstruction = latestMessage && !isCanvasNodeExecution && !body.task
       ? (typeof body.intentText === 'string' && body.intentText.trim() ? body.intentText : latestMessage.content)
       : '';
-    const device = !isCanvasSource && !body.skillId && !canvasTargetNodeIds.length && selectLocalDeviceRequest(standaloneInstruction);
+    const previousUser = messages.slice(0, -1).findLast((message) => message.role === 'user');
+    const device = !isCanvasSource && !body.skillId && !canvasTargetNodeIds.length
+      && selectLocalDeviceRequest(standaloneInstruction, { previousUserText: previousUser?.content });
     if (device) {
       const original = incoming.at(-1);
       const attachments = [original?.files, original?.references, original?.images, body.references, body.referenceImages, body.officePdfSources];
@@ -836,7 +838,6 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       }
     }
 
-    const previousUser = messages.slice(0, -1).findLast((message) => message.role === 'user');
     const installation = standaloneInstruction ? extractGithubInstallRequest(standaloneInstruction, previousUser?.content) : null;
     if (installation?.kind === 'skill') {
       const { settings } = await getPublicState();

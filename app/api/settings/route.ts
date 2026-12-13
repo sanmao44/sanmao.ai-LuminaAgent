@@ -15,6 +15,7 @@ export async function PATCH(request: Request) {
       ...('defaultImageModelId' in body ? { defaultImageModelId: body.defaultImageModelId || null } : {}),
       ...('defaultVideoModelId' in body ? { defaultVideoModelId: body.defaultVideoModelId || null } : {}),
       ...('defaultProviderId' in body ? { defaultProviderId: body.defaultProviderId || null } : {}),
+      ...('mediaStoragePath' in body ? { mediaStoragePath: String(body.mediaStoragePath || '') } : {}),
       ...('imageStoragePath' in body ? { imageStoragePath: String(body.imageStoragePath || '') } : {}),
       ...('videoStoragePath' in body ? { videoStoragePath: String(body.videoStoragePath || '') } : {}),
       // MCP 工具的审批档位：每次确认 / 标准信任 / 完全访问（非法值在 patchSettings 里归一化）。

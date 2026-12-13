@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, copyFile, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -34,6 +34,24 @@ function deferred() {
   return { promise, resolve };
 }
 
+async function createRestartedRunStore() {
+  const restartDataDir = await mkdtemp(path.join(os.tmpdir(), 'sanmao-agent-assistant-restart-'));
+  try {
+    await copyFile(path.join(dataDir, 'agent-assistant-runs.json'), path.join(restartDataDir, 'agent-assistant-runs.json'));
+    const previous = process.env.SANMAO_DATA_DIR;
+    process.env.SANMAO_DATA_DIR = restartDataDir;
+    let isolated;
+    try { isolated = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs'); }
+    finally {
+      if (previous === undefined) delete process.env.SANMAO_DATA_DIR;
+      else process.env.SANMAO_DATA_DIR = previous;
+    }
+    return { isolated, cleanup: () => rm(restartDataDir, { recursive: true, force: true, maxRetries: 8 }) };
+  } catch (error) {
+    await rm(restartDataDir, { recursive: true, force: true, maxRetries: 8 });
+    throw error;
+  }
+}
 async function removeTestDataDirAfterLateWrites() {
   let quietAbsenceChecks = 0;
   for (let attempt = 0; attempt < 20 && quietAbsenceChecks < 4; attempt += 1) {
@@ -1332,7 +1350,6 @@ test('a later read cannot re-enable replay of a prior write or uncertain operati
     const runId = `assistant-history-barrier-${first}`;
     const ready = deferred();
     const hold = deferred();
-    const isolated = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
     await startAgentAssistantRun({ body: { source: 'agent', messages: [{ role: 'user', content: '执行并检查' }] }, signal: new AbortController().signal }, runId, owner, async (_input, execution) => {
       for (const [index, kind] of [first, 'read', 'read'].entries()) {
         const tool = { toolCallId: `tool-${index}`, toolName: kind };
@@ -1346,21 +1363,25 @@ test('a later read cannot re-enable replay of a prior write or uncertain operati
       return applicationJson({ ok: true });
     });
     await ready.promise;
+    const restarted = await createRestartedRunStore();
     try {
-      const { run } = await isolated.readAgentAssistantRun(owner, runId);
+      const { run } = await restarted.isolated.readAgentAssistantRun(owner, runId);
       assert.equal(run.recovery, first === 'read' ? 'safe_to_continue' : 'needs_review');
       assert.equal(run.checkpoint.replay, first === 'read' ? 'safe' : 'manual');
       assert.equal('requestReplaySafe' in run, false);
       if (first !== 'read') {
         let invoked = false;
-        const resumed = await isolated.resumeInterruptedAgentAssistantRun(owner, runId, async () => { invoked = true; });
+        const resumed = await restarted.isolated.resumeInterruptedAgentAssistantRun(owner, runId, async () => { invoked = true; });
         assert.equal(resumed.status, 409);
         assert.equal(invoked, false);
       }
-    } finally { hold.resolve(); }
+    } finally {
+      await restarted.cleanup();
+      hold.resolve();
+      await waitForRun(runId, 'succeeded');
+    }
   }
 });
-
 test('managed runs do not mark a verification gap as successful, even when transport succeeded', async () => {
   const runId = 'assistant-unverified-completion';
   await startAgentAssistantRun({ body: { messages: [{ role: 'user', content: '修复并测试' }] }, signal: new AbortController().signal },
@@ -1392,7 +1413,6 @@ test('a new tool attempt retires the previous summary and a restart shows it onl
   const runId = 'assistant-summary-in-flight';
   const ready = deferred();
   const hold = deferred();
-  const isolated = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
   await startAgentAssistantRun({ body: { messages: [{ role: 'user', content: '执行并检查' }] }, signal: new AbortController().signal },
     runId, owner, async (_input, execution) => {
       await execution.checkpoint({ completedToolCall: true, checkpoint: {
@@ -1406,12 +1426,17 @@ test('a new tool attempt retires the previous summary and a restart shows it onl
       return applicationJson({ ok: true });
     });
   await ready.promise;
+  const restarted = await createRestartedRunStore();
   try {
     assert.equal((await readAgentAssistantRun(owner, runId)).run.verificationSummary, undefined);
-    const { run } = await isolated.readAgentAssistantRun(owner, runId);
+    const { run } = await restarted.isolated.readAgentAssistantRun(owner, runId);
     assert.equal(run.recovery, 'needs_review');
     assert.equal(run.checkpoint.sequence, 2);
     assert.equal(run.verificationSummary.checkpointSequence, 1);
     assert.deepEqual(run.verificationSummary.passed, ['test']);
-  } finally { hold.resolve(); }
+  } finally {
+    await restarted.cleanup();
+    hold.resolve();
+    await waitForRun(runId, 'succeeded');
+  }
 });

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { getStorageRoots } from './image-storage';
 import { getVideoStorageRoots } from './video-storage';
 import { getAudioStorageRoots } from './audio-storage';
+import { resolveMediaStoragePaths } from './media-paths';
 import { resolveLocalDataDir, resolveProviderConfigDir } from './data-paths';
 import { isSqliteActive } from './database/sqlite';
 import { readAuthoritativeProviderSettings } from './repositories/server-provider-config';
@@ -68,8 +69,16 @@ export async function getStorageUsage(configuredPath?: string, configuredVideoPa
   if (configuredPath === undefined || configuredVideoPath === undefined) {
     try { settings = await storageSettings(); } catch (error) { noteError(error); }
   }
-  const imagePath = configuredPath ?? (typeof settings.imageStoragePath === 'string' ? settings.imageStoragePath : '');
-  const videoPath = configuredVideoPath ?? (typeof settings.videoStoragePath === 'string' ? settings.videoStoragePath : '');
+  const mediaPaths = resolveMediaStoragePaths(settings);
+  const unifiedMediaLibrary = Object.prototype.hasOwnProperty.call(settings, 'mediaStoragePath');
+  const imagePath = configuredPath !== undefined ? configuredPath : unifiedMediaLibrary
+    ? mediaPaths.image
+    : typeof settings.imageStoragePath === 'string' ? settings.imageStoragePath : '';
+  const videoPath = configuredVideoPath !== undefined ? configuredVideoPath : unifiedMediaLibrary
+    ? mediaPaths.video
+    : typeof settings.videoStoragePath === 'string' ? settings.videoStoragePath : '';
+  const audioPath = unifiedMediaLibrary ? mediaPaths.audio
+    : typeof settings.audioStoragePath === 'string' ? settings.audioStoragePath : '';
 
   // Specific profile categories take priority over broad/custom media roots.
   // Canonical paths deduplicate nested roots, aliases and overlapping categories.
@@ -105,7 +114,7 @@ export async function getStorageUsage(configuredPath?: string, configuredVideoPa
   for (const name of ['state.json', 'master.key', 'snapshot.key']) {
     await scan(path.join(resolveProviderConfigDir(), name), () => 'state');
   }
-  const mediaRoots = [...getStorageRoots(imagePath), ...getVideoStorageRoots(videoPath), ...getAudioStorageRoots()];
+  const mediaRoots = [...getStorageRoots(imagePath), ...getVideoStorageRoots(videoPath), ...getAudioStorageRoots(audioPath)];
   // All supported media extensions are counted once even when roots overlap.
   for (const root of mediaRoots) await scan(root, (file) => mediaCategory(file));
 

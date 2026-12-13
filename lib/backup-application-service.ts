@@ -7,9 +7,10 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createArchiveBudget, createBackupArchive, createBackupArchiveStream, describeBackupSource, extractBackupArchiveFile, extractBackupArchiveStreaming, sha256, type BackupArchiveEntry, type BackupArchiveFileEntry, type BackupArchiveSource } from '@/lib/backup-archive';
 import { decryptBackupFile, decryptBackupPayload, encryptBackupFile, encryptBackupPayload, isEncryptedBackup, isEncryptedBackupFile, validateBackupPassword } from '@/lib/backup-crypto';
-import { getDefaultStoragePath, getStorageRoots } from '@/lib/image-storage';
-import { getAudioStorageRoots, getDefaultAudioStoragePath } from '@/lib/audio-storage';
-import { getDefaultVideoStoragePath, getVideoStorageRoots } from '@/lib/video-storage';
+import { getStorageRoots } from '@/lib/image-storage';
+import { resolveMediaStoragePaths } from '@/lib/media-paths';
+import { getAudioStorageRoots } from '@/lib/audio-storage';
+import { getVideoStorageRoots } from '@/lib/video-storage';
 import { createLocalSnapshotUnderLock, SNAPSHOT_DURABLE_FILES } from '@/lib/local-snapshots';
 import { listInstalledSkillDirs, listSkillFilesForBackup, resolveSkillArchivePath, resolveSkillsDir, shouldSkipSkillPath } from '@/lib/skills';
 import { resolveLocalDataDir, resolveProviderConfigDir } from '@/lib/data-paths';
@@ -228,8 +229,7 @@ async function exportArchive(client: unknown, mode: BackupMode) {
   const stateRaw = await readStateForBackup();
   const rawState = stateRaw === null ? { schemaVersion: 2, providers: [], models: [], settings: { agentModelId: null, defaultImageModelId: null, defaultProviderId: null, imageStoragePath: '' } } : validateState(stateRaw);
   const state = includeSecrets ? rawState : stripStateSecrets(rawState);
-  const configuredImagePath = String(state.settings?.imageStoragePath || '');
-  const configuredVideoPath = String((state.settings as Record<string, unknown>)?.videoStoragePath || '');
+  const mediaPaths = resolveMediaStoragePaths(state.settings || {});
   const stateEntry = jsonBuffer(state);
   const clientEntry = jsonBuffer(client || {});
   budget.add(stateEntry.byteLength, 'server/state.json');
@@ -253,9 +253,9 @@ async function exportArchive(client: unknown, mode: BackupMode) {
   // Serving can search migration roots, but a portable backup only includes
   // the active roots. Otherwise an old checkout can silently enlarge the
   // backup and restore unrelated files.
-  await appendMediaDirectories(entries, getStorageRoots(configuredImagePath || getDefaultStoragePath()), 'images', budget);
-  await appendMediaDirectories(entries, getVideoStorageRoots(configuredVideoPath || getDefaultVideoStoragePath()), 'videos', budget);
-  await appendMediaDirectories(entries, getAudioStorageRoots(getDefaultAudioStoragePath()), 'audio', budget);
+  await appendMediaDirectories(entries, getStorageRoots(mediaPaths.image), 'images', budget);
+  await appendMediaDirectories(entries, getVideoStorageRoots(mediaPaths.video), 'videos', budget);
+  await appendMediaDirectories(entries, getAudioStorageRoots(mediaPaths.audio), 'audio', budget);
   for (const name of SNAPSHOT_DURABLE_FILES) {
     const data = await readDurableTaskForBackup(name);
     if (!data.length) continue;
@@ -392,8 +392,10 @@ async function restoreArchive(prepared: Awaited<ReturnType<typeof prepareArchive
       }
     }
   }
-  state.settings!.imageStoragePath = '';
-  state.settings!.videoStoragePath = '';
+  state.settings!.mediaStoragePath = '';
+  delete state.settings!.imageStoragePath;
+  delete state.settings!.videoStoragePath;
+  delete state.settings!.audioStoragePath;
   await mkdir(dataDir, { recursive: true });
   await createLocalSnapshotUnderLock('before-restore');
   const transaction = new BackupRestoreTransaction(dataDir);
@@ -427,7 +429,8 @@ async function restoreArchive(prepared: Awaited<ReturnType<typeof prepareArchive
   for (const entry of restoredLogs) await writeEntry(transaction, path.join(dataDir, path.basename(entry.name)), entry);
   if (masterKey && !process.env.SANMAO_MASTER_KEY?.trim()) await writeEntry(transaction, keyPath, masterKey);
 
-  const imageRoot = getDefaultStoragePath();
+  const restoreMediaPaths = resolveMediaStoragePaths({ mediaStoragePath: '' });
+  const imageRoot = restoreMediaPaths.image;
   await mkdir(imageRoot, { recursive: true });
   const expectedImages = new Set<string>();
   for (const entry of entries.filter((value) => value.name.startsWith('images/'))) {
@@ -448,7 +451,7 @@ async function restoreArchive(prepared: Awaited<ReturnType<typeof prepareArchive
   }
 
   let restoredVideos = 0;
-  const videoRoot = getDefaultVideoStoragePath();
+  const videoRoot = restoreMediaPaths.video;
   const expectedVideos = new Set<string>();
   for (const entry of entries.filter((value) => value.name.startsWith('videos/'))) {
     const relative = entry.name.slice('videos/'.length).replace(/\\/g, '/');
@@ -465,7 +468,7 @@ async function restoreArchive(prepared: Awaited<ReturnType<typeof prepareArchive
     restoredVideos += 1;
   }
   let restoredAudio = 0;
-  const audioRoot = getDefaultAudioStoragePath();
+  const audioRoot = restoreMediaPaths.audio;
   const expectedAudio = new Set<string>();
   for (const entry of entries.filter((value) => value.name.startsWith('audio/'))) {
     const relative = entry.name.slice('audio/'.length).replace(/\\/g, '/');

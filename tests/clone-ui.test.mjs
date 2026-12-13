@@ -212,7 +212,7 @@ test("管线包含抽帧、拆解、配音、生图、生视频五步与三条�
   assert.match(pipeline, /const voiceMode: 'model' \| 'offline' \| 'none' = speechRuntime \? 'model' : offlineSpeechSupported\(\) \? 'offline' : 'none';/);
   assert.match(pipeline, /if \(voiceMode !== 'none'\) \{/);
   // 配音落盘必须按服务商真实返回的容器（Gitee 会忽略 response_format 直接回 wav）。
-  assert.match(pipeline, /persistAudioBuffer\(audio\.buffer, audio\.contentType\)/);
+  assert.match(pipeline, /persistAudioBuffer\(audio\.buffer, audio\.contentType, audioStoragePath\)/);
   assert.match(pipeline, /audioExtension\(audio\.contentType\)/);
   assert.match(pipeline, /generateShotImage\(imageRuntime, executionJob, shot\)/);
   assert.match(pipeline, /cloneShotDirection\(shot, job\.options\.brief\)/);

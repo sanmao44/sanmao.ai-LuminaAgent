@@ -16,6 +16,8 @@ import { isIntentClassifierEnabledByDefault, isIntentClassifierModel, isInternal
 import { isRetiredAgnesModel } from './agnes';
 import { isCangyuanProvider, usesCangyuanVideoProtocol } from './cangyuan-provider';
 import { prepareImageStoragePath } from './image-storage';
+import { prepareMediaLibraryRoot } from './media-storage-settings';
+import { resolveMediaStoragePaths, usesLegacyMediaStoragePaths } from './media-paths';
 import { defaultResponsesPath, normalizeResponsesPath } from './provider-presets';
 import { chatReasoningEfforts } from './providers';
 import type { ProviderTransferBundle } from '@/packages/contracts/provider-transfer';
@@ -298,6 +300,7 @@ function normalizeModel(model: RegistryModel, platform?: ProviderPlatform): Regi
 
 export async function getPublicState(): Promise<PublicState> {
   const state = await readState();
+  const mediaPaths = resolveMediaStoragePaths(state.settings);
   const normalizedModels = state.models.map((model) => normalizeModel(model, state.providers.find((provider) => provider.id === model.providerId)?.platform));
   if (normalizedModels.some((model, index) => JSON.stringify(model) !== JSON.stringify(state.models[index]))) {
     await mutateState((latest) => {
@@ -378,6 +381,13 @@ export async function getPublicState(): Promise<PublicState> {
     upscaleModels: buildPublicUpscaleModels(connectedProviders),
     settings: {
       ...state.settings,
+      ...(Object.prototype.hasOwnProperty.call(state.settings, 'mediaStoragePath') ? { mediaStoragePath: state.settings.mediaStoragePath } : {}),
+      ...(Object.prototype.hasOwnProperty.call(state.settings, 'mediaStoragePath') ? {
+        imageStoragePath: mediaPaths.image,
+        videoStoragePath: mediaPaths.video,
+        audioStoragePath: mediaPaths.audio,
+      } : {}),
+      mediaStorageUsesLegacyPaths: usesLegacyMediaStoragePaths(state.settings),
       webSearchProvider: state.webSearch?.provider || 'anysearch',
       webSearchConfigured: Boolean(anySearchConfigured || qianfanEnvConfigured || webSearchKey),
       webSearchKeyMasked: webSearchKey ? maskKey(webSearchKey) : anySearchConfigured || qianfanEnvConfigured ? '环境变量已配置' : '',
@@ -950,8 +960,17 @@ export async function patchSettings(patch: Partial<AppSettings>) {
       if (id && !state.providers.some((provider) => provider.id === id)) throw new Error('请选择已存在的默认厂商');
       state.settings.defaultProviderId = id ?? null;
     }
-    if ('imageStoragePath' in patch) state.settings.imageStoragePath = await prepareImageStoragePath(String(patch.imageStoragePath || ''), state.settings.imageStoragePath);
-    if ('videoStoragePath' in patch) state.settings.videoStoragePath = String(patch.videoStoragePath || '').trim();
+    if ('mediaStoragePath' in patch) {
+      state.settings.mediaStoragePath = await prepareMediaLibraryRoot(String(patch.mediaStoragePath || ''), state.settings);
+      delete state.settings.imageStoragePath;
+      delete state.settings.videoStoragePath;
+      delete state.settings.audioStoragePath;
+    } else if (Object.prototype.hasOwnProperty.call(state.settings, 'mediaStoragePath') && ('imageStoragePath' in patch || 'videoStoragePath' in patch)) {
+      throw new Error('媒体库已使用统一根目录，请改用媒体库根目录设置。');
+    } else {
+      if ('imageStoragePath' in patch) state.settings.imageStoragePath = await prepareImageStoragePath(String(patch.imageStoragePath || ''), state.settings.imageStoragePath);
+      if ('videoStoragePath' in patch) state.settings.videoStoragePath = String(patch.videoStoragePath || '').trim();
+    }
     if ('skillsEnabled' in patch) state.settings.skillsEnabled = Boolean(patch.skillsEnabled);
     if ('skillsAutoApprove' in patch) state.settings.skillsAutoApprove = Boolean(patch.skillsAutoApprove);
     // 审批档位只认三个已知值：写进来一个拼错的字符串等于静默降级到默认档，不如在这里归一化。
@@ -1141,7 +1160,7 @@ export async function getRuntimeImageModelForCapabilities(id: string | null | un
   if (!model || !model.enabled || !model.published || model.kind !== 'image' || !modelSupportsCapabilities(model, capabilities)) return null;
   const provider = state.providers.find((item) => item.id === model!.providerId);
   if (!provider) return null;
-  return { model, provider: { ...provider, imageStoragePath: state.settings.imageStoragePath, apiKey: await decryptSecret(provider.encryptedApiKey) } };
+  return { model, provider: { ...provider, imageStoragePath: resolveMediaStoragePaths(state.settings).image, apiKey: await decryptSecret(provider.encryptedApiKey) } };
 }
 
 export async function getRuntimeImageModelForCapability(id: string | null | undefined, capability: ModelCapability) {
@@ -1160,7 +1179,7 @@ export async function getRuntimeImageGenerationModel(id: string | null | undefin
   if (!model || !model.enabled || !model.published || model.kind !== 'image' || !model.capabilities.includes('generate')) return null;
   const provider = state.providers.find((item) => item.id === model.providerId);
   if (!provider) return null;
-  return { model, provider: { ...provider, imageStoragePath: state.settings.imageStoragePath, apiKey: await decryptSecret(provider.encryptedApiKey) } };
+  return { model, provider: { ...provider, imageStoragePath: resolveMediaStoragePaths(state.settings).image, apiKey: await decryptSecret(provider.encryptedApiKey) } };
 }
 
 /**
@@ -1192,7 +1211,7 @@ export async function getRuntimeImageModelCandidates(
   const runtimes = await Promise.all(ordered.map(async (model) => {
     const provider = state.providers.find((item) => item.id === model.providerId);
     if (!provider) return null;
-    return { model, provider: { ...provider, imageStoragePath: state.settings.imageStoragePath, apiKey: await decryptSecret(provider.encryptedApiKey) } };
+    return { model, provider: { ...provider, imageStoragePath: resolveMediaStoragePaths(state.settings).image, apiKey: await decryptSecret(provider.encryptedApiKey) } };
   }));
   return runtimes.filter((runtime): runtime is NonNullable<typeof runtime> => Boolean(runtime));
 }

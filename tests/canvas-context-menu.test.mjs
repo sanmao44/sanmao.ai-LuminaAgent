@@ -269,11 +269,6 @@ test("blank canvas exposes compact, ungrouped canvas operations", () => {
   );
   assert.match(toolsStyles, /\.canvas-tools-context-menu \.canvas-menu-shortcut\{/);
   assert.match(toolsStyles, /\.canvas-tools-context-menu \.canvas-menu-item:disabled\{/);
-  const arrangeIcon = toolsMenu.match(/<span className="canvas-menu-icon" aria-hidden="true">([^<]+)<\/span>\s*<span className="canvas-menu-copy">\s*<b>一键整理<\/b>/)?.[1];
-  const fitIcon = toolsMenu.match(/<span className="canvas-menu-icon" aria-hidden="true">([^<]+)<\/span>\s*<span className="canvas-menu-copy">\s*<b>适应视图<\/b>/)?.[1];
-  assert.equal(arrangeIcon, "⌗");
-  assert.equal(fitIcon, "⛶");
-  assert.notEqual(arrangeIcon, fitIcon);
   assert.match(toolsMenu, /<b>清理空内容（\{emptyContentCount\}）<\/b>/);
   assert.match(toolsMenu, /onClean/);
   assert.match(toolsMenu, /disabled=\{!emptyContentCount\}/);

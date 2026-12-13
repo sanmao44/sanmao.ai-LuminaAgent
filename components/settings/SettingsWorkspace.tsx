@@ -42,9 +42,9 @@ const categories: readonly CategoryDescription[] = [
   {
     id: 'storage',
     label: '存储',
-    summary: '图片保存位置',
-    title: '图片与存储',
-    description: '管理应用的图片保存位置与浏览器额外保存目录。',
+    summary: '媒体库位置',
+    title: '媒体库与存储',
+    description: '统一设置图片、视频和音频的媒体库根目录，并按类型自动分类。',
     saveHint: '修改路径后需要保存',
   },
   {

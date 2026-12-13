@@ -19,8 +19,9 @@ const compiled = ts.transpileModule(source, {
 const module = { exports: {} };
 const stubRequire = (specifier) => specifier === '@/components/AgentOrb'
   ? ({ label, className, state }) => createElement('i', { 'data-label': label, className, 'data-state': state })
-  : require(specifier);
-new Function('require', 'module', 'exports', compiled)(stubRequire, module, module.exports);
+  : specifier === '@/components/AgentCreativeFlowIcon'
+    ? ({ kind }) => createElement('span', { 'data-flow-icon': kind })
+    : require(specifier);new Function('require', 'module', 'exports', compiled)(stubRequire, module, module.exports);
 const AgentWelcome = module.exports.default;
 
 test('AgentWelcome renders the empty conversation prompt and examples', () => {
@@ -35,6 +36,7 @@ test('AgentWelcome renders the empty conversation prompt and examples', () => {
   assert.match(markup, /例子二/);
   assert.match(markup, /agent-welcome-orb/);
   assert.match(markup, /选择规划短片工作流/);
+  assert.match(markup, /data-flow-icon="film"/);
 });
 
 test('AgentWelcome exposes the recent creative draft when available', () => {

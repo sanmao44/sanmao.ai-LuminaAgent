@@ -4905,7 +4905,7 @@ export default function Page() {
             const res = await fetch('/api/storage/open', { method: 'POST' });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || '打开目录失败');
-            notify('已请求在应用所在电脑打开图片库');
+            notify('已请求在应用所在电脑打开媒体库');
         } catch (error) {
             notify(error instanceof Error ? error.message : '打开目录失败');
         }
@@ -4920,14 +4920,14 @@ export default function Page() {
                     'Content-Type': 'application/json'
                 },
                 body: JSON.stringify({
-                    imageStoragePath: next
+                    mediaStoragePath: next
                 })
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || '保存失败');
-            setStoragePath(data.state?.settings?.imageStoragePath || '');
+            setStoragePath(data.state?.settings?.mediaStoragePath || '');
             setState(data.state);
-            notify(next ? '图片存储路径已保存' : '已恢复默认存储路径');
+            notify(next ? '媒体库根目录已保存' : '已恢复默认媒体库');
         } catch (error) {
             notify(error instanceof Error ? error.message : '保存失败');
         } finally{
@@ -5071,7 +5071,7 @@ export default function Page() {
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || '读取配置失败');
             setState(data);
-            setStoragePath(data.settings?.imageStoragePath || '');
+            setStoragePath(data.settings?.mediaStoragePath || '');
             if (data.settings?.webSearchProvider) setWebSearchApiProvider(data.settings.webSearchProvider);
             if (!data.providers?.length && localStorage.getItem(PROVIDER_SETUP_DISMISSED_STORAGE_KEY) !== '1') setSection('providers');
         } catch (error) {
@@ -12366,106 +12366,6 @@ export default function Page() {
                                             })
                                         ]
                                     }),
-                                    /*#__PURE__*/ _jsxs("div", {
-                                        className: "storage-settings surface",
-                                        children: [
-                                            /*#__PURE__*/ _jsxs("div", {
-                                                children: [
-                                                    /*#__PURE__*/ _jsx("strong", {
-                                                        children: "图片存储路径"
-                                                    }),
-                                                    /*#__PURE__*/ _jsx("small", {
-                                                        children: "保存到应用所在电脑的图片库；留空使用默认媒体库。浏览器额外保存独立于此路径，已有图片不会搬移。"
-                                                    })
-                                                ]
-                                            }),
-                                            /*#__PURE__*/ _jsxs("div", {
-                                                className: "storage-row",
-                                                children: [
-                                                    /*#__PURE__*/ _jsx("input", {
-                                                        value: storagePath,
-                                                        onChange: (e)=>setStoragePath(e.target.value),
-                                                        placeholder: "留空使用默认图片库，或填写完整目录路径",
-                                                        "aria-label": "图片库路径"
-                                                    }),
-                                                    /*#__PURE__*/ _jsx("button", {
-                                                        className: "ghost-button",
-                                                        disabled: storageBusy,
-                                                        onClick: ()=>void saveStoragePath(''),
-                                                        children: "使用默认路径"
-                                                    }),
-                                                    /*#__PURE__*/ _jsx("button", {
-                                                        className: "primary-small",
-                                                        disabled: storageBusy,
-                                                        onClick: ()=>void saveStoragePath(),
-                                                        children: storageBusy ? '保存中…' : '保存路径'
-                                                    }),
-                                                    /*#__PURE__*/ _jsx("button", {
-                                                        className: "primary-small open-storage-button",
-                                                        disabled: storageBusy,
-                                                        onClick: async ()=>{
-                                                            const res = await fetch('/api/storage/open', {
-                                                                method: 'POST'
-                                                            });
-                                                            const data = await res.json();
-                                                            if (!res.ok) notify(data.error || '打开目录失败');
-                                                        },
-                                                        children: "打开已保存目录"
-                                                    }),
-                                                    /*#__PURE__*/ _jsx("button", {
-                                                        className: "ghost-button local-folder-button",
-                                                        onClick: ()=>void chooseLocalDirectory(),
-                                                        children: "选择额外保存目录"
-                                                    }),
-                                                    localDirectoryName && /*#__PURE__*/ _jsxs("span", {
-                                                        className: "local-folder-name",
-                                                        children: [
-                                                            "已选择：",
-                                                            localDirectoryName
-                                                        ]
-                                                    })
-                                                ]
-                                            }),
-                                            /*#__PURE__*/ _jsxs("div", {
-                                                className: "log-cleanup-row",
-                                                children: [
-                                                    /*#__PURE__*/ _jsxs("div", {
-                                                        children: [
-                                                            /*#__PURE__*/ _jsx("strong", {
-                                                                children: "日志清理"
-                                                            }),
-                                                            /*#__PURE__*/ _jsx("small", {
-                                                                children: "建议保留最近 90 天；只清理日志不会删除图片。"
-                                                            })
-                                                        ]
-                                                    }),
-                                                    /*#__PURE__*/ _jsxs("div", {
-                                                        className: "log-cleanup-actions",
-                                                        children: [
-                                                            /*#__PURE__*/ _jsx("button", {
-                                                                className: "ghost-button",
-                                                                disabled: cleanupBusy,
-                                                                onClick: ()=>askCleanupGenerationLogs(90, false),
-                                                                children: "清理 90 天前日志"
-                                                            }),
-                                                            /*#__PURE__*/ _jsx("button", {
-                                                                className: "ghost-button",
-                                                                disabled: cleanupBusy,
-                                                                onClick: ()=>askCleanupGenerationLogs(90, true),
-                                                                children: "清理日志及图片"
-                                                            }),
-                                                            /*#__PURE__*/ _jsx("button", {
-                                                                className: "ghost-button danger-text-button",
-                                                                disabled: cleanupBusy,
-                                                                onClick: ()=>askCleanupGenerationLogs(undefined, false),
-                                                                children: "清空全部日志"
-                                                            })
-                                                        ]
-                                                    })
-                                                ]
-                                            })
-                                        ]
-                                    }),
                                     !filteredGenerationLogs.length ? /*#__PURE__*/ _jsxs("div", {
                                         className: "history-empty",
                                         children: [
@@ -12983,7 +12883,8 @@ export default function Page() {
                                             }),
                                     storage: _jsx(ImageStorageSettings, {
                                         path: storagePath,
-                                        savedPath: state.settings?.imageStoragePath || '',
+                                        savedPath: state.settings?.mediaStoragePath || '',
+                                        legacyStorage: state.settings?.mediaStorageUsesLegacyPaths === true,
                                         busy: storageBusy,
                                         directoryName: localDirectoryName,
                                         onPathChange: setStoragePath,

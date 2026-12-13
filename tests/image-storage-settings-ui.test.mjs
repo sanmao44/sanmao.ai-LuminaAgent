@@ -30,6 +30,7 @@ function fixtureProps(overrides = {}) {
   return {
     path: 'C:/Pictures/SANMAO',
     savedPath: 'C:/Pictures/SANMAO',
+    legacyStorage: false,
     busy: false,
     directoryName: '',
     onPathChange: () => {},
@@ -84,14 +85,14 @@ function interactionHarness(browser = { isSecureContext: true, showDirectoryPick
 
 test('storage presents application and browser locations separately with an accessible path field', () => {
   const markup = renderToStaticMarkup(React.createElement(ImageStorageSettings, fixtureProps({ directoryName: 'Browser copies' })));
-  assert.match(markup, /aria-label="图片存储"/);
-  assert.match(markup, /<label[^>]*><span>图片库路径<\/span><input/);
+  assert.match(markup, /aria-label="媒体库存储"/);
+  assert.match(markup, /<label[^>]*><span>媒体库根目录<\/span><input/);
   assert.match(markup, /应用所在电脑/);
   assert.match(markup, /当前浏览器/);
-  assert.match(markup, /该选择不会修改应用图片库，也不会复制已有图片/);
+  assert.match(markup, /该选择不会修改应用媒体库，也不会复制已有文件/);
   assert.match(markup, /已选择：Browser copies/);
-  assert.match(markup, /<details[^>]*><summary>默认目录与历史图片/);
-  assert.match(markup, /<button[^>]*disabled=""[^>]*>保存路径<\/button>/);
+  assert.match(markup, /<details[^>]*><summary>默认目录、分类与历史文件/);
+  assert.match(markup, /<button[^>]*disabled=""[^>]*>保存媒体库<\/button>/);
 });
 
 test('path edits remain controlled and require save while opening continues to target the saved location', async () => {
@@ -110,14 +111,14 @@ test('path edits remain controlled and require save while opening continues to t
   input.props.onChange({ target: { value: 'D:/New pictures' } });
   props.path = draft;
   tree = harness.render(props);
-  assert.match(renderToStaticMarkup(tree), /有未保存的修改。打开目录仍使用已保存的路径/);
-  assert.equal(button(tree, '保存路径').props.disabled, false);
-  button(tree, '打开已保存目录').props.onClick();
+  assert.match(renderToStaticMarkup(tree), /有未保存的修改。打开目录仍使用已保存的位置/);
+  assert.equal(button(tree, '保存媒体库').props.disabled, false);
+  button(tree, '打开媒体库目录').props.onClick();
   await Promise.resolve();
   assert.deepEqual(calls, [['change', 'D:/New pictures'], ['open']]);
   assert.equal(props.savedPath, 'C:/Pictures/Original');
 
-  button(harness.render(props), '保存路径').props.onClick();
+  button(harness.render(props), '保存媒体库').props.onClick();
   await Promise.resolve();
   assert.deepEqual(calls.at(-1), ['save', 'D:/New pictures']);
   button(harness.render(props), '恢复默认').props.onClick();
@@ -128,18 +129,18 @@ test('path edits remain controlled and require save while opening continues to t
 test('unchanged or busy paths disable saving and default restoration is available only when needed', () => {
   const harness = interactionHarness();
   const unchanged = harness.render(fixtureProps({ path: ' C:/Pictures/SANMAO ', savedPath: 'C:/Pictures/SANMAO' }));
-  assert.equal(button(unchanged, '保存路径').props.disabled, true);
+  assert.equal(button(unchanged, '保存媒体库').props.disabled, true);
   const defaults = harness.render(fixtureProps({ path: '', savedPath: '' }));
-  assert.equal(button(defaults, '保存路径').props.disabled, true);
+  assert.equal(button(defaults, '保存媒体库').props.disabled, true);
   assert.equal(button(defaults, '恢复默认').props.disabled, true);
-  assert.match(renderToStaticMarkup(defaults), /当前使用默认图片库/);
+  assert.match(renderToStaticMarkup(defaults), /当前使用默认媒体库根目录/);
   const changedFromDefault = harness.render(fixtureProps({ path: 'D:/draft', savedPath: '' }));
   assert.equal(button(changedFromDefault, '恢复默认').props.disabled, false);
   const busy = harness.render(fixtureProps({ path: 'D:/draft', busy: true }));
   assert.equal(elements(busy, element => element.type === 'input')[0].props.disabled, true);
   assert.equal(button(busy, '保存中…').props.disabled, true);
   assert.equal(button(busy, '恢复默认').props.disabled, true);
-  assert.equal(button(busy, '打开已保存目录').props.disabled, true);
+  assert.equal(button(busy, '打开媒体库目录').props.disabled, true);
 });
 
 test('browser directory actions call only the extra-save callbacks without saving an application path', async () => {
@@ -167,10 +168,10 @@ test('extra saving reports unsupported browsers while application storage remain
     const harness = interactionHarness(browser);
     const tree = harness.render(fixtureProps({ path: 'D:/New pictures' }));
     assert.equal(button(tree, '选择额外保存目录').props.disabled, true);
-    assert.equal(button(tree, '保存路径').props.disabled, false);
-    assert.equal(button(tree, '打开已保存目录').props.disabled, false);
+    assert.equal(button(tree, '保存媒体库').props.disabled, false);
+    assert.equal(button(tree, '打开媒体库目录').props.disabled, false);
     assert.match(renderToStaticMarkup(tree), /需要在支持目录授权的 Chrome 或 Edge 中/);
-    assert.match(renderToStaticMarkup(tree), /应用图片库仍会正常保存/);
+    assert.match(renderToStaticMarkup(tree), /应用媒体库仍会正常保存/);
   }
 });
 
@@ -181,11 +182,11 @@ test('directory actions show pending states until their existing callbacks settl
   const choose = new Promise(resolve => { completeChoose = resolve; });
   const props = fixtureProps({ onOpen: () => open, onChooseDirectory: () => choose });
   const harness = interactionHarness();
-  button(harness.render(props), '打开已保存目录').props.onClick();
+  button(harness.render(props), '打开媒体库目录').props.onClick();
   assert.equal(button(harness.render(props), '打开中…').props.disabled, true);
   completeOpen();
   await Promise.resolve();
-  assert.equal(button(harness.render(props), '打开已保存目录').props.disabled, false);
+  assert.equal(button(harness.render(props), '打开媒体库目录').props.disabled, false);
 
   button(harness.render(props), '选择额外保存目录').props.onClick();
   assert.equal(button(harness.render(props), '处理中…').props.disabled, true);

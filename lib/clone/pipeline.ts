@@ -505,13 +505,14 @@ async function materializeReferenceAudioTrack(
   referenceFile: string,
   timeline: CloneTimeline,
   workingDirectory: string,
+  audioStoragePath?: string,
 ) {
   const track = timeline.tracks?.find((item) => item.kind === 'reference-audio');
   if (!track?.clips.length) return timeline;
   const sourceFile = path.join(workingDirectory, 'reference-audio-track.m4a');
   const extracted = await extractReferenceAudioTrack(referenceFile, sourceFile).catch(() => null);
   if (!extracted) return timeline;
-  const stored = await persistAudioBuffer(await readFile(extracted), 'audio/mp4');
+  const stored = await persistAudioBuffer(await readFile(extracted), 'audio/mp4', audioStoragePath);
   return {
     ...timeline,
     tracks: timeline.tracks?.map((item) => item.kind === 'reference-audio'
@@ -675,7 +676,7 @@ async function writeScript(runtime: ChatRuntime, job: CloneJob, shots: Normalize
   return { lines: slots.filter((line) => Boolean(line)), prompts };
 }
 
-async function voiceShot(runtime: SpeechRuntime | null, job: CloneJob, shot: CloneShot, index: number) {
+async function voiceShot(runtime: SpeechRuntime | null, job: CloneJob, shot: CloneShot, index: number, audioStoragePath?: string) {
   // 在线 TTS 走服务商；一个在线模型都没有时，用系统自带语音合成（Windows / macOS）。
   const audio = runtime
     ? await synthesizeSpeech(runtime, { text: shot.line, voice: job.options.voice })
@@ -695,7 +696,7 @@ async function voiceShot(runtime: SpeechRuntime | null, job: CloneJob, shot: Clo
   } catch {
     // Captions fall back to deterministic token timing when local ASR is unavailable.
   }
-  const stored = await persistAudioBuffer(audio.buffer, audio.contentType);
+  const stored = await persistAudioBuffer(audio.buffer, audio.contentType, audioStoragePath);
   return { url: stored.url, seconds: seconds && seconds > 0 ? round3(seconds) : undefined, words, voice: audio.voice };
 }
 
@@ -804,14 +805,14 @@ async function renderVariantMedia(
 }
 
 /** Generate only changed voice clips; unchanged audio URLs stay untouched. */
-async function renderVariantVoice(job: CloneJob, shots: CloneShot[], indexes: readonly number[], runtime: SpeechRuntime | null) {
+async function renderVariantVoice(job: CloneJob, shots: CloneShot[], indexes: readonly number[], runtime: SpeechRuntime | null, audioStoragePath?: string) {
   if (!indexes.length) return shots;
   if (!runtime && !offlineSpeechSupported()) throw new Error('变体修改了口播，但当前没有可用的配音模型或本机离线语音引擎');
   let next = shots.map((shot) => ({ ...shot }));
   for (const index of indexes) {
     const shot = next[index];
     if (!shot?.line?.trim()) continue;
-    const result = await voiceShot(runtime, job, shot, index);
+    const result = await voiceShot(runtime, job, shot, index, audioStoragePath);
     next[index] = { ...shot, audioUrl: result.url, audioSeconds: result.seconds, ...(result.words.length ? { audioWords: result.words } : { audioWords: undefined }), status: 'done', error: undefined };
   }
   return next;
@@ -998,6 +999,7 @@ async function executeCloneJob(id: string) {
     const speechRuntime = speechPick.value;
     const executionCapabilities = capabilitiesForExecution(chatRuntime, imageRuntime, videoRuntime, speechRuntime);
     let executionJob: CloneJob = { ...started, capabilities: executionCapabilities };
+    const mediaSettings = (await getPublicState()).settings;
     await patchJob(id, { capabilities: executionCapabilities });
     const needsNewImages = started.shots.some((shot) =>
       !shot.imageUrl
@@ -1132,7 +1134,7 @@ async function executeCloneJob(id: string) {
         if (await isCancelled(id)) return await finishCancelled(id);
         if (!shot.line || shot.audioUrl) continue;
         try {
-          const voice = await voiceShot(speechRuntime, executionJob, shot, index);
+          const voice = await voiceShot(speechRuntime, executionJob, shot, index, mediaSettings.audioStoragePath);
           shots = replaceShot(shots, index, { audioUrl: voice.url, audioSeconds: voice.seconds, ...(voice.words.length ? { audioWords: voice.words } : { audioWords: undefined }) });
           // 用户填的可能是别的平台的音色名（如 OpenAI 的 nova）：离线合成会拿系统中文音色顶上，要说清楚。
           const requestedVoice = String(started.options.voice || '').trim();
@@ -1278,7 +1280,7 @@ async function executeCloneJob(id: string) {
     const currentJob = await findCloneJob(id);
     if (!currentJob) throw new Error('克隆任务已不存在');
     const publicState = await getPublicState();
-    const timeline = await materializeReferenceAudioTrack(referenceFile, draftTimeline, cloneJobDirectory(id));
+    const timeline = await materializeReferenceAudioTrack(referenceFile, draftTimeline, cloneJobDirectory(id), publicState.settings.audioStoragePath);
     const assembled = await assembleCloneVideo({
       job: { ...currentJob, shots, timeline },
       timeline,
@@ -1497,9 +1499,9 @@ export async function renderBlueprintVariant(id: string, spec: CloneBlueprintVar
       imagePick.value,
       videoPick.value,
     );
-    const renderedShots = await renderVariantVoice(variantJob, withMedia, plan.voiceShotIndexes, speechPick.value);
+    const renderedShots = await renderVariantVoice(variantJob, withMedia, plan.voiceShotIndexes, speechPick.value, publicState.settings.audioStoragePath);
     const renderedTimeline = buildTimeline(renderedShots, job.options, job.referenceAnalysis?.transcriptData, job.referenceAnalysis?.beats, job.referenceAnalysis?.visualSystems || job.blueprint?.visualSystems || []);
-    const timeline = await materializeReferenceAudioTrack(referenceFile, renderedTimeline, cloneJobDirectory(id));
+    const timeline = await materializeReferenceAudioTrack(referenceFile, renderedTimeline, cloneJobDirectory(id), publicState.settings.audioStoragePath);
     const assembled = await assembleCloneVideo({
       job: { ...variantJob, shots: renderedShots, timeline },
       timeline,
@@ -1580,6 +1582,7 @@ async function runCloneReassembly(id: string) {
         ? timelineWithEditorState(current.timeline, normalizeVideoEditorState(current.timeline.editorState))
         : current.timeline,
       cloneJobDirectory(id),
+      publicState.settings.audioStoragePath,
     );
     const assembled = await assembleCloneVideo({
       job: { ...current, timeline },
