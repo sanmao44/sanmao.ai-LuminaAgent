@@ -1,5 +1,6 @@
 ﻿"use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import {
   useRef,
   useState,
@@ -342,7 +343,7 @@ export default function CanvasMinimap({
           title="展开画布导航"
           aria-label="展开画布导航"
         >
-          <span aria-hidden="true">⌖</span>
+          <span aria-hidden="true"><WorkspaceIcon name="minimap" size={19} /></span>
           {document.nodes.length > 0 && <b>{document.nodes.length}</b>}
         </button>
         <CanvasFitButton
@@ -359,7 +360,7 @@ export default function CanvasMinimap({
     >
       <div className="canvas-minimap-head">
         <div className="canvas-minimap-title">
-          <span aria-hidden="true">⌖</span>
+          <span aria-hidden="true"><WorkspaceIcon name="minimap" size={19} /></span>
           <div>
             <b>画布导航</b>
             <small>{document.nodes.length} 个节点 · 拖动视口移动</small>
@@ -373,7 +374,7 @@ export default function CanvasMinimap({
               title="聚焦选中节点"
               aria-label="聚焦选中节点"
             >
-              ◎
+              <WorkspaceIcon name="snap" size={16} />
             </button>
           )}
           <button
@@ -382,7 +383,7 @@ export default function CanvasMinimap({
             title="收起画布导航"
             aria-label="收起画布导航"
           >
-            —
+            <WorkspaceIcon name="minus" size={16} />
           </button>
         </div>
       </div>
@@ -467,27 +468,27 @@ export default function CanvasMinimap({
         </div>
         {offscreenDirection.left && (
           <span className="canvas-minimap-direction left" aria-hidden="true">
-            ←
+            <WorkspaceIcon name="left" size={16} />
           </span>
         )}
         {offscreenDirection.right && (
           <span className="canvas-minimap-direction right" aria-hidden="true">
-            →
+            <WorkspaceIcon name="right" size={16} />
           </span>
         )}
         {offscreenDirection.top && (
           <span className="canvas-minimap-direction top" aria-hidden="true">
-            ↑
+            <WorkspaceIcon name="up" size={16} />
           </span>
         )}
         {offscreenDirection.bottom && (
           <span className="canvas-minimap-direction bottom" aria-hidden="true">
-            ↓
+            <WorkspaceIcon name="chevron" size={16} />
           </span>
         )}
         {!document.nodes.length && (
           <div className="canvas-minimap-empty">
-            <span>＋</span>
+            <span><WorkspaceIcon name="plus" size={18} /></span>
             <small>画布还是空的</small>
           </div>
         )}
@@ -511,7 +512,7 @@ export default function CanvasMinimap({
             }
             aria-label="缩小画布"
           >
-            −
+            <WorkspaceIcon name="minus" size={16} />
           </button>
           <button
             type="button"
@@ -530,7 +531,7 @@ export default function CanvasMinimap({
             }
             aria-label="放大画布"
           >
-            ＋
+            <WorkspaceIcon name="plus" size={16} />
           </button>
         </div>
         <CanvasFitButton

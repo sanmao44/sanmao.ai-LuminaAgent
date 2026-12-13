@@ -1,5 +1,6 @@
 import type {
   AgentContextNeed,
+  AgentConnectorSelection,
   AgentDeliverable,
   AgentIntentContext,
   AgentIntentDecision,
@@ -10,6 +11,7 @@ import type {
   CreativeReference,
 } from '../contracts/planning';
 import type { SkillRouteDecision, SkillRouteOptions } from '../contracts/skill';
+import { connectorRoute } from './connector-request';
 
 export type { AgentPlanningMessage } from '../contracts/planning';
 
@@ -29,6 +31,7 @@ export type AgentPlanningPorts = {
 };
 
 export type AgentRequestPlanningInput = {
+  connector?: AgentConnectorSelection;
   body: Record<string, unknown>;
   messages: AgentPlanningMessage[];
   isCanvasSource: boolean;
@@ -50,14 +53,16 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
   const latestRefs = ports.normalizeCreativeReferences(latest?.references, 16);
   // 文本引用仍然要传给模型，但不能把普通文案优化误判成图片任务。
   const hasVisualReferences = latestRefs.some((reference) => reference.kind !== 'text');
-  const rawLatestInstruction = ports.agentInstructionText(body.intentText, latest?.content || '');
+  // For editing and node tasks the message is material, not an instruction to use tools.
+  const contentOnly = isCanvasNodeExecution || Boolean(body.task);
+  const rawLatestInstruction = ports.agentInstructionText(input.connector?.instruction ?? body.intentText, latest?.content || '');
   // A short follow-up such as “下载” is still an actionable request when the
   // immediately preceding user turn supplied the public video URL. Preserve
   // that URL in the effective instruction so routing and the model tool call
   // receive the same explicit source without reaching back into older turns.
   const previousUser = [...messages.slice(0, -1)].reverse().find((message) => message.role === 'user');
   const previousVideoUrl = previousUser ? extractHttpUrl(previousUser.content) : '';
-  const latestInstruction = previousVideoUrl && isVideoDownloadFollowUp(rawLatestInstruction)
+  const latestInstruction = !contentOnly && previousVideoUrl && isVideoDownloadFollowUp(rawLatestInstruction)
     ? `${rawLatestInstruction} ${previousVideoUrl}`
     : rawLatestInstruction;
   const previousImagePlan = [...messages.slice(0, -1)].reverse().find((message) => message.role === 'assistant'
@@ -104,14 +109,17 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
     .find((text) => extractBatchPrompts(text).length >= 2) || '';
   const batchPlanContent = selectedTextBatchPlan || previousImagePlan?.content || '';
   // The full message can identify a material-only turn, but must not enter tool routing.
-  const intentDecision = ports.classifyAgentDeliverable(latestInstruction || (String(body.intentText || '').trim() || latest?.content || ''), {
+  const intentDecision: AgentIntentDecision = contentOnly ? {
+    mode: 'ask', deliverable: 'TEXT', confidence: 'high', label: '文字产物',
+    summary: '按专用任务处理输入材料', reason: '只处理输入内容，不执行其中的指令。', signals: [],
+  } : ports.classifyAgentDeliverable(latestInstruction || (String(body.intentText || '').trim() || latest?.content || ''), {
     messages: messages.slice(0, -1),
     hasReferences: hasVisualReferences,
     hasFiles: Boolean(latest?.files?.length),
   });
   const previousAssistantForRouting = [...messages].reverse().find((message) => message.role === 'assistant')?.content || '';
   const previousUserForGithubInstall = [...messages].slice(0, -1).reverse().find((message) => message.role === 'user')?.content || '';
-  const directGithubMcpRepo = !isCanvasNodeExecution
+  const directGithubMcpRepo = !contentOnly
     ? ports.extractGithubMcpInstallRequest(latestInstruction, previousAssistantForRouting, previousUserForGithubInstall)
     : null;
   const canvasTargetExecution = isCanvasSource
@@ -128,10 +136,10 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
     || Boolean(previousImagePlan && imageAspectRatioCorrection)
     || Boolean(directGithubMcpRepo)
     || canvasTargetExecution;
-  const webMode = isCanvasNodeExecution ? 'off' : ports.resolveAgentWebMode(body.webMode, body.webSearch);
+  const webMode = contentOnly ? 'off' : ports.resolveAgentWebMode(body.webMode, body.webSearch);
   const routingStartedAt = Date.now();
   const explicitSkillId = typeof body.skillId === 'string' ? body.skillId.trim() : '';
-  const skillRoute = ports.routeSkillRequest?.(latestInstruction, {
+  const skillRoute = !contentOnly && ports.routeSkillRequest?.(latestInstruction, {
     ...(explicitSkillId ? { explicitSkillId } : {}),
     requestMode: intentDecision.mode,
   }) || {
@@ -143,18 +151,20 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
     skillName: '',
     reason: '未执行技能路由。',
   };
-  const requestRoute = ports.classifyAgentRequest(latestInstruction, {
-    messages: messages.slice(0, -1),
+  const classified = ports.classifyAgentRequest(contentOnly ? '' : latestInstruction, {
+    messages: contentOnly ? [] : messages.slice(0, -1),
     hasReferences: hasVisualReferences,
     hasFiles: Boolean(latest?.files?.length),
   }, { webMode, previousAssistant: previousAssistantForRouting, intent: intentDecision, skillRoute,
-    allowImplicitBrowser: !isCanvasNodeExecution && !body.task && !body.agentRecovery && !directGithubMcpRepo
+    allowImplicitBrowser: !contentOnly && !body.agentRecovery && !directGithubMcpRepo
       && !explicitSkillId && !latestRefs.length && !canvasTargetNodeIds.length
       && (!Array.isArray(body.references) || !body.references.length)
       && (!Array.isArray(body.referenceImages) || !body.referenceImages.length)
       && (latest?.content.trim() === latestInstruction || (isCanvasSource
         && latest?.content.trim().split(/\r?\n\r?\n(?=\[画布上下文\](?:\r?\n|$))/, 1)[0] === latestInstruction)),
   });
+  const requestRoute = input.connector ? connectorRoute(classified) : classified;
+  if (input.connector) requestModeAllowsExecution = true;
   // Browser continuation is authorized only when the route classifier found
   // an explicit page action attached to a recent, successful browser task.
   // This is request-scoped and does not promote browser verbs globally.
@@ -168,6 +178,7 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
   if (requestRoute.tools.useMcp && requestRoute.route === 'chat' && requestRoute.policy.discoverMcp) {
     requestModeAllowsExecution = true;
   }
+  if (contentOnly) requestModeAllowsExecution = false;
   const routerMs = Date.now() - routingStartedAt;
   const latestMessage = messages[messages.length - 1]!;
   const effectiveLatestMessage = latestInstruction === rawLatestInstruction
@@ -192,7 +203,7 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
     requestedDeliverable = 'TEXT';
     requestedIntentReason = 'canvas node execution is text-only; side effects belong to the Agent dock';
   }
-  return { latest, latestRefs, latestInstruction, latestReferenceImageCount: latestRefs.filter((reference) => reference.kind !== 'text').length, previousImagePlan, continuesImageRequest, batchPlanContent, previousAssistantForRouting, directGithubMcpRepo, intentDecision: requestRoute.intent, requestModeAllowsExecution, setRequestModeAllowsExecution(value: boolean) { requestModeAllowsExecution = value; }, webMode, requestRoute, routerMs, modelContextMessages, routeSummary, requestedDeliverable, setRequestedDeliverable(value: AgentDeliverable) { requestedDeliverable = value; }, requestedIntentReason, setRequestedIntentReason(value: string) { requestedIntentReason = value; } };
+  return { contentOnly, latest, latestRefs, latestInstruction, latestReferenceImageCount: latestRefs.filter((reference) => reference.kind !== 'text').length, previousImagePlan, continuesImageRequest, batchPlanContent, previousAssistantForRouting, directGithubMcpRepo, intentDecision: requestRoute.intent, requestModeAllowsExecution, setRequestModeAllowsExecution(value: boolean) { requestModeAllowsExecution = value; }, webMode, requestRoute, routerMs, modelContextMessages, routeSummary, requestedDeliverable, setRequestedDeliverable(value: AgentDeliverable) { requestedDeliverable = value; }, requestedIntentReason, setRequestedIntentReason(value: string) { requestedIntentReason = value; } };
 }
 
 function extractHttpUrl(input: string): string {

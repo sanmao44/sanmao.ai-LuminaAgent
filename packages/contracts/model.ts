@@ -7,6 +7,10 @@ export type ModelProviderFailureKind = 'http' | 'transport' | 'timeout' | 'input
 export type ModelProviderInputErrorCode = 'image_input_unsupported';
 
 export type ModelProviderFailure = {
+  providerPossiblyAccepted?: boolean;
+  providerAcceptedTask?: boolean;
+  providerTaskId?: string;
+  providerRetryAfterMs?: number;
   providerResponse?: boolean;
   providerFailureKind?: ModelProviderFailureKind;
   providerFailureCode?: ModelProviderFailureCode;

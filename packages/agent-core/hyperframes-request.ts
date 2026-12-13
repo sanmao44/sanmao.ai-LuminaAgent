@@ -1,4 +1,5 @@
 import type { HyperframesRequest } from '../contracts/local-command';
+import { connectorDirective } from './connector-request';
 import type { VideoComposition, VideoFrameRate, VideoResolution } from '../contracts/video-composition';
 
 const PART = '[a-zA-Z0-9][a-zA-Z0-9_-]{0,59}';
@@ -58,6 +59,7 @@ export type HyperframesCreativeTurn = {
 type TurnMessage = { role: 'user' | 'assistant'; content: string };
 
 function creativeTurn(text: string, skillId?: string): HyperframesCreativeTurn | null {
+  if (connectorDirective(text)?.explicit) return null;
   const prefix = SKILL_PREFIX.exec(text);
   const skillName = prefix?.[1] || prefix?.[2] || skillId || '';
   const instruction = (prefix ? text.slice(prefix[0].length) : text).trim();

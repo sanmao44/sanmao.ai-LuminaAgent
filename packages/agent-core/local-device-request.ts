@@ -1,4 +1,4 @@
-import type { LocalDeviceRequest } from '../contracts/local-device';
+import type { LocalDeviceRequest, LocalDownloadDestination } from '../contracts/local-device';
 
 // Only curated identities may cross the native install boundary. Aliases are for matching, never CLI arguments.
 const packages = [
@@ -16,6 +16,9 @@ const packages = [
 ] as const;
 
 export const localPackageName = (id: string) => packages.find(([packageId]) => id === packageId)?.[1];
+export function matchesInstalledPackage(id: string, displayName: string) {
+  return packages.find(([packageId]) => packageId === id)?.some(alias => compact(alias) === compact(displayName)) ?? false;
+}
 export const validPackageVersion = (version: unknown): version is string => typeof version === 'string' && /^\d[\w.+-]{0,63}$/u.test(version);
 
 const compact = (value: string) => value.toLowerCase().replace(/[ \t]/gu, '');
@@ -28,21 +31,24 @@ function stripConversationalLead(value: string) {
   }
   return text;
 }
-function packageTarget(candidate: string) {
-  return candidate
-    .replace(/[，,、。:：]?(?:(?:放|保存|存放|存储)?到)?(?:我的)?(?:磁盘|硬盘|电脑|本机|本地|下载目录)(?:上)?$/u, '')
-    .replace(/(?:离线)?安装(?:包|程序|文件|器)$/u, '')
-    .replace(/(?:installer|installation(?: package)?|setup(?:\.exe)?)$/iu, '')
-    .replace(/(?:官方版|最新版|官方|最新)$/u, '')
-    .replace(/(?:的)?$/u, '')
-    .replace(/^(?:the|a|an)/iu, '')
-    .replace(/^(?:windows|pc|桌面|电脑)版/u, '')
-    .replace(/(?:的)?(?:(?:windows|pc|桌面|电脑)版)?(?:应用程序|客户端|应用|软件|程序)?$/u, '');
-}
+// Parse the destination once, independently of the curated package identity.
+const downloadLocation = /(?:[，,、。:：]?\s*(?:放|保存|存放|存储)?(?:到|在)(?:我的)?(磁盘|硬盘|电脑|本机|本地|桌面|下载目录|下载文件夹)(?:上)?|\s+(?:to|into|on)\s+(?:my\s+|the\s+)?(desktop|disk|drive|computer|downloads))$/iu;
 function packageRequest(candidate: string, action: 'inspect' | 'install' | 'download'): LocalDeviceRequest | undefined {
-  const name = compact(packageTarget(candidate));
-  const item = packages.find((aliases) => aliases.some((alias) => compact(alias) === name));
-  return item ? { kind: 'package', packageId: item[0], action } : undefined;
+  const location = action === 'download' ? downloadLocation.exec(candidate) : null;
+  const target = location ? candidate.slice(0, location.index).trim() : candidate;
+  const name = compact(target
+    .replace(/(?:的)?(?:离线)?安装(?:程序包|程序|包|文件|器)$/u, '')
+    .replace(/\s*(?:installer|installation(?: package)?|setup(?:\.exe)?)$/iu, '')
+    .replace(/(?:的)?(?:官方版|最新版|官方|最新)$/u, '')
+    .replace(/^(?:the|a|an)\s+/iu, '')
+    .replace(/^(?:windows|pc|桌面|电脑)版/u, '')
+    .replace(/(?:的)?(?:(?:windows|pc|桌面|电脑)版)?(?:应用程序|客户端|应用|软件|程序)?$/u, ''));
+  const item = packages.find(aliases => aliases.some(alias => compact(alias) === name));
+  if (!item) return;
+  const packageId = item[0];
+  if (action !== 'download') return { kind: 'package', packageId, action };
+  const destination: LocalDownloadDestination = location?.[1] === '桌面' || location?.[2]?.toLowerCase() === 'desktop' ? 'desktop' : 'downloads';
+  return { kind: 'package', packageId, action, ...(destination === 'desktop' ? { destination } : {}) };
 }
 function packageCapabilityQuestion(value: string) {
   return /^(?:请问)?(?:你)?(?:可以|能不能|能否)(?!(?:帮我|替我|为我))(?:直接)?(?:下载|安装).+(?:吗|么)$/u.test(compact(value));
@@ -62,6 +68,17 @@ function matchPackage(text: string): LocalDeviceRequest | undefined {
 function diskQuestionTail(value: string) {
   return /^(?:的)?(?:还剩下?|还剩余|还有|剩余|剩下|剩|可用|有|总|已用|可用的)?(?:多少|多大)?(?:可用|剩余|空闲|可用的)?(?:存储空间|磁盘空间|硬盘空间|空间|容量|存储|内存)?(?:还剩多少|还有多少|是多少|有多少|有多大|多大|情况|多少|吗)?$/u.test(value);
 }
+function applicationInventoryRequest(text: string): LocalDeviceRequest | undefined {
+  const subject = text.replace(/^(?:查看|检查|查询|统计|列出|列一下|显示|看看|看一下|看下|查一下|告诉我|数一下|数数)?(?:目前|当前|现在)?(?:我(?:的)?(?:这台)?(?:电脑|计算机)|这台(?:电脑|计算机)|本机|本设备|电脑)?(?:上|里|中)?(?:目前|当前|现在)?/u, '');
+  const zh = /^(?:总共|一共)?(?:已经?安装了?|安装了?|装了?|已装)(?:的|有)?(?:一共|总共)?(?:有)?(?:多少个?|几个|哪些|什么)?(?:桌面)?(?:软件|应用程序|应用|程序)(?:列表|清单|(?:一共|总共)?有(?:多少个?|几个|哪些))?$/u;
+  const en = /^(?:please)?(?:list|show|howmany|what|which)(?:all|me)?(?:the|my)?(?:installed)?(?:desktop)?(?:applications|apps|programs)(?:areinstalled)?(?:on(?:my|this)(?:pc|computer))?$/u;
+  if (zh.test(subject)) {
+    // A bare command like “安装软件” must never trigger an inventory read.
+    if (!/(?:几个|多少|哪些|什么|列表|清单|查看|检查|查询|列出|统计|看看|查一下|列一下|显示|数一下|数数)/u.test(text)) return;
+  } else if (!en.test(text) || !/(?:installed|on(?:my|this))/u.test(text)) return;
+  return { kind: 'applications', detail: /(?:几个|多少|数一下|数数|howmany)/u.test(text) && !/(?:列出|清单|列表|哪些)/u.test(text) ? 'count' : 'list' };
+}
+
 function diskRequest(text: string, raw: string): LocalDeviceRequest | undefined {
   const subject = text.replace(/^(?:查一下|查询|检查一下|检查|查看一下|查看|看看|再看看|再查一下|看一下|告诉我|读取|显示|获取|检测一下)?(?:我这台|我的|我|这台|当前|本台)?(?:电脑|计算机|本机|机器|设备)?的?/u, '');
   const multiple = subject.match(/^((?:[a-z](?:盘|[:：])(?:和|与|、|,|，)?){2,})(.+)$/iu);
@@ -94,6 +111,8 @@ export function selectLocalDeviceRequest(value: unknown, context: LocalDeviceReq
   if (packageCapabilityQuestion(raw)) return;
   const text = compact(stripConversationalLead(raw));
   if (!text) return;
+  const applications = applicationInventoryRequest(text);
+  if (applications) return applications;
   const pkg = matchPackage(text);
   if (pkg) return pkg;
   const english = /^(?:please\s+)?(?:(?:download and )?install|is)\s+(.+?)(?:\s+desktop(?: app)?)?(?:\s+installed)?$/iu.exec(raw);
@@ -104,7 +123,7 @@ export function selectLocalDeviceRequest(value: unknown, context: LocalDeviceReq
       if (packageRequestResult) return packageRequestResult;
     }
   }
-  const englishDownload = /^(?:please\s+)?download\s+(.+?)(?:\s+(?:installer|installation(?: package)?|setup(?:\.exe)?))?(?:\s+(?:to|into)\s+(?:my\s+)?(?:disk|drive|computer))?$/iu.exec(raw);
+  const englishDownload = /^(?:please\s+)?download\s+(.+)$/iu.exec(raw);
   if (englishDownload) {
     const packageRequestResult = packageRequest(englishDownload[1], 'download');
     if (packageRequestResult) return packageRequestResult;

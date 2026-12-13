@@ -1,4 +1,5 @@
 import type { AgentDeliverable, AgentRequestMode, AgentRequestRoute } from './planning';
+import type { ProjectTerminalObservation } from './project-terminal';
 
 export type AgentPlanStepKind =
   | 'interpret'
@@ -77,6 +78,8 @@ export type AgentVerificationCheck = typeof verificationChecks[number];
 export type AgentVerificationSummary = {
   passed: AgentVerificationCheck[];
   pending: AgentVerificationCheck[];
+  /** Independent checks, including multiple scripts within one category. No command text. */
+  checks?: { passed: number; total: number };
   verifiedReadbacks: number;
   pendingReadbacks: number;
   pendingRetests: number;
@@ -93,7 +96,13 @@ export function readAgentVerificationSummary(value: unknown): AgentVerificationS
   const categories = [...passed, ...pending];
   if (new Set(categories).size !== categories.length || categories.some((check) => !verificationChecks.includes(check))) return;
   if (!categories.length && !verifiedReadbacks && !pendingReadbacks && !pendingRetests && !unconfirmed) return;
-  return { passed: [...passed], pending: [...pending], verifiedReadbacks, pendingReadbacks, pendingRetests, unconfirmed };
+  const counts = (value as Record<string, unknown>).checks;
+  const checks = counts && typeof counts === 'object' && 'passed' in counts && 'total' in counts
+    && validCount(counts.passed) && validCount(counts.total) && counts.total >= categories.length && categories.length
+    && counts.passed >= passed.length && counts.passed + pending.length <= counts.total
+    && (pending.length > 0 || counts.passed === counts.total)
+    ? { passed: counts.passed, total: counts.total } : undefined;
+  return { passed: [...passed], pending: [...pending], ...(checks ? { checks } : {}), verifiedReadbacks, pendingReadbacks, pendingRetests, unconfirmed };
 }
 
 export type AgentVerificationTarget = {
@@ -107,8 +116,10 @@ export type AgentVerificationTarget = {
 };
 /** Server-side evidence carried only between single-use terminal approvals. */
 export type AgentTerminalReview = {
+  /** Set by the application only for a complete, unattached, original list of checks. */
+  directChecks?: true;
   plan: Pick<AgentExecutionPlan, 'objective' | 'acceptanceCriteria'>;
-  receipts: { callId: string; command: string; exitCode: number; inspection: boolean }[];
+  receipts: { callId: string; command: string; exitCode: number; inspection: boolean; tests?: ProjectTerminalObservation['tests'] }[];
   remainingCalls: number;
   remainingMs: number;
 };

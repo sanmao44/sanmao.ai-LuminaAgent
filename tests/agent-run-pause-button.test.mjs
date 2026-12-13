@@ -61,6 +61,11 @@ test('an interrupted run shows only checkpoint-bound verification information an
   assert.doesNotMatch(html, /private|<button/u);
   const safe = { ...status, recovery: 'safe_to_continue', resumeCapability: 'text_only', checkpoint: { sequence: 4 } };
   assert.match(render('interrupted', { status: safe }), /需重新核验.*从检查点继续/u);
+  const counted = checks => render('interrupted', { status: { ...safe, verificationSummary: { ...safe.verificationSummary, checks } } });
+  assert.match(counted({ passed: 2, total: 4, command: 'private' }), /项目检查已通过 2\/4 项/u);
+  for (const checks of [{ passed: 5, total: 4 }, { passed: -1, total: 4 }, { passed: 2, total: 3 }, { passed: 'private', total: 4 }]) {
+    assert.doesNotMatch(counted(checks), /private|项目检查已通过/u);
+  }
   for (const invalid of [{ passed: ['private'] }, { checkpointSequence: 15 }, { pendingRetests: -1 }, { pending: ['test'] }]) {
     const changed = { ...safe, verificationSummary: { ...safe.verificationSummary, ...invalid } };
     assert.doesNotMatch(render('interrupted', { status: changed }), /private|上次验收记录/u);

@@ -264,9 +264,6 @@ type ProviderFailure = Error & ModelProviderFailure & {
   providerUsage?: Record<string, unknown>;
   providerUrl?: string;
   providerMethod?: string;
-  providerPossiblyAccepted?: boolean;
-  providerAcceptedTask?: boolean;
-  providerTaskId?: string;
 };
 
 /** Convert provider failures into a short message the Agent panel can act on. */
@@ -437,12 +434,15 @@ async function parseResponse(response: Response, allowSvgOutput = false) {
   }
   const responseRequestId = requestIdFrom(data, text, response.headers);
   if (!response.ok) {
-    throw providerResponseError(response.status, data, text, responseRequestId);
+    throw providerResponseError(response.status, data, text, responseRequestId, response.headers);
   }
   return attachProviderResponseMeta(data, { contentType, byteLength: bytes.byteLength, status: response.status, requestId: responseRequestId });
 }
 
-function providerResponseError(status: number, data: any, text: string, requestId = '') {
+function providerResponseError(status: number, data: any, text: string, requestId = '', headers?: Headers) {
+  const retryAfter = status === 429 ? headers?.get('retry-after')?.trim() : undefined;
+  const delay = retryAfter && /^\d+$/u.test(retryAfter) ? Number(retryAfter) * 1000
+    : retryAfter && /GMT$/iu.test(retryAfter) ? Date.parse(retryAfter) - Date.now() : NaN;
   const detail = data?.error?.message || data?.error || data?.message || text || `HTTP ${status}`;
   const detailText = typeof detail === 'string' ? detail.slice(0, 900) : JSON.stringify(detail).slice(0, 900);
   const prefix = status === 401
@@ -468,6 +468,7 @@ function providerResponseError(status: number, data: any, text: string, requestI
     providerStatus: status,
     ...(providerErrorCode ? { providerErrorCode, code: providerErrorCode } : {}),
     providerRequestId: requestId,
+    ...(Number.isFinite(delay) && delay >= 0 ? { providerRetryAfterMs: delay } : {}),
     ...(status >= 500 ? { providerPossiblyAccepted: true } : {}),
   });
 }
@@ -500,10 +501,13 @@ function connectionFailure(url: string, error: unknown, method = 'GET') {
   const path = (() => { try { return new URL(url).pathname || '/'; } catch { return url; } })();
   const source = error instanceof Error ? error : new Error(String(error));
   const cause = source.cause && typeof source.cause === 'object' ? source.cause as { code?: unknown; message?: unknown } : undefined;
-  const code = String(cause?.code || '').toUpperCase();
+  const code = String(cause?.code || (source as { code?: unknown }).code || '').toUpperCase();
   const detail = String(cause?.message || source.message || '').trim();
   const lowLevel = code || source.name || 'FETCH_FAILED';
-  const possiblyAccepted = method === 'POST';
+  // Only transport codes that establish a failed connection are safe to replay.
+  // Socket resets, response timeouts and error text cannot prove non-submission.
+  const preConnect = /^(?:EAI_AGAIN|ENOTFOUND|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT)$/u.test(code);
+  const possiblyAccepted = method === 'POST' && !preConnect;
 
   if (source.name === 'TimeoutError' || /TIMEOUT|TIMEDOUT/.test(code) || /timed out/i.test(detail)) {
     return decorateProviderFailure(new Error(`调用 ${method} ${host}${path} 超时。${possiblyAccepted ? '请求可能已被服务商接收并产生费用，请先查服务商任务/用量，再决定是否重试。' : '请检查服务商 API 地址、网络、DNS 和防火墙。'}（${lowLevel}）`), {
@@ -944,7 +948,7 @@ export async function externalRouteClassificationCompletion(provider: RuntimePro
   const data = await requestJevSystemOne(provider, rawModelId, state, {
     route: {
       type: 'choice',
-      instructions: '当前请求需要哪种外部能力？只根据用户实际要完成的事情判断，不因提到工具名称而调用。',
+      instructions: '只判断请求是否需要指定的 proposedRoute。仅可选择该候选项或 none。反馈、否定、提到工具或需求不明都选 none。',
       criteria: {
         none: '不需要访问外部信息或已连接服务；包括普通问答、解释、写作和创意生成。',
         web: '需要查询当前信息、外部实时事实或核验公开网页内容。',
@@ -4056,7 +4060,7 @@ async function fetchStreamingResponse(url: string, init: RequestInit, timeout: n
       const text = await response.text();
       let data: any = {};
       try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
-      throw providerResponseError(response.status, data, text, requestIdFrom(data, text, response.headers));
+      throw providerResponseError(response.status, data, text, requestIdFrom(data, text, response.headers), response.headers);
     }
     return response;
   } catch (error) {

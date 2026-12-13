@@ -8,7 +8,7 @@ import { resolveLocalDataDir, resolveProviderConfigDir } from './data-paths';
 import { isSqliteActive } from './database/sqlite';
 import { readAuthoritativeProviderSettings } from './repositories/server-provider-config';
 
-const IMAGE_FILE = /\.(png|jpe?g|webp|gif|bmp|svg)$/i;
+const IMAGE_FILE = /\.(png|jpe?g|webp|gif|bmp|svg|avif)$/i;
 const VIDEO_FILE = /\.(mp4|webm|mov|m4v|ogv)$/i;
 const AUDIO_FILE = /\.(mp3|wav|ogg|oga|m4a|aac|flac|opus)$/i;
 const CATEGORY_NAMES = ['images', 'videos', 'audio', 'logs', 'snapshots', 'trash', 'artifacts', 'state', 'workspace', 'tasks', 'mcp', 'database', 'other'] as const;

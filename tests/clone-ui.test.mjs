@@ -346,8 +346,6 @@ test("拆解轨道自动优先带视觉的模型，不再被默认纯文本模�
 
 test("参考素材可以在弹窗里直接导入，成片落盘后清掉任务临时目录", () => {
   assert.match(dialog, /onImportReference\?: \(\) => void;/);
-  assert.match(dialog, /＋ 导入参考素材/);
-  assert.match(dialog, /＋ 导入新的参考素材/);
   assert.match(canvas, /onImportReference=\{\(\) => openFilePicker\(screenToWorld/);
   // 参考视频副本 / 抽帧 / 配音探测文件在成片落盘后没有保留价值，不清就会一直堆着。
   assert.match(pipeline, /export async function cleanupCloneJobDirectory\(id: string\)/);

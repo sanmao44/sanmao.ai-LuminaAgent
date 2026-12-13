@@ -1,59 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import ts from 'typescript';
 import { createTsRequire } from './ts-require.mjs';
 
-const sourceUrl = new URL('../lib/agent-routing.ts', import.meta.url);
-const source = await readFile(sourceUrl, 'utf8');
-const compiled = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-  fileName: sourceUrl.pathname,
-}).outputText;
-// The routing module imports project files by alias; compile the pure
-// dependencies and follow-up contract into this test module.
-const intentSource = await readFile(new URL('../lib/agent-intent.ts', import.meta.url), 'utf8');
-const webSource = await readFile(new URL('../lib/agent-web.ts', import.meta.url), 'utf8');
-const informationSource = await readFile(new URL('../packages/agent-core/information-routing.ts', import.meta.url), 'utf8');
-const videoDownloadContractSource = await readFile(new URL('../packages/contracts/video-download.ts', import.meta.url), 'utf8');
-const agentContractSource = await readFile(new URL('../packages/contracts/agent.ts', import.meta.url), 'utf8');
-const intentCompiled = ts.transpileModule(intentSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-const webCompiled = ts.transpileModule(webSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-const informationCompiled = ts.transpileModule(informationSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-const videoDownloadContractCompiled = ts.transpileModule(videoDownloadContractSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-const agentContractCompiled = ts.transpileModule(agentContractSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-const modules = { intent: { exports: {} }, web: { exports: {} }, information: { exports: {} } };
-new Function('require', 'module', 'exports', intentCompiled)((id) => { if (id === '@/lib/agent-intent') return modules.intent.exports; throw new Error(id); }, modules.intent, modules.intent.exports);
-const videoDownloadContract = { exports: {} };
-new Function('require', 'module', 'exports', videoDownloadContractCompiled)(() => { throw new Error('Unexpected video download contract dependency'); }, videoDownloadContract, videoDownloadContract.exports);
-const agentContract = { exports: {} };
-new Function('require', 'module', 'exports', agentContractCompiled)(() => { throw new Error('Unexpected Agent contract dependency'); }, agentContract, agentContract.exports);
-new Function('require', 'module', 'exports', webCompiled)((id) => {
-  if (id === './agent-intent') return modules.intent.exports;
-  if (id === '@/lib/agent-web') return modules.web.exports;
-  if (id === '../packages/contracts/video-download') return videoDownloadContract.exports;
-  if (id === '../packages/contracts/agent') return agentContract.exports;
-  throw new Error(id);
-}, modules.web, modules.web.exports);
-new Function('require', 'module', 'exports', informationCompiled)((id) => { if (id === '../contracts/planning') return {}; throw new Error(id); }, modules.information, modules.information.exports);
-const routingCompiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-const routingModule = { exports: {} };
-const projectCommand = createTsRequire(process.cwd())('./packages/contracts/project-command');
-const directProjectCheck = createTsRequire(process.cwd())('./packages/agent-core/local-project-check');
-new Function('require', 'module', 'exports', routingCompiled)((id) => {
-  if (id === '@/lib/agent-intent') return modules.intent.exports;
-  if (id === '@/lib/agent-web') return modules.web.exports;
-  if (id === '@/packages/contracts/project-command') return projectCommand;
-  if (id === '@/packages/agent-core/local-project-check') return directProjectCheck;
-  return modules.information.exports;
-}, routingModule, routingModule.exports);
-const routing = routingModule.exports;
-
-const skillRoutingSource = await readFile(new URL('../packages/agent-core/skill-routing.ts', import.meta.url), 'utf8');
-const skillRoutingCompiled = ts.transpileModule(skillRoutingSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-const skillRoutingModule = { exports: {} };
-new Function('require', 'module', 'exports', skillRoutingCompiled)(() => ({}), skillRoutingModule, skillRoutingModule.exports);
-const skillRouting = skillRoutingModule.exports;
+const load = createTsRequire(process.cwd());
+const routing = load('./lib/agent-routing');
+const intentApi = load('./lib/agent-intent');
+const webApi = load('./lib/agent-web');
+const skillRouting = load('./packages/agent-core/skill-routing');
 
 const luxunSkill = { id: 'luxun-voice', name: 'luxun-voice', description: '用鲁迅口吻和鲁迅风格写作', tags: ['鲁迅', '口吻', '风格', '模仿'], enabled: true };
 
@@ -218,7 +171,7 @@ test('shared request mode lets role-voice questions activate the matching skill'
     '如果鲁迅能抽上电子烟他会怎么说',
     '鲁迅看到这张图会怎么说？',
   ]) {
-    const requestMode = modules.intent.exports.inferAgentRequestMode(input);
+    const requestMode = intentApi.inferAgentRequestMode(input);
     assert.equal(requestMode, 'execute', input);
     const route = skillRouting.routeSkillRequest(input, [luxunSkill], { requestMode });
     assert.equal(route.matched, true, input);
@@ -244,7 +197,7 @@ test("read-only source tracing with a file-write prohibition stays out of the ar
   const input = "请只读追踪这个问题：`update.json` 中 SHA-256 校验失败时，用户从界面触发更新，到下载校验失败并向用户显示错误的完整调用链在哪？请从 `update.json` 出发，在当前授权目录内进行追踪。优先使用正文搜索和带行号的原文读取工具。每个环节都给出相对路径:行号，并附能证明该环节的原文片段；核对 UI 触发、API 路由、预期 SHA-256 的取得、下载后的实际哈希计算与比较、失败信息返回链。只读；严禁写入文件或触发任何更新 API。";
   const decision = routing.classifyAgentRequest(input);
 
-  assert.equal(modules.web.exports.likelyFileGenerationRequest(input), false);
+  assert.equal(webApi.likelyFileGenerationRequest(input), false);
   assert.equal(decision.filesystem, true);
   assert.equal(decision.artifactKind, "none");
   assert.equal(decision.route, "filesystem");
@@ -396,7 +349,7 @@ test('routes a requested local edit with diff review without requiring tool name
     assert.equal(decision.artifactKind, 'none', prompt);
     assert.equal(decision.tools.useFilesystemMcp, true, prompt);
     assert.equal(decision.tools.useNativeArtifact, false, prompt);
-    assert.equal(modules.web.exports.likelyFileGenerationRequest(prompt), false, prompt);
+    assert.equal(webApi.likelyFileGenerationRequest(prompt), false, prompt);
   }
 });
 
@@ -406,7 +359,7 @@ test('keeps explicit diff file delivery requests even when a local edit is also 
     '请修改 qa-edit-target.txt，并另生成一个 change.diff 文件。',
     '请修改 qa-edit-target.txt，并生成差异报告文件。',
   ]) {
-    assert.equal(modules.web.exports.likelyFileGenerationRequest(prompt), true, prompt);
+    assert.equal(webApi.likelyFileGenerationRequest(prompt), true, prompt);
   }
   const exportDiff = routing.classifyAgentRequest('请导出一份可下载的 diff 附件。');
   assert.equal(exportDiff.route, 'file');
@@ -416,8 +369,8 @@ test('keeps explicit diff file delivery requests even when a local edit is also 
 test('negative file-delivery instructions do not activate artifact generation', () => {
   const prompt = '请在项目目录运行一次 npm run typecheck，贴出退出码、stdout 和 stderr，不要创建或下载任何文件。';
   const decision = routing.classifyAgentRequest(prompt);
-  assert.equal(modules.web.exports.likelyFileGenerationRequest(prompt), false);
-  assert.equal(modules.web.exports.likelyArtifactGenerationRequest(prompt), false);
+  assert.equal(webApi.likelyFileGenerationRequest(prompt), false);
+  assert.equal(webApi.likelyArtifactGenerationRequest(prompt), false);
   assert.equal(decision.filesystem, true);
   assert.equal(decision.route, 'filesystem');
   assert.equal(decision.artifactKind, 'none');
@@ -455,7 +408,7 @@ test('chooses bounded artifact routes before generic text or visual nouns', () =
 test('explicit HTML delivery selects the file route when the request also describes a visual scene', () => {
   const request = '画只鹅骑自行车的svg动画，html交付，带交互控件！';
   const decision = routing.classifyAgentRequest(request);
-  assert.equal(modules.web.exports.likelyFileGenerationRequest(request), true);
+  assert.equal(webApi.likelyFileGenerationRequest(request), true);
   assert.equal(decision.route, 'file');
   assert.equal(decision.tools.useNativeArtifact, true);
   assert.equal(routing.routeDeliverable(decision.route, decision.intent.deliverable), 'TEXT');
@@ -480,7 +433,7 @@ test('a named HTML output does not turn visual movement into a filesystem operat
     '读取本地文件名为 source.html，生成一个 HTML 动画',
     '在项目目录创建一个 HTML 动画，命名为 motion.html',
     '创建 HTML 文件，命名为 src/motion.html',
-  ]) assert.equal(modules.web.exports.likelyFilesystemRequest(instruction), true, instruction);
+  ]) assert.equal(webApi.likelyFilesystemRequest(instruction), true, instruction);
 });
 
 test('compact plain turns stay out of every executable path', () => {
@@ -665,9 +618,11 @@ test('explicit skill selection takes priority over automatic web search', () => 
   }
 
   const ordinaryQuestion = routing.classifyAgentRequest('秋天到了，如果鲁迅在海南，他会怎么说', {}, { webMode: 'auto' });
-  assert.equal(ordinaryQuestion.route, 'web');
+  assert.equal(ordinaryQuestion.route, 'chat');
   assert.equal(ordinaryQuestion.tools.useSkills, false);
-  assert.equal(ordinaryQuestion.tools.useNativeWeb, true);
+  assert.equal(ordinaryQuestion.tools.useNativeWeb, false);
+  assert.equal(ordinaryQuestion.policy.allowMcp, false);
+  assert.equal(ordinaryQuestion.review, undefined);
 });
 
 test('未知站点的多步搜索和排序任务进入浏览器 MCP 路由', () => {
@@ -799,4 +754,64 @@ test('long pasted material never enters tool or web routing without an outer req
   const explicit = routing.classifyAgentRequest('请把剧本生成 HTML 网页文件：\n' + fenced, {}, { webMode: 'off' });
   assert.equal(explicit.artifactKind, 'file');
   assert.equal(explicit.tools.useNativeArtifact, true);
+});
+
+test('editing or discussing private data is not a request to access records', () => {
+  for (const input of ['改写这段话：查一下我的订单', '把「帮我查库存」这句话润色一下', '帮我写一个查库存的程序',
+    '不要搜索我的订单', '帮我查我的聊天记录', '查询当前对话记录', '改写这句话：查询我的 GitHub 仓库']) {
+    const decision = routing.classifyAgentRequest(input);
+    assert.equal(decision.review, undefined, input);
+    assert.equal(decision.policy.discoverMcp, false, input);
+    assert.equal(decision.policy.allowMcp, false, input);
+    assert.equal(decision.web.query, '', input);
+  }
+  assert.equal(routing.classifyAgentRequest('请你帮我查一下库存').policy.discoverMcp, true);
+});
+
+test('only a current request to use a service can activate a browser or connector', () => {
+  const messages = [{ role: 'user', content: '打开 GitHub 网站' }, { role: 'assistant', content: '已打开 GitHub。' }];
+  for (const input of ['不要联网，打开网页查天气', '我没有让你访问 GitHub 仓库', '翻译这段话：打开网页搜索天气', '当前项目进行到哪里了？']) {
+    const plan = routing.classifyAgentRequest(input, { messages });
+    assert.equal(plan.policy.allowMcp, false, input);
+    assert.equal(plan.browserAutomation, false, input);
+    assert.equal(plan.web.query, '', input);
+    assert.equal(plan.review, undefined, input);
+  }
+  for (const input of ['查一下我的日程', '看看这个仓库的状态', '在网页里搜索天气并点击第一个结果']) {
+    const plan = routing.classifyAgentRequest(input, { messages });
+    assert.equal(plan.policy.discoverMcp, true, input);
+    assert.equal(plan.tools.useNativeWeb, false, input);
+  }
+});
+
+test('the final search gate requires a resolved, consistent public route and never widens a decision', () => {
+  const { authorizedWebSearch, resolveExternalReview } = load('./packages/agent-core/information-routing');
+  const plan = routing.classifyAgentRequest('今天有什么新闻？');
+  const approve = { route: 'web', reason: '公开事实' };
+  const resolved = resolveExternalReview(plan, approve);
+  assert.equal(authorizedWebSearch(resolved, 'auto', false).shouldSearch, true);
+  assert.equal(authorizedWebSearch(resolved, 'off', false).shouldSearch, false);
+  assert.equal(authorizedWebSearch(resolved, 'auto', true).shouldSearch, false);
+  for (const denied of [plan, resolveExternalReview(plan, null), resolveExternalReview(plan, { route: 'mcp', reason: '冲突' }),
+    { ...resolved, information: { ...resolved.information, source: 'local-device' } },
+    { ...resolved, tools: { ...resolved.tools, useNativeWeb: false } },
+    { ...resolved, policy: { ...resolved.policy, allowMcp: true } },
+    { ...resolved, web: { ...resolved.web, query: ' ' } }]) {
+    assert.deepEqual(authorizedWebSearch(denied, 'auto', false), { shouldSearch: false, reason: 'ordinary-chat', query: '' });
+  }
+  for (const text of ['我电脑上目前装了几个桌面软件。', '我没叫你联网', '你现在怎么什么都不会？', '请解释什么是联网搜索',
+    '联网搜索是什么意思？', '帮我写一份今天的新闻稿', '今天过得怎么样？', '当前是什么版本？', '最近为什么这么慢？',
+    '帮我看看搜索功能有没有开启', '今天有什么计划？', '最近的任务做完了吗？', '你是什么版本？', '今天天气真好']) {
+    const original = routing.classifyAgentRequest(text);
+    const decision = resolveExternalReview(original, approve);
+    assert.equal(decision.review, undefined, text);
+    assert.equal(decision.policy.allowMcp, false, text);
+    assert.equal(decision.web.query, '', text);
+    assert.equal(decision.information.needsExternalWeb, false, text);
+  }
+  for (const text of ['查一下我的订单', '查询仓库库存', '搜一下我的文件', '查询微信版本', '帮我下载 QQ 的安装程序包，放到桌面。']) {
+    const plan = routing.classifyAgentRequest(text, {}, { webMode: 'always' });
+    assert.equal(plan.tools.useNativeWeb, false, text);
+    assert.equal(plan.web.query, '', text);
+  }
 });

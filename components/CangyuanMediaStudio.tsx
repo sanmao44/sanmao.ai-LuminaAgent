@@ -1,5 +1,7 @@
 'use client';
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
+import WorkspaceEmptyArt from "@/components/WorkspaceEmptyArt";
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ThreeDModelPreview from '@/components/ThreeDModelPreview';
 import ModelPicker from '@/components/ModelPicker';
@@ -627,11 +629,11 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
           <p>配音、转写、音乐与三维模型在一个工作区中使用和管理。</p>
         </div>
         <nav className="cangyuan-studio-tabs" aria-label="生成类型">
-          <button type="button" className={mode === 'speech' ? 'active' : ''} aria-pressed={mode === 'speech'} onClick={() => { setMode('speech'); setNotice(null); }}>配音</button>
-          <button type="button" className={mode === 'transcription' ? 'active' : ''} aria-pressed={mode === 'transcription'} onClick={() => { setMode('transcription'); setNotice(null); }}>转写</button>
-          <button type="button" className={mode === 'music' ? 'active' : ''} aria-pressed={mode === 'music'} onClick={() => { setMode('music'); setNotice(null); }}>音乐</button>
-          <button type="button" className={mode === 'sound-effect' ? 'active' : ''} aria-pressed={mode === 'sound-effect'} onClick={() => { setMode('sound-effect'); setNotice(null); }}>音效</button>
-          <button type="button" className={mode === '3d' ? 'active' : ''} aria-pressed={mode === '3d'} onClick={() => { setMode('3d'); setNotice(null); }}>三维</button>
+          <button type="button" className={mode === 'speech' ? 'active' : ''} aria-pressed={mode === 'speech'} onClick={() => { setMode('speech'); setNotice(null); }}><WorkspaceIcon name="microphone" size={18} />配音</button>
+          <button type="button" className={mode === 'transcription' ? 'active' : ''} aria-pressed={mode === 'transcription'} onClick={() => { setMode('transcription'); setNotice(null); }}><WorkspaceIcon name="transcript" size={18} />转写</button>
+          <button type="button" className={mode === 'music' ? 'active' : ''} aria-pressed={mode === 'music'} onClick={() => { setMode('music'); setNotice(null); }}><WorkspaceIcon name="music" size={18} />音乐</button>
+          <button type="button" className={mode === 'sound-effect' ? 'active' : ''} aria-pressed={mode === 'sound-effect'} onClick={() => { setMode('sound-effect'); setNotice(null); }}><WorkspaceIcon name="audio" size={18} />音效</button>
+          <button type="button" className={mode === '3d' ? 'active' : ''} aria-pressed={mode === '3d'} onClick={() => { setMode('3d'); setNotice(null); }}><WorkspaceIcon name="cube" size={18} />三维</button>
         </nav>
         <div className="cangyuan-studio-header-meta">
           {onOpenModels && <button type="button" className="cangyuan-link-button" onClick={onOpenModels}>模型库</button>}
@@ -815,7 +817,7 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
                 <div className="cangyuan-field-foot"><span>{speechProfile?.supportsDialogue ? '多人对白字段按逐句角色对象提交；官方目录的字段类型定义存在冲突' : speechProfile?.textMaxLength ? `当前型号正文上限 ${speechProfile.textMaxLength} 字符` : `平台输入上限 ${SPEECH_PLATFORM_TEXT_LIMIT} 字符；官方未列该型号专属上限`}</span><span>{speechText.length}/{speechTextLimit}</span></div>
                 <div className="cangyuan-submit-row">
                   <span>{speechModel?.displayName || '请选择模型'}</span>
-                  <button type="button" className="cangyuan-primary-button" disabled={busy || !speechText.trim() || !speechModel || !usesRegisteredVoice && speechProfile && speechVoiceChoice === 'custom' && !speechCustomVoice.trim() || speechProfile?.requiresVoiceId && !speechAdvanced.voiceId?.trim() || speechProfile?.supportsDialogue && (!speechAdvanced.dialogue?.length || Boolean(dialogueDraftError))} onClick={() => void submitSpeech()}>{busy ? '正在生成…' : speechProfile?.supportsDialogue ? '生成对白' : '生成配音'}</button>
+                  <button type="button" className="cangyuan-primary-button" disabled={busy || !speechText.trim() || !speechModel || !usesRegisteredVoice && speechProfile && speechVoiceChoice === 'custom' && !speechCustomVoice.trim() || speechProfile?.requiresVoiceId && !speechAdvanced.voiceId?.trim() || speechProfile?.supportsDialogue && (!speechAdvanced.dialogue?.length || Boolean(dialogueDraftError))} onClick={() => void submitSpeech()}><WorkspaceIcon name="upRight" size={17} />{busy ? '正在生成…' : speechProfile?.supportsDialogue ? '生成对白' : '生成配音'}</button>
                 </div>
               </>
             ) : isCreativeAudioMode ? (
@@ -827,7 +829,7 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
                 {creativeAudioProfile && <CangyuanMusicOptionsFields profile={creativeAudioProfile} options={musicOptions} onChange={setMusicOptions} onUploadStateChange={handleMediaUploadState} />}
                 <div className="cangyuan-submit-row">
                   <span>{creativeAudioModel?.displayName || '请选择模型'}</span>
-                  <button type="button" className="cangyuan-primary-button" disabled={busy || uploadingMediaFields.size > 0 || Boolean(creativeAudioProfile?.promptRequired && !musicPrompt.trim()) || !creativeAudioModel} onClick={() => void submitMedia('music')}>{uploadingMediaFields.size > 0 ? '正在上传素材…' : busy ? '正在提交…' : creativeAudioProfile?.family === 'suno-workflow' ? '运行音乐工具' : `生成${creativeAudioKindName}`}</button>
+                  <button type="button" className="cangyuan-primary-button" disabled={busy || uploadingMediaFields.size > 0 || Boolean(creativeAudioProfile?.promptRequired && !musicPrompt.trim()) || !creativeAudioModel} onClick={() => void submitMedia('music')}><WorkspaceIcon name="upRight" size={17} />{uploadingMediaFields.size > 0 ? '正在上传素材…' : busy ? '正在提交…' : creativeAudioProfile?.family === 'suno-workflow' ? '运行音乐工具' : `生成${creativeAudioKindName}`}</button>
                 </div>
               </>
             ) : (
@@ -901,7 +903,7 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
                 {!isTripo && !isTrellis && <p className="cangyuan-model-note">当前模型未提供已核对的专属参数。</p>}
                 <div className="cangyuan-submit-row">
                   <span>{model3d?.displayName || '请选择模型'}</span>
-                  <button type="button" className="cangyuan-primary-button" disabled={busy || uploadingMediaFields.size > 0 || (!prompt3d.trim() && threeDPromptRequired) || !model3d || threeDSingleImageRequired && !imageUrl.trim() || generationMode === 'multiview-to-3d' && (activeMultiviewCount < 2 || !multiviewImages.front?.trim())} onClick={() => void submitMedia('3d')}>{uploadingMediaFields.size > 0 ? '正在上传素材…' : busy ? '正在提交…' : '生成 3D 模型'}</button>
+                  <button type="button" className="cangyuan-primary-button" disabled={busy || uploadingMediaFields.size > 0 || (!prompt3d.trim() && threeDPromptRequired) || !model3d || threeDSingleImageRequired && !imageUrl.trim() || generationMode === 'multiview-to-3d' && (activeMultiviewCount < 2 || !multiviewImages.front?.trim())} onClick={() => void submitMedia('3d')}><WorkspaceIcon name="upRight" size={17} />{uploadingMediaFields.size > 0 ? '正在上传素材…' : busy ? '正在提交…' : '生成 3D 模型'}</button>
                 </div>
               </>
             )}
@@ -914,7 +916,7 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
                 <button type="button" className="cangyuan-refresh-button" aria-label="刷新任务列表" title="刷新任务列表" onClick={() => void loadTasks(isCreativeAudioMode ? 'music' : '3d')}>刷新</button>
               </div>
               {selectedTasks.length === 0 ? (
-                <div className="cangyuan-task-empty"><strong>还没有生成任务</strong><span>提交一次生成后，任务与结果会显示在这里。</span></div>
+                <div className="cangyuan-task-empty"><WorkspaceEmptyArt kind={mode === '3d' ? 'cube' : mode === 'music' ? 'music' : 'audio'} /><strong>还没有生成任务</strong><span>提交一次生成后，任务与结果会显示在这里。</span></div>
               ) : (
                 <div className="cangyuan-task-list">
                   {(isCreativeAudioMode ? selectedTasks : sortedThreeTasks).map((task) => (
@@ -958,7 +960,7 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
               {speechHistoryLoading ? <div className="cangyuan-task-empty" role="status">正在读取配音记录…</div>
                 : speechHistoryError ? <div className="cangyuan-studio-error" role="alert"><span>{speechHistoryError}</span><button type="button" onClick={() => void loadSpeechHistory()}>重试</button></div>
                   : speechLogs.length ? <GenerationLogAudioWorks logs={speechLogs} />
-                    : <div className="cangyuan-task-empty"><strong>还没有配音记录</strong><span>成功生成并保存的配音会显示在这里。</span></div>}
+                    : <div className="cangyuan-task-empty"><WorkspaceEmptyArt kind="microphone" /><strong>还没有配音记录</strong><span>成功生成并保存的配音会显示在这里。</span></div>}
               {speechResult && !speechLogs.some((log) => log.audioUrl === speechResult.url) && (
                 <div className="cangyuan-speech-result">
                   <div className="cangyuan-result-heading"><b>本次生成</b><span>{speechResult.modelName} · {speechResult.contentType}</span></div>

@@ -1,5 +1,7 @@
 'use client';
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
+import WorkspaceEmptyArt from "@/components/WorkspaceEmptyArt";
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ModelPicker from '@/components/ModelPicker';
 import SelectMenu from '@/components/SelectMenu';
@@ -141,7 +143,7 @@ export default function AudioTranscription({ state, onOpenModels, onNotify }: { 
       {!models.length ? <div className="cangyuan-empty-models"><p>没有可用的转写模型。</p><span>在模型库同步并启用支持音频转写的模型。</span>{onOpenModels && <button type="button" onClick={onOpenModels}>打开模型库</button>}</div> : <>
         <input ref={inputRef} type="file" accept=".mp3,.wav,.ogg,.m4a,.flac,.webm,.pcm" className={styles.fileInput} onChange={(event) => { chooseFile(event.target.files?.[0]); event.target.value = ''; }} disabled={busy} />
         <button className={styles.upload} type="button" disabled={busy} onClick={() => inputRef.current?.click()} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); if (!busy) chooseFile(event.dataTransfer.files[0]); }}>
-          <strong>{file ? file.name : '上传或拖入音频'}</strong><span>{file ? (file.size / 1024 / 1024).toFixed(1) + ' MiB · 点击替换' : '支持 MP3、WAV、OGG、M4A、FLAC、WebM、PCM · 最大 50 MiB'}</span>
+          <WorkspaceIcon name={file ? 'audio' : 'upload'} size={22} /><strong>{file ? file.name : '上传或拖入音频'}</strong><span>{file ? (file.size / 1024 / 1024).toFixed(1) + ' MiB · 点击替换' : '支持 MP3、WAV、OGG、M4A、FLAC、WebM、PCM · 最大 50 MiB'}</span>
         </button>
         <div className="cangyuan-speech-field"><span>录音语言</span><SelectMenu value={language} onChange={setLanguage} ariaLabel="录音语言" options={LANGUAGES} className="cangyuan-field-select" menuClassName="cangyuan-field-select-menu" /></div>
         {language === '__custom' && <label className="cangyuan-speech-field"><span>语言代码</span><input value={customLanguage} onChange={(event) => setCustomLanguage(event.target.value)} placeholder="例如 it（意大利语）" maxLength={30} /></label>}
@@ -151,7 +153,7 @@ export default function AudioTranscription({ state, onOpenModels, onNotify }: { 
           <label className={styles.temperature}><span>识别稳定性</span><input type="range" min={0} max={1} step={0.05} value={temperature} onChange={(event) => setTemperature(Number(event.target.value))} /><output>{temperature === 0 ? '最稳定' : temperature.toFixed(2)}</output><small>默认最稳定；提高后结果会更灵活。</small></label>
         </div></details>
         {error && <p className="cangyuan-task-error" role="alert">{error}</p>}
-        <div className="cangyuan-submit-row"><span>{busy ? '正在上传并识别录音…' : '文字结果会保留在右侧'}</span><button type="button" className="cangyuan-primary-button" disabled={busy || !file || !model || language === '__custom' && !customLanguage.trim()} onClick={() => void submit()}>{busy ? '正在识别…' : '开始转写'}</button></div>
+        <div className="cangyuan-submit-row"><span>{busy ? '正在上传并识别录音…' : '文字结果会保留在右侧'}</span><button type="button" className="cangyuan-primary-button" disabled={busy || !file || !model || language === '__custom' && !customLanguage.trim()} onClick={() => void submit()}><WorkspaceIcon name="upRight" size={17} />{busy ? '正在识别…' : '开始转写'}</button></div>
       </>}
     </section>
     <section className="cangyuan-studio-results" aria-label="音频转写结果">
@@ -160,7 +162,7 @@ export default function AudioTranscription({ state, onOpenModels, onNotify }: { 
       {unsavedResult && <AudioTranscriptionHistory logs={[unsavedResult]} onCopy={(text) => void copy(text)} />}
       {historyLoading ? <div className="cangyuan-task-empty" role="status">正在读取转写记录…</div>
         : logs.length ? <AudioTranscriptionHistory logs={logs} onCopy={(text) => void copy(text)} />
-          : <div className="cangyuan-task-empty"><strong>还没有转写记录</strong><span>上传录音并开始转写，结果可复制、下载和回看。</span></div>}
+          : <div className="cangyuan-task-empty"><WorkspaceEmptyArt kind="transcript" /><strong>还没有转写记录</strong><span>上传录音并开始转写，结果可复制、下载和回看。</span></div>}
     </section>
   </div>;
 }

@@ -1,3 +1,5 @@
+import WorkspaceIcon from "@/components/WorkspaceIcon";
+
 type Props = {
   baseUrl?: string;
   videoBaseUrl?: string;
@@ -39,6 +41,6 @@ export default function AgnesConnectionGuide({ baseUrl, videoBaseUrl, savedBaseU
     {endpointChanged && <div className="agnes-guide-warning"><strong>地址与已保存配置不同</strong><span>只有测试成功并保存后，新的 API 地址和 Key 才会写入；当前两者不是同一个请求目标。</span></div>}
     {invalidKey && <div className="agnes-guide-error"><strong>Agnes 拒绝了当前 API Key</strong><span>请从 Agnes 平台复制一枚仍有效的完整 Key，覆盖输入框后重新测试。应用无法把过期或粘贴不完整的 Key 自动修复。</span></div>}
     {onUseDomesticEndpoint && (baseUrl !== 'https://api.agnes-ai.cn/v1' || videoBaseUrl !== 'https://api.agnes-ai.cn') && <button type="button" className="agnes-guide-action" onClick={onUseDomesticEndpoint}>切换到国内官方地址（与 .cn Key 配套）</button>}
-    <a className="agnes-guide-link" href="https://platform.agnes-ai.cn/settings/apiKeys" target="_blank" rel="noreferrer">打开 Agnes API Keys 管理页 ↗</a>
+    <a className="agnes-guide-link" href="https://platform.agnes-ai.cn/settings/apiKeys" target="_blank" rel="noreferrer">打开 Agnes API Keys 管理页 <WorkspaceIcon name="upRight" size={15} /></a>
   </section>;
 }

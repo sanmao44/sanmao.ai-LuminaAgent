@@ -1,5 +1,6 @@
 'use client';
 
+import WorkspaceIcon from '@/components/WorkspaceIcon';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useBodyScrollLock } from '@/lib/use-body-scroll-lock';
 import { skillMatchesTerms, skillQueryTerms } from '@/lib/skill-picker';
@@ -565,14 +566,14 @@ export default function SkillManager({ disabled, icon }: { disabled: boolean; ic
       <header className={styles.header}>
         <div className={styles.titleBlock}>
           <div className={styles.titleRow}>
-            <h2 id="skill-manager-title"><i aria-hidden="true">✦</i>技能</h2>
+            <h2 id="skill-manager-title"><i aria-hidden="true"><WorkspaceIcon name="skill" size={18} /></i>技能</h2>
             <button type="button" className={styles.help} aria-label="技能说明" title="技能说明" aria-expanded={helpOpen} aria-controls="skill-manager-help" onClick={() => setHelpOpen((value) => !value)}>?</button>
           </div>
           <p className={styles.subtitle}>管理助手可复用的工作流与资料</p>
           {helpOpen && <div id="skill-manager-help" className={styles.helpPanel} role="region" aria-label="技能说明">
             <div className={styles.helpPanelHead}>
               <strong>技能说明</strong>
-              <button type="button" className={styles.helpClose} aria-label="收起技能说明" title="收起" onClick={() => setHelpOpen(false)}>✕</button>
+              <button type="button" className={styles.helpClose} aria-label="收起技能说明" title="收起" onClick={() => setHelpOpen(false)}><WorkspaceIcon name="close" size={17} /></button>
             </div>
             <p className={styles.hint}>技能是助手可复用的流程说明，兼容 Agent Skills 的 SKILL.md。只有已启用的技能才会进入上下文，技能的脚本永远不会被执行。</p>
             <p className={styles.hint}><strong>怎么用：</strong>安装并启用后不需要手动挑、也不用关键词，助手遇到相关任务会自己读取并按它执行；回答上出现「技能 · 名称」就说明这轮用了它。想指定某个技能时，直接对助手说“用 X 技能做…”，也可以点输入框旁的「技能」按钮或敲 / 呼出技能菜单（超级画布右侧的 Agent 面板同样支持）。</p>
@@ -589,7 +590,7 @@ export default function SkillManager({ disabled, icon }: { disabled: boolean; ic
               <span>助手自己安装后自动启用</span>
             </label>
           </div>
-          <button type="button" className={styles.close} aria-label="关闭技能面板" title="关闭" onClick={() => setOpen(false)}>✕</button>
+          <button type="button" className={styles.close} aria-label="关闭技能面板" title="关闭" onClick={() => setOpen(false)}><WorkspaceIcon name="close" size={17} /></button>
         </div>
       </header>
 

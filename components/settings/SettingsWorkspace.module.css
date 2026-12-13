@@ -41,6 +41,19 @@
   transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
+@media (min-width: 1024px) {
+  .navigationButton {
+    grid-template-columns: 22px minmax(0, 1fr);
+    column-gap: 10px;
+    padding-inline: 12px;
+  }
+  .navigationButton > svg { grid-area: 1 / 1 / 3 / 2; align-self: center; }
+  .navigationButton > :is(span, small) { grid-column: 2; }
+}
+@media (max-width: 1023px) {
+  .navigationButton > svg { display: none; }
+}
+
 .navigationButton > span {
   font-size: 14px;
   font-weight: 650;

@@ -1,5 +1,6 @@
 'use client';
 
+import WorkspaceIcon from '@/components/WorkspaceIcon';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { GenerationLog } from '@/lib/generation-log';
 import { generationLogSourceLabel, generationLogTitle } from '@/lib/generation-log-presentation';
@@ -100,7 +101,7 @@ export function GenerationLogAudioPlayer({ src, title, fileName: requestedFileNa
             aria-label={playing ? '暂停音频' : '播放音频'}
             title={playing ? '暂停' : '播放'}
           >
-            <span aria-hidden="true">{playing ? 'Ⅱ' : '▶'}</span>
+            <span aria-hidden="true"><WorkspaceIcon name={playing ? "pause" : "play"} size={15} /></span>
           </button>
           <span className="generation-log-audio-time" aria-label={`当前时间 ${formatAudioTime(currentTime)}，总时长 ${formatAudioTime(duration)}`}>
             {formatAudioTime(currentTime)} / {formatAudioTime(duration)}
@@ -118,7 +119,7 @@ export function GenerationLogAudioPlayer({ src, title, fileName: requestedFileNa
             aria-label="音频播放进度"
           />
           <label className="generation-log-audio-volume" title="音量">
-            <span aria-hidden="true">◖</span>
+            <span aria-hidden="true"><WorkspaceIcon name={volume === 0 ? "muted" : "volume"} size={15} /></span>
             <input
               type="range"
               min={0}

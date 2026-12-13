@@ -1,4 +1,5 @@
-import type { AgentVerificationCheck as Check, AgentVerificationGap, AgentVerificationScope, AgentVerificationSummary, AgentVerificationTarget } from '../contracts/agent-plan';
+import type { AgentVerificationGap, AgentVerificationScope, AgentVerificationSummary, AgentVerificationTarget } from '../contracts/agent-plan';
+import { commandCheck, inspection, matchesCheck, requestedChecks, testReportContradictsSuccess } from './project-verification';
 
 export const verificationReasons: Record<AgentVerificationGap, string> = {
   retest: '原先失败的验证命令尚未复测通过',
@@ -14,44 +15,6 @@ export const verificationReasons: Record<AgentVerificationGap, string> = {
   browser_incomplete: '浏览器操作尚未全部执行并核验',
   files_incomplete: '尚未核验全部所需文件',
 };
-
-const checks: Record<Exclude<Check, 'verify'>, RegExp> = {
-  test: /(?:运行|跑|执行|单元|集成|回归|自动化|通过)(?:一下|全部|所有|项目|单元)?测试|测试(?:通过|代码|程序|功能|项目)|(?:^|[，、。\s])测试(?:$|[，、。\s])|\b(?:test|tests|pytest|vitest|jest)\b/iu,
-  build: /构建|编译|\bbuild\b/iu,
-  typecheck: /类型检查|\btype-?check\b|\btsc\b/iu,
-  lint: /\b(?:eslint|lint)\b/iu,
-};
-
-function requestedChecks(scope?: AgentVerificationScope) {
-  const result = new Set<Check>();
-  if (!scope?.projectWork) return result;
-  const goal = [scope.plan.objective, ...scope.plan.acceptanceCriteria].join('\n');
-  // A skipped test must not also cancel an explicitly requested build, or vice versa.
-  const skipped = /(?:不要|不用|无需|禁止|跳过|别)\s*(?:运行|执行|进行|跑)?\s*(?:测试|验证|构建|编译|检查|类型检查|lint)|\b(?:skip|do not run|don't run) (?:tests?|checks?|build|typecheck|lint)\b/giu;
-  const active = goal.replace(skipped, '');
-  for (const [kind, pattern] of Object.entries(checks)) if (pattern.test(active)) result.add(kind as Check);
-  if (!result.size && goal === active && /修复|修改|重构|写入|编写|编辑|新增|实现|验证|\b(?:fix|refactor|implement|modify|verify)\b/iu.test(goal)) result.add('verify');
-  return result;
-}
-
-/** Recognize actual check invocations, not diagnostic output containing a command name. */
-export function commandCheck(command: string): Check | undefined {
-  if (!command || /[;&|<>`\r\n]|\$\(|(?:^|\s)(?:--help|--version|--if-present|--listTests|--list|--collect-only|--dry-run|--showConfig|--passWithNoTests|-h|-v)(?:\s|$|=)/iu.test(command)) return;
-  const cli = command.trim().replace(/^(?:npx(?:\.cmd)?|pnpm exec)\s+/iu, '')
-    .replace(/^(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?\s+(?:run\s+)?/iu, '');
-  if (/^(?:test(?:[:.][\w-]+)?|vitest|jest|pytest|mocha|node(?:\.exe)?\s+--test|python(?:3)?\s+-m\s+pytest|(?:go|cargo|dotnet)\s+test)(?:\s|$)/iu.test(cli)
-    && !/^test(?:\s|$)/iu.test(command)) return 'test';
-  if (/^(?:build(?::[\w-]+)?|(?:go|cargo|dotnet|vite|next)\s+build)(?:\s|$)/iu.test(cli)) return 'build';
-  if (/^(?:typecheck|tsc|type-check)(?:\s|$)/iu.test(cli)) return 'typecheck';
-  if (/^(?:lint|eslint)(?:\s|$)/iu.test(cli) && !/--fix\b/u.test(cli)) return 'lint';
-  if (/^(?:check|verify|validate|node(?:\.exe)?\s+(?:[.\w/-]+\/)?(?:check|verify|validate)\.[cm]?js|node\s+--check|git\s+diff\s+--check)(?:\s|$)/iu.test(cli)) return 'verify';
-}
-
-export function inspection(command: string) {
-  if (/^(?:node|npm|pnpm|yarn|bun|python3?|git|cargo|tsc)(?:\.cmd|\.exe)? --version$/iu.test(command)) return true;
-  return !/[;&|<>`\r\n]|\$\(|--output\b/iu.test(command)
-    && /^(?:get-(?:command|childitem|content|item)|ls|cat|rg|where\.exe|git\s+(?:status|diff|log|show))(?:\s|$)/iu.test(command);
-}
 
 type Fields = Record<string, unknown>;
 function parse(value: unknown): Fields {
@@ -100,19 +63,20 @@ function writeProof(tool: AgentVerificationTarget, args: Fields, digest: (text: 
 export function createDeliveryVerification(scope: AgentVerificationScope | undefined, digest: (text: string) => string) {
   const tools = new Map(scope?.tools.map((tool) => [tool.name, tool]));
   const required = requestedChecks(scope);
-  const passed = new Set<Check>();
+  const passed = new Set<typeof required[number]>();
+  const remaining = () => required.filter((item) => !passed.has(item));
   const pending = new Map<string, Proof>();
   let unconfirmed = false;
   let verifiedReadbacks = 0;
   let lastPromptAt = -1;
-  const maxPrompts = Math.max(2, required.size + 1);
+  const maxPrompts = Math.max(2, required.length + 1);
   let prompts = 0;
   let evidence = 0;
   const gap = (retest: boolean): AgentVerificationGap | undefined => {
     if (unconfirmed) return 'unconfirmed';
     if (retest) return 'retest';
     if (pending.size) return 'readback';
-    if ([...required].some((check) => !passed.has(check))) return 'project_check';
+    if (remaining().length) return 'project_check';
   };
   return {
     gap,
@@ -136,11 +100,15 @@ export function createDeliveryVerification(scope: AgentVerificationScope | undef
       return reads;
     },
     summary(openRetests: readonly unknown[]): AgentVerificationSummary | undefined {
-      if (!required.size && !pending.size && !verifiedReadbacks && !openRetests.length && !unconfirmed) return;
-      const failed = new Set(openRetests.map((args) => commandCheck(String(parse(args).command || ''))));
-      const confirmed = (check: Check) => passed.has(check) && !failed.has(check) && !(check === 'verify' && openRetests.length);
+      if (!required.length && !pending.size && !verifiedReadbacks && !openRetests.length && !unconfirmed) return;
+      const failed = openRetests.map((args) => String(parse(args).command || ''));
+      const categories = [...new Set(required.map(item => item.kind))];
+      const missing = required.filter(item => !passed.has(item) || failed.some(command => matchesCheck(item, command))
+        || (!item.command && item.kind === 'verify' && failed.length));
+      const incomplete = new Set(missing.map(item => item.kind));
       return {
-        passed: [...required].filter(confirmed), pending: [...required].filter((check) => !confirmed(check)),
+        passed: categories.filter(kind => !incomplete.has(kind)), pending: categories.filter(kind => incomplete.has(kind)),
+        ...(required.length > 1 ? { checks: { passed: required.length - missing.length, total: required.length } } : {}),
         verifiedReadbacks, pendingReadbacks: pending.size, pendingRetests: openRetests.length, unconfirmed,
       };
     },
@@ -153,7 +121,7 @@ export function createDeliveryVerification(scope: AgentVerificationScope | undef
       const command = String(parse(rawArgs).command || '').trim();
       const check = commandCheck(command);
       if (retest) return Boolean(check || inspection(command));
-      return Boolean(check && ((required.has(check) && !passed.has(check)) || (required.has('verify') && !passed.has('verify'))));
+      return Boolean(check && remaining().some(item => matchesCheck(item, command)));
     },
     observe(name: string, rawArgs: unknown, rawReceipt: unknown) {
       const tool = tools.get(name);
@@ -164,17 +132,19 @@ export function createDeliveryVerification(scope: AgentVerificationScope | undef
       const command = terminal ? String(args.command || '').trim() : '';
       const check = terminal ? commandCheck(command) : undefined;
       // A failed command can leave partial changes. A failed check supersedes a previous pass.
-      if (receipt.ok !== true || (terminal && receipt.exitCode !== 0)) {
-        if (check) { passed.delete(check); passed.delete('verify'); }
+      if (receipt.ok !== true || (terminal && (receipt.exitCode !== 0 || receipt.timedOut || receipt.cancelled || receipt.error))) {
+        if (check) { for (const item of passed) if (matchesCheck(item, command)) passed.delete(item); }
         else if (terminal ? !inspection(command) : tool && !tool.readOnly) passed.clear();
-        if (receipt.ok !== false) unconfirmed = true;
+        if (receipt.ok !== false || (terminal && receipt.errorCode === 'PROJECT_TERMINAL_EXECUTION_UNCONFIRMED')) unconfirmed = true;
         return;
       }
       if (terminal) {
         if (check) {
-          if (!passed.has(check)) evidence += 1;
-          passed.add(check);
-          passed.add('verify');
+          for (const item of required) {
+            if (!matchesCheck(item, command)) continue;
+            if (testReportContradictsSuccess(receipt.observation)) passed.delete(item);
+            else if (!passed.has(item)) { passed.add(item); evidence += 1; }
+          }
         } else if (!inspection(command)) passed.clear();
         return;
       }
@@ -233,10 +203,10 @@ export function createDeliveryVerification(scope: AgentVerificationScope | undef
       if (reason === 'unconfirmed' || prompts >= maxPrompts || lastPromptAt === evidence) return false;
       lastPromptAt = evidence;
       prompts += 1;
-      const remaining = [...required].filter((item) => !passed.has(item)).join('、');
+      const missing = remaining().map(item => item.command ?? item.kind).join('、');
       const action = reason === 'retest' ? '只复测已定位、已修复的原失败检查，成功的诊断或修复命令不能代替复测。'
         : reason === 'readback' ? '使用同一服务已授权的只读工具，完整读取刚才写入的同一个文件或对象，逐项比较实际结果。'
-          : `请通过项目沙箱执行与任务对应的最小检查（${remaining}），查看真实退出状态。`;
+          : `请通过项目沙箱补做未通过的检查（${missing}），核对退出状态和实际测试统计。零项通过、全部跳过或仍有失败都不能验收，先排查原因。`;
       return `验收未通过：${verificationReasons[reason]}。${action} 按原始目标和计划中的验收标准逐项核对，发现问题先修复再复测。不得重复已经成功的写入、提交或付费动作，不得扩大授权。若受阻请如实说明，不要宣称已完成。`;
     },
   };

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { createDeliveryVerification } from '@/packages/agent-core/delivery-verification';
+import { directProjectChecks, nextProjectCheck, testReportContradictsSuccess } from '@/packages/agent-core/project-verification';
 import type { AgentVerificationGap, AgentVerificationScope, AgentVerificationSummary } from '@/packages/contracts/agent-plan';
 import type { ChatMessage } from '@/lib/providers';
 import { isArchiveToolCall } from '@/lib/tools';
@@ -84,6 +85,8 @@ export type McpCapabilityFollowupOptions = {
   callModel: (messages: ChatMessage[], options?: { toolNames: readonly string[] }) => Promise<ToolLoopReply | null>;
   failureRecovery?: boolean;
   verification?: AgentVerificationScope;
+  /** Only supplied for a direct, unattached request checked at the application boundary. */
+  allowDirectChecks?: () => boolean;
   onVerification?: (message: string) => void;
   saveVerificationSummary?: (summary: AgentVerificationSummary, lastCallId: string, failedCheckId?: string) => Promise<void>;
   priorBatch?: { calls: readonly ToolRuntimeCall[]; execution: ToolRuntimeBatchExecution };
@@ -328,7 +331,10 @@ function mcpReceiptStatus(callId: string | undefined, results: readonly ToolLoop
 }
 
 function hasSuccessfulMcpReceipt(call: ToolLoopCall, results: readonly ToolLoopMessage[]): boolean {
-  return mcpReceiptStatus(call.id, results) === true;
+  if (mcpReceiptStatus(call.id, results) !== true) return false;
+  if (call.function?.name !== 'project_terminal') return true;
+  const receipt = JSON.parse(String(results.find(result => result.role === 'tool' && result.tool_call_id === call.id)?.content));
+  return receipt.exitCode === 0 && !receipt.error && !receipt.timedOut && !receipt.cancelled && !testReportContradictsSuccess(receipt.observation);
 }
 
 const MAX_MCP_RECOVERIES_PER_TURN = 8;
@@ -355,6 +361,10 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
   };
   const terminalCommandFailures: TerminalCommandFailureAttempt[] = [];
   const deliveryCheck = createDeliveryVerification(options.verification, (text) => createHash('sha256').update(text).digest('hex'));
+  const sequence = options.allowDirectChecks && options.verification?.projectWork && !options.verification.plan.acceptanceCriteria.length
+    && options.terminalCommandRecovery?.toolName === options.verification.terminalName
+    ? directProjectChecks(options.verification.plan.objective) : undefined;
+  const confirmedChecks: { command: string; exitCode: number }[] = [];
   let blockedByPolicy = false;
   const gap = () => blockedByPolicy ? undefined : deliveryCheck.gap(terminalCommandFailures.some((entry) => !entry.superseded));
   let verificationPrompt: AgentVerificationGap | undefined;
@@ -465,7 +475,16 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         deliveryCheck.observe(call.function.name, call.function.arguments, unique ? receipts[0].content : undefined);
       }
       if (call.id) seenCallIds.add(call.id);
-      if (hasSuccessfulMcpReceipt(call, execution.results)) completedCalls.push(call);
+      if (hasSuccessfulMcpReceipt(call, execution.results)) {
+        completedCalls.push(call);
+        if (sequence && call.function.name === options.verification?.terminalName && !execution.failures.length
+          && !execution.stalled && !execution.deferredCalls.length && calls.length === 1) {
+          const expected = nextProjectCheck(sequence, confirmedChecks);
+          if (expected && call.function.arguments === JSON.stringify({ command: expected })) {
+            confirmedChecks.push({ command: expected, exitCode: 0 });
+          }
+        }
+      }
     }
     if (!execution.failures.length) return;
     if ((recovery.state !== 'none' && recovery.state !== 'repairing' && recovery.state !== 'reflecting')
@@ -600,6 +619,23 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         : verificationPrompt === 'readback' ? { toolNames: [...readOnlyToolNames] }
         : verificationPrompt && options.verification ? { toolNames: [options.verification.terminalName] } : undefined;
       stepMessages = [...(messages as ChatMessage[])];
+      if (sequence && recovery.state === 'none' && confirmedChecks.length === seenCallIds.size && confirmedChecks.length
+        && !deferredCalls.length && !options.signal.aborted && options.shouldContinue() && options.allowDirectChecks?.()) {
+        const next = nextProjectCheck(sequence, confirmedChecks);
+        const name = options.verification?.terminalName;
+        if (next && name && allowedNames.has(name) && callsLeft > 0 && gap() === 'project_check'
+          && deliveryCheck.canCheck(JSON.stringify({ command: next }), false)) {
+          verificationPrompt = 'project_check';
+          options.onVerification?.(`已通过 ${confirmedChecks.length}/${sequence.length} 项项目检查，正在执行下一项…`);
+          stepReply = { content: null, tool_calls: [{ id: `verify_${randomUUID()}`, type: 'function',
+            function: { name, arguments: JSON.stringify({ command: next }) } }] };
+          return stepReply;
+        }
+        if (!gap() && confirmedChecks.length === sequence.length) {
+          stepReply = { content: `已按顺序完成 ${sequence.length} 项项目检查，所有命令均正常退出。可展开执行步骤查看每条命令和输出。` };
+          return stepReply;
+        }
+      }
       stepReply = await options.callModel(messages as ChatMessage[], toolOptions);
       checkingFiles = false;
       if (stepReply && (!Array.isArray(stepReply.tool_calls) || !stepReply.tool_calls.length)

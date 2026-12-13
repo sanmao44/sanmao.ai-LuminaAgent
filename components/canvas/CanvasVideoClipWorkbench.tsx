@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type { CanvasNode, CanvasVideoClipState } from "@/lib/canvas/types";
 import {
@@ -294,7 +295,7 @@ export default function CanvasVideoClipWorkbench({ node, onClose, onCreate, onCa
       >
         <header className="canvas-video-clip-head">
           <div className="canvas-video-clip-title-block">
-            <span className="canvas-video-clip-title-icon" aria-hidden="true">✂</span>
+            <span className="canvas-video-clip-title-icon" aria-hidden="true"><WorkspaceIcon name="cut" size={18} /></span>
             <div>
               <b id="canvas-video-clip-title">视频剪辑</b>
               <small>从原视频取段，原始节点保持不变</small>
@@ -302,7 +303,7 @@ export default function CanvasVideoClipWorkbench({ node, onClose, onCreate, onCa
           </div>
           <div className="canvas-video-clip-header-actions">
             <span className="canvas-video-clip-badge">无损引用</span>
-            <button type="button" className="canvas-video-clip-close" onClick={onClose} aria-label="关闭视频剪辑" title="关闭">×</button>
+            <button type="button" className="canvas-video-clip-close" onClick={onClose} aria-label="关闭视频剪辑" title="关闭"><WorkspaceIcon name="close" size={18} /></button>
           </div>
         </header>
 
@@ -351,7 +352,7 @@ export default function CanvasVideoClipWorkbench({ node, onClose, onCreate, onCa
 
         <div className="canvas-video-clip-playbar">
           <div className="canvas-video-clip-playback-current">
-            <button type="button" className="canvas-video-clip-play" onClick={togglePlayback} aria-label={playing ? "暂停" : "播放"} title={playing ? "暂停" : "播放"}>{playing ? "Ⅱ" : "▶"}</button>
+            <button type="button" className="canvas-video-clip-play" onClick={togglePlayback} aria-label={playing ? "暂停" : "播放"} title={playing ? "暂停" : "播放"}><WorkspaceIcon name={playing ? "pause" : "play"} size={16} /></button>
             <div><output>{formatTime(currentTime)} <i>/</i> {formatTime(timelineDuration)}</output><small>当前播放位置</small></div>
           </div>
           <div className="canvas-video-clip-playback-summary">
@@ -387,7 +388,7 @@ export default function CanvasVideoClipWorkbench({ node, onClose, onCreate, onCa
           <div className="canvas-video-clip-tool-group canvas-video-clip-fit" role="group" aria-label={`显示方式：${fitLabel}`}><span className="canvas-video-clip-tool-label">画面</span><button type="button" className={clip.fit === "contain" ? "active" : ""} onClick={() => setClip((current) => ({ ...current, fit: "contain" }))}>完整显示</button><button type="button" className={clip.fit === "cover" ? "active" : ""} onClick={() => setClip((current) => ({ ...current, fit: "cover" }))}>填满裁切</button></div>
         </section>
 
-        <footer className="canvas-video-clip-footer"><div className="canvas-video-clip-footer-note"><span aria-hidden="true">✓</span><p><b>生成新视频</b><small>会导出选定区间并生成可独立播放的新视频节点</small>{captureError && <small className="canvas-video-clip-capture-error" role="alert">{captureError}</small>}</p></div><div><button type="button" className="canvas-video-clip-capture" onClick={() => void captureCurrentFrame()} disabled={creating || capturing} title="将当前播放位置保存为新的图片节点">{capturing ? "截取中…" : "截取当前帧"}</button><button type="button" onClick={onClose} disabled={creating || capturing}>取消</button><button type="button" className="primary" disabled={!canCreate || creating || capturing} onClick={() => void createClip()}>{creating ? "正在生成…" : "创建剪辑"}</button></div></footer>
+        <footer className="canvas-video-clip-footer"><div className="canvas-video-clip-footer-note"><span aria-hidden="true"><WorkspaceIcon name="check" size={15} /></span><p><b>生成新视频</b><small>会导出选定区间并生成可独立播放的新视频节点</small>{captureError && <small className="canvas-video-clip-capture-error" role="alert">{captureError}</small>}</p></div><div><button type="button" className="canvas-video-clip-capture" onClick={() => void captureCurrentFrame()} disabled={creating || capturing} title="将当前播放位置保存为新的图片节点">{capturing ? "截取中…" : "截取当前帧"}</button><button type="button" onClick={onClose} disabled={creating || capturing}>取消</button><button type="button" className="primary" disabled={!canCreate || creating || capturing} onClick={() => void createClip()}>{creating ? "正在生成…" : "创建剪辑"}</button></div></footer>
       </section>
     </div>
   );

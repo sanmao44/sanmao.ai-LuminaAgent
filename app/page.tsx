@@ -3,6 +3,8 @@
 /* __next_internal_client_entry_do_not_use__ default auto */ import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-runtime";
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import Icon from '@/components/WorkspaceIcon';
+import WorkspaceEmptyArt from '@/components/WorkspaceEmptyArt';
 import AngleConsole from '@/components/AngleConsole';
 import ModelPicker from '@/components/ModelPicker';
 import AgentReasoningControl from '@/components/AgentReasoningControl';
@@ -357,569 +359,6 @@ async function downloadShareImage(item) {
         modelName: item.modelName,
         createdAt: item.createdAt,
         references,
-    });
-}
-/** 历史里助手生成过的 Office/ZIP 文件只回传元数据，服务端才能在下一轮继续引用或打包。 */
-function Icon({ name, size = 18 }) {
-    const paths = {
-        agent: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M12 3l1.1 3.1L16 7.2l-2.9 1.1L12 11.5l-1.1-3.2L8 7.2l2.9-1.1L12 3Z"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M6.5 12.5l.7 2 1.8.7-1.8.7-.7 2-.7-2-1.8-.7 1.8-.7.7-2Z"
-                                                     })
-                                                 ]
-        }),
-        image: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "3",
-                    y: "4",
-                    width: "18",
-                    height: "16",
-                    rx: "3"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "m6 16 4-4 3 3 2-2 3 3"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "8",
-                    cy: "9",
-                    r: "1.4"
-                })
-            ]
-        }),
-        file: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M6.5 3h7l4.5 4.5V21h-11.5V3Z"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M13.5 3v4.5H18"
-                })
-            ]
-        }),
-        video: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "3",
-                    y: "5",
-                    width: "13",
-                    height: "14",
-                    rx: "3"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "m16 10 5-3v10l-5-3Z"
-                })
-            ]
-        }),
-        audio: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M9 18V6l10-2v12"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "6.5",
-                    cy: "18",
-                    r: "2.5"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "16.5",
-                    cy: "16",
-                    r: "2.5"
-                })
-            ]
-        }),
-        canvas: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "3.5",
-                    y: "3.5",
-                    width: "7",
-                    height: "7",
-                    rx: "1.6"
-                }),
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "13.5",
-                    y: "3.5",
-                    width: "7",
-                    height: "7",
-                    rx: "1.6"
-                }),
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "3.5",
-                    y: "13.5",
-                    width: "7",
-                    height: "7",
-                    rx: "1.6"
-                }),
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "13.5",
-                    y: "13.5",
-                    width: "7",
-                    height: "7",
-                    rx: "1.6"
-                })
-            ]
-        }),
-        menu: /*#__PURE__*/ _jsx(_Fragment, {
-            children: /*#__PURE__*/ _jsx("path", {
-                d: "M4 7h16M4 12h16M4 17h16"
-            })
-        }),
-        history: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M4 7h10a6 6 0 1 1-5.4 8.6"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M4 7 7 4M4 7l3 3"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M14 9v4l2.5 1.5"
-                })
-            ]
-        }),
-        logs: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "5",
-                    y: "3.5",
-                    width: "14",
-                    height: "17",
-                    rx: "2"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M8.5 8h7M8.5 12h7M8.5 16h4.5"
-                })
-            ]
-        }),
-        model: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "4",
-                    y: "4",
-                    width: "6",
-                    height: "6",
-                    rx: "1.5"
-                }),
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "14",
-                    y: "4",
-                    width: "6",
-                    height: "6",
-                    rx: "1.5"
-                }),
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "4",
-                    y: "14",
-                    width: "6",
-                    height: "6",
-                    rx: "1.5"
-                }),
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "14",
-                    y: "14",
-                    width: "6",
-                    height: "6",
-                    rx: "1.5"
-                })
-            ]
-        }),
-        plug: /*#__PURE__*/ _jsx(_Fragment, {
-            children: /*#__PURE__*/ _jsx("path", {
-                d: "M8 3v5M16 3v5M6 8h12v2a6 6 0 0 1-6 6v5"
-            })
-        }),
-        plus: /*#__PURE__*/ _jsx("path", {
-            d: "M12 5v14M5 12h14"
-        }),
-        sun: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "12",
-                    cy: "12",
-                    r: "3.5"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"
-                })
-            ]
-        }),
-        moon: /*#__PURE__*/ _jsx("path", {
-            d: "M20 15.2A8.4 8.4 0 0 1 8.8 4 8.5 8.5 0 1 0 20 15.2Z"
-        }),
-        upload: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M12 16V4M7 9l5-5 5 5"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M5 14v5h14v-5"
-                })
-            ]
-        }),
-        send: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "m4 5 16 7-16 7 3-7-3-7Z"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M7 12h13"
-                })
-            ]
-        }),
-        stop: /*#__PURE__*/ _jsx("rect", {
-            x: "7",
-            y: "7",
-            width: "10",
-            height: "10",
-            rx: "1.5"
-        }),
-        pause: /*#__PURE__*/ _jsx("path", { d: "M9 6v12m6-12v12" }),
-        play: /*#__PURE__*/ _jsx("path", { d: "m8 5 12 7-12 7Z" }),
-        download: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M12 3v12M7 10l5 5 5-5"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M4 19h16"
-                })
-            ]
-        }),
-        share: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("circle", { cx: "18", cy: "5", r: "2.5" }),
-                /*#__PURE__*/ _jsx("circle", { cx: "6", cy: "12", r: "2.5" }),
-                /*#__PURE__*/ _jsx("circle", { cx: "18", cy: "19", r: "2.5" }),
-                /*#__PURE__*/ _jsx("path", { d: "m8.3 10.8 7.4-4.3M8.3 13.2l7.4 4.3" })
-            ]
-        }),
-        trash: /*#__PURE__*/ _jsx(_Fragment, {
-            children: /*#__PURE__*/ _jsx("path", {
-                d: "M5 7h14M9 7V4h6v3M8 10v8M12 10v8M16 10v8M6 7l1 14h10l1-14"
-            })
-        }),
-        folder: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M3.5 7.5h6l1.7 2h9.3v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-8.5a2 2 0 0 1 2-2Z"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M3.5 7.5v-1a2 2 0 0 1 2-2h4l1.7 2h5.3"
-                })
-            ]
-        }),
-        reuse: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M7 7h10v10H7z"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M4 14V4h10M10 20h10V10"
-                })
-            ]
-        }),
-        retry: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M20 11a8 8 0 1 0 1 4"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M20 4v7h-7"
-                })
-            ]
-        }),
-        edit: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "m4 17-.7 3.7L7 20l10.8-10.8-3-3L4 17Z"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "m13.8 7.2 3 3"
-                })
-            ]
-        }),
-        adjust: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M4 7h10M18 7h2M4 17h2M10 17h10"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "16",
-                    cy: "7",
-                    r: "2"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "8",
-                    cy: "17",
-                    r: "2"
-                })
-            ]
-        }),
-        settings: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "12",
-                    cy: "12",
-                    r: "3"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-1.8 1.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-2.6V20a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1-1.8-1.8.1-.1A1.7 1.7 0 0 0 8 15a1.7 1.7 0 0 0-1.6-1H6v-2.6h.4A1.7 1.7 0 0 0 8 10a1.7 1.7 0 0 0-.3-1.9l-.1-.1 1.8-1.8.1.1a1.7 1.7 0 0 0 1.9.3 1.7 1.7 0 0 0 1-1.6v-.2H15V5a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1 1.8 1.8-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2V14H21a1.7 1.7 0 0 0-1.6 1Z"
-                })
-            ]
-        }),
-        wechat: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M10 4.5c-4 0-7.3 2.4-7.3 5.5 0 1.7 1 3.2 2.5 4.2l-.7 2.6 2.8-1.5c.8.2 1.7.3 2.7.3 3.9 0 7.1-2.3 7.1-5.4S14 4.5 10 4.5Z",
-                    fill: "currentColor",
-                    stroke: "none"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M14.5 9.1c3.7.2 6.4 2.3 6.4 5.1 0 1.2-.5 2.3-1.4 3.2l.5 2-2.4-1.3c-.7.2-1.4.3-2.1.3-3.3 0-5.9-1.9-6.3-4.4 2.8-.4 4.9-2.2 5.3-4.9Z",
-                    fill: "currentColor",
-                    stroke: "none"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "7.2",
-                    cy: "10",
-                    r: ".8",
-                    fill: "#16a05d",
-                    stroke: "none"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "11.9",
-                    cy: "10",
-                    r: ".8",
-                    fill: "#16a05d",
-                    stroke: "none"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "13.5",
-                    cy: "14.6",
-                    r: ".7",
-                    fill: "#16a05d",
-                    stroke: "none"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "17.6",
-                    cy: "14.6",
-                    r: ".7",
-                    fill: "#16a05d",
-                    stroke: "none"
-                })
-            ]
-        }),
-        support: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M5 5.5h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-8l-6 4v-13a2 2 0 0 1 2-2Z"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M9 10h6M9 13h4"
-                })
-            ]
-        }),
-        star: /*#__PURE__*/ _jsx("path", {
-            d: "m12 3 2.7 5.5 6 .9-4.4 4.2 1 6-5.3-2.8-5.3 2.8 1-6-4.4-4.2 6-.9L12 3Z"
-        }),
-        close: /*#__PURE__*/ _jsx("path", {
-            d: "M6 6l12 12M18 6 6 18"
-        }),
-        search: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "10.5",
-                    cy: "10.5",
-                    r: "6.5"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "m16 16 4.5 4.5"
-                })
-            ]
-        }),
-        globe: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "12",
-                    cy: "12",
-                    r: "8.5"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M3.5 12h17M12 3.5c2.2 2.3 3.3 5.1 3.3 8.5s-1.1 6.2-3.3 8.5c-2.2-2.3-3.3-5.1-3.3-8.5S9.8 5.8 12 3.5Z"
-                })
-            ]
-        }),
-        chevron: /*#__PURE__*/ _jsx("path", {
-            d: "m8 10 4 4 4-4"
-        }),
-        check: /*#__PURE__*/ _jsx("path", {
-            d: "m5 12 4 4L19 6"
-        }),
-        more: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "5",
-                    cy: "12",
-                    r: "1",
-                    fill: "currentColor",
-                    stroke: "none"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "12",
-                    cy: "12",
-                    r: "1",
-                    fill: "currentColor",
-                    stroke: "none"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "19",
-                    cy: "12",
-                    r: "1",
-                    fill: "currentColor",
-                    stroke: "none"
-                })
-            ]
-        }),
-        left: /*#__PURE__*/ _jsx("path", {
-            d: "m15 18-6-6 6-6"
-        }),
-        right: /*#__PURE__*/ _jsx("path", {
-            d: "m9 6 6 6-6 6"
-        }),
-        copy: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "8",
-                    y: "8",
-                    width: "11",
-                    height: "11",
-                    rx: "2"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M16 8V5H5v11h3"
-                })
-            ]
-        }),
-        full: /*#__PURE__*/ _jsx(_Fragment, {
-            children: /*#__PURE__*/ _jsx("path", {
-                d: "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"
-            })
-        }),
-        shrink: /*#__PURE__*/ _jsx(_Fragment, {
-            children: /*#__PURE__*/ _jsx("path", {
-                d: "M8 3v5H3m18 0h-5V3M16 21v-5h5M3 16h5v5"
-            })
-        }),
-        user: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("circle", { cx: "12", cy: "8", r: "3" }),
-                /*#__PURE__*/ _jsx("path", { d: "M5 20a7 7 0 0 1 14 0" })
-            ]
-        }),
-        brain: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", { d: "M9 4.5a3 3 0 0 0-3 3v.5a3.5 3.5 0 0 0 0 7v.5a3 3 0 0 0 3 3" }),
-                /*#__PURE__*/ _jsx("path", { d: "M15 4.5a3 3 0 0 1 3 3v.5a3.5 3.5 0 0 1 0 7v.5a3 3 0 0 1-3 3" }),
-                /*#__PURE__*/ _jsx("path", { d: "M9 8.5c1.5 0 2 1 3 1s1.5-1 3-1M9 15.5c1.5 0 2-1 3-1s1.5 1 3 1M12 9.5v5" })
-            ]
-        }),
-        preview: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M3.5 12s3.1-5 8.5-5 8.5 5 8.5 5-3.1 5-8.5 5-8.5-5-8.5-5Z"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "12",
-                    cy: "12",
-                    r: "2.5"
-                })
-            ]
-        }),
-        compare: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "4",
-                    y: "4",
-                    width: "16",
-                    height: "16",
-                    rx: "2"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M12 4v16"
-                })
-            ]
-        }),
-        zoomIn: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "11",
-                    cy: "11",
-                    r: "7"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "m16 16 5 5M11 8v6M8 11h6"
-                })
-            ]
-        }),
-        zoomOut: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "11",
-                    cy: "11",
-                    r: "7"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "m16 16 5 5M8 11h6"
-                })
-            ]
-        }),
-        upscale: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M8 4H4v4M16 4h4v4M8 20H4v-4M16 20h4v-4"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "m9 15 6-6M10 9h5v5"
-                })
-            ]
-        }),
-        flip: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M12 4v16M5 7h4M5 17h4M15 7h4M15 17h4"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "m8 4-3 3 3 3M16 14l3 3-3 3"
-                })
-            ]
-        }),
-        rotate: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M5 8a7 7 0 1 1 1 8"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M5 4v4h4"
-                })
-            ]
-        })
-    };
-    return /*#__PURE__*/ _jsx("svg", {
-        width: size,
-        height: size,
-        viewBox: "0 0 24 24",
-        fill: "none",
-        stroke: "currentColor",
-        strokeWidth: "1.8",
-        strokeLinecap: "round",
-        strokeLinejoin: "round",
-        "aria-hidden": true,
-        children: paths[name] || paths.more
     });
 }
 function Dropdown({ value, options, onChange, placeholder = '请选择', className = '', menuClassName = '' }) {
@@ -1309,7 +748,7 @@ function EditorModal({ editor, editModelOptions, upscaleModelOptions, defaultUps
                                                     ]
                                                 }),
                                                 /*#__PURE__*/ _jsx("em", {
-                                                    children: "→"
+                                                    children: /*#__PURE__*/ _jsx(Icon, { name: "rightArrow", size: 16 })
                                                 }),
                                                 /*#__PURE__*/ _jsxs("strong", {
                                                     children: [
@@ -9485,7 +8924,7 @@ export default function Page() {
         if (typeof window === 'undefined') return;
         window.scrollTo({
             top: position === 'bottom' ? document.documentElement.scrollHeight : 0,
-            behavior: 'smooth'
+            behavior: document.documentElement.dataset.motion === 'off' ? 'instant' : 'smooth'
         });
     }
     function scrollPaginationToTop() {
@@ -9507,6 +8946,8 @@ export default function Page() {
                     className: `use-check ${inUse ? 'checked' : ''}`,
                     onClick: ()=>void toggleModelUse(model),
                     title: inUse ? '停止使用' : '使用这个模型',
+                    "aria-label": (inUse ? '停止使用 ' : '使用模型 ') + model.displayName,
+                    "aria-pressed": inUse,
                     children: inUse && /*#__PURE__*/ _jsx(Icon, {
                         name: "check",
                         size: 15
@@ -9517,7 +8958,9 @@ export default function Page() {
                     className: `model-card-favorite ${favorite ? 'active' : ''}`,
                     onClick: ()=>setModelFavorite(model.id, !favorite),
                     title: favorite ? '取消收藏' : '收藏模型',
-                    children: "★"
+                    "aria-pressed": favorite,
+                    "aria-label": favorite ? '取消收藏' : '收藏模型',
+                    children: /*#__PURE__*/ _jsx(Icon, { name: "star", size: 17 })
                 }),
                 model.source === 'manual' && /*#__PURE__*/ _jsx("button", {
                     type: "button",
@@ -9537,6 +8980,7 @@ export default function Page() {
                             className: "model-card-title",
                             children: [
                                 /*#__PURE__*/ _jsx("strong", {
+                                    title: model.displayName,
                                     children: model.displayName
                                 }),
                                 /*#__PURE__*/ _jsx("span", {
@@ -9886,9 +9330,6 @@ export default function Page() {
                                                                         /*#__PURE__*/ _jsx("span", {
                                                                             children: message.role === 'user' ? '你' : 'SANMAO.AI'
                                                                         }),
-                                                                         message.role === 'assistant' && !message.pending && /*#__PURE__*/ _jsx("small", {
-                                                                             children: "选中文字可一键推送生图或下载文件"
-                                                                         }),
                                                                           message.role === 'user' && message.queued && /*#__PURE__*/ _jsx("small", {
                                                                               className: "message-queued-badge",
                                                                               children: "排队中"
@@ -10386,7 +9827,7 @@ export default function Page() {
                                                                     className: "composer-utility-group",
                                                                     children: [
                                                                         /*#__PURE__*/ _jsx(AgentProjectAccessControl, { ...projectAccess, directory: agentProjectDirectory, onSelectDirectory: (directory)=>handleAgentProjectChange(directory, activeChatId, projectSelectionDraftScope) }, activeChatId),
-                                                                        /*#__PURE__*/ _jsxs(AgentComposerMoreMenu, {
+                                                                        /*#__PURE__*/ _jsx(AgentComposerMoreMenu, {
                                                                             Icon: Icon,
                                                                             variant: "add",
                                                                             active: Boolean(agentSkillId || agentSkillMenuOpen),
@@ -10430,7 +9871,7 @@ export default function Page() {
                                                                                 ]
                                                                             })
                                                                         }),
-                                                                        /*#__PURE__*/ _jsxs(AgentComposerMoreMenu, {
+                                                                        /*#__PURE__*/ _jsx(AgentComposerMoreMenu, {
                                                                             Icon: Icon,
                                                                             active: Boolean(agentWebMode !== 'auto' || activeAgentImageModelId !== 'auto' || agentReasoningEffort !== 'auto'),
                                                                             children: /*#__PURE__*/ _jsxs(_Fragment, {
@@ -10834,7 +10275,7 @@ export default function Page() {
                                                         children: "移除"
                                                     }),
                                                     /*#__PURE__*/ _jsx("small", {
-                                                        className: generateRefs.length !== 1 || generateRefs[0]?.kind !== 'image' ? 'mask-hint warning' : '',
+                                                        className: generateRefs.length && (generateRefs.length !== 1 || generateRefs[0]?.kind !== 'image') ? 'mask-hint warning' : 'mask-hint',
                                                         children: generateRefs.some((ref)=>ref.pending) ? '参考图正在准备，完成后即可提交' : generateRefs.length !== 1 || generateRefs[0]?.kind !== 'image' ? '局部编辑仅支持 1 张图片参考' : generateMask ? '编辑范围内会生成新内容' : '可选：指定只修改参考图的局部区域'
                                                     })
                                                 ]
@@ -10911,7 +10352,7 @@ export default function Page() {
                                                                                 ]
                                                                             }),
                                                                             /*#__PURE__*/ _jsx("em", {
-                                                                                children: "→"
+                                                                                children: /*#__PURE__*/ _jsx(Icon, { name: "rightArrow", size: 16 })
                                                                             }),
                                                                             /*#__PURE__*/ _jsxs("strong", {
                                                                                 children: [
@@ -11437,7 +10878,8 @@ export default function Page() {
                                                             /*#__PURE__*/ _jsx("button", {
                                                                 type: "button",
                                                                 onClick: ()=>setCount((v)=>Math.max(1, v - 1)),
-                                                                children: "−"
+                                                                "aria-label": "减少生成数量",
+                                                                children: /*#__PURE__*/ _jsx(Icon, { name: "minus", size: 16 })
                                                             }),
                                                             /*#__PURE__*/ _jsx("strong", {
                                                                 children: count
@@ -11445,7 +10887,8 @@ export default function Page() {
                                                             /*#__PURE__*/ _jsx("button", {
                                                                 type: "button",
                                                                 onClick: ()=>setCount((v)=>Math.min(8, v + 1)),
-                                                                children: "＋"
+                                                                "aria-label": "增加生成数量",
+                                                                children: /*#__PURE__*/ _jsx(Icon, { name: "plus", size: 16 })
                                                             })
                                                         ]
                                                     })
@@ -11758,18 +11201,12 @@ export default function Page() {
                                             }) : /*#__PURE__*/ _jsxs("div", {
                                                 className: "empty-result",
                                                 children: [
-                                                    /*#__PURE__*/ _jsx("div", {
-                                                        className: "empty-icon",
-                                                        children: /*#__PURE__*/ _jsx(Icon, {
-                                                            name: "image",
-                                                            size: 28
-                                                        })
-                                                    }),
+                                                    /*#__PURE__*/ _jsx(WorkspaceEmptyArt, { kind: "image" }),
                                                     /*#__PURE__*/ _jsx("h2", {
                                                         children: "生成结果会出现在这里"
                                                     }),
                                                     /*#__PURE__*/ _jsx("p", {
-                                                        children: "你可以连续提交多轮任务，不必等待上一轮完成。每轮结果会按不同颜色分组，并自动保存到创作记录。"
+                                                        children: "可连续提交任务。结果按批次分组，自动保存到创作记录。"
                                                     })
                                                 ]
                                             })
@@ -11836,7 +11273,7 @@ export default function Page() {
                                                     ['image', '图片'],
                                                     ['video', '视频'],
                                                     ['audio', '音频']
-                                                ].map(([value, label])=>/*#__PURE__*/ _jsx("button", { type: "button", className: historyMediaFilter === value ? 'active' : '', onClick: ()=>setHistoryMediaFilter(value), children: label }, value))
+                                                ].map(([value, label])=>/*#__PURE__*/ _jsx("button", { type: "button", className: historyMediaFilter === value ? 'active' : '', "aria-pressed": historyMediaFilter === value, onClick: ()=>setHistoryMediaFilter(value), children: label }, value))
                                             }),
                                             /*#__PURE__*/ _jsx("div", {
                                                 className: "filter-chips",
@@ -12081,13 +11518,7 @@ export default function Page() {
                                     }) : hasCreativeRecords ? null : /*#__PURE__*/ _jsxs("div", {
                                         className: "history-empty",
                                         children: [
-                                            /*#__PURE__*/ _jsx("div", {
-                                                className: "empty-icon",
-                                                children: /*#__PURE__*/ _jsx(Icon, {
-                                                    name: "history",
-                                                    size: 28
-                                                })
-                                            }),
+                                            /*#__PURE__*/ _jsx(WorkspaceEmptyArt, { kind: "history" }),
                                             /*#__PURE__*/ _jsx("h2", {
                                                 children: gallery.length || videoTasks.length ? '没有符合条件的作品' : '还没有创作记录'
                                             }),
@@ -12169,7 +11600,7 @@ export default function Page() {
                                         "aria-label": "清空已添加的视频参考图",
                                         children: /*#__PURE__*/ _jsx("span", {
                                             "aria-hidden": "true",
-                                            children: "×"
+                                            children: /*#__PURE__*/ _jsx(Icon, { name: "close", size: 16 })
                                         })
                                     })
                                 ]
@@ -12192,15 +11623,11 @@ export default function Page() {
                                             /*#__PURE__*/ _jsxs("div", {
                                                 className: "log-toolbar-copy",
                                                 children: [
-                                                    /*#__PURE__*/ _jsx("span", {
-                                                        className: "log-eyebrow",
-                                                        children: "RUN MONITOR"
-                                                    }),
                                                     /*#__PURE__*/ _jsx("strong", {
                                                         children: "任务日志"
                                                     }),
                                                     /*#__PURE__*/ _jsx("small", {
-                                                        children: "同步展示 LLM、图片、视频和音频任务的进行中、成功和失败状态"
+                                                        children: "查看对话和媒体生成进度"
                                                     })
                                                 ]
                                             }),
@@ -12225,7 +11652,7 @@ export default function Page() {
                                                                 className: "log-search-clear",
                                                                 onClick: ()=>setLogSearch(''),
                                                                 "aria-label": "清除搜索",
-                                                                children: "×"
+                                                                children: /*#__PURE__*/ _jsx(Icon, { name: "close", size: 16 })
                                                             })
                                                         ]
                                                     }),
@@ -12237,7 +11664,7 @@ export default function Page() {
                                                             ['video', '视频'],
                                                             ['audio', '音频'],
                                                             ['llm', 'LLM']
-                                                        ].map(([value, label])=>/*#__PURE__*/ _jsx("button", { type: "button", className: historyMediaFilter === value ? 'active' : '', onClick: ()=>setHistoryMediaFilter(value), children: label }, value))
+                                                        ].map(([value, label])=>/*#__PURE__*/ _jsx("button", { type: "button", className: historyMediaFilter === value ? 'active' : '', "aria-pressed": historyMediaFilter === value, onClick: ()=>setHistoryMediaFilter(value), children: label }, value))
                                                     }),
                                                      /*#__PURE__*/ _jsx("div", {
                                                          className: "filter-chips log-filters",
@@ -12369,13 +11796,7 @@ export default function Page() {
                                     !filteredGenerationLogs.length ? /*#__PURE__*/ _jsxs("div", {
                                         className: "history-empty",
                                         children: [
-                                            /*#__PURE__*/ _jsx("div", {
-                                                className: "empty-icon",
-                                                children: /*#__PURE__*/ _jsx(Icon, {
-                                                    name: "history",
-                                                    size: 28
-                                                })
-                                            }),
+                                            /*#__PURE__*/ _jsx(WorkspaceEmptyArt, { kind: "logs" }),
                                             /*#__PURE__*/ _jsx("h2", {
                                                 children: generationLogs.length ? '没有符合条件的任务' : '还没有生成任务'
                                             }),
@@ -12722,7 +12143,7 @@ export default function Page() {
                                                                                     }),
                                                                                     /*#__PURE__*/ _jsx("span", {
                                                                                         className: "settings-provider-chevron",
-                                                                                        children: "⌄"
+                                                                                        children: /*#__PURE__*/ _jsx(Icon, { name: "chevron", size: 16 })
                                                                                     })
                                                                                 ]
                                                                             }),
@@ -12760,7 +12181,7 @@ export default function Page() {
                                                                                             }),
                                                                                             webSearchAnySearchSelected && /*#__PURE__*/ _jsx("span", {
                                                                                                 className: "settings-provider-check",
-                                                                                                children: "✓"
+                                                                                                children: /*#__PURE__*/ _jsx(Icon, { name: "check", size: 16 })
                                                                                             })
                                                                                         ]
                                                                                     }),
@@ -12794,7 +12215,7 @@ export default function Page() {
                                                                                             }),
                                                                                             !webSearchAnySearchSelected && /*#__PURE__*/ _jsx("span", {
                                                                                                 className: "settings-provider-check",
-                                                                                                children: "✓"
+                                                                                                children: /*#__PURE__*/ _jsx(Icon, { name: "check", size: 16 })
                                                                                             })
                                                                                         ]
                                                                                     })
@@ -12832,12 +12253,12 @@ export default function Page() {
                                                             /*#__PURE__*/ _jsxs("div", {
                                                                 className: "settings-api-help",
                                                                 children: [
-                                                                    /*#__PURE__*/ _jsx("a", {
+                                                                    /*#__PURE__*/ _jsxs("a", {
                                                                         className: "primary-small settings-api-apply",
                                                                         href: webSearchApiKeyUrl,
                                                                         target: "_blank",
                                                                         rel: "noreferrer",
-                                                                        children: webSearchAnySearchSelected ? "↗ 获取 AnySearch API Key" : "↗ 获取百度千帆 API Key"
+                                                                        children: [_jsx(Icon, { name: "upRight", size: 15 }), webSearchAnySearchSelected ? " 获取 AnySearch API Key" : " 获取百度千帆 API Key"]
                                                                     }),
                                                                     /*#__PURE__*/ _jsx("span", {
                                                                         className: "settings-api-help-copy",
@@ -13166,7 +12587,7 @@ export default function Page() {
                                                         children: "接口服务商"
                                                     }),
                                                     /*#__PURE__*/ _jsx("p", {
-                                                        children: "选择你使用的平台，填写密钥后直接测试连接。协议、接口路径和鉴权方式都由 SANMAO.AI 自动适配，不需要手动调整。"
+                                                        children: "添加服务商后，填入密钥并测试连接。"
                                                     })
                                                 ]
                                             }),
@@ -13192,16 +12613,6 @@ export default function Page() {
                                                 ]
                                             })
                                         ]
-                                    }),
-                                    /*#__PURE__*/ _jsx(JimengProviderCard, {
-                                        providers: state.providers,
-                                        onStateChanged: setState,
-                                        onNotify: notify
-                                    }),
-                                    /*#__PURE__*/ _jsx(UpscaleConnectionGuide, {
-                                        connections: state.upscaleConnections || [],
-                                        onStateChanged: setState,
-                                        onNotify: notify
                                     }),
                                     providerModalOpen && typeof document !== 'undefined' && /*#__PURE__*/ createPortal(/*#__PURE__*/ _jsx("div", {
                                         className: "provider-editor-backdrop",
@@ -13365,7 +12776,7 @@ export default function Page() {
                                                                                 /*#__PURE__*/ _jsx("strong", { children: "即梦 CLI 登录" }),
                                                                                 /*#__PURE__*/ _jsx("small", { children: providerEditId ? "无需把账号密码交给应用，使用官方设备授权登录。" : "先保存服务配置，再开始设备授权登录。" })
                                                                             ] }),
-                                                                            /*#__PURE__*/ _jsx("a", { href: "https://bytedance.larkoffice.com/wiki/FVTwwm0bGiishxkKOoScdHR2nsg", target: "_blank", rel: "noreferrer", children: "官方安装与登录说明 ↗" })
+                                                                            /*#__PURE__*/ _jsxs("a", { href: "https://bytedance.larkoffice.com/wiki/FVTwwm0bGiishxkKOoScdHR2nsg", target: "_blank", rel: "noreferrer", children: ["官方安装与登录说明 ", _jsx(Icon, { name: "upRight", size: 15 })] })
                                                                         ]
                                                                     }),
                                                                     /*#__PURE__*/ _jsxs("div", {
@@ -13430,6 +12841,7 @@ export default function Page() {
                                     }),
                                     visibleProviders.length ? /*#__PURE__*/ _jsx(ProviderList, {
                                         providers: visibleProviders,
+                                        logoFor: (platform) => getProviderPreset(platform).logo,
                                         editingProviderId: providerEditId,
                                         syncingProviderId: syncingId,
                                         Icon: Icon,
@@ -13478,6 +12890,16 @@ export default function Page() {
                                                 children: "清空搜索"
                                             })
                                         ]
+                                    }),
+                                    /*#__PURE__*/ _jsx(JimengProviderCard, {
+                                        providers: state.providers,
+                                        onStateChanged: setState,
+                                        onNotify: notify
+                                    }),
+                                    /*#__PURE__*/ _jsx(UpscaleConnectionGuide, {
+                                        connections: state.upscaleConnections || [],
+                                        onStateChanged: setState,
+                                        onNotify: notify
                                     })
                                 ]
                             })),
@@ -13499,7 +12921,7 @@ export default function Page() {
                                                         children: "模型库"
                                                     }),
                                                     /*#__PURE__*/ _jsx("p", {
-                                                        children: "模型读取回来后，不需要“启用 + 发布”两步。直接勾选“使用”，它就会出现在助手或生图页面的模型下拉菜单里。"
+                                                        children: "勾选“使用”后，就能在对应工作台选择该模型。"
                                                     })
                                                 ]
                                             }),
@@ -13531,9 +12953,7 @@ export default function Page() {
                                         children: [
                                             /*#__PURE__*/ _jsxs("div", {
                                                 children: [
-                                                    /*#__PURE__*/ _jsx("span", {
-                                                        children: "默认助手模型"
-                                                    }),
+                                                    /*#__PURE__*/ _jsxs("span", { children: [/*#__PURE__*/ _jsx(Icon, { name: "agent", size: 16 }), "默认助手模型"] }),
                                                     /*#__PURE__*/ _jsx(ModelPicker, {
                                                         models: availableChatModels,
                                                         value: state.settings.agentModelId || 'auto',
@@ -13550,9 +12970,7 @@ export default function Page() {
                                             }),
                                             /*#__PURE__*/ _jsxs("div", {
                                                 children: [
-                                                    /*#__PURE__*/ _jsx("span", {
-                                                        children: "默认图片模型"
-                                                    }),
+                                                    /*#__PURE__*/ _jsxs("span", { children: [/*#__PURE__*/ _jsx(Icon, { name: "image", size: 16 }), "默认图片模型"] }),
                                                     /*#__PURE__*/ _jsx(ModelPicker, {
                                                         models: availableGenerationModels,
                                                         value: state.settings.defaultImageModelId || 'auto',
@@ -13569,7 +12987,7 @@ export default function Page() {
                                             }),
                                             /*#__PURE__*/ _jsxs("div", {
                                                 children: [
-                                                    /*#__PURE__*/ _jsx("span", { children: "默认视频模型" }),
+                                                    /*#__PURE__*/ _jsxs("span", { children: [/*#__PURE__*/ _jsx(Icon, { name: "video", size: 16 }), "默认视频模型"] }),
                                                     /*#__PURE__*/ _jsx(ModelPicker, {
                                                         models: availableVideoModels,
                                                         value: state.settings.defaultVideoModelId || 'auto',
@@ -13585,9 +13003,7 @@ export default function Page() {
                                             /*#__PURE__*/ _jsxs("div", {
                                                 className: "model-library-default-provider",
                                                 children: [
-                                                    /*#__PURE__*/ _jsx("span", {
-                                                        children: "默认厂商"
-                                                    }),
+                                                    /*#__PURE__*/ _jsxs("span", { children: [/*#__PURE__*/ _jsx(Icon, { name: "plug", size: 16 }), "默认厂商"] }),
                                                     /*#__PURE__*/ _jsxs("div", {
                                                         children: [
                                                             /*#__PURE__*/ _jsx(ModelLibraryProviderPicker, {
@@ -13875,6 +13291,7 @@ export default function Page() {
                                                                 children: [
                                                                     /*#__PURE__*/ _jsxs("div", {
                                                                         children: [
+                                                                            /*#__PURE__*/ _jsx(Icon, { name: "model", size: 18 }),
                                                                             /*#__PURE__*/ _jsx("h2", {
                                                                                 children: group[0].providerName
                                                                             }),
@@ -13890,7 +13307,8 @@ export default function Page() {
                                                                             group.filter((model)=>model.enabled && model.published).length,
                                                                             " 个已启用"
                                                                         ]
-                                                                    })
+                                                                    }),
+                                                                    /*#__PURE__*/ _jsx(Icon, { name: "chevron", size: 18 })
                                                                 ]
                                                             }),
                                                             /*#__PURE__*/ _jsx("div", {
@@ -13915,7 +13333,7 @@ export default function Page() {
                                                 children: [
                                                     /*#__PURE__*/ _jsx("b", {
                                                         "aria-hidden": "true",
-                                                        children: "↑"
+                                                        children: /*#__PURE__*/ _jsx(Icon, { name: "up", size: 16 })
                                                     }),
                                                     /*#__PURE__*/ _jsx("span", {
                                                         children: "顶部"
@@ -13930,7 +13348,7 @@ export default function Page() {
                                                 children: [
                                                     /*#__PURE__*/ _jsx("b", {
                                                         "aria-hidden": "true",
-                                                        children: "↓"
+                                                        children: /*#__PURE__*/ _jsx(Icon, { name: "chevron", size: 16 })
                                                     }),
                                                     /*#__PURE__*/ _jsx("span", {
                                                         children: "底部"
@@ -14719,7 +14137,7 @@ export default function Page() {
                 children: [
                     /*#__PURE__*/ _jsx("span", {
                         className: "angle-result-toast-mark",
-                        children: "✓"
+                        children: /*#__PURE__*/ _jsx(Icon, { name: "check", size: 16 })
                     }),
                     /*#__PURE__*/ _jsxs("div", {
                         children: [

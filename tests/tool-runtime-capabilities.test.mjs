@@ -223,16 +223,10 @@ test('Playwright downloads are project-delivered before entering the Agent resul
   assert.equal(state.browserDownloadCount, 1);
 });
 
-test('native web capability returns bounded tool results and preserves search state', async () => {
-  const result = await capabilities.executeWebCapability({
-    callId: 'web-1',
-    args: { query: 'sanmao' },
-    signal: new AbortController().signal,
-    searchWeb: async (query) => ({ query, results: [{ title: 'result' }] }),
-    formatWebSearchContext: (value) => `context:${value.query}`,
-  });
-  assert.equal(result.webSearchData.query, 'sanmao');
-  assert.equal(JSON.parse(result.message.content), 'context:sanmao');
+test('an unoffered network tool cannot opt itself into execution', () => {
+  const { resolveExtraToolPolicy } = load('./packages/contracts/tool');
+  const unoffered = { name: 'web_search', source: 'native', permissions: ['network'], gating: () => false, acceptUnlisted: true };
+  assert.equal(resolveExtraToolPolicy(unoffered.name, {}, [unoffered]).allowed, false);
 });
 
 test('native file capability normalizes multiple generated files through its port', () => {

@@ -19,7 +19,8 @@ import { MCP_CALL_TIMEOUT_MS, MCP_TOOL_MAX_CALLS_PER_TURN, MCP_TURN_TIME_BUDGET_
 import { noteRemoteCatalogCallFailure, noteRemoteCatalogCallSuccess } from '@/lib/mcp/catalog-remote';
 import { lazyMcpGroupKeywords, loadMcpToolRuntime } from '@/lib/mcp/tools';
 import { runToolLoop, TOOL_LOOP_DEFAULT_MAX_STEPS, TOOL_LOOP_DEFAULT_MAX_CALLS, TOOL_LOOP_DEFAULT_DEADLINE_MS } from '@/packages/tool-runtime/tool-loop';
-import { readOnlyProjectObservation } from '@/packages/tool-runtime/project-observation';
+import { projectObservation, readOnlyProjectObservation } from '@/packages/tool-runtime/project-observation';
+import { testReportContradictsSuccess } from '@/packages/agent-core/project-verification';
 import { reviewApprovedTerminal } from '@/packages/agent-core/approved-terminal-review';
 import type { AgentVerificationGap } from '@/packages/contracts/agent-plan';
 import { verificationReasons } from '@/packages/agent-core/delivery-verification';
@@ -134,10 +135,12 @@ async function analyzeProjectTerminalResult(
   const started = performance.now();
   if (result.exitCode === null || result.cancelled || result.timedOut || (result.exitCode === 0 && result.error)
     || signal?.aborted || !Number.isInteger(result.exitCode)) return { gap: 'unconfirmed' };
+  const diagnostics = projectTerminalDiagnostics(result, probe);
   const review = reviewApprovedTerminal(record.terminalReview ?? {
     plan: { objective: '', acceptanceCriteria: [] }, receipts: [],
     remainingMs: TOOL_LOOP_DEFAULT_DEADLINE_MS, remainingCalls: TOOL_LOOP_DEFAULT_MAX_CALLS - followUps,
-  }, { command: result.command, callId: pending.callId, exitCode: result.exitCode, inspection: readOnlyProjectObservation(result.command, probe) });
+  }, { command: result.command, callId: pending.callId, exitCode: result.exitCode, inspection: readOnlyProjectObservation(result.command, probe),
+    tests: diagnostics.observation?.tests });
   const { gap } = review;
   const remainingMs = () => Math.floor(review.review.remainingMs - result.durationMs - (performance.now() - started));
   if (remainingMs() <= 0) return { gap };
@@ -151,7 +154,7 @@ async function analyzeProjectTerminalResult(
     && record.gating.projectTerminalExecution === true && toolApprovalPolicy(pending.toolId) !== 'block';
   const toolResult = {
     ok: result.exitCode === 0 && !result.error && !result.timedOut && !result.cancelled,
-    ...projectTerminalDiagnostics(result, probe), timedOut: result.timedOut, cancelled: result.cancelled,
+    ...diagnostics, timedOut: result.timedOut, cancelled: result.cancelled,
     ...(review.instruction ? { verification: review.instruction } : {}),
   };
   const messages: ChatMessage[] = Array.isArray(record.messages) ? [...record.messages as ChatMessage[]] : [];
@@ -188,9 +191,9 @@ async function analyzeProjectTerminalResult(
     if (!mayContinue || signal?.aborted || !record.projectDirectory || remainingMs() <= 0) return finished;
     const calls = Array.isArray(answer?.tool_calls) ? answer.tool_calls : [];
     // An omitted retest can be proposed from a failed check, never run under the previous consent.
-    const fallback = !calls.length && review.retest && record.terminalReview;
+    const fallback = record.terminalReview && (review.next || (!calls.length && review.retest));
     const call = fallback ? { id: `retest_${randomUUID()}`, type: 'function', function: {
-      name: projectTerminalTool.name, arguments: JSON.stringify({ command: review.retest }),
+      name: projectTerminalTool.name, arguments: JSON.stringify({ command: fallback }),
     } } : calls.length === 1 ? calls[0] : undefined;
     if (call?.function?.name !== projectTerminalTool.name || typeof call.id !== 'string') return finished;
     const args: unknown = JSON.parse(String(call.function.arguments || '{}'));
@@ -207,7 +210,7 @@ async function analyzeProjectTerminalResult(
       },
       executed: [], pending: [next],
     });
-    return { gap, summary: finished.summary, approval: { id: approval.id, expiresAt: approval.expiresAt, message: fallback ? '修复已执行，请确认重新运行原失败检查。' : '核对到还有一步需要运行。允许后会在原项目目录继续。', calls: [describePendingCall(next)] } };
+    return { gap, summary: finished.summary, approval: { id: approval.id, expiresAt: approval.expiresAt, message: fallback && review.retest ? '修复已执行，请确认重新运行原失败检查。' : '核对到还有一步需要运行。允许后会在原项目目录继续。', calls: [describePendingCall(next)] } };
   } catch {
     // A completed command retains its receipt even if the provider or follow-up approval fails.
     return { gap };
@@ -535,6 +538,10 @@ async function resumeProjectCommand(input: LocalProjectExecutionOptions & {
     result = projectCommandResult(commandId, directory, { error: '本地项目命令执行失败，请核对项目和包管理器。', errorCode: 'PROCESS_START_FAILED' });
   }
   auditProjectCommand(input.approvalId, result, input.viaProjectGrant ? 'call' : 'approval', true);
+  if (commandId === 'test' && testReportContradictsSuccess(projectObservation({ ...result, command: 'npm test' }))) {
+    return { status: 200, body: { ok: false, verificationGap: 'project_check',
+      message: '测试进程已退出，但没有测试通过或仍有失败。请展开执行步骤查看测试统计。' } };
+  }
   return { status: 200, body: { ok: result.exitCode === 0 && !result.error && !result.cancelled && !result.timedOut, message: projectCommandMessage(result) } };
 }
 

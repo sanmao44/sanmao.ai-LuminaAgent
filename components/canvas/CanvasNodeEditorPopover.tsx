@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import {
   useCallback,
   useEffect,
@@ -670,9 +671,9 @@ function CanvasNodeEditorPopover({
 
   const promptOptimizationActions = (
     <div className="canvas-node-editor-prompt-actions" aria-label="提示词操作">
-      {visibleEditorPrompt.trim() && <button type="button" className="canvas-prompt-clear-action" disabled={promptOptimizing} title="清空当前节点提示词" aria-label="清空当前节点提示词" onClick={() => { handleEditorPromptChange(""); setPromptBeforeOptimization(null); window.setTimeout(() => promptRef.current?.focus(), 0); }}><span aria-hidden="true">⌫</span><span>清空</span></button>}
-      {visibleEditorPrompt.trim() && <button type="button" disabled={promptOptimizing} aria-busy={promptOptimizing} title={editorChatAvailable ? "使用 AI 优化当前提示词" : "请先在模型库启用对话模型"} onClick={() => void optimizeEditorPrompt()}><span aria-hidden="true">✦</span><span>{promptOptimizing ? "优化中…" : "AI 优化"}</span></button>}
-      {promptBeforeOptimization !== null && <button type="button" disabled={promptOptimizing} title="撤销 AI 优化" onClick={undoEditorPromptOptimization}><span aria-hidden="true">↶</span><span>撤销</span></button>}
+      {visibleEditorPrompt.trim() && <button type="button" className="canvas-prompt-clear-action" disabled={promptOptimizing} title="清空当前节点提示词" aria-label="清空当前节点提示词" onClick={() => { handleEditorPromptChange(""); setPromptBeforeOptimization(null); window.setTimeout(() => promptRef.current?.focus(), 0); }}><span aria-hidden="true"><WorkspaceIcon name="clear" size={14} /></span><span>清空</span></button>}
+      {visibleEditorPrompt.trim() && <button type="button" disabled={promptOptimizing} aria-busy={promptOptimizing} title={editorChatAvailable ? "使用 AI 优化当前提示词" : "请先在模型库启用对话模型"} onClick={() => void optimizeEditorPrompt()}><span aria-hidden="true"><WorkspaceIcon name="agent" size={15} /></span><span>{promptOptimizing ? "优化中…" : "AI 优化"}</span></button>}
+      {promptBeforeOptimization !== null && <button type="button" disabled={promptOptimizing} title="撤销 AI 优化" onClick={undoEditorPromptOptimization}><span aria-hidden="true"><WorkspaceIcon name="undo" size={15} /></span><span>撤销</span></button>}
     </div>
   );
 
@@ -908,7 +909,7 @@ function CanvasNodeEditorPopover({
               setPromptExpanded((value) => !value);
             }}
           >
-            <span aria-hidden="true">{promptExpanded ? "⤡" : "⤢"}</span>
+            <span aria-hidden="true"><WorkspaceIcon name={promptExpanded ? "shrink" : "full"} size={16} /></span>
            </button>}
           <button
             type="button"
@@ -916,7 +917,7 @@ function CanvasNodeEditorPopover({
             {...(isDockNode ? { "data-tooltip": node.type === "upscale" && pending ? "收起超分面板" : "关闭节点参数" } : { title: node.type === "upscale" && pending ? "收起超分面板" : "关闭节点参数" })}
             onClick={() => onToggleEditor(node)}
             aria-label={node.type === "upscale" && pending ? "收起超分面板" : "关闭节点参数"}
-          >×</button>
+          ><WorkspaceIcon name="close" size={16} /></button>
         </div>
       </div>
       <div className="canvas-node-editor-body">
@@ -968,15 +969,15 @@ function CanvasNodeEditorPopover({
                 onNotify={onNotify}
               />
               <button type="button" className="canvas-node-editor-dock-chip" onClick={() => onPickFromCanvas ? onPickFromCanvas() : imageDockFileRef.current?.click()} aria-label="从画布选择参考素材" data-tooltip="从画布选择参考素材">
-                <span aria-hidden="true">⌁</span> 参考
+                <span aria-hidden="true"><WorkspaceIcon name="link" size={15} /></span> 参考
               </button>
               {onPickFromCanvas && <button type="button" className="canvas-node-editor-dock-chip" onClick={() => imageDockFileRef.current?.click()} aria-label="上传参考素材" data-tooltip="上传参考素材">
-                <span aria-hidden="true">↥</span> 上传
+                <span aria-hidden="true"><WorkspaceIcon name="upload" size={15} /></span> 上传
               </button>}
               {node.type === "media" && node.data.kind === "image" && node.data.url && onLocalEdit && maskState && (
                 <div className="canvas-node-editor-dock-local-edit" role="group" aria-label="局部编辑操作">
                   <button type="button" className="canvas-node-editor-dock-chip canvas-node-editor-dock-chip-edit" onClick={() => onLocalEdit()} aria-label="局部编辑" data-tooltip="局部编辑">
-                    <span aria-hidden="true">✎</span> 局部编辑
+                    <span aria-hidden="true"><WorkspaceIcon name="edit" size={15} /></span> 局部编辑
                   </button>
                   {onLocalEditRemove && (
                     <button
@@ -1027,7 +1028,7 @@ function CanvasNodeEditorPopover({
               {node.type === "generator" && (
                 <div className="canvas-node-editor-dock-variant-wrap">
                   <button type="button" className="canvas-node-editor-dock-chip" onClick={() => setImageDockPanel((value) => value === "variant" ? null : "variant")} aria-label="变体要求" aria-expanded={imageDockPanel === "variant"} aria-controls="canvas-node-dock-variant" data-tooltip="变体要求">
-                    <span aria-hidden="true">⧉</span> 变体
+                    <span aria-hidden="true"><WorkspaceIcon name="copy" size={15} /></span> 变体
                   </button>
                   {imageDockPanel === "variant" && (
                     <div id="canvas-node-dock-variant" className="canvas-node-editor-dock-popover canvas-node-editor-dock-drawer is-variant" role="dialog" aria-label="变体要求" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()}>
@@ -1040,8 +1041,8 @@ function CanvasNodeEditorPopover({
                         <div className="canvas-node-editor-dock-variant-actions">
                           <span className="canvas-node-editor-dock-variant-count">{variantRequirements.length} 条</span>
                           <CanvasGeneratorHelp kind={data.kind === "video" ? "video" : "image"} />
-                          {(data.variantRequirementsText ?? variantRequirements.join("\n")).trim() && <button type="button" className="canvas-prompt-clear-action" title="清空变体要求" aria-label="清空变体要求" onClick={() => onVariantRequirementsChange(node, "")}>⌫ <span>清空</span></button>}
-                          <button type="button" aria-label="关闭变体" onClick={() => setImageDockPanel(null)}>×</button>
+                          {(data.variantRequirementsText ?? variantRequirements.join("\n")).trim() && <button type="button" className="canvas-prompt-clear-action" title="清空变体要求" aria-label="清空变体要求" onClick={() => onVariantRequirementsChange(node, "")}><WorkspaceIcon name="clear" size={14} /> <span>清空</span></button>}
+                          <button type="button" aria-label="关闭变体" onClick={() => setImageDockPanel(null)}><WorkspaceIcon name="close" size={16} /></button>
                         </div>
                       </div>
                       <div className="canvas-node-variant-editor">
@@ -1121,7 +1122,7 @@ function CanvasNodeEditorPopover({
             ) : isUpscaleNode && !isUpscaleResultDraft ? (
               <div className="canvas-upscale-input-note">
                 <span>输入：{upscaleSourceUrl ? "已连接一张图片" : "未连接图片"}</span>
-                {onPickFromCanvas && <button type="button" onClick={() => onPickFromCanvas()}>⌁ 画布点选</button>}
+                {onPickFromCanvas && <button type="button" onClick={() => onPickFromCanvas()}><WorkspaceIcon name="pointer" size={15} /> 画布点选</button>}
               </div>
             ) : (
               <CanvasNodeReferenceStrip
@@ -1169,7 +1170,7 @@ function CanvasNodeEditorPopover({
                     <div className="canvas-node-editor-dock-drawer-grip" aria-hidden="true" />
                     <div className="canvas-node-editor-dock-popover-head">
                       <b>生成参数</b>
-                      <button type="button" aria-label="关闭参数" onClick={() => setImageDockPanel(null)}>×</button>
+                      <button type="button" aria-label="关闭参数" onClick={() => setImageDockPanel(null)}><WorkspaceIcon name="close" size={16} /></button>
                     </div>
                     <div className="canvas-node-editor-dock-drawer-body">
                     {isUpscaleNode && !isUpscaleResultDraft && upscaleParams && onUpscaleParamsChange ? (
@@ -1263,7 +1264,7 @@ function CanvasNodeEditorPopover({
             ) : isUpscaleNode && !isUpscaleResultDraft ? (
               <div className="canvas-upscale-input-note">
                 <span>输入：{upscaleSourceUrl ? "已连接一张图片" : "未连接图片"}</span>
-                {onPickFromCanvas && <button type="button" onClick={() => onPickFromCanvas()}>⌁ 画布点选</button>}
+                {onPickFromCanvas && <button type="button" onClick={() => onPickFromCanvas()}><WorkspaceIcon name="pointer" size={15} /> 画布点选</button>}
               </div>
             ) : (
               <CanvasNodeReferenceStrip
@@ -1291,7 +1292,7 @@ function CanvasNodeEditorPopover({
                 <div className="canvas-node-variant-editor-head">
                   <label>变体要求 <small>逐条编辑、回车新增 · {variantRequirements.length} 条</small></label>
                   <CanvasGeneratorHelp kind={data.kind === "video" ? "video" : "image"} />
-                  {(data.variantRequirementsText ?? variantRequirements.join("\n")).trim() && <button type="button" className="canvas-prompt-clear-action" title="清空变体要求" aria-label="清空变体要求" onClick={() => onVariantRequirementsChange(node, "")}>⌫ <span>清空</span></button>}
+                  {(data.variantRequirementsText ?? variantRequirements.join("\n")).trim() && <button type="button" className="canvas-prompt-clear-action" title="清空变体要求" aria-label="清空变体要求" onClick={() => onVariantRequirementsChange(node, "")}><WorkspaceIcon name="clear" size={14} /> <span>清空</span></button>}
                 </div>
                 <CanvasVariantRequirementsEditor
                   value={data.variantRequirementsText ?? variantRequirements.join("\n")}
@@ -1335,7 +1336,7 @@ function CanvasNodeEditorPopover({
                   disabled={pending}
                   onClick={() => setOneTakeDurationOpen(true)}
                 >
-                  🎬 一镜到底
+                  <WorkspaceIcon name="video" size={16} /> 一镜到底
                 </button>
                 <OneTakeDurationPicker
                   open={oneTakeDurationOpen}

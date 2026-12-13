@@ -10,6 +10,7 @@ type ProviderIcon = ComponentType<{ name: string; size?: number }>;
 
 export type ProviderListProps = {
   providers: ProviderConnection[];
+  logoFor?: (platform: string | undefined) => string | undefined;
   editingProviderId: string | null;
   syncingProviderId: string | null;
   Icon: ProviderIcon;
@@ -23,6 +24,7 @@ export type ProviderListProps = {
 /** Displays the already-filtered provider connections; Page owns provider mutations and API calls. */
 export default function ProviderList({
   providers,
+  logoFor,
   editingProviderId,
   syncingProviderId,
   Icon,
@@ -36,6 +38,7 @@ export default function ProviderList({
     <div className="provider-list">
       {providers.map((provider) => {
         const modelLibraryEnabled = isProviderModelLibraryEnabled(provider);
+        const logo = logoFor?.(provider.platform ?? undefined);
         const isEditing = editingProviderId === provider.id;
         return (
           <article
@@ -43,7 +46,7 @@ export default function ProviderList({
             className={`provider-card surface ${isEditing ? "editing" : ""}`}
             aria-current={isEditing || undefined}
           >
-            <div className="provider-logo">{providerPlatformLabel(provider.platform).slice(0, 2)}</div>
+            <div className="provider-logo" aria-hidden="true">{logo ? <img src={logo} alt="" /> : <Icon name="plug" size={22} />}</div>
             <div className="provider-content">
               <div>
                 <strong>{provider.name}</strong>

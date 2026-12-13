@@ -4,6 +4,7 @@
  * 「一键克隆出片」弹窗：选参考图或视频 → 一句话要求 → 后台跑管线 → 放入画布。
  * 参考素材不只转换成文字：时间结构、卡片/转场关系、原片声音和镜头节奏都会进入本地化成片流程。
  */
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ModelPicker from "@/components/ModelPicker";
 import SelectMenu from "@/components/SelectMenu";
@@ -110,6 +111,18 @@ function describeCloneRequestError(error: unknown, action: string) {
 
 function waitForCloneRetry(milliseconds: number) {
   return new Promise<void>((resolve) => window.setTimeout(resolve, milliseconds));
+}
+
+export function CloneReferenceImport({ hasReferences, onImport }: { hasReferences: boolean; onImport?: () => void }) {
+  if (!onImport) return null;
+  return (
+    <div className="clone-import-row">
+      <button type="button" className={hasReferences ? "clone-button ghost" : "clone-button primary"} onClick={onImport}>
+        <WorkspaceIcon name="plus" size={16} />
+        {hasReferences ? "导入新的参考素材" : "导入参考素材"}
+      </button>
+    </div>
+  );
 }
 
 export default function CanvasCloneDialog({
@@ -665,10 +678,10 @@ export default function CanvasCloneDialog({
       <section className="clone-dialog" role="dialog" aria-modal="true" aria-label="一键克隆出片">
         <header className="clone-head">
           <div>
-            <b>✦ 克隆出片</b>
+            <b><WorkspaceIcon name="copy" size={17} /> 克隆出片</b>
             <small>保留参考图/视频的结构、节奏与多轨关系，生成一个完整成片</small>
           </div>
-          <button type="button" className="clone-close" onClick={closeDialog} aria-label="关闭">×</button>
+          <button type="button" className="clone-close" onClick={closeDialog} aria-label="关闭"><WorkspaceIcon name="close" size={16} /></button>
         </header>
 
         {job && job.stage !== PLAN_STAGE ? (
@@ -850,20 +863,12 @@ export default function CanvasCloneDialog({
                     </button>
                   ))}
                   </div>
-                  {onImportReference && (
-                    <div className="clone-import-row">
-                      <button type="button" className="clone-button ghost" onClick={onImportReference}>＋ 导入新的参考素材</button>
-                    </div>
-                  )}
+                  <CloneReferenceImport hasReferences={true} onImport={onImportReference} />
                 </div>
               ) : (
                 <div className="clone-form">
-                  <p className="clone-empty">画布里还没有可用的参考素材。可以直接导入图片或视频（也可以用工具栏的「＋ 导入素材」）。</p>
-                  {onImportReference && (
-                    <div className="clone-import-row">
-                      <button type="button" className="clone-button primary" onClick={onImportReference}>＋ 导入参考素材</button>
-                    </div>
-                  )}
+                  <p className="clone-empty">导入一张图片或一段视频，作为分镜和节奏的参考。</p>
+                  <CloneReferenceImport hasReferences={false} onImport={onImportReference} />
                 </div>
               )
             ) : step === 2 ? (
@@ -892,7 +897,7 @@ export default function CanvasCloneDialog({
 
                 <div className="clone-asset-toolbar">
                   <button type="button" className="clone-button ghost" onClick={() => setAssetPickerOpen(true)}>从画布添加</button>
-                  <button type="button" className="clone-button ghost" onClick={() => uploadInputRef.current?.click()} disabled={uploading}>{uploading ? "上传中…" : "＋ 上传素材"}</button>
+                  <button type="button" className="clone-button ghost" onClick={() => uploadInputRef.current?.click()} disabled={uploading}>{uploading ? "上传中…" : <><WorkspaceIcon name="upload" size={15} /> 上传素材</>}</button>
                   <input ref={uploadInputRef} hidden type="file" multiple accept="image/*,video/*,audio/*" onChange={(event) => { void uploadAssets(event.target.files); event.currentTarget.value = ""; }} />
                    <small>{advancedOpen ? "可选：为素材指定角色；不设置时由系统自动判断" : "素材角色由系统自动判断，无需逐个设置"}</small>
                 </div>
@@ -906,9 +911,9 @@ export default function CanvasCloneDialog({
                         const role = selectedAssets[key] || "";
                         return (
                           <label className="clone-asset-row" key={key}>
-                            {asset.kind === "image" ? <img src={asset.url} alt="" /> : <span className="clone-asset-kind">{asset.kind === "audio" ? "♫" : "▶"}</span>}
+                            {asset.kind === "image" ? <img src={asset.url} alt="" /> : <span className="clone-asset-kind"><WorkspaceIcon name={asset.kind === "audio" ? "audio" : "video"} size={18} /></span>}
                             <input value={assetNames[key] ?? asset.name} aria-label="素材名称" maxLength={80} onChange={(event) => setAssetNames((current) => ({ ...current, [key]: event.target.value }))} />
-                            {advancedOpen ? <SelectMenu value={role} ariaLabel={`${asset.name}的素材角色`} portalZIndex={CANVAS_Z_INDEX.modalPopover} disabled={!Object.prototype.hasOwnProperty.call(selectedAssets, key)} options={[{ value: "", label: "自动识别" }, { value: "person", label: "人物" }, { value: "product", label: "产品" }, { value: "brand", label: "品牌" }, { value: "scene", label: "场景" }, { value: "style", label: "风格" }, { value: "broll", label: "B-roll" }, { value: "voice", label: "声音" }]} onChange={(value) => setSelectedAssets((current) => ({ ...current, [key]: value as CloneAssetRole | "" }))} /> : <span className="clone-asset-auto-role">自动识别</span>}<button type="button" className="clone-asset-remove" aria-label={`移除 ${asset.name}`} onClick={() => setSelectedAssets((current) => { const next = { ...current }; delete next[key]; return next; })}>×</button>
+                            {advancedOpen ? <SelectMenu value={role} ariaLabel={`${asset.name}的素材角色`} portalZIndex={CANVAS_Z_INDEX.modalPopover} disabled={!Object.prototype.hasOwnProperty.call(selectedAssets, key)} options={[{ value: "", label: "自动识别" }, { value: "person", label: "人物" }, { value: "product", label: "产品" }, { value: "brand", label: "品牌" }, { value: "scene", label: "场景" }, { value: "style", label: "风格" }, { value: "broll", label: "B-roll" }, { value: "voice", label: "声音" }]} onChange={(value) => setSelectedAssets((current) => ({ ...current, [key]: value as CloneAssetRole | "" }))} /> : <span className="clone-asset-auto-role">自动识别</span>}<button type="button" className="clone-asset-remove" aria-label={`移除 ${asset.name}`} onClick={() => setSelectedAssets((current) => { const next = { ...current }; delete next[key]; return next; })}><WorkspaceIcon name="close" size={16} /></button>
                           </label>
                         );
                       })}
@@ -916,7 +921,7 @@ export default function CanvasCloneDialog({
                   </div>
                 )}
                 {!selectedAssetOptions.length && <div className="clone-assets-empty">本次还没有内容素材。可从画布添加、直接上传，或先多选人物、产品、品牌素材后再打开克隆。</div>}
-                {assetPickerOpen && <div className="clone-asset-picker" role="dialog" aria-label="从画布添加素材"><div className="clone-asset-picker-head"><b>从画布添加素材</b><button type="button" onClick={() => setAssetPickerOpen(false)}>完成</button></div><input value={assetQuery} placeholder="搜索画布素材" onChange={(event) => setAssetQuery(event.target.value)} />{availableCanvasAssets.length ? <div className="clone-asset-picker-list">{availableCanvasAssets.map((asset) => { const key = asset.nodeId || asset.url; return <button type="button" key={key} onClick={() => setSelectedAssets((current) => ({ ...current, [key]: "" }))}>{asset.kind === "image" ? <img src={asset.url} alt="" /> : <span>{asset.kind === "audio" ? "◉" : "▷"}</span>}<b>{asset.name}</b><em>添加</em></button>; })}</div> : <p>没有可添加的画布素材。</p>}</div>}
+                {assetPickerOpen && <div className="clone-asset-picker" role="dialog" aria-label="从画布添加素材"><div className="clone-asset-picker-head"><b>从画布添加素材</b><button type="button" onClick={() => setAssetPickerOpen(false)}>完成</button></div><input value={assetQuery} placeholder="搜索画布素材" onChange={(event) => setAssetQuery(event.target.value)} />{availableCanvasAssets.length ? <div className="clone-asset-picker-list">{availableCanvasAssets.map((asset) => { const key = asset.nodeId || asset.url; return <button type="button" key={key} onClick={() => setSelectedAssets((current) => ({ ...current, [key]: "" }))}>{asset.kind === "image" ? <img src={asset.url} alt="" /> : <span><WorkspaceIcon name={asset.kind === "audio" ? "audio" : "video"} size={18} /></span>}<b>{asset.name}</b><em>添加</em></button>; })}</div> : <p>没有可添加的画布素材。</p>}</div>}
 
                 <div className="clone-field">
                   <span>画幅</span>

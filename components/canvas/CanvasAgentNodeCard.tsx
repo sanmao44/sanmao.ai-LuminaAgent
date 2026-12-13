@@ -1,3 +1,4 @@
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import {
   useEffect,
   useRef,
@@ -213,7 +214,7 @@ export default function CanvasAgentNodeCard({
                 onUseAsImagePrompt();
               }}
             >
-              ↗ 转图片
+              <WorkspaceIcon name="image" size={15} /> 转图片
             </button>
             <button
               type="button"

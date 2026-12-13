@@ -108,6 +108,6 @@
 .canvas-menu-arrow{display:grid;place-items:center}
 .canvas-menu-arrow>svg{width:14px;height:14px;display:block}
 html:not([data-motion="off"]) .canvas-context-menu .canvas-menu-icon>svg{transition:transform .18s cubic-bezier(.2,.8,.2,1)}
-html:not([data-motion="off"]) .canvas-context-menu button.canvas-menu-item:hover .canvas-menu-icon>svg{transform:scale(1.08) rotate(-2deg)}
+html:not([data-motion="off"]) .canvas-context-menu button.canvas-menu-item:enabled:is(:hover,:focus-visible) .canvas-menu-icon>svg{transform:scale(1.06)}
 html[data-motion="off"] .canvas-menu-icon>svg,html[data-motion="off"] .canvas-menu-arrow{transition:none!important}
 html[data-motion="off"] .canvas-menu-item:hover .canvas-menu-icon>svg{transform:none!important}

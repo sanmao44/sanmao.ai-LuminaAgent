@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import AgentOrb from "@/components/AgentOrb";
@@ -248,7 +249,11 @@ export default function CanvasQuickToolbar({
         <span className="canvas-node-quick-title">
           <i aria-hidden="true">{target.kind === "node" && target.node.type === "prompt"
             ? <AgentOrb state={canvasPromptOrbState(target.node.data.status)} size={15} label="" />
-            : target.kind === "group" ? "⌘" : target.node.type === "upscale" ? "↗" : target.node.type === "generator" ? "⌁" : target.node.data.kind === "video" ? "▶" : "▣"}</i>
+            : <CanvasActionIcon name={target.kind === "group" ? "group-actions"
+              : target.node.type === "upscale" ? "upscale"
+              : target.node.type === "generator" ? "image"
+              : target.node.data.kind === "video" ? "video-node"
+              : target.node.data.kind === "audio" ? "audio-node" : "image-node"} />}</i>
           <span className="canvas-node-quick-title-copy">
             <b>{target.kind === "node" ? nodeLabel(target.node) : target.group.name}</b>
             {target.kind === "group" && <small>{target.group.nodeIds.length} 个对象</small>}
@@ -278,7 +283,7 @@ export default function CanvasQuickToolbar({
             >
               <span className="canvas-node-quick-icon" aria-hidden="true"><CanvasActionIcon name={group.icon} /></span>
               <em>{group.label}</em>
-              <span className="canvas-node-quick-caret" aria-hidden="true">⌄</span>
+              <span className="canvas-node-quick-caret" aria-hidden="true"><WorkspaceIcon name="chevron" size={14} /></span>
             </button>
           ))}
           {actions.dangerAction && renderAction(actions.dangerAction)}

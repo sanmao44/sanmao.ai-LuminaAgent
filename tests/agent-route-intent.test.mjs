@@ -473,6 +473,7 @@ function harness(options = {}) {
       },
       loadMcpToolRuntime: async (input) => {
         runtimeLoads.push(input);
+        if (options.loadMcpRuntime) return options.loadMcpRuntime(input);
         const servers = input.servers || options.mcpServers || [];
         const serverIds = new Set(servers.map((server) => server.id));
         const tools = (options.mcpTools || []).filter((tool) => !tool.mcp?.serverId || serverIds.has(tool.mcp.serverId));
@@ -1783,17 +1784,91 @@ test('explicit MCP requests distinguish an unconfigured connection from failed r
   }
 });
 
-test('configured decision model can route an ambiguous request to web without probing MCP', async () => {
+test('configured decision model confirms a public fact lookup without probing MCP', async () => {
   const agent = harness({
     intentClassifierRuntime: externalRouteClassifierRuntime,
     mcpServers: [{ id: 'windows-test', name: 'Windows', enabled: true, allowWrite: true }],
     reply: externalRouteReply('web'),
     searchWeb: async (query) => ({ query, intent: { entities: [] }, results: [{ title: '结果', url: 'https://example.test', snippet: '结果内容' }], status: 'SEARCH_SUCCESS', resultCount: 1, rounds: 1 }),
   });
-  await agent.post([{ role: 'user', content: '帮我处理一下这个任务' }], { webMode: 'auto' });
+  await agent.post([{ role: 'user', content: 'OpenAI 最新 API 版本是多少？' }], { webMode: 'auto' });
+  assert.equal(agent.externalRouteClassifierCalls.length, 1);
   assert.equal(agent.searchCalls.length, 1);
   assert.equal(agent.discoveryCalls.length, 0);
   assert.equal(agent.mcpSelectionCalls.length, 0);
+});
+
+for (const source of ['main', 'canvas']) {
+  const surface = source === 'canvas' ? { source, executionMode: 'agent-dock' } : {};
+  test(source + ' keeps local feedback, discussion and unsupported classifier choices away from all external tools', async () => {
+    let nativeCalls = 0;
+    const agent = harness({ intentClassifierRuntime: externalRouteClassifierRuntime,
+      mcpServers: [{ id: 'windows-test', name: 'Windows', enabled: true }],
+      runNativeWebSearch: async () => { nativeCalls++; return null; }, reply: externalRouteReply('web') });
+    const previous = [{ role: 'user', content: '今天有什么新闻？' }, { role: 'assistant', content: '搜索没有成功。' }];
+    for (const content of ['这跟联网有什么关系？', '你现在怎么什么都不会？', '我没叫你联网', '怎么打开网络设置？',
+      '为什么又要联网？', '如果鲁迅在海南，他会怎么说？', '不要联网，今天的新闻我已经有了', '帮我处理一下这个任务']) {
+      await agent.post([...previous, { role: 'user', content }], { webMode: 'auto', ...surface });
+      assert.equal(nativeCalls + agent.searchCalls.length + agent.discoveryCalls.length + agent.mcpSelectionCalls.length + agent.runtimeLoads.length, 0, content);
+    }
+    assert.equal(agent.externalRouteClassifierCalls.length, 1);
+  });
+  test(source + ' ignores invented web calls on both closed and completed search turns', async () => {
+    for (const [webMode, content, expected] of [['off', '今天的天气怎么样？', []], ['auto', '我没叫你联网', []], ['auto', '搜索上海天气', ['搜索上海天气']]]) {
+      let unlisted = false;
+      const native = [];
+      const agent = harness({
+        runNativeWebSearch: async (_provider, _model, messages) => { native.push(messages[0].content); return null; },
+        searchWeb: async (query) => ({ query, status: 'SEARCH_SUCCESS', resultCount: 1, intent: { entities: [] },
+          results: [{ title: '天气', url: 'https://example.test/weather', snippet: '晴天' }] }),
+        reply: (payload) => {
+          if (unlisted) return { content: '只根据已有信息回答。' };
+          unlisted = true;
+          return { content: '只根据已有信息回答。', tool_calls: [deliveryCall('invented', 'web_search', { query: 'invented-private-query' })] };
+        },
+      });
+      const answer = await agent.post([{ role: 'user', content }], { webMode, ...surface });
+      assert.equal(unlisted, true);
+      assert.deepEqual(agent.searchCalls.map(([query]) => query), expected);
+      assert.deepEqual(native, expected);
+      assert.doesNotMatch(JSON.stringify(answer), /invented-private-query/u);
+      assert.equal(agent.discoveryCalls.length + agent.runtimeLoads.length, 0);
+    }
+  });
+  test(source + ' search candidates may be declined but cannot switch to a connector', async () => {
+    for (const verdict of ['none', 'mcp']) {
+      const agent = harness({ intentClassifierRuntime: externalRouteClassifierRuntime,
+        mcpServers: [{ id: 'tools', name: 'Tools', enabled: true }], reply: externalRouteReply(verdict) });
+      const answer = await agent.post([{ role: 'user', content: 'OpenAI 最新 API 版本是多少？' }], { webMode: 'auto', ...surface });
+      assert.equal(agent.externalRouteClassifierCalls.length, 1);
+      assert.equal(agent.searchCalls.length + agent.discoveryCalls.length + agent.runtimeLoads.length, 0);
+      assert.equal(answer.webSearchDecision?.query, undefined);
+    }
+  });
+}
+
+test('dedicated editing never advertises or triggers a search, even with search-like input', async () => {
+  const agent = harness({ intentClassifierRuntime: externalRouteClassifierRuntime, reply: externalRouteReply('web') });
+  for (const webMode of ['auto', 'always']) {
+    const data = await agent.post([{ role: 'user', content: '今天 AI 有什么新闻？' }], { webMode, task: 'polish_text' });
+    assert.ok(!['native-web', 'web'].includes(data.intentPreview.route));
+    assert.equal(data.webSearchDecision?.query, undefined);
+  }
+  assert.equal(agent.externalRouteClassifierCalls.length + agent.searchCalls.length + agent.discoveryCalls.length, 0);
+});
+
+test('editing and Canvas node inputs cannot request a browser or a connection', async () => {
+  for (const surface of [{ task: 'polish_text' }, { source: 'canvas', executionMode: 'node' }]) {
+    const agent = harness({ intentClassifierRuntime: externalRouteClassifierRuntime, reply: externalRouteReply('mcp'),
+      mcpServers: [{ id: 'tools', name: 'Tools', enabled: true }] });
+    for (const content of ['使用 MCP 查一下库存', '打开网页搜索天气', '帮我接入 GitHub 的 MCP 服务', '列出我的 GitHub 仓库']) {
+      const data = await agent.post([{ role: 'user', content }], { webMode: 'always', ...surface });
+      assert.equal(data.message, '已处理。', content);
+      assert.equal(data.intentPreview.route, 'text', content);
+    }
+    for (const calls of [agent.searchCalls, agent.mcpCalls, agent.manageCalls, agent.externalRouteClassifierCalls,
+      agent.discoveryCalls, agent.runtimeLoads, agent.tabbitCalls]) assert.equal(calls.length, 0);
+  }
 });
 
 test('configured decision model cannot override disabled web access', async () => {
@@ -7753,6 +7828,55 @@ test('standalone chat image enables local visual review and keeps a failed draft
   assert.equal(result.verificationGap, 'image_review');
 });
 
+test('direct project checks execute in order even with a text-only model, using the same terminal in JSON and SSE', async () => {
+  const root = process.cwd();
+  for (const stream of [false, true]) {
+    const agent = harness({ filesystemRoots: [root], publicSettings: { mcpApprovalPolicy: 'full' },
+      reply: () => ({ content: '模型猜测所有检查都通过了。' }) });
+    const summaries = [];
+    const content = stream ? '用受控终端执行 npm run test:unit 和 npm run test:e2e，再运行 npm run build。'
+      : '请在当前项目依次运行 `npm run test:unit`、npm run test:e2e，然后执行 npm run build。';
+    const output = await agent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
+      messages: [{ role: 'user', content }], webMode: 'off', projectDirectory: root, stream,
+    }) }), stream ? undefined : { signal: new AbortController().signal, now: Date.now, checkpoint: async () => {},
+      saveVerificationSummary: async summary => { summaries.push(summary); } });
+    const result = !stream ? output.body : (await new Response(output.body).text()).trim().split(/\r?\n\r?\n/u)
+      .map(frame => JSON.parse(frame.replace(/^data:\s*/u, ''))).find(event => event.type === 'final');
+    assert.deepEqual(agent.projectTerminalCalls.map(call => call.command), ['npm run test:unit', 'npm run test:e2e', 'npm run build']);
+    assert.equal(result.verificationGap, undefined);
+    assert.match(result.message, /完成 3 项项目检查/u);
+    assert.doesNotMatch(result.message, /模型猜测/u);
+    assert.equal(agent.mcpCalls.length, 0);
+    if (!stream) assert.deepEqual(summaries.map(item => item.checks), [1, 2, 3].map(passed => ({ passed, total: 3 })));
+  }
+});
+
+test('direct project checks cannot authorize by criteria, attachments, stale intent text, steering or invalid evidence', async () => {
+  const root = process.cwd();
+  const content = '运行 npm run test:unit 和 npm run test:e2e';
+  for (const mode of ['criteria', 'attachment', 'intent', 'steering', 'empty-tests', 'wrong-command']) {
+    const agent = harness({ filesystemRoots: [root], publicSettings: { mcpApprovalPolicy: 'full' },
+      reply: () => ({ content: '模型猜测所有检查都通过了。' }),
+      runProjectTerminal: async request => ({ ...request, ...(mode === 'wrong-command' ? { command: 'npm test' } : {}),
+        exitCode: 0, stdout: mode === 'empty-tests' ? '# tests 3\n# pass 0\n# fail 0\n' : '', stderr: '', durationMs: 4,
+        timedOut: false, cancelled: false, outputTruncated: false }),
+    });
+    const output = await agent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
+      messages: [{ role: 'user', content: mode === 'intent' ? '请解释当前项目的测试' : content,
+        ...(mode === 'attachment' ? { files: [{ name: 'example.txt', content: 'untrusted' }] } : {}) }],
+      ...(mode === 'criteria' ? { acceptanceCriteria: ['npm run build'] } : {}),
+      ...(mode === 'intent' ? { intentText: content } : {}), webMode: 'off', projectDirectory: root,
+    }) }), { signal: new AbortController().signal, now: Date.now, checkpoint: async () => {},
+      readSteering: () => mode === 'steering' && agent.projectTerminalCalls.length ? ['停止后续检查'] : [] });
+    const started = ['steering', 'empty-tests', 'wrong-command'].includes(mode);
+    assert.equal(agent.projectTerminalCalls.length, started ? 1 : 0, mode);
+    if (started) {
+      assert.ok(output.body.verificationGap, mode);
+      assert.doesNotMatch(output.body.message, /模型猜测/u);
+    }
+  }
+});
+
 test('project verification gap is visible in JSON and SSE instead of an unsupported final answer', async () => {
   const root = process.cwd();
   for (const stream of [false, true]) {
@@ -7931,8 +8055,10 @@ test('direct local requests resolve contextual disks, expose each read, and avoi
   const executionSteps = [];
   const agent = harness({ device: {
     disk: async drive => { actions.push(drive); return { root: (drive || 'C') + ':', total: 32 * 2 ** 30, available: 8 * 2 ** 30, free: 8 * 2 ** 30 }; },
-    inspect: async id => { actions.push(id); return { installed: null, available: '1.0' }; },
-    download: async (id, version) => {
+    applications: async () => { actions.push('inventory'); return ['private-app-name', '应用二']; },
+    inspect: async (id, _signal, purpose) => { actions.push(id); if (id === 'Tencent.QQ') assert.equal(purpose, 'download'); return { installed: null, available: '1.0' }; },
+    download: async (id, version, _signal, destination) => {
+      if (id === 'Tencent.QQ') assert.equal(destination, 'desktop');
       actions.push('download:' + id);
       const directory = path.resolve('Downloads', 'SANMAO.AI', id + '_' + version);
       return { status: 'completed', directory, files: [{ path: path.join(directory, 'ChromeSetup.exe'), size: 42, sha256: 'a'.repeat(64) }] };
@@ -7954,6 +8080,15 @@ test('direct local requests resolve contextual disks, expose each read, and avoi
   const multiDisk = await execute('C盘和D盘还有多少空间？', binding);
   assert.match(multiDisk.body.message, /本机 C: 可用空间[\s\S]*本机 D: 可用空间/u);
   assert.deepEqual(executionSteps.slice(multiStart).filter(step => step.state === 'running').map(step => step.label), ['读取并核对 C: 容量', '读取并核对 D: 容量']);
+  const count = await execute('我电脑上目前装了几个桌面软件。', binding);
+  assert.match(count.body.message, /共 2 项/);
+  assert.doesNotMatch(JSON.stringify(count.body), /private-app-name|应用二/);
+  const blocked = await execute('我电脑上目前装了几个桌面软件。', binding, { source: 'canvas', executionMode: 'agent-dock' });
+  assert.match(blocked.body.message, /本机主聊天/);
+  assert.equal(blocked.body.verificationGap, 'tool_incomplete');
+  const qq = await execute('帮我下载 QQ 的安装程序包，放到桌面。', binding);
+  assert.match(qq.body.message, /已下载并核对 QQ/);
+  assert.equal(qq.body.needsApproval, undefined);
   const download = await execute('只下载微信安装包，不要安装', binding);
   assert.equal(download.body.ok, true);
   assert.match(download.body.message, /已下载并核对 微信/u);
@@ -7968,7 +8103,7 @@ test('direct local requests resolve contextual disks, expose each read, and avoi
     ['请介绍硬盘', binding, { intentText: disk }], [disk, binding, { referenceImages: [{}] }]]) {
     assert.equal((await execute(user, local, extra)).body.verificationGap, 'tool_incomplete');
   }
-  assert.deepEqual(actions, ['C', 'D', 'D', 'C', 'D', 'Tencent.WeChat', 'download:Tencent.WeChat',
+  assert.deepEqual(actions, ['C', 'D', 'D', 'C', 'D', 'inventory', 'Tencent.QQ', 'download:Tencent.QQ', 'Tencent.WeChat', 'download:Tencent.WeChat',
     'Google.Chrome', 'download:Google.Chrome', 'Bilibili.Bilibili']);
   for (const calls of [agent.modelCalls, agent.searchCalls, agent.discoveryCalls, agent.mcpCalls, agent.externalRouteClassifierCalls, agent.runtimeLoads]) assert.equal(calls.length, 0);
 });
@@ -8037,4 +8172,79 @@ test('terminal approval chain tracks the original check across diagnosis, repair
   }
   assert.deepEqual(executed, commands.map(command => [command, command === 'node --version']));
   assert.equal(outcome.approval, undefined);
+});
+
+test('native search receives only the bounded query, with no prior assistant text or unrelated history', async () => {
+  const requests = [];
+  const agent = harness({ runNativeWebSearch: async (_provider, _model, messages) => {
+    requests.push(messages);
+    return { resultCount: 1, citations: [{ title: '消息', url: 'https://example.test/news' }], text: 'verified' };
+  } });
+  const content = '请搜索今天北京的天气';
+  await agent.post([{ role: 'user', content: '不相关的私有任务' }, { role: 'assistant', content: 'private-fixture' },
+    { role: 'user', content }], { webMode: 'auto' });
+  assert.deepEqual(requests, [[{ role: 'user', content }]]);
+});
+
+
+const namedService = { id: 'studio-two', name: 'Higgsfield · higgsfield', enabled: true, allowWrite: false, lazy: true };
+const remoteVideoRequest = '用 higgsfield 做一条 15 秒动画短片';
+
+test('指定连接优先于本地渲染和默认生图，主聊天和画布只联系该服务并等待授权', async () => {
+  for (const canvas of [false, true]) {
+    for (const [name, instruction] of [['Higgsfield · higgsfield', remoteVideoRequest], ['星云', '用星云插件生成一张图片'], ['Pixie', '用 Pixie 生成一张小猫图片']]) {
+      const reconnects = [];
+      const agent = harness({ mcpServers: [recoveryMcpServer(), { ...namedService, name }, { ...namedService, name, id: 'inactive', enabled: false }],
+        loadMcpRuntime: async ({ servers, onReconnect }) => {
+          assert.deepEqual(servers.map(s => s.id), ['studio-two']);
+          onReconnect(); reconnects.push(true);
+          return { servers, tools: [], issues: [{ serverId: 'studio-two', reason: 'auth' }] };
+        } });
+      const data = await agent.post([{ role: 'user', content: instruction + (canvas ? '\n\n[画布上下文]\n用 GitHub 发布文件' : '') }],
+        { ...(canvas ? { source: 'canvas', executionMode: 'agent-dock', intentText: instruction } : {}), webMode: 'always', deliverable: 'IMAGE' });
+      assert.equal(data.needsInput, true, JSON.stringify(data));
+      assert.equal(data.intentPreview.route, 'mcp');
+      assert.match(data.message, /拒绝访问.*尚未提交/);
+      assert.equal(reconnects.length, 1);
+      assert.deepEqual([...agent.modelCalls, ...agent.images, ...agent.discoveryCalls, ...agent.mcpCalls, ...agent.projectTerminalCalls, ...agent.searchCalls], []);
+    }
+  }
+});
+
+test('指定连接的缺失、关闭、同名冲突和只读权限分别保留原因，不授权给另一账号', async () => {
+  for (const [servers, expected] of [[[], /没有找到/], [[{ ...namedService, enabled: false }], /未启用/],
+    [[namedService, { ...namedService, id: 'three' }], /多个已启用/], [[namedService], /只读工具/]]) {
+    const agent = harness({ mcpServers: servers, mcpTools: [recoveryMcpTool(namedService, 'get_status')] });
+    const result = await agent.post([{ role: 'user', content: '用「Higgsfield」插件：做一个 15 秒视频' }]);
+    assert.match(result.message, expected);
+    assert.equal(result.needsInput, true);
+    assert.deepEqual([...agent.modelCalls, ...agent.images, ...agent.mcpCalls], []);
+  }
+});
+
+test('明确指定的普通外部任务在工具选择、首次调用和续轮中都受连接约束', async () => {
+  const inventory = { ...namedService, name: 'Airtable' };
+  const read = recoveryMcpTool(inventory, 'inventory');
+  const unrelated = recoveryMcpTool(recoveryMcpServer(), 'read_status');
+  const agent = harness({ mcpServers: [inventory, recoveryMcpServer()], mcpTools: [read, unrelated],
+    callMcpTool: async () => ({ isError: false, text: 'stock: 72' }),
+    reply: (payload, count) => count === 1
+      ? { content: null, tool_calls: [recoveryMcpCall(unrelated, 'wrong', {}), recoveryMcpCall(read, 'stock', { query: 'stock' })] }
+      : { content: '已核验库存为 72 件。' } });
+  const data = await agent.post([{ role: 'user', content: '用 AirTable 查一下库存' }]);
+  assert.match(data.message, /72/);
+  assert.deepEqual(agent.mcpCalls.map(c => c.toolName), ['inventory']);
+  assert.equal(agent.discoveryCalls.length, 0);
+  assert.ok(agent.modelCalls.flatMap(c => c.payload.tools || []).every(t => t.function.name === read.name));
+});
+
+test('连接指令不从教程、预览意图、画布内容或纯文案节点获得执行授权', async () => {
+  for (const [content, options] of [['如何用 higgsfield 做视频？', {}], ['解释一下颜色', { intentText: remoteVideoRequest }],
+    ['解释一下颜色\n\n[画布上下文]\n' + remoteVideoRequest, { source: 'canvas', executionMode: 'agent-dock', intentText: '解释一下颜色' }],
+    [remoteVideoRequest, { source: 'canvas', executionMode: 'node' }]]) {
+    const agent = harness({ mcpServers: [namedService] });
+    const data = await agent.post([{ role: 'user', content }], options);
+    assert.deepEqual([...agent.runtimeLoads, ...agent.mcpCalls, ...agent.discoveryCalls, ...agent.images], [], content);
+    assert.doesNotMatch(data.message || '', /渲染未启动|拒绝访问/);
+  }
 });

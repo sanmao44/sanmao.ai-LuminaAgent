@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import type { DragEvent as ReactDragEvent } from "react";
 import type { CanvasDocument, CanvasNode } from "@/lib/canvas/types";
 import { incomingContext, isCanvasMentionableNode, isCanvasReferenceableNode } from "@/lib/canvas/model";
@@ -59,7 +60,7 @@ export default function CanvasReferenceList({
             <button type="button" className="canvas-reference-preview-button" aria-label={`预览引用 ${index + 1}`} onClick={(event) => { event.stopPropagation(); onPreview?.(item); }}>
               <span className="canvas-reference-index">{index + 1}</span>
               {item.type === "prompt" || item.type === "generator" ? (
-                <span className="canvas-reference-text-thumb"><b>{item.type === "generator" ? "✦" : "▤"}</b><small>{String(item.data.agentResponse || item.data.text || item.data.prompt || "文本引用").replace(/\s+/g, " ").trim().slice(0, 42)}</small></span>
+                <span className="canvas-reference-text-thumb"><b><WorkspaceIcon name={item.type === "generator" ? "agent" : "file"} size={15} /></b><small>{String(item.data.agentResponse || item.data.text || item.data.prompt || "文本引用").replace(/\s+/g, " ").trim().slice(0, 42)}</small></span>
               ) : item.data.kind === "video" ? (
                 <video src={item.data.url} muted playsInline />
               ) : (
@@ -67,7 +68,7 @@ export default function CanvasReferenceList({
               )}
             </button>
             <b>{item.data.name || (item.type === "prompt" ? "文本引用" : item.data.kind === "video" ? "视频素材" : "图片素材")}</b>
-            {onRemove && <button type="button" className="canvas-reference-remove" aria-label={`移除引用 ${index + 1}`} onClick={(event) => { event.stopPropagation(); onRemove(item.id); }}>×</button>}
+            {onRemove && <button type="button" className="canvas-reference-remove" aria-label={`移除引用 ${index + 1}`} onClick={(event) => { event.stopPropagation(); onRemove(item.id); }}><WorkspaceIcon name="close" size={14} /></button>}
           </div>
         ))}
         {!references.length && <small className="canvas-reference-empty">连接素材后显示参考顺序</small>}
@@ -75,7 +76,7 @@ export default function CanvasReferenceList({
       {(onAdd || onPaste || (onClear && references.length > 0)) && (
         <div className="canvas-reference-list-actions">
           <span>{references.length}/16</span>
-          {onAdd && <button type="button" onClick={onAdd}>＋ 添加</button>}
+          {onAdd && <button type="button" onClick={onAdd}><WorkspaceIcon name="plus" size={14} /> 添加</button>}
           {onPaste && <button type="button" onClick={onPaste}>粘贴</button>}
           {onClear && references.length > 0 && <button type="button" className="danger" onClick={onClear}>清空</button>}
         </div>

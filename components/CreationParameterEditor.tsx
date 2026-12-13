@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useEffect, useMemo, useState } from "react";
 import ModelPicker from "./ModelPicker";
 import SelectMenu from "./SelectMenu";
@@ -555,7 +556,7 @@ function ImageEditor({
           >
             <span>{advanced ? "收起更多参数" : "更多参数"}</span>
             <small>尺寸 · 格式与背景</small>
-            <b>{advanced ? "⌃" : "⌄"}</b>
+            <b><WorkspaceIcon name={advanced ? "up" : "chevron"} size={14} /></b>
           </button>
           {advanced && (
             <div className="creation-parameter-grid advanced canvas-parameter-extra-grid">
@@ -629,7 +630,7 @@ function ImageEditor({
                 <b>生成参数</b>
                 <small>{parameterSummary}</small>
               </span>
-              <i aria-hidden="true">{parameterDrawerOpen ? "⌃" : "⌄"}</i>
+              <i aria-hidden="true"><WorkspaceIcon name={parameterDrawerOpen ? "up" : "chevron"} size={14} /></i>
             </button>
             {parameterDrawerOpen && (
               <div className="canvas-parameter-drawer" id="canvas-image-parameter-drawer">
@@ -733,7 +734,7 @@ function ImageEditor({
                 >
                   <span>{advanced ? "收起更多参数" : "更多参数"}</span>
                   <small>格式与背景</small>
-                  <b>{advanced ? "⌃" : "⌄"}</b>
+                  <b><WorkspaceIcon name={advanced ? "up" : "chevron"} size={14} /></b>
                 </button>
                 {advanced && (
                   <div className="creation-parameter-grid advanced canvas-parameter-extra-grid">
@@ -953,7 +954,7 @@ function ImageEditor({
       >
         <span>{advanced ? "收起" : flat ? "更多参数" : "高级"}</span>
         <small>{flat ? "格式与背景" : "质量、格式与背景"}</small>
-        <b>{advanced ? "⌃" : "⌄"}</b>
+        <b><WorkspaceIcon name={advanced ? "up" : "chevron"} size={14} /></b>
       </button>
       {advanced && (
         <div className="creation-parameter-grid advanced">
@@ -1537,14 +1538,14 @@ function VideoEditor({
               <div className={`video-v20-canvas-fold${agnesV20DurationOpen ? " open" : ""}`}>
                 <button type="button" className="video-v20-canvas-fold-trigger" aria-expanded={agnesV20DurationOpen} aria-controls="canvas-video-v20-duration-drawer" onClick={() => { setAgnesV20DurationOpen((value) => !value); setAgnesV20DimensionOpen(false); }}>
                   <span><b>时长</b><small>{selectedAgnesV20Duration?.label || `${settings.agnesNumFrames} 帧 / ${settings.agnesFrameRate} FPS`}</small></span>
-                  <i aria-hidden="true">{agnesV20DurationOpen ? "⌃" : "⌄"}</i>
+                  <i aria-hidden="true"><WorkspaceIcon name={agnesV20DurationOpen ? "up" : "chevron"} size={14} /></i>
                 </button>
                 {agnesV20DurationOpen && (
                   <div className="video-v20-canvas-fold-drawer" id="canvas-video-v20-duration-drawer" role="region" aria-label="Agnes V2.0 时长预设">
                     <div className="video-v20-preset-list">
                       {AGNES_V20_DURATION_PRESETS.map((preset) => {
                         const selected = selectedAgnesV20Duration?.frames === preset.frames;
-                        return <button key={preset.frames} type="button" className={`video-v20-drawer-option${selected ? " selected" : ""}`} aria-pressed={selected} onClick={() => applyAgnesV20Duration(preset)}><span><b>{preset.label}</b><small>{preset.frames} 帧 / {preset.frameRate} FPS</small></span>{selected && <i aria-hidden="true">✓</i>}</button>;
+                        return <button key={preset.frames} type="button" className={`video-v20-drawer-option${selected ? " selected" : ""}`} aria-pressed={selected} onClick={() => applyAgnesV20Duration(preset)}><span><b>{preset.label}</b><small>{preset.frames} 帧 / {preset.frameRate} FPS</small></span>{selected && <i aria-hidden="true"><WorkspaceIcon name="check" size={14} /></i>}</button>;
                       })}
                     </div>
                   </div>
@@ -1553,14 +1554,14 @@ function VideoEditor({
               <div className={`video-v20-canvas-fold dimension${agnesV20DimensionOpen ? " open" : ""}`}>
                 <button type="button" className="video-v20-canvas-fold-trigger" aria-expanded={agnesV20DimensionOpen} aria-controls="canvas-video-v20-dimension-drawer" onClick={() => { setAgnesV20DimensionOpen((value) => !value); setAgnesV20DurationOpen(false); }}>
                   <span><b>画幅</b><small>{selectedAgnesV20Dimensions?.label || `${settings.agnesWidth} × ${settings.agnesHeight}`}</small></span>
-                  <i aria-hidden="true">{agnesV20DimensionOpen ? "⌃" : "⌄"}</i>
+                  <i aria-hidden="true"><WorkspaceIcon name={agnesV20DimensionOpen ? "up" : "chevron"} size={14} /></i>
                 </button>
                 {agnesV20DimensionOpen && (
                   <div className="video-v20-canvas-fold-drawer" id="canvas-video-v20-dimension-drawer" role="region" aria-label="Agnes V2.0 画幅预设">
                     <div className="video-v20-preset-list">
                       {AGNES_V20_DIMENSION_PRESETS.map((preset) => {
                         const selected = selectedAgnesV20Dimensions?.width === preset.width && selectedAgnesV20Dimensions?.height === preset.height;
-                        return <button key={preset.label} type="button" className={`video-v20-drawer-option${selected ? " selected" : ""}`} aria-pressed={selected} onClick={() => applyAgnesV20Dimensions(preset)}><span><b>{preset.label}</b><small>{preset.width} × {preset.height}</small></span>{selected && <i aria-hidden="true">✓</i>}</button>;
+                        return <button key={preset.label} type="button" className={`video-v20-drawer-option${selected ? " selected" : ""}`} aria-pressed={selected} onClick={() => applyAgnesV20Dimensions(preset)}><span><b>{preset.label}</b><small>{preset.width} × {preset.height}</small></span>{selected && <i aria-hidden="true"><WorkspaceIcon name="check" size={14} /></i>}</button>;
                       })}
                     </div>
                   </div>

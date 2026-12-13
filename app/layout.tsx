@@ -43,6 +43,8 @@ import './shadow-tuning.css';
 import './cursor.css';
 import './modern-ui.css';
 import './agent-creative-flow.css';
+import './workspace-icons.css';
+import './desktop-workspaces.css';
 import LocalLifecycle from '@/components/LocalLifecycle';
 import MotionPreference from '@/components/MotionPreference';
 

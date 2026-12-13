@@ -30,7 +30,6 @@ export type ToolDefinition = {
   risk: ToolRisk;
   gating: (context: ToolGatingContext) => boolean;
   enabled?: boolean;
-  acceptUnlisted?: boolean;
   mcp?: McpToolMeta;
 };
 
@@ -51,7 +50,7 @@ export const resolveExtraToolPolicy: ToolPolicyResolver = (name, context, extraT
   const tool = extraTools.find((candidate) => candidate.name === toolName) || null;
   if (!tool) return { allowed: false, reason: `未知工具 ${toolName || '(空)'}`, name: toolName, source: null, permissions: [], tool: null };
   if (tool.mcp?.blocked) return { allowed: false, reason: tool.mcp.blockedReason || `MCP 工具 ${tool.name} 当前被阻止`, name: toolName, source: tool.source, permissions: tool.permissions, tool };
-  if (!tool.acceptUnlisted && !tool.gating(context)) return { allowed: false, reason: `本轮没有下发工具 ${toolName}`, name: toolName, source: tool.source, permissions: tool.permissions, tool };
+  if (!tool.gating(context)) return { allowed: false, reason: `本轮没有下发工具 ${toolName}`, name: toolName, source: tool.source, permissions: tool.permissions, tool };
   return { allowed: true, reason: '', name: toolName, source: tool.source, permissions: tool.permissions, tool };
 };
 

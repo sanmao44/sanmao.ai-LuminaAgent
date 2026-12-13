@@ -1,4 +1,4 @@
-import type { AgentInformationDecision } from '../contracts/planning';
+import type { AgentExternalRouteDecision, AgentInformationDecision, AgentRequestDecision, AgentWebDecision, AgentWebMode } from '../contracts/planning';
 
 export type AgentInformationRoutingSignals = {
   capabilityQuestion: boolean;
@@ -6,6 +6,7 @@ export type AgentInformationRoutingSignals = {
   filesystem: boolean;
   externalAction: boolean;
   webShouldSearch: boolean;
+  localDevice?: boolean;
 };
 
 const externalEntityPattern = /\b(?:openai|anthropic|google|gemini|claude|github|gitlab|api|sdk|npm|pricing|release)\b|(?:OpenAI|Anthropic|谷歌|微软|GitHub|GitLab|接口|价格|版本发布)/i;
@@ -42,7 +43,61 @@ export function classifyAgentInformationSource(
       ...(topic ? { capabilityTopic: topic } : {}),
     };
   }
+  if (signals.localDevice) return { source: 'local-device', needsExternalWeb: false, reason: '设备状态只能通过本机授权能力核实。' };
   if (signals.webShouldSearch) return { source: 'external-web', needsExternalWeb: true, reason: externalEntity ? '问题涉及外部实体的最新或可核验事实。' : '问题需要外部世界的最新或可核验事实。' };
   if (signals.capabilityQuestion) return { source: 'model-knowledge', needsExternalWeb: false, reason: '问题是一般能力或概念问答，不需要外部实时信息。' };
   return { source: /[?？]|(?:什么是|是什么|为什么|如何|怎么)/i.test(text) ? 'model-knowledge' : 'conversation', needsExternalWeb: false, reason: '当前请求不需要外部实时信息。' };
+}
+
+/** Only the proposed source can be confirmed. A classifier cannot create authority. */
+export function resolveExternalReview(plan: AgentRequestDecision, decision: AgentExternalRouteDecision | null): AgentRequestDecision {
+  if (!plan.review) return plan;
+  const { review, ...rest } = plan;
+  const confirmed = decision?.route === review;
+  const reason = confirmed ? decision.reason : decision?.route === 'none' ? decision.reason : '未确认本轮需要访问的外部信息源。';
+  if (confirmed && review === 'web' && plan.route === 'web' && plan.information.source === 'external-web') {
+    return { ...rest, tools: { ...plan.tools, reason }, information: { ...plan.information, reason } };
+  }
+  const useMcp = confirmed && review === 'mcp' && plan.route === 'chat'
+    && (plan.information.source === 'conversation' || plan.information.source === 'model-knowledge');
+  return {
+    ...rest, route: 'chat', needsTools: useMcp,
+    policy: { lane: useMcp ? 'action' : 'answer', web: 'forbid', discoverMcp: useMcp, allowMcp: useMcp },
+    information: { source: useMcp ? 'external-service' : 'conversation', needsExternalWeb: false, reason },
+    web: { shouldSearch: false, reason: plan.web.reason === 'off' ? 'off' : 'ordinary-chat', query: '' },
+    tools: { ...plan.tools, useMcp, useNativeWeb: false, reason },
+    candidates: [{ route: 'chat', score: 100, signals: [reason] }],
+  };
+}
+
+/** Both native and delegated search use this decision, never a model-provided query. */
+export function authorizedWebSearch(plan: AgentRequestDecision, mode: AgentWebMode, excluded: boolean): AgentWebDecision {
+  if (!plan.review && mode !== 'off' && !excluded && plan.policy.web === 'require'
+    && !plan.policy.allowMcp && !plan.policy.discoverMcp && !plan.tools.useMcp && !plan.browserAutomation && !plan.filesystem
+    && (plan.route === 'web' || plan.tools.useNativeArtifact)
+    && plan.information.source === 'external-web' && plan.information.needsExternalWeb
+    && plan.tools.useNativeWeb && plan.web.shouldSearch && plan.web.query.trim()) return plan.web;
+  return { shouldSearch: false, query: '', reason: mode === 'off' ? 'off' : 'ordinary-chat' };
+}
+
+/** Produce one plan for execution, progress, intent preview and the model's tool list. */
+export function finalizeExternalRoute(plan: AgentRequestDecision, decision: AgentExternalRouteDecision | null,
+  mode: AgentWebMode, excluded: boolean): AgentRequestDecision {
+  // A dedicated task may already have replaced the original candidate with its own tool.
+  const { review, ...current } = plan;
+  const resolved = !review ? plan : excluded ? current : resolveExternalReview(plan, decision);
+  const web = authorizedWebSearch(resolved, mode, excluded);
+  if (web.shouldSearch || (!resolved.tools.useNativeWeb && !resolved.web.shouldSearch && resolved.route !== 'web')) return resolved;
+  const searchOnly = resolved.route === 'web' && resolved.policy.lane === 'search';
+  const reason = '本轮不需要外部搜索。';
+  return {
+    ...resolved, web,
+    route: resolved.route === 'web' ? 'chat' : resolved.route,
+    needsTools: !searchOnly && resolved.needsTools,
+    policy: { ...resolved.policy, web: 'forbid', lane: searchOnly ? 'answer' : resolved.policy.lane },
+    information: resolved.information.source === 'external-web'
+      ? { source: 'conversation', needsExternalWeb: false, reason } : resolved.information,
+    tools: { ...resolved.tools, useNativeWeb: false, ...(searchOnly && { reason }) },
+    candidates: searchOnly ? [{ route: 'chat', score: 100, signals: [reason] }] : resolved.candidates.filter(candidate => candidate.route !== 'web'),
+  };
 }

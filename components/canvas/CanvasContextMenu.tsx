@@ -121,7 +121,7 @@ export function CanvasNodeQuickMenu({
           >
             <span className="canvas-menu-icon" aria-hidden="true"><CanvasActionIcon name={action.icon} /></span>
             <span className="canvas-menu-copy"><b>{action.label}</b></span>
-            <span className="canvas-menu-arrow" aria-hidden="true">›</span>
+            <span className="canvas-menu-arrow" aria-hidden="true"><CanvasActionIcon name="chevron-right" /></span>
           </button>
         ))}
       </div>
@@ -264,7 +264,7 @@ export function CanvasNodeContextMenu({
               >
                 <span className="canvas-menu-icon" aria-hidden="true"><CanvasActionIcon name={action.icon} /></span>
                 <span className="canvas-menu-copy"><b>{action.label}</b></span>
-                <span className="canvas-menu-arrow" aria-hidden="true">›</span>
+                <span className="canvas-menu-arrow" aria-hidden="true"><CanvasActionIcon name="chevron-right" /></span>
               </button>
             ))}
           </div>
@@ -315,7 +315,7 @@ export function CanvasGroupContextMenu({
                   <CanvasActionIcon name={action.icon} />
                 </span>
                 <span className="canvas-menu-copy"><b>{action.label}</b></span>
-                <span className="canvas-menu-arrow" aria-hidden="true">›</span>
+                <span className="canvas-menu-arrow" aria-hidden="true"><CanvasActionIcon name="chevron-right" /></span>
               </button>
             ))}
           </div>

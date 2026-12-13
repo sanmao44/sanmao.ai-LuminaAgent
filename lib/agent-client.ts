@@ -531,6 +531,7 @@ function verificationHistory(status: AgentAssistantRunStatus) {
   if (!summary || !sequence || !Number.isSafeInteger(sequence) || sequence < 1 || !current || sequence > current) return '';
   const { passed, pending, verifiedReadbacks, pendingReadbacks, pendingRetests, unconfirmed } = summary;
   const parts = [
+    summary.checks && `项目检查已通过 ${summary.checks.passed}/${summary.checks.total} 项`,
     passed.length && `已通过${passed.map((key) => checkNames[key]).join('、')}`,
     pending.length && `待检查${pending.map((key) => checkNames[key]).join('、')}`,
     verifiedReadbacks && `已读回核对 ${verifiedReadbacks} 次`,

@@ -2,6 +2,12 @@ import type { PluginOrigin } from './plugin';
 
 export type McpServerTransport = 'http' | 'stdio';
 
+/** Safe diagnostics for a capability listing. No upstream text or connection details. */
+export type McpDiscoveryIssue = {
+  serverId: string;
+  reason: 'auth' | 'endpoint' | 'timeout' | 'unavailable' | 'empty' | 'filtered';
+};
+
 export type McpServerConfig = {
   id: string;
   name: string;

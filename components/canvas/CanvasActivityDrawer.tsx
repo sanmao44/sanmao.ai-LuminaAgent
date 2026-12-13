@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { GenerationLog } from "@/lib/generation-log";
 import { activityTaskFromGenerationLog } from "@/lib/task-activity/adapters";
@@ -369,7 +370,7 @@ export default function CanvasActivityDrawer({
           </div>
           <div className="canvas-log-toolbar">
             <div className="canvas-log-search-row">
-              <label className="canvas-log-search"><span>⌕</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索提示词、模型或服务商…" /></label>
+              <label className="canvas-log-search"><span><WorkspaceIcon name="search" size={16} /></span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索提示词、模型或服务商…" /></label>
               <button type="button" className={`canvas-log-filter-toggle${filtersOpen ? " active" : ""}`} aria-expanded={filtersOpen} aria-controls="canvas-task-filters" onClick={() => setFiltersOpen((open) => !open)}>
                 筛选{activeFilterCount > 0 ? <b>{activeFilterCount}</b> : null}
               </button>
@@ -399,7 +400,7 @@ export default function CanvasActivityDrawer({
                   onChange={setMedia}
                 />
               </div>
-              <button type="button" className="refresh" onClick={onRefresh} disabled={loading}>{loading ? "读取中…" : "↻ 刷新"}</button>
+              <button type="button" className="refresh" onClick={onRefresh} disabled={loading}>{loading ? "读取中…" : <><WorkspaceIcon name="retry" size={14} /> 刷新</>}</button>
             </div>}
           </div>
         </>}
@@ -469,7 +470,7 @@ export default function CanvasActivityDrawer({
               {batchRetryResult.failed.length > 0 && <ul>{batchRetryResult.failed.map(({ log, message }) => <li key={log.id}><b title={log.prompt || log.id}>{log.prompt || log.id}</b><small>{message}</small></li>)}</ul>}
             </div>}
           </section>}
-          {loading && !scopedTasks.length ? <div className="canvas-side-empty"><span>◌</span><b>正在读取任务日志</b><small>与主界面服务端日志保持同步。</small></div> : filteredTasks.length ? <div className="canvas-task-log-list">
+          {loading && !scopedTasks.length ? <div className="canvas-side-empty"><span><WorkspaceIcon name="waiting" size={24} /></span><b>正在读取任务日志</b><small>与主界面服务端日志保持同步。</small></div> : filteredTasks.length ? <div className="canvas-task-log-list">
             {filteredTasks.map((log) => {
               const urls = generationLogOutputUrls(log);
               const kind = generationLogKind(log);
@@ -602,18 +603,18 @@ export default function CanvasActivityDrawer({
                   <div><b>结果与来源</b><small>统一活动：{activityTask.kind} · {activityTask.status} · {activityTask.sourceId || log.id}{log.projectId ? ` · 项目 ${log.projectId}` : ""}{log.chatId ? ` · 对话 ${log.chatId}` : ""}</small></div>
                   {lineage.map((record: CanvasLineageRecord) => <div key={record.resultNodeId} className="canvas-task-log-lineage-row canvas-task-log-actions" style={{ justifyContent: "flex-start", flexWrap: "wrap" }}>
                     <button type="button" onClick={() => { const openMedia = canOpenNode(record.resultNodeId); rememberScrollBeforeMediaOpen(openMedia); onFocusNode(record.resultNodeId, openMedia); }}>结果：{nodeLabel(record.resultNodeId)}</button>
-                    <span>← {relationLabel(record.edges[0]?.relation || "derived_from")}</span>
+                    <span><WorkspaceIcon name="leftArrow" size={14} /> {relationLabel(record.edges[0]?.relation || "derived_from")}</span>
                     {record.sourceNodeIds.map((sourceId) => <button type="button" key={sourceId} onClick={() => { const openMedia = canOpenNode(sourceId); rememberScrollBeforeMediaOpen(openMedia); onFocusNode(sourceId, openMedia); }}>来源：{nodeLabel(sourceId)}</button>)}
                   </div>)}
                 </div>}
                 <div className="canvas-task-log-preview">
                   {kind === "audio"
-                    ? <span className={showPendingSpinner ? "loading" : "placeholder"}>{showPendingSpinner ? "◌" : "♫"}</span>
+                    ? <span className={showPendingSpinner ? "loading" : "placeholder"}><WorkspaceIcon name={showPendingSpinner ? "waiting" : "audio"} size={21} /></span>
                     : kind === "video" && urls[0]
                       ? <video src={urls[0]} muted playsInline preload="metadata" />
                       : urls.length
                         ? <div className="canvas-task-log-images">{urls.slice(0, 3).map((url, index) => <img key={`${url}-${index}`} src={url} alt={`${generationLogKindLabel(log)}结果 ${index + 1}`} />)}</div>
-                        : <span className={showPendingSpinner ? "loading" : "placeholder"}>{showPendingSpinner ? "◌" : kind === "video" ? "▶" : "▣"}</span>}
+                        : <span className={showPendingSpinner ? "loading" : "placeholder"}><WorkspaceIcon name={showPendingSpinner ? "waiting" : kind === "video" ? "video" : "image"} size={21} /></span>}
                 </div>
                 <div className="canvas-task-log-status">{locallyStopped ? "已停止等待" : detachedPending ? "已脱离画布" : resultUnconfirmed || stale ? "结果待确认" : pendingWithoutActiveOwner ? "画布等待已结束" : generationLogStatusLabel(log.status)}</div>
                 <div className="canvas-task-log-main"><strong>{log.prompt || "未填写提示词"}</strong><small>{log.presetName ? `预设：${log.presetName} · ` : ""}{log.source === "agent" ? "Agent" : "画布生成"} · <GenerationModelBadge modelId={log.modelId} requestedModelId={log.requestedModelId} modelName={log.modelName} providerName={log.providerName} /> · {log.providerName || (pendingWithoutActiveOwner ? "服务商状态待确认" : "等待服务商响应")}</small>{waitNote && <small className="pending-note">{waitNote}</small>}{log.error && !pendingWithoutActiveOwner && !resultUnconfirmed && !stale && <small className="error-note">{log.error}</small>}</div>
@@ -637,7 +638,7 @@ export default function CanvasActivityDrawer({
                 {selectedId === log.id && <div className="canvas-task-log-detail" id={`canvas-task-details-${log.id}`}><div><b>任务详情</b><small>{log.id}</small></div><p>{log.prompt || "未填写提示词"}</p>{kind === "audio" && urls[0] && <GenerationLogAudioPlayer src={urls[0]} title="音频结果" />}{kind === "llm" && <small>模型调用：{log.llmCallCount || 0} 次 · 响应：{log.responseChars || 0} 字 · 联网：{log.webSearchStatus || "未检索"}{generationLogWebSearchRequestLabel(log)}</small>}{log.references?.length ? <small>参考图：{log.references.map((reference) => reference.name || "参考素材").join("、")}</small> : null}{log.providerTaskId && <small>服务商任务：{log.providerTaskId}</small>}{log.error && <strong className="error-note">失败原因：{log.error}</strong>}</div>}
                 </article>;
             })}
-          </div> : <div className="canvas-side-empty"><span>▱</span><b>{scopedTasks.length ? "没有符合条件的任务" : taskScope === "canvas" ? "当前画布还没有任务" : taskScope === "project" ? "当前项目还没有任务" : "还没有生成任务"}</b><small>{scopedTasks.length ? "当前筛选针对生成任务记录；画布中的全部素材请从顶部“资产”面板查看。" : taskScope === "canvas" ? "切换到“本项目历史”可查看已从画布移除的任务记录。" : taskScope === "project" ? "切换到“全部项目”可查看其它项目的历史任务。" : "从画布生成图片、视频或 Agent 结果后会出现在这里。"}</small></div>}
+          </div> : <div className="canvas-side-empty"><span><WorkspaceIcon name="logs" size={24} /></span><b>{scopedTasks.length ? "没有符合条件的任务" : taskScope === "canvas" ? "当前画布还没有任务" : taskScope === "project" ? "当前项目还没有任务" : "还没有生成任务"}</b><small>{scopedTasks.length ? "当前筛选针对生成任务记录；画布中的全部素材请从顶部“资产”面板查看。" : taskScope === "canvas" ? "切换到“本项目历史”可查看已从画布移除的任务记录。" : taskScope === "project" ? "切换到“全部项目”可查看其它项目的历史任务。" : "从画布生成图片、视频或 Agent 结果后会出现在这里。"}</small></div>}
         </div>
       ) : (
         <div id="canvas-tabpanel-activity" role="tabpanel" aria-labelledby="canvas-tab-activity" tabIndex={0}>
@@ -649,8 +650,8 @@ export default function CanvasActivityDrawer({
               if (navigation.kind === "node") return onFocusNode(navigation.nodeId);
               if (navigation.kind === "task") return onFocusTask(navigation.log);
               onNotify("这条活动记录没有可定位的节点或任务详情");
-            }}><time>{new Date(log.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</time><span className="canvas-activity-dot">●</span><p>{log.message}</p><small>{targetLabel} · {log.type === "generation" ? "生成" : log.type === "agent" ? "Agent" : log.type === "asset" ? "资产" : log.type === "project" ? "项目" : log.type === "canvas" ? "画布" : "系统"}</small></button>;
-          })}</div> : <div className="canvas-side-empty canvas-activity-empty"><span>≡</span><b>{activityEmptyState.title}</b><small>{activityEmptyState.detail}</small>{activityEmptyState.taskScope && <button type="button" className="canvas-activity-empty-action" onClick={() => {
+            }}><time>{new Date(log.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</time><span className="canvas-activity-dot" aria-hidden="true" /><p>{log.message}</p><small>{targetLabel} · {log.type === "generation" ? "生成" : log.type === "agent" ? "Agent" : log.type === "asset" ? "资产" : log.type === "project" ? "项目" : log.type === "canvas" ? "画布" : "系统"}</small></button>;
+          })}</div> : <div className="canvas-side-empty canvas-activity-empty"><span><WorkspaceIcon name="history" size={24} /></span><b>{activityEmptyState.title}</b><small>{activityEmptyState.detail}</small>{activityEmptyState.taskScope && <button type="button" className="canvas-activity-empty-action" onClick={() => {
             setStatus("all");
             setMedia("all");
             setQuery("");
@@ -658,7 +659,7 @@ export default function CanvasActivityDrawer({
             if (nextScope) setTaskScope(nextScope);
             setSelectedId(null);
             setTab("tasks");
-          }}>{activityEmptyState.taskScope === "canvas" ? "查看当前画布任务" : activityEmptyState.taskScope === "project" ? "查看本项目历史" : "查看全部项目任务"}<span aria-hidden="true">→</span></button>}</div>}
+          }}>{activityEmptyState.taskScope === "canvas" ? "查看当前画布任务" : activityEmptyState.taskScope === "project" ? "查看本项目历史" : "查看全部项目任务"}<span aria-hidden="true"><WorkspaceIcon name="rightArrow" size={15} /></span></button>}</div>}
         </div>
       )}
     </CanvasPanelShell>

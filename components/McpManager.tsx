@@ -1,5 +1,6 @@
 'use client';
 
+import WorkspaceIcon from '@/components/WorkspaceIcon';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useBodyScrollLock } from '@/lib/use-body-scroll-lock';
 import { deriveMcpServerName, headersToText, parseMcpConfigText } from '@/lib/mcp/config-import';
@@ -311,7 +312,7 @@ function PanelSection({ id, title, summary, aside, open, onToggle, hidden = fals
           <span className={styles.sectionIcon} aria-hidden="true" />
           <span>{title}</span>
           {summary ? <span className={styles.sectionSummary}>{summary}</span> : null}
-          <span className={styles.sectionChevron} aria-hidden="true">{open ? '−' : '+'}</span>
+          <span className={styles.sectionChevron} aria-hidden="true"><WorkspaceIcon name={open ? 'minus' : 'plus'} size={14} /></span>
         </button>
       </h3>
       {aside}
@@ -978,7 +979,7 @@ export default function McpManager({ disabled, icon }: { disabled: boolean; icon
             {helpOpen && <div id="mcp-manager-help" className={styles.helpPanel} role="region" aria-label="MCP 说明">
               <div className={styles.helpPanelHead}>
                 <strong>把 GitHub 地址发给助手</strong>
-                <button type="button" className={styles.helpClose} aria-label="收起说明" title="收起" onClick={() => setHelpOpen(false)}>✕</button>
+                <button type="button" className={styles.helpClose} aria-label="收起说明" title="收起" onClick={() => setHelpOpen(false)}><WorkspaceIcon name="close" size={17} /></button>
               </div>
               <div className={styles.helpGrid}>
               <p className={styles.hint}>把 MCP 项目的 GitHub 仓库地址直接发到对话里，例如：<code>帮我安装 https://github.com/owner/repo</code>。</p>
@@ -993,7 +994,7 @@ export default function McpManager({ disabled, icon }: { disabled: boolean; icon
             </div>
           </div>
           <div className={styles.headerAside}>
-            <button type="button" className={styles.close} aria-label="关闭 MCP 面板" title="关闭（正在跑的动作会在后台继续）" onClick={() => setOpen(false)}>✕</button>
+            <button type="button" className={styles.close} aria-label="关闭 MCP 面板" title="关闭（正在跑的动作会在后台继续）" onClick={() => setOpen(false)}><WorkspaceIcon name="close" size={17} /></button>
           </div>
         </header>
 
@@ -1058,7 +1059,7 @@ export default function McpManager({ disabled, icon }: { disabled: boolean; icon
                 aria-pressed={approvalPolicy === item.id}
                 title={item.summary}
                 onClick={() => void changeApprovalPolicy(item.id)}
-              >{approvalPolicy === item.id ? `✓ ${item.label}` : item.label}</button>)}
+              >{approvalPolicy === item.id && <WorkspaceIcon name="check" size={14} />} {item.label}</button>)}
             </div>
             <p className={styles.meta}>{APPROVAL_POLICIES.find((item) => item.id === approvalPolicy)?.summary || ''}</p>
             {approvalPolicy === 'full' && <p className={styles.hint}>「完全访问」允许助手在已授权项目的系统沙箱中自动执行终端命令、修改文件。部分 MCP 操作（包括提交、付款、删除）也可能不再询问。请只对信任的项目和服务开启。</p>}
@@ -1071,7 +1072,7 @@ export default function McpManager({ disabled, icon }: { disabled: boolean; icon
             open={!collapsed.servers}
             onToggle={() => toggleSection('servers')}
             summary={customServers.length ? `${customServers.length} 个` : '还没有'}
-            aside={<button type="button" className={styles.addService} disabled={busy} onClick={jumpToAddForm}>＋ 手动连接</button>}
+            aside={<button type="button" className={styles.addService} disabled={busy} onClick={jumpToAddForm}><WorkspaceIcon name="plus" size={14} /> 手动连接</button>}
           >
           {!customServers.length && <p className={styles.empty}>还没有手动连接的服务。普通用户请回到“开始使用”选择能力；只有拿到第三方服务地址或配置时，才需要在这里添加。</p>}
           {customServers.map((server) => {
@@ -1200,7 +1201,7 @@ export default function McpManager({ disabled, icon }: { disabled: boolean; icon
                       className={item.browserMode === mode ? styles.segmentOn : styles.segment}
                       disabled={rowBusy}
                       onClick={() => void switchBrowserMode(item, mode)}
-                    >{item.browserMode === mode ? `✓ ${BROWSER_MODE_LABELS[mode]}` : BROWSER_MODE_LABELS[mode]}</button>)}
+                    >{item.browserMode === mode && <WorkspaceIcon name="check" size={14} />} {BROWSER_MODE_LABELS[mode]}</button>)}
                   </div>
                   {item.browserMode === 'extension' && item.browserExtension && <>
                     <p className={styles.meta}>{browserBridgeNote(item.browserBridge)}</p>
@@ -1426,7 +1427,7 @@ export default function McpManager({ disabled, icon }: { disabled: boolean; icon
                 <span className={styles.sectionIcon} aria-hidden="true" />
                 <span>手动连接其他服务</span>
                 {!showForm && <span className={styles.sectionSummary}>熟悉服务地址或配置时使用</span>}
-                <span className={styles.sectionChevron} aria-hidden="true">{showForm ? '−' : '+'}</span>
+                <span className={styles.sectionChevron} aria-hidden="true"><WorkspaceIcon name={showForm ? 'minus' : 'plus'} size={14} /></span>
               </button>
             </h3>
           </div>

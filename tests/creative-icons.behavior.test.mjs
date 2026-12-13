@@ -1,34 +1,7 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
 import React from "react";
-import ts from "typescript";
-
-const require = createRequire(import.meta.url);
-const jsxRuntime = require("react/jsx-runtime");
-const agentOrb = () => React.createElement("span", { "data-agent-orb": "true" });
-
-async function loadDefaultTsx(path, aliases = {}) {
-  const source = await readFile(new URL(path, import.meta.url), "utf8");
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      jsx: ts.JsxEmit.ReactJSX,
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2020,
-      esModuleInterop: true,
-    },
-    fileName: path,
-  }).outputText;
-  const module = { exports: {} };
-  const localRequire = (specifier) => {
-    if (specifier === "react/jsx-runtime") return jsxRuntime;
-    if (Object.hasOwn(aliases, specifier)) return aliases[specifier];
-    return require(specifier);
-  };
-  new Function("require", "module", "exports", compiled)(localRequire, module, module.exports);
-  return module.exports.default;
-}
+import { createTsRequire } from "./ts-require.mjs";
 
 function expand(node) {
   if (Array.isArray(node)) return node.map(expand).flat().filter((item) => item !== null && item !== undefined);
@@ -73,29 +46,141 @@ function iconNames(node) {
     .filter(Boolean);
 }
 
-const CanvasActionIcon = await loadDefaultTsx("../components/canvas/CanvasActionIcon.tsx", {
-  "@/components/AgentOrb": { __esModule: true, default: agentOrb },
-});
-const contextMenuFrame = {
-  CanvasContextMenuFrame: ({ children, className, ariaLabel }) =>
-    React.createElement("section", { className, role: "menu", "aria-label": ariaLabel }, children),
-};
-const menuAliases = {
-  "@/components/AgentOrb": { __esModule: true, default: agentOrb },
-  "@/components/canvas/CanvasActionIcon": { __esModule: true, default: CanvasActionIcon },
-  "@/components/canvas/CanvasContextMenu": contextMenuFrame,
-};
-const CreateMenu = await loadDefaultTsx("../components/canvas/CanvasCreateContextMenu.tsx", menuAliases);
-const ToolsMenu = await loadDefaultTsx("../components/canvas/CanvasToolsContextMenu.tsx", menuAliases);
-const ConnectionOverlay = await loadDefaultTsx("../components/canvas/CanvasConnectionOverlay.tsx", {
-  "@/components/canvas/CanvasActionIcon": { __esModule: true, default: CanvasActionIcon },
-});
-const AgentWelcome = await loadDefaultTsx("../components/AgentWelcome.tsx", {
-  "@/components/AgentOrb": { __esModule: true, default: agentOrb },
-  "@/components/AgentCreativeFlowIcon": {
+const load = createTsRequire(import.meta.dirname, {
+  "next/link": ({ children, ...props }) => React.createElement("a", props, children),
+  "@/components/AgentOrb": {
     __esModule: true,
-    default: await loadDefaultTsx("../components/AgentCreativeFlowIcon.tsx"),
+    default: () => React.createElement("span", { "data-agent-orb": "true" }),
+    busyOrbState: () => "idle",
   },
+  "@/components/canvas/useCanvasMediaPlayback": { useCanvasMediaPlayback: () => ({ mediaUnavailable: false }) },
+  "@/components/canvas/CanvasInlineNameEditor": { __esModule: true, default: () => null },
+  "@/components/canvas/CanvasContextMenu": {
+    CanvasContextMenuFrame: ({ children, className, ariaLabel }) =>
+      React.createElement("section", { className, role: "menu", "aria-label": ariaLabel }, children),
+  },
+});
+const { default: Icon, workspaceSymbols } = load("@/components/WorkspaceIcon");
+const Topbar = load("@/components/WorkspaceTopbar").default;
+const Sidebar = load("@/components/SidebarNavigation").default;
+const CanvasActionIcon = load("@/components/canvas/CanvasActionIcon").default;
+const CreateMenu = load("@/components/canvas/CanvasCreateContextMenu").default;
+const ToolsMenu = load("@/components/canvas/CanvasToolsContextMenu").default;
+const ConnectionOverlay = load("@/components/canvas/CanvasConnectionOverlay").default;
+const Selection = load("@/components/canvas/CanvasSelectionToolbar").default;
+const AgentWelcome = load("@/components/AgentWelcome").default;
+
+test("desktop vectors inherit the control color, are decorative and have a safe fallback", () => {
+  for (const name of Object.keys(workspaceSymbols)) {
+    const icon = expand(React.createElement(Icon, { name, size: 20 }));
+    assert.equal(icon.type, "svg");
+    assert.equal(icon.props["data-icon"], name);
+    assert.equal(icon.props.stroke, "currentColor");
+    assert.equal(icon.props.width, 20);
+    assert.equal(icon.props.height, 20);
+    assert.equal(icon.props.viewBox, "0 0 24 24");
+    assert.equal(icon.props["aria-hidden"], "true");
+    assert.equal(icon.props.focusable, "false");
+    assert.ok(findAll(icon, item => ["path", "circle", "rect"].includes(item.type)).length, name);
+  }
+  assert.deepEqual(iconNames(expand(React.createElement(Icon, { name: "constructor" }))), ["more"]);
+});
+
+test("empty views have distinct non-interactive illustrations, with node media in canvas guidance", () => {
+  const Art = load("@/components/WorkspaceEmptyArt").default;
+  for (const kind of ["image", "video", "audio", "microphone", "transcript", "music", "cube", "history", "logs", "canvas"]) {
+    const art = expand(React.createElement(Art, { kind }));
+    assert.equal(art.type, "svg");
+    assert.equal(art.props["aria-hidden"], "true");
+    assert.equal(art.props.focusable, "false");
+    assert.equal(art.props["data-art"], kind);
+    assert.equal(findAll(art, node => node.props.onClick || node.props.tabIndex !== undefined).length, 0);
+    const shapes = findAll(art, node => node.type === "path");
+    for (const key of kind === "canvas" ? ["image", "video", "audio"] : [kind]) {
+      const main = expand(React.createElement(Icon, { name: key }));
+      const identity = findAll(main, node => node.type === "path")[0];
+      assert.ok(shapes.some(node => node.props.d === identity.props.d), key);
+    }
+  }
+});
+
+test("clone reference import keeps its label, plus icon and callback in both reference states", () => {
+  const { CloneReferenceImport } = load("@/components/canvas/CanvasCloneDialog");
+  for (const [hasReferences, label] of [[false, "导入参考素材"], [true, "导入新的参考素材"]]) {
+    let calls = 0;
+    const tree = expand(React.createElement(CloneReferenceImport, { hasReferences, onImport: () => calls++ }));
+    const button = buttonWithLabel(tree, label);
+    assert.equal(textContent(button), label);
+    assert.deepEqual(iconNames(button), ["plus"]);
+    button.props.onClick();
+    assert.equal(calls, 1);
+    assert.equal(expand(React.createElement(CloneReferenceImport, { hasReferences })), null);
+  }
+});
+
+test("video editor identifies track sources without changing clip names or open action", () => {
+  const Editor = load("@/components/VideoEditorNode").default;
+  let opened = 0;
+  const tree = expand(React.createElement(Editor, {
+    node: { data: { name: "剪辑" } }, onOpen: () => opened++,
+    inputs: ["audio", "video", "image"].map(kind => ({ id: kind, data: { kind, name: kind + " 文件" } })),
+  }));
+  assert.deepEqual(iconNames(tree), ["cut", "audio", "video", "image"]);
+  assert.match(textContent(tree), /audio 文件video 文件image 文件/);
+  buttonWithLabel(tree, "打开编辑器").props.onClick({ stopPropagation() {} });
+  assert.equal(opened, 1);
+});
+
+test("navigation keeps its active mode, accessible names and callbacks independent of artwork", () => {
+  const events = [];
+  const nav = expand(React.createElement(Topbar, {
+    Icon, section: "audio", theme: "dark", syncStatus: "synced",
+    taskSummary: { total: 3, pending: 1, error: 0 }, onGoVideo: () => events.push("video"),
+  }));
+  for (const [label, name] of [["图片", "image"], ["视频工作台", "video"], ["音频", "audio"], ["Agent", "agent"]]) {
+    const button = buttonWithLabel(nav, label);
+    assert.deepEqual(iconNames(button), [name]);
+    assert.equal(button.props["aria-pressed"], name === "audio");
+  }
+  assert.deepEqual(iconNames(buttonWithLabel(nav, "切换浅色主题")), ["sun"]);
+  assert.deepEqual(iconNames(findAll(nav, item => item.props.href === "/canvas")[0]), ["canvas"]);
+  buttonWithLabel(nav, "视频工作台").props.onClick();
+  const rail = expand(React.createElement(Sidebar, { Icon, section: "settings", sidebarOpen: false, onSection: id => events.push(id) }));
+  assert.equal(findAll(rail, item => item.props["aria-label"] === "设置")[0].props["aria-current"], "page");
+  assert.deepEqual(iconNames(buttonWithLabel(rail, "接口服务商")), ["plug"]);
+  buttonWithLabel(rail, "接口服务商").props.onClick();
+  assert.deepEqual(events, ["video", "providers"]);
+});
+
+test("multi-selection arranges via the grid control and shows disabled download progress", () => {
+  let calls = 0;
+  const render = batchDownloading => expand(React.createElement(Selection, {
+    selectedCount: 2, selectedImageCount: 2, selectedVideoCount: 0, alignmentOptions: [],
+    distributionOptions: [], batchDownloading, onArrange: () => calls++,
+  }));
+  const arrange = buttonWithLabel(render(false), "整理选中");
+  assert.equal(arrange.props.title, "按节点父子关系整理选中对象");
+  assert.deepEqual(iconNames(arrange), ["grid"]);
+  arrange.props.onClick();
+  assert.equal(calls, 1);
+  for (const busy of [false, true]) {
+    const download = buttonWithLabel(render(busy), "批量下载 2 张图片");
+    assert.equal(download.props.disabled, busy);
+    assert.deepEqual(iconNames(download), [busy ? "waiting" : "download"]);
+  }
+});
+
+test("video nodes keep an accessible duration and a separate visual marker", () => {
+  const Card = load("@/components/canvas/CanvasMediaNodeCard").default;
+  for (const videoDuration of ["1:30", ""]) {
+    const card = expand(React.createElement(Card, {
+      node: { id: "clip", data: { kind: "video", url: "/clip.mp4" } }, videoDuration,
+    }));
+    const badge = findAll(card, el => el.props.className === "canvas-video-mark")[0];
+    assert.equal(textContent(badge).trim(), videoDuration ? "视频 · 1:30" : "视频");
+    assert.equal(badge.props["aria-label"], videoDuration ? "视频，时长 1:30" : "视频");
+    assert.deepEqual(iconNames(badge), ["video"]);
+  }
 });
 
 test("canvas action icons render as labeled, decorative vector paths", () => {
@@ -221,4 +306,28 @@ test("Agent welcome routes gain distinct desktop illustrations and keep their se
   assert.equal(selected.length, 1);
   assert.match(selected[0][0], /完整的短视频/);
   assert.equal(selected[0][1], "规划短片");
+});
+
+test("reference strip keeps picking and file upload independent, including the empty state", () => {
+  const loadStrip = createTsRequire(import.meta.dirname, {
+    react: { ...React, useRef: current => ({ current }), useState: value => [value, () => {}] },
+  });
+  const Strip = loadStrip("@/components/CanvasReferenceDraftStrip").default;
+  const events = [];
+  const render = onPickFromCanvas => {
+    const tree = expand(React.createElement(Strip, { references: [], onPickFromCanvas, onFiles: files => events.push(files) }));
+    const [input] = findAll(tree, node => node.type === "input" && node.props.type === "file");
+    input.props.ref.current = { click: () => events.push("upload") };
+    return { tree, input };
+  };
+  const { tree, input } = render(() => events.push("pick"));
+  const pick = buttonWithLabel(tree, "画布点选");
+  assert.deepEqual(iconNames(pick), ["pointer"]);
+  pick.props.onClick();
+  buttonWithLabel(tree, "从画布选择").props.onClick();
+  buttonWithLabel(tree, "上传").props.onClick();
+  const file = { type: "image/png", name: "example.png" };
+  input.props.onChange({ target: { files: [file] }, currentTarget: {} });
+  buttonWithLabel(render().tree, "添加参考素材").props.onClick();
+  assert.deepEqual(events, ["pick", "pick", "upload", [file], "upload"]);
 });

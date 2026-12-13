@@ -13,7 +13,7 @@
 .canvas-tools-context-menu .canvas-menu-copy{gap:0}
 .canvas-tools-context-menu .canvas-menu-copy b{font-size:10px}
 .canvas-tools-context-menu .canvas-menu-copy small{display:none}
-.canvas-tools-context-menu .canvas-menu-shortcut{flex:none;max-width:none;margin-left:auto!important;color:var(--muted);font-size:8px!important;font-weight:750;line-height:1;white-space:nowrap}
+.canvas-tools-context-menu .canvas-menu-shortcut{flex:none;max-width:none;margin-left:auto!important;color:var(--muted);font-size:11px;font-weight:550;line-height:1.35;white-space:nowrap}
 .canvas-tools-context-menu .canvas-menu-divider{height:1px;margin:5px 6px;background:color-mix(in srgb,var(--line) 82%,transparent)}
 .canvas-tools-context-menu .canvas-menu-item:disabled{opacity:.42;cursor:not-allowed}
 .canvas-tools-context-menu .canvas-menu-item:disabled:hover{border-color:transparent;background:transparent;box-shadow:none;transform:none}

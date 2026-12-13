@@ -108,7 +108,7 @@ export default function ImageCard({
         />
         {imageState === "error" && <span className="image-load-error">图片加载失败 · 点击重试</span>}
         {selectionMode && <span className={`select-mark ${selected ? "checked" : ""}`}>{selected && <Icon name="check" size={14} />}</span>}
-        {typeof item.generationMs === "number" && <span className="image-duration">⏱ {Math.max(0, item.generationMs / 1000).toFixed(1)}s</span>}
+        {typeof item.generationMs === "number" && <span className="image-duration"><Icon name="waiting" size={13} /> {Math.max(0, item.generationMs / 1000).toFixed(1)}s</span>}
         <span className="image-source">{item.localFileName ? "本地图片" : sourceLabel(sourceOverride || item.source)}</span>
       </button>
       <div className="image-card-body">

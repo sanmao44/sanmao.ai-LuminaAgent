@@ -35,8 +35,8 @@
 .card { display: flex; min-width: 0; flex-direction: column; gap: 11px; padding: 16px; border: 1px solid var(--line); border-radius: 16px; background: color-mix(in srgb, var(--panel-2) 66%, transparent); transition: border-color .15s ease, transform .15s ease, background .15s ease; }
 .card:hover { transform: translateY(-1px); border-color: color-mix(in srgb, var(--accent) 42%, var(--line)); background: color-mix(in srgb, var(--panel-2) 88%, transparent); }
 .cardTop { display: flex; align-items: center; gap: 10px; }
-.logo { display: grid; place-items: center; flex: none; width: 42px; height: 42px; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; color: #fff; background: linear-gradient(145deg, var(--accent-2), #282255); font-size: 17px; font-weight: 800; }
-.logo img { display: block; width: 100%; height: 100%; object-fit: contain; background: var(--panel); }
+.logo { display: grid; place-items: center; flex: none; width: 42px; height: 42px; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; color: var(--accent-text); background: var(--accent-soft); }
+.logo img { display: block; box-sizing: border-box; padding: 5px; width: 100%; height: 100%; object-fit: contain; background: #fff; }
 .cardTitle { min-width: 0; flex: 1 1 auto; }
 .cardTitle h3 { overflow: hidden; margin: 0 0 3px; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
 .cardTitle span, .meta { color: var(--muted); font-size: 11px; }

@@ -1,5 +1,6 @@
 'use client';
 
+import WorkspaceIcon from '@/components/WorkspaceIcon';
 import { useEffect, useRef } from 'react';
 import type { AgentCommandStep } from '@/packages/contracts/local-command';
 import type { AgentExecutionStep } from '@/packages/contracts/agent-execution-step';
@@ -43,7 +44,7 @@ export default function AgentCommandSteps({ steps, expandAll = false, live = fal
       {visibleSteps.map((step) => isAgentCommandStep(step) ? (
         <details key={step.id} className="agent-command-step" data-state={step.state} open={expandAll || (live && step.state === 'running' && step.kind !== 'file') || undefined}>
           <summary title={commandLine(step)}>
-            <span className="agent-command-caret" aria-hidden="true">›</span>
+            <span className="agent-command-caret" aria-hidden="true"><WorkspaceIcon name="right" size={13} /></span>
             <span className="agent-command-label">
               <strong>{step.label}</strong>
               <code>{commandLine(step)}{step.argumentsTruncated ? '…' : ''}</code>
@@ -72,7 +73,7 @@ export default function AgentCommandSteps({ steps, expandAll = false, live = fal
       ) : (
         <details key={step.id} className="agent-command-step" data-state={step.state} open={expandAll || activeParents.has(step.id) || undefined}>
           <summary title={step.kind === "tool" || step.kind === "image" ? step.toolName : step.label}>
-            <span className="agent-command-caret" aria-hidden="true">›</span>
+            <span className="agent-command-caret" aria-hidden="true"><WorkspaceIcon name="right" size={13} /></span>
             <span className="agent-command-label"><strong>{step.label}</strong><code>{step.kind === "delegation" ? `模型 · ${step.modelId}` : step.kind === "tool" ? step.toolName : step.kind === "image" ? `${step.imageCount} 张图片` : "步骤记录"}</code></span>
             <span className="agent-command-status">{STATUS[step.state]}</span>
           </summary>

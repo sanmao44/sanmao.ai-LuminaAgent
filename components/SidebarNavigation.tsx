@@ -29,7 +29,7 @@ export default function SidebarNavigation({
   return (
     <>
       <div className="nav-caption image-tools-caption">创作</div>
-      <nav className="main-nav image-tools-nav">
+      <nav aria-label="创作工具" className="main-nav image-tools-nav">
         <button aria-label="角度控制台" aria-current={section === 'angle' ? 'page' : undefined} data-tooltip="角度控制台" className={section === 'angle' ? 'active' : ''} onClick={() => onSection('angle')}>
           <Icon name="adjust" /><span>角度控制台</span>
         </button>
@@ -42,7 +42,7 @@ export default function SidebarNavigation({
         <span>管理与设置</span><Icon name="chevron" size={14} />
       </button>
       {(!sidebarOpen || managementNavOpen) && (
-        <nav id="sidebar-management-nav" className="main-nav management-nav">
+        <nav id="sidebar-management-nav" aria-label="管理与设置" className="main-nav management-nav">
           <button aria-label="模型库" aria-current={section === 'models' ? 'page' : undefined} data-tooltip="模型库" className={section === 'models' ? 'active' : ''} onClick={() => onSection('models')}><Icon name="model" /><span>模型库</span></button>
           <button aria-label="接口服务商" aria-current={section === 'providers' ? 'page' : undefined} data-tooltip="接口服务商" className={section === 'providers' ? 'active' : ''} onClick={() => onSection('providers')}><Icon name="plug" /><span>接口服务商</span></button>
           <button aria-label="设置" aria-current={section === 'settings' ? 'page' : undefined} data-tooltip="设置" className={section === 'settings' ? 'active' : ''} onClick={() => onSection('settings')}><Icon name="settings" /><span>设置</span></button>

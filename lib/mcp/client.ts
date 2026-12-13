@@ -228,10 +228,10 @@ async function post(
         response = await (options.fetchImpl || fetch)(server.url, requestInit);
       }
       const issued = response.headers.get('mcp-session-id');
-      if (issued) sessions.set(key, issued);
-    if (response.status === 401 || response.status === 403) throw new McpError(server.name, `MCP 服务拒绝访问（${response.status}），请检查请求头里的凭据`);
-    if (response.status === 404 || response.status === 405) throw new McpError(server.name, `MCP 服务地址不支持 Streamable HTTP（${response.status}），换用支持 Streamable HTTP 的远程地址`);
-    if (response.status >= 400) throw new McpError(server.name, `MCP 服务返回 ${response.status}`);
+      if (issued && response.ok) sessions.set(key, issued);
+    if (response.status === 401 || response.status === 403) throw new McpError(server.name, `MCP 服务拒绝访问（${response.status}），请检查请求头里的凭据`, 'MCP_AUTH');
+    if (response.status === 404 || response.status === 405) throw new McpError(server.name, `MCP 服务地址不支持 Streamable HTTP（${response.status}），换用支持 Streamable HTTP 的远程地址`, session && response.status === 404 ? 'MCP_SESSION_EXPIRED' : 'MCP_ENDPOINT');
+    if (response.status >= 400) throw new McpError(server.name, `MCP 服务返回 ${response.status}`, `MCP_HTTP_${response.status}`);
     if (!options.expectReply) return null;
     const messages = await parseMcpResponse(server, response);
     const message = messages.find((item) => item && item.id !== undefined && String(item.id) === String(payload.id)) || messages.find((item) => item?.result || item?.error) || null;
@@ -282,13 +282,22 @@ async function ensureSession(server: McpServerConfig, options: McpClientOptions 
  * 所以只有调用方明确说 retry !== false 时才重放。
  */
 async function withSession<T>(server: McpServerConfig, options: McpCallOptions, run: () => Promise<T>): Promise<T> {
-  await ensureSession(server, options);
+  let ready = false;
   try {
+    options.signal?.throwIfAborted();
+    await ensureSession(server, options);
+    ready = true;
+    options.signal?.throwIfAborted();
     return await run();
   } catch (error) {
     if (options.retry === false || !(error instanceof McpError) || options.signal?.aborted) throw error;
+    if (/^(?:MCP_AUTH|MCP_ENDPOINT|MCP_OVERSIZE|MCP_HTTP_4\d\d)$/u.test(error.code || '')) throw error;
+    // Initial transport failure used to bypass session recovery entirely. Never replay a write.
+    if (!ready && !/^(?:MCP_HTTP_5\d\d|MCP_TIMEOUT|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|UND_ERR_CONNECT_TIMEOUT)$/u.test(error.code || '')) throw error;
+    options.onReconnect?.();
     sessions.delete(sessionKey(server));
     await ensureSession(server, options);
+    options.signal?.throwIfAborted();
     return await run();
   }
 }

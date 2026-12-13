@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CanvasNode } from "@/lib/canvas/types";
@@ -156,13 +157,13 @@ export default function CanvasAssetCollectionPicker({
       >
         <header>
           <div>
-            <span>＋</span>
+            <span><WorkspaceIcon name="plus" size={18} /></span>
             <div>
               <b id="canvas-asset-collection-picker-title">加入资产库</b>
               <small>{String(node.data.name || "画布素材")}</small>
             </div>
           </div>
-          <button type="button" onClick={onClose} aria-label="关闭加入资产弹窗">×</button>
+          <button type="button" onClick={onClose} aria-label="关闭加入资产弹窗"><WorkspaceIcon name="close" size={17} /></button>
         </header>
         <div className="canvas-asset-collection-picker-body">
           <label>

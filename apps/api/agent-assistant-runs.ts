@@ -24,6 +24,8 @@ type ManagedRunCheckpointOptions = NonNullable<Parameters<AgentAssistantExecutio
 
 export type AgentManagedExecutionControl = Omit<AgentAssistantExecutionControl, 'checkpoint'> & {
   readonly runId?: string;
+  /** The original user message and answers to server-issued clarification questions. */
+  readClarifiedInstruction?: () => string | undefined;
   checkpoint(options?: ManagedRunCheckpointOptions): Promise<void>;
   recordCommandStep?: AgentExecutionStepListener;
   takeProjectRetest?: () => ProjectRetest | undefined;
@@ -510,7 +512,7 @@ function inputFromSnapshot(snapshot: AgentAssistantRunReviewSnapshot, checkpoint
 }
 
 function initialUserMessage(body: Record<string, unknown>) {
-  return inputMessages(body).find((message) => message.role === 'user');
+  return inputMessages(body).findLast((message) => message.role === 'user');
 }
 
 function initialIntentText(body: Record<string, unknown>) {
@@ -623,6 +625,11 @@ function launchLiveRun(
 
   const execution: AgentManagedExecutionControl = {
     runId: record.runId,
+    readClarifiedInstruction() {
+      if (!live.guidanceTexts.length || live.record.completedToolCalls) return;
+      const original = initialUserMessage(initialBody)?.content;
+      return typeof original === 'string' ? [original, ...live.guidanceTexts].join('\n\n') : undefined;
+    },
     signal: controller.signal,
     now: Date.now,
     recordCommandStep(step) {

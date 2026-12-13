@@ -452,7 +452,7 @@ test('统一执行点：未知工具、本轮没下发的工具、未授权写�
   assert.match(notListed.reason, /没有下发工具 document_generate/);
   assert.equal(policy.resolveToolPolicy('document_generate', { ...GATING, deliveryRequest: true }).allowed, true);
   assert.equal(policy.resolveToolPolicy('skill_read', { ...GATING, skillsEnabled: true }).allowed, true);
-  assert.equal(policy.resolveToolPolicy('web_search', GATING).allowed, true, '联网时机由本地决策：不下发但兜底调用放行');
+  assert.equal(policy.resolveToolPolicy('web_search', GATING).allowed, false, '模型不能绕过本轮决策另行搜索');
 
   const readOnly = mcp.mcpToolDefinitions(serverConfig(), [READ_TOOL]);
   assert.equal(policy.resolveToolPolicy('gh__search', GATING, readOnly).allowed, true);

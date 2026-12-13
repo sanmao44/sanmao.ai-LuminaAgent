@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent as ReactClipboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import type { AgentApprovalOutcome } from "@/components/AgentApprovalCard";
@@ -2804,10 +2805,10 @@ export default function CanvasAgentDock({
             </svg>
           </button>
           <button type="button" onClick={clearSession} title="新建对话" aria-label="新建对话">
-            ＋
+            <WorkspaceIcon name="plus" size={16} />
           </button>
           <button type="button" onClick={() => onToggle(false)} title="收起 Agent 助手" aria-label="收起 Agent 助手">
-            —
+            <WorkspaceIcon name="minus" size={16} />
           </button>
         </div>
       </header>
@@ -2818,7 +2819,7 @@ export default function CanvasAgentDock({
               <strong>让 Agent 和画布一起工作</strong>
               <small>结构操作先确认，明确的出图请求会直接生成结果。</small>
             </div>
-            <button type="button" onClick={() => setHelpOpen(false)} aria-label="关闭使用指南">×</button>
+            <button type="button" onClick={() => setHelpOpen(false)} aria-label="关闭使用指南"><WorkspaceIcon name="close" size={15} /></button>
           </div>
           <ol className="canvas-agent-dock-help-steps">
             <li><b>1</b><span><strong>选择对象</strong><small>选中节点后再提问；未选中时读取整张画布概况。</small></span></li>
@@ -2888,7 +2889,7 @@ export default function CanvasAgentDock({
                     {mentionIndex}
                   </b>
                 ) : null}
-                {chip.thumb ? <img src={chip.thumb} alt="" /> : <i aria-hidden="true">{chip.kind === "text" ? "T" : "▣"}</i>}
+                {chip.thumb ? <img src={chip.thumb} alt="" /> : <i aria-hidden="true"><WorkspaceIcon name={chip.kind === "text" ? "file" : "image"} size={14} /></i>}
                 <span>{chip.label}</span>
               </button>
             );
@@ -3270,7 +3271,7 @@ export default function CanvasAgentDock({
         ) : null}
         {!atBottom ? (
           <button type="button" className="canvas-agent-dock-jump" onClick={jumpToBottom} aria-label="回到最新消息">
-            ↓ 最新消息
+            <WorkspaceIcon name="arrowDown" size={15} /> 最新消息
           </button>
         ) : null}
       </div>
@@ -3392,8 +3393,8 @@ export default function CanvasAgentDock({
           />
         ) : null}
         {draftFiles.length ? <div className="canvas-agent-dock-draft-files" aria-label="待发送文件">
-          {draftFiles.map((file) => <span key={file.id} title={file.name}><span aria-hidden="true">▤</span><strong>{file.name}</strong><small>{formatAgentFileSize(file.size || 0)}</small>
-            <button type="button" onClick={() => removeDraftFile(file.id)} aria-label={`移除附件 ${file.name}`}>×</button></span>)}
+          {draftFiles.map((file) => <span key={file.id} title={file.name}><span aria-hidden="true"><WorkspaceIcon name="file" size={15} /></span><strong>{file.name}</strong><small>{formatAgentFileSize(file.size || 0)}</small>
+            <button type="button" onClick={() => removeDraftFile(file.id)} aria-label={`移除附件 ${file.name}`}><WorkspaceIcon name="close" size={15} /></button></span>)}
         </div> : null}
         {draftImages.length ? (
           <div className="canvas-agent-dock-pasted-images" aria-label="待发送图片">
@@ -3520,7 +3521,7 @@ export default function CanvasAgentDock({
               </button>
               {composerMenu === "add" ? <div className="canvas-agent-dock-composer-popover" role="menu" aria-label="添加到本轮">
                 <button type="button" role="menuitem" onClick={() => { setComposerMenu(null); fileInputRef.current?.click(); }}>
-                  <span aria-hidden="true">↥</span><span><strong>上传文件</strong><small>图片、文本、Office、PDF</small></span>
+                  <span aria-hidden="true"><WorkspaceIcon name="upload" size={16} /></span><span><strong>上传文件</strong><small>图片、文本、Office、PDF</small></span>
                 </button>
                 <button type="button" role="menuitem" onClick={() => { setComposerMenu(null); openSkillMenu(""); }}>
                   <SkillIcon size={14} /><span><strong>选择技能</strong><small>指定本轮使用的技能</small></span>

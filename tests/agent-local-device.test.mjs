@@ -70,6 +70,59 @@ test('local intent understands disk follow-ups and keeps package actions literal
     '安装微信\n和QQ','请搜索电脑C盘还有多少存储空间？','如何查询C盘空间','install git --custom xyz','下载 GitHub 技能']) assert.equal(select(text), undefined, text);
 });
 
+test('local intent routes installed application inventory and explicit desktop download requests', () => {
+  assert.deepEqual(select('我电脑上装了哪些软件'), { kind: 'applications', detail: 'list' });
+  assert.deepEqual(select('查看本机目前安装了多少应用程序'), { kind: 'applications', detail: 'count' });
+  assert.deepEqual(select('我电脑上目前装了几个桌面软件。'), { kind: 'applications', detail: 'count' });
+  assert.deepEqual(select('How many desktop apps are installed on my PC?'), { kind: 'applications', detail: 'count' });
+  for (const prompt of ['帮我下载 QQ 的安装程序包，放到桌面。', 'download QQ installer to my desktop']) {
+    assert.deepEqual(select(prompt), { kind: 'package', packageId: 'Tencent.QQ', action: 'download', destination: 'desktop' });
+  }
+  for (const prompt of ['下载 QQ 的安装程序包到 D 盘', '下载 QQ 到桌面并运行它', '安装软件', '怎么查看本机软件列表']) assert.equal(select(prompt), undefined);
+  assert.deepEqual(select('下载 Google Chrome 安装包到我的桌面'), {
+    kind: 'package', packageId: 'Google.Chrome', action: 'download', destination: 'desktop',
+  });
+});
+
+test('installed application inventory is read-only, bounded, and reported from the native receipt', async () => {
+  const names = Array.from({ length: 45 }, (_, index) => `Desktop App ${index + 1}`);
+  const steps = [];
+  const response = await app.runDeviceTurn({ kind: 'applications', detail: 'list' }, {
+    runId: 'application-inventory-run', signal, binding: local,
+    port: { applications: async receivedSignal => { assert.equal(receivedSignal, signal); return names; } },
+    onStep: step => steps.push(step),
+  });
+  assert.equal(response.ok, true);
+  assert.match(response.message, /本机已登记的桌面软件共 45 项/u);
+  assert.match(response.message, /Desktop App 40/u);
+  assert.match(response.message, /另有 5 项未展开/u);
+  assert.doesNotMatch(response.message, /Desktop App 41/u);
+  assert.deepEqual(steps.filter(step => step.state === 'succeeded').map(step => step.toolName), ['device_applications']);
+});
+
+test('desktop download destination is passed through and only a verified receipt is delivered', async () => {
+  const request = select('下载 Google Chrome 安装包到桌面');
+  const directory = path.join(data, 'desktop-download', 'Chrome');
+  const installer = path.join(directory, 'ChromeSetup.exe');
+  let destination;
+  const response = await app.runDeviceTurn(request, {
+    runId: 'desktop-download-run', signal, binding: local,
+    port: {
+      inspect: async () => ({ installed: null, available: '1.2.3' }),
+      download: async (_id, _version, _signal, selectedDestination) => {
+        destination = selectedDestination;
+        return { status: 'completed', directory, files: [{
+          path: installer, size: 12, sha256: createHash('sha256').update('installer').digest('hex'),
+        }] };
+      },
+    },
+  });
+  assert.equal(destination, 'desktop');
+  assert.equal(response.ok, true);
+  assert.deepEqual(response.downloadedFiles.map(file => file.path), [installer]);
+  assert.match(response.message, /已下载并核对 Google Chrome/u);
+});
+
 test('multi-drive reads are visible per drive and incomplete results are never reported as verified', async () => {
   const reads = [];
   const steps = [];
@@ -251,4 +304,54 @@ test('settling the final approval clears the earlier verification gap and counts
   assert.deepEqual(final.result.progressSteps, [completed]);
   assert.equal(final.run.completedToolCalls, 3);
   assert.equal(final.result.verificationGap, undefined);
+});
+
+test('Windows inventory deduplicates Unicode names, reads local versions offline and propagates failures', async () => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  const entries = [{ name: '中文\t工具', version: '1' }, { name: '中文 工具', version: '2' }, { name: 'QQ', version: '9.8' }, { name: 'ｑｑ', version: '9.8' }];
+  const port = createLocalDevicePort({ platform: 'win32', runWinget: async () => assert.fail('Local reads must not contact WinGet'),
+    readWindows: async (kind, receivedSignal) => { assert.equal(kind, 'inventory'); assert.equal(receivedSignal, signal); return entries; } });
+  assert.deepEqual(new Set(await port.applications(signal)), new Set(['QQ', '中文 工具']));
+  assert.deepEqual(await port.inspect('Tencent.QQ', signal), { installed: '9.8', available: null });
+  assert.deepEqual(await port.inspect('Google.Chrome', signal), { installed: null, available: null });
+  entries.push({ name: 'QQ', version: '9.9' });
+  await assert.rejects(port.inspect('Tencent.QQ', signal), /LOCAL_VERSION_UNCONFIRMED/);
+  for (const readWindows of [async () => null, async () => [{ name: 48 }], async () => { throw new Error('private-detail'); }]) {
+    const failed = createLocalDevicePort({ platform: 'win32', readWindows });
+    const result = await app.runDeviceTurn(select('我电脑上装了哪些软件'), { runId: 'inventory-error', port: failed, signal, binding: local });
+    assert.equal(result.verificationGap, 'tool_incomplete');
+    assert.doesNotMatch(JSON.stringify(result), /共 0 项|private-detail/);
+  }
+});
+
+test('WinGet only downloads into a verified redirected desktop and never falls back to a different folder', async () => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  const desktop = path.join(data, '测试桌面');
+  await mkdir(desktop);
+  let destination = desktop;
+  const commands = [];
+  const bytes = Buffer.from('synthetic QQ file');
+  const port = createLocalDevicePort({ platform: 'win32', homeDirectory: data, readWindows: async kind => {
+    assert.equal(kind, 'desktop'); return destination;
+  }, runWinget: async args => {
+    commands.push(args[0]);
+    if (args[0] === 'source') return { code: 0, output: JSON.stringify({ Name: 'winget', Arg: 'https://cdn.winget.microsoft.com/cache',
+      Type: 'Microsoft.PreIndexed.Package', Identifier: 'Microsoft.Winget.Source_8wekyb3d8bbwe' }) };
+    assert.equal(args[args.indexOf('--id') + 1], 'Tencent.QQ');
+    if (args[0] === 'search') return { code: 0, output: 'QQ Tencent.QQ 9.9.9' };
+    assert.equal(args[0], 'download');
+    const folder = args[args.indexOf('--download-directory') + 1];
+    await writeFile(path.join(folder, 'QQ.exe'), bytes);
+    return { code: 0, output: '' };
+  } });
+  const request = select('帮我下载 QQ 的安装程序包，放到桌面。');
+  const response = await app.runDeviceTurn(request, { port, signal, binding: local, runId: 'desktop-download' });
+  assert.deepEqual(commands, ['source', 'search', 'source', 'download']);
+  const [file] = response.downloadedFiles;
+  assert.equal(path.dirname(path.dirname(file.path)), path.join(desktop, 'SANMAO.AI'));
+  assert.equal(file.sha256, createHash('sha256').update(bytes).digest('hex'));
+  for (destination of ['', '../wherever', path.parse(desktop).root, '\\\\host\\share', path.join(data, 'absent'), file.path]) {
+    await assert.rejects(port.download('Tencent.QQ', '9.9.9', signal, 'desktop'));
+  }
+  assert.equal(commands.filter(command => command === 'download').length, 1);
 });

@@ -227,3 +227,23 @@
   .canvas-task-log-panel .canvas-task-log-more>div button{min-height:34px}
   .canvas-task-log-panel .canvas-activity-empty-action{min-height:40px;width:100%}
 }
+
+@media (min-width: 1024px) {
+  .canvas-task-log-panel :is(header small, .canvas-log-filter-control, .canvas-log-filter-select .select-menu-trigger-copy, .canvas-activity-list time, .canvas-activity-list small) { font-size: 11px; }
+  .canvas-task-log-panel :is(.canvas-log-tabs button, .canvas-activity-list p, .canvas-activity-summary, .canvas-activity-summary button) { font-size: var(--type-caption); }
+  .canvas-project-progress :is(small, .canvas-project-progress-heading > span, .canvas-project-progress-eyebrow, .canvas-project-progress-metrics span,
+    .canvas-project-quality-state, .canvas-project-progress-section-heading span, .canvas-project-progress-stage-status) { font-size: 11px; line-height: 1.45; }
+  .canvas-project-progress :is(.canvas-project-progress-heading p, .canvas-project-quality-list b, .canvas-project-quality-empty,
+    .canvas-project-progress-stage-copy b, .canvas-project-progress-export b, .canvas-project-progress-export button) { font-size: var(--type-caption); }
+  .canvas-project-progress :is(.canvas-project-progress-section-heading b, .canvas-project-quality-heading b, .canvas-project-progress-next-copy b) { font-size: var(--type-control); }
+  .canvas-project-progress .canvas-project-progress-metrics { gap: 0; padding-block: 6px; border-block: 1px solid var(--line); }
+  .canvas-project-progress .canvas-project-progress-metrics > div { padding: 3px 10px; background: none; border: 0; border-radius: 0; }
+  .canvas-project-progress .canvas-project-progress-metrics > div + div { border-left: 1px solid var(--line); }
+  .canvas-project-progress .canvas-project-progress-next { background: var(--panel-2); border-color: var(--line); }
+  .canvas-project-progress .canvas-project-progress-next-mark { background: transparent; color: var(--accent-text); }
+  .canvas-project-progress .canvas-project-quality-list button { grid-template-columns: 18px minmax(0,1fr) 16px; }
+  .canvas-project-progress .canvas-project-quality-mark, .canvas-project-progress .canvas-project-progress-stage-mark,
+  .canvas-project-progress .canvas-project-progress-stage-status { border: 0; background: transparent; }
+  .canvas-project-progress .canvas-project-progress-stage-status { padding-inline: 0; }
+  .canvas-project-progress .canvas-project-progress-stage-mark { width: 22px; height: 22px; }
+}

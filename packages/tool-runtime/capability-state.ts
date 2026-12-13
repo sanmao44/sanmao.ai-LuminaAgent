@@ -15,8 +15,6 @@ export type RuntimeImage = {
 
 /** Mutable turn-local state shared by capability ports. */
 export type ToolRuntimeState = {
-  webSearchData?: unknown;
-  webSearchError?: string;
   generatedFiles: GeneratedFile[];
   canvasPatch?: CanvasPatch;
   mcpToolCallCount: number;

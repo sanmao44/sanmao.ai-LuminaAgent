@@ -6,6 +6,7 @@ const illustrations: Record<AgentCreativeFlowKind, ReactNode> = {
   film: (
     <>
       <rect x="5" y="9" width="46" height="32" rx="7" fill="currentColor" opacity=".08" />
+      <rect x="5" y="9" width="46" height="32" rx="7" />
       <path d="M12 9v32M44 9v32" />
       <path d="M5 16h46M5 34h46" opacity=".5" />
       <rect x="16" y="19" width="12" height="12" rx="2.5" fill="currentColor" opacity=".18" />
@@ -20,7 +21,7 @@ const illustrations: Record<AgentCreativeFlowKind, ReactNode> = {
       <rect x="9" y="7" width="34" height="39" rx="6" />
       <circle cx="19" cy="17" r="3" fill="currentColor" opacity=".58" stroke="none" />
       <path d="m13 38 10-11 6 6 4-4 6 7" />
-      <path d="M45 13h5M47.5 10.5v5M46 22h4" opacity=".72" />
+      <path d="M48 15v26a9 9 0 0 1-9 9H18" opacity=".6" />
       <rect x="15" y="42" width="18" height="2" rx="1" fill="currentColor" opacity=".45" stroke="none" />
     </>
   ),
@@ -31,7 +32,7 @@ const illustrations: Record<AgentCreativeFlowKind, ReactNode> = {
       <circle cx="39" cy="22" r="8" fill="currentColor" opacity=".18" />
       <circle cx="17" cy="22" r="8" />
       <circle cx="39" cy="22" r="8" />
-      <path d="M14.5 22h5M36.5 22h5" opacity=".6" />
+      <path d="M10 20q5 0 8-5 2 5 7 5m6 0q5 0 8-5 2 5 7 5" opacity=".8" />
       <path d="M28 15v22" strokeDasharray="2 3" opacity=".38" />
       <circle cx="28" cy="11" r="2" fill="currentColor" opacity=".48" stroke="none" />
     </>
@@ -59,7 +60,7 @@ export default function AgentCreativeFlowIcon({ kind }: { kind: AgentCreativeFlo
         stroke="currentColor"
         strokeLinecap="round"
         strokeLinejoin="round"
-        strokeWidth="1.7"
+        strokeWidth="2.1"
       >
         {illustrations[kind]}
       </svg>

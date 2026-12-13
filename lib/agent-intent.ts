@@ -86,7 +86,7 @@ const imageCorrectionFeedbackPattern = /(?:不是|不对|不符合|不满意|没
 // 先判断用户的“请求模式”，再判断交付物。这里识别的是句子的言语行为
 // （询问、讨论、执行、承接上一轮），而不是把某个功能词直接映射到工具。
 // 这层是图片、文件、联网、MCP 和 Skill 路由共用的安全闸门。
-const capabilityQuestionPattern = /^(?:(?:你|您)?\s*(?:能否|能不能|能|可以|支持|会不会|会).{0,96}(?:吗|么|呢)|.*(?:能做什么|可以做什么|支持什么|有哪些能力|有什么能力|干啥|干什么|做啥|做什么|干哪些|做哪些|会什么|懂什么|能提供什么|能帮我做什么|能帮我干什么)|(?:(?:你|您|助手|系统)\s*)?(?:目前|当前|现在|现阶段)?\s*(?:(?:能否|能不能|能|可以|支持|会不会|会)\s*)?(?:生成|制作|创建|做|创作)?\s*(?:pptx?|幻灯片|演示文稿|word|excel|表格|文档|文件|图片|生图|改图|联网|搜索|浏览器|mcp|技能|画布|模型|视频|音频|代码|zip|压缩包).{0,40}(?:能力|创作能力|支持|可用|能生成|吗|么|呢|如何|怎么样|怎样))(?:[？?。!！]*)$/i;
+const capabilityQuestionPattern = /^(?:(?:你|您)?\s*(?:能否|能不能|能|可以|支持|会不会|会).{0,96}(?:吗|么|呢)|.*(?:能做什么|可以做什么|支持什么|有哪些能力|有什么能力|干啥|干什么|做啥|做什么|干哪些|做哪些|会什么|懂什么|能提供什么|能帮我做什么|能帮我干什么)|(?:(?:你|您|助手|系统)\s*)?(?:目前|当前|现在|现阶段)?\s*(?:(?:能否|能不能|能|可以|支持|会不会|会)\s*)?(?:生成|制作|创建|做|创作)?\s*(?:pptx?|幻灯片|演示文稿|word|excel|表格|文档|文件|图片|生图|改图|浏览器|mcp|技能|画布|模型|视频|音频|代码|zip|压缩包).{0,40}(?:能力|创作能力|支持|可用|能生成|吗|么|呢|如何|怎么样|怎样))(?:[？?。!！]*)$/i;
 const taskLeadPattern = /^(?:请(?!问)|麻烦(?!问)|帮我|给我|给我们|替我|为我|我想(?:要|让你|生成|制作|创建|写|改写|润色|总结|翻译|分析|描述|搜索|打开|执行)|我(?:要|需要)(?!了解|知道|确认|咨询|问|弄清楚)|需要你|直接|开始|继续|再来|按照刚才|基于这个|把它|将其)/i;
 const taskVerbPattern = /(?:生成|制作|创建|写|撰写|改写|润色|总结|翻译|分析|解释|描述|列出|整理|提取|搜索|查询|打开|访问|点击|填写|提交|下载|导出|保存|读取|修改|删除|运行|部署|打包|压缩|渲染|绘制|安装|接入|连接|导入|生图|出图)/i;
 const localInspectionTargetPattern = /(?:本地文件|文件夹|目录|项目(?:文件|目录|里|中|首页)|(?:(?:本地|当前|这个|本|选中(?:的)?)项目)(?:的|中|里)?(?:代码|仓库|构建|测试|脚本|依赖|报错|错误|源码)|代码库|本地代码|文件系统|工作区|workspace|filesystem|file system|[a-z]:[\\/]|\S\.(?:json|csv|xml|yaml|yml|html|css|scss|js|jsx|ts|tsx|mjs|cjs|ps1|sh|md|txt))/i;
@@ -104,7 +104,11 @@ const creativeSimulationPattern = /^(?:(?:如果|假如|倘若|要是).{0,96}(?:
  * instead of growing separate keyword lists.
  */
 export function isCapabilityQuestion(input: string) {
-  return capabilityQuestionPattern.test(clean(input));
+  const text = clean(input);
+  return capabilityQuestionPattern.test(text)
+    || /^(?:请问)?(?:你|您|助手|系统)?(?:目前|当前|现在)?(?:能否|能不能|能|可以|支持|会不会|会)?(?:联网搜索|联网|连网|搜索)(?:功能|能力|服务)?(?:支持吗|可用吗|如何|怎么样|怎样|吗|么|呢)[？?。!！]*$/u.test(text)
+    || /^(?:请问)?(?:你|您|当前助手|本平台|系统)(?:目前|当前|现在)?(?:是|用的|使用的|的)?(?:什么版本|哪个版本|版本是多少|版本号是多少)[？?。!！]*$/u.test(text)
+    || /^(?:(?:帮我|请)?(?:看一下|看看|检查|确认)?(?:当前|现在)?)(?:联网|连网|搜索|联网搜索)(?:设置|功能|开关)?(?:是否|有没有|已)?(?:打开|开启|启用|关闭|可用)(?:了吗|了|吗)?[？?。!！]*$/u.test(text);
 }
 
 /**
@@ -146,6 +150,23 @@ const delegatedTaskPattern = /^我(?:只(?:说|提供|给你|告诉你)|仅(?:�
 const declarativeStatePattern = /^(?:(?:我|我的|当前|默认|系统|助手|模型|他|她|它|刚才|上一轮|这次)[^！？?!]{0,96}(?:已经|已|正在|尚未|还没|没有|没|并未|并没有|不需要|不该|误|错误地|居然|竟然|自动|擅自|设置|配置|启用|接入|连接|开启|关闭|完成|失败|报错|生效|调用了|使用了|生成了|生图了|出图了)[^！？?!]{0,96})$/i;
 const unwantedActionReportPattern = /^(?:我(?:没有|没|并未|并没有)[^！？?!]{0,40}(?:生图|出图|生成图片|图片需求)|(?:他|她|它|系统|助手|模型|刚才|上一轮)[^！？?!]{0,60}(?:误|错误地|居然|竟然|自动|擅自|给我|替我|帮我)[^！？?!]{0,80}(?:生图|出图|生成图片|调用|执行))/i;
 
+/** Discussion of an action never authorizes replaying the action. */
+export function isAgentFeedback(text: string) {
+  const action = /(?:联网|连网|上网|搜|查资料|去查|连什么网|连啥网|调用工具|打开浏览器)/u;
+  const aboutAction = /^(?:请问|我想知道)?(?:你|您|助手|系统|它|他)?(?:刚才|刚刚|现在|目前|当前|这次|上一轮)?(?:到底|又|还)?(?:谁让|谁叫|怎么|为什么|为何|干嘛|凭什么|为啥|是不是|还要|非得|需要|非要|老是|总是|一直|擅自|自动|在干什么|连什么网)/u;
+  const objection = /(?:我|用户).{0,6}(?:没|没有|从没|并未|未曾)(?:要求|让|叫|要|说|请|指示|授权)/u;
+  const relation = /^(?:这|那).{0,16}(?:跟|和|与).{0,24}(?:关系|相干|关联)/u;
+  const discussion = /^(?:请(?:你)?|帮我)?(?:解释(?:一下)?|说明(?:一下)?|介绍(?:一下)?|什么是|讨论)?(?:联网搜索|搜索|联网|连网|上网)(?:(?:功能|结果|模式|工具|引擎|服务)(?:有何|什么|是|怎么|如何|为什么|为何|能否|有什么|失败|出错|没用|不行|有用)|是什么意思|有什么(?:用|意义)|怎么(?:用|开|关|收费)|为什么(?:这么|那么|会|要|又)|会不会(?:收费|联网)|失败|出错|没用|不行|[？?。!！]|$)/u;
+  const reportedRequest = /^(?:我|用户)(?:之前|刚才|先前|上次)?(?:有|曾经|真的)?(?:说过?|要求|让你|叫你|请求).{0,48}(?:吗|么|没|没有)[？?。!！]*$/u;
+  return discussion.test(text) || relation.test(text) || reportedRequest.test(text) || (action.test(text) && (aboutAction.test(text) || objection.test(text)))
+    || /^(?:你|您|助手|系统|它|他).{0,16}(?:怎么|为什么|为啥|到底|总是|又|一直|什么都|啥都).{0,12}(?:不会|不行|不懂|做不了|不能|没做|搞错|弄错|失败|没用|在干什么|在做什么)/u.test(text)
+    || /^(?:why (?:did|do|are|would) you |i (?:did not|didn['’]t|never) ask (?:you )?to ).{0,32}(?:search|browse|look up|go online)/iu.test(text);
+}
+
+export function isCreativeSimulation(text: string) {
+  return creativeSimulationPattern.test(text);
+}
+
 function hasExplicitExecutionFrame(text: string) {
   if (declarativeStatePattern.test(text) || unwantedActionReportPattern.test(text)) return false;
   return taskLeadPattern.test(text)
@@ -181,8 +202,10 @@ export function inferAgentRequestMode(input: string): AgentRequestMode {
   // opposite: it is an execution request asking for confirmation.
   // “你能帮我打开网页吗？” must not become a browser command. An imperative
   // lead such as “请帮我打开网页，可以吗？” is the explicit exception.
-  if (capabilityQuestion || isMcpUsageQuestion(text)) return 'ask';
-  if (creativeSimulationPattern.test(text)) return 'execute';
+  if (capabilityQuestion || isMcpUsageQuestion(text) || isAgentFeedback(text)) return 'ask';
+  if (/^(?:请问\s*)?(?:怎么|怎样|如何|为什么|为何|教我怎么|how (?:do i|to)\b)/iu.test(text)
+    && !/(?:[,，。；;]\s*)(?:请|帮我|再帮我|给我|麻烦|直接|并|然后)/u.test(text)) return 'ask';
+  if (isCreativeSimulation(text)) return 'execute';
   if (genericQuestion && !explicitTask && !taskLeadPattern.test(text)) return 'ask';
 
   if (explicitTask) return 'execute';

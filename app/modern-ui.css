@@ -1,4 +1,4 @@
-/* 2026 desktop creative cockpit: loaded last so the redesign is one reversible layer. */
+/* 2026 desktop creative cockpit: base tokens and shared surfaces. */
 :root,
 html[data-theme="light"] {
   color-scheme: light;
@@ -58,6 +58,8 @@ html[data-theme="dark"] {
 
 html[data-theme="light"], html[data-theme="dark"] {
   --font-ui: "Segoe UI Variable", "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --action-solid: #5747ce;
+  --action-solid-hover: #493aba;
   --type-caption: 12px;
   --type-control: 13px;
   --type-body: 14px;
@@ -203,9 +205,15 @@ input[type="checkbox"], input[type="radio"], progress { accent-color: var(--mode
 .mobile-sidebar-toggle.ui-control--icon { width: 44px; }
 
 /* Super Canvas remains the high-salience product differentiator. */
-.super-canvas-entry { border-color: color-mix(in srgb, var(--modern-accent) 72%, var(--modern-line)); background: linear-gradient(135deg, var(--modern-canvas-from), var(--modern-canvas-to)); color: #fff; box-shadow: 0 8px 22px color-mix(in srgb, var(--modern-accent) 27%, transparent), inset 0 1px 0 rgb(255 255 255 / 26%); }
-.super-canvas-entry:hover, .super-canvas-entry:focus-visible { border-color: var(--modern-accent-2); background: linear-gradient(135deg, var(--modern-canvas-from), var(--modern-canvas-to)); color: #fff; box-shadow: 0 10px 28px color-mix(in srgb, var(--modern-accent) 38%, transparent), 0 0 0 3px color-mix(in srgb, var(--modern-accent) 16%, transparent); transform: translateY(-1px); }
-.super-canvas-entry-badge { background: rgb(255 255 255 / 20%); color: #fff; }
+.super-canvas-entry {
+  background: linear-gradient(125deg, var(--modern-canvas-from), var(--modern-canvas-to));
+  color: #fff;
+  box-shadow: var(--modern-action-shadow), inset 0 1px 0 rgb(255 255 255 / 18%);
+}
+.super-canvas-entry:is(:hover, :focus-visible) {
+  border-color: var(--modern-accent-2);
+  box-shadow: var(--modern-action-shadow-hover);
+}
 
 /* Light canvas elevation is carried by borders and selection rings first. */
 html[data-theme="light"] .canvas-node.selected {
@@ -310,7 +318,6 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
 /* Video creation surface: readable controls, one strong submit action, quiet framing. */
 .video-studio-page { gap: var(--space-3); padding: 20px clamp(16px, 2vw, 32px) 32px; }
 .video-studio-hero { min-height: 0; padding: 16px 20px; border-color: var(--modern-line); border-radius: var(--radius-surface); background: var(--modern-panel); box-shadow: none; }
-.video-hero-orb, .video-eyebrow, .video-hero-tags { display: none; }
 .video-studio-hero h1 { margin: 0 0 5px; font-size: 22px; line-height: 1.3; }
 .video-studio-hero p { max-width: 72ch; font-size: var(--type-caption); line-height: 1.6; }
 .video-studio-grid { gap: var(--space-3); }

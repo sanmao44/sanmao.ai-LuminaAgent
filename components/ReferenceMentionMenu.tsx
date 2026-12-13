@@ -1,5 +1,7 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
+
 import type { ReactNode } from "react";
 
 export type ReferenceMentionKind = "image" | "video" | "text";
@@ -39,7 +41,7 @@ export function ReferenceMentionThumbnail({ reference }: { reference: ReferenceM
       </span>
     );
   }
-  return <span className="reference-mention-fallback-thumbnail">{reference.kind === "video" ? "▶" : "✦"}</span>;
+  return <span className="reference-mention-fallback-thumbnail"><WorkspaceIcon name={reference.kind === "video" ? "video" : "image"} size={18} /></span>;
 }
 
 export default function ReferenceMentionMenu({

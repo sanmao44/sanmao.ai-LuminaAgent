@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useMemo, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { groupBounds, isCanvasReferenceableNode, nodeById } from "@/lib/canvas/model";
 import { canvasNodePaintZIndex } from "@/lib/canvas/layers";
@@ -59,9 +60,9 @@ export default function CanvasGroupLabelLayer({
             style={{ left: bounds.x + 13, top: bounds.y + 11, zIndex, "--canvas-group-color": group.color || "var(--accent)", "--group-color": group.color || "var(--accent)", "--canvas-name-inverse-zoom": 1 / Math.max(zoom, 0.04) } as CSSProperties}
             onPointerDown={(event) => onGroupPointerDown(event, group)}
           >
-            <button type="button" className={`canvas-group-compose ${composing ? "composing" : ""}`} disabled={availableImageCount < 2 || Boolean(composingGroupId)} aria-label={availableImageCount >= 2 ? `宫格拼接组内 ${availableImageCount} 张图片` : "组内至少需要 2 张可用图片才能宫格拼接"} title={availableImageCount >= 2 ? `宫格拼接组内 ${availableImageCount} 张图片` : "组内至少需要 2 张可用图片才能宫格拼接"} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onComposeGroup(group.id); }}>{composing ? "…" : "▦"}</button>
+            <button type="button" className={`canvas-group-compose ${composing ? "composing" : ""}`} disabled={availableImageCount < 2 || Boolean(composingGroupId)} aria-label={availableImageCount >= 2 ? `宫格拼接组内 ${availableImageCount} 张图片` : "组内至少需要 2 张可用图片才能宫格拼接"} title={availableImageCount >= 2 ? `宫格拼接组内 ${availableImageCount} 张图片` : "组内至少需要 2 张可用图片才能宫格拼接"} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onComposeGroup(group.id); }}><WorkspaceIcon name={composing ? "waiting" : "grid"} size={15} /></button>
             <span className="canvas-group-color-mark" aria-hidden="true" title={group.color ? `组颜色 ${group.color}` : "主题默认组颜色"} />
-            <span aria-hidden="true">⌘</span>
+            <span aria-hidden="true"><WorkspaceIcon name="assets" size={14} /></span>
             <CanvasInlineNameEditor value={group.name} fallback={group.name} ariaLabel="对象组名称" editing={renamingGroupId === group.id} onEditingChange={(editing) => onRenamingChange?.(group, editing)} onCommit={(name) => onRename?.(group, name)} className="canvas-group-name" inputClassName="canvas-group-name-input" style={{ "--canvas-name-inverse-zoom": 1 / Math.max(zoom, 0.04) } as CSSProperties} />
             <small>{group.nodeIds.length} 个对象</small>
           </div>

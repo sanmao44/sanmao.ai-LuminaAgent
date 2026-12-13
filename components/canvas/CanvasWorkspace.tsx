@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import {
   useCallback,
   useEffect,
@@ -13565,7 +13566,7 @@ export default function SuperCanvas() {
           },
           {
             id: "cancel-angle",
-            icon: "×",
+            icon: "close",
             label: "取消生成",
             disabled: !pending,
             onClick: () => cancelAngleGeneration(node.id),
@@ -13917,21 +13918,21 @@ export default function SuperCanvas() {
       },
       {
         id: "copy-nodes",
-        icon: "⧉",
+        icon: "copy",
         label: "复制节点",
         title: "复制当前选中的画布节点",
         onClick: close(() => void copySelection()),
       },
       {
         id: "paste",
-        icon: "⌘",
+        icon: "paste",
         label: "粘贴",
         title: "粘贴节点或剪贴板图片到右键位置附近",
         onClick: close(() => void pasteFromClipboard(contextMenu?.world)),
       },
       {
         id: "duplicate",
-        icon: "＋",
+        icon: "duplicate",
         label: "创建副本",
         title: "在画布中直接创建当前选区的副本",
         onClick: close(duplicateSelection),
@@ -13941,27 +13942,27 @@ export default function SuperCanvas() {
     const layerActions: CanvasQuickAction[] = [
       {
         id: "bring-to-front",
-        icon: "⇈",
+        icon: "bring-to-front",
         label: "置于顶层",
         title: "将选中节点作为连续区块移到最上层",
         onClick: close(() => reorderSelection("bring-to-front", layerTargetIds)),
       },
       {
         id: "bring-to-back",
-        icon: "⇊",
+        icon: "bring-to-back",
         label: "置于底层",
         title: "将选中节点作为连续区块移到最底层",
         onClick: close(() => reorderSelection("bring-to-back", layerTargetIds)),
       },
       {
         id: "raise",
-        icon: "↑",
+        icon: "raise",
         label: "上移一层",
         onClick: close(() => reorderSelection("raise", layerTargetIds)),
       },
       {
         id: "lower",
-        icon: "↓",
+        icon: "lower",
         label: "下移一层",
         onClick: close(() => reorderSelection("lower", layerTargetIds)),
       },
@@ -15030,12 +15031,12 @@ export default function SuperCanvas() {
                               chooseGroupArrangeMode(option.value);
                             }}
                           >
-                            <span>{option.icon}</span>
+                            <span><WorkspaceIcon name={option.value} size={16} /></span>
                             <i>
                               <b>{option.label}</b>
                               <small>{option.description}</small>
                             </i>
-                            {arrangeMode === option.value && <em>✓</em>}
+                            {arrangeMode === option.value && <em><WorkspaceIcon name="check" size={15} /></em>}
                           </button>
                         ))}
                       </div>
@@ -15331,7 +15332,7 @@ export default function SuperCanvas() {
       {reusePreview && (
         <div className="canvas-modal-backdrop canvas-reference-preview-backdrop" onClick={(event) => { if (event.target === event.currentTarget) setReusePreview(null); }}>
           <div className="canvas-reference-preview-modal canvas-draft-reference-preview">
-            <header><div><b>{reusePreview.name}</b><small>临时复用参考图 · 不会修改原节点</small></div><button type="button" onClick={() => setReusePreview(null)} aria-label="关闭参考图预览">×</button></header>
+            <header><div><b>{reusePreview.name}</b><small>临时复用参考图 · 不会修改原节点</small></div><button type="button" onClick={() => setReusePreview(null)} aria-label="关闭参考图预览"><WorkspaceIcon name="close" size={18} /></button></header>
             <div className="canvas-reference-preview-stage">{reusePreview.kind === "video" ? <video src={reusePreview.url} controls playsInline /> : <img src={reusePreview.url} alt={reusePreview.name} />}</div>
             <footer><button type="button" onClick={() => { removeReuseReference(reusePreview.id); setReusePreview(null); }}>移除这张参考图</button><button type="button" onClick={() => setReusePreview(null)}>关闭</button></footer>
           </div>
@@ -15454,7 +15455,7 @@ export default function SuperCanvas() {
         <div
           className={`canvas-toast ${notice.kind === "error" ? "error" : ""}`}
         >
-          <span>✦</span>
+          <span><WorkspaceIcon name={notice.kind === "error" ? "failed" : "check"} size={16} /></span>
           <b>{notice.message}</b>
         </div>
       )}

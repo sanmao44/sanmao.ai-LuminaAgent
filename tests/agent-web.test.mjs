@@ -432,3 +432,37 @@ test('上一轮提出可交付文件、本轮只回“1/好/可以”时仍然�
   assert.equal(web.isArtifactFollowUpRequest('今天天气不错，讲个笑话', '1'), false);
   assert.equal(web.isArtifactFollowUpRequest('这份文档主要讲了三点结论', '2'), false);
 });
+
+test('device state, objections and tool discussion cannot authorize web access', () => {
+  for (const text of ['我电脑上目前装了几个桌面软件。', '我没让你联网', '这跟联网有什么关系？', '你现在怎么什么都不会？',
+    '你为什么又去搜索？', '这跟搜索有什么关系？', '我都没让他连网，他连什么网？', '你能联网吗？', '刚才为什么要联网？',
+    '帮我下载 QQ 的安装程序包，放到桌面。', '我电脑上当前的版本是什么？', '查询微信版本', 'How many desktop apps are installed on my PC?',
+    'Why did you search the web?', '如果鲁迅在海南，他会怎么说？', '联网为什么这么慢？', '搜索怎么用？',
+    '联网会不会收费？', '连网有什么意义？', '我之前说了查天气吗？', '查一下我的数据']) {
+    for (const mode of ['auto', 'always']) {
+      const decision = web.shouldUseAgentWebSearch(mode, text);
+      assert.equal(decision.shouldSearch, false, text);
+      assert.equal(decision.query, '', text);
+    }
+  }
+});
+
+test('smart mode requires a request for information, not a subject mentioned in conversation', () => {
+  for (const input of ['我今天看了新闻', '我不想看新闻', '看新闻真累', '演出很精彩', '这和天气有什么关系？', '谁让你去搜新闻的？', '为什么你去搜新闻？']) {
+    assert.equal(web.shouldUseAgentWebSearch('auto', input).query, '', input);
+  }
+  for (const input of ['上海天气', '本周英超赛程', '告诉我今天上海的天气', '查一下为什么会下雨', '搜索什么是光合作用', '联网搜索上海今天天气怎么样？']) {
+    assert.equal(web.shouldUseAgentWebSearch('auto', input).shouldSearch, true, input);
+  }
+});
+
+test('short follow-ups inherit a public subject from the immediately preceding user turn only', () => {
+  const publicTurn = { role: 'user', content: '今天 AI 有什么新闻？' };
+  const error = { role: 'assistant', content: 'private-error-text: 搜索失败' };
+  for (const content of ['我电脑上装了哪些软件？', '下载 QQ 安装程序包到桌面', '我没让你搜', '你好']) {
+    for (const text of ['结果呢', '现在呢？', '真的吗？']) {
+      assert.equal(web.shouldUseAgentWebSearch('auto', text, [publicTurn, { role: 'user', content }, error]).query, '');
+    }
+  }
+  assert.equal(web.shouldUseAgentWebSearch('auto', '现在呢？', [publicTurn, error]).query, publicTurn.content + ' 现在呢？');
+});

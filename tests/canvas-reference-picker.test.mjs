@@ -8,8 +8,6 @@ const component = (await readFile(new URL("../components/canvas/CanvasWorkspace.
   .replace(/\r\n/g, "\n");
 const viewportOverlay = (await readFile(new URL("../components/canvas/CanvasViewportOverlay.tsx", import.meta.url), "utf8"))
   .replace(/\r\n/g, "\n");
-const draftStrip = (await readFile(new URL("../components/CanvasReferenceDraftStrip.tsx", import.meta.url), "utf8"))
-  .replace(/\r\n/g, "\n");
 const nodeReferenceStrip = (await readFile(new URL("../components/canvas/CanvasNodeReferenceStrip.tsx", import.meta.url), "utf8"))
   .replace(/\r\n/g, "\n");
 const styles = (await readFile(new URL("../app/canvas.css", import.meta.url), "utf8"))
@@ -55,9 +53,6 @@ test("reference picking keeps blank-canvas panning and restores the picker curso
 });
 
 test("reference controls expose canvas picking while keeping file upload available", () => {
-  assert.match(draftStrip, /onPickFromCanvas\?: \(\) => void/);
-  assert.match(draftStrip, /⌁ 画布点选/);
-  assert.match(draftStrip, /onClick=\{\(\) => inputRef\.current\?\.click\(\)\}/);
   assert.match(component, /onPickFromCanvas\?: \(role\?: CanvasInputRole\) => void/);
   assert.match(component, /onPickFromCanvas=\{onPickFromCanvas\}/);
   assert.match(component, /从画布选择参考素材/);

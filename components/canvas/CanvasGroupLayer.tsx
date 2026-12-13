@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useMemo, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { groupBounds, isCanvasReferenceableNode, nodeById } from "@/lib/canvas/model";
 import { canvasGroupPaintZIndex } from "@/lib/canvas/layers";
@@ -150,7 +151,7 @@ export default function CanvasGroupLayer({
                 {composing ? "…" : "▦"}
               </button>
               <span className="canvas-group-color-mark" aria-hidden="true" title={group.color ? `组颜色 ${group.color}` : "主题默认组颜色"} />
-              <span aria-hidden="true">⌘</span>
+              <span aria-hidden="true"><WorkspaceIcon name="canvas" size={14} /></span>
               <CanvasInlineNameEditor
                 value={group.name}
                 fallback={group.name}

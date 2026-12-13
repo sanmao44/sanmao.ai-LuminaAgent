@@ -1,5 +1,6 @@
 'use client';
 
+import WorkspaceIcon from '@/components/WorkspaceIcon';
 import { createPortal } from 'react-dom';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { CANVAS_Z_INDEX } from '@/lib/canvas/layers';
@@ -202,7 +203,7 @@ export default function MiniMaxVoicePicker({ model, providerKey, value, onChange
     return <div className={`minimax-voice-option${isSelected ? ' is-selected' : ''}`} key={voice.voiceId}>
       <button type="button" className="minimax-voice-option-main" data-minimax-voice-choice onClick={() => chooseVoice(voice.voiceId)} aria-pressed={isSelected}>
         <span className="minimax-voice-option-copy"><strong>{voice.name}</strong><small>{voice.languageLabel}</small></span>
-        {isSelected && <b className="minimax-voice-check" aria-label="当前选中">✓</b>}
+        {isSelected && <b className="minimax-voice-check" aria-label="当前选中"><WorkspaceIcon name="check" size={15} /></b>}
       </button>
       <span className="minimax-voice-sample"><VoiceSampleButton model={model} voice={voice.voiceId} providerKey={providerKey} compact /></span>
     </div>;
@@ -224,9 +225,9 @@ export default function MiniMaxVoicePicker({ model, providerKey, value, onChange
       onWheel={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
     >
-      <div className="minimax-voice-panel-head"><div><strong>快速选择</strong><small>{currentLabel}</small></div><button type="button" onClick={closeQuick} aria-label="关闭音色选择">×</button></div>
+      <div className="minimax-voice-panel-head"><div><strong>快速选择</strong><small>{currentLabel}</small></div><button type="button" onClick={closeQuick} aria-label="关闭音色选择"><WorkspaceIcon name="close" size={16} /></button></div>
       <div className="minimax-voice-quick-list"><div className="minimax-voice-section-title"><span>{quickLabel}</span><small>{quickVoices.length} 个</small></div>{quickVoices.map(renderVoice)}</div>
-      <button type="button" className="minimax-voice-browse-all" onClick={openDialog}>浏览全部 {voices.length} 个音色 <span aria-hidden="true">→</span></button>
+      <button type="button" className="minimax-voice-browse-all" onClick={openDialog}>浏览全部 {voices.length} 个音色 <span aria-hidden="true"><WorkspaceIcon name="rightArrow" size={16} /></span></button>
     </div>,
     document.body,
   ) : null;
@@ -247,8 +248,8 @@ export default function MiniMaxVoicePicker({ model, providerKey, value, onChange
       }}
     >
       <section id={dialogId} className="minimax-voice-dialog" role="dialog" aria-modal="true" aria-labelledby={`${dialogId}-title`} tabIndex={-1} onKeyDown={trapDialogTab}>
-        <div className="minimax-voice-dialog-head"><div><strong id={`${dialogId}-title`}>选择音色</strong><small>MiniMax 系统音色 · {voices.length} 个{providerKey === 'cangyuan' ? ' · 官方参考样音，试听不消耗额度' : ''}</small></div><button type="button" className="minimax-voice-dialog-close" onClick={closeDialog} aria-label="关闭音色选择">×</button></div>
-        <label className="minimax-voice-dialog-search"><span aria-hidden="true">⌕</span><input ref={dialogSearchRef} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索音色名称或语言" aria-label="搜索音色名称或语言" />{query && <button type="button" aria-label="清空搜索" onClick={() => setQuery('')}>×</button>}</label>
+        <div className="minimax-voice-dialog-head"><div><strong id={`${dialogId}-title`}>选择音色</strong><small>MiniMax 系统音色 · {voices.length} 个{providerKey === 'cangyuan' ? ' · 官方参考样音，试听不消耗额度' : ''}</small></div><button type="button" className="minimax-voice-dialog-close" onClick={closeDialog} aria-label="关闭音色选择"><WorkspaceIcon name="close" size={16} /></button></div>
+        <label className="minimax-voice-dialog-search"><span aria-hidden="true"><WorkspaceIcon name="search" size={16} /></span><input ref={dialogSearchRef} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索音色名称或语言" aria-label="搜索音色名称或语言" />{query && <button type="button" aria-label="清空搜索" onClick={() => setQuery('')}><WorkspaceIcon name="close" size={16} /></button>}</label>
         <div className="minimax-voice-dialog-body">
           <aside className="minimax-voice-category-list" aria-label="按语言分类">
             {categories.map((category) => <button key={category.id} type="button" className={language === category.id ? 'is-active' : ''} aria-pressed={language === category.id} onClick={() => setLanguage(category.id)}><span>{category.label}</span><b>{category.count}</b></button>)}

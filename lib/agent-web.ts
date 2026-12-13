@@ -1,28 +1,11 @@
 import { isVideoDownloadBrowserSession, type VideoDownloadBrowserSession } from '../packages/contracts/video-download';
 import { defaultAgentImageFollowUps, sanitizeAgentFollowUps, type AgentFollowUpSuggestion } from '../packages/contracts/agent';
-import { isMcpServiceManagementInstruction, isMcpUsageQuestion, isPromptOnlyRequest } from './agent-intent';
+import { decideWebAccess } from '../packages/agent-core/web-intent';
+export { agentResearchBeforeDelivery } from '../packages/agent-core/web-intent';
+import { isAgentFeedback, isCapabilityQuestion, isCreativeSimulation, isMcpServiceManagementInstruction, isMcpUsageQuestion, isPromptOnlyRequest } from './agent-intent';
 
-export type AgentWebMode = 'auto' | 'always' | 'off';
-
-export type AgentWebDecisionReason =
-  | 'off'
-  | 'always'
-  | 'explicit-search'
-  | 'fact-verification'
-  | 'time-sensitive'
-  | 'recommendation'
-  | 'comparison'
-  | 'location-sensitive'
-  | 'context-follow-up'
-  | 'ordinary-chat';
-
-export type AgentWebContextMessage = { role?: 'user' | 'assistant'; content?: string };
-
-export type AgentWebDecision = {
-  shouldSearch: boolean;
-  reason: AgentWebDecisionReason;
-  query: string;
-};
+import type { AgentWebMode, AgentWebDecision, AgentWebContextMessage } from '../packages/contracts/planning';
+export type { AgentWebMode, AgentWebDecision, AgentWebDecisionReason, AgentWebContextMessage } from '../packages/contracts/planning';
 
 export type BrowserAutomationStep = 'navigate' | 'inspect' | 'search' | 'select' | 'sort' | 'download' | 'interact';
 
@@ -305,25 +288,6 @@ export function resolveAgentWebMode(value: unknown, legacy?: unknown): AgentWebM
   return legacy === false ? 'off' : 'auto';
 }
 
-const explicitSearchPattern = /(?:联网|上网|搜索|查询|查找|检索|查证|核验|核实|找来源|给出处|官方(?:网站|公告)?|查新闻|查一下|查资料|搜一下|搜寻|找一?个|推荐几个|帮我选|值得买|哪里有).{0,32}|(?:search|look\s*up|check|verify|browse|find|recommend|compare)\b/i;
-const questionPattern = /(?:[吗呢么][。.!！?？]*$|[?？]|\b(?:who|what|when|where|which|how|why|is|are|did|does|do|can)\b|(?:谁|什么|哪个|哪些|哪里|哪家|怎么|如何|多少|几家|值得不值得|好不好|怎么样|有何).{0,20}(?:吗|呢|？|\?|$))/i;
-const timeSensitivePattern = /(?:今天|今日|刚刚|现在|当前|实时|最新|近期|本周|本月|今年|最近|目前|截至|进展|更新|新闻|快讯|突发|天气|温度|价格|报价|股价|汇率|版本|更新日志|排名|比赛|赛程|比分|政策|法规|选举|任命|发布会|上映)/i;
-const verificationPattern = /(?:去世|逝世|死亡|病逝|失踪|辞职|离任|任职|当选|获奖|发布|上映|下架|关闭|宕机|真假|真伪|属实|谣言|假消息|辟谣|是否正确|是否存在|是否还在|还活着|发生了吗|是真的吗|真的假的|对不对|准确吗)/i;
-const externalFactPattern = /(?:人物|公司|机构|组织|品牌|产品|型号|版本|政策|法规|事件|新闻|消息|天气|价格|汇率|职位|职务|总理|总统|CEO|创始人|作者|导演|演员|地点|城市|国家|学校|医院|平台|服务|接口|API|上市|召回|故障)/i;
-const recommendationPattern = /(?:推荐|建议买|值得买|适合我|帮我选|选择哪|哪个更好|哪个好|哪家好|性价比|避坑|排行榜|排名|附近|周边|攻略|路线|行程|住宿|酒店|餐厅|咖啡店|门票|活动|展览|演出|旅游|旅行|购物|购买|订票|best|recommend|where to|worth buying|nearby|itinerary|hotel|restaurant)/i;
-const comparisonPattern = /(?:对比|比较|区别|差异|优缺点|哪个好|哪个更|选哪个|vs\.?|versus|compare|comparison|difference|pros?\s*(?:and|&)\s*cons?)/i;
-const locationSensitivePattern = /(?:附近|周边|本地|当地|在我这里|到哪里|哪里可以|哪个城市|路线|天气|温度|空气质量|交通|门票|酒店|餐厅|咖啡店|活动|展览|演出|旅游|旅行|nearby|local|weather|air quality|traffic|route|hotel|restaurant)/i;
-const strongLocationPattern = /(?:附近|周边|当地|在我这里|到哪里|哪里可以|哪个城市|路线|天气|温度|空气质量|交通|门票|酒店|餐厅|咖啡店|展览|演出|旅游|旅行|nearby|near me|weather|air quality|traffic|route|hotel|restaurant)/i;
-const localDeviceResourcePattern = /(?:(?:本机|本设备|这台(?:电脑|机器|设备)|本地|local)\s*(?:的)?\s*(?:笔记|文件|文档|图片|照片|视频|音频|音乐|模型|部署|数据库|代码|项目|仓库|目录|文件夹|磁盘|硬盘|缓存|环境|应用|软件|程序|数据|资料|脚本|配置|日志|端口|主机|服务器|notes?|files?|documents?|models?|database|repo|folder)|(?:笔记|文件|文档|图片|照片|模型|数据|资料|代码|项目|数据库|缓存)[^，。！？]{0,6}(?:都|全)?(?:存|保存|存储|放)(?:在|到)?\s*(?:本机|本设备|本地))/i;
-const contextFollowUpPattern = /(?:^|[\s，。！？])(?:(?:他|她|它|其|这个人|那个人|该人物|该事件|这件事|这个消息|该消息)(?:现在|目前|后来|之后|最近)?(?:怎么样|如何|还在吗|还好吗|是否还在|的情况|的进展)?|(?:后来|之后|现在|目前|最近)(?:怎么样|如何|呢)?|结果呢|进展呢)(?:[\s，。！？]|$)/i;
-const creativeOrArtifactPattern = /(?:生图|画图|绘图|改图|修图|海报|插画|提示词|prompt|代码|编程|typescript|javascript|python|脚本|文件|附件|总结|概括|改写|润色|翻译|摘要|整理成|数学题|公式|推导|证明|教程|步骤|怎么做|如何制作|设计方案)/i;
-const conversationalPattern = /^(?:你好|嗨|哈喽|谢谢|感谢|晚安|早上好|你好吗|你是谁|你叫什么|能帮我吗|可以吗|在吗|有人吗)[。.!！?？]*$/i;
-const stableConceptPattern = /^(?:请问)?(?:什么是|何为|请解释|解释一下|如何理解).{0,80}(?:概念|原理|定义|理论|算法|语法|函数|定理|物理|化学|数学|生物|编程|代码|机制|方法|光合作用|相对论|递归|向量|概率)[。.!！?？]*$/i;
-const explanatoryQuestionPattern = /^(?:[^。！？?？]{0,40}(?:为什么|为何|怎么会)|why\b)/i;
-const researchThenDeliverPattern = /^(?:请|帮我|请帮我)?\s*(?:先\s*)?(?:联网|上网|搜索|查询|查找|检索|查一下|查资料|查证|核验|核实)[^。！？]{1,240}?(?=(?:[,，]\s*(?:(?:然后|再|并)\s*)?|\s*(?:然后|再|并)\s*)(?:做成|制作|生成|导出|整理成|写成|输出|保存))/i;
-const generalConceptPattern = /^(?:请问)?(?:什么是|何为|请解释|解释一下|如何理解)\s*[^。！？?？]{1,96}[。.!！?？]*$/i;
-const searchOptOutPattern = /(?:不要|别|无需|不用|不需要|禁止|关闭|关掉|不想|先不).{0,12}(?:联网|上网|搜索|查询|查找|检索|浏览|联网搜索)|(?:联网|上网|搜索|查询|查找|检索|浏览|联网搜索).{0,12}(?:不要|别|无需|不用|不需要|禁止|关闭|关掉)/i;
-const capabilityQuestionPattern = /^(?:(?:你|您)?\s*(?:能否|能不能|能|可以|支持|会不会|会).{0,96}(?:吗|么|呢)|.*(?:能做什么|可以做什么|支持什么|有哪些能力|有什么能力|干啥|干什么|做啥|做什么|干哪些|做哪些|会什么|懂什么|能提供什么|能帮我做什么|能帮我干什么))(?:[？?。!！]*)$/i;
 const githubRepositoryUrlPattern = /https?:\/\/(?:www\.)?github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\.git)?/i;
 const fullGithubRepository = /^https?:\/\/(?:www\.)?github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/?$/i;
 const githubSkillSource = /https?:\/\/(?:www\.)?github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/(?:tree|blob)\/[\w./%~-]+)?/gi;
@@ -337,90 +301,16 @@ const explicitSkill = /\bskills?\b|技能/i;
 // 否则助手明明能查状态、能启停，却看不到入口。
 const mcpRuntimePattern = /(?:浏览器|browser|playwright|chromium)[^，。！？]{0,12}(?:运行时|组件|控制|工具|服务)|(?:运行时|浏览器控制)[^，。！？]{0,10}(?:状态|没反应|用不了|不能用|安装|启动|开启|停止|关闭)/i;
 
-function normalizeWebText(value: unknown, limit = 320) {
-  return String(value || '').replace(/\s+/g, ' ').trim().slice(0, limit);
-}
-
-function relevantContextForQuery(input: string, context: AgentWebContextMessage[]) {
-  if (!contextFollowUpPattern.test(input)) return '';
-  const previous = context
-    .slice(-8)
-    .reverse()
-    .filter((message) => typeof message?.content === 'string' && message.content.trim())
-    .slice(0, 2)
-    .map((message) => normalizeWebText(message.content, 180));
-  return previous.join(' ');
-}
-
-/** In a research-plus-file request, send the research clause to search. */
-export function agentResearchBeforeDelivery(input: string) {
-  const research = researchThenDeliverPattern.exec(input.trim())?.[0].trim() || '';
-  return /(?:附件|上传的|本地|本机|工作区)/i.test(research) ? '' : research;
-}
-
-/** Build a bounded query without sending the full conversation to a search provider. */
-export function buildAgentWebQuery(input: string, context: AgentWebContextMessage[] = []) {
-  const current = normalizeWebText(input);
-  const contextText = relevantContextForQuery(current, context);
-  return normalizeWebText(contextText ? `${contextText} ${current}` : current);
-}
-
-function hasConcreteTopic(text: string) {
-  if (externalFactPattern.test(text)) return true;
-  const chunks = text.match(/[\u4e00-\u9fff]{2,}/g) || [];
-  const stopWords = /^(?:请问|帮我|告诉我|想知道|是否|是不是|有没有|怎么|如何|为什么|什么|哪个|哪里|谁|何时|多少|现在|目前|这个消息|这件事|真的吗|真的假的)$/;
-  return chunks.some((chunk) => !stopWords.test(chunk));
-}
-
-/**
- * Decide locally whether the current request needs a fresh external source.
- * The returned query is deliberately bounded and only includes context for
- * pronoun/ellipsis follow-ups.
- */
 export function shouldUseAgentWebSearch(mode: AgentWebMode, input: string, context: AgentWebContextMessage[] = []): AgentWebDecision {
-  const text = normalizeWebText(input);
-  const query = buildAgentWebQuery(text, context);
-  if (mode === 'off') return { shouldSearch: false, reason: 'off', query };
-  // An explicit user opt-out wins over the automatic and "always" modes. It
-  // is safer to answer from the configured model than to silently browse when
-  // the user explicitly said not to connect or search.
-  if (searchOptOutPattern.test(text)) return { shouldSearch: false, reason: 'ordinary-chat', query };
-  // A capability question asks what the assistant can do; it is not a request
-  // for current external facts. This gate also wins in "always" mode because
-  // searching here only adds latency and produces irrelevant sources.
-  if (capabilityQuestionPattern.test(text) || isMcpUsageQuestion(text)) return { shouldSearch: false, reason: 'ordinary-chat', query };
-  // “搜索某网站并继续点击/评论”是浏览器页面操作，不应被普通联网搜索抢先消费。
-  if (likelyBrowserAutomationRequest(text)) return { shouldSearch: false, reason: 'ordinary-chat', query };
-  if (mode === 'always') return { shouldSearch: Boolean(query), reason: 'always', query };
-  if (!text) return { shouldSearch: false, reason: 'ordinary-chat', query };
+  return decideWebAccess(mode, input, context, {
+    isDiscussion: text => isAgentFeedback(text) || isCapabilityQuestion(text) || isMcpUsageQuestion(text) || isCreativeSimulation(text),
+    isPageAction: likelyBrowserAutomationRequest,
+  });
+}
 
-  const explicit = explicitSearchPattern.test(text);
-  if (explicit) return { shouldSearch: true, reason: 'explicit-search', query };
-  if (creativeOrArtifactPattern.test(text) || conversationalPattern.test(text)) return { shouldSearch: false, reason: 'ordinary-chat', query };
-  if (stableConceptPattern.test(text) || (generalConceptPattern.test(text) && !/(?:最新|当前|现在|来源|核验|是真的吗|是否存在|官网|文档地址|版本)/i.test(text))) {
-    return { shouldSearch: false, reason: 'ordinary-chat', query };
-  }
-
-  const question = questionPattern.test(text);
-  const verification = verificationPattern.test(text);
-  const timeSensitive = timeSensitivePattern.test(text) && (question || hasConcreteTopic(text));
-  const recommendation = recommendationPattern.test(text) && hasConcreteTopic(text);
-  const comparison = comparisonPattern.test(text) && hasConcreteTopic(text);
-  const locationSensitive = locationSensitivePattern.test(text) && hasConcreteTopic(text)
-    && !(localDeviceResourcePattern.test(text) && !strongLocationPattern.test(text));
-  const contextFollowUp = contextFollowUpPattern.test(text) && relevantContextForQuery(text, context).length > 0;
-  const factQuestion = question && hasConcreteTopic(text);
-
-  if (contextFollowUp) return { shouldSearch: true, reason: 'context-follow-up', query };
-  if (verification) return { shouldSearch: true, reason: 'fact-verification', query };
-  if (recommendation) return { shouldSearch: true, reason: 'recommendation', query };
-  if (comparison) return { shouldSearch: true, reason: 'comparison', query };
-  if (locationSensitive) return { shouldSearch: true, reason: 'location-sensitive', query };
-  if (timeSensitive) return { shouldSearch: true, reason: 'time-sensitive', query };
-  if (factQuestion && (externalFactPattern.test(text) || !explanatoryQuestionPattern.test(text))) {
-    return { shouldSearch: true, reason: 'fact-verification', query };
-  }
-  return { shouldSearch: false, reason: 'ordinary-chat', query };
+/** Only a permitted public search can supply a query. */
+export function buildAgentWebQuery(input: string, context: AgentWebContextMessage[] = []) {
+  return shouldUseAgentWebSearch('auto', input, context).query;
 }
 
 /** Identify a new image request before allowing the chat model to stream text. */

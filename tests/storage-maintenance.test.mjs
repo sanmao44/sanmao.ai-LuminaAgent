@@ -55,6 +55,7 @@ test('counts legacy profile, separate provider state, logs, database sidecars an
   await f.file('snapshot.key', 89, f.provider);
   await f.file('unrelated-workspace.json', 10000, f.provider);
   await f.file('nested/external.png', 89, f.media);
+  await f.file('nested/external.avif', 103, f.media);
   await f.file('nested/external.mp4', 97, f.media);
   await f.file('nested/external.wav', 101, f.media);
   const usage = await f.getStorageUsage('', '');
@@ -67,11 +68,11 @@ test('counts legacy profile, separate provider state, logs, database sidecars an
   assert.equal(usage.snapshots.bytes, 84);
   assert.equal(usage.trash.bytes, 47);
   assert.equal(usage.artifacts.bytes, 112);
-  assert.equal(usage.images.bytes, 150);
+  assert.equal(usage.images.bytes, 253);
   assert.equal(usage.videos.bytes, 164);
   assert.equal(usage.audio.bytes, 172);
   assert.equal(usage.other.bytes, 73);
-  assert.equal(usage.totalBytes, Object.values(entries).reduce((a, b) => a + b, 0) + 79 + 83 + 89 + 89 + 97 + 101);
+  assert.equal(usage.totalBytes, Object.values(entries).reduce((a, b) => a + b, 0) + 79 + 83 + 89 + 89 + 97 + 101 + 103);
   assertTotal(usage);
   assert.equal(usage.partial, false);
   assert.equal(f.settingsReads, 0);

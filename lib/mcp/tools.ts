@@ -3,6 +3,7 @@ import { MCP_MAX_TOOL_NAME_LENGTH, MCP_MAX_TOOLS_PER_SERVER, listMcpServers } fr
 import { listMcpServerTools } from './client';
 import type { McpTimeouts } from './client';
 import type { McpRemoteTool, McpServerConfig } from './types';
+import type { McpDiscoveryIssue } from '@/packages/contracts/mcp';
 import { filesystemTextRangeProperties, usesFilesystemTextRange } from './filesystem-text-lines';
 import { isFilesystemEditCall } from './filesystem-edit';
 import { filesystemTextSearchSchema } from './filesystem-search';
@@ -294,11 +295,13 @@ export function mcpServersForTurn(
 type McpToolCacheEntry = { at: number; signature: string; tools: ToolDefinition[] };
 const toolCache = new Map<string, McpToolCacheEntry>();
 
-function toolCacheKey(server: McpServerConfig) {
-  return JSON.stringify([server.transport || 'http', server.url, server.command || '', server.args || [], server.cwd || '']);
+function toolCacheKey(server: McpServerConfig, dataDir?: string) {
+  // Account, permissions, enabled tools and endpoint must all match the cached listing.
+  return createHash('sha256').update(JSON.stringify([dataDir, server])).digest('hex');
 }
 
 type McpLoadOptions = {
+  onReconnect?: () => void;
   servers?: readonly McpServerConfig[];
   /** 本轮优先保留的服务 id；用于避免关键服务被全局工具预算截断。 */
   priorityServerIds?: readonly string[];
@@ -312,7 +315,7 @@ type McpLoadOptions = {
   roots?: readonly string[];
 };
 
-export type McpToolRuntime = { servers: McpServerConfig[]; tools: ToolDefinition[] };
+export type McpToolRuntime = { servers: McpServerConfig[]; tools: ToolDefinition[]; issues?: McpDiscoveryIssue[] };
 
 function orderMcpServers(servers: readonly McpServerConfig[], priorityServerIds: readonly string[] = []) {
   if (!priorityServerIds.length || servers.length < 2) return [...servers];
@@ -333,22 +336,27 @@ export function clearMcpToolCache(serverId?: string) {
  * 拉取已启用服务的工具，best-effort：单个服务连不上或超时只跳过它，
  * 不能让 MCP 的可用性影响到普通对话。
  */
-async function loadForServers(servers: readonly McpServerConfig[], options: McpLoadOptions): Promise<ToolDefinition[]> {
+async function loadForServers(servers: readonly McpServerConfig[], options: McpLoadOptions, issues?: McpDiscoveryIssue[]): Promise<ToolDefinition[]> {
   if (!servers.length) return [];
   const now = options.now || Date.now;
   const cacheable = options.cache !== false;
   const definitions: ToolDefinition[] = [];
   const settled = await Promise.all(servers.map(async (server) => {
-    const signature = toolCacheKey(server);
+    const signature = toolCacheKey(server, options.dataDir);
     const cached = cacheable ? toolCache.get(server.id) : undefined;
     if (cached && cached.signature !== signature) toolCache.delete(server.id);
     if (cached && cached.signature === signature && now() - cached.at < MCP_TOOL_CACHE_TTL_MS) return cached.tools;
     try {
-      const tools = await listMcpServerTools(server, { fetchImpl: options.fetchImpl, now: options.now, timeouts: options.timeouts, signal: options.signal });
+      const tools = await listMcpServerTools(server, { fetchImpl: options.fetchImpl, now: options.now, timeouts: options.timeouts, signal: options.signal, onReconnect: options.onReconnect });
       const built = mcpToolDefinitions(server, tools, { dataDir: options.dataDir });
-      if (cacheable) toolCache.set(server.id, { at: now(), signature, tools: built });
+      if (!built.length) issues?.push({ serverId: server.id, reason: tools.length ? 'filtered' : 'empty' });
+      else if (cacheable) toolCache.set(server.id, { at: now(), signature, tools: built });
       return built;
-    } catch {
+    } catch (error) {
+      options.signal?.throwIfAborted();
+      const code = (error as { code?: unknown } | null)?.code;
+      issues?.push({ serverId: server.id, reason: code === 'MCP_AUTH' ? 'auth' : code === 'MCP_ENDPOINT' ? 'endpoint'
+        : code === 'MCP_TIMEOUT' || code === 'ETIMEDOUT' ? 'timeout' : 'unavailable' });
       return [] as ToolDefinition[];
     }
   }));
@@ -362,7 +370,9 @@ async function loadForServers(servers: readonly McpServerConfig[], options: McpL
  */
 export async function loadMcpToolRuntime(options: McpLoadOptions = {}): Promise<McpToolRuntime> {
   const servers = (options.servers || listMcpServers({ dataDir: options.dataDir, roots: options.roots })).filter((server) => server.enabled);
-  return { servers: [...servers], tools: await loadForServers(orderMcpServers(servers, options.priorityServerIds), options) };
+  const issues: McpDiscoveryIssue[] = [];
+  const tools = await loadForServers(orderMcpServers(servers, options.priorityServerIds), options, issues);
+  return { servers: [...servers], tools, ...(issues.length ? { issues } : {}) };
 }
 
 export async function loadMcpToolDefinitions(options: McpLoadOptions = {}): Promise<ToolDefinition[]> {

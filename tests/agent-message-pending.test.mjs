@@ -51,8 +51,8 @@ test('the completed summary distinguishes a failed package from a delivered HTML
     ],
   }));
   assert.match(markup, /<summary>查看生成过程（2 个阶段）<\/summary>/);
-  assert.match(markup, /data-status="failed">[^<]*<span[^>]*>!<\/span><span>生成 ZIP（未完成）/);
-  assert.match(markup, /data-status="completed">[^<]*<span[^>]*>✓<\/span><span>交付 HTML/);
+  assert.match(markup, /data-status="failed"[^]*?data-icon="failed"[^]*?生成 ZIP（未完成）/);
+  assert.match(markup, /data-status="completed"[^]*?data-icon="check"[^]*?交付 HTML/);
 });
 
 test('workspace execution history is closed by default and labels an unconfirmed step truthfully', () => {

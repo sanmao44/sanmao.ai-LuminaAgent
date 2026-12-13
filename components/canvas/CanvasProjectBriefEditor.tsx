@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useEffect, useState, type FormEvent } from "react";
 import { CREATIVE_PROJECT_DELIVERABLE_OPTIONS, type CreativeProjectBrief, type CreativeProjectDeliverable } from "@/packages/contracts/creative";
 import type { ProjectVisualReference } from "@/lib/canvas/project-visual-references";
@@ -54,7 +55,7 @@ export default function CanvasProjectBriefEditor({
                   <span key={assetId} className="canvas-project-reference-chip">
                     {asset?.url ? <img src={asset.url} alt="" /> : null}
                     <b>{asset?.name || "已保存参考图"}</b>
-                    {onRemoveReference && <button type="button" aria-label={`移除${asset?.name || "项目参考图"}`} onClick={() => onRemoveReference(assetId)}>×</button>}
+                    {onRemoveReference && <button type="button" aria-label={`移除${asset?.name || "项目参考图"}`} onClick={() => onRemoveReference(assetId)}><WorkspaceIcon name="close" size={15} /></button>}
                   </span>
                 );
               })}

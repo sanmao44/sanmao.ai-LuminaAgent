@@ -1,0 +1,237 @@
+/* Desktop layout and type scale. Reserve space for actions before centering the modes. */
+@media (min-width: 1024px) {
+  .app-shell .topbar { grid-template-columns: minmax(0,1fr) auto minmax(max-content,1fr); gap: 16px; }
+  .topbar .top-actions { justify-self: end; max-width: none; overflow: visible; }
+  .topbar .theme-toggle { flex: 0 0 36px; }
+  .topbar .top-mode-nav .ui-control { font-size: var(--type-control); font-weight: 600; gap: 7px; }
+  .topbar .top-mode-nav .ui-control.active { font-weight: 700; }
+  .topbar .top-mode-nav .workspace-icon, .topbar .top-actions .workspace-icon { width: 18px; height: 18px; filter: none; }
+  .topbar :is(.topbar-sync-copy, .topbar-task-copy) { gap: 1px; line-height: 1.2; }
+  .topbar :is(.topbar-sync-copy, .topbar-task-copy) strong { font-size: var(--type-caption); font-weight: 650; }
+  .topbar :is(.topbar-sync-copy, .topbar-task-copy) small { font-size: 11px; color: var(--muted); }
+  .sidebar :is(.main-nav button, .sidebar-toggle, .sidebar-support-button, .new-chat) .workspace-icon { width: 19px; height: 19px; }
+  .sidebar .main-nav button[aria-current="page"] { color: var(--accent-text); background: var(--accent-soft); }
+  .app-shell .sidebar.expanded .main-nav button { font-size: var(--type-control); }
+  .sidebar.expanded :is(.chat-history-head, .chat-history-empty, .chat-history-search input, .sidebar-support-button) { font-size: var(--type-caption); }
+  .agent-context-tools button > .workspace-icon { width: 18px; height: 18px; }
+  .agent-composer .agent-project-context-trigger, .agent-composer .agent-model-kind button { font-size: var(--type-caption); }
+  .agent-composer .composer-main-model { width: clamp(340px, 26vw, 420px); }
+  .agent-composer .composer-main-model .model-dropdown.compact { width: auto; }
+
+  /* Pickers are used both inline and in floating panels. */
+  .app-shell .model-picker .model-picker-trigger-copy { flex: 1; min-width: 0; }
+  .app-shell .model-picker .model-picker-trigger-copy > b { font-size: 11px; }
+  .app-shell .model-picker .model-picker-trigger-copy > span,
+  .app-shell .select-menu .select-menu-trigger-copy { font-size: var(--type-caption); line-height: 1.35; }
+  :is(.model-picker-panel, .model-picker-dialog) :is(.model-picker-auto, .model-picker-option-copy, .model-picker-panel-head) strong { font-size: var(--type-control); }
+  :is(.model-picker-panel, .model-picker-dialog) :is(.model-picker-auto, .model-picker-option-copy, .model-picker-panel-head) small { font-size: var(--type-caption); }
+  :is(.model-picker-panel, .model-picker-dialog) :is(.model-picker-capabilities em, .model-picker-provider-title b) { font-size: 11px; }
+  :is(.model-picker-panel, .model-picker-dialog) .model-picker-favorite { width: 32px; opacity: 1; }
+
+  /* Image and video: one unbroken model name when there is no adjacent operation. */
+  .app-shell :is(.generate-page, .video-studio-page, .history-page, .management-page, .settings-page) {
+    --panel: var(--modern-panel);
+    --panel-2: var(--modern-panel-2);
+    --line: var(--modern-line);
+    --muted: var(--modern-muted);
+    --text: var(--modern-ink);
+  }
+  .app-shell :is(.generate-page, .video-studio-page, .history-page, .management-page) > .surface,
+  .app-shell .video-studio-page :is(.video-compose-card, .video-preview-card, .video-task-list) {
+    background: var(--modern-panel);
+    border-color: var(--modern-line);
+    box-shadow: var(--modern-shadow-soft);
+  }
+  .video-studio-page .video-submit, .app-shell .generate-page .primary-action,
+  .app-shell .history-empty-actions .primary-action {
+    background: var(--action-solid);
+    color: #fff;
+  }
+  .video-studio-page .video-submit:enabled:hover, .app-shell .generate-page .primary-action:enabled:hover,
+  .app-shell .history-empty-actions .primary-action:enabled:hover { background: var(--action-solid-hover); }
+  .video-studio-page .video-compose-context .video-studio-hero, .video-studio-page > .video-studio-hero {
+    min-height: 0; height: auto; padding: 4px 2px 8px; border: 0; background: transparent; box-shadow: none;
+  }
+  .video-studio-page .video-compose-column .video-studio-hero h1 { margin: 0 0 5px; font-size: 20px; font-weight: 650; line-height: 1.35; letter-spacing: 0; }
+  .video-studio-page .video-live-pill { background: transparent; padding-inline: 0; font-weight: 600; }
+  .video-studio-page .video-submit:disabled { transform: none; }
+  .video-studio-page .video-preview-empty { background: var(--modern-panel-2); }
+  .video-studio-page .video-preview-empty .workspace-empty-art { width: 104px; }
+  .generate-page .generate-primary-settings.advanced-closed > .field-block:first-child,
+  .video-creation-selects .video-model-field:only-child { grid-column: 1 / -1; }
+  .generate-page :is(.reference-head button, .reference-head small, .reference-tools small, .add-reference, .mode-badge, .advanced-settings-toggle),
+  .video-studio-page :is(.video-prompt-expand, .video-task-status-filter button, .video-input-heading small, .video-parameter-settings label) { font-size: var(--type-caption); }
+  .generate-page :is(.field-block > label, .prompt-field-label, .size-mode-tabs button, .primary-action, .reference-head strong),
+  .video-studio-page :is(.video-prompt-heading, .video-model-field, .video-input-heading) { font-size: var(--type-control); }
+  :is(.video-studio-page, .generate-page) .reference-mention-editor .reference-mention-editor-content { font-size: var(--type-body); line-height: 1.65; }
+  .generate-page .panel-title .mode-badge { width: auto; padding-inline: 10px; font-size: 11px; }
+  .generate-page .generate-panel :is(.prompt-field-label > span, .reference-head > span, .count-row span, .size-mode-tabs button > span, .advanced-settings-toggle > span, .size-mode-tabs button strong, .stepper strong) { font-size: var(--type-caption); }
+  .generate-page .generate-panel :is(.count-row small, .advanced-settings-toggle small, .size-mode-tabs button > small) { font-size: 11px; }
+  .generate-page .reference-head button { padding-inline: 9px; }
+  .generate-page .reference-tools .mask-hint:not(.warning) { color: var(--muted); }
+  .video-studio-page .video-compose-column .video-hero-copy p {
+    max-width: none;
+    text-wrap: pretty;
+    font-size: var(--type-caption);
+    white-space: normal;
+    line-height: 1.5;
+  }
+  .video-studio-page :is(.video-card-heading, .video-task-list-heading, .video-input-heading) small { font-size: var(--type-caption); line-height: 1.45; }
+  .video-studio-page :is(.video-card-heading, .video-task-list-heading, .video-input-heading) > div > span:first-child { font-size: var(--type-body); }
+  .video-studio-page .video-task-status-filter { width: auto; }
+  .video-studio-page .video-preview-empty > span { font-size: var(--type-body); font-weight: 650; color: var(--text); }
+  .video-studio-page :is(.video-preview-empty small, .video-task-list-empty) { font-size: var(--type-caption); }
+  :is(.result-panel .empty-result, .history-page .history-empty) :is(p, small) { font-size: var(--type-control); line-height: 1.6; }
+  :is(.result-panel .empty-result, .history-page .history-empty) :is(h2, h3, strong) { font-size: 17px; }
+  .history-page .history-empty-actions button { font-size: var(--type-control); }
+  .history-page .batch-bar > span, .app-shell .version-card .version-card-actions button { font-size: var(--type-caption); }
+
+  /* Works: tabs + query + medium, then source + selection. The DOM follows keyboard order. */
+  .history-page:not(.logs-page) { padding-top: 20px; }
+  .history-page:not(.logs-page) .history-toolbar::before { content: none; }
+  .history-page:not(.logs-page) .history-toolbar {
+    position: sticky;
+    inset: var(--shell-header-height) auto auto;
+    margin-bottom: 16px;
+    background: var(--panel);
+    box-shadow: var(--shadow-soft);
+    display: grid;
+    grid-template-columns: auto minmax(0,1fr) auto;
+    gap: 10px 12px;
+    padding: 12px 14px;
+  }
+  .history-page:not(.logs-page) .history-toolbar .search-box { min-width: 0; width: 100%; }
+  .history-page:not(.logs-page) .history-toolbar .filter-chips { grid-column: 1 / 3; flex-wrap: wrap; overflow: visible; }
+  .history-page:not(.logs-page) .history-toolbar .history-controls { width: auto; flex-wrap: wrap; }
+  .history-page:not(.logs-page) .history-toolbar .media-filter-chips { width: auto; justify-content: flex-end; }
+  .app-shell .history-page .history-toolbar :is(.record-tab-switcher, .media-filter-chips, .filter-chips, .history-controls, .log-toolbar-controls) button,
+  .app-shell .history-page .history-toolbar :is(.search-box, .log-search-box) input { font-size: var(--type-caption); }
+  .history-page .history-toolbar :is(.media-filter-chips, .filter-chips) button { min-height: 30px; padding-inline: 10px; }
+  .logs-page .history-toolbar button b { font-size: 11px; font-variant-numeric: tabular-nums; }
+  .logs-page .logs-toolbar { flex-wrap: wrap; }
+  .logs-page .log-toolbar-copy { flex: 1 1 215px; min-width: 0; }
+  .logs-page .log-toolbar-copy small { font-size: 11px; line-height: 1.4; }
+  .logs-page .log-toolbar-controls { flex: 2 1 850px; flex-wrap: wrap; }
+  .logs-page .log-toolbar-controls .log-search-box { flex: 1 1 175px; min-width: 150px; }
+  .logs-page .log-toolbar-controls :is(.media-filter-chips.compact, .log-filters) { flex: none; width: auto; max-width: none; height: auto; }
+
+  /* Settings and model management use the same scale as creative controls. */
+  .management-page :is(.model-kind-tabs button, .model-quick-filters button, .model-bulk-actions button, .model-count, .provider-card-actions button, .provider-transfer-actions button, .provider-search-box input, .provider-status, .provider-library-toggle, .management-actions button) { font-size: var(--type-caption); }
+  .app-shell .version-card-head .version-card-check small,
+  .video-studio-page .video-task-status-filter button b, .models-page .model-quick-filters button b,
+  .models-page .model-library-jev-title span, .models-page .model-library-jev-action button { font-size: 11px; }
+  .video-studio-page .video-prompt-heading > span:first-child { font-size: var(--type-control); }
+  .model-picker-panel .model-picker-section-title :is(b, small, strong, span),
+  .model-picker-panel .model-picker-browse-all { font-size: var(--type-caption); }
+  .history-page:not(.logs-page) .history-toolbar .history-controls .select-menu-trigger-copy { font-size: var(--type-caption); }
+  .provider-card .provider-logo { display: grid; place-items: center; border: 1px solid var(--modern-line); border-radius: 10px; background: var(--modern-panel-2); color: var(--modern-secondary); }
+  .provider-card .provider-logo:has(img) { background: #fff; padding: 6px; }
+  .provider-logo img { display: block; width: 28px; height: 28px; object-fit: contain; }
+  .management-page .upscale-connection-guide :is(.upscale-connection-steps b, .upscale-connection-bucket strong, .upscale-connection-bucket span) { font-size: 11px; }
+  .models-page .default-models { gap: 12px; padding: 14px; border-color: var(--line); background: var(--panel); }
+  .management-page.models-page .default-models > div { align-content: start; grid-template-columns: minmax(0, 1fr); gap: 8px; background: transparent; padding: 0; border: 0; }
+  .management-page.models-page .default-models > div > span { font-size: var(--type-caption); }
+  .models-page :is(.model-toolbar, .model-bulk-actions, .model-kind-tabs) { box-shadow: none; border-color: var(--line); }
+  .models-page .model-toolbar .search-box input, .models-page .model-group-head :is(p, span), .models-page .model-bulk-actions > span, .models-page .model-library-jev-copy p { font-size: var(--type-caption); }
+  .models-page .model-library-jev-copy small, .models-page .model-page-scroll-nav button { font-size: 11px; }
+  .models-page .model-group:not(.expanded) .model-cards:empty { display: none; }
+  .management-page.models-page { padding-right: max(68px, 4vw); }
+  .models-page .model-page-scroll-nav { right: 14px; padding: 4px; border-radius: 12px; box-shadow: var(--shadow-soft); }
+  .models-page .model-page-scroll-nav::before { content: none; }
+  .models-page .model-page-scroll-nav button { width: 34px; min-height: 34px; padding: 0; justify-content: center; }
+  .models-page .model-page-scroll-nav button b { border: 0; background: transparent; color: inherit; box-shadow: none; }
+  .models-page .model-page-scroll-nav button span { display: none; }
+  .models-page .model-card .model-card-main { grid-column: 1 / -1; min-width: 0; padding: 0; }
+  .models-page .model-card .model-card-title { flex-wrap: wrap; gap: 6px; }
+  .models-page .model-card .model-card-title strong {
+    flex: 0 0 100%;
+    max-width: 100%;
+    padding-right: 96px;
+    line-height: 26px;
+    font-size: var(--type-body);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+  }
+  .models-page .model-card .model-card-title > span { white-space: nowrap; font-size: 11px; line-height: 1.35; }
+  .models-page .model-card .model-card-main :is(p,small) { font-size: var(--type-caption); }
+  .models-page .model-card-favorite { display: grid; place-items: center; padding: 0; }
+  .management-page :is(.provider-list-toolbar-actions > span, .jimeng-provider-copy p, .jimeng-provider-status, .jimeng-provider-actions button, .jimeng-account-summary small, .jimeng-account-empty, .jimeng-provider-install, .jimeng-provider-install a, .jimeng-provider-install code, .jimeng-provider-install button) { font-size: var(--type-caption); }
+  .management-page .upscale-connection-guide :is(p, a, summary, label span, .upscale-connection-status, .upscale-connection-steps strong, .upscale-connection-cost > *, .upscale-connection-actions button) { font-size: var(--type-caption); line-height: 1.5; }
+  .management-page :is(.upscale-connection-steps li, .upscale-connection-card small, .provider-content small, .upscale-connection-cost, .upscale-connection-note, .provider-platform) { font-size: var(--type-caption); }
+}
+
+/* Desktop canvas controls: keep the tools compact without shrinking their hit areas. */
+@media (min-width: 1024px) {
+  .canvas-topbar-main :is(.canvas-icon-button, .canvas-soft-button), .canvas-selection-toolbar > button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font-size: var(--type-caption);
+    white-space: nowrap;
+  }
+  .canvas-topbar-main .canvas-soft-button:not(.canvas-home-button) { height: 34px; padding-inline: 10px; }
+  .canvas-topbar-main .canvas-icon-button { width: 34px; height: 34px; padding: 0; }
+  .canvas-topbar-main .canvas-soft-button.active { color: var(--accent-text); border-color: var(--line); background: var(--accent-soft); }
+  .canvas-topbar .canvas-home-label, .canvas-workspace .canvas-minimap-fit { font-size: var(--type-caption); }
+  .canvas-empty-state-panel .workspace-empty-art { width: 116px; margin-bottom: 10px; }
+  .canvas-empty-state-panel p, .canvas-empty-state-actions .canvas-empty-state-action { font-size: var(--type-control); }
+  .canvas-workspace .canvas-tools-context-menu { width: 276px; }
+  .canvas-context-menu:is(.canvas-create-context-menu, .canvas-tools-context-menu) button.canvas-menu-item { min-height: 42px; padding: 5px 8px; }
+  .canvas-context-menu .canvas-menu-icon > .workspace-icon { width: 18px; height: 18px; }
+  .canvas-context-menu .canvas-menu-copy b { font-size: var(--type-control); font-weight: 650; }
+  .canvas-context-menu .canvas-menu-title small, .canvas-context-menu .canvas-menu-copy small { font-size: 11px; line-height: 1.35; }
+  .canvas-context-menu .canvas-menu-item-tool:not(.canvas-menu-item-danger) .canvas-menu-icon { background: var(--panel-2); border-color: transparent; }
+  .canvas-context-menu .canvas-menu-item-tool:not(:disabled, .canvas-menu-item-danger):is(:hover, :focus-visible) .canvas-menu-icon { color: var(--accent-text); background: var(--panel); }
+  .canvas-context-menu button.canvas-menu-item:disabled { transform: none; }
+  .canvas-image-editor-tabs button, .canvas-image-editor-transform-row button { font-size: var(--type-caption); }
+  .canvas-workspace .canvas-topbar-toggle-icon, .canvas-image-editor-tabs button > span,
+  .canvas-image-editor-close, .canvas-minimap-restore > span, .canvas-empty-state-action-icon { display: inline-grid; place-items: center; }
+}
+
+/* Project switching, navigation and import dialogs share the desktop type scale. */
+@media (min-width: 1024px) {
+  .canvas-topbar-main .canvas-brand { background: transparent; border-color: transparent; border-radius: 10px; box-shadow: none; }
+  .canvas-topbar-main .canvas-brand:is(.open, :hover, :focus-visible) { background: var(--panel-2); border-color: var(--line); box-shadow: none; transform: none; }
+  .canvas-topbar-main .canvas-brand small.canvas-brand-workspace { max-width: none; line-height: 1.4; }
+  .canvas-brand .canvas-brand-workspace > span { font-size: 11px; font-weight: 500; }
+  .canvas-brand .canvas-brand-workspace-label { color: var(--text-2); padding: 0; border: 0; background: none; }
+  .canvas-topbar-main .canvas-home-button { background: var(--panel-2); border-color: var(--line); border-radius: 9px; color: var(--text-2); box-shadow: none; }
+  .canvas-topbar-main .canvas-home-button:is(:hover, :focus-visible) { color: var(--accent-text); background: var(--accent-soft); box-shadow: none; transform: none; }
+  .canvas-topbar-main .canvas-home-icon { border: 0; background: none; color: inherit; }
+  .canvas-topbar-main .canvas-home-icon svg { width: 17px; height: 17px; }
+  .canvas-project-popover .canvas-project-reference-summary > div:first-child > :is(span, small) { font-size: 11px; }
+  .canvas-brand .canvas-brand-chevron, .canvas-brand:is(:hover, :focus-visible) .canvas-brand-chevron {
+    width: 24px; height: 28px; border: 0; color: var(--text-2); background: transparent; transform: none; box-shadow: none;
+  }
+  html[data-motion="on"] .canvas-brand-chevron .workspace-icon { transition: transform .18s ease; }
+  .canvas-brand-chevron.open .workspace-icon { transform: rotate(180deg); color: var(--accent-text); }
+  .canvas-project-popover-wrap .canvas-project-popover { width: 370px; padding: 12px; border-radius: var(--radius-surface); background: var(--panel); }
+  .canvas-project-popover .canvas-popover-title strong { font-size: var(--type-body); color: var(--text); }
+  .canvas-project-popover :is(small, .canvas-project-section-title, .canvas-project-reference-summary span, .canvas-project-versions-head, .canvas-project-empty),
+  .canvas-project-popover .canvas-project-brief :is(label > span, small) { font-size: 11px; line-height: 1.45; }
+  .canvas-project-popover :is(button, input, summary, textarea, .select-menu-trigger-copy, .canvas-project-row b, .canvas-project-version-restore b) { font-size: var(--type-caption); }
+  .canvas-project-popover .canvas-project-versions-head button { min-height: 28px; font-size: 11px; }
+  .canvas-project-popover .canvas-popover-actions button { height: 34px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; }
+  .canvas-project-popover .canvas-popover-actions .canvas-project-primary-action { background: var(--action-solid); border-color: transparent; color: white; }
+  .canvas-minimap .canvas-minimap-title b, .canvas-minimap .canvas-minimap-fit span { font-size: var(--type-caption); }
+  .canvas-minimap :is(.canvas-minimap-title small, .canvas-minimap-empty small, .canvas-minimap-zoom .zoom-value) { font-size: 11px; }
+  .canvas-minimap .canvas-minimap-zoom { height: 30px; }
+  .canvas-minimap .canvas-minimap-zoom button { min-width: 24px; height: 24px; display: grid; place-items: center; }
+  .canvas-minimap .canvas-minimap-fit { height: 30px; }
+  .canvas-minimap .canvas-minimap-restore b { font-size: 11px; min-width: 20px; height: 20px; background: var(--action-solid); }
+  .canvas-reference-draft-head button:has(.workspace-icon), .clone-dialog .clone-button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+  .canvas-reference-draft-head :is(button, small), .canvas-reference-draft-add small { font-size: 11px; }
+  .clone-dialog:has(.clone-form > .clone-empty + .clone-import-row) { width: min(610px, 90vw); }
+  .clone-dialog .clone-head small, .clone-dialog .clone-steps li, .clone-dialog .clone-empty,
+  .clone-dialog .clone-button { font-size: var(--type-caption); line-height: 1.55; }
+  .clone-dialog .clone-steps li i { width: 20px; height: 20px; font-size: 11px; }
+  .clone-dialog .clone-steps li { padding: 5px 9px; }
+  .clone-dialog .clone-button { font-weight: 600; }
+  .clone-dialog .clone-import-row .clone-button { background: var(--action-solid); color: white; border: 0; box-shadow: none; }
+  .clone-dialog .clone-import-row .clone-button:enabled:hover { background: var(--action-solid-hover); }
+  :is(.canvas-asset-drawer, .canvas-project-popover, .canvas-side-panel, .canvas-video-editor-workbench, .clone-dialog, .canvas-minimap) button:focus-visible {
+    outline: var(--focus-width) solid var(--modern-focus); outline-offset: 1px;
+  }
+}

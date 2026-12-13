@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   DEFAULT_CINEMATIC_OPENING_SETTINGS,
@@ -156,13 +157,13 @@ export default function OneClickCinematicPanel({
       >
         <header className="canvas-one-click-head">
           <div className="canvas-one-click-title-wrap">
-            <span className="canvas-one-click-icon" aria-hidden="true">✦</span>
+            <span className="canvas-one-click-icon" aria-hidden="true"><WorkspaceIcon name="agent" size={20} /></span>
             <div>
               <h2 id="canvas-one-click-title">一键成片</h2>
               <p>AI 将自动分析参考图并设计适合它的电影级开场镜头。</p>
             </div>
           </div>
-          <button type="button" className="canvas-one-click-close" aria-label="关闭一键成片设置" onClick={onCancel}>×</button>
+          <button type="button" className="canvas-one-click-close" aria-label="关闭一键成片设置" onClick={onCancel}><WorkspaceIcon name="close" size={18} /></button>
         </header>
 
         <div className="canvas-one-click-body">

@@ -32,6 +32,7 @@ export type McpTimeouts = { init?: number; list?: number; call?: number };
 /** 两种传输共用的调用参数。 */
 export type McpRequestOptions = {
   signal?: AbortSignal;
+  onReconnect?: () => void;
   /** 失败后是否允许重来一次；默认不允许，写类工具重复执行的代价太高。 */
   retry?: boolean;
   timeouts?: McpTimeouts;

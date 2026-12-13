@@ -457,6 +457,7 @@ export type AgentApplicationCompositionOptions<TRuntime extends AgentComposition
   operationIdPrefix: string;
   nextAttempt: () => number;
   reportFallback?: (from: TRuntime, to: TRuntime) => void;
+  reportRetry?: (kind: 'reconnect' | 'rate') => void;
   isCancelled?: (error: unknown) => boolean;
   timeoutMs: number;
   failoverTimeoutMs: number;
@@ -518,6 +519,7 @@ export function createAgentApplicationComposition<TRuntime extends AgentComposit
     observer,
     nextAttempt: options.nextAttempt,
     reportFallback: options.reportFallback,
+    reportRetry: options.reportRetry,
     isCancelled: options.isCancelled,
     timeoutMs: options.timeoutMs,
     failoverTimeoutMs: options.failoverTimeoutMs,

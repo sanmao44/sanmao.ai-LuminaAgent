@@ -1,3 +1,4 @@
+import { submissionUnconfirmed } from '@/packages/model-runtime/provider-recovery';
 import { randomUUID } from 'node:crypto';
 import { applicationJson, type AgentAssistantCheckpointInput } from '@/apps/api/agent-application-contract';
 import { createAgentRuntimeObserver } from '@/apps/api/agent-composition';
@@ -220,7 +221,7 @@ export async function prepareHyperframesComposition(input: {
       input.signal.throwIfAborted();
       const failure = error as { providerFailureKind?: string; providerPossiblyAccepted?: boolean; providerAcceptedTask?: boolean; name?: string } | null;
       const timeout = failure?.providerFailureKind === 'timeout' || failure?.name === 'TimeoutError';
-      const unconfirmed = timeout || failure?.providerPossiblyAccepted || failure?.providerAcceptedTask;
+      const unconfirmed = submissionUnconfirmed(error) || (timeout && failure?.providerPossiblyAccepted !== false);
       const stage = attempt === 0 ? '生成场景' : '修正场景';
       return hyperframesPreparationFailure(timeout ? 504 : 502, unconfirmed
         ? `${stage}时未收到可核验的模型结果。为避免重复请求，本轮未自动重发；请先核对模型服务记录。`

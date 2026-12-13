@@ -1,8 +1,11 @@
+export type LocalDownloadDestination = 'downloads' | 'desktop';
 /** Server-owned native operations. No host command line or arbitrary path. */
 export type LocalDeviceRequest =
   | { kind: 'disk'; drive?: string; drives?: string[] }
+  | { kind: 'applications'; detail: 'count' | 'list' }
   | { kind: 'system'; detail: 'cpu' | 'memory' | 'os' | 'uptime' | 'all' }
-  | { kind: 'package'; packageId: string; action: 'inspect' | 'install' | 'download' };
+  | { kind: 'package'; packageId: string; action: 'inspect' | 'install' }
+  | { kind: 'package'; packageId: string; action: 'download'; destination?: LocalDownloadDestination };
 
 export type LocalDeviceBinding = { origin: string; owner: string };
 export type LocalPackageApproval = { packageId: string; version: string; binding: LocalDeviceBinding };
@@ -16,8 +19,9 @@ export type LocalPackageDownload = {
 };
 export type LocalDevicePort = {
   disk(drive: string | undefined, signal: AbortSignal): Promise<{ root: string; available: number; free: number; total: number }>;
+  applications(signal: AbortSignal): Promise<string[]>;
   system(): { cpu: string; threads: number; os: string; uptime: number; memory: number; freeMemory: number };
-  inspect(packageId: string, signal: AbortSignal, includeAvailable?: boolean): Promise<LocalPackageState>;
+  inspect(packageId: string, signal: AbortSignal, purpose?: 'inspect' | 'install' | 'download'): Promise<LocalPackageState>;
   install(packageId: string, version: string, signal: AbortSignal): Promise<'completed' | 'failed' | 'unknown'>;
-  download(packageId: string, version: string, signal: AbortSignal): Promise<LocalPackageDownload>;
+  download(packageId: string, version: string, signal: AbortSignal, destination?: LocalDownloadDestination): Promise<LocalPackageDownload>;
 };

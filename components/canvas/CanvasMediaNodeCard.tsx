@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import type {
   CanvasMaskState,
   CanvasNode,
@@ -63,6 +64,7 @@ export default function CanvasMediaNodeCard({
   onRenamingChange,
 }: CanvasMediaNodeCardProps) {
   const data = node.data;
+  const mediaIcon = data.kind === "video" || data.kind === "audio" ? data.kind : "image";
   const {
     videoRef,
     mediaUnavailable,
@@ -100,19 +102,19 @@ export default function CanvasMediaNodeCard({
               </div>
             ) : failed ? (
               <div className="canvas-media-state failed">
-                <span>!</span>
+                <span><WorkspaceIcon name="failed" size={24} /></span>
                 <b>生成失败</b>
                 <small>{data.statusLabel}</small>
               </div>
             ) : !data.url ? (
               <div className="canvas-media-state draft">
-                <span>{data.kind === "video" ? "▶" : data.kind === "audio" ? "♫" : "▣"}</span>
+                <span><WorkspaceIcon name={mediaIcon} size={26} /></span>
                 <b>{data.kind === "video" ? "空视频节点" : data.kind === "audio" ? "空音频节点" : "空图片节点"}</b>
                  <small>{data.kind === "audio" ? "等待导入音频" : "选中后在下方生成"}</small>
               </div>
             ) : mediaUnavailable ? (
               <div className={`canvas-media-state ${mediaLoadMessage === "missing" ? "missing" : "temporary"}`}>
-                <span>!</span>
+                <span><WorkspaceIcon name="failed" size={24} /></span>
                 <b>{mediaLoadMessage === "missing" ? "素材文件已丢失" : "素材暂时无法加载"}</b>
                 <small>{mediaLoadMessage === "missing" ? "上传同类型文件替换，保留节点与连线" : "可能是服务暂时重启或网络波动，可稍后重试"}</small>
                 {mediaLoadMessage === "missing" && onReplaceMedia && (data.kind === "image" || data.kind === "video") ? (
@@ -165,7 +167,7 @@ export default function CanvasMediaNodeCard({
             ) : data.kind === "audio" ? (
               <div className="canvas-audio-stage">
                 <div className="canvas-audio-visual">
-                  <span className="canvas-audio-icon" aria-hidden="true">♫</span>
+                  <span className="canvas-audio-icon" aria-hidden="true"><WorkspaceIcon name="audio" size={22} /></span>
                   <div>
                     <b>参考音频</b>
                     <small>连接到视频节点</small>
@@ -177,7 +179,7 @@ export default function CanvasMediaNodeCard({
                   compact
                   onDuration={(duration) => onNaturalSize(node.id, 0, 0, duration, String(data.url || ""))}
                 />
-                <span className="canvas-audio-mark">♫ 音频节点</span>
+                <span className="canvas-audio-mark"><WorkspaceIcon name="audio" size={14} /> 音频节点</span>
               </div>
             ) : (
               <img
@@ -225,7 +227,7 @@ export default function CanvasMediaNodeCard({
                 title={`视频${videoDuration ? ` · ${videoDuration}` : ""}`}
                 aria-label={`视频${videoDuration ? `，时长 ${videoDuration}` : ""}`}
               >
-                ▶ 视频{videoDuration ? ` · ${videoDuration}` : ""}
+                <WorkspaceIcon name="video" size={14} /> 视频{videoDuration ? ` · ${videoDuration}` : ""}
               </span>
             )}
             {imageResolution && !mediaUnavailable && (
@@ -264,12 +266,12 @@ export default function CanvasMediaNodeCard({
                   );
                 }}
               >
-                ↗
+                <WorkspaceIcon name="upRight" size={15} />
               </span>
             )}
             {data.url && !mediaUnavailable && data.maskApplied && (
               <span className="canvas-node-mask-badge used" title="本次生成请求使用了局部编辑">
-                ◌ 本次使用局部编辑
+                <WorkspaceIcon name="mask" size={15} /> 本次使用局部编辑
               </span>
             )}
             {data.url && !mediaUnavailable && maskState && !data.maskApplied && (
@@ -283,13 +285,13 @@ export default function CanvasMediaNodeCard({
                   onLocalEdit();
                 }}
               >
-                ◌ 局部编辑 · {canvasMaskStatusLabel(maskState.status)}
+                <WorkspaceIcon name="mask" size={15} /> 局部编辑 · {canvasMaskStatusLabel(maskState.status)}
               </button>
             )}
           </div>
           <div className="canvas-node-footer">
             <span className="canvas-type-icon">
-              {data.kind === "video" ? "▶" : data.kind === "audio" ? "♫" : "▣"}
+              <WorkspaceIcon name={mediaIcon} size={16} />
             </span>
             <span className="canvas-node-title">
               <CanvasInlineNameEditor

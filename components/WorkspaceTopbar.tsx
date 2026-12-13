@@ -60,16 +60,16 @@ export default function WorkspaceTopbar({
       </div>
       <nav className="top-mode-nav" aria-label="创作模式">
         <button type="button" className={`ui-control ${imageActive ? 'active' : ''}`} aria-pressed={imageActive} onClick={onGoGenerate}>
-          <Icon name="image" size={15} /><span>图片</span>
+          <Icon name="image" size={18} /><span>图片</span>
         </button>
         <button type="button" className={`ui-control ${videoActive ? 'active' : ''}`} aria-label="视频工作台" aria-pressed={videoActive} onClick={onGoVideo}>
-          <Icon name="video" size={15} /><span>视频</span>
+          <Icon name="video" size={18} /><span>视频</span>
         </button>
         <button type="button" className={`ui-control ${section === 'audio' ? 'active' : ''}`} aria-pressed={section === 'audio'} onClick={onGoAudio}>
-          <Icon name="audio" size={15} /><span>音频</span>
+          <Icon name="audio" size={18} /><span>音频</span>
         </button>
         <button type="button" className={`ui-control ${agentActive ? 'active' : ''}`} aria-pressed={agentActive} onClick={onGoAgent}>
-          <Icon name="agent" size={15} /><span>Agent</span>
+          <Icon name="agent" size={18} /><span>Agent</span>
         </button>
       </nav>
       <div className="top-actions">
@@ -79,12 +79,12 @@ export default function WorkspaceTopbar({
         </span>
         <button type="button" className={`ui-control topbar-task-status ${section === 'logs' ? 'active' : ''}`} onClick={onGoTasks} aria-label={`打开任务记录，${taskTitle}`} title={taskTitle} aria-live="polite">
           <span className={`topbar-status-dot ${taskTone}`} aria-hidden="true" />
-          <Icon name="logs" size={15} />
+          <Icon name="logs" size={18} />
           <span className="topbar-task-copy"><strong>任务记录</strong><small>{taskLabel}</small></span>
         </button>
         {agentSources}
         <Link href="/canvas" className="super-canvas-entry" aria-label="超级画布" data-tooltip="超级画布 · 无限画布" onClick={onCanvasClick}>
-          <Icon name="canvas" size={16} /><span>超级画布</span><small className="super-canvas-entry-badge">NEW</small>
+          <Icon name="canvas" size={18} /><span>超级画布</span>
         </Link>
         <button type="button" className="ui-control ui-control--icon theme-toggle" aria-label={theme === 'light' ? '切换深色主题' : '切换浅色主题'} onClick={onToggleTheme}>
           <Icon name={theme === 'light' ? 'moon' : 'sun'} size={16} /><span>{theme === 'light' ? '深色' : '浅色'}</span>

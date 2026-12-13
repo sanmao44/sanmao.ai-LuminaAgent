@@ -47,6 +47,7 @@ export async function executeProjectTerminalCapability(input: {
       receipt: input.receipt,
       ...(input.readOnly || readOnlyProjectObservation(command, input.port.observationCommand) ? { readOnly: true } : {}),
     });
+    if (execution.command !== command || execution.directory !== input.directory) throw new Error('Mismatched terminal receipt');
   } catch {
     const result = { ok: false, error: '沙箱执行未返回可确认结果；未进行自动重试。', errorCode: 'PROJECT_TERMINAL_EXECUTION_UNCONFIRMED' };
     return { message: toolMessage(input.call.id, result), result };

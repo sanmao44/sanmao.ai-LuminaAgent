@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { type Dispatch, type SetStateAction } from "react";
 import { createPortal } from "react-dom";
 import type { SmartVariantSource } from "@/lib/canvas/model";
@@ -46,7 +47,7 @@ export default function CanvasSmartVariantDialog({ open, sources, currentSources
             <div className="smart-variant-dialog">
               <header>
                 <div><strong>智能一键变体</strong><small>原文段落已锁定，AI 仅能一对一整理，不新增或删除信息</small></div>
-                <button type="button" onClick={onClose} aria-label="关闭">×</button>
+                <button type="button" onClick={onClose} aria-label="关闭"><WorkspaceIcon name="close" size={18} /></button>
               </header>
               {loading ? <div className="smart-variant-loading">正在分析共同提示词和直接连接的 Agent 文案…<button type="button" onClick={onCancel}>停止分析</button></div> : error ? <div className="smart-variant-error">{error}</div> : plan && (
                 <div className="smart-variant-grid">

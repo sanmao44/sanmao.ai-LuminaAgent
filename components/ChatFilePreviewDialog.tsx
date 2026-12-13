@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useEffect, type ComponentType } from "react";
 import { createPortal } from "react-dom";
 import type { ChatFile } from "@/lib/client-history";
@@ -48,7 +49,7 @@ export default function ChatFilePreviewDialog({ file, Icon, onClose, zIndex, kin
             <h2 id="chat-file-preview-title" title={file.name}>{file.name}</h2>
           </div>
           <button type="button" className="chat-file-preview-close" onClick={onClose} aria-label="关闭预览" title="关闭预览">
-            {Icon ? <Icon name="close" size={18} /> : <span aria-hidden="true">×</span>}
+            {Icon ? <Icon name="close" size={18} /> : <WorkspaceIcon name="close" size={18} />}
           </button>
         </header>
         <div className="chat-file-preview-stage">

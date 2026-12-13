@@ -1,24 +1,84 @@
-/* Desktop creation routes: quiet depth, semantic artwork, and motion only on intent. */
-.agent-welcome{width:min(930px,calc(100% - 72px))}
-.agent-welcome .creative-flow-grid{gap:12px;margin:8px auto 14px}
-.agent-welcome .creative-flow-card{position:relative;isolation:isolate;min-height:112px;display:grid;grid-template-columns:54px minmax(0,1fr);align-items:center;gap:12px;overflow:hidden;padding:14px;border:1px solid color-mix(in srgb,var(--line) 88%,var(--accent));border-radius:16px;background:linear-gradient(140deg,color-mix(in srgb,var(--panel) 92%,var(--accent-soft)),var(--panel));box-shadow:inset 0 1px 0 color-mix(in srgb,#fff 36%,transparent),0 4px 14px color-mix(in srgb,var(--text) 4%,transparent);transition:transform .2s cubic-bezier(.2,.8,.2,1),border-color .2s ease,background .2s ease,box-shadow .2s ease}
-.agent-welcome .creative-flow-card::after{position:absolute;z-index:-1;inset:0;content:"";background:radial-gradient(circle at 14% 50%,color-mix(in srgb,var(--accent) 11%,transparent),transparent 38%);opacity:.72;pointer-events:none}
-.agent-welcome .creative-flow-card:hover,.agent-welcome .creative-flow-card:focus-visible{border-color:color-mix(in srgb,var(--accent) 55%,var(--line));background:linear-gradient(140deg,color-mix(in srgb,var(--accent-soft) 68%,var(--panel)),var(--panel));box-shadow:0 10px 26px color-mix(in srgb,var(--accent) 12%,transparent),inset 0 1px 0 color-mix(in srgb,#fff 40%,transparent);transform:translateY(-3px)}
-.agent-welcome .creative-flow-card-head{min-width:0;justify-content:space-between;gap:6px;color:var(--text);font-size:12px}
-.agent-welcome .creative-flow-card-head strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:850;letter-spacing:-.02em}
-.agent-welcome .creative-flow-card-content{display:grid;min-width:0;gap:7px}
-.agent-welcome .creative-flow-card-content>small{color:var(--muted);font-size:9px;line-height:1.5;white-space:normal}
-.agent-welcome .creative-flow-card:hover .creative-flow-card-content>small,.agent-welcome .creative-flow-card:focus-visible .creative-flow-card-content>small{color:var(--text-2)}
-.creative-flow-art{position:relative;width:54px;height:54px;display:grid;place-items:center;flex:none;overflow:hidden;border:1px solid color-mix(in srgb,var(--flow-color,var(--accent)) 22%,var(--line));border-radius:16px;background:linear-gradient(145deg,color-mix(in srgb,var(--flow-color,var(--accent)) 14%,var(--panel)),color-mix(in srgb,var(--flow-color,var(--accent)) 6%,var(--panel-2)));color:var(--flow-color,var(--accent-text));box-shadow:inset 0 1px 0 color-mix(in srgb,#fff 44%,transparent),0 4px 10px color-mix(in srgb,var(--flow-color,var(--accent)) 8%,transparent);transition:transform .2s cubic-bezier(.2,.8,.2,1),box-shadow .2s ease}
-.creative-flow-art>svg{width:45px;height:45px;display:block;overflow:visible}
-.creative-flow-art-film{--flow-color:#8564e8}
-.creative-flow-art-visual{--flow-color:#d48341}
-.creative-flow-art-character{--flow-color:#398b86}
-.creative-flow-art-iterate{--flow-color:#5278d8}
-.agent-welcome .creative-flow-card:hover .creative-flow-art,.agent-welcome .creative-flow-card:focus-visible .creative-flow-art{transform:translateY(-1px) rotate(-2deg) scale(1.035);box-shadow:inset 0 1px 0 color-mix(in srgb,#fff 50%,transparent),0 7px 16px color-mix(in srgb,var(--flow-color,var(--accent)) 18%,transparent)}
-.creative-flow-card-arrow{width:20px;height:20px;display:grid;place-items:center;flex:none;border:1px solid color-mix(in srgb,var(--accent) 16%,transparent);border-radius:7px;background:color-mix(in srgb,var(--accent-soft) 70%,transparent);color:var(--accent-text);transition:transform .18s ease,background .18s ease}
-.creative-flow-card-arrow>svg,.agent-recent-draft-arrow>svg{width:13px;height:13px;display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-.agent-welcome .creative-flow-card:hover .creative-flow-card-arrow,.agent-welcome .creative-flow-card:focus-visible .creative-flow-card-arrow{background:var(--accent-soft);transform:translateX(2px)}
-.agent-recent-draft-arrow{display:grid;place-items:center;flex:none;width:28px;height:28px;border:1px solid var(--line);border-radius:9px;background:var(--panel-2);color:var(--accent-text)}
-html[data-motion="off"] .agent-welcome .creative-flow-card,html[data-motion="off"] .creative-flow-art,html[data-motion="off"] .creative-flow-card-arrow{transition:none!important}
-html[data-motion="off"] .agent-welcome .creative-flow-card:hover,html[data-motion="off"] .agent-welcome .creative-flow-card:focus-visible,html[data-motion="off"] .agent-welcome .creative-flow-card:hover .creative-flow-art,html[data-motion="off"] .agent-welcome .creative-flow-card:focus-visible .creative-flow-art,html[data-motion="off"] .agent-welcome .creative-flow-card:hover .creative-flow-card-arrow,html[data-motion="off"] .agent-welcome .creative-flow-card:focus-visible .creative-flow-card-arrow{transform:none!important}
+/* Empty conversation. Keep the input and starter actions in one reading column. */
+.agent-welcome-heading { display: flex; align-items: center; gap: 15px; text-align: left; margin-bottom: 24px; }
+.agent-welcome-heading .agent-welcome-orb { --aorb-size: 48px; margin: 0; flex: none; }
+.agent-welcome-heading .agent-welcome-orb[data-state="idle"] { --aorb-color-to: #4786c3; }
+.agent-welcome-heading .agent-welcome-orb[data-state="idle"] > span,
+.agent-welcome-heading .agent-welcome-orb[data-state="idle"] > span::before { animation: none; }
+.agent-welcome-heading .agent-welcome-orb[data-state="idle"] :is(.agent-orb-glow, .agent-orb-sparks) { display: none; }
+.agent-welcome-heading h1 { font-size: 24px; line-height: 1.35; font-weight: 650; letter-spacing: 0; margin: 0 0 4px; }
+.agent-welcome-heading p { margin: 0; color: var(--modern-muted); font-size: var(--type-control); line-height: 1.6; }
+.agent-welcome .creative-flow-grid {
+  gap: 0;
+  padding: 5px;
+  border: 1px solid var(--modern-line);
+  border-radius: var(--radius-surface);
+  background: var(--modern-panel);
+}
+.agent-welcome .creative-flow-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  min-height: 78px;
+  padding: 12px 16px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  box-shadow: none;
+  transform: none;
+  transition: background-color .16s;
+}
+.agent-welcome .creative-flow-card:is(:hover, :focus-visible) { background: var(--modern-panel-2); }
+.creative-flow-card-content { display: grid; min-width: 0; gap: 5px; }
+.creative-flow-card-head strong { font-size: var(--type-body); font-weight: 650; }
+.agent-welcome .creative-flow-card-content > small { color: var(--modern-muted); font-size: var(--type-caption); line-height: 1.55; text-wrap: pretty; }
+.creative-flow-art { color: var(--flow-color); }
+.creative-flow-art > svg { width: 100%; height: auto; display: block; }
+.creative-flow-art-film { --flow-color: #6b57bf; }
+.creative-flow-art-visual { --flow-color: #b4662d; }
+.creative-flow-art-character { --flow-color: #247e78; }
+.creative-flow-art-iterate { --flow-color: #456cc0; }
+html[data-theme="dark"] .creative-flow-art-film { --flow-color: #b79aff; }
+html[data-theme="dark"] .creative-flow-art-visual { --flow-color: #f1ad6d; }
+html[data-theme="dark"] .creative-flow-art-character { --flow-color: #69cbc2; }
+html[data-theme="dark"] .creative-flow-art-iterate { --flow-color: #90b2ff; }
+.creative-flow-card-arrow, .agent-recent-draft-arrow { display: grid; flex: none; color: var(--modern-accent); }
+.creative-flow-card-arrow { opacity: 0; }
+.creative-flow-card:is(:hover, :focus-visible) .creative-flow-card-arrow { opacity: 1; }
+.creative-flow-card-arrow > svg, .agent-recent-draft-arrow > svg {
+  width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
+html[data-motion="on"] .creative-flow-card-arrow { transform: translateX(-3px); transition: transform .18s ease, opacity .16s; }
+html[data-motion="on"] .creative-flow-card:is(:hover, :focus-visible) .creative-flow-card-arrow { transform: none; }
+.agent-welcome button:focus-visible { outline: var(--focus-width) solid var(--modern-focus); outline-offset: var(--focus-offset); }
+@media (min-width: 1024px) {
+  html[data-theme] .agent-page:has(> .agent-welcome) {
+    --starter-width: min(976px, 100%);
+    flex-direction: column;
+    gap: 26px;
+    padding: 82px 32px 12vh;
+    background: var(--modern-bg);
+  }
+  .agent-page:has(> .agent-welcome) > .agent-welcome,
+  .agent-page:has(> .agent-welcome) > .agent-composer-wrap { width: var(--starter-width); margin: 0; }
+  .agent-page:has(> .agent-welcome) > .agent-composer-wrap { position: relative; inset: auto; padding: 0; background: none; }
+  .agent-page:has(> .agent-welcome) .agent-composer { max-width: none; }
+  .creative-flow-card + .creative-flow-card::before {
+    content: ""; position: absolute; left: 0; height: 40px; width: 1px; background: var(--modern-line);
+  }
+  .agent-welcome .agent-recent-draft { width: 100%; margin-top: 12px; padding: 10px 16px; border-color: var(--modern-line); background: var(--modern-panel); }
+  .agent-welcome .agent-recent-draft:is(:hover, :focus-visible) { background: var(--modern-panel-2); }
+  .agent-recent-draft .agent-recent-draft-copy strong { font-size: var(--type-control); }
+  .agent-recent-draft .agent-recent-draft-copy small { font-size: var(--type-caption); }
+  .agent-page .agent-example-fallback:not(:empty) { display: flex; flex-wrap: wrap; max-width: none; width: 100%; gap: 4px 14px; margin: 8px 0 0; }
+  .agent-page .agent-example-fallback:empty { display: none; }
+  .agent-page .agent-example-fallback button { min-height: 32px; padding: 4px 6px; border: 0; background: none; color: var(--modern-muted); font-size: var(--type-caption); }
+  .agent-page .agent-example-fallback button:is(:hover, :focus-visible) { color: var(--modern-accent-ink); text-decoration: underline; text-underline-offset: 4px; }
+  .agent-page .agent-example-fallback button:focus-visible { outline: var(--focus-width) solid var(--modern-focus); }
+  .agent-memory-dock .agent-context-tools { gap: 3px; }
+  .agent-context-tools > button:has(> .workspace-icon):not(.conversation-share-entry) {
+    border-color: transparent; background: transparent; box-shadow: none; color: var(--modern-secondary);
+  }
+  .agent-context-tools > button:enabled:has(> .workspace-icon):is(:hover, :focus-visible, [aria-expanded="true"]) { color: var(--modern-accent-ink); background: var(--modern-accent-soft); }
+}

@@ -1,3 +1,4 @@
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import type { AgentProgressStep } from '@/packages/contracts/agent';
 import type { AgentExecutionStep } from '@/packages/contracts/agent-execution-step';
 import { isAgentCommandStep } from '@/packages/contracts/agent-execution-step';
@@ -11,7 +12,7 @@ export function AgentProgressStepList({ steps = [], live = true }: Props) {
     <ol className="agent-progress-steps" aria-label={steps.some((step) => step.stage === 'workspace_tool') ? '执行步骤' : '生成阶段记录'}>
       {steps.map((step, index) => (
         <li key={`${step.stage}-${index}`} data-status={step.status}>
-          <span className="agent-progress-step-mark" aria-hidden="true">{step.status === 'completed' ? '✓' : step.status === 'failed' ? '!' : '–'}</span>
+          <span className="agent-progress-step-mark" aria-hidden="true"><WorkspaceIcon size={15} name={step.status === 'completed' ? 'check' : step.status === 'failed' ? 'failed' : step.status === 'cancelled' ? 'cancelled' : 'waiting'} /></span>
           <span>{step.message}{step.status === 'failed' ? '（未完成）' : step.status === 'cancelled' ? '（已停止）' : step.status === 'waiting' ? '（等待审批）' : step.status === 'active' ? (live ? '（进行中）' : '（结果未确认）') : ''}
             {step.durationMs !== undefined ? ` · ${step.durationMs < 1000 ? `${step.durationMs} ms` : `${(step.durationMs / 1000).toFixed(1)} s`}` : ''}
           </span>

@@ -7,7 +7,7 @@ export const scripts = ['test', 'check', 'typecheck', 'type-check', 'lint', 'bui
 const list = /^(?:ls(?: -1)?|Get-ChildItem -Name)(?: (?:\.|\.\/|\.\\))?$/iu;
 const manifest = /^(?:cat|Get-Content(?: -Raw)?) (?:\.[\\/])?package\.json(?: -Raw)?$/iu;
 const version = /^(?:node|npm|pnpm|yarn|bun|python3?|git|cargo|tsc)(?:\.cmd|\.exe)? --version$/iu;
-const test = /^(?:(?:npm|pnpm|yarn|bun)(?:\.cmd)? (?:run )?test|node --test)(?:\s+[\w./-]+)*$/iu;
+const test = /^(?:(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?\s+(?:run\s+)?test(?:[:.][\w-]+)*|node(?:\.exe)?\s+--test)(?:\s+[\w./\\-]+)*$/iu;
 
 export function readOnlyProjectObservation(command: string, probe?: string) {
   return command === probe || list.test(command) || manifest.test(command) || version.test(command);
