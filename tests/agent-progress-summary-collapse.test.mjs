@@ -25,19 +25,21 @@ const file = {
 
 const render = (props = {}) => renderToStaticMarkup(createElement(AgentProgressSummary, props));
 
-function assertClosedDetails(markup, commandCount) {
+function assertDetails(markup, commandCount, open = []) {
   const details = markup.match(/<details\b[^>]*>/g) ?? [];
   assert.equal(details.length, commandCount + 1);
   assert.match(details[0], /class="agent-progress-summary"/);
-  for (const tag of details) assert.doesNotMatch(tag, /\sopen(?:\s|=|>)/);
+  assert.deepEqual(details.flatMap((tag, index) => /\sopen(?:\s|=|>)/.test(tag) ? [index] : []), open);
   for (const tag of details.slice(1)) assert.match(tag, /class="agent-command-step"/);
   assert.equal((markup.match(/<summary\b/g) ?? []).length, details.length);
 }
 
-test('command and file receipts have independent closed disclosures inside execution history', () => {
+test('command headers and exit codes stay visible with completed output collapsed', () => {
   const markup = render({ commandSteps: [command, failedCommand, file] });
 
-  assertClosedDetails(markup, 3);
+  assertDetails(markup, 3, [0]);
+  assert.match(markup, /成功 · 退出码 0 · 1.3s/);
+  assert.match(markup, /失败 · 退出码 1/);
   assert.match(markup, /<summary>执行过程 · 2 条命令 · 1 次文件操作<\/summary>/);
   assert.equal((markup.match(/class="agent-command-caret"/g) ?? []).length, 3);
   assert.match(markup, /Typecheck passed/);
@@ -48,14 +50,14 @@ test('command and file receipts have independent closed disclosures inside execu
   assert.ok(markup.endsWith('</div></details>'), 'receipt disclosures are nested inside execution history');
 });
 
-test('live execution and recovered history both leave each command closed', () => {
+test('live commands show their output by default and recovered history keeps headers visible', () => {
   for (const live of [true, false]) {
     const markup = render({
       live, collapsible: true,
       commandSteps: [{ ...command, state: 'running', exitCode: null, stdout: '', durationMs: 0 }],
       steps: [{ stage: 'workspace_tool', status: 'active', message: '检查工作区' }],
     });
-    assertClosedDetails(markup, 1);
+    assertDetails(markup, 1, live ? [0, 1] : [0]);
     assert.match(markup, /执行过程 · 1 条命令 · 1 个工作区步骤/);
     assert.match(markup, /等待进程输出/);
     assert.ok(markup.includes(live ? '（进行中）' : '（结果未确认）'));
@@ -64,12 +66,12 @@ test('live execution and recovered history both leave each command closed', () =
 
 test('file-only and workspace-only histories stay collapsed without inventing commands', () => {
   const fileMarkup = render({ commandSteps: [file] });
-  assertClosedDetails(fileMarkup, 1);
+  assertDetails(fileMarkup, 1);
   assert.match(fileMarkup, /<summary>执行过程 · 1 次文件操作<\/summary>/);
   assert.doesNotMatch(fileMarkup, /退出码|条命令/);
 
   const workspaceMarkup = render({ steps: [{ stage: 'workspace_tool', status: 'completed', message: '已检查工作区' }] });
-  assertClosedDetails(workspaceMarkup, 0);
+  assertDetails(workspaceMarkup, 0);
   assert.match(workspaceMarkup, /执行过程 · 1 个工作区步骤/);
   assert.match(workspaceMarkup, /已检查工作区/);
 });
@@ -78,7 +80,7 @@ test('empty history stays absent and generation history retains its existing col
   assert.equal(render(), '');
   for (const collapsible of [true, false]) {
     const markup = render({ collapsible, steps: [{ stage: 'answering', status: 'completed', message: '已生成回复' }] });
-    assertClosedDetails(markup, 0);
+    assertDetails(markup, 0);
     assert.ok(markup.includes(collapsible ? '处理过程 · 1 个阶段' : '查看生成过程（1 个阶段）'));
   }
 });
@@ -108,6 +110,18 @@ test('tool, screenshot, and Ultra delegation receipts survive sanitization and r
   assert.match(markup, /CLI 执行步骤 · 1/);
   assert.equal((markup.match(/class="agent-command-step"/g) || []).length, 4);
   assert.equal((markup.match(/class="agent-command-step"[^>]*\bopen=""/g) || []).length, 0);
-  assert.doesNotMatch(markup, /<details class="agent-progress-summary" open/);
+  assert.match(markup, /<details class="agent-progress-summary" open/);
+  const running = steps.map(step => step.agentRunId ? { ...step, state: 'running', exitCode: null } : step);
+  assertDetails(render({ commandSteps: running, live: true }), 4, [0, 3, 4]);
   assert.match(renderToStaticMarkup(createElement(AgentCommandSteps, { steps })), /图像已随视觉模型请求发送；Provider 已返回响应/);
+});
+
+test('terminal receipts show uncertain and unstarted outcomes without a fabricated exit', () => {
+  for (const [state, label] of [['timed_out', '超时'], ['cancelled', '已取消'], ['unknown', '待核对'], ['failed', '未启动']]) {
+    const markup = render({ commandSteps: [{ ...command, executable: 'PowerShell · MXC 操作系统沙箱',
+      args: ['node check.cjs'], state, started: state !== 'failed', exitCode: null }] });
+    assert.ok(markup.includes(label));
+    assert.match(markup, /<code>node check.cjs<\/code>/);
+    assert.doesNotMatch(markup, /退出码 0/);
+  }
 });

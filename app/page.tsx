@@ -208,6 +208,7 @@ import { historyArtifactFiles, officePdfSourcesForHistory } from '@/lib/agent/ar
 import { parseHyperframesRequest } from '@/packages/agent-core/hyperframes-request';
 import { selectSanmaoDocsRequest } from '@/packages/agent-core/sanmao-docs-request';
 import { parseOfficePdfRequest } from '@/packages/agent-core/office-pdf';
+import { selectLocalDeviceRequest } from '@/packages/agent-core/local-device-request';
 import { selectLocalProjectCommand } from '@/lib/agent-routing';
 import { chatFileToCreativeReference, createCreativeReferenceFromFile, readAgentChatFile } from '@/lib/agent/attachment-client';
 import { makeWhiteBackgroundTransparent } from '@/lib/image-editor/transparent-background';
@@ -7070,6 +7071,8 @@ export default function Page() {
             activity = { stage: status.state, message: status.state === 'paused' ? '任务已暂停' : '正在安全暂停…' };
         } else if (status.state === 'cancelling') {
             activity = { stage: 'cancelling', message: '正在停止当前任务…' };
+        } else if (status.state === 'waiting_for_approval') {
+            activity = { stage: 'approval', message: '等待确认，尚未执行这一步' };
         } else if (status.state === 'waiting_for_input') {
             activity = { stage: 'waiting_for_input', message: '等待补充信息…' };
         } else if (status.state === 'running' && ['waiting_for_input', 'paused', 'pausing'].includes(previousState)) {
@@ -7850,6 +7853,7 @@ export default function Page() {
                     if (event.type === 'error') throw new Error(event.message || '助手流式响应失败');
                 }
             });
+            stopRetryProgress();
             streamUpdateScheduler.flush();
             if (requestController.signal.aborted || !isCurrentRequest()) return;
             void refreshGenerationLogs();
@@ -7965,7 +7969,9 @@ export default function Page() {
         const renderCommand = !task && !queuedTurn?.task ? parseHyperframesRequest(rawContent) : null;
         const fixedCommand = !task && !queuedTurn?.task && !explicitSkillId && !incomingReferences.length && !incomingFiles.length
             ? selectLocalProjectCommand(rawContent) : null;
-        const localCommand = Boolean(officePdfCommand || renderCommand || fixedCommand);
+        const deviceRequest = !task && !queuedTurn?.task && !explicitSkillId && !incomingReferences.length && !incomingFiles.length && !overrideRefs?.length
+            ? selectLocalDeviceRequest(rawContent) : undefined;
+        const localCommand = Boolean(officePdfCommand || renderCommand || fixedCommand || deviceRequest);
         const docsRequest = !task && !queuedTurn?.task ? selectSanmaoDocsRequest(rawContent, explicitSkillId) : null;
         if (!availableChatModels.length && !hasAudioAttachment && !localCommand && !docsRequest) {
             if (queuedTurn) throw new Error('排队消息启动时没有可用对话模型，消息已保留在队列中');
@@ -8218,7 +8224,7 @@ export default function Page() {
                     ...nextMessages,
                     pending
                 ];
-                const updated = current.map((message)=>message.id === pendingId ? {
+                const updated = current.map((message)=>message.id === pendingId && message.pending ? {
                             ...message,
                             ...patch
                         } : message);
@@ -8353,6 +8359,7 @@ export default function Page() {
                     if (event.type === 'error') throw new Error(event.message || '助手流式响应失败');
                 }
             });
+            stopAgentProgress();
             streamUpdateScheduler.flush();
             if (requestController.signal.aborted || !isCurrentRequest()) return;
             void refreshGenerationLogs();
@@ -9930,7 +9937,7 @@ export default function Page() {
                                                                              verificationGap: message.verificationGap,
                                                                              deliverable: message.deliverable,
                                                                              files: message.files,
-                                                                             hasApproval: Boolean(message.approval || message.approvalResult)
+                                                                             hasApproval: Boolean(message.approval || (message.approvalResult && !message.verificationGap))
                                                                          }),
                                                                         message.role === 'assistant' && !message.pending && messageVersionsFor(message).length > 1 && /*#__PURE__*/ _jsx(AgentMessageVersionSwitch, {
                                                                             index: messageVersionIndex(message),
@@ -9945,8 +9952,8 @@ export default function Page() {
                                                                 message.role === 'assistant' && !message.pending && message.approval && /*#__PURE__*/ _jsx(AgentApprovalCard, {
                                                                     approval: message.approval,
                                                                     onResolved: (outcome)=>resolveAgentApprovalMessage(activeChatId, message, outcome)
-                                                                }),
-                                                                message.role === 'assistant' && !message.pending && message.approvalResult && /*#__PURE__*/ _jsx(AgentApprovalResult, {
+                                                                }, message.approval.id),
+                                                                message.role === 'assistant' && !message.pending && message.approvalResult && (message.content !== message.approvalResult || message.filesystemUndos?.length > 0) && /*#__PURE__*/ _jsx(AgentApprovalResult, {
                                                                     message: message.approvalResult,
                                                                     filesystemUndos: message.filesystemUndos,
                                                                     onResolved: (outcome)=>resolveAgentApprovalMessage(activeChatId, message, outcome)

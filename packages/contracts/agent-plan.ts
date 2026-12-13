@@ -64,8 +64,12 @@ export type AgentPlanToolEvent = {
 };
 
 /** Evidence for one execution loop. Raw arguments and receipts never enter progress/history through this contract. */
-export type AgentVerificationGap = 'retest' | 'project_check' | 'readback' | 'unconfirmed' | 'image_review' | 'html_runtime' | 'visual_review'
-  | 'search_incomplete' | 'tool_incomplete' | 'desktop_incomplete' | 'browser_incomplete' | 'files_incomplete';
+const verificationGaps = ['retest', 'project_check', 'readback', 'unconfirmed', 'image_review', 'html_runtime', 'visual_review',
+  'search_incomplete', 'tool_incomplete', 'desktop_incomplete', 'browser_incomplete', 'files_incomplete'] as const;
+export type AgentVerificationGap = typeof verificationGaps[number];
+export function isAgentVerificationGap(value: unknown): value is AgentVerificationGap {
+  return verificationGaps.some(gap => gap === value);
+}
 const verificationChecks = ['test', 'build', 'typecheck', 'lint', 'verify'] as const;
 export type AgentVerificationCheck = typeof verificationChecks[number];
 
@@ -98,7 +102,17 @@ export type AgentVerificationTarget = {
   operation: string;
   readOnly: boolean;
   filesystem: boolean;
+  /** Local adapter with authoritative receipt evidence. */
+  localReadback?: true;
 };
+/** Server-side evidence carried only between single-use terminal approvals. */
+export type AgentTerminalReview = {
+  plan: Pick<AgentExecutionPlan, 'objective' | 'acceptanceCriteria'>;
+  receipts: { callId: string; command: string; exitCode: number; inspection: boolean }[];
+  remainingCalls: number;
+  remainingMs: number;
+};
+
 export type AgentVerificationScope = {
   plan: Pick<AgentExecutionPlan, 'objective' | 'acceptanceCriteria'>;
   projectWork: boolean;

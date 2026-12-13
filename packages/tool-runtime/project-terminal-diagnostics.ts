@@ -1,4 +1,5 @@
 import type { AgentCommandStep } from '../contracts/local-command';
+import { projectObservation } from './project-observation';
 
 const CONTROL_SGR = /\x1b\[[0-?]*[ -/]*[@-~]/g;
 const PRIVATE_LINE = /(?:\bauthorization\b|\b(?:set-)?cookie\b|\bbearer\b|api[_ -]?key|(?:access|refresh|session)?[_ -]?token|password|passwd|secret|private[ _-]?key|credential|SANMAO_ADMIN|\.env\b|BEGIN .*PRIVATE KEY)/iu;
@@ -85,7 +86,8 @@ function failureDetails(output: string) {
 }
 
 /** Return only structured, redacted diagnostics to the model; full output stays in local command receipts. */
-export function projectTerminalDiagnostics(result: Pick<AgentCommandStep, 'stdout' | 'stderr' | 'outputTruncated' | 'exitCode'>) {
+export function projectTerminalDiagnostics(result: Pick<AgentCommandStep, 'stdout' | 'stderr' | 'outputTruncated' | 'exitCode'> & { command?: string }, probe?: string) {
+  const observation = projectObservation(result, probe);
   const output = result.stdout + '\n' + result.stderr;
   const categories = TERMINAL_FAILURES.filter(([, pattern]) => pattern.test(output)).map(([code]) => code);
   const typeScriptCodes = [...new Set(output.match(/\bTS\d{3,5}(?=:|$)/gm) || [])].slice(0, 12);
@@ -94,6 +96,7 @@ export function projectTerminalDiagnostics(result: Pick<AgentCommandStep, 'stdou
     details.unshift('PowerShell 执行策略阻止了 .ps1 入口；改用同一工具的 .cmd/.exe 入口（如 npm.cmd），不要修改系统执行策略。');
   }
   return {
+    ...(observation ? { observation } : {}),
     exitCode: result.exitCode,
     outputTruncated: result.outputTruncated,
     categories,

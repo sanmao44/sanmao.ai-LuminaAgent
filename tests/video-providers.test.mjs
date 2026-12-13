@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import sharp from 'sharp';
+import { Agent } from 'undici';
 import test, { afterEach } from 'node:test';
 import ts from 'typescript';
 
@@ -13,7 +14,9 @@ const videoPlatformSource = await readFile(new URL('../lib/video-platform.ts', i
 const cangyuanProviderSource = await readFile(new URL('../lib/cangyuan-provider.ts', import.meta.url), 'utf8');
 const signedSource = await readFile(new URL('../lib/signed-media.ts', import.meta.url), 'utf8');
 globalThis.__providerTestSharp = sharp;
+globalThis.__providerTestUndiciAgent = Agent;
 const signedCompiled = ts.transpileModule(signedSource
+  .replace("import { Agent } from 'undici';", 'const Agent = globalThis.__providerTestUndiciAgent;')
   .replace("import { isSvgImageBytes } from './svg-image';", 'const isSvgImageBytes = () => false;')
   .replace("import sharp from 'sharp';", 'const sharp = globalThis.__providerTestSharp;')
   .replace(/import \{ resolveStoredFileWithFallback \} from '\.\/image-storage';\r?\n/, 'const resolveStoredFileWithFallback = () => null;\n')
@@ -42,6 +45,7 @@ const compiled = ts.transpileModule(bundledSource, {
 }).outputText;
 const video = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
 delete globalThis.__providerTestSharp;
+delete globalThis.__providerTestUndiciAgent;
 
 const cliSourceUrl = new URL('../lib/jimeng-cli.ts', import.meta.url);
 const cliSource = await readFile(cliSourceUrl, 'utf8');

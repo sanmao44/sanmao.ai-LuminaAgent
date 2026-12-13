@@ -29,6 +29,21 @@ export function scanProjectPathMentions(instruction: string) {
   return { bare, candidates: [...quoted, ...bare.map(({ candidate }) => candidate)], commandText };
 }
 
+/** Discussion, examples and explicit refusals never authorize an automatic project probe. */
+export function projectExecutionExcluded(text: string) {
+  const instruction = text.replace(/(?:不要|禁止|别)调用(?:文档|浏览器|图片|视频)工具/gu, '');
+  return /(?:原文|示例|举例|假设|例如|引用|翻译|教程|只(?:需|要)?(?:解释|说明|告诉我|分析|给出建议)|(?:请|帮我)(?:解释|介绍|说明|教我)|我想了解|怎么(?:样)?(?:运行|执行|跑)|如何(?:运行|执行|跑)|(?:不要|不能|不用|无需|禁止|不必|别)\s*(?:实际|真的|直接|自动|再)?\s*(?:运行|执行|启动|跑|调用|操作|测试|构建|检查)|\b(?:don['’]t|do not|never|example|quote|translate|explain how)\b)/iu.test(instruction)
+    || /^(?:请)?(?:不要|禁止|别|无需|不用)(?:修改|更改|删除|写入)/u.test(text.trim()) && !/(?:后|再|只|[，,。])\s*(?:请)?(?:运行|执行|检查|查看|跑)/u.test(text)
+    || /^(?:[「『“"'](?:请|帮我|运行|执行|跑|修复|检查)|`(?:请|帮我|运行|执行|跑|修复|检查))/u.test(text.trim());
+}
+
+/** A receipt request can accompany a fixed check. Additional work must go to the full task loop. */
+export function hasAdditionalProjectWork(before: string, after: string) {
+  const extra = `${before} ${after}`.replace(/(?:不要|别|不必|禁止|无需|不用|不允许|不会)(?:再|去)?(?:创建或下载|创建|下载|修改|改动|更改|修复|编辑|删除|写入|生成|改做)/gu, '');
+  return /(?:诊断|排查|排错|定位|分析|调查|审查|修复|修正|修好|解决|改正|修改|更改|更新|改动|编辑|重构|格式化|清理|删除|提交|生成报告|生成文件|写入|安装|启动|打包|部署|构建|编译|复测|重跑|重试|再跑|验证|并运行|然后执行|失败(?:时|就|后)|\b(?:fix|repair|debug|diagnose|investigate|analy[sz]e|edit|change|refactor|format|install|deploy|rerun|retest|verify|then)\b)/iu.test(extra)
+    || /(?:然后|再|接着|并且|之后|同时|并|\band\b)\s*(?!请?(?:停止|结束|返回|告诉|报告|贴出|输出|显示|给出|展示|汇报|report\b|show\b))(?=\S)/iu.test(after);
+}
+
 /** Auto-execution recognizes a complete standalone request, not command words in prose. */
 export function selectDirectLocalProjectCheck(input: string): AgentLocalProjectCheck | null {
   const text = input.trim();

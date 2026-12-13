@@ -60,6 +60,8 @@ export type TaskPage<TTask> = {
 export interface TaskRepository<TTask extends TaskRecord = TaskRecord> {
   /** Serialized read-modify-write for domain-specific atomic transitions. */
   mutate<R>(fn: (tasks: TTask[]) => R | Promise<R>): Promise<R>;
+  /** Check the current row and patch it in the same transaction. Missing row or null vetoes the write. */
+  updateIf(id: string, change: (current: TTask) => Partial<TTask> | null): Promise<TTask | null>;
   find(id: string): Promise<TTask | null>;
   findByIdempotencyKey(key: string): Promise<TTask | null>;
   list(limit?: number): Promise<readonly TTask[]>;
@@ -68,6 +70,9 @@ export interface TaskRepository<TTask extends TaskRecord = TaskRecord> {
     pageSize?: number;
     defaultPageSize?: number;
     maxPageSize?: number;
+    /** Restrict candidates before applying domain filters, sorting and pagination. */
+    ids?: readonly string[];
+    statuses?: readonly string[];
     matches?: (task: TTask) => boolean;
     compare?: (left: TTask, right: TTask) => number;
   }): Promise<TaskPage<TTask>>;

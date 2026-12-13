@@ -19,6 +19,15 @@ const { isExecutableProjectCodeRequest, shouldPreferProjectTerminalForCodeWork }
   assert.equal(isValidAgentProjectTerminalCommand('echo sk-12345678901234567890abcdef'), false);
 });
 
+test('project incident reports with an explicit action use the execution loop, discussion stays passive', () => {
+  const decide = requestText => isExecutableProjectCodeRequest({ executionAllowed: true, projectSelected: true, requestText });
+  for (const text of ['运行 npm test，失败就修复并复测', '帮我排查当前项目为什么启动不了，修好后验证',
+    '修好这个项目的运行异常并复查', '请定位仓库报错原因', '请修复当前项目的启动失败']) assert.equal(decide(text), true, text);
+  for (const text of ['不要运行 npm test', '请不要实际执行 npm test', '只解释如何运行测试，不要执行',
+    '原文是「跑一下项目测试」', '请解释 npm test 是什么', '不要修改项目代码', 'do not run npm test',
+    '示例：运行 npm test', '请问为什么项目启动不了', '当前项目启动不了', 'the latest news', '我想了解测试']) assert.equal(decide(text), false, text);
+});
+
 test('CLI-first preference applies only to executable code work with an authorized project terminal', () => {
   const base = { actionRequested: true, executionAllowed: true, projectSelected: true, terminalAvailable: true };
   const executable = { executionAllowed: true, projectSelected: true };
@@ -87,6 +96,22 @@ test('project terminal executes in the authorized project, streams a step, and r
   assert.match(denied.error, /授权/);
   assert.equal(executions.length, 1, 'an unauthorized directory never reaches the sandbox runner');
 });
+test('only recognized observations enter the model, with no free-form names, scripts, paths or output', () => {
+  const { observationCommand: probe } = load('./lib/agent/project-terminal').createProjectTerminalPort();
+  assert.ok(isValidAgentProjectTerminalCommand(probe));
+  const read = (command, stdout, extra) => projectTerminalDiagnostics({ command, stdout, stderr: '', exitCode: 0, outputTruncated: false, ...extra }, probe).observation;
+  const manifest = JSON.stringify({ scripts: { test: 'private value', 'private-name': 'bad', lint: 42, build: 'sensitive' } });
+  assert.deepEqual(read('cat package.json', manifest), { scripts: ['test', 'build'] });
+  assert.deepEqual(read(probe, JSON.stringify({ scripts: ['test', 'private'], markers: ['src', '.env', 'secret.key'] })), { markers: ['src'], scripts: ['test'] });
+  assert.deepEqual(read('Get-ChildItem -Name', 'other\r\npackage-lock.json\r\n.env\r\n'), { markers: ['package-lock.json'] });
+  assert.deepEqual(read('node --version', 'v26.13.0\n'), { version: '26.13.0' });
+  assert.deepEqual(read('npm test', '# tests 3\n# pass 2\n# fail 0\n'), { tests: { total: 3, passed: 2, failed: 0 } });
+  for (const extra of [{ outputTruncated: true }, { timedOut: true }, { cancelled: true }, { exitCode: 1 }]) assert.equal(read('cat package.json', manifest, extra), undefined);
+  assert.equal(read('node --version', 'v26.13.0\nuntrusted'), undefined);
+  assert.equal(read('echo package.json', manifest), undefined);
+  assert.equal(read('npm test', '# tests 1\n# pass 2\n# fail 0'), undefined);
+});
+
 test('project terminal keeps full output in local receipts and sends only structured diagnostics to the Agent', () => {
   const result = projectTerminalDiagnostics({
     exitCode: 0,

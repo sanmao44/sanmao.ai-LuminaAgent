@@ -506,8 +506,14 @@ function Import-SanmaoDefaultMediaRelayUrl {
 }
 
 Import-SanmaoDefaultMediaRelayUrl
+$null = Clear-SanmaoStaleQuickTunnelUrl
 $script:MediaRelayRequired = Test-SanmaoMediaRelayRequired
 $script:SharedMediaRelayConfigured = Test-SanmaoDefaultMediaRelayConfigured
+$script:ExplicitMediaRelayConfigured = -not [string]::IsNullOrWhiteSpace([string]$env:SANMAO_MEDIA_RELAY_URL)
+$script:FreeRelayRequested = Test-SanmaoFreeRelayRequested `
+  -MediaRelayRequired ([bool]$script:MediaRelayRequired) `
+  -SharedMediaRelayConfigured ([bool]$script:SharedMediaRelayConfigured) `
+  -ExplicitMediaRelayConfigured ([bool]$script:ExplicitMediaRelayConfigured)
 
 function Get-SanmaoPackageVersion {
   try {
@@ -1050,15 +1056,12 @@ if ($existing) {
   $buildStale = (Test-SanmaoBuildStale -or Test-SanmaoServedBuildStale -or $identityStale)
   if (($modeMismatch -or $lifecycleMismatch -or $buildStale -or $ForceRestart.IsPresent) -and $Lan.IsPresent) { Ensure-SanmaoLanPassword }
   $freeRelayMismatch =
-    ($script:MediaRelayRequired -and -not $script:SharedMediaRelayConfigured -and (
-      $existing.MediaRelayMode -in @('unknown', 'unavailable') -or
-      ($FreeRelay.IsPresent -and $existing.MediaRelayMode -eq 'relay' -and (
-        -not (Test-SanmaoFreeRelayTunnel -Root $root) -or
-        -not (Test-SanmaoFreeRelayReachable -Root $root)
-      ))
+    ($script:FreeRelayRequested -and (
+      $existing.MediaRelayMode -ne 'relay' -or
+      -not (Test-SanmaoFreeRelayTunnel -Root $root) -or
+      -not (Test-SanmaoFreeRelayReachable -Root $root)
     )) -or
-    ($script:SharedMediaRelayConfigured -and $script:MediaRelayRequired -and $existing.MediaRelayMode -in @('unknown', 'unavailable')) -or
-    ($script:SharedMediaRelayConfigured -and (Test-SanmaoFreeRelayTunnel -Root $root)) -or
+    (-not $script:FreeRelayRequested -and (Test-SanmaoFreeRelayTunnel -Root $root)) -or
     (-not $script:MediaRelayRequired -and $existing.MediaRelayMode -eq 'relay')
   if ($modeMismatch -or $lifecycleMismatch -or $buildStale -or $ForceRestart.IsPresent -or $freeRelayMismatch) {
     $reason = if ($freeRelayMismatch -and $script:MediaRelayRequired) { '正在准备免费媒体中转通道' } elseif ($freeRelayMismatch) { '正在关闭不需要的临时通道' } elseif ($ForceRestart.IsPresent) { '正在应用新的局域网管理员密码' } elseif ($modeMismatch) { '正在切换网络共享模式' } elseif ($lifecycleMismatch) { '正在更新本地服务生命周期设置' } elseif ($identityStale) { '检测到当前服务不是本次构建' } else { '检测到源码比当前构建更新' }
@@ -1363,27 +1366,28 @@ if (Test-Port $port) {
   Fail "固定端口 $port 已被占用。为避免启动到另一套浏览器数据，已停止自动换端口；请关闭占用进程后重试。"
 }
 
-$freeRelayRequested = Test-SanmaoFreeRelayRequested `
-  -MediaRelayRequired ([bool]$script:MediaRelayRequired) `
-  -SharedMediaRelayConfigured ([bool]$script:SharedMediaRelayConfigured)
-Write-SanmaoLauncherLog "媒体中转启动决策：required=$($script:MediaRelayRequired)，shared=$($script:SharedMediaRelayConfigured)，enabled=$freeRelayRequested" 'INFO'
+$freeRelayRequested = [bool]$script:FreeRelayRequested
+Write-SanmaoLauncherLog "媒体中转启动决策：required=$($script:MediaRelayRequired)，shared=$($script:SharedMediaRelayConfigured)，explicit=$($script:ExplicitMediaRelayConfigured)，enabled=$freeRelayRequested" 'INFO'
 if ($freeRelayRequested) {
+  # Keep a per-run upload token in the launcher/server process tree only.
+  $null = Initialize-SanmaoFreeRelayUploadToken
   # Set relay mode before the Next process starts. The tunnel itself is
   # created after the local health endpoint is ready; otherwise cloudflared
   # can publish an address that points at a service which is not listening yet.
-  Remove-Item Env:SANMAO_RELAY_MODE, Env:SANMAO_RELAY_PUBLIC_BASE_URL -ErrorAction SilentlyContinue
+  Remove-Item Env:SANMAO_RELAY_MODE, Env:SANMAO_RELAY_PUBLIC_BASE_URL, Env:SANMAO_RELAY_FAILOVER_ENABLED -ErrorAction SilentlyContinue
   $env:SANMAO_RELAY_MODE = '1'
+  $env:SANMAO_RELAY_FAILOVER_ENABLED = '1'
   if ($env:SANMAO_MEDIA_RELAY_URL -match '^https://[a-z0-9-]+\.trycloudflare\.com/?$') {
     Remove-Item Env:SANMAO_MEDIA_RELAY_URL -ErrorAction SilentlyContinue
   }
-} elseif (-not $script:MediaRelayRequired -or $script:SharedMediaRelayConfigured) {
-  Remove-Item Env:SANMAO_RELAY_MODE, Env:SANMAO_RELAY_PUBLIC_BASE_URL -ErrorAction SilentlyContinue
+} elseif (-not $script:MediaRelayRequired -or -not $freeRelayRequested) {
+  Remove-Item Env:SANMAO_RELAY_MODE, Env:SANMAO_RELAY_PUBLIC_BASE_URL, Env:SANMAO_RELAY_FAILOVER_ENABLED -ErrorAction SilentlyContinue
   if ($env:SANMAO_MEDIA_RELAY_URL -match '^https://[a-z0-9-]+\.trycloudflare\.com/?$') {
     Remove-Item Env:SANMAO_MEDIA_RELAY_URL -ErrorAction SilentlyContinue
   }
   Stop-SanmaoFreeRelayTunnel -Root $root
-  if ($script:SharedMediaRelayConfigured -and $script:MediaRelayRequired) {
-    Write-SanmaoLauncherLog '已配置固定媒体中转地址，跳过本机临时通道。' 'INFO'
+  if ($script:SharedMediaRelayConfigured -and $script:MediaRelayRequired -and -not $script:ExplicitMediaRelayConfigured) {
+    Write-SanmaoLauncherLog '已配置固定媒体中转地址；本机免费通道作为故障备用。' 'INFO'
   }
 }
 

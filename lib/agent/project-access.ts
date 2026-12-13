@@ -9,7 +9,7 @@ type GrantRecord = AgentProjectGrant & { id: string; createdAt: string; bindingH
 export type ProjectAccessBinding = { origin: string; owner: string };
 
 const grantId = 'local-project-grant';
-const grants = createTaskRepository<GrantRecord>({ fileName: 'agent-project-access.json', fileMode: 0o600, maxList: 1 });
+const grants = createTaskRepository<GrantRecord>({ fileName: 'agent-project-access.json', fileMode: 0o600, maxList: 1, cacheReads: false });
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const bindingHash = (binding: ProjectAccessBinding) => digest(JSON.stringify([binding.origin, binding.owner]));
 

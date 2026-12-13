@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { createDeliveryVerification } from '@/packages/agent-core/delivery-verification';
 import type { AgentVerificationGap, AgentVerificationScope, AgentVerificationSummary } from '@/packages/contracts/agent-plan';
@@ -85,7 +85,7 @@ export type McpCapabilityFollowupOptions = {
   failureRecovery?: boolean;
   verification?: AgentVerificationScope;
   onVerification?: (message: string) => void;
-  saveVerificationSummary?: (summary: AgentVerificationSummary, lastCallId: string) => Promise<void>;
+  saveVerificationSummary?: (summary: AgentVerificationSummary, lastCallId: string, failedCheckId?: string) => Promise<void>;
   priorBatch?: { calls: readonly ToolRuntimeCall[]; execution: ToolRuntimeBatchExecution };
   shouldContinue: () => boolean;
   continueOnEmpty?: () => string | false;
@@ -380,6 +380,9 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
   const seenCallIds = new Set<string>();
   const completedCalls: ToolRuntimeCall[] = [];
   const allowedNames = new Set(options.allowedToolNames ?? recoveryToolSchemas.map(modelToolName));
+  const readbackNames = new Set(options.mcpTools.map(modelToolName).filter((name) => allowedNames.has(name) && readOnlyToolNames.has(name)));
+  let callsLeft = options.maxCalls;
+  let checkingFiles = false;
   let stopAfterRecoveries = false;
   const scheduleNextRecovery = () => {
     if (recovery.state !== 'none') return;
@@ -558,7 +561,16 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
     if (!lastId || !options.saveVerificationSummary || !options.verification || !options.failureRecovery
       || blockedByPolicy || execution.deferredCalls.length || execution.stalled || options.signal?.aborted) return;
     const summary = deliveryCheck.summary(terminalCommandFailures.filter((entry) => !entry.superseded).map((entry) => entry.call.function.arguments));
-    if (summary) await options.saveVerificationSummary(summary, lastId);
+    if (!summary) return;
+    // Feed the private recovery path only from reconciled, unambiguous runtime receipts.
+    const original = terminalCommandFailures[0];
+    const singleRepair = options.verification.projectWork && seenCallIds.size === 2 && calls.length === 1
+      && terminalCommandFailures.length === 1 && !original.superseded && !terminalCommandPolicyBlockedCallIds.size
+      && completedCalls.length === 1 && completedCalls[0].id === lastId && successfulTerminalCommandCount === 1
+      && !execution.failures.length && recovery.state === 'none' && gap() === 'retest'
+      && summary.pending.length === 1 && summary.pending[0] === 'verify' && !summary.passed.length
+      && summary.pendingRetests === 1 && !summary.pendingReadbacks && !summary.verifiedReadbacks && !summary.unconfirmed;
+    await options.saveVerificationSummary(summary, lastId, singleRepair ? original.call.id : undefined);
   };
   if (options.failureRecovery && options.priorBatch) {
     observeBatch(options.priorBatch.calls, options.priorBatch.execution);
@@ -589,17 +601,36 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         : verificationPrompt && options.verification ? { toolNames: [options.verification.terminalName] } : undefined;
       stepMessages = [...(messages as ChatMessage[])];
       stepReply = await options.callModel(messages as ChatMessage[], toolOptions);
+      checkingFiles = false;
+      if (stepReply && (!Array.isArray(stepReply.tool_calls) || !stepReply.tool_calls.length)
+        && gap() === 'readback' && recovery.state === 'none' && !deferredCalls.length
+        && !options.signal.aborted && options.shouldContinue()) {
+        const reads = deliveryCheck.takeReadbacks(readbackNames, Math.min(8, callsLeft));
+        if (reads.length) {
+          options.onVerification?.('正在自动读回写入目标，逐项核对结果…');
+          checkingFiles = true;
+          verificationPrompt = 'readback';
+          stepReply = { content: null, tool_calls: reads.map(({ name, path }) => ({
+            id: `verify_${randomUUID()}`, type: 'function', function: { name, arguments: JSON.stringify({ path }) },
+          })) };
+        }
+      }
       return stepReply;
     },
     runCalls: async (calls) => {
       const recoveryNames = (recovery.state === 'repairing' || recovery.state === 'reflecting') && recoveryPlan ? new Set(recoveryPlan.toolNames) : null;
       const rejectedReplayIds = new Set<string>();
       let terminalVerificationAttempt: { failure: TerminalCommandFailureAttempt; call: ToolRuntimeCall } | undefined;
+      callsLeft -= calls.length;
       const checkMode = verificationPrompt;
       verificationPrompt = undefined;
+      let terminalAccepted = false;
       const acceptedCalls = calls.filter((call, index) => {
         const name = String(call?.function?.name || '');
         const allowed = allowedNames.has(name) && (!recoveryNames || recoveryNames.has(name));
+        if (name === options.verification?.terminalName && (!call.id || seenCallIds.has(call.id)
+          || (deliveryCheck.isTerminalMutation(call.function?.arguments) && completedCalls.some(done =>
+            done.function.name === name && sameProjectTerminalCommand(call, done))))) return false;
         if (checkMode === 'readback' && !readOnlyToolNames.has(name)) return false;
         if (checkMode && checkMode !== 'readback' && name !== (options.verification?.terminalName ?? options.terminalCommandRecovery?.toolName)) return false;
         if (deliveryCheck.isWrite(name) && (completedCalls.some((done) => sameToolArguments(call, done))
@@ -612,6 +643,10 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         if (checkMode === 'project_check' && !deliveryCheck.canCheck(call.function?.arguments, false)) return false;
         if (checkMode === 'retest' && !terminalReplay) return false;
         if (terminalReplay && !deliveryCheck.canCheck(call.function?.arguments, true)) return false;
+        if (allowed && name === options.verification?.terminalName) {
+          if (terminalAccepted) return false;
+          terminalAccepted = true;
+        }
         if (!replayedFailure) return allowed;
         // A later edit can invalidate a successful retest. Allow a fresh required check,
         // while retaining replay protection for failed commands, writes and unrelated calls.
@@ -731,6 +766,14 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         options.setDeferredCalls?.(deferredCalls);
       }
       await saveBatch(runtimeCalls, execution);
+      // Automatic checks need the adapter's evidence, never the file body in the model context.
+      if (checkingFiles && !execution.deferredCalls.length) {
+        const pending = gap() === 'readback';
+        return execution.results.map((result) => ({ role: result.role, tool_call_id: result.tool_call_id, content: JSON.stringify({
+          ok: mcpReceiptStatus(result.tool_call_id, execution.results) === true,
+          verification: pending ? '仍有写入目标未通过核对，不要重放已成功的写入。' : gap() ? '尚有待核验项目。' : '写入目标已核对。',
+        }) }));
+      }
       if (execution.results.length) options.onExecutedResults?.(execution.results as ToolLoopMessage[]);
       return [...rejectedCalls.map((call) => rejectedReplayIds.has(String(call.id || ''))
         ? rejectedToolResult(call, '这条调用与本轮已失败的工具和参数完全相同，为避免重复空转已拦截。请使用尚未尝试的只读替代工具，或根据现有观察说明阻塞点。')

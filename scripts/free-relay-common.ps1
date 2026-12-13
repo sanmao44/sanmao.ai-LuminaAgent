@@ -6,17 +6,38 @@
   return (Join-Path $dataDir 'free-relay')
 }
 
+function Clear-SanmaoStaleQuickTunnelUrl {
+  if ($env:SANMAO_MEDIA_RELAY_URL -match '^https://[a-z0-9-]+\.trycloudflare\.com/?$') {
+    Remove-Item Env:SANMAO_MEDIA_RELAY_URL -ErrorAction SilentlyContinue
+    return $true
+  }
+  return $false
+}
 function Test-SanmaoFreeRelayRequested {
   param(
     [bool]$MediaRelayRequired,
-    [bool]$SharedMediaRelayConfigured
+    [bool]$SharedMediaRelayConfigured,
+    [bool]$ExplicitMediaRelayConfigured = $false
   )
 
-  return $MediaRelayRequired -and -not $SharedMediaRelayConfigured
+  # Keep a free quick tunnel in standby whenever the application needs public
+  # media URLs. The configured shared relay remains the primary route; the
+  # tunnel is used only when the shared route cannot be reached. An explicit
+  # user relay is respected and does not get silently replaced.
+  return $MediaRelayRequired -and -not $ExplicitMediaRelayConfigured
 }
 
-function Get-SanmaoFreeRelayRetryDelaySeconds {
-  param([Parameter(Mandatory = $true)][int]$FailureCount)
+function Initialize-SanmaoFreeRelayUploadToken {
+  if ([string]::IsNullOrWhiteSpace($env:SANMAO_MEDIA_RELAY_UPLOAD_TOKEN)) {
+    $bytes = New-Object byte[] 32
+    $generator = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $generator.GetBytes($bytes) } finally { $generator.Dispose() }
+    $env:SANMAO_MEDIA_RELAY_UPLOAD_TOKEN = [System.BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
+  }
+  return $true
+}
+
+function Get-SanmaoFreeRelayRetryDelaySeconds {  param([Parameter(Mandatory = $true)][int]$FailureCount)
 
   if ($FailureCount -le 0) { return 0 }
   switch ([Math]::Min($FailureCount, 5)) {

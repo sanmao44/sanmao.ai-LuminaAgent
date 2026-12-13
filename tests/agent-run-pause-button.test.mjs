@@ -73,3 +73,9 @@ test('saved image recovery is reachable even when the original request has non-r
   assert.match(render('interrupted', { status }), /不会重新生成.*<button.*继续交付已保存的图片/u);
   assert.doesNotMatch(render('interrupted', { status: { ...status, recovery: 'needs_review' } }), /<button/u);
 });
+
+test('project recovery explicitly offers verification only and never shows private receipts', () => {
+  const status = { runId: 'proof', state: 'interrupted', recovery: 'safe_to_continue', resumeCapability: 'text_only', projectRetestAvailable: true };
+  assert.match(render('interrupted', { status }), /核对项目内容与授权.*只复测，不重做修复/u);
+  assert.doesNotMatch(render('interrupted', { status: { ...status, recovery: 'needs_review' } }), /<button/u);
+});

@@ -2,6 +2,7 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { Agent } from 'undici';
 import sharp from 'sharp';
 import { resolveStoredFileWithFallback } from './image-storage';
 import { resolveStoredVideoFileWithFallback } from './video-storage';
@@ -43,9 +44,14 @@ let manifestMutationChain: Promise<unknown> = Promise.resolve();
 const RELAY_CACHE_SKEW_MS = 15_000;
 const RELAY_UPLOAD_CACHE_MAX = 128;
 const RELAY_UPLOAD_TIMEOUT_MS = 30_000;
+const RELAY_PRIMARY_UPLOAD_TIMEOUT_MS = 10_000;
+const RELAY_FAILURE_COOLDOWN_MS = 60_000;
+const RELAY_FAILURE_COOLDOWN_MAX = 128;
+const RELAY_STATUS_PROBE_TIMEOUT_MS = 4_000;
 const AUTOMATIC_RELAY_WAIT_MS = 15_000;
 const AUTOMATIC_RELAY_RECOVERY_WAIT_MS = 120_000;
 const AUTOMATIC_RELAY_POLL_MS = 250;
+type RelayFetchInit = RequestInit & { dispatcher?: Agent };
 
 type RelayUploadResult = { url: string; expiresAt?: string };
 type RelayUploadCacheEntry = { url: string; expiresAt: number };
@@ -55,6 +61,7 @@ type RelayUploadCacheEntry = { url: string; expiresAt: number };
 // those internal steps do not consume one relay quota slot each.
 const relayUploadCache = new Map<string, RelayUploadCacheEntry>();
 const relayUploadInFlight = new Map<string, Promise<RelayUploadResult>>();
+const relayFailureUntil = new Map<string, number>();
 
 type MediaManifestEntry = {
   id: string;
@@ -137,8 +144,12 @@ function publicBaseUrl() {
   return String(process.env.SANMAO_PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
 }
 
+function automaticRelayFailoverEnabled() {
+  return process.env.SANMAO_RELAY_MODE === '1' || process.env.SANMAO_RELAY_FAILOVER_ENABLED === '1';
+}
+
 function runningRelayUrl() {
-  if (process.env.SANMAO_RELAY_MODE !== '1') return '';
+  if (!automaticRelayFailoverEnabled()) return '';
   try {
     const file = path.join(dataDir(), 'free-relay', 'public-url.txt');
     const value = readFileSync(file, 'utf8').trim().replace(/\/+$/, '');
@@ -152,8 +163,51 @@ function defaultMediaRelayUrl() {
 }
 
 function mediaRelayUrl() {
-  if (process.env.SANMAO_RELAY_MODE === '1') return defaultMediaRelayUrl() || runningRelayUrl();
+  if (automaticRelayFailoverEnabled()) return defaultMediaRelayUrl() || runningRelayUrl();
   return String(process.env.SANMAO_MEDIA_RELAY_URL || defaultMediaRelayUrl()).trim().replace(/\/+$/, '');
+}
+
+function relayCandidates(primary = '') {
+  const values = [primary];
+  if (automaticRelayFailoverEnabled()) {
+    values.push(defaultMediaRelayUrl(), runningRelayUrl());
+  } else {
+    values.push(mediaRelayUrl());
+  }
+  return [...new Set(values.map((value) => String(value || '').trim().replace(/\/+$/, '')).filter(Boolean))];
+}
+
+function relayIsCoolingDown(relay: string) {
+  if (!automaticRelayFailoverEnabled()) return false;
+  const until = relayFailureUntil.get(relay) || 0;
+  if (until <= Date.now()) {
+    relayFailureUntil.delete(relay);
+    return false;
+  }
+  return true;
+}
+
+function markRelayFailure(relay: string) {
+  if (!automaticRelayFailoverEnabled()) return;
+  const now = Date.now();
+  for (const [candidate, until] of relayFailureUntil) if (until <= now) relayFailureUntil.delete(candidate);
+  if (!relayFailureUntil.has(relay) && relayFailureUntil.size >= RELAY_FAILURE_COOLDOWN_MAX) {
+    const oldest = relayFailureUntil.keys().next().value;
+    if (oldest !== undefined) relayFailureUntil.delete(oldest);
+  }
+  relayFailureUntil.set(relay, now + RELAY_FAILURE_COOLDOWN_MS);
+}
+
+function clearRelayFailure(relay: string) {
+  relayFailureUntil.delete(relay);
+}
+
+function invalidateRunningRelayUrl(relay: string) {
+  if (!automaticRelayFailoverEnabled()) return;
+  try {
+    const file = path.join(dataDir(), 'free-relay', 'public-url.txt');
+    if (readFileSync(file, 'utf8').trim().replace(/\/+$/, '') === relay) rmSync(file, { force: true });
+  } catch {}
 }
 
 function relayPublicBaseUrl() {
@@ -196,30 +250,34 @@ function isUsablePublicBaseUrl(value: string) {
   } catch { return false; }
 }
 
-function ensureAutomaticRelayBypass(value: string) {
+async function fetchRelayResponse(input: string, init: RequestInit) {
+  let hostname = '';
+  try { hostname = new URL(input).hostname.toLowerCase(); } catch {}
+  if (!hostname.endsWith('.trycloudflare.com')) return fetch(input, init);
+
+  // The launcher enables Node's system-proxy dispatcher before this process
+  // starts. Updating NO_PROXY after discovering a Quick Tunnel URL is too late:
+  // that dispatcher has already captured its bypass list. An explicit direct
+  // Undici Agent keeps only this temporary media route off the system proxy.
+  const dispatcher = new Agent({ connections: 1 });
   try {
-    const hostname = new URL(value).hostname.toLowerCase();
-    if (!hostname.endsWith('.trycloudflare.com')) return;
-    // The launcher may enable a local system proxy for upstream model calls.
-    // Quick-tunnel health and uploads must bypass that proxy: many proxy
-    // clients do not support trycloudflare's edge handshake reliably.
-    for (const key of ['NO_PROXY', 'no_proxy']) {
-      const current = String(process.env[key] || '');
-      const entries = current.split(',').map((entry) => entry.trim()).filter(Boolean);
-      if (!entries.some((entry) => entry === 'trycloudflare.com' || entry === '.trycloudflare.com')) {
-        entries.push('trycloudflare.com', '.trycloudflare.com');
-        process.env[key] = entries.join(',');
-      }
-    }
-  } catch {}
+    const response = await fetch(input, { ...init, dispatcher } as RelayFetchInit);
+    const body = new Uint8Array(await response.arrayBuffer());
+    return new Response(body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  } finally {
+    await dispatcher.close().catch(() => undefined);
+  }
 }
 
 async function publicRelayReachable(relay: string, timeoutMs = 10_000) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    ensureAutomaticRelayBypass(relay);
-    const response = await fetch(`${relay}/api/health`, { cache: 'no-store', signal: controller.signal });
+    const response = await fetchRelayResponse(`${relay}/api/health`, { cache: 'no-store', signal: controller.signal });
     if (!response.ok) return false;
     const payload = await response.json().catch(() => null) as { service?: unknown; ok?: unknown } | null;
     return payload?.service === 'sanmao-ai-studio' && payload.ok === true;
@@ -423,24 +481,30 @@ function cacheRelayUpload(key: string, entry: RelayUploadCacheEntry) {
 
 async function uploadToPublicMediaRelayUncached(data: Buffer, mime: string, kind: 'image' | 'video' | 'audio', relay: string): Promise<RelayUploadResult> {
   const uploadToken = String(process.env.SANMAO_MEDIA_RELAY_UPLOAD_TOKEN || '').trim();
-  // A watcher may replace the tunnel while an upload is in flight. Re-read
-  // public-url.txt for each retry so the request follows the recovered URL.
+  const attempted = new Set<string>();
+  // The shared relay is only the primary route in automatic mode. A local
+  // quick tunnel may already be running as a standby route; try it after a
+  // network failure instead of spending all retries on the same dead host.
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const candidate = attempt === 0 ? relay : mediaRelayUrl();
+    const candidates = relayCandidates(relay);
+    const candidate = candidates.find((value) => !attempted.has(value) && !relayIsCoolingDown(value))
+      || candidates.find((value) => !relayIsCoolingDown(value))
+      || '';
     if (!candidate) {
       await new Promise((resolve) => setTimeout(resolve, 750 * (attempt + 1)));
       continue;
     }
+    attempted.add(candidate);
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       const endpoint = assertUsablePublicBaseUrl(candidate, AGNES_MEDIA_RELAY_UNAVAILABLE);
-      ensureAutomaticRelayBypass(endpoint);
       const blobBytes = new Uint8Array(data.byteLength);
       blobBytes.set(data);
       const useRawUpload = endpoint === defaultMediaRelayUrl();
       let body: FormData | Blob;
       const headers: Record<string, string> = {};
-      if (uploadToken) headers['x-sanmao-relay-token'] = uploadToken;
+      // The shared Worker uses its own signing secret; this token belongs only to the local tunnel.
+      if (uploadToken && !useRawUpload) headers['x-sanmao-relay-token'] = uploadToken;
       if (useRawUpload) {
         body = new Blob([blobBytes.buffer], { type: mime });
         headers['content-type'] = mime;
@@ -451,19 +515,30 @@ async function uploadToPublicMediaRelayUncached(data: Buffer, mime: string, kind
         body = form;
       }
       const controller = new AbortController();
-      timeout = setTimeout(() => controller.abort(), RELAY_UPLOAD_TIMEOUT_MS);
-      const response = await fetch(`${endpoint}/api/relay/media`, {
+      const timeoutMs = endpoint === defaultMediaRelayUrl() ? RELAY_PRIMARY_UPLOAD_TIMEOUT_MS : RELAY_UPLOAD_TIMEOUT_MS;
+      timeout = setTimeout(() => controller.abort(), timeoutMs);
+      const response = await fetchRelayResponse(`${endpoint}/api/relay/media`, {
         method: 'POST',
         ...(Object.keys(headers).length ? { headers } : {}),
         body,
         signal: controller.signal,
       });
+      const payload = await response.json().catch(() => ({})) as { url?: unknown; expiresAt?: unknown; error?: unknown; code?: unknown };
       clearTimeout(timeout);
       timeout = undefined;
-      const payload = await response.json().catch(() => ({})) as { url?: unknown; expiresAt?: unknown; error?: unknown };
       if (!response.ok || typeof payload.url !== 'string') {
         const mediaLabel = kind === 'audio' ? '音频' : kind === 'video' ? '视频' : '图片';
         const message = typeof payload.error === 'string' ? payload.error : response.status === 429 ? '上传过于频繁，请稍后重试' : `${mediaLabel}不符合中转服务要求`;
+        const sharedCapacityExhausted = endpoint === defaultMediaRelayUrl()
+          && automaticRelayFailoverEnabled()
+          && response.status === 429
+          && (payload.code === 'MEDIA_QUOTA_EXCEEDED'
+            || (message === '共享免费中转容量暂时已用完，请稍后重试'
+              && Number(response.headers.get('retry-after')) >= 900));
+        if (sharedCapacityExhausted) {
+          markRelayFailure(endpoint);
+          continue;
+        }
         if (response.status >= 400 && response.status < 500) throw new PublicMediaError(`${mediaLabel}暂时无法提交：${message}。`, MEDIA_RELAY_REJECTED);
         throw new Error(message);
       }
@@ -471,24 +546,23 @@ async function uploadToPublicMediaRelayUncached(data: Buffer, mime: string, kind
       let parsed: URL;
       try { parsed = new URL(url); } catch { throw new Error('中转服务返回的媒体地址无效'); }
       if (!isUsablePublicBaseUrl(url) || parsed.origin !== new URL(endpoint).origin) throw new Error('中转服务返回的媒体地址不安全');
+      clearRelayFailure(endpoint);
       return { url, expiresAt: typeof payload.expiresAt === 'string' ? payload.expiresAt : undefined };
     } catch (error) {
       if (timeout) clearTimeout(timeout);
       if (error instanceof PublicMediaError) throw error;
+      markRelayFailure(candidate);
+      invalidateRunningRelayUrl(candidate);
       if (attempt < 2) {
         await new Promise((resolve) => setTimeout(resolve, 750 * (attempt + 1)));
         continue;
       }
-      // Leave the loop so the stale quick-tunnel URL can be invalidated
-      // before returning the user-facing relay error below.
-      if (process.env.SANMAO_RELAY_MODE === '1') {
-        try {
-          const file = path.join(dataDir(), 'free-relay', 'public-url.txt');
-          if (readFileSync(file, 'utf8').trim().replace(/\/+$/, '') === relay) rmSync(file, { force: true });
-        } catch {}
-      }
       break;
     }
+  }
+  if (automaticRelayFailoverEnabled() && relay === defaultMediaRelayUrl() && !runningRelayUrl()) {
+    const recoveredRelay = await waitForAutomaticRelay(AUTOMATIC_RELAY_RECOVERY_WAIT_MS);
+    if (recoveredRelay) return uploadToPublicMediaRelayUncached(data, mime, kind, recoveredRelay);
   }
   const mediaLabel = kind === 'audio' ? '音频' : kind === 'video' ? '视频' : '图片';
   throw new PublicMediaError(`${mediaLabel}暂时无法提交：自动中转服务不可用，请稍后重试；也可以在高级设置中配置自己的公网媒体地址。`, MEDIA_RELAY_UNAVAILABLE);
@@ -504,9 +578,16 @@ async function uploadToPublicMediaRelay(data: Buffer, mime: string, kind: 'image
   for (const [key, entry] of relayUploadCache) {
     if (entry.expiresAt <= now + RELAY_CACHE_SKEW_MS) relayUploadCache.delete(key);
   }
-  const cached = relayUploadCache.get(cacheKey);
-  if (cached && cached.expiresAt > now + RELAY_CACHE_SKEW_MS) {
-    return { url: cached.url, expiresAt: new Date(cached.expiresAt).toISOString() };
+  const lookupKeys = [cacheKey];
+  if (automaticRelayFailoverEnabled() && relayIsCoolingDown(relay)) {
+    const fallback = runningRelayUrl();
+    if (fallback && fallback !== relay) lookupKeys.push(relayUploadCacheKey(fallback, digest));
+  }
+  for (const key of lookupKeys) {
+    const cached = relayUploadCache.get(key);
+    if (cached && cached.expiresAt > now + RELAY_CACHE_SKEW_MS) {
+      return { url: cached.url, expiresAt: new Date(cached.expiresAt).toISOString() };
+    }
   }
 
   const existing = relayUploadInFlight.get(cacheKey);
@@ -517,10 +598,10 @@ async function uploadToPublicMediaRelay(data: Buffer, mime: string, kind: 'image
       const expiresAt = relayUploadExpiry(result);
       if (!expiresAt) return result;
       const entry = { url: result.url, expiresAt };
-      cacheRelayUpload(cacheKey, entry);
-      try {
-        cacheRelayUpload(relayUploadCacheKey(new URL(result.url).origin, digest), entry);
-      } catch {}
+      let successfulRelay = relay;
+      try { successfulRelay = new URL(result.url).origin; } catch {}
+      const cacheOwner = automaticRelayFailoverEnabled() && successfulRelay !== relay ? successfulRelay : relay;
+      cacheRelayUpload(relayUploadCacheKey(cacheOwner, digest), entry);
       return { url: result.url, expiresAt: new Date(expiresAt).toISOString() };
     })
     .finally(() => relayUploadInFlight.delete(cacheKey));
@@ -547,12 +628,18 @@ export async function getPublicMediaTransportStatusLive() {
   const status = getPublicMediaTransportStatus();
   const relay = mediaRelayUrl();
   if (!relay) return status;
-  const reachable = await publicRelayReachable(relay);
+  const candidates = relayCandidates(relay);
+  const probes = await Promise.all(candidates.map(async (candidate) => ({
+    relay: candidate,
+    reachable: await publicRelayReachable(candidate, RELAY_STATUS_PROBE_TIMEOUT_MS),
+  })));
+  const activeRelay = probes.find((probe) => probe.reachable)?.relay || relay;
+  const reachable = probes.some((probe) => probe.reachable);
   return {
     ...status,
     mode: reachable ? 'relay' : 'unavailable',
     relayConfigured: true,
-    publicUrl: relay,
+    publicUrl: activeRelay,
     reachable,
   } as const;
 }
@@ -575,7 +662,7 @@ export async function preparePublicMediaUrl(value: string, kind: 'image' | 'vide
     const uploaded = await uploadToPublicMediaRelay(loaded.data, relayMime, kind);
     if (uploaded) return uploaded.url;
   }
-  if (kind === 'image' && process.env.SANMAO_RELAY_MODE === '1') {
+  if (kind === 'image' && automaticRelayFailoverEnabled()) {
     const configuredBase = publicBaseUrl();
     const relay = configuredBase ? '' : await waitForAutomaticRelay(AUTOMATIC_RELAY_RECOVERY_WAIT_MS);
     const base = configuredBase || relay;
@@ -639,7 +726,7 @@ export async function preparePublicMediaBytes(data: Buffer, mimeValue: string, k
     const uploaded = await uploadToPublicMediaRelay(data, mime, kind);
     if (uploaded) return uploaded;
   }
-  if ((kind === 'audio' || kind === 'video') && process.env.SANMAO_RELAY_MODE === '1' && !defaultRelay) {
+  if ((kind === 'audio' || kind === 'video') && automaticRelayFailoverEnabled() && !defaultRelay) {
     const configuredBase = publicBaseUrl();
     const automaticRelay = configuredBase ? '' : await waitForAutomaticRelay(AUTOMATIC_RELAY_RECOVERY_WAIT_MS);
     const base = configuredBase || automaticRelay;

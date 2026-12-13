@@ -50,6 +50,18 @@ function validateCoreTables(db: DatabaseSync) {
   if (missing.length) throw new Error(`SQLite 权威数据库核心表缺失：${missing.join(', ')}`);
 }
 
+// Derived indexes only. Existing v1 images acquire these inside the next real
+// task write, never during read/validation or a rejected transition.
+function ensureTaskIndexes(db: DatabaseSync) {
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS sanmao_domain_order ON sanmao_records(domain, sort_order DESC);
+    CREATE INDEX IF NOT EXISTS sanmao_task_status ON sanmao_records(domain, json_extract(value, '$.status'), sort_order DESC)
+      WHERE domain GLOB 'task:*';
+    CREATE INDEX IF NOT EXISTS sanmao_task_idempotency ON sanmao_records(domain, json_extract(value, '$.idempotencyKey'), sort_order DESC)
+      WHERE domain GLOB 'task:*';
+  `);
+}
+
 export function openSqliteDatabase(file: string) {
   const existed = existsSync(file);
   const db = new DatabaseSync(file);
@@ -84,6 +96,7 @@ export function openSqliteDatabase(file: string) {
       PRIMARY KEY (root_kind, relative_path)
     );
   `);
+  ensureTaskIndexes(db);
   return db;
 }
 
@@ -102,7 +115,7 @@ function parseSqliteMarker(raw: string, dataDir: string): SqliteDatabaseMarker {
   return marker as SqliteDatabaseMarker;
 }
 
-function validateSqliteDatabase(file: string) {
+function openValidatedSqliteDatabase(file: string) {
   if (!existsSync(file)) throw new Error('SQLite 权威数据库文件缺失，已拒绝回退旧 JSON');
   let db: DatabaseSync;
   // SQLite needs write access to recover a hot journal after an interrupted
@@ -116,10 +129,12 @@ function validateSqliteDatabase(file: string) {
     if (schema?.value !== String(SQLITE_SCHEMA_VERSION) || canonical?.value !== 'sqlite') {
       throw new Error('SQLite 权威数据库元数据缺失或版本不兼容，已拒绝回退旧 JSON');
     }
+    return db;
   } catch (error) {
+    db.close();
     if (error instanceof Error && error.message.includes('已拒绝回退旧 JSON')) throw error;
     throw new Error('SQLite 权威数据库结构损坏，已拒绝回退旧 JSON', { cause: error });
-  } finally { db.close(); }
+  }
 }
 
 export function isSqliteActive(dataDir = resolveLocalDataDir()) {
@@ -133,7 +148,7 @@ export function isSqliteActive(dataDir = resolveLocalDataDir()) {
     throw new Error('SQLite 权威标记不可读，已拒绝回退旧 JSON', { cause: error });
   }
   parseSqliteMarker(raw, dataDir);
-  validateSqliteDatabase(sqliteDatabasePath(dataDir));
+  openValidatedSqliteDatabase(sqliteDatabasePath(dataDir)).close();
   return true;
 }
 
@@ -181,24 +196,54 @@ export function withSqliteDatabase<T>(fn: (db: DatabaseSync) => T, dataDir = res
   try { return fn(db); } finally { db.close(); }
 }
 
-/** Run one domain mutation in one SQLite transaction. Callers must not open a
- * second connection or commit individual records inside the callback. */
-export async function withSqliteTransaction<T>(fn: (db: DatabaseSync) => T | Promise<T>, dataDir = resolveLocalDataDir()): Promise<T> {
-  if (!isSqliteActive(dataDir)) throw new Error('SQLite database is not active');
-  const db = openSqliteDatabase(sqliteDatabasePath(dataDir));
-  try {
-    db.exec('BEGIN IMMEDIATE');
+function checkMarkerIdentity(expected: string, dataDir: string) {
+  if (readSqliteMarker(dataDir)?.migrationId !== expected) {
+    throw new Error('SQLite authoritative store changed; restart the application before using this repository instance');
+  }
+}
+
+/** Use the validated handle for the query as well. Never pool handles across a restore. */
+export function withSqliteAuthority<T>(expected: string, fn: (db: DatabaseSync) => T, dataDir = resolveLocalDataDir()) {
+  checkMarkerIdentity(expected, dataDir);
+  const db = openValidatedSqliteDatabase(sqliteDatabasePath(dataDir));
+  try { return fn(db); } finally { db.close(); }
+}
+
+/** Retry lock acquisition only. Blocking the JS thread in BEGIN would prevent a
+ * different repository's asynchronous transaction on this host from finishing. */
+export async function withSqliteTransaction<T>(fn: (db: DatabaseSync) => T | Promise<T>, dataDir = resolveLocalDataDir(), expected?: string): Promise<T> {
+  const identity = expected ?? readSqliteMarker(dataDir)?.migrationId;
+  if (!identity) throw new Error('SQLite database is not active');
+  const deadline = Date.now() + 5000;
+  for (let attempt = 0; ; attempt++) {
+    checkMarkerIdentity(identity, dataDir);
+    let db: DatabaseSync | undefined;
     try {
-      const result = await fn(db);
-      markSqliteDatabaseChanged(db);
-      db.exec('COMMIT');
+      db = openValidatedSqliteDatabase(sqliteDatabasePath(dataDir));
+      db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 0; BEGIN IMMEDIATE');
+    } catch (error) {
+      db?.close();
+      // An exclusive writer can also block the schema check before BEGIN.
+      const cause = error instanceof Error && error.cause ? error.cause : error;
+      if ((cause as { errcode?: number })?.errcode !== 5 || Date.now() >= deadline) throw error;
+      await new Promise(resolve => setTimeout(resolve, Math.min(10 * (attempt + 1), 100)));
+      continue;
+    }
+    try {
+      checkMarkerIdentity(identity, dataDir);
+      const pending = fn(db);
+      const result = pending instanceof Promise ? await pending : pending;
+      if (pending instanceof Promise) checkMarkerIdentity(identity, dataDir);
+      if (Number(db.prepare('SELECT total_changes() AS changes').get()?.changes)) {
+        ensureTaskIndexes(db);
+        markSqliteDatabaseChanged(db);
+      }
+      db.exec('PRAGMA busy_timeout = 5000; COMMIT');
       return result;
     } catch (error) {
       try { db.exec('ROLLBACK'); } catch {}
       throw error;
-    }
-  } finally {
-    db.close();
+    } finally { db.close(); }
   }
 }
 
@@ -209,7 +254,7 @@ export function sqlitePostCutoverWrites(dataDir = resolveLocalDataDir()) {
 
 /** Mark the SQLite authoritative image as changed after cutover. */
 export function markSqliteDatabaseChanged(db: DatabaseSync) {
-  db.exec("INSERT INTO sanmao_meta(key, value) VALUES ('postCutoverWrites', '1') ON CONFLICT(key) DO UPDATE SET value = '1'");
+  db.exec("INSERT INTO sanmao_meta(key, value) VALUES ('postCutoverWrites', '1') ON CONFLICT(key) DO UPDATE SET value = '1' WHERE value <> '1'");
 }
 
 export function readSqliteRecord<T>(domain: string, key: string, dataDir = resolveLocalDataDir()): T | null {

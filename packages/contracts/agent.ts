@@ -101,7 +101,7 @@ export type AgentAssistantRunRecoveryContext = {
 /** Lifecycle of a user-facing assistant task, separate from tool approval. */
 export type AgentAssistantRunStatus = {
   runId: AgentRunId;
-  state: 'running' | 'pausing' | 'paused' | 'waiting_for_input' | 'cancelling' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
+  state: 'running' | 'pausing' | 'paused' | 'waiting_for_input' | 'waiting_for_approval' | 'executing_approval' | 'cancelling' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
   completedToolCalls: number;
   updatedAt: string;
   checkpoint?: AgentAssistantRunCheckpoint;
@@ -110,6 +110,8 @@ export type AgentAssistantRunStatus = {
   error?: string;
   verificationGap?: AgentVerificationGap;
   verificationSummary?: AgentVerificationSummary & { checkpointSequence: number };
+  /** Explicit recovery can only run the original check in a read-only sandbox. */
+  projectRetestAvailable?: true;
   /** Current live clarification; absent after the run is interrupted. */
   inputRequest?: AgentAssistantRunInputRequest;
   /** Safe-to-resume clarification retained after a service restart. */
@@ -373,6 +375,7 @@ export type AgentApprovalCall = {
   operation?:
     | { type: 'project-typecheck' | 'project-command'; directory: string; commandId?: AgentProjectCommandRequest['commandId'] }
     | { type: 'project-terminal'; directory: string; command: string }
+    | { type: 'install-package'; packageId: string; version: string }
     | { type: 'hyperframes-render'; project: string; output: string };
 };
 

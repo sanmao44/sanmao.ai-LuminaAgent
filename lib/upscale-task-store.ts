@@ -97,8 +97,8 @@ export async function listRunnableUpscaleTasks(now = Date.now(), limit = 100) {
     page: 1,
     pageSize: limit,
     maxPageSize: limit,
+    statuses: ['queued', 'processing'],
     matches: (task) => {
-      if (task.status !== 'queued' && task.status !== 'processing') return false;
       const createdAt = Date.parse(task.createdAt);
       const timedOutWithoutProviderId = !task.providerTaskId
         && Number.isFinite(createdAt)

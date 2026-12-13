@@ -1,0 +1,139 @@
+import { randomUUID } from 'node:crypto';
+import { localPackageName, validPackageVersion } from '@/packages/agent-core/local-device-request';
+import type { LocalDeviceBinding, LocalDevicePort, LocalDeviceRequest, LocalPackageApproval, LocalPackageState } from '@/packages/contracts/local-device';
+import type { AgentExecutionStepListener, AgentToolStep } from '@/packages/contracts/agent-execution-step';
+import type { RuntimeObserver } from '@/packages/contracts/observability';
+import type { ToolDefinition, ToolGatingContext } from '@/packages/contracts/tool';
+import { ToolRuntime } from '@/packages/tool-runtime/runtime';
+import { createApproval, describePendingCall, toolApprovalPolicy, type PendingToolCall } from '@/lib/agent/approval';
+import type { AgentAssistantCheckpointInput } from './agent-application-contract';
+
+const context: ToolGatingContext = { fileGeneration: false, deliveryRequest: false, skillsEnabled: false,
+  imageAllowed: false, mcpAdmin: false, canvas: false, commandExecution: true };
+const capability = (name: string, description: string, install = false): ToolDefinition => ({
+  id: `native:${name}`, name, description, source: 'native', tags: ['command'], risk: install ? 'dangerous' : 'read',
+  permissions: install ? ['process', 'network', 'fs:write'] : name === 'device_package' ? ['process', 'network'] : ['fs:read'],
+  gating: gating => gating.commandExecution === true,
+  schema: { type: 'object', additionalProperties: false, properties: {} },
+});
+const installTool = capability('device_install', '安装指定版本的应用', true);
+const inspect = capability('device_package', '核对本机安装状态与软件包版本');
+const facts = capability('device_facts', '读取本机设备信息');
+const gib = (bytes: number) => `${(bytes / 2 ** 30).toFixed(2)} GiB`;
+const incomplete = (message: string) => ({ ok: true, verificationGap: 'tool_incomplete', resultState: 'partial', message });
+type Options = {
+  port: LocalDevicePort;
+  binding: LocalDeviceBinding;
+  signal: AbortSignal;
+  observer?: RuntimeObserver;
+  onStep?: AgentExecutionStepListener;
+  checkpoint?: (completed: boolean, checkpoint: AgentAssistantCheckpointInput) => Promise<void>;
+};
+
+/** A capability is bound to a parsed user request, never exposed as a generic model tool. */
+async function step<T>(options: Options, tool: ToolDefinition, label: string, action: () => Promise<T>,
+  success: (value: T) => boolean = () => true): Promise<T> {
+  const id = randomUUID();
+  const { signal, observer, checkpoint, onStep } = options;
+  const metadata = { toolName: tool.name, toolCallId: id, replay: 'manual' as const };
+  await checkpoint?.(false, { ...metadata, phase: 'before_tool', outcome: 'not_started' });
+  signal.throwIfAborted();
+  const start = Date.now();
+  const report = (state: AgentToolStep['state']) => onStep?.({ id, kind: 'tool', label, toolName: tool.name, state, durationMs: Date.now() - start });
+  report('running');
+  let receipt: { value: T; ok: boolean } | undefined;
+  const runtime = new ToolRuntime({
+    context, observer, extraTools: [tool],
+    authorize: () => toolApprovalPolicy(tool.id) !== 'block' && !signal.aborted ? 'allow' : { deny: '此设备工具已停用。' },
+    execute: async () => {
+      const value = await action();
+      receipt = { value, ok: success(value) };
+      return { results: [{ role: 'tool', tool_call_id: id, content: JSON.stringify({ ok: receipt.ok }) }] };
+    },
+  });
+  try {
+    await runtime.execute({ id, function: { name: tool.name, arguments: '{}' } });
+    if (!receipt) throw new Error('DEVICE_NOT_EXECUTED');
+    signal.throwIfAborted();
+    return receipt.value;
+  } finally {
+    const state = signal.aborted ? 'cancelled' : receipt?.ok ? 'succeeded' : 'failed';
+    report(state);
+    await checkpoint?.(true, { ...metadata, phase: 'after_tool', outcome: state === 'succeeded' ? 'completed' : 'failed' });
+  }
+}
+
+function inspectPackage(options: Options, id: string, expected?: string) {
+  return step(options, inspect, expected ? '复查安装后的版本' : inspect.description, async () => {
+    const state = await options.port.inspect(id, options.signal);
+    if (state.installed !== null && !validPackageVersion(state.installed)
+      || state.available !== null && !validPackageVersion(state.available)) throw new Error('INVALID_VERSION');
+    return state;
+  }, (state: LocalPackageState) => !expected || expected === state.installed);
+}
+
+async function deviceFacts(request: Exclude<LocalDeviceRequest, { kind: 'package' }>, options: Options) {
+  if (request.kind === 'disk') {
+    const { root, available, total, free } = await options.port.disk(request.drive, options.signal);
+    if (![available, total, free].every(Number.isSafeInteger) || total <= 0 || available < 0 || available > free || free > total
+      || (request.drive && root !== `${request.drive}:`)) throw new Error('DISK_UNCONFIRMED');
+    return `本机 ${root} 可用空间 **${gib(available)}**（${(available / total * 100).toFixed(1)}%）。已用 ${gib(total - free)}，总容量 ${gib(total)}。`;
+  }
+  const info = options.port.system();
+  const details = {
+    os: `系统 ${info.os}`, cpu: `处理器 ${info.cpu}，${info.threads} 个逻辑核心`,
+    memory: `物理内存 ${gib(info.memory)}，当前空闲 ${gib(info.freeMemory)}`,
+    uptime: `本次开机已运行 ${Math.floor(info.uptime / 3600)} 小时 ${Math.floor(info.uptime / 60) % 60} 分钟`,
+  };
+  return request.detail === 'all' ? Object.values(details).join('  \n') : details[request.detail];
+}
+
+export async function runDeviceTurn(request: LocalDeviceRequest, options: Options & { runId: string }): Promise<Record<string, unknown>> {
+  try {
+    if (request.kind !== 'package') {
+      const message = await step(options, facts, request.kind === 'disk' ? '读取并核对磁盘容量' : facts.description, () => deviceFacts(request, options));
+      return { ok: true, message };
+    }
+    const { packageId, install } = request;
+    const name = localPackageName(packageId);
+    if (!name || (install && toolApprovalPolicy(installTool.id) === 'block')) return incomplete('本机安装策略不允许此次操作，未执行安装。');
+    const { installed, available } = await inspectPackage(options, packageId);
+    if (installed) return { ok: true, message: `已核实本机已安装 ${name} ${installed}，没有重复安装或升级。` };
+    if (!install) return { ok: true, message: `WinGet 未检测到本机安装 ${name}。${available ? `源中可用版本为 ${available}。` : ''}` };
+    if (!available) return incomplete('没有核实可用的精确版本，未安装。');
+    const pending: PendingToolCall = { callId: randomUUID(), name: installTool.name, toolId: installTool.id, toolName: '安装应用',
+      serverId: 'native', serverName: '本机 · WinGet', args: {}, readOnly: false, risk: 'dangerous',
+      reason: '只允许本次指定版本的安装，不会自动升级其他软件。', deviceInstall: { packageId, version: available, binding: options.binding } };
+    options.signal.throwIfAborted();
+    const approval = createApproval({ assistantRunId: options.runId, provider: '', model: '', messages: [],
+      assistant: { content: null, tool_calls: [] }, executed: [], pending: [pending], gating: context });
+    const message = `已核对软件来源和本机状态。确认后将下载并安装 ${name} ${available}。`;
+    return { ok: true, needsApproval: true, message, approval: { id: approval.id, expiresAt: approval.expiresAt, message, calls: [describePendingCall(pending)] } };
+  } catch {
+    options.signal.throwIfAborted();
+    return incomplete(request.kind === 'package' ? '未能核实本机安装状态或 WinGet 来源。未执行安装，请检查 Windows 应用安装程序与网络。'
+      : '未能读取指定设备信息，请检查盘符和本机访问权限。');
+  }
+}
+
+export async function executeDeviceInstall(request: LocalPackageApproval, options: Options): Promise<Record<string, unknown>> {
+  const { packageId, version } = request;
+  const name = localPackageName(packageId);
+  if (!name || !validPackageVersion(version) || request.binding?.origin !== options.binding.origin || request.binding.owner !== options.binding.owner
+    || toolApprovalPolicy(installTool.id) === 'block') return { ok: false, message: '授权或软件包信息已变化，未执行安装。' };
+  let attempted = false;
+  try {
+    const before = await inspectPackage(options, packageId);
+    if (before.installed) return { ok: true, message: `已核实 ${name} ${before.installed} 已安装，未重复安装。` };
+    if (before.available !== version) return { ok: false, message: '可用版本已变更，原确认作废，未执行安装。' };
+    const outcome = await step(options, installTool, `安装 ${name} ${version}`, async () => {
+      attempted = true;
+      return options.port.install(packageId, version, options.signal);
+    }, status => status === 'completed');
+    const after = await inspectPackage(options, packageId, version);
+    if (after.installed === version && outcome === 'completed') return { ok: true, message: `安装完成。已从本机重新读取并核实 ${name} ${version}。` };
+    return { ok: false, verificationGap: 'unconfirmed', message: `安装结果未通过核验。${after.installed ? `实际检测到 ${name} ${after.installed}。` : '暂未检测到对应版本。'}请先检查本机状态，未重复安装。` };
+  } catch {
+    return { ok: false, verificationGap: 'unconfirmed', message: attempted ? '安装回执未确认，请检查本机应用列表，未自动重试。' : '未能完成安装前检查，未执行安装。' };
+  }
+}

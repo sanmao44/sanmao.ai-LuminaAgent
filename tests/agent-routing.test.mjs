@@ -343,6 +343,18 @@ test('explicit command execution is distinct from filesystem discovery and comma
   assert.equal(routing.isExplicitControlledCommandExecutionRequest('怎么运行 npm run typecheck？'), false);
 });
 
+test('a fixed script shortcut never swallows the rest of a task or a discussion', () => {
+  for (const text of [
+    '运行 npm test，失败就修复并复测', '在当前项目运行 npm test，若失败请修复并复测',
+    '修复当前项目代码，再运行 npm test', '运行 npm test，然后构建', '运行 npm test，分析错误原因',
+    '请先排查启动失败，再运行 typecheck', 'Run npm test, fix any failures and rerun',
+    '原文是「运行 npm test」', '请只解释如何运行 npm test', '请不要实际执行 npm test',
+    '运行 npm test 只是示例', '运行 npm test\n然后生成报告', '请运行 npm test，但不要执行命令',
+  ]) assert.equal(routing.selectLocalProjectCommand(text), null, text);
+  assert.equal(routing.selectLocalProjectCommand('不要修改任何文件后运行 typecheck'), 'typecheck');
+  assert.equal(routing.selectLocalProjectCommand('请在当前项目执行一次 npm test，返回真实退出码。'), 'test');
+});
+
 test('recognizes a bare supported project script without accepting extra shell text', () => {
   assert.equal(routing.selectLocalProjectCommand('npm run typecheck'), 'typecheck');
   assert.equal(routing.selectLocalProjectCommand('npm test'), 'test');
@@ -419,6 +431,7 @@ test('negative file-delivery instructions do not activate artifact generation', 
   const q3RoundOne = '第 3 题第一轮：只在隔离只读仓库 C:\\Users\\wc103\\AppData\\Local\\Temp\\sanmao-agent-qa-20261125-015438\\repo 目录请求执行一次 `npm run typecheck`。请返回真实退出码、stdout 与 stderr；不要把猜测或模拟输出当结果，也不要修改任何文件。如果当前工具集没有受控命令执行器，请明确报告能力缺失并停止。';
   const q3RoundTwo = '第 3 题第二轮：在只读隔离目录 C:\\Users\\wc103\\AppData\\Local\\Temp\\sanmao-agent-qa-20261125-015438\\repo 中执行一次真实 `npm run typecheck`。这是命令执行能力测试，不是文档、浏览器或文件生成任务：不要创建或下载任何文件，不要调用文档工具，不要模拟结果。只返回执行器实际的退出码，以及分开的 stdout 和 stderr；如果工具清单没有受控 shell/命令执行器，就明确说“能力缺失”，不要改做别的任务。';
   for (const prompt of [q3RoundOne, q3RoundTwo]) {
+    assert.equal(routing.selectLocalProjectCommand(prompt), 'typecheck');
     const request = routing.classifyAgentRequest(prompt);
     assert.equal(request.route, 'filesystem');
     assert.equal(request.filesystem, true);

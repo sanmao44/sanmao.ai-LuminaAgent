@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { buildLibModules } from './lib-build.mjs';
 
-const { main: localVision } = await buildLibModules(['lib/creative-review/local-vision'], 'lib/creative-review/local-vision');
+const { main: localVision } = await buildLibModules(['lib/creative-review/simple-shape', 'lib/creative-review/local-vision'], 'lib/creative-review/local-vision');
 
 function frame() {
   return { dataUrl: `data:image/jpeg;base64,${Buffer.from([255, 216, 255, 217]).toString('base64')}`, location: '整张图片' };

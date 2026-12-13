@@ -82,10 +82,12 @@ export function readCommandSteps(value: unknown, live = false): AgentExecutionSt
   return steps;
 }
 
+/** Merge approval deltas by identity. A delayed live update cannot undo an observed exit. */
 export function mergeCommandSteps(previous: unknown, next: unknown): AgentExecutionStep[] {
   const merged = new Map(readCommandSteps(previous).map((step) => [step.id, step]));
-  for (const step of readCommandSteps(next)) {
+  for (const step of readCommandSteps(next, true)) {
     const prior = merged.get(step.id);
+    if (step.state === 'running' && prior && prior.state !== 'unknown') continue;
     merged.set(step.id, step.kind === 'omitted' && prior?.kind === 'omitted' ? { ...step, count: prior.count + step.count } : step);
   }
   return readCommandSteps([...merged.values()]);

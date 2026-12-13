@@ -41,10 +41,15 @@ export default function AgentProgressSummary({ steps = [], commandSteps = [], li
       workspaceStepCount ? `${workspaceStepCount} 个工作区步骤` : '',
     ].filter(Boolean);
     return (
-      <details className="agent-progress-summary">
+      <details className="agent-progress-summary" open={commandCount > 0 || undefined}>
         <summary>执行过程 · {counts.join(' · ')}</summary>
-        <AgentCommandSteps steps={commandSteps} />
-        <AgentProgressStepList steps={steps} live={live} />
+        <AgentCommandSteps steps={commandSteps} live={live} />
+        {commandCount && steps.length && !workspaceStepCount ? (
+          <details className="agent-command-stages">
+            <summary>处理阶段 · {steps.length}</summary>
+            <AgentProgressStepList steps={steps} live={live} />
+          </details>
+        ) : <AgentProgressStepList steps={steps} live={live} />}
       </details>
     );
   }

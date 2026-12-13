@@ -331,3 +331,31 @@ test('failed verification returns only the matching candidate and preserves the 
     });
   }
 });
+
+test('unchanged polls avoid redundant UI updates without suppressing stream deltas or recovery', async () => {
+  let polls = 0;
+  const statuses = [], deltas = [];
+  const running = { runId: 'dedup-status', state: 'running', updatedAt: '2026-01-01T00:00:00Z', completedToolCalls: 0 };
+  await withFetch(async () => {
+    if (++polls === 3) throw new Error('offline');
+    return Response.json(polls === 5 ? { run: { ...running, state: 'succeeded' }, result: { message: 'done' } }
+      : { run: running, partialText: 'abc'.slice(0, polls) });
+  }, async () => {
+    await client.waitForAssistantRun(running.runId, { onRunStatus: run => statuses.push(run.connectionIssue ? 'offline' : run.state),
+      onEvent: event => deltas.push(event.text) }, 0);
+  });
+  assert.deepEqual(statuses, ['running', 'offline', 'running', 'succeeded']);
+  assert.deepEqual(deltas, ['a', 'b', 'c']);
+});
+
+test('pending approval is delivered once, without further polling or an execution success label', async () => {
+  const run = { runId: 'approval-test', state: 'waiting_for_approval', completedToolCalls: 0, updatedAt: new Date().toISOString() };
+  let requests = 0;
+  await withFetch(async () => { requests++; return Response.json({ run, result: { needsApproval: true, approval: { id: 'apv' } } }); }, async () => {
+    const result = await client.waitForAssistantRun(run.runId, { signal: AbortSignal.timeout(2000) }, 1);
+    assert.equal(result.approval.id, 'apv');
+    assert.equal(requests, 1);
+    assert.equal(client.assistantRunStatusLabel(run), '等待确认');
+    assert.equal(client.canControlAssistantRun(run, 'resume'), false);
+  });
+});

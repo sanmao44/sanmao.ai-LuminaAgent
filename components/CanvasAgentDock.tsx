@@ -2,8 +2,8 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent as ReactClipboardEvent, PointerEvent as ReactPointerEvent } from "react";
-import AgentApprovalCard, { type AgentApprovalOutcome } from "@/components/AgentApprovalCard";
-import AgentApprovalResult from "@/components/AgentApprovalResult";
+import type { AgentApprovalOutcome } from "@/components/AgentApprovalCard";
+import AgentMessageExecution from "@/components/AgentMessageExecution";
 import { ChatFilePreviewPortal, type ChatFilePreview } from "@/components/ChatFilePreviewDialog";
 import type { ChatFile } from "@/lib/client-history";
 import { readAgentChatFile } from "@/lib/agent/attachment-client";
@@ -27,11 +27,14 @@ import type { ReferenceMentionOption } from "@/components/ReferenceMentionMenu";
 import { invalidReferenceMentionNumbers, replaceNaturalReferenceLabels } from "@/lib/creative-references";
 import { filterSkills, groupSkillsForPicker, skillMessageValue, skillSlashQuery, skillTriggerText, type SkillPickerEntry } from "@/lib/skill-picker";
 import type { AgentWebMode } from "@/lib/creation/settings";
-import type { AgentApproval, AgentApprovalCall, AgentFilesystemUndo, AgentGeneratedFile, AgentMcpToolUse, AgentResponse } from "@/lib/agent-client";
+import { readStoredApproval, readStoredMcpTools } from "@/lib/agent/stored-approval";
+import { resolvedApprovalPresentation } from "@/lib/agent/approval-session";
+import type { AgentApproval, AgentFilesystemUndo, AgentGeneratedFile, AgentMcpToolUse, AgentResponse } from "@/lib/agent-client";
 import { workspaceExecutionSteps, type AgentAssistantRunAction, type AgentAssistantRunStatus, type AgentProgressStep } from "@/packages/contracts/agent";
+import { isAgentVerificationGap } from "@/packages/contracts/agent-plan";
 import AgentProgressSummary from "@/components/AgentProgressSummary";
 import { parseHyperframesRequest } from "@/packages/agent-core/hyperframes-request";
-import { readCommandSteps } from "@/lib/agent/command-step-history";
+import { mergeCommandSteps, readCommandSteps } from "@/lib/agent/command-step-history";
 import type { AgentExecutionStep } from "@/packages/contracts/agent-execution-step";
 import { isAgentReasoningEffort, reasoningEffortForModel, type AgentReasoningEffort, type AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
 import { readAgentReviewReceipts, type AgentParallelReviewOptions, type AgentParallelReviewResult } from "@/packages/contracts/agent-parallel-review";
@@ -152,6 +155,7 @@ export type CanvasAgentDockMessage = AgentParallelReviewResult & {
   approval?: AgentApproval;
   /** 用户处理过确认之后的结果文案：刷新后继续显示结果，而不是又冒出按钮。 */
   approvalResult?: string;
+  verificationGap?: AgentAssistantRunStatus['verificationGap'];
   commandSteps?: AgentExecutionStep[];
   progressSteps?: AgentProgressStep[];
   filesystemUndos?: AgentFilesystemUndo[];
@@ -425,45 +429,6 @@ function chipIdUnderPoint(container: HTMLElement | null, draggedId: string, clie
   return null;
 }
 
-/* 本地存下来的确认卡与工具徽标只用于显示：字段对不上就整段丢掉，别把坏数据渲染进面板。 */
-function readStoredApproval(value: unknown): AgentApproval | undefined {
-  if (!value || typeof value !== "object") return undefined;
-  const approval = value as Partial<AgentApproval>;
-  const id = typeof approval.id === "string" ? approval.id.trim() : "";
-  if (!id) return undefined;
-  const calls: AgentApprovalCall[] = (Array.isArray(approval.calls) ? approval.calls : [])
-    .filter((call): call is AgentApprovalCall => Boolean(call) && typeof call === "object")
-    .map((call) => ({
-      id: String(call.id || ""),
-      server: String(call.server || ""),
-      tool: String(call.tool || ""),
-      risk: String(call.risk || ""),
-      reason: String(call.reason || ""),
-      ...(call.argsPreview ? { argsPreview: String(call.argsPreview) } : {}),
-      ...(typeof call.filesystemDiff === "string" ? { filesystemDiff: call.filesystemDiff } : {}),
-      ...(call.operation?.type === "hyperframes-render" && typeof call.operation.project === "string" && typeof call.operation.output === "string"
-        ? { operation: { type: "hyperframes-render" as const, project: call.operation.project, output: call.operation.output } }
-        : {}),
-      ...(call.operation?.type === "project-command" && typeof call.operation.directory === "string"
-        ? { operation: { type: "project-command" as const, directory: call.operation.directory, commandId: call.operation.commandId } }
-        : {}),
-    }));
-  return { id, expiresAt: Number(approval.expiresAt || 0) || 0, message: String(approval.message || ""), calls };
-}
-
-function readStoredMcpTools(value: unknown): AgentMcpToolUse[] {
-  if (!Array.isArray(value)) return [];
-  return (value as AgentMcpToolUse[])
-    .filter((tool) => Boolean(tool) && typeof tool === "object")
-    .map((tool) => ({
-      server: String(tool.server || ""),
-      name: String(tool.name || ""),
-      readOnly: tool.readOnly === true,
-      ok: tool.ok !== false,
-    }))
-    .filter((tool) => Boolean(tool.server || tool.name));
-}
-
 /* 文件产物只保留元数据与取件地址：本地会话存不下二进制，刷新后按 id 重新取。 */
 function readStoredFiles(value: unknown): AgentGeneratedFile[] {
   if (!Array.isArray(value)) return [];
@@ -570,6 +535,7 @@ function readStoredMessageExtras(message: unknown): Partial<CanvasAgentDockMessa
       && typeof undo.path === "string" && Number.isFinite(undo.expiresAt));
   return {
     ...(approval ? { approval } : {}),
+    ...(isAgentVerificationGap(source.verificationGap) ? { verificationGap: source.verificationGap } : {}),
     ...(commandSteps.length ? { commandSteps } : {}),
     ...(progressSteps.length ? { progressSteps } : {}),
     ...(filesystemUndos.length ? { filesystemUndos } : {}),
@@ -657,7 +623,7 @@ function readSession(context: WorkspaceContext): CanvasAgentDockSession | null {
             ...(message.activity && typeof message.activity === "object" ? { activity: { stage: String(message.activity.stage || "answering"), message: String(message.activity.message || "正在执行…") } } : {}),
              ...(message.agentRunStatus && typeof message.agentRunStatus === "object"
                && typeof message.agentRunStatus.runId === "string"
-               && ["running", "pausing", "paused", "waiting_for_input", "cancelling", "succeeded", "failed", "cancelled", "interrupted"].includes(message.agentRunStatus.state)
+               && ["running", "pausing", "paused", "waiting_for_input", "waiting_for_approval", "executing_approval", "cancelling", "succeeded", "failed", "cancelled", "interrupted"].includes(message.agentRunStatus.state)
                ? { agentRunStatus: message.agentRunStatus as AgentAssistantRunStatus }
                : {}),
             ...(message.assistantRun && typeof message.assistantRun === "object" && typeof message.assistantRun.runId === "string" && typeof message.assistantRun.scopeKey === "string"
@@ -1457,6 +1423,7 @@ export default function CanvasAgentDock({
       ...(response.mcpTools?.length ? { mcpTools: readStoredMcpTools(response.mcpTools) } : {}),
       ...(response.parallelReviews?.length ? { parallelReviews: readAgentReviewReceipts(response.parallelReviews) } : {}),
       ...(response.files?.length ? { files: readStoredFiles(response.files) } : {}),
+      verificationGap: response.verificationGap,
       progressSteps: workspaceExecutionSteps(response.progressSteps),
       ...(response.commandSteps?.length ? { commandSteps: response.commandSteps } : {}),
       ...(canvasPatch ? { canvasPatch, ...(canvasPatchApplied ? { canvasPatchApplied: true } : {}), ...(canvasPatchError ? { canvasPatchError } : {}) } : {}),
@@ -2184,6 +2151,8 @@ export default function CanvasAgentDock({
             ...(mcpTools.length ? { mcpTools } : {}),
             ...(parallelReviews.length ? { parallelReviews } : {}),
             ...(files.length ? { files } : {}),
+            verificationGap: response.verificationGap,
+            ...(response.commandSteps?.length ? { commandSteps: response.commandSteps } : {}),
             progressSteps: workspaceExecutionSteps(response.progressSteps),
             ...(canvasPatch ? { canvasPatch } : {}),
           } : message));
@@ -2502,12 +2471,15 @@ export default function CanvasAgentDock({
       /* 处理过的确认卡不再显示按钮：结果存到消息上，刷新后还在。 */
       const next: CanvasAgentDockMessage = {
         ...item,
+        ...resolvedApprovalPresentation(item, outcome),
         approvalResult: String(outcome.message || (outcome.rejected ? "已取消这一步操作，没有执行。" : "已执行完成。")),
         filesystemUndos: outcome.filesystemUndos,
-        ...(outcome.commandSteps ? { commandSteps: outcome.commandSteps } : {}),
+        verificationGap: outcome.verificationGap,
+        ...(outcome.commandSteps ? { commandSteps: mergeCommandSteps(item.commandSteps, outcome.commandSteps) } : {}),
         ...(outcome.files?.length ? { files: [...(item.files || []), ...outcome.files] } : {}),
       };
-      delete next.approval;
+      if (outcome.approval) next.approval = outcome.approval;
+      else delete next.approval;
       if (outcome.mcpTools?.length) next.mcpTools = [...(item.mcpTools || []), ...outcome.mcpTools];
       return next;
     }));
@@ -3058,21 +3030,8 @@ export default function CanvasAgentDock({
                 {collapsedMessages.has(message.id) ? `展开全文（${message.content.length.toLocaleString()} 字）` : "收起"}
               </button>
             ) : null}
-            {message.approval ? (
-              <AgentApprovalCard
-                approval={message.approval}
-                onResolved={(outcome) => resolveMessageApproval(message.id, outcome)}
-              />
-            ) : null}
-            {message.approvalResult ? (
-              <AgentApprovalResult
-                message={message.approvalResult}
-                filesystemUndos={message.filesystemUndos}
-                commandSteps={message.commandSteps}
-                onResolved={(outcome) => resolveMessageApproval(message.id, outcome)}
-              />
-            ) : null}
-            <AgentProgressSummary steps={message.progressSteps} commandSteps={message.commandSteps} live={Boolean(message.pending || message.activity)} collapsible />
+            <AgentMessageExecution {...message} live={Boolean(message.pending || message.activity)}
+              onResolved={(outcome) => resolveMessageApproval(message.id, outcome)} />
             {message.images?.length ? (
               message.images.some((image) => image.batchId) || message.batchItems?.length ? (
                 <div className="canvas-agent-dock-batch-summary">

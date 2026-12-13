@@ -5,7 +5,6 @@ import { buildToolRuntimeModule } from './tools-build.mjs';
 import { createTsRequire } from './ts-require.mjs';
 
 const resume = await readFile(new URL('../lib/agent/resume.ts', import.meta.url), 'utf8');
-const runRoute = await readFile(new URL('../app/api/agent/runs/[id]/route.ts', import.meta.url), 'utf8');
 const client = await readFile(new URL('../lib/agent-client.ts', import.meta.url), 'utf8');
 const card = await readFile(new URL('../components/AgentApprovalCard.tsx', import.meta.url), 'utf8');
 const page = await readFile(new URL('../app/page.tsx', import.meta.url), 'utf8');
@@ -53,17 +52,34 @@ test('流式与非流式都带上待确认信息，前端两种路径都能渲�
   assert.equal(finalEvent?.approval?.id, approval.id);
 });
 
-test('续跑接口只认 approve / reject，执行哪个调用由服务端记录决定', () => {
-  assert.match(resume, /const action = input\.action === 'approve' \? 'approve' : input\.action === 'reject' \? 'reject' : null;/);
-  assert.match(resume, /const record = claimApproval\(input\.id\);/);
-  assert.match(resume, /for \(const pending of record\.pending\)/);
-  // 请求体里没有任何字段能影响「执行什么」：前端伪造不出一个调用。
-  assert.doesNotMatch(resume, /input\.calls|input\.tool|input\.args/);
-  assert.match(runRoute, /action: \(body as \{ action\?: unknown \}\)\?\.action/);
-  assert.match(runRoute, /allowLocalProjectTypecheck: true/);
-  assert.match(runRoute, /AbortSignal\.any\(\[request\.signal/);
-  assert.match(runRoute, /isTrustedAppRequest\(request\)/);
-  assert.match(runRoute, /beginRuntimeRequest\('agent'\)/);
+test('approval transport passes only the decision and bound identity, streams observed receipts and releases the run', async () => {
+  const invocations = [];
+  let released = 0;
+  const { POST } = createTsRequire(process.cwd(), {
+    '@/lib/auth': { isTrustedAppRequest: req => req.headers.has('x-fixture'), isAdminRequest: () => false },
+    '@/lib/runtime-operation': { beginRuntimeRequest: async () => async () => { released++; } },
+    '@/apps/api/agent-project-access-transport': { assistantRunOwner: () => 'bound', browserBinding: () => null },
+    '@/apps/api/agent-approval-continuation': { resumeAssistantApproval: async input => {
+      invocations.push(input);
+      input.onStep?.({ id: 'run', state: 'running' });
+      return { status: 200, body: { ok: true, message: 'done' } };
+    } },
+  })('./app/api/agent/runs/[id]/route');
+  const send = trusted => POST(new Request('http://localhost/fixture', { method: 'POST',
+    headers: { Accept: 'text/event-stream', ...(trusted ? { 'x-fixture': '1' } : {}) },
+    body: JSON.stringify({ action: 'approve', id: 'fake', admin: true, owner: 'fake', calls: ['fake'], args: ['not an instruction'] }),
+  }), { params: Promise.resolve({ id: 'approval' }) });
+  assert.equal((await send(false)).status, 403);
+  const response = await send(true);
+  const events = (await response.text()).trim().split('\n\n').map(line => JSON.parse(line.slice(6)));
+  assert.deepEqual(events.map(event => event.type), ['command_step', 'final']);
+  assert.equal(events[0].commandStep.state, 'running');
+  assert.equal(events[1].resumeStatus, 200);
+  assert.equal(invocations.length, 1);
+  const [{ onStep, signal, ...decision }] = invocations;
+  assert.equal(signal.aborted, false);
+  assert.deepEqual(decision, { id: 'approval', action: 'approve', owner: 'bound', local: null, admin: false });
+  assert.equal(released, 1);
 });
 
 test('续跑只继续下发只读工具，写工具一次确认只换来一次执行', () => {

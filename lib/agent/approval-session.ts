@@ -1,3 +1,4 @@
+import { mergeCommandSteps } from './command-step-history';
 import type { ChatHistoryMessage, ChatSession } from '@/lib/client-history';
 import type { AgentFilesystemUndo } from '@/packages/contracts/agent';
 import type { AgentCommandFile } from '@/packages/contracts/local-command';
@@ -6,6 +7,7 @@ import type { AgentApprovalCall } from '@/packages/contracts/agent';
 
 export type AgentApprovalSessionOutcome = {
   message?: unknown;
+  verificationGap?: ChatHistoryMessage['verificationGap'];
   approval?: { id: string; expiresAt: number; message: string; policy?: string; calls: AgentApprovalCall[] };
   rejected?: boolean;
   mcpTools?: unknown[];
@@ -14,10 +16,7 @@ export type AgentApprovalSessionOutcome = {
   files?: AgentCommandFile[];
 };
 
-type ApprovalCall = {
-  filesystemDiff?: unknown;
-  [key: string]: unknown;
-};
+type ApprovalCall = Pick<AgentApprovalCall, 'filesystemDiff' | 'operation'>;
 
 type ApprovalMessage = ChatHistoryMessage & {
   approval?: {
@@ -27,6 +26,7 @@ type ApprovalMessage = ChatHistoryMessage & {
   };
   approvalResult?: string;
   resolvedApprovalId?: string;
+  resolvedApprovalIds?: string[];
   commandSteps?: AgentExecutionStep[];
   filesystemUndos?: AgentFilesystemUndo[];
   mcpTools?: unknown[];
@@ -44,9 +44,19 @@ function approvalIdentity(message: ApprovalMessage) {
   return typeof receiptId === 'string' && receiptId ? `undo-receipt:${receiptId}` : undefined;
 }
 
-function hasDuplicateFileApprovalPrompt(message: ApprovalMessage) {
-  return message.content === message.approval?.message
-    && message.approval?.calls?.some((call) => Boolean(call.filesystemDiff));
+/** Replace only the platform's command prompt. Preserve any separate answer or explanation. */
+export function resolvedApprovalPresentation(
+  message: Pick<ApprovalMessage, 'content' | 'approval' | 'progressSteps'>,
+  outcome: Pick<AgentApprovalSessionOutcome, 'message' | 'approval'> | null | undefined,
+) {
+  const calls = message.approval?.calls ?? [];
+  const placeholder = message.content === message.approval?.message || !message.content;
+  const command = placeholder && calls.some(call => call.operation);
+  const diff = placeholder && calls.some(call => call.filesystemDiff);
+  return {
+    ...(command ? { content: outcome?.approval ? '' : String(outcome?.message || '') } : diff ? { content: '' } : {}),
+    ...(message.progressSteps ? { progressSteps: message.progressSteps.filter(step => step.status !== 'waiting') } : {}),
+  };
 }
 
 /**
@@ -69,11 +79,13 @@ export function applyApprovalOutcomeToSession(
     resolved = true;
     return {
       ...item,
-      ...(hasDuplicateFileApprovalPrompt(item) ? { content: '' } : {}),
+      ...resolvedApprovalPresentation(item, outcome),
       approval: outcome?.approval,
       resolvedApprovalId: operationId,
+      ...(operationId ? { resolvedApprovalIds: [...new Set([...(item.resolvedApprovalIds ?? []), operationId])].slice(-64) } : {}),
       filesystemUndos: outcome?.filesystemUndos,
-      ...(outcome?.commandSteps ? { commandSteps: outcome.commandSteps } : {}),
+      verificationGap: outcome?.verificationGap,
+      ...(outcome?.commandSteps ? { commandSteps: mergeCommandSteps(item.commandSteps, outcome.commandSteps) } : {}),
       ...(outcome?.files?.length ? {
         files: [...(item.files || []), ...outcome.files.map((file) => ({ ...file, id: file.downloadUrl }))],
       } : {}),
@@ -100,16 +112,19 @@ export function mergeResolvedApprovalOutcomes(
   if (!resolvedById.size) return [...messages];
   return messages.map((item) => {
     const resolved = resolvedById.get(item.id);
-    if (!resolved || approvalIdentity(item) !== resolved.resolvedApprovalId) return item;
+    const pendingId = approvalIdentity(item);
+    if (!resolved || !pendingId || (pendingId !== resolved.resolvedApprovalId && !resolved.resolvedApprovalIds?.includes(pendingId))) return item;
     return {
       ...item,
-      ...(hasDuplicateFileApprovalPrompt(item) ? { content: '' } : {}),
+      ...resolvedApprovalPresentation(item, { message: resolved.content }),
       approval: resolved.approval,
       approvalResult: resolved.approvalResult,
       resolvedApprovalId: resolved.resolvedApprovalId,
+      ...(resolved.resolvedApprovalIds ? { resolvedApprovalIds: resolved.resolvedApprovalIds } : {}),
       filesystemUndos: resolved.filesystemUndos,
       mcpTools: resolved.mcpTools,
-      ...(resolved.commandSteps ? { commandSteps: resolved.commandSteps } : {}),
+      verificationGap: resolved.verificationGap,
+      ...(resolved.commandSteps ? { commandSteps: mergeCommandSteps(item.commandSteps, resolved.commandSteps) } : {}),
       ...(resolved.files ? {
         files: [...new Map([...(item.files || []), ...resolved.files].map((file) => [file.id, file])).values()],
       } : {}),

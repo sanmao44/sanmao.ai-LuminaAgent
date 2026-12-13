@@ -2,8 +2,19 @@
 # Shared free public media relay for macOS and Linux launchers.
 # This file is sourced by the existing launchers; it never creates another UI entry.
 
-free_relay_state_root() {
-  printf '%s/free-relay' "$(sanmao_data_dir "$1")"
+free_relay_ensure_upload_token() {
+  [ -n "${SANMAO_MEDIA_RELAY_UPLOAD_TOKEN:-}" ] && return 0
+  SANMAO_MEDIA_RELAY_UPLOAD_TOKEN=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))') || return 1
+  [ "${#SANMAO_MEDIA_RELAY_UPLOAD_TOKEN}" -eq 64 ] || return 1
+  case "$SANMAO_MEDIA_RELAY_UPLOAD_TOKEN" in *[!0-9a-f]*) return 1 ;; esac
+  export SANMAO_MEDIA_RELAY_UPLOAD_TOKEN
+}
+
+free_relay_should_start() {
+  [ "${1:-0}" -eq 1 ] && [ -z "${2:-}" ]
+}
+
+free_relay_state_root() {  printf '%s/free-relay' "$(sanmao_data_dir "$1")"
 }
 
 free_relay_pid_is_cloudflared() {

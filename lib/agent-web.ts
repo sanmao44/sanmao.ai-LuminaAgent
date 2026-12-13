@@ -585,6 +585,7 @@ export function videoDownloadUrl(input: string, context: readonly VideoDownloadC
 export function likelyVideoDownloadRequest(input: string, context: readonly VideoDownloadContextMessage[] = []) {
   const text = String(input || '').replace(/\s+/g, ' ').trim();
   if (!text) return false;
+  if (/(?:客户端|桌面版|电脑版|桌面应用|安装(?:包|到)|desktop app|installer)/iu.test(text) && !/(?:视频链接|视频地址|https?:\/\/)/iu.test(text)) return false;
   if (isAuthorizedBrowserSessionFollowUp(text, context)) return true;
   // A bare video URL is an execution follow-up only when the nearest prior
   // user turn explicitly established "send a video link later and download it".

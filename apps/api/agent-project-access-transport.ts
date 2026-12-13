@@ -16,7 +16,7 @@ export function assistantRunOwner(request: Request) {
   return createHash('sha256').update(cookies || 'local-loopback-session').digest('hex');
 }
 
-function browserBinding(request: Request) {
+export function browserBinding(request: Request) {
   try {
     // The local launchers opt in and bind to loopback. A default HTTP/LAN
     // deployment must not grant execution merely because Host says localhost.

@@ -56,14 +56,11 @@ export const VIDEO_TASK_SUBMISSION_TIMEOUT_MS = 5 * 60 * 1000;
 
 /** Only an explicitly rejected submission may be sent upstream again. */
 export async function claimVideoTaskSubmission(id: string, now = Date.now()) {
-  return store.mutate((tasks) => {
-    const task = tasks.find((item) => item.id === id);
-    if (!task || (task.status !== 'pending' && task.status !== 'running')
+  return store.updateIf(id, (task) => {
+    if ((task.status !== 'pending' && task.status !== 'running')
       || task.providerTaskId || task.errorCode !== 'VIDEO_SUBMISSION_RETRY'
       || (task.nextPollAt && task.nextPollAt > now)) return null;
-    task.errorCode = 'VIDEO_SUBMISSION_IN_PROGRESS';
-    task.nextPollAt = now + VIDEO_TASK_SUBMISSION_TIMEOUT_MS;
-    return task;
+    return { errorCode: 'VIDEO_SUBMISSION_IN_PROGRESS', nextPollAt: now + VIDEO_TASK_SUBMISSION_TIMEOUT_MS };
   });
 }
 
@@ -97,14 +94,12 @@ export function canRecoverVideoTaskResult(task: Pick<VideoTask, 'status'> & Part
 
 /** Query recovery preserves the original task and can never revive cancelled work. */
 export async function resumeVideoTaskResultRecovery(id: string, now = Date.now()) {
-  return store.mutate((tasks) => {
-    const task = tasks.find((item) => item.id === id);
-    if (!task || !canRecoverVideoTaskResult(task)) return null;
-    Object.assign(task, {
+  return store.updateIf(id, (task) => {
+    if (!canRecoverVideoTaskResult(task)) return null;
+    return {
       status: 'pending', resultRecoveryStartedAt: now, nextPollAt: now,
       error: undefined, errorCode: undefined, completedAt: undefined,
-    });
-    return task;
+    };
   });
 }
 
@@ -129,7 +124,7 @@ export async function findVideoTasksByIds(ids: ReadonlySet<string>) {
     page: 1,
     pageSize: ids.size,
     maxPageSize: ids.size,
-    matches: (task) => ids.has(task.id),
+    ids: [...ids],
   })).tasks;
 }
 
@@ -176,8 +171,8 @@ export async function listRunnableVideoTasks(now = Date.now(), limit = 100) {
     page: 1,
     pageSize: limit,
     maxPageSize: limit,
-    matches: (task) => (task.status === 'pending' || task.status === 'running')
-      && (!Number.isFinite(task.nextPollAt) || Number(task.nextPollAt) <= now),
+    statuses: ['pending', 'running'],
+    matches: (task) => !Number.isFinite(task.nextPollAt) || Number(task.nextPollAt) <= now,
     compare: (left, right) => {
       const leftCreatedAt = Date.parse(left.createdAt);
       const rightCreatedAt = Date.parse(right.createdAt);
@@ -203,7 +198,7 @@ export async function listVideoTasksPage(options: {
   return store.page({
     page: options.page,
     pageSize: options.pageSize,
-    matches: (task) => {
+    matches: !search && source === 'all' && (media === 'all' || media === 'video') ? undefined : (task) => {
       if (media !== 'all' && media !== 'video') return false;
       if (source !== 'all' && source !== task.source && !(source === 'workspace' && !task.source)) return false;
       if (!search) return true;
@@ -216,11 +211,9 @@ export async function findVideoTaskByIdempotencyKey(key: string) { return store.
 export async function updateVideoTask(id: string, patch: Partial<VideoTask>) { return store.update(id, patch); }
 /** Ignore late provider responses after cancellation or another terminal update. */
 export async function updateActiveVideoTask(id: string, patch: Partial<VideoTask>) {
-  return store.mutate((tasks) => {
-    const task = tasks.find((item) => item.id === id);
-    if (!task || (task.status !== 'pending' && task.status !== 'running')) return null;
-    Object.assign(task, patch, { id });
-    return task;
+  return store.updateIf(id, (task) => {
+    if ((task.status !== 'pending' && task.status !== 'running')) return null;
+    return patch;
   });
 }
 export async function removeVideoTask(id: string) { return store.remove(id); }

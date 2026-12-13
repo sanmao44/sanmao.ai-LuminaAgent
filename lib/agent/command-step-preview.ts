@@ -1,3 +1,5 @@
+import { PROJECT_OBSERVATION_COMMAND } from './project-observation-command';
+import { projectObservation } from '@/packages/tool-runtime/project-observation';
 import type { AgentCommandStep } from '@/packages/contracts/local-command';
 
 import { AGENT_EXECUTION_OUTPUT_CHARS } from '@/packages/contracts/agent-execution-step';
@@ -9,7 +11,7 @@ const TOKEN = /\b(?:sk-[\w-]{12,}|gh[pousr]_[\w]{12,}|github_pat_[\w]{12,}|eyJ[\
 // Project scripts can print private text under any prefix. Retain only structured
 // status and numeric diagnostics. Never publish script-provided names or messages.
 const TAP_HEADER = /^TAP version \d+$/iu;
-const TAP_SUMMARY = /^# (?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) \d+(?:\.\d+)?$/iu;
+const TAP_SUMMARY = /^(?:#|ℹ) (?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) \d{1,9}(?:\.\d{1,8})?$/iu;
 const TAP_STATUS = /^(?:not )?ok \d+(?=\s|$)/iu;
 const TS_CODE = /\b(?:error )?TS\d{3,5}(?=:|$)/u;
 
@@ -17,6 +19,10 @@ function projectDiagnostic(line: string) {
   const text = line.trim();
   if (text === '[部分项目输出已隐藏]' || text === '[敏感输出已隐藏]') return text;
   if (TAP_HEADER.test(text) || TAP_SUMMARY.test(text)) return text;
+  const buildStage = /^(?:[✓○● ]+)?(Creating an optimized production build|Compiled successfully|Running TypeScript|Collecting page data|Generating static pages|Finalizing page optimization|Failed to compile)\b/u.exec(text);
+  if (buildStage) return buildStage[1];
+  const error = /\b(?:ENOENT|EACCES|EPERM|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ERR_ASSERTION|SyntaxError|ReferenceError|TypeError|CommandNotFoundException|PSSecurityException)\b/u.exec(text);
+  if (error && !TAP_STATUS.test(text)) return error[0];
   return TAP_STATUS.exec(text)?.[0] ?? TS_CODE.exec(text)?.[0] ?? '';
 }
 
@@ -46,10 +52,20 @@ export function commandOutputPreview(output: Pick<AgentCommandStep, 'stdout' | '
 }
 
 export function commandStepPreview(step: AgentCommandStep, project = false): AgentCommandStep {
+  const output = commandOutputPreview(step, project);
+  if (project && step.state === 'succeeded') {
+    const observation = projectObservation({ ...step, command: step.executable.includes('MXC 操作系统沙箱')
+      ? step.args.join(' ') : [step.executable, ...step.args].join(' ') }, PROJECT_OBSERVATION_COMMAND);
+    if (observation?.version) output.stdout = `版本：${observation.version}`;
+    if (observation?.scripts || observation?.markers) {
+      output.stdout = [observation.markers && `项目标记：${observation.markers.join('、') || '未发现'}`,
+        observation.scripts && `常用脚本：${observation.scripts.join('、') || '未发现'}`].filter(Boolean).join('\n');
+    }
+  }
   return {
     id: step.id, label: step.label, ...(step.kind ? { kind: step.kind } : {}),
     ...(step.agentRunId ? { agentRunId: step.agentRunId } : {}), ...(step.started !== undefined ? { started: step.started } : {}), executable: step.executable, args: step.args, directory: step.directory,
     state: step.state, exitCode: step.exitCode, durationMs: step.durationMs, error: step.error,
-    ...commandOutputPreview(step, project),
+    ...output,
   };
 }

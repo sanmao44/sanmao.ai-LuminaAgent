@@ -146,6 +146,7 @@ test("工具类别翻成固定中文文案：只讲这一步在做什么", () =>
   assert.equal(progress.agentToolProgress("artifact", "archive_generate").message, "正在生成压缩包…");
   assert.equal(progress.agentToolProgress("artifact", "unknown_generate").message, "正在生成文件…");
   assert.equal(progress.agentToolProgress("web", "web_search").stage, "web_search");
+  assert.deepEqual(progress.agentToolProgress("command", "project_terminal"), { stage: "tool", message: "正在运行项目命令…" });
   assert.equal(progress.agentToolProgress("image", "image_generate").stage, "image");
   assert.equal(progress.agentToolProgress("skill", "skill_run").stage, "skill");
   assert.equal(progress.agentToolProgress("mcp", "github__create_issue").message, "正在调用外部工具 github · create_issue…");

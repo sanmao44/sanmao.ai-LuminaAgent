@@ -19,6 +19,7 @@ export const REVIEWER_SOURCE_FILES = Object.freeze([
   'lib/creative-review/video.ts',
   'lib/creative-review/video-signal-diagnostics.ts',
   'lib/creative-review/visual-evidence.ts',
+  'lib/creative-review/simple-shape.ts',
   'lib/creative-review/local-vision.ts',
   'lib/creative-review/benchmark.ts',
   'tests/lib-build.mjs',
@@ -258,7 +259,7 @@ async function main() {
     readFile(new URL(import.meta.url)).then((bytes) => ['scripts/evaluate-creative-review.mjs', bytes]),
     ...REVIEWER_SOURCE_FILES.map(async (fileName) => [fileName, await readFile(path.resolve(fileName))]),
   ]);
-  const { main: localVision } = await buildLibModules(['lib/creative-review/local-vision'], 'lib/creative-review/local-vision');
+  const { main: localVision } = await buildLibModules(['lib/creative-review/simple-shape', 'lib/creative-review/local-vision'], 'lib/creative-review/local-vision');
   const visualReviewer = localVision.createLocalCreativeVisualReviewer();
   const modelIdentity = await visualReviewer.getModelIdentity();
   if (modelIdentity) reviewerSources.push(['local-vision-model', Buffer.from([modelIdentity.id, modelIdentity.revision, modelIdentity.sha256].join('\0'))]);

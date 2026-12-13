@@ -87,7 +87,7 @@ export async function reviewCreativeBrief(input: {
       ...(observed !== undefined ? { observed } : { observed: '尚未得出可靠的画面观察' }),
       expected,
       reason,
-      source: 'vision',
+      source: result.source === 'rule' && result.status !== 'pass' ? 'rule' : 'vision',
       ...(location ? { location } : {}),
     };
   } catch {

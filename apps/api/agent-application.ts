@@ -1,6 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { AGENT_BROWSER_EXECUTION_LIMITS, agentStripNativeSearchProcess, createAgentApplicationComposition, createAgentRuntimeObserver, type AgentApplicationComposition, type AgentApplicationInfrastructure, type AgentChatContentPart as ChatContentPart, type AgentChatMessage as ChatMessage, type AgentSearchResponse as SearchResponse, type AgentNativeSearchResult as NativeSearchResult, type AgentCompositionRuntime } from '@/apps/api/agent-composition';
 import { runSanmaoDocs } from '@/apps/api/agent-sanmao-docs';
+import { runDeviceTurn } from './agent-local-device';
+import { selectLocalDeviceRequest } from '@/packages/agent-core/local-device-request';
+import type { LocalDeviceBinding } from '@/packages/contracts/local-device';
 import { runGithubSkillInstall } from '@/apps/api/agent-skill-install';
 import { selectSanmaoDocsRequest } from '@/packages/agent-core/sanmao-docs-request';
 import { prepareHyperframesApproval, prepareHyperframesComposition, runLocalProjectCommandTurn, selectAgentProjectCommandDirectory } from '@/apps/api/agent-local-command';
@@ -9,6 +12,7 @@ import { AGENT_PROJECT_TERMINAL_EXIT_NONZERO, isValidAgentProjectTerminalCommand
 import { type AgentExecutionStep, type AgentImageStep, type AgentToolStep } from '@/packages/contracts/agent-execution-step';
 import { readCommandSteps } from '@/lib/agent/command-step-history';
 import { projectTerminalTool } from '@/lib/tools/terminal';
+import { runProjectRetest, trackProjectRetest } from './agent-project-retest';
 import { PROJECT_TERMINAL_FALLBACK_INSTRUCTIONS, isExecutableProjectCodeRequest, shouldOfferProjectTerminalFallback, shouldPreferProjectTerminalForCodeWork } from '@/lib/agent/project-terminal-fallback';
 import { selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
 import { selectHyperframesTurn } from '@/packages/agent-core/hyperframes-request';
@@ -550,6 +554,7 @@ const MCP_MANAGE_LABELS: Record<string, string> = { list: '列出服务', probe:
 
 export type AgentApplicationInput = AgentHttpInput & {
   execution?: AgentManagedExecutionControl;
+  localDevice?: LocalDeviceBinding;
   currentProjectGrant?: () => Promise<AgentProjectGrant | null>;
 };
 
@@ -698,6 +703,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
   let progressToolCalls = 0;
   let showHtmlProgress = false;
   let showWorkspaceProgress = false;
+  let waitingForApproval = false;
   let workspaceDelivery: ReturnType<typeof createWorkspaceTextDelivery> | undefined;
   const reportProgress = (patch: AgentProgressPatch) => {
     if (!agentRunId || showWorkspaceProgress || (showHtmlProgress && !patch.stage.startsWith('html_'))) return;
@@ -788,12 +794,34 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     const standaloneInstruction = latestMessage && !isCanvasNodeExecution && !body.task
       ? (typeof body.intentText === 'string' && body.intentText.trim() ? body.intentText : latestMessage.content)
       : '';
+    const device = !isCanvasSource && !body.skillId && !canvasTargetNodeIds.length && selectLocalDeviceRequest(standaloneInstruction);
+    if (device) {
+      const original = incoming.at(-1);
+      const attachments = [original?.files, original?.references, original?.images, body.references, body.referenceImages, body.officePdfSources];
+      if (!input.localDevice || !infrastructure.device || !execution?.runId || body.managedRun !== true || body.agentRecovery
+        || original?.role !== 'user' || typeof original.content !== 'string' || original.content.trim() !== standaloneInstruction.trim()
+        || attachments.some(value => value !== undefined && (!Array.isArray(value) || value.length))) {
+        const message = '本轮无法确认设备归属，未读取或更改设备。请通过本机启动器打开主聊天，单独发送设备请求。';
+        failVerification('tool_incomplete', message);
+        return applicationJson({ ok: true, message, deliverable: 'TEXT' });
+      }
+      const result = await runDeviceTurn(device, {
+        runId: execution.runId, binding: input.localDevice, signal: requestController.signal,
+        port: infrastructure.device, observer: createAgentRuntimeObserver(),
+        checkpoint: async (completed, metadata) => { await checkpoint(completed, metadata); },
+        onStep: step => {
+          if (step.state === 'running') reportToolProgress({ stage: 'tool', message: step.label });
+          recordExecutionStep(step);
+        },
+      });
+      return applicationJson({ ...result, deliverable: 'TEXT', toolSupport: true });
+    }
     const docsRequest = standaloneInstruction ? selectSanmaoDocsRequest(standaloneInstruction, body.skillId) : null;
     const videoTurn = standaloneInstruction && !docsRequest?.explicit && !latestMessage?.files?.length
       && !latestMessage?.references?.length && !canvasTargetNodeIds.length
       ? selectHyperframesTurn(standaloneInstruction, messages, typeof body.skillId === 'string' ? body.skillId : undefined)
       : null;
-    if (videoTurn?.kind === 'recipe') return prepareHyperframesApproval(videoTurn.request, body.agentRecovery);
+    if (videoTurn?.kind === 'recipe') return prepareHyperframesApproval(videoTurn.request, body.agentRecovery, undefined, execution?.runId);
     if (docsRequest) {
       const { settings } = await getPublicState();
       const docsResponse = await runSanmaoDocs({
@@ -842,7 +870,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         }
         : undefined;
       return await runLocalProjectCommandTurn({
-        command: fixedProjectCommand, instruction: standaloneInstruction,
+        assistantRunId: execution?.runId, command: fixedProjectCommand, instruction: standaloneInstruction,
         commandPort: projectCommand, typecheckPort: projectTypecheck, recovery: body.agentRecovery, automatic, projectDirectory,
       });
     }
@@ -880,7 +908,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         buildIntentPreview = () => ({ deliverable: 'TEXT', mode: intent.mode, confidence: intent.confidence,
           reason: intent.reason, route: requestRoute.browserAutomation ? 'browser' : 'text', contextNeed });
         const result = await runAgentBrowserLink({
-          url: requestRoute.browserIntent.destination, enabled: requestRoute.browserAutomation,
+          assistantRunId: execution?.runId, url: requestRoute.browserIntent.destination, enabled: requestRoute.browserAutomation,
           mcp: mcpInfrastructure, browser: browserInfrastructure, signal: requestController.signal,
           readApprovalPolicy: async () => (await getPublicState()).settings.mcpApprovalPolicy,
           observer: createAgentRuntimeObserver(),
@@ -1201,7 +1229,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     if (videoTurn?.kind === 'composition') {
       const { settings } = await ensurePublicState();
       const prepared = await prepareHyperframesComposition({
-        turn: videoTurn, recovery: body.agentRecovery, skillsEnabled: settings.skillsEnabled !== false, skills: skillPorts,
+        assistantRunId: execution?.runId, turn: videoTurn, recovery: body.agentRecovery, skillsEnabled: settings.skillsEnabled !== false, skills: skillPorts,
         signal: requestController.signal,
         resolveSkillId: (name) => skillInfrastructure.routeSkillRequest('用「' + name + '」技能：创作短片', { dataDir: skillDataDir, requestMode: 'execute' }).skillId,
         compose: async (videoMessages) => {
@@ -1430,7 +1458,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       const release = releaseRuntimeRequest;
       const response = createAgentStream(upstream, { ...(metadata.approval || metadata.needsInput ? {} : verificationFields()), ...metadata, ...oneTakeResponseFields, ...reviewResult(), commandSteps: publicExecutionSteps, deliverable: requestedDeliverable, ...(buildIntentPreview ? { intentPreview: buildIntentPreview() } : {}), followUpsFromText: metadata.followUpsFromText || ((text: string) => [...followUpsFromText(text, 'chat'), ...followUpsFromText(text, 'image')]) }, requestController.signal, async (result) => {
         signal.removeEventListener('abort', abortFromClient);
-        await finishAgentRun(agentRunId, { outcome: requestController.signal.aborted ? 'cancelled' : result.status === 'error' || failedVerification ? 'failed' : 'completed' });
+        await finishAgentRun(agentRunId, { outcome: requestController.signal.aborted ? 'cancelled' : result.status === 'error' || failedVerification ? 'failed' : metadata.approval ? 'waiting' : 'completed' });
         await settleLlmLog?.(result);
         await release();
       });
@@ -2127,7 +2155,19 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         ? streamResult(null, { fallback: clarification, images: [], files: [], generations: [], model: agentRuntime.model.displayName })
         : applicationJson({ ok: true, message: clarification, images: [], files: [], deliverable: requestedDeliverable });
     }
-    const routeDecisionCandidate = !semanticIntentAttempted
+    if (projectCodeExecutionRequest) {
+      requestRoute.policy.lane = 'action';
+      requestRoute.policy.web = 'forbid';
+      requestRoute.policy.discoverMcp = false;
+      requestRoute.policy.allowMcp = false;
+      requestRoute.information = { source: 'local-workspace', needsExternalWeb: false, reason: '当前项目代码任务通过已授权 project_terminal 执行。' };
+      requestRoute.tools.useMcp = false;
+      requestRoute.tools.useFilesystemMcp = false;
+      requestRoute.tools.reason = '用户明确要求对已选项目执行代码操作；使用真实 project_terminal 命令逐步完成。';
+      requestRoute.needsTools = true;
+      Object.assign(routeSummary, routeToolSummary(requestRoute));
+    }
+    const routeDecisionCandidate = !projectCodeExecutionRequest && !semanticIntentAttempted
       && !imageTurnDecision
       && requestRoute.route === 'chat'
       && !requestRoute.tools.useMcp
@@ -2217,18 +2257,6 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         Object.assign(routeSummary, routeToolSummary(requestRoute));
       }
       Object.assign(routeSummary, { externalDecision: { route: externalRouteDecision, reason: routeDecisionReason } });
-      if (projectCodeExecutionRequest) {
-        requestRoute.policy.lane = 'action';
-        requestRoute.policy.web = 'forbid';
-        requestRoute.policy.discoverMcp = false;
-        requestRoute.policy.allowMcp = false;
-        requestRoute.information = { source: 'local-workspace', needsExternalWeb: false, reason: '当前项目代码任务通过已授权 project_terminal 执行。' };
-        requestRoute.tools.useMcp = false;
-        requestRoute.tools.useFilesystemMcp = false;
-        requestRoute.tools.reason = '用户明确要求对已选项目执行代码操作；使用真实 project_terminal 命令逐步完成。';
-        requestRoute.needsTools = true;
-        Object.assign(routeSummary, routeToolSummary(requestRoute));
-      }
       routeCandidates = buildRouteCandidates();
       agentPlan = replanAgentExecutionPlan(agentPlan, {
         objective: latestInstruction,
@@ -2245,7 +2273,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       agentExecutionContext = buildAgentExecutionContext();
       if (execution) await checkpoint();
     }
-    const searchExcludedTask = Boolean(imageTurnDecision) || isReversePromptTask || isOneTakeVideoPromptTask || isCinematicDirectorTask || isSmartVariantPlanningTask || isPromptOptimizationTask || identityQuestion || browserAutomationRequest || filesystemRequest || assetDiscoveryRequest || imageGenerationRequest || videoDownloadRequest;
+    const searchExcludedTask = projectCodeExecutionRequest || Boolean(imageTurnDecision) || isReversePromptTask || isOneTakeVideoPromptTask || isCinematicDirectorTask || isSmartVariantPlanningTask || isPromptOptimizationTask || identityQuestion || browserAutomationRequest || filesystemRequest || assetDiscoveryRequest || imageGenerationRequest || videoDownloadRequest;
     const rawWebDecision = requestRoute.web;
     // Keep the legacy call shape documented for canvas integrations; the
     // shared router above has already bounded the context used to make it.
@@ -2400,7 +2428,7 @@ ${imageModelText}`;
         && (filesystemActionRequest || (!imageToolsRequested && !fileGenerationRequest && !videoDownloadRequest && latestInstruction.length >= 100))))
       && !needsWebSearch && !imageToolsRequested && !videoDownloadRequest && !mcpAdminRequest
       ? agentParallelReviewBrief(latestInstruction) : null;
-    const compactPlainTurn = canUseCompactPlainTurn({
+    const compactPlainTurn = !projectCodeExecutionRequest && !commandExecutionRequest && canUseCompactPlainTurn({
       isCanvasSource,
       isCanvasNodeExecution,
       isTextPolishTask,
@@ -3119,7 +3147,7 @@ const auditMcpCall = (
       }
       if (filesystemActionRequest || projectCodeExecutionRequest) {
         system += projectTerminalFirstRequest
-          ? '\n\n本轮是当前已选项目的代码/脚本/构建任务：所有检查、读取、搜索、修改和验证都必须通过 project_terminal 在已授权 OS 沙箱中逐步真实调用；每条命令必须单独调用，等待真实回执后再决定下一步。不要用 Filesystem MCP、edit_file、模型推理或拟执行命令替代 CLI 步骤。不能声称未运行的命令已经执行，也不能把沙箱失败改成宿主 Shell。'
+          ? '\n\n本轮是当前已选项目的代码/脚本/构建任务：所有检查、读取、搜索、修改和验证都必须通过 project_terminal 在已授权 OS 沙箱中逐步真实调用；每条命令必须单独调用，等待真实回执后再决定下一步。不要用 Filesystem MCP、edit_file、模型推理或拟执行命令替代 CLI 步骤。工具回执里的 observation 只描述实际观察到的项目标记、脚本名、版本或测试统计。盘点完成后继续执行原任务，不能把盘点当成修复结果。不能声称未运行的命令已经执行，也不能把沙箱失败改成宿主 Shell。'
           : callableFilesystemToolAvailable
             ? '\n\n本地文件任务优先使用已可用的 Filesystem。只有连接不可用或工具调用明确失败时，才使用 project_terminal 执行最小必要的读取、搜索、修改或验证命令；先根据实际错误调整方案，不要原样重复失败命令。'
             : '\n\n当前没有可调用的 Filesystem MCP；请用 project_terminal 继续处理当前已授权项目，必要的每条命令仍须单独审批，并在审批后核对真实结果。';
@@ -3519,7 +3547,7 @@ const auditMcpCall = (
         } else {
          // A failed provider request is not evidence that the model cannot use
          // tools. Preserve its status, request ID and cause for the error UI.
-         if (!isCinematicDirectorTask && (filesystemRequest || browserAutomationRequest || artifactGenerationRequest || mcpExecutionRequest)) throw error;
+         if (!isCinematicDirectorTask && (projectCodeExecutionRequest || commandExecutionRequest || filesystemRequest || browserAutomationRequest || artifactGenerationRequest || mcpExecutionRequest)) throw error;
          const fallback = await trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, { messages: llmMessages }, requestController.signal);
          const actualModel = extractUpstreamModel(fallback);
          const fallbackMessage = identityQuestion
@@ -3657,6 +3685,21 @@ const auditMcpCall = (
       // An unrelated call is not evidence of progress. Recover before it can have side effects.
       toolCalls = [];
     }
+    // Obtain one bounded receipt instead of asking the model to guess project capabilities again.
+    if (projectTerminalFirstRequest && projectCodeExecutionRequest && projectTerminal.observationCommand && !textDelivery && !toolCalls.length && useTools
+      && /修复|修好|解决|排查|定位|诊断|重构|修改|编写|实现|复测|\b(?:fix|debug|refactor|implement|repair|retest)\b/iu.test(latestInstruction)
+      && !explicitDelegation && !isCinematicDirectorTask && !desktopAutomationRequest && !browserAutomationRequest
+      && !assetDiscoveryRequest && !videoDownloadRequest && !artifactGenerationRequest && projectDirectory
+      && requiredToolNames.has(projectTerminalTool.name) && isSelectedProjectDirectory(projectDirectory, projectCommand.listAuthorizedRoots())
+      && toolApprovalPolicy(projectTerminalTool.id) !== 'block') {
+      requestController.signal.throwIfAborted();
+      reportProgress({ stage: 'tool', message: '正在只读检查项目类型和可用脚本…' });
+      const probe = { id: `observe_${randomUUID()}`, type: 'function', function: {
+        name: projectTerminalTool.name, arguments: JSON.stringify({ command: projectTerminal.observationCommand }),
+      } };
+      toolCalls = [probe];
+      toolCallMessage = { content: null, tool_calls: toolCalls };
+    }
     if (!textDelivery && !toolCalls.length && recoveryTools.length && useTools && !isCinematicDirectorTask
       && (requiresInitialToolCall || hasInlineToolCallMarkup(messageContent))) {
       requestController.signal.throwIfAborted();
@@ -3679,7 +3722,7 @@ const auditMcpCall = (
       && isSelectedProjectDirectory(projectDirectory, projectCommand.listAuthorizedRoots())
       && !isCinematicDirectorTask && !desktopAutomationRequest && !browserAutomationRequest
       && !assetDiscoveryRequest && !videoDownloadRequest
-      && (mcpExecutionRequest || filesystemActionRequest || commandExecutionRequest);
+      && (mcpExecutionRequest || filesystemActionRequest || commandExecutionRequest || projectCodeExecutionRequest);
     if (canAttemptProjectTerminalRecovery) {
       terminalRecoveryAttempted = true;
       reportProgress({ stage: 'tool', message: '连接工具未形成有效调用，正在尝试项目内 CLI 兜底…' });
@@ -3865,6 +3908,11 @@ const auditMcpCall = (
           toolCallMessage = { ...toolCallMessage, content: null, tool_calls: toolCalls };
         }
       }
+    }
+    if (toolCalls.length > 1 && toolCalls.some(call => call.function.name === projectTerminalTool.name)) {
+      // A later command must be planned against the result of the first one.
+      toolCalls = toolCalls.slice(0, 1);
+      toolCallMessage = { ...toolCallMessage, tool_calls: toolCalls };
     }
     const executionCalls = [...toolCalls].sort((left: any, right: any) => Number(isArchiveToolCall(left)) - Number(isArchiveToolCall(right)));
     let continuationMessages: ChatMessage[] | null = null;
@@ -4058,6 +4106,9 @@ const auditMcpCall = (
         onCommandStep: recordExecutionStep,
       } } : {}),
     }) : null;
+    const retestTracker = execution?.saveVerificationSummary && infrastructure.projectRetest && projectTerminalFirstRequest
+      && typeof projectDirectory === 'string' && !body.agentRecovery && !isCanvasNodeExecution && !body.task
+      ? trackProjectRetest(infrastructure.projectRetest, projectDirectory, latest?.content, execution) : undefined;
     let workspaceStep: { message: string; startedAt: number } | undefined;
     let toolStep: { receipt: AgentToolStep; startedAt: number } | undefined;
     const recordMcpImageStep = async (callId: string, toolName: string) => {
@@ -4104,10 +4155,12 @@ const auditMcpCall = (
         requestController.signal.throwIfAborted();
         const name = String(call.function.name);
         const policy = resolveToolPolicy(name, gatingContext, requestToolDefinitions);
+        if (retestTracker) await retestTracker.beforeTool(name, call.id, call.function.arguments);
         const label = policy.source === 'mcp' ? 'MCP 调用' : '工具调用';
         const receipt: AgentToolStep = { id: randomUUID(), kind: 'tool', label, toolName: policy.tool?.mcp?.toolName || name, state: 'running', durationMs: 0 };
         toolStep = { receipt, startedAt: activeNow() };
-        recordExecutionStep(receipt);
+        // The terminal streams its own process receipt. Keep the tool fallback for pre-launch failures only.
+        if (name !== projectTerminalTool.name) recordExecutionStep(receipt);
         if (execution) {
           agentPlan = applyAgentPlanToolEvent(agentPlan, {
             phase: 'started',
@@ -4190,13 +4243,15 @@ const auditMcpCall = (
         return executeToolCallAdapter({ call, policy, args, executionContext });
       },
       onExecuted: async ({ call, result, policy, executionContext }) => {
-        if (toolStep) {
+        const terminalHandled = call.function.name === projectTerminalTool.name
+          && (result.deferred || executionSteps.has(call.id || 'project-terminal'));
+        if (toolStep && !terminalHandled) {
           const outcome = result.deferred ? 'approval' : result.failure?.category === 'policy_blocked' ? 'denied' : result.stalled ? 'stalled' : undefined;
           recordExecutionStep({ ...toolStep.receipt, durationMs: activeNow() - toolStep.startedAt,
             state: requestController.signal.aborted ? 'cancelled' : result.deferred ? 'unknown' : result.failure || result.stalled ? 'failed' : 'succeeded',
             ...(outcome ? { outcome: outcome as AgentToolStep['outcome'] } : {}) });
-          toolStep = undefined;
         }
+        toolStep = undefined;
         if (workspaceStep && agentRunId) {
           await reportAgentProgress(agentRunId, { stage: 'workspace_tool', message: workspaceStep.message, toolCalls: progressToolCalls,
             toolStatus: requestController.signal.aborted ? 'cancelled' : result.deferred ? 'waiting' : result.failure || result.stalled ? 'failed' : 'completed',
@@ -4525,6 +4580,12 @@ const auditMcpCall = (
           ...(taskReasoningEffort ? { reasoningEffort: taskReasoningEffort } : {}),
           ...(projectDirectory ? { projectDirectory } : {}),
           pending: pendingCalls,
+          ...(pendingCalls.length === 1 && pendingCalls[0].projectTerminal && (projectTerminalFirstRequest || projectCodeExecutionRequest) ? {
+            terminalReview: {
+              plan: { objective: agentPlan.objective, acceptanceCriteria: agentPlan.acceptanceCriteria },
+              receipts: [], remainingCalls: Math.max(1, mcpToolCallLimit - mcpToolCallCount), remainingMs: mcpTurnBudget,
+            },
+          } : {}),
           gating: gatingContext,
         };
         // Model requests retain their original history for other candidates.
@@ -4536,7 +4597,7 @@ const auditMcpCall = (
           overheadBytes,
         });
         const approvalRecord = createApproval({
-          ...approvalMetadata,
+          ...approvalMetadata, assistantRunId: execution?.runId,
           messages: savedMessages.slice(0, -approvalTail.length),
           assistant: input.assistant,
           executed: input.executed as ChatMessage[],
@@ -4553,6 +4614,7 @@ const auditMcpCall = (
         }
         return { response: null, reason: error instanceof Error ? error.message : '待确认的操作没能保存下来' };
       }
+      waitingForApproval = true;
       // 待确认的调用绝不能写进 secondMessages：历史里出现没有结果的 tool_calls，
       // 服务商下一次请求就会直接 400。这里必须整轮返回，等用户决定后再续。
       if (wantsStream) {
@@ -4727,11 +4789,11 @@ const auditMcpCall = (
       failure.toolName === projectTerminalTool.name && failure.category === 'command'
       && failure.code === AGENT_PROJECT_TERMINAL_EXIT_NONZERO
       && failure.evidence.some((item) => item.kind === 'result' && item.signal === 'process_exit_code' && typeof item.value === 'number' && item.value !== 0));
-    const shouldContinueProjectTerminalSteps = projectTerminalFirstRequest
-      && executionCalls.some((call: ToolLoopCall) => call?.function?.name === projectTerminalTool.name || call?.function?.name === agentDelegationTool.name);
+    const shouldContinueProjectTerminalSteps = (projectTerminalFirstRequest || filesystemActionRequest || commandExecutionRequest) && executionCalls.some(call =>
+      call.function.name === projectTerminalTool.name || (projectTerminalFirstRequest && call.function.name === agentDelegationTool.name));
     const hasRecoverableInitialToolFailure = mcpToolCallCount > 0 || hasInitialMcpFailure || hasInitialTerminalExitFailure;
     const hasRecoveryToolSchema = mcpFollowupTools.length > 0
-      || (hasInitialTerminalExitFailure && mcpRecoveryFallbackTools.length > 0);
+      || ((hasInitialTerminalExitFailure || shouldContinueProjectTerminalSteps) && mcpRecoveryFallbackTools.length > 0);
     if (!followupText && !artifactFollowupText && !generated.length && !generatedDeliveryCount && !webSearchData
       && (hasRecoverableInitialToolFailure || shouldContinueProjectTerminalSteps) && hasRecoveryToolSchema) {
       /** 这一步（补轮的一轮）之前的历史、模型回复与已执行结果：撞上确认时要用它们存档。 */
@@ -4764,10 +4826,12 @@ const auditMcpCall = (
             || (requestedFilesystemEditMode === 'preview' && mcp.toolName === 'edit_file') ? [] : [{
               name, serverId: mcp.serverId, operation: mcp.toolName, readOnly: mcp.readOnly,
               filesystem: mcpServerById.get(mcp.serverId)?.catalogId === 'filesystem',
+              ...(mcp.readOnly && mcpServerById.get(mcp.serverId)?.transport === 'stdio' ? { localReadback: true as const } : {}),
             }]),
         } : undefined,
         onVerification: (message) => reportProgress({ stage: 'tool', message }),
-        saveVerificationSummary: execution?.saveVerificationSummary,
+        saveVerificationSummary: retestTracker?.save ?? (execution?.saveVerificationSummary
+          ? (summary, id) => execution.saveVerificationSummary!(summary, id) : undefined),
         priorBatch: { calls: executionCalls, execution: initialExecution },
         now: activeNow,
         signal: requestController.signal,
@@ -4845,6 +4909,14 @@ const auditMcpCall = (
       toolTrace.push(...mcpLoop.trace);
       if (mcpLoop.verificationGap && !deferredCalls.length) {
         requestController.signal.throwIfAborted();
+        const pending = retestTracker && mcpLoop.verificationGap === 'retest' && mcpLoop.stopReason === 'verification_gap'
+          && !mcpFollowupFailure && !stalledMcpReason && execution?.takeProjectRetest?.();
+        if (execution && pending && infrastructure.projectRetest) {
+          reportProgress({ stage: 'tool', message: '正在只读复测原检查，不再重复修复…' });
+          const retested = await runProjectRetest(pending, execution, infrastructure.projectRetest, projectTerminal);
+          if (retested.body.verificationGap) failVerification('retest', String(retested.body.message));
+          return applicationJson({ ...retested.body, model: actualModel || agentRuntime.model.displayName, toolTrace });
+        }
         const reason = verificationReasons[mcpLoop.verificationGap];
         const message = `任务未完成：${reason}。保留已执行的步骤和回执，未将结果标为已验收。`;
         failVerification(mcpLoop.verificationGap, message);
@@ -5209,7 +5281,7 @@ const auditMcpCall = (
     });
   } finally {
     if (!streamOwnsRuntimeRequest) {
-      await finishAgentRun(agentRunId, { outcome: requestController.signal.aborted ? 'cancelled' : llmFailure || failedVerification ? 'failed' : 'completed' });
+      await finishAgentRun(agentRunId, { outcome: requestController.signal.aborted ? 'cancelled' : llmFailure || failedVerification ? 'failed' : waitingForApproval ? 'waiting' : 'completed' });
       if (!llmFailure) await settleLlmLog?.({ status: 'success', responseChars: llmResponseChars });
       await releaseRuntimeRequest();
     }

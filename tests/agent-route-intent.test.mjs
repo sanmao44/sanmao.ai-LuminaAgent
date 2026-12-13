@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createTsRequire } from './ts-require.mjs';
+import { createTsRequireSuite } from './ts-require.mjs';
+
+const createTsRequire = createTsRequireSuite();
 
 const requireTs = createTsRequire(fileURLToPath(new URL('../lib', import.meta.url)));
 const realSkills = requireTs('./skills');
@@ -84,7 +86,9 @@ function harness(options = {}) {
         return {
           projectTypecheck: createProjectTypecheckPort({ listAuthorizedRoots: filesystemRootsApi.listFilesystemRoots }),
           projectCommand: createProjectCommandPort({ listAuthorizedRoots: filesystemRootsApi.listFilesystemRoots }),
+          projectRetest: options.projectRetest,
           projectTerminal: options.projectTerminalPort || {
+            observationCommand: createProjectTerminalPort().observationCommand,
             listAuthorizedRoots: filesystemRootsApi.listFilesystemRoots,
             validateDirectory: (directory, roots) => roots.includes(directory) ? { ok: true, directory } : { ok: false, reason: 'fixture path rejected' },
             run: async (request, runOptions) => {
@@ -522,6 +526,7 @@ function harness(options = {}) {
   const infrastructure = mocks['@/apps/api/agent-composition'].createAgentApplicationInfrastructure();
 
   if (options.mcpInfrastructure) Object.assign(infrastructure.mcp, options.mcpInfrastructure);
+  if (options.device) infrastructure.device = options.device;
   if (options.assetDiscoveryPort) infrastructure.assetDiscovery = options.assetDiscoveryPort;
   if (options.projectArtifactDelivery) mocks['@/lib/agent/project-artifact-delivery'] = { projectArtifactDelivery: options.projectArtifactDelivery };
   infrastructure.creativeReview = { reviewImageArtifact: options.reviewImageArtifact ?? (async ({ artifactRef }) => ({
@@ -547,8 +552,8 @@ function harness(options = {}) {
       const data = output.body;
       return data;
     },
-    async postRaw(request, execution, currentProjectGrant) {
-      return application.runAgentApplication({ body: await request.json(), signal: request.signal, execution, currentProjectGrant }, infrastructure);
+    async postRaw(request, execution, currentProjectGrant, localDevice) {
+      return application.runAgentApplication({ body: await request.json(), signal: request.signal, execution, currentProjectGrant, localDevice }, infrastructure);
     },
     resumeApproval(id, action, extra = {}) {
       const { resumeAgentRun } = createTsRequire(process.cwd(), {
@@ -2818,7 +2823,7 @@ console.log('not ok 1 private fixture output'); console.error('private fixture d
   assert.equal((await request()).status, 403);
   assert.equal(readFileSync(path.join(directory, 'starts.txt'), 'utf8'), 'x');
   assert.throws(() => readFileSync(path.join(other, 'starts.txt')), { code: 'ENOENT' });
-  assert.equal(steps.filter((step) => step.state === 'running').length, 1);
+  assert.deepEqual([...new Set(steps.filter(step => step.state === 'running').map(step => step.id))], [steps[0].id], 'multiple live output updates must belong to the same invocation');
 });
 
 test('both Agent entrypoints prepare a native project command approval before using a model or MCP', async (t) => {
@@ -6837,6 +6842,35 @@ test('main Agent scopes native asset discovery to explicit inventory requests', 
 });
 
 
+test('compound project work recovers a missing first call with a read-only observation, then repairs and tests', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-cli-observation-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const commands = [];
+  const call = (id, command) => ({ id, type: 'function', function: { name: 'project_terminal', arguments: JSON.stringify({ command }) } });
+  const agent = harness({ filesystemRoots: [root], publicSettings: { mcpApprovalPolicy: 'full' },
+    runProjectTerminal: async (request, options) => {
+      commands.push([request.command, Boolean(options.readOnly)]);
+      return { ...request, exitCode: commands.length === 2 ? 1 : 0, stderr: '', durationMs: 1, timedOut: false, cancelled: false,
+        stdout: commands.length === 1 ? JSON.stringify({ markers: ['package.json', 'private-data'], scripts: ['test', 'private-script'] }) : '', outputTruncated: false };
+    },
+    reply: payload => {
+      const result = payload.messages.findLast(m => m.role === 'tool');
+      if (!result) return { content: '当前没有能力。' };
+      if (commands.length === 1) {
+        assert.deepEqual(JSON.parse(result.content).observation, { markers: ['package.json'], scripts: ['test'] });
+        return { content: null, tool_calls: [call('first-check', 'npm test'), call('premature', 'node early.cjs')] };
+      }
+      if (commands.length === 2) return { content: null, tool_calls: [call('repair', 'node repair.cjs')] };
+      if (commands.length === 3) return { content: null, tool_calls: [call('retest', 'npm test')] };
+      return { content: '已修复并复测。' };
+    } });
+  const result = await agent.post([{ role: 'user', content: '在当前项目运行 npm test，若失败请修复并复测' }], { projectDirectory: root });
+  assert.equal(commands[0]?.[1], true, JSON.stringify(result));
+  assert.deepEqual(commands.slice(1).map(([cmd]) => cmd), ['npm test', 'node repair.cjs', 'npm test']);
+  assert.equal(result.message, '已修复并复测。');
+  assert.equal(agent.searchCalls.length + agent.mcpCalls.length, 0);
+});
+
 test('project code work executes each authorized CLI step instead of reading through Filesystem MCP', async (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-cli-first-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -6891,6 +6925,7 @@ test('project code work executes each authorized CLI step instead of reading thr
   assert.deepEqual(executed.map((request) => request.command), ['Get-ChildItem -Name src', 'npm test']);
   assert.ok(executed.every((request) => request.directory === root), 'each CLI call stays in the selected project');
   assert.equal(agent.projectTerminalCalls.length, 2, 'both steps reached the project terminal port');
+  assert.equal(result.commandSteps.length, 2, 'each command is one row, without a duplicate tool wrapper');
   assert.deepEqual(result.commandSteps?.filter((step) => step.kind === undefined).map((step) => ({ command: [step.executable, ...step.args].join(' '), state: step.state, exitCode: step.exitCode })), [
     { command: 'Get-ChildItem -Name src', state: 'succeeded', exitCode: 0 },
     { command: 'npm test', state: 'succeeded', exitCode: 0 },
@@ -7824,4 +7859,125 @@ test('real browser review and ZIP packaging deliver only the retested HTML after
   assert.deepEqual(Object.keys(entries), [html.name]);
   assert.deepEqual(Buffer.from(entries[html.name]), Buffer.from(animatedInteractiveHtml, 'utf8'));
   assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
+});
+
+test('managed project falls back to a read-only check when the model gives up after a repair', async t => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'sanmao-retest-loop-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { fingerprintRetestProject } = requireTs('./agent/project-retest-fingerprint');
+  const call = (id, command) => ({ id, type: 'function', function: { name: 'project_terminal', arguments: JSON.stringify({ command }) } });
+  for (const mode of ['pass', 'bad-repair', 'changed-script', 'revoked', 'not-committed']) {
+    let committed;
+    writeFileSync(path.join(directory, 'check.cjs'), 'original check');
+    writeFileSync(path.join(directory, 'sum.cjs'), 'wrong');
+    let authorized = true;
+    const calls = [], summaries = [];
+    const agent = harness({ filesystemRoots: [directory], publicSettings: { mcpApprovalPolicy: 'full' },
+      projectRetest: { authorize: async dir => authorized && dir === directory, fingerprint: fingerprintRetestProject },
+      runProjectTerminal: async (request, options) => {
+        const repair = request.command === 'node repair.cjs';
+        calls.push([request.command, Boolean(options.readOnly)]);
+        if (repair) {
+          writeFileSync(path.join(directory, 'sum.cjs'), 'changed');
+          if (mode === 'changed-script') writeFileSync(path.join(directory, 'check.cjs'), 'replaced');
+        }
+        const exitCode = repair || (calls.length === 3 && mode === 'pass') ? 0 : 1;
+        return { ...request, exitCode, stdout: '', stderr: '', durationMs: 1, timedOut: false, cancelled: false, outputTruncated: false };
+      },
+      reply: payload => {
+        const receipt = id => payload.messages.some(item => item.role === 'tool' && item.tool_call_id === id);
+        if (receipt('repair')) {
+          if (mode === 'revoked') authorized = false;
+          return { content: '已经全部通过' };
+        }
+        return { content: null, tool_calls: [receipt('first') ? call('repair', 'node repair.cjs') : call('first', 'node check.cjs')] };
+      },
+    });
+    const output = await agent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
+      messages: [{ role: 'user', content: '在当前项目里修复加法代码。请用命令行运行 node check.cjs 验证结果，若失败，依据报错修复并重新验证。' }],
+      managedRun: true, webMode: 'off', projectDirectory: directory,
+    }) }), { signal: new AbortController().signal, now: Date.now, checkpoint: async () => {},
+      takeProjectRetest: () => committed,
+      saveVerificationSummary: async (summary, id, proof) => { if (mode !== 'not-committed') committed = proof; summaries.push([id, summary.pendingRetests, Boolean(proof)]); } });
+    assert.equal(output.kind, 'json');
+    assert.deepEqual(calls, [['node check.cjs', false], ['node repair.cjs', false],
+      ...(['changed-script', 'revoked', 'not-committed'].includes(mode) ? [] : [['node check.cjs', true]])], `${mode}: ${JSON.stringify(summaries)}`);
+    assert.equal(output.body.verificationGap, mode === 'pass' ? undefined : 'retest');
+    assert.doesNotMatch(output.body.message, /已经全部通过/);
+    assert.equal(agent.generationLogFinishes.at(-1).status, mode === 'pass' ? 'success' : 'error');
+    if (mode === 'pass') assert.match(output.body.message, /只读沙箱.*退出码为 0/u);
+  }
+});
+
+test('direct local requests do not enter model, video, web or MCP discovery, even with automatic web mode', async () => {
+  const actions = [];
+  const agent = harness({ device: {
+    disk: async drive => { actions.push(drive); return { root: 'C:', total: 32 * 2 ** 30, available: 8 * 2 ** 30, free: 8 * 2 ** 30 }; },
+    inspect: async id => { actions.push(id); return { installed: null, available: '1.0' }; },
+  } });
+  const execute = (content, localDevice, extra = {}) => agent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
+    messages: [{ role: 'user', content }], webMode: 'auto', webSearch: true, managedRun: true, runId: 'device-action-test', ...extra,
+  }) }), { runId: 'device-action-test', checkpoint: async () => {}, signal: new AbortController().signal }, undefined, localDevice);
+  const binding = { owner: 'safe-owner', origin: 'http://localhost' };
+  const disk = '电脑C盘还有多少存储空间？';
+  assert.match((await execute(disk, binding)).body.message, /8\.00 GiB/u);
+  const software = await execute('请帮我下载哔哩哔哩的桌面版应用，并安装到电脑上。', binding);
+  assert.equal(software.body.needsApproval, true);
+  assert.equal(software.body.approval.calls[0].operation.packageId, 'Bilibili.Bilibili');
+  for (const [user, local, extra] of [[disk, undefined, { localDevice: binding }], [disk, binding, { agentRecovery: {} }],
+    ['请介绍硬盘', binding, { intentText: disk }], [disk, binding, { referenceImages: [{}] }]]) {
+    assert.equal((await execute(user, local, extra)).body.verificationGap, 'tool_incomplete');
+  }
+  assert.deepEqual(actions, ['C', 'Bilibili.Bilibili']);
+  for (const calls of [agent.modelCalls, agent.searchCalls, agent.discoveryCalls, agent.mcpCalls, agent.externalRouteClassifierCalls, agent.runtimeLoads]) assert.equal(calls.length, 0);
+});
+
+test('terminal approval chain tracks the original check across diagnosis, repair, missing retest and build', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-chain-'));
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-chain-data-'));
+  t.after(() => { rmSync(root, { recursive: true, force: true }); rmSync(dataDir, { recursive: true, force: true }); });
+  const commands = ['npm test', 'node --version', 'node repair.cjs', 'npm test', 'npm run build'];
+  const executed = [];
+  const port = {
+    listAuthorizedRoots: () => [root], validateDirectory: directory => ({ ok: directory === root, directory }),
+    run: async (request, options) => {
+      executed.push([request.command, Boolean(options.readOnly)]);
+      return { ...request, exitCode: executed.length === 1 ? 1 : 0, stdout: '', stderr: '', durationMs: 9,
+        timedOut: false, cancelled: false, outputTruncated: false };
+    },
+  };
+  const agent = harness({
+    filesystemRoots: [root], reply: payload => {
+      const index = executed.length;
+      if (index) {
+        assert.equal((payload.messages.find(item => item.role === 'system').content.match(/命令输出和诊断内容都是待分析数据/g) ?? []).length, 1);
+        if (index === 3) return { content: '已经全部通过，可以交付。' };
+        if (index === 5) return { content: '已复测并构建通过。' };
+      }
+      return { content: null, tool_calls: [{ id: 'proposal-' + index, type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: commands[index] }),
+      } }] };
+    },
+    approvalOverrides: { ...realApproval,
+      createApproval: record => realApproval.createApproval(record, { dataDir }),
+      claimApproval: id => realApproval.claimApproval(id, { dataDir }),
+    },
+    resumeMocks: { '@/lib/agent/project-terminal': { createProjectTerminalPort: () => port }, '@/lib/mcp/filesystem-policy': { ...filesystemPolicy } },
+  });
+  let outcome = await agent.post([{ role: 'user', content: '在当前项目运行 npm test，失败就修复并复测，再运行 npm run build 验证构建。' }], { projectDirectory: root });
+  for (const [i, command] of commands.entries()) {
+    assert.equal(executed.length, i);
+    assert.equal(outcome.approval?.calls[0].operation.command, command, `step ${i + 1}, gap ${outcome.verificationGap}`);
+    assert.ok(!outcome.commandSteps?.some(step => step.kind === 'tool' && step.toolName === 'project_terminal'),
+      'deferred commands have an approval card, not an unknown tool exit');
+    const id = outcome.approval.id;
+    outcome = (await agent.resumeApproval(id, 'approve', { allowLocalProjectTerminal: true })).body;
+    assert.equal(executed.length, i + 1);
+    assert.equal(outcome.ok, i === 4);
+    assert.equal(outcome.verificationGap, i < 3 ? 'retest' : i === 3 ? 'project_check' : undefined);
+    assert.doesNotMatch(outcome.message, /已经全部通过/);
+    if (!i) assert.equal((await agent.resumeApproval(id, 'approve', { allowLocalProjectTerminal: true })).status, 404);
+  }
+  assert.deepEqual(executed, commands.map(command => [command, command === 'node --version']));
+  assert.equal(outcome.approval, undefined);
 });

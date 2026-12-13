@@ -4,7 +4,15 @@ import type { AgentProjectCommandSelection } from './project-command';
 export const AGENT_PROJECT_TERMINAL_COMMAND_MAX_LENGTH = 2_048;
 export const AGENT_PROJECT_TERMINAL_EXIT_NONZERO = 'PROJECT_TERMINAL_EXIT_NONZERO';
 
-/** Shell text is intentionally explicit and requires per-run approval. */
+/** A narrow projection of successful reads. Never include raw shell output, script bodies or arbitrary names. */
+export type ProjectTerminalObservation = {
+  markers?: string[];
+  scripts?: string[];
+  version?: string;
+  tests?: { total: number; passed: number; failed: number };
+};
+
+/** Explicit shell text is subject to the selected project policy. */
 export type AgentProjectTerminalRequest = { command: string; directory: string };
 export type AgentProjectTerminalResult = {
   command: string;
@@ -20,6 +28,8 @@ export type AgentProjectTerminalResult = {
 };
 
 export interface AgentProjectTerminalPort {
+  /** Optional fixed probe supplied by the sandbox adapter, never taken from a request. */
+  readonly observationCommand?: string;
   listAuthorizedRoots(): readonly string[];
   validateDirectory(directory: string, authorizedRoots: readonly string[]): AgentProjectCommandSelection;
   run(input: AgentProjectTerminalRequest, options?: { signal?: AbortSignal; timeoutMs?: number; readOnly?: boolean; receipt?: AgentCommandReceipt }): Promise<AgentProjectTerminalResult>;

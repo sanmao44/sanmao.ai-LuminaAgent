@@ -1,3 +1,5 @@
+import { localDevicePort } from '@/lib/agent/local-device';
+import type { LocalDevicePort } from '@/packages/contracts/local-device';
 import type { HtmlReviewPort } from '@/packages/contracts/agent-html-review';
 import { createHtmlReviewer } from '@/lib/agent/html-review';
 import {
@@ -103,7 +105,13 @@ import { createAssetDiscoveryPort } from '@/lib/asset-discovery';
 import { routeSkillRequest as routeSkillRequestFromMetadata } from '@/packages/agent-core/skill-routing';
 import type { SkillRouteDecision, SkillRouteOptions } from '@/packages/contracts/skill';
 import type { AgentProjectTypecheckPort } from '@/packages/contracts/agent';
-import { createProjectTypecheckPort } from '@/lib/agent/project-typecheck';
+import { createProjectTypecheckPort, isSelectedProjectDirectory } from '@/lib/agent/project-typecheck';
+import type { ProjectRetestPort, ProjectRetest } from '@/packages/contracts/agent-project-retest';
+import { fingerprintRetestProject } from '@/lib/agent/project-retest-fingerprint';
+import { normalizeMcpApprovalPolicy, toolApprovalPolicy } from '@/lib/agent/approval';
+import { projectTerminalTool } from '@/lib/tools/terminal';
+import { runProjectRetest } from './agent-project-retest';
+import type { AgentManagedExecutionControl } from './agent-assistant-runs';
 import type { AgentProjectCommandPort } from '@/packages/contracts/project-command';
 import { createProjectCommandPort } from '@/lib/agent/project-command';
 import type { AgentProjectTerminalPort } from '@/packages/contracts/project-terminal';
@@ -159,6 +167,8 @@ export type AgentApplicationInfrastructure = {
   projectTypecheck: AgentProjectTypecheckPort;
   projectCommand: AgentProjectCommandPort;
   projectTerminal: AgentProjectTerminalPort;
+  projectRetest?: ProjectRetestPort;
+  device?: LocalDevicePort;
   assetDiscovery: AgentAssetDiscoveryPort;
   creativeReview: { reviewImageArtifact: CreativeImageReviewer; reviewHtml: HtmlReviewPort };
   provider: {
@@ -276,6 +286,19 @@ export type AgentApplicationInfrastructure = {
   health: { orderAgentModelCandidates: typeof orderAgentModelCandidates; noteAgentModelSuccess: typeof noteAgentModelSuccess; noteAgentModelFailure: typeof noteAgentModelFailure };
 };
 
+const projectRetest: ProjectRetestPort = {
+  fingerprint: fingerprintRetestProject,
+  authorize: async (directory) => normalizeMcpApprovalPolicy((await getPublicState()).settings.mcpApprovalPolicy) === 'full'
+    && toolApprovalPolicy(projectTerminalTool.id) !== 'block' && isSelectedProjectDirectory(directory, listFilesystemRoots()),
+};
+
+export async function runComposedProjectRetest(proof: ProjectRetest, execution: AgentManagedExecutionControl) {
+  const release = await beginRuntimeRequest('agent');
+  try {
+    return await runProjectRetest(proof, execution, projectRetest, createProjectTerminalPort({ listAuthorizedRoots: listFilesystemRoots }));
+  } finally { await release(); }
+}
+
 export async function runComposedSavedAgentImageDelivery(receipt: AgentSavedImageDelivery, signal: AbortSignal) {
   const release = await beginRuntimeRequest('agent');
   try {
@@ -317,6 +340,8 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
     projectTypecheck: createProjectTypecheckPort({ listAuthorizedRoots: listFilesystemRoots }),
     projectCommand: createProjectCommandPort({ listAuthorizedRoots: listFilesystemRoots }),
     projectTerminal: createProjectTerminalPort({ listAuthorizedRoots: listFilesystemRoots }),
+    projectRetest,
+    device: localDevicePort,
     assetDiscovery: createAssetDiscoveryPort({
       listAuthorizedRoots: listFilesystemRoots,
       dataDir: resolveLocalDataDir(),

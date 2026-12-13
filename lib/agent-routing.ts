@@ -1,7 +1,7 @@
 import { agentInstructionText, classifyAgentDeliverable, inferAgentRequestMode, isCapabilityQuestion, isExplicitMcpUse, isMcpUsageQuestion, type AgentDeliverable, type AgentIntentContext, type AgentIntentDecision, type AgentIntentMessage } from '@/lib/agent-intent';
 import { agentResearchBeforeDelivery, classifyBrowserAutomation, classifyDesktopAutomation, extractGithubMcpInstallRequest, likelyArtifactGenerationRequest, likelyFileGenerationRequest, likelyFilesystemRequest, likelyMcpManagementRequest, likelyVideoDownloadRequest, prohibitsFileDelivery, shouldUseAgentWebSearch, standaloneBrowserUrl, type BrowserAutomationIntent } from '@/lib/agent-web';
 import { classifyAgentInformationSource } from '@/packages/agent-core/information-routing';
-import { scanProjectPathMentions, selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
+import { hasAdditionalProjectWork, projectExecutionExcluded, scanProjectPathMentions, selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
 import type { AgentInformationDecision, AgentRequestDecision as ContractAgentRequestDecision, AgentRequestRoutingOptions } from '@/packages/contracts/planning';
 import type { SkillRouteDecision } from '@/packages/contracts/skill';
 import { isAgentProjectCommandId, type AgentProjectCommandId } from '@/packages/contracts/project-command';
@@ -131,6 +131,7 @@ export function isExplicitCommandExecutionRequest(input: string) {
 }
 
 function hasExplicitCommandExecutionRequest(text: string) {
+  if (projectExecutionExcluded(text)) return false;
   const command = /(?:`[^`]*(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|check|typecheck)\b[^`]*`|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|check|typecheck)\b|\b(?:typecheck|type-check|lint|build|test|check)\b)/i.exec(text);
   if (!command) return false;
 
@@ -146,6 +147,7 @@ function hasExplicitCommandExecutionRequest(text: string) {
 
 /** A request for the app's fixed command is enough to build its approval, without a chat model. */
 export function selectLocalProjectCommand(input: string): AgentProjectCommandId | 'typecheck' | null {
+  if (/[\r\n]/u.test(input.trim())) return null;
   const direct = selectDirectLocalProjectCheck(input);
   if (direct) return direct;
   const text = String(input || '').replace(/\s+/g, ' ').trim();
@@ -158,8 +160,9 @@ export function selectLocalProjectCommand(input: string): AgentProjectCommandId 
   if (commands.length !== 1) return null;
   const [command, name] = commands[0];
   const index = commands[0].index;
-  const before = text.slice(0, index);
+  const before = commandText.slice(0, index);
   const after = text.slice(index + command.length).replace(/^[`”」"']/u, '').trim();
+  if (hasAdditionalProjectWork(before, after)) return null;
   // Extra command arguments, chaining and requests for a subsequent edit do not use a single-script approval.
   if (/[;&|<>$\x60]/u.test(command) || /^(?:--?|[;&|<>$\x60]|[a-z0-9_./])/iu.test(after)
     || /(?:并|然后|同时|之后|接着)\s*(?:修复|修改|改正|格式化|执行|运行)|\b(?:and|then)\s+(?:fix|edit|run|execute)\b/iu.test(after)

@@ -56,6 +56,7 @@ export function selectAgentProjectCommandDirectory(
 }
 
 export async function runLocalProjectCommandTurn(input: AgentProjectContext & {
+  assistantRunId?: string;
   command: AgentLocalProjectCheck;
   instruction: string;
   commandPort: AgentProjectCommandPort;
@@ -116,7 +117,7 @@ export async function runLocalProjectCommandTurn(input: AgentProjectContext & {
     }
   }
   const message = approvalMessageFor([pending]);
-  const approval = createApproval({ model: '', provider: '', messages: [], assistant: { content: null, tool_calls: [] }, executed: [], pending: [pending], gating: context,
+  const approval = createApproval({ assistantRunId: input.assistantRunId, model: '', provider: '', messages: [], assistant: { content: null, tool_calls: [] }, executed: [], pending: [pending], gating: context,
     ...(input.projectDirectory ? { projectDirectory: input.projectDirectory } : {}) });
   return applicationJson({
     ok: true, message, needsApproval: true, files: [], deliverable: 'TEXT', toolSupport: true,
@@ -129,7 +130,7 @@ function hyperframesPreparationFailure(status: number, error: string) {
   return applicationJson({ ok: false, error: message }, { status, publicError: message });
 }
 
-export function prepareHyperframesApproval(request: HyperframesRequest, recovery: unknown, skills?: { id: string; name: string }[]) {
+export function prepareHyperframesApproval(request: HyperframesRequest, recovery: unknown, skills?: { id: string; name: string }[], assistantRunId?: string) {
   if (recovery) return hyperframesPreparationFailure(409, '旧渲染任务不能自动重放。请核对结果后重新发起。');
   if (toolApprovalPolicy(tool.id) === 'block') return hyperframesPreparationFailure(403, '本地 HyperFrames 渲染已被工具策略禁用。');
   const composition = request.composition;
@@ -146,7 +147,7 @@ export function prepareHyperframesApproval(request: HyperframesRequest, recovery
     args: {}, hyperframes: request,
   };
   const approval = createApproval({
-    model: '', provider: '', messages: [], assistant: { content: null, tool_calls: [] }, executed: [],
+    assistantRunId, model: '', provider: '', messages: [], assistant: { content: null, tool_calls: [] }, executed: [],
     pending: [pending], gating: context,
   });
   return applicationJson({
@@ -165,6 +166,7 @@ function readHyperframesDraft(content: string, finishReason?: string) {
 }
 
 export async function prepareHyperframesComposition(input: {
+  assistantRunId?: string;
   turn: HyperframesCreativeTurn;
   recovery: unknown;
   skillsEnabled: boolean;
@@ -230,7 +232,7 @@ export async function prepareHyperframesComposition(input: {
     }
     const draft = readHyperframesDraft(response.content, response.finishReason);
     const result = 'error' in draft ? draft : bindHyperframesComposition(turn, draft.value);
-    if ('request' in result && result.request) return prepareHyperframesApproval(result.request, input.recovery, skill ? [{ id: skill.id, name: skill.name }] : []);
+    if ('request' in result && result.request) return prepareHyperframesApproval(result.request, input.recovery, skill ? [{ id: skill.id, name: skill.name }] : [], input.assistantRunId);
     issue = result.error || issue;
     if (attempt === 0) {
       input.onProgress('正在修正场景参数…');

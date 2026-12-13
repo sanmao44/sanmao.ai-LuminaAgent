@@ -156,7 +156,7 @@ export async function reportAgentProgress(runId: unknown, patch: AgentProgressPa
 /** 响应结算后收尾：前端看到 done 就停止轮询，不会一直问下去。 */
 export async function finishAgentRun(
   runId: unknown,
-  { outcome = 'completed', now = Date.now() }: { outcome?: AgentProgressOutcome; now?: number } = {},
+  { outcome = 'completed', now = Date.now() }: { outcome?: AgentProgressOutcome | 'waiting'; now?: number } = {},
 ): Promise<AgentProgressSnapshot | undefined> {
   const id = normalizeAgentRunId(runId);
   if (!id) return;
@@ -201,6 +201,7 @@ export function mcpProgressToolLabel(name: unknown): string {
 /** 工具类别 → 一行进度文案。返回 null 表示这类调用没什么可说的，不上报。 */
 export function agentToolProgress(kind: unknown, name: unknown, mcp?: { serverName: string; toolName: string }): AgentProgressPatch | null {
   if (kind === "web") return { stage: "web_search", message: "正在联网搜索…" };
+  if (kind === "command" && name === "project_terminal") return { stage: "tool", message: "正在运行项目命令…" };
   if (kind === "file") return { stage: "tool", message: "正在准备文件内容…" };
   if (kind === "artifact") return { stage: "artifact", message: `正在生成${ARTIFACT_TOOL_LABELS[String(name || "")] || "文件"}…` };
   if (kind === "skill") return { stage: "skill", message: "正在准备技能…" };

@@ -151,6 +151,7 @@ export type AgentApproval = {
 
 /** 用户点过「允许 / 取消」之后，续跑接口回传的结果。 */
 export type AgentResumeResult = {
+  verificationGap?: AgentAssistantRunStatus['verificationGap'];
   ok?: boolean;
   approval?: AgentApproval;
   needsApproval?: boolean;
@@ -418,8 +419,14 @@ export function pollAgentProgress(
   let message = "";
   let steps: AgentProgressStep[] = [];
   let elapsed = 0;
+  let timer: number | undefined;
   const stop = () => {
     stopped = true;
+    if (timer !== undefined) {
+      globalThis.clearTimeout(timer);
+      timer = undefined;
+    }
+    options.signal?.removeEventListener('abort', stop);
   };
   if (options.signal?.aborted) stop();
   else options.signal?.addEventListener("abort", stop, { once: true });
@@ -446,11 +453,8 @@ export function pollAgentProgress(
         }
       }
     }
-    if (snapshot?.done || polls >= maxPolls) {
-      stopped = true;
-      return;
-    }
-    window.setTimeout(() => void tick(), intervalMs);
+    if (stopped || snapshot?.done || polls >= maxPolls) return stop();
+    timer = window.setTimeout(() => { timer = undefined; void tick(); }, intervalMs);
   };
   void tick();
   return stop;
@@ -509,7 +513,7 @@ export async function requestAgent(
 }
 
 export type AgentAssistantRunGuidance = {
-  kind: "working" | "paused" | "waiting_for_input" | "stopping" | "terminal";
+  kind: "working" | "paused" | "waiting_for_input" | "waiting_for_approval" | "stopping" | "terminal";
   label: string;
   detail: string;
   inputPrompt?: string;
@@ -540,6 +544,12 @@ function verificationHistory(status: AgentAssistantRunStatus) {
 
 /** Shared user-facing guidance for both the main chat and Canvas Agent. */
 export function assistantRunGuidance(status: AgentAssistantRunImageDeliveryStatus): AgentAssistantRunGuidance {
+  if (status.state === "waiting_for_approval") return {
+    kind: "waiting_for_approval", label: "等待确认", detail: "请查看消息中的操作和影响范围。确认后才会执行。",
+  };
+  if (status.state === "executing_approval") return {
+    kind: "working", label: "正在执行已确认的步骤", detail: "正在核对执行结果，请勿重复提交。",
+  };
   if (status.state === "paused") return {
     kind: "paused",
     label: "任务已暂停",
@@ -574,6 +584,9 @@ export function assistantRunGuidance(status: AgentAssistantRunImageDeliveryStatu
     kind: "stopping",
     label: "停止中",
     detail: "正在等待当前步骤结束。",
+  };
+  if (status.state === 'interrupted' && status.projectRetestAvailable && canControlAssistantRun(status, 'resume_interrupted')) return {
+    kind: 'terminal', label: '修复后复测中断', detail: '将核对项目内容与授权，只读运行原检查，不会重复修改文件。',
   };
   if (status.state === 'interrupted' && status.savedImageDeliveryAvailable && canControlAssistantRun(status, 'resume_interrupted')) return {
     kind: 'terminal', label: '图片已保存，交付中断', detail: '继续时会核对原图并交付，不会重新生成或再次计费。',
@@ -616,7 +629,7 @@ export function assistantRunStatusLabel(status: AgentAssistantRunStatus) {
 
 function isAssistantRunStatus(value: AgentAssistantRunStatus | undefined, runId: string): value is AgentAssistantRunStatus {
   return value?.runId === runId && typeof value.updatedAt === "string" && Number.isFinite(value.completedToolCalls)
-    && ["running", "paused", "pausing", "waiting_for_input", "cancelling", "succeeded", "failed", "cancelled", "interrupted"].includes(value.state);
+    && ["running", "paused", "pausing", "waiting_for_input", "waiting_for_approval", "executing_approval", "cancelling", "succeeded", "failed", "cancelled", "interrupted"].includes(value.state);
 }
 
 export function canControlAssistantRun(status: AgentAssistantRunImageDeliveryStatus, action: AgentAssistantRunAction) {
@@ -689,6 +702,7 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
   let misses = 0;
   let disconnected = false;
   let lastStatus: AgentAssistantRunStatus | undefined;
+  let statusSignature = "";
   let lastCommandSteps = "";
   let lastPartialText = "";
   while (true) {
@@ -697,7 +711,10 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
     try {
       reply = await assistantRunRequest(runId, options.signal);
       misses = 0;
-      if (disconnected) options.onRunConnectionIssue?.("");
+      if (disconnected) {
+        options.onRunConnectionIssue?.("");
+        statusSignature = ""; // Force a fresh projection after a transient warning.
+      }
       disconnected = false;
     } catch (error) {
       if (options.signal?.aborted) throw abortError(options.signal);
@@ -717,9 +734,10 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
       continue;
     }
     lastStatus = reply.run;
-    // Sending the durable status again intentionally clears any transient
-    // connection warning in the UI after the first successful read.
-    options.onRunStatus?.(reply.run);
+    // Stream deltas and command output are independent of the lifecycle record.
+    const signature = options.onRunStatus ? JSON.stringify(reply.run) : "";
+    if (signature !== statusSignature) options.onRunStatus?.(reply.run);
+    statusSignature = signature;
     const partialText = reply.partialText;
     if (typeof partialText === "string" && partialText.length > lastPartialText.length && partialText.startsWith(lastPartialText)) {
       options.onEvent?.({ type: "delta", text: partialText.slice(lastPartialText.length) });
@@ -731,7 +749,7 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
       if (lastCommandSteps !== signature) options.onCommandSteps?.(steps);
       lastCommandSteps = signature;
     }
-    if (reply.run.state === "succeeded") {
+    if (reply.run.state === "succeeded" || reply.run.state === "waiting_for_approval") {
       if (!reply.result) throw new Error("助手任务已结束，但未能读取交付结果。");
       return { ...(reply.result as AgentResponse), ...(steps.length ? { commandSteps: steps } : {}) };
     }

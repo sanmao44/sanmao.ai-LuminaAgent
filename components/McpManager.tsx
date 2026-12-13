@@ -1061,7 +1061,7 @@ export default function McpManager({ disabled, icon }: { disabled: boolean; icon
               >{approvalPolicy === item.id ? `✓ ${item.label}` : item.label}</button>)}
             </div>
             <p className={styles.meta}>{APPROVAL_POLICIES.find((item) => item.id === approvalPolicy)?.summary || ''}</p>
-            {approvalPolicy === 'full' && <p className={styles.hint}>「完全访问」下助手执行提交、付款、删除这类操作也不会再问你，只在你明确信任这些服务时使用。</p>}
+            {approvalPolicy === 'full' && <p className={styles.hint}>「完全访问」允许助手在已授权项目的系统沙箱中自动执行终端命令、修改文件。部分 MCP 操作（包括提交、付款、删除）也可能不再询问。请只对信任的项目和服务开启。</p>}
           </PanelSection>
 
           <PanelSection

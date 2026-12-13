@@ -1,3 +1,5 @@
+import { projectRetestAtCheckpoint } from '@/packages/agent-core/project-retest';
+import type { ProjectRetest, ProjectRetestReceipt } from '@/packages/contracts/agent-project-retest';
 import { readAgentVerificationSummary, type AgentVerificationSummary } from '@/packages/contracts/agent-plan';
 import { verificationReasons } from '@/packages/agent-core/delivery-verification';
 import { createHash, randomUUID } from 'node:crypto';
@@ -11,7 +13,7 @@ import { isAgentProjectDirectory } from '@/packages/contracts/project-command';
 import type { AgentAssistantRunReviewSnapshot } from '@/packages/contracts/agent-parallel-review';
 import { createTaskRepository } from '@/lib/repositories/task-repository';
 import { finishAgentRun } from '@/lib/agent/progress';
-import { readCommandSteps } from '@/lib/agent/command-step-history';
+import { mergeCommandSteps, readCommandSteps } from '@/lib/agent/command-step-history';
 import type { AgentExecutionStep, AgentExecutionStepListener } from '@/packages/contracts/agent-execution-step';
 import { publicModelInputErrorForCode, type AgentApplicationOutput, type AgentAssistantExecutionControl } from './agent-application-contract';
 import type { AgentHttpInput } from './agent-http-contract';
@@ -21,9 +23,11 @@ type ManagedRunCheckpointOptions = NonNullable<Parameters<AgentAssistantExecutio
 };
 
 export type AgentManagedExecutionControl = Omit<AgentAssistantExecutionControl, 'checkpoint'> & {
+  readonly runId?: string;
   checkpoint(options?: ManagedRunCheckpointOptions): Promise<void>;
   recordCommandStep?: AgentExecutionStepListener;
-  saveVerificationSummary?: (summary: AgentVerificationSummary, lastCallId: string) => Promise<void>;
+  takeProjectRetest?: () => ProjectRetest | undefined;
+  saveVerificationSummary?: (summary: AgentVerificationSummary, lastCallId: string, retest?: ProjectRetest) => Promise<void>;
 };
 
 export type AgentAssistantRunInvoker = (
@@ -49,6 +53,7 @@ export type AgentAssistantRunExecutionRecord = {
   updatedAt: string;
   checkpoint?: AgentAssistantRunCheckpoint;
   verificationSummary?: AgentAssistantRunReply['run']['verificationSummary'];
+  projectRetest?: ProjectRetestReceipt;
   /** Private continuation data; never included in public run replies. */
   contextCompaction?: AgentContextCompactionSnapshot;
   /** Private receipt, atomically bound to the last completed image tool. */
@@ -85,6 +90,7 @@ type LiveRun = {
   pauseRequested: boolean;
   pauseWaiter: Deferred | null;
   settling: boolean;
+  retesting: boolean;
   guidanceInFlight: boolean;
   input: AgentHttpInput;
   initialIntentText: string;
@@ -166,6 +172,8 @@ function replyOf(record: AgentAssistantRunExecutionRecord, live?: Pick<LiveRun, 
       ...(verification && showVerification ? { verificationSummary: { ...verification, checkpointSequence: sequence } } : {}),
       ...(record.state === 'interrupted' && record.recovery === 'safe_to_continue'
         && savedAgentImageAtCheckpoint(record.checkpoint, record.savedImageDelivery) ? { savedImageDeliveryAvailable: true as const } : {}),
+      ...(record.state === 'interrupted' && record.recovery === 'safe_to_continue'
+        && projectRetestAtCheckpoint(record) ? { projectRetestAvailable: true as const } : {}),
       ...(record.recovery ? { recovery: record.recovery } : {}),
       ...(record.resumeCapability ? { resumeCapability: record.resumeCapability } : {}),
       ...(record.error ? { error: record.error } : {}),
@@ -211,11 +219,8 @@ async function writeRun(
 ) {
   const operation = run.writeChain.then(async () => {
     if (shouldWrite && !shouldWrite()) return null;
-    const updated = await store.mutate((tasks) => {
-      const index = tasks.findIndex((task) => task.id === run.storageId);
-      if (index < 0) return null;
-      const current = tasks[index];
-      if (current.state === 'succeeded' || current.state === 'failed' || current.state === 'cancelled') return null;
+    const updated = await store.updateIf(run.storageId, (current) => {
+      if (!isActive(current.state) || current.ownerHash !== run.record.ownerHash || current.runId !== run.record.runId) return null;
       const currentGeneration = Number.isInteger(current.executionGeneration) ? current.executionGeneration : 0;
       if (current.instanceId !== run.instanceId || currentGeneration !== run.executionGeneration) {
         // A newer process has claimed this run. Stop this invocation before it
@@ -226,16 +231,22 @@ async function writeRun(
       }
       const next = {
         ...current,
+        ...(patch.checkpoint || (patch.state && !isActive(patch.state)) ? { projectRetest: undefined } : {}),
         ...patch,
         ...replayBarrier(current, patch),
         executionGeneration: run.executionGeneration,
         updatedAt: nowIso(),
         id: run.storageId,
       };
-      tasks[index] = next;
-      run.record = next;
       return next;
     });
+    // Publish only a committed revision. Missing/replaced rows must stop the
+    // invocation before another tool is started, never act as a checkpoint.
+    if (updated) run.record = updated;
+    else if (liveRuns.get(run.storageId) === run) {
+      run.controller.abort(new Error('AGENT_STALE_EXECUTION'));
+      liveRuns.delete(run.storageId);
+    }
     return updated;
   });
   run.writeChain = operation.then(() => undefined, () => undefined);
@@ -598,6 +609,7 @@ function launchLiveRun(
     pauseRequested: false,
     pauseWaiter: null,
     settling: false,
+    retesting: false,
     guidanceInFlight: false,
     input: { body: initialBody, signal: controller.signal },
     initialIntentText: initialIntentText(initialBody),
@@ -610,6 +622,7 @@ function launchLiveRun(
   liveRuns.set(record.id, live);
 
   const execution: AgentManagedExecutionControl = {
+    runId: record.runId,
     signal: controller.signal,
     now: Date.now,
     recordCommandStep(step) {
@@ -626,12 +639,25 @@ function launchLiveRun(
       const checkpointSequence = live.record.checkpoint?.sequence || 0;
       return isAgentContextCompactionSnapshot(saved) && saved.checkpointSequence <= checkpointSequence ? saved : null;
     },
-    async saveVerificationSummary(summary, lastCallId) {
+    takeProjectRetest() {
+      // Live fallback and restart use the same committed receipt, never an in-memory proposal.
+      if (controller.signal.aborted || live.steering.size || live.retesting || live.record.state !== 'running') return;
+      const receipt = projectRetestAtCheckpoint(live.record);
+      if (receipt) live.retesting = true;
+      return receipt;
+    },
+    async saveVerificationSummary(summary, lastCallId, retest) {
       if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
       const safe = readAgentVerificationSummary(summary);
       const checkpoint = live.record.checkpoint;
       if (!safe || checkpoint?.phase !== 'after_tool' || !lastCallId || checkpoint.toolCallId !== lastCallId) return;
-      const persisted = await writeRun(live, { verificationSummary: { ...safe, checkpointSequence: checkpoint.sequence } },
+      const projectRetest = retest && !live.steering.size && checkpoint.outputDigest
+        && safe.pendingRetests === 1 && safe.pending.length === 1 && safe.pending[0] === 'verify' && !safe.passed.length
+        && !safe.unconfirmed && !safe.pendingReadbacks && !safe.verifiedReadbacks
+        ? projectRetestAtCheckpoint({ ...live.record, projectRetest: {
+          ...retest, checkpointSequence: checkpoint.sequence, repairOutputDigest: checkpoint.outputDigest,
+        } }) : undefined;
+      const persisted = await writeRun(live, { projectRetest, verificationSummary: { ...safe, checkpointSequence: checkpoint.sequence } },
         () => !controller.signal.aborted && live.record.checkpoint?.sequence === checkpoint.sequence);
       if (!persisted && live.record.checkpoint?.sequence === checkpoint.sequence) {
         throw controller.signal.reason || new Error('AGENT_RUN_CHECKPOINT_UNAVAILABLE');
@@ -715,7 +741,7 @@ function launchLiveRun(
       const verificationFailure = typeof gap === 'string' && Object.hasOwn(verificationReasons, gap)
         ? `任务未完成：${verificationReasons[gap as keyof typeof verificationReasons]}。` : undefined;
       const explicitFailure = status >= 400 || result.ok === false || Boolean(verificationFailure);
-      const waiting = canCommit() && !explicitFailure && live.record.completedToolCalls === completedToolCallsAtStart
+      const waiting = canCommit() && !result.needsApproval && !explicitFailure && live.record.completedToolCalls === completedToolCallsAtStart
         ? inputRequestFromResult(result)
         : null;
       if (waiting) {
@@ -749,13 +775,20 @@ function launchLiveRun(
       live.settling = true;
       const providerResultUnconfirmed = result.resultState === 'unconfirmed' || result.errorCode === 'provider_result_unconfirmed';
       const finalResultUnconfirmed = status === 202 || result.pending === true || providerResultUnconfirmed;
-      const terminal = controller.signal.aborted ? 'cancelled' : explicitFailure || finalResultUnconfirmed ? 'failed' : 'succeeded';
+      const approval = pendingApproval(result);
+      const terminal = controller.signal.aborted ? 'cancelled'
+        : explicitFailure || finalResultUnconfirmed || (result.needsApproval && !approval) ? 'failed'
+        : approval ? 'waiting_for_approval' : 'succeeded';
       if (managedInput.body.source !== 'canvas' && !Array.isArray(result.progressSteps)) {
-        const progress = await finishAgentRun(record.runId, { outcome: terminal === 'succeeded' ? 'completed' : terminal });
+        const progress = await finishAgentRun(record.runId, { outcome: terminal === 'waiting_for_approval' ? 'waiting' : terminal === 'succeeded' ? 'completed' : terminal });
         if (progress?.steps?.length) result.progressSteps = progress.steps;
       }
       const persisted = await writeRun(live, {
         state: terminal,
+        ...(terminal === 'waiting_for_approval' ? { requestReplaySafe: false, checkpoint: {
+          phase: 'waiting' as const, outcome: 'deferred' as const, replay: 'manual' as const,
+          sequence: (live.record.checkpoint?.sequence ?? 0) + 1, recordedAt: nowIso(),
+        } } : {}),
         ...(terminal !== 'succeeded' && live.partialText ? { partialText: live.partialText } : {}),
         ...(terminal === 'failed' ? {
           error: providerResultUnconfirmed
@@ -807,6 +840,7 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
       }
       return candidate.resumeCapability === 'text_only' ? 'needs_review' : 'cannot_resume';
     }
+    if (candidate.state !== 'cancelling' && projectRetestAtCheckpoint(candidate)) return 'safe_to_continue';
     const checkpointRecovery: AgentAssistantRunRecovery = !candidate.checkpoint
       ? 'cannot_resume'
       : ((candidate.checkpoint.phase === 'after_tool' && candidate.checkpoint.outcome === 'completed')
@@ -816,15 +850,12 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
         : 'needs_review';
     return candidate.resumeCapability !== 'text_only' ? 'cannot_resume' : checkpointRecovery;
   };
-  const updated = await store.mutate((tasks) => {
-    const index = tasks.findIndex((task) => task.id === record.id);
-    if (index < 0) return null;
-    const current = tasks[index];
+  const updated = await store.updateIf(record.id, (current) => {
     const currentGeneration = Number.isInteger(current.executionGeneration) ? current.executionGeneration : 0;
     const recordGeneration = Number.isInteger(record.executionGeneration) ? record.executionGeneration as number : 0;
     // A newer writer already claimed or completed the run. Preserve that
     // durable state instead of turning a finished task back to interrupted.
-    if (!isActive(current.state) || current.instanceId !== record.instanceId || currentGeneration !== recordGeneration) return current;
+    if (!isActive(current.state) || current.instanceId !== record.instanceId || currentGeneration !== recordGeneration) return null;
     // Classify the checkpoint from the same durable revision that is being
     // transitioned; an earlier read may miss a just-completed tool call.
     const recovery = classifyRecovery(current);
@@ -845,11 +876,12 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
       updatedAt: nowIso(),
       id: record.id,
     };
-    tasks[index] = next;
     return next;
   });
-  const recordGeneration = Number.isInteger(record.executionGeneration) ? record.executionGeneration as number : 0;
-  return updated || { ...record, state: 'interrupted' as const, inputRequest: undefined, recovery: classifyRecovery(record), executionGeneration: recordGeneration + 1 };
+  if (updated) return updated;
+  const latest = await store.find(record.id);
+  if (!latest || latest.ownerHash !== record.ownerHash || latest.runId !== record.runId) throw new Error('AGENT_STALE_EXECUTION');
+  return latest;
 }
 
 async function findOwnedRecord(owner: string, runId: string) {
@@ -865,18 +897,31 @@ async function observeRecord(owner: string, runId: string): Promise<AgentAssista
   if (!found) return null;
   let { record } = found;
   const live = liveRuns.get(found.id);
-  if (isActive(record.state) && (!live || record.instanceId !== INSTANCE_ID)) {
-    record = await markInterrupted(record);
+  if (live && (record.executionGeneration ?? 0) > live.executionGeneration) {
+    // A newer owner has already claimed/settled the task. Do not mistake the
+    // new owner's execution for a crashed process or mask it with stale output.
+    live.controller.abort(new Error('AGENT_STALE_EXECUTION'));
+    live.pauseWaiter?.resolve();
     liveRuns.delete(found.id);
+    return replyOf(record);
+  }
+  if (isActive(record.state) && !live) record = await markInterrupted(record);
+  if (!live && approvalExpired(record, Date.now())) {
+    const expired = await store.updateIf(record.id, (current) => {
+      if (!approvalExpired(current, Date.now())) return null;
+      const error = current.state === 'waiting_for_approval' ? '确认已过期，这一步没有执行。'
+        : '确认后的执行回执未能核实，请先检查实际结果，避免重复操作。';
+      return { ...current, state: 'failed', updatedAt: nowIso(), error, result: { ok: false, message: error, verificationGap: 'unconfirmed' } };
+    });
+    record = expired ?? (await findOwnedRecord(owner, runId))?.record ?? record;
   }
   return replyOf(live?.record || record, live);
 }
 
 /**
  * Starts one ephemeral, resumable execution. Same owner+runId is idempotent;
- * an owner mismatch is returned as null. Only lifecycle metadata and the
- * completed result are persisted; request messages, context, and credentials
- * stay in the live invocation closure.
+ * an owner mismatch is returned as null. Recovery data is limited to the
+ * bounded input snapshot, checkpoints, and private tool receipts.
  */
 export async function startAgentAssistantRun(
   input: AgentHttpInput,
@@ -987,7 +1032,7 @@ export type AgentAssistantRunResumeOutcome =
   | { ok: false; status: 404 | 409; error: string };
 
 /**
- * An image receipt resumes only final delivery, without replaying the request.
+ * Image and project receipts authorize only delivery or read-only verification.
  * All other recoveries keep the existing bounded text-only snapshot policy.
  */
 export async function resumeInterruptedAgentAssistantRun(
@@ -995,6 +1040,7 @@ export async function resumeInterruptedAgentAssistantRun(
   runIdValue: string,
   invoke: AgentAssistantRunInvoker,
   deliverImage?: (receipt: AgentSavedImageDelivery, signal: AbortSignal) => Promise<AgentApplicationOutput>,
+  retestProject?: (proof: ProjectRetest, execution: AgentManagedExecutionControl) => Promise<AgentApplicationOutput>,
 ): Promise<AgentAssistantRunResumeOutcome> {
   const runId = normalizedRunId(runIdValue);
   if (!runId || !owner.trim()) return { ok: false, status: 404, error: '找不到这个任务。' };
@@ -1025,34 +1071,43 @@ export async function resumeInterruptedAgentAssistantRun(
     const imageCheckpoint = isAgentImageToolCheckpoint(record.checkpoint);
     const imageReceipt = imageCheckpoint ? savedAgentImageAtCheckpoint(record.checkpoint, record.savedImageDelivery) : undefined;
     const inputSnapshot = record.inputSnapshot;
-    if (imageCheckpoint ? !imageReceipt || !deliverImage : !canReplayRequest(record) || record.resumeCapability !== 'text_only' || !inputSnapshot) {
+    const retest = projectRetestAtCheckpoint(record);
+    if (imageCheckpoint ? !imageReceipt || !deliverImage : record.projectRetest ? !retest || !retestProject
+      : !canReplayRequest(record) || record.resumeCapability !== 'text_only' || !inputSnapshot) {
       return { ok: false, status: 409, error: '当前缺少安全续跑所需的已保存回执或文本上下文；请先核对原任务记录。' };
     }
 
     // Claim the durable record atomically before creating a new live execution.
     // This closes the double-click race even when two requests arrive together.
-    const claimed = await store.mutate((tasks) => {
-      const index = tasks.findIndex((task) => task.id === found.id);
-      if (index < 0 || tasks[index].state !== 'interrupted' || tasks[index].executionGeneration !== record.executionGeneration) return null;
+    const claimed = await store.updateIf(found.id, (current) => {
+      if (current.state !== 'interrupted' || current.executionGeneration !== record.executionGeneration
+        || current.instanceId !== record.instanceId || current.ownerHash !== record.ownerHash || current.runId !== record.runId
+        || current.recovery !== 'safe_to_continue' || current.checkpoint?.sequence !== record.checkpoint?.sequence
+        || JSON.stringify(projectRetestAtCheckpoint(current)) !== JSON.stringify(retest)) return null;
       const next = {
-        ...tasks[index],
+        ...current,
         state: 'running' as const,
         instanceId: INSTANCE_ID,
-        executionGeneration: (Number.isInteger(tasks[index].executionGeneration) ? tasks[index].executionGeneration as number : 0) + 1,
+        executionGeneration: (Number.isInteger(current.executionGeneration) ? current.executionGeneration as number : 0) + 1,
         recovery: undefined,
         error: undefined,
         inputRequest: undefined,
         recoveryInputRequest: undefined,
         verificationSummary: undefined,
+        projectRetest: undefined, // Consume the proof in the same atomic claim.
         result: undefined,
         updatedAt: nowIso(),
       };
-      tasks[index] = next;
       return next;
     });
     if (!claimed) return { ok: false, status: 409, error: '任务已经被其他恢复请求抢占或已结束。' };
 
     const signal = new AbortController().signal;
+    if (retest && retestProject) {
+      const resumed = launchLiveRun(claimed, { body: { managedRun: true, runId }, signal }, (_input, execution) => retestProject(retest, execution));
+      resumed.retesting = true;
+      return { ok: true, reply: replyOf(resumed.record) };
+    }
     const liveRun = imageReceipt && deliverImage
       ? launchLiveRun(claimed, { body: { managedRun: true, runId }, signal }, (_input, execution) => deliverImage(imageReceipt, execution.signal))
       : launchLiveRun(claimed, inputFromSnapshot(inputSnapshot!, record.checkpoint!, claimed.completedToolCalls, claimed.runId, signal, record.executionContext), invoke);
@@ -1073,11 +1128,15 @@ export async function steerAgentAssistantRun(owner: string, runId: string, itemI
   if (!found) return { ok: false, status: 404, error: '找不到这个任务。' };
   const live = liveRuns.get(found.id);
   const unavailable = { ok: false, status: 409, error: '本轮未能接收引导，消息保留在队列。' } as const;
-  if (!live || live.settling || live.record.state !== 'running' || live.controller.signal.aborted || live.input.body.source === 'canvas') return unavailable;
+  if (!live || live.settling || live.retesting || live.record.state !== 'running' || live.controller.signal.aborted || live.input.body.source === 'canvas') return unavailable;
   const previous = live.steering.get(itemId);
   if (previous && previous.text !== text) return unavailable;
   if (!previous && live.steering.size >= 5) return unavailable;
-  if (!previous) live.steering.set(itemId, { text });
+  if (!previous) {
+    live.steering.set(itemId, { text });
+    await live.writeChain; // A receipt may be committing while this message is accepted.
+    if (live.record.projectRetest) await writeRun(live, { projectRetest: undefined });
+  }
   // Accept the steering on the live run immediately. Context preparation or a
   // long provider call may delay the next model boundary; the UI must not wait
   // for readSteering() (or time out and silently remove an accepted message).
@@ -1139,10 +1198,7 @@ export async function submitAgentAssistantRunGuidance(
         return { ok: false, status: 409, error: '补充信息超出安全恢复快照范围，未提交；请在当前会话重新说明任务。' };
       }
 
-      const claimed = await store.mutate((tasks) => {
-        const index = tasks.findIndex((task) => task.id === found.id);
-        if (index < 0) return null;
-        const current = tasks[index];
+      const claimed = await store.updateIf(found.id, (current) => {
         if (current.state !== 'interrupted'
           || current.instanceId !== record.instanceId
           || current.executionGeneration !== record.executionGeneration
@@ -1165,7 +1221,6 @@ export async function submitAgentAssistantRunGuidance(
           result: undefined,
           updatedAt: nowIso(),
         };
-        tasks[index] = next;
         return next;
       });
       if (!claimed) return { ok: false, status: 409, error: '任务已经被其他恢复请求抢占或已结束。' };
@@ -1245,4 +1300,53 @@ export async function submitAgentAssistantRunGuidance(
   } finally {
     live.guidanceInFlight = false;
   }
+}
+
+function pendingApproval(result?: Record<string, unknown>) {
+  const approval = result?.approval;
+  if (!result?.needsApproval || !approval || typeof approval !== 'object' || !('id' in approval)
+    || typeof approval.id !== 'string' || !approval.id || !('expiresAt' in approval) || typeof approval.expiresAt !== 'number'
+    || !Number.isFinite(approval.expiresAt)) return;
+  return { id: approval.id, expiresAt: approval.expiresAt };
+}
+
+function approvalExpired(record: AgentAssistantRunExecutionRecord, now: number) {
+  if (record.state === 'waiting_for_approval') return (pendingApproval(record.result)?.expiresAt ?? 0) <= now;
+  // Bound observation after a process exit. Never replay a claimed external effect.
+  return record.state === 'executing_approval' && Date.parse(record.updatedAt) + 15 * 60_000 <= now;
+}
+
+/** Fence continuation by the authenticated owner and the current single-use approval. */
+export async function beginAssistantApproval(owner: string, runId: string, approvalId: string) {
+  const digest = ownerHash(owner);
+  const id = storageId(digest, runId);
+  const started = await store.updateIf(id, (current) => {
+    if (current.ownerHash !== digest || current.runId !== runId || current.state !== 'waiting_for_approval'
+      || pendingApproval(current.result)?.id !== approvalId || approvalExpired(current, Date.now())) return null;
+    return { ...current, state: 'executing_approval', updatedAt: nowIso() };
+  });
+  if (!started) return null;
+  return async (status: number, outcome: Record<string, unknown>, steps: AgentExecutionStep[]) => {
+    const updated = await store.updateIf(id, (current) => {
+      if (current.ownerHash !== digest || current.runId !== runId || current.state !== 'executing_approval'
+        || pendingApproval(current.result)?.id !== approvalId) return null;
+      const next = status === 200 && pendingApproval(outcome);
+      const rejected = outcome.rejected === true;
+      const failed = status !== 200 || outcome.ok !== true || outcome.pending === true || outcome.resultState === 'unconfirmed'
+        || Boolean(outcome.verificationGap) || Boolean(outcome.needsApproval && !next)
+        || (Array.isArray(outcome.mcpTools) && outcome.mcpTools.some(tool => tool?.ok === false));
+      const state = rejected ? 'cancelled' : next ? 'waiting_for_approval' : failed ? 'failed' : 'succeeded';
+      const error = state === 'failed' ? '确认后的步骤未通过验收，请先核对执行结果。' : undefined;
+      const progress = current.result?.progressSteps;
+      const result = { ...current.result, approval: undefined, needsApproval: undefined, verificationGap: undefined,
+        ...(Array.isArray(progress) ? { progressSteps: progress.filter(step => step?.status !== 'waiting') } : {}),
+        ...(status === 200 ? outcome : { ok: false, message: error, verificationGap: 'unconfirmed' }) };
+      const observed = Array.isArray(outcome.mcpTools) ? outcome.mcpTools.length : steps.some(step => 'started' in step && step.started === false) ? 0 : 1;
+      return { ...current, state, error, result, updatedAt: nowIso(), commandSteps: mergeCommandSteps(current.commandSteps, steps),
+        completedToolCalls: current.completedToolCalls + (rejected || status !== 200 ? 0 : observed),
+        checkpoint: { sequence: (current.checkpoint?.sequence ?? 0) + 1, recordedAt: nowIso(),
+          phase: next ? 'waiting' : 'terminal', replay: 'manual', outcome: next ? 'deferred' : rejected ? 'not_started' : failed ? 'failed' : 'completed' } };
+    });
+    if (!updated) throw new Error('AGENT_APPROVAL_STALE');
+  };
 }

@@ -55,12 +55,13 @@ export default function AgentProjectAccessControl({ directory, access, busy, pro
   const projectWriteEnabled = Boolean(directory && access?.writeProjects.includes(directory));
   const eligible = Boolean(directory && access?.commandProjects?.includes(directory));
   const permissionHint = activeGrant
-    ? `点击恢复每次确认。授权 ${new Date(activeGrant.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} 到期；不会中断已启动的进程。通用终端命令仍逐次审批。`
-    : '此设置只控制你明确要求的固定检查。通用终端命令每次运行前仍需审批；本机进程不在操作系统沙箱内。';
+    ? `点击恢复每次确认。授权 ${new Date(activeGrant.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} 到期；不会中断已启动的进程。`
+    : '此设置只控制明确要求的固定检查。固定检查会直接运行本机进程。';
   const commandHint = eligible
-    ? '当前项目可运行固定检查；通用终端命令会绑定此项目目录，并在每次运行前单独审批。'
-    : '固定检查需要 package.json 脚本或 tsconfig.json；通用终端命令仍可在选中项目中逐次审批运行。';
+    ? '当前项目可运行固定检查。'
+    : '固定检查需要 package.json 脚本或 tsconfig.json。';
 
+  const terminalHint = '通用终端命令默认逐条审批。开启「完全访问」后，可在授权项目的系统沙箱中自动执行和修改文件。';
   const filesystemLabel = filesystem.working ? filesystem.progress
     : filesystem.loading ? '检查文件工具…'
       : filesystem.ready ? '文件已就绪'
@@ -131,7 +132,7 @@ export default function AgentProjectAccessControl({ directory, access, busy, pro
           })} />
         <button type="button" className="agent-project-access-trigger"
           aria-label={`固定检查权限：${directory ? activeGrant ? '本地自动' : '每次确认' : '未选择项目'}`}
-          aria-pressed={Boolean(activeGrant)} aria-description={`${permissionHint} ${commandHint}`}
+          aria-pressed={Boolean(activeGrant)} aria-description={`${permissionHint} ${commandHint} ${terminalHint}`}
           disabled={busy || working || !projectAvailable} onClick={() => void apply(async () => {
             if (!projectAvailable || !directory) return;
             await changeProjectAccess(activeGrant ? null : directory);
@@ -142,7 +143,7 @@ export default function AgentProjectAccessControl({ directory, access, busy, pro
         <button type="button" className={`agent-project-write-trigger${projectWriteEnabled ? ' is-enabled' : ''}`}
           aria-label={`项目文件工具写入：${projectWriteEnabled ? '已开启' : '仅只读'}`}
           aria-pressed={projectWriteEnabled}
-          aria-description="此开关控制本地文件工具是否可改动项目文件。选中项目后，本轮新生成的交付文件会自动保存为新文件且不覆盖；修改现有文件与通用终端命令仍需分别审批，命令执行权限独立管理。"
+          aria-description="此开关控制本地文件工具是否可改动项目文件。选中项目后，本轮新生成的交付文件会自动保存为新文件且不覆盖；命令执行权限独立管理。"
           disabled={busy || working || !projectAvailable}
           onClick={() => void apply(async () => {
             if (!directory || !projectAvailable) return;
@@ -160,6 +161,7 @@ export default function AgentProjectAccessControl({ directory, access, busy, pro
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M3 19V5h6l2 3h10v11Z" /><path d="m9 13 2 2 4-4" /></svg>
           <span>{filesystemLabel}</span>
         </button>}
+        {projectAvailable && <small className="agent-project-hint">{terminalHint}</small>}
         {notice && <small className="agent-project-notice" role="status">{notice}</small>}
       </div>
     </details>

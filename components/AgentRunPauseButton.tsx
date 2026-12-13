@@ -121,17 +121,17 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
             type="button"
             className={styles.button}
             disabled={busy}
-            title={status.savedImageDeliveryAvailable ? "核对并交付原图，不会再次生成" : "从最近一个已确认完成的检查点继续，不会自动重放上一步"}
+            title={status.projectRetestAvailable ? "核对项目版本并在只读沙箱内运行原检查" : status.savedImageDeliveryAvailable ? "核对并交付原图，不会再次生成" : "从最近一个已确认完成的检查点继续，不会自动重放上一步"}
             onClick={() => onAction("resume_interrupted")}
           >
-            {status.savedImageDeliveryAvailable ? "继续交付已保存的图片" : "从检查点继续"}
+            {status.projectRetestAvailable ? "只复测，不重做修复" : status.savedImageDeliveryAvailable ? "继续交付已保存的图片" : "从检查点继续"}
           </button>
         ) : null}
       </div>
     );
   }
   if (status.state === "succeeded") return connectionNotice;
-  if (["failed", "cancelled"].includes(status.state)) {
+  if (["failed", "cancelled", "waiting_for_approval", "executing_approval"].includes(status.state)) {
     const guidance = assistantRunGuidance(status);
     return (
       <div className={styles.terminal} role="status" aria-live="polite">

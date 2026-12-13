@@ -35,7 +35,7 @@ function requestedChecks(scope?: AgentVerificationScope) {
 }
 
 /** Recognize actual check invocations, not diagnostic output containing a command name. */
-function commandCheck(command: string): Check | undefined {
+export function commandCheck(command: string): Check | undefined {
   if (!command || /[;&|<>`\r\n]|\$\(|(?:^|\s)(?:--help|--version|--if-present|--listTests|--list|--collect-only|--dry-run|--showConfig|--passWithNoTests|-h|-v)(?:\s|$|=)/iu.test(command)) return;
   const cli = command.trim().replace(/^(?:npx(?:\.cmd)?|pnpm exec)\s+/iu, '')
     .replace(/^(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?\s+(?:run\s+)?/iu, '');
@@ -47,7 +47,8 @@ function commandCheck(command: string): Check | undefined {
   if (/^(?:check|verify|validate|node(?:\.exe)?\s+(?:[.\w/-]+\/)?(?:check|verify|validate)\.[cm]?js|node\s+--check|git\s+diff\s+--check)(?:\s|$)/iu.test(cli)) return 'verify';
 }
 
-function inspection(command: string) {
+export function inspection(command: string) {
+  if (/^(?:node|npm|pnpm|yarn|bun|python3?|git|cargo|tsc)(?:\.cmd|\.exe)? --version$/iu.test(command)) return true;
   return !/[;&|<>`\r\n]|\$\(|--output\b/iu.test(command)
     && /^(?:get-(?:command|childitem|content|item)|ls|cat|rg|where\.exe|git\s+(?:status|diff|log|show))(?:\s|$)/iu.test(command);
 }
@@ -80,7 +81,8 @@ function targetKey(tool: AgentVerificationTarget, args: Fields, result: Fields) 
   return '';
 }
 
-type Proof = { kind: 'text'; digest: string } | { kind: 'directory' } | { kind: 'fields'; values: Fields };
+type Proof = ({ kind: 'text'; digest: string } | { kind: 'directory' } | { kind: 'fields'; values: Fields })
+  & { target?: { serverId: string; path: string }; attempted?: boolean };
 function writeProof(tool: AgentVerificationTarget, args: Fields, digest: (text: string) => string): Proof | undefined {
   if (tool.filesystem) {
     if (tool.operation === 'create_directory') return { kind: 'directory' };
@@ -103,6 +105,7 @@ export function createDeliveryVerification(scope: AgentVerificationScope | undef
   let unconfirmed = false;
   let verifiedReadbacks = 0;
   let lastPromptAt = -1;
+  const maxPrompts = Math.max(2, required.size + 1);
   let prompts = 0;
   let evidence = 0;
   const gap = (retest: boolean): AgentVerificationGap | undefined => {
@@ -113,6 +116,25 @@ export function createDeliveryVerification(scope: AgentVerificationScope | undef
   };
   return {
     gap,
+    /** Allow exactly one automatic observation per acknowledged local mutation. */
+    takeReadbacks(allowed: ReadonlySet<string>, limit: number) {
+      const reads: { name: string; path: string }[] = [];
+      for (const proof of pending.values()) {
+        if (reads.length >= limit) break;
+        const target = proof.target;
+        if (!target || proof.attempted || proof.kind === 'fields') continue;
+        const operations = proof.kind === 'text' ? ['read_text_file', 'read_file'] : ['list_directory', 'list_directory_with_sizes'];
+        for (const operation of operations) {
+          const reader = [...tools.values()].find((tool) => tool.localReadback && tool.filesystem && tool.readOnly
+            && tool.serverId === target.serverId && tool.operation === operation && allowed.has(tool.name));
+          if (!reader) continue;
+          proof.attempted = true;
+          reads.push({ name: reader.name, path: target.path });
+          break;
+        }
+      }
+      return reads;
+    },
     summary(openRetests: readonly unknown[]): AgentVerificationSummary | undefined {
       if (!required.size && !pending.size && !verifiedReadbacks && !openRetests.length && !unconfirmed) return;
       const failed = new Set(openRetests.map((args) => commandCheck(String(parse(args).command || ''))));
@@ -123,6 +145,10 @@ export function createDeliveryVerification(scope: AgentVerificationScope | undef
       };
     },
     isWrite(name: string) { return tools.get(name)?.readOnly === false; },
+    isTerminalMutation(rawArgs: unknown) {
+      const command = String(parse(rawArgs).command || '').trim();
+      return Boolean(command && !commandCheck(command) && !inspection(command));
+    },
     canCheck(rawArgs: unknown, retest: boolean) {
       const command = String(parse(rawArgs).command || '').trim();
       const check = commandCheck(command);
@@ -163,7 +189,10 @@ export function createDeliveryVerification(scope: AgentVerificationScope | undef
           const destination = targetKey(tool, { path: args.destination }, {});
           if (!source || !destination || source === destination || pending.has(destination)) { unconfirmed = true; return; }
           const outstanding = pending.get(source);
-          if (outstanding) { pending.delete(source); pending.set(destination, outstanding); }
+          if (outstanding && typeof args.destination === 'string') {
+            pending.delete(source);
+            pending.set(destination, { ...outstanding, target: { serverId: tool.serverId, path: args.destination }, attempted: false });
+          }
           return;
         }
         if (tool.filesystem && tool.operation === 'edit_file' && receipt.editVerified === true && key) {
@@ -178,6 +207,7 @@ export function createDeliveryVerification(scope: AgentVerificationScope | undef
         if (!key || !proof) { unconfirmed = true; return; }
         const previous = pending.get(key);
         if (previous?.kind === 'fields' && proof.kind === 'fields') proof.values = { ...previous.values, ...proof.values };
+        if (tool.filesystem && typeof args.path === 'string') proof.target = { serverId: tool.serverId, path: args.path };
         pending.set(key, proof);
         return;
       }
@@ -189,6 +219,7 @@ export function createDeliveryVerification(scope: AgentVerificationScope | undef
         // The tool's display string is trimmed, redacted and bounded. It cannot attest the stored text.
         const actual = receipt.fileTextSha256;
         if (typeof actual !== 'string') return;
+        expected.attempted = true;
         if (actual !== expected.digest) { evidence += 1; return; }
       } else if (expected.kind === 'directory') {
         if (!tool.filesystem || !['list_directory', 'list_directory_with_sizes'].includes(tool.operation)) return;
@@ -199,7 +230,7 @@ export function createDeliveryVerification(scope: AgentVerificationScope | undef
       evidence += 1;
     },
     prompt(reason: AgentVerificationGap) {
-      if (reason === 'unconfirmed' || prompts >= 2 || lastPromptAt === evidence) return false;
+      if (reason === 'unconfirmed' || prompts >= maxPrompts || lastPromptAt === evidence) return false;
       lastPromptAt = evidence;
       prompts += 1;
       const remaining = [...required].filter((item) => !passed.has(item)).join('、');
