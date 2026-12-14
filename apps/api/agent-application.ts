@@ -1010,7 +1010,13 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         signal: requestController.signal,
         observer: createAgentRuntimeObserver(),
         runId: agentRunId,
-        onProgress: () => reportToolProgress({ stage: 'artifact', message: '正在用本地 LibreOffice 转换 PDF…' }),
+        onProgress: (progress) => {
+          const message = progress?.stage === 'downloading' && progress.totalBytes
+            ? `首次使用，正在自动准备 PDF 转换组件（${Math.floor((progress.downloadedBytes || 0) * 100 / progress.totalBytes)}%）…`
+            : progress?.stage === 'installing' ? '正在自动安装并检查 PDF 转换组件…'
+              : progress?.stage === 'converting' ? '正在转换 PDF…' : '正在检查并准备 PDF 转换组件…';
+          reportToolProgress({ stage: 'artifact', message });
+        },
         ...(execution ? { checkpoint: async (completed, metadata) => { await checkpoint(completed, metadata); } } : {}),
       });
     }

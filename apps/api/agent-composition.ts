@@ -376,7 +376,9 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
     provider: { chatCompletion, intentClassificationCompletion, externalRouteClassificationCompletion, chatCompletionStream, supportsChatReasoningEffort, describeProviderFailure, editImage, generateImage, generateImageWithReferences, imageDownloadAuth },
     artifacts: {
       collectArchiveEntries, generateArchiveArtifact, generateDocumentArtifact, generatePresentationArtifact,
-      generateSpreadsheetArtifact, exportOfficeArtifactToPdf, isValidArtifactId, artifactDownloadUrl, getStorageRoots,
+      generateSpreadsheetArtifact,
+      exportOfficeArtifactToPdf: (input, signal, onProgress) => exportOfficeArtifactToPdf(input, signal, { onProgress }),
+      isValidArtifactId, artifactDownloadUrl, getStorageRoots,
       textFiles: {
         save: ({ name, mimeType, data }, signal) => artifactStore.save({ kind: 'file', name, mimeType, data: Buffer.from(data), signal }),
         read: async (id, size, signal) => {
