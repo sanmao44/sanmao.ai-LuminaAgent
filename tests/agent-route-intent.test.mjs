@@ -1800,6 +1800,35 @@ test('configured decision model confirms a public fact lookup without probing MC
 });
 
 for (const source of ['main', 'canvas']) {
+  test(source + ' gives the external route classifier bounded conversation context for short follow-ups', async () => {
+    const agent = harness({
+      intentClassifierRuntime: externalRouteClassifierRuntime,
+      reply: externalRouteReply('web'),
+      searchWeb: async (query) => ({ query, intent: { entities: [] }, results: [], status: 'empty', resultCount: 0, rounds: 1 }),
+    });
+    const messages = [
+      { role: 'user', content: 'OpenAI 最新 API 变更' },
+      { role: 'assistant', content: '我可以帮你核实当前的 API 变化。' },
+      { role: 'user', content: '那后来呢？' },
+    ];
+    await agent.post(messages, {
+      webMode: 'auto',
+      ...(source === 'canvas' ? { source: 'canvas', executionMode: 'agent-dock' } : {}),
+    });
+
+    assert.equal(agent.externalRouteClassifierCalls.length, 1);
+    const payload = JSON.parse(agent.externalRouteClassifierCalls[0].payload.messages[1].content);
+    assert.equal(payload.latestRequest, '那后来呢？');
+    assert.equal(payload.proposedRoute, 'web');
+    assert.equal(payload.localDecision.contextNeed, 'required');
+    assert.deepEqual(payload.recentConversation.map((message) => message.content), [
+      'OpenAI 最新 API 变更',
+      '我可以帮你核实当前的 API 变化。',
+    ]);
+  });
+}
+
+for (const source of ['main', 'canvas']) {
   const surface = source === 'canvas' ? { source, executionMode: 'agent-dock' } : {};
   test(source + ' keeps local feedback, discussion and unsupported classifier choices away from all external tools', async () => {
     let nativeCalls = 0;
@@ -6432,8 +6461,15 @@ const creativeDecisionModel = {
   provider: { id: 'jev-provider', name: 'JEV', platform: 'openai', enabled: true },
 };
 
-function creativeDecision(deliverable, mode = 'execute', confidence = 'high') {
-  return { content: JSON.stringify({ mode, deliverable, confidence, reason: '按本轮用户要收到的产物判定' }) };
+function creativeDecision(deliverable, mode = 'execute', confidence = 'high', operation) {
+  return { content: JSON.stringify({
+    mode, deliverable, confidence, reason: '按本轮用户要收到的产物判定',
+    ...(operation ? {
+      operation,
+      toolExecutionRequired: mode === 'execute' || mode === 'follow_up',
+      requiredCapabilities: [operation === 'edit' ? 'image-edit' : 'image-generation'],
+    } : {}),
+  }) };
 }
 
 function creativeDecisionCalls(agent) {
@@ -6525,6 +6561,70 @@ test('creative decision model distinguishes prompt-as-input, prompt-as-deliverab
   }
   assert.equal(agent.externalRouteClassifierCalls.length, 0);
   assert.equal(agent.discoveryCalls.length, 0);
+});
+
+for (const source of ['main', 'canvas']) {
+  test(source + ' applies the semantic image operation when a reference could mean edit or new composition', async () => {
+    const reference = { id: 'selected-image', nodeId: 'selected-image', kind: 'image', name: '角色参考图', url: 'https://assets.test/character.png' };
+    const agent = harness({
+      intentClassifierRuntime: creativeDecisionModel,
+      imageCapabilities: ['generate', 'reference', 'edit'],
+      reply: (payload, _number, model) => model === 'jev-1.14'
+        ? creativeDecision('IMAGE', 'execute', 'high', 'generate')
+        : payload.tools?.some(({ function: { name } }) => name === 'image_generate')
+          ? { content: null, tool_calls: [creativeDecisionImageCall] }
+          : { content: '正在生成全新的海报。' },
+    });
+    const request = [{ role: 'user', content: '基于这张图的角色生成一张全新的海报', references: [reference] }];
+    const output = await agent.post(request, source === 'canvas' ? {
+      source: 'canvas', executionMode: 'agent-dock',
+      canvasTarget: { nodeIds: [reference.nodeId], kind: 'image', operation: 'edit' },
+    } : {});
+
+    assert.equal(output.deliverable, 'IMAGE');
+    assert.equal(output.images.length, 1);
+    assert.equal(agent.images[0].mode, 'generate');
+    assert.deepEqual(agent.images[0].references, [reference.url]);
+    assert.ok(agent.imageRuntimeRequests.every((request) => request.capability !== 'edit'));
+    assert.ok(agent.modelCalls.some((call) => call.model === 'jev-1.14'));
+  });
+}
+
+test('Canvas semantic edit classification selects the edit capability for a selected image', async () => {
+  const reference = { id: 'selected-image', nodeId: 'selected-image', kind: 'image', name: '当前图片', url: 'https://assets.test/current.png' };
+  const agent = harness({
+    intentClassifierRuntime: creativeDecisionModel,
+    imageCapabilities: ['generate', 'reference', 'edit'],
+    reply: (payload, _number, model) => model === 'jev-1.14'
+      ? creativeDecision('IMAGE', 'execute', 'high', 'edit')
+      : payload.tools?.some(({ function: { name } }) => name === 'image_edit')
+        ? { content: null, tool_calls: [{ ...creativeDecisionImageCall, function: { ...creativeDecisionImageCall.function, name: 'image_edit' } }] }
+        : { content: '正在修改选中的图片。' },
+  });
+  const output = await agent.post([{ role: 'user', content: '让人物更高挑一些', references: [reference] }], {
+    source: 'canvas', executionMode: 'agent-dock',
+    canvasTarget: { nodeIds: [reference.nodeId], kind: 'image', operation: 'generate' },
+  });
+
+  assert.equal(output.deliverable, 'IMAGE');
+  assert.equal(agent.images[0].mode, 'edit');
+  assert.deepEqual(agent.images[0].references, [reference.url]);
+  assert.ok(agent.imageRuntimeRequests.some((request) => request.capability === 'edit'));
+});
+
+test('a semantic edit decision without an image reference asks for the target instead of generating', async () => {
+  const agent = harness({
+    intentClassifierRuntime: creativeDecisionModel,
+    reply: (_payload, _number, model) => model === 'jev-1.14'
+      ? creativeDecision('IMAGE', 'execute', 'high', 'edit')
+      : { content: null, tool_calls: [creativeDecisionImageCall] },
+  });
+  const output = await agent.post([{ role: 'user', content: '帮我修改这张图片的人物比例' }]);
+
+  assert.equal(output.deliverable, 'CLARIFY');
+  assert.match(output.message, /附上或选中要修改的图片/);
+  assert.equal(agent.images.length, 0);
+  assert.equal(agent.imageRuntimeRequests.length, 0);
 });
 
 test('creative decision model can demote a Canvas image proposal and deliver both from a reference when asked', async () => {

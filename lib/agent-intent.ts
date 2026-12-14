@@ -528,6 +528,7 @@ export function resolveCreativeRoute(
   input: string,
   context: AgentIntentContext & { task?: string } = {},
   supplied?: AgentIntentDecision,
+  semanticOperation?: AgentDecisionOperation,
 ): CreativeRoute {
   const text = agentInstructionText(undefined, input);
   const decision = supplied || classifyAgentDeliverable(input, context);
@@ -541,11 +542,20 @@ export function resolveCreativeRoute(
     return { lane: 'clarify', operation: 'none', execution: 'none', confidence: decision.confidence, reason: decision.reason, requiresReference: false };
   }
   if (decision.deliverable === 'IMAGE' || decision.deliverable === 'BOTH') {
-    const operation = editRequest || followUpEdit
+    const locallyResolvedOperation = editRequest || followUpEdit
       ? 'edit'
       : hasReference
         ? 'reference-generate'
         : 'generate';
+    // The configured decision model may distinguish editing the supplied
+    // image from creating a new image from references. It can refine that
+    // choice only after the current turn already passed image execution
+    // policy; editing also requires an actual image reference.
+    const operation = semanticOperation === 'edit' && hasReference
+      ? 'edit'
+      : semanticOperation === 'generate'
+        ? hasReference ? 'reference-generate' : 'generate'
+        : locallyResolvedOperation;
     return {
       lane: 'image',
       operation,
