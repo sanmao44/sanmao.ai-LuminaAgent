@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -96,6 +96,51 @@ test('project terminal executes in the authorized project, streams a step, and r
   assert.match(denied.error, /授权/);
   assert.equal(executions.length, 1, 'an unauthorized directory never reaches the sandbox runner');
 });
+
+test('only a fixed npm restore with a public registry lockfile receives the dependency network profile', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-terminal-npm-'));
+  const project = path.join(root, 'project');
+  await mkdir(project);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(path.join(project, 'package.json'), JSON.stringify({ name: 'fixture', dependencies: { demo: '1.0.0' } }));
+  const lockfile = (resolved) => JSON.stringify({
+    name: 'fixture', lockfileVersion: 3,
+    packages: { '': { name: 'fixture', dependencies: { demo: '1.0.0' } }, 'node_modules/demo': { version: '1.0.0', resolved } },
+  });
+  await writeFile(path.join(project, 'package-lock.json'), lockfile('https://registry.npmjs.org/demo/-/demo-1.0.0.tgz'));
+  const { createProjectTerminalPort, projectNpmRestoreCommand } = load('./lib/agent/project-terminal');
+  const executions = [];
+  const port = createProjectTerminalPort({
+    listAuthorizedRoots: () => [project],
+    runSandboxedCommand: async (request) => {
+      executions.push(request);
+      return { id: 'restore', label: 'restore', executable: 'OS sandbox', args: [request.command], directory: project,
+        state: 'succeeded', exitCode: 0, durationMs: 1, stdout: '', stderr: '', outputTruncated: false, started: true };
+    },
+  });
+
+  const command = projectNpmRestoreCommand(process.platform);
+  const installed = await port.run({ directory: project, command });
+  assert.equal(installed.exitCode, 0);
+  assert.equal(executions[0].networkProfile, 'npm-registry');
+
+  await writeFile(path.join(project, 'package-lock.json'), lockfile('https://packages.example/demo.tgz'));
+  await port.run({ directory: project, command });
+  assert.equal(executions[1].networkProfile, undefined, 'an untrusted lockfile never enables dependency egress');
+
+  await writeFile(path.join(project, 'package-lock.json'), lockfile('https://registry.npmjs.org.attacker.example/demo.tgz'));
+  await port.run({ directory: project, command });
+  assert.equal(executions[2].networkProfile, undefined, 'a registry hostname suffix is not the official registry');
+
+  await writeFile(path.join(project, 'package-lock.json'), lockfile('https://registry.npmjs.org/demo/-/demo-1.0.0.tgz'));
+  await writeFile(path.join(project, '.npmrc'), '//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n');
+  await port.run({ directory: project, command });
+  assert.equal(executions[3].networkProfile, undefined, 'project auth configuration blocks networked restore');
+
+  await port.run({ directory: project, command: command + ' && echo unsafe' });
+  assert.equal(executions[4].networkProfile, undefined, 'the network profile cannot be combined with shell commands');
+});
+
 test('only recognized observations enter the model, with no free-form names, scripts, paths or output', () => {
   const { observationCommand: probe } = load('./lib/agent/project-terminal').createProjectTerminalPort();
   assert.ok(isValidAgentProjectTerminalCommand(probe));
@@ -188,4 +233,13 @@ npm error code ELIFECYCLE`,
   assert.deepEqual(policyBlocked.failureDetails, [
     'PowerShell 执行策略阻止了 .ps1 入口；改用同一工具的 .cmd/.exe 入口（如 npm.cmd），不要修改系统执行策略。',
   ]);
+
+  const missingPackage = projectTerminalDiagnostics({
+    exitCode: 1, outputTruncated: false, stdout: "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'example' imported from app.mjs", stderr: '',
+  });
+  assert.ok(missingPackage.categories.includes('missing_module'));
+  const missingPythonModule = projectTerminalDiagnostics({
+    exitCode: 1, outputTruncated: false, stdout: "ModuleNotFoundError: No module named 'example'", stderr: '',
+  });
+  assert.ok(missingPythonModule.categories.includes('missing_module'));
 });

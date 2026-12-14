@@ -7958,26 +7958,65 @@ test('persistent runtime defects prevent delivery and do not start another repai
   assert.match(result.error, /未见动画变化/u);
 });
 
-test('standalone chat image enables local visual review and keeps a failed draft without another image request', async () => {
-  let localReview;
-  const agent = harness({
-    intentClassifierRuntime: creativeDecisionModel,
-    reply: (_payload, _number, model) => model === 'jev-1.14'
-      ? creativeDecision('IMAGE') : { content: null, tool_calls: [creativeDecisionImageCall] },
-    reviewImageArtifact: async (input) => {
-      localReview = input.localReview;
-      return { version: 'p1', mediaKind: 'image', artifactRef: input.artifactRef, checkedAt: new Date().toISOString(),
-        capability: { status: 'fail', evidence: [{ source: 'vision', dimension: 'brief_visual_compliance', status: 'fail', reason: '主体不符', criterion: '主体', observed: '未见指定主体' }] },
-        safety: { status: 'unknown', evidence: [{ source: 'rule', dimension: 'content_safety', status: 'unknown', reason: '未确认', criterion: '安全' }] } };
-    },
-  });
-  const result = await agent.post([{ role: 'user', content: '画一张小猫' }]);
-  assert.equal(localReview?.edit, false);
-  assert.equal(agent.images.length, 1);
-  assert.equal(result.images[0].creativeReview.capability.status, 'fail');
-  assert.equal(result.resultState, 'partial');
-  assert.match(result.message, /候选稿/u);
-  assert.equal(result.verificationGap, 'image_review');
+test('standalone chat image candidate keeps tailored directions and completes its reply progress in JSON and SSE', async () => {
+  const caption = [
+    '画面以奥特曼肩背近景对着地球弧线，蓝白宇宙光突出纵深。',
+    '',
+    '### 下一版可尝试方向',
+    '',
+    '1. 镜头后撤至全身远景，让奥特曼轮廓与地球弧线形成清晰尺度对比',
+    '2. 在地球夜侧加入细密城市灯火，延伸宇宙守望人类的叙事',
+    '3. 让肩甲边缘映出一圈暖红色日照，与现有蓝色地平光构成冷暖对照',
+  ].join('\n');
+  const prompt = '生成一张 9:16 电影概念图：奥特曼站在外太空俯瞰地球。';
+
+  for (const stream of [false, true]) {
+    const runId = stream ? 'image-candidate-stream' : 'image-candidate-json';
+    let localReview;
+    const progress = htmlProgressFixture();
+    const agent = harness({
+      progress,
+      chatCapabilities: ['chat', 'vision'],
+      intentClassifierRuntime: creativeDecisionModel,
+      reply: (payload, _number, model) => {
+        if (model === 'jev-1.14') return creativeDecision('IMAGE');
+        if (payload.messages.some((message) => Array.isArray(message.content)
+          && message.content.some((part) => part?.type === 'image_url'))) return { content: caption };
+        return { content: null, tool_calls: [creativeDecisionImageCall] };
+      },
+      reviewImageArtifact: async (input) => {
+        localReview = input.localReview;
+        return { version: 'p1', mediaKind: 'image', artifactRef: input.artifactRef, checkedAt: new Date().toISOString(),
+          capability: { status: 'fail', evidence: [{ source: 'vision', dimension: 'brief_visual_compliance', status: 'fail', reason: '主体不符', criterion: '主体', observed: '未见指定主体' }] },
+          safety: { status: 'unknown', evidence: [{ source: 'rule', dimension: 'content_safety', status: 'unknown', reason: '未确认', criterion: '安全' }] } };
+      },
+    });
+    const output = await agent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
+      messages: [{ role: 'user', content: prompt }], webMode: 'off', runId, stream,
+    }) }));
+    const result = stream
+      ? (await new Response(output.body).text()).trim().split(/\r?\n\r?\n/u)
+        .map((frame) => JSON.parse(frame.replace(/^data:\s*/u, ''))).find((event) => event.type === 'final')
+      : output.body;
+
+    assert.equal(localReview?.edit, false);
+    assert.equal(agent.images.length, 1);
+    assert.equal(result.images[0].creativeReview.capability.status, 'fail');
+    assert.equal(result.resultState, 'partial');
+    assert.match(result.message, /候选稿/u);
+    assert.equal(result.verificationGap, 'image_review');
+    assert.deepEqual(result.followUps.map((item) => item.label), [
+      '镜头后撤至全身远景，让奥特曼轮廓与地球弧线形成清晰尺度对比',
+      '在地球夜侧加入细密城市灯火，延伸宇宙守望人类的叙事',
+      '让肩甲边缘映出一圈暖红色日照，与现有蓝色地平光构成冷暖对照',
+    ]);
+    assert.ok(agent.candidateCalls.some((call) => call.payload.messages.some((message) =>
+      Array.isArray(message.content) && message.content.some((part) => part?.type === 'image_url')
+      && message.content.some((part) => part?.type === 'text' && part.text.includes(prompt.split('：')[1])))));
+    const settledProgress = await progress.readAgentProgress(runId);
+    assert.equal(settledProgress.done, true);
+    assert.equal(settledProgress.steps.find((step) => step.stage === 'answering')?.status, 'completed');
+  }
 });
 
 test('direct project checks execute in order even with a text-only model, using the same terminal in JSON and SSE', async () => {

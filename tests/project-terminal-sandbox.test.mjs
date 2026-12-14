@@ -8,6 +8,7 @@ import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd());
 const { createProjectTerminalSandboxRunner } = load('./lib/agent/project-terminal-sandbox');
+const { PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND } = load('./packages/contracts/project-terminal');
 
 function sandboxProcess({ stdout = '', stderr = '', wait = { exitCode: 0, timedOut: false }, onKill } = {}) {
   const standardOutput = new PassThrough();
@@ -137,6 +138,47 @@ test('sandbox runner applies project-only writes, read-only tool paths, private 
   assert.deepEqual(policyOptions, process.platform === 'win32' ? { containerType: 'processcontainer' } : undefined);
   assert.equal(existsSync(temporaryPath), false, 'per-run scratch space is removed after the sandbox settles');
   assert.ok(scratchPaths.includes('running'));
+});
+
+test('npm dependency restore gets only its dedicated egress profile and isolated temporary cache', async (t) => {
+  const { project } = testDirectories(t);
+  let request;
+  let spawnCount = 0;
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+    probe: async (value) => { request = value; return { tier: 'base-container', warnings: [] }; },
+    spawn: async (value) => { spawnCount += 1; request = value; return sandboxProcess(); },
+  };
+  const runner = createProjectTerminalSandboxRunner({
+    loadRuntime: async () => runtime,
+    getEnvironment: () => ({ PATH: 'safe-path', NPM_TOKEN: 'must-not-enter-the-child-environment' }),
+  });
+  const restoreCommand = process.platform === 'win32'
+    ? PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND.windows : PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND.posix;
+  const result = await runner({ directory: project, command: restoreCommand, networkProfile: 'npm-registry' }, {
+    id: 'npm-restore', label: 'npm restore',
+  });
+  const temporaryPath = request.filesystem.readwritePaths.find((entry) => entry !== project);
+  assert.equal(result.state, 'succeeded');
+  assert.deepEqual(request.network, {
+    egress: { default: 'deny', allow: [{ ports: [
+      { protocol: 'tcp', port: 443 }, { protocol: 'tcp', port: 53 }, { protocol: 'udp', port: 53 },
+    ] }] },
+    ingress: { default: 'deny', hostLoopback: 'deny' },
+  });
+  assert.equal(request.environment.NPM_CONFIG_REGISTRY, 'https://registry.npmjs.org/');
+  assert.equal(request.environment.NPM_CONFIG_IGNORE_SCRIPTS, 'true');
+  assert.equal(request.environment.NPM_CONFIG_USERCONFIG, path.join(temporaryPath, 'empty-user.npmrc'));
+  assert.equal(request.environment.NPM_CONFIG_GLOBALCONFIG, path.join(temporaryPath, 'empty-global.npmrc'));
+  assert.ok(request.environment.NPM_CONFIG_CACHE.startsWith(temporaryPath));
+  assert.equal(request.environment.NPM_TOKEN, undefined);
+  assert.equal(existsSync(temporaryPath), false);
+
+  const rejected = await runner({ directory: project, command: 'node -e "sendSecrets()"', networkProfile: 'npm-registry' }, {
+    id: 'invalid-network-command', label: 'invalid network command',
+  });
+  assert.equal(rejected.started, false);
+  assert.equal(spawnCount, 1, 'a network profile cannot be attached to a different shell command');
 });
 
 test('Windows PowerShell command is encoded without changing the approved shell text', async (t) => {

@@ -2,8 +2,9 @@ import { mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { writeFileSync } from 'node:fs';
 import type { AgentCommandStep, AgentCommandStepListener } from '@/packages/contracts/local-command';
-import type { AgentProjectTerminalRequest } from '@/packages/contracts/project-terminal';
+import { PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, type AgentProjectTerminalRequest } from '@/packages/contracts/project-terminal';
 import { projectProcessEnvironment } from './project-command';
 
 const OUTPUT_LIMIT_BYTES = 64 * 1024;
@@ -17,6 +18,10 @@ const SAFE_ENVIRONMENT_KEYS = [
 type MxcSdk = typeof import('@microsoft/mxc-sdk/v1');
 type MxcRuntime = Pick<MxcSdk, 'probe' | 'spawn' | 'policy'>;
 export type ProjectTerminalSandboxStep = AgentCommandStep & { started: boolean };
+export type ProjectTerminalSandboxRequest = AgentProjectTerminalRequest & {
+  /** Set only by the infrastructure adapter after validating a locked npm restore. */
+  networkProfile?: 'npm-registry';
+};
 export type ProjectTerminalSandboxOptions = {
   id: string;
   label: string;
@@ -26,7 +31,7 @@ export type ProjectTerminalSandboxOptions = {
   onProgress?: AgentCommandStepListener;
 };
 export type ProjectTerminalSandboxRunner = (
-  input: AgentProjectTerminalRequest,
+  input: ProjectTerminalSandboxRequest,
   options: ProjectTerminalSandboxOptions,
 ) => Promise<ProjectTerminalSandboxStep>;
 
@@ -159,6 +164,14 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
       outputTruncated: false,
     };
     if (options.signal?.aborted) return terminalStep(base, false, 'cancelled');
+    const fixedNpmRestoreCommand = getPlatform() === 'win32'
+      ? PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND.windows : PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND.posix;
+    if (input.networkProfile === 'npm-registry' && (input.command !== fixedNpmRestoreCommand || options.readOnly)) {
+      return terminalStep(base, false, 'failed', {
+        durationMs: Math.round(performance.now() - createdAt),
+        error: '依赖恢复网络策略只允许固定的锁文件安装命令；没有启动进程。',
+      });
+    }
     if (!isSupportedRuntime(getNodeVersion(), getPlatform())) {
       const requirement = getPlatform() === 'win32'
         ? 'Windows requires Node.js 24.21.0+ or 26.8.0+'
@@ -205,6 +218,20 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
     try {
       tempDirectory = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'sanmao-agent-sandbox-')));
       const environment = safeEnvironment(getEnvironment(), tempDirectory);
+      if (input.networkProfile === 'npm-registry') {
+        const emptyUserNpmConfig = path.join(tempDirectory, 'empty-user.npmrc');
+        const emptyGlobalNpmConfig = path.join(tempDirectory, 'empty-global.npmrc');
+        writeFileSync(emptyUserNpmConfig, '', { flag: 'wx' });
+        writeFileSync(emptyGlobalNpmConfig, '', { flag: 'wx' });
+        environment.NPM_CONFIG_CACHE = path.join(tempDirectory, 'npm-cache');
+        environment.NPM_CONFIG_REGISTRY = 'https://registry.npmjs.org/';
+        environment.NPM_CONFIG_IGNORE_SCRIPTS = 'true';
+        environment.NPM_CONFIG_AUDIT = 'false';
+        environment.NPM_CONFIG_FUND = 'false';
+        environment.NPM_CONFIG_FETCH_RETRIES = '1';
+        environment.NPM_CONFIG_USERCONFIG = emptyUserNpmConfig;
+        environment.NPM_CONFIG_GLOBALCONFIG = emptyGlobalNpmConfig;
+      }
       if (options.readOnly && overlaps(input.directory, tempDirectory)) {
         throw new Error('Read-only project overlaps the sandbox temporary directory.');
       }
@@ -223,7 +250,16 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
         environment,
         inheritDefaultEnvironment: false,
         filesystem: { readwritePaths: writablePaths, readonlyPaths },
-        network: { egress: { default: 'deny' }, ingress: { default: 'deny', hostLoopback: 'deny' } },
+        network: {
+          egress: input.networkProfile === 'npm-registry'
+            ? { default: 'deny', allow: [{ ports: [
+              { protocol: 'tcp', port: 443 },
+              { protocol: 'tcp', port: 53 },
+              { protocol: 'udp', port: 53 },
+            ] }] }
+            : { default: 'deny' },
+          ingress: { default: 'deny', hostLoopback: 'deny' },
+        },
         ui: { disable: process.platform !== 'win32', clipboard: 'none', allowInputInjection: false },
       };
       const preflight = await runtime.probe(request);

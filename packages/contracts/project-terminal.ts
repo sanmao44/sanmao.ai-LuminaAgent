@@ -3,6 +3,11 @@ import type { AgentProjectCommandSelection } from './project-command';
 
 export const AGENT_PROJECT_TERMINAL_COMMAND_MAX_LENGTH = 2_048;
 export const AGENT_PROJECT_TERMINAL_EXIT_NONZERO = 'PROJECT_TERMINAL_EXIT_NONZERO';
+const NPM_RESTORE_OPTIONS = 'ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/';
+export const PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND = {
+  posix: `npm ${NPM_RESTORE_OPTIONS}`,
+  windows: `npm.cmd ${NPM_RESTORE_OPTIONS}`,
+} as const;
 
 /** A narrow projection of successful reads. Never include raw shell output, script bodies or arbitrary names. */
 export type ProjectTerminalObservation = {

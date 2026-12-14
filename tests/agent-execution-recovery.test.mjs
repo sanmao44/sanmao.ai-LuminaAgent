@@ -396,6 +396,8 @@ test('full-access terminal recovery rejects success prose after a different comm
       if (modelCalls === 1) {
         assert.deepEqual(toolOptions?.toolNames, ['project_terminal']);
         assert.match(modelPrompts[0], /不同的、最小必要/u);
+        assert.match(modelPrompts[0], /Node 模块缺失/u);
+        assert.match(modelPrompts[0], /npm ci --ignore-scripts/u);
         return { content: null, tool_calls: [recovery] };
       }
       return { content: '核验命令成功，任务完成。', tool_calls: [] };

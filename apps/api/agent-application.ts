@@ -712,6 +712,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
   let progressToolCalls = 0;
   let showHtmlProgress = false;
   let showWorkspaceProgress = false;
+  let imageCandidateResponseReturned = false;
   let waitingForApproval = false;
   let workspaceDelivery: ReturnType<typeof createWorkspaceTextDelivery> | undefined;
   const reportProgress = (patch: AgentProgressPatch) => {
@@ -1514,7 +1515,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       const release = releaseRuntimeRequest;
       const response = createAgentStream(upstream, { ...(metadata.approval || metadata.needsInput ? {} : verificationFields()), ...metadata, ...oneTakeResponseFields, ...reviewResult(), commandSteps: publicExecutionSteps, deliverable: requestedDeliverable, ...(buildIntentPreview ? { intentPreview: buildIntentPreview() } : {}), followUpsFromText: metadata.followUpsFromText || ((text: string) => [...followUpsFromText(text, 'chat'), ...followUpsFromText(text, 'image')]) }, requestController.signal, async (result) => {
         signal.removeEventListener('abort', abortFromClient);
-        await finishAgentRun(agentRunId, { outcome: requestController.signal.aborted ? 'cancelled' : result.status === 'error' || failedVerification ? 'failed' : metadata.approval ? 'waiting' : 'completed' });
+        await finishAgentRun(agentRunId, { outcome: requestController.signal.aborted ? 'cancelled' : result.status === 'error' || (failedVerification && !imageCandidateResponseReturned) ? 'failed' : metadata.approval ? 'waiting' : 'completed' });
         await settleLlmLog?.(result);
         await release();
       });
@@ -5221,6 +5222,12 @@ const auditMcpCall = (
         : '图片已保存为候选稿，画面与需求是否相符尚未确认。本轮没有再次付费生成。';
       if (includeGenerationPrompt && generations[0]?.prompt) message += `\n\n实际使用的图片提示词\n\n${generations[0].prompt}`;
       if (projectDirectory) message += '\n\n候选稿未自动写入项目目录。';
+      if (preparedCaption) {
+        const caption = String(await preparedCaption).trim();
+        if (caption) message += `\n\n${caption}`;
+      }
+      llmResponseChars = message.length;
+      imageCandidateResponseReturned = true;
       failVerification(verificationGap);
       const delivery = { images: generated, batchItems, files: generatedFiles, generations,
         model: actualModel || agentRuntime.model.displayName, toolTrace };
@@ -5404,7 +5411,7 @@ const auditMcpCall = (
     });
   } finally {
     if (!streamOwnsRuntimeRequest) {
-      await finishAgentRun(agentRunId, { outcome: requestController.signal.aborted ? 'cancelled' : llmFailure || failedVerification ? 'failed' : waitingForApproval ? 'waiting' : 'completed' });
+      await finishAgentRun(agentRunId, { outcome: requestController.signal.aborted ? 'cancelled' : llmFailure || (failedVerification && !imageCandidateResponseReturned) ? 'failed' : waitingForApproval ? 'waiting' : 'completed' });
       if (!llmFailure) await settleLlmLog?.({ status: 'success', responseChars: llmResponseChars });
       await releaseRuntimeRequest();
     }
