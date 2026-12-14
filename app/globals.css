@@ -594,7 +594,7 @@ button,input,textarea{font:inherit;color:inherit} button{cursor:pointer;-webkit-
   grid-template-columns:repeat(4,minmax(0,1fr));
 }
 .image-actions-secondary{
-  grid-template-columns:minmax(0,1fr) 38px;
+  grid-template-columns:minmax(0,1fr) minmax(0,1fr) 38px;
 }
 .image-actions-main>button,
 .image-actions-secondary>button{
@@ -655,6 +655,16 @@ button,input,textarea{font:inherit;color:inherit} button{cursor:pointer;-webkit-
   border-color:var(--line-strong);
   font-weight:850;
 }
+.image-actions-secondary>button.download-share-action{
+  border-color:color-mix(in srgb,var(--accent) 50%,var(--line));
+  background:var(--accent-soft);
+  color:var(--accent-text);
+  font-weight:850;
+}
+.image-actions-secondary>button.download-share-action:disabled{
+  cursor:not-allowed;
+  opacity:.48;
+}
 .image-actions-main>button.reuse-action,
 .image-actions-secondary>button.reuse-action{
   border-color:color-mix(in srgb,var(--success) 34%,var(--line));
@@ -695,7 +705,7 @@ button,input,textarea{font:inherit;color:inherit} button{cursor:pointer;-webkit-
      columns so labels and touch targets have enough breathing room. */
   .image-actions-main{grid-template-columns:repeat(2,minmax(0,1fr))}
   .image-actions-main>button,.image-actions-secondary>button,.image-actions .more-wrap>button{height:32px;padding:0 4px;font-size:8px}
-  .image-actions-secondary{grid-template-columns:minmax(0,1fr) 36px}
+  .image-actions-secondary{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 36px}
   .image-actions .more-wrap{width:36px}
   .image-actions .more-wrap>button{width:36px}
 }
@@ -722,7 +732,7 @@ button,input,textarea{font:inherit;color:inherit} button{cursor:pointer;-webkit-
 @media(max-width:520px){
   .image-actions,.image-actions-main,.image-actions-secondary{gap:3px}
   .image-actions-main>button,.image-actions-secondary>button,.image-actions .more-wrap>button{padding:0 3px;font-size:7px}
-  .image-actions-secondary{grid-template-columns:minmax(0,1fr) 32px}
+  .image-actions-secondary{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 32px}
   .image-actions .more-wrap{width:32px}
   .image-actions .more-wrap>button{width:32px}
   .image-duration{left:6px;top:6px;height:22px;padding:0 6px;font-size:8px}

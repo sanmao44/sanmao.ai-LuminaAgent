@@ -324,11 +324,6 @@ function followUpPromptForMessage(message, label) {
 function directionsForMessage(message, kind) {
     const hasImage = kind === 'image' && Array.isArray(message?.images) && message.images.length > 0;
     if (!message || message.role !== 'assistant' || message.pending || message.interrupted || message.retrying || message.agentError || message.needsInput || message.approval || message.approvalResult || (!String(message.content || '').trim() && !hasImage)) return [];
-    if (Array.isArray(message?.followUps)) {
-        const structured = (followUpsForMessage(message.followUps, message.id) || [])
-            .filter((followUp) => kind === 'image' ? followUp.kind === 'image-edit' : followUp.kind === 'question');
-        if (structured.length) return structured;
-    }
     return fallbackAgentFollowUps(message, kind);
 }
 function clampNumber(value, min, max) {
@@ -350,7 +345,6 @@ function clipboardImageFiles(data) {
 }
 async function downloadShareImage(item) {
     const references = galleryReferences(item).filter((reference) => reference.kind === 'image' && reference.url);
-    if (!references.length) throw new Error('这张图片没有保存参考图，无法生成分享版');
     return downloadCanvasShareImage({
         id: item.id,
         url: item.url,
@@ -13976,7 +13970,7 @@ export default function Page() {
                                                 "下载原图"
                                             ]
                                         }),
-                                        viewerReferences.length ? /*#__PURE__*/ _jsxs("button", {
+                                        /*#__PURE__*/ _jsxs("button", {
                                             type: "button",
                                             className: "download-share-primary",
                                             onClick: ()=>void downloadShareImage(viewerItem).catch((error)=>notify(error instanceof Error ? error.message : '分享版下载失败')),
@@ -13987,7 +13981,7 @@ export default function Page() {
                                                 }),
                                                 "下载分享版"
                                             ]
-                                        }) : null,
+                                        }),
                                         /*#__PURE__*/ _jsxs("button", {
                                             type: "button",
                                             className: "danger",

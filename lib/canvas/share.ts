@@ -283,9 +283,11 @@ export async function downloadCanvasShareImage(item: ShareImageItem) {
     });
   });
 
-  context.fillStyle = "#192338";
-  context.font = `700 23px ${SHARE_FONT}`;
-  context.fillText(`参考图（按提交顺序 · ${references.length} 张）`, layout.padding, layout.referenceHeadingY + 24);
+  if (references.length) {
+    context.fillStyle = "#192338";
+    context.font = `700 23px ${SHARE_FONT}`;
+    context.fillText(`参考图（按提交顺序 · ${references.length} 张）`, layout.padding, layout.referenceHeadingY + 24);
+  }
   references.forEach((reference, index) => {
     const column = index % layout.referenceColumns;
     const row = Math.floor(index / layout.referenceColumns);

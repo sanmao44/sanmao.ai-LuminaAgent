@@ -395,7 +395,7 @@ test('image caption suggestions inspect the saved result when the chat model sup
   assert.match(await state.preparedCaption, /窗外冷光与台灯暖光/u);
 });
 
-test('image caption suggestions keep a text-only fallback when the chat model has no vision capability', async () => {
+test('image caption suggestions stay empty when the chat model has no vision capability', async () => {
   const image = load('./packages/tool-runtime/image-capability');
   const captionCalls = [];
   const state = { generated: [], batchItems: [], generations: [], generatedFiles: [] };
@@ -417,8 +417,8 @@ test('image caption suggestions keep a text-only fallback when the chat model ha
       finishGenerationLog: async () => {}, latestInstruction: '生成一只戴红围巾的猫', executionPublicState: { settings: {} },
     },
   });
-  assert.equal(typeof captionCalls[0].messages[1].content, 'string');
-  assert.match(await state.preparedCaption, /说明/u);
+  assert.equal(captionCalls.length, 0);
+  assert.match(await state.preparedCaption, /当前没有可用的视觉模型/u);
 });
 
 test('image caption suggestions use the last saved image for multi-image results', async () => {

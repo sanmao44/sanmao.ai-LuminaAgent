@@ -148,6 +148,7 @@ const AGENT_HTML_FILE_GENERATION_TIMEOUT_MS = 600_000;
 const AGENT_HTML_TOTAL_TIMEOUT_MS = 640_000;
 const AGENT_CLAUDE_MODEL_CALL_TIMEOUT_MS = 180_000;
 const CINEMATIC_DIRECTOR_CANDIDATE_TIMEOUT_MS = 75_000;
+const AGENT_IMAGE_CAPTION_CANDIDATE_TIMEOUT_MS = 75_000;
 // Search is a pre-answer dependency. It must not inherit the provider's long
 // request timeout, otherwise a stalled search blocks the whole chat surface.
 const AGENT_WEB_SEARCH_TOTAL_TIMEOUT_MS = 50_000;
@@ -608,9 +609,10 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     const generated = !existing.length && withIntentPreview.ok !== false && typeof withIntentPreview.message === 'string'
       ? followUpsFromText(withIntentPreview.message, Array.isArray(withIntentPreview.images) && withIntentPreview.images.length ? 'image' : 'chat')
       : existing;
+    const hasImageResult = Array.isArray(withIntentPreview.images) && withIntentPreview.images.length > 0;
     const output = withIntentPreview.deliverable === 'CLARIFY'
-      ? { ...withIntentPreview, needsInput: true, ...(generated.length ? { followUps: generated } : {}) }
-      : { ...withIntentPreview, ...(generated.length ? { followUps: generated } : {}) };
+      ? { ...withIntentPreview, needsInput: true, ...(generated.length ? { followUps: generated } : hasImageResult ? { followUps: [] } : {}) }
+      : { ...withIntentPreview, ...(generated.length ? { followUps: generated } : hasImageResult ? { followUps: [] } : {}) };
     return createApplicationJson(
       { ...(body.ok === true && !body.needsApproval && !body.needsInput && !body.cancelled
         && body.imageResultConfirmed !== false && body.deliverable !== 'CLARIFY' ? verificationFields() : {}),
@@ -1546,6 +1548,24 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     const trackedChatCompletion: typeof invokeTrackedChatCompletion = async (...args) => {
       if (execution) await checkpoint();
       return invokeTrackedChatCompletion(...args);
+    };
+    const imageCaptionCandidates = requestedChatModelId === 'auto'
+      ? orderedRuntimeCandidates.filter((candidate) => candidate.model.capabilities.includes('vision')).slice(0, 2)
+      : agentRuntime.model.capabilities.includes('vision') ? [agentRuntime] : [];
+    const trackedImageCaptionCompletion = async (
+      _provider: Parameters<typeof chatCompletion>[0],
+      _rawModelId: Parameters<typeof chatCompletion>[1],
+      payload: Parameters<typeof chatCompletion>[2],
+      signal?: Parameters<typeof chatCompletion>[3],
+    ) => {
+      if (!imageCaptionCandidates.length) throw new Error('没有可用于分析生成图片的视觉模型。');
+      const callSignal = signal || requestController.signal;
+      const request = steerableChatPayload(payload);
+      const response = requestedChatModelId === 'auto'
+        ? await composition.invokeCandidateChatModels(imageCaptionCandidates, request, callSignal, AGENT_IMAGE_CAPTION_CANDIDATE_TIMEOUT_MS)
+        : await composition.invokeSpecificChatModel(imageCaptionCandidates[0]!, request, callSignal);
+      recordLlmUsage(response);
+      return response;
     };
     const trackedSelectedChatCompletion = async (
       payload: Parameters<typeof chatCompletion>[2],
@@ -4012,7 +4032,8 @@ const auditMcpCall = (
         requestedImageCapability,
         strictImageEditReference: imageEvidence.correctsPreviousImage,
         latestRefs,
-        trackedChatCompletion: invokeTrackedChatCompletion,
+        trackedChatCompletion: trackedImageCaptionCompletion,
+        imageCaptionVisionAvailable: imageCaptionCandidates.length > 0,
         agentRuntime,
         requestedAgentImageModelId,
         getRuntimeImageGenerationModel,

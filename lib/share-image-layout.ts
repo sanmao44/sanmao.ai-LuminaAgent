@@ -190,7 +190,9 @@ export function buildShareImageLayout(options: {
   const referenceRows = Math.ceil(Math.max(0, options.referenceCount) / referenceColumns);
   const referenceHeadingY = promptFrame.y + promptFrame.height + 48;
   const referenceTilesY = referenceHeadingY + 36;
-  const referenceBottomY = referenceTilesY + (referenceRows ? referenceRows * REFERENCE_TILE_HEIGHT + Math.max(0, referenceRows - 1) * REFERENCE_TILE_GAP : 0);
+  const referenceBottomY = referenceRows
+    ? referenceTilesY + referenceRows * REFERENCE_TILE_HEIGHT + Math.max(0, referenceRows - 1) * REFERENCE_TILE_GAP
+    : promptFrame.y + promptFrame.height;
   const footerY = referenceBottomY + 56;
   const canvasHeight = footerY + FOOTER_HEIGHT + padding;
   return {

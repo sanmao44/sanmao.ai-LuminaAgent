@@ -21,6 +21,7 @@ export type ImageCapabilityPorts = {
   strictImageEditReference?: boolean;
   latestRefs: readonly Record<string, unknown>[];
   trackedChatCompletion: (provider: unknown, model: string, payload: Record<string, unknown>, signal?: AbortSignal) => Promise<{ choices?: Array<{ message?: { content?: unknown } }> } | null>;
+  imageCaptionVisionAvailable?: boolean;
   agentRuntime: { provider: unknown; model: { rawId: string; capabilities?: readonly string[] } };
   requestedAgentImageModelId?: string;
   getRuntimeImageGenerationModel: (id?: string | null) => Promise<{ provider: unknown; model: { id: string; rawId: string; displayName: string } } | null>;
@@ -162,7 +163,7 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
   const {
     observer, latest, requestController, imageToolsAllowed, batchPlanContent,
     isBareImageExecution, extractBatchPrompts, fallbackImagePrompt, requestedImageCapability, strictImageEditReference, latestRefs,
-    trackedChatCompletion, agentRuntime, requestedAgentImageModelId, getRuntimeImageGenerationModel,
+    trackedChatCompletion, imageCaptionVisionAvailable, agentRuntime, requestedAgentImageModelId, getRuntimeImageGenerationModel,
     getRuntimeImageModelForCapability, appendGenerationLog, sourceForLog, taskContext, startGenerationLog,
     referenceRecords, getRuntimeImageModelCandidates, editImage, generateImage, generateImageWithReferences,
     persistGenerationResult, imageDownloadAuth, finishGenerationLog, reviewImageArtifact, localReviewEnabled, deliverImageToProject, onSavedImageDelivery, latestInstruction, agentRunId, skipCaption, includeGenerationPrompt, imageBatchQuantityPreplanned, executionPublicState,
@@ -403,26 +404,32 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
           // The UI continues from the last image in a multi-image assistant
           // message, so suggestions must describe that same image.
           const savedImageUrl = String(stored.images.at(-1)?.url || '').trim();
-          const canInspectImage = agentRuntime.model.capabilities?.includes('vision') === true;
+          const canInspectImage = imageCaptionVisionAvailable
+            ?? (agentRuntime.model.capabilities?.includes('vision') === true);
           const captionText = `用户意图：${String(latest?.content || '').slice(0, 1200)}\n已确认的图片提示词：${prompt.slice(0, 4000)}`;
-          const captionContent = canInspectImage && savedImageUrl
-            ? [
+          const unavailableCaption = canInspectImage
+            ? '图片已保存。图片视觉分析暂时失败，因此没有生成基于图片内容的延展方向。'
+            : '图片已保存。当前没有可用的视觉模型，未生成基于图片内容的延展方向。';
+          if (!canInspectImage || !savedImageUrl) {
+            preparedCaption = Promise.resolve(unavailableCaption);
+          } else {
+            const captionContent = [
               { type: 'text' as const, text: `${captionText}\n\n请先观察这张已生成图片，再完成下面任务。` },
               { type: 'image_url' as const, image_url: { url: savedImageUrl } },
-            ]
-            : captionText;
-          preparedCaption = trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, {
+            ];
+            preparedCaption = trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, {
             messages: [
-              { role: 'system', content: canInspectImage
-                ? '你正在为一张刚生成的图片提供后续编辑建议。请先根据图片实际可见内容识别主体、场景、构图、光线、色彩和风格，再写一段简短中文创作说明。末尾必须添加“下一版可尝试方向”小标题，并使用 1.、2.、3. 的有序列表列出恰好 3 个互不重复、具体且可直接用于基于当前图片继续修改的方向。每条必须针对图片中不同的可见特征，例如主体动作或细节、构图或镜头、环境或光影；不要套用固定的“优化光线和色彩 / 强化细节质感 / 尝试另一种风格”，不要假装看到了图片中不可见的内容。使用自然、精炼的 Markdown。'
-                : '只根据用户意图和已确认的图片提示词，写一段简短中文创作说明。末尾必须添加“下一版可尝试方向”小标题，并使用 1.、2.、3. 的有序列表列出恰好 3 个互不重复、具体且可直接用于基于当前图片继续修改的方向。方向应围绕这张图的主体、场景、构图或风格，不要套用固定模板。不要假装逐像素看到了图片，不要重复已完成生成。使用自然、精炼的 Markdown。' },
+              { role: 'system', content: '你正在为一张刚生成的图片提供后续编辑建议。必须实际查看随消息提供的图片，再写一段简短中文创作说明。末尾添加“下一版可尝试方向”小标题，并用 1.、2.、3. 的有序列表列出恰好 3 个互不重复、具体且可直接用于基于当前图片继续修改的方向。三条分别针对不同的可见特征，例如主体动作或细节、构图或镜头、环境或光影；不要套用固定模板，不要假装看到了图中不可见的内容。使用自然、精炼的 Markdown。' },
               { role: 'user', content: captionContent },
             ],
             tool_choice: 'none',
-          }, requestController.signal).then((result: { choices?: Array<{ message?: { content?: unknown } }> } | null) => String(result?.choices?.[0]?.message?.content || '').trim()).catch((error: unknown) => {
-            if (requestController.signal.aborted) throw requestController.signal.reason || error;
-            return '本版已按你确认的创作方向生成。下一版可以继续调整主体细节、构图视角或环境氛围。';
-          });
+            }, requestController.signal)
+              .then((result: { choices?: Array<{ message?: { content?: unknown } }> } | null) => String(result?.choices?.[0]?.message?.content || '').trim() || unavailableCaption)
+              .catch((error: unknown) => {
+                if (requestController.signal.aborted) throw requestController.signal.reason || error;
+                return unavailableCaption;
+              });
+          }
         }
         const generatedImageOutputs: Array<Record<string, unknown>> = stored.images.map((image: RuntimeImage, index: number) => {
           const itemRuntime = images[index]?.itemRuntime || selectedImageRuntime;

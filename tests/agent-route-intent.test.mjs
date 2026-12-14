@@ -4025,6 +4025,26 @@ test('standalone image delivery keeps the vision-based caption instead of runnin
   assert.equal(agent.calls.filter((payload) => payload.messages.some((message) => Array.isArray(message.content))).length, 1);
 });
 
+test('image caption analysis failure returns no generic image directions', async () => {
+  const agent = harness({
+    chatCapabilities: ['chat', 'vision'],
+    reply: (payload) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      if (offered.includes('image_generate')) return { content: '<tool_call>{"name":"image_generate","arguments":{"prompt":"海边日落时的橘猫"}}</tool_call>' };
+      if (payload.messages.some((message) => Array.isArray(message.content) && message.content.some((part) => part?.type === 'image_url'))) return { content: '' };
+      return { content: '图片已生成。' };
+    },
+  });
+  const data = await agent.post([{ role: 'user', content: '生成一张海边日落时的橘猫' }]);
+
+  assert.equal(data.images.length, 1);
+  assert.match(data.message, /视觉分析暂时失败/u);
+  assert.deepEqual(data.followUps, []);
+  assert.equal(agent.candidateCalls.some((call) => call.modelIds.includes('test-chat')
+    && call.payload.messages.some((message) => Array.isArray(message.content)
+      && message.content.some((part) => part?.type === 'image_url'))), true);
+});
+
 test('image generation switches to the next configured model after a definitive rejection', async () => {
   const backupProvider = { id: 'backup', name: 'Backup', platform: 'openai', enabled: true };
   const backupModel = {
