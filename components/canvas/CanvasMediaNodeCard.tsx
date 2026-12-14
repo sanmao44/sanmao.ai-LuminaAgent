@@ -302,7 +302,7 @@ export default function CanvasMediaNodeCard({
                 onEditingChange={onRenamingChange}
                 className="canvas-inline-name-editor canvas-node-name"
               />
-              {(data.model || data.kind === "audio" || data.kind === "video") && (
+              {(data.model || (data.url && (data.kind === "audio" || data.kind === "video"))) && (
                 <small>{data.model || (data.kind === "video" ? "视频" : `${data.mimeType || "音频"}${data.durationMs ? ` · ${formatCanvasAudioDuration(data.durationMs)}` : ""}`)}</small>
               )}
             </span>

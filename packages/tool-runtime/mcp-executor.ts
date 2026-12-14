@@ -104,6 +104,8 @@ export async function executeMcpTool(input: {
   callId?: string;
   server: McpServerConfig;
   meta: McpToolMeta;
+  /** Set only by the server's authorized progress reader. */
+  jobRead?: boolean;
   args: Record<string, unknown>;
   signal?: AbortSignal;
   timeoutMs: number;
@@ -143,10 +145,14 @@ export async function executeMcpTool(input: {
       } else moveVerified = true;
     }
     // Strip pixels before decorating, observing or returning any tool receipt.
-    const job = !result.isError && !['filesystem', 'playwright', 'windows-mcp'].includes(server.catalogId || '')
+    const receipt = !result.isError && !['filesystem', 'playwright', 'windows-mcp'].includes(server.catalogId || '')
       ? result.job ?? readMcpJobReceipt(result.text) : undefined;
+    // Ordinary reads may contain task_id and status alongside business data. Do not turn
+    // them into delivery evidence. Keep URL-bearing receipts compact to exclude signed links.
+    const job = !meta.readOnly || input.jobRead ? receipt : undefined;
+    const compact = job || (receipt && /https?:/iu.test(result.text) ? receipt : undefined);
     const safeResult: McpCallResult = { isError: result.isError,
-      text: job ? JSON.stringify(job) : redactMcpBinaryText(result.text, result.images), ...(job ? { job } : {}),
+      text: compact ? JSON.stringify(compact) : redactMcpBinaryText(result.text, result.images), ...(job ? { job } : {}),
       ...(result.errorCode ? { errorCode: result.errorCode } : {}), ...(result.fileTextEvidence === false ? { fileTextEvidence: false } : {}) };
     const ok = !result.isError;
     const info = { ...base, args: effectiveArgs, result: safeResult, durationMs: Date.now() - startedAt, ok, text: safeResult.text };

@@ -47,6 +47,6 @@ export async function resumeAssistantApproval(input: {
     outcome = { status: 502, body: { error: '未能核对续跑结果，请先检查实际输出。', consumed: true } };
   }
   const commandSteps = [...steps.values()];
-  const run = await settle?.(outcome.status, outcome.body, commandSteps);
+  const run = await settle?.(outcome.status, outcome.body, commandSteps, outcome.verifiedJobRead);
   return { status: outcome.status, body: { ...outcome.body, ...(run?.mcpJobAvailable ? { agentRunStatus: run } : {}), ...(steps.size ? { commandSteps } : {}) } };
 }

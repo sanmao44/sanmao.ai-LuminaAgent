@@ -391,46 +391,11 @@ function Install-SanmaoFfmpegBinary([string]$TargetPath) {
 
 
 function Get-SanmaoSourceFingerprint {
-  if (Get-Command node -ErrorAction SilentlyContinue) {
-    $scriptPath = Join-Path $PSScriptRoot 'source-fingerprint.mjs'
-    $commandOutput = & node $scriptPath --root $root 2>$null
-    if ($LASTEXITCODE -eq 0) {
-      $fingerprint = [string]($commandOutput | Select-Object -Last 1)
-      $fingerprint = $fingerprint.Trim()
-      if ($fingerprint -match '^[a-f0-9]{64}$') { return $fingerprint }
-    }
-  }
-
-  $files = @()
-  foreach ($directory in @('app', 'components', 'lib', 'public')) {
-    $path = Join-Path $root $directory
-    if (Test-Path -LiteralPath $path) { $files += Get-ChildItem -LiteralPath $path -Recurse -File -Force -ErrorAction SilentlyContinue }
-  }
-  foreach ($fileName in @('next.config.ts', 'next.config.js', 'tsconfig.json', 'package.json', 'package-lock.json')) {
-    $path = Join-Path $root $fileName
-    if (Test-Path -LiteralPath $path -PathType Leaf) { $files += Get-Item -LiteralPath $path }
-  }
-  $files += Get-ChildItem -LiteralPath $root -Filter '.env*' -File -Force -ErrorAction SilentlyContinue
-  $hash = [System.Security.Cryptography.SHA256]::Create()
-  try {
-    # Sort by full path using an ordinal (case-sensitive) comparer so the ordering
-    # exactly matches the Node runtime's default Array.prototype.sort() ordering.
-    $fullPaths = [System.Collections.Generic.List[string]]::new()
-    foreach ($file in $files) { [void]$fullPaths.Add($file.FullName) }
-    $fullPaths.Sort([System.Collections.Generic.Comparer[string]]::Create([System.Comparison[string]]{ param($a,$b) [string]::CompareOrdinal($a,$b) }))
-    foreach ($fullPath in $fullPaths) {
-      $relative = $fullPath.Substring($root.Length).TrimStart('\', '/') -replace '\\', '/'
-      $pathBytes = [System.Text.Encoding]::UTF8.GetBytes($relative)
-      $nullBytes = [byte[]](0)
-      $contentBytes = [System.IO.File]::ReadAllBytes($fullPath)
-      [void]$hash.TransformBlock($pathBytes, 0, $pathBytes.Length, $pathBytes, 0)
-      [void]$hash.TransformBlock($nullBytes, 0, 1, $nullBytes, 0)
-      if ($contentBytes.Length -gt 0) { [void]$hash.TransformBlock($contentBytes, 0, $contentBytes.Length, $contentBytes, 0) }
-      [void]$hash.TransformBlock($nullBytes, 0, 1, $nullBytes, 0)
-    }
-    [void]$hash.TransformFinalBlock([byte[]]@(), 0, 0)
-    return ([System.BitConverter]::ToString($hash.Hash)).Replace('-', '').ToLowerInvariant()
-  } finally { $hash.Dispose() }
+  $scriptPath = Join-Path $PSScriptRoot 'source-fingerprint.mjs'
+  $commandOutput = & node $scriptPath --root $root
+  $fingerprint = ([string]($commandOutput | Select-Object -Last 1)).Trim()
+  if ($LASTEXITCODE -ne 0 -or $fingerprint -notmatch '^[a-f0-9]{64}$') { throw '未能核对源码版本，请确认程序文件完整且可读。' }
+  return $fingerprint
 }
 
 # Releases before 0.7.5 overwrote apply-update.ps1 with their running updater
@@ -1053,7 +1018,7 @@ if ($existing) {
   $modeMismatch = $existing.NetworkMode -ne $networkMode
   $lifecycleMismatch = $existing.LifecycleEnabled -ne (-not $Lan.IsPresent)
   $identityStale = Test-SanmaoServerIdentityStale -ServerInfo $existing
-  $buildStale = (Test-SanmaoBuildStale -or Test-SanmaoServedBuildStale -or $identityStale)
+  $buildStale = $identityStale -or (Test-SanmaoServedBuildStale) -or (Test-SanmaoBuildStale)
   if (($modeMismatch -or $lifecycleMismatch -or $buildStale -or $ForceRestart.IsPresent) -and $Lan.IsPresent) { Ensure-SanmaoLanPassword }
   $freeRelayMismatch =
     ($script:FreeRelayRequested -and (
@@ -1278,34 +1243,7 @@ $buildIdPath = Join-Path $root '.next\BUILD_ID'
 
 $needBuild = (-not $SkipBuild.IsPresent) -and (($ForceBuild.IsPresent) -or ($env:SANMAO_FORCE_BUILD -eq '1') -or (-not (Test-SanmaoBuildArtifacts)))
 if (-not $needBuild -and -not $SkipBuild.IsPresent) {
-  $buildTime = (Get-Item -LiteralPath $buildIdPath).LastWriteTimeUtc
-  $files = @()
-  foreach ($d in @('app', 'components', 'lib', 'public')) {
-    $dir = Join-Path $root $d
-    if (Test-Path -LiteralPath $dir) { $files += Get-ChildItem -LiteralPath $dir -Recurse -File -Force -ErrorAction SilentlyContinue }
-  }
-  foreach ($f in @('next.config.ts', 'next.config.js', 'tsconfig.json', 'package.json', 'package-lock.json')) {
-    $p = Join-Path $root $f
-    if (Test-Path -LiteralPath $p) { $files += Get-Item -LiteralPath $p }
-  }
-  $files += Get-ChildItem -LiteralPath $root -Filter '.env*' -File -Force -ErrorAction SilentlyContinue
-  $newest = $files | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
-  $needBuild = $true
-  if ($newest -and $newest.LastWriteTimeUtc -lt $buildTime) { $needBuild = $false }
-}
-if (-not $needBuild -and -not $SkipBuild.IsPresent) {
-  $builtSourceFingerprintPath = Join-Path $root '.next\.sanmao-source-fingerprint'
-  $currentSourceFingerprint = Get-SanmaoSourceFingerprint
-  if (-not (Test-Path -LiteralPath $builtSourceFingerprintPath -PathType Leaf)) {
-    $needBuild = $true
-  } else {
-    try {
-      $builtFingerprint = (Get-Content -LiteralPath $builtSourceFingerprintPath -Raw -ErrorAction Stop).Trim().ToLowerInvariant()
-      if (-not $builtFingerprint -or $builtFingerprint -ne $currentSourceFingerprint) { $needBuild = $true }
-    } catch {
-      $needBuild = $true
-    }
-  }
+  $needBuild = Test-SanmaoBuildStale
 }
 
 if ($SkipBuild.IsPresent) {

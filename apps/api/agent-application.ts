@@ -42,7 +42,7 @@ import { tabbitBrowserTool } from '@/lib/tools';
 import { parseToolArguments } from '@/lib/tools/call-arguments';
 import type { AgentBrowserToolUse as BrowserToolUse, AgentMcpAuditDecision as McpAuditDecision } from '@/apps/api/agent-composition';
 
-import { type McpRepeatTracker, type ToolLoopCall, type ToolLoopMessage, type ToolLoopTraceStep } from '@/packages/tool-runtime/tool-loop';
+import { MCP_JOB_READ, type McpRepeatTracker, type ToolLoopCall, type ToolLoopMessage, type ToolLoopTraceStep } from '@/packages/tool-runtime/tool-loop';
 import { createToolExecutionAdapter, type ToolExecutionAdapterDependencies } from '@/packages/tool-runtime/adapter';
 import { ToolRuntime, type ToolRuntimeCall } from '@/packages/tool-runtime/runtime';
 import { createMcpVisionContext } from '@/packages/tool-runtime/mcp-executor';
@@ -109,8 +109,8 @@ import { connectorBlocker, connectorDirective, connectorInstruction, resolveConn
 import { planAgentRequest } from '@/packages/agent-core/request-planning';
 import { isExecutableImageIntent, isImageDeliverable, resolveImageTurnIntent } from '@/packages/tool-runtime/image-turn-policy';
 import { normalizeImagePromptBatch } from '@/packages/tool-runtime/image-capability';
-import { approvalServerDigest } from '@/apps/api/agent-mcp-job';
-import { uniqueMcpWrites, mcpFollowupIncompleteMessage, mcpFollowupPartialMessage, mcpFollowupStopMessage, mcpFollowupSummaryPrompt, recoverInitialToolCalls, runCapabilityFollowups, runMcpCapabilityFollowup } from '@/apps/api/agent-execution';
+import { approvalServerDigest, originalJobServer, jobReadObservation, readbackInputDigest } from '@/apps/api/agent-mcp-job';
+import { conflictingMediaWrites, mediaBatchCorrection, mediaBatchIncomplete, uniqueMcpWrites, mcpFollowupIncompleteMessage, mcpFollowupPartialMessage, mcpFollowupStopMessage, mcpFollowupSummaryPrompt, recoverInitialToolCalls, runCapabilityFollowups, runMcpCapabilityFollowup } from '@/apps/api/agent-execution';
 import type { AgentHttpInput } from '@/apps/api/agent-http-contract';
 import { applicationJson as createApplicationJson, publicModelInputError, type AgentAssistantCheckpointInput } from '@/apps/api/agent-application-contract';
 import { formatAgentCapabilitySnapshot } from '@/packages/agent-core/capability-snapshot';
@@ -680,7 +680,9 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
   const toolOutcomes: ToolOutcome[] = [];
   let parallelReviews: AgentReviewReceipt[] = [];
   const reviewResult = (): AgentParallelReviewResult => parallelReviews.length ? { parallelReviews } : {};
-  const checkpoint = (completedToolCall = false, metadata?: AgentAssistantCheckpointInput, savedImageDelivery?: AgentSavedImageDelivery) => execution?.checkpoint({
+  const checkpoint = (completedToolCall = false, metadata?: AgentAssistantCheckpointInput, savedImageDelivery?: AgentSavedImageDelivery,
+    jobRead?: ReturnType<typeof jobReadObservation>) => execution?.checkpoint({
+    ...(jobRead ? { jobRead } : {}),
     completedToolCall,
     ...(savedImageDelivery ? { savedImageDelivery } : {}),
     ...(metadata ? { checkpoint: metadata } : {}),
@@ -2967,6 +2969,7 @@ ${imageModelText}`;
     const desktopCaptureExplicitlyForbidden = desktopInstructionPolicy.screenshotExplicitlyForbidden;
 
     const mcpServerById = new Map(mcpRuntime.servers.map((server) => [server.id, server] as const));
+    const jobServerDigests = new Map(mcpRuntime.servers.map(server => [server.id, approvalServerDigest(server)]));
 const mcpFilesystemRoots = mcpAllowedThisTurn ? [...requestedFilesystemRoots] : [];
 const mcpFilesystemWriteRoots = mcpAllowedThisTurn ? [...listFilesystemWriteRoots()] : [];
 const projectFilesystemScope = () => ({
@@ -3593,7 +3596,7 @@ const auditMcpCall = (
       .filter((call: ToolLoopCall): call is ToolRuntimeCall => typeof call?.function?.name === 'string' && offeredToolNames.has(call.function.name))
       .filter((call: ToolLoopCall) => imageToolsAllowed || !isImageToolCall(call));
     if (inlineToolCalls.length) {
-      toolCalls = inlineToolCalls.slice(0, 1);
+      toolCalls = connector?.generatesMedia ? inlineToolCalls : inlineToolCalls.slice(0, 1);
       toolCallMessage = { ...message, content: null, tool_calls: toolCalls };
     }
     if (imageGenerationRequest && !textFileFallbackRequested && !toolCalls.some((call: any) => call?.function?.name === 'image_generate' || call?.function?.name === 'image_edit')) {
@@ -3682,6 +3685,12 @@ const auditMcpCall = (
       return !artifactGenerationRequest;
     });
     const requiredToolNames = new Set(recoveryTools.map((tool) => tool.function.name));
+    const remoteWrites = new Set(mcpTools.filter(tool => tool.mcp && !tool.mcp.readOnly
+      && !['filesystem', 'windows-mcp', 'playwright'].includes(mcpServerById.get(tool.mcp.serverId)?.catalogId || '')
+      && tool.mcp.serverId !== 'tabbit').map(tool => tool.name));
+    const mediaConflict = () => connector?.generatesMedia && conflictingMediaWrites(toolCalls, name => remoteWrites.has(name));
+    const replanMedia = mediaConflict();
+    if (replanMedia) toolCalls = [];
     if (!textDelivery && requiresInitialToolCall && !toolCalls.some((call) => requiredToolNames.has(call.function.name))
       && !forcedSkillRead) {
       // An unrelated call is not evidence of progress. Recover before it can have side effects.
@@ -3707,14 +3716,18 @@ const auditMcpCall = (
       requestController.signal.throwIfAborted();
       reportProgress({ stage: 'tool', message: '正在重新匹配本轮可执行的工具…' });
       const retry = await trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, {
-        messages: [...llmMessages, { role: 'user', content: '刚才没有形成可执行的工具调用。按我上一条请求，从当前提供的工具中选择相关项并发出结构化调用。只使用原请求授权的目标和参数，无需重新确认已明确的要求。不得新增授权、替换操作或声称已经执行。' }],
+        messages: [...llmMessages, { role: 'user', content: replanMedia ? mediaBatchCorrection : '刚才没有形成可执行的工具调用。按我上一条请求，从当前提供的工具中选择相关项并发出结构化调用。只使用原请求授权的目标和参数，无需重新确认已明确的要求。不得新增授权、替换操作或声称已经执行。' }],
         tools: recoveryTools,
         tool_choice: 'auto',
       }, requestController.signal);
       requestController.signal.throwIfAborted();
       const retryMessage = retry?.choices?.[0]?.message;
-      toolCalls = recoverInitialToolCalls(retryMessage, recoveryTools);
+      toolCalls = recoverInitialToolCalls(retryMessage, recoveryTools, connector?.generatesMedia);
       if (toolCalls.length) toolCallMessage = { ...retryMessage, content: null, tool_calls: toolCalls };
+    }
+    if (mediaConflict() || (replanMedia && !toolCalls.length)) {
+      failVerification('tool_incomplete', mediaBatchIncomplete);
+      return applicationJson({ ok: true, message: mediaBatchIncomplete, images: [], files: [], deliverable: requestedDeliverable });
     }
     const terminalRecoveryTools = initialCallableTools.filter((tool) => tool.function.name === projectTerminalTool.name);
     let terminalRecoveryAttempted = false;
@@ -3916,11 +3929,8 @@ const auditMcpCall = (
       toolCalls = toolCalls.slice(0, 1);
       toolCallMessage = { ...toolCallMessage, tool_calls: toolCalls };
     }
-    const remoteWrites = new Set(mcpTools.filter(tool => tool.mcp && !tool.mcp.readOnly
-      && !['filesystem', 'windows-mcp', 'playwright'].includes(mcpServerById.get(tool.mcp.serverId)?.catalogId || '')
-      && tool.mcp.serverId !== 'tabbit').map(tool => tool.name));
     if (toolCalls.length > 1 && remoteWrites.size) {
-      toolCalls = uniqueMcpWrites(toolCalls, remoteWrites, connector?.generatesMedia);
+      toolCalls = uniqueMcpWrites(toolCalls, remoteWrites);
       toolCallMessage = { ...toolCallMessage, tool_calls: toolCalls };
     }
     const executionCalls = [...toolCalls].sort((left: any, right: any) => Number(isArchiveToolCall(left)) - Number(isArchiveToolCall(right)));
@@ -4230,6 +4240,13 @@ const auditMcpCall = (
 
         }
         const guard = guardMcpCall(meta, args);
+        if (call[MCP_JOB_READ] !== undefined && (!meta.readOnly || policy.tool?.risk !== 'read'
+          || !originalJobServer(listMcpServers(), meta.serverId, jobServerDigests.get(meta.serverId))
+          || !guard.ok || guard.approval || readbackInputDigest(guard.args) !== readbackInputDigest(args))) {
+          const reason = '原连接、查询参数或只读权限已变化，已停止查询。';
+          auditMcpCall(meta, { risk: policy.tool?.risk, allowed: false, decision: 'guard', ok: false, summary: reason });
+          return { deny: reason };
+        }
         if (!guard.ok) { usedMcpTools.push({ server: meta.serverName, name: meta.toolName, readOnly: meta.readOnly, ok: false }); auditMcpCall(meta, { risk: policy.tool?.risk, allowed: false, decision: 'guard', ok: false, summary: guard.error }); return { deny: guard.error }; }
         const rememberedToolPolicy = policy.tool?.id ? toolApprovalPolicy(policy.tool.id) : 'ask';
         const localEdit = isFilesystemEditCall(server, meta.toolName);
@@ -4416,7 +4433,7 @@ const auditMcpCall = (
              outputDigest: receipt?.sha256 || digestCheckpointValue(result.results.map((message) => message.content).join('\n')),
              outcome,
               replay,
-           }, receipt);
+           }, receipt, call[MCP_JOB_READ] !== undefined ? jobReadObservation(call.id, result.results) : undefined);
         }
       },
     });
@@ -4852,10 +4869,7 @@ const auditMcpCall = (
             }]),
         } : undefined,
         onVerification: (message) => reportProgress({ stage: 'tool', message }),
-        jobServerDigest: id => {
-          const server = mcpServerById.get(id);
-          return server && approvalServerDigest(server);
-        },
+        jobServerDigest: id => jobServerDigests.get(id),
         saveMcpJob: execution?.saveMcpJob,
         saveVerificationSummary: retestTracker?.save ?? (execution?.saveVerificationSummary
           ? (summary, id) => execution.saveVerificationSummary!(summary, id) : undefined),
@@ -4882,7 +4896,7 @@ const auditMcpCall = (
             ? parseInlineToolCalls(rawReply.content, callTools)
             : [];
           return inlineCalls.length
-            ? { ...rawReply, content: null, tool_calls: inlineCalls.slice(0, 1) }
+            ? { ...rawReply, content: null, tool_calls: connector?.generatesMedia ? inlineCalls : inlineCalls.slice(0, 1) }
             : rawReply;
         },
         // Allow a final answer from the last receipt. The loop enforces the call budget before dispatch.
@@ -4939,7 +4953,7 @@ const auditMcpCall = (
         if (mcpLoop.verificationGap) failVerification(mcpLoop.verificationGap, message);
         llmResponseChars = message.length;
         const delivery = { images: generated, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName,
-          mcpTools: usedMcpTools, toolTrace, ...(mcpLoop.jobPending ? { mcpJobPending: true as const } : {}) };
+          mcpTools: usedMcpTools, toolTrace, remoteDelivery: mcpLoop.remoteDelivery, ...(mcpLoop.jobPending ? { mcpJobPending: true as const } : {}) };
         return wantsStream ? streamResult(null, { ...delivery, fallback: message })
           : applicationJson({ ok: true, message, ...delivery, deliverable: requestedDeliverable });
       }

@@ -90,3 +90,40 @@ test('retry settlement updates only the in-flight version and retains earlier ve
   assert.equal(message.content, '请求失败：工具执行失败。');
   assert.equal(message.agentError, true);
 });
+
+test('initial and regenerated replies retain the exact interrupted version and reject unverified stream claims', () => {
+  const durable = status('interrupted', { mcpJobAvailable: true, error: '外部任务 a1 等待结果', recovery: 'safe_to_continue' });
+  const error = Object.assign(new Error('断线'), { agentRunStatus: durable, progressSteps: [{ label: '检查进度' }] });
+  for (const retryVersionId of [undefined, 'new']) {
+    const request = { runId: durable.runId, pendingId: 'answer', retryVersionId, partialText: '已交付' };
+    const message = { id: request.pendingId, content: '已交付', pending: true, agentError: true, agentRunRecoveryIssue: '旧错误',
+      assistantRun: { runId: durable.runId, retryVersionId }, versions: retryVersionId ? [{ id: 'old', content: '上一版' }, { id: 'new', content: '' }] : undefined };
+    const retained = lifecycle.retainInterruptedAssistantRun([message], request, error);
+    const [settled] = JSON.parse(JSON.stringify(retained.messages));
+    assert.equal(settled.content, durable.error);
+    assert.equal(settled.assistantRun.runId, durable.runId);
+    assert.equal(settled.agentRunStatus.mcpJobAvailable, true);
+    assert.deepEqual(settled.progressSteps, error.progressSteps);
+    assert.equal(settled.pending, undefined);
+    assert.equal(settled.agentError, undefined);
+    assert.equal(settled.agentRunRecoveryIssue, undefined);
+    if (retryVersionId) {
+      assert.equal(settled.activeVersion, 1);
+      assert.equal(settled.versions[0].content, '上一版');
+      assert.equal(settled.versions[1].content, durable.error);
+    }
+    assert.equal(lifecycle.retainInterruptedAssistantRun([message], { ...request, runId: 'stale' }, error), undefined);
+    assert.equal(lifecycle.retainInterruptedAssistantRun([message], { ...request, retryVersionId: 'stale' }, error), undefined);
+    assert.equal(lifecycle.retainInterruptedAssistantRun([message], request, new Error('failed')), undefined);
+  }
+});
+
+test('history restores controls for the latest bound reply only, including after a reload with queued user input', () => {
+  const run = status('interrupted', { mcpJobAvailable: true, recovery: 'safe_to_continue' });
+  const reply = { role: 'assistant', content: '等待结果', assistantRun: { runId: run.runId }, agentRunStatus: run };
+  assert.deepEqual(lifecycle.interruptedAssistantStatus(JSON.parse(JSON.stringify([reply, { role: 'user', content: '排队' }]))), run);
+  for (const history of [[], [{ ...reply, assistantRun: undefined }], [{ ...reply, assistantRun: { runId: 'other' } }],
+    [reply, { role: 'assistant', content: '已经结束' }], [{ ...reply, agentRunStatus: status('cancelled') }]]) {
+    assert.equal(lifecycle.interruptedAssistantStatus(history), null);
+  }
+});

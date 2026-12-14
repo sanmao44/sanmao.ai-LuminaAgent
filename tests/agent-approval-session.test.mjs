@@ -275,3 +275,22 @@ test('审批后未结束的外部任务可继续查询，刷新不会恢复写�
   assert.equal(merged.approval, undefined);
   assert.equal(merged.interrupted, true);
 });
+
+test('approved remote results render as message content and stale pending snapshots cannot overwrite them', () => {
+  const session = chat('approval-links', [ordinaryApproval]);
+  const link = '[打开远端成果](https://cdn.example/movie.mp4)';
+  const done = applyApprovalOutcomeToSession(session, ordinaryApproval.id, { message: link, remoteDelivery: 'link_only' });
+  for (const [item] of [done.messages, mergeResolvedApprovalOutcomes(session.messages, done.messages)]) {
+    assert.equal(item.remoteDelivery, 'link_only');
+    assert.equal(item.content, link);
+    assert.equal(item.approval, undefined);
+    assert.equal(item.approvalResult, undefined);
+  }
+  const status = { runId: 'r1', state: 'interrupted', recovery: 'safe_to_continue', mcpJobAvailable: true };
+  const waiting = applyApprovalOutcomeToSession(session, ordinaryApproval.id, { agentRunStatus: status, message: '查询中',
+    remoteDelivery: 'unverified', verificationGap: 'readback' });
+  assert.deepEqual(mergeResolvedApprovalOutcomes(done.messages, waiting.messages), done.messages);
+  const distinct = applyApprovalOutcomeToSession(chat('approval-links', [{ ...ordinaryApproval, content: '先前说明' }]),
+    ordinaryApproval.id, { message: link, remoteDelivery: 'link_only' });
+  assert.equal(distinct.messages[0].content, '先前说明\n\n' + link);
+});

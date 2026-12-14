@@ -229,6 +229,26 @@ test("multi-selection arranges via the grid control and shows disabled download 
   }
 });
 
+test("Agent nodes show the role and model once, including during a failed request", () => {
+  const cardLoad = createTsRequire(import.meta.dirname, {
+    "@/components/AgentOrb": { __esModule: true, default: () => null },
+    "@/components/canvas/CanvasContextMenu": { canvasPromptOrbState: () => "idle" },
+  });
+  const Card = cardLoad("@/components/canvas/CanvasAgentNodeCard").default;
+  for (const name of [undefined, "Agent 输入", "片头构思"]) {
+    for (const status of ["idle", "failed"]) {
+      const html = renderToStaticMarkup(React.createElement(Card, {
+        node: { id: "prompt", type: "prompt", data: { name } },
+        role: "Agent 输入", model: "对话示例", status, statusLabel: "请更换模型", onRename() {},
+      }));
+      assert.equal(html.split("Agent 输入").length - 1, 1);
+      assert.equal(html.split("对话示例").length - 1, 1);
+      if (name) assert.ok(html.includes(name));
+      if (status === "failed") assert.ok(html.includes("请更换模型"));
+    }
+  }
+});
+
 test("draft media cards keep one editable name and explain what to do next", () => {
   const realLoad = createTsRequire(import.meta.dirname);
   const Card = realLoad("@/components/canvas/CanvasMediaNodeCard").default;
@@ -244,6 +264,7 @@ test("draft media cards keep one editable name and explain what to do next", () 
     assert.ok(html.includes(hint));
     assert.ok(html.includes('aria-label="节点名称"'));
     assert.equal(html.split(name).length - 1, 1);
+    assert.ok(!html.includes(`<small>${label}</small>`));
     assert.equal(defaultDraftMediaLabel(node), label);
     assert.equal(nodeLabel(node), name);
     for (const change of [{ name: "第一幕" }, { status: "failed" }, { url: "/result" }]) {

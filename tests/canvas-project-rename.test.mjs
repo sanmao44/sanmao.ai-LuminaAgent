@@ -36,6 +36,18 @@ function headerHarness() {
   return { a, b, saved, render, find };
 }
 
+test('the current project is announced and switching rows opens the selected project', () => {
+  const { a, b, render, find } = headerHarness();
+  const opened = [];
+  const tree = render({ onOpenProject: (id) => opened.push(id) });
+  const row = name => find(tree, (el) => el.type === 'button' &&
+    find(el.props.children, (child) => child.type === 'b' && child.props.children === name));
+  assert.equal(row(a.name).props['aria-current'], 'true');
+  assert.equal(row(b.name).props['aria-current'], undefined);
+  row(b.name).props.onClick();
+  assert.deepEqual(opened, [b.id]);
+});
+
 test('rename saves to the ID captured when editing began even if current project changes', () => {
   const { b, saved, render, find } = headerHarness();
   find(render(), (el) => el.type === 'button' && el.props.children === '重命名').props.onClick();

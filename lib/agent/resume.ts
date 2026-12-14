@@ -12,7 +12,7 @@
  *   模型想「再看看结果」时可以继续读，不需要用户再补一句需求。
  */
 import type { McpJobReadback } from '@/packages/contracts/mcp';
-import { approvalServerDigest, verifyMcpJob } from '@/apps/api/agent-mcp-job';
+import { approvalServerDigest, originalJobServer, readbackInputDigest, verifyMcpJob } from '@/apps/api/agent-mcp-job';
 import { verifyApprovedFiles } from '@/apps/api/agent-approved-files';
 import { chatCompletion, supportsChatReasoningEffort, type ChatMessage } from '@/lib/providers';
 import { isAgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
@@ -20,7 +20,7 @@ import { getRuntimeModel } from '@/lib/store';
 import { MCP_CALL_TIMEOUT_MS, MCP_TOOL_MAX_CALLS_PER_TURN, MCP_TURN_TIME_BUDGET_MS, callMcpTool } from '@/lib/mcp/client';
 import { noteRemoteCatalogCallFailure, noteRemoteCatalogCallSuccess } from '@/lib/mcp/catalog-remote';
 import { lazyMcpGroupKeywords, loadMcpToolRuntime } from '@/lib/mcp/tools';
-import { runToolLoop, TOOL_LOOP_DEFAULT_MAX_STEPS, TOOL_LOOP_DEFAULT_MAX_CALLS, TOOL_LOOP_DEFAULT_DEADLINE_MS } from '@/packages/tool-runtime/tool-loop';
+import { MCP_JOB_READ, type ToolLoopCall, runToolLoop, TOOL_LOOP_DEFAULT_MAX_STEPS, TOOL_LOOP_DEFAULT_MAX_CALLS, TOOL_LOOP_DEFAULT_DEADLINE_MS } from '@/packages/tool-runtime/tool-loop';
 import { projectObservation, readOnlyProjectObservation } from '@/packages/tool-runtime/project-observation';
 import { testReportContradictsSuccess } from '@/packages/agent-core/project-verification';
 import { reviewApprovedTerminal } from '@/packages/agent-core/approved-terminal-review';
@@ -69,7 +69,8 @@ function resumeSignal(signal: AbortSignal | undefined, timeoutMs: number) {
   return signal ? AbortSignal.any([signal, deadline]) : deadline;
 }
 
-export type AgentResumeOutcome = { status: number; body: Record<string, unknown> };
+/** verifiedJobRead is private settlement evidence. Only body goes to the HTTP response. */
+export type AgentResumeOutcome = { status: number; body: Record<string, unknown>; verifiedJobRead?: McpJobReadback };
 
 export type AgentResumeMcpToolUse = { server: string; name: string; readOnly: boolean; ok: boolean };
 
@@ -745,6 +746,7 @@ export async function resumeAgentRun(input: {
   const mcpRuntime = await loadMcpToolRuntime({ servers: selected, cache: false, signal: input.signal }).catch(() => ({ servers: [], tools: [] as const }));
   input.signal?.throwIfAborted();
   const servers = new Map(mcpRuntime.servers.map((server) => [server.id, server] as const));
+  const jobServerDigests = new Map([...servers].map(([id, server]) => [id, approvalServerDigest(server)]));
   const scoped = mcpRuntime.tools.filter(tool => tool.mcp && approvedIds.has(tool.mcp.serverId));
   const mcpTools = approvedIds.has('tabbit') && isTabbitCliAvailable() ? [...scoped, tabbitBrowserTool] : scoped;
   const userInstruction = lastUserInstruction(record.messages);
@@ -975,12 +977,14 @@ export async function resumeAgentRun(input: {
     } };
   }
 
-  const runContinuationCall = async (call: { id?: string; function?: { name?: string; arguments?: string } }): Promise<ChatMessage> => {
+  const runContinuationCall = async (call: ToolLoopCall): Promise<ChatMessage> => {
     const callId = String(call?.id || '');
     const policy = resolveToolPolicy(call?.function?.name, record.gating, mcpTools);
     const meta = policy.tool?.mcp;
     const server = meta ? servers.get(meta.serverId) : undefined;
     if (!policy.allowed || !meta || (!server && meta.serverId !== 'tabbit') || meta.blocked || (!meta.readOnly && meta.serverId !== 'tabbit')
+      || (call[MCP_JOB_READ] !== undefined && (policy.tool?.risk !== 'read' || !meta.readOnly
+        || !originalJobServer(listMcpServers(), meta.serverId, jobServerDigests.get(meta.serverId))))
       || (policy.tool?.id && toolApprovalPolicy(policy.tool.id) === 'block')) {
       return { role: 'tool', tool_call_id: callId, content: JSON.stringify({ ok: false, error: '续跑只允许继续调用只读工具；需要写入请重新发起，让用户再确认一次。' }) };
     }
@@ -1013,11 +1017,14 @@ export async function resumeAgentRun(input: {
     if (!server) return { role: 'tool', tool_call_id: callId, content: JSON.stringify({ ok: false, error: 'MCP 服务不可用' }) };
     const browserUse = recordBrowserUse(server, meta, args, false);
     const result = await executeMcpTool({
-      callId, server, meta, args, signal: input.signal, timeoutMs: Math.max(5_000, budget), decision: 'approval', retry: true,
+      callId, server, meta, args, jobRead: call[MCP_JOB_READ] !== undefined, signal: input.signal, timeoutMs: Math.max(5_000, budget), decision: 'approval', retry: true,
       dependencies: {
         call: callMcpTool,
         guard: (guardServer, guardMeta, guardArgs) => {
           const guard = guardResumeMcp(guardServer, guardMeta.toolName, guardArgs, guardOptions);
+          if (guard.ok && call[MCP_JOB_READ] !== undefined && readbackInputDigest(guard.args) !== readbackInputDigest(args)) {
+            return { ok: false, error: '原任务查询参数已变化，未执行。' };
+          }
           if (guard.ok && guard.approval) return { ok: false, error: '此读取需要单独确认，未执行。' };
           return guard.ok ? { ok: true, args: guard.args } : { ok: false, error: guard.error };
         },
@@ -1036,22 +1043,28 @@ export async function resumeAgentRun(input: {
     return result.message;
   };
 
+  let acceptedJob: McpJobReadback | undefined;
   const job = await verifyMcpJob({
     calls: record.pending.map(call => ({ id: call.callId, name: call.name })), receipts: executed.slice(firstApprovedOutcome),
     tools: mcpTools.flatMap(tool => !tool.mcp || tool.mcp.blocked ? [] : [{
       name: tool.name, serverId: tool.mcp.serverId, operation: tool.mcp.toolName, readOnly: tool.mcp.readOnly,
       filesystem: servers.get(tool.mcp.serverId)?.catalogId === 'filesystem', schema: tool.schema,
     }]),
-    serverDigest: id => { const server = servers.get(id); return server && approvalServerDigest(server); },
-    onAccepted: record.pending.length === 1 ? input.onJobAccepted : undefined,
+    serverDigest: id => jobServerDigests.get(id),
+    onAccepted: record.pending.length === 1 && input.onJobAccepted ? async (proof, callId) => {
+      await input.onJobAccepted?.(proof, callId);
+      acceptedJob = proof;
+    } : undefined,
     signal: input.signal, remaining: MCP_TOOL_MAX_CALLS_PER_TURN - callCount, deadline: Date.now() + budget,
     canContinue: () => !input.signal?.aborted && budget > 0, read: async call => [await runContinuationCall(call)],
   });
-  if (job) return { status: 200, body: { ok: true, message: job.message, ...(job.verificationGap ? { resultState: 'partial', verificationGap: job.verificationGap } : {}),
+  if (job) return { status: 200,
+    ...(!job.verificationGap && acceptedJob && job.trace.length ? { verifiedJobRead: acceptedJob } : {}),
+    body: { ok: true, message: job.message, remoteDelivery: job.remoteDelivery, ...(job.verificationGap ? { resultState: 'partial', verificationGap: job.verificationGap } : {}),
     ...(job.pending ? { mcpJobPending: true } : {}),
     mcpTools: usedMcpTools, toolTrace: job.trace, ...(filesystemUndos.length ? { filesystemUndos } : {}) } };
   if (record.pending.some(call => call.requiresMediaReceipt)) return { status: 200, body: {
-    ok: true, resultState: 'partial', verificationGap: 'unconfirmed', mcpTools: usedMcpTools,
+    ok: true, remoteDelivery: 'unverified', resultState: 'partial', verificationGap: 'unconfirmed', mcpTools: usedMcpTools,
     message: '没有取得本次生成的有效回执，可能是连接或权限已变更。请核对原服务的任务记录，本轮未自动重提。',
   } };
   if (!runtime) return { status: 409, body: { error: '无法取得续跑模型，未重放已批准步骤。' } };

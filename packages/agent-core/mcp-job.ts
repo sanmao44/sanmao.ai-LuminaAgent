@@ -39,17 +39,24 @@ export function mcpJobReader(job: McpJobReceipt, serverId: string, tools: readon
   if (candidates.length === 1 && tools.filter(t => t.name === candidates[0].name).length === 1) return candidates[0];
 }
 
+/** Compare two validated reads without depending on serialization order. */
+export function sameMcpJob(a?: McpJobReadback, b?: McpJobReadback) {
+  return a && b ? a.kind === b.kind && a.id === b.id && a.reader === b.reader && a.inputDigest === b.inputDigest
+    && a.serverId === b.serverId && a.serverConfigDigest === b.serverConfigDigest : a === b;
+}
+
 /** A restart may only continue the exact pending status read. A new action invalidates the proof. */
 export function mcpJobAtCheckpoint(record: {
   requestReplaySafe?: boolean;
-  savedMcpJob?: McpJobReadback & { sequence: number };
+  savedMcpJob?: McpJobReadback & { sequence: number; retryableRead?: boolean };
   checkpoint?: AgentAssistantRunCheckpoint;
 }): McpJobReadback | undefined {
   const { savedMcpJob: proof, checkpoint } = record;
   if (!proof || !checkpoint || record.requestReplaySafe !== false || proof.sequence !== checkpoint.sequence
     || checkpoint.replay !== 'manual' || !Number.isSafeInteger(proof.sequence) || proof.sequence < 1
     || !(checkpoint.phase === 'after_tool' && checkpoint.outcome === 'completed'
-      || checkpoint.phase === 'before_tool' && checkpoint.outcome === 'unknown'
+      || (checkpoint.phase === 'before_tool' && checkpoint.outcome === 'unknown'
+        || checkpoint.phase === 'after_tool' && checkpoint.outcome === 'failed' && proof.retryableRead === true)
         && checkpoint.toolName === proof.reader && checkpoint.inputDigest === proof.inputDigest)) return;
   const { serverId, serverConfigDigest, reader, inputDigest, kind, id } = proof;
   if (typeof reader !== 'string' || typeof serverId !== 'string' || !/^[\w.-]{1,128}$/u.test(reader)

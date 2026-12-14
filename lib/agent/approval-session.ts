@@ -6,6 +6,7 @@ import type { AgentExecutionStep } from '@/packages/contracts/agent-execution-st
 import type { AgentApprovalCall } from '@/packages/contracts/agent';
 
 export type AgentApprovalSessionOutcome = {
+  remoteDelivery?: ChatHistoryMessage['remoteDelivery'];
   agentRunStatus?: ChatHistoryMessage['agentRunStatus'];
   message?: unknown;
   verificationGap?: ChatHistoryMessage['verificationGap'];
@@ -48,14 +49,18 @@ function approvalIdentity(message: ApprovalMessage) {
 /** Replace only the platform's command prompt. Preserve any separate answer or explanation. */
 export function resolvedApprovalPresentation(
   message: Pick<ApprovalMessage, 'content' | 'approval' | 'progressSteps'>,
-  outcome: Pick<AgentApprovalSessionOutcome, 'message' | 'approval'> | null | undefined,
+  outcome: Pick<AgentApprovalSessionOutcome, 'message' | 'approval' | 'remoteDelivery'> | null | undefined,
 ) {
   const calls = message.approval?.calls ?? [];
   const placeholder = message.content === message.approval?.message || !message.content;
   const command = placeholder && calls.some(call => call.operation);
   const diff = placeholder && calls.some(call => call.filesystemDiff);
   return {
-    ...(command ? { content: outcome?.approval ? '' : String(outcome?.message || '') } : diff ? { content: '' } : {}),
+    ...(outcome?.remoteDelivery && !outcome.approval ? {
+      content: placeholder || message.content === outcome.message ? String(outcome.message || '')
+        : [message.content, outcome.message].filter(Boolean).join('\n\n'),
+    }
+      : command ? { content: outcome?.approval ? '' : String(outcome?.message || '') } : diff ? { content: '' } : {}),
     ...(message.progressSteps ? { progressSteps: message.progressSteps.filter(step => step.status !== 'waiting') } : {}),
   };
 }
@@ -90,11 +95,12 @@ export function applyApprovalOutcomeToSession(
       ...(operationId ? { resolvedApprovalIds: [...new Set([...(item.resolvedApprovalIds ?? []), operationId])].slice(-64) } : {}),
       filesystemUndos: outcome?.filesystemUndos,
       verificationGap: outcome?.verificationGap,
+      remoteDelivery: outcome?.remoteDelivery,
       ...(outcome?.commandSteps ? { commandSteps: mergeCommandSteps(item.commandSteps, outcome.commandSteps) } : {}),
       ...(outcome?.files?.length ? {
         files: [...(item.files || []), ...outcome.files.map((file) => ({ ...file, id: file.downloadUrl }))],
       } : {}),
-      approvalResult: String(outcome?.message || (outcome?.rejected ? '已取消这一步操作，没有执行。' : '已执行完成。')),
+      approvalResult: outcome?.remoteDelivery ? undefined : String(outcome?.message || (outcome?.rejected ? '已取消这一步操作，没有执行。' : '已执行完成。')),
       mcpTools: Array.isArray(outcome?.mcpTools) && outcome.mcpTools.length
         ? [...(item.mcpTools || []), ...outcome.mcpTools]
         : item.mcpTools,
@@ -119,9 +125,12 @@ export function mergeResolvedApprovalOutcomes(
     const resolved = resolvedById.get(item.id);
     const pendingId = approvalIdentity(item);
     if (!resolved || !pendingId || (pendingId !== resolved.resolvedApprovalId && !resolved.resolvedApprovalIds?.includes(pendingId))) return item;
+    // Once a readback has settled, an older pending approval must not replace its result.
+    if (resolved.agentRunStatus?.mcpJobAvailable && !item.approval && !item.agentRunStatus?.mcpJobAvailable) return item;
     return {
       ...item,
       ...resolvedApprovalPresentation(item, { message: resolved.content }),
+      ...(resolved.remoteDelivery ? { content: resolved.content } : {}),
       ...(resolved.agentRunStatus?.mcpJobAvailable && resolved.assistantRun && item.approval ? {
         assistantRun: resolved.assistantRun, agentRunStatus: resolved.agentRunStatus, interrupted: true,
       } : {}),
@@ -132,6 +141,7 @@ export function mergeResolvedApprovalOutcomes(
       filesystemUndos: resolved.filesystemUndos,
       mcpTools: resolved.mcpTools,
       verificationGap: resolved.verificationGap,
+      remoteDelivery: resolved.remoteDelivery,
       ...(resolved.commandSteps ? { commandSteps: mergeCommandSteps(item.commandSteps, resolved.commandSteps) } : {}),
       ...(resolved.files ? {
         files: [...new Map([...(item.files || []), ...resolved.files].map((file) => [file.id, file])).values()],

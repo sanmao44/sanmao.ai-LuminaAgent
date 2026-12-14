@@ -359,3 +359,39 @@ test('pending approval is delivered once, without further polling or an executio
     assert.equal(client.canControlAssistantRun(run, 'resume'), false);
   });
 });
+
+test('the waiting page automatically reads only a confirmed original job once across transient HTTP failures', async () => {
+  const run = { runId: 'job-ui', state: 'interrupted', updatedAt: '2026-12-12', completedToolCalls: 1, recovery: 'safe_to_continue', mcpJobAvailable: true, mcpJobAutoResumeAvailable: true };
+  for (const scenario of ['success', 'race', 'lost', 'still_pending']) {
+    const calls = [], seen = [];
+    await withFetch(async (url, options) => {
+      assert.equal(url, '/api/agent/runs/job-ui/execution');
+      calls.push(options.method || 'GET');
+      if (calls.length === 1) return Response.json({ run });
+      if (calls.length === 2) {
+        assert.deepEqual(JSON.parse(options.body), { action: 'resume_mcp_job' });
+        if (scenario === 'race') return Response.json({}, { status: 409 });
+        if (scenario === 'lost') throw new TypeError('disconnected');
+        return Response.json({ run: { ...run, state: 'running' } }, { status: 202 });
+      }
+      if (scenario === 'still_pending') return Response.json({ run });
+      return Response.json({ run: { ...run, state: 'succeeded' }, result: { message: '收到原结果' } });
+    }, async () => {
+      const result = client.waitForAssistantRun(run.runId, { onRunStatus: status => seen.push(status.state), signal: AbortSignal.timeout(3000) }, 1);
+      if (scenario === 'still_pending') await assert.rejects(result, e => e.name === 'AgentInterruptedError' && e.agentRunStatus.mcpJobAvailable);
+      else { assert.equal((await result).message, '收到原结果'); assert.ok(!seen.includes('interrupted')); }
+    });
+    assert.deepEqual(calls, ['GET', 'POST', 'GET']);
+  }
+});
+
+test('automatic job queries never resume text, project, image, unsafe or already consumed checkpoints', async () => {
+  for (const extra of [{ resumeCapability: 'text_only' }, { projectRetestAvailable: true }, { savedImageDeliveryAvailable: true },
+    { mcpJobAvailable: true }, { mcpJobAutoResumeAvailable: true }, { mcpJobAvailable: true, mcpJobAutoResumeAvailable: true, recovery: 'needs_review' }]) {
+    const run = { runId: 'no-auto', state: 'interrupted', updatedAt: '2026-12-12', completedToolCalls: 1, recovery: 'safe_to_continue', ...extra };
+    let requests = 0;
+    await withFetch(async (_url, options) => { requests++; assert.equal(options.body, undefined); return Response.json({ run }); },
+      () => assert.rejects(client.waitForAssistantRun(run.runId, { signal: AbortSignal.timeout(3000) }, 1), { name: 'AgentInterruptedError' }));
+    assert.equal(requests, 1);
+  }
+});

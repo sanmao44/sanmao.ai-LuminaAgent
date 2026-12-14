@@ -8276,6 +8276,7 @@ test('外部异步交付只提交一次，只在原服务查原编号，跳过�
   assert.equal(data.verificationGap, undefined);
   assert.match(data.message, /a1.*[\s\S]*https:\/\/cdn.example\/clip.mp4/);
   assert.match(data.message, /未下载/);
+  assert.equal(data.remoteDelivery, 'link_only');
   assert.equal(agent.modelCalls.length, 1);
   assert.deepEqual(data.toolTrace.at(-1).calls, ['studio-two__get_task_status']);
 });
@@ -8317,7 +8318,8 @@ test('外部异步交付审批只绑定原连接，账号发生变化不执行�
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   for (const changeAccount of [false, true]) {
     const { run, server, agent } = remoteJobAgent({ publicSettings: { mcpApprovalPolicy: 'always' },
-      resumeMocks: { '@/lib/mcp/catalog-remote': { noteRemoteCatalogCallSuccess() {}, noteRemoteCatalogCallFailure() {} } }, approvalOverrides: {
+      resumeMocks: { '@/lib/mcp/catalog-remote': { noteRemoteCatalogCallSuccess() {}, noteRemoteCatalogCallFailure() {} },
+        '@/lib/store': { getRuntimeModel: () => assert.fail('receipt lookup must not require a model') } }, approvalOverrides: {
       assessToolApproval: realApproval.assessToolApproval,
       createApproval: record => realApproval.createApproval(record, { dataDir }),
       claimApproval: id => realApproval.claimApproval(id, { dataDir }),
@@ -8327,7 +8329,10 @@ test('外部异步交付审批只绑定原连接，账号发生变化不执行�
     assert.equal(data.approval.calls.length, 1);
     assert.doesNotMatch(JSON.stringify(data), /serverConfigDigest/);
     if (changeAccount) server.headers = { 'X-Account': 'other' };
-    const result = (await agent.resumeApproval(data.approval.id, 'approve')).body;
+    const proofs = [];
+    const result = (await agent.resumeApproval(data.approval.id, 'approve', { onJobAccepted: async proof => proofs.push(proof) })).body;
+    assert.deepEqual(proofs.map(proof => proof.id), changeAccount ? [] : ['a1']);
+    assert.doesNotMatch(JSON.stringify(result), /serverConfigDigest|inputDigest/);
     assert.deepEqual(agent.mcpCalls.map(c => c.toolName), changeAccount ? [] : ['create_video', 'get_task_status']);
     if (changeAccount) assert.ok(result.verificationGap);
     else assert.match(result.message, /a1.*[\s\S]*clip.mp4/);
@@ -8376,7 +8381,10 @@ test('受管任务从授权等待到长任务断点，经原始入口和重启�
       assert.fail('run did not reach ' + state);
     };
     const { agent, server, status } = remoteJobAgent({ mcpToolMaxCallsPerTurn: 2,
-      callMcpTool: async () => ({ isError: false, text: '{"task_id":"a1","status":"queued"}' }),
+      callMcpTool: async (_server, op) => {
+        if (stream && op === 'get_task_status') throw Object.assign(new Error('simulated disconnect'), { code: 'ECONNRESET' });
+        return { isError: false, text: '{"task_id":"a1","status":"queued"}' };
+      },
       loadMcpRuntime: async ({ servers }) => ({ servers, tools: server.allowWrite ? [status, recoveryMcpTool(server, 'create_video', { readOnly: false })] : [status] }),
     });
     server.allowWrite = false;
@@ -8415,5 +8423,47 @@ test('受管任务从授权等待到长任务断点，经原始入口和重启�
     assert.equal(final.run.mcpJobAvailable, undefined);
     assert.deepEqual(reads, [[server.id, 'get_task_status', { task_id: 'a1' }]]);
     assert.equal(replays, 0);
+  }
+});
+
+test('外部异步交付在只读断线后自行重查，原账号失效后立即停止，不重提写入', async () => {
+  for (const mode of ['transient', 'revoked', 'changed-args']) {
+    let reads = 0;
+    const { run, agent } = remoteJobAgent({
+      guardMcpServerCall: (_server, name, args) => ({ ok: true,
+        args: mode === 'changed-args' && name === 'get_task_status' ? { task_id: 'wrong' } : args }),
+      callMcpTool: async (selected, op) => {
+        if (op === 'create_video') {
+          if (mode === 'revoked') selected.headers = { account: 'changed' };
+          return { isError: false, text: '{"task_id":"a1","status":"pending"}' };
+        }
+        if (++reads === 1) throw Object.assign(new Error('private upstream body'), { code: 'ECONNRESET' });
+        return { isError: false, text: '{"task_id":"a1","status":"done","video_url":"https://cdn.example/recovered.mp4"}' };
+      },
+    });
+    const result = await run();
+    assert.equal(result.verificationGap, mode === 'transient' ? undefined : 'unconfirmed', mode);
+    assert.equal(result.message.includes('recovered.mp4'), mode === 'transient');
+    assert.doesNotMatch(JSON.stringify(result), /private upstream body/);
+    assert.deepEqual(agent.mcpCalls.map(c => c.toolName), mode === 'transient'
+      ? ['create_video', 'get_task_status', 'get_task_status'] : ['create_video']);
+    assert.equal(agent.modelCalls.length, 1);
+  }
+});
+
+test('外部异步交付先调整有冲突的生成批次，未合并时整批不执行，不把首项当全部', async () => {
+  for (const first of [true, false]) for (const repaired of [true, false]) {
+    const { agent, run } = remoteJobAgent({ script: ({ n, send, inspect }) => {
+      if (!first && n === 1) return { content: null, tool_calls: [recoveryMcpCall(inspect, 'inspect', {})] };
+      if (repaired && n === (first ? 2 : 3)) return { content: null, tool_calls: [send('fixed')] };
+      const second = send('second' + n);
+      second.function.arguments = JSON.stringify({ query: 'different clip' });
+      return { content: null, tool_calls: [send('first' + n), second] };
+    } });
+    const result = await run();
+    assert.equal(result.verificationGap, repaired ? undefined : 'tool_incomplete');
+    assert.deepEqual(agent.mcpCalls.map(c => c.toolName), [...(first ? [] : ['get_quota']), ...(repaired ? ['create_video', 'get_task_status'] : [])]);
+    assert.equal(agent.modelCalls.length, first ? 2 : 3);
+    assert.match(result.message, repaired ? /clip.mp4/ : /本批提交/);
   }
 });

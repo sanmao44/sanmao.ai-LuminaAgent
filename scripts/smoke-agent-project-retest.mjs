@@ -3,6 +3,8 @@
  * From the repository root, set SANMAO_QA_DIST_DIR=.next-agent-performance-20261213-qa,
  * then run `npm run build` and `node scripts/smoke-agent-project-retest.mjs`.
  * Add --ui and set HYPERFRAMES_BROWSER_PATH for a real Chromium run.
+ * Pass --mcp for an interrupted, real HTTP plugin submission and read-only restart.
+ * Combine with --ui to test automatic readback, plus --outage for recovery after reload.
  * Starts and kills only its own Next process; all work orders, storage and
  * provider responses are synthetic. Keeps its temporary evidence for review.
  */
@@ -32,7 +34,8 @@ function send(response, data, status = 200) {
 
 
 const ui = process.argv.includes('--ui');
-const projects = ui ? ['auto', 'approval', 'reject'] : ['omit', 'comply', 'interrupt', 'modified', 'revoked'];
+const jobFixture = process.argv.includes('--mcp') ? (await import('./smoke-agent-remote-job.mjs')).remoteJobFixture() : undefined;
+const projects = jobFixture ? [] : ui ? ['auto', 'approval', 'reject'] : ['omit', 'comply', 'interrupt', 'modified', 'revoked'];
 const projectRoot = scenario => join(fixture, 'proj-' + scenario);
 const source = 'module.exports = (a,b) => a - b;\n';
 const fixed = 'module.exports = (a,b) => a + b;\n';
@@ -69,6 +72,7 @@ const provider = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString());
+    if (jobFixture) return jobFixture.handle(request.url, body, response, send);
     assert.equal(request.url, '/responses');
     const incoming = JSON.stringify(body.input);
     const terminal = body.tools?.some(tool => tool.name === 'project_terminal' || tool.function?.name === 'project_terminal');
@@ -114,6 +118,7 @@ const provider = createServer(async (request, response) => {
 provider.listen(0, '127.0.0.1');
 await once(provider, 'listening');
 const providerUrl = `http://127.0.0.1:${provider.address().port}`;
+if (jobFixture) await jobFixture.configure(dataDir, providerUrl);
 const reservation = createServer();
 reservation.listen(0, '127.0.0.1');
 await once(reservation, 'listening');
@@ -159,6 +164,14 @@ async function poll(fn, predicate, label, timeout = 20_000) {
 const runPath = (id) => `/api/agent/runs/${id}/execution`;
 const ready = () => poll(async () => { try { return await http('/api/state'); } catch (e) { if (!(e instanceof TypeError)) throw e; return null; } }, Boolean, 'Next server did not become ready');
 let { child, done } = startApp();
+async function restartOwnedApp() {
+  const previousPid = child.pid;
+  assert.equal(child.kill('SIGKILL'), true);
+  await Promise.race([done, wait(6_000, null, { ref: false }).then(() => { throw new Error('owned process still running'); })]);
+  ({ child, done } = startApp());
+  await ready();
+  assert.notEqual(previousPid, child.pid);
+}
 try {
   assert.equal((await ready()).providers.length, 0, 'must not load user providers');
   const chat = await http('/api/providers', { platform: 'deepseek', name: 'Loopback Chat', baseUrl: providerUrl, responsesPath: providerUrl + '/responses', apiKey: 'local-fixture' });
@@ -170,6 +183,10 @@ try {
 
   await http('/api/settings', { agentModelId: model.id, mcpApprovalPolicy: 'full' }, 200, 'PATCH');
   if (ui) await http('/api/onboarding', {});
+  if (jobFixture) {
+    await jobFixture.run({ http, poll, model, runPath, restartOwnedApp, ui, origin, fixture, outage: process.argv.includes('--outage') });
+    assert.deepEqual(mockErrors, []);
+  }
   for (const scenario of projects) {
     mode = scenario;
     count = 0;
@@ -195,12 +212,7 @@ try {
       assert.equal(pending.run.checkpoint.phase, 'after_tool');
       assert.equal(pending.run.checkpoint.replay, 'manual');
       before = count;
-      const previousPid = child.pid;
-      assert.equal(child.kill('SIGKILL'), true);
-      await Promise.race([done, wait(6_000, null, { ref: false }).then(() => { throw new Error('owned process still running'); })]);
-      ({ child, done } = startApp());
-      await ready();
-      assert.notEqual(previousPid, child.pid);
+      await restartOwnedApp();
       const interrupted = await http(runPath(runId));
       assert.equal(interrupted.run.state, 'interrupted');
       assert.equal(interrupted.run.recovery, 'safe_to_continue');

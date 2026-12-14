@@ -5,7 +5,7 @@ import type { AgentDeliverable } from "./agent-intent";
 import type { ChatFile } from "./client-history";
 import type { AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
 import type { AgentParallelReviewOptions, AgentParallelReviewResult } from "@/packages/contracts/agent-parallel-review";
-import type { AgentApprovalCall, AgentAssistantRunAction, AgentAssistantRunReply, AgentAssistantRunStatus, AgentFilesystemUndo, AgentFollowUpSuggestion, AgentGeneratedFile as AgentGeneratedFileContract, AgentProjectTypecheckResult } from "@/packages/contracts/agent";
+import type { AgentApprovalCall, AgentAssistantRunAction, AgentAssistantRunReply, AgentAssistantRunStatus, AgentRemoteDelivery, AgentFilesystemUndo, AgentFollowUpSuggestion, AgentGeneratedFile as AgentGeneratedFileContract, AgentProjectTypecheckResult } from "@/packages/contracts/agent";
 import type { CreativeRoute } from "@/packages/contracts/creative";
 import type { CreativeReviewReport } from "@/packages/contracts/creative-review";
 import type { AgentAssistantRunImageDeliveryStatus } from "@/packages/contracts/agent-image-delivery";
@@ -151,6 +151,7 @@ export type AgentApproval = {
 
 /** 用户点过「允许 / 取消」之后，续跑接口回传的结果。 */
 export type AgentResumeResult = {
+  remoteDelivery?: AgentRemoteDelivery;
   agentRunStatus?: AgentAssistantRunStatus;
   verificationGap?: AgentAssistantRunStatus['verificationGap'];
   ok?: boolean;
@@ -169,6 +170,7 @@ export type AgentResumeResult = {
 };
 
 export type AgentResponse = AgentParallelReviewResult & {
+  remoteDelivery?: AgentRemoteDelivery;
   ok?: boolean;
   message: string;
   model?: string;
@@ -640,6 +642,8 @@ function isAssistantRunStatus(value: AgentAssistantRunStatus | undefined, runId:
 export function canControlAssistantRun(status: AgentAssistantRunImageDeliveryStatus, action: AgentAssistantRunAction) {
   if (action === "pause") return status.state === "running";
   if (action === "resume") return status.state === "paused";
+  if (action === "resume_mcp_job") return status.state === "interrupted" && status.recovery === "safe_to_continue"
+    && status.mcpJobAvailable === true && status.mcpJobAutoResumeAvailable === true;
   if (action === "resume_interrupted") return status.state === "interrupted"
     && status.recovery === "safe_to_continue"
     && (status.resumeCapability === "text_only" || status.savedImageDeliveryAvailable === true || status.mcpJobAvailable === true);
@@ -705,6 +709,7 @@ function waitForAssistantPoll(delayMs: number, signal?: AbortSignal) {
 /** Reattaching observes the existing run without re-submitting the Agent request. */
 export async function waitForAssistantRun(runId: string, options: AgentRequestOptions = {}, intervalMs = 900): Promise<AgentResponse> {
   let misses = 0;
+  let attemptedJobRead = false;
   let disconnected = false;
   let lastStatus: AgentAssistantRunStatus | undefined;
   let statusSignature = "";
@@ -715,6 +720,11 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
     let reply: AgentAssistantRunReply;
     try {
       reply = await assistantRunRequest(runId, options.signal);
+      if (!attemptedJobRead && canControlAssistantRun(reply.run, "resume_mcp_job")) {
+        // A lost POST response or a competing tab must lead back to GET, never another submission.
+        attemptedJobRead = true;
+        reply = await assistantRunRequest(runId, options.signal, "resume_mcp_job");
+      }
       misses = 0;
       if (disconnected) {
         options.onRunConnectionIssue?.("");

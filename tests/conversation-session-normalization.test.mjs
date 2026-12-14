@@ -261,3 +261,13 @@ test('verification belongs to the selected version after retry and reload', () =
   assert.equal(restored.verificationGap, 'visual_review');
   assert.equal(normalization.applyMessageVersion(restored, versions, 1).verificationGap, undefined);
 });
+
+test('remote delivery status stays with the correct response version across a reload', () => {
+  const remote = { id: 'm1', role: 'assistant', remoteDelivery: 'link_only', content: '已核对链接' };
+  const versions = [...normalization.messageVersionsFor(remote), { id: 'v2', content: '文字', createdAt: 1 }];
+  const text = normalization.applyMessageVersion(remote, versions, 1);
+  assert.equal(text.remoteDelivery, undefined);
+  const restored = normalization.normalizeChatSession(session([{ ...text, activeVersion: 0 }])).messages[0];
+  assert.equal(restored.remoteDelivery, 'link_only');
+  assert.equal(normalization.applyMessageVersion(restored, versions, 1).remoteDelivery, undefined);
+});

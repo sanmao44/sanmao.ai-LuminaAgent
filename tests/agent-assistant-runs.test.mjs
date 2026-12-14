@@ -637,6 +637,9 @@ test('a waiting text-only run accepts its answer after a process restart without
   assert.equal(interrupted.run.checkpoint?.replay, 'safe');
   assert.equal('inputRequest' in interrupted.run, false);
 
+  const auto = await isolatedRuns.resumeInterruptedAgentAssistantRun(owner, runId, () => assert.fail('automatic text replay'),
+    undefined, undefined, () => assert.fail('no job'), 'auto_job_only');
+  assert.equal(auto.status, 409);
   const accepted = await isolatedRuns.submitAgentAssistantRunGuidance(
     owner,
     runId,
@@ -1458,4 +1461,220 @@ test('补充授权后在同一任务继续，保留最近一次指令和附件�
   await waitForRun(runId, 'succeeded');
   assert.deepEqual(captured, [[runId, undefined, undefined, files], [runId, text + '\n\n继续', text + '\n\n继续', files]]);
   assert.equal((await submitAgentAssistantRunGuidance(owner, runId, questionId, '继续')).ok, false);
+});
+
+test('external job proof survives interruption before settlement, invalidates on a conflicting receipt and cannot replay the model', async () => {
+  const proof = { serverId: 'remote', reader: 'remote__get_task_status', serverConfigDigest: 'd'.repeat(64), inputDigest: 'a'.repeat(64), kind: 'task', id: 'a1' };
+  for (const scenario of ['accepted', 'reading', 'disconnected', 'conflict', 'failed', 'other']) {
+    const id = `job-interrupt-${scenario}`;
+    const held = deferred(), ready = deferred();
+    await startAgentAssistantRun({ body: { messages: [{ role: 'user', content: '生成短片' }] } }, id, owner, async (_input, execution) => {
+      await execution.checkpoint({ completedToolCall: true, checkpoint: { phase: 'after_tool', toolCallId: 'send', toolName: 'remote__submit', replay: 'manual', outcome: 'completed' } });
+      await execution.saveMcpJob(proof, 'send');
+      if (scenario !== 'accepted') {
+        const target = { toolCallId: 'query', toolName: scenario === 'other' ? 'another' : proof.reader, replay: 'manual', inputDigest: proof.inputDigest };
+        await execution.checkpoint({ checkpoint: { ...target, phase: 'before_tool', outcome: 'unknown' } });
+        if (!['reading', 'other'].includes(scenario)) {
+          const ok = scenario !== 'disconnected';
+          await execution.checkpoint({ completedToolCall: ok, checkpoint: { ...target, phase: 'after_tool', outcome: ok ? 'completed' : 'failed' },
+            jobRead: ok ? { kind: 'task', id: scenario === 'conflict' ? 'b2' : 'a1', state: scenario === 'failed' ? 'failed' : 'pending' } : 'retryable' });
+        }
+      }
+      ready.resolve();
+      await held.promise;
+      return applicationJson({ ok: true });
+    });
+    await ready.promise;
+    const { isolated, cleanup } = await createRestartedRunStore();
+    try {
+      const interrupted = await isolated.readAgentAssistantRun(owner, id);
+      assert.equal(interrupted.run.state, 'interrupted');
+      const resumable = ['accepted', 'reading', 'disconnected'].includes(scenario);
+      assert.equal(interrupted.run.mcpJobAvailable === true, resumable, scenario);
+      assert.doesNotMatch(JSON.stringify(interrupted), /savedMcpJob|serverConfigDigest|retryableRead/);
+      let models = 0, read;
+      const result = await isolated.resumeInterruptedAgentAssistantRun(owner, id, async () => { models++; }, undefined, undefined,
+        async saved => { read = saved; return applicationJson({ ok: true, message: '核验成功' }); });
+      assert.equal(result.ok, resumable, scenario);
+      if (resumable) {
+        for (let i = 0; i < 100 && (await isolated.readAgentAssistantRun(owner, id)).run.state === 'running'; i++) await new Promise(resolve => setTimeout(resolve, 10));
+        assert.equal((await isolated.readAgentAssistantRun(owner, id)).run.state, 'succeeded');
+        assert.deepEqual(read, proof);
+      } else assert.equal(read, undefined);
+      assert.equal(models, 0);
+    } finally {
+      held.resolve();
+      await waitForRun(id, 'succeeded');
+      await cleanup();
+    }
+  }
+});
+
+test('an approved external submission is claimed once and returns a read-only continuation to its owner', async () => {
+  const { beginAssistantApproval, resumeInterruptedAgentAssistantRun } = requireTs('./apps/api/agent-assistant-runs');
+  const id = 'job-approved', approvalId = 'external-request';
+  const proof = { serverId: 'remote', reader: 'remote__get_task_status', serverConfigDigest: 'c'.repeat(64), inputDigest: 'b'.repeat(64), kind: 'task', id: 'a1' };
+  await startAgentAssistantRun({ body: { messages: [{ role: 'user', content: '生成短片' }] } }, id, owner,
+    async () => applicationJson({ ok: true, needsApproval: true, approval: { id: approvalId, expiresAt: Date.now() + 60_000 } }));
+  await waitForRun(id, 'waiting_for_approval');
+  assert.equal(await beginAssistantApproval('other', id, approvalId), null);
+  const settle = await beginAssistantApproval(owner, id, approvalId);
+  assert.equal(await beginAssistantApproval(owner, id, approvalId), null);
+  await settle.saveMcpJob(proof, 'send');
+  await assert.rejects(settle.saveMcpJob(proof, 'again'), /STALE/);
+  const status = await settle(200, { ok: true, mcpJobPending: true, verificationGap: 'readback', resultState: 'partial' }, []);
+  assert.equal(status.mcpJobAvailable, true);
+  assert.equal(status.state, 'interrupted');
+  assert.equal(await beginAssistantApproval(owner, id, approvalId), null);
+  const archived = await readAgentAssistantRun(owner, id);
+  assert.doesNotMatch(JSON.stringify(archived), /savedMcpJob|serverConfigDigest|external-request/);
+  assert.equal(archived.run.mcpJobAutoResumeAvailable, true);
+  assert.match(archived.run.error, /a1/);
+  let reads = 0;
+  const resume = actor => resumeInterruptedAgentAssistantRun(actor, id, () => assert.fail('model replay'), undefined, undefined, async saved => {
+    reads++;
+    assert.deepEqual(saved, proof);
+    return applicationJson({ ok: true, mcpJobPending: true, verificationGap: 'readback', resultState: 'partial' });
+  }, 'auto_job_only');
+  assert.equal((await resume('other')).status, 404);
+  const competing = await Promise.all([resume(owner), resume(owner)]);
+  assert.equal(competing.filter(r => r.ok).length, 1);
+  const pending = await waitForRun(id, 'interrupted');
+  assert.equal(pending.run.mcpJobAvailable, true);
+  assert.equal(pending.run.mcpJobAutoResumeAvailable, undefined);
+  assert.equal((await resume(owner)).status, 409);
+  assert.equal(reads, 1);
+  const { isolated, cleanup } = await createRestartedRunStore();
+  try {
+    const replay = await isolated.resumeInterruptedAgentAssistantRun(owner, id, () => assert.fail('replay'), undefined, undefined,
+      () => assert.fail('already consumed'), 'auto_job_only');
+    assert.equal(replay.status, 409);
+  } finally { await cleanup(); }
+  const outcome = await resumeInterruptedAgentAssistantRun(owner, id, () => assert.fail('model replay'), undefined, undefined, async saved => {
+    assert.deepEqual(saved, proof);
+    return applicationJson({ ok: true, message: '已取得成果' });
+  });
+  assert.equal(outcome.ok, true);
+  await waitForRun(id, 'succeeded');
+});
+
+const backgroundProof = { serverId: 'remote', reader: 'remote__get_task_status', serverConfigDigest: 'c'.repeat(64),
+  inputDigest: 'b'.repeat(64), kind: 'task', id: 'a1' };
+const jobWaiting = { ok: true, resultState: 'partial', mcpJobPending: true, verificationGap: 'readback' };
+
+async function startBackgroundJob(id, reader, { save = true, result = jobWaiting, status = 200, stream = false } = {}) {
+  let starts = 0;
+  await startAgentAssistantRun({ body: { messages: [{ role: 'user', content: '生成短片' }] } }, id, owner, async (_input, execution) => {
+    starts++;
+    await execution.checkpoint({ completedToolCall: true, checkpoint: {
+      phase: 'after_tool', toolCallId: 'send', toolName: 'remote__submit', replay: 'manual', outcome: 'completed',
+    } });
+    if (save) await execution.saveMcpJob(backgroundProof, 'send');
+    const data = { model: 'fixture', mcpTools: [{ name: 'submit', ok: true, readOnly: false }], ...result };
+    if (!stream) return applicationJson(data, { status });
+    return { kind: 'stream', status, body: new ReadableStream({ start(controller) {
+      const final = { ...data, type: 'final', ok: undefined };
+      controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(final)}\n\n`));
+      controller.close();
+    } }) };
+  }, reader);
+  return () => starts;
+}
+
+test('managed JSON and streamed jobs finish after disconnect without a status request or a second model turn', async () => {
+  for (const stream of [false, true]) {
+    const id = 'job-background-' + stream, called = deferred();
+    let reads = 0;
+    const starts = await startBackgroundJob(id, async proof => {
+      reads++;
+      called.resolve(proof);
+      return applicationJson({ ok: true, message: '已核验', mcpTools: [{ name: 'status', ok: true, readOnly: true }] });
+    }, { stream });
+    const proof = await Promise.race([called.promise, new Promise(resolve => setTimeout(resolve, 3000).unref())]);
+    assert.deepEqual(proof, backgroundProof);
+    const done = await waitForRun(id, 'succeeded');
+    assert.deepEqual([starts(), reads], [1, 1]);
+    assert.equal(done.result.message, '已核验');
+    assert.equal(done.result.model, 'fixture');
+    assert.deepEqual(done.result.mcpTools.map(tool => tool.name), ['submit', 'status']);
+    assert.equal(done.result.verificationGap, undefined);
+    assert.equal(done.result.mcpJobPending, undefined);
+    assert.doesNotMatch(JSON.stringify(done), /savedMcpJob|serverConfigDigest|mcpJobAutoResumeUsed/);
+  }
+});
+
+test('server readback spends the same single durable opportunity even if its connection drops', async () => {
+  const { resumeInterruptedAgentAssistantRun } = requireTs('./apps/api/agent-assistant-runs');
+  for (const scenario of ['pending', 'throw']) {
+    const id = 'job-background-' + scenario;
+    let reads = 0;
+    const starts = await startBackgroundJob(id, async () => {
+      reads++;
+      if (scenario === 'throw') throw new Error('fixture disconnection');
+      return applicationJson(jobWaiting);
+    });
+    const pending = await waitForRun(id, 'interrupted');
+    assert.equal(pending.run.mcpJobAvailable, true);
+    assert.equal(pending.run.mcpJobAutoResumeAvailable, undefined);
+    const retry = mode => resumeInterruptedAgentAssistantRun(owner, id, () => assert.fail('model replay'), undefined, undefined,
+      async proof => { reads++; assert.deepEqual(proof, backgroundProof); return applicationJson({ ok: true }); }, mode);
+    assert.equal((await retry('auto_job_only')).status, 409);
+    assert.deepEqual([starts(), reads], [1, 1]);
+    assert.equal((await retry('manual')).ok, true);
+    await waitForRun(id, 'succeeded');
+    assert.deepEqual([starts(), reads], [1, 2]);
+  }
+});
+
+test('pending flags alone, a failed response, or an unrelated verification gap never start a background reader', async () => {
+  for (const [key, config] of Object.entries({ missing: { save: false }, failed: { status: 502 },
+    conflict: { result: { ...jobWaiting, verificationGap: 'unconfirmed' } }, refusal: { result: { ...jobWaiting, ok: false } } })) {
+    let reads = 0;
+    const id = 'job-background-no-' + key;
+    await startBackgroundJob(id, async () => { reads++; return applicationJson({ ok: true }); }, config);
+    const reply = await waitForRun(id, 'failed');
+    assert.equal(reads, 0);
+    assert.equal(reply.run.mcpJobAvailable, undefined);
+  }
+});
+
+test('pause holds background delivery and cancellation wins over a late readback', async () => {
+  const id = 'job-pause-background', entered = deferred(), release = deferred();
+  const starts = await startBackgroundJob(id, async (_, execution) => {
+    entered.resolve(execution);
+    await release.promise;
+    return applicationJson({ ok: true, message: 'late result' });
+  });
+  const execution = await entered.promise;
+  assert.equal((await steerAgentAssistantRun(owner, id, 'input', '改做其他事')).status, 409);
+  await controlAgentAssistantRun(owner, id, 'pause');
+  release.resolve();
+  await waitForRun(id, 'paused');
+  await controlAgentAssistantRun(owner, id, 'cancel');
+  const done = await waitForRun(id, 'cancelled');
+  assert.equal(execution.signal.aborted, true);
+  assert.equal(starts(), 1);
+  assert.equal(done.run.mcpJobAvailable, undefined);
+  assert.doesNotMatch(JSON.stringify(done), /late result/);
+});
+
+test('approved reads can recover only a transient error on the same verified job and reader', async () => {
+  const { beginAssistantApproval } = requireTs('./apps/api/agent-assistant-runs');
+  for (const key of ['recovered', 'no-proof', 'other-job', 'write', 'other-reader', 'other-server', 'unverified']) {
+    const id = 'job-settlement-' + key;
+    await startAgentAssistantRun({ body: {} }, id, owner, async () => applicationJson({ ok: true, needsApproval: true,
+      approval: { id, expiresAt: Date.now() + 60_000 } }));
+    await waitForRun(id, 'waiting_for_approval');
+    const settle = await beginAssistantApproval(owner, id, id);
+    await settle.saveMcpJob(backgroundProof, 'send');
+    const used = [{ server: 'fixture', name: 'submit', readOnly: false, ok: key !== 'write' },
+      { server: key === 'other-server' ? 'other' : 'fixture', name: key === 'other-reader' ? 'list' : 'status', readOnly: true, ok: false },
+      { server: 'fixture', name: 'status', readOnly: true, ok: true }];
+    const verified = key === 'no-proof' ? undefined : { ...backgroundProof, id: key === 'other-job' ? 'a2' : 'a1' };
+    const final = await settle(200, { ok: true, mcpTools: used, ...(key === 'unverified' ? { verificationGap: 'unconfirmed' } : {}) }, [], verified);
+    assert.equal(final.state, key === 'recovered' ? 'succeeded' : 'failed', key);
+    const reply = await readAgentAssistantRun(owner, id);
+    assert.equal(reply.result.mcpTools.length, 3);
+    assert.doesNotMatch(JSON.stringify(reply), /serverConfigDigest|verifiedJobRead/);
+  }
 });

@@ -1,17 +1,23 @@
 import { randomUUID, createHash } from 'node:crypto';
+import type { AgentRemoteDelivery } from '@/packages/contracts/agent';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { McpServerConfig, McpJobReadback, McpJobReceipt } from '@/packages/contracts/mcp';
 import type { AgentVerificationGap, AgentVerificationTarget } from '@/packages/contracts/agent-plan';
 import { observedMcpJob, mcpJobReader } from '@/packages/agent-core/mcp-job';
 import { MCP_JOB_READ, type ToolLoopMessage, type ToolLoopTraceStep } from '@/packages/tool-runtime/tool-loop';
-import type { ToolRuntimeCall } from '@/packages/tool-runtime/runtime';
+import { transientToolReadFailure, type ToolRuntimeCall } from '@/packages/tool-runtime/runtime';
 
 /** Bind private approvals and readbacks without copying endpoint credentials. */
 export function approvalServerDigest(server: McpServerConfig) {
   return createHash('sha256').update(JSON.stringify(server)).digest('hex');
 }
 
-type JobResult = { message: string; pending?: true; verificationGap?: AgentVerificationGap; trace: ToolLoopTraceStep[] };
+export function originalJobServer(servers: readonly McpServerConfig[], serverId: string, digest?: string) {
+  const matches = servers.filter(server => server.id === serverId && server.enabled);
+  if (matches.length === 1 && digest && approvalServerDigest(matches[0]) === digest) return matches[0];
+}
+
+type JobResult = { message: string; remoteDelivery?: AgentRemoteDelivery; pending?: true; verificationGap?: AgentVerificationGap; trace: ToolLoopTraceStep[] };
 
 type JobPoll = {
   signal?: AbortSignal;
@@ -27,6 +33,12 @@ type JobPoll = {
 function receiptFor(id: string | undefined, results: readonly ToolLoopMessage[]) {
   const matches = results.filter(item => id && item.role === 'tool' && item.tool_call_id === id);
   return matches.length === 1 ? observedMcpJob(matches[0].content) : undefined;
+}
+
+/** Private checkpoint decision, never taken from a model field or an error string. */
+export function jobReadObservation(id: string | undefined, results: readonly ToolLoopMessage[]) {
+  if (transientToolReadFailure(id, results)) return 'retryable' as const;
+  return results.length === 1 ? receiptFor(id, results) : undefined;
 }
 
 export function readbackInputDigest(args: Record<string, unknown>) {
@@ -50,7 +62,7 @@ export async function verifyMcpJob(input: JobPoll & {
     || new Set(input.calls.map(call => call.id)).size !== input.calls.length || input.calls.some(call => {
       const matches = input.receipts.filter(item => call.id && item.role === 'tool' && item.tool_call_id === call.id);
       try { return matches.length !== 1 || JSON.parse(String(matches[0].content))?.ok !== true; } catch { return true; }
-    })) return { message: '外部操作的回执不完整或存在多个写入，无法单独确认交付。', verificationGap: 'unconfirmed', trace: [] };
+    })) return { message: '外部操作的回执不完整或存在多个写入，无法单独确认交付。', remoteDelivery: 'unverified', verificationGap: 'unconfirmed', trace: [] };
   const reader = mcpJobReader(job, targets[0].serverId, input.tools);
   input.signal?.throwIfAborted();
   if (job.state === 'pending' && reader && input.onAccepted && submission.id && input.calls.at(-1) === submission) {
@@ -65,7 +77,7 @@ export async function verifyMcpJob(input: JobPoll & {
 export async function pollMcpJob(job: McpJobReceipt, reader: ReturnType<typeof mcpJobReader>, input: JobPoll): Promise<JobResult> {
   const trace: ToolLoopTraceStep[] = [];
   const incomplete = (message: string, verificationGap: AgentVerificationGap = 'unconfirmed'): JobResult => ({
-    message: `${message} 本轮没有重复提交，请先核对原任务记录。`, verificationGap, trace,
+    message: `${message} 本轮没有重复提交，请先核对原任务记录。`, remoteDelivery: 'unverified', verificationGap, trace,
   });
   const now = input.now ?? Date.now;
   const deadline = Math.min(input.deadline ?? Infinity, now() + 120_000);
@@ -73,11 +85,12 @@ export async function pollMcpJob(job: McpJobReceipt, reader: ReturnType<typeof m
   const limit = Math.min(12, input.remaining);
   const label = `外部任务 ${job.id}`;
   let current = job;
+  let consecutiveDisconnects = 0;
   for (let i = 0; ; i++) {
     input.signal?.throwIfAborted();
     if (current.state === 'failed') return incomplete(`${label}返回失败或取消状态。`, 'tool_incomplete');
     if (current.state === 'completed' && current.output) {
-      return { message: `${label}已返回成果链接，任务编号与完成状态已核对。\n\n[打开远端成果](${current.output})\n\n未下载到本机，尚未检查文件内容或画面质量。`, trace };
+      return { message: `${label}已返回成果链接，任务编号与完成状态已核对。\n\n[打开远端成果](${current.output})\n\n未下载到本机，尚未检查文件内容或画面质量。`, remoteDelivery: 'link_only', trace };
     }
     if (!reader) return incomplete(`${label}已受理，当前没有唯一可用且已授权的只读查询工具。`);
     const backoff = i === 0 ? 0 : Math.min(12_000, 800 * 2 ** (i - 1));
@@ -85,7 +98,8 @@ export async function pollMcpJob(job: McpJobReceipt, reader: ReturnType<typeof m
       if (current.state === 'completed') return incomplete(`${label}已结束，但没有可核验的成果链接。`, 'readback');
       return { ...incomplete(`${label}已受理，本轮查询时间或次数已用完，尚未收到最终成果。`, 'readback'), pending: true };
     }
-    input.progress?.(`外部服务已受理，正在查询原任务进度（${i + 1}/${limit}）…`);
+    input.progress?.(consecutiveDisconnects ? `查询连接中断，正在重连原任务（${i + 1}/${limit}）…`
+      : `外部服务已受理，正在查询原任务进度（${i + 1}/${limit}）…`);
     if (backoff) {
       try { await wait(backoff, input.signal); }
       catch (error) { input.signal?.throwIfAborted(); throw error; }
@@ -103,9 +117,17 @@ export async function pollMcpJob(job: McpJobReceipt, reader: ReturnType<typeof m
       return incomplete(`${label}已受理，查询连接中断，未取得最终回执。`);
     }
     input.signal?.throwIfAborted();
-    const observed = receiptFor(id, results);
-    trace.push({ step: i, calls: [reader.name], durationMs: now() - startedAt, continued: observed?.state === 'pending' });
-    if (!observed || observed.kind !== job.kind || observed.id !== job.id || results.length !== 1) {
+    const observed = jobReadObservation(id, results);
+    if (observed === 'retryable') {
+      const retry = ++consecutiveDisconnects < 3 && i + 1 < limit && now() < deadline && input.canContinue();
+      trace.push({ step: i, calls: [reader.name], durationMs: now() - startedAt, continued: retry });
+      if (retry) continue;
+      return { ...incomplete(`${label}已受理，进度查询暂时无法连接。`, 'readback'), pending: true };
+    }
+    consecutiveDisconnects = 0;
+    const matching = observed?.kind === job.kind && observed.id === job.id;
+    trace.push({ step: i, calls: [reader.name], durationMs: now() - startedAt, continued: matching && observed.state === 'pending' });
+    if (!matching) {
       return incomplete(`${label}已受理，但查询没有返回与原任务一致的有效回执。`);
     }
     current = observed;

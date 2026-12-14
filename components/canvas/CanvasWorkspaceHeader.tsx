@@ -278,22 +278,28 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
               </label>
             )}
             <div className="canvas-project-section-title">切换项目</div>
-            {visibleProjects.map((project) => (
-              <div
-                className={`canvas-project-row ${project.id === activeProjectId ? "active" : ""}`}
-                key={project.id}
-              >
-                <button type="button" onClick={() => onOpenProject(project.id)}>
-                  <span className="canvas-project-dot"><WorkspaceIcon name="canvas" size={15} /></span>
-                  <span>
-                    <b>{project.name}</b>
-                    <small>{new Date(project.updatedAt).toLocaleDateString("zh-CN")}</small>
-                  </span>
-                </button>
-                {project.id === activeProjectId && <i><WorkspaceIcon name="check" size={15} /></i>}
-              </div>
-            ))}
-            {!visibleProjects.length && <div className="canvas-project-empty">没有匹配的项目</div>}
+            <div className="canvas-project-list">
+              {visibleProjects.map((project) => (
+                <div
+                  className={`canvas-project-row ${project.id === activeProjectId ? "active" : ""}`}
+                  key={project.id}
+                >
+                  <button
+                    type="button"
+                    aria-current={project.id === activeProjectId ? "true" : undefined}
+                    onClick={() => onOpenProject(project.id)}
+                  >
+                    <span className="canvas-project-dot"><WorkspaceIcon name="canvas" size={15} /></span>
+                    <span className="canvas-project-row-copy">
+                      <b title={project.name}>{project.name}</b>
+                      <small>{new Date(project.updatedAt).toLocaleDateString("zh-CN")}</small>
+                    </span>
+                    {project.id === activeProjectId && <WorkspaceIcon name="check" size={15} />}
+                  </button>
+                </div>
+              ))}
+              {!visibleProjects.length && <div className="canvas-project-empty">没有匹配的项目</div>}
+            </div>
             <div className="canvas-project-versions">
               <div className="canvas-project-section-title">版本与创作设定</div>
               <div className="canvas-project-versions-head">
@@ -327,8 +333,7 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
               ) : <small className="canvas-project-versions-empty">保存后可从这里恢复项目版本</small>}
             </div>
             <CanvasProjectBriefEditor brief={projectBrief} referenceAssetIds={projectReferenceAssetIds} referenceAssets={projectReferenceAssets} onRemoveReference={onRemoveProjectReference} onSave={onSaveProjectBrief} />
-            <div className="canvas-project-footer">
-              <div className="canvas-project-section-title">项目操作</div>
+            <div className="canvas-project-footer" role="group" aria-label="项目操作">
               <div className="canvas-popover-actions">
                 <button type="button" className="canvas-project-primary-action" onClick={onNewProject}><WorkspaceIcon name="plus" size={16} /> 新建画布</button>
                 <button

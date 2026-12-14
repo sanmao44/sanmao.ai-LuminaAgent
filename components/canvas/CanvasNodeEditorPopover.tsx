@@ -418,9 +418,9 @@ function CanvasNodeEditorPopover({
       : "描述画面主体、环境和光线";
   const promptLabelSmall = promptExpanded
     ? "@ 引用节点 · 编辑完成后点击保存"
-    : isAgentNode
-      ? "@ 引用节点 · Enter 发送"
-      : "@ 引用节点 · Ctrl/Cmd + Enter 生成";
+    : isDockNode || inPlaceVideo
+      ? "@ 引用节点 · Ctrl/Cmd + Enter 生成"
+      : "@ 引用节点";
   const generateLabel = pending
     ? "处理中…"
     : isUpscaleNode && !isUpscaleResultDraft
@@ -470,6 +470,14 @@ function CanvasNodeEditorPopover({
     <button type="button" className="canvas-node-editor-generate" {...(isDockNode ? { "data-tooltip": upscaleRecoveryTooltip } : { title: upscaleRecoveryTooltip })} onClick={() => onRecoverUpscale(node)}>
       {upscaleTaskIdentityMissing ? "核对任务编号" : "检查结果"}
     </button>
+  ) : null;
+  // Keep Save beside the expand control even when the canvas is panned past the footer.
+  const editorAction = !audioNode && !threeDNode && (promptExpanded || !isDockNode) ? (
+    upscaleRecoveryButton ?? <button
+      type="button"
+      className="canvas-node-editor-generate"
+      title={promptExpanded ? "保存编辑内容" : imageModelCompatibilityError || (upscaleMissingInput ? "请连接一张已完成的图片" : inPlaceVideo ? "生成新的结果卡片" : undefined)}
+      disabled={!promptExpanded && (pending || upscaleMissingInput)} onClick={handleEditorAction}>{editorActionLabel}</button>
   ) : null;
 
   const hasPresetReferenceImage = canUseCurrentImageAsReference || Boolean(branchDraft?.sourceNodeId && data.url) || editorReferences.some(isCanvasReadyImageSource) || branchReferences.some((reference) => reference.kind === "image" && Boolean(reference.url));
@@ -688,6 +696,12 @@ function CanvasNodeEditorPopover({
     const textarea = promptRef.current;
     if (!textarea) return;
     const syncPromptHeight = () => {
+      if (promptExpanded && window.matchMedia("(min-width: 1024px)").matches) {
+        // The desktop expansion fills its flex track, including the scrollable area.
+        textarea.style.height = "";
+        textarea.style.overflowY = "auto";
+        return;
+      }
       const mobile = window.matchMedia("(max-width: 720px)").matches;
       const shortViewport = window.innerHeight <= 620;
       const baseMinHeight = promptExpanded
@@ -808,12 +822,12 @@ function CanvasNodeEditorPopover({
           widthProfile.max,
         );
     setEditorWidth((current) => current === popoverWidth ? current : popoverWidth);
-    // Keep the editor below its node. Neighboring cards are independent canvas
-    // content and must never push the selected node's editor sideways.
+    // Compact video controls can set a wider shell than the zoom profile.
+    // Center the rendered border box, also after a ResizeObserver notification.
     const editorPosition = placeCanvasNodeEditor(
       anchor,
       visibleStage,
-      { width: popoverWidth },
+      { width: popoverRef.current?.offsetWidth || popoverWidth },
       14,
     );
     const nextPosition = {
@@ -875,7 +889,6 @@ function CanvasNodeEditorPopover({
         top: position.top,
         width: `${editorWidth || (promptExpanded ? 860 : audioNode ? 520 : threeDNode ? 500 : 680)}px`,
         "--canvas-node-editor-width": `${editorWidth || (promptExpanded ? 860 : audioNode ? 520 : threeDNode ? 500 : 680)}px`,
-        ...(promptExpanded ? { height: "760px" } : {}),
       } as CSSProperties}
       onPointerDown={(event) => {
         const target = event.target as Node;
@@ -897,6 +910,7 @@ function CanvasNodeEditorPopover({
           </div>
         </div>
         <div className="canvas-node-editor-head-actions">
+          {promptExpanded && editorAction}
           {!audioNode && node.type !== "upscale" && <button
             type="button"
             className="canvas-node-editor-expand"
@@ -1195,7 +1209,7 @@ function CanvasNodeEditorPopover({
                   </div>
                 )}
               </div>
-              {upscaleRecoveryButton ?? <button type="button" className="canvas-node-editor-generate" data-tooltip={imageModelCompatibilityError || (promptExpanded ? "保存编辑内容" : upscaleMissingInput ? "请连接一张已完成的图片" : inPlaceVideo ? "生成新的结果卡片" : undefined)} disabled={!promptExpanded && (pending || upscaleMissingInput)} onClick={handleEditorAction}>{editorActionLabel}</button>}
+              {!promptExpanded && (upscaleRecoveryButton ?? <button type="button" className="canvas-node-editor-generate" data-tooltip={imageModelCompatibilityError || (upscaleMissingInput ? "请连接一张已完成的图片" : inPlaceVideo ? "生成新的结果卡片" : undefined)} disabled={pending || upscaleMissingInput} onClick={handleEditorAction}>{editorActionLabel}</button>)}
             </div>
             <input ref={imageDockFileRef} hidden type="file" multiple accept={referenceFileAccept} onChange={(event) => { if (event.target.files) onAddReferenceFiles(node.id, [...event.target.files]); event.currentTarget.value = ""; }} />
            </div>
@@ -1325,8 +1339,8 @@ function CanvasNodeEditorPopover({
           </div>
          </div>}
        </div>
-        {!audioNode && !threeDNode && (promptExpanded || !isDockNode) && <div className="canvas-node-editor-actions">
-          <span>{promptExpanded ? "编辑完成后点击保存" : isUpscaleNode && !isUpscaleResultDraft ? "连接图片后提交超分" : node.type === "prompt" ? "Enter 发送 · Shift + Enter 换行" : inPlaceVideo ? "引用图片 · 生成新视频" : (node.type === "media" && data.kind === "image" && data.url) || isUpscaleResultDraft ? "当前图片作参考 · 右侧生成新图" : "Ctrl/Cmd + Enter 生成"}</span>
+        {!promptExpanded && editorAction && <div className="canvas-node-editor-actions">
+          <span>{isUpscaleNode && !isUpscaleResultDraft ? "连接图片后提交超分" : node.type === "prompt" ? "Enter 发送 · Shift + Enter 换行" : inPlaceVideo ? "引用图片 · 生成新视频" : (node.type === "media" && data.kind === "image" && data.url) || isUpscaleResultDraft ? "当前图片作参考 · 右侧生成新图" : "Ctrl/Cmd + Enter 生成"}</span>
           <div className="canvas-node-editor-action-buttons">
             {isAgentNode && !promptExpanded && readyOneTakeReferences.length >= 2 && (
               <div className="one-take-duration-control canvas-agent-one-take-control">
@@ -1349,7 +1363,7 @@ function CanvasNodeEditorPopover({
                 />
               </div>
             )}
-            {upscaleRecoveryButton ?? <button type="button" className="canvas-node-editor-generate" title={imageModelCompatibilityError || (promptExpanded ? "保存编辑内容" : upscaleMissingInput ? "请连接一张已完成的图片" : inPlaceVideo ? "生成新的结果卡片" : undefined)} disabled={!promptExpanded && (pending || upscaleMissingInput)} onClick={handleEditorAction}>{editorActionLabel}</button>}
+            {editorAction}
           </div>
         </div>}
       </div>

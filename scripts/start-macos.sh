@@ -152,6 +152,7 @@ build_served_stale() {
   BUILT_SOURCE=$(tr -d '\r\n' < "$BUILT_SOURCE_MARKER" 2>/dev/null || true)
   RUNNING_SOURCE=$(tr -d '\r\n' < "$RUNNING_SOURCE_MARKER" 2>/dev/null || true)
   [ -n "$BUILT_SOURCE" ] && [ "$BUILT_SOURCE" = "$RUNNING_SOURCE" ] || return 0
+  [ "$BUILT_SOURCE" = "$(source_fingerprint)" ] || return 0
   return 1
 }
 

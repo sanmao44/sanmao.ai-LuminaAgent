@@ -78,6 +78,9 @@ test('project brief deliverable selection updates the saved project settings', (
   });
 
   const select = find(render(), (element) => element.type === SelectMenu);
+  const { CANVAS_Z_INDEX: layers } = createTsRequire(process.cwd())('./lib/canvas/layers');
+  assert.ok(layers.nodeQuickToolbar < layers.projectPopover && layers.expandedEditor < layers.projectPopover);
+  assert.ok(layers.projectPopover < layers.modal && layers.projectPopover < select.props.portalZIndex);
   assert.equal(select.props.ariaLabel, '\u4ea4\u4ed8\u76ee\u6807');
   assert.equal(select.props.value, 'auto');
   assert.equal(select.props.options.length, 6);

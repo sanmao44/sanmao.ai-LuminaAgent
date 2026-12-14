@@ -1,3 +1,4 @@
+import { transientToolReadFailure } from './runtime';
 import { MCP_JOB_READ, TOOL_LOOP_MCP_REPEAT_LIMIT, mcpCallSignature, trackMcpRepeat } from './tool-loop';
 import { executeMcpTool, executeTabbitTool, type McpVisionContext } from './mcp-executor';
 import type { ChatMessage } from '../contracts/chat';
@@ -198,7 +199,7 @@ export async function executeMcpCapability(input: McpCapabilityDependencies): Pr
   try {
     let localImage: Awaited<ReturnType<McpCapabilityInfrastructure['importLocalImage']>> | null = null;
     const executeCall = () => executeMcpTool({
-      callId: call.id, server, meta, args, signal: input.requestController.signal,
+      callId: call.id, server, meta, args, jobRead: call[MCP_JOB_READ] !== undefined, signal: input.requestController.signal,
       timeoutMs: Math.max(5_000, Math.min(
         input.mcpCallTimeoutMs,
         isWindowsMcpServer(server) ? WINDOWS_MCP_CALL_TIMEOUT_MS : Number.POSITIVE_INFINITY,
@@ -266,7 +267,9 @@ export async function executeMcpCapability(input: McpCapabilityDependencies): Pr
     const repeatKey = result.isError ? failureKey : `mcp-success:${mcpCallSignature(meta.serverId, meta.toolName, args)}`;
     // A bounded status poll may legitimately return the same progress for many seconds.
     const job = mcpExecution.result?.job;
-    const polling = meta.readOnly && !result.isError && job?.state === 'pending' && call[MCP_JOB_READ] === job.id;
+    const polling = meta.readOnly && call[MCP_JOB_READ] !== undefined
+      && ((!result.isError && job?.state === 'pending' && call[MCP_JOB_READ] === job.id)
+        || transientToolReadFailure(call.id, [mcpExecution.message]));
     const repeats = polling ? 0 : trackMcpRepeat(input.mcpRepeatTracker, repeatKey, result.text);
     const repeatLimit = result.isError ? 2 : TOOL_LOOP_MCP_REPEAT_LIMIT;
     if (repeats >= repeatLimit) {

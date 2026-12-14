@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { verifyMcpJob } from './agent-mcp-job';
+import { jobReadObservation, verifyMcpJob } from './agent-mcp-job';
+import type { AgentRemoteDelivery } from '@/packages/contracts/agent';
 import type { McpJobReadback } from '@/packages/contracts/mcp';
 import { isDeepStrictEqual } from 'node:util';
 import { createDeliveryVerification } from '@/packages/agent-core/delivery-verification';
@@ -58,11 +59,13 @@ function modelToolName(tool: unknown) {
 }
 
 /** Select a real offered call from a second model response. Execution still goes through Tool Runtime. */
-export function recoverInitialToolCalls(reply: ToolReply, tools: readonly ModelToolSchema[]): ToolRuntimeCall[] {
+export function recoverInitialToolCalls(reply: ToolReply, tools: readonly ModelToolSchema[], retainBatch = false): ToolRuntimeCall[] {
   const offered = new Set(tools.map((tool) => tool.function.name));
   const calls: ToolLoopCall[] = Array.isArray(reply?.tool_calls) ? reply.tool_calls : [];
   const valid = calls.filter((call): call is ToolRuntimeCall => typeof call?.function?.name === 'string' && offered.has(call.function.name));
-  return valid.length ? valid : parseInlineToolCalls(reply?.content, tools).slice(0, 1);
+  if (valid.length) return valid;
+  const inline = parseInlineToolCalls(reply?.content, tools);
+  return retainBatch ? inline : inline.slice(0, 1);
 }
 
 function rejectedToolResult(call: ToolLoopCall, error = '本轮续轮只允许调用当前下发的工具；请不要调用文件、图片或其他未提供的工具，直接根据已有结果继续回答用户。'): ToolLoopMessage {
@@ -112,6 +115,7 @@ export type McpCapabilityFollowupResult = {
   stopReason: string;
   verificationGap?: AgentVerificationGap;
   jobMessage?: string;
+  remoteDelivery?: AgentRemoteDelivery;
   jobPending?: true;
   stepMessages: ChatMessage[];
   stepReply: ToolLoopReply | null;
@@ -323,14 +327,22 @@ function sameToolArguments(left: ToolLoopCall, right: ToolLoopCall): boolean {
 }
 
 /** Collapse equivalent remote submissions before the first execution or approval is created. */
-export function uniqueMcpWrites(calls: ToolRuntimeCall[], writes: ReadonlySet<string>, singleSubmission = false) {
+export function uniqueMcpWrites(calls: ToolRuntimeCall[], writes: ReadonlySet<string>) {
   const sent: ToolRuntimeCall[] = [];
   return calls.filter(call => {
     if (!writes.has(call.function.name)) return true;
-    if ((singleSubmission && sent.length) || sent.some(previous => sameToolArguments(call, previous))) return false;
+    if (sent.some(previous => sameToolArguments(call, previous))) return false;
     sent.push(call);
     return true;
   });
+}
+
+export const mediaBatchCorrection = '同一轮出现多个不同的生成请求，均未提交。请依照原需求和工具参数定义，把完整要求整理为一个生成调用。若工具支持数量或批量参数，应保留用户指定的全部内容和数量。无法一次完成时请说明限制，不能只提交其中一项。';
+export const mediaBatchIncomplete = '这次生成需要多个不同的提交，无法用一个任务核验全部成果。已停止本批提交，避免重复计费或遗漏部分结果。';
+
+export function conflictingMediaWrites(calls: readonly ToolLoopCall[], isMediaWrite: (name: string) => boolean) {
+  const submissions = calls.filter(call => isMediaWrite(call.function?.name || ''));
+  return submissions.some(call => !sameToolArguments(call, submissions[0]));
 }
 
 function mcpReceiptStatus(callId: string | undefined, results: readonly ToolLoopMessage[]): boolean | null {
@@ -413,6 +425,7 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
   const isMediaWrite = (name?: string) => Boolean(mediaServer && options.verification?.tools.some(tool =>
     tool.serverId === mediaServer && !tool.readOnly && tool.name === name));
   let mediaPrompted = false;
+  let mediaBatchRejected = false;
   let jobResult: Awaited<ReturnType<typeof verifyMcpJob>>;
   const deadline = (options.now ?? Date.now)() + (options.deadlineMs ?? 600_000);
   const checkJobs = async (calls: readonly ToolRuntimeCall[], batch: ToolRuntimeBatchExecution) => {
@@ -429,7 +442,8 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
       read: async call => {
         lastId = call.id;
         const result = await options.toolRuntime.executeCalls([call]);
-        return result.stalled || result.failures.length || result.deferredCalls.length ? [] : result.results;
+        if (result.stalled || result.deferredCalls.length) return [];
+        return !result.failures.length || jobReadObservation(call.id, result.results) === 'retryable' ? result.results : [];
       },
     });
     if (jobResult && (gap() || recovery.state !== 'none' || batch.stalled || batch.failures.length)) {
@@ -448,7 +462,7 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
     }
   };
   const settleJob = (result: NonNullable<typeof jobResult>, trace: ToolLoopTraceStep[]): McpCapabilityFollowupResult => ({
-    text: result.message, jobMessage: result.message, jobPending: result.pending, verificationGap: result.verificationGap,
+    text: result.message, jobMessage: result.message, jobPending: result.pending, remoteDelivery: result.remoteDelivery, verificationGap: result.verificationGap,
     trace: [...trace, ...result.trace.map(step => ({ ...step, step: trace.length + step.step }))],
     stopReason: result.verificationGap ? 'verification_gap' : 'no_tool_calls', stepMessages, stepReply, deferredCalls, recoveredCalls,
   });
@@ -720,6 +734,14 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
       const rejectedReplayIds = new Set<string>();
       let terminalVerificationAttempt: { failure: TerminalCommandFailureAttempt; call: ToolRuntimeCall } | undefined;
       callsLeft -= calls.length;
+      if (mediaServer && conflictingMediaWrites(calls, isMediaWrite)) {
+        if (mediaBatchRejected) {
+          jobResult = { message: mediaBatchIncomplete, verificationGap: 'tool_incomplete', trace: [] };
+        }
+        mediaBatchRejected = true;
+        options.onVerification?.('正在核对生成数量和提交参数…');
+        return calls.map(call => rejectedToolResult(call, mediaBatchCorrection));
+      }
       const checkMode = verificationPrompt;
       verificationPrompt = undefined;
       let terminalAccepted = false;

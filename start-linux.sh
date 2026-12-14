@@ -30,13 +30,23 @@ if [ ! -x node_modules/.bin/next ] || [ ! -x node_modules/ffmpeg-static/ffmpeg ]
   if [ -f package-lock.json ] && [ ! -d node_modules ]; then npm ci --include=dev --prefer-offline; else npm install --include=dev --prefer-offline; fi
   printf '%s' "$DEPENDENCY_FINGERPRINT" > node_modules/.sanmao-deps.sha256
 fi
-if [ ! -f .next/BUILD_ID ]; then npm run build; fi
 PORT="${SANMAO_PORT:-3210}"
 case "$PORT" in
   ''|*[!0-9]*) PORT=3210 ;;
 esac
 if [ "$PORT" -lt 1024 ] || [ "$PORT" -gt 65525 ]; then PORT=3210; fi
 if [ "$PORT" -ge 3210 ] && [ "$PORT" -le 3220 ]; then PORT=3210; fi
+SOURCE_MARKER="$ROOT_DIR/.next/.sanmao-source-fingerprint"
+CURRENT_SOURCE=$(node "$SCRIPT_DIR/scripts/source-fingerprint.mjs" --root "$ROOT_DIR")
+BUILT_SOURCE=$(tr -d '\r\n' < "$SOURCE_MARKER" 2>/dev/null || true)
+if [ ! -f .next/BUILD_ID ] || [ -z "$CURRENT_SOURCE" ] || [ "$CURRENT_SOURCE" != "$BUILT_SOURCE" ]; then
+  if curl --noproxy '*' -fsS --connect-timeout 0.3 --max-time 1 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+    printf '%s\n' '已有服务正在运行，请从应用内重启以安全更新。' >&2
+    exit 1
+  fi
+  npm run build
+  printf '%s\n' "$CURRENT_SOURCE" > "$SOURCE_MARKER"
+fi
 resolve_provider_config_dir() {
   CONFIG_DIR="${SANMAO_PROVIDER_CONFIG_DIR:-${SANMAO_DATA_DIR:-}}"
   if [ -n "$CONFIG_DIR" ]; then

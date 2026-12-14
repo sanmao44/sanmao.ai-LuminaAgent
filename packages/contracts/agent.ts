@@ -16,7 +16,10 @@ export type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, M
 
 export type AgentRunId = string;
 
-export type AgentAssistantRunAction = 'pause' | 'resume' | 'resume_interrupted' | 'cancel';
+/** Public receipt detail only. Never an authorization or an external content review. */
+export type AgentRemoteDelivery = 'link_only' | 'unverified';
+
+export type AgentAssistantRunAction = 'pause' | 'resume' | 'resume_interrupted' | 'resume_mcp_job' | 'cancel';
 
 /** Information the assistant exposes when it must wait for a user answer. */
 export type AgentAssistantRunInputRequest = {
@@ -114,6 +117,8 @@ export type AgentAssistantRunStatus = {
   projectRetestAvailable?: true;
   /** Only a status lookup for the existing external job is possible. */
   mcpJobAvailable?: true;
+  /** One automatic read-only continuation, claimed atomically on the server. */
+  mcpJobAutoResumeAvailable?: true;
   /** Current live clarification; absent after the run is interrupted. */
   inputRequest?: AgentAssistantRunInputRequest;
   /** Safe-to-resume clarification retained after a service restart. */

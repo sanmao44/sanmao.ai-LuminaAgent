@@ -59,7 +59,10 @@ export function settleManagedAssistantRunMessage<T extends AssistantRunMessage>(
   const reason = outcome.reason?.trim() || outcome.status?.error?.trim() || "";
   const partial = outcome.partialText?.trim() || "";
   const retryVersionId = message.assistantRun?.retryVersionId;
-  const nextContent = outcome.kind === "failed"
+  const pendingJob = outcome.kind === "interrupted" && outcome.status?.mcpJobAvailable;
+  const nextContent = pendingJob
+    ? outcome.status?.error?.trim() || "外部任务已提交，正在等待结果，可以继续查询进度。"
+    : outcome.kind === "failed"
     ? `请求失败：${reason || "助手任务未能完成。"}`
     : outcome.kind === "interrupted"
       ? partial || reason || message.content.trim() || "助手任务已中断。"
@@ -69,7 +72,7 @@ export function settleManagedAssistantRunMessage<T extends AssistantRunMessage>(
 
   result.content = nextContent;
   if (outcome.progressSteps?.length) result.progressSteps = outcome.progressSteps;
-  else delete result.progressSteps;
+  else if (outcome.kind !== "interrupted") delete result.progressSteps;
   const commandSteps = readCommandSteps(outcome.commandSteps ?? message.commandSteps);
   if (commandSteps.length) result.commandSteps = commandSteps;
   else delete result.commandSteps;
@@ -92,6 +95,9 @@ export function settleManagedAssistantRunMessage<T extends AssistantRunMessage>(
 
   if (outcome.kind === "interrupted") {
     result.interrupted = true;
+    delete result.agentError;
+    delete result.agentErrorModelId;
+    delete result.agentRunRecoveryIssue;
     result.agentRunStatus = outcome.status;
     // Keep the run marker: the user may explicitly continue from its checkpoint.
     if (message.assistantRun) result.assistantRun = message.assistantRun;
@@ -109,6 +115,31 @@ export function settleManagedAssistantRunMessage<T extends AssistantRunMessage>(
     result.agentRunStatus = outcome.status;
   }
   return result;
+}
+
+/** Only a bound, interrupted reply can restore controls. Live execution takes precedence. */
+export function interruptedAssistantStatus(messages: readonly (AssistantRunMessage & { role: string })[]) {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message.role !== "assistant") continue;
+    const status = message.agentRunStatus;
+    return status?.state === "interrupted" && message.assistantRun?.runId === status.runId ? status : null;
+  }
+  return null;
+}
+
+/** Settle only the still-current message and version. A stale response cannot replace another turn. */
+export function retainInterruptedAssistantRun<T extends AssistantRunMessage & { id: string }>(
+  messages: readonly T[],
+  request: { runId: string; pendingId: string; retryVersionId?: string; partialText?: string; runStatus?: AgentAssistantRunStatus },
+  error: unknown,
+) {
+  const outcome = managedAssistantRunOutcome(error, { status: request.runStatus, partialText: request.partialText });
+  if (outcome.kind !== "interrupted" || outcome.status?.runId !== request.runId) return;
+  const target = messages.find(message => message.id === request.pendingId);
+  if (target?.assistantRun?.runId !== request.runId || target.assistantRun.retryVersionId !== request.retryVersionId) return;
+  return { status: outcome.status, messages: messages.map(message => message === target
+    ? settleManagedAssistantRunMessage(target, outcome) : message) };
 }
 
 export function managedAssistantRunOutcome(
@@ -146,7 +177,8 @@ export function managedAssistantRunOutcome(
     };
   }
   if (terminal === "interrupted") {
-    return { kind: "interrupted", status, reason: reason || status?.error, partialText: options.partialText, ...commandSteps };
+    return { kind: "interrupted", status, reason: reason || status?.error, partialText: options.partialText,
+      ...(candidate.progressSteps?.length ? { progressSteps: candidate.progressSteps } : {}), ...commandSteps };
   }
   if (terminal === "cancelled" || options.userRequestedStop || options.signalAborted || candidate.name === "AbortError") {
     return { kind: "cancelled", status, reason, partialText: options.partialText, ...commandSteps };

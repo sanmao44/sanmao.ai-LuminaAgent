@@ -1,7 +1,9 @@
 import { createAgentApplicationInfrastructure, runComposedMcpJobReadback, runComposedProjectRetest, runComposedSavedAgentImageDelivery } from './agent-composition';
 import { runAgentApplication, type AgentApplicationInput } from './agent-application';
-import { resumeInterruptedAgentAssistantRun as resumeRun, type AgentAssistantRunInvoker } from './agent-assistant-runs';
-export { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun, submitAgentAssistantRunGuidance, steerAgentAssistantRun } from './agent-assistant-runs';
+import type { AgentHttpInput } from './agent-http-contract';
+import { startAgentAssistantRun as startRun, submitAgentAssistantRunGuidance as submitGuidance,
+  resumeInterruptedAgentAssistantRun as resumeRun, type AgentAssistantRunInvoker } from './agent-assistant-runs';
+export { readAgentAssistantRun, controlAgentAssistantRun, steerAgentAssistantRun } from './agent-assistant-runs';
 
 /**
  * Composition boundary for the production Agent application entry.
@@ -12,6 +14,14 @@ export function runComposedAgentApplication(input: AgentApplicationInput) {
   return runAgentApplication(input, createAgentApplicationInfrastructure());
 }
 
-export function resumeInterruptedAgentAssistantRun(owner: string, runId: string, invoke: AgentAssistantRunInvoker) {
-  return resumeRun(owner, runId, invoke, runComposedSavedAgentImageDelivery, runComposedProjectRetest, runComposedMcpJobReadback);
+export function startAgentAssistantRun(input: AgentHttpInput, runId: string, owner: string, invoke: AgentAssistantRunInvoker) {
+  return startRun(input, runId, owner, invoke, runComposedMcpJobReadback);
+}
+
+export function submitAgentAssistantRunGuidance(owner: string, runId: string, questionId: string, text: string, invoke?: AgentAssistantRunInvoker) {
+  return submitGuidance(owner, runId, questionId, text, invoke, runComposedMcpJobReadback);
+}
+
+export function resumeInterruptedAgentAssistantRun(owner: string, runId: string, invoke: AgentAssistantRunInvoker, mode: 'manual' | 'auto_job_only' = 'manual') {
+  return resumeRun(owner, runId, invoke, runComposedSavedAgentImageDelivery, runComposedProjectRetest, runComposedMcpJobReadback, mode);
 }

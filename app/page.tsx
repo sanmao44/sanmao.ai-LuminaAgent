@@ -202,7 +202,7 @@ import { buildChatFilePreviewContent, chatFilePreviewKindLabel, chatFileTypeLabe
 import { buildGalleryItems } from '@/lib/creation/gallery-items';
 import { storeImages } from '@/lib/image-storage-client';
 import { applyMessageVersion, messageVersionIndex, messageVersionsFor, normalizeAgentModelId, normalizeAssistantImageSources, normalizeChatSession } from '@/lib/conversation/session-normalization';
-import { managedAssistantRunOutcome, settleManagedAssistantRunMessage } from '@/lib/conversation/assistant-run-lifecycle';
+import { interruptedAssistantStatus, managedAssistantRunOutcome, retainInterruptedAssistantRun, settleManagedAssistantRunMessage } from '@/lib/conversation/assistant-run-lifecycle';
 import { agentModelIdForSessionWrite, reasoningEffortForSessionWrite, saveSessionAgentModel } from '@/lib/conversation/session-model';
 import { agentProjectForSessionWrite, saveSessionAgentProject } from '@/lib/conversation/session-agent-project';
 import { prepareAgentReferences } from '@/lib/agent/reference-preparation';
@@ -4450,6 +4450,12 @@ export default function Page() {
             setWebSearchApiBusy(false);
         }
     }
+    function displayAgentSession(id, history) {
+        const visible = pendingChatMessagesRef.current.get(id) || history;
+        const request = agentRequestsRef.current.get(id);
+        setMessages(visible);
+        setActiveAssistantRunStatus(request ? request.runStatus || null : interruptedAssistantStatus(visible));
+    }
     async function refreshChatSessions() {
         const originalActiveId = activeChatIdRef.current;
         try {
@@ -4483,7 +4489,7 @@ export default function Page() {
                 activeChatIdRef.current = current.id;
                 agentPersonaRef.current = current.persona || '';
                 setActiveChatId(current.id);
-                setMessages(pendingChatMessagesRef.current.get(current.id) || current.messages);
+                displayAgentSession(current.id, current.messages);
                 if (current.id !== originalActiveId) requestChatScrollAfterCommit();
                 void startNextQueuedAgentTurn(current.id);
             }
@@ -6527,6 +6533,15 @@ export default function Page() {
         pendingChatMessagesRef.current.set(sessionId, updated);
         if (activeChatIdRef.current === sessionId) setMessages(updated);
     }
+    async function preserveInterruptedTurn(sessionId, request, error) {
+        const retained = retainInterruptedAssistantRun(pendingChatMessagesRef.current.get(sessionId) || [], request, error);
+        if (!retained) return false;
+        request.runStatus = retained.status;
+        pendingChatMessagesRef.current.set(sessionId, retained.messages);
+        if (activeChatIdRef.current === sessionId) setMessages(retained.messages);
+        await persistAgentSession(sessionId, retained.messages).catch(() => undefined);
+        return true;
+    }
     function attachManagedAssistantRun(sessionId, sessionMessages) {
         if (agentRequestsRef.current.has(sessionId)) return;
         const pendingMessage = sessionMessages.find((message) => message.role === 'assistant' && message.assistantRun?.runId && message.agentRunStatus?.state !== 'interrupted' && !['failed', 'cancelled', 'succeeded'].includes(message.agentRunStatus?.state));
@@ -6617,7 +6632,7 @@ export default function Page() {
                     ...version, content: data.message || '已完成。', images, files, ...(followUps ? { followUps } : {}), progressSteps: data.progressSteps || undefined, commandSteps: data.commandSteps || undefined, webSearch: data.webSearch || undefined,
                     webSearchDecision: data.webSearchDecision || undefined, skills: Array.isArray(data.skills) && data.skills.length ? data.skills : undefined,
                     mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined, approval: data.approval || undefined,
-                    deliverable: data.deliverable || 'TEXT', needsInput, verificationGap: data.verificationGap, intentPreview: data.intentPreview || undefined, interrupted: data.cancelled || undefined
+                    deliverable: data.deliverable || 'TEXT', needsInput, verificationGap: data.verificationGap, remoteDelivery: data.remoteDelivery, intentPreview: data.intentPreview || undefined, interrupted: data.cancelled || undefined
                 } : version);
                 const { assistantRun: _assistantRun, pending: _pending, pendingSince: _pendingSince, agentRunStatus: _agentRunStatus, ...rest } = message;
                 const result = applyMessageVersion({ ...rest, activity: undefined, retrying: false }, versions, versions.findIndex((version) => version.id === request.retryVersionId));
@@ -6629,7 +6644,7 @@ export default function Page() {
                 ...rest, content: data.message || '已完成。', images, files, ...(followUps ? { followUps } : {}), progressSteps: data.progressSteps || undefined, commandSteps: data.commandSteps || undefined, webSearch: data.webSearch || undefined,
                 webSearchDecision: data.webSearchDecision || undefined, skills: Array.isArray(data.skills) && data.skills.length ? data.skills : undefined,
                 mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined, fallbackFrom: data.fallbackFrom || undefined,
-                approval: data.approval || undefined, deliverable: data.deliverable || message.deliverable || 'TEXT', needsInput, verificationGap: data.verificationGap, intentPreview: data.intentPreview || undefined,
+                approval: data.approval || undefined, deliverable: data.deliverable || message.deliverable || 'TEXT', needsInput, verificationGap: data.verificationGap, remoteDelivery: data.remoteDelivery, intentPreview: data.intentPreview || undefined,
                 interrupted: data.cancelled || undefined, agentRunStatus: data.cancelled ? request.runStatus : undefined,
                 ...(message.task ? { task: message.task, durationSeconds: data.durationSeconds || message.durationSeconds } : {})
             };
@@ -6726,7 +6741,7 @@ export default function Page() {
             pendingChatMessagesRef.current.set(sessionId, settled);
             if (activeChatIdRef.current === sessionId) setMessages(settled);
             await persistAgentSession(sessionId, settled).catch(() => undefined);
-            notify(error instanceof Error ? error.message : '无法从检查点继续助手任务');
+            if (!outcome.status?.mcpJobAvailable) notify(error instanceof Error ? error.message : '无法从检查点继续助手任务');
         } finally {
             if (isCurrentAgentRequest(sessionId, requestId)) {
                 await completeAgentRequest(sessionId, requestId, request);
@@ -6871,6 +6886,7 @@ export default function Page() {
         setDraftAgentProject(null);
         setDraftAgentReasoningEffort('auto');
         setMessages([]);
+        setActiveAssistantRunStatus(null);
         setAgentRefs([]);
         setAgentFiles([]);
         setAgentSkillId('');
@@ -6888,9 +6904,7 @@ export default function Page() {
         activeChatIdRef.current = session.id;
         agentPersonaRef.current = session.persona || '';
         setActiveChatId(session.id);
-        setMessages(pendingChatMessagesRef.current.get(session.id) || normalized.messages);
-        const recoveredInterruptedRun = [...normalized.messages].reverse().find((message) => message.role === 'assistant' && message.agentRunStatus?.state === 'interrupted')?.agentRunStatus || null;
-        setActiveAssistantRunStatus(agentRequestsRef.current.get(session.id)?.runStatus || recoveredInterruptedRun);
+        displayAgentSession(session.id, normalized.messages);
         if (!agentRequestsRef.current.has(session.id)) attachManagedAssistantRun(session.id, normalized.messages);
         void startNextQueuedAgentTurn(session.id);
         setAgentRefs([]);
@@ -6953,7 +6967,7 @@ export default function Page() {
             setDraftAgentModelId('auto');
             setDraftAgentProject(null);
             setDraftAgentReasoningEffort('auto');
-            setMessages(next ? pendingChatMessagesRef.current.get(next.id) || next.messages : []);
+            displayAgentSession(next?.id, next?.messages || []);
             setAgentFollowUp(null);
             resetMessageSelection();
         }
@@ -7074,6 +7088,7 @@ export default function Page() {
                 setDraftAgentReasoningEffort('auto');
             }
             setMessages((old)=>old.filter((item)=>!selectedAgentMessages.has(item.id)));
+            if (!agentRequestsRef.current.has(sessionId)) setActiveAssistantRunStatus(interruptedAssistantStatus(nextMessages));
             setAgentFollowUp((old)=>old && selectedAgentMessages.has(old.messageId) ? null : old);
             resetMessageSelection();
         }
@@ -7130,11 +7145,15 @@ export default function Page() {
         return result === true;
     }
     async function retryAgentMessage(message, modelOverride = activeAgentModelId) {
-        if (message.retrying) return;
+        if (message.retrying || (message.remoteDelivery && !message.agentRunStatus?.mcpJobAvailable)) return;
         pauseChatAutoFollow();
         const sessionId = activeChatIdRef.current;
         if (!sessionId) return notify('请先发送一条消息后再重新生成');
         if (busyChatIdsRef.current.has(sessionId)) return notify('当前对话正在回答，完成后再重新生成');
+        if (message.agentRunStatus?.mcpJobAvailable) {
+            if (!interruptedAssistantStatus([message])) return notify('未能核对原任务，请先查看外部服务的任务记录。');
+            return resumeInterruptedManagedAssistantRun(sessionId, message, message.agentRunStatus);
+        }
         const messageIndex = messages.findIndex((item)=>item.id === message.id);
         if (messageIndex < 0) return;
         const contextMessages = messages.slice(0, messageIndex).filter((item)=>!item.pending);
@@ -7330,7 +7349,7 @@ export default function Page() {
                         mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined,
                         approval: data.approval || undefined,
                         deliverable: data.deliverable || 'TEXT',
-                        verificationGap: data.verificationGap,
+                        verificationGap: data.verificationGap, remoteDelivery: data.remoteDelivery,
                         needsInput: data.needsInput === true || data.deliverable === 'CLARIFY',
                         interrupted: data.cancelled || undefined,
                         intentPreview: data.intentPreview || undefined,
@@ -7354,6 +7373,7 @@ export default function Page() {
             const errorName = error instanceof Error ? error.name : '';
             const errorMessage = error instanceof Error ? error.message : '重新生成失败';
             const cancelled = agentRequest.stopped || requestController.signal.aborted || errorName === 'AbortError' || errorMessage === 'AGENT_CANCELLED';
+            if (isCurrentRequest() && await preserveInterruptedTurn(sessionId, agentRequest, error)) return;
             if (cancelled) {
                 if (isCurrentRequest()) {
                     agentRequest.stopped = true;
@@ -7859,7 +7879,7 @@ export default function Page() {
                     fallbackFrom: data.fallbackFrom || undefined,
                     approval: data.approval || undefined,
                     deliverable: data.deliverable || selectedDeliverable,
-                    verificationGap: data.verificationGap,
+                    verificationGap: data.verificationGap, remoteDelivery: data.remoteDelivery,
                     needsInput: data.needsInput === true || data.deliverable === 'CLARIFY',
                     interrupted: data.cancelled || undefined,
                     agentRunStatus: data.cancelled ? agentRequest.runStatus : undefined,
@@ -7877,6 +7897,7 @@ export default function Page() {
             const errorName = error instanceof Error ? error.name : '';
             const errorMessage = error instanceof Error ? error.message : '';
             const cancelled = agentRequest.stopped || requestController.signal.aborted || errorName === 'AbortError' || errorMessage === 'AGENT_CANCELLED';
+            if (isCurrentRequest() && await preserveInterruptedTurn(sessionId, agentRequest, error)) return;
             if (queuedTurn && !agentRequest.submitted && isCurrentRequest() && !cancelled) {
                 pendingChatMessagesRef.current.delete(sessionId);
                 if (activeChatIdRef.current === sessionId) setMessages(currentSessionMessages);
@@ -9333,7 +9354,7 @@ export default function Page() {
                                                                           }),
                                                                          message.role === 'assistant' && message.interrupted && /*#__PURE__*/ _jsx("small", {
                                                                              className: "message-interrupted-badge",
-                                                                             children: message.agentRunRecoveryIssue ? '状态待核实' : message.agentRunStatus?.state === 'interrupted' ? '任务中断' : message.agentRunStatus?.state === 'cancelled' ? '任务已取消' : '已停止'
+                                                                             children: message.agentRunRecoveryIssue ? '状态待核实' : message.agentRunStatus?.state === 'interrupted' ? (message.agentRunStatus.mcpJobAvailable ? '等待外部结果' : '任务中断') : message.agentRunStatus?.state === 'cancelled' ? '任务已取消' : '已停止'
                                                                          }),
                                                                          message.role === 'assistant' && !message.pending && (message.webSearch || message.webSearchDecision) && /*#__PURE__*/ _jsxs("small", {
                                                                              className: "message-web-badge",
@@ -9364,15 +9385,15 @@ export default function Page() {
                                                                                 children: `MCP · ${message.mcpTools.length} 次调用${message.mcpTools.some((tool)=>!tool.ok) ? ' · 含失败' : ''}`
                                                                             })
                                                                         }),
-                                                                         message.role === 'assistant' && !message.pending && message.intentPreview && /*#__PURE__*/ _jsx(AgentIntentPreview, {
+                                                                         message.role === 'assistant' && !message.pending && !message.remoteDelivery && message.intentPreview && /*#__PURE__*/ _jsx(AgentIntentPreview, {
                                                                              preview: message.intentPreview
                                                                          }),
                                                                          message.role === 'assistant' && !message.pending && message.needsInput && /*#__PURE__*/ _jsx("small", {
                                                                              className: "message-needs-input-badge",
                                                                              children: "等待补充信息"
                                                                          }),
-                                                                         message.role === 'assistant' && !message.pending && (!message.intentPreview || message.verificationGap) && /*#__PURE__*/ _jsx(AgentDeliveryBadge, {
-                                                                             verificationGap: message.verificationGap,
+                                                                         message.role === 'assistant' && !message.pending && !message.agentRunStatus?.mcpJobAvailable && (message.remoteDelivery || !message.intentPreview || message.verificationGap) && /*#__PURE__*/ _jsx(AgentDeliveryBadge, {
+                                                                             verificationGap: message.verificationGap, remoteDelivery: message.remoteDelivery,
                                                                              deliverable: message.deliverable,
                                                                              files: message.files,
                                                                              hasApproval: Boolean(message.approval || (message.approvalResult && !message.verificationGap))
@@ -9490,14 +9511,14 @@ export default function Page() {
                                                                   !message.pending && !agentMessageSelectionActive && /*#__PURE__*/ _jsx(AgentMessageTools, {
                                                                     role: message.role,
                                                                     retrying: Boolean(message.retrying),
-                                                                    retryLabel: message.retrying ? '重新生成中…' : message.images?.length ? '重新生成图片' : '重新生成文本',
-                                                                    retryTitle: message.images?.length ? '在新的图片生成窗口中重新生成' : '在当前对话中生成一个新版本',
+                                                                    retryLabel: message.agentRunStatus?.mcpJobAvailable ? '查询原任务' : message.retrying ? '重新生成中…' : message.images?.length ? '重新生成图片' : '重新生成文本',
+                                                                    retryTitle: message.agentRunStatus?.mcpJobAvailable ? '只读查询进度，不重新提交' : message.images?.length ? '在新的图片生成窗口中重新生成' : '在当前对话中生成一个新版本',
                                                                     retryActivity: message.retrying && !showAgentImageLoadingCard(message) ? message.activity?.message : undefined,
                                                                     videoPushTitle: message.task === 'one_take_video_prompt' && message.durationSeconds ? `按 ${message.durationSeconds} 秒推送到视频面板` : undefined,
                                                                     Icon: Icon,
                                                                     onCopy: ()=>void copyMessage(message.content),
                                                                     onFollowUp: ()=>followUpFromMessage(message),
-                                                                    onRetry: ()=>void retryAgentMessage(message),
+                                                                    onRetry: message.remoteDelivery && !message.agentRunStatus?.mcpJobAvailable ? undefined : ()=>void retryAgentMessage(message),
                                                                     onPushImage: ()=>pushTextToGenerate(message.content),
                                                                     onPushVideo: ()=>pushTextToVideo(message.content, true, message.durationSeconds),
                                                                     onDelete: ()=>beginAgentMessageSelection(message.id)

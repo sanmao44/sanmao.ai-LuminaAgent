@@ -100,3 +100,99 @@ test('a readback checkpoint is invalidated by another action or an unrelated pen
     assert.equal(mcpJobAtCheckpoint({ ...record, checkpoint: { ...record.checkpoint, ...patch } }), undefined);
   }
 });
+
+test('temporary read failures retry only the bound status tool and leave a resumable receipt after exhaustion', async () => {
+  const failure = (id, code) => ({ role: 'tool', tool_call_id: id,
+    content: JSON.stringify({ ok: false, transportErrorCode: code, error: 'private response' }) });
+  const events = [];
+  const transient = async call => {
+    assert.equal(call.function.name, reader.name);
+    assert.deepEqual(JSON.parse(call.function.arguments), { task_id: 'a1' });
+    return [failure(call.id, 'ECONNRESET')];
+  };
+  const result = await verifyMcpJob({ ...input, read: transient, progress: value => events.push(value) });
+  assert.equal(result.trace.length, 3);
+  assert.equal(result.verificationGap, 'readback');
+  assert.equal(result.pending, true);
+  assert.match(events[1], /重连/);
+  assert.doesNotMatch(JSON.stringify(result), /private/);
+  for (const code of ['MCP_AUTH', 'MCP_HTTP_403', 'MCP_INVALID_REPLY', 'MCP_HTTP_429', undefined]) {
+    const denied = await verifyMcpJob({ ...input, read: async call => [failure(call.id, code)] });
+    assert.equal(denied.trace.length, 1);
+    assert.equal(denied.verificationGap, 'unconfirmed');
+    assert.equal(denied.pending, undefined);
+  }
+  let reads = 0;
+  const online = await verifyMcpJob({ ...input, read: async call => ++reads <= 2 ? transient(call)
+    : [receipt(call.id, { ...job, state: 'completed', output: 'https://cdn.example/final' })] });
+  assert.equal(online.verificationGap, undefined);
+  assert.match(online.message, /cdn.example/);
+});
+
+test('a restarted status check revalidates identity, policy, binding and arguments even after the checkpoint', async () => {
+  const { approvalServerDigest } = load('./apps/api/agent-mcp-job');
+  const { resumeMcpJob } = load('./apps/api/agent-mcp-job-resume');
+  const server = { id: 'one', name: 'one', enabled: true, allowWrite: true };
+  const proof = { serverId: 'one', reader: reader.name, serverConfigDigest: approvalServerDigest(server),
+    inputDigest: readbackInputDigest({ task_id: 'a1' }), kind: 'task', id: 'a1' };
+  const tool = { name: reader.name, source: 'mcp', risk: 'read', schema,
+    mcp: { serverId: 'one', serverName: 'one', readOnly: true, toolName: reader.operation } };
+  for (const scenario of ['disabled', 'account', 'duplicate', 'blocked', 'write', 'ambiguous', 'changed-args', 'guard', 'revoked',
+    'cancel', 'wrong-id', 'offline', 'discovery-timeout', 'valid']) {
+    const abort = new AbortController();
+    let reads = 0, checked = false;
+    const audit = [], steps = [];
+    const execution = { signal: abort.signal, checkpoint: async () => { checked = true; if (scenario === 'cancel') abort.abort(); },
+      recordCommandStep: step => steps.push(step) };
+    const port = {
+      listMcpServers: () => scenario === 'duplicate' ? [server, server] : scenario === 'disabled' ? [{ ...server, enabled: false }]
+        : scenario === 'account' || (checked && scenario === 'revoked') ? [{ ...server, headers: { account: 'changed' } }] : [server],
+      allowed: () => scenario !== 'blocked',
+      loadMcpToolRuntime: async ({ cache }) => {
+        assert.equal(cache, false);
+        if (scenario === 'discovery-timeout') return { tools: [], issues: [{ serverId: 'one', reason: 'timeout' }] };
+        if (scenario === 'ambiguous') return { tools: [tool, { ...tool, name: 'second' }] };
+        if (scenario === 'write') return { tools: [{ ...tool, risk: 'write' }] };
+        if (scenario === 'changed-args') return { tools: [{ ...tool, schema: { ...schema, properties: { taskId: { type: 'string' } }, required: ['taskId'] } }] };
+        return { tools: [tool] };
+      },
+      guardMcpServerCall: (_s, _n, args) => ({ ok: true, args: scenario === 'guard' ? { task_id: 'b2' } : args }),
+      recordMcpCall: info => audit.push(info), MCP_TOOL_MAX_CALLS_PER_TURN: 1, MCP_TURN_TIME_BUDGET_MS: 20000, MCP_CALL_TIMEOUT_MS: 10000,
+      callMcpTool: async (target, name, args) => {
+        reads++;
+        assert.deepEqual([target.id, name, args], ['one', reader.operation, { task_id: 'a1' }]);
+        if (scenario === 'offline') throw Object.assign(new Error('private'), { code: 'MCP_TIMEOUT' });
+        return { isError: false, text: JSON.stringify({ taskId: scenario === 'wrong-id' ? 'b2' : 'a1',
+          state: 'done', resultUrl: 'https://cdn.example/result' }) };
+      },
+    };
+    const promise = resumeMcpJob(proof, execution, port);
+    if (scenario === 'cancel') await assert.rejects(promise, { name: 'AbortError' });
+    else {
+      const { body } = await promise;
+      assert.equal(body.verificationGap, scenario === 'valid' ? undefined : ['offline', 'discovery-timeout'].includes(scenario) ? 'readback' : 'unconfirmed', scenario);
+      assert.equal(body.mcpJobPending === true, ['offline', 'discovery-timeout'].includes(scenario), scenario);
+      assert.equal(body.remoteDelivery, scenario === 'valid' ? 'link_only' : 'unverified', scenario);
+      assert.equal(body.message.includes('cdn.example'), scenario === 'valid', scenario);
+      assert.doesNotMatch(JSON.stringify(body), /private|serverConfigDigest|inputDigest/);
+    }
+    assert.equal(reads, Number(['valid', 'offline', 'wrong-id'].includes(scenario)), scenario);
+    if (reads) {
+      assert.equal(audit[0].risk, 'read');
+      assert.equal(steps[0].state, 'running');
+      assert.equal(steps.at(-1).state, scenario === 'offline' ? 'failed' : 'succeeded');
+    }
+  }
+});
+
+test('ordinary read-only tools keep business fields without becoming job evidence or leaking signed output URLs', async () => {
+  const { executeMcpTool } = load('./packages/tool-runtime/mcp-executor');
+  const read = (extra, jobRead = false) => executeMcpTool({ callId: 'ordinary', server: { id: 'remote' },
+    meta: { serverId: 'remote', toolName: 'get_quota', readOnly: true }, args: {}, jobRead,
+    dependencies: { call: async () => parseMcpCallResult({ structuredContent: { task_id: 'a1', status: 'completed', quota: 79, ...extra } }) } });
+  const ordinary = await read({});
+  assert.equal(JSON.parse(ordinary.text).quota, 79);
+  assert.equal(observedMcpJob(ordinary.message.content), undefined);
+  assert.doesNotMatch(JSON.stringify(await read({ video_url: 'https://cdn.example/a?signature=hidden' })), /signature=hidden/);
+  assert.equal(observedMcpJob((await read({}, true)).message.content).id, 'a1');
+});

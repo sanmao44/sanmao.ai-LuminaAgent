@@ -64,28 +64,7 @@ NODE
 }
 
 source_fingerprint() {
-  node - "$ROOT_DIR" <<'NODE'
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
-const root = path.resolve(process.argv[2]);
-const files = [];
-function visit(dir) {
-  if (!fs.existsSync(dir)) return;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) visit(full);
-    else if (entry.isFile()) files.push(full);
-  }
-}
-for (const name of ['app', 'components', 'lib', 'public']) visit(path.join(root, name));
-for (const name of ['next.config.ts', 'next.config.js', 'tsconfig.json', 'package.json', 'package-lock.json']) if (fs.existsSync(path.join(root, name))) files.push(path.join(root, name));
-for (const name of fs.readdirSync(root)) if (name.startsWith('.env') && fs.statSync(path.join(root, name)).isFile()) files.push(path.join(root, name));
-files.sort();
-const hash = crypto.createHash('sha256');
-for (const file of files) { hash.update(path.relative(root, file).split(path.sep).join('/')); hash.update('\0'); hash.update(fs.readFileSync(file)); hash.update('\0'); }
-process.stdout.write(hash.digest('hex'));
-NODE
+  node "$SCRIPT_DIR/source-fingerprint.mjs" --root "$ROOT_DIR"
 }
 
 start_service() {
