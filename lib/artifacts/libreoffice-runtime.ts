@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { resolveDataProfile } from '@/lib/data-paths';
+import { resolveDataProfile } from '../data-paths';
 import type { OfficePdfExportProgress } from '@/packages/contracts/artifact';
 
 const DOWNLOAD_PAGE = 'https://www.libreoffice.org/download/';
@@ -161,7 +161,7 @@ async function fetchText(url: string, fetchImpl: typeof fetch, signal: AbortSign
 
 async function downloadVerifiedAsset(asset: DownloadAsset, target: string, options: RuntimeOptions, fetchImpl: typeof fetch) {
   const mirrorPage = await fetchText(`${asset.url}.mirrorlist`, fetchImpl, options.signal);
-  const checksum = /SHA-256 Hash<\/a><\/span>\s*:\s*<tt>([a-f\d]{64})<\/tt>/iu.exec(mirrorPage)?.[1]?.toLowerCase();
+  const checksum = /<span class="mirrorbrain-label">\s*<a\b[^>]*>\s*SHA-256 Hash\s*<\/a>\s*:\s*<\/span>\s*<tt>([a-f\d]{64})<\/tt>/iu.exec(mirrorPage)?.[1]?.toLowerCase();
   const declaredBytes = /<span class="mirrorbrain-label">Size:<\/span>\s*[^()]*\(([\d,]+)\s+bytes\)/iu.exec(mirrorPage)?.[1]?.replaceAll(',', '');
   const expectedSize = Number(declaredBytes || 0);
   if (!checksum || !Number.isSafeInteger(expectedSize) || expectedSize < MIN_INSTALLER_BYTES || expectedSize > MAX_INSTALLER_BYTES) {

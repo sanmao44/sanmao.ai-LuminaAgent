@@ -973,7 +973,7 @@ test('managed command receipts show the running process and preserve a real fail
   assert.deepEqual((await reloaded.readAgentAssistantRun(owner, runId)).commandSteps, [failedStep]);
 });
 
-test('missing LibreOffice settles as failed with the Office install hint in the chat-facing status', async () => {
+test('missing LibreOffice settles as failed with automatic preparation guidance in chat-facing status', async () => {
   const runId = 'assistant-office-engine-missing';
   const artifactId = '716b1af5-20fd-4bdb-a2b2-407439662af1';
   await startAgentAssistantRun(
@@ -992,8 +992,8 @@ test('missing LibreOffice settles as failed with the Office install hint in the 
     }),
   );
   const failed = await waitForRun(runId, 'failed');
-  assert.match(failed.run.error, /运行 SANMAO.AI 的电脑未找到 LibreOffice/);
-  assert.match(failed.run.error, /SANMAO_LIBREOFFICE_PATH/);
+  assert.match(failed.run.error, /自动准备本机 PDF 转换组件/);
+  assert.match(failed.run.error, /无需手动下载或配置/);
   assert.equal(failed.result.error, failed.run.error);
   assert.equal(failed.result.errorCode, 'CAPABILITY_MISSING');
   assert.deepEqual(failed.result.files, []);

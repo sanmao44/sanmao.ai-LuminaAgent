@@ -59,7 +59,7 @@ export async function runAgentOfficePdfExport(input: {
   const result = invocation.outcome;
   await input.checkpoint?.(result?.ok === true, { ...activeTool, phase: 'after_tool', outcome: result?.ok ? 'completed' : 'failed' });
   if (result?.ok === false && result.errorCode === 'CAPABILITY_MISSING') {
-    const publicError = result.error || 'SANMAO.AI 未能自动准备本机 PDF 转换组件。检查网络后重试即可，无需手动下载。';
+    const publicError = 'SANMAO.AI 无法自动准备本机 PDF 转换组件。请检查网络连接和可用磁盘空间后重试；无需手动下载或配置。';
     return applicationJson({ error: publicError, errorCode: result.errorCode, files: [] }, { status: 503, publicError });
   }
   if (!result?.ok) {

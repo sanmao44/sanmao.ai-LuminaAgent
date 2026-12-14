@@ -228,7 +228,7 @@ export const runHyperframes: HyperframesPort = async (input, options) => {
 
     const render = await step('render', '渲染 MP4', 'hyperframes', ['render', '--output', input.output, '--fps', String(input.fps ?? 30), '--workers', '1', '--refuse-outside-files'], projectDir, 150_000);
     if (render.state === 'timed_out' && process.platform === 'win32' && path.basename(browser) !== 'chrome-headless-shell.exe') {
-      return incomplete('渲染超时，已终止进程。请在平台目录运行 npx --no-install hyperframes browser ensure，安装兼容的渲染浏览器后重试。');
+      return incomplete('渲染超时，已终止进程。SANMAO.AI 会自动准备渲染浏览器；请缩短本次视频或稍后重试。');
     }
     if (render.state !== 'succeeded') return failure('渲染 MP4', render.state);
     options.signal?.throwIfAborted();

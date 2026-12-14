@@ -1372,7 +1372,7 @@ export async function analyzeCloneJob(id: string) {
   const analyzedFrames = { ...frames, sceneChangeTimes: scene.times };
   if (scene.error) await appendWarnings(id, [`本地镜头切点检测未完成：${scene.error}；将继续使用抽帧和视觉模型分析。`]);
   const ocr = await analyzeReferenceOcr(frames);
-  if (!localOcrAvailable()) await appendWarnings(id, ['本地 OCR 未启用：优先使用视觉模型返回的 graphicsText / graphicsPosition；安装并配置 Tesseract 后可获得更准确的字卡检测。']);
+  if (!localOcrAvailable()) await appendWarnings(id, ['本机没有可用的 Tesseract；本次将继续使用视觉模型识别画面文字和位置，无需额外安装。']);
   const analysis = await analyzeShots(chatPick.value, analyzedFrames, analysisJob, duration);
   if (analysis.warning) await appendWarnings(id, [analysis.warning]);
   const normalized = enrichShotsFromOcr(analysis.shots, ocr);
