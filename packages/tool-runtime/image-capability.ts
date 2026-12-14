@@ -21,7 +21,7 @@ export type ImageCapabilityPorts = {
   strictImageEditReference?: boolean;
   latestRefs: readonly Record<string, unknown>[];
   trackedChatCompletion: (provider: unknown, model: string, payload: Record<string, unknown>, signal?: AbortSignal) => Promise<{ choices?: Array<{ message?: { content?: unknown } }> } | null>;
-  agentRuntime: { provider: unknown; model: { rawId: string } };
+  agentRuntime: { provider: unknown; model: { rawId: string; capabilities?: readonly string[] } };
   requestedAgentImageModelId?: string;
   getRuntimeImageGenerationModel: (id?: string | null) => Promise<{ provider: unknown; model: { id: string; rawId: string; displayName: string } } | null>;
   getRuntimeImageModelForCapability: (id: string | null | undefined, capability: string) => Promise<{ provider: unknown; model: { id: string; rawId: string; displayName: string } } | null>;
@@ -185,18 +185,6 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
       if (latestRefs.some((reference: { kind?: string }) => reference.kind === 'video')) {
         results.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, error: '图片模型不能接收视频引用；请改用视频生成输入或移除视频引用。' }) });
         return { results };
-      }
-      if (!preparedCaption && !skipCaption && !includeGenerationPrompt) {
-          preparedCaption = trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, {
-          messages: [
-            { role: 'system', content: '只根据用户意图和已确认的图片提示词，写一段简短中文创作说明。末尾必须添加“下一版可尝试方向”小标题，并使用 1.、2.、3. 的有序列表列出 2—3 个可直接用于基于当前图片继续修改的方向，每项一句话。不要假装逐像素看到了图片，不要重复已完成生成。使用自然、精炼的 Markdown。' },
-            { role: 'user', content: `用户意图：${String(latest?.content || '').slice(0, 1200)}\n已确认的图片提示词：${prompt.slice(0, 4000)}` },
-          ],
-          tool_choice: 'none',
-        }, requestController.signal).then((result: { choices?: Array<{ message?: { content?: unknown } }> } | null) => String(result?.choices?.[0]?.message?.content || '').trim()).catch((error: unknown) => {
-          if (requestController.signal.aborted) throw requestController.signal.reason || error;
-          return '本版已按你确认的创作方向生成。下一版可以继续调整构图、光线或风格细节。';
-          });
       }
       // Model selection is controlled by the client/system settings. Never let
       // the language model override the configured default through tool args.
@@ -411,6 +399,29 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
           ...(mediaLogId ? { logId: mediaLogId } : { log: { mode, operation, taskKind: 'media' as const, source: sourceForLog, prompt, aspectRatio, modelId: selectedImageRuntime.model.id, modelName: selectedImageRuntime.model.displayName, providerName: String((selectedImageRuntime.provider as { name?: unknown }).name || ''), count, references: referenceRecords.length ? referenceRecords : undefined, ...taskContext } }),
         });
         if (!stored.images.length) throw new Error('图片结果未能保存，本轮没有可交付的图片');
+        if (!preparedCaption && !skipCaption && !includeGenerationPrompt) {
+          const savedImageUrl = String(stored.images[0]?.url || '').trim();
+          const canInspectImage = agentRuntime.model.capabilities?.includes('vision') === true;
+          const captionText = `用户意图：${String(latest?.content || '').slice(0, 1200)}\n已确认的图片提示词：${prompt.slice(0, 4000)}`;
+          const captionContent = canInspectImage && savedImageUrl
+            ? [
+              { type: 'text' as const, text: `${captionText}\n\n请先观察这张已生成图片，再完成下面任务。` },
+              { type: 'image_url' as const, image_url: { url: savedImageUrl } },
+            ]
+            : captionText;
+          preparedCaption = trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, {
+            messages: [
+              { role: 'system', content: canInspectImage
+                ? '你正在为一张刚生成的图片提供后续编辑建议。请先根据图片实际可见内容识别主体、场景、构图、光线、色彩和风格，再写一段简短中文创作说明。末尾必须添加“下一版可尝试方向”小标题，并使用 1.、2.、3. 的有序列表列出恰好 3 个互不重复、具体且可直接用于基于当前图片继续修改的方向。每条必须针对图片中不同的可见特征，例如主体动作或细节、构图或镜头、环境或光影；不要套用固定的“优化光线和色彩 / 强化细节质感 / 尝试另一种风格”，不要假装看到了图片中不可见的内容。使用自然、精炼的 Markdown。'
+                : '只根据用户意图和已确认的图片提示词，写一段简短中文创作说明。末尾必须添加“下一版可尝试方向”小标题，并使用 1.、2.、3. 的有序列表列出恰好 3 个互不重复、具体且可直接用于基于当前图片继续修改的方向。方向应围绕这张图的主体、场景、构图或风格，不要套用固定模板。不要假装逐像素看到了图片，不要重复已完成生成。使用自然、精炼的 Markdown。' },
+              { role: 'user', content: captionContent },
+            ],
+            tool_choice: 'none',
+          }, requestController.signal).then((result: { choices?: Array<{ message?: { content?: unknown } }> } | null) => String(result?.choices?.[0]?.message?.content || '').trim()).catch((error: unknown) => {
+            if (requestController.signal.aborted) throw requestController.signal.reason || error;
+            return '本版已按你确认的创作方向生成。下一版可以继续调整主体细节、构图视角或环境氛围。';
+          });
+        }
         const generatedImageOutputs: Array<Record<string, unknown>> = stored.images.map((image: RuntimeImage, index: number) => {
           const itemRuntime = images[index]?.itemRuntime || selectedImageRuntime;
           return {
