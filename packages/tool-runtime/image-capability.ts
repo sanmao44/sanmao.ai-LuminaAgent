@@ -400,7 +400,9 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
         });
         if (!stored.images.length) throw new Error('图片结果未能保存，本轮没有可交付的图片');
         if (!preparedCaption && !skipCaption && !includeGenerationPrompt) {
-          const savedImageUrl = String(stored.images[0]?.url || '').trim();
+          // The UI continues from the last image in a multi-image assistant
+          // message, so suggestions must describe that same image.
+          const savedImageUrl = String(stored.images.at(-1)?.url || '').trim();
           const canInspectImage = agentRuntime.model.capabilities?.includes('vision') === true;
           const captionText = `用户意图：${String(latest?.content || '').slice(0, 1200)}\n已确认的图片提示词：${prompt.slice(0, 4000)}`;
           const captionContent = canInspectImage && savedImageUrl

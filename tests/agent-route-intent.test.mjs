@@ -3994,6 +3994,37 @@ test('explicit PPT auto-illustration generates an image first and passes its sto
   assert.equal(data.files.length, 1);
 });
 
+test('standalone image delivery keeps the vision-based caption instead of running a generic second synthesis', async () => {
+  const caption = [
+    '我观察到画面是一间夜晚书房，主体被暖色台灯和窗外冷光分开。',
+    '',
+    '### 下一版可尝试方向',
+    '',
+    '1. 放大桌面便签与咖啡杯的叙事细节',
+    '2. 从侧后方取景展示书房纵深',
+    '3. 让窗外冷光与台灯暖光形成对照',
+  ].join('\n');
+  const agent = harness({
+    chatCapabilities: ['chat', 'vision'],
+    reply: (payload) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      if (offered.includes('image_generate')) return { content: '<tool_call>{"name":"image_generate","arguments":{"prompt":"夜晚书房里的女性教师插画"}}</tool_call>' };
+      if (payload.messages.some((message) => Array.isArray(message.content) && message.content.some((part) => part?.type === 'image_url'))) return { content: caption };
+      return { content: '不应覆盖图片专属说明。' };
+    },
+  });
+  const data = await agent.post([{ role: 'user', content: '生成一张夜晚书房里的女性教师插画' }]);
+
+  assert.equal(data.message, caption);
+  assert.equal(data.followUps.length, 3);
+  assert.deepEqual(data.followUps.map((item) => item.label), [
+    '放大桌面便签与咖啡杯的叙事细节',
+    '从侧后方取景展示书房纵深',
+    '让窗外冷光与台灯暖光形成对照',
+  ]);
+  assert.equal(agent.calls.filter((payload) => payload.messages.some((message) => Array.isArray(message.content))).length, 1);
+});
+
 test('image generation switches to the next configured model after a definitive rejection', async () => {
   const backupProvider = { id: 'backup', name: 'Backup', platform: 'openai', enabled: true };
   const backupModel = {

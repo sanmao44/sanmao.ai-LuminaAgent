@@ -421,6 +421,31 @@ test('image caption suggestions keep a text-only fallback when the chat model ha
   assert.match(await state.preparedCaption, /说明/u);
 });
 
+test('image caption suggestions use the last saved image for multi-image results', async () => {
+  const image = load('./packages/tool-runtime/image-capability');
+  const captionCalls = [];
+  const state = { generated: [], batchItems: [], generations: [], generatedFiles: [] };
+  await image.executeImageCapability({
+    state,
+    call: { id: 'image-caption-last', function: { name: 'image_generate' } },
+    args: { prompt: '三张独立猫咪图片' },
+    results: [],
+    ports: {
+      requestController: new AbortController(), imageToolsAllowed: true, isBareImageExecution: () => false,
+      extractBatchPrompts: () => [], fallbackImagePrompt: '猫咪', latest: { content: '生成三张独立猫咪图片' }, latestRefs: [],
+      trackedChatCompletion: async (_provider, _model, payload) => { captionCalls.push(payload); return { choices: [{ message: { content: '说明' } }] }; },
+      agentRuntime: { provider: { name: 'chat' }, model: { rawId: 'chat-model', capabilities: ['vision'] } }, requestedAgentImageModelId: 'auto',
+      getRuntimeImageGenerationModel: async () => ({ provider: { name: 'image-provider' }, model: { id: 'image-model', rawId: 'image-raw', displayName: 'Image' } }),
+      getRuntimeImageModelForCapability: async () => null, appendGenerationLog: async () => {}, sourceForLog: 'agent', taskContext: {},
+      startGenerationLog: async () => 'caption-last-log', referenceRecords: [], getRuntimeImageModelCandidates: () => [], editImage: async () => [],
+      generateImageWithReferences: async () => [], generateImage: async () => [{ url: 'provider-1' }, { url: 'provider-2' }],
+      persistGenerationResult: async () => ({ images: [{ url: '/api/storage/file?name=first.png' }, { url: '/api/storage/file?name=last.png' }] }), imageDownloadAuth: () => undefined,
+      finishGenerationLog: async () => {}, latestInstruction: '生成三张独立猫咪图片', executionPublicState: { settings: {} },
+    },
+  });
+  assert.equal(captionCalls[0].messages[1].content[1].image_url.url, '/api/storage/file?name=last.png');
+});
+
 test('reference image provider acceptance without a confirmed result is not marked as running', async () => {
   const image = load('./packages/tool-runtime/image-capability');
   const accepted = Object.assign(new Error('provider accepted'), {
