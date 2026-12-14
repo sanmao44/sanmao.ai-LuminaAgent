@@ -40,7 +40,7 @@ test("image card renders history metadata, references, and page-owned actions", 
   assert.match(markup, /参考图/);
 });
 
-test("image card exposes the share download beside the regular download when an image reference exists", () => {
+test("image card does not show share download even when given its callback", () => {
   const markup = renderToStaticMarkup(createElement(ImageCard, {
     item: {
       ...item,
@@ -51,20 +51,8 @@ test("image card exposes the share download beside the regular download when an 
     onDownload: () => {},
     onDownloadShare: () => {},
   }));
-  assert.match(markup, /class="download-share-action"/);
-  assert.match(markup, />下载分享版</);
-  assert.doesNotMatch(markup, /download-share-action[^>]*disabled/);
-});
-
-test("image card keeps share download available when the image has no references", () => {
-  const markup = renderToStaticMarkup(createElement(ImageCard, {
-    item,
-    Icon,
-    sourceLabel: () => "直接生成",
-    onDownloadShare: () => {},
-  }));
-  assert.match(markup, /class="download-share-action"/);
-  assert.doesNotMatch(markup, /class="download-share-action"[^>]*disabled/);
+  assert.match(markup, /class="download-action"/);
+  assert.doesNotMatch(markup, /下载分享版|download-share-action/);
 });
 
 test("image card keeps selection presentation separate from preview", () => {

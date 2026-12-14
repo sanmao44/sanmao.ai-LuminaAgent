@@ -9434,7 +9434,6 @@ export default function Page() {
                                                                             onReversePrompt: ()=>reversePrompt(item),
                                                                             onFavorite: ()=>void toggleFavorite(item),
                                                                             onDownload: ()=>void downloadImage(item.url, `SANMAO-${item.id}.png`),
-                                                                            onDownloadShare: ()=>downloadShareImage(item).catch((error)=>notify(error instanceof Error ? error.message : '分享版下载失败')),
                                                                             onDelete: ()=>askDeleteItems([
                                                                                     item.id
                                                                                 ])
@@ -11111,7 +11110,6 @@ export default function Page() {
                                                                             onReversePrompt: ()=>reversePrompt(item),
                                                                             onFavorite: ()=>void toggleFavorite(item),
                                                                             onDownload: ()=>void downloadImage(item.url, `SANMAO-${item.id}.png`),
-                                                                            onDownloadShare: ()=>downloadShareImage(item).catch((error)=>notify(error instanceof Error ? error.message : '分享版下载失败')),
                                                                             onDelete: ()=>askDeleteItems([
                                                                                     item.id
                                                                                 ])
@@ -11205,7 +11203,6 @@ export default function Page() {
                                                         onReversePrompt: ()=>reversePrompt(item),
                                                         onFavorite: ()=>void toggleFavorite(item),
                                                         onDownload: ()=>void downloadImage(item.url, `SANMAO-${item.id}.png`),
-                                                        onDownloadShare: ()=>downloadShareImage(item).catch((error)=>notify(error instanceof Error ? error.message : '分享版下载失败')),
                                                         onDelete: ()=>askDeleteItems([
                                                                 item.id
                                                             ])
@@ -11473,7 +11470,6 @@ export default function Page() {
                                                         onReversePrompt: ()=>reversePrompt(item),
                                                         onFavorite: ()=>void toggleFavorite(item),
                                                         onDownload: ()=>void downloadImage(item.url, `SANMAO-${item.id}.png`),
-                                                        onDownloadShare: ()=>downloadShareImage(item).catch((error)=>notify(error instanceof Error ? error.message : '分享版下载失败')),
                                                         onDelete: ()=>askDeleteItems([
                                                                 item.id
                                                             ])

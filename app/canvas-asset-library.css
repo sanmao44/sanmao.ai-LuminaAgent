@@ -100,3 +100,23 @@
   .canvas-asset-drawer .canvas-asset-summary b { flex: none; }
   .canvas-asset-drawer .canvas-global-asset-actions :is(button, a) { display: inline-flex; align-items: center; justify-content: center; gap: 3px; min-height: 28px; }
 }
+
+/* Keep the asset actions in two stable rows: primary buttons, then icon actions. */
+.canvas-asset-drawer .canvas-global-asset-actions {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-auto-flow: row;
+  align-items: stretch;
+  gap: 6px;
+}
+.canvas-asset-drawer .canvas-global-asset-actions > :nth-child(-n+2) {
+  grid-column: span 3;
+  width: auto;
+  min-width: 0;
+  flex: none;
+}
+.canvas-asset-drawer .canvas-global-asset-actions > :nth-child(n+3) {
+  width: auto;
+  min-width: 0;
+  flex: none;
+}
