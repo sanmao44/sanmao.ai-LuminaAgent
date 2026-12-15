@@ -1,5 +1,5 @@
 import type { AgentVerificationGap, AgentVerificationScope, AgentVerificationSummary, AgentVerificationTarget } from '../contracts/agent-plan';
-import { commandCheck, inspection, matchesCheck, requestedChecks, testReportContradictsSuccess } from './project-verification';
+import { checkIdentity, commandCheck, inspection, matchesCheck, requestedChecks, testReportContradictsSuccess } from './project-verification';
 
 export const verificationReasons: Record<AgentVerificationGap, string> = {
   retest: '原先失败的验证命令尚未复测通过',
@@ -120,8 +120,9 @@ export function createDeliveryVerification(scope: AgentVerificationScope | undef
     canCheck(rawArgs: unknown, retest: boolean) {
       const command = String(parse(rawArgs).command || '').trim();
       const check = commandCheck(command);
-      if (retest) return Boolean(check || inspection(command));
-      return Boolean(check && remaining().some(item => matchesCheck(item, command)));
+      const explicit = required.some(item => Boolean(item.command && item.command === checkIdentity(command)));
+      if (retest) return Boolean(check || inspection(command) || explicit);
+      return Boolean(remaining().some(item => matchesCheck(item, command)) && (check || explicit));
     },
     observe(name: string, rawArgs: unknown, rawReceipt: unknown) {
       const tool = tools.get(name);
@@ -131,10 +132,12 @@ export function createDeliveryVerification(scope: AgentVerificationScope | undef
       const receipt = parse(rawReceipt);
       const command = terminal ? String(args.command || '').trim() : '';
       const check = terminal ? commandCheck(command) : undefined;
+      const explicit = terminal ? required.filter(item => Boolean(item.command && item.command === checkIdentity(command))) : [];
       // A failed command can leave partial changes. A failed check supersedes a previous pass.
       if (receipt.ok !== true || (terminal && (receipt.exitCode !== 0 || receipt.timedOut || receipt.cancelled || receipt.error))) {
         if (check) { for (const item of passed) if (matchesCheck(item, command)) passed.delete(item); }
-        else if (terminal ? !inspection(command) : tool && !tool.readOnly) passed.clear();
+        for (const item of explicit) passed.delete(item);
+        if (!check && !explicit.length && (terminal ? !inspection(command) : Boolean(tool && !tool.readOnly))) passed.clear();
         if (receipt.ok !== false || (terminal && receipt.errorCode === 'PROJECT_TERMINAL_EXECUTION_UNCONFIRMED')) unconfirmed = true;
         return;
       }
@@ -145,7 +148,11 @@ export function createDeliveryVerification(scope: AgentVerificationScope | undef
             if (testReportContradictsSuccess(receipt.observation)) passed.delete(item);
             else if (!passed.has(item)) { passed.add(item); evidence += 1; }
           }
-        } else if (!inspection(command)) passed.clear();
+        } else if (!inspection(command) && !explicit.length) passed.clear();
+        for (const item of explicit) {
+          if (testReportContradictsSuccess(receipt.observation)) passed.delete(item);
+          else if (!passed.has(item)) { passed.add(item); evidence += 1; }
+        }
         return;
       }
       if (!tool) return;

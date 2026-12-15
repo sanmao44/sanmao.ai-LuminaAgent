@@ -1,4 +1,5 @@
 import type { AgentCommandStep } from '../contracts/local-command';
+import type { AgentProjectFailureKind } from '../contracts/project-terminal';
 import { projectObservation } from './project-observation';
 
 const CONTROL_SGR = /\x1b\[[0-?]*[ -/]*[@-~]/g;
@@ -15,12 +16,71 @@ const TERMINAL_FAILURES = [
   ['execution_policy_blocked', /PSSecurityException|about_Execution_Policies|running scripts is disabled|禁止运行脚本/iu],
   ['test_failure', /^(?:not ok\s+\d+|✖(?:\s+\d+)?)(?:\s+-|\s|$)/mu],
   ['assertion_failure', /\b(?:AssertionError|ERR_ASSERTION)\b/u],
+  ['syntax_error', /^(?:SyntaxError):|\bUnexpected token\b|\bUnexpected end of input\b/mu],
   ['runtime_exception', /^(?:Error|TypeError|ReferenceError|SyntaxError|RangeError|URIError):/mu],
 ] as const;
 
-const TYPESCRIPT_DIAGNOSTIC = /^.+?\.(?:[cm]?[jt]sx?)\((\d+),(\d+)\): error (TS\d{3,5}): (.{1,500})$/u;
+const TYPESCRIPT_DIAGNOSTIC = /^(.+?\.(?:[cm]?[jt]sx?))\((\d+),(\d+)\): error (TS\d{3,5}): (.{1,500})$/u;
 const NPM_ERROR_CODE = /^npm error code ([A-Z0-9_]{2,64})$/iu;
-const MAX_FAILURE_DETAILS = 12;
+const MAX_FAILURE_DETAILS = 6;
+const MAX_DIAGNOSTIC_CHARS = 280;
+
+function failureKind(categories: readonly string[], typeScriptCodes: readonly string[]): AgentProjectFailureKind {
+  if (categories.includes('missing_module')) return 'missing_dependency';
+  if (categories.includes('missing_command') || categories.includes('missing_script')) return 'missing_executable';
+  if (categories.includes('execution_policy_blocked') || categories.includes('permission_denied')) return 'permission_failure';
+  if (typeScriptCodes.length) return 'type_error';
+  if (categories.includes('test_failure') || categories.includes('assertion_failure')) return 'test_failure';
+  if (categories.includes('syntax_error')) return 'syntax_error';
+  if (categories.includes('missing_file') || categories.includes('invalid_argument')) return 'environment_failure';
+  return 'unknown';
+}
+
+function recoveryHint(kind: AgentProjectFailureKind) {
+  switch (kind) {
+    case 'missing_dependency': return '先核对锁文件；仅在锁文件可信且只指向官方 npm registry 时运行固定依赖恢复命令，然后复测原检查。';
+    case 'missing_executable': return '先盘点项目脚本、node_modules/.bin 和已安装 CLI，选已存在的最小替代命令；不要假设宿主机已安装。';
+    case 'syntax_error': return '读取报错涉及的文件，修复语法或运行时错误后复测原命令。';
+    case 'type_error': return '读取对应源码和类型定义，修复类型错误后复测原命令。';
+    case 'test_failure': return '定位失败测试和相关实现，只修复当前失败原因，然后复测原命令。';
+    case 'permission_failure': return '改用同一 CLI 的 .cmd/.exe 入口或已授权路径；不要修改系统安全策略。';
+    case 'environment_failure': return '检查项目配置、路径和运行时版本，选择最小修复后复测；不要扩大权限或联网范围。';
+    default: return '依据筛选后的诊断先定位原因，再选择最小修复并复测原命令；不要重复原失败调用。';
+  }
+}
+
+/** Keep only a project-relative source path; never expose the host path. */
+function projectRelativePath(value: string, directory?: string) {
+  const raw = value.trim().replace(/^['"`]|['"`]$/gu, '').replace(/\\/gu, '/');
+  const root = String(directory || '').trim().replace(/\\/gu, '/').replace(/\/+$/u, '');
+  if (!raw || !root || !/^(?:[a-z]:\/|\/)/iu.test(raw) || !/^(?:[a-z]:\/|\/)/iu.test(root)) return '';
+  const rootKey = root.toLocaleLowerCase('en-US');
+  const rawKey = raw.toLocaleLowerCase('en-US');
+  const prefix = root.endsWith('/') ? root : root + '/';
+  const prefixKey = rootKey.endsWith('/') ? rootKey : rootKey + '/';
+  if (!rawKey.startsWith(prefixKey)) return '';
+  const relative = raw.slice(prefix.length).replace(/^\/+|\/+$/gu, '');
+  return relative && !relative.split('/').some(part => part === '..') ? relative : '';
+}
+
+function repairTargets(output: string, directory?: string) {
+  const targets: Array<{ path: string; line: number; column: number }> = [];
+  const seen = new Set<string>();
+  const add = (file: string, line: string, column: string) => {
+    const path = projectRelativePath(file, directory);
+    const row = Number(line);
+    const col = Number(column);
+    if (!path || !Number.isInteger(row) || !Number.isInteger(col) || row < 1 || col < 1) return;
+    const key = `${path}:${row}:${col}`;
+    if (!seen.has(key) && targets.length < 4) {
+      seen.add(key);
+      targets.push({ path, line: row, column: col });
+    }
+  };
+  for (const match of output.matchAll(/^(.+?\.(?:[cm]?[jt]sx?))\((\d+),(\d+)\): error TS\d{3,5}:/gmu)) add(match[1], match[2], match[3]);
+  for (const match of output.matchAll(/(?:\(|\s)([a-z]:[\\/][^()\s]+|\/[^()\s]+):(\d{1,6}):(\d{1,6})\)?/giu)) add(match[1], match[2], match[3]);
+  return targets;
+}
 
 function safeDiagnosticMessage(value: string) {
   if (PRIVATE_LINE.test(value) || TOKEN.test(value)) return '';
@@ -33,12 +93,12 @@ function safeDiagnosticMessage(value: string) {
     .trim();
 }
 
-function failureDetails(output: string) {
+function failureDetails(output: string, directory?: string) {
   const details: string[] = [];
   const seen = new Set<string>();
   let locationAdded = false;
   const add = (value: string) => {
-    const detail = value.slice(0, 500);
+    const detail = value.slice(0, MAX_DIAGNOSTIC_CHARS);
     if (detail && !seen.has(detail) && details.length < MAX_FAILURE_DETAILS) {
       seen.add(detail);
       details.push(detail);
@@ -47,15 +107,16 @@ function failureDetails(output: string) {
   const testFailure = /^(?:not ok\s+(\d+)(?:\s+-\s*|\s+)|✖(?:\s+(\d+))?(?:\s+-\s*|\s+)?)(.+?)(?:\s+\(\d+(?:\.\d+)?\s*ms\))?$/u;
   const testFailureCount = /^(?:ℹ\s+|#\s*)?fail\s+([1-9]\d*)$/iu;
   const runtimeError = /^(AssertionError|TypeError|ReferenceError|SyntaxError|RangeError|URIError|Error)(?:\s+\[([A-Z][A-Z0-9_]{2,63})\])?:\s*(.{1,700})$/u;
-  const location = /:(\d{1,6}):(\d{1,6})[)'"\s,]*$/u;
+  const location = /(?:\(?)([^()\s]+):(\d{1,6}):(\d{1,6})\)?[)'"\s,]*$/u;
   for (const rawLine of output.replace(CONTROL_SGR, '').replace(/\r\n?/gu, '\n').split('\n')) {
     const line = rawLine.trim();
     if (!line) continue;
     const typescript = TYPESCRIPT_DIAGNOSTIC.exec(line);
     if (typescript) {
-      const message = safeDiagnosticMessage(typescript[4]);
+      const message = safeDiagnosticMessage(typescript[5]);
       if (!message) continue;
-      add('TypeScript ' + typescript[3] + '（第 ' + typescript[1] + ' 行，第 ' + typescript[2] + ' 列）：' + message);
+      const file = projectRelativePath(typescript[1], directory);
+      add('TypeScript ' + typescript[4] + '（第 ' + typescript[2] + ' 行，第 ' + typescript[3] + ' 列' + (file ? '，文件 ' + file : '') + '）：'+ message);
     }
     const npmCode = NPM_ERROR_CODE.exec(line);
     if (npmCode) add('包管理器错误码：' + npmCode[1]);
@@ -70,7 +131,8 @@ function failureDetails(output: string) {
     if (!locationAdded && /^(?:at\b|location:)/iu.test(line)) {
       const position = location.exec(line);
       if (position) {
-        add('代码位置：第 ' + position[1] + ' 行，第 ' + position[2] + ' 列');
+        const file = projectRelativePath(position[1], directory);
+        add('代码位置：第 ' + position[2] + ' 行，第 ' + position[3] + ' 列' + (file ? '（文件 ' + file + '）' : ''));
         locationAdded = true;
       }
     }
@@ -86,15 +148,17 @@ function failureDetails(output: string) {
 }
 
 /** Return only structured, redacted diagnostics to the model; full output stays in local command receipts. */
-export function projectTerminalDiagnostics(result: Pick<AgentCommandStep, 'stdout' | 'stderr' | 'outputTruncated' | 'exitCode'> & { command?: string }, probe?: string) {
+export function projectTerminalDiagnostics(result: Pick<AgentCommandStep, 'stdout' | 'stderr' | 'outputTruncated' | 'exitCode'> & { command?: string; directory?: string }, probe?: string) {
   const observation = projectObservation(result, probe);
   const output = result.stdout + '\n' + result.stderr;
   const categories = TERMINAL_FAILURES.filter(([, pattern]) => pattern.test(output)).map(([code]) => code);
   const typeScriptCodes = [...new Set(output.match(/\bTS\d{3,5}(?=:|$)/gm) || [])].slice(0, 12);
-  const details = result.exitCode !== 0 ? failureDetails(output) : [];
+  const details = result.exitCode !== 0 ? failureDetails(output, result.directory) : [];
+  const targets = result.exitCode !== 0 ? repairTargets(output, result.directory) : [];
   if (categories.includes('execution_policy_blocked')) {
     details.unshift('PowerShell 执行策略阻止了 .ps1 入口；改用同一工具的 .cmd/.exe 入口（如 npm.cmd），不要修改系统执行策略。');
   }
+  const diagnosed = result.exitCode !== 0 ? failureKind(categories, typeScriptCodes) : undefined;
   return {
     ...(observation ? { observation } : {}),
     exitCode: result.exitCode,
@@ -102,5 +166,7 @@ export function projectTerminalDiagnostics(result: Pick<AgentCommandStep, 'stdou
     categories,
     typeScriptCodes,
     failureDetails: details.slice(0, MAX_FAILURE_DETAILS),
+    ...(targets.length ? { repairTargets: targets } : {}),
+    ...(diagnosed ? { failureKind: diagnosed, recoveryHint: recoveryHint(diagnosed) } : {}),
   };
 }

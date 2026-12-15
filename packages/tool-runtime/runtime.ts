@@ -1,5 +1,5 @@
 import { parseToolArguments, resolveExtraToolPolicy, type ToolDefinition, type ToolGatingContext, type ToolPolicyDecision, type ToolPolicyResolver } from '../contracts/tool';
-import { AGENT_PROJECT_TERMINAL_EXIT_NONZERO } from '../contracts/project-terminal';
+import { AGENT_PROJECT_TERMINAL_EXIT_NONZERO, type AgentProjectFailureKind, type AgentProjectRepairTarget } from '../contracts/project-terminal';
 import { runToolLoop, type RunToolLoopOptions, type ToolLoopCall, type ToolLoopMessage, type ToolLoopTraceStep } from './tool-loop';
 import type { RuntimeObserver } from '../contracts/observability';
 
@@ -22,6 +22,8 @@ export type ToolRuntimeFailure = {
   callId?: string;
   toolName?: string;
   readOnly?: boolean;
+  projectFailureKind?: AgentProjectFailureKind;
+  projectRepairTargets?: AgentProjectRepairTarget[];
 };
 export type ToolRuntimeExecution = { results: ToolLoopMessage[]; deferred?: true; stalled?: true; failure?: ToolRuntimeFailure };
 export type ToolRuntimeBatchExecution = {
@@ -303,7 +305,25 @@ export class ToolRuntime {
           if (code === AGENT_PROJECT_TERMINAL_EXIT_NONZERO) {
             const exitCode = typeof parsed.exitCode === 'number' && Number.isInteger(parsed.exitCode) ? parsed.exitCode : null;
             if (call.function.name === 'project_terminal' && exitCode !== null && exitCode !== 0) {
-              return { category: 'command', code, message: messageText, retryable: false, recovery: 'stop', evidence: [...boundaryEvidence, { kind: 'result', detail: 'project_terminal returned a confirmed process exit code', signal: 'process_exit_code', value: exitCode }] } as ToolRuntimeFailure;
+              const projectFailureKind = typeof parsed.failureKind === 'string'
+                && ['missing_dependency', 'missing_executable', 'syntax_error', 'type_error', 'test_failure', 'permission_failure', 'environment_failure', 'unknown'].includes(parsed.failureKind)
+                ? parsed.failureKind as AgentProjectFailureKind : undefined;
+              const projectRepairTargets = Array.isArray(parsed.repairTargets)
+                ? parsed.repairTargets.flatMap((item: unknown) => {
+                  if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
+                  const target = item as Record<string, unknown>;
+                  return typeof target.path === 'string' && target.path.length <= 240
+                    && Number.isInteger(target.line) && Number.isInteger(target.column)
+                    ? [{ path: target.path, line: target.line as number, column: target.column as number }]
+                    : [];
+                }).slice(0, 4)
+                : undefined;
+              return {
+                category: 'command', code, message: messageText, retryable: false, recovery: 'stop',
+                ...(projectFailureKind ? { projectFailureKind } : {}),
+                ...(projectRepairTargets?.length ? { projectRepairTargets } : {}),
+                evidence: [...boundaryEvidence, { kind: 'result', detail: 'project_terminal returned a confirmed process exit code', signal: 'process_exit_code', value: exitCode }],
+              } as ToolRuntimeFailure;
             }
             return { category: 'unclassified', code, message: messageText, retryable: false, recovery: 'stop', evidence: [...boundaryEvidence, { kind: 'result', detail: 'terminal failure lacked a confirmed nonzero exit code', signal: 'classification_unknown', value: code }] } as ToolRuntimeFailure;
           }

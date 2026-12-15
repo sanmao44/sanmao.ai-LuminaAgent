@@ -209,6 +209,30 @@ test('understands prompt requests as text while preserving prompt-as-input gener
   assert.equal(intent.imageTurnEvidence(combined, false).currentImageAction, true);
 });
 
+test('keeps mixed image and copy requests as two deliverables', () => {
+  const decision = intent.classifyAgentDeliverable('生成一张图，再给我三条文案');
+  assert.equal(decision.mode, 'execute');
+  assert.equal(decision.deliverable, 'BOTH');
+});
+
+test('short confirmations inherit the latest user task instead of the assistant acknowledgement', () => {
+  const messages = [
+    { role: 'user', content: '生成一张猫图' },
+    { role: 'assistant', content: '好的，准备处理。' },
+  ];
+  for (const input of ['继续', '按刚才的方案来']) {
+    const decision = intent.classifyAgentDeliverable(input, { messages });
+    assert.equal(decision.mode, 'follow_up', input);
+    assert.equal(decision.deliverable, 'IMAGE', input);
+  }
+});
+
+test('image editing without a supplied reference asks for the missing target', () => {
+  const decision = intent.classifyAgentDeliverable('修改这张图片的背景');
+  assert.equal(decision.deliverable, 'CLARIFY');
+  assert.match(decision.reason, /参考图|选中|图片/);
+});
+
 test('keeps image description requests as text when a reference image is attached', () => {
   for (const input of ['描述下这个画面', '描述一下这个画面', '请描述一下这张图片', '请描述图片']) {
     assert.equal(intent.classifyAgentDeliverable(input, { hasReferences: true }).deliverable, 'TEXT', input);

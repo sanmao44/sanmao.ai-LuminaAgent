@@ -7735,8 +7735,10 @@ test('real project OS sandbox closes the Agent repair and verification loop', {
         assert.match(failed.content, /"runtime_exception"/u, 'the nonzero run is identified as a runtime failure');
         assert.match(failed.content, /运行时错误：Error：project repair marker is missing/u);
         assert.match(failed.content, /代码位置：第 2 行/u);
-        assert.doesNotMatch(failed.content, /check\.cjs|sanmao-agent-sandbox-loop/u,
-          'the model receives useful diagnostics without host paths');
+        assert.match(failed.content, /"path":"check\.cjs"/u,
+          'the model receives a project-relative repair target');
+        assert.doesNotMatch(failed.content, /sanmao-agent-sandbox-loop|[A-Za-z]:\\/u,
+          'the model never receives the host project path');
         assert.ok(offered.includes('project_terminal'), 'the model can issue a bounded repair command');
         return { content: null, tool_calls: [{ id: 'agent-loop-repair', type: 'function', function: {
           name: 'project_terminal', arguments: JSON.stringify({ command: repairCommand }),

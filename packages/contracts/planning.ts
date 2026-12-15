@@ -1,5 +1,6 @@
 import type { CreativeReference } from './creative';
 import type { SkillRouteDecision } from './skill';
+import type { AgentDecisionCapability, AgentDecisionOperation, AgentExecutionTarget } from './agent-decision';
 export type { CreativeReference } from './creative';
 
 export type AgentDeliverable = 'IMAGE' | 'TEXT' | 'BOTH' | 'CLARIFY' | 'OTHER';
@@ -33,12 +34,34 @@ export type AgentArtifactKind = 'none' | 'word' | 'excel' | 'ppt' | 'archive' | 
 export type AgentRequestRoute = 'chat' | 'text' | 'image' | 'both' | 'word' | 'excel' | 'ppt' | 'archive' | 'file' | 'browser' | 'filesystem' | 'web' | 'clarify';
 export type AgentIntentPreviewRoute = AgentRequestRoute | 'mcp' | 'native-web' | 'skill';
 export type AgentIntentPreview = Pick<AgentIntentDecision, 'deliverable' | 'mode' | 'reason' | 'confidence'> & {
-  /** Sanitized final route label; internal candidates and tool plans stay server-side. */
+  /** Sanitized route and small execution summary; full candidates and permissions stay server-side. */
   route: AgentIntentPreviewRoute;
   contextNeed: AgentContextNeed;
+  /** Small user-visible execution summary; authorization remains in Tool Runtime. */
+  operation?: AgentDecisionOperation;
+  tool?: AgentToolTarget;
+  orderedTools?: AgentToolTarget[];
 };
 export type AgentWebPolicy = 'forbid' | 'allow' | 'require';
-export type AgentToolPlan = { useMcp: boolean; useBrowserMcp: boolean; useFilesystemMcp: boolean; useSkills: boolean; useNativeWeb: boolean; useNativeArtifact: boolean; reason: string };
+export type AgentToolTarget = 'chat' | 'native-web' | 'browser' | 'filesystem' | 'project-command' | 'mcp' | 'skill' | 'image-generation' | 'image-edit' | 'artifact-generation' | 'local-device';
+export type AgentToolCapability = AgentDecisionCapability | 'local-device' | 'skill';
+export type AgentToolPlan = {
+  useMcp: boolean;
+  useBrowserMcp: boolean;
+  useFilesystemMcp: boolean;
+  useSkills: boolean;
+  useNativeWeb: boolean;
+  useNativeArtifact: boolean;
+  reason: string;
+  /** The resolved execution intent; these fields are routing evidence, not permissions. */
+  operation?: AgentDecisionOperation;
+  primaryTool?: AgentToolTarget;
+  orderedTools?: AgentToolTarget[];
+  requiredCapabilities?: AgentToolCapability[];
+  executionTarget?: AgentExecutionTarget;
+  requiresContext?: boolean;
+  sideEffect?: boolean;
+};
 export type AgentRequestCandidate = { route: AgentRequestRoute; score: number; signals: string[] };
 export type AgentRequestDecision = {
   /** The decision model can confirm the proposed capability or decline it. */

@@ -119,7 +119,7 @@ export function isCapabilityQuestion(input: string) {
  * such as “我的默认生图模型已经设置” contains the capability noun but has
  * no request frame, so it cannot authorize a side effect.
  */
-const directTaskLeadPattern = /^(?:生成|制作|创建|写|撰写|改写|润色|总结|翻译|分析|解释|描述|列出|整理|提取|搜索|查询|打开|访问|点击|填写|提交|下载|导出|保存|读取|修改|删除|运行|调用|部署|打包|压缩|渲染|绘制|优化|改|换|去掉|安装|接入|连接|导入|生图|出图|做|出(?:个|一张|张)?|来(?:个|一张|张)?|画)(?=\s|[一二三四五六七八九十百千万\d个只条张幅份位篇猫狗鱼鸟图画字构背景文字\u4e00-\u9fff])/i;
+const directTaskLeadPattern = /^(?:生成|制作|创建|写|撰写|改写|润色|总结|翻译|分析|解释|描述|列出|整理|提取|搜索|查询|打开|访问|点击|填写|提交|下载|导出|保存|读取|修改|删除|运行|调用|部署|打包|压缩|渲染|绘制|优化|改|换|去掉|安装|接入|连接|导入|生图|出图|做|出(?:个|一张|张)?|来(?:个|一张|张)?|画(?!面|布|板|框|纸|册|廊))(?=\s|[一二三四五六七八九十百千万\d个只条张幅份位篇猫狗鱼鸟图画字构背景文字\u4e00-\u9fff])/i;
 // Keep English browser commands structural and sentence-initial. A broad
 // English verb search would turn questions such as "Can you open this?" into
 // side-effect requests because the legacy task-verb matcher is intentionally
@@ -430,25 +430,30 @@ function classifyAgentDeliverableCore(input: string, context: AgentIntentContext
   const asksForPromptAndImage = asksForPrompt && hasIndependentPromptAndImageRequest(text);
   const asksForVisualText = visualTextArtifactPattern.test(text) || writeForVisualPattern.test(text);
   const promptIsImageInput = isPromptInputForImage(text);
-  const asksForText = !promptIsImageInput && !imageTextRemovalPattern.test(text) && (textActionPattern.test(text) || asksForVisualText || ((textArtifactPattern.test(text) || documentDeliverablePattern.test(text)) && !imageActionPattern.test(text)));
-  const asksForImage = !asksForVisualText && (imageActionPattern.test(text) || imageBatchPattern.test(text) || /(?:做|生成|制作|创建|设计|来).{0,12}(?:一张|一幅|一个|个|张|幅|海报|封面|宣传图|图片|插画)/i.test(text)) && (imageTargetPattern.test(text) || imageBatchPattern.test(text) || /(?:出图|生图|生成图(?!表|片|像))/i.test(text));
+  const asksForSeparateCopy = separateCopyPattern.test(text) || /(?:图片|海报|封面|宣传图).{0,30}(?:另外|再|同时|并且|以及).{0,30}(?:文案|标题|配文)/i.test(text);
+  const asksForText = !promptIsImageInput && !imageTextRemovalPattern.test(text) && (textActionPattern.test(text) || asksForVisualText || asksForSeparateCopy || ((textArtifactPattern.test(text) || documentDeliverablePattern.test(text)) && !imageActionPattern.test(text)));
+  const independentImageClause = text.split(/[，,。！？!?；;]/u).some((clause) => /(?:生成|制作|创建|画|绘制|出图|生图|做|来).{0,20}(?:一张|一幅|一只|一个|个|张|幅)?\s*(?:图|图片|图像|海报|封面|插画|配图)/i.test(clause.trim()));
+  const asksForImage = !asksForVisualText && (imageActionPattern.test(text) || imageBatchPattern.test(text) || independentImageClause || /(?:做|生成|制作|创建|设计|来).{0,12}(?:一张|一幅|一个|个|张|幅|海报|封面|宣传图|图片|插画)/i.test(text)) && (imageTargetPattern.test(text) || imageBatchPattern.test(text) || independentImageClause || /(?:出图|生图|生成图(?!表|片|像))/i.test(text));
   // 口语里经常省略“一”（例如“画只猫”“画条鱼”）。这类请求虽然没有
   // “图片 / 海报”等目标名词，仍然是在明确索要视觉产物。
   const asksForImageWithoutTarget = !asksForVisualText && (/(?:画(?:个|一?只|一个|一张|一幅|一?条|一?头|一?匹|一?朵|一?辆|一?艘|一?座|一?棵|一?位)|画出|出图|生图|生成一张|生成一个|生成图(?!表)|做一张|来一张).{1,80}/i.test(text) || imageBatchPattern.test(text)) && !documentDeliverablePattern.test(text) && (!textArtifactPattern.test(text) || embeddedTextPattern.test(text) || promptIsImageInput);
   const asksHowToCreateImage = /(?:怎么|如何|教我|教程|步骤|方法|技巧).{0,24}(?:画|绘制|生成图片|做图)/i.test(text);
-  const asksForSeparateCopy = separateCopyPattern.test(text) || /(?:图片|海报|封面|宣传图).{0,30}(?:另外|再|同时|并且|以及).{0,30}(?:文案|标题|配文)/i.test(text);
   const textInsideImage = embeddedTextPattern.test(text) && (asksForImage || asksForImageWithoutTarget);
   const asksToEditReference = hasReferences
     && isImageEditRequest(text)
     && !asksForText
     && !questionOrAnalysisPattern.test(text)
     && !/(?:描述|分析|解释|总结|提取|识别|比较|建议)/i.test(text);
+  const editNeedsReference = !hasReferences && isImageEditRequest(text) && imageTargetPattern.test(text) && !asksForText && !questionOrAnalysisPattern.test(text);
 
   if (asksForPromptAndImage && !asksForSeparateCopy) {
     return result('BOTH', '用户同时要可复制的提示词和实际图片，按两个交付物处理。', 'high', ['提示词交付', '图片交付']);
   }
   if (isPromptOnlyRequest(text) && !asksForSeparateCopy) {
     return result('TEXT', '你要的是可复制的提示词，图片只是提示词描述的对象。', 'high', ['提示词交付']);
+  }
+  if (editNeedsReference) {
+    return result('CLARIFY', '你要修改现有图片，但本轮没有可用参考图；请附上或选中目标图片后再执行。', 'high', ['图片编辑', '缺少参考图']);
   }
   if (correctsPreviousImage && !asksForText) {
     return result('IMAGE', '用户在纠正上一张已生成图片，按新的视觉要求继续生成。', 'high', ['上一轮图片', '明确修正']);
@@ -474,6 +479,24 @@ function classifyAgentDeliverableCore(input: string, context: AgentIntentContext
   }
   if ((asksForImage || asksForImageWithoutTarget) && !asksHowToCreateImage) {
     return result('IMAGE', textInsideImage ? '文字属于图片内部设计，最终交付物仍然是图片。' : hasReferences && isImageEditRequest(text) ? '检测到参考图和编辑动作，会优先沿用当前视觉上下文。' : '检测到明确的视觉创作动作和目标。', 'high', [textInsideImage ? '图内文字' : '图片动作', hasReferences ? '参考图' : '']);
+  }
+  // Short continuations inherit the immediately preceding user goal, never the
+  // assistant's acknowledgement. This keeps “继续” and “按刚才的方案来”
+  // attached to the actual image/file request instead of turning into text.
+  if (requestMode === 'follow_up' && vagueFollowUpPattern.test(text)) {
+    const previousUser = [...messages].reverse().find((message) => message?.role === 'user' && String(message.content || '').trim());
+    if (previousUser) {
+      const previousDecision = classifyAgentDeliverableCore(String(previousUser.content || ''), {
+        hasReferences: Array.isArray(previousUser.images) && previousUser.images.length > 0,
+        messages: messages.slice(0, Math.max(0, messages.lastIndexOf(previousUser))),
+      });
+      if (previousDecision.deliverable === 'IMAGE' || previousDecision.deliverable === 'BOTH') {
+        return result(previousDecision.deliverable, '本轮是对最近一项图片任务的明确承接，沿用用户上一轮的视觉目标。', 'high', ['上一轮图片任务', '短确认承接'], 'follow_up');
+      }
+      if (previousDecision.deliverable === 'TEXT') {
+        return result('TEXT', '本轮是对最近一项文字任务的明确承接，沿用用户上一轮的文字目标。', 'high', ['上一轮文字任务', '短确认承接'], 'follow_up');
+      }
+    }
   }
   if (asksForText) {
     return result('TEXT', '检测到文字创作或文字处理动作，不会因为出现“图片/海报”就切换到生图。', 'high', ['文字动作']);

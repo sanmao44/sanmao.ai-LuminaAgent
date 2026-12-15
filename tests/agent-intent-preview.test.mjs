@@ -15,6 +15,9 @@ test('Agent intent preview exposes a readable summary and the final planning det
       confidence: 'high',
       route: 'image',
       contextNeed: 'recent',
+      operation: 'generate',
+      tool: 'image-generation',
+      orderedTools: ['image-generation'],
     },
   }));
 
@@ -23,6 +26,8 @@ test('Agent intent preview exposes a readable summary and the final planning det
   assert.match(markup, /<strong>图片产物<\/strong>/);
   assert.match(markup, /执行指令/);
   assert.match(markup, /规划路径/);
+  assert.match(markup, /主工具/);
+  assert.match(markup, /生图工具/);
   assert.match(markup, /图片/);
   assert.match(markup, /参考近期对话/);
   assert.match(markup, /判断置信度/);

@@ -514,6 +514,28 @@ test('gates MCP, skills and native web by the bounded route plan', () => {
   assert.equal(skill.tools.useSkills, true);
 });
 
+test('exposes an explicit, bounded tool plan for common user intents', () => {
+  const news = routing.classifyAgentRequest('今天 AI 行业有什么新闻？');
+  assert.equal(news.tools.operation, 'search');
+  assert.equal(news.tools.primaryTool, 'native-web');
+  assert.deepEqual(news.tools.orderedTools, ['native-web']);
+  assert.deepEqual(news.tools.requiredCapabilities, ['web-search']);
+
+  const edit = routing.classifyAgentRequest('把这张图换成电影海报风格', { hasReferences: true });
+  assert.equal(edit.tools.operation, 'edit');
+  assert.equal(edit.tools.primaryTool, 'image-edit');
+
+  const prompt = routing.classifyAgentRequest('只给我提示词，不要生图');
+  assert.equal(prompt.tools.primaryTool, 'chat');
+  assert.equal(prompt.tools.sideEffect, false);
+
+  const project = routing.classifyAgentRequest('读取当前项目并修复测试');
+  assert.equal(project.filesystem, true);
+  assert.equal(project.tools.primaryTool, 'project-command');
+  assert.ok(project.tools.orderedTools.includes('filesystem'));
+  assert.ok(project.tools.requiredCapabilities.includes('project-command'));
+});
+
 test('new GitHub-to-Skill requests expose Skill installation without MCP or archive tools', () => {
   const request = '帮我把 https://github.com/yt-dlp/yt-dlp 做成 Skill，以后给视频链接就下载';
   const route = routing.classifyAgentRequest(request, {}, { webMode: 'auto' });

@@ -1,10 +1,12 @@
-import { agentInstructionText, classifyAgentDeliverable, inferAgentRequestMode, isAgentFeedback, isCreativeSimulation, isCapabilityQuestion, isExplicitMcpUse, isMcpUsageQuestion, type AgentDeliverable, type AgentIntentContext, type AgentIntentDecision, type AgentIntentMessage } from '@/lib/agent-intent';
+import { agentInstructionText, classifyAgentDeliverable, inferAgentRequestMode, isAgentFeedback, isCreativeSimulation, isCapabilityQuestion, isExplicitMcpUse, isMcpUsageQuestion, isImageEditRequest, type AgentDeliverable, type AgentIntentContext, type AgentIntentDecision, type AgentIntentMessage } from '@/lib/agent-intent';
 import { agentResearchBeforeDelivery, classifyBrowserAutomation, classifyDesktopAutomation, extractGithubMcpInstallRequest, likelyArtifactGenerationRequest, likelyFileGenerationRequest, likelyFilesystemRequest, likelyMcpManagementRequest, likelyVideoDownloadRequest, prohibitsFileDelivery, shouldUseAgentWebSearch, standaloneBrowserUrl, type BrowserAutomationIntent } from '@/lib/agent-web';
 import { declinesExternalLookup, isLocalInformationRequest, isServiceRecordRequest, isDirectAnswerTask } from '@/packages/agent-core/web-intent';
 import { classifyAgentInformationSource } from '@/packages/agent-core/information-routing';
 import { hasAdditionalProjectWork, projectExecutionExcluded, scanProjectPathMentions, selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
+import { selectLocalDeviceRequest } from '@/packages/agent-core/local-device-request';
 import type { AgentExternalRouteDecision, AgentContextNeed, AgentRequestDecision, AgentRequestRoutingOptions,
-  AgentArtifactKind, AgentRequestRoute, AgentWebPolicy, AgentToolPlan, AgentRequestCandidate as AgentRouteCandidate } from '@/packages/contracts/planning';
+  AgentArtifactKind, AgentRequestRoute, AgentWebPolicy, AgentToolPlan, AgentToolTarget, AgentToolCapability, AgentRequestCandidate as AgentRouteCandidate } from '@/packages/contracts/planning';
+import type { AgentDecisionOperation, AgentExecutionTarget } from '@/packages/contracts/agent-decision';
 import type { SkillRouteDecision } from '@/packages/contracts/skill';
 import { isAgentProjectCommandId, type AgentProjectCommandId } from '@/packages/contracts/project-command';
 
@@ -105,6 +107,102 @@ function contextDecision(text: string, messages: AgentIntentMessage[]) {
 
 function candidate(route: AgentRequestRoute, score: number, ...signals: string[]): AgentRouteCandidate {
   return { route, score, signals: signals.filter(Boolean) };
+}
+
+type ToolPlanInput = {
+  base: AgentToolPlan;
+  text: string;
+  intent: AgentIntentDecision;
+  route: AgentRequestRoute;
+  artifactKind: AgentArtifactKind;
+  contextNeed: AgentContextNeed;
+  hasReferences: boolean;
+  filesystem: boolean;
+  browserAutomation: boolean;
+  desktopAutomation: boolean;
+  localDevice: boolean;
+  connectorAction: boolean;
+  skillActivation: boolean;
+  skillInstallation: boolean;
+  useNativeWeb: boolean;
+  useNativeArtifact: boolean;
+};
+
+function buildToolPlan(input: ToolPlanInput): AgentToolPlan {
+  const { base, text, intent, route, artifactKind, contextNeed, hasReferences, filesystem, browserAutomation, desktopAutomation, localDevice, connectorAction, skillActivation, skillInstallation, useNativeWeb, useNativeArtifact } = input;
+  const orderedTools: AgentToolTarget[] = [];
+  const requiredCapabilities: AgentToolCapability[] = [];
+  const add = (tool: AgentToolTarget, capability?: AgentToolCapability) => {
+    if (!orderedTools.includes(tool)) orderedTools.push(tool);
+    if (capability && !requiredCapabilities.includes(capability)) requiredCapabilities.push(capability);
+  };
+
+  let operation: AgentDecisionOperation = 'answer';
+  let executionTarget: AgentExecutionTarget = 'conversation';
+  if (localDevice) {
+    operation = 'execute';
+    executionTarget = 'local-workspace';
+    add('local-device', 'local-device');
+  }
+  if (useNativeWeb) {
+    operation = 'search';
+    executionTarget = 'external-service';
+    add('native-web', 'web-search');
+  }
+  if (browserAutomation) {
+    operation = 'execute';
+    executionTarget = 'external-service';
+    add('browser', 'browser');
+  }
+  if (filesystem) {
+    operation = /(?:修改|编辑|修复|删除|写入|创建|重命名|移动|运行|执行|构建|测试|安装|启动|部署|打包)/i.test(text) ? 'execute' : 'inspect';
+    executionTarget = 'local-workspace';
+    add('filesystem', 'filesystem-read');
+    if (operation === 'execute' && /(?:修改|编辑|修复|删除|写入|创建|重命名|移动|安装|启动|部署|打包)/i.test(text)) add('filesystem', 'filesystem-write');
+    if (selectLocalProjectCommand(text) || /(?:运行|执行|测试|构建|编译|typecheck|lint|npm\s+(?:run\s+)?(?:test|build|check))/i.test(text)) add('project-command', 'project-command');
+  }
+  if (connectorAction || base.useMcp) {
+    if (!browserAutomation && !filesystem) operation = /(?:创建|更新|删除|写入|提交|发送|同步|安装|接入|连接|配置)/i.test(text) ? 'execute' : 'inspect';
+    if (!filesystem && !browserAutomation && !desktopAutomation) executionTarget = 'external-service';
+    add('mcp', 'mcp');
+  }
+  if (skillActivation || skillInstallation) {
+    operation = 'execute';
+    add('skill', 'skill');
+  }
+  if (useNativeArtifact || artifactKind !== 'none') {
+    operation = 'export';
+    add('artifact-generation', 'artifact-generation');
+  }
+  if (intent.deliverable === 'IMAGE' || intent.deliverable === 'BOTH') {
+    const imageEdit = hasReferences && isImageEditRequest(text);
+    operation = imageEdit ? 'edit' : 'generate';
+    executionTarget = 'creative-project';
+    add(imageEdit ? 'image-edit' : 'image-generation', imageEdit ? 'image-edit' : 'image-generation');
+    if (intent.deliverable === 'BOTH') add('chat');
+  } else if (intent.deliverable === 'CLARIFY') {
+    operation = 'clarify';
+  } else if (!orderedTools.length && (intent.mode === 'execute' || intent.mode === 'follow_up')) {
+    operation = intent.deliverable === 'OTHER' ? 'execute' : 'answer';
+  }
+
+  if (!orderedTools.length) add('chat');
+  if (orderedTools.includes('project-command')) {
+    orderedTools.splice(orderedTools.indexOf('project-command'), 1);
+    orderedTools.unshift('project-command');
+  }
+  const sideEffect = ['generate', 'edit', 'execute', 'export'].includes(operation)
+    && (orderedTools.some(tool => tool !== 'native-web' && tool !== 'filesystem') || operation === 'export');
+  return {
+    ...base,
+    operation,
+    primaryTool: orderedTools[0],
+    orderedTools,
+    requiredCapabilities,
+    executionTarget,
+    requiresContext: contextNeed !== 'none',
+    sideEffect,
+  };
 }
 
 /** Detect an explicit command execution request, not discussion of a command. */
@@ -222,7 +320,12 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
       browserIntent: { shouldAutomate: enabled, destination: standaloneUrl, steps: enabled ? ['navigate'] : [], confidence: 'high', reason: 'standalone-url' },
       filesystem: false, web: { shouldSearch: false, reason: enabled ? 'ordinary-chat' : 'off', query: '' },
       information: { source: 'browser', needsExternalWeb: false, reason }, needsTools: enabled,
-      tools: { useMcp: enabled, useBrowserMcp: enabled, useFilesystemMcp: false, useSkills: false, useNativeWeb: false, useNativeArtifact: false, reason },
+      tools: buildToolPlan({
+        base: { useMcp: enabled, useBrowserMcp: enabled, useFilesystemMcp: false, useSkills: false, useNativeWeb: false, useNativeArtifact: false, reason },
+        text, intent: { ...intent, deliverable: 'TEXT', mode: enabled ? 'execute' : 'ask' }, route, artifactKind: 'none', contextNeed: 'none',
+        hasReferences: false, filesystem: false, browserAutomation: enabled, desktopAutomation: false, localDevice: false,
+        connectorAction: enabled, skillActivation: false, skillInstallation: false, useNativeWeb: false, useNativeArtifact: false,
+      }),
       skillRoute, candidates: [candidate(route, 120, '独立网页链接')],
     };
   }
@@ -269,7 +372,8 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   // execute/ask distinction so questions such as "今天有什么新闻？" can
   // search without becoming an MCP operation.
   const skillActivation = skillRoute.enabled && (skillRoute.matched || skillRoute.explicit);
-  const localDevice = isLocalInformationRequest(text);
+  const localDevice = Boolean(selectLocalDeviceRequest(text));
+  const localDeviceInformation = isLocalInformationRequest(text);
   const serviceQuery = mayRequestExternalData && isServiceRecordRequest(text)
     && (executable || /^(?:请|帮我|请帮我)?(?:查一下|查询|列出|读取|检查|看看|显示)/u.test(text));
   const githubRepositoryQuery = mayRequestExternalData && isGithubRepositoryQuery(text, messages);
@@ -292,19 +396,25 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
     browserAutomation,
     filesystem,
     externalAction: connectorAction,
-    localDevice,
+    localDevice: localDeviceInformation,
     webShouldSearch: suggestedWeb.shouldSearch && !connectorAction,
   });
   const web = information.needsExternalWeb ? suggestedWeb
     : { shouldSearch: false, reason: options.webMode === 'off' ? 'off' as const : 'ordinary-chat' as const, query: '' };
   if (web.shouldSearch && !connectorAction && artifactKind === 'none' && !['IMAGE', 'BOTH'].includes(intent.deliverable)) {
+    const webTools = buildToolPlan({
+      base: { useMcp: false, useBrowserMcp: false, useFilesystemMcp: false, useSkills: false, useNativeWeb: true, useNativeArtifact: false, reason: 'Read-only external information request.' },
+      text, intent, route: 'web', artifactKind: 'none', contextNeed: contextInfo.need,
+      hasReferences: Boolean(context.hasReferences), filesystem: false, browserAutomation: false, desktopAutomation: false,
+      localDevice, connectorAction: false, skillActivation: false, skillInstallation: false, useNativeWeb: true, useNativeArtifact: false,
+    });
     return {
       ...(web.reason !== 'always' && web.reason !== 'explicit-search' ? { review: 'web' as const } : {}),
       policy: { lane: 'search', web: 'require', discoverMcp: false, allowMcp: false },
       intent, route: 'web', artifactKind: 'none',
       contextNeed: contextInfo.need, contextReason: contextInfo.reason,
       desktopAutomation: false, browserAutomation: false, browserIntent, filesystem: false, web, information, needsTools: true,
-      tools: { useMcp: false, useBrowserMcp: false, useFilesystemMcp: false, useSkills: false, useNativeWeb: true, useNativeArtifact: false, reason: 'Read-only external information request.' },
+      tools: webTools,
       skillRoute,
       candidates: [candidate('web', 120, web.reason)],
     };
@@ -313,6 +423,12 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   // shared side-effect gate for capability questions, discussions and unclear
   // turns; feature words alone cannot activate image/file/web/MCP/Skill work.
   if (!executable && !web.shouldSearch && !skillActivation && !connectorAction) {
+    const chatTools = buildToolPlan({
+      base: { useMcp: false, useBrowserMcp: false, useFilesystemMcp: false, useSkills: false, useNativeWeb: false, useNativeArtifact: false, reason: '当前是询问、讨论或未确认的请求模式，先正常回复。' },
+      text, intent, route: 'chat', artifactKind: 'none', contextNeed: contextInfo.need,
+      hasReferences: Boolean(context.hasReferences), filesystem: false, browserAutomation: false, desktopAutomation: false,
+      localDevice, connectorAction: false, skillActivation: false, skillInstallation: false, useNativeWeb: false, useNativeArtifact: false,
+    });
     return {
       policy: { lane: 'answer', web: 'forbid', discoverMcp: false, allowMcp: false },
       intent,
@@ -327,15 +443,7 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
       web,
       information,
       needsTools: false,
-      tools: {
-        useMcp: false,
-        useBrowserMcp: false,
-        useFilesystemMcp: false,
-        useSkills: false,
-        useNativeWeb: false,
-        useNativeArtifact: false,
-        reason: '当前是询问、讨论或未确认的请求模式，先正常回复。',
-      },
+      tools: chatTools,
       skillRoute,
       candidates: [candidate('chat', 60, '询问、讨论或待确认请求')],
     };
@@ -374,12 +482,18 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   const reviewMcp = !needsTools && !useNativeArtifact && mayRequestExternalData && !localDevice && route === 'chat'
     && intent.mode === 'execute' && needsMcpCapabilityDiscovery(intent.mode, text, Boolean(context.hasFiles || context.hasReferences));
   const webPolicy: AgentWebPolicy = useNativeWeb ? 'require' : 'forbid';
+  const toolPlan = buildToolPlan({
+    base: { useMcp, useBrowserMcp, useFilesystemMcp, useSkills, useNativeWeb, useNativeArtifact, reason },
+    text, intent, route, artifactKind, contextNeed: contextInfo.need,
+    hasReferences: Boolean(context.hasReferences), filesystem, browserAutomation, desktopAutomation, localDevice,
+    connectorAction, skillActivation, skillInstallation, useNativeWeb, useNativeArtifact,
+  });
   return {
     ...(reviewMcp ? { review: 'mcp' as const } : {}),
     policy: { lane: needsTools ? 'action' : 'answer', web: webPolicy, discoverMcp, allowMcp: useMcp },
     intent, route, artifactKind, contextNeed: contextInfo.need, contextReason: contextInfo.reason,
     desktopAutomation, browserAutomation, browserIntent, filesystem, web, information, needsTools,
-    tools: { useMcp, useBrowserMcp, useFilesystemMcp, useSkills, useNativeWeb, useNativeArtifact, reason }, skillRoute, candidates,
+    tools: toolPlan, skillRoute, candidates,
   };
 }
 

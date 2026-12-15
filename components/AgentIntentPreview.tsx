@@ -47,6 +47,15 @@ const confidenceLabels: Record<AgentIntentPreviewData['confidence'], string> = {
   low: '低',
 };
 
+const operationLabels: Record<NonNullable<AgentIntentPreviewData['operation']>, string> = {
+  answer: '回答', inspect: '检查', search: '搜索', generate: '生成', edit: '改图', execute: '执行', export: '导出', clarify: '澄清', none: '无操作',
+};
+
+const toolLabels: Record<string, string> = {
+  chat: '对话模型', 'native-web': '联网搜索', browser: '浏览器', filesystem: '文件系统', 'project-command': '项目命令', mcp: 'MCP', skill: '技能',
+  'image-generation': '生图工具', 'image-edit': '改图工具', 'artifact-generation': '文件生成工具', 'local-device': '本机设备工具',
+};
+
 export default function AgentIntentPreview({ preview }: { preview: AgentIntentPreviewData }) {
   const deliverable = deliverableLabels[preview.deliverable];
   const mode = modeLabels[preview.mode];
@@ -60,6 +69,9 @@ export default function AgentIntentPreview({ preview }: { preview: AgentIntentPr
       </summary>
       <div className="agent-intent-preview-details">
         <span><b>规划路径</b>{routeLabels[preview.route]}</span>
+        {preview.operation ? <span><b>操作</b>{operationLabels[preview.operation]}</span> : null}
+        {preview.tool ? <span><b>主工具</b>{toolLabels[preview.tool] || preview.tool}</span> : null}
+        {preview.orderedTools && preview.orderedTools.length > 1 ? <span><b>工具顺序</b>{preview.orderedTools.map(tool => toolLabels[tool] || tool).join(' → ')}</span> : null}
         <span><b>上下文</b>{contextLabels[preview.contextNeed]}</span>
         <span><b>判断置信度</b>{confidenceLabels[preview.confidence]}</span>
         <p><b>判断依据</b><span>{preview.reason}</span></p>

@@ -7,7 +7,7 @@ const { createDeliveryVerification } = load('./packages/agent-core/delivery-veri
 const { reviewApprovedTerminal } = load('./packages/agent-core/approved-terminal-review');
 const { projectObservation } = load('./packages/tool-runtime/project-observation');
 const { selectLocalProjectCommand } = load('./lib/agent-routing');
-const { directProjectChecks, nextProjectCheck } = load('./packages/agent-core/project-verification');
+const { checkIdentity, directProjectChecks, explicitProjectCheck, nextProjectCheck } = load('./packages/agent-core/project-verification');
 const { executeProjectTerminalCapability } = load('./packages/tool-runtime/project-terminal-capability');
 
 function fixture(objective, acceptanceCriteria = []) {
@@ -43,6 +43,46 @@ test('only complete explicit lists authorize a fixed sequence, with each missing
     [{ ...first, command: commands[1] }], [{ ...first, tests: { total: 2, passed: 0, failed: 0 } }]]) {
     assert.equal(nextProjectCheck(commands, receipts), undefined);
   }
+});
+
+test('one current-turn imperative command becomes an exact, bounded verification target', () => {
+  assert.equal(explicitProjectCheck('在当前项目里用命令行运行 node check.cjs；若失败，依据报错修复并重新验证。'), 'node check.cjs');
+  assert.equal(explicitProjectCheck('运行 `node scripts/check.mjs`，失败后修复。'), 'node scripts/check.mjs');
+  assert.equal(explicitProjectCheck('运行 node .\\scripts\\check.cjs；若失败先修复再验证。'), 'node ./scripts/check.cjs');
+  assert.equal(checkIdentity('node .\\scripts\\check.cjs'), 'node ./scripts/check.cjs');
+  for (const input of [
+    '怎么运行 node check.cjs？',
+    '请解释 node check.cjs 的用途',
+    '运行 node ../check.cjs',
+    '运行 node /tmp/check.cjs',
+    '运行 node check.cjs && npm test',
+    '运行 node check.cjs，顺便部署',
+  ]) assert.equal(explicitProjectCheck(input), undefined, input);
+});
+
+test('only the exact user-command target discharges a generic project verification requirement', () => {
+  const objective = '在当前项目里用命令行运行 node check.cjs；若失败，依据报错修复并重新验证。';
+  const scope = { projectWork: true, plan: { objective, acceptanceCriteria: [] }, terminalName: 'project_terminal', tools: [] };
+  const check = createDeliveryVerification(scope, () => assert.fail());
+  assert.equal(check.gap(false), 'project_check');
+  assert.equal(check.canCheck(JSON.stringify({ command: 'node other.cjs' }), false), false);
+  assert.equal(check.canCheck(JSON.stringify({ command: 'node check.cjs' }), false), true,
+    'the exact command the user asked to run is eligible for the initial verification');
+  check.observe('project_terminal', JSON.stringify({ command: 'node check.cjs' }), JSON.stringify({ ok: false, exitCode: 1 }));
+  assert.equal(check.gap(true), 'retest');
+  assert.equal(check.canCheck(JSON.stringify({ command: 'node check.cjs' }), true), true);
+  check.observe('project_terminal', JSON.stringify({ command: 'node check.cjs' }), JSON.stringify({ ok: true, exitCode: 0 }));
+  assert.equal(check.gap(false), undefined);
+  check.observe('project_terminal', JSON.stringify({ command: 'node check.cjs' }), JSON.stringify({ ok: false, exitCode: 1 }));
+  assert.equal(check.gap(true), 'retest', 'a later failure invalidates the previously passing exact check');
+
+  const windowsScope = { ...scope, plan: { objective: '运行 node .\\scripts\\check.cjs；失败后修复。', acceptanceCriteria: [] } };
+  const windowsCheck = createDeliveryVerification(windowsScope, () => assert.fail());
+  assert.equal(windowsCheck.canCheck(JSON.stringify({ command: 'node .\\scripts\\check.cjs' }), false), true);
+  windowsCheck.observe('project_terminal', JSON.stringify({ command: 'node .\\scripts\\check.cjs' }), JSON.stringify({ ok: false, exitCode: 1 }));
+  assert.equal(windowsCheck.canCheck(JSON.stringify({ command: 'node .\\scripts\\check.cjs' }), true), true);
+  windowsCheck.observe('project_terminal', JSON.stringify({ command: 'node .\\scripts\\check.cjs' }), JSON.stringify({ ok: true, exitCode: 0 }));
+  assert.equal(windowsCheck.gap(false), undefined);
 });
 
 test('a terminal receipt from a different project or a different command cannot discharge a check', async () => {

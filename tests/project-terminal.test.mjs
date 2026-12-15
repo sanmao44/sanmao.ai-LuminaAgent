@@ -195,6 +195,8 @@ test('project terminal summarizes TAP and runtime failures while redacting stack
     '运行时错误：AssertionError（ERR_ASSERTION）',
     '代码位置：第 41 行，第 17 列',
   ]);
+  assert.equal(result.failureKind, 'test_failure');
+  assert.match(result.recoveryHint, /失败测试/u);
   assert.doesNotMatch(JSON.stringify(result), /private-project|sk-1234567890|fixture\\.test\\.mjs/u);
 
   const specReporter = projectTerminalDiagnostics({
@@ -223,6 +225,8 @@ npm error code ELIFECYCLE`,
     'TypeScript TS2322（第 12 行，第 4 列）：Type \'string\' is not assignable to type \'number\'.',
     '包管理器错误码：ELIFECYCLE',
   ]);
+  assert.equal(result.failureKind, 'type_error');
+  assert.match(result.recoveryHint, /类型定义/u);
   assert.doesNotMatch(JSON.stringify(result), /private-project|sk-1234567890/u);
 
   const policyBlocked = projectTerminalDiagnostics({
@@ -233,13 +237,35 @@ npm error code ELIFECYCLE`,
   assert.deepEqual(policyBlocked.failureDetails, [
     'PowerShell 执行策略阻止了 .ps1 入口；改用同一工具的 .cmd/.exe 入口（如 npm.cmd），不要修改系统执行策略。',
   ]);
+  assert.equal(policyBlocked.failureKind, 'permission_failure');
 
   const missingPackage = projectTerminalDiagnostics({
     exitCode: 1, outputTruncated: false, stdout: "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'example' imported from app.mjs", stderr: '',
   });
   assert.ok(missingPackage.categories.includes('missing_module'));
+  assert.equal(missingPackage.failureKind, 'missing_dependency');
   const missingPythonModule = projectTerminalDiagnostics({
     exitCode: 1, outputTruncated: false, stdout: "ModuleNotFoundError: No module named 'example'", stderr: '',
   });
   assert.ok(missingPythonModule.categories.includes('missing_module'));
+  assert.equal(missingPythonModule.failureKind, 'missing_dependency');
+
+  const missingExecutable = projectTerminalDiagnostics({
+    exitCode: 1, outputTruncated: false, stdout: '', stderr: 'gh: command not found',
+  });
+  assert.equal(missingExecutable.failureKind, 'missing_executable');
+
+  const syntax = projectTerminalDiagnostics({
+    exitCode: 1, outputTruncated: false, stdout: 'SyntaxError: Unexpected token }', stderr: '',
+  });
+  assert.equal(syntax.failureKind, 'syntax_error');
+
+  const projectScoped = projectTerminalDiagnostics({
+    directory: '/workspace/demo', exitCode: 1, outputTruncated: false, stdout: '',
+    stderr: '/workspace/demo/src/app.ts(4,2): error TS2322: Type \'string\' is not assignable to type \'number\'.\n    at run (/workspace/demo/src/app.ts:4:2)',
+  });
+  assert.match(projectScoped.failureDetails[0], /文件 src\/app\.ts/u);
+  assert.match(projectScoped.failureDetails.at(-1), /文件 src\/app\.ts/u);
+  assert.deepEqual(projectScoped.repairTargets, [{ path: 'src/app.ts', line: 4, column: 2 }]);
+  assert.doesNotMatch(JSON.stringify(projectScoped), /workspace\/demo/u);
 });

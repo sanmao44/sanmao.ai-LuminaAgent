@@ -1419,6 +1419,9 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         confidence: intentPreviewConfidence,
         route,
         contextNeed: requestRoute.contextNeed,
+        ...(requestRoute.tools.operation ? { operation: requestRoute.tools.operation } : {}),
+        ...(requestRoute.tools.primaryTool ? { tool: requestRoute.tools.primaryTool } : {}),
+        ...(requestRoute.tools.orderedTools?.length ? { orderedTools: requestRoute.tools.orderedTools.slice(0, 6) } : {}),
       };
     };
     // A public URL plus an explicit download verb is an actionable native
@@ -1664,17 +1667,23 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       }
       return result;
     };
+    const canvasTextTargetEdit = isCanvasSource
+      && body.executionMode === 'agent-dock'
+      && canvasTargetKind === 'text'
+      && canvasTargetOperation === 'edit'
+      && canvasTargetNodeIds.length > 0;
     const canvasDockIntentReview = !connector && isCanvasSource
       && body.executionMode === 'agent-dock'
       && intentDecision.mode !== 'ask'
       && intentDecision.mode !== 'discuss'
       && (intentDecision.deliverable !== 'OTHER'
-        || canvasTargetNodeIds.length > 0
-        || canvasAgentNeedsSemanticReview(latestInstruction));
+        || (canvasTargetNodeIds.length > 0 && canvasTargetKind !== 'text')
+        || (!canvasTextTargetEdit && canvasAgentNeedsSemanticReview(latestInstruction)));
     const needsContextualSemanticPlanner = intentDecision.mode === 'unknown'
       && requestRoute.contextNeed === 'required'
       && needsSemanticIntent(latestInstruction, intentDecision);
     const canvasCompositionCandidate = isCanvasSource && body.executionMode === 'agent-dock'
+      && !canvasTextTargetEdit
       && canvasAgentNeedsSemanticReview(imageEvidence.instruction);
     const priorUserInstruction = previousUserMessages.findLast((message) => message.role === 'user')?.content || '';
     const contextualImageConfirmation = needsContextualSemanticPlanner && Boolean(priorUserInstruction)
@@ -1690,8 +1699,9 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       && !requestRoute.tools.useMcp && !requestRoute.tools.useSkills && requestRoute.artifactKind === 'none'
       && !requestRoute.tools.useNativeArtifact && !directHtmlFileGenerationRequested
       && (isImageDeliverable(plannedDeliverable) || confirmedVisualContinuation || canvasImageExecutionIntent
-        || imageEvidence.currentImageAction || contextualImageConfirmation || canvasCompositionCandidate || imageEditTargetMentioned
-        || (imageEvidence.mentionsPrompt && (imageEvidence.visualTopic || latestReferenceImageCount > 0 || canvasDockIntentReview)));
+        || imageEvidence.currentImageAction || contextualImageConfirmation
+        || (!canvasTextTargetEdit && (canvasCompositionCandidate || imageEditTargetMentioned))
+        || (imageEvidence.mentionsPrompt && (imageEvidence.visualTopic || latestReferenceImageCount > 0 || (canvasDockIntentReview && !canvasTextTargetEdit))));
     const imageLocalIntent = imageIntentReview && imageEvidence.instruction !== canvasImageInstruction
       ? classifyAgentDeliverable(imageEvidence.instruction, { hasReferences: latestReferenceImageCount > 0, messages: messages.slice(0, -1) })
       : intentDecision;
@@ -2270,7 +2280,29 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       requestRoute.tools.useMcp = false;
       requestRoute.tools.useFilesystemMcp = false;
       requestRoute.tools.reason = '用户明确要求对已选项目执行代码操作；使用真实 project_terminal 命令逐步完成。';
+      requestRoute.tools.operation = 'execute';
+      requestRoute.tools.primaryTool = 'project-command';
+      requestRoute.tools.orderedTools = ['project-command'];
+      requestRoute.tools.requiredCapabilities = ['project-command'];
+      requestRoute.tools.executionTarget = 'local-workspace';
+      requestRoute.tools.requiresContext = requestRoute.contextNeed !== 'none';
+      requestRoute.tools.sideEffect = true;
       requestRoute.needsTools = true;
+      routeCandidates = buildRouteCandidates();
+      if (!routeCandidates.includes('project-command')) routeCandidates.unshift('project-command');
+      agentPlan = replanAgentExecutionPlan(agentPlan, {
+        objective: latestInstruction,
+        acceptanceCriteria: planAcceptanceCriteria,
+        route: requestRoute.route,
+        deliverable: requestedDeliverable,
+        mode: intentPreviewMode,
+        routeCandidates,
+        imageReferences: latestRefs.filter((reference) => reference.kind === 'image').length,
+        videoReferences: latestRefs.filter((reference) => reference.kind === 'video').length,
+        files: latest?.files?.length || 0,
+        reason: 'project-command-route',
+      });
+      agentExecutionContext = buildAgentExecutionContext();
       Object.assign(routeSummary, routeToolSummary(requestRoute));
     }
     const searchExcludedTask = projectCodeExecutionRequest || Boolean(imageTurnDecision) || planning.contentOnly

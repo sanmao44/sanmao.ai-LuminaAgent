@@ -34,6 +34,7 @@ const negated = /(?:不要|不用|无需|禁止|跳过|别|不必|暂不|\b(?:sk
 export function checkIdentity(command: string) {
   return command.trim().replace(/[ \t]+/gu, ' ')
     .replace(/^(node|npm|pnpm|yarn|bun)(?:\.cmd|\.exe)? /iu, (_, name: string) => name.toLowerCase() + ' ')
+    .replace(/^(node) ((?:\.[\\/])?[\w-]+(?:[\\/][\w.-]+)*\.[cm]?js)$/iu, (_, runner: string, script: string) => `${runner} ${script.replace(/\\/gu, '/')}`)
     .replace(/^(npm|pnpm|yarn|bun) (?:run )?((?:test|build|type-?check|lint|check|verify|validate)(?:[:.][\w-]+)*)(?= |$)/u, '$1 run $2');
 }
 
@@ -59,6 +60,30 @@ export function directProjectChecks(input: string): string[] | undefined {
   return [...commands.values()];
 }
 
+/**
+ * Read one command that the current user explicitly asked to run as a
+ * project check. A free-form command is accepted only after an imperative
+ * run/execute phrase in the current turn. It is never synthesized from
+ * model output and never permits shell operators or parent-directory escape.
+ */
+export function explicitProjectCheck(input: string): string | undefined {
+  if (!input || input.length > 600 || /[\r\n]/u.test(input)) return;
+  const text = input.trim().replace(/[。！.!]$/u, '').trim();
+  const lead = /^(?:(?:请\s*)?(?:帮我\s*)?(?:在(?:当前|本|这个)项目(?:目录)?(?:里|中|内)?\s*)?(?:(?:用|使用|通过)(?:受控(?:终端|命令执行器|\s*shell)|命令行|终端|shell)\s*)?(?:运行|执行|跑)(?:一下)?\s+)/iu;
+  const match = lead.exec(text);
+  if (!match) return;
+  // A semicolon starts a follow-up instruction such as “若失败则修复…”.
+  const candidate = text.slice(match[0].length)
+    .split(/[；;]|，(?=(?:若|如果|失败|然后|再|并|接着))/u, 1)[0]
+    .trim().replace(/^`([^`]+)`$/u, '$1');
+  if (!candidate || /[;&|<>`\r\n]|\$\(/u.test(candidate)) return;
+  const script = /^(npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?\s+(?:run\s+)?(test(?::[\w-]+)?|build(?::[\w-]+)?|type-?check(?::[\w-]+)?|lint(?::[\w-]+)?|check(?::[\w-]+)?|verify(?::[\w-]+)?|validate(?::[\w-]+)?)$/iu.exec(candidate);
+  if (script) return `${script[1].toLowerCase()} run ${script[2]}`.replace(/\btype-check\b/iu, 'typecheck');
+  const node = /^node(?:\.exe)?\s+((?:\.[\\/])?[\w-]+(?:[\\/][\w.-]+)*)\.([cm]?js)$/iu.exec(candidate);
+  if (!node || node[1].split(/[\\/]/u).some(part => part === '..')) return;
+  return `node ${node[1]}.${node[2].toLowerCase()}`.replace(/\\/gu, '/');
+}
+
 /** Continue only an uninterrupted prefix of successful receipts, never replay a failed/missing one. */
 export function nextProjectCheck(commands: readonly string[], receipts: readonly { command: string; exitCode: number; tests?: unknown }[]) {
   if (receipts.length > commands.length || receipts.some((receipt, index) => receipt.exitCode !== 0
@@ -72,6 +97,11 @@ export function requestedChecks(scope?: AgentVerificationScope): Requirement[] {
   const result: Requirement[] = [];
   const explicit = new Set<string>();
   const goal = [scope.plan.objective, ...scope.plan.acceptanceCriteria].join('\n');
+  const direct = explicitProjectCheck(scope.plan.objective);
+  if (direct) {
+    result.push({ kind: 'verify', command: checkIdentity(direct) });
+    explicit.add(checkIdentity(direct));
+  }
   const skipped = /(?:不要|不用|无需|禁止|跳过|别|不必|暂不)\s*(?:运行|执行|进行|跑)?\s*(?:测试|验证|构建|编译|检查|类型检查|lint)|\b(?:skip|do not run|don't run) (?:tests?|checks?|build|typecheck|lint)\b/giu;
   let excluded = false;
   const active = goal.replace(named, (text: string, offset: number) => {

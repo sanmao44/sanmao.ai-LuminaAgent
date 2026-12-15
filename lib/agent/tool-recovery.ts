@@ -5,6 +5,29 @@ export type AgentToolFailureRecord = ToolRuntimeFailure & {
   readOnly?: boolean;
 };
 
+export function projectFailureRecoveryHint(failure: AgentToolFailureRecord) {
+  const targets = failure.projectRepairTargets?.slice(0, 4).map(target => `${target.path}:${target.line}:${target.column}`).join('、');
+  const targetHint = targets ? `优先读取这些已授权项目文件：${targets}。` : '';
+  switch (failure.projectFailureKind) {
+    case 'missing_dependency':
+      return targetHint + '诊断类型是缺少依赖：先核对锁文件和下载源；只有可信锁文件只指向官方 npm registry 时，才使用固定 npm ci --ignore-scripts 恢复命令，成功后必须复测原检查。';
+    case 'missing_executable':
+      return targetHint + '诊断类型是缺少可执行文件：先盘点项目脚本、node_modules/.bin 和已安装 CLI，选择真实存在的最小替代，不要假设工具已安装。';
+    case 'syntax_error':
+      return targetHint + '诊断类型是语法或运行时错误：读取相关文件，修复根因后重新运行原失败检查。';
+    case 'type_error':
+      return targetHint + '诊断类型是类型错误：读取对应源码和类型定义，修复后重新运行原失败检查。';
+    case 'test_failure':
+      return targetHint + '诊断类型是测试失败：只修复失败测试涉及的根因，成功后重新运行原失败检查。';
+    case 'permission_failure':
+      return targetHint + '诊断类型是权限或执行入口问题：改用同一 CLI 的 .cmd/.exe 或已授权路径，不要修改系统安全策略。';
+    case 'environment_failure':
+      return targetHint + '诊断类型是环境或配置问题：检查项目路径、配置和运行时版本，选择最小修复后复测。';
+    default:
+      return targetHint;
+  }
+}
+
 export type AgentToolRecoveryPlan = {
   action: 'repair_arguments' | 'retry_readonly' | 'reflection' | 'stop';
   category: ToolRuntimeFailure['category'];
@@ -74,11 +97,12 @@ export function planAgentToolFailureRecovery(
     };
   }
   if (first.category !== 'policy_blocked') {
+    const projectHint = projectFailureRecoveryHint(first);
     return {
       action: 'reflection',
       category: first.category,
       toolNames: [first.toolName],
-      instruction: `工具 ${first.toolName} 执行失败。把错误当作观察证据，说明最可能原因，并选择一个尚未尝试且已授权的只读替代工具继续；不要重放失败调用或扩大原请求范围。若没有可用替代路径，说明具体阻塞点。`,
+      instruction: `${projectHint}${projectHint ? ' ' : ''}工具 ${first.toolName} 执行失败。把错误当作观察证据，说明最可能原因，并选择一个尚未尝试且已授权的只读替代工具继续；不要重放失败调用或扩大原请求范围。若没有可用替代路径，说明具体阻塞点。`,
       userMessage: `工具 ${first.toolName} 执行失败，Agent 将检查已授权的只读替代路径。`,
     };
   }

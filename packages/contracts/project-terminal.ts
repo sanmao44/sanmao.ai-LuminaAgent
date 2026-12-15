@@ -9,6 +9,19 @@ export const PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND = {
   windows: `npm.cmd ${NPM_RESTORE_OPTIONS}`,
 } as const;
 
+/** A compact, machine-readable diagnosis for a confirmed project command failure. */
+export type AgentProjectFailureKind =
+  | 'missing_dependency'
+  | 'missing_executable'
+  | 'syntax_error'
+  | 'type_error'
+  | 'test_failure'
+  | 'permission_failure'
+  | 'environment_failure'
+  | 'unknown';
+
+export type AgentProjectRepairTarget = { path: string; line: number; column: number };
+
 /** A narrow projection of successful reads. Never include raw shell output, script bodies or arbitrary names. */
 export type ProjectTerminalObservation = {
   markers?: string[];
