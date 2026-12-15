@@ -1,5 +1,5 @@
 import type { AgentCommandStep } from '../contracts/local-command';
-import type { AgentProjectFailureKind } from '../contracts/project-terminal';
+import type { AgentProjectDependencyRuntime, AgentProjectFailureKind } from '../contracts/project-terminal';
 import { projectObservation } from './project-observation';
 
 const CONTROL_SGR = /\x1b\[[0-?]*[ -/]*[@-~]/g;
@@ -7,7 +7,7 @@ const PRIVATE_LINE = /(?:\bauthorization\b|\b(?:set-)?cookie\b|\bbearer\b|api[_ 
 const TOKEN = /\b(?:sk-[\w-]{12,}|gh[pousr]_[\w]{12,}|github_pat_[\w]{12,}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,})\b/;
 
 const TERMINAL_FAILURES = [
-  ['missing_command', /command not found|not recognized as (?:the name of )?(?:a cmdlet|an internal or external command)|CommandNotFoundException/iu],
+  ['missing_command', /command not found|(?:^|\n)(?:\S+:\s*){0,2}[A-Za-z0-9][A-Za-z0-9._-]{0,79}: (?:command )?not found\b|not recognized as (?:the name of )?(?:a cmdlet|an internal or external command)|CommandNotFoundException/iu],
   ['missing_file', /\bENOENT\b|no such file or directory|cannot find path/iu],
   ['missing_module', /\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND)\b|cannot find (?:module|package)|No module named/iu],
   ['missing_script', /missing script:/iu],
@@ -36,9 +36,29 @@ function failureKind(categories: readonly string[], typeScriptCodes: readonly st
   return 'unknown';
 }
 
-function recoveryHint(kind: AgentProjectFailureKind) {
+function dependencyRuntime(output: string): AgentProjectDependencyRuntime {
+  if (/\b(?:ModuleNotFoundError|ImportError)\b|\bNo module named\b/iu.test(output)) return 'python';
+  if (/\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND)\b|\bCannot find (?:module|package)\b/iu.test(output)) return 'node';
+  return 'unknown';
+}
+
+function missingCommand(output: string) {
+  const patterns = [
+    /^(?:\S+:\s*){0,2}([A-Za-z0-9][A-Za-z0-9._-]{0,79}): (?:command )?not found\b/imu,
+    /(?:The term\s+)?['"`]([A-Za-z0-9][A-Za-z0-9._-]{0,79})['"`] is not recognized\b/iu,
+  ];
+  for (const pattern of patterns) {
+    const match = pattern.exec(output);
+    if (match?.[1]) return match[1];
+  }
+}
+
+function recoveryHint(kind: AgentProjectFailureKind, runtime?: AgentProjectDependencyRuntime) {
   switch (kind) {
-    case 'missing_dependency': return '先核对锁文件；仅在锁文件可信且只指向官方 npm registry 时运行固定依赖恢复命令，然后复测原检查。';
+    case 'missing_dependency':
+      if (runtime === 'python') return 'Python 解释器已识别；仅当 requirements.txt 每项都固定版本并带 SHA-256 哈希，且没有其他 Python 锁管理器时，将 wheel 安装到项目内受控依赖目录，再复测原命令。';
+      if (runtime === 'node') return '先核对锁文件；仅在锁文件可信且只指向官方 npm registry 时运行固定依赖恢复命令，然后复测原检查。';
+      return '先根据具体运行时报错识别依赖生态，再核对对应的锁文件；不要把未知模块错误映射成 npm 或 pip 安装。';
     case 'missing_executable': return '先盘点项目脚本、node_modules/.bin 和已安装 CLI，选已存在的最小替代命令；不要假设宿主机已安装。';
     case 'syntax_error': return '读取报错涉及的文件，修复语法或运行时错误后复测原命令。';
     case 'type_error': return '读取对应源码和类型定义，修复类型错误后复测原命令。';
@@ -159,6 +179,9 @@ export function projectTerminalDiagnostics(result: Pick<AgentCommandStep, 'stdou
     details.unshift('PowerShell 执行策略阻止了 .ps1 入口；改用同一工具的 .cmd/.exe 入口（如 npm.cmd），不要修改系统执行策略。');
   }
   const diagnosed = result.exitCode !== 0 ? failureKind(categories, typeScriptCodes) : undefined;
+  const diagnosedRuntime = diagnosed === 'missing_dependency' ? dependencyRuntime(output) : undefined;
+  const missingExecutable = diagnosed === 'missing_executable' && categories.includes('missing_command')
+    ? missingCommand(output) : undefined;
   return {
     ...(observation ? { observation } : {}),
     exitCode: result.exitCode,
@@ -167,6 +190,11 @@ export function projectTerminalDiagnostics(result: Pick<AgentCommandStep, 'stdou
     typeScriptCodes,
     failureDetails: details.slice(0, MAX_FAILURE_DETAILS),
     ...(targets.length ? { repairTargets: targets } : {}),
-    ...(diagnosed ? { failureKind: diagnosed, recoveryHint: recoveryHint(diagnosed) } : {}),
+    ...(diagnosed ? {
+      failureKind: diagnosed,
+      recoveryHint: recoveryHint(diagnosed, diagnosedRuntime),
+      ...(diagnosedRuntime ? { dependencyRuntime: diagnosedRuntime } : {}),
+      ...(missingExecutable ? { missingCommand: missingExecutable } : {}),
+    } : {}),
   };
 }

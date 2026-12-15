@@ -4,6 +4,8 @@ import type { AgentProjectCommandSelection } from './project-command';
 export const AGENT_PROJECT_TERMINAL_COMMAND_MAX_LENGTH = 2_048;
 export const AGENT_PROJECT_TERMINAL_EXIT_NONZERO = 'PROJECT_TERMINAL_EXIT_NONZERO';
 const NPM_RESTORE_OPTIONS = 'ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/';
+export const PROJECT_PYTHON_PIP_RESTORE_OPTIONS = '-m pip install --require-hashes --only-binary=:all: --upgrade --no-input --disable-pip-version-check --index-url=https://pypi.org/simple/ -r requirements.txt';
+export const PROJECT_PYTHON_DEPENDENCY_DIRECTORY = '.sanmao-agent-python-deps';
 export const PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND = {
   posix: `npm ${NPM_RESTORE_OPTIONS}`,
   windows: `npm.cmd ${NPM_RESTORE_OPTIONS}`,
@@ -19,6 +21,8 @@ export type AgentProjectFailureKind =
   | 'permission_failure'
   | 'environment_failure'
   | 'unknown';
+
+export type AgentProjectDependencyRuntime = 'node' | 'python' | 'unknown';
 
 export type AgentProjectRepairTarget = { path: string; line: number; column: number };
 
@@ -48,6 +52,10 @@ export type AgentProjectTerminalResult = {
 export interface AgentProjectTerminalPort {
   /** Optional fixed probe supplied by the sandbox adapter, never taken from a request. */
   readonly observationCommand?: string;
+  /** Fixed dependency restore only when the adapter verifies an authorized project and trusted lockfile. */
+  automaticDependencyRestoreCommand?(directory: string, npmScript?: string): string | undefined;
+  /** Fixed wheel-only restore into an authorized project-local directory for a hash-locked requirements file. */
+  automaticPythonDependencyRestoreCommand?(directory: string, failedCommand: string): string | undefined;
   listAuthorizedRoots(): readonly string[];
   validateDirectory(directory: string, authorizedRoots: readonly string[]): AgentProjectCommandSelection;
   run(input: AgentProjectTerminalRequest, options?: { signal?: AbortSignal; timeoutMs?: number; readOnly?: boolean; receipt?: AgentCommandReceipt }): Promise<AgentProjectTerminalResult>;

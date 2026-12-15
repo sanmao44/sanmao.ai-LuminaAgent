@@ -370,6 +370,116 @@ function terminalExitFailure(call, exitCode = 2) {
   };
 }
 
+test('full-access missing dependencies trigger one fixed sandbox restore before retesting', async () => {
+  const failed = toolCall('dependency-check', 'project_terminal', { command: 'npm run check' });
+  const retest = toolCall('dependency-retest', 'project_terminal', { command: 'npm run check' });
+  const restoreCommand = process.platform === 'win32'
+    ? 'npm.cmd ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/'
+    : 'npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/';
+  const executions = [];
+  let modelCalls = 0;
+  const failure = { ...terminalExitFailure(failed), projectFailureKind: 'missing_dependency' };
+  const outcome = await runMcpCapabilityFollowup({
+    messages: [{ role: 'assistant', tool_calls: [failed] }, toolReceipt(failed, false, {
+      errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 2, failureKind: 'missing_dependency',
+    })],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async (calls) => {
+        executions.push(...calls.map((call) => JSON.parse(call.function.arguments)));
+        return { results: calls.map((call) => toolReceipt(call, true, { exitCode: 0 })), deferredCalls: [], stalled: false, failures: [] };
+      },
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [],
+    recoveryFallbackTools: [{ function: { name: 'project_terminal' } }],
+    fallbackToolNames: ['project_terminal'],
+    terminalCommandRecovery: { toolName: 'project_terminal', failureCode: 'PROJECT_TERMINAL_EXIT_NONZERO' },
+    automaticProjectRecovery: ({ failure: observed, failedCall, callId }) => {
+      assert.equal(observed.projectFailureKind, 'missing_dependency');
+      assert.equal(failedCall.id, failed.id);
+      return { call: toolCall(callId, 'project_terminal', { command: restoreCommand }), kind: 'repair' };
+    },
+    maxSteps: 6,
+    maxCalls: 5,
+    failureRecovery: true,
+    verification: { plan: { objective: '运行 npm run check', acceptanceCriteria: [] }, projectWork: true, terminalName: 'project_terminal', tools: [] },
+    priorBatch: {
+      calls: [failed],
+      execution: {
+        results: [toolReceipt(failed, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 2 })],
+        deferredCalls: [], stalled: false, failures: [failure],
+      },
+    },
+    shouldContinue: () => true,
+    callModel: async () => {
+      modelCalls += 1;
+      if (modelCalls === 1) return { content: '依赖已恢复，正在复测原检查。', tool_calls: [] };
+      if (modelCalls === 2) return { content: null, tool_calls: [retest] };
+      return { content: '依赖已自动恢复，原检查复测通过。', tool_calls: [] };
+    },
+  });
+  assert.equal(outcome.stopReason, 'no_tool_calls');
+  assert.equal(outcome.text, '依赖已自动恢复，原检查复测通过。');
+  assert.equal(modelCalls, 3);
+  assert.deepEqual(executions, [{ command: restoreCommand }, { command: 'npm run check' }]);
+  assert.equal(outcome.recoveredCalls.length, 1);
+});
+
+test('full-access missing executables trigger a bounded project observation before repair and retest', async () => {
+  const failed = toolCall('missing-cli-check', 'project_terminal', { command: 'npm run check' });
+  const repair = toolCall('missing-cli-repair', 'project_terminal', { command: 'node prepare-cli.cjs' });
+  const retest = toolCall('missing-cli-retest', 'project_terminal', { command: 'npm run check' });
+  const observation = 'node -e "console.log(JSON.stringify({markers:[],scripts:[]}))"';
+  const executions = [];
+  let modelCalls = 0;
+  const failure = { ...terminalExitFailure(failed), projectFailureKind: 'missing_executable' };
+  const outcome = await runMcpCapabilityFollowup({
+    messages: [{ role: 'assistant', tool_calls: [failed] }, toolReceipt(failed, false, {
+      errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 127, failureKind: 'missing_executable',
+    })],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async (calls) => {
+        executions.push(...calls.map((call) => ({ id: call.id, ...JSON.parse(call.function.arguments) })));
+        return { results: calls.map((call) => toolReceipt(call, true, { exitCode: 0 })), deferredCalls: [], stalled: false, failures: [] };
+      },
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [],
+    recoveryFallbackTools: [{ function: { name: 'project_terminal' } }],
+    fallbackToolNames: ['project_terminal'],
+    terminalCommandRecovery: { toolName: 'project_terminal', failureCode: 'PROJECT_TERMINAL_EXIT_NONZERO' },
+    automaticProjectRecovery: ({ failure: observed, failedCall, callId }) => {
+      assert.equal(observed.projectFailureKind, 'missing_executable');
+      assert.equal(failedCall.id, failed.id);
+      return { call: toolCall(callId, 'project_terminal', { command: observation }), kind: 'observation' };
+    },
+    maxSteps: 8,
+    maxCalls: 7,
+    failureRecovery: true,
+    verification: { plan: { objective: '运行 npm run check', acceptanceCriteria: [] }, projectWork: true, terminalName: 'project_terminal', tools: [] },
+    priorBatch: {
+      calls: [failed],
+      execution: {
+        results: [toolReceipt(failed, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 127 })],
+        deferredCalls: [], stalled: false, failures: [failure],
+      },
+    },
+    shouldContinue: () => true,
+    callModel: async () => {
+      modelCalls += 1;
+      if (modelCalls === 1) return { content: null, tool_calls: [repair] };
+      if (modelCalls === 2) return { content: null, tool_calls: [retest] };
+      return { content: '已盘点可用 CLI，完成修复并复测原命令。', tool_calls: [] };
+    },
+  });
+  assert.equal(outcome.stopReason, 'no_tool_calls');
+  assert.equal(outcome.text, '已盘点可用 CLI，完成修复并复测原命令。');
+  assert.equal(modelCalls, 3);
+  assert.deepEqual(executions.map(({ command }) => command), [observation, 'node prepare-cli.cjs', 'npm run check']);
+});
+
 test('full-access terminal recovery rejects success prose after a different command without a passing retest', async () => {
   const failed = toolCall('terminal-first', 'project_terminal', { command: 'npm test' });
   const recovery = toolCall('terminal-recovery', 'project_terminal', { command: 'npm run check' });

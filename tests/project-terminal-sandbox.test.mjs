@@ -7,8 +7,8 @@ import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd());
-const { createProjectTerminalSandboxRunner } = load('./lib/agent/project-terminal-sandbox');
-const { PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND } = load('./packages/contracts/project-terminal');
+const { createProjectTerminalSandboxRunner, isFixedPythonDependencyRestoreCommand } = load('./lib/agent/project-terminal-sandbox');
+const { PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS } = load('./packages/contracts/project-terminal');
 
 function sandboxProcess({ stdout = '', stderr = '', wait = { exitCode: 0, timedOut: false }, onKill } = {}) {
   const standardOutput = new PassThrough();
@@ -179,6 +179,59 @@ test('npm dependency restore gets only its dedicated egress profile and isolated
   });
   assert.equal(rejected.started, false);
   assert.equal(spawnCount, 1, 'a network profile cannot be attached to a different shell command');
+});
+
+test('Python restore profile accepts only a fixed hash-locked wheel command and isolated PyPI config', async (t) => {
+  const { project } = testDirectories(t);
+  let request;
+  let spawnCount = 0;
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+    probe: async (value) => { request = value; return { tier: 'base-container', warnings: [] }; },
+    spawn: async (value) => { spawnCount += 1; request = value; return sandboxProcess(); },
+  };
+  const runner = createProjectTerminalSandboxRunner({
+    loadRuntime: async () => runtime,
+    getEnvironment: () => ({ PATH: 'safe-path', PIP_INDEX_URL: 'https://attacker.example/simple', PIP_CONFIG_FILE: 'attacker.conf' }),
+  });
+  const command = `python ${PROJECT_PYTHON_PIP_RESTORE_OPTIONS}`;
+  assert.equal(isFixedPythonDependencyRestoreCommand(command), true);
+  assert.equal(isFixedPythonDependencyRestoreCommand(command + ' --trusted-host attacker.example'), false);
+  const result = await runner({ directory: project, command, networkProfile: 'python-pypi' }, {
+    id: 'python-restore', label: 'python restore',
+  });
+  assert.equal(result.state, 'succeeded');
+  assert.deepEqual(request.network, {
+    egress: { default: 'deny', allow: [{ ports: [
+      { protocol: 'tcp', port: 443 }, { protocol: 'tcp', port: 53 }, { protocol: 'udp', port: 53 },
+    ] }] },
+    ingress: { default: 'deny', hostLoopback: 'deny' },
+  });
+  assert.equal(request.environment.PIP_CONFIG_FILE, process.platform === 'win32' ? 'NUL' : '/dev/null');
+  assert.equal(request.environment.PIP_INDEX_URL, 'https://pypi.org/simple/');
+  assert.equal(request.environment.PIP_ONLY_BINARY, ':all:');
+  assert.equal(request.environment.PIP_NO_INPUT, '1');
+  assert.equal(request.environment.PIP_TARGET, path.join(project, PROJECT_PYTHON_DEPENDENCY_DIRECTORY));
+  assert.equal(request.environment.PYTHONPATH, path.join(project, PROJECT_PYTHON_DEPENDENCY_DIRECTORY));
+  const temporaryPath = request.filesystem.readwritePaths.find((entry) => entry !== project);
+  assert.ok(request.environment.PIP_CACHE_DIR.startsWith(temporaryPath));
+  assert.equal(request.environment.PIP_INDEX_URL.includes('attacker'), false);
+  assert.equal(existsSync(request.environment.PIP_CACHE_DIR), false, 'per-run pip cache lives in disposable sandbox scratch');
+
+  const projectDependencies = path.join(project, PROJECT_PYTHON_DEPENDENCY_DIRECTORY);
+  mkdirSync(projectDependencies);
+  const projectRun = await runner({ directory: project, command: 'python --version' }, {
+    id: 'python-project-run', label: 'python project run',
+  });
+  assert.equal(projectRun.state, 'succeeded');
+  assert.equal(request.environment.PYTHONPATH, projectDependencies, 'later Python commands import from the same authorized project-local restore');
+  assert.equal(request.environment.PIP_TARGET, undefined, 'ordinary commands cannot inherit the dependency install destination');
+
+  const rejected = await runner({ directory: project, command: 'python -m pip install -r requirements.txt', networkProfile: 'python-pypi' }, {
+    id: 'invalid-python-network-command', label: 'invalid Python network command',
+  });
+  assert.equal(rejected.started, false);
+  assert.equal(spawnCount, 2, 'the profile rejects any command beyond the fixed hashed wheel installation');
 });
 
 test('Windows PowerShell command is encoded without changing the approved shell text', async (t) => {

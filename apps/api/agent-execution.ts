@@ -107,6 +107,17 @@ export type McpCapabilityFollowupOptions = {
   readOnlyToolNames?: readonly string[];
   /** Permit one different project-terminal command only after a verified nonzero exit in full-access mode. */
   terminalCommandRecovery?: { toolName: string; failureCode: string };
+  /**
+   * Build one deterministic, policy-approved project recovery call after a
+   * confirmed recoverable project-terminal failure. The returned call still goes
+   * through Tool Runtime and the project sandbox; this callback only decides
+   * whether the fixed recovery command is eligible.
+   */
+  automaticProjectRecovery?: (input: {
+    failure: ToolRuntimeFailure;
+    failedCall: ToolRuntimeCall;
+    callId: string;
+  }) => { call: ToolRuntimeCall; kind: 'observation' | 'repair' } | null;
 };
 
 export type McpCapabilityFollowupResult = {
@@ -415,7 +426,12 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
   const readOnlyToolNames = new Set(options.readOnlyToolNames || []);
   const fallbackToolNames = new Set(options.fallbackToolNames || []);
   const recoveryToolSchemas = [...options.mcpTools, ...(options.recoveryFallbackTools || [])];
-  const pendingRecoveries: Array<{ call: ToolRuntimeCall; plan: AgentToolRecoveryPlan }> = [];
+  const pendingRecoveries: Array<{
+    call: ToolRuntimeCall;
+    plan: AgentToolRecoveryPlan;
+    automaticCall?: ToolRuntimeCall;
+    automaticKind?: 'observation' | 'repair';
+  }> = [];
   const seenCallIds = new Set<string>();
   const completedCalls: ToolRuntimeCall[] = [];
   const allowedNames = new Set(options.allowedToolNames ?? recoveryToolSchemas.map(modelToolName));
@@ -468,6 +484,9 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
   });
   let checkingFiles = false;
   let stopAfterRecoveries = false;
+  let automaticRecoveryCall: ToolRuntimeCall | undefined;
+  let automaticRecoveryKind: 'observation' | 'repair' | undefined;
+  const automaticObservationCallIds = new Set<string>();
   const scheduleNextRecovery = () => {
     if (recovery.state !== 'none') return;
     const next = pendingRecoveries.shift();
@@ -478,6 +497,9 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
     options.onVerification?.('检查发现问题，正在依据工具回执定位和修复…');
     recoveryPlan = next.plan;
     failedCall = next.call;
+    automaticRecoveryCall = next.automaticCall;
+    automaticRecoveryKind = next.automaticKind;
+    if (automaticRecoveryKind === 'observation' && automaticRecoveryCall?.id) automaticObservationCallIds.add(automaticRecoveryCall.id);
     recovery.state = next.plan.action === 'reflection' ? 'reflecting' : 'repairing';
     pendingRecoveryPrompt = next.plan.instruction;
   };
@@ -525,8 +547,20 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
       MAX_MCP_RECOVERIES_PER_TURN - totalRecoveries,
       MAX_MCP_RECOVERIES_PER_CATEGORY - categoryAttempts - queuedCategoryAttempts,
     );
+    const automaticRecovery = terminalCommandFailure
+      && (failures[0].projectFailureKind === 'missing_dependency' || failures[0].projectFailureKind === 'missing_executable')
+      ? options.automaticProjectRecovery?.({
+        failure: failures[0],
+        failedCall: failed,
+        callId: `project-recovery-${randomUUID()}`,
+      }) || undefined
+      : undefined;
+    const automaticCall = automaticRecovery?.call;
+    const automaticKind = automaticRecovery?.kind;
     pendingRecoveries.push({
       call: failed,
+      ...(automaticCall ? { automaticCall } : {}),
+      ...(automaticKind ? { automaticKind } : {}),
       plan: {
         ...base,
         action: 'reflection',
@@ -690,6 +724,12 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         (messages as ChatMessage[]).push({ role: 'user', content: pendingRecoveryPrompt });
         pendingRecoveryPrompt = '';
       }
+      if (automaticRecoveryCall) {
+        const call = automaticRecoveryCall;
+        automaticRecoveryCall = undefined;
+        stepReply = { content: null, tool_calls: [call] };
+        return stepReply;
+      }
       const toolOptions = (recovery.state === 'repairing' || recovery.state === 'reflecting') && recoveryPlan
         ? { toolNames: recoveryPlan.toolNames }
         : verificationPrompt === 'readback' ? { toolNames: [...readOnlyToolNames] }
@@ -764,7 +804,6 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
           || (recovery.state === 'none' && failedCallsToAvoid.some((failed) => sameToolArguments(call as ToolRuntimeCall, failed)));
         if (checkMode === 'project_check' && !deliveryCheck.canCheck(call.function?.arguments, false)) return false;
         if (checkMode === 'retest' && !terminalReplay) return false;
-        if (terminalReplay && !deliveryCheck.canCheck(call.function?.arguments, true)) return false;
         if (allowed && name === options.verification?.terminalName) {
           if (terminalAccepted) return false;
           terminalAccepted = true;
@@ -826,7 +865,8 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
       if (jobResult) return execution.results;
       if (options.failureRecovery) observeBatch(runtimeCalls, execution);
       for (const call of runtimeCalls) {
-        if (call.function.name === options.terminalCommandRecovery?.toolName && hasSuccessfulMcpReceipt(call, execution.results)) {
+        if (call.function.name === options.terminalCommandRecovery?.toolName && hasSuccessfulMcpReceipt(call, execution.results)
+          && !automaticObservationCallIds.has(String(call.id || ''))) {
           successfulTerminalCommandCount += 1;
         }
       }
@@ -860,10 +900,14 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
             if (policyFailure) policyFailure.superseded = true;
             recoveredCalls.push({ failedCallId: terminalCommandFailedCall.id, successfulCallId: recoveredTerminalCall.id });
           }
+          const wasAutomaticObservation = automaticRecoveryKind === 'observation';
           recovery.state = 'none';
           recoveryPlan = null;
           failedCall = undefined;
-          pendingRecoveryPrompt = terminalRecovery
+          automaticRecoveryKind = undefined;
+          pendingRecoveryPrompt = wasAutomaticObservation
+            ? '项目终端已完成一次只读环境盘点。这只提供了真实脚本、项目标记或可用线索，不代表修复成功。请依据盘点结果选择一个已授权、最小必要的修复或替代命令；成功后重新运行原失败的验证命令。不得把盘点回执当成完成，也不要原样重放失败命令。'
+            : terminalRecovery
             ? 'project_terminal 修复/替代命令已在当前项目 OS 沙箱中成功返回。此回执只证明这一条命令成功，不代表原任务完成。若它用于修复或准备，请重新运行原失败的验证命令；读取真实结果后继续修复—验证，直到目标完成或达到本轮预算。不要重跑已成功的修复命令，也不要虚报。'
             : '只读替代调用已返回成功回执。保留之前所有成功结果，继续完成原任务剩余步骤；不得把只读回执当成写操作或最终效果已验证。';
           scheduleNextRecovery();

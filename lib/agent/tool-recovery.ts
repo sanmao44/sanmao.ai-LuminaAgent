@@ -10,7 +10,9 @@ export function projectFailureRecoveryHint(failure: AgentToolFailureRecord) {
   const targetHint = targets ? `优先读取这些已授权项目文件：${targets}。` : '';
   switch (failure.projectFailureKind) {
     case 'missing_dependency':
-      return targetHint + '诊断类型是缺少依赖：先核对锁文件和下载源；只有可信锁文件只指向官方 npm registry 时，才使用固定 npm ci --ignore-scripts 恢复命令，成功后必须复测原检查。';
+      if (failure.projectDependencyRuntime === 'node') return targetHint + 'Node 依赖缺失：仅在 npm 锁文件和官方 registry 验证通过后，运行固定 npm ci --ignore-scripts，再复测原检查。';
+      if (failure.projectDependencyRuntime === 'python') return targetHint + 'Python 依赖缺失：仅对无冲突锁文件、逐项固定版本并附 SHA-256 哈希的 requirements.txt，将 wheel 安装到项目内受控依赖目录，再复测原命令。';
+      return targetHint + '缺少依赖但运行时未确认：先观察具体报错和项目锁文件，不要猜测 npm 或 pip。';
     case 'missing_executable':
       return targetHint + '诊断类型是缺少可执行文件：先盘点项目脚本、node_modules/.bin 和已安装 CLI，选择真实存在的最小替代，不要假设工具已安装。';
     case 'syntax_error':

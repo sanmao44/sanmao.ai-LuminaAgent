@@ -44,7 +44,7 @@ import type { AgentBrowserToolUse as BrowserToolUse, AgentMcpAuditDecision as Mc
 
 import { MCP_JOB_READ, type McpRepeatTracker, type ToolLoopCall, type ToolLoopMessage, type ToolLoopTraceStep } from '@/packages/tool-runtime/tool-loop';
 import { createToolExecutionAdapter, type ToolExecutionAdapterDependencies } from '@/packages/tool-runtime/adapter';
-import { ToolRuntime, type ToolRuntimeCall } from '@/packages/tool-runtime/runtime';
+import { ToolRuntime, type ToolRuntimeCall, type ToolRuntimeFailure } from '@/packages/tool-runtime/runtime';
 import { createMcpVisionContext } from '@/packages/tool-runtime/mcp-executor';
 import { redactMcpBinaryText } from '@/packages/contracts/mcp';
 import { createTextArtifactDelivery, declaredTextArtifacts } from '@/packages/tool-runtime/text-artifact-delivery';
@@ -887,8 +887,16 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       if (result.publicError) llmFailure = result.publicError;
       return result;
     }
+    const originalTurn = incoming.at(-1);
+    const directChecks = projectDirectory && !isCanvasSource && !body.task && !body.skillId && !body.agentRecovery
+      && !body.projectBrief && (!body.acceptanceCriteria || (Array.isArray(body.acceptanceCriteria) && !body.acceptanceCriteria.length))
+      && originalTurn?.role === 'user'
+      && typeof originalTurn.content === 'string' && originalTurn.content.trim() === standaloneInstruction.trim()
+      && [originalTurn.files, originalTurn.references, originalTurn.images, body.references, body.referenceImages, body.officePdfSources]
+        .every(value => value === undefined || (Array.isArray(value) && !value.length))
+      ? directProjectChecks(originalTurn.content) : undefined;
     const fixedProjectCommand = standaloneInstruction ? selectLocalProjectCommand(agentInstructionText(undefined, standaloneInstruction)) : null;
-    if (fixedProjectCommand) {
+    if (fixedProjectCommand && !directChecks) {
       const readGrant = input.currentProjectGrant;
       const original = incoming.at(-1);
       const isUnattached = (value: unknown) => value === undefined || (Array.isArray(value) && value.length === 0);
@@ -911,14 +919,6 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         commandPort: projectCommand, typecheckPort: projectTypecheck, recovery: body.agentRecovery, automatic, projectDirectory,
       });
     }
-    const originalTurn = incoming.at(-1);
-    const directChecks = projectDirectory && !isCanvasSource && !body.task && !body.skillId && !body.agentRecovery
-      && !body.projectBrief && (!body.acceptanceCriteria || (Array.isArray(body.acceptanceCriteria) && !body.acceptanceCriteria.length))
-      && originalTurn?.role === 'user'
-      && typeof originalTurn.content === 'string' && originalTurn.content.trim() === standaloneInstruction.trim()
-      && [originalTurn.files, originalTurn.references, originalTurn.images, body.references, body.referenceImages, body.officePdfSources]
-        .every(value => value === undefined || (Array.isArray(value) && !value.length))
-      ? directProjectChecks(originalTurn.content) : undefined;
     if (!directChecks && standaloneInstruction && isExplicitControlledCommandExecutionRequest(standaloneInstruction)) {
       const message = '项目命令尚未执行。可选择已授权的项目，明确列出要依次执行的检查，或单独运行 test、lint、build、check、typecheck。';
       llmFailure = message;
@@ -4924,6 +4924,68 @@ const auditMcpCall = (
     const mcpFollowupReadOnlyToolNames = mcpTools.filter((tool) => tool.mcp?.readOnly === true && !tool.mcp.blocked)
       .map((tool) => String(tool.name || ''))
       .filter((name) => mcpFollowupTools.some((schema: any) => schema?.function?.name === name));
+    const automaticProjectRecovery = canAutomaticallyRunProjectTerminal()
+      ? ({ failure, failedCall, callId }: { failure: ToolRuntimeFailure; failedCall: ToolRuntimeCall; callId: string }): { call: ToolRuntimeCall; kind: 'observation' | 'repair' } | null => {
+        if (failedCall.function.name !== projectTerminalTool.name) return null;
+        let command = '';
+        try {
+          const parsed = JSON.parse(String(failedCall.function.arguments || '{}')) as unknown;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof (parsed as { command?: unknown }).command === 'string') {
+            command = (parsed as { command: string }).command.trim();
+          }
+        } catch { return null; }
+        if (failure.projectFailureKind === 'missing_dependency' && failure.projectDependencyRuntime === 'node') {
+          const restoreCommand = typeof projectDirectory === 'string'
+            ? projectTerminal.automaticDependencyRestoreCommand?.(projectDirectory) : undefined;
+          if (!restoreCommand || command === restoreCommand) return null;
+          return {
+            call: {
+              id: callId,
+              function: { name: projectTerminalTool.name, arguments: JSON.stringify({ command: restoreCommand }) },
+            },
+            kind: 'repair',
+          };
+        }
+        if (failure.projectFailureKind === 'missing_dependency' && failure.projectDependencyRuntime === 'python') {
+          const restoreCommand = typeof projectDirectory === 'string'
+            ? projectTerminal.automaticPythonDependencyRestoreCommand?.(projectDirectory, command) : undefined;
+          if (!restoreCommand || command === restoreCommand) return null;
+          return {
+            call: {
+              id: callId,
+              function: { name: projectTerminalTool.name, arguments: JSON.stringify({ command: restoreCommand }) },
+            },
+            kind: 'repair',
+          };
+        }
+        if (failure.projectFailureKind !== 'missing_executable' || !projectTerminal.observationCommand) return null;
+        const executableMatch = /^(?:"([^"]+)"|'([^']+)'|([^\s]+))/u.exec(command);
+        const executable = executableMatch?.[1] || executableMatch?.[2] || executableMatch?.[3] || '';
+        if (!command || command === projectTerminal.observationCommand || /^(?:node|node\.exe)$/iu.test(executable)) return null;
+        const npmScript = /^(?:npm(?:\.cmd|\.exe)?\s+run\s+)([A-Za-z0-9][A-Za-z0-9:_-]{0,79})$/iu.exec(command);
+        if (npmScript && failure.projectMissingCommand
+          && !/^npm(?:\.cmd|\.exe)?$/iu.test(failure.projectMissingCommand)) {
+          const restoreCommand = typeof projectDirectory === 'string'
+            ? projectTerminal.automaticDependencyRestoreCommand?.(projectDirectory, npmScript[1]) : undefined;
+          if (restoreCommand && command !== restoreCommand) {
+            return {
+              call: {
+                id: callId,
+                function: { name: projectTerminalTool.name, arguments: JSON.stringify({ command: restoreCommand }) },
+              },
+              kind: 'repair',
+            };
+          }
+        }
+        return {
+          call: {
+            id: callId,
+            function: { name: projectTerminalTool.name, arguments: JSON.stringify({ command: projectTerminal.observationCommand }) },
+          },
+          kind: 'observation' as const,
+        };
+      }
+      : undefined;
     /** 只有生成工具产出的文件才算这一轮已经收尾；浏览器下载出来的文件不该挡住后面的操作。 */
     const generatedDeliveryCount = generatedFiles.length - browserDownloadCount;
     const failedMcpToolNames = new Set(mcpTools.map((tool) => String(tool.name || '')));
@@ -5046,6 +5108,7 @@ const auditMcpCall = (
         ...(canAutomaticallyRunProjectTerminal() ? { terminalCommandRecovery: {
           toolName: projectTerminalTool.name, failureCode: AGENT_PROJECT_TERMINAL_EXIT_NONZERO,
         } } : {}),
+        ...(automaticProjectRecovery ? { automaticProjectRecovery } : {}),
       });
       const { stepMessages, stepReply } = mcpLoop;
       for (const { failedCallId, successfulCallId } of mcpLoop.recoveredCalls) {

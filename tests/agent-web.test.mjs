@@ -115,6 +115,31 @@ test('builds a minimal query for context follow-ups without sending the full tra
   assert.ok(decision.query.length <= 320);
 });
 
+test('routes named current updates and short latest-update follow-ups to web search', () => {
+  for (const input of ['特朗普最近有哪些消息？', 'OpenAI 最新动态', '特斯拉近期有什么进展？']) {
+    const decision = web.shouldUseAgentWebSearch('auto', input);
+    assert.equal(decision.shouldSearch, true, input);
+    assert.equal(decision.reason, 'time-sensitive', input);
+  }
+
+  const topic = '特朗普最近有哪些消息？';
+  const followUp = web.shouldUseAgentWebSearch('auto', '那最新动态呢？', [
+    { role: 'user', content: topic },
+    { role: 'assistant', content: '上一轮回答。' },
+  ]);
+  assert.equal(followUp.shouldSearch, true);
+  assert.equal(followUp.reason, 'context-follow-up');
+  assert.match(followUp.query, /特朗普/);
+  assert.match(followUp.query, /最新动态/);
+
+  for (const context of [
+    [{ role: 'user', content: '什么是 Transformer？' }],
+    [{ role: 'user', content: '请检查当前项目代码并修复测试' }],
+  ]) {
+    assert.equal(web.shouldUseAgentWebSearch('auto', '那最新动态呢？', context).shouldSearch, false);
+  }
+});
+
 test('keeps stable explanations, creative work and code out of smart search', () => {
   for (const input of ['什么是光合作用？', '月亮为什么会有阴晴圆缺？', 'Why is the sky blue?', '解释这段 Python 代码', '帮我写一段产品文案']) {
     const decision = web.shouldUseAgentWebSearch('auto', input);

@@ -35,7 +35,20 @@ export function checkIdentity(command: string) {
   return command.trim().replace(/[ \t]+/gu, ' ')
     .replace(/^(node|npm|pnpm|yarn|bun)(?:\.cmd|\.exe)? /iu, (_, name: string) => name.toLowerCase() + ' ')
     .replace(/^(node) ((?:\.[\\/])?[\w-]+(?:[\\/][\w.-]+)*\.[cm]?js)$/iu, (_, runner: string, script: string) => `${runner} ${script.replace(/\\/gu, '/')}`)
+    .replace(/^(python(?:3(?:\.\d+)?)?)(?:\.exe)? /iu, (_, runner: string) => runner.toLowerCase() + ' ')
+    .replace(/^(python(?:3(?:\.\d+)?)?) ((?:\.[\\/])?[\w-][\w.-]*(?:[\\/][\w-][\w.-]*)*\.py)$/iu,
+      (_, runner: string, script: string) => `${runner} ${script.replace(/\\/gu, '/')}`)
     .replace(/^(npm|pnpm|yarn|bun) (?:run )?((?:test|build|type-?check|lint|check|verify|validate)(?:[:.][\w-]+)*)(?= |$)/u, '$1 run $2');
+}
+
+function pythonScriptCommand(input: string): string | undefined {
+  const match = /^(python(?:3(?:\.\d+)?)?)(?:\.exe)?[ \t]+((?:\.[\\/])?[\w-][\w.-]*(?:[\\/][\w-][\w.-]*)*\.py)$/iu.exec(input);
+  if (!match || match[2].split(/[\\/]/u).some((part) => part === '..')) return;
+  return checkIdentity(`${match[1].toLowerCase()} ${match[2]}`);
+}
+
+function isPythonDependencyRecoverySuffix(input: string): boolean {
+  return /^(?:(?:若|如果)\s*)?缺(?:少)?(?:Python\s*)?(?:依赖|模块|包)时(?:就)?按项目哈希锁(?:安装|恢复)(?:依赖)?后(?:再)?(?:复测|重新运行|重跑)(?:原命令)?[。.]?$/iu.test(input.trim());
 }
 
 // Only the complete, current user turn can supply an executable list. Keep this grammar
@@ -43,8 +56,17 @@ export function checkIdentity(command: string) {
 export function directProjectChecks(input: string): string[] | undefined {
   if (!input || input.length > 600 || /[\r\n]/u.test(input)) return;
   const text = input.trim().replace(/[。！.!]$/u, '').trim();
-  const lead = /^(?:(?:请\s*)?(?:帮我\s*)?(?:在(?:当前|本|这个)项目(?:目录)?(?:里|中|内)?\s*)?(?:(?:用|使用|通过)受控(?:终端|命令执行器|\s*shell)\s*)?(?:依次|分别|先)?(?:运行|执行|跑)(?:一下)?\s*|(?:please\s+)?(?:run|execute)\s+)/iu;
-  if (!lead.test(text)) return;
+  const lead = /^(?:(?:请\s*)?(?:帮我\s*)?(?:在(?:当前|本|这个)项目(?:目录)?(?:里|中|内)?\s*)?(?:(?:用|使用|通过)受控(?:终端|命令执行器|\s*shell)\s*)?(?:依次|分别|按顺序|先)?(?:运行|执行|跑)(?:一下)?\s*|(?:please\s+)?(?:run|execute)\s+)/iu;
+  const leadMatch = lead.exec(text);
+  if (!leadMatch) return;
+  const remainder = text.slice(leadMatch[0].length);
+  const recoverySuffix = /[；;]/u.exec(remainder);
+  if (recoverySuffix) {
+    const candidate = remainder.slice(0, recoverySuffix.index).trim().replace(/^`([^`]+)`$/u, '$1');
+    const command = pythonScriptCommand(candidate);
+    const suffix = remainder.slice(recoverySuffix.index + recoverySuffix[0].length);
+    return command && isPythonDependencyRecoverySuffix(suffix) ? [command] : undefined;
+  }
   const parts = text.replace(lead, '').split(/\s*(?:[、，,]\s*(?:(?:然后|再|并|接着|and\b|then\b)\s*)?|以及|并且|然后|接着|和|并|再|\band\b|\bthen\b)\s*(?:(?:运行|执行|跑|run\b|execute\b)\s*)?/iu);
   if (parts.length > 8) return;
   const commands = new Map<string, string>();
@@ -53,7 +75,7 @@ export function directProjectChecks(input: string): string[] | undefined {
     const script = /^(npm|pnpm|yarn|bun)\s+(?:run\s+(test(?::unit|:e2e)?|lint|build|typecheck|type-check|check|verify|validate)|(test))$/u.exec(literal);
     const file = /^node\s+--test(?:\s+((?:\w[\w-]*\/)*\w[\w-]*(?:\.[\w-]+)*\.[cm]?js))?$/u.exec(literal);
     const command = script ? `${script[1]} ${script[2] ? 'run ' + script[2] : 'test'}`
-      : file ? 'node --test' + (file[1] ? ' ' + file[1] : '') : undefined;
+      : file ? 'node --test' + (file[1] ? ' ' + file[1] : '') : pythonScriptCommand(literal);
     if (!command || commands.has(checkIdentity(command))) return;
     commands.set(checkIdentity(command), command);
   }
@@ -80,8 +102,11 @@ export function explicitProjectCheck(input: string): string | undefined {
   const script = /^(npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?\s+(?:run\s+)?(test(?::[\w-]+)?|build(?::[\w-]+)?|type-?check(?::[\w-]+)?|lint(?::[\w-]+)?|check(?::[\w-]+)?|verify(?::[\w-]+)?|validate(?::[\w-]+)?)$/iu.exec(candidate);
   if (script) return `${script[1].toLowerCase()} run ${script[2]}`.replace(/\btype-check\b/iu, 'typecheck');
   const node = /^node(?:\.exe)?\s+((?:\.[\\/])?[\w-]+(?:[\\/][\w.-]+)*)\.([cm]?js)$/iu.exec(candidate);
-  if (!node || node[1].split(/[\\/]/u).some(part => part === '..')) return;
-  return `node ${node[1]}.${node[2].toLowerCase()}`.replace(/\\/gu, '/');
+  if (node) {
+    if (node[1].split(/[\\/]/u).some(part => part === '..')) return;
+    return `node ${node[1]}.${node[2].toLowerCase()}`.replace(/\\/gu, '/');
+  }
+  return pythonScriptCommand(candidate);
 }
 
 /** Continue only an uninterrupted prefix of successful receipts, never replay a failed/missing one. */

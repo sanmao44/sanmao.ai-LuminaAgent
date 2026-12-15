@@ -46,11 +46,12 @@ const publicEvidence = /(?:新闻|快讯|天气|空气质量|股价|汇率|报�
 const publicSubject = /(?:公司|机构|品牌|型号|政策|法规|国家|总统|总理|创始人|演员|导演|价格|上市|召回|发布|上映|地震|\b(?:ceo|api|release|pricing)\b)/iu;
 const freshness = /(?:今天|今日|实时|最新|近期|本周|本月|今年|最近|截至|\b(?:current|recent|latest|today)\b)/iu;
 const publicEvent = /(?:去世|逝世|病逝|失踪|辞职|离任|任职|当选|获奖|下架|宕机|谣言|辟谣|还活着|上市|召回)/u;
+const publicUpdateRequest = /^(?:(?:请问|请|帮我|请帮我|告诉我|查一下|搜索|搜一下|查询|联网查找)\s*)?(?:关于|有关)?(?<subject>[\p{Script=Han}\p{L}\d][\p{Script=Han}\p{L}\d .&’'-]{1,30}?)(?:的)?(?:最近|近期|最新|目前|当前)(?:的)?(?:有(?:哪些|什么)?|哪些|什么)?(?:消息|动态|进展|近况|新闻|报道)/iu;
 const question = /[?？]|(?:多少|哪[个些里家]|是[谁否]|有何|怎么样|如何|了吗|是真的吗|属实|真假|真伪|什么|什么时候)|\b(?:who|when|what|how|which|is|are)\b/iu;
 const comparison = /(?:对比|比较|优缺点|哪个更好|哪个好|\b(?:vs|versus|compare|comparison)\b)/iu;
 const recommendation = /(?:值得买|帮我选购|推荐.{1,20}(?:店|酒店|电脑|手机|机票|路线|景点|餐厅)|性价比|排行榜|\b(?:worth buying|recommend a hotel)\b)/iu;
 const creative = /(?:生图|画图|绘图|改图|修图|海报|插画|提示词|prompt|代码|编程|脚本|文件|附件|总结|概括|改写|润色|翻译|摘要|整理成|数学题|公式|推导|证明|教程|步骤|怎么做|如何制作|设计方案|写一|帮我写|仿写|\b(?:summarize|rewrite|translate|write)\b)/iu;
-const followUp = /^(?:那|那么)?(?:(?:他|她|它|这个人|那个人|该人物|该事件|这件事|这个消息|该消息)(?:现在|目前|后来|之后|最近)?(?:怎么样|如何|还在吗|还好吗|是否还在|的情况|的进展|是真的吗|属实吗|呢)|(?:后来|之后|现在|目前|最近)(?:怎么样|如何|呢)|结果呢|进展呢|真的吗|真的假的)[。！？?!]*$/u;
+const followUp = /^(?:那|那么)?(?:(?:他|她|它|这个人|那个人|该人物|该事件|这件事|这个消息|该消息)(?:现在|目前|后来|之后|最近)?(?:怎么样|如何|还在吗|还好吗|是否还在|的情况|的进展|是真的吗|属实吗|呢)|(?:后来|之后|现在|目前|最近)(?:怎么样|如何|呢)|(?:最新|最近|近期)(?:的)?(?:消息|动态|进展|近况|新闻|报道)(?:呢)?|(?:最新|最近|近期)(?:的)?呢|结果呢|进展呢|真的吗|真的假的)[。！？?!]*$/u;
 const normalize = (value: string) => value.replace(/\s+/gu, ' ').trim();
 
 export function agentResearchBeforeDelivery(input: string) {
@@ -71,6 +72,11 @@ function publicReason(text: string, confirmingClaim = false): AgentWebDecisionRe
   if (publicEvent.test(text) && (asking || confirmingClaim)) return 'fact-verification';
   if (recommendation.test(text)) return 'recommendation';
   if (asking && strongLocationPattern.test(text)) return 'location-sensitive';
+  const publicUpdate = publicUpdateRequest.exec(text);
+  const publicUpdateSubject = publicUpdate?.groups?.subject?.trim() || '';
+  if (publicUpdateSubject
+    && !/^(?:我|我们|你|你们|他|她|它|这|那|本|当前|本地|我的|你的|这个|那个|项目|仓库|工作区|目录|文件|设备|电脑|手机|账号|账户|聊天|会话|任务)/u.test(publicUpdateSubject)
+    && !isLocalInformationRequest(text)) return 'time-sensitive';
   if (asking && publicEvidence.test(text)) return 'time-sensitive';
   if (publicSubject.test(text) || /(?:[\p{L}\d][\p{L}\d.\-]+)\s*(?:的)?(?:当前|最新|最近|现在|目前)?\s*(?:版本|version)/iu.test(text.replace(/^(?:当前|现在|目前|最新|最近|请问|你是|是什么)+/u, ''))) {
     if (comparison.test(text)) return 'comparison';

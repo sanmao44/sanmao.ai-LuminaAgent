@@ -1,10 +1,10 @@
-import { mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { lstatSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { writeFileSync } from 'node:fs';
 import type { AgentCommandStep, AgentCommandStepListener } from '@/packages/contracts/local-command';
-import { PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, type AgentProjectTerminalRequest } from '@/packages/contracts/project-terminal';
+import { PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, type AgentProjectTerminalRequest } from '@/packages/contracts/project-terminal';
 import { projectProcessEnvironment } from './project-command';
 
 const OUTPUT_LIMIT_BYTES = 64 * 1024;
@@ -19,8 +19,8 @@ type MxcSdk = typeof import('@microsoft/mxc-sdk/v1');
 type MxcRuntime = Pick<MxcSdk, 'probe' | 'spawn' | 'policy'>;
 export type ProjectTerminalSandboxStep = AgentCommandStep & { started: boolean };
 export type ProjectTerminalSandboxRequest = AgentProjectTerminalRequest & {
-  /** Set only by the infrastructure adapter after validating a locked npm restore. */
-  networkProfile?: 'npm-registry';
+  /** Set only by the infrastructure adapter after validating an ecosystem-specific locked restore. */
+  networkProfile?: 'npm-registry' | 'python-pypi';
 };
 export type ProjectTerminalSandboxOptions = {
   id: string;
@@ -77,6 +77,20 @@ function localDirectory(candidate: string): string | undefined {
 function isInside(target: string, parent: string): boolean {
   const relative = path.relative(parent, target);
   return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
+function projectPythonDependencyDirectory(directory: string): { path: string; exists: boolean } | undefined {
+  const project = localDirectory(directory);
+  if (!project) return undefined;
+  const candidate = path.join(project, PROJECT_PYTHON_DEPENDENCY_DIRECTORY);
+  try {
+    const metadata = lstatSync(candidate);
+    if (!metadata.isDirectory() || metadata.isSymbolicLink()) return undefined;
+    const canonical = localDirectory(candidate);
+    return canonical && isInside(canonical, project) ? { path: canonical, exists: true } : undefined;
+  } catch (error) {
+    return safeFailureCode(error) === 'ENOENT' ? { path: candidate, exists: false } : undefined;
+  }
 }
 
 function overlaps(first: string, second: string): boolean {
@@ -140,6 +154,11 @@ function terminalStep(base: AgentCommandStep, started: boolean, state: AgentComm
   return { ...base, ...fields, started, state };
 }
 
+export function isFixedPythonDependencyRestoreCommand(command: string) {
+  const options = PROJECT_PYTHON_PIP_RESTORE_OPTIONS.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&').replaceAll('/', '\\/');
+  return new RegExp(`^(?:python(?:3(?:\\.\\d{1,2})?)?(?:\\.exe)?|py(?:\\.exe)?(?: -3(?:\\.\\d{1,2})?)?) ${options}$`, 'iu').test(command);
+}
+
 export function createProjectTerminalSandboxRunner(dependencies: SandboxDependencies = {}): ProjectTerminalSandboxRunner {
   const loadRuntime = dependencies.loadRuntime || (() => import('@microsoft/mxc-sdk/v1'));
   const getEnvironment = dependencies.getEnvironment || projectProcessEnvironment;
@@ -170,6 +189,19 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
       return terminalStep(base, false, 'failed', {
         durationMs: Math.round(performance.now() - createdAt),
         error: '依赖恢复网络策略只允许固定的锁文件安装命令；没有启动进程。',
+      });
+    }
+    if (input.networkProfile === 'python-pypi' && (!isFixedPythonDependencyRestoreCommand(input.command) || options.readOnly)) {
+      return terminalStep(base, false, 'failed', {
+        durationMs: Math.round(performance.now() - createdAt),
+        error: 'Python 依赖恢复网络策略只允许固定的哈希校验 wheel 安装命令；没有启动进程。',
+      });
+    }
+    const pythonDependencies = projectPythonDependencyDirectory(input.directory);
+    if (input.networkProfile === 'python-pypi' && !pythonDependencies) {
+      return terminalStep(base, false, 'failed', {
+        durationMs: Math.round(performance.now() - createdAt),
+        error: 'Python 依赖恢复目录必须是项目内的普通目录；没有启动进程。',
       });
     }
     if (!isSupportedRuntime(getNodeVersion(), getPlatform())) {
@@ -232,6 +264,18 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
         environment.NPM_CONFIG_USERCONFIG = emptyUserNpmConfig;
         environment.NPM_CONFIG_GLOBALCONFIG = emptyGlobalNpmConfig;
       }
+      if (input.networkProfile === 'python-pypi') {
+        environment.PIP_CONFIG_FILE = getPlatform() === 'win32' ? 'NUL' : '/dev/null';
+        environment.PIP_CACHE_DIR = path.join(tempDirectory, 'pip-cache');
+        environment.PIP_INDEX_URL = 'https://pypi.org/simple/';
+        environment.PIP_NO_INPUT = '1';
+        environment.PIP_DISABLE_PIP_VERSION_CHECK = '1';
+        environment.PIP_ONLY_BINARY = ':all:';
+        environment.PIP_TARGET = pythonDependencies?.path || '';
+        environment.PYTHONPATH = pythonDependencies?.path || '';
+      } else if (pythonDependencies?.exists) {
+        environment.PYTHONPATH = pythonDependencies.path;
+      }
       if (options.readOnly && overlaps(input.directory, tempDirectory)) {
         throw new Error('Read-only project overlaps the sandbox temporary directory.');
       }
@@ -251,7 +295,9 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
         inheritDefaultEnvironment: false,
         filesystem: { readwritePaths: writablePaths, readonlyPaths },
         network: {
-          egress: input.networkProfile === 'npm-registry'
+          // MXC exposes port-based egress rules. The two fixed restore profiles
+          // additionally pin the command, index, config and lock/hash sources.
+          egress: input.networkProfile
             ? { default: 'deny', allow: [{ ports: [
               { protocol: 'tcp', port: 443 },
               { protocol: 'tcp', port: 53 },

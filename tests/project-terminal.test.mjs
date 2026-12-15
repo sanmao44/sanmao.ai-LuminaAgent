@@ -7,6 +7,7 @@ import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd());
 const { isValidAgentProjectTerminalCommand } = load('./packages/contracts/project-terminal');
+const { PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS } = load('./packages/contracts/project-terminal');
 const { projectTerminalDiagnostics } = load('./packages/tool-runtime/project-terminal-diagnostics');
 const { isExecutableProjectCodeRequest, shouldPreferProjectTerminalForCodeWork } = load('./lib/agent/project-terminal-fallback');
 
@@ -33,6 +34,8 @@ test('CLI-first preference applies only to executable code work with an authoriz
   const executable = { executionAllowed: true, projectSelected: true };
   assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '请检查当前项目代码结构并运行测试' }), true);
   assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: 'inspect the repository and run npm test' }), true);
+  assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '运行 python app.py；缺依赖时按项目哈希锁安装后复测。' }), true);
+  assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '在当前项目运行 pytest' }), true);
   assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '如何运行 npm test？' }), false);
   assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: 'Explain how npm test works.' }), false);
   assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: 'Can you fix the repository bug?' }), true);
@@ -97,12 +100,12 @@ test('project terminal executes in the authorized project, streams a step, and r
   assert.equal(executions.length, 1, 'an unauthorized directory never reaches the sandbox runner');
 });
 
-test('only a fixed npm restore with a public registry lockfile receives the dependency network profile', async (t) => {
+test('only an unambiguous npm project with a public lockfile receives the fixed dependency network profile', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-terminal-npm-'));
   const project = path.join(root, 'project');
   await mkdir(project);
   t.after(() => rm(root, { recursive: true, force: true }));
-  await writeFile(path.join(project, 'package.json'), JSON.stringify({ name: 'fixture', dependencies: { demo: '1.0.0' } }));
+  await writeFile(path.join(project, 'package.json'), JSON.stringify({ name: 'fixture', scripts: { check: 'vite build' }, dependencies: { demo: '1.0.0' } }));
   const lockfile = (resolved) => JSON.stringify({
     name: 'fixture', lockfileVersion: 3,
     packages: { '': { name: 'fixture', dependencies: { demo: '1.0.0' } }, 'node_modules/demo': { version: '1.0.0', resolved } },
@@ -120,11 +123,15 @@ test('only a fixed npm restore with a public registry lockfile receives the depe
   });
 
   const command = projectNpmRestoreCommand(process.platform);
+  assert.equal(port.automaticDependencyRestoreCommand(project), command, 'the authorized npm project receives the fixed restore capability');
+  assert.equal(port.automaticDependencyRestoreCommand(project, 'check'), command, 'an existing npm script can use the fixed restore capability');
+  assert.equal(port.automaticDependencyRestoreCommand(project, 'missing'), undefined, 'automatic repair cannot invent an npm script');
   const installed = await port.run({ directory: project, command });
   assert.equal(installed.exitCode, 0);
   assert.equal(executions[0].networkProfile, 'npm-registry');
 
   await writeFile(path.join(project, 'package-lock.json'), lockfile('https://packages.example/demo.tgz'));
+  assert.equal(port.automaticDependencyRestoreCommand(project), undefined, 'a private or unknown registry lock is not eligible for automatic restore');
   await port.run({ directory: project, command });
   assert.equal(executions[1].networkProfile, undefined, 'an untrusted lockfile never enables dependency egress');
 
@@ -134,11 +141,73 @@ test('only a fixed npm restore with a public registry lockfile receives the depe
 
   await writeFile(path.join(project, 'package-lock.json'), lockfile('https://registry.npmjs.org/demo/-/demo-1.0.0.tgz'));
   await writeFile(path.join(project, '.npmrc'), '//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n');
+  assert.equal(port.automaticDependencyRestoreCommand(project), undefined, 'project auth configuration blocks automatic restore');
   await port.run({ directory: project, command });
   assert.equal(executions[3].networkProfile, undefined, 'project auth configuration blocks networked restore');
 
+  await writeFile(path.join(project, '.npmrc'), '@fixture:registry=https://packages.example/\n');
+  assert.equal(port.automaticDependencyRestoreCommand(project), undefined, 'a scoped private registry blocks automatic restore');
+  await port.run({ directory: project, command });
+  assert.equal(executions[4].networkProfile, undefined);
+
+  await rm(path.join(project, '.npmrc'));
+  await writeFile(path.join(project, 'package.json'), JSON.stringify({ name: 'fixture', packageManager: 'pnpm@9.0.0', dependencies: { demo: '1.0.0' } }));
+  assert.equal(port.automaticDependencyRestoreCommand(project), undefined, 'a pnpm project never receives npm ci');
+  await port.run({ directory: project, command });
+  assert.equal(executions[5].networkProfile, undefined);
+
+  await writeFile(path.join(project, 'package.json'), JSON.stringify({ name: 'fixture', dependencies: { demo: '1.0.0' } }));
+  await writeFile(path.join(project, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+  assert.equal(port.automaticDependencyRestoreCommand(project), undefined, 'competing package-manager lockfiles are ambiguous without an explicit manager');
+  await port.run({ directory: project, command });
+  assert.equal(executions[6].networkProfile, undefined);
+
   await port.run({ directory: project, command: command + ' && echo unsafe' });
-  assert.equal(executions[4].networkProfile, undefined, 'the network profile cannot be combined with shell commands');
+  assert.equal(executions[7].networkProfile, undefined, 'the network profile cannot be combined with shell commands');
+});
+
+test('only a pinned SHA-256 requirements lock enables wheel-only Python recovery', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-terminal-python-'));
+  const project = path.join(root, 'project');
+  await mkdir(project);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const digest = 'a'.repeat(64);
+  await writeFile(path.join(project, 'requirements.txt'), `demo==1.0.0 --hash=sha256:${digest}\n`);
+  const { createProjectTerminalPort } = load('./lib/agent/project-terminal');
+  const executions = [];
+  const port = createProjectTerminalPort({
+    listAuthorizedRoots: () => [project],
+    runSandboxedCommand: async (request) => {
+      executions.push(request);
+      return { id: 'python-restore', label: 'python restore', executable: 'OS sandbox', args: [request.command],
+        directory: project, state: 'succeeded', exitCode: 0, durationMs: 1, stdout: '', stderr: '', outputTruncated: false, started: true };
+    },
+  });
+
+  const command = `python ${PROJECT_PYTHON_PIP_RESTORE_OPTIONS}`;
+  assert.equal(port.automaticPythonDependencyRestoreCommand(project, 'python app.py'), command);
+  assert.equal(port.automaticPythonDependencyRestoreCommand(project, 'python -m pip install -r requirements.txt'), undefined,
+    'a failed pip restore cannot be transformed into another install command');
+  assert.equal(port.automaticPythonDependencyRestoreCommand(project, 'python app.py && echo unsafe'), undefined);
+  const restored = await port.run({ directory: project, command });
+  assert.equal(restored.exitCode, 0);
+  assert.equal(executions[0].networkProfile, 'python-pypi');
+
+  await writeFile(path.join(project, PROJECT_PYTHON_DEPENDENCY_DIRECTORY), 'not a directory');
+  assert.equal(port.automaticPythonDependencyRestoreCommand(project, 'python app.py'), undefined,
+    'an existing non-directory cannot be used as an automatic install target');
+  await rm(path.join(project, PROJECT_PYTHON_DEPENDENCY_DIRECTORY));
+
+  await writeFile(path.join(project, 'uv.lock'), 'version = 1\n');
+  assert.equal(port.automaticPythonDependencyRestoreCommand(project, 'python app.py'), undefined,
+    'a different Python lock manager prevents requirements.txt from becoming a second authority');
+  await rm(path.join(project, 'uv.lock'));
+
+  await writeFile(path.join(project, 'requirements.txt'), `demo>=1.0.0 --hash=sha256:${digest}\n`);
+  assert.equal(port.automaticPythonDependencyRestoreCommand(project, 'python app.py'), undefined,
+    'ranges are not accepted as a pinned restore lock');
+  await port.run({ directory: project, command });
+  assert.equal(executions[1].networkProfile, undefined, 'a stale restore command loses network access when the lock changes');
 });
 
 test('only recognized observations enter the model, with no free-form names, scripts, paths or output', () => {
@@ -244,16 +313,30 @@ npm error code ELIFECYCLE`,
   });
   assert.ok(missingPackage.categories.includes('missing_module'));
   assert.equal(missingPackage.failureKind, 'missing_dependency');
+  assert.equal(missingPackage.dependencyRuntime, 'node');
   const missingPythonModule = projectTerminalDiagnostics({
     exitCode: 1, outputTruncated: false, stdout: "ModuleNotFoundError: No module named 'example'", stderr: '',
   });
   assert.ok(missingPythonModule.categories.includes('missing_module'));
   assert.equal(missingPythonModule.failureKind, 'missing_dependency');
+  assert.equal(missingPythonModule.dependencyRuntime, 'python');
 
   const missingExecutable = projectTerminalDiagnostics({
-    exitCode: 1, outputTruncated: false, stdout: '', stderr: 'gh: command not found',
+    exitCode: 1, outputTruncated: false, stdout: '', stderr: 'sh: 1: vite: not found',
   });
   assert.equal(missingExecutable.failureKind, 'missing_executable');
+  assert.equal(missingExecutable.missingCommand, 'vite');
+
+  const missingWindowsCommand = projectTerminalDiagnostics({
+    exitCode: 1, outputTruncated: false, stdout: '', stderr: "The term 'gh' is not recognized as the name of a cmdlet. CommandNotFoundException",
+  });
+  assert.equal(missingWindowsCommand.missingCommand, 'gh');
+
+  const missingScript = projectTerminalDiagnostics({
+    exitCode: 1, outputTruncated: false, stdout: '', stderr: 'npm error Missing script: "check"',
+  });
+  assert.equal(missingScript.failureKind, 'missing_executable');
+  assert.equal(missingScript.missingCommand, undefined);
 
   const syntax = projectTerminalDiagnostics({
     exitCode: 1, outputTruncated: false, stdout: 'SyntaxError: Unexpected token }', stderr: '',

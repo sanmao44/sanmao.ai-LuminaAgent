@@ -18,6 +18,8 @@ const { createProjectTypecheckPort } = requireTs('./agent/project-typecheck');
 const { createProjectCommandPort } = requireTs('./agent/project-command');
 const { createProjectTerminalPort } = requireTs('./agent/project-terminal');
 const { createProjectTerminalSandboxRunner } = requireTs('./agent/project-terminal-sandbox');
+const { PROJECT_OBSERVATION_COMMAND } = requireTs('./agent/project-observation-command');
+const { PROJECT_PYTHON_PIP_RESTORE_OPTIONS } = requireTs('../packages/contracts/project-terminal');
 const { createProviderCoordinator } = requireTs('../packages/model-runtime/provider-coordinator');
 const { createAgentModelInvoker } = requireTs('../packages/model-runtime/agent-invoker');
 const realApplicationContract = requireTs('../apps/api/agent-application-contract');
@@ -7681,6 +7683,323 @@ test('full-access terminal recovery keeps the sandbox tool available through ver
   assert.deepEqual(agent.projectTerminalCalls.map((call) => call.command), ['Get-Command gh -All', 'where.exe gh', 'Get-Command gh -All']);
   assert.equal(validationRuns, 2, 'the original verification is rerun after the repair');
 });
+
+test('full-access missing executable observes project capabilities before choosing a repair and retesting', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-missing-executable-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  let checkRuns = 0;
+  const agent = harness({
+    filesystemRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    runProjectTerminal: async (request) => {
+      if (request.command === 'Get-Command gh -All') {
+        checkRuns += 1;
+        return { command: request.command, directory: request.directory, exitCode: checkRuns === 1 ? 1 : 0,
+          stdout: checkRuns === 1 ? '' : 'gh.exe found',
+          stderr: checkRuns === 1 ? "Get-Command : The term 'gh' is not recognized as a cmdlet. CommandNotFoundException" : '',
+          durationMs: 5, timedOut: false, cancelled: false, outputTruncated: false };
+      }
+      if (request.command === PROJECT_OBSERVATION_COMMAND) {
+        return { command: request.command, directory: request.directory, exitCode: 0,
+          stdout: JSON.stringify({ markers: ['package.json', 'package-lock.json'], scripts: ['test'] }), stderr: '',
+          durationMs: 3, timedOut: false, cancelled: false, outputTruncated: false };
+      }
+      return { command: request.command, directory: request.directory, exitCode: 0, stdout: '', stderr: '',
+        durationMs: 4, timedOut: false, cancelled: false, outputTruncated: false };
+    },
+    reply: (payload, count) => {
+      const receipt = (id) => payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === id);
+      if (receipt('missing-cli-retest')) {
+        assert.match(receipt('missing-cli-retest').content, /"exitCode":0/u);
+        return { content: '本地 gh CLI 已通过沙箱复测；本轮没有读取远程 issue。' };
+      }
+      if (receipt('missing-cli-repair')) {
+        assert.match(receipt('missing-cli-repair').content, /"exitCode":0/u);
+        return { content: null, tool_calls: [{ id: 'missing-cli-retest', type: 'function', function: {
+          name: 'project_terminal', arguments: JSON.stringify({ command: 'Get-Command gh -All' }),
+        } }] };
+      }
+      const observationReceipt = payload.messages.find((message) => message.role === 'tool'
+        && message.tool_call_id !== 'missing-cli-initial' && message.tool_call_id !== 'missing-cli-repair'
+        && message.tool_call_id !== 'missing-cli-retest' && String(message.content).includes('"observation"'));
+      if (observationReceipt) {
+        assert.match(observationReceipt.content, /"scripts":\["test"\]/u, 'the model receives the structured, filtered project observation');
+        assert.deepEqual((payload.tools || []).map((tool) => tool.function.name), ['project_terminal']);
+        return { content: null, tool_calls: [{ id: 'missing-cli-repair', type: 'function', function: {
+          name: 'project_terminal', arguments: JSON.stringify({ command: 'node prepare-gh.cjs' }),
+        } }] };
+      }
+      if (count <= 2) return { content: '我先按项目里的真实检查能力处理。' };
+      return { content: null, tool_calls: [{ id: 'missing-cli-initial', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'Get-Command gh -All' }),
+      } }] };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '调用 MCP 读取 GitHub 仓库的最新 issue' }], { projectDirectory: root });
+
+  assert.equal(result.message, '本地 gh CLI 已通过沙箱复测；本轮没有读取远程 issue。');
+  assert.deepEqual(agent.projectTerminalCalls.map((call) => call.command), [
+    'Get-Command gh -All', PROJECT_OBSERVATION_COMMAND, 'node prepare-gh.cjs', 'Get-Command gh -All',
+  ]);
+  assert.equal(checkRuns, 2, 'the original CLI check is rerun only after the repair succeeds');
+});
+
+test('full-access missing npm script executable restores trusted locked dependencies and retests the original script', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-npm-missing-script-executable-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+    name: 'fixture', scripts: { check: 'vite build' }, dependencies: { vite: '1.0.0' },
+  }), 'utf8');
+  writeFileSync(path.join(root, 'package-lock.json'), JSON.stringify({
+    name: 'fixture', lockfileVersion: 3,
+    packages: { '': { name: 'fixture', dependencies: { vite: '1.0.0' } },
+      'node_modules/vite': { version: '1.0.0', resolved: 'https://registry.npmjs.org/vite/-/vite-1.0.0.tgz' } },
+  }), 'utf8');
+  const restoreCommand = process.platform === 'win32'
+    ? 'npm.cmd ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/'
+    : 'npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/';
+  const sandboxCommands = [];
+  const restoreScripts = [];
+  let checkRuns = 0;
+  let restoreRuns = 0;
+  const projectTerminal = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    runSandboxedCommand: async (request, options) => {
+      sandboxCommands.push(request);
+      const restore = request.command === restoreCommand;
+      if (restore) restoreRuns += 1;
+      const check = request.command === 'npm run check';
+      if (check) checkRuns += 1;
+      const missing = check && checkRuns === 1;
+      return {
+        id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: root,
+        state: missing ? 'failed' : 'succeeded', exitCode: missing ? 127 : 0, durationMs: 1,
+        stdout: '', stderr: missing ? 'sh: 1: vite: not found' : '', outputTruncated: false, started: true,
+      };
+    },
+  });
+  const guardedProjectTerminal = {
+    ...projectTerminal,
+    automaticDependencyRestoreCommand: (directory, npmScript) => {
+      restoreScripts.push(npmScript);
+      return projectTerminal.automaticDependencyRestoreCommand?.(directory, npmScript);
+    },
+  };
+  const agent = harness({
+    filesystemRoots: [root],
+    projectTerminalPort: guardedProjectTerminal,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: () => {
+      if (!checkRuns) return { content: null, tool_calls: [{ id: 'missing-vite-check', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'npm run check' }),
+      } }] };
+      if (restoreRuns === 1 && checkRuns === 1) return { content: null, tool_calls: [{ id: 'npm-script-retest', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'npm run check' }),
+      } }] };
+      return { content: '已按锁文件恢复项目依赖，原 npm run check 复测通过。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '运行 npm run check；若项目里的本地命令缺失，请按锁文件恢复依赖并复测。' }], { projectDirectory: root });
+
+  assert.equal(result.message, '已按锁文件恢复项目依赖，原 npm run check 复测通过。');
+  assert.deepEqual(restoreScripts, ['check'], 'eligibility is bound to the exact declared npm script');
+  assert.equal(restoreRuns, 1);
+  assert.equal(checkRuns, 2, 'the exact failed project check is rerun after install');
+  assert.deepEqual(sandboxCommands.map(({ command }) => command), ['npm run check', restoreCommand, 'npm run check']);
+  assert.equal(sandboxCommands[1].networkProfile, 'npm-registry', 'only the fixed locked restore receives dependency network access');
+});
+
+test('full-access Python dependency failures with a hashed requirements lock install wheels and retest', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-python-hash-restore-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const digest = 'a'.repeat(64);
+  writeFileSync(path.join(root, 'requirements.txt'), `example==1.0.0 --hash=sha256:${digest}\n`, 'utf8');
+  const restoreCommand = `python ${PROJECT_PYTHON_PIP_RESTORE_OPTIONS}`;
+  const sandboxCommands = [];
+  const restoreEligibility = [];
+  let pythonRuns = 0;
+  let restoreRuns = 0;
+  const projectTerminal = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    runSandboxedCommand: async (request, options) => {
+      sandboxCommands.push(request);
+      const restore = request.command === restoreCommand;
+      if (restore) restoreRuns += 1;
+      const python = request.command === 'python app.py';
+      if (python) pythonRuns += 1;
+      const missing = python && pythonRuns === 1;
+      return {
+        id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: root,
+        state: missing ? 'failed' : 'succeeded', exitCode: missing ? 1 : 0, durationMs: 1,
+        stdout: '', stderr: missing ? "ModuleNotFoundError: No module named 'example'" : '', outputTruncated: false, started: true,
+      };
+    },
+  });
+  const guardedProjectTerminal = {
+    ...projectTerminal,
+    automaticPythonDependencyRestoreCommand: (directory, failedCommand) => {
+      restoreEligibility.push(failedCommand);
+      return projectTerminal.automaticPythonDependencyRestoreCommand?.(directory, failedCommand);
+    },
+  };
+  let modelReplies = 0;
+  const agent = harness({
+    filesystemRoots: [root],
+    projectTerminalPort: guardedProjectTerminal,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: () => {
+      if (modelReplies++ === 0) {
+        assert.equal(pythonRuns, 1, 'the clear user command executes in the sandbox before the model chooses a tool');
+      }
+      if (restoreRuns === 1 && pythonRuns === 1) return { content: null, tool_calls: [{ id: 'python-hash-retest', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'python app.py' }),
+      } }] };
+      return { content: '已按哈希锁定依赖安装 wheel，并复测 python app.py 成功。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '运行 python app.py；缺依赖时按项目哈希锁安装后复测。' }], { projectDirectory: root });
+
+  assert.equal(result.message, '已按哈希锁定依赖安装 wheel，并复测 python app.py 成功。', JSON.stringify({
+    resultState: result.resultState, verificationGap: result.verificationGap, message: result.message,
+    restoreEligibility, restoreRuns, pythonRuns, commands: sandboxCommands.map(({ command }) => command),
+  }));
+  assert.deepEqual(restoreEligibility, ['python app.py']);
+  assert.equal(restoreRuns, 1);
+  assert.equal(pythonRuns, 2);
+  assert.deepEqual(sandboxCommands.map(({ command }) => command), ['python app.py', restoreCommand, 'python app.py']);
+  assert.equal(sandboxCommands[1].networkProfile, 'python-pypi');
+});
+
+test('direct Python project commands preserve terminal approval and do not start early', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-python-command-approval-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const agent = harness({ filesystemRoots: [root] });
+
+  const result = await agent.post([{ role: 'user', content: '运行 python app.py；缺依赖时按项目哈希锁安装后复测。' }], { projectDirectory: root });
+
+  assert.equal(result.needsApproval, true, JSON.stringify(result));
+  assert.equal(result.approval.calls[0].operation.command, 'python app.py');
+  assert.equal(agent.projectTerminalCalls.length, 0, 'the sandbox waits for the configured command approval');
+  assert.equal(agent.modelCalls.length, 0, 'the explicit command does not spend a model tool-selection call');
+});
+
+test('a failed Python package restore is never automatically repeated', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-python-restore-failure-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const digest = 'a'.repeat(64);
+  writeFileSync(path.join(root, 'requirements.txt'), `example==1.0.0 --hash=sha256:${digest}\n`, 'utf8');
+  const restoreCommand = `python ${PROJECT_PYTHON_PIP_RESTORE_OPTIONS}`;
+  const sandboxCommands = [];
+  let pythonRuns = 0;
+  let restoreRuns = 0;
+  const projectTerminalPort = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    runSandboxedCommand: async (request, options) => {
+      sandboxCommands.push(request.command);
+      if (request.command === restoreCommand) restoreRuns += 1;
+      const python = request.command === 'python app.py';
+      if (python) pythonRuns += 1;
+      const failed = python || request.command === restoreCommand;
+      return {
+        id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: root,
+        state: failed ? 'failed' : 'succeeded', exitCode: failed ? 1 : 0, durationMs: 1,
+        stdout: '', stderr: failed ? "ModuleNotFoundError: No module named 'pip'" : '', outputTruncated: false, started: true,
+      };
+    },
+  });
+  const agent = harness({
+    filesystemRoots: [root],
+    projectTerminalPort,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: () => !pythonRuns
+      ? { content: null, tool_calls: [{ id: 'python-pip-missing', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'python app.py' }),
+      } }] }
+      : { content: 'pip 未能运行，不能继续自动安装。' },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '在当前项目运行 python app.py，缺依赖时按项目哈希锁恢复并复测。' }], { projectDirectory: root });
+
+  assert.equal(restoreRuns, 1);
+  assert.equal(pythonRuns, 1);
+  assert.deepEqual(sandboxCommands, ['python app.py', restoreCommand]);
+  assert.equal(result.resultState, 'partial');
+  assert.match(result.message, /原先失败的验证命令尚未复测通过/u);
+});
+
+test('full-access Python dependency failures without hashes do not install from mixed package metadata', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-python-missing-dependency-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(path.join(root, 'requirements.txt'), 'example==1.0.0\n', 'utf8');
+  writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'mixed-fixture', dependencies: { demo: '1.0.0' } }), 'utf8');
+  writeFileSync(path.join(root, 'package-lock.json'), JSON.stringify({
+    name: 'mixed-fixture', lockfileVersion: 3,
+    packages: { '': { name: 'mixed-fixture', dependencies: { demo: '1.0.0' } },
+      'node_modules/demo': { version: '1.0.0', resolved: 'https://registry.npmjs.org/demo/-/demo-1.0.0.tgz' } },
+  }), 'utf8');
+  const sandboxCommands = [];
+  let pythonRuns = 0;
+  let npmRestoreEligibilityChecks = 0;
+  let pythonRestoreEligibilityChecks = 0;
+  const projectTerminal = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    runSandboxedCommand: async (request, options) => {
+      sandboxCommands.push(request);
+      const observation = request.command === PROJECT_OBSERVATION_COMMAND;
+      const python = request.command === 'python app.py';
+      if (python) pythonRuns += 1;
+      const failed = python && pythonRuns === 1;
+      const stdout = observation ? JSON.stringify({ markers: ['requirements.txt'], scripts: [] }) : '';
+      const stderr = failed ? "ModuleNotFoundError: No module named 'example'" : '';
+      return {
+        id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: root,
+        state: failed ? 'failed' : 'succeeded', exitCode: failed ? 1 : 0, durationMs: 1,
+        stdout, stderr, outputTruncated: false, started: true,
+      };
+    },
+  });
+  const guardedProjectTerminal = {
+    ...projectTerminal,
+    automaticDependencyRestoreCommand: (directory) => {
+      npmRestoreEligibilityChecks += 1;
+      return projectTerminal.automaticDependencyRestoreCommand?.(directory);
+    },
+    automaticPythonDependencyRestoreCommand: (directory, failedCommand) => {
+      pythonRestoreEligibilityChecks += 1;
+      return projectTerminal.automaticPythonDependencyRestoreCommand?.(directory, failedCommand);
+    },
+  };
+  const agent = harness({
+    filesystemRoots: [root],
+    projectTerminalPort: guardedProjectTerminal,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: (payload) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      if (!pythonRuns) {
+        assert.ok(offered.includes('project_terminal'));
+        return { content: null, tool_calls: [{ id: 'python-missing-module', type: 'function', function: {
+          name: 'project_terminal', arguments: JSON.stringify({ command: 'python app.py' }),
+        } }] };
+      }
+      return { content: 'Python 模块缺失；当前项目没有可用的受控依赖恢复路径。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '在当前项目运行 python app.py，若缺少 Python 依赖请检查项目依赖配置并恢复后复测。' }], { projectDirectory: root });
+
+  assert.equal(npmRestoreEligibilityChecks, 0, 'a Python missing-module diagnosis never asks for npm recovery eligibility');
+  assert.equal(pythonRestoreEligibilityChecks, 1, 'Python recovery is considered but the unhashed file is rejected');
+  assert.equal(pythonRuns, 1, 'an unavailable restore does not replay the failed Python command');
+  assert.equal(sandboxCommands.some(({ command }) => /\bnpm(?:\.cmd)?\s+ci\b/iu.test(command)), false,
+    'a Python missing-module diagnosis never installs unrelated Node dependencies');
+  assert.equal(result.resultState, 'partial');
+  assert.equal(result.verificationGap, 'retest');
+  assert.match(result.message, /原先失败的验证命令尚未复测通过/u);
+});
+
 test('real project OS sandbox closes the Agent repair and verification loop', {
   skip: process.env.SANMAO_RUN_AGENT_SANDBOX_LOOP_INTEGRATION === '1'
     ? false : 'Set SANMAO_RUN_AGENT_SANDBOX_LOOP_INTEGRATION=1 to run the Agent + host OS sandbox integration check',
@@ -8042,6 +8361,37 @@ test('direct project checks execute in order even with a text-only model, using 
     assert.equal(agent.mcpCalls.length, 0);
     if (!stream) assert.deepEqual(summaries.map(item => item.checks), [1, 2, 3].map(passed => ({ passed, total: 3 })));
   }
+});
+
+test('a direct Python script and project test run in order without a redundant model call', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-python-multi-check-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const receipts = [];
+  const agent = harness({
+    filesystemRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: () => assert.fail('successful deterministic project checks should not require a model call'),
+    runProjectTerminal: async (request) => {
+      const receipt = {
+        command: request.command, directory: request.directory, exitCode: 0,
+        stdout: request.command === 'python app.py' ? 'python completed\n' : '# tests 2\n# pass 2\n# fail 0\n',
+        stderr: '', durationMs: 1, timedOut: false, cancelled: false, outputTruncated: false,
+      };
+      receipts.push(receipt);
+      return receipt;
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '在当前项目按顺序运行 python app.py 和 npm test。' }], { projectDirectory: root });
+
+  const expected = ['python app.py', 'npm test'];
+  assert.deepEqual(agent.projectTerminalCalls.map((call) => call.command), expected, JSON.stringify(result));
+  assert.deepEqual(receipts.map(({ command, exitCode }) => [command, exitCode]), expected.map((command) => [command, 0]));
+  assert.equal(agent.modelCalls.length, 0, 'successful explicit checks do not spend tokens asking the model to plan or restate them');
+  assert.equal(agent.mcpCalls.length, 0);
+  assert.equal(result.verificationGap, undefined, JSON.stringify(result));
+  assert.doesNotMatch(result.message, /模型猜测/u);
+  assert.match(result.message, /2 项项目检查/u);
 });
 
 test('direct project checks cannot authorize by criteria, attachments, stale intent text, steering or invalid evidence', async () => {

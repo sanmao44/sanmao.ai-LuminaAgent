@@ -495,6 +495,18 @@ test('reuses a supplied intent and keeps the newest prior turn for web follow-up
   assert.match(decision.web.query, /OpenAI/);
 });
 
+test('contextual latest-update requests keep their topic in the web route plan', () => {
+  const messages = [
+    { role: 'user', content: '特朗普最近有哪些消息？' },
+    { role: 'assistant', content: '上一轮回答。' },
+  ];
+  const decision = routing.classifyAgentRequest('那最新动态呢？', { messages }, { webMode: 'auto' });
+  assert.equal(decision.route, 'web');
+  assert.equal(decision.review, 'web');
+  assert.equal(decision.tools.useNativeWeb, true);
+  assert.match(decision.web.query, /特朗普/);
+});
+
 test('gates MCP, skills and native web by the bounded route plan', () => {
   const chat = routing.classifyAgentRequest('什么是 Fast Browser Use？');
   assert.equal(chat.tools.useMcp, false);
