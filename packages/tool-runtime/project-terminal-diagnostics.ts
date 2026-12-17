@@ -70,6 +70,7 @@ function recoveryHint(kind: AgentProjectFailureKind, runtime?: AgentProjectDepen
       return '先根据具体运行时报错识别依赖生态，再核对对应的锁文件；不要把未知模块错误映射成 npm 或 pip 安装。';
     case 'missing_executable':
       if (missingExecutable?.toLowerCase() === 'go' || missingExecutable?.toLowerCase() === 'go.exe') return 'SANMAO 会在 Go 命令缺失时尝试从 Go 官方稳定清单下载、校验并安装工具链，然后重跑原命令。若准备失败，根据执行步骤和失败详情继续排查网络、系统架构或归档校验问题；不要改用未经核验的下载源。';
+      if (missingExecutable?.toLowerCase() === 'dotnet' || missingExecutable?.toLowerCase() === 'dotnet.exe') return 'SANMAO 会在明确的 .NET SDK 命令缺少 dotnet 时，从 Microsoft 官方发布清单选择当前平台 SDK；遵循授权项目目录内的 global.json 固定版本，校验 SHA-512 后私有安装并重跑原命令。若准备失败，根据执行步骤检查版本、网络或架构；不会改写系统 PATH。';
       return '先盘点项目脚本、node_modules/.bin 和已安装 CLI，选已存在的最小替代命令；不要假设宿主机已安装。';
     case 'syntax_error': return '读取报错涉及的文件，修复语法或运行时错误后复测原命令。';
     case 'type_error': return '读取对应源码和类型定义，修复类型错误后复测原命令。';

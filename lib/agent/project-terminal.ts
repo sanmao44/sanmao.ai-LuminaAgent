@@ -5,8 +5,9 @@ import { isFixedPythonDependencyRestoreCommand, runProjectTerminalCommandInSandb
 import { PROJECT_OBSERVATION_COMMAND } from './project-observation-command';
 import { commandStepPreview } from './command-step-preview';
 import { ensureGoToolchain, type GoToolchainResult } from './go-toolchain-runtime';
+import { ensureDotnetToolchain, type DotnetToolchainResult } from './dotnet-toolchain-runtime';
 import { cargoCacheHasNoConfiguration, cargoRestoreCommandFor, hasCargoManifest, safeCargoCacheDirectory, trustedCargoLockfile } from './project-terminal-cargo';
-import { dotnetRestoreCommandFor, safeDotnetPackageCacheDirectory, trustedDotnetProject } from './project-terminal-dotnet';
+import { dotnetRestoreCommandFor, dotnetSdkRecoveryEligible, requestedDotnetSdkVersion, safeDotnetPackageCacheDirectory, trustedDotnetProject } from './project-terminal-dotnet';
 import { validateAuthorizedDirectory } from './project-typecheck';
 import { listFilesystemRoots } from '@/lib/mcp/filesystem-roots';
 import { resolveLocalDataDir } from '@/lib/data-paths';
@@ -20,6 +21,7 @@ type TerminalDependencies = {
   runSandboxedCommand?: ProjectTerminalSandboxRunner;
   getDataDirectory?: () => string;
   ensureGoToolchain?: (options: Parameters<typeof ensureGoToolchain>[0]) => Promise<GoToolchainResult>;
+  ensureDotnetToolchain?: (options: Parameters<typeof ensureDotnetToolchain>[0]) => Promise<DotnetToolchainResult>;
 };
 
 const NPM_REGISTRY = 'registry.npmjs.org';
@@ -457,6 +459,7 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
   const runSandboxedCommand = dependencies.runSandboxedCommand || runProjectTerminalCommandInSandbox;
   const getDataDirectory = dependencies.getDataDirectory || resolveLocalDataDir;
   const prepareGoToolchain = dependencies.ensureGoToolchain || ensureGoToolchain;
+  const prepareDotnetToolchain = dependencies.ensureDotnetToolchain || ensureDotnetToolchain;
   const getAutomaticDependencyRestoreCommand = (directory: string, scriptName?: string, packageManager?: AgentProjectPackageManager) => {
     const checked = validateAuthorizedDirectory(directory, getAuthorizedRoots());
     if (!checked.ok || checked.directory !== directory || (scriptName !== undefined && !npmScriptExists(directory, scriptName))) return undefined;
@@ -548,14 +551,17 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
       if (dotnetProject && !dotnetPackageCacheDirectory) {
         return { command, directory: checked.directory, exitCode: null, stdout: '', stderr: '', durationMs: 0, timedOut: false, cancelled: false, outputTruncated: false, error: 'NuGet 包缓存目录无法安全准备；命令没有启动。' };
       }
+      const dotnetSdkProject = dotnetInvocation && dotnetSdkRecoveryEligible(command);
+      const dotnetSdkVersion = dotnetSdkProject ? requestedDotnetSdkVersion(checked.directory, getAuthorizedRoots()) : undefined;
       const nugetOfficialRestore = command === PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND
         && Boolean(dotnetPackageCacheDirectory) && trustedDotnetProject(checked.directory);
       const report = (step: Parameters<typeof commandStepPreview>[0]) => runOptions.receipt?.onStep(commandStepPreview(step, true));
-      const sandboxRequest = (goToolchainRootDirectory?: string) => ({ command, directory: checked.directory,
+      const sandboxRequest = (goToolchainRootDirectory?: string, dotnetToolchainRootDirectory?: string) => ({ command, directory: checked.directory,
         ...(goModuleCacheDirectory ? { goModuleCacheDirectory } : {}),
         ...(cargoCacheDirectory ? { cargoCacheDirectory } : {}),
         ...(dotnetPackageCacheDirectory ? { dotnetPackageCacheDirectory } : {}),
         ...(goToolchainRootDirectory ? { goToolchainRootDirectory } : {}),
+        ...(dotnetToolchainRootDirectory ? { dotnetToolchainRootDirectory } : {}),
         ...(npmRegistryRestore ? { networkProfile: 'npm-registry' as const }
           : pnpmRegistryRestore ? { networkProfile: 'pnpm-registry' as const }
             : yarnRegistryRestore ? { networkProfile: 'yarn-registry' as const }
@@ -613,6 +619,47 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
             outputTruncated: step.outputTruncated,
             error: cancelled ? 'Go 工具链自动准备已取消，原命令没有重跑。' : `Go 工具链自动准备失败，原命令未能完成重跑：${reason}`,
           };
+        }
+      }
+      const missingDotnetToolchain = dotnetInvocation && /(?:\bdotnet(?:\.exe)?\s*:\s*(?:command )?not found\b|['"]?dotnet(?:\.exe)?['"]? is not recognized as (?:the name of )?(?:a cmdlet|an internal or external command)|CommandNotFoundException)/iu
+        .test(step.stdout + '\n' + step.stderr);
+      if (missingDotnetToolchain && dotnetSdkProject && dotnetSdkVersion !== null && !runOptions.readOnly && !runOptions.signal?.aborted) {
+        report(step);
+        const setupStartedAt = performance.now();
+        const setupStepId = `${runOptions.receipt?.id || 'project-terminal'}:dotnet-toolchain`;
+        const setupReport = (args: string[], state: 'running' | 'succeeded' | 'failed' | 'cancelled', error?: string) => {
+          const setupStep = { id: setupStepId, label: '自动准备 .NET SDK', executable: 'SANMAO Runtime Manager', args,
+            directory: checked.directory, state, exitCode: state === 'succeeded' ? 0 : state === 'failed' ? 1 : null,
+            durationMs: Math.round(performance.now() - setupStartedAt), stdout: '', stderr: '', outputTruncated: false,
+            ...(error ? { error } : {}) } as const;
+          runOptions.receipt?.onStep(commandStepPreview(setupStep, false));
+        };
+        let dotnetToolchain: DotnetToolchainResult;
+        try {
+          setupReport([dotnetSdkVersion ? `global.json 固定版本 ${dotnetSdkVersion}` : 'global.json 未固定版本，检查官方受支持渠道'], 'running');
+          dotnetToolchain = await prepareDotnetToolchain({
+            signal: runOptions.signal || new AbortController().signal,
+            dataDir: getDataDirectory(),
+            ...(dotnetSdkVersion ? { sdkVersion: dotnetSdkVersion } : {}),
+            onProgress: (progress) => {
+              const stage = progress.stage === 'downloading' ? `下载并校验 .NET SDK ${progress.version}`
+                : progress.stage === 'extracting' ? `展开 .NET SDK ${progress.version}` : `核验 .NET SDK ${progress.version}`;
+              const size = progress.downloadedBytes !== undefined && progress.totalBytes !== undefined ? `${progress.downloadedBytes}/${progress.totalBytes} bytes` : '';
+              setupReport([stage, ...(size ? [size] : [])], 'running');
+            },
+          });
+          setupReport([`.NET SDK ${dotnetToolchain.version} 已就绪，正在重跑原命令`], 'succeeded');
+          step = await runSandboxedCommand(sandboxRequest(undefined, dotnetToolchain.rootDirectory), {
+            ...runOptionsForCommand, id: `${runOptions.receipt?.id || 'project-terminal'}:dotnet-retry`,
+          });
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : '未知错误';
+          const cancelled = runOptions.signal?.aborted === true;
+          setupReport([cancelled ? '.NET SDK 准备已取消' : '.NET SDK 准备失败'], cancelled ? 'cancelled' : 'failed', reason);
+          return { command, directory: checked.directory, exitCode: step.exitCode, stdout: step.stdout, stderr: step.stderr,
+            durationMs: step.durationMs + Math.round(performance.now() - setupStartedAt), timedOut: step.state === 'timed_out',
+            cancelled: step.state === 'cancelled' || cancelled, outputTruncated: step.outputTruncated,
+            error: cancelled ? '.NET SDK 自动准备已取消，原命令没有重跑。' : `.NET SDK 自动准备失败，原命令未能完成重跑：${reason}` };
         }
       }
       const error = step.error || (step.state === 'timed_out' ? '命令超时并已由操作系统沙箱终止。'

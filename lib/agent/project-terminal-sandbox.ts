@@ -31,6 +31,8 @@ export type ProjectTerminalSandboxRequest = AgentProjectTerminalRequest & {
   cargoCacheDirectory?: string;
   /** Private per-project NuGet package cache under the SANMAO data directory; never model-controlled. */
   dotnetPackageCacheDirectory?: string;
+  /** Verified SDK installed in SANMAO's private data directory; never model-controlled. */
+  dotnetToolchainRootDirectory?: string;
 };
 export type ProjectTerminalSandboxOptions = {
   id: string;
@@ -248,6 +250,7 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
     const goToolchainRootDirectory = input.goToolchainRootDirectory ? localNonSymlinkDirectory(input.goToolchainRootDirectory) : undefined;
     const cargoCacheDirectory = input.cargoCacheDirectory ? localDirectory(input.cargoCacheDirectory) : undefined;
     const dotnetPackageCacheDirectory = input.dotnetPackageCacheDirectory ? localDirectory(input.dotnetPackageCacheDirectory) : undefined;
+    const dotnetToolchainRootDirectory = input.dotnetToolchainRootDirectory ? localNonSymlinkDirectory(input.dotnetToolchainRootDirectory) : undefined;
     if (input.goModuleCacheDirectory && (!dataDirectory || !goModuleCacheDirectory || !isInside(goModuleCacheDirectory, dataDirectory))) {
       return terminalStep(base, false, 'failed', {
         durationMs: Math.round(performance.now() - createdAt),
@@ -264,6 +267,12 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
       return terminalStep(base, false, 'failed', {
         durationMs: Math.round(performance.now() - createdAt),
         error: 'Cargo 缓存必须位于 SANMAO.AI 私有数据目录；命令没有启动。',
+      });
+    }
+    if (input.dotnetToolchainRootDirectory && (!dataDirectory || !dotnetToolchainRootDirectory || !isInside(dotnetToolchainRootDirectory, dataDirectory))) {
+      return terminalStep(base, false, 'failed', {
+        durationMs: Math.round(performance.now() - createdAt),
+        error: '.NET 工具链必须位于 SANMAO.AI 私有数据目录；命令没有启动。',
       });
     }
     if (input.dotnetPackageCacheDirectory && (!dataDirectory || !dotnetPackageCacheDirectory || !isInside(dotnetPackageCacheDirectory, dataDirectory))) {
@@ -347,6 +356,13 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
     try {
       tempDirectory = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'sanmao-agent-sandbox-')));
       const environment = safeEnvironment(getEnvironment(), tempDirectory);
+      if (dotnetToolchainRootDirectory) {
+        const executable = path.join(dotnetToolchainRootDirectory, process.platform === 'win32' ? 'dotnet.exe' : 'dotnet');
+        const executableInfo = lstatSync(executable);
+        if (!executableInfo.isFile() || executableInfo.isSymbolicLink()) throw new Error('SANMAO 私有 .NET SDK 可执行文件无效。');
+        environment.DOTNET_ROOT = dotnetToolchainRootDirectory;
+        environment.PATH = [dotnetToolchainRootDirectory, environment.PATH || ''].filter(Boolean).join(path.delimiter);
+      }
       if (dotnetPackageCacheDirectory) {
         environment.NUGET_PACKAGES = dotnetPackageCacheDirectory;
         environment.DOTNET_CLI_HOME = path.join(tempDirectory, 'dotnet-cli-home');
@@ -468,8 +484,8 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
         process.platform === 'win32' ? { containerType: 'processcontainer' } : undefined,
       );
       const readonlyCandidates = options.readOnly
-        ? [...discovered.readonlyPaths, input.directory, ...(goModuleCacheDirectory ? [goModuleCacheDirectory] : []), ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(cargoCacheDirectory ? [cargoCacheDirectory] : []), ...(dotnetPackageCacheDirectory ? [dotnetPackageCacheDirectory] : [])]
-        : [...discovered.readonlyPaths, ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : [])];
+        ? [...discovered.readonlyPaths, input.directory, ...(goModuleCacheDirectory ? [goModuleCacheDirectory] : []), ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(cargoCacheDirectory ? [cargoCacheDirectory] : []), ...(dotnetPackageCacheDirectory ? [dotnetPackageCacheDirectory] : []), ...(dotnetToolchainRootDirectory ? [dotnetToolchainRootDirectory] : [])]
+        : [...discovered.readonlyPaths, ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(dotnetToolchainRootDirectory ? [dotnetToolchainRootDirectory] : [])];
       const readonlyPaths = toolReadPaths(readonlyCandidates, writablePaths);
       const request: Parameters<MxcRuntime['spawn']>[0] = {
         containment: { type: 'process' },

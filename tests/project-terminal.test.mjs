@@ -394,6 +394,64 @@ test('a missing Go toolchain is installed privately and the original command is 
   assert.ok(setupProgress.some((value) => value.includes('go1.27.5')));
 });
 
+test('a missing .NET SDK is installed privately and the original command is retried in the sandbox', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-terminal-dotnet-toolchain-'));
+  const project = path.join(root, 'project');
+  const dataDirectory = path.join(root, 'sanmao-data');
+  const toolchainRoot = path.join(dataDirectory, 'agent', 'toolchains', 'dotnet', 'win-x64', '10.0.100');
+  await mkdir(project);
+  await mkdir(toolchainRoot, { recursive: true });
+  await writeFile(path.join(project, 'Fixture.csproj'), '<Project Sdk="Microsoft.NET.Sdk" />');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { createProjectTerminalPort } = load('./lib/agent/project-terminal');
+  const commands = [];
+  const receipts = [];
+  let installs = 0;
+  const port = createProjectTerminalPort({
+    listAuthorizedRoots: () => [project], getDataDirectory: () => dataDirectory,
+    ensureDotnetToolchain: async (options) => {
+      installs += 1;
+      assert.equal(options.dataDir, dataDirectory);
+      assert.equal(options.sdkVersion, undefined);
+      options.onProgress({ stage: 'extracting', version: '10.0.100' });
+      return { executable: path.join(toolchainRoot, 'dotnet.exe'), rootDirectory: toolchainRoot, version: '10.0.100' };
+    },
+    runSandboxedCommand: async (request, options) => {
+      commands.push(request);
+      const missing = commands.length === 1;
+      return { id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: project,
+        state: missing ? 'failed' : 'succeeded', exitCode: missing ? 1 : 0, durationMs: 1, stdout: '',
+        stderr: missing ? "dotnet : The term 'dotnet' is not recognized as the name of a cmdlet" : 'ok', outputTruncated: false, started: true };
+    },
+  });
+  const result = await port.run({ directory: project, command: 'dotnet test Fixture.csproj' }, {
+    receipt: { id: 'dotnet-toolchain-recovery', onStep: (step) => receipts.push(step) },
+  });
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.error, undefined);
+  assert.equal(installs, 1);
+  assert.deepEqual(commands.map((request) => request.command), ['dotnet test Fixture.csproj', 'dotnet test Fixture.csproj']);
+  assert.equal(commands[1].dotnetToolchainRootDirectory, toolchainRoot);
+  assert.ok(receipts.some((step) => step.label === '自动准备 .NET SDK'));
+});
+
+test('read-only dotnet checks never trigger SDK installation after a missing command', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-terminal-dotnet-readonly-'));
+  const project = path.join(root, 'project');
+  await mkdir(project);
+  await writeFile(path.join(project, 'Fixture.csproj'), '<Project Sdk="Microsoft.NET.Sdk" />');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { createProjectTerminalPort } = load('./lib/agent/project-terminal');
+  let installs = 0;
+  const port = createProjectTerminalPort({ listAuthorizedRoots: () => [project],
+    ensureDotnetToolchain: async () => { installs += 1; throw new Error('must not install'); },
+    runSandboxedCommand: async (request) => ({ id: 'dotnet-readonly', label: 'dotnet read only', executable: 'OS sandbox', args: [request.command], directory: project,
+      state: 'failed', exitCode: 1, durationMs: 1, stdout: '', stderr: 'dotnet: command not found', outputTruncated: false, started: true }),
+  });
+  await port.run({ directory: project, command: 'dotnet test Fixture.csproj' }, { readOnly: true });
+  assert.equal(installs, 0);
+});
+
 test('read-only Go inspections never trigger toolchain installation after a missing command', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-terminal-go-readonly-'));
   const project = path.join(root, 'project');
@@ -710,6 +768,15 @@ test('NuGet package failures enable locked restore while C# compiler failures do
   assert.notEqual(sourceUnavailable.failureKind, 'missing_dependency', 'network failures are not mislabeled as missing packages');
   assert.equal(sourceUnavailable.dependencyRuntime, undefined);
 });
+test('missing dotnet SDK diagnostics describe the official private recovery path', () => {
+  const result = projectTerminalDiagnostics({ command: 'dotnet test Fixture.sln', exitCode: 1, outputTruncated: false, stdout: '',
+    stderr: "dotnet : The term 'dotnet' is not recognized as the name of a cmdlet", error: '.NET SDK 自动准备失败：network unavailable' });
+  assert.equal(result.failureKind, 'missing_executable');
+  assert.equal(result.missingCommand, 'dotnet');
+  assert.match(result.recoveryHint, /Microsoft 官方发布清单/u);
+  assert.ok(result.failureDetails.some((detail) => detail.includes('network unavailable')));
+});
+
 test('Go toolchain bootstrap failures reach the Agent as bounded actionable diagnostics', () => {
   const result = projectTerminalDiagnostics({
     command: 'go test ./...',

@@ -81,6 +81,11 @@ function lockHasVerifiedPackages(value: unknown) {
   return packageCount > 0;
 }
 
+export function dotnetSdkRecoveryEligible(command: string) {
+  return /^dotnet(?:\.exe)?\s+(?:build|test|run|restore|publish|pack|new|tool|--info|--list-sdks|--list-runtimes|--version)\b/iu.test(command)
+    && !/[;&|<>\x60\r\n]|\$\(/u.test(command);
+}
+
 export function trustedDotnetProject(directory: string) {
   try {
     if (hasNugetSourceConfiguration(directory)) return false;
@@ -127,4 +132,42 @@ export function dotnetRestoreCommandFor(failedCommand: string) {
   if (!/^dotnet(?:\.exe)?\s+(?:build|test|run|publish|pack)\b/iu.test(failedCommand)
     || /(?:^|\s)--no-restore(?:\s|$)/iu.test(failedCommand)) return undefined;
   return PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND;
+}
+
+/** Read the nearest SDK pin without looking outside an explicitly authorized project root. */
+export function requestedDotnetSdkVersion(directory: string, authorizedRoots: readonly string[]): string | null | undefined {
+  try {
+    const project = realpathSync.native(directory);
+    const roots = authorizedRoots.flatMap((root) => {
+      try {
+        const canonical = realpathSync.native(root);
+        return isWithin(project, canonical) ? [canonical] : [];
+      } catch { return []; }
+    }).sort((left, right) => right.length - left.length);
+    const root = roots[0];
+    if (!root) return undefined;
+
+    let current = project;
+    while (isWithin(current, root)) {
+      if (projectFileMayExist(current, 'global.json')) {
+        const file = regularFile(current, 'global.json', 64 * 1024);
+        if (!file) return null;
+        let value: unknown;
+        try { value = JSON.parse(readFileSync(file, 'utf8')) as unknown; }
+        catch { return null; }
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+        const sdk = (value as { sdk?: unknown }).sdk;
+        if (sdk === undefined) return undefined;
+        if (!sdk || typeof sdk !== 'object' || Array.isArray(sdk)) return null;
+        const version = (sdk as { version?: unknown }).version;
+        if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/u.test(version)) return null;
+        return version;
+      }
+      if (current === root) break;
+      const parent = path.dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+    return undefined;
+  } catch { return undefined; }
 }

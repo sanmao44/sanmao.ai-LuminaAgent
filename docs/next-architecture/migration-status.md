@@ -141,3 +141,8 @@ non-interactive `sudo` authorization,
 and verifies the dependencies again after installation. Keep this host
 integration in the MCP infrastructure adapter; do not move package-manager or
 filesystem probing into Agent Core, Application, or HTTP transport.
+
+
+### Private .NET SDK provisioning adapter
+
+The Project Terminal infrastructure adapter can provision only a Microsoft SDK archive recorded in the official release index and channel manifest. The host RID, exact SDK version (including an authorized project's stable global.json pin), HTTPS source and SHA-512 digest must all match before extraction. Installation is scoped to the SANMAO per-user data directory, protected by a cross-process lock, verified with dotnet --version and exposed read-only inside the existing command sandbox. It never mutates system PATH or requests elevation. The Agent Application remains the owner of the run and retry lifecycle; the terminal adapter owns SDK acquisition. NuGet package restoration remains a separate fixed-command policy with its existing lock-file, source and cache checks. Retire this provisioning path only if Project Terminal no longer supports automatic SDK recovery or another registered runtime source replaces it with equivalent provenance and behavior coverage.

@@ -435,6 +435,13 @@
 - 定向行为测试 18 项通过；沙箱测试 14 项通过、1 项按设置跳过；Agent 自动恢复闭环 1 项通过。模拟调用验证命令顺序为“原检查失败 → 固定 fetch → 原检查通过”，未真实下载 crates.io 依赖，未调用 Provider。
 - 尚未证明未锁定 Rust 项目、私有 crate、自定义 registry 或任意系统包可以自动修复；这些场景会给 Agent 具体诊断并保持网络策略关闭。
 
+### .NET SDK 缺失后官方校验安装并复验（2026-12-17）
+
+- 明确的 .NET SDK 命令首次因 dotnet 不存在而失败时，SANMAO 在授权项目目录内读取最近的 global.json；固定稳定版本时按该版本恢复，不支持的预览/格式会停止自动安装。没有版本固定时从 Microsoft 当前受支持的 LTS/STS 官方清单选 SDK。
+- 只支持 Windows/macOS/Linux x64 与 arm64。安装归档必须来自 Microsoft 发布元数据中的当前 RID 文件，SHA-512 完全匹配后才解压到用户私有的 SANMAO 工具链目录；运行 dotnet --version 核验后，将 SDK 目录以只读方式暴露给同一 OS 沙箱并重跑原命令。不改系统 PATH、不申请管理员权限、不触发普通聊天或只读检查的安装。
+- 多项目 solution 的 SDK 命令同样可触发准备；NuGet 自动联网恢复仍单独要求单项目、完整 packages.lock.json 与官方源策略。已缓存 SDK 会先进行版本核验并复用。
+- 自动化验证覆盖官方来源/RID/hash 筛选、私有安装与缓存复用、global.json 授权边界、缺失 SDK 后原命令复测以及只读不安装。测试模拟了下载与解压，没有真实下载/执行 Microsoft SDK；真实 Windows/macOS/Linux 安装验收尚未完成。
+
 ### .NET NuGet 缺失后按锁文件恢复并复验（2026-12-17）
 
 - Agent 仅对 `dotnet build/test/run/publish/pack` 输出的 `NETSDK1004`、`NU1101`、`NU1102` 依赖错误尝试自动恢复；C# 编译错误、NuGet 源连接失败、`--no-restore` 和恢复命令自身不会触发重复下载。
