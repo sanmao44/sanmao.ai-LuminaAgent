@@ -385,3 +385,12 @@
 - Canvas 提示词节点不启动执行端；普通聊天、图片/文案任务和无明确执行意图的询问不触发下载或启动。Windows 以外的平台目前没有原生窗口控制适配器，会明确报告能力缺口，不会错误启动 Windows 组件。
 - 单元行为验证覆盖首次安装后启动、后续只启动以及非 Windows 拒绝 Windows 运行时。还需在真实 Windows 桌面完成首次下载、窗口读取、一次获批操作和操作后重新观察的端到端验收；本轮不代表该真实桌面验收已通过。
 - 后续阶段：为 macOS 与 Linux 接入各自的原生窗口适配器，并在已打包产品的单一启动入口中验证 App 与执行端的启动/退出生命周期；不将远端网页服务器伪装成用户电脑的桌面执行环境。
+
+### 本轮 Agent 桌面执行闭环与安装包核验（2026-12-17）
+
+- 桌面能力现在按运行 SANMAO.AI Agent 服务的本机系统选择适配器：Windows 沿用 FlaUI；Linux x64/X11 按需下载固定版本 Computer Use 运行包并校验 SHA-256。Linux 桥接将无障碍观察、屏幕观察、窗口操作和 GUI 操作分成独立 MCP 工具；遵守明确的禁止输入/截图指令，写操作后必须获取新观察证据。
+- HCU 上游实现的 macOS provider 尚未被 SANMAO.AI 接入。上游 macOS 构建依赖 Go、Swift、macOS SDK 和配套 provider app；使用时还需对相应 provider 授予 Accessibility 与 Screen Recording 权限。参考：[HCU 平台要求](https://github.com/microsoft/Hybrid-Computer-Use/blob/v1.0.1/docs/PLATFORMS.md)。
+- 验证：`npm run check` 通过（类型检查、更新清单、5,132 项测试通过、12 项跳过、生产构建 72 个静态页面）；另以 `SANMAO_RUN_AGENT_SANDBOX_LOOP_INTEGRATION=1` 在真实 Windows OS 沙箱执行“原检查失败 → Agent 写入项目修复 → 重跑原检查通过”，1 项通过。对当前提交构建的发布 ZIP 实际解压核对，Linux 桌面桥接与目录配置文件均已包含。
+- 实测范围：真实 OS 沙箱路径已验证；Linux GUI 仍只由模拟 MCP 覆盖，本机没有 Linux/X11 会话；没有真实窗口操作或模型/Provider 调用。
+- 尚未完成：Linux 桌面二进制以外的系统组件仍不会由 Agent 自动安装；macOS 没有发布可用的 bundled provider；纯远程网页请求仍运行在 SANMAO.AI 服务主机，不能直接控制浏览器所在电脑的窗口。窗口操作发生在运行本机 Agent 服务的主机，桌面应用启动后由 Agent 按需启动组件，无需单独手动启动 MCP。
+- 下一阶段按用户真实完成路径推进：先让每个平台在随应用启动的本机服务里自动完成依赖预检和可授权修复，再补齐 macOS provider 的固定来源构建、持久安装和权限引导；任何系统权限弹窗须准确指出由操作系统要求。最后对 Windows、Linux/X11、macOS 分别做“读取窗口 → 获批操作 → 复查状态 → 交付”真实桌面验收。未经这些验收，不将桌面执行描述为全平台完成。
