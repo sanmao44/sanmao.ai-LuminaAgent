@@ -137,7 +137,7 @@ test('Linux Computer Use desktop catalog exposes isolated read and write tools',
   assert.equal(entry.installMode, 'optional-archive');
   assert.equal(entry.stdioAdapter, 'computer-use-desktop');
   assert.equal(entry.version, '1.0.1');
-  assert.deepEqual(entry.platforms, ['linux']);
+  assert.deepEqual(entry.platforms, ['linux', 'darwin']);
   assert.equal(entry.archive.assets.x64.format, 'tar.gz');
   assert.equal(mcp.catalogEntryAvailable(entry, 'linux', 'x64'), true);
   assert.equal(mcp.catalogEntryAvailable(entry, 'linux', 'arm64'), false);
@@ -164,6 +164,34 @@ test('Linux Computer Use desktop catalog exposes isolated read and write tools',
     ]);
     const writable = mcp.catalogServerConfig(entry, { dataDir, enabled: true, allowWrite: true });
     assert.deepEqual(mcp.mcpToolDefinitions(writable, tools).map((tool) => tool.mcp.toolName), entry.allowedTools);
+  });
+});
+
+test('macOS desktop runtime selects the packaged native provider for each supported architecture', async () => {
+  const entry = mcp.findCatalogEntry('computer-use');
+  await withDataDir(async (runtimeDir) => {
+    for (const architecture of ['x64', 'arm64']) {
+      const architectureRoot = path.join(runtimeDir, architecture);
+      const providerRoot = path.join(architectureRoot, 'ComputerUseProvider.app', 'Contents');
+      await mkdir(path.join(providerRoot, 'MacOS'), { recursive: true });
+      await mkdir(path.join(providerRoot, 'Frameworks'), { recursive: true });
+      await writeFile(path.join(architectureRoot, 'computer-use'), 'fake HCU binary');
+      await writeFile(path.join(providerRoot, 'MacOS', 'computer-use-macos-provider'), 'fake provider app');
+      await writeFile(path.join(providerRoot, 'Frameworks', 'libComputerUseProviderKit.dylib'), 'fake provider library');
+      await writeFile(path.join(providerRoot, 'Info.plist'), 'fake provider plist');
+    }
+
+    assert.equal(mcp.catalogEntryAvailable(entry, 'darwin', 'x64', { bundledRuntimeDir: runtimeDir }), true);
+    assert.equal(mcp.catalogEntryAvailable(entry, 'darwin', 'arm64', { bundledRuntimeDir: runtimeDir }), true);
+    assert.equal(mcp.catalogEntryAvailable(entry, 'darwin', 'ia32', { bundledRuntimeDir: runtimeDir }), false);
+    assert.equal(mcp.catalogEntryAvailable(entry, 'darwin', 'x64'), false, 'a missing app bundle must not appear ready');
+    assert.equal(mcp.isCatalogInstalled(entry, { platform: 'darwin', architecture: 'x64', bundledRuntimeDir: runtimeDir }), true);
+
+    const server = mcp.catalogServerConfig(entry, {
+      platform: 'darwin', architecture: 'arm64', bundledRuntimeDir: runtimeDir, enabled: true,
+    });
+    assert.equal(server.args[1], path.join(runtimeDir, 'arm64', 'computer-use'));
+    assert.equal(server.cwd, mcp.resolveCatalogWorkspace('computer-use'));
   });
 });
 

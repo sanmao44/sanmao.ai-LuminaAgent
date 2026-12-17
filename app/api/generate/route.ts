@@ -14,6 +14,7 @@ import { enforceLocalEditMask } from '@/lib/local-edit-composite';
 import { beginRuntimeRequest, RuntimeDrainingError } from '@/lib/runtime-operation';
 import { normalizeStarApiLandscapeImages, normalizeStarApiLandscapePrompt } from '@/lib/image-orientation';
 import { invokeMediaModelCandidates } from '@/packages/model-runtime/media';
+import { getCangyuanImageModelProfile } from '@/lib/cangyuan-image-capabilities';
 
 export const runtime = 'nodejs';
 export const maxDuration = 1800;
@@ -167,7 +168,18 @@ export async function POST(request: Request) {
     const baseGenerationPrompt = camera
       ? compileAngleTargetPrompt(angleNote, camera, { hasGuideReference: hasAngleGuide, output: angleOutput, cameraStart })
       : prompt;
-    if (!baseGenerationPrompt) return Response.json({ error: '请输入生图描述。' }, { status: 400 });
+    const requestedModelId = String(body.model || 'auto');
+    const selectedGenerationRuntime = requestedModelId !== 'auto'
+      ? await getRuntimeImageModelForCapability(requestedModelId, 'generate')
+      : null;
+    const selectedCangyuanImageProfile = selectedGenerationRuntime?.provider.platform === 'cangyuan'
+      ? getCangyuanImageModelProfile(selectedGenerationRuntime.model.rawId)
+      : null;
+    const promptlessImageRequest = Boolean(
+      selectedCangyuanImageProfile?.cangyuanImageTask?.startsWith('topaz-')
+      || (selectedCangyuanImageProfile?.supportsUpscaleTask && parsedImageParameters.value.task === 'UPSCALE'),
+    );
+    if (!baseGenerationPrompt && !promptlessImageRequest) return Response.json({ error: '请输入生图描述。' }, { status: 400 });
     if (body.references !== undefined && !Array.isArray(body.references)) {
       return Response.json({ error: '参考图数据格式无效，请重新添加参考图后再提交。' }, { status: 400 });
     }
@@ -188,8 +200,12 @@ export async function POST(request: Request) {
     if (requestedImageOperation !== undefined && requestedImageOperation !== 'generate' && requestedImageOperation !== 'edit' && requestedImageOperation !== 'reference-generate' && requestedImageOperation !== 'auto') {
       return Response.json({ error: '图片操作必须是 generate、edit、reference-generate 或 auto。' }, { status: 400 });
     }
-    const requestedMode: ImageRequestMode = requestedImageOperation
-      || (camera || rawMask || rawMoveGuide || rawMarkupImage ? 'edit' : 'auto');
+    if (promptlessImageRequest && requestedImageOperation !== undefined && requestedImageOperation !== 'generate' && requestedImageOperation !== 'auto') {
+      return Response.json({ error: '当前图片处理任务必须使用生图操作。' }, { status: 400 });
+    }
+    const requestedMode: ImageRequestMode = promptlessImageRequest
+      ? 'generate'
+      : requestedImageOperation || (camera || rawMask || rawMoveGuide || rawMarkupImage ? 'edit' : 'auto');
     if (requestedMode === 'generate' && (rawMask || rawMoveGuide || rawMarkupImage)) {
       return Response.json({ error: '蒙版、移动引导和透明标记图只能用于改图操作。' }, { status: 400 });
     }
@@ -243,10 +259,11 @@ export async function POST(request: Request) {
       : imageOperation === 'edit'
         ? ['edit'] as const
         : ['generate'] as const;
-    const requestedModelId = String(body.model || 'auto');
     let runtime = imageOperation === 'reference-generate'
       ? await getRuntimeImageModelForCapabilities(requestedModelId, requiredModelCapabilities)
-      : await getRuntimeImageModelForCapability(requestedModelId, hasEditInput ? 'edit' : 'generate');
+      : promptlessImageRequest && selectedGenerationRuntime
+        ? selectedGenerationRuntime
+        : await getRuntimeImageModelForCapability(requestedModelId, hasEditInput ? 'edit' : 'generate');
     if (!runtime) {
       const error = imageOperation === 'reference-generate'
         ? requestedModelId !== 'auto'

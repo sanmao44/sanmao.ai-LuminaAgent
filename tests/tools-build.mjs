@@ -66,6 +66,7 @@ const MODULES = [
   'lib/mcp/store',
   'lib/mcp/catalog',
   'lib/mcp/catalog-archive-installer',
+  'lib/mcp/linux-desktop-dependencies',
   'lib/mcp/browser-extension',
   'lib/mcp/browser-guidance',
   'lib/mcp/browser-editors',

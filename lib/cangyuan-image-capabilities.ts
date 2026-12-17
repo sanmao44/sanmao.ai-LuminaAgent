@@ -1,3 +1,5 @@
+import { parseCangyuanRoutedModelName } from '../packages/contracts/cangyuan-model-routing';
+
 export type CangyuanImageParameterProfile = {
   readonly nMax?: number;
   readonly fixedOutputCount?: number;
@@ -42,6 +44,10 @@ export type CangyuanImageParameterProfile = {
   readonly requiresReference?: boolean;
   readonly frameDurationMaximum?: number;
   readonly supportsSvgOptions?: boolean;
+  readonly supportsLayerOutput?: boolean;
+  readonly supportsThinkingLevel?: boolean;
+  readonly supportsUpscaleTask?: boolean;
+  readonly cangyuanImageTask?: 'banana-upscale' | 'topaz-precision' | 'topaz-generative' | 'topaz-sharpen' | 'topaz-denoise';
   readonly advancedParameters?: readonly CangyuanImageAdvancedParameter[];
 };
 
@@ -114,6 +120,12 @@ const PROFILE_SETS: readonly CangyuanImageParameterProfile[] = [
   {"nMax":1,"supportsSize":true,"sizeEnum":[],"sizeRecommendations":["1:1","16:9","9:16","4:3","3:4","3:2","2:3","21:9","9:21","auto"],"qualityEnum":[],"backgroundEnum":[],"outputFormatEnum":["png","jpeg","webp"],"imagesMaxItems":10,"supportsMask":false,"supportsAspectRatio":false,"aspectRatioEnum":[],"aspectRatioRecommendations":[]},
   {"nMax":1,"supportsSize":true,"sizeEnum":[],"sizeRecommendations":["1:1","16:9","9:16","4:3","3:4","3:2","2:3"],"qualityEnum":[],"backgroundEnum":[],"outputFormatEnum":["png","jpeg","webp"],"imagesMaxItems":4,"supportsMask":false,"supportsAspectRatio":false,"aspectRatioEnum":[],"aspectRatioRecommendations":[]},
   {"nMax":4,"supportsSize":true,"sizeEnum":[],"sizeRecommendations":["auto","21:9","16:9","3:2","4:3","1:1","3:4","2:3","9:16","9:21"],"qualityEnum":["1k","2k","4k"],"backgroundEnum":[],"outputFormatEnum":[],"imagesMaxItems":16,"supportsMask":false,"supportsAspectRatio":false,"aspectRatioEnum":[],"aspectRatioRecommendations":[]},
+  {"nMax":1,"supportsSize":true,"sizeEnum":[],"sizeRecommendations":["auto","1:1","16:9","9:16","4:3","3:4","3:2","2:3","5:4","4:5","21:9","8:1","4:1","1:4","1:8"],"qualityEnum":["1k","2k","4k","8k"],"backgroundEnum":["auto","opaque","transparent"],"outputFormatEnum":[],"imagesMaxItems":14,"supportsMask":false,"supportsAspectRatio":false,"aspectRatioEnum":[],"aspectRatioRecommendations":[]},
+  {"nMax":4,"fixedOutputCount":4,"supportsSize":true,"sizeEnum":[],"sizeRecommendations":["1:1","5:4","7:6","9:16","21:9","9:21","16:9","3:2","4:3","4:5","3:4","2:3","1:3","3:1"],"qualityEnum":["medium","low","high","xhigh","max"],"backgroundEnum":[],"outputFormatEnum":["png","jpeg","webp"],"imagesMaxItems":20,"supportsMask":false,"supportsAspectRatio":false,"aspectRatioEnum":[],"aspectRatioRecommendations":[]},
+  {"nMax":1,"supportsSize":false,"sizeEnum":[],"sizeRecommendations":[],"qualityEnum":[],"backgroundEnum":[],"outputFormatEnum":[],"imagesMaxItems":1,"supportsMask":false,"supportsAspectRatio":false,"aspectRatioEnum":[],"aspectRatioRecommendations":[]},
+  {"nMax":1,"supportsSize":false,"sizeEnum":[],"sizeRecommendations":[],"qualityEnum":[],"backgroundEnum":[],"outputFormatEnum":[],"imagesMaxItems":1,"supportsMask":false,"supportsAspectRatio":false,"aspectRatioEnum":[],"aspectRatioRecommendations":[]},
+  {"nMax":1,"supportsSize":false,"sizeEnum":[],"sizeRecommendations":[],"qualityEnum":[],"backgroundEnum":[],"outputFormatEnum":[],"imagesMaxItems":1,"supportsMask":false,"supportsAspectRatio":false,"aspectRatioEnum":[],"aspectRatioRecommendations":[]},
+  {"nMax":1,"supportsSize":false,"sizeEnum":[],"sizeRecommendations":[],"qualityEnum":[],"backgroundEnum":[],"outputFormatEnum":[],"imagesMaxItems":1,"supportsMask":false,"supportsAspectRatio":false,"aspectRatioEnum":[],"aspectRatioRecommendations":[]},
 ];
 
 const PROFILE_INDEX_BY_PUBLIC_MODEL: Readonly<Record<string, number>> = Object.freeze(
@@ -190,7 +202,13 @@ const PROFILE_INDEX_BY_PUBLIC_MODEL: Readonly<Record<string, number>> = Object.f
     "flux-3-image": 41,
     "flux-3-klein": 42,
     "mu1-muse-image": 43,
-    "minimax-h3-image": 44
+    "minimax-h3-image": 44,
+    "gemini-nano-banana-3": 45,
+    "midjourney-niji8": 46,
+    "topaz-upscale-precision": 47,
+    "topaz-upscale-generative": 48,
+    "topaz-sharpen": 49,
+    "topaz-denoise": 50
   }
 );
 
@@ -206,7 +224,18 @@ const MODEL_PARAMETER_OVERRIDES: Readonly<Record<string, Pick<
   | "supportsPromptOptimization" | "supportsWatermarkSetting" | "supportsSafetyIdentifier" | "supportsMarkupImage"
   | "supportsNoParameter" | "safetyIdentifierMaxLength" | "seedWireType" | "seedMinimum" | "seedMaximum"
   | "requiresReference" | "advancedParameters" | "frameDurationMaximum" | "supportsSvgOptions"
+  | "supportsLayerOutput" | "supportsThinkingLevel" | "supportsUpscaleTask" | "cangyuanImageTask"
 >>> = Object.freeze({
+  "gemini-nano-banana-3": {
+    supportsLayerOutput: true,
+    supportsThinkingLevel: true,
+    supportsUpscaleTask: true,
+    cangyuanImageTask: "banana-upscale",
+  },
+  "topaz-upscale-precision": { requiresReference: true, cangyuanImageTask: "topaz-precision" },
+  "topaz-upscale-generative": { requiresReference: true, cangyuanImageTask: "topaz-generative" },
+  "topaz-sharpen": { requiresReference: true, cangyuanImageTask: "topaz-sharpen" },
+  "topaz-denoise": { requiresReference: true, cangyuanImageTask: "topaz-denoise" },
   "doubao-seedream-5-5": { resolutionEnum: ["1k", "2k"], resolutionDefault: "1k" },
   "doubao-seedream-5-0-pro-x": { resolutionEnum: ["1K", "2K"], resolutionDefault: "1K" },
   "doubao-seedream-5-5-x": { resolutionEnum: ["1K", "1.5K", "2K"], resolutionDefault: "1K" },
@@ -304,14 +333,15 @@ export const CANGYUAN_IMAGE_PUBLIC_MODEL_NAMES: readonly string[] = Object.freez
 export function getCangyuanImageModelProfile(
   rawPublicModelName: string,
 ): CangyuanImageModelProfile | null {
-  if (!Object.hasOwn(PROFILE_INDEX_BY_PUBLIC_MODEL, rawPublicModelName)) return null;
-  const profileIndex = PROFILE_INDEX_BY_PUBLIC_MODEL[rawPublicModelName];
+  const { publicModel } = parseCangyuanRoutedModelName(rawPublicModelName);
+  if (!Object.hasOwn(PROFILE_INDEX_BY_PUBLIC_MODEL, publicModel)) return null;
+  const profileIndex = PROFILE_INDEX_BY_PUBLIC_MODEL[publicModel];
   const profile = PROFILE_SETS[profileIndex];
   if (!profile) return null;
-  const parameterOverrides = MODEL_PARAMETER_OVERRIDES[rawPublicModelName];
+  const parameterOverrides = MODEL_PARAMETER_OVERRIDES[publicModel];
 
   return {
-    publicModel: rawPublicModelName,
+    publicModel,
     ...profile,
     ...parameterOverrides,
     sizeEnum: [...profile.sizeEnum],

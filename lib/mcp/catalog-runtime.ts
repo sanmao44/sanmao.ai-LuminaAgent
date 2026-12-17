@@ -29,6 +29,7 @@ import {
 } from './catalog';
 import { ensureUvPath } from './repo-installer';
 import { installCatalogArchive, type CatalogArchiveInstallerDependencies } from './catalog-archive-installer';
+import { ensureLinuxDesktopDependencies } from './linux-desktop-dependencies';
 import type { McpBrowserExtensionBridge } from './browser-extension';
 import type { McpCatalogRuntimeState, McpCatalogRuntimeSummary } from '@/packages/contracts/mcp-runtime';
 
@@ -298,7 +299,9 @@ export async function installCatalogServer(
   try {
     if (entry.installMode === 'optional-archive') {
       if (!catalogEntryAvailable(entry)) throw new Error('这个桌面控制运行包不适用于当前 Windows 架构');
-      appendLog(entry, '[安装器] 正在下载并校验 Windows UI Automation 运行包；断线后可续传。\n', options);
+      appendLog(entry, entry.id === 'windows-mcp'
+        ? '[安装器] 正在下载并校验 Windows UI Automation 运行包；断线后可续传。\n'
+        : '[安装器] 正在下载并校验桌面控制运行包；断线后可续传。\n', options);
       let lastProgressBytes = 0;
       const reportProgress = (receivedBytes: number, totalBytes: number) => {
         if (receivedBytes - lastProgressBytes < 2 * 1024 * 1024 && receivedBytes !== totalBytes) return;
@@ -329,7 +332,7 @@ export async function installCatalogServer(
   } catch (error) {
     failure = error instanceof Error ? error : new Error('安装失败');
     const log = installs.get(entry.id)?.log || '';
-    if (looksLikeNetworkFailure(log) && !log.includes(NPM_MIRROR)) {
+    if (entry.installMode === 'optional-npm' && looksLikeNetworkFailure(log) && !log.includes(NPM_MIRROR)) {
       appendLog(entry, `\n[安装器] 直连 npm 源失败，改用镜像 ${NPM_MIRROR} 重试一次\n`, options);
       try {
         await runNpmInstall(entry, options, NPM_MIRROR);
@@ -367,12 +370,20 @@ export function cancelCatalogInstall(id: unknown) {
   return true;
 }
 
-export function catalogRuntimeStatus(id: unknown, options: { dataDir?: string; roots?: readonly string[] } = {}): McpCatalogRuntimeStatus {
+type CatalogRuntimeStatusDependencies = {
+  stdioStatus?: typeof stdioServerStatus;
+};
+
+export function catalogRuntimeStatus(
+  id: unknown,
+  options: { dataDir?: string; roots?: readonly string[] } = {},
+  dependencies: CatalogRuntimeStatusDependencies = {},
+): McpCatalogRuntimeStatus {
   const entry = requireStdioCatalogEntry(id);
   const job = installs.get(entry.id);
   const installed = isCatalogInstalled(entry, options);
   const enabled = catalogEntryEnabled(entry.id, options);
-  const process = stdioServerStatus(entry.id);
+  const server = (dependencies.stdioStatus ?? stdioServerStatus)(entry.id);
   const browser = detectSystemBrowser();
   const browserMode = catalogEntryBrowserMode(entry.id, options);
   const installing = Boolean(job && !job.finished);
@@ -389,9 +400,9 @@ export function catalogRuntimeStatus(id: unknown, options: { dataDir?: string; r
     ? 'unavailable'
     : installing
     ? 'installing'
-    : error && !installed
+    : error && (!installed || (entry.id === 'computer-use' && process.platform === 'linux'))
       ? 'error'
-      : process.running
+    : server.running
         ? 'running'
         : installed
           ? 'installed'
@@ -405,8 +416,8 @@ export function catalogRuntimeStatus(id: unknown, options: { dataDir?: string; r
     state,
     installed,
     installing,
-    running: process.running,
-    pid: process.pid,
+    running: server.running,
+    pid: server.pid,
     enabled,
     needsBrowser: entry.needsBrowser,
     browser,
@@ -417,9 +428,9 @@ export function catalogRuntimeStatus(id: unknown, options: { dataDir?: string; r
     error,
     roots: [...(options.roots ?? [])],
     idleTimeoutMs: MCP_STDIO_IDLE_TIMEOUT_MS,
-    protocol: process.protocol,
-    argsStale: process.running && currentArgs.length > 0 && !sameArgs(process.args, currentArgs),
-    startedBrowserPath: argValue(process.args, '--executable-path'),
+    protocol: server.protocol,
+    argsStale: server.running && currentArgs.length > 0 && !sameArgs(server.args, currentArgs),
+    startedBrowserPath: argValue(server.args, '--executable-path'),
   };
 }
 
@@ -427,11 +438,39 @@ export function catalogRuntimeStatus(id: unknown, options: { dataDir?: string; r
  * 打开服务：先落开关，再把进程拉起来并列出工具。
  * 列工具失败不影响开关状态，但会把原因带回去（比如系统里没有可用的浏览器）。
  */
-export async function startCatalogServer(id: unknown, options: { dataDir?: string; roots?: readonly string[]; signal?: AbortSignal } = {}): Promise<McpCatalogRuntimeStatus> {
+export async function startCatalogServer(
+  id: unknown,
+  options: { dataDir?: string; roots?: readonly string[]; signal?: AbortSignal } = {},
+  dependencies: CatalogServerStartDependencies = {},
+): Promise<McpCatalogRuntimeStatus> {
   options.signal?.throwIfAborted();
   const entry = requireStdioCatalogEntry(id);
-  if (!catalogEntryAvailable(entry)) throw new Error('这个服务不适用于当前系统');
-  if (!isCatalogInstalled(entry, options)) throw new Error('这个服务还没安装完成');
+  const platform = dependencies.platform ?? process.platform;
+  if (!(dependencies.isAvailable ?? catalogEntryAvailable)(entry)) throw new Error('这个服务不适用于当前系统');
+  if (!(dependencies.isInstalled ?? isCatalogInstalled)(entry, options)) throw new Error('这个服务还没安装完成');
+  if (entry.id === 'computer-use' && platform === 'linux' && !(dependencies.isRunning ?? ((serverId) => stdioServerStatus(serverId).running))(entry.id)) {
+    const activeJob = installs.get(entry.id);
+    if (activeJob && !activeJob.finished) throw new Error('Linux 桌面依赖检查或安装正在进行，请稍候');
+    const repairJob: InstallJob = { child: null, controller: new AbortController(), log: '', error: null, finished: false };
+    installs.set(entry.id, repairJob);
+    const abortRepair = () => repairJob.controller.abort(
+      options.signal?.reason instanceof Error ? options.signal.reason : new Error('Linux 桌面依赖检查已取消'),
+    );
+    options.signal?.addEventListener('abort', abortRepair, { once: true });
+    if (options.signal?.aborted) abortRepair();
+    try {
+      await (dependencies.repairLinuxDesktop || ensureLinuxDesktopDependencies)(
+        { signal: repairJob.controller.signal, onLog: (message) => appendLog(entry, message, options) },
+      );
+    } catch (error) {
+      repairJob.error = error instanceof Error ? error.message : 'Linux 桌面依赖检查失败';
+      throw error;
+    } finally {
+      options.signal?.removeEventListener('abort', abortRepair);
+      repairJob.finished = true;
+      repairJob.child = null;
+    }
+  }
   const browser = detectSystemBrowser();
   const browserMode = catalogEntryBrowserMode(entry.id, options);
   if (browserMode === 'extension') {
@@ -455,7 +494,7 @@ export async function startCatalogServer(id: unknown, options: { dataDir?: strin
   setCatalogEntryEnabled(entry.id, true, options);
   const config = catalogServerConfig(entry, { ...options, enabled: true, browser, browserMode, roots });
   try {
-    await listMcpServerTools(config, { timeouts: { list: 20_000 }, signal: options.signal });
+    await (dependencies.listTools ?? listMcpServerTools)(config, { timeouts: { list: 20_000 }, signal: options.signal });
     options.signal?.throwIfAborted();
   } catch (error) {
     setCatalogEntryEnabled(entry.id, false, options);
@@ -471,6 +510,15 @@ export type AgentDesktopRuntimePreparation =
   | { state: 'ready'; installedNow: boolean; catalogId: string }
   | { state: 'unsupported'; reason: string };
 
+type CatalogServerStartDependencies = {
+  platform?: string;
+  isAvailable?: (entry: McpStdioCatalogEntry) => boolean;
+  isInstalled?: (entry: McpStdioCatalogEntry, options: { dataDir?: string }) => boolean;
+  isRunning?: (id: string) => boolean;
+  repairLinuxDesktop?: typeof ensureLinuxDesktopDependencies;
+  listTools?: typeof listMcpServerTools;
+};
+
 type AgentDesktopRuntimePreparationDependencies = {
   platform: NodeJS.Platform;
   isAvailable: (entry: McpStdioCatalogEntry) => boolean;
@@ -485,14 +533,16 @@ export async function prepareAgentDesktopRuntime(
   dependencies: Partial<AgentDesktopRuntimePreparationDependencies> = {},
 ): Promise<AgentDesktopRuntimePreparation> {
   const platform = dependencies.platform ?? process.platform;
-  const catalogId = platform === 'win32' ? 'windows-mcp' : platform === 'linux' ? 'computer-use' : null;
+  const catalogId = platform === 'win32' ? 'windows-mcp' : ['linux', 'darwin'].includes(platform) ? 'computer-use' : null;
   if (!catalogId) return { state: 'unsupported', reason: `当前系统是 ${platform}，SANMAO.AI 尚未接入该系统的原生窗口控制适配器。` };
   const entry = requireStdioCatalogEntry(catalogId);
   const isAvailable = dependencies.isAvailable ?? catalogEntryAvailable;
   if (!isAvailable(entry)) {
     return { state: 'unsupported', reason: platform === 'linux'
       ? '当前 Linux 架构暂时没有可校验的桌面控制运行包。'
-      : '当前 Windows 设备架构没有可用的桌面控制运行包。' };
+      : platform === 'darwin'
+        ? 'macOS 桌面控制运行组件未随 SANMAO.AI 应用包安装；请重新安装包含桌面运行组件的应用版本。'
+        : '当前 Windows 设备架构没有可用的桌面控制运行包。' };
   }
   options.signal?.throwIfAborted();
   const runtimeOptions = { ...(options.dataDir ? { dataDir: options.dataDir } : {}) };

@@ -867,15 +867,22 @@ test('协商结果要接到面板上：连接状态带着版本，不一致时�
     const status = mcp.catalogRuntimeStatus('playwright', { dataDir: dir });
     assert.equal(Object.hasOwn(status, 'protocol'), true);
     assert.equal(status.protocol, null);
+    const protocol = {
+      requested: mcp.MCP_PROTOCOL_VERSION,
+      negotiated: '2025-03-26',
+      matched: false,
+      newerServerVersion: false,
+    };
+    const connected = mcp.catalogRuntimeStatus('playwright', { dataDir: dir }, {
+      stdioStatus: () => ({ running: true, pid: 4321, exit: null, stderrTail: '', protocol, args: [] }),
+    });
+    assert.deepEqual(connected.protocol, protocol, 'the negotiated stdio protocol is projected into the catalog status');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 
-  const runtimeSource = await read('lib/mcp/catalog-runtime.ts');
   const toolsRoute = await read('app/api/tools/route.ts');
   const manager = await read('components/McpManager.tsx');
-  // 本地 stdio 的版本来自进程状态，先握过手才有值。
-  assert.match(runtimeSource, /protocol: process\.protocol,/);
   // 面板的两处入口都要拿到版本：用户自己配的服务，和代码内置的官方连接器。
   assert.match(toolsRoute, /const servers = rawServers\.map\(\(server\) => \(\{ \.\.\.redactMcpServer\(server\), protocol: resolveMcpProtocolNegotiation\(server\) \}\)\);/);
   assert.match(toolsRoute, /protocol: runtime\?\.protocol \?\? \(config \? resolveMcpProtocolNegotiation\(config\) : null\),/);

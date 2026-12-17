@@ -20,6 +20,7 @@ async function loadTypeScript(path) {
     const videoClipUrl = new URL('../lib/canvas/video-clip.ts', import.meta.url);
     const localEditUrl = new URL('../lib/local-edit.ts', import.meta.url);
     const cangyuanImageUrl = new URL('../lib/cangyuan-image-capabilities.ts', import.meta.url);
+    const cangyuanRoutingUrl = new URL('../packages/contracts/cangyuan-model-routing.ts', import.meta.url);
     const cangyuanProviderUrl = new URL('../lib/cangyuan-provider.ts', import.meta.url);
     const viewportSource = await readFile(viewportUrl, 'utf8');
     const viewportCompiled = ts.transpileModule(viewportSource, {
@@ -33,15 +34,22 @@ async function loadTypeScript(path) {
     const videoClipSource = await readFile(videoClipUrl, 'utf8');
     const localEditSource = await readFile(localEditUrl, 'utf8');
     const cangyuanImageSource = await readFile(cangyuanImageUrl, 'utf8');
+    const cangyuanRoutingSource = await readFile(cangyuanRoutingUrl, 'utf8');
     const cangyuanProviderSource = await readFile(cangyuanProviderUrl, 'utf8');
     const localEditRuntime = ts.transpileModule(localEditSource, {
       compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
       fileName: localEditUrl.pathname,
     }).outputText.replace(/\bexport\s+/g, '');
+    const cangyuanRoutingRuntime = ts.transpileModule(cangyuanRoutingSource, {
+      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+      fileName: cangyuanRoutingUrl.pathname,
+    }).outputText.replace(/\bexport\s+/g, '');
     const cangyuanImageRuntime = ts.transpileModule(cangyuanImageSource, {
       compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
       fileName: cangyuanImageUrl.pathname,
-    }).outputText.replace(/\bexport\s+/g, '');
+    }).outputText
+      .replace(/^\s*import\s+\{\s*parseCangyuanRoutedModelName\s*\}\s+from\s+["']\.\.\/packages\/contracts\/cangyuan-model-routing["'];?\s*$/m, '')
+      .replace(/\bexport\s+/g, '');
     const cangyuanProviderRuntime = ts.transpileModule(cangyuanProviderSource, {
       compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
       fileName: cangyuanProviderUrl.pathname,
@@ -118,7 +126,7 @@ async function loadTypeScript(path) {
       /^\s*import\s+\{[\s\S]*?\}\s+from\s+["']\.\/video-clip["'];?\s*$/m,
       '',
     );
-    return import(`data:text/javascript;base64,${Buffer.from(`${cangyuanImageRuntime}\n${cangyuanProviderRuntime}\n${localEditRuntime}\n${settingsCompiled}\n${maskCompiled}\n${layersCompiled}\n${videoEditorCompiled}\n${videoClipCompiled}\n${viewportCompiled}\n${modelCompiled}`).toString('base64')}`);
+    return import(`data:text/javascript;base64,${Buffer.from(`${cangyuanRoutingRuntime}\n${cangyuanImageRuntime}\n${cangyuanProviderRuntime}\n${localEditRuntime}\n${settingsCompiled}\n${maskCompiled}\n${layersCompiled}\n${videoEditorCompiled}\n${videoClipCompiled}\n${viewportCompiled}\n${modelCompiled}`).toString('base64')}`);
   }
   return import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
 }

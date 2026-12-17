@@ -1,4 +1,5 @@
 import type { TaskState } from './task';
+import { parseCangyuanRoutedModelName } from './cangyuan-model-routing';
 
 export type CangyuanMediaKind = 'music' | '3d';
 export type CangyuanMediaTaskStatus = Extract<TaskState, 'pending' | 'queued' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'cancelled'>;
@@ -43,19 +44,23 @@ export const CANGYUAN_MUSIC_OPTION_KEYS = Object.freeze([
   'output_format',
   'loop',
   'prompt_influence',
+  'taskType',
+  'sunoPreview',
+  'variety',
 ] as const);
 
 export type CangyuanMusicOptionKey = typeof CANGYUAN_MUSIC_OPTION_KEYS[number];
 export type CangyuanMusicParameterRange = readonly [minimum?: number, maximum?: number];
 export type CangyuanMusicModelProfile = {
   modelId: string;
-  family: 'su2' | 'suno-v6' | 'lyria' | 'suno-sfx' | 'suno-workflow' | 'elevenlabs-music' | 'elevenlabs-sfx';
+  family: 'su2' | 'suno-v6' | 'prompt-music' | 'minimax-music' | 'lyria' | 'suno-sfx' | 'suno-workflow' | 'elevenlabs-music' | 'elevenlabs-sfx';
   supportsReferences: false;
   promptRequired: boolean;
   promptMaxLength?: number;
   titleMaxLength?: number;
   styleTextMaxLength?: number;
   lyricsMaxLength?: number;
+  negativeTagsMaxLength?: number;
   durationRange?: CangyuanMusicParameterRange;
   durationValues?: readonly number[];
   durationDefault?: number;
@@ -71,9 +76,14 @@ export type CangyuanMusicModelProfile = {
 
 const SU2_MUSIC_OPTIONS = Object.freeze(['instrumental', 'n'] as const);
 const SUNO_V6_MUSIC_OPTIONS = Object.freeze([
-  'instrumental', 'n', 'title', 'style_text', 'duration', 'audioWeight',
-  'negativeTags', 'personaId', 'personaModel', 'styleWeight', 'version', 'vocalGender', 'weirdnessConstraint',
+  'instrumental', 'n', 'title', 'lyrics', 'style_text', 'duration', 'audioUrl', 'continueAt',
+  'negativeTags', 'styleWeight', 'vocalGender', 'weirdnessConstraint', 'taskType', 'sunoPreview', 'variety',
 ] as const);
+const PROMPT_MUSIC_OPTIONS = Object.freeze([
+  'instrumental', 'n', 'title', 'style_text', 'duration', 'audioWeight', 'negativeTags',
+  'personaId', 'personaModel', 'styleWeight', 'version', 'vocalGender', 'weirdnessConstraint',
+] as const);
+const MINIMAX_MUSIC_OPTIONS = Object.freeze(['title', 'lyrics', 'instrumental', 'n'] as const);
 const LYRIA_MUSIC_OPTIONS = Object.freeze(['title', 'lyrics', 'instrumental', 'seed', 'duration', 'bpm', 'audio_format', 'n'] as const);
 const SUNO_SFX_OPTIONS = Object.freeze(['n', 'sound_key', 'sound_loop', 'sound_tempo', 'version'] as const);
 const SUNO_LYRICS_OPTIONS = Object.freeze([] as const);
@@ -108,11 +118,43 @@ const ELEVENLABS_MUSIC_OPTIONS = Object.freeze(['seed', 'duration', 'force_instr
 const ELEVENLABS_SFX_OPTIONS = Object.freeze(['duration', 'loop', 'output_format', 'prompt_influence', 'n'] as const);
 const SUNO_WEIGHT_RANGE = Object.freeze([0, 1] as const);
 const SUNO_TITLE_MAX_LENGTH = 80;
+const SUNO_V6_LYRICS_MAX_LENGTH = 3_000;
+const SUNO_V6_STYLE_MAX_LENGTH = 200;
+const SUNO_V6_NEGATIVE_TAGS_MAX_LENGTH = 80;
 const ELEVENLABS_AUDIO_FORMAT_SUGGESTIONS = Object.freeze(['mp3', 'mp3_hq'] as const);
 // The detailed sound-effect chapters explicitly allow 0.5 seconds in addition
 // to whole seconds; the model JSON's generic integer type omits this exception.
 const ELEVENLABS_SFX_V2_DURATIONS = Object.freeze([0.5, ...Array.from({ length: 22 }, (_, index) => index + 1)]);
 const ELEVENLABS_SFX_V3_DURATIONS = Object.freeze([0.5, ...Array.from({ length: 30 }, (_, index) => index + 1)]);
+
+const sunoV6Profile = (modelId: string): CangyuanMusicModelProfile => Object.freeze({
+  modelId,
+  family: 'suno-v6',
+  supportsReferences: false,
+  promptRequired: true,
+  promptMaxLength: 3_000,
+  titleMaxLength: SUNO_TITLE_MAX_LENGTH,
+  styleTextMaxLength: SUNO_V6_STYLE_MAX_LENGTH,
+  lyricsMaxLength: SUNO_V6_LYRICS_MAX_LENGTH,
+  negativeTagsMaxLength: SUNO_V6_NEGATIVE_TAGS_MAX_LENGTH,
+  durationRange: Object.freeze([10, 360] as const),
+  durationInteger: true,
+  weightRange: SUNO_WEIGHT_RANGE,
+  allowedOptions: SUNO_V6_MUSIC_OPTIONS,
+});
+
+const promptMusicProfile = (modelId: string): CangyuanMusicModelProfile => Object.freeze({
+  modelId,
+  family: 'prompt-music',
+  supportsReferences: false,
+  promptRequired: true,
+  titleMaxLength: SUNO_TITLE_MAX_LENGTH,
+  styleTextMaxLength: 1_000,
+  durationRange: Object.freeze([10, 360] as const),
+  durationInteger: true,
+  weightRange: SUNO_WEIGHT_RANGE,
+  allowedOptions: PROMPT_MUSIC_OPTIONS,
+});
 
 const workflowProfile = (modelId: string, allowedOptions: readonly CangyuanMusicOptionKey[], promptRequired = false): CangyuanMusicModelProfile => {
   const supportsWeights = allowedOptions.some((key) => ['audioWeight', 'styleWeight', 'weirdnessConstraint'].includes(key));
@@ -131,7 +173,13 @@ const CANGYUAN_MUSIC_MODEL_PROFILES: Readonly<Record<string, CangyuanMusicModelP
   'su2-suno-v6': Object.freeze({ modelId: 'su2-suno-v6', family: 'su2', supportsReferences: false, promptRequired: true, promptMaxLength: 3_000, allowedOptions: SU2_MUSIC_OPTIONS }),
   'su2-suno-v6-mini': Object.freeze({ modelId: 'su2-suno-v6-mini', family: 'su2', supportsReferences: false, promptRequired: true, promptMaxLength: 3_000, allowedOptions: SU2_MUSIC_OPTIONS }),
   'su2-suno-v6-wild': Object.freeze({ modelId: 'su2-suno-v6-wild', family: 'su2', supportsReferences: false, promptRequired: true, promptMaxLength: 3_000, allowedOptions: SU2_MUSIC_OPTIONS }),
-  'suno-v6': Object.freeze({ modelId: 'suno-v6', family: 'suno-v6', supportsReferences: false, promptRequired: true, titleMaxLength: SUNO_TITLE_MAX_LENGTH, styleTextMaxLength: 1_000, durationRange: Object.freeze([10, 360] as const), durationInteger: true, weightRange: SUNO_WEIGHT_RANGE, allowedOptions: SUNO_V6_MUSIC_OPTIONS }),
+  'suno-v6': sunoV6Profile('suno-v6'),
+  'suno-v6-mini': sunoV6Profile('suno-v6-mini'),
+  'suno-v6-wild': sunoV6Profile('suno-v6-wild'),
+  'mureka-v9.5': promptMusicProfile('mureka-v9.5'),
+  'sonauto-v3': promptMusicProfile('sonauto-v3'),
+  'minimax-music-3.0': Object.freeze({ modelId: 'minimax-music-3.0', family: 'minimax-music', supportsReferences: false, promptRequired: true, allowedOptions: MINIMAX_MUSIC_OPTIONS }),
+  'minimax-audio-music-3.0': Object.freeze({ modelId: 'minimax-audio-music-3.0', family: 'minimax-music', supportsReferences: false, promptRequired: true, allowedOptions: MINIMAX_MUSIC_OPTIONS }),
   'lyria-3.5': Object.freeze({ modelId: 'lyria-3.5', family: 'lyria', supportsReferences: false, promptRequired: true, promptMaxLength: 10_000, titleMaxLength: 160, lyricsMaxLength: 20_000, durationRange: Object.freeze([5, 300] as const), durationInteger: true, seedRange: Object.freeze([0, 2_147_483_647] as const), bpmRange: Object.freeze([30, 300] as const), allowedOptions: LYRIA_MUSIC_OPTIONS }),
   'lyria-3-pro': Object.freeze({ modelId: 'lyria-3-pro', family: 'lyria', supportsReferences: false, promptRequired: true, promptMaxLength: 10_000, titleMaxLength: 160, lyricsMaxLength: 20_000, durationRange: Object.freeze([5, 300] as const), durationInteger: true, seedRange: Object.freeze([0, 2_147_483_647] as const), bpmRange: Object.freeze([30, 300] as const), allowedOptions: LYRIA_MUSIC_OPTIONS }),
   'suno-sfx': Object.freeze({ modelId: 'suno-sfx', family: 'suno-sfx', supportsReferences: false, promptRequired: true, soundTempoRange: Object.freeze([1, 300] as const), allowedOptions: SUNO_SFX_OPTIONS }),
@@ -172,7 +220,8 @@ const CANGYUAN_MUSIC_MODEL_PROFILES: Readonly<Record<string, CangyuanMusicModelP
 export const CANGYUAN_MUSIC_MODEL_PROFILE_LIST: readonly CangyuanMusicModelProfile[] = Object.freeze(Object.values(CANGYUAN_MUSIC_MODEL_PROFILES));
 
 export function getCangyuanMusicModelProfile(modelId: string): CangyuanMusicModelProfile | null {
-  return CANGYUAN_MUSIC_MODEL_PROFILES[String(modelId || '')] || null;
+  const { publicModel } = parseCangyuanRoutedModelName(modelId);
+  return CANGYUAN_MUSIC_MODEL_PROFILES[publicModel] || null;
 }
 
 export function parseCangyuanMusicOptions(value: unknown): CangyuanMusicOptions {
@@ -182,7 +231,7 @@ export function parseCangyuanMusicOptions(value: unknown): CangyuanMusicOptions 
   const unknownKeys = Object.keys(input).filter((key) => !(CANGYUAN_MUSIC_OPTION_KEYS as readonly string[]).includes(key));
   if (unknownKeys.length) throw new Error(`未支持的音乐参数：${unknownKeys.join(', ')}`);
 
-  for (const key of ['uploadUrl', 'audioUrl', 'sourceTaskId', 'sourceAudioId', 'title', 'lyrics', 'style_text', 'negativeTags', 'personaId', 'personaName', 'personaDescription', 'personaModel', 'version', 'vocalGender', 'audio_format', 'output_format', 'sound_key', 'stemType', 'stemName', 'tags', 'continueAt', 'infillStartS', 'infillEndS']) {
+  for (const key of ['uploadUrl', 'audioUrl', 'sourceTaskId', 'sourceAudioId', 'title', 'lyrics', 'style_text', 'negativeTags', 'personaId', 'personaName', 'personaDescription', 'personaModel', 'version', 'vocalGender', 'audio_format', 'output_format', 'sound_key', 'stemType', 'stemName', 'tags', 'continueAt', 'infillStartS', 'infillEndS', 'taskType', 'variety']) {
     if (input[key] !== undefined && typeof input[key] !== 'string') throw new Error(`${key} 必须是字符串`);
   }
   if (input.uploadUrls !== undefined && (!Array.isArray(input.uploadUrls) || input.uploadUrls.some((item) => typeof item !== 'string'))) {
@@ -191,6 +240,7 @@ export function parseCangyuanMusicOptions(value: unknown): CangyuanMusicOptions 
   if (input.instrumental !== undefined && typeof input.instrumental !== 'boolean') throw new Error('instrumental 必须是布尔值');
   if (input.force_instrumental !== undefined && typeof input.force_instrumental !== 'boolean') throw new Error('force_instrumental 必须是布尔值');
   if (input.customMode !== undefined && typeof input.customMode !== 'boolean') throw new Error('customMode 必须是布尔值');
+  if (input.sunoPreview !== undefined && typeof input.sunoPreview !== 'boolean') throw new Error('sunoPreview 必须是布尔值');
   if (input.sound_loop !== undefined && typeof input.sound_loop !== 'boolean') throw new Error('sound_loop 必须是布尔值');
   if (input.loop !== undefined && typeof input.loop !== 'boolean') throw new Error('loop 必须是布尔值');
   if (input.n !== undefined && input.n !== 1) throw new Error('n 目前只支持 1');
@@ -260,6 +310,7 @@ export function validateCangyuanMusicInput(modelId: string, input: { prompt?: st
     options.audioUrl = options.audioUrl.trim();
     if (!isPublicHttpUrl(options.audioUrl)) throw new Error('audioUrl 必须是公网音频地址');
   }
+  if (profile.family === 'suno-v6') validateSunoV6Options(profile, options);
   if (options.stemType !== undefined) {
     options.stemType = options.stemType.trim();
     if (!options.stemType) throw new Error('请选择音轨分离方式');
@@ -297,6 +348,9 @@ export function validateCangyuanMusicInput(modelId: string, input: { prompt?: st
   if (options.lyrics !== undefined && profile.lyricsMaxLength !== undefined && options.lyrics.length > profile.lyricsMaxLength) {
     throw new Error(`歌词最多 ${profile.lyricsMaxLength} 个字符`);
   }
+  if (options.negativeTags !== undefined && profile.negativeTagsMaxLength !== undefined && options.negativeTags.length > profile.negativeTagsMaxLength) {
+    throw new Error(`排除风格最多 ${profile.negativeTagsMaxLength} 个字符`);
+  }
   if (options.duration !== undefined && options.duration <= 0) throw new Error('时长必须大于 0 秒');
   if (options.duration !== undefined && profile.durationInteger !== false && !Number.isInteger(options.duration)) {
     throw new Error('时长必须是整数秒');
@@ -330,6 +384,58 @@ export function validateCangyuanMusicInput(modelId: string, input: { prompt?: st
   validateMusicRange(profile.modelId, '音效节奏速度', options.sound_tempo, profile.soundTempoRange);
 
   return { ...options, prompt };
+}
+
+function validateSunoV6Options(
+  profile: CangyuanMusicModelProfile,
+  options: CangyuanMusicOptions,
+) {
+  const taskType = options.taskType || 'text_to_music';
+  const audioTaskTypes = ['upload_cover', 'upload_extend', 'reference_to_music'];
+  const previewControls = [options.duration, options.styleWeight, options.weirdnessConstraint, options.variety];
+
+  if (taskType === 'lyrics_to_music') {
+    if (!options.lyrics?.trim()) throw new Error('task_type=lyrics_to_music 必须提供 lyrics');
+    if (options.instrumental === true) throw new Error('task_type=lyrics_to_music 必须设置 instrumental=false');
+    options.instrumental = false;
+  }
+  if (options.negativeTags !== undefined
+    && (taskType !== 'lyrics_to_music' || !options.lyrics?.trim() || options.instrumental === true)) {
+    throw new Error('negative_tags 仅适用于带自定义歌词的人声歌曲');
+  }
+  if (audioTaskTypes.includes(taskType) && !options.audioUrl) {
+    throw new Error(`${taskType} 必须提供 audio_url`);
+  }
+  if (!audioTaskTypes.includes(taskType) && options.audioUrl !== undefined) {
+    throw new Error('audio_url 仅适用于 upload_cover、upload_extend 或 reference_to_music');
+  }
+  if (taskType === 'upload_extend') {
+    if (options.continueAt === undefined) throw new Error('task_type=upload_extend 必须提供 continue_at');
+    const continueAt = Number(options.continueAt);
+    if (!Number.isInteger(continueAt) || continueAt < 0 || continueAt > 3_600) {
+      throw new Error('continue_at 必须是 0–3600 之间的整数秒');
+  }
+  } else if (options.continueAt !== undefined) {
+    throw new Error('continue_at 仅适用于 upload_extend');
+  }
+  if (profile.modelId === 'suno-v6-wild' && taskType === 'upload_extend' && options.sunoPreview !== true) {
+    throw new Error('suno-v6-wild 续写必须开启 suno_preview=true');
+  }
+
+  const hasLyricsOrInstrumental = Boolean(options.lyrics?.trim()) || options.instrumental === true;
+  if (options.sunoPreview === true && !hasLyricsOrInstrumental) {
+    throw new Error('suno_preview=true 时必须提供歌词或开启纯音乐');
+  }
+  if (previewControls.some((value) => value !== undefined) && options.sunoPreview !== true) {
+    throw new Error('duration、style_weight、weirdness_constraint、variety 需要开启 suno_preview=true');
+  }
+  if (previewControls.some((value) => value !== undefined) && !hasLyricsOrInstrumental) {
+    throw new Error('Suno Preview 参数需要提供歌词或开启纯音乐');
+  }
+  if (options.vocalGender !== undefined
+    && (options.sunoPreview !== true || taskType !== 'lyrics_to_music' || !options.lyrics?.trim())) {
+    throw new Error('vocal_gender 需要开启 suno_preview 并提供自定义歌词');
+  }
 }
 
 function validateMusicRange(modelId: string, label: string, value: number | undefined, range: CangyuanMusicParameterRange | undefined, unit = '') {

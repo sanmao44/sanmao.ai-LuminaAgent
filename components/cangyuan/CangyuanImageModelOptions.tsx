@@ -43,6 +43,7 @@ export default function CangyuanImageModelOptions({
   const hasAdvancedOptions = Boolean(
     profile.supportsSeed
     || profile.supportsSafetyIdentifier
+    || profile.supportsThinkingLevel
     || profile.supportsSvgOptions
     || profile.advancedParameters?.length,
   );
@@ -136,6 +137,38 @@ export default function CangyuanImageModelOptions({
         </>
       )}
 
+      {profile.supportsLayerOutput && (
+        <>
+          <label className="creation-field creation-toggle cangyuan-image-wide-field">
+            <small>按图层分别输出</small>
+            <button
+              type="button"
+              className={settings.layer ? "active" : ""}
+              aria-pressed={Boolean(settings.layer)}
+              onClick={() => onChange({ ...settings, layer: !settings.layer })}
+            >
+              <span>{settings.layer ? "开启图层拆分" : "普通图片"}</span>
+              <i />
+            </button>
+          </label>
+          {settings.layer && (
+            <label className="creation-field cangyuan-image-wide-field">
+              <small>最多输出图层</small>
+              <input
+                className="creation-field-input"
+                type="number"
+                min={1}
+                max={6}
+                step={1}
+                value={settings.layerMaxCount ?? 4}
+                onChange={(event) => onChange({ ...settings, layerMaxCount: event.target.value === "" ? undefined : Math.max(1, Math.min(6, Math.round(Number(event.target.value)))) })}
+              />
+              <em>默认 4 层，最多 6 层；按实际交付层数计费</em>
+            </label>
+          )}
+        </>
+      )}
+
       {profile.supportsPromptOptimization && (
         <label className="creation-field creation-toggle cangyuan-image-wide-field">
           <small>提示词优化</small>
@@ -158,10 +191,82 @@ export default function CangyuanImageModelOptions({
         </p>
       )}
 
+      {profile.supportsUpscaleTask && (
+        <>
+          <label className="creation-field cangyuan-image-wide-field">
+            <small>执行任务</small>
+            <SelectMenu
+              portalZIndex={portalZIndex}
+              value={settings.task === "UPSCALE" ? "upscale" : "generate"}
+              onChange={(value) => onChange({ ...settings, task: value === "upscale" ? "UPSCALE" : undefined })}
+              options={[
+                { value: "generate", label: "生成图片" },
+                { value: "upscale", label: "高清放大参考图" },
+              ]}
+              ariaLabel="图像任务"
+            />
+          </label>
+          {settings.task === "UPSCALE" && (
+            <p className="creation-hint cangyuan-image-wide-field">高清放大需要一张参考图；本任务不会发送描述词或尺寸设置。</p>
+          )}
+        </>
+      )}
+
+      {profile.cangyuanImageTask === "topaz-precision" && (
+        <label className="creation-field cangyuan-image-wide-field">
+          <small>放大倍率（1–4）</small>
+          <input
+            className="creation-field-input"
+            type="number"
+            min={1}
+            max={4}
+            step="any"
+            value={typeof settings.upscaleFactor === "number" ? settings.upscaleFactor : 2}
+            onChange={(event) => onChange({ ...settings, upscaleFactor: event.target.value === "" ? undefined : Number(event.target.value) })}
+          />
+          <em>来源与目标像素规模根据图片尺寸和倍率自动计算。</em>
+        </label>
+      )}
+
+      {profile.cangyuanImageTask === "topaz-generative" && (
+        <label className="creation-field cangyuan-image-wide-field">
+          <small>放大倍率</small>
+          <SelectMenu
+            portalZIndex={portalZIndex}
+            value={settings.upscaleFactor === "4" ? "4" : "2"}
+            onChange={(value) => onChange({ ...settings, upscaleFactor: value as "2" | "4" })}
+            options={[{ value: "2", label: "2×" }, { value: "4", label: "4×" }]}
+            ariaLabel="生成式放大倍率"
+          />
+          <em>来源与目标像素规模根据图片尺寸和倍率自动计算。</em>
+        </label>
+      )}
+
+      {profile.cangyuanImageTask?.startsWith("topaz-") && (
+        <p className="creation-hint cangyuan-image-wide-field">Topaz 会直接处理一张参考图，不发送描述词。</p>
+      )}
+
       {hasAdvancedOptions && (
         <details className="cangyuan-image-advanced cangyuan-image-wide-field">
           <summary>细节控制</summary>
           <div className="cangyuan-image-advanced-grid">
+            {profile.supportsThinkingLevel && (
+              <label className="creation-field">
+                <small>思考强度</small>
+                <SelectMenu
+                  portalZIndex={portalZIndex}
+                  value={settings.thinkingLevel || "default"}
+                  onChange={(value) => onChange({ ...settings, thinkingLevel: value === "default" ? undefined : value as NonNullable<ImageCreationSettings["thinkingLevel"]> })}
+                  options={[
+                    { value: "default", label: "默认 · minimal" },
+                    { value: "minimal", label: "minimal" },
+                    { value: "medium", label: "medium" },
+                    { value: "high", label: "high" },
+                  ]}
+                  ariaLabel="图像思考强度"
+                />
+              </label>
+            )}
             {profile.supportsSeed && (
               <label className="creation-field">
                 <small>随机种子</small>

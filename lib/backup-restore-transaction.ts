@@ -43,6 +43,22 @@ export async function recoverInterruptedStorageRestore(dataRoot: string) {
 }
 
 type RestorePhase = 'active' | 'committed' | 'rolled-back';
+const JOURNAL_RENAME_RETRY_DELAYS_MS = [20, 50, 100] as const;
+const RETRYABLE_JOURNAL_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+
+async function renameJournalWithRetry(temporary: string, journal: string) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rename(temporary, journal);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      const delayMs = JOURNAL_RENAME_RETRY_DELAYS_MS[attempt];
+      if (!code || !RETRYABLE_JOURNAL_RENAME_CODES.has(code) || delayMs === undefined) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
 type CleanupResult = { cleanupWarning?: 'RESTORE_CLEANUP_PENDING' };
 type RecoveryResult = CleanupResult & { integrityWarning?: 'RESTORE_LEGACY_INTEGRITY_UNVERIFIED' };
 type CapturedEntry = { target: string; existed: boolean; backup?: string; captured: boolean; sha256?: string; rollbackStarted?: boolean };
@@ -130,7 +146,7 @@ export class BackupRestoreTransaction {
     const temporary = `${this.journal}.tmp`;
     await writeFile(temporary, JSON.stringify({ version: this.version, phase, entries: [...this.captured.values()], operations: [...this.operations.values()],
       ...(this.legacyUnverifiedTargets.length ? { legacyUnverifiedTargets: this.legacyUnverifiedTargets } : {}) }, null, 2), { flush: true });
-    await rename(temporary, this.journal);
+    await renameJournalWithRetry(temporary, this.journal);
     await syncDirectory(this.root);
   }
 

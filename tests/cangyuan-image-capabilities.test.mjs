@@ -5,9 +5,9 @@ import { createTsRequire } from './ts-require.mjs';
 const { CANGYUAN_IMAGE_PUBLIC_MODEL_NAMES, getCangyuanImageModelProfile } =
   createTsRequire(process.cwd())('./lib/cangyuan-image-capabilities');
 
-test('registry covers the 73 exact public image model names', () => {
-  assert.equal(CANGYUAN_IMAGE_PUBLIC_MODEL_NAMES.length, 73);
-  assert.equal(new Set(CANGYUAN_IMAGE_PUBLIC_MODEL_NAMES).size, 73);
+test('registry covers the 79 exact public image model names', () => {
+  assert.equal(CANGYUAN_IMAGE_PUBLIC_MODEL_NAMES.length, 79);
+  assert.equal(new Set(CANGYUAN_IMAGE_PUBLIC_MODEL_NAMES).size, 79);
   assert.equal(getCangyuanImageModelProfile('Midjourney-v8.1')?.publicModel, 'Midjourney-v8.1');
   assert.equal(getCangyuanImageModelProfile('midjourney-v8.1'), null);
   assert.equal(getCangyuanImageModelProfile('unlisted-image-model'), null);

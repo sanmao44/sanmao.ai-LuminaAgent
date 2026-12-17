@@ -1562,10 +1562,10 @@ async function waitForImageTask(provider: RuntimeProvider, initial: any, signal?
   throw acceptedProviderTaskError(new Error(`图片任务 ${taskId} 等待超时，请稍后到服务商控制台查看任务状态`), taskId);
 }
 
-async function waitForCangyuanImageTask(provider: RuntimeProvider, initial: any, endpoint: 'generations' | 'edits', signal?: AbortSignal, allowSvgOutput = false) {
+async function waitForCangyuanImageTask(provider: RuntimeProvider, initial: any, signal?: AbortSignal, allowSvgOutput = false) {
   const taskId = taskIdFrom(initial);
   if (!taskId) return normalizeImages(initial, allowSvgOutput);
-  const statusUrl = providerEndpoint(provider, `/images/${endpoint}/${encodeURIComponent(taskId)}`, `/images/${endpoint}/${encodeURIComponent(taskId)}`);
+  const statusUrl = providerEndpoint(provider, `/images/tasks/${encodeURIComponent(taskId)}`, `/images/tasks/${encodeURIComponent(taskId)}`);
   const deadline = Date.now() + IMAGE_REQUEST_TIMEOUT;
   let detachedFromCaller = false;
   while (Date.now() < deadline) {
@@ -1608,11 +1608,14 @@ type CangyuanImageRequestInput = ImageModelParameters & {
   responseFormat?: 'url' | 'b64_json';
   background?: 'transparent' | 'opaque' | 'auto';
   fidelity?: 'high' | 'low';
+  task?: 'UPSCALE';
+  upscaleFactor?: number | '2' | '4';
 };
 
 function cangyuanParameterError(model: string, parameter: string, value: string) {
   const labels: Record<string, string> = {
     resolution: '输出清晰度', tier: '生成档位', series: '图片系列', variant: '生成模式', seed: '随机种子',
+    task: '图像任务', upscale_factor: '放大倍率',
     enable_prompt_expansion: '提示词扩写', quality: '图片质量', output_format: '输出格式',
     background: '背景方式', response_format: '响应格式', input_fidelity: '参考图保真度',
     size: '图片尺寸', aspect_ratio: '图片比例', style: '风格偏好', negative_prompt: '不希望出现的内容',
@@ -1685,6 +1688,16 @@ function buildCangyuanImageParameters(rawModelId: string, input: CangyuanImageRe
     throw new Error(`沧元模型 ${rawModelId} 的提示词最多 ${profile.promptMaxLength} 个字符。`);
   }
 
+  const isBananaUpscale = profile.supportsUpscaleTask && input.task === 'UPSCALE';
+  const isTopaz = profile.cangyuanImageTask?.startsWith('topaz-') === true;
+  if (!input.prompt.trim() && !isBananaUpscale && !isTopaz) throw new Error(`沧元模型 ${rawModelId} 需要填写提示词。`);
+  if (input.task !== undefined && !isBananaUpscale) throw cangyuanParameterError(rawModelId, 'task', input.task);
+  if ((isBananaUpscale || isTopaz) && endpoint !== 'generations') throw new Error(`${rawModelId} 的图像处理任务仅支持生图接口。`);
+  if (isBananaUpscale && input.references.length !== 1) throw new Error('Banana 3 高清放大需要且只需要一张参考图。');
+  if (input.upscaleFactor !== undefined && profile.cangyuanImageTask !== 'topaz-precision' && profile.cangyuanImageTask !== 'topaz-generative') {
+    throw cangyuanParameterError(rawModelId, 'upscale_factor', String(input.upscaleFactor));
+  }
+
   if (count > (profile.nMax ?? 1)) {
     throw new Error(`沧元模型 ${rawModelId} 文档中的 n 最大值为 ${profile.nMax ?? 1}，请将生成数量调低。`);
   }
@@ -1717,6 +1730,16 @@ function buildCangyuanImageParameters(rawModelId: string, input: CangyuanImageRe
   }
 
   const parameters: Record<string, unknown> = {};
+  if (isBananaUpscale) parameters.task = 'UPSCALE';
+  if (profile.cangyuanImageTask === 'topaz-precision') {
+    const factor = input.upscaleFactor === undefined ? 2 : typeof input.upscaleFactor === 'number' ? input.upscaleFactor : Number(input.upscaleFactor);
+    if (!Number.isFinite(factor) || factor < 1 || factor > 4) throw cangyuanParameterError(rawModelId, 'upscale_factor', String(input.upscaleFactor));
+    parameters.upscale_factor = factor;
+  } else if (profile.cangyuanImageTask === 'topaz-generative') {
+    const factor = input.upscaleFactor === undefined ? '2' : input.upscaleFactor;
+    if (factor !== '2' && factor !== '4') throw cangyuanParameterError(rawModelId, 'upscale_factor', String(factor));
+    parameters.upscale_factor = factor;
+  }
   const resolutionOptions = profile.resolutionEnum || [];
   if (resolutionOptions.length) {
     const requestedResolution = input.resolution || profile.resolutionDefault;
@@ -1880,6 +1903,7 @@ function buildCangyuanImageParameters(rawModelId: string, input: CangyuanImageRe
   addAdvancedNumber('sw', 'sw', 'sw', input.styleWeight, 0, 1000, 10);
   addAdvancedNumber('weird', 'weird', 'weird', input.weird, 0, 3000, 50);
 
+  if (!isBananaUpscale && !isTopaz) {
   const requestedRatio = !input.aspectRatio
     ? '1:1'
     : ['auto', '自动'].includes(input.aspectRatio)
@@ -1946,6 +1970,8 @@ function buildCangyuanImageParameters(rawModelId: string, input: CangyuanImageRe
     if (input.resolution && !['1K', 'auto', '自动'].includes(input.resolution.toUpperCase())) throw cangyuanParameterError(rawModelId, 'resolution', input.resolution);
   }
 
+  }
+
   if (input.quality && input.quality !== '自动') {
     if (!profile.qualityEnum.includes(input.quality)) throw cangyuanParameterError(rawModelId, 'quality', input.quality);
     parameters.quality = input.quality;
@@ -1972,6 +1998,9 @@ async function generateCangyuanImage(
   signal?: AbortSignal,
 ) {
   const { count, parameters } = buildCangyuanImageParameters(rawModelId, input, endpoint);
+  const profile = getCangyuanImageModelProfile(rawModelId);
+  const isBananaUpscale = profile?.supportsUpscaleTask === true && input.task === 'UPSCALE';
+  const isTopaz = profile?.cangyuanImageTask?.startsWith('topaz-') === true;
   const allowSvgOutput = endpoint === 'generations' && input.outputFormat === 'svg';
   if (input.markupImage && endpoint !== 'edits') throw cangyuanParameterError(rawModelId, 'markup', '仅支持改图');
   if (input.markupImage && input.mask) throw cangyuanParameterError(rawModelId, 'markup', '不能与蒙版同时使用');
@@ -2010,6 +2039,17 @@ async function generateCangyuanImage(
         .then((prepared) => uploadCangyuanImage(provider, prepared, signal))),
     ];
     markupUpload = uploadCangyuanImage(provider, markup, signal);
+  } else if (isTopaz) {
+    const prepared = await prepareCangyuanImageUpload(provider, input.references[0], signal);
+    let metadata: sharp.Metadata;
+    try { metadata = await sharp(prepared.bytes).metadata(); }
+    catch { throw providerImageInputError('无法读取 Topaz 参考图的像素尺寸，请重新上传有效图片。'); }
+    if (!metadata.width || !metadata.height) throw providerImageInputError('Topaz 参考图缺少有效的像素尺寸。');
+    const sourceMegapixels = Number(((metadata.width * metadata.height) / 1_000_000).toFixed(4));
+    parameters.source_megapixels = sourceMegapixels;
+    const upscaleFactor = Number(parameters.upscale_factor);
+    if (Number.isFinite(upscaleFactor)) parameters.output_megapixels = Number((sourceMegapixels * upscaleFactor ** 2).toFixed(4));
+    referenceUploads = [uploadCangyuanImage(provider, prepared, signal)];
   } else {
     referenceUploads = input.references.map((reference) => prepareCangyuanImageUpload(provider, reference, signal)
       .then((prepared) => uploadCangyuanImage(provider, prepared, signal)));
@@ -2024,11 +2064,11 @@ async function generateCangyuanImage(
   if (markup) parameters.markup = markup;
   const body: Record<string, unknown> = {
     model: rawModelId,
-    prompt: input.prompt,
+    ...(!isBananaUpscale && !isTopaz ? { prompt: input.prompt } : {}),
     async: true,
     ...(count > 1 ? { n: count } : {}),
     ...parameters,
-    ...(references.length ? { images: references } : {}),
+    ...(isTopaz && references.length ? { image_url: references[0] } : references.length ? { images: references } : {}),
     ...(mask ? { mask } : {}),
   };
   const data = await fetchJson(providerEndpoint(provider, `/images/${endpoint}`, `/images/${endpoint}`), {
@@ -2037,7 +2077,7 @@ async function generateCangyuanImage(
     body: JSON.stringify(body),
   }, IMAGE_REQUEST_TIMEOUT, signal, allowSvgOutput);
   if (extractImages(data, allowSvgOutput).length) return normalizeImages(data, allowSvgOutput);
-  if (taskIdFrom(data)) return waitForCangyuanImageTask(provider, data, endpoint, signal, allowSvgOutput);
+  if (taskIdFrom(data)) return waitForCangyuanImageTask(provider, data, signal, allowSvgOutput);
   return normalizeImages(data, allowSvgOutput);
 }
 

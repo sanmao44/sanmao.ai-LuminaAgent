@@ -56,7 +56,7 @@ test('桌面任务在 Windows 首次使用时自动安装并启动固定的本�
   }
 });
 
-test('Windows 与 Linux 桌面运行时已安装时只启动；仅未接入的平台才报告不支持', async () => {
+test('已安装的跨平台桌面运行时直接进入启动边界，未安装的运行时才下载', async () => {
   const calls = [];
   const dependencies = {
     isAvailable: () => true,
@@ -68,11 +68,87 @@ test('Windows 与 Linux 桌面运行时已安装时只启动；仅未接入的�
   assert.deepEqual(ready, { state: 'ready', installedNow: false, catalogId: 'windows-mcp' });
   const linux = await mcp.prepareAgentDesktopRuntime({}, { ...dependencies, platform: 'linux' });
   assert.deepEqual(linux, { state: 'ready', installedNow: false, catalogId: 'computer-use' });
-  assert.deepEqual(calls, ['start', 'start']);
-  const unsupported = await mcp.prepareAgentDesktopRuntime({}, { ...dependencies, platform: 'darwin' });
+  const macOS = await mcp.prepareAgentDesktopRuntime({}, { ...dependencies, platform: 'darwin' });
+  assert.deepEqual(macOS, { state: 'ready', installedNow: false, catalogId: 'computer-use' });
+  assert.deepEqual(calls, ['start', 'start', 'start']);
+  const unsupported = await mcp.prepareAgentDesktopRuntime({}, { ...dependencies, platform: 'freebsd' });
   assert.equal(unsupported.state, 'unsupported');
-  assert.match(unsupported.reason, /darwin/);
-  assert.deepEqual(calls, ['start', 'start'], 'unsupported platforms must not start another OS runtime');
+  assert.match(unsupported.reason, /freebsd/);
+  assert.deepEqual(calls, ['start', 'start', 'start'], 'unsupported platforms must not start another OS runtime');
+});
+
+test('Linux 桌面依赖按已识别发行版选择固定包，并通过 pkexec 自动补齐后复查', async () => {
+  const plan = mcp.linuxDesktopPackagePlan('ID=ubuntu\nID_LIKE="debian"\n', ['apt-get']);
+  assert.equal(plan.manager, 'apt-get');
+  assert.ok(plan.packages.includes('xdotool'));
+  assert.ok(plan.packages.includes('gir1.2-atspi-2.0'));
+  const fedora = mcp.linuxDesktopPackagePlan('ID=fedora\n', ['dnf']);
+  assert.ok(fedora.packages.includes('xwininfo'));
+  const arch = mcp.linuxDesktopPackagePlan('ID=arch\n', ['pacman']);
+  assert.ok(arch.packages.includes('xorg-xwininfo'));
+  assert.equal(mcp.linuxDesktopPackagePlan('ID=unknown\n', ['apt-get']), null);
+
+  const commands = [];
+  const logs = [];
+  let inspections = 0;
+  const result = await mcp.ensureLinuxDesktopDependencies({ onLog: (message) => logs.push(message) }, {
+    platform: 'linux',
+    env: { DISPLAY: ':0', PATH: '/usr/bin' },
+    uid: 1000,
+    osRelease: 'ID=ubuntu\nID_LIKE=debian\n',
+    findExecutable: (name) => ({ 'apt-get': '/usr/bin/apt-get', pkexec: '/usr/bin/pkexec' })[name] || null,
+    inspect: async () => ++inspections === 1 ? ['xdotool', 'AT-SPI2'] : [],
+    runCommand: async (command, args) => { commands.push([command, [...args]]); return { stdout: '', stderr: '' }; },
+  });
+
+  assert.deepEqual(result, { repaired: true, missing: ['xdotool', 'AT-SPI2'] });
+  assert.deepEqual(commands, [
+    ['/usr/bin/pkexec', ['/usr/bin/apt-get', 'update']],
+    ['/usr/bin/pkexec', ['/usr/bin/apt-get', 'install', '-y', '--no-install-recommends', ...plan.packages]],
+  ]);
+  assert.ok(logs.some((message) => message.includes('自动补齐')));
+  assert.ok(logs.some((message) => message.includes('复查通过')));
+});
+
+test('Linux 桌面依赖缺少图形会话或无法匹配发行版时不猜包、不执行安装', async () => {
+  let commands = 0;
+  await assert.rejects(() => mcp.ensureLinuxDesktopDependencies({}, {
+    platform: 'linux', env: { PATH: '/usr/bin' }, inspect: async () => ['xdotool'],
+  }), /没有找到 DISPLAY/);
+  await assert.rejects(() => mcp.ensureLinuxDesktopDependencies({}, {
+    platform: 'linux', env: { DISPLAY: ':0', PATH: '/usr/bin' }, osRelease: 'ID=unknown',
+    inspect: async () => ['xdotool'], findExecutable: () => '/usr/bin/apt-get',
+    runCommand: async () => { commands += 1; return { stdout: '', stderr: '' }; },
+  }), /没有受支持的自动修复方案/);
+  assert.equal(commands, 0);
+});
+
+test('Linux MCP 启动前会运行依赖修复，并把运行日志放进实际服务状态', async () => {
+  const dir = tempDir();
+  const calls = [];
+  try {
+    const status = await mcp.startCatalogServer('computer-use', { dataDir: dir }, {
+      platform: 'linux',
+      isAvailable: () => true,
+      isInstalled: () => true,
+      isRunning: () => false,
+      repairLinuxDesktop: async ({ signal, onLog }) => {
+        assert.ok(signal instanceof AbortSignal);
+        calls.push('repair');
+        onLog('[桌面环境] 依赖已复查通过。\n');
+      },
+      listTools: async (config) => {
+        assert.equal(config.catalogId, 'computer-use');
+        calls.push('start');
+        return [];
+      },
+    });
+    assert.deepEqual(calls, ['repair', 'start']);
+    assert.match(status.logTail, /依赖已复查通过/);
+    assert.equal(status.error, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('用户没明确要求时，启动和关闭本地运行时都被拒绝', async () => {

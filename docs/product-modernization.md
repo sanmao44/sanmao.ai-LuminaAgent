@@ -389,8 +389,41 @@
 ### 本轮 Agent 桌面执行闭环与安装包核验（2026-12-17）
 
 - 桌面能力现在按运行 SANMAO.AI Agent 服务的本机系统选择适配器：Windows 沿用 FlaUI；Linux x64/X11 按需下载固定版本 Computer Use 运行包并校验 SHA-256。Linux 桥接将无障碍观察、屏幕观察、窗口操作和 GUI 操作分成独立 MCP 工具；遵守明确的禁止输入/截图指令，写操作后必须获取新观察证据。
-- HCU 上游实现的 macOS provider 尚未被 SANMAO.AI 接入。上游 macOS 构建依赖 Go、Swift、macOS SDK 和配套 provider app；使用时还需对相应 provider 授予 Accessibility 与 Screen Recording 权限。参考：[HCU 平台要求](https://github.com/microsoft/Hybrid-Computer-Use/blob/v1.0.1/docs/PLATFORMS.md)。
-- 验证：`npm run check` 通过（类型检查、更新清单、5,132 项测试通过、12 项跳过、生产构建 72 个静态页面）；另以 `SANMAO_RUN_AGENT_SANDBOX_LOOP_INTEGRATION=1` 在真实 Windows OS 沙箱执行“原检查失败 → Agent 写入项目修复 → 重跑原检查通过”，1 项通过。对当前提交构建的发布 ZIP 实际解压核对，Linux 桌面桥接与目录配置文件均已包含。
+- HCU 上游 macOS provider 需从固定提交构建，包含 Go 主程序与签名的 `ComputerUseProvider.app`；使用时操作系统要求授予辅助功能与屏幕录制权限。参考：[HCU 平台要求](https://github.com/microsoft/Hybrid-Computer-Use/blob/v1.0.1/docs/PLATFORMS.md)。
+- 上一阶段验证：`npm run check` 通过（类型检查、更新清单、5,132 项测试通过、12 项跳过、生产构建 72 个静态页面）；另以 `SANMAO_RUN_AGENT_SANDBOX_LOOP_INTEGRATION=1` 在真实 Windows OS 沙箱执行“原检查失败 → Agent 写入项目修复 → 重跑原检查通过”，1 项通过。对当时提交构建的发布 ZIP 实际解压核对，Linux 桌面桥接与目录配置文件均已包含。
 - 实测范围：真实 OS 沙箱路径已验证；Linux GUI 仍只由模拟 MCP 覆盖，本机没有 Linux/X11 会话；没有真实窗口操作或模型/Provider 调用。
-- 尚未完成：Linux 桌面二进制以外的系统组件仍不会由 Agent 自动安装；macOS 没有发布可用的 bundled provider；纯远程网页请求仍运行在 SANMAO.AI 服务主机，不能直接控制浏览器所在电脑的窗口。窗口操作发生在运行本机 Agent 服务的主机，桌面应用启动后由 Agent 按需启动组件，无需单独手动启动 MCP。
-- 下一阶段按用户真实完成路径推进：先让每个平台在随应用启动的本机服务里自动完成依赖预检和可授权修复，再补齐 macOS provider 的固定来源构建、持久安装和权限引导；任何系统权限弹窗须准确指出由操作系统要求。最后对 Windows、Linux/X11、macOS 分别做“读取窗口 → 获批操作 → 复查状态 → 交付”真实桌面验收。未经这些验收，不将桌面执行描述为全平台完成。
+- 尚未完成：Linux 桌面二进制以外的系统组件仍不会由 Agent 自动安装；Linux/macOS 真正 GUI 仍需在各自交互桌面会话验证；纯远程网页请求仍运行在 SANMAO.AI 服务主机，不能直接控制浏览器所在电脑的窗口。窗口操作发生在运行本机 Agent 服务的主机，桌面应用启动后由 Agent 按需启动组件，无需单独手动启动 MCP。
+- 本轮增加的 macOS 运行时通过固定 HCU 源码提交构建，放在 `.app/Contents/Resources/ComputerUseRuntime`，位于应用内 ZIP 更新会覆盖的 `AppRoot` 之外；启动器只传递这一包内路径，MCP 仍由既有 Agent Application 按需启动。macOS 14+ 首次使用会触发系统要求的辅助功能与屏幕录制授权，SANMAO.AI 不尝试绕过或静默授予系统权限。
+- 后续按用户真实完成路径推进：先补 Linux 系统依赖的自动预检与可授权修复，再在真实 macOS 与 Linux/X11 桌面会话完成“读取窗口 → 获批操作 → 复查状态 → 交付”验收。纯远程网页运行模式需要独立的本机配对执行端方案。未经这些验收，不将桌面执行描述为全平台完成。
+
+### 本轮桌面能力切片：接入 macOS 原生窗口执行（2026-12-17）
+
+- MCP 目录现在按真实包内容识别 macOS 桌面运行时，支持 Apple 芯片与 Intel 双架构；只要主程序或 provider app 中任一必需文件缺失，就不会显示为可用或尝试执行 Linux 包。
+- macOS DMG 工作流从固定的 HCU `v1.0.1` 提交 `00eaeebe8ac0d275e46f875bdb5347e5f326faa1` 构建 Go MCP 和签名的 Swift provider app，放入 `.app/Contents/Resources/ComputerUseRuntime/{arm64,x64}`。`start-macos.sh` 会把这个目录交给已存在的 Agent MCP runtime；该目录在 ZIP 应用更新的 `AppRoot` 之外，应用启动后首次需要桌面能力时按需启动，不增加独立启动步骤。
+- 定向验证：`tests/mcp-catalog.test.mjs` 27 项通过，`tests/mcp-runtime-admin.test.mjs` 8 项通过，typecheck 和更新清单验证通过；使用隔离目录的生产构建成功，生成 72 个页面。构建改写的 `tsconfig.json` 临时 include 已恢复，默认 `.next` 和运行在 3210 的服务未覆盖。
+- 前次全量 npm test 曾有 5,111 项通过、12 项跳过、7 项失败（包含备份/加密资源错误及视频评审夹具的 FFmpeg/依赖问题）；这些是当时的验证结果。最新完整复验状态见本文末尾。
+- 本机是 Windows，未能执行 macOS Go/Swift 双架构构建、DMG 复制启动验收或实际辅助功能/屏幕录制授权；Linux/X11 系统依赖也仍未自动修复。需要后续在 macOS runner 和真实图形桌面验证后，才能将 macOS 窗口操作标为已验收。
+
+### Linux 桌面依赖自动修复（2026-12-17）
+
+- Agent 明确开始 Linux 桌面执行时，MCP 启动前检查已登录用户会话、X11 命令、Python GI 的 AT-SPI2 / GTK / GdkPixbuf typelibs 与 `libXRes`。首次下载运行包后会检查；后续 MCP 进程退出后重启也会重新检查。普通聊天不触发该过程，已运行的 MCP 进程不会被为了复查而反复关闭。
+- 缺少依赖时，Debian/Ubuntu、Fedora 与 Arch 使用固定包清单，通过各自系统包管理器安装，再重新执行检查。调用不经过 shell；缺少管理员权限时使用系统授权机制，SANMAO.AI 不绕过系统权限。未识别发行版、未发现图形会话、授权失败或安装后复查不通过时，返回具体错误，不会把未就绪环境报告为可用。
+- 运行时仍要求本机 Linux 桌面会话；纯远程网页服务不能因此获得用户电脑上的窗口控制能力。其他 Linux 发行版暂不自动安装系统依赖。
+- 定向 MCP 目录与运行时测试 38 项通过，npm run typecheck、npm run validate:update 通过；隔离生产构建成功并生成 72 个页面。之前一次全量检查遇到备份/SQLite 恢复和 Node/OpenSSL 内存分配失败，最新完整复验结果见本文末尾。
+- 当前开发机为 Windows，没有真实 Linux/X11 会话；没有实际触发 Linux 系统包安装或 GUI 操作验收。真实 Linux 窗口读取、获批操作和操作后复查仍需在受支持发行版的交互桌面验证。
+
+
+### 本轮完整复验与 Windows 日志恢复修复（2026-12-17）
+
+- 备份恢复事务的日志替换现在对 Windows 短暂 EPERM / EACCES / EBUSY 文件锁做有限退避重试；不会先删除旧日志。行为测试注入两次 EPERM，确认上次已落盘的 active 日志仍可读，随后提交成功。MCP 协议投影也改为通过注入 stdio 状态验证实际输出，不再依赖变量名源码断言。
+- 当前 Cangyuan 图片能力清单包含 79 个公开模型；Canvas 与 Provider 行为测试装载器现将真实的 cangyuan-model-routing Contract 纳入测试模块，避免 data URL 测试因相对 Contract 导入失败。
+- 最终 npm run check 通过：类型检查、更新清单验证、5,149 项测试（5,137 通过、12 跳过、0 失败）和生产构建（72 个静态页面）。构建后 tsconfig.json、next-env.d.ts 无 diff；git diff --check 通过。
+- 单独复验真实 Windows 项目 OS 沙箱闭环 1 项通过：临时项目先检查失败，Agent 写入修复，再运行原检查得到退出码 0；只写临时目录，不联网。
+- 该验证在 Windows 开发环境完成，不能代替 Linux/X11 与 macOS 的真实桌面验收。此前记录的操作系统依赖、系统权限、桌面会话与远程网页配对边界仍有效；未提交、推送或发布。
+
+### 本轮编程 Agent 读改验闭环（2026-12-17）
+
+- 选中项目的代码任务现在可把已启用的本地 Filesystem MCP 用于读取、搜索和编辑项目源码；测试、构建与其他命令继续由 `project_terminal` 在原有 OS 沙箱中运行。Filesystem 工具根目录限制在当前已授权项目，写入继续服从目录写权限、文件审批和差异确认策略。
+- 这条代码路径只加载本地 stdio Filesystem 服务，不触发通用 MCP 发现或联网；Filesystem 不可用时，Agent 不得声称已读写源码，并继续检查已授权的沙箱命令能力。
+- 行为测试通过：在临时项目里真实读取并编辑文件，随后自动发现项目脚本、通过项目终端端口运行测试，并根据回执完成交付；验证了未加载 GitHub 等无关 MCP。此测试使用模拟模型与终端端口，不代表真实 Provider 或 OS 沙箱集成验收。
+- 本切片只补齐已有项目代码路径的文件读改能力。跨平台桌面真实会话、远程网页配对本机执行端，以及所有系统依赖的自动安装和恢复仍按前文记录分阶段验证；未提交、推送或发布。

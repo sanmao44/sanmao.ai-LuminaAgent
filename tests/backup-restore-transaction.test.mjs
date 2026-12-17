@@ -174,6 +174,42 @@ test('failed committed marker remains rollbackable and never starts cleanup', as
   await assert.rejects(() => readFile(created), { code: 'ENOENT' });
 });
 
+test('journal replacement retries transient Windows locks and keeps the previous durable journal', async (t) => {
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'sanmao-transaction-journal-retry-'));
+  t.after(() => rm(dataRoot, { recursive: true, force: true }));
+  const target = path.join(dataRoot, 'state.json');
+  const journal = path.join(dataRoot, '.restore-rollback-journal-retry', 'journal.json');
+  let transientFailures = 0;
+  let committedJournalPhase = null;
+  const { BackupRestoreTransaction } = createTsRequire(process.cwd(), {
+    'node:fs/promises': {
+      ...filesystem,
+      async rename(source, destination) {
+        if (destination === journal && JSON.parse(await readFile(source, 'utf8')).phase === 'committed') {
+          committedJournalPhase = JSON.parse(await readFile(source, 'utf8')).phase;
+          if (transientFailures < 2) {
+            transientFailures += 1;
+          const previous = JSON.parse(await readFile(journal, 'utf8'));
+          assert.equal(previous.phase, 'active', 'a failed replacement must leave the last durable journal readable');
+          const error = new Error('Temporary journal file lock');
+          Object.assign(error, { code: 'EPERM' });
+            throw error;
+          }
+        }
+        return filesystem.rename(source, destination);
+      },
+    },
+  })('./lib/backup-restore-transaction');
+  await writeFile(target, 'before');
+  const tx = new BackupRestoreTransaction(dataRoot, 'journal-retry');
+  await tx.write(target, 'after');
+  await tx.commit();
+  assert.equal(transientFailures, 2);
+  assert.equal(committedJournalPhase, 'committed');
+  assert.equal(await readFile(target, 'utf8'), 'after');
+  await assert.rejects(() => readFile(journal), { code: 'ENOENT' }, 'successful cleanup removes the terminal journal');
+});
+
 test('partial rollback resumes without touching already undone targets', async (t) => {
   for (const resume of ['rollback', 'recover']) {
     await t.test(resume, async (t) => {

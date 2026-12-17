@@ -7293,67 +7293,143 @@ test('compound project work recovers a missing first call with a read-only obser
   assert.equal(agent.searchCalls.length + agent.mcpCalls.length, 0);
 });
 
-test('project code work executes each authorized CLI step instead of reading through Filesystem MCP', async (t) => {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-cli-first-'));
+test('project code work reads and edits the authorized project, then verifies it in the OS sandbox', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-code-loop-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  const target = path.join(root, 'src', 'update.ts');
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(target, 'const oldValue = 1;\n');
+  const server = { ...filesystemReadTestServer, allowWrite: true };
+  const readTool = filesystemReadTestTools.find((tool) => tool.mcp?.toolName === 'read_text_file');
+  assert.ok(readTool);
+  const editTool = filesystemFixtureTool(server, 'edit_file');
+  const unrelatedServer = { id: 'github-test', name: 'GitHub', catalogId: 'github', transport: 'stdio', enabled: true, allowWrite: false };
+  const unrelatedTool = {
+    id: 'mcp:github-test:search_repositories', name: 'github-test__search_repositories', source: 'mcp',
+    description: 'Search GitHub repositories', schema: { type: 'object', properties: {} }, tags: ['mcp'], risk: 'read',
+    gating: () => true,
+    mcp: { serverId: unrelatedServer.id, serverName: unrelatedServer.name, toolName: 'search_repositories', readOnly: true, blocked: false },
+  };
   const executed = [];
+  const agent = harness({
+    filesystemRoots: [root],
+    mcpServers: [server, unrelatedServer],
+    mcpTools: [readTool, editTool, unrelatedTool],
+    guardMcpServerCall: (_server, toolName, args, scope) => filesystemPolicy.guardFilesystemCall(args, { ...scope, toolName }),
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    approvalOverrides: { ...realApproval, toolApprovalPolicy: () => 'always_allow' },
+    callMcpTool: async (_server, toolName, args) => {
+      assert.equal(toolName, 'read_text_file');
+      return { isError: false, text: readFileSync(String(args.path), 'utf8') };
+    },
+    runProjectTerminal: async (request, runOptions) => {
+      executed.push(request);
+      const receipt = runOptions.receipt;
+      const [executable, ...args] = request.command.split(/\s+/u);
+      const started = { id: receipt.id, label: '沙箱终端命令', executable, args, directory: request.directory,
+        state: 'running', exitCode: null, durationMs: 0, stdout: '', stderr: '', outputTruncated: false, started: true };
+      receipt.onStep(started);
+      const observation = request.command === PROJECT_OBSERVATION_COMMAND;
+      const passed = observation || (['npm test', 'npm run test'].includes(request.command)
+        && readFileSync(target, 'utf8').includes('const oldValue = 2;'));
+      const stdout = observation ? JSON.stringify({ markers: ['package.json'], scripts: ['test'] })
+        : passed ? '# tests 1\n# pass 1\n' : '# tests 1\n# fail 1\n';
+      receipt.onStep({ ...started, state: passed ? 'succeeded' : 'failed', exitCode: passed ? 0 : 1, durationMs: 8, stdout, started: true });
+      return { command: request.command, directory: request.directory, exitCode: passed ? 0 : 1, stdout, stderr: '', durationMs: 8, timedOut: false, cancelled: false, outputTruncated: false };
+    },
+    reply: (payload, count) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      const toolResult = (id) => payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === id);
+      if (count === 1) {
+        assert.ok(offered.includes('project_terminal'));
+        assert.ok(offered.includes(readTool.name), 'the authorized Filesystem reader is available for source inspection');
+        assert.ok(offered.includes(editTool.name), 'the authorized Filesystem editor is available for source changes');
+        assert.equal(offered.includes(unrelatedTool.name), false, 'unrelated MCP tools are not loaded for a code task');
+        assert.deepEqual(agent.runtimeLoads[0].servers.map((item) => item.id), [server.id]);
+        const system = payload.messages.find((message) => message.role === 'system')?.content || '';
+        assert.match(system, /Filesystem MCP.*读取、搜索和编辑源码/u);
+        assert.match(system, /project_terminal.*沙箱运行命令/u);
+        return { content: null, tool_calls: [{ id: 'project-source-read', type: 'function', function: {
+          name: readTool.name, arguments: JSON.stringify({ path: target }),
+        } }] };
+      }
+      if (count === 2) {
+        assert.match(toolResult('project-source-read')?.content || '', /const oldValue = 1;/u);
+        assert.ok(offered.includes(editTool.name));
+        return { content: null, tool_calls: [{ id: 'project-source-edit', type: 'function', function: {
+          name: editTool.name, arguments: JSON.stringify({ path: target, edits: [{ oldText: 'const oldValue = 1;', newText: 'const oldValue = 2;' }], dryRun: false }),
+        } }] };
+      }
+      if (count === 3) {
+        assert.equal(readFileSync(target, 'utf8'), 'const oldValue = 2;\n', 'the real Filesystem edit landed before verification');
+        assert.match(toolResult('project-source-edit')?.content || '', /"ok":true/u);
+        const successfulTest = payload.messages.find((message) => message.role === 'tool'
+          && message.tool_call_id !== 'project-source-test'
+          && message.content.includes('"exitCode":0') && !message.content.includes('"observation":'));
+        assert.ok(successfulTest, 'the project test script ran in the sandbox after the edit');
+        return { content: '已读取并修改源码，随后由项目脚本在沙箱中运行测试；真实回执通过，改动已复核。' };
+      }
+      throw new Error('unexpected model turn in project code loop');
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '请将当前项目的 src/update.ts 中 const oldValue = 1; 改成 const oldValue = 2;，然后运行 npm test 验证，最后检查改动和测试结果再交付。' }], { projectDirectory: root });
+
+  assert.equal(result.message, '已读取并修改源码，随后由项目脚本在沙箱中运行测试；真实回执通过，改动已复核。');
+  assert.deepEqual(executed.map((request) => request.command), [PROJECT_OBSERVATION_COMMAND, 'npm run test']);
+  assert.ok(executed.every((request) => request.directory === root), 'the CLI stays in the selected project');
+  assert.equal(agent.projectTerminalCalls.length, 2, 'project discovery and verification reached the project terminal port');
+  assert.deepEqual(agent.mcpCalls.map(({ toolName }) => toolName), ['read_text_file', 'edit_file']);
+  assert.equal(agent.discoveryCalls.length, 0, 'code work does not trigger generic MCP discovery');
+  assert.equal(agent.searchCalls.length, 0, 'code work does not search the web');
+  assert.equal(readFileSync(target, 'utf8'), 'const oldValue = 2;\n');
+});
+
+test('read-only project Filesystem is not described as an edit tool', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-read-only-code-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const target = path.join(root, 'src', 'app.ts');
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(target, 'export const ready = true;\n');
   const agent = harness({
     filesystemRoots: [root],
     mcpServers: [filesystemReadTestServer],
     mcpTools: filesystemReadTestTools,
     publicSettings: { mcpApprovalPolicy: 'full' },
-    runProjectTerminal: async (request, runOptions) => {
-      executed.push(request);
-      const [executable, ...args] = request.command.split(/\s+/u);
-      const receipt = runOptions.receipt;
-      const started = { id: receipt.id, label: '沙箱终端命令', executable, args, directory: request.directory,
-        state: 'running', exitCode: null, durationMs: 0, stdout: '', stderr: '', outputTruncated: false, started: true };
-      receipt.onStep(started);
-      const stdout = request.command === 'npm test' ? '# tests 2\n# pass 2\n' : 'src\n';
-      receipt.onStep({ ...started, state: 'succeeded', exitCode: 0, durationMs: 8, stdout, started: true });
-      return { command: request.command, directory: request.directory, exitCode: 0, stdout, stderr: '', durationMs: 8, timedOut: false, cancelled: false, outputTruncated: false };
-    },
-    reply: (payload) => {
+    callMcpTool: async (_server, _toolName, args) => ({ isError: false, text: readFileSync(String(args.path), 'utf8') }),
+    runProjectTerminal: async (request) => ({ command: request.command, directory: request.directory, exitCode: 0,
+      stdout: '# tests 1\n# pass 1\n', stderr: '', durationMs: 1, timedOut: false, cancelled: false, outputTruncated: false }),
+    reply: (payload, count) => {
       const offered = (payload.tools || []).map((tool) => tool.function.name);
-      const first = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'project-cli-inspect');
-      const second = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'project-cli-test');
-      if (second) {
-        assert.match(second.content, /"ok":true/u);
-        assert.match(second.content, /"exitCode":0/u);
-        return { content: '已按真实 CLI 回执完成项目检查和测试。' };
-      }
-      if (first) {
-        assert.match(first.content, /"ok":true/u);
+      const source = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'read-only-code-source');
+      const verification = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'read-only-code-test');
+      if (count === 1) {
         assert.ok(offered.includes('project_terminal'));
-        return { content: null, tool_calls: [{ id: 'project-cli-test', type: 'function', function: {
+        assert.ok(offered.includes('filesystem-test__read_text_file'));
+        assert.equal(offered.some((name) => /(?:^|__)edit_file$/u.test(name)), false);
+        const system = payload.messages.find((message) => message.role === 'system')?.content || '';
+        assert.match(system, /Filesystem MCP 只用于.*读取和搜索/u);
+        assert.match(system, /仅在写权限和审批允许时编辑/u);
+        return { content: null, tool_calls: [{ id: 'read-only-code-source', type: 'function', function: {
+          name: 'filesystem-test__read_text_file', arguments: JSON.stringify({ path: target }),
+        } }] };
+      }
+      if (count === 2) {
+        assert.match(source?.content || '', /export const ready = true;/u);
+        return { content: null, tool_calls: [{ id: 'read-only-code-test', type: 'function', function: {
           name: 'project_terminal', arguments: JSON.stringify({ command: 'npm test' }),
         } }] };
       }
-      assert.ok(offered.includes('project_terminal'), 'the authorized CLI is actually callable');
-      assert.equal(offered.some((name) => name.startsWith('filesystem-test__')), false, 'Filesystem reads are not a hidden substitute for code inspection');
-      assert.equal(offered.some((name) => /(?:^|__)edit_file$/u.test(name)), false, 'file edits are not a hidden substitute for CLI steps');
-      const system = payload.messages.find((message) => message.role === 'system')?.content || '';
-      assert.match(system, /所有检查、读取、搜索、修改和验证都必须通过 project_terminal/u);
-      assert.match(system, /每条命令必须单独调用/u);
-      return { content: null, tool_calls: [{ id: 'project-cli-inspect', type: 'function', function: {
-        name: 'project_terminal', arguments: JSON.stringify({ command: 'Get-ChildItem -Name src' }),
-      } }] };
+      assert.match(verification?.content || '', /"exitCode":0/u);
+      return { content: '源码已读取，测试由当前项目沙箱运行并通过。' };
     },
   });
 
-  const result = await agent.post([{ role: 'user', content: '请检查当前项目代码结构，搜索 src 中的初始化入口并运行测试，再根据真实执行结果指出下一步。' }], { projectDirectory: root });
+  const result = await agent.post([{ role: 'user', content: '检查当前项目的 src/app.ts，并运行 npm test。' }], { projectDirectory: root });
 
-  assert.equal(result.message, '已按真实 CLI 回执完成项目检查和测试。');
-  assert.deepEqual(executed.map((request) => request.command), ['Get-ChildItem -Name src', 'npm test']);
-  assert.ok(executed.every((request) => request.directory === root), 'each CLI call stays in the selected project');
-  assert.equal(agent.projectTerminalCalls.length, 2, 'both steps reached the project terminal port');
-  assert.equal(result.commandSteps.length, 2, 'each command is one row, without a duplicate tool wrapper');
-  assert.deepEqual(result.commandSteps?.filter((step) => step.kind === undefined).map((step) => ({ command: [step.executable, ...step.args].join(' '), state: step.state, exitCode: step.exitCode })), [
-    { command: 'Get-ChildItem -Name src', state: 'succeeded', exitCode: 0 },
-    { command: 'npm test', state: 'succeeded', exitCode: 0 },
-  ]);
-  assert.deepEqual(result.commandSteps?.filter((step) => step.kind === undefined).map((step) => step.stdout), ['src\n', '# tests 2\n# pass 2\n']);
-  assert.equal(agent.mcpCalls.length, 0, 'Filesystem MCP was not invoked');
+  assert.equal(result.message, '源码已读取，测试由当前项目沙箱运行并通过。');
+  assert.deepEqual(agent.mcpCalls.map(({ toolName }) => toolName), ['read_text_file']);
+  assert.equal(agent.projectTerminalCalls.length, 1);
 });
 
 

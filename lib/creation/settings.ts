@@ -46,7 +46,7 @@ export type ImageCreationSettings = Omit<ImageModelParameters, "resolution"> & {
   width: number;
   height: number;
   count: number;
-  quality: "自动" | "auto" | "low" | "medium" | "high" | "xhigh" | "max" | "1" | "4" | "1k" | "2k" | "4k";
+  quality: "自动" | "auto" | "low" | "medium" | "high" | "xhigh" | "max" | "1" | "4" | "1k" | "2k" | "4k" | "8k";
   outputFormat: ImageOutputFormat;
   backgroundMode: ImageBackgroundMode;
   mask?: CanvasMaskAsset;
@@ -70,6 +70,11 @@ export function imageModelParametersFromSettings(settings: ImageCreationSettings
     layerDecomposition: settings.layerDecomposition,
     layerMaxImages: settings.layerMaxImages,
     layerTextRecognition: settings.layerTextRecognition,
+    layer: settings.layer,
+    layerMaxCount: settings.layerMaxCount,
+    thinkingLevel: settings.thinkingLevel,
+    task: settings.task,
+    upscaleFactor: settings.upscaleFactor,
     optimizePrompt: settings.optimizePrompt,
     watermark: settings.watermark,
     safetyIdentifier: settings.safetyIdentifier,
@@ -427,6 +432,26 @@ export function normalizeImageCreationSettings(
   const layerTextRecognition = layerDecomposition && typeof raw.layerTextRecognition === "boolean"
     ? raw.layerTextRecognition
     : undefined;
+  const layer = cangyuanProfile?.supportsLayerOutput && typeof raw.layer === "boolean"
+    ? raw.layer
+    : undefined;
+  const layerMaxCountCandidate = Number(raw.layerMaxCount);
+  const layerMaxCount = layer && Number.isInteger(layerMaxCountCandidate) && layerMaxCountCandidate >= 1 && layerMaxCountCandidate <= 6
+    ? layerMaxCountCandidate
+    : undefined;
+  const thinkingLevel = cangyuanProfile?.supportsThinkingLevel
+    && (raw.thinkingLevel === "minimal" || raw.thinkingLevel === "medium" || raw.thinkingLevel === "high")
+    ? raw.thinkingLevel
+    : undefined;
+  const task = cangyuanProfile?.supportsUpscaleTask && raw.task === "UPSCALE" ? "UPSCALE" : undefined;
+  const upscaleFactorCandidate = raw.upscaleFactor;
+  const upscaleFactor = cangyuanProfile?.cangyuanImageTask === "topaz-precision"
+    ? Number.isFinite(Number(upscaleFactorCandidate)) && Number(upscaleFactorCandidate) >= 1 && Number(upscaleFactorCandidate) <= 4
+      ? Number(upscaleFactorCandidate)
+      : undefined
+    : cangyuanProfile?.cangyuanImageTask === "topaz-generative"
+      ? upscaleFactorCandidate === "2" || upscaleFactorCandidate === "4" ? upscaleFactorCandidate : undefined
+      : undefined;
   const optimizePrompt = cangyuanProfile?.supportsPromptOptimization && typeof raw.optimizePrompt === "boolean"
     ? raw.optimizePrompt
     : undefined;
@@ -480,7 +505,7 @@ export function normalizeImageCreationSettings(
     raw.backgroundMode === "opaque"
       ? raw.backgroundMode
       : "auto";
-  const qualityValues = ["auto", "low", "medium", "high", "xhigh", "max", "1", "4", "1k", "2k", "4k"] as const;
+  const qualityValues = ["auto", "low", "medium", "high", "xhigh", "max", "1", "4", "1k", "2k", "4k", "8k"] as const;
   const quality = typeof raw.quality === "string" && qualityValues.includes(raw.quality as (typeof qualityValues)[number])
     ? cangyuanProfile?.qualityEnum.length && !cangyuanProfile.qualityEnum.includes(raw.quality)
       ? (cangyuanProfile.qualityDefault || "自动") as ImageCreationSettings["quality"]
@@ -562,6 +587,11 @@ export function normalizeImageCreationSettings(
     ...(layerDecomposition !== undefined ? { layerDecomposition } : {}),
     ...(layerMaxImages !== undefined ? { layerMaxImages } : {}),
     ...(layerTextRecognition !== undefined ? { layerTextRecognition } : {}),
+    ...(layer !== undefined ? { layer } : {}),
+    ...(layerMaxCount !== undefined ? { layerMaxCount } : {}),
+    ...(thinkingLevel ? { thinkingLevel } : {}),
+    ...(task ? { task } : {}),
+    ...(upscaleFactor !== undefined ? { upscaleFactor } : {}),
     ...(optimizePrompt !== undefined ? { optimizePrompt } : {}),
     ...(watermark !== undefined ? { watermark } : {}),
     ...(safetyIdentifier ? { safetyIdentifier } : {}),

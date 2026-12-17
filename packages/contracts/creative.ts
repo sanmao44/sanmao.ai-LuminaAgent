@@ -96,6 +96,11 @@ export type ImageModelParameters = {
   layerDecomposition?: boolean;
   layerMaxImages?: number;
   layerTextRecognition?: boolean;
+  layer?: boolean;
+  layerMaxCount?: number;
+  thinkingLevel?: 'minimal' | 'medium' | 'high';
+  task?: 'UPSCALE';
+  upscaleFactor?: number | '2' | '4';
   optimizePrompt?: boolean;
   watermark?: boolean;
   safetyIdentifier?: string;
@@ -157,7 +162,7 @@ export function parseImageModelParameters(value: unknown): ImageModelParametersP
   }
 
   const booleans: ReadonlyArray<[keyof ImageModelParameters, string]> = [
-    ['enablePromptExpansion', '提示词扩写'], ['layerDecomposition', '分层输出'], ['layerTextRecognition', '文字识别'],
+    ['enablePromptExpansion', '提示词扩写'], ['layerDecomposition', '分层输出'], ['layerTextRecognition', '文字识别'], ['layer', '图层拆分'],
     ['optimizePrompt', '提示词优化'], ['watermark', '水印'], ['hd', '原生高清档'], ['rawStyle', '原始风格'],
   ];
   for (const [key, label] of booleans) {
@@ -167,6 +172,7 @@ export function parseImageModelParameters(value: unknown): ImageModelParametersP
     if (key === 'enablePromptExpansion') result.enablePromptExpansion = current;
     else if (key === 'layerDecomposition') result.layerDecomposition = current;
     else if (key === 'layerTextRecognition') result.layerTextRecognition = current;
+    else if (key === 'layer') result.layer = current;
     else if (key === 'optimizePrompt') result.optimizePrompt = current;
     else if (key === 'watermark') result.watermark = current;
     else if (key === 'hd') result.hd = current;
@@ -174,7 +180,7 @@ export function parseImageModelParameters(value: unknown): ImageModelParametersP
   }
 
   const numbers: ReadonlyArray<[keyof ImageModelParameters, string]> = [
-    ['layerMaxImages', '分层结果上限'], ['outputCompression', '图片压缩'], ['frameCount', '动画帧数'],
+    ['layerMaxImages', '分层结果上限'], ['layerMaxCount', '图层数量上限'], ['outputCompression', '图片压缩'], ['frameCount', '动画帧数'],
     ['frameDurationMs', '单帧时长'], ['chaos', '画面变化幅度'], ['experimentalStyle', '实验风格强度'],
     ['referenceImageWeight', '参考图影响力'], ['referenceSlots', '参考图槽位数'], ['stylize', '风格化强度'],
     ['styleWeight', '风格权重'], ['weird', '奇异度'],
@@ -184,6 +190,7 @@ export function parseImageModelParameters(value: unknown): ImageModelParametersP
     if (current === undefined || current === null || current === '') continue;
     if (typeof current !== 'number' || !Number.isFinite(current)) return invalid(label);
     if (key === 'layerMaxImages') result.layerMaxImages = current;
+    else if (key === 'layerMaxCount') result.layerMaxCount = current;
     else if (key === 'outputCompression') result.outputCompression = current;
     else if (key === 'frameCount') result.frameCount = current;
     else if (key === 'frameDurationMs') result.frameDurationMs = current;
@@ -218,6 +225,19 @@ export function parseImageModelParameters(value: unknown): ImageModelParametersP
   if (source.speed !== undefined && source.speed !== null) {
     if (source.speed !== 'relax' && source.speed !== 'fast') return invalid('生成速度');
     result.speed = source.speed;
+  }
+  if (source.thinkingLevel !== undefined && source.thinkingLevel !== null) {
+    if (source.thinkingLevel !== 'minimal' && source.thinkingLevel !== 'medium' && source.thinkingLevel !== 'high') return invalid('思考强度');
+    result.thinkingLevel = source.thinkingLevel;
+  }
+  if (source.task !== undefined && source.task !== null) {
+    if (source.task !== 'UPSCALE') return invalid('图像任务');
+    result.task = 'UPSCALE';
+  }
+  if (source.upscaleFactor !== undefined && source.upscaleFactor !== null && source.upscaleFactor !== '') {
+    if (typeof source.upscaleFactor === 'number' && Number.isFinite(source.upscaleFactor)) result.upscaleFactor = source.upscaleFactor;
+    else if (source.upscaleFactor === '2' || source.upscaleFactor === '4') result.upscaleFactor = source.upscaleFactor;
+    else return invalid('放大倍率');
   }
   return { ok: true, value: result };
 }
