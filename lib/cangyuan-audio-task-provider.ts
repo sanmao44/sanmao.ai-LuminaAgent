@@ -24,10 +24,13 @@ export async function requestCangyuanAudioTask(
     ...(input.signal ? { signal: input.signal } : {}),
   });
   const initial = await readResponse(response);
-  const task = asAudioTask(initial.payload);
+  const headerTaskId = response.headers.get('x-cangyuan-task-id')?.trim();
+  const bodyTask = asAudioTask(initial.payload);
+  const task = bodyTask || (response.status === 504 && headerTaskId
+    ? { object: 'audio.task', id: headerTaskId, status: 'in_progress' }
+    : null);
 
   if (task && (response.ok || response.status === 504)) {
-    const headerTaskId = response.headers.get('x-cangyuan-task-id');
     const taskWithId = task.id || !headerTaskId ? task : { ...task, id: headerTaskId };
     return {
       kind: 'task',
@@ -46,7 +49,11 @@ export async function requestCangyuanAudioTask(
   };
 }
 
-export function cangyuanAudioTaskOutput(task: Record<string, unknown>, operation: 'speech' | 'transcription') {
+export type CangyuanAudioSpeechTaskOutput = { url: string; contentType?: string };
+
+export function cangyuanAudioTaskOutput(task: Record<string, unknown>, operation: 'speech'): CangyuanAudioSpeechTaskOutput;
+export function cangyuanAudioTaskOutput(task: Record<string, unknown>, operation: 'transcription'): Record<string, unknown>;
+export function cangyuanAudioTaskOutput(task: Record<string, unknown>, operation: 'speech' | 'transcription'): CangyuanAudioSpeechTaskOutput | Record<string, unknown> {
   const data = Array.isArray(task.data) ? task.data : [];
   if (operation === 'speech') {
     const output = data.find((item) => {

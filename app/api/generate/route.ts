@@ -15,6 +15,7 @@ import { beginRuntimeRequest, RuntimeDrainingError } from '@/lib/runtime-operati
 import { normalizeStarApiLandscapeImages, normalizeStarApiLandscapePrompt } from '@/lib/image-orientation';
 import { invokeMediaModelCandidates } from '@/packages/model-runtime/media';
 import { getCangyuanImageModelProfile } from '@/lib/cangyuan-image-capabilities';
+import { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, is65535Banana3Model, is65535ImageComplexityModel } from '@/lib/65535-image-capabilities';
 
 export const runtime = 'nodejs';
 export const maxDuration = 1800;
@@ -175,6 +176,34 @@ export async function POST(request: Request) {
     const selectedCangyuanImageProfile = selectedGenerationRuntime?.provider.platform === 'cangyuan'
       ? getCangyuanImageModelProfile(selectedGenerationRuntime.model.rawId)
       : null;
+    const requestedImageTask = parsedImageParameters.value.imageTask;
+    const selectedIs65535 = selectedGenerationRuntime?.provider.platform === '65535'
+      || /65535\.space/i.test(`${selectedGenerationRuntime?.provider.baseUrl || ''} ${selectedGenerationRuntime?.provider.videoBaseUrl || ''}`);
+    const selectedBanana3 = Boolean(selectedIs65535 && is65535Banana3Model(selectedGenerationRuntime?.model.rawId || ''));
+    if (requestedImageTask && (requestedModelId === 'auto' || !selectedBanana3)) {
+      return Response.json({ error: 'Banana 3 分层模式需要显式选择 65535 的 gemini-nano-banana-3 模型。' }, { status: 400 });
+    }
+    if (requestedImageTask && Number(body.count || 1) !== 1) {
+      return Response.json({ error: 'Banana 3 分层模式一次只能生成一组图层。' }, { status: 400 });
+    }
+    if (selectedBanana3) {
+      const resolution = String(parsedImageParameters.value.resolution || body.resolution || '').trim().toUpperCase();
+      if (resolution && !['自动', 'AUTO'].includes(resolution)
+        && !BANANA3_IMAGE_RESOLUTIONS.includes(resolution as (typeof BANANA3_IMAGE_RESOLUTIONS)[number])) {
+        return Response.json({ error: 'Banana 3 只支持 1K、2K、4K 或 8K 分辨率。' }, { status: 400 });
+      }
+      if (requestedImageTask === 'SVG_LAYERING'
+        && ((resolution && !['自动', 'AUTO', '1K', '2K'].includes(resolution))
+          || (body.sizeMode === 'custom' && Math.max(Number(body.width || 0), Number(body.height || 0)) > BANANA3_SVG_MAX_DIMENSION))) {
+        return Response.json({ error: 'SVG 分层最高支持 2K；自定义尺寸的宽和高都不能超过 2048。' }, { status: 400 });
+      }
+    }
+    if (parsedImageParameters.value.complexity && requestedModelId !== 'auto'
+      && !(selectedIs65535 && is65535ImageComplexityModel(selectedGenerationRuntime?.model.rawId || ''))
+      && !(selectedGenerationRuntime?.provider.platform === 'cangyuan'
+        && getCangyuanImageModelProfile(selectedGenerationRuntime.model.rawId)?.advancedParameters?.includes('complexity'))) {
+      return Response.json({ error: '当前选择的图片模型不支持规划复杂度。' }, { status: 400 });
+    }
     const promptlessImageRequest = Boolean(
       selectedCangyuanImageProfile?.cangyuanImageTask?.startsWith('topaz-')
       || (selectedCangyuanImageProfile?.supportsUpscaleTask && parsedImageParameters.value.task === 'UPSCALE'),
@@ -191,6 +220,9 @@ export async function POST(request: Request) {
     if (references.length > MAX_IMAGE_REFERENCES) {
       return Response.json({ error: `图片参考最多 ${MAX_IMAGE_REFERENCES} 张，请移除多余参考后再提交。` }, { status: 400 });
     }
+    if (requestedImageTask && references.length > 1) {
+      return Response.json({ error: 'Banana 3 分层模式最多接受一张参考图。' }, { status: 400 });
+    }
     if (camera?.viewpoint && references.length !== (hasAngleGuide ? 2 : 1)) return Response.json({ error: hasAngleGuide ? '请提交原始参考图和一张构图导引，原图必须排在第一张。' : '请提交一张原始参考图。' }, { status: 400 });
     const rawMask = typeof body.mask === 'string' ? body.mask.trim() : '';
     localMaskSubmitted = rawMask.startsWith('data:image/png');
@@ -203,7 +235,9 @@ export async function POST(request: Request) {
     if (promptlessImageRequest && requestedImageOperation !== undefined && requestedImageOperation !== 'generate' && requestedImageOperation !== 'auto') {
       return Response.json({ error: '当前图片处理任务必须使用生图操作。' }, { status: 400 });
     }
-    const requestedMode: ImageRequestMode = promptlessImageRequest
+    const requestedMode: ImageRequestMode = requestedImageTask
+      ? 'generate'
+      : promptlessImageRequest
       ? 'generate'
       : requestedImageOperation || (camera || rawMask || rawMoveGuide || rawMarkupImage ? 'edit' : 'auto');
     if (requestedMode === 'generate' && (rawMask || rawMoveGuide || rawMarkupImage)) {
@@ -278,6 +312,14 @@ export async function POST(request: Request) {
             : '没有可用的生图模型。请先到“模型库”勾选一个图片模型。';
       return Response.json({ error }, { status: 400 });
     }
+    const runtimeIs65535 = runtime.provider.platform === '65535'
+      || /65535\.space/i.test(String(runtime.provider.baseUrl || '') + ' ' + String(runtime.provider.videoBaseUrl || ''));
+    const runtimeSupportsComplexity = (runtimeIs65535 && is65535ImageComplexityModel(runtime.model.rawId))
+      || (runtime.provider.platform === 'cangyuan'
+        && getCangyuanImageModelProfile(runtime.model.rawId)?.advancedParameters?.includes('complexity') === true);
+    if (parsedImageParameters.value.complexity && !runtimeSupportsComplexity) {
+      return Response.json({ error: '当前选择的图片模型不支持规划复杂度。' }, { status: 400 });
+    }
     if (rawMarkupImage && runtime.provider.platform !== 'cangyuan') {
       return Response.json({ error: '透明标记图仅支持已确认兼容的沧元图片型号。' }, { status: 400 });
     }
@@ -312,10 +354,14 @@ export async function POST(request: Request) {
       && !moveGuide;
     const providerReferences = moveGuide ? [moveGuide, ...references.slice(1)] : references;
     const requestedOutputFormat = String(body.outputFormat || '').toLowerCase();
-    const outputFormat: ImageOutputFormat = ['png', 'jpeg', 'webp'].includes(requestedOutputFormat)
-      || (runtime.provider.platform === 'cangyuan' && ['gif', 'svg'].includes(requestedOutputFormat))
-      ? requestedOutputFormat as ImageOutputFormat
-      : 'png';
+    const outputFormat: ImageOutputFormat = requestedImageTask === 'SVG_LAYERING'
+      ? 'svg'
+      : requestedImageTask === 'RASTER_LAYERING'
+        ? 'png'
+        : ['png', 'jpeg', 'webp'].includes(requestedOutputFormat)
+          || (runtime.provider.platform === 'cangyuan' && ['gif', 'svg'].includes(requestedOutputFormat))
+          ? requestedOutputFormat as ImageOutputFormat
+          : 'png';
     const responseFormat = ['url', 'b64_json'].includes(String(body.responseFormat || '').toLowerCase()) ? String(body.responseFormat).toLowerCase() as 'url' | 'b64_json' : undefined;
     const requestedBackground = String(body.background || '').toLowerCase();
     const background = ['transparent', 'opaque'].includes(requestedBackground)
@@ -330,8 +376,15 @@ export async function POST(request: Request) {
       height: Number(body.height || 0),
       sizeMode,
       ...(runtime.provider.platform === 'cangyuan' ? parsedImageParameters.value : {}),
+      ...(runtimeIs65535 && selectedBanana3 && requestedImageTask ? { imageTask: requestedImageTask } : {}),
+      ...(runtimeIs65535 && is65535Banana3Model(runtime.model.rawId) && parsedImageParameters.value.thinkingLevel
+        ? { thinkingLevel: parsedImageParameters.value.thinkingLevel } : {}),
+      ...(runtimeIs65535 && is65535ImageComplexityModel(runtime.model.rawId)
+        && parsedImageParameters.value.complexity ? { complexity: parsedImageParameters.value.complexity } : {}),
       quality: String(body.quality || '自动'),
-      ...(runtime.provider.platform !== 'cangyuan' && ['1K', '2K', '3K', '4K'].includes(String(body.resolution || '').toUpperCase())
+      ...(runtime.provider.platform !== 'cangyuan'
+        && (['1K', '2K', '3K', '4K'].includes(String(body.resolution || '').toUpperCase())
+          || (runtimeIs65535 && is65535Banana3Model(runtime.model.rawId) && String(body.resolution || '').toUpperCase() === '8K'))
         ? { resolution: String(body.resolution).toUpperCase() }
         : {}),
       outputFormat,

@@ -429,3 +429,43 @@ test('long scripts and fenced examples are text material rather than queued imag
     assert.match(intent.agentInstructionText(undefined, text), /生成一张海报/);
   }
 });
+
+test('interaction mode is applied by the shared intent classifier without changing automatic routing', () => {
+  const request = '请修复当前项目的构建错误';
+  assert.deepEqual(
+    intent.classifyAgentDeliverable(request, { interactionMode: 'auto' }),
+    intent.classifyAgentDeliverable(request),
+  );
+
+  const conversation = intent.classifyAgentDeliverable(request, {
+    interactionMode: 'conversation',
+    projectWritable: true,
+  });
+  assert.equal(conversation.mode, 'discuss');
+  assert.equal(conversation.deliverable, 'OTHER');
+
+  const writableIncident = intent.classifyAgentDeliverable('当前项目构建失败', {
+    interactionMode: 'work',
+    projectWritable: true,
+  });
+  assert.equal(writableIncident.mode, 'execute');
+  assert.ok(writableIncident.signals.includes('工作模式项目故障'));
+
+  const readOnlyIncident = intent.classifyAgentDeliverable('当前项目构建失败', {
+    interactionMode: 'work',
+    projectWritable: false,
+  });
+  assert.notEqual(readOnlyIncident.mode, 'execute');
+
+  for (const question of ['为什么当前项目构建失败？', '如何修复当前项目的构建错误？']) {
+    assert.notEqual(intent.classifyAgentDeliverable(question, {
+      interactionMode: 'work',
+      projectWritable: true,
+    }).mode, 'execute', question);
+  }
+
+  const explicitFile = intent.classifyAgentDeliverable('请生成一个 Excel 文件', {
+    interactionMode: 'conversation',
+  });
+  assert.equal(explicitFile.mode, 'execute');
+});

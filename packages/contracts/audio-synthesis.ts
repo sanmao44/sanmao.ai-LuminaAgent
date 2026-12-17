@@ -1,3 +1,5 @@
+import { parseCangyuanRoutedModelName } from './cangyuan-model-routing';
+
 /** Synchronous speech generation used by interactive audio creation surfaces. */
 export const SPEECH_OUTPUT_FORMATS = Object.freeze([
   'mp3',
@@ -73,23 +75,39 @@ export type SpeechModelProfile = {
   advancedOptionKeys?: readonly SpeechAdvancedOptionKey[];
 };
 
+const GEMINI_VOICES = Object.freeze(['Capella', 'Ursa', 'Vega', 'Eclipse', 'Lyra', 'Orbit', 'Dipper', 'Nova', 'Pegasus'] as const);
+const MUSE_VOICES = Object.freeze(['alloy', 'aria', 'coral', 'nova', 'shimmer', 'sage', 'echo', 'helio', 'onyx', 'fable'] as const);
+const ELEVENLABS_VOICES = Object.freeze(['Rachel', 'Aria', 'Roger', 'Sarah', 'Laura', 'Charlie', 'George', 'Callum', 'River', 'Liam', 'Charlotte', 'Alice', 'Matilda', 'Will', 'Jessica', 'Eric', 'Chris', 'Brian', 'Daniel', 'Lily', 'Bill'] as const);
+const GEMINI_FORMATS = Object.freeze(['mp3', 'opus', 'aac', 'flac', 'wav', 'pcm'] as const);
+const ELEVENLABS_FORMATS = Object.freeze(['mp3', 'mp3_hq', 'opus'] as const);
+
+const GEMINI_VOICE_LABELS = Object.freeze({
+  Capella: '五车二', Ursa: '乌尔萨', Vega: '织女星', Eclipse: '日食', Lyra: '天琴座',
+  Orbit: '轨道', Dipper: '北斗七星', Nova: '新星', Pegasus: '飞马座',
+});
+const MUSE_VOICE_LABELS = Object.freeze({
+  alloy: '艾洛伊（清亮女声）', aria: '阿丽娅（清亮女声）', coral: '科拉尔（清亮女声）',
+  nova: '诺娃（温暖女声）', shimmer: '希默尔（温暖女声）', sage: '塞奇（温暖女声）',
+  echo: '埃科（沉稳男声）', helio: '赫利奥（沉稳男声）', onyx: '奥尼克斯（沉稳男声）',
+  fable: '费布尔（叙事男声）',
+});
+const ELEVENLABS_VOICE_LABELS = Object.freeze({
+  Rachel: '瑞秋', Aria: '阿莉娅', Roger: '罗杰', Sarah: '莎拉', Laura: '劳拉', Charlie: '查理',
+  George: '乔治', Callum: '卡勒姆', River: '里弗', Liam: '利亚姆', Charlotte: '夏洛特',
+  Alice: '爱丽丝', Matilda: '玛蒂尔达', Will: '威尔', Jessica: '杰西卡', Eric: '埃里克',
+  Chris: '克里斯', Brian: '布莱恩', Daniel: '丹尼尔', Lily: '莉莉', Bill: '比尔',
+});
+
 const SPEECH_VOICE_LABELS: Readonly<Record<string, Readonly<Record<string, string>>>> = Object.freeze({
-  'gemini-tts': Object.freeze({
-    Capella: '五车二', Ursa: '乌尔萨', Vega: '织女星', Eclipse: '日食', Lyra: '天琴座',
-    Orbit: '轨道', Dipper: '北斗七星', Nova: '新星', Pegasus: '飞马座',
-  }),
-  'mu1-muse-tts': Object.freeze({
-    alloy: '艾洛伊（清亮女声）', aria: '阿丽娅（清亮女声）', coral: '科拉尔（清亮女声）',
-    nova: '诺娃（温暖女声）', shimmer: '希默尔（温暖女声）', sage: '塞奇（温暖女声）',
-    echo: '埃科（沉稳男声）', helio: '赫利奥（沉稳男声）', onyx: '奥尼克斯（沉稳男声）',
-    fable: '费布尔（叙事男声）',
-  }),
-  'elevenlabs-v4-tts': Object.freeze({
-    Rachel: '瑞秋', Aria: '阿莉娅', Roger: '罗杰', Sarah: '莎拉', Laura: '劳拉', Charlie: '查理',
-    George: '乔治', Callum: '卡勒姆', River: '里弗', Liam: '利亚姆', Charlotte: '夏洛特',
-    Alice: '爱丽丝', Matilda: '玛蒂尔达', Will: '威尔', Jessica: '杰西卡', Eric: '埃里克',
-    Chris: '克里斯', Brian: '布莱恩', Daniel: '丹尼尔', Lily: '莉莉', Bill: '比尔',
-  }),
+  'gemini-tts': GEMINI_VOICE_LABELS,
+  'gemini-3.8-flash-tts': GEMINI_VOICE_LABELS,
+  'gemini-3.8-flash-lite-tts': GEMINI_VOICE_LABELS,
+  'grok-voice-latest': GEMINI_VOICE_LABELS,
+  'muse-tts': MUSE_VOICE_LABELS,
+  'mu1-muse-tts': MUSE_VOICE_LABELS,
+  'elevenlabs-v4': ELEVENLABS_VOICE_LABELS,
+  'elevenlabs-v4-turbo': ELEVENLABS_VOICE_LABELS,
+  'elevenlabs-v4-tts': ELEVENLABS_VOICE_LABELS,
 });
 
 export function speechVoiceLabel(voice: string, publicModel: string): string {
@@ -103,93 +121,81 @@ export function speechVoiceLabel(voice: string, publicModel: string): string {
   return '自定义音色';
 }
 
+const geminiSpeechProfile = (publicModel: string): SpeechModelProfile => Object.freeze({
+  providerKey: 'cangyuan', publicModel, suggestedVoices: GEMINI_VOICES,
+  responseFormats: GEMINI_FORMATS, speedRange: Object.freeze({ min: 0.25, max: 4 }),
+});
+
+const museSpeechProfile: SpeechModelProfile = Object.freeze({
+  providerKey: 'cangyuan', publicModel: 'muse-tts', suggestedVoices: MUSE_VOICES,
+  responseFormats: Object.freeze(['mp3', 'wav', 'opus', 'pcm'] as const),
+});
+
+const elevenLabsV4Profile = (publicModel: string, defaultEngine: 'v4' | 'turbo'): SpeechModelProfile => Object.freeze({
+  providerKey: 'cangyuan', publicModel, suggestedVoices: ELEVENLABS_VOICES,
+  responseFormats: ELEVENLABS_FORMATS, textMaxLength: 4000, defaultVoice: 'Rachel',
+  supportsVoiceId: true, supportsAdvancedControls: true,
+  engineOptions: Object.freeze(['v4', 'turbo'] as const), defaultEngine,
+  languageCodes: Object.freeze(['auto', 'ru', 'en', 'de', 'fr', 'es', 'it', 'pt', 'pl', 'uk', 'tr', 'zh', 'ja', 'ko'] as const),
+  advancedOptionKeys: Object.freeze(['applyTextNormalization', 'engine', 'languageCode', 'seed', 'similarityBoost', 'stability', 'voiceId'] as const),
+});
+
+const elevenLabsCloneProfile = (publicModel: string): SpeechModelProfile => Object.freeze({
+  providerKey: 'cangyuan', publicModel, suggestedVoices: Object.freeze([] as const),
+  responseFormats: Object.freeze(['mp3', 'wav', 'opus', 'pcm'] as const), textMaxLength: 4000,
+  requiresVoiceId: true, supportsVoiceId: true, supportsAdvancedControls: true, defaultEngine: 'qwen3',
+  languageCodes: Object.freeze(['auto', 'ru', 'en', 'de', 'fr', 'es', 'it', 'pt', 'zh', 'ja', 'ko'] as const),
+  advancedOptionKeys: Object.freeze(['engine', 'language', 'seed', 'similarityBoost', 'stability', 'voiceId', 'instruct'] as const),
+  engineOptions: Object.freeze(['qwen3', 'chatterbox', 'elevenlabs-v4', 'elevenlabs-v4-turbo'] as const),
+});
+
+const miniMaxSpeechProfile = (publicModel: string): SpeechModelProfile => Object.freeze({
+  providerKey: 'cangyuan', publicModel, suggestedVoices: Object.freeze([] as const),
+  responseFormats: Object.freeze(['mp3', 'wav', 'flac'] as const), textMaxLength: 10000,
+  speedRange: Object.freeze({ min: 0.5, max: 2 }), requiresVoiceId: true, supportsVoiceId: true,
+  supportsAdvancedControls: true, languageCodes: MINIMAX_SPEECH_LANGUAGE_OPTIONS,
+  advancedOptionKeys: Object.freeze(['voiceId', 'language', 'bitrate', 'channel', 'pitch', 'sampleRate', 'volume'] as const),
+});
+
+const miniMaxLegacySpeechProfile = (publicModel: string): SpeechModelProfile => Object.freeze({
+  ...miniMaxSpeechProfile(publicModel),
+  emotionOptions: Object.freeze(['happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised', 'calm', 'fluent', 'whisper'] as const),
+  advancedOptionKeys: Object.freeze(['voiceId', 'emotion', 'language', 'aigcWatermark', 'bitrate', 'channel', 'effectIntensity', 'effectPitch', 'effectTimbre', 'latexRead', 'pitch', 'pronunciationTone', 'sampleRate', 'soundEffects', 'textNormalizationMode', 'volume'] as const),
+});
+
+const legacyVoiceCloneProfile: SpeechModelProfile = Object.freeze({
+  ...elevenLabsCloneProfile('voice-clone-tts'),
+  advancedOptionKeys: Object.freeze(['engine', 'language', 'seed', 'similarityBoost', 'stability', 'voiceId', 'emotion', 'instruct'] as const),
+  emotionOptions: Object.freeze(['neutral', 'happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised'] as const),
+});
+
 const SPEECH_MODEL_PROFILES: Readonly<Record<string, SpeechModelProfile>> = Object.freeze({
-  'gemini-tts': Object.freeze({
-    providerKey: 'cangyuan',
-    publicModel: 'gemini-tts',
-    suggestedVoices: Object.freeze(['Capella', 'Ursa', 'Vega', 'Eclipse', 'Lyra', 'Orbit', 'Dipper', 'Nova', 'Pegasus'] as const),
-    responseFormats: Object.freeze(['mp3', 'opus', 'aac', 'flac', 'wav', 'pcm'] as const),
-    speedRange: Object.freeze({ min: 0.25, max: 4 }),
-  }),
-  'mu1-muse-tts': Object.freeze({
-    providerKey: 'cangyuan',
-    publicModel: 'mu1-muse-tts',
-    suggestedVoices: Object.freeze(['alloy', 'aria', 'coral', 'nova', 'shimmer', 'sage', 'echo', 'helio', 'onyx', 'fable'] as const),
-    responseFormats: Object.freeze(['mp3', 'wav', 'opus', 'pcm'] as const),
-  }),
-  'elevenlabs-v4-tts': Object.freeze({
-    providerKey: 'cangyuan',
-    publicModel: 'elevenlabs-v4-tts',
-    suggestedVoices: Object.freeze(['Rachel', 'Aria', 'Roger', 'Sarah', 'Laura', 'Charlie', 'George', 'Callum', 'River', 'Liam', 'Charlotte', 'Alice', 'Matilda', 'Will', 'Jessica', 'Eric', 'Chris', 'Brian', 'Daniel', 'Lily', 'Bill'] as const),
-    responseFormats: Object.freeze(['mp3', 'mp3_hq', 'opus'] as const),
-    textMaxLength: 4000,
-    defaultVoice: 'Rachel',
-    supportsVoiceId: true,
-    supportsAdvancedControls: true,
-    engineOptions: Object.freeze(['v4', 'turbo'] as const),
-    defaultEngine: 'v4',
-    languageCodes: Object.freeze(['auto', 'ru', 'en', 'de', 'fr', 'es', 'it', 'pt', 'pl', 'uk', 'tr', 'zh', 'ja', 'ko'] as const),
-    advancedOptionKeys: Object.freeze(['applyTextNormalization', 'engine', 'languageCode', 'seed', 'similarityBoost', 'stability', 'voiceId'] as const),
-  }),
+  'gemini-tts': geminiSpeechProfile('gemini-tts'),
+  'muse-tts': museSpeechProfile,
+  'gemini-3.8-flash-tts': geminiSpeechProfile('gemini-3.8-flash-tts'),
+  'gemini-3.8-flash-lite-tts': geminiSpeechProfile('gemini-3.8-flash-lite-tts'),
+  'grok-voice-latest': geminiSpeechProfile('grok-voice-latest'),
+  'elevenlabs-v4': elevenLabsV4Profile('elevenlabs-v4', 'v4'),
+  'elevenlabs-v4-turbo': elevenLabsV4Profile('elevenlabs-v4-turbo', 'turbo'),
+  // Older public aliases remain accepted because the API documents them as compatible names.
+  'elevenlabs-v4-tts': elevenLabsV4Profile('elevenlabs-v4-tts', 'v4'),
   'elevenlabs-dialogue': Object.freeze({
-    providerKey: 'cangyuan',
-    publicModel: 'elevenlabs-dialogue',
-    suggestedVoices: Object.freeze([] as const),
-    responseFormats: Object.freeze([] as const),
-    textMaxLength: 4000,
-    supportsDialogue: true,
-    supportsAdvancedControls: true,
-    advancedOptionKeys: Object.freeze(['dialogue', 'stability'] as const),
+    providerKey: 'cangyuan', publicModel: 'elevenlabs-dialogue', suggestedVoices: Object.freeze([] as const),
+    responseFormats: Object.freeze([] as const), textMaxLength: 4000, supportsDialogue: true,
+    supportsAdvancedControls: true, advancedOptionKeys: Object.freeze(['dialogue', 'stability'] as const),
   }),
-  'voice-clone-tts': Object.freeze({
-    providerKey: 'cangyuan',
-    publicModel: 'voice-clone-tts',
-    suggestedVoices: Object.freeze([] as const),
-    responseFormats: Object.freeze(['mp3', 'wav'] as const),
-    textMaxLength: 4000,
-    requiresVoiceId: true,
-    supportsVoiceId: true,
-    supportsAdvancedControls: true,
-    defaultEngine: 'qwen3',
-    languageCodes: Object.freeze(['auto', 'ru', 'en', 'de', 'fr', 'es', 'it', 'pt', 'zh', 'ja', 'ko'] as const),
-    emotionOptions: Object.freeze(['neutral', 'happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised'] as const),
-    advancedOptionKeys: Object.freeze(['engine', 'language', 'seed', 'similarityBoost', 'stability', 'voiceId', 'emotion', 'instruct'] as const),
-    engineOptions: Object.freeze(['qwen3', 'chatterbox', 'elevenlabs-v4', 'elevenlabs-v4-turbo'] as const),
-  }),
-  'minimax-speech-2.8-hd-tts': Object.freeze({
-    providerKey: 'cangyuan',
-    publicModel: 'minimax-speech-2.8-hd-tts',
-    suggestedVoices: Object.freeze([] as const),
-    responseFormats: Object.freeze(['mp3', 'wav', 'flac'] as const),
-    textMaxLength: 10000,
-    speedRange: Object.freeze({ min: 0.5, max: 2 }),
-    requiresVoiceId: true,
-    supportsVoiceId: true,
-    supportsAdvancedControls: true,
-    languageCodes: MINIMAX_SPEECH_LANGUAGE_OPTIONS,
-    emotionOptions: Object.freeze(['happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised', 'calm', 'fluent', 'whisper'] as const),
-    advancedOptionKeys: Object.freeze(['voiceId', 'emotion', 'language', 'aigcWatermark', 'bitrate', 'channel', 'effectIntensity', 'effectPitch', 'effectTimbre', 'latexRead', 'pitch', 'pronunciationTone', 'sampleRate', 'soundEffects', 'textNormalizationMode', 'volume'] as const),
-  }),
-  'minimax-speech-2.8-turbo-tts': Object.freeze({
-    providerKey: 'cangyuan',
-    publicModel: 'minimax-speech-2.8-turbo-tts',
-    suggestedVoices: Object.freeze([] as const),
-    responseFormats: Object.freeze(['mp3', 'wav', 'flac'] as const),
-    textMaxLength: 10000,
-    speedRange: Object.freeze({ min: 0.5, max: 2 }),
-    requiresVoiceId: true,
-    supportsVoiceId: true,
-    supportsAdvancedControls: true,
-    languageCodes: MINIMAX_SPEECH_LANGUAGE_OPTIONS,
-    emotionOptions: Object.freeze(['happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised', 'calm', 'fluent', 'whisper'] as const),
-    advancedOptionKeys: Object.freeze(['voiceId', 'emotion', 'language', 'aigcWatermark', 'bitrate', 'channel', 'effectIntensity', 'effectPitch', 'effectTimbre', 'latexRead', 'pitch', 'pronunciationTone', 'sampleRate', 'soundEffects', 'textNormalizationMode', 'volume'] as const),
-  }),
+  'elevenlabs-voice-clone': elevenLabsCloneProfile('elevenlabs-voice-clone'),
+  'voice-clone-tts': legacyVoiceCloneProfile,
+  'minimax-speech-2.8-hd': miniMaxSpeechProfile('minimax-speech-2.8-hd'),
+  'minimax-speech-2.8-turbo': miniMaxSpeechProfile('minimax-speech-2.8-turbo'),
+  'minimax-speech-2.8-hd-tts': miniMaxLegacySpeechProfile('minimax-speech-2.8-hd-tts'),
+  'minimax-speech-2.8-turbo-tts': miniMaxLegacySpeechProfile('minimax-speech-2.8-turbo-tts'),
 });
 
 export const SPEECH_MODEL_PROFILE_LIST: readonly SpeechModelProfile[] = Object.freeze(Object.values(SPEECH_MODEL_PROFILES));
 
 export function getSpeechModelProfile(publicModel: string, providerKey?: string): SpeechModelProfile | null {
-  const normalizedModel = speechPublicModelId(publicModel);
+  const normalizedModel = parseCangyuanRoutedModelName(speechPublicModelId(publicModel)).publicModel;
   const profile = SPEECH_MODEL_PROFILES[normalizedModel];
   return profile?.providerKey === providerKey ? profile : null;
 }
@@ -198,10 +204,14 @@ export function speechPublicModelId(modelId: string): string {
   return String(modelId || '').split(':').at(-1)?.split('/').at(-1) || '';
 }
 
+function isVoiceCloneProfile(profile: SpeechModelProfile) {
+  return profile.publicModel === 'voice-clone-tts' || profile.publicModel === 'elevenlabs-voice-clone';
+}
+
 export function getSpeechModelResponseFormats(publicModel: string, engine?: string, providerKey?: string): readonly SpeechOutputFormat[] {
   const profile = getSpeechModelProfile(publicModel, providerKey);
   if (!profile) return SPEECH_OUTPUT_FORMATS;
-  if (profile.publicModel !== 'voice-clone-tts') return profile.responseFormats;
+  if (!isVoiceCloneProfile(profile)) return profile.responseFormats;
   const selected = (engine || profile.defaultEngine || '').toLowerCase();
   if (selected === 'elevenlabs-v4' || selected === 'elevenlabs-v4-turbo') return ['mp3', 'wav', 'opus', 'pcm'];
   return ['mp3', 'wav'];
@@ -210,7 +220,7 @@ export function getSpeechModelResponseFormats(publicModel: string, engine?: stri
 export function getSpeechModelSpeedRange(publicModel: string, engine?: string, providerKey?: string) {
   const profile = getSpeechModelProfile(publicModel, providerKey);
   if (!profile) return undefined;
-  if (profile.publicModel === 'voice-clone-tts') {
+  if (isVoiceCloneProfile(profile)) {
     // Live verification on 2026-11-24: Qwen3 and Chatterbox reject even speed=1
     // with HTTP 422, despite the public documentation advertising 0.5–2.
     return /^elevenlabs-v4(?:-turbo)?$/i.test(engine || '') ? { min: 0.7, max: 1.2 } : undefined;

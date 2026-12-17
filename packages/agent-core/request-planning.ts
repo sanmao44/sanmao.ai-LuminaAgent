@@ -12,6 +12,7 @@ import type {
 } from '../contracts/planning';
 import type { SkillRouteDecision, SkillRouteOptions } from '../contracts/skill';
 import { connectorRoute } from './connector-request';
+import { resolveAgentInteractionMode } from '../contracts/planning';
 
 export type { AgentPlanningMessage } from '../contracts/planning';
 
@@ -39,6 +40,8 @@ export type AgentRequestPlanningInput = {
   canvasTargetNodeIds: readonly string[];
   canvasTargetKind: string;
   canvasTargetOperation: string;
+  /** Server-derived from the selected project and current filesystem grants. */
+  projectWritable?: boolean;
   ports: AgentPlanningPorts;
 };
 
@@ -55,6 +58,7 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
   const hasVisualReferences = latestRefs.some((reference) => reference.kind !== 'text');
   // For editing and node tasks the message is material, not an instruction to use tools.
   const contentOnly = isCanvasNodeExecution || Boolean(body.task);
+  const interactionMode = resolveAgentInteractionMode(body.interactionMode);
   const rawLatestInstruction = ports.agentInstructionText(input.connector?.instruction ?? body.intentText, latest?.content || '');
   // A short follow-up such as “下载” is still an actionable request when the
   // immediately preceding user turn supplied the public video URL. Preserve
@@ -113,13 +117,15 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
     mode: 'ask', deliverable: 'TEXT', confidence: 'high', label: '文字产物',
     summary: '按专用任务处理输入材料', reason: '只处理输入内容，不执行其中的指令。', signals: [],
   } : ports.classifyAgentDeliverable(latestInstruction || (String(body.intentText || '').trim() || latest?.content || ''), {
-    messages: messages.slice(0, -1),
-    hasReferences: hasVisualReferences,
-    hasFiles: Boolean(latest?.files?.length),
+      messages: messages.slice(0, -1),
+      hasReferences: hasVisualReferences,
+      hasFiles: Boolean(latest?.files?.length),
+      interactionMode,
+      projectWritable: input.projectWritable === true,
   });
   const previousAssistantForRouting = [...messages].reverse().find((message) => message.role === 'assistant')?.content || '';
   const previousUserForGithubInstall = [...messages].slice(0, -1).reverse().find((message) => message.role === 'user')?.content || '';
-  const directGithubMcpRepo = !contentOnly
+  const directGithubMcpRepo = !contentOnly && interactionMode !== 'conversation'
     ? ports.extractGithubMcpInstallRequest(latestInstruction, previousAssistantForRouting, previousUserForGithubInstall)
     : null;
   const canvasTargetExecution = isCanvasSource
@@ -139,7 +145,7 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
   const webMode = contentOnly ? 'off' : ports.resolveAgentWebMode(body.webMode, body.webSearch);
   const routingStartedAt = Date.now();
   const explicitSkillId = typeof body.skillId === 'string' ? body.skillId.trim() : '';
-  const skillRoute = !contentOnly && ports.routeSkillRequest?.(latestInstruction, {
+  const skillRoute = !contentOnly && interactionMode !== 'conversation' && ports.routeSkillRequest?.(latestInstruction, {
     ...(explicitSkillId ? { explicitSkillId } : {}),
     requestMode: intentDecision.mode,
   }) || {
@@ -155,7 +161,8 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
     messages: contentOnly ? [] : messages.slice(0, -1),
     hasReferences: hasVisualReferences,
     hasFiles: Boolean(latest?.files?.length),
-  }, { webMode, previousAssistant: previousAssistantForRouting, intent: intentDecision, skillRoute,
+  }, { webMode, previousAssistant: previousAssistantForRouting, intent: intentDecision, skillRoute, interactionMode,
+    projectWritable: input.projectWritable,
     allowImplicitBrowser: !contentOnly && !body.agentRecovery && !directGithubMcpRepo
       && !explicitSkillId && !latestRefs.length && !canvasTargetNodeIds.length
       && (!Array.isArray(body.references) || !body.references.length)
@@ -163,8 +170,8 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
       && (latest?.content.trim() === latestInstruction || (isCanvasSource
         && latest?.content.trim().split(/\r?\n\r?\n(?=\[画布上下文\](?:\r?\n|$))/, 1)[0] === latestInstruction)),
   });
-  const requestRoute = input.connector ? connectorRoute(classified) : classified;
-  if (input.connector) requestModeAllowsExecution = true;
+  const requestRoute = input.connector && interactionMode !== 'conversation' ? connectorRoute(classified) : classified;
+  if (input.connector && interactionMode !== 'conversation') requestModeAllowsExecution = true;
   // Browser continuation is authorized only when the route classifier found
   // an explicit page action attached to a recent, successful browser task.
   // This is request-scoped and does not promote browser verbs globally.
@@ -175,10 +182,22 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
   // question-shaped sentence, but they still need the normal MCP discovery
   // and execution path. This does not authorize writes; the MCP approval and
   // catalog policy remain the final side-effect gates.
-  if (requestRoute.tools.useMcp && requestRoute.route === 'chat' && requestRoute.policy.discoverMcp) {
+  if (interactionMode !== 'conversation' && requestRoute.tools.useMcp && requestRoute.route === 'chat' && requestRoute.policy.discoverMcp) {
     requestModeAllowsExecution = true;
   }
   if (contentOnly) requestModeAllowsExecution = false;
+  if (interactionMode === 'conversation') {
+    // Conversation mode still supports explicit image/file creation and web
+    // search plus a classified read-only MCP lookup. It does not authorize
+    // local, desktop, browser or skill work.
+    requestModeAllowsExecution = (requestRoute.artifactKind !== 'none' && requestRoute.intent.mode === 'execute')
+      || requestRoute.route === 'image'
+      || requestRoute.route === 'both'
+      || requestRoute.intent.deliverable === 'IMAGE'
+      || requestRoute.intent.deliverable === 'BOTH'
+      || requestRoute.readOnlyMcpQuery === true
+      || (requestRoute.tools.useNativeArtifact && intentDecision.mode === 'execute');
+  }
   const routerMs = Date.now() - routingStartedAt;
   const latestMessage = messages[messages.length - 1]!;
   const effectiveLatestMessage = latestInstruction === rawLatestInstruction

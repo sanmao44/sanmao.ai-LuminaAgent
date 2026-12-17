@@ -102,9 +102,9 @@ export async function listSpeechVoices(value: unknown, port: SpeechVoiceRegistry
   const input = parseVoiceListInput(value);
   if (!input.registrationModel.startsWith('minimax-')) return port.list(input, signal);
 
-  const counterpart = input.registrationModel === 'minimax-speech-2.8-hd-clone'
-    ? 'minimax-speech-2.8-turbo-clone'
-    : 'minimax-speech-2.8-hd-clone';
+  const counterpart = input.registrationModel === 'minimax-speech-2.8-hd'
+    ? 'minimax-speech-2.8-turbo'
+    : 'minimax-speech-2.8-hd';
   const lists = await Promise.all([
     port.list(input, signal),
     port.list({ ...input, registrationModel: counterpart }, signal),

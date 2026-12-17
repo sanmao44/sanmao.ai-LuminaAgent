@@ -178,6 +178,7 @@ const CANGYUAN_MUSIC_MODEL_PROFILES: Readonly<Record<string, CangyuanMusicModelP
   'suno-v6': sunoV6Profile('suno-v6'),
   'suno-v6-mini': sunoV6Profile('suno-v6-mini'),
   'suno-v6-wild': sunoV6Profile('suno-v6-wild'),
+  'ace-step-v1.5': promptMusicProfile('ace-step-v1.5'),
   'mureka-v9.5': promptMusicProfile('mureka-v9.5'),
   'sonauto-v3': promptMusicProfile('sonauto-v3'),
   'minimax-music-3.0': Object.freeze({ modelId: 'minimax-music-3.0', family: 'minimax-music', supportsReferences: false, promptRequired: true, allowedOptions: MINIMAX_MUSIC_OPTIONS }),
@@ -637,14 +638,15 @@ const TP1_TRIPO_P2_PROFILE: Cangyuan3DModelProfile = Object.freeze({
 });
 
 export function getCangyuan3DModelProfile(modelId: string): Cangyuan3DModelProfile | null {
-  if (modelId === CANGYUAN_TRIPO3D_PUBLIC_MODEL) return TRIPO3D_PROFILE;
-  if (modelId === 'trellis') return TRELLIS_PROFILE;
-  if (modelId === CANGYUAN_TRIPO3D_V31_PUBLIC_MODEL) return TRIPO_V31_PROFILE;
-  if (modelId === CANGYUAN_TRIPO3D_P1_PUBLIC_MODEL) return TRIPO_P1_PROFILE;
-  if (modelId === CANGYUAN_TRIPO3D_P2_PUBLIC_MODEL) return TRIPO_P2_PROFILE;
-  if (modelId === 'tp1-tripo3d-v3.1') return TP1_TRIPO_V31_PROFILE;
-  if (modelId === 'tp1-tripo3d-p1') return TP1_TRIPO_P1_PROFILE;
-  if (modelId === 'tp1-tripo3d-p2') return TP1_TRIPO_P2_PROFILE;
+  const { publicModel } = parseCangyuanRoutedModelName(modelId);
+  if (publicModel === CANGYUAN_TRIPO3D_PUBLIC_MODEL) return TRIPO3D_PROFILE;
+  if (publicModel === 'trellis') return TRELLIS_PROFILE;
+  if (publicModel === CANGYUAN_TRIPO3D_V31_PUBLIC_MODEL) return TRIPO_V31_PROFILE;
+  if (publicModel === CANGYUAN_TRIPO3D_P1_PUBLIC_MODEL) return TRIPO_P1_PROFILE;
+  if (publicModel === CANGYUAN_TRIPO3D_P2_PUBLIC_MODEL) return TRIPO_P2_PROFILE;
+  if (publicModel === 'tp1-tripo3d-v3.1') return TP1_TRIPO_V31_PROFILE;
+  if (publicModel === 'tp1-tripo3d-p1') return TP1_TRIPO_P1_PROFILE;
+  if (publicModel === 'tp1-tripo3d-p2') return TP1_TRIPO_P2_PROFILE;
   return null;
 }
 

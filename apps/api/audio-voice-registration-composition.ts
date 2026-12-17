@@ -1,18 +1,21 @@
 import type { SpeechVoiceListInput, SpeechVoicePreviewInput, SpeechVoiceRegistryPort, SpeechVoiceRegistrationInput } from '@/packages/contracts/audio-voice-registration';
 import { listSpeechVoices, previewSpeechVoice, registerSpeechVoice, SpeechVoiceProviderError, SpeechVoiceRegistrationUnavailableError } from './audio-voice-registration-application';
 import { isCangyuanProvider } from '@/lib/cangyuan-provider';
+import { parseCangyuanRoutedModelName } from '@/packages/contracts/cangyuan-model-routing';
 import { resolveSpeechRuntime } from '@/lib/clone/speech';
 import { CangyuanSpeechVoiceError, listCangyuanSpeechVoices, previewCangyuanSpeechVoice, registerCangyuanSpeechVoice } from '@/lib/clone/voice-registration';
 
 const REGISTRATION_TARGET_MODELS: Readonly<Record<SpeechVoiceRegistrationInput['registrationModel'], readonly string[]>> = Object.freeze({
   'voice-clone-tts': Object.freeze(['voice-clone-tts']),
-  'minimax-speech-2.8-hd-clone': Object.freeze(['minimax-speech-2.8-hd-tts', 'minimax-speech-2.8-turbo-tts']),
-  'minimax-speech-2.8-turbo-clone': Object.freeze(['minimax-speech-2.8-hd-tts', 'minimax-speech-2.8-turbo-tts']),
+  'elevenlabs-voice-clone': Object.freeze(['elevenlabs-voice-clone']),
+  'minimax-speech-2.8-hd': Object.freeze(['minimax-speech-2.8-hd', 'minimax-speech-2.8-turbo', 'minimax-speech-2.8-hd-tts', 'minimax-speech-2.8-turbo-tts']),
+  'minimax-speech-2.8-turbo': Object.freeze(['minimax-speech-2.8-hd', 'minimax-speech-2.8-turbo', 'minimax-speech-2.8-hd-tts', 'minimax-speech-2.8-turbo-tts']),
 });
 
 async function runtimeFor(input: SpeechVoiceRegistrationInput | SpeechVoiceListInput | SpeechVoicePreviewInput) {
   const runtime = await resolveSpeechRuntime(input.modelId);
-  const rawModel = runtime?.model.rawId.toLowerCase().split('/').at(-1)?.split(':').at(-1);
+  const rawModelValue = runtime?.model.rawId.toLowerCase().split('/').at(-1)?.split(':').at(-1) || '';
+  const rawModel = parseCangyuanRoutedModelName(rawModelValue).publicModel;
   if (!runtime || runtime.model.id !== input.modelId || !runtime.model.capabilities.includes('speech')
     || !isCangyuanProvider(runtime.provider) || !rawModel
     || !REGISTRATION_TARGET_MODELS[input.registrationModel].includes(rawModel)) {

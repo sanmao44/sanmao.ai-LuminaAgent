@@ -11,6 +11,7 @@ import type { AgentExecutionContext } from './agent-execution-context';
 import type { AgentProjectCommandRequest, AgentProjectContext } from './project-command';
 import type { AgentCommandReceipt } from './local-command';
 import type { AgentExecutionStep } from './agent-execution-step';
+import type { AgentInteractionMode, AgentInteractionModeProvenance } from './planning';
 
 export type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
 
@@ -52,6 +53,9 @@ export type AgentAssistantRunRecovery = 'safe_to_continue' | 'needs_review' | 'c
  */
 export type AgentAssistantRunInputSnapshot = AgentProjectContext & {
   version: 1;
+  /** Optional only to read legacy records; new resumable snapshots require both fields. */
+  interactionMode?: AgentInteractionMode;
+  interactionModeProvenance?: AgentInteractionModeProvenance;
   messages: Array<{ role: 'user' | 'assistant'; content: string }>;
   /** Non-secret workspace identity needed to resume the same project scope. */
   context?: {

@@ -13,6 +13,7 @@ import AgentComposerMoreMenu from '@/components/AgentComposerMoreMenu';
 import AgentComposerModelPicker from '@/components/AgentComposerModelPicker';
 import { useAgentProjectAccess } from '@/components/useAgentProjectAccess';
 import { selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
+import { defaultWritableProjectForSoftwareBuild } from '@/packages/agent-core/software-project-request';
 import { reasoningEffortForModel, type AgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
 import { sanitizeAgentFollowUps } from '@/packages/contracts/agent';
 import { isAgentProjectDirectory } from '@/packages/contracts/project-command';
@@ -148,6 +149,7 @@ import AgentIntentClarifyCard from '@/components/AgentIntentClarifyCard';
 import AgentOrbStatus from '@/components/AgentOrbStatus';
 import AgentMcpDetailDock from '@/components/AgentMcpDetailDock';
 import AgentWebModeControl from '@/components/AgentWebModeControl';
+import AgentInteractionModeControl from '@/components/AgentInteractionModeControl';
 import AgentQuickActions from '@/components/AgentQuickActions';
 import AgentSendButton from '@/components/AgentSendButton';
 import AgentTurnQueue from '@/components/AgentTurnQueue';
@@ -2056,6 +2058,7 @@ export default function Page() {
     const [pendingAgentModelChanges, setPendingAgentModelChanges] = useState(new Map());
     const [agentImageModelId, setAgentImageModelId] = useState('auto');
     const [agentWebMode, setAgentWebMode] = useState('auto');
+    const [agentInteractionMode, setAgentInteractionMode] = useState<'auto' | 'conversation' | 'work'>('auto');
     const [webSearchApiProvider, setWebSearchApiProvider] = useState('baidu-qianfan');
     const [webSearchProviderMenuOpen, setWebSearchProviderMenuOpen] = useState(false);
     const [webSearchApiKey, setWebSearchApiKey] = useState('');
@@ -2830,6 +2833,8 @@ export default function Page() {
             // user opt-out from the existing preference key.
             setTaskSoundEnabled(taskResultSoundEnabled());
             setProviderSetupDismissed(localStorage.getItem(PROVIDER_SETUP_DISMISSED_STORAGE_KEY) === '1');
+            const savedInteractionMode = localStorage.getItem('sanmao-agent-interaction-mode');
+            if (savedInteractionMode === 'conversation' || savedInteractionMode === 'work' || savedInteractionMode === 'auto') setAgentInteractionMode(savedInteractionMode);
             const savedWebMode = localStorage.getItem('sanmao-agent-web-mode');
             const savedWebSearch = localStorage.getItem('sanmao-agent-web-search');
             if (savedWebMode === 'auto' || savedWebMode === 'always' || savedWebMode === 'off') setAgentWebMode(savedWebMode);
@@ -3791,6 +3796,11 @@ export default function Page() {
         setTaskSoundEnabled(enabled);
         setTaskResultSoundEnabled(enabled);
         if (enabled) primeTaskSound();
+    }
+    function setAgentInteractionModePreference(mode: 'auto' | 'conversation' | 'work') {
+        const nextMode = mode === 'conversation' || mode === 'work' ? mode : 'auto';
+        setAgentInteractionMode(nextMode);
+        try { localStorage.setItem('sanmao-agent-interaction-mode', nextMode); } catch {}
     }
     function setAgentWebModePreference(mode) {
         const nextMode = mode === 'always' || mode === 'off' ? mode : 'auto';
@@ -7282,6 +7292,8 @@ export default function Page() {
                         : {}),
                     imageModelId: retryImageModelId,
                     ...(message.task === 'one_take_video_prompt' && message.durationSeconds !== undefined ? { task: message.task, durationSeconds: message.durationSeconds } : {}),
+                    interactionMode: latestUserMessage?.interactionMode === 'conversation' || latestUserMessage?.interactionMode === 'work' ? latestUserMessage.interactionMode : 'auto',
+                    interactionModeProvenance: 'retry-original',
                     webMode: agentWebMode,
                     webSearch: agentWebMode !== 'off',
                     deliverable: message.deliverable,
@@ -7419,18 +7431,20 @@ export default function Page() {
         if (!queuedTurn && agentMessageSelectionMode) return notify('请先完成或取消删除选择');
         if (!queuedTurn && shareSelectionMode) return notify('请先完成或取消分享选择');
         const rawContent = text.trim();
+        const requestInteractionMode = queuedTurn ? queuedTurn.interactionMode || 'auto' : agentInteractionMode;
+        const interactionModeProvenance = queuedTurn ? 'queued-start' as const : 'composer' as const;
         const incomingFiles = queuedTurn ? queuedTurn.files : agentFiles;
         const incomingReferences = queuedTurn ? queuedTurn.references : agentRefs;
         if (!rawContent && !incomingFiles.length && !incomingReferences.length) return;
         const hasAudioAttachment = incomingFiles.some((file)=>isAgentAudioAttachment(file));
-        const officePdfCommand = !explicitSkillId && !task && !queuedTurn?.task ? parseOfficePdfRequest(rawContent) : null;
-        const renderCommand = !task && !queuedTurn?.task ? parseHyperframesRequest(rawContent) : null;
-        const fixedCommand = !task && !queuedTurn?.task && !explicitSkillId && !incomingReferences.length && !incomingFiles.length
+        const officePdfCommand = requestInteractionMode !== 'conversation' && !explicitSkillId && !task && !queuedTurn?.task ? parseOfficePdfRequest(rawContent) : null;
+        const renderCommand = requestInteractionMode !== 'conversation' && !task && !queuedTurn?.task ? parseHyperframesRequest(rawContent) : null;
+        const fixedCommand = requestInteractionMode !== 'conversation' && !task && !queuedTurn?.task && !explicitSkillId && !incomingReferences.length && !incomingFiles.length
             ? selectLocalProjectCommand(rawContent) : null;
-        const deviceRequest = !task && !queuedTurn?.task && !explicitSkillId && !incomingReferences.length && !incomingFiles.length && !overrideRefs?.length
+        const deviceRequest = requestInteractionMode !== 'conversation' && !task && !queuedTurn?.task && !explicitSkillId && !incomingReferences.length && !incomingFiles.length && !overrideRefs?.length
             ? selectLocalDeviceRequest(rawContent) : undefined;
         const localCommand = Boolean(officePdfCommand || renderCommand || fixedCommand || deviceRequest);
-        const docsRequest = !task && !queuedTurn?.task ? selectSanmaoDocsRequest(rawContent, explicitSkillId) : null;
+        const docsRequest = requestInteractionMode !== 'conversation' && !task && !queuedTurn?.task ? selectSanmaoDocsRequest(rawContent, explicitSkillId) : null;
         if (!availableChatModels.length && !hasAudioAttachment && !localCommand && !docsRequest) {
             if (queuedTurn) throw new Error('排队消息启动时没有可用对话模型，消息已保留在队列中');
             return notify('还没有可用对话模型，请先去模型库勾选');
@@ -7475,7 +7489,12 @@ export default function Page() {
             ? (queuedTurn?.durationSeconds || normalizeOneTakeDuration(durationSeconds))
             : undefined;
         const followUp = queuedTurn ? (queuedTurn.followUp || null) : overrideRefs ? null : agentFollowUp;
-        const projectDirectory = queuedTurn ? queuedTurn.projectDirectory : agentProjectDirectory;
+        const projectDirectory = requestInteractionMode === 'conversation' ? undefined : queuedTurn ? queuedTurn.projectDirectory : defaultWritableProjectForSoftwareBuild({
+            requestText: content,
+            selectedProject: agentProjectDirectory,
+            writableProjects: !localCommand && !requestTask && !explicitSkillId && !refs.length && !files.length
+                && !projectAccess.busy ? projectAccess.access?.writeProjects || [] : [],
+        });
         const projectGrantRevision = fixedCommand && !followUp && selectDirectLocalProjectCheck(rawContent) === fixedCommand
             ? queuedTurn ? queuedTurn.projectGrantRevision
                 : !overrideRefs && !projectAccess.busy && projectDirectory && projectAccess.projectGrant?.directory === projectDirectory
@@ -7501,6 +7520,7 @@ export default function Page() {
                     ...(projectGrantRevision ? { projectGrantRevision } : {}),
                     imageModelId: requestImageModelId,
                     webMode: requestWebMode,
+                    interactionMode: requestInteractionMode,
                     createdAt: Date.now(),
                 };
                 const nextQueue = enqueueAgentTurn(queuedTurnsForSession(sessionId), queueItem);
@@ -7527,7 +7547,10 @@ export default function Page() {
             const requestIntent = classifyAgentDeliverable(requestContent, {
             messages: currentSessionMessages,
             hasReferences: refs.length > 0,
-            hasFiles: files.length > 0
+            hasFiles: files.length > 0,
+            interactionMode: requestInteractionMode,
+            projectWritable: Boolean(projectDirectory && !projectAccess.busy
+                && projectAccess.access?.writeProjects?.includes(projectDirectory)),
         });
         const selectedDeliverable = requestDeliverable || requestIntent.deliverable;
             const creativeRoute = resolveCreativeRoute(requestContent, {
@@ -7542,6 +7565,8 @@ export default function Page() {
             role: 'user',
             content: requestContent,
             projectDirectory,
+            interactionMode: requestInteractionMode,
+            interactionModeProvenance,
             imageModelId: requestImageModelId,
             references: refs,
             files,
@@ -7789,6 +7814,8 @@ export default function Page() {
                     imageModelId: requestImageModelId,
                     task: requestTask,
                     ...(oneTakeDuration !== undefined ? { durationSeconds: oneTakeDuration } : {}),
+                    interactionMode: requestInteractionMode,
+                    interactionModeProvenance,
                     webMode: requestWebMode,
                     webSearch: requestWebMode !== 'off',
                     deliverable: selectedDeliverable,
@@ -9894,9 +9921,16 @@ export default function Page() {
                                                                         }),
                                                                         /*#__PURE__*/ _jsx(AgentComposerMoreMenu, {
                                                                             Icon: Icon,
-                                                                            active: Boolean(agentWebMode !== 'auto' || activeAgentImageModelId !== 'auto' || agentReasoningEffort !== 'auto'),
+                                                                            active: Boolean(agentWebMode !== 'auto' || agentInteractionMode !== 'auto' || activeAgentImageModelId !== 'auto' || agentReasoningEffort !== 'auto'),
                                                                             children: /*#__PURE__*/ _jsxs(_Fragment, {
                                                                                 children: [
+                                                                                    /*#__PURE__*/ _jsxs("section", {
+                                                                                        className: "agent-composer-settings-section",
+                                                                                        children: [
+                                                                                            /*#__PURE__*/ _jsx("small", { children: "工作方式" }),
+                                                                                            /*#__PURE__*/ _jsx(AgentInteractionModeControl, { mode: agentInteractionMode, onChange: setAgentInteractionModePreference })
+                                                                                        ]
+                                                                                    }),
                                                                                     /*#__PURE__*/ _jsxs("section", {
                                                                                         className: "agent-composer-settings-section",
                                                                                         children: [

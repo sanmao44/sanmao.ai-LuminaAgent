@@ -1,6 +1,7 @@
 import type { AgentQueuedFile, AgentQueuedReference, AgentQueuedTurn } from '@/packages/contracts/agent-queue';
 import { isAgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
 import { isAgentProjectDirectory, isAgentProjectGrantRevision } from '@/packages/contracts/project-command';
+import { isAgentInteractionMode } from '@/packages/contracts/planning';
 
 export const MAX_QUEUED_AGENT_TURNS = 20;
 
@@ -100,6 +101,7 @@ export function normalizeAgentQueuedTurns(value: unknown): AgentQueuedTurn[] {
         && isAgentProjectGrantRevision(raw.projectGrantRevision) ? { projectGrantRevision: raw.projectGrantRevision } : {}),
       ...(text(raw.imageModelId, 240) ? { imageModelId: text(raw.imageModelId, 240) } : {}),
       ...(raw.webMode === 'off' || raw.webMode === 'always' || raw.webMode === 'auto' ? { webMode: raw.webMode } : {}),
+      ...(isAgentInteractionMode(raw.interactionMode) ? { interactionMode: raw.interactionMode } : {}),
       createdAt: Number.isFinite(createdAt) && createdAt > 0 ? createdAt : Date.now() + index,
     };
     seen.add(id);

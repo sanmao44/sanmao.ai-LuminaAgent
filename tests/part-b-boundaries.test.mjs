@@ -49,6 +49,68 @@ test('Agent planning boundary produces a stable execution plan without transport
   assert.equal(plan.webMode, 'off');
 });
 
+test('conversation mode keeps project-scoped file writes conversational but allows downloadable creation', () => {
+  const { planAgentRequest } = load('./packages/agent-core/request-planning');
+  const planningPorts = {
+    ...load('./lib/agent-web'),
+    ...load('./lib/agent-intent'),
+    ...load('./lib/agent-context'),
+    ...load('./lib/agent-routing'),
+    ...load('./lib/creative-references'),
+  };
+  const base = {
+    body: { webMode: 'off', interactionMode: 'conversation' },
+    isCanvasSource: false,
+    isCanvasNodeExecution: false,
+    canvasTargetNodeIds: [],
+    canvasTargetKind: 'none',
+    canvasTargetOperation: 'generate',
+    ports: planningPorts,
+  };
+  const projectWrite = planAgentRequest({
+    ...base,
+    projectWritable: true,
+    messages: [{ role: 'user', content: '请在当前项目生成一个 HTML 文件' }],
+  });
+  assert.equal(projectWrite.intentDecision.mode, 'discuss');
+  assert.equal(projectWrite.requestModeAllowsExecution, false);
+
+  const downloadable = planAgentRequest({
+    ...base,
+    messages: [{ role: 'user', content: '请生成一个可下载的 Excel 文件' }],
+  });
+  assert.equal(downloadable.intentDecision.mode, 'execute');
+  assert.equal(downloadable.requestRoute.artifactKind, 'excel');
+  assert.equal(downloadable.requestModeAllowsExecution, true);
+});
+
+test('Agent planning passes trusted project write context into the software delivery route', () => {
+  const { planAgentRequest } = load('./packages/agent-core/request-planning');
+  const planningPorts = {
+    ...load('./lib/agent-web'),
+    ...load('./lib/agent-intent'),
+    ...load('./lib/agent-context'),
+    ...load('./lib/agent-routing'),
+    ...load('./lib/creative-references'),
+  };
+  const base = {
+    body: { webMode: 'off' },
+    messages: [{ role: 'user', content: '帮我做一个支持音频、视频一键转码的小工具。' }],
+    isCanvasSource: false,
+    isCanvasNodeExecution: false,
+    canvasTargetNodeIds: [],
+    canvasTargetKind: 'none',
+    canvasTargetOperation: 'generate',
+    ports: planningPorts,
+  };
+  const artifact = planAgentRequest({ ...base, projectWritable: false });
+  assert.equal(artifact.requestRoute.route, 'file');
+  assert.equal(artifact.requestRoute.tools.useNativeArtifact, true);
+  const project = planAgentRequest({ ...base, projectWritable: true });
+  assert.equal(project.requestRoute.filesystem, true);
+  assert.equal(project.requestRoute.tools.useFilesystemMcp, true);
+});
+
 test('Agent planning carries a public video URL into a short download follow-up', () => {
   const { planAgentRequest } = load('./packages/agent-core/request-planning');
   const planningPorts = {

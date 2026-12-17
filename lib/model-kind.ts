@@ -21,7 +21,7 @@ export function isImageEditOnlyModel({ rawId = '', displayName = '' }: ModelKind
  * 把关键词黏在词尾或带厂商路径前缀。原来的「必须用分隔符」写法会漏掉一半，
  * 结果是模型库里明明有配音模型，克隆弹窗的配音下拉框却是空的。
  */
-const SPEECH_MODEL_PATTERN = /(?:^|[-_.\/\s+:])(?:tts|text[-_ ]?to[-_ ]?speech|speech[-_ ]?(?:synth|synthesis|model|generation|v\d)|speech|cosyvoice|elevenlabs|fish[-_ ]?speech|mimo[-_ ]?(?:tts|audio)|audio[-_ ]?speech|sovits|vits|xtts|melo[-_ ]?tts|index[-_ ]?tts|chat[-_ ]?tts|tele[-_ ]?tts|spark[-_ ]?tts|kitten[-_ ]?tts|voxcpm|mega[-_ ]?tts|f5[-_ ]?tts|qwen[-_ ]?tts|hunyuan[-_ ]?tts|kokoro|orpheus|higgs[-_ ]?audio|audiofly|vibevoice)/;
+const SPEECH_MODEL_PATTERN = /(?:^|[-_.\/\s+:])(?:tts|text[-_ ]?to[-_ ]?speech|speech[-_ ]?(?:synth|synthesis|model|generation|v\d)|speech|cosyvoice|elevenlabs|fish[-_ ]?speech|mimo[-_ ]?(?:tts|audio)|audio[-_ ]?speech|sovits|vits|xtts|melo[-_ ]?tts|index[-_ ]?tts|chat[-_ ]?tts|tele[-_ ]?tts|spark[-_ ]?tts|kitten[-_ ]?tts|voxcpm|mega[-_ ]?tts|f5[-_ ]?tts|qwen[-_ ]?tts|hunyuan[-_ ]?tts|grok[-_ ]?voice|kokoro|orpheus|higgs[-_ ]?audio|audiofly|vibevoice)/;
 /** 转写 / 实时语音这类模型虽然带 audio、speech 字样，但不是配音模型，必须排除。 */
 const SPEECH_HOST_PATTERN = /whisper|transcri|\basr\b|\bstt\b|realtime|audio[-_ ]?preview|speech[-_ ]?to[-_ ]?text|sense[-_ ]?voice/;
 const AUDIO_TRANSCRIPTION_PATTERN = /whisper|transcri|asr(?![a-z])|\bstt\b|speech[-_ ]?to[-_ ]?text|sense[-_ ]?voice/;
@@ -92,7 +92,7 @@ export function inferModelKind({ rawId = '', displayName = '', capabilities = []
   if (capabilities.includes('generate') || capabilities.includes('upscale')) return 'image';
   if (capabilities.includes('chat')) return 'chat';
   if (/image|imagen|flux|sdxl|stable[-_ ]?diffusion|dall[-_ ]?e|ideogram|recraft|seedream|nano[-_ ]?banana|pixart|kolors|midjourney|upscal|super[-_ ]?resolution|real[-_ ]?esrgan|swinir/.test(text)) return 'image';
-  const chatFamily = /(?:gpt|codex|gemini|claude|deepseek|qwen|llama|mistral|glm|kimi|grok|mimo|command[-_ ]?r|o[134](?:[-_.]|$)|sonar|perplexity|intern|step[-_.]?\d|(?:hiy|hy)\d*|hunyuan|chatglm|yi|baichuan|minimax|longcat|ernie|doubao|phi|gemma|nemotron|jamba|cohere|aya|llava|pixtral|granite|smollm|falcon|wizardlm|agnes(?:[-_.]|$))/.test(text);
+  const chatFamily = /(?:gpt|codex|gemini|claude|deepseek|qwen|llama|mistral|glm|kimi|grok|mimo|command[-_ ]?r|o[134](?:[-_.]|$)|sonar|perplexity|intern|step[-_.]?\d|(?:hiy|hy)\d*|hunyuan|chatglm|yi|baichuan|minimax|longcat|ernie|doubao|phi|gemma|nemotron|jamba|cohere|aya|llava|pixtral|granite|smollm|falcon|wizardlm|muse[-_ ]?chat|agnes(?:[-_.]|$))/.test(text);
   const chatRole = /\b(?:instruct|instruction|chat|thinking|reasoning|coder|assistant)\b/.test(text);
   if (capabilities.includes('chat') || chatFamily || chatRole) return 'chat';
   return 'unknown';

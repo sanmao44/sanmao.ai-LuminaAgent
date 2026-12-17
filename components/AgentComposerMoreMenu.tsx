@@ -132,7 +132,7 @@ export default function AgentComposerMoreMenu({ Icon, active = false, children, 
         ref={triggerRef}
         type="button"
         className={`agent-composer-more-settings-trigger agent-composer-more-settings-trigger--${variant}${open ? ' is-open' : ''}`}
-        title={variant === 'add' ? '添加到本轮：图片、文件或指定技能' : '更多设置：联网与推理强度'}
+        title={variant === 'add' ? '添加到本轮：图片、文件或指定技能' : '更多设置：工作方式、联网与推理强度'}
         aria-label={variant === 'add' ? '添加到本轮' : '更多设置'}
         aria-haspopup="true"
         aria-expanded={open}

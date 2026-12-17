@@ -17,8 +17,13 @@ const localEditRuntime = (await compileTypeScript('../lib/local-edit.ts'))
   .replace(/\bexport\s+/g, '');
 const videoContractRuntime = (await compileTypeScript('../packages/contracts/video-generation.ts'))
   .replace(/\bexport\s+/g, '');
+const image65535Capabilities = createTsRequire(process.cwd())('./lib/65535-image-capabilities');
 const sourceUrl = new URL('../lib/creation/settings.ts', import.meta.url);
 const compiled = await compileTypeScript('../lib/creation/settings.ts', (source) => source
+  .replace(
+    /^import\s+\{\s*BANANA3_IMAGE_RESOLUTIONS,\s*BANANA3_SVG_MAX_DIMENSION,\s*is65535Banana3Model,\s*is65535ImageComplexityModel\s*\}\s+from\s+["']@\/lib\/65535-image-capabilities["'];?\s*$/m,
+    'const { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, is65535Banana3Model, is65535ImageComplexityModel } = globalThis.__creationSettings65535Capabilities;',
+  )
   .replace(
     /^import\s+\{\s*parseVideoModelParameterValues,\s*type\s+VideoModelParameterValues\s*\}\s+from\s+["']@\/packages\/contracts\/video-generation["'];?\s*$/m,
     videoContractRuntime,
@@ -39,6 +44,7 @@ const compiled = await compileTypeScript('../lib/creation/settings.ts', (source)
     /^import\s+\{\s*isCangyuanProvider,\s*usesCangyuanVideoProtocol\s*\}\s+from\s+["']\.\.\/cangyuan-provider["'];?\s*$/m,
     'const isCangyuanProvider = () => false; const usesCangyuanVideoProtocol = (provider) => provider?.platform === "cangyuan" || provider?.videoTransport === "cangyuan-videos";',
   ));
+globalThis.__creationSettings65535Capabilities = image65535Capabilities;
 const compiledWithMocks = compiled
   .replace(
     /^\s*import\s+\{\s*getLastModelCall\s*\}\s+from\s+["']\.\.\/model-preferences["'];?\s*$/m,
@@ -55,6 +61,7 @@ const compiledWithMocks = compiled
     };`,
   );
 const settings = await import(`data:text/javascript;base64,${Buffer.from(compiledWithMocks).toString('base64')}`);
+delete globalThis.__creationSettings65535Capabilities;
 
 const runtime = {
   models: [

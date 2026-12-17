@@ -2046,6 +2046,65 @@ test('GitHub 仓库只读查询会发现并下发 MCP 工具', async () => {
   assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
 });
 
+test('conversation mode exposes only read-only remote MCP tools and executes the lookup', async () => {
+  const github = { id: 'github', name: 'GitHub', enabled: true, allowWrite: true, catalogId: 'github' };
+  const desktop = { id: 'desktop', name: 'Desktop', enabled: true, allowWrite: true, catalogId: 'computer-use' };
+  const browser = { id: 'playwright', name: 'Browser', enabled: true, allowWrite: true, catalogId: 'playwright' };
+  const makeTool = (server, name, readOnly) => ({
+    id: `mcp:${server.id}:${name}`,
+    name: `${server.id}__${name}`,
+    source: 'mcp',
+    description: name,
+    schema: { type: 'object', properties: {} },
+    tags: ['mcp'],
+    risk: readOnly ? 'read' : 'external_side_effect',
+    gating: () => true,
+    mcp: { serverId: server.id, serverName: server.name, toolName: name, readOnly, blocked: false },
+  });
+  const listRepositories = makeTool(github, 'list_repositories', true);
+  const createIssue = makeTool(github, 'create_issue', false);
+  const desktopObserve = makeTool(desktop, 'desktop_ax_observe', true);
+  const browserNavigate = makeTool(browser, 'browser_navigate', true);
+  const agent = harness({
+    mcpServers: [github, desktop, browser],
+    mcpTools: [listRepositories, createIssue, desktopObserve, browserNavigate],
+    callMcpTool: async () => ({ isError: false, text: '仓库列表：openai/codex' }),
+    reply: (payload) => {
+      const offeredMcpNames = (payload.tools || [])
+        .map((tool) => tool.function.name)
+        .filter((name) => name.startsWith('github__') || name.startsWith('desktop__') || name.startsWith('playwright__'));
+      assert.deepEqual(offeredMcpNames, [listRepositories.name]);
+      if (payload.messages.some((message) => message.role === 'tool')) return { content: '已只读查询到仓库 openai/codex。' };
+      return { content: null, tool_calls: [{
+        id: 'conversation-read-only-lookup',
+        type: 'function',
+        function: { name: listRepositories.name, arguments: '{}' },
+      }] };
+    },
+  });
+
+  const data = await agent.post([{ role: 'user', content: '帮我查询 GitHub 仓库 openai/codex 的列表' }], {
+    interactionMode: 'conversation',
+  });
+  assert.match(data.message, /只读查询到仓库/);
+  assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['list_repositories']);
+
+  const localWork = harness({
+    reply: (payload) => {
+      const offeredNames = (payload.tools || []).map((tool) => tool.function.name);
+      assert.equal(offeredNames.some((name) => /filesystem|project_terminal|browser|desktop/i.test(name)), false);
+      return { content: '对话模式下我可以说明修改方法，切换到工作模式后才能操作项目文件。' };
+    },
+  });
+  const localResult = await localWork.post([{
+    role: 'user',
+    content: '请修改当前项目的 src/app.ts，并运行 npm test。',
+  }], { interactionMode: 'conversation' });
+  assert.match(localResult.message, /说明修改方法/);
+  assert.equal(localWork.projectTerminalCalls.length, 0);
+  assert.equal(localWork.mcpCalls.length, 0);
+});
+
 test('MCP 只读传输故障恢复后即使达到调用上限也能交付', async () => {
   const server = recoveryMcpServer();
   const tool = recoveryMcpTool(server, 'read_status');
@@ -5980,6 +6039,29 @@ test('HTML generation uses one tool-free full-document call with an extended dea
 });
 
 
+test('a software build without a writable project generates a downloadable, validated HTML artifact', async () => {
+  const instruction = '帮我做一个支持音频、视频、文本及文件一键转码的小工具。';
+  const content = '<!doctype html><html><head><meta charset="utf-8"><title>转码工具</title></head><body><main><input id="file" type="file"><button id="convert">开始转换</button></main><script>document.getElementById("convert").addEventListener("click", () => {});</script></body></html>';
+  const fence = String.fromCharCode(96).repeat(3);
+  const agent = harness({
+    describeProviderFailure: (error) => error instanceof Error ? error.message : String(error),
+    reply: (payload) => {
+      assert.equal(payload.tool_choice, 'none');
+      assert.equal(payload.tools, undefined);
+      assert.match(payload.messages.at(-1).content, /完整的 \.html 文件/u);
+      assert.match(payload.messages.find((message) => message.role === 'system')?.content || '', /自包含在一个文件内/u);
+      return { content: fence + 'html\n' + content + '\n' + fence };
+    },
+  });
+  const data = await agent.post([{ role: 'user', content: instruction }]);
+  assert.equal(data.error, undefined, JSON.stringify(data));
+  assert.equal(data.files?.length, 1);
+  assert.match(data.files[0].name, /\.html$/u);
+  assert.equal(data.files[0].mimeType, 'text/html;charset=utf-8');
+  assert.equal(data.files[0].content, content);
+  assert.equal(agent.modelCalls.length, 1);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
+});
 test('HTML generation continues one length-limited model output and delivers only the complete file', async () => {
   const partial = `<!doctype html><html><head><title>length-marker</title></head><body><main>${'已生成的页面内容'.repeat(80)}`;
   let streamAttempts = 0;
@@ -9102,6 +9184,48 @@ test('Canvas HTML keeps an inconclusive review visible even without the chat pro
   assert.equal(result.files[0].content, animatedInteractiveHtml);
   assert.match(result.message, /候选稿/u);
   assert.equal(agent.modelCalls.length, 1);
+});
+
+test('work mode activates a terse project-failure diagnosis only for a server-authorized writable project', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-work-mode-project-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const writableAgent = harness({
+    filesystemRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    runProjectTerminal: async (request) => ({
+      ...request, exitCode: 0, stdout: 'PASS 2 tests', stderr: '', durationMs: 1,
+      timedOut: false, cancelled: false, outputTruncated: false,
+    }),
+    reply: (payload) => payload.messages.some((message) => message.role === 'tool')
+      ? { content: '已核对项目并验证测试通过。' }
+      : { content: null, tool_calls: [{
+        id: 'work-mode-diagnosis', type: 'function', function: {
+          name: 'project_terminal', arguments: JSON.stringify({ command: 'npm test' }),
+        },
+      }] },
+  });
+  const writableResult = await writableAgent.post([{ role: 'user', content: '当前项目构建失败' }], {
+    interactionMode: 'work',
+    projectDirectory: root,
+  });
+  assert.equal(writableAgent.projectTerminalCalls.length, 1);
+  assert.match(writableResult.message, /任务未完成|未标为已验收/);
+
+  const readOnlyAgent = harness({
+    filesystemRoots: [root],
+    filesystemWriteRoots: [],
+    reply: (payload) => {
+      assert.equal((payload.tools || []).some((tool) => tool.function.name === 'project_terminal'), false);
+      return { content: '我可以解释常见原因；若要我直接修改，请选择有写入授权的项目。' };
+    },
+  });
+  const readOnlyResult = await readOnlyAgent.post([{ role: 'user', content: '当前项目构建失败' }], {
+    interactionMode: 'work',
+    projectDirectory: root,
+  });
+  assert.match(readOnlyResult.message, /解释常见原因/);
+  assert.equal(readOnlyAgent.projectTerminalCalls.length, 0);
 });
 
 test('real browser review and ZIP packaging deliver only the retested HTML after a script error', {

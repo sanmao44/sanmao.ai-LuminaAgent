@@ -5,6 +5,19 @@ export type { CreativeReference } from './creative';
 
 export type AgentDeliverable = 'IMAGE' | 'TEXT' | 'BOTH' | 'CLARIFY' | 'OTHER';
 export type AgentRequestMode = 'execute' | 'ask' | 'discuss' | 'follow_up' | 'unknown';
+/** Per-turn interaction preference; never an authorization grant. */
+export type AgentInteractionMode = 'auto' | 'conversation' | 'work';
+export type AgentInteractionModeProvenance = 'composer' | 'queued-start' | 'retry-original' | 'interrupted-resume' | 'legacy-default';
+export function isAgentInteractionMode(value: unknown): value is AgentInteractionMode {
+  return value === 'auto' || value === 'conversation' || value === 'work';
+}
+export function isAgentInteractionModeProvenance(value: unknown): value is AgentInteractionModeProvenance {
+  return value === 'composer' || value === 'queued-start' || value === 'retry-original'
+    || value === 'interrupted-resume' || value === 'legacy-default';
+}
+export function resolveAgentInteractionMode(value: unknown): AgentInteractionMode {
+  return isAgentInteractionMode(value) ? value : 'auto';
+}
 export type AgentContextNeed = 'none' | 'recent' | 'required';
 export type AgentWebMode = 'auto' | 'always' | 'off';
 export type AgentWebDecisionReason = 'off' | 'always' | 'explicit-search' | 'fact-verification' | 'time-sensitive' | 'recommendation' | 'comparison' | 'location-sensitive' | 'context-follow-up' | 'ordinary-chat';
@@ -18,7 +31,7 @@ export type AgentConnectorSelection = {
   generatesMedia: boolean;
 } & ({ state: 'ready'; serverId: string } | { state: 'missing' | 'disabled' | 'ambiguous' });
 export type AgentExternalRouteDecision = { route: AgentExternalRoute; reason: string };
-export type AgentRequestRoutingOptions = { webMode?: AgentWebMode; previousAssistant?: string; intent?: AgentIntentDecision; skillRoute?: SkillRouteDecision; allowImplicitBrowser?: boolean };
+export type AgentRequestRoutingOptions = { webMode?: AgentWebMode; previousAssistant?: string; intent?: AgentIntentDecision; skillRoute?: SkillRouteDecision; allowImplicitBrowser?: boolean; projectWritable?: boolean; interactionMode?: AgentInteractionMode };
 export type AgentInformationSource = 'conversation' | 'model-knowledge' | 'internal-capability' | 'external-web' | 'external-service' | 'browser' | 'local-workspace' | 'local-device';
 export type AgentInformationDecision = {
   source: AgentInformationSource;
@@ -28,7 +41,14 @@ export type AgentInformationDecision = {
 };
 export type BrowserAutomationStep = 'navigate' | 'inspect' | 'search' | 'select' | 'sort' | 'download' | 'interact';
 export type AgentPlanningMessage = { role: 'user' | 'assistant'; content: string; references?: CreativeReference[] | string[]; files?: { name: string; content?: string; artifactId?: string }[] };
-export type AgentIntentContext = { messages?: AgentPlanningMessage[]; hasReferences?: boolean; hasFiles?: boolean };
+export type AgentIntentContext = {
+  messages?: AgentPlanningMessage[];
+  hasReferences?: boolean;
+  hasFiles?: boolean;
+  interactionMode?: AgentInteractionMode;
+  /** Derived by the server from the selected project and current filesystem grants. */
+  projectWritable?: boolean;
+};
 export type AgentIntentDecision = { deliverable: AgentDeliverable; mode: AgentRequestMode; label: string; summary: string; reason: string; confidence: 'high' | 'medium' | 'low'; signals: string[] };
 export type AgentArtifactKind = 'none' | 'word' | 'excel' | 'ppt' | 'archive' | 'file';
 export type AgentRequestRoute = 'chat' | 'text' | 'image' | 'both' | 'word' | 'excel' | 'ppt' | 'archive' | 'file' | 'browser' | 'filesystem' | 'web' | 'clarify';
@@ -76,6 +96,8 @@ export type AgentRequestDecision = {
   browserAutomation: boolean;
   browserIntent: { shouldAutomate: boolean; destination: string; steps: BrowserAutomationStep[]; confidence: 'high' | 'medium' | 'low'; reason: string };
   filesystem: boolean;
+  /** Read-only MCP lookup approved by the request intent; never a write grant. */
+  readOnlyMcpQuery?: boolean;
   web: AgentWebDecision;
   information: AgentInformationDecision;
   needsTools: boolean;

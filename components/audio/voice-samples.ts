@@ -41,7 +41,14 @@ export const SAMPLE_TEXT = '你好，这是一段音色试听。';
 
 const VERIFIED_PROVIDER_KEY = 'cangyuan';
 const SPEECH_VOICE_SAMPLES = sampleManifest as Readonly<Record<string, Readonly<Record<string, GeneratedVoiceSample>>>>;
-const MINIMAX_REFERENCE_MODELS = Object.freeze(['minimax-speech-2.8-hd-tts', 'minimax-speech-2.8-turbo-tts']);
+const MINIMAX_REFERENCE_MODELS = Object.freeze(['minimax-speech-2.8-hd', 'minimax-speech-2.8-turbo', 'minimax-speech-2.8-hd-tts', 'minimax-speech-2.8-turbo-tts']);
+const SPEECH_SAMPLE_MODEL_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+  'muse-tts': 'mu1-muse-tts',
+  'elevenlabs-v4': 'elevenlabs-v4-tts',
+  'elevenlabs-v4-turbo': 'elevenlabs-v4-tts',
+  'minimax-speech-2.8-hd': 'minimax-speech-2.8-hd-tts',
+  'minimax-speech-2.8-turbo': 'minimax-speech-2.8-turbo-tts',
+});
 const OFFICIAL_MINIMAX_SAMPLES = new Map<string, OfficialVoiceSample>(CANGYUAN_MINIMAX_VOICES.map((voice) => [voice.voiceId, {
   url: voice.previewUrl,
   text: '',
@@ -62,5 +69,8 @@ export function getSpeechVoiceSample(publicModel: string, voice: string, provide
     const official = OFFICIAL_MINIMAX_SAMPLES.get(resolveMiniMaxSystemVoiceId(voice, providerKey) || voice);
     if (official) return official;
   }
-  return SPEECH_VOICE_SAMPLES[String(publicModel || '')]?.[String(voice || '')] || null;
+  const model = String(publicModel || '');
+  return SPEECH_VOICE_SAMPLES[model]?.[String(voice || '')]
+    || SPEECH_VOICE_SAMPLES[SPEECH_SAMPLE_MODEL_ALIASES[model] || '']?.[String(voice || '')]
+    || null;
 }

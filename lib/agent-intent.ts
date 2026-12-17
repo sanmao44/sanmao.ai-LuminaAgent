@@ -2,8 +2,10 @@ export type AgentDeliverable = 'IMAGE' | 'TEXT' | 'BOTH' | 'CLARIFY' | 'OTHER';
 export type AgentRequestMode = 'execute' | 'ask' | 'discuss' | 'follow_up' | 'unknown';
 import type { CreativeRoute } from '@/packages/contracts/creative';
 import type { AgentRequestRoute } from '@/packages/contracts/planning';
+import type { AgentInteractionMode } from '@/packages/contracts/planning';
 import type { AgentBudgetProfile, AgentDecisionCapability, AgentDecisionOperation, AgentExecutionTarget, AgentStructuredDecision } from '@/packages/contracts/agent-decision';
 import { hasExplicitProjectRecoveryRequest, hasExplicitSearchRecoveryRequest } from '../packages/agent-core/execution-recovery-intent';
+import { applyAgentInteractionMode } from '../packages/agent-core/interaction-mode';
 
 export type AgentIntentMessage = {
   role?: 'user' | 'assistant' | string;
@@ -15,6 +17,8 @@ export type AgentIntentContext = {
   messages?: AgentIntentMessage[];
   hasReferences?: boolean;
   hasFiles?: boolean;
+  interactionMode?: AgentInteractionMode;
+  projectWritable?: boolean;
 };
 
 export type AgentIntentDecision = {
@@ -557,7 +561,14 @@ export function classifyAgentDeliverable(input: string, context: AgentIntentCont
       && decision.deliverable !== 'OTHER'
       ? 'execute'
       : mode;
-  return effectiveMode === decision.mode ? decision : { ...decision, mode: effectiveMode };
+  const normalized = effectiveMode === decision.mode ? decision : { ...decision, mode: effectiveMode };
+  if (!context.interactionMode || context.interactionMode === 'auto') return normalized;
+  return applyAgentInteractionMode({
+    mode: context.interactionMode,
+    instruction,
+    projectWritable: context.projectWritable === true,
+    intent: normalized,
+  });
 }
 
 /**

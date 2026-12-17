@@ -1,4 +1,5 @@
 import type { HyperframesRequest } from '../contracts/local-command';
+import { isSoftwareProjectBuildRequest } from './software-project-request';
 import { connectorDirective } from './connector-request';
 import type { VideoComposition, VideoFrameRate, VideoResolution } from '../contracts/video-composition';
 
@@ -63,6 +64,8 @@ function creativeTurn(text: string, skillId?: string): HyperframesCreativeTurn |
   const prefix = SKILL_PREFIX.exec(text);
   const skillName = prefix?.[1] || prefix?.[2] || skillId || '';
   const instruction = (prefix ? text.slice(prefix[0].length) : text).trim();
+  // Video/audio can describe supported software formats, not a video deliverable.
+  if (isSoftwareProjectBuildRequest(instruction)) return null;
   // Route only when the action and video deliverable appear in the same instruction clause.
   // Pasted scripts often mention short films and scene directions without requesting a video render.
   const hasVideoRequest = instruction.split(/[\n。！？!?；;]+/u)

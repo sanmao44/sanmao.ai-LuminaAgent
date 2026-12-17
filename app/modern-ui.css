@@ -799,6 +799,10 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
 .agent-composer-settings-section { display: grid; grid-template-columns: 74px minmax(0, 1fr); align-items: center; gap: 7px; min-width: 0; }
 .agent-composer-settings-section + .agent-composer-settings-section { padding-top: 7px; border-top: 1px solid var(--modern-line); }
 .agent-composer-settings-section > small { color: var(--text-2); font-size: 11px; font-weight: 700; }
+.agent-interaction-mode-control { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); min-width: 0; padding: 3px; gap: 2px; border: 1px solid var(--modern-line); border-radius: var(--radius-control); background: var(--modern-panel-2); }
+.agent-interaction-mode-control > button { min-width: 0; min-height: 28px; padding: 0 5px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font: inherit; font-size: 11px; cursor: pointer; }
+.agent-interaction-mode-control > button:hover { background: var(--modern-accent-soft); color: var(--modern-ink); }
+.agent-interaction-mode-control > button[aria-pressed="true"] { background: var(--modern-accent-soft); color: var(--modern-ink); font-weight: 700; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--modern-focus) 40%, transparent); }
 .agent-composer-skill-button { justify-self: start; min-width: 104px; min-height: 34px; padding-inline: 9px; white-space: nowrap; }
 .agent-web-mode-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); min-width: 0; padding: 3px; gap: 2px; border: 1px solid var(--modern-line); border-radius: var(--radius-control); background: var(--modern-panel-2); }
 .agent-web-mode-option { min-width: 0; min-height: 28px; padding: 0 5px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font: inherit; font-size: 11px; cursor: pointer; }

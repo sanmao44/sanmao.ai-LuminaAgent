@@ -1,6 +1,7 @@
 import { authHeaders, runtimeBaseUrl, type RuntimeProvider } from '../providers';
 import { isCangyuanProvider } from '../cangyuan-provider';
 import type { SpeechVoiceListInput, SpeechVoiceRecord, SpeechVoiceRegistrationInput } from '../../packages/contracts/audio-voice-registration';
+import { parseCangyuanRoutedModelName } from '../../packages/contracts/cangyuan-model-routing';
 
 export class CangyuanSpeechVoiceError extends Error {
   readonly resultUnconfirmed: boolean;
@@ -19,7 +20,8 @@ export type SpeechVoiceRuntime = {
 
 export function speechVoicesEndpoint(provider: RuntimeProvider, modelId = '') {
   let base = runtimeBaseUrl(provider).replace(/\/+$/, '');
-  if (isCangyuanProvider(provider) && /^minimax-speech-2\.8-(?:hd|turbo)-tts$/i.test(modelId)) {
+  const publicModel = parseCangyuanRoutedModelName(String(modelId || '').split(':').at(-1)?.split('/').at(-1) || '').publicModel;
+  if (isCangyuanProvider(provider) && /^minimax-speech-2\.8-(?:hd|turbo)(?:-tts)?$/i.test(publicModel)) {
     base = base.replace(/^https:\/\/ai\.cangyuansuanli\.cn(?=\/|$)/i, 'https://direct-api.cangyuansuanli.cn');
   }
   return /\/v1$/i.test(base) ? `${base}/audio/voices` : `${base}/v1/audio/voices`;

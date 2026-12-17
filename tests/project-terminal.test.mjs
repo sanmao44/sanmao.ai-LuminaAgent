@@ -38,6 +38,9 @@ test('CLI-first preference applies only to executable code work with an authoriz
   assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '在当前项目运行 pytest' }), true);
   assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '运行 cargo test --all-targets' }), true);
   assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '运行 dotnet test Fixture.csproj' }), true);
+  const softwareBuild = { ...executable, requestText: '帮我做一个支持音频、视频一键转码的小工具。' };
+  assert.equal(isExecutableProjectCodeRequest({ ...softwareBuild, projectWritable: true }), true);
+  assert.equal(isExecutableProjectCodeRequest({ ...softwareBuild, projectWritable: false }), false);
   for (const command of ['go test ./...', 'go run ./cmd/app', 'go build ./...', 'go vet ./...', 'go fmt ./...', 'go mod tidy']) {
     assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '运行 ' + command }), true, command);
   }

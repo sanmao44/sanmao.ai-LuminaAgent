@@ -827,6 +827,22 @@ test('long pasted material never enters tool or web routing without an outer req
   assert.equal(explicit.tools.useNativeArtifact, true);
 });
 
+test('software builds route to an authorized writable workspace or a downloadable artifact', () => {
+  const request = '帮我做一个支持音频、视频、文本及文件一键转码的小工具。';
+  const withoutWritableProject = routing.classifyAgentRequest(request, {}, { webMode: 'off', projectWritable: false });
+  assert.equal(withoutWritableProject.intent.mode, 'execute');
+  assert.equal(withoutWritableProject.route, 'file');
+  assert.equal(withoutWritableProject.artifactKind, 'file');
+  assert.equal(withoutWritableProject.tools.useNativeArtifact, true);
+  assert.equal(withoutWritableProject.filesystem, false);
+
+  const withWritableProject = routing.classifyAgentRequest(request, {}, { webMode: 'off', projectWritable: true });
+  assert.equal(withWritableProject.intent.mode, 'execute');
+  assert.equal(withWritableProject.filesystem, true);
+  assert.equal(withWritableProject.tools.useFilesystemMcp, true);
+  assert.notEqual(withWritableProject.route, 'file');
+});
+
 test('editing or discussing private data is not a request to access records', () => {
   for (const input of ['改写这段话：查一下我的订单', '把「帮我查库存」这句话润色一下', '帮我写一个查库存的程序',
     '不要搜索我的订单', '帮我查我的聊天记录', '查询当前对话记录', '改写这句话：查询我的 GitHub 仓库']) {
@@ -885,4 +901,57 @@ test('the final search gate requires a resolved, consistent public route and nev
     assert.equal(plan.tools.useNativeWeb, false, text);
     assert.equal(plan.web.query, '', text);
   }
+});
+
+test('conversation mode blocks local execution but keeps read-only MCP lookups', () => {
+  const projectRepair = routing.classifyAgentRequest('请修复当前项目的构建错误', {}, {
+    interactionMode: 'conversation',
+    projectWritable: true,
+    webMode: 'off',
+  });
+  assert.equal(projectRepair.intent.mode, 'discuss');
+  assert.equal(projectRepair.filesystem, false);
+  assert.equal(projectRepair.desktopAutomation, false);
+  assert.equal(projectRepair.browserAutomation, false);
+  assert.equal(projectRepair.tools.useMcp, false);
+
+  const githubRead = routing.classifyAgentRequest('帮我查询 GitHub 仓库 openai/codex 的 issue 列表', {}, {
+    interactionMode: 'conversation',
+    webMode: 'off',
+  });
+  assert.equal(githubRead.readOnlyMcpQuery, true);
+  assert.equal(githubRead.tools.useMcp, true);
+  assert.equal(githubRead.policy.allowMcp, true);
+
+  const githubWrite = routing.classifyAgentRequest('请在 GitHub 仓库创建 issue', {}, {
+    interactionMode: 'conversation',
+    webMode: 'off',
+  });
+  assert.equal(githubWrite.readOnlyMcpQuery, false);
+  assert.equal(githubWrite.tools.useMcp, false);
+});
+
+test('work mode upgrades project failure reports only with server-confirmed write access', () => {
+  const writable = routing.classifyAgentRequest('当前项目构建失败', {}, {
+    interactionMode: 'work',
+    projectWritable: true,
+    webMode: 'off',
+  });
+  assert.equal(writable.intent.mode, 'execute');
+  assert.equal(writable.filesystem, true);
+
+  const readOnly = routing.classifyAgentRequest('当前项目构建失败', {}, {
+    interactionMode: 'work',
+    projectWritable: false,
+    webMode: 'off',
+  });
+  assert.notEqual(readOnly.intent.mode, 'execute');
+  assert.equal(readOnly.filesystem, false);
+
+  const explicitCommand = routing.classifyAgentRequest('请运行 npm test', {}, {
+    interactionMode: 'work',
+    projectWritable: false,
+    webMode: 'off',
+  });
+  assert.equal(explicitCommand.intent.mode, 'execute');
 });

@@ -126,6 +126,7 @@ const PROFILE_SETS: readonly CangyuanImageParameterProfile[] = [
   {"nMax":1,"supportsSize":false,"sizeEnum":[],"sizeRecommendations":[],"qualityEnum":[],"backgroundEnum":[],"outputFormatEnum":[],"imagesMaxItems":1,"supportsMask":false,"supportsAspectRatio":false,"aspectRatioEnum":[],"aspectRatioRecommendations":[]},
   {"nMax":1,"supportsSize":false,"sizeEnum":[],"sizeRecommendations":[],"qualityEnum":[],"backgroundEnum":[],"outputFormatEnum":[],"imagesMaxItems":1,"supportsMask":false,"supportsAspectRatio":false,"aspectRatioEnum":[],"aspectRatioRecommendations":[]},
   {"nMax":1,"supportsSize":false,"sizeEnum":[],"sizeRecommendations":[],"qualityEnum":[],"backgroundEnum":[],"outputFormatEnum":[],"imagesMaxItems":1,"supportsMask":false,"supportsAspectRatio":false,"aspectRatioEnum":[],"aspectRatioRecommendations":[]},
+  {"nMax":1,"supportsSize":true,"sizeEnum":[],"sizeRecommendations":["1:1","16:9","9:16","4:3","3:4","3:2","2:3"],"qualityEnum":[],"backgroundEnum":[],"outputFormatEnum":["png","jpeg","webp"],"imagesMaxItems":10,"supportsMask":false,"supportsAspectRatio":false,"aspectRatioEnum":[],"aspectRatioRecommendations":[]},
 ];
 
 const PROFILE_INDEX_BY_PUBLIC_MODEL: Readonly<Record<string, number>> = Object.freeze(
@@ -184,8 +185,6 @@ const PROFILE_INDEX_BY_PUBLIC_MODEL: Readonly<Record<string, number>> = Object.f
     "Midjourney-v8.1": 26,
     "Midjourney-v8.2": 26,
     "midjourney": 27,
-    "midjourney-1k": 28,
-    "midjourney-2k": 28,
     "grok-imagine-image": 29,
     "grok-imagine-image-2.0": 29,
     "doubao-seedream-5-0-flash": 30,
@@ -201,7 +200,7 @@ const PROFILE_INDEX_BY_PUBLIC_MODEL: Readonly<Record<string, number>> = Object.f
     "flux-pro-2": 40,
     "flux-3-image": 41,
     "flux-3-klein": 42,
-    "mu1-muse-image": 43,
+    "muse-image-2.0": 51,
     "minimax-h3-image": 44,
     "gemini-nano-banana-3": 45,
     "midjourney-niji8": 46,
@@ -255,9 +254,10 @@ const MODEL_PARAMETER_OVERRIDES: Readonly<Record<string, Pick<
     supportsPromptExpansion: true,
     promptExpansionDefault: true,
   },
-  "mu1-muse-image": {
+  "muse-image-2.0": {
     supportsSeed: true,
     seedInteger: true,
+    seedWireType: "string",
     supportsStyle: true,
     supportsNegativePrompt: true,
   },
@@ -309,8 +309,6 @@ const MODEL_PARAMETER_OVERRIDES: Readonly<Record<string, Pick<
   "gpt-image-2.6-sunburst-1k": { advancedParameters: ["frame_count", "frame_duration_ms"] },
   "gpt-image-2.6-sunburst-2k": { advancedParameters: ["frame_count", "frame_duration_ms"] },
   "gpt-image-2.6-sunburst-4k": { advancedParameters: ["frame_count", "frame_duration_ms"] },
-  "midjourney-1k": { advancedParameters: ["speed", "reference"] },
-  "midjourney-2k": { advancedParameters: ["speed", "reference"] },
   "gpt-image-2-x": { tierEnum: ["web", "1k", "2k", "4k"] },
   "gpt-image-2.5-x": {
     tierEnum: ["web", "1k", "2k", "4k"],

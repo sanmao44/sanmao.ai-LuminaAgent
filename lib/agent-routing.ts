@@ -9,6 +9,8 @@ import type { AgentExternalRouteDecision, AgentContextNeed, AgentRequestDecision
 import type { AgentDecisionOperation, AgentExecutionTarget } from '@/packages/contracts/agent-decision';
 import type { SkillRouteDecision } from '@/packages/contracts/skill';
 import { isAgentProjectCommandId, type AgentProjectCommandId } from '@/packages/contracts/project-command';
+import { isSoftwareProjectBuildRequest } from '@/packages/agent-core/software-project-request';
+import { isWorkModeProjectIncident } from '@/packages/agent-core/interaction-mode';
 
 export type { AgentArtifactKind, AgentContextNeed, AgentWebPolicy, AgentRequestRoute, AgentToolPlan,
   AgentRequestCandidate as AgentRouteCandidate, AgentRequestDecision, AgentExternalRoute, AgentExternalRouteDecision } from '@/packages/contracts/planning';
@@ -299,15 +301,21 @@ function isFilesystemLocationContinuation(input: string, messages: AgentIntentMe
 }
 export function classifyAgentRequest(input: string, context: AgentIntentContext = {}, options: AgentRequestRoutingOptions = {}): AgentRequestDecision {
   const text = options.intent ? String(input || '').replace(/\s+/g, ' ').trim() : agentInstructionText(undefined, input);
+  const conversationMode = options.interactionMode === 'conversation';
   const messages = Array.isArray(context.messages) ? context.messages : [];
   // The API route already classifies the latest user instruction before it
   // builds this bounded route plan. Reuse that result to avoid running the
   // same regex classifier twice on every request.
-  const intent = options.intent || classifyAgentDeliverable(input, context);
+  const intentContext: AgentIntentContext = {
+    ...context,
+    interactionMode: options.interactionMode ?? context.interactionMode,
+    projectWritable: options.projectWritable ?? context.projectWritable,
+  };
+  const intent = options.intent || classifyAgentDeliverable(input, intentContext);
   const skillRoute = options.skillRoute || { enabled: false, matched: false, explicit: false, confidence: 'none', skillId: '', skillName: '', reason: '未执行技能路由。' } satisfies SkillRouteDecision;
   const standaloneUrl = options.allowImplicitBrowser !== false && !context.hasReferences && !context.hasFiles && !skillRoute.explicit
     ? standaloneBrowserUrl(input) : '';
-  if (standaloneUrl && !extractGithubMcpInstallRequest(standaloneUrl, options.previousAssistant)
+  if (!conversationMode && standaloneUrl && !extractGithubMcpInstallRequest(standaloneUrl, options.previousAssistant)
     && !likelyVideoDownloadRequest(standaloneUrl, messages)) {
     const enabled = options.webMode !== 'off';
     const reason = enabled ? '仅收到一个链接，本轮只打开该页面并核对是否到达。' : '联网已关闭，本轮不打开链接。';
@@ -333,14 +341,17 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   const capabilityQuestion = isCapabilityQuestion(text);
   const discussion = isAgentFeedback(text) || isCreativeSimulation(text) || capabilityQuestion || isMcpUsageQuestion(text);
   const mayRequestExternalData = !discussion && !isDirectAnswerTask(text) && !declinesExternalLookup(text);
-  const currentBrowserIntent: BrowserAutomationIntent = mayRequestExternalData ? classifyBrowserAutomation(text)
+  const currentBrowserIntent: BrowserAutomationIntent = mayRequestExternalData && !conversationMode ? classifyBrowserAutomation(text)
     : { shouldAutomate: false, destination: '', steps: [], confidence: 'high', reason: 'declined-navigation' };
-  const browserContinuation = currentBrowserIntent.reason === 'declined-navigation' ? null : recentBrowserContinuation(text, messages);
-  const filesystemContinuation = isFilesystemLocationContinuation(text, messages);
+  const browserContinuation = conversationMode || currentBrowserIntent.reason === 'declined-navigation' ? null : recentBrowserContinuation(text, messages);
+  const filesystemContinuation = !conversationMode && isFilesystemLocationContinuation(text, messages);
   const executable = requestMode === 'execute' || requestMode === 'follow_up' || Boolean(browserContinuation) || filesystemContinuation;
-  const fileDeliveryRequested = likelyFileGenerationRequest(text);
+  const softwareBuildRequest = isSoftwareProjectBuildRequest(text);
+  const fileDeliveryRequested = likelyFileGenerationRequest(text)
+    || (softwareBuildRequest && options.projectWritable !== true
+      && !(options.interactionMode === 'work' && isWorkModeProjectIncident(text)));
   const artifactKindCandidate = artifactKindFor(text, fileDeliveryRequested);
-  const desktopIntent = classifyDesktopAutomation(text);
+  const desktopIntent = conversationMode ? { shouldAutomate: false, reason: 'conversation-mode' } : classifyDesktopAutomation(text);
   const browserIntent: BrowserAutomationIntent = browserContinuation && !currentBrowserIntent.shouldAutomate
     ? {
       ...currentBrowserIntent,
@@ -350,12 +361,14 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
       reason: 'browser-context-follow-up',
     }
     : currentBrowserIntent;
-  const skillInstallation = executable && !/[?？]\s*$/.test(text) && /(?:skill|技能)/i.test(text)
+  const skillInstallation = !conversationMode && executable && !/[?？]\s*$/.test(text) && /(?:skill|技能)/i.test(text)
     && /(?:安装|导入|创建|制作|做成|打包成|生成|沉淀|install|import|create|build)/i.test(text);
   const artifactKind = skillInstallation ? 'none' as const : artifactKindCandidate;
-  const desktopAutomation = executable && !skillInstallation && desktopIntent.shouldAutomate;
-  const browserAutomation = executable && !skillInstallation && !desktopAutomation && browserIntent.shouldAutomate;
-  const filesystem = executable && !skillInstallation && (filesystemContinuation || likelyFilesystemRequest(text, options.previousAssistant || ''));
+  const desktopAutomation = !conversationMode && executable && !skillInstallation && desktopIntent.shouldAutomate;
+  const browserAutomation = !conversationMode && executable && !skillInstallation && !desktopAutomation && browserIntent.shouldAutomate;
+  const filesystem = !conversationMode && executable && !skillInstallation && (filesystemContinuation || likelyFilesystemRequest(text, options.previousAssistant || '')
+    || (softwareBuildRequest && options.projectWritable === true)
+    || (options.interactionMode === 'work' && options.projectWritable === true && isWorkModeProjectIncident(text)));
   const contextInfo = browserContinuation
     ? { need: 'required' as const, reason: '本轮是最近已成功浏览器任务的明确页面操作，需承接站点和页面上下文。' }
     : filesystemContinuation
@@ -371,26 +384,29 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   // Web search is a read-only route. It must be evaluated before the
   // execute/ask distinction so questions such as "今天有什么新闻？" can
   // search without becoming an MCP operation.
-  const skillActivation = skillRoute.enabled && (skillRoute.matched || skillRoute.explicit);
-  const localDevice = Boolean(selectLocalDeviceRequest(text));
+  const skillActivation = !conversationMode && skillRoute.enabled && (skillRoute.matched || skillRoute.explicit);
+  const localDevice = !conversationMode && Boolean(selectLocalDeviceRequest(text));
   const localDeviceInformation = isLocalInformationRequest(text);
+  const serviceReadLead = /^(?:请|帮我|请帮我)?(?:查一下|查询|列出|读取|检查|看看|显示|搜索|search|list|read|show|get|find)/iu.test(text);
   const serviceQuery = mayRequestExternalData && isServiceRecordRequest(text)
-    && (executable || /^(?:请|帮我|请帮我)?(?:查一下|查询|列出|读取|检查|看看|显示)/u.test(text));
+    && (conversationMode ? serviceReadLead : executable || serviceReadLead);
   const githubRepositoryQuery = mayRequestExternalData && isGithubRepositoryQuery(text, messages);
+  const readOnlyMcpQuery = conversationMode && !/^(?:请|帮我|请帮我)?[^。！？?!]{0,40}(?:创建|更新|删除|写入|提交|发送|修改|安装|create|update|delete|write|submit|send|install)/iu.test(text)
+    && (serviceQuery || githubRepositoryQuery);
   const research = !context.hasFiles && !context.hasReferences ? agentResearchBeforeDelivery(text) : '';
   const nonSearchDelivery = (artifactKind !== 'none' && !research) || ['IMAGE', 'BOTH'].includes(intent.deliverable);
   const suggestedWeb = !text || skillActivation || skillInstallation || context.hasFiles || context.hasReferences || nonSearchDelivery
     ? { shouldSearch: false, reason: 'ordinary-chat' as const, query: '' }
     : shouldUseAgentWebSearch(options.webMode || 'auto', text, webContext);
-  const explicitExternalAction = mayRequestExternalData && executable && (
+  const explicitExternalAction = !conversationMode && mayRequestExternalData && executable && (
     isExplicitMcpUse(text)
     || (externalServiceActionPattern.test(text) && /(?:mcp|连接|接入|调用|同步|提交|发送|创建|更新|删除)/i.test(text))
   );
   // GitHub repository/PR/Issue queries are read-only actions even when written
   // as a question. They need MCP discovery and tool execution, but do not
   // grant any write permission.
-  const connectorAction = !skillInstallation && (githubRepositoryQuery || serviceQuery
-    || (executable && (browserAutomation || filesystem || desktopAutomation || (mayRequestExternalData && likelyMcpManagementRequest(text)) || explicitExternalAction)));
+  const connectorAction = !skillInstallation && (readOnlyMcpQuery || (!conversationMode && (githubRepositoryQuery || serviceQuery
+    || (executable && (browserAutomation || filesystem || desktopAutomation || (mayRequestExternalData && likelyMcpManagementRequest(text)) || explicitExternalAction)))));
   const information = classifyAgentInformationSource(text, {
     capabilityQuestion,
     browserAutomation,
@@ -413,7 +429,7 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
       policy: { lane: 'search', web: 'require', discoverMcp: false, allowMcp: false },
       intent, route: 'web', artifactKind: 'none',
       contextNeed: contextInfo.need, contextReason: contextInfo.reason,
-      desktopAutomation: false, browserAutomation: false, browserIntent, filesystem: false, web, information, needsTools: true,
+      desktopAutomation: false, browserAutomation: false, browserIntent, filesystem: false, readOnlyMcpQuery, web, information, needsTools: true,
       tools: webTools,
       skillRoute,
       candidates: [candidate('web', 120, web.reason)],
@@ -440,6 +456,7 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
       browserAutomation: false,
       browserIntent,
       filesystem: false,
+      readOnlyMcpQuery: false,
       web,
       information,
       needsTools: false,
@@ -479,7 +496,7 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   // Capability discovery is an execution resource. Do not probe every enabled
   // connector for an otherwise ordinary or ambiguous conversation turn.
   const discoverMcp = useMcp;
-  const reviewMcp = !needsTools && !useNativeArtifact && mayRequestExternalData && !localDevice && route === 'chat'
+  const reviewMcp = !conversationMode && !needsTools && !useNativeArtifact && mayRequestExternalData && !localDevice && route === 'chat'
     && intent.mode === 'execute' && needsMcpCapabilityDiscovery(intent.mode, text, Boolean(context.hasFiles || context.hasReferences));
   const webPolicy: AgentWebPolicy = useNativeWeb ? 'require' : 'forbid';
   const toolPlan = buildToolPlan({
@@ -492,7 +509,7 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
     ...(reviewMcp ? { review: 'mcp' as const } : {}),
     policy: { lane: needsTools ? 'action' : 'answer', web: webPolicy, discoverMcp, allowMcp: useMcp },
     intent, route, artifactKind, contextNeed: contextInfo.need, contextReason: contextInfo.reason,
-    desktopAutomation, browserAutomation, browserIntent, filesystem, web, information, needsTools,
+    desktopAutomation, browserAutomation, browserIntent, filesystem, readOnlyMcpQuery, web, information, needsTools,
     tools: toolPlan, skillRoute, candidates,
   };
 }

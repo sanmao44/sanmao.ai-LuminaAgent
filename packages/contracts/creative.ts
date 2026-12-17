@@ -82,6 +82,7 @@ export const MAX_CREATIVE_PROJECT_REFERENCE_ASSETS = 8;
 export type CreativeExecution = 'none' | 'preview' | 'run';
 export type ImageOutputFormat = 'png' | 'jpeg' | 'webp' | 'gif' | 'svg';
 export type ImageSvgReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type ImageTask = 'RASTER_LAYERING' | 'SVG_LAYERING';
 
 /** Optional image model controls forwarded only when the selected model documents them. */
 export type ImageModelParameters = {
@@ -98,6 +99,7 @@ export type ImageModelParameters = {
   layerTextRecognition?: boolean;
   layer?: boolean;
   layerMaxCount?: number;
+  imageTask?: ImageTask;
   thinkingLevel?: 'minimal' | 'medium' | 'high';
   task?: 'UPSCALE';
   upscaleFactor?: number | '2' | '4';
@@ -159,6 +161,11 @@ export function parseImageModelParameters(value: unknown): ImageModelParametersP
     else if (key === 'safetyIdentifier') result.safetyIdentifier = current;
     else if (key === 'markupImage') result.markupImage = current;
     else if (key === 'svgAuthorModel') result.svgAuthorModel = current.trim();
+  }
+
+  if (source.imageTask !== undefined && source.imageTask !== null) {
+    if (source.imageTask !== 'RASTER_LAYERING' && source.imageTask !== 'SVG_LAYERING') return invalid('图片分层任务');
+    result.imageTask = source.imageTask;
   }
 
   const booleans: ReadonlyArray<[keyof ImageModelParameters, string]> = [

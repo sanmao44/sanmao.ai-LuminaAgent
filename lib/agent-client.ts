@@ -10,7 +10,7 @@ import type { CreativeRoute } from "@/packages/contracts/creative";
 import type { CreativeReviewReport } from "@/packages/contracts/creative-review";
 import type { AgentAssistantRunImageDeliveryStatus } from "@/packages/contracts/agent-image-delivery";
 import type { CreativeProjectBrief } from "@/packages/contracts/creative";
-import type { AgentIntentPreview } from "@/packages/contracts/planning";
+import type { AgentInteractionMode, AgentInteractionModeProvenance, AgentIntentPreview } from "@/packages/contracts/planning";
 import type { CreativeReference } from "./creative-references";
 import type { WorkspaceContext } from "./workspace-context";
 import type { CanvasDocument } from "./canvas/types";
@@ -52,6 +52,8 @@ export type AgentClientMessage = {
 };
 
 export type AgentRequestPayload = AgentReasoningOptions & AgentParallelReviewOptions & {
+  interactionMode?: AgentInteractionMode;
+  interactionModeProvenance?: AgentInteractionModeProvenance;
   memory?: string;
   persona?: string;
   source?: "agent" | "canvas";

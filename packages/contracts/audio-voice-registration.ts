@@ -1,7 +1,8 @@
 export const SPEECH_VOICE_REGISTRATION_MODELS = Object.freeze([
   'voice-clone-tts',
-  'minimax-speech-2.8-hd-clone',
-  'minimax-speech-2.8-turbo-clone',
+  'elevenlabs-voice-clone',
+  'minimax-speech-2.8-hd',
+  'minimax-speech-2.8-turbo',
 ] as const);
 
 export type SpeechVoiceRegistrationModel = typeof SPEECH_VOICE_REGISTRATION_MODELS[number];

@@ -12,6 +12,7 @@ import { isAgentContextCompactionSnapshot, type AgentContextCompactionSnapshot }
 import { isAgentImageToolCheckpoint, SAVED_IMAGE_UNVERIFIABLE, type AgentSavedImageDelivery, type AgentAssistantRunImageDeliveryStatus } from '@/packages/contracts/agent-image-delivery';
 import { savedAgentImageAtCheckpoint } from '@/packages/tool-runtime/image-delivery-capability';
 import { isAgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
+import { isAgentInteractionMode, isAgentInteractionModeProvenance, resolveAgentInteractionMode } from '@/packages/contracts/planning';
 import { isAgentProjectDirectory } from '@/packages/contracts/project-command';
 import type { AgentAssistantRunReviewSnapshot } from '@/packages/contracts/agent-parallel-review';
 import { createTaskRepository } from '@/lib/repositories/task-repository';
@@ -140,6 +141,7 @@ const SNAPSHOT_MAX_SHORT_VALUE_CHARS = 500;
 const SNAPSHOT_ALLOWED_KEYS = new Set([
   'messages', 'context', 'projectBrief', 'acceptanceCriteria', 'memory', 'persona', 'source', 'executionMode', 'model', 'imageModelId', 'task',
   'durationSeconds', 'webMode', 'webSearch', 'deliverable', 'intentText', 'skillId', 'reasoningEffort', 'parallelReview', 'projectDirectory',
+  'interactionMode', 'interactionModeProvenance',
 ]);
 const SNAPSHOT_CONTROL_KEYS = new Set(['managedRun', 'runId', 'stream']);
 
@@ -464,6 +466,14 @@ function buildInputSnapshot(body: Record<string, unknown>): SnapshotBuildResult 
   }
 
   const snapshot: AgentAssistantRunReviewSnapshot = { version: 1, messages };
+  if (body.interactionMode !== undefined) {
+    if (!isAgentInteractionMode(body.interactionMode)) return { capability: 'none' };
+    snapshot.interactionMode = body.interactionMode;
+  }
+  if (body.interactionModeProvenance !== undefined) {
+    if (!isAgentInteractionModeProvenance(body.interactionModeProvenance)) return { capability: 'none' };
+    snapshot.interactionModeProvenance = body.interactionModeProvenance;
+  }
   if (body.projectDirectory !== undefined) {
     if (body.projectDirectory !== null && !isAgentProjectDirectory(body.projectDirectory)) return { capability: 'none' };
     snapshot.projectDirectory = body.projectDirectory;
@@ -551,7 +561,14 @@ function inputFromSnapshot(snapshot: AgentAssistantRunReviewSnapshot, checkpoint
     ...(checkpoint.outputDigest ? { outputDigest: checkpoint.outputDigest } : {}),
     ...(executionContext ? { executionContext } : {}),
   };
-  return { body: { ...body, managedRun: true, runId, agentRecovery: recovery }, signal };
+  return { body: {
+    ...body,
+    interactionMode: resolveAgentInteractionMode(body.interactionMode),
+    interactionModeProvenance: 'interrupted-resume',
+    managedRun: true,
+    runId,
+    agentRecovery: recovery,
+  }, signal };
 }
 
 function initialUserMessage(body: Record<string, unknown>) {

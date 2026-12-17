@@ -1,4 +1,7 @@
 import { projectExecutionExcluded } from '@/packages/agent-core/local-project-check';
+import { isSoftwareProjectBuildRequest } from '@/packages/agent-core/software-project-request';
+import { isWorkModeProjectIncident } from '@/packages/agent-core/interaction-mode';
+import type { AgentInteractionMode } from '@/packages/contracts/planning';
 
 export type ProjectTerminalFallbackGate = {
   executionAllowed: boolean;
@@ -24,19 +27,26 @@ const REMOTE_REPOSITORY_DATA_REQUEST = /\b(?:github|gitlab|bitbucket)\b.{0,120}\
 export type ProjectCodeExecutionInput = {
   executionAllowed: boolean;
   projectSelected: boolean;
+  projectWritable?: boolean;
+  interactionMode?: AgentInteractionMode;
   requestText: string;
 };
 
 /** Identify an explicit local project-code action rather than a code-related question. */
 export function isExecutableProjectCodeRequest(input: ProjectCodeExecutionInput): boolean {
+  const softwareBuildRequest = isSoftwareProjectBuildRequest(input.requestText);
+  const workModeIncident = input.interactionMode === 'work' && input.projectWritable === true && isWorkModeProjectIncident(input.requestText);
   return input.executionAllowed
     && input.projectSelected
+    && input.interactionMode !== 'conversation'
+    && (!softwareBuildRequest || input.projectWritable !== false)
     && !projectExecutionExcluded(input.requestText)
     && !PROJECT_CODE_INFORMATION_QUESTION.test(input.requestText)
     && !REMOTE_REPOSITORY_DATA_REQUEST.test(input.requestText)
-    && (PROJECT_INCIDENT.test(input.requestText)
-      ? /排查|诊断|定位|检查|解决|修复|修好|帮我|分析/u.test(input.requestText)
-      : PROJECT_CODE_WORK_TERMS.test(input.requestText) && PROJECT_CODE_ACTION_TERMS.test(input.requestText));
+    && (softwareBuildRequest || workModeIncident
+      || (PROJECT_INCIDENT.test(input.requestText)
+        ? /排查|诊断|定位|检查|解决|修复|修好|帮我|分析/u.test(input.requestText)
+        : PROJECT_CODE_WORK_TERMS.test(input.requestText) && PROJECT_CODE_ACTION_TERMS.test(input.requestText)));
 }
 
 /** Prefer observed CLI work only for executable code tasks in a selected project. */

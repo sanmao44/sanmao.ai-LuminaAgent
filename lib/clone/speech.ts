@@ -13,6 +13,8 @@ import { isCangyuanProvider } from '../cangyuan-provider';
 import { getRuntimeModelCandidates } from '../store';
 import { getSpeechModelAdvancedOptions, getSpeechModelProfile, getSpeechModelResponseFormats, getSpeechModelSpeedRange, type AudioSynthesisRequest, type SpeechAdvancedOptionKey, type SpeechAdvancedOptions, type SpeechOutputFormat } from '../../packages/contracts/audio-synthesis';
 import { resolveMiniMaxSystemVoiceId } from '../../packages/contracts/minimax-system-voices';
+import { parseCangyuanRoutedModelName } from '../../packages/contracts/cangyuan-model-routing';
+import { cangyuanAudioTaskOutput, requestCangyuanAudioTask } from '../cangyuan-audio-task-provider';
 
 export type SpeechRuntime = NonNullable<Awaited<ReturnType<typeof getRuntimeModelCandidates>>[number]>;
 
@@ -52,7 +54,8 @@ export async function resolveSpeechRuntime(modelId: string | null = null) {
 
 export function speechEndpoint(provider: RuntimeProvider, modelId?: string) {
   let base = runtimeBaseUrl(provider).replace(/\/+$/, '');
-  if (isCangyuanProvider(provider) && /^minimax-speech-2\.8-(?:hd|turbo)-tts$/i.test(modelId || '')) {
+  const publicModel = parseCangyuanRoutedModelName(String(modelId || '').split(':').at(-1)?.split('/').at(-1) || '').publicModel;
+  if (isCangyuanProvider(provider) && /^minimax-speech-2\.8-(?:hd|turbo)(?:-tts)?$/i.test(publicModel)) {
     // Cangyuan documents MiniMax TTS on its public API host, separate from the console host.
     base = base.replace(/^https:\/\/ai\.cangyuansuanli\.cn(?=\/|$)/i, 'https://direct-api.cangyuansuanli.cn');
   }
@@ -178,7 +181,7 @@ export async function synthesizeSpeech(runtime: SpeechRuntime, input: SpeechRequ
   const providerKey = isCangyuanProvider(runtime.provider) ? 'cangyuan' : undefined;
   const profile = getSpeechModelProfile(runtime.model.rawId, providerKey);
   if (profile) {
-    const engine = input.engine || (profile.publicModel === 'voice-clone-tts' ? profile.defaultEngine : undefined);
+    const engine = input.engine || profile.defaultEngine;
     if (profile.textMaxLength !== undefined && text.length > profile.textMaxLength) {
       throw new Error(`语音模型 ${profile.publicModel} 的正文最多 ${profile.textMaxLength} 个字符。`);
     }
@@ -219,7 +222,8 @@ export async function synthesizeSpeech(runtime: SpeechRuntime, input: SpeechRequ
     const speedRange = getSpeechModelSpeedRange(profile.publicModel, engine, providerKey);
     // Earlier workspace/canvas drafts always included the neutral UI default.
     // Keep those drafts usable without sending an unsupported optional field.
-    const omitNeutralCloneSpeed = profile.publicModel === 'voice-clone-tts' && !speedRange && input.speed === 1;
+    const omitNeutralCloneSpeed = profile.requiresVoiceId === true && !speedRange && input.speed === 1
+      && (profile.publicModel === 'voice-clone-tts' || profile.publicModel === 'elevenlabs-voice-clone');
     if (input.speed !== undefined && !speedRange && !omitNeutralCloneSpeed) {
       if (profile.publicModel === 'voice-clone-tts') throw new Error('当前克隆声音引擎暂不接受语速调整，请将语速恢复为 1（原始语速）。');
       throw new Error(`语音模型 ${profile.publicModel} 不支持速度参数。`);
@@ -237,35 +241,57 @@ export async function synthesizeSpeech(runtime: SpeechRuntime, input: SpeechRequ
     if (advancedOptions.applyTextNormalization) body.apply_text_normalization = advancedOptions.applyTextNormalization;
     if (engine) body.engine = engine;
     if (advancedOptions.languageCode) body.language_code = advancedOptions.languageCode;
-    if (advancedOptions.language) body.language = advancedOptions.language;
+    const isCurrentMiniMaxSpeech = /^minimax-speech-2\.8-(?:hd|turbo)$/u.test(profile.publicModel);
+    if (advancedOptions.language) {
+      if (isCurrentMiniMaxSpeech) body.language_boost = advancedOptions.language;
+      else body.language = advancedOptions.language;
+    }
     if (advancedOptions.seed !== undefined) body.seed = advancedOptions.seed;
     if (advancedOptions.similarityBoost !== undefined) body.similarity_boost = advancedOptions.similarityBoost;
     if (advancedOptions.stability !== undefined) body.stability = advancedOptions.stability;
-    if (advancedOptions.voiceId) body.voice_id = /^minimax-speech-2\.8-(?:hd|turbo)-tts$/u.test(profile.publicModel)
+    if (advancedOptions.voiceId) body.voice_id = /^minimax-speech-2\.8-(?:hd|turbo)(?:-tts)?$/u.test(profile.publicModel)
       ? resolveMiniMaxSystemVoiceId(advancedOptions.voiceId, providerKey) || advancedOptions.voiceId
       : advancedOptions.voiceId;
     if (advancedOptions.emotion) body.emotion = advancedOptions.emotion;
     if (advancedOptions.instruct) body.instruct = advancedOptions.instruct;
     if (advancedOptions.dialogue?.length) body.dialogue = advancedOptions.dialogue;
     if (advancedOptions.aigcWatermark !== undefined) body.aigc_watermark = advancedOptions.aigcWatermark;
-    if (advancedOptions.bitrate) body.bitrate = advancedOptions.bitrate;
-    if (advancedOptions.channel) body.channel = advancedOptions.channel;
+    if (advancedOptions.bitrate) body.bitrate = isCurrentMiniMaxSpeech ? Number(advancedOptions.bitrate) : advancedOptions.bitrate;
+    if (advancedOptions.channel) body.channel = isCurrentMiniMaxSpeech ? Number(advancedOptions.channel) : advancedOptions.channel;
     if (advancedOptions.effectIntensity !== undefined) body.effect_intensity = advancedOptions.effectIntensity;
     if (advancedOptions.effectPitch !== undefined) body.effect_pitch = advancedOptions.effectPitch;
     if (advancedOptions.effectTimbre !== undefined) body.effect_timbre = advancedOptions.effectTimbre;
     if (advancedOptions.latexRead !== undefined) body.latex_read = advancedOptions.latexRead;
     if (advancedOptions.pitch !== undefined) body.pitch = advancedOptions.pitch;
     if (advancedOptions.pronunciationTone) body.pronunciation_tone = advancedOptions.pronunciationTone;
-    if (advancedOptions.sampleRate) body.sample_rate = advancedOptions.sampleRate;
+    if (advancedOptions.sampleRate) body.sample_rate = isCurrentMiniMaxSpeech ? Number(advancedOptions.sampleRate) : advancedOptions.sampleRate;
     if (advancedOptions.soundEffects) body.sound_effects = advancedOptions.soundEffects;
     if (advancedOptions.textNormalizationMode) body.text_normalization_mode = advancedOptions.textNormalizationMode;
     if (advancedOptions.volume !== undefined) body.volume = advancedOptions.volume;
-    const response = await fetch(speechEndpoint(runtime.provider, runtime.model.rawId), {
-      method: 'POST',
-      headers: { ...authHeaders(runtime.provider), 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: input.signal,
-    });
+    const endpoint = speechEndpoint(runtime.provider, runtime.model.rawId);
+    const headers = { ...authHeaders(runtime.provider), 'Content-Type': 'application/json' };
+    if (isCangyuanProvider(runtime.provider)) {
+      const result = await requestCangyuanAudioTask({
+        endpoint, headers, body: JSON.stringify(body), signal: input.signal, operation: 'speech',
+      });
+      if (result.kind === 'direct') {
+        if (!result.data.byteLength) throw new Error('配音接口没有返回音频数据。');
+        if (looksLikeTextPayload(result.data)) throw new Error(speechProviderError(result.data.toString('utf8')));
+        return { buffer: result.data, contentType: speechContentType(result.data, result.contentType, input.format) };
+      }
+      const output = cangyuanAudioTaskOutput(result.task, 'speech');
+      const audioUrl = new URL(output.url);
+      if (!['https:', 'http:'].includes(audioUrl.protocol) || audioUrl.username || audioUrl.password) {
+        throw new Error('配音任务返回了无效的音频地址。');
+      }
+      const audioResponse = await fetch(audioUrl, { signal: input.signal, redirect: 'error' });
+      if (!audioResponse.ok) throw new Error(`下载配音结果失败（HTTP ${audioResponse.status}）。`);
+      const buffer = Buffer.from(await audioResponse.arrayBuffer());
+      if (!buffer.byteLength) throw new Error('配音任务返回的音频文件为空。');
+      if (looksLikeTextPayload(buffer)) throw new Error(speechProviderError(buffer.toString('utf8')));
+      return { buffer, contentType: speechContentType(buffer, audioResponse.headers.get('content-type') || output.contentType, input.format) };
+    }
+    const response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal: input.signal });
     if (!response.ok) {
       const detail = await response.text().catch(() => '');
       throw new Error(speechProviderError(detail, response.status, response.headers.get('x-request-id') || response.headers.get('request-id')));

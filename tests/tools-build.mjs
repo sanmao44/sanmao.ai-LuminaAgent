@@ -26,6 +26,7 @@ const MODULES = [
   'packages/contracts/agent',
   'packages/contracts/video-download',
   'lib/skills',
+  'packages/agent-core/interaction-mode',
   'lib/agent-intent',
   'packages/agent-core/local-device-request',
   'packages/agent-core/execution-recovery-intent',

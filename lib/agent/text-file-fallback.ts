@@ -1,5 +1,6 @@
 import type { HtmlReviewIssue } from '@/packages/contracts/agent-html-review';
 import { prohibitsFileDelivery } from '../agent-web';
+import { isSoftwareProjectBuildRequest } from '../../packages/agent-core/software-project-request';
 
 export type TextFileFallbackCall = {
   id: string;
@@ -30,6 +31,7 @@ function explicitOutputFilename(instruction: string) {
 }
 
 function requestedExtension(instruction: string) {
+  if (isSoftwareProjectBuildRequest(instruction)) return 'html';
   const explicitFilename = explicitOutputFilename(instruction);
   const explicitExtension = explicitFilename ? extensionFromName(explicitFilename) : '';
   if (explicitExtension) return explicitExtension;
@@ -57,6 +59,7 @@ function requestedExtension(instruction: string) {
 
 export function isTextFileFallbackRequested(instruction: string) {
   if (prohibitsFileDelivery(instruction)) return false;
+  if (isSoftwareProjectBuildRequest(instruction)) return true;
   const explicitFilename = explicitOutputFilename(instruction);
   if (explicitFilename) return Boolean(extensionFromName(explicitFilename));
   if (/^(?:如何|怎么|能否|能不能|可不可以|可以吗|是否可以)/iu.test(instruction.trim())) return false;
@@ -148,7 +151,7 @@ export function htmlFileRequirementIssues(instruction: string, content: string):
   if (!isCompleteTextFileContent(content, 'html')) issues.push('complete-html');
   if (/\bsvg\b|矢量图/iu.test(instruction) && !/<svg\b[\s\S]*?<\/svg\s*>/iu.test(content)) issues.push('svg-graphic');
   if (requestsHtmlAnimation(instruction) && !htmlAnimationPattern.test(content)) issues.push('animation');
-  if (/(?:交互|互动|控件|按钮|可操作)/iu.test(instruction)) {
+  if (/(?:交互|互动|控件|按钮|可操作|一键)/iu.test(instruction)) {
     if (!htmlInteractiveControlPattern.test(content)) issues.push('interactive-control');
     if (!htmlInteractionHandlerPattern.test(content)) issues.push('interaction-handler');
   }
@@ -205,13 +208,18 @@ export function isCompleteTextFileContent(content: string, extension: string) {
   return true;
 }
 
-export function textFileFallbackSystemPrompt() {
+export function textFileFallbackSystemPrompt(instruction?: string) {
+  const softwareBuild = isSoftwareProjectBuildRequest(instruction || '');
   return [
     '你现在负责为 SANMAO.AI 生成用户明确要求交付的文本/代码文件。',
     '当前阶段没有可调用工具；不要声称文件已保存、已生成或已下载。',
     '只根据最近一条用户请求生成完整、可直接保存的文件内容；需要上下文时仅把较早对话作为资料。',
     'HTML/HTM/SVG 文件优先只输出一个完整的 html 或 svg fenced 文档（例如 ```html\\n...\\n```），不要 JSON 转义；其他文本/代码文件只输出一个 JSON 对象，字段为 filename 和 content。两种格式都不要解释、路径或其他文字。',
     'filename 使用短文件名并带正确扩展名；content 或 fenced 文档必须是完整 UTF-8 文件正文，不得拆分、简化、遗漏、截断或用占位符。必须一次性满足用户提出的视觉、动画和交互要求。',
+    ...(softwareBuild ? [
+      '本轮要交付可运行的软件成品：HTML、CSS、JavaScript 必须自包含在一个文件内，提供真实可操作的界面并实现用户要求的核心功能。优先使用浏览器原生能力，不依赖未经确认的 CDN、账号或服务。只声明已实际实现且可在目标浏览器完成的格式与功能；无法实现的格式要在应用界面明确说明，不得伪装转码成功。',
+      '交付前检查 HTML 结构、所有按钮和文件选择控件的事件处理、核心流程及错误提示；不得只写展示稿、空按钮、伪代码或方案。',
+    ] : []),
   ].join('\n');
 }
 

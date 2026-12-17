@@ -1,7 +1,7 @@
 import { handleAudioTranscriptionRequest } from '@/apps/api/audio-transcription-transport';
 
 export const runtime = 'nodejs';
-export const maxDuration = 180;
+export const maxDuration = 900;
 
 export async function POST(request: Request) {
   return handleAudioTranscriptionRequest(request);

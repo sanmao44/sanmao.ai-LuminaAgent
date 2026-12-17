@@ -1,4 +1,4 @@
-import type { AgentDeliverable } from './planning';
+import type { AgentDeliverable, AgentInteractionMode } from './planning';
 import type { AgentReasoningEffort } from './agent-reasoning';
 import type { AgentProjectContext } from './project-command';
 
@@ -50,5 +50,6 @@ export type AgentQueuedTurn = AgentProjectContext & {
   projectGrantRevision?: string;
   imageModelId?: string;
   webMode?: 'off' | 'auto' | 'always';
+  interactionMode?: AgentInteractionMode;
   createdAt: number;
 };
