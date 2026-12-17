@@ -5133,6 +5133,30 @@ const auditMcpCall = (
             kind: 'repair',
           };
         }
+        if (failure.projectFailureKind === 'missing_dependency' && failure.projectDependencyRuntime === 'cargo') {
+          const restoreCommand = typeof projectDirectory === 'string'
+            ? projectTerminal.automaticCargoDependencyRestoreCommand?.(projectDirectory, command) : undefined;
+          if (!restoreCommand || command === restoreCommand) return null;
+          return {
+            call: {
+              id: callId,
+              function: { name: projectTerminalTool.name, arguments: JSON.stringify({ command: restoreCommand }) },
+            },
+            kind: 'repair',
+          };
+        }
+        if (failure.projectFailureKind === 'missing_dependency' && failure.projectDependencyRuntime === 'dotnet') {
+          const restoreCommand = typeof projectDirectory === 'string'
+            ? projectTerminal.automaticDotnetDependencyRestoreCommand?.(projectDirectory, command) : undefined;
+          if (!restoreCommand || command === restoreCommand) return null;
+          return {
+            call: {
+              id: callId,
+              function: { name: projectTerminalTool.name, arguments: JSON.stringify({ command: restoreCommand }) },
+            },
+            kind: 'repair',
+          };
+        }
         if (failure.projectFailureKind !== 'missing_executable' || !projectTerminal.observationCommand) return null;
         const executableMatch = /^(?:"([^"]+)"|'([^']+)'|([^\s]+))/u.exec(command);
         const executable = executableMatch?.[1] || executableMatch?.[2] || executableMatch?.[3] || '';

@@ -9,7 +9,7 @@ const TOKEN = /\b(?:sk-[\w-]{12,}|gh[pousr]_[\w]{12,}|github_pat_[\w]{12,}|eyJ[\
 const TERMINAL_FAILURES = [
   ['missing_command', /command not found|(?:^|\n)(?:\S+:\s*){0,2}[A-Za-z0-9][A-Za-z0-9._-]{0,79}: (?:command )?not found\b|not recognized as (?:the name of )?(?:a cmdlet|an internal or external command)|CommandNotFoundException/iu],
   ['missing_file', /\bENOENT\b|no such file or directory|cannot find path/iu],
-  ['missing_module', /\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND)\b|cannot find (?:module|package)|No module named/iu],
+  ['missing_module', /\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND)\b|cannot find (?:module|package)|No module named|no matching package named [^\r\n]* found|failed to get `[^`]+` as a dependency|failed to download from `https:\/\/(?:index|static)\.crates\.io\/|\b(?:NETSDK1004|NU1101|NU1102)\b/iu],
   ['missing_script', /missing script:/iu],
   ['permission_denied', /\b(?:EACCES|EPERM)\b|access (?:is )?denied|permission denied/iu],
   ['invalid_argument', /\b(?:ERR_INVALID_ARG_TYPE|EINVAL)\b|unknown option|unrecognized (?:option|argument)/iu],
@@ -22,6 +22,8 @@ const TERMINAL_FAILURES = [
 
 const TYPESCRIPT_DIAGNOSTIC = /^(.+?\.(?:[cm]?[jt]sx?))\((\d+),(\d+)\): error (TS\d{3,5}): (.{1,500})$/u;
 const NPM_ERROR_CODE = /^npm error code ([A-Z0-9_]{2,64})$/iu;
+const CARGO_DEPENDENCY_FAILURE = /no matching package named [^\r\n]* found|failed to get `[^`]+` as a dependency|failed to download from `https:\/\/(?:index|static)\.crates\.io\//iu;
+const DOTNET_DEPENDENCY_FAILURE = /\b(?:NETSDK1004|NU1101|NU1102)\b/iu;
 const MAX_FAILURE_DETAILS = 6;
 const MAX_DIAGNOSTIC_CHARS = 280;
 const GO_DEPENDENCY_FAILURE = /(?:no required module provides package|missing go\.sum entry for module|module lookup disabled by GOPROXY=off|cannot find module providing package|go:\s+downloading[^\r\n]*(?:\r?\n[\s\S]{0,1200})?(?:proxy\.golang\.org|connection refused|network is unreachable|no such host))/iu;
@@ -41,6 +43,8 @@ function dependencyRuntime(output: string, command = ''): AgentProjectDependency
   if (/\b(?:ModuleNotFoundError|ImportError)\b|\bNo module named\b/iu.test(output)) return 'python';
   if (/\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND)\b|\bCannot find (?:module|package)\b/iu.test(output)) return 'node';
   if (/^go(?:\.exe)?\s+(?:test|run|build|vet|list)\b/iu.test(command) && GO_DEPENDENCY_FAILURE.test(output)) return 'go';
+  if (/^cargo(?:\.exe)?\s+(?:test|run|build|check|clippy|doc|bench|metadata)\b/iu.test(command) && CARGO_DEPENDENCY_FAILURE.test(output)) return 'cargo';
+  if (/^dotnet(?:\.exe)?\s+(?:build|test|run|publish|pack)\b/iu.test(command) && DOTNET_DEPENDENCY_FAILURE.test(output)) return 'dotnet';
   return 'unknown';
 }
 
@@ -61,6 +65,8 @@ function recoveryHint(kind: AgentProjectFailureKind, runtime?: AgentProjectDepen
       if (runtime === 'python') return 'Python 解释器已识别；仅当 requirements.txt 每项都固定版本并带 SHA-256 哈希，且没有其他 Python 锁管理器时，将 wheel 安装到项目内受控依赖目录，再复测原命令。';
       if (runtime === 'node') return '先核对锁文件；仅在锁文件可信且只指向官方 npm registry 时运行固定依赖恢复命令，然后复测原检查。';
       if (runtime === 'go') return 'Go 模块依赖缺失：仅在 go.mod/go.sum 完整、无 replace/workspace 且校验数据有效时，通过官方 Go module proxy 和 checksum database 下载固定依赖，再复测原命令。';
+      if (runtime === 'cargo') return 'Rust crate 依赖缺失：仅在 Cargo.lock 所有 registry 来源均为 crates.io 且校验和完整、没有 Cargo source override 时运行 cargo fetch --locked，然后复测原命令。';
+      if (runtime === 'dotnet') return 'NuGet 依赖或项目 assets 缺失：仅在单个 .NET 项目具有完整 packages.lock.json、没有自定义 NuGet 源配置时，从 nuget.org 执行 locked restore，再复测原命令。';
       return '先根据具体运行时报错识别依赖生态，再核对对应的锁文件；不要把未知模块错误映射成 npm 或 pip 安装。';
     case 'missing_executable':
       if (missingExecutable?.toLowerCase() === 'go' || missingExecutable?.toLowerCase() === 'go.exe') return 'SANMAO 会在 Go 命令缺失时尝试从 Go 官方稳定清单下载、校验并安装工具链，然后重跑原命令。若准备失败，根据执行步骤和失败详情继续排查网络、系统架构或归档校验问题；不要改用未经核验的下载源。';

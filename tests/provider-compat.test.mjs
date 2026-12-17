@@ -2384,10 +2384,10 @@ test('Cangyuan image generation and edits upload signed reference bytes and poll
     if (requestUrl.endsWith('/v1/images/edits')) {
       return new Response(JSON.stringify({ task_id: 'edit-task', status: 'queued' }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
-    if (requestUrl.endsWith('/v1/images/generations/generation-task')) {
+    if (requestUrl.endsWith('/v1/images/tasks/generation-task')) {
       return new Response(JSON.stringify({ status: 'completed', data: [{ url: 'https://cdn.example.test/generated.png' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
-    if (requestUrl.endsWith('/v1/images/edits/edit-task')) {
+    if (requestUrl.endsWith('/v1/images/tasks/edit-task')) {
       return new Response(JSON.stringify({ status: 'completed', data: [{ url: 'https://cdn.example.test/edited.png' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     throw new Error(`Unexpected Cangyuan test request: ${requestUrl}`);
@@ -2439,8 +2439,8 @@ test('Cangyuan image generation and edits upload signed reference bytes and poll
       size: '1K', quality: 'max', output_format: 'webp', background: 'auto',
       images: ['https://cdn.example.test/reference-2.png'], mask: 'https://cdn.example.test/reference-3.png',
     });
-    assert.ok(calls.some((call) => call.url.endsWith('/v1/images/generations/generation-task')));
-    assert.ok(calls.some((call) => call.url.endsWith('/v1/images/edits/edit-task')));
+    assert.ok(calls.some((call) => call.url.endsWith('/v1/images/tasks/generation-task')));
+    assert.ok(calls.some((call) => call.url.endsWith('/v1/images/tasks/edit-task')));
     assert.deepEqual(pollDelays, [5000, 5000]);
   } finally {
     globalThis.fetch = previousFetch;

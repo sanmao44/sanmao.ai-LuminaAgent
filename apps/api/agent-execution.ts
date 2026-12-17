@@ -601,7 +601,7 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         category,
         toolNames: candidates,
         instruction: terminalCommandFailure
-          ? '刚才的 project_terminal 命令已在当前项目 OS 沙箱中明确以非零退出码结束。' + projectFailureRecoveryHint(failures[0]) + ' 依据工具消息中的筛选诊断，先选择一个不同的、最小必要的项目内命令来修复或定位问题；成功后重新运行原失败的验证命令，依据新输出继续“修复—验证”。不得原样重放失败命令（除非期间已有成功的修复命令）、仅改空白/大小写或扩大目录范围。只有诊断明确显示 Node 模块缺失，且项目锁文件仅从官方 npm registry 下载时，才可运行系统提示中的固定 `npm ci --ignore-scripts` 恢复命令；它会跳过生命周期脚本，普通终端命令仍断网。不得执行其他联网命令。每次明确非零退出都最多触发一次新的不同修复命令，恢复次数受本轮剩余预算约束，不得把未核验结果说成成功。超时、取消、沙箱错误或未知退出状态不得走此恢复路径。 剩余恢复尝试 ' + remaining + ' 次。'
+          ? '刚才的 project_terminal 命令已在当前项目 OS 沙箱中明确以非零退出码结束。' + projectFailureRecoveryHint(failures[0]) + ' 依据工具消息中的筛选诊断，先选择一个不同的、最小必要的项目内命令来修复或定位问题；成功后重新运行原失败的验证命令，依据新输出继续“修复—验证”。不得原样重放失败命令（除非期间已有成功的修复命令）、仅改空白/大小写或扩大目录范围。npm、pnpm、Yarn、Python、Go 与 Rust 依赖只有在 Project Terminal 已验证可信锁文件并生成固定恢复调用时才会联网取回；普通终端命令仍断网。不得自行改用其他联网命令。每次明确非零退出都最多触发一次新的不同修复命令，恢复次数受本轮剩余预算约束，不得把未核验结果说成成功。超时、取消、沙箱错误或未知退出状态不得走此恢复路径。 剩余恢复尝试 ' + remaining + ' 次。'
           : terminalFallbackCandidates.length
             ? base.instruction + ' 本轮也提供了本地 project_terminal 兜底：优先选择能直接完成原目标的只读工具；若没有匹配的只读工具，再检查当前授权项目的脚本、依赖或已安装 CLI，并只提出最小必要命令。不得把本机命令冒充远端服务结果或扩大项目范围；终端命令按当前授权策略执行，完全访问只在 OS 沙箱内自动运行。剩余恢复尝试 ' + remaining + ' 次。'
             : base.instruction + ' 剩余恢复尝试 ' + remaining + ' 次。',

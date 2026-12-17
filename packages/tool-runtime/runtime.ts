@@ -311,7 +311,7 @@ export class ToolRuntime {
                 && ['missing_dependency', 'missing_executable', 'syntax_error', 'type_error', 'test_failure', 'permission_failure', 'environment_failure', 'unknown'].includes(parsed.failureKind)
                 ? parsed.failureKind as AgentProjectFailureKind : undefined;
               const projectDependencyRuntime = typeof parsed.dependencyRuntime === 'string'
-                && ['node', 'python', 'go', 'unknown'].includes(parsed.dependencyRuntime)
+                && ['node', 'python', 'go', 'cargo', 'dotnet', 'unknown'].includes(parsed.dependencyRuntime)
                 ? parsed.dependencyRuntime as AgentProjectDependencyRuntime : undefined;
               const projectMissingCommand = typeof parsed.missingCommand === 'string'
                 && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/u.test(parsed.missingCommand)

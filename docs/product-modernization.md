@@ -38,7 +38,7 @@
 | 能力 | 当前真实基础 | 尚缺部分 | 落地归属与可验收结果 |
 | --- | --- | --- | --- |
 | 单次任务计划与验收 | `AgentExecutionPlan` 已保存目标、验收标准、步骤、预算和运行状态；AgentRun 有检查点、恢复、进度与工具结果。普通聊天与 Canvas 持久化显示同一份受限计划视图。代码任务的验收标准现可关联到唯一的测试、构建、类型检查、lint 或复验回执，并按计划版本显示通过、待验或未关联。 | 自然语言标准尚不能全部转成专用的可执行断言；浏览器、视觉和服务商验收仍需各自的真实观察证据。 | Agent Application 继续拥有计划与 AgentRun，UI 只展示同一份运行投影。检查通过只有在相同计划版本且对应命令回执成功时才会标记；关联不唯一或没有受支持检查时保持未关联，不从汇总类别推断通过。 |
-| 环境自修复 | 项目 OS 沙箱具备无网络默认策略；可信 npm lockfile、精确固定版本且可信 pnpm v9 / Yarn Classic 与 Berry lockfile、Corepack SHA-224/SHA-512 固定的 Yarn 版本、哈希锁定 Python requirements 可走受限依赖恢复。Agent 能读取失败输出、修改项目文件并复跑受支持的检查。 | 任意系统包、未锁定依赖、未知运行时和网络故障不能安全地一概自动安装；目前没有通用的跨生态自动修复器。 | 继续复用 Project Terminal Port 与沙箱 Adapter，按 npm、pnpm、Yarn、Python 等生态增加固定、可审计的恢复策略。验收：合成缺包项目能从真实错误诊断、安装已锁定依赖、重跑原检查并返回通过回执；来源不可信或策略不支持时不逃逸沙箱、不伪报成功，并说明可执行的下一步。 |
+| 环境自修复 | 项目 OS 沙箱具备无网络默认策略；可信 npm lockfile、精确固定版本且可信 pnpm v9 / Yarn Classic 与 Berry lockfile、哈希锁定 Python requirements、校验完整的 Go modules、crates.io Cargo.lock 与 NuGet packages.lock.json 可走受限依赖恢复。Agent 能读取失败输出，修改项目文件并复跑受支持的检查。 | 任意系统包、未锁定依赖、未知运行时和网络故障不能安全地一概自动安装；目前没有通用的跨生态自动修复器。 | 继续复用 Project Terminal Port 与沙箱 Adapter，按 npm、pnpm、Yarn、Python、Go、Rust、.NET 等生态增加固定、可审计的恢复策略。验收：合成缺包项目能从真实错误诊断、恢复已锁依赖、重跑原检查并返回通过回执；来源不可信或策略不支持时不逃逸沙箱、不伪报成功，并说明可执行的下一步。 |
 | 多任务与定时执行 | AgentRun 和 Task Runtime 已分别承载可恢复的执行与专用后台任务。 | 未发现面向任意 Agent 目标的持久化计划/定时任务产品入口；现有任务轮询和本地快照周期操作不等于通用 Agent 调度。 | 定时定义归 Task Runtime / Task Repository；触发时创建普通 AgentRun 并复用原权限、预算、可观测性和恢复策略。验收：重启后仍按时触发；同一时间窗不重复运行；用户可暂停、恢复、取消并看到每次运行与失败原因；用假 Provider 验证，无真实费用。 |
 | 并行代码工作区 | Agent 能在用户授权的项目目录读写和执行；仓库能识别已有 Git worktree 的数据路径。 | 没有由 Agent 管理的 worktree 创建、关联、差异审查与安全回收流程；识别现存 worktree 不代表 Agent 已具备工作区隔离。 | 先为代码任务增加 Git capability / adapter，将 worktree 生命周期绑定 AgentRun，不直接从 UI 调 Git。验收：两个隔离任务可并行运行；主工作区文件不被对方覆盖；测试和差异可查看；失败或取消保留可恢复结果；仅回收由该运行创建且状态已核验的 worktree。 |
 | 权限与信任 | 工具执行由 Tool Runtime 授权；现有“每次确认 / 信任策略 / 完全访问”档位及危险操作审批已有行为边界。 | 权限要继续绑定到具体项目、工具能力和副作用，不能把一次确认扩大为任意电脑、网络或外部账号授权。 | 复用现有 Policy 与审批记录。验收：禁止的路径、网络或外部写入不会因重试、恢复或计划重排而放行；运行界面说明正在访问的资源和等待用户处理的动作。 |
@@ -427,3 +427,17 @@
 - 这条代码路径只加载本地 stdio Filesystem 服务，不触发通用 MCP 发现或联网；Filesystem 不可用时，Agent 不得声称已读写源码，并继续检查已授权的沙箱命令能力。
 - 行为测试通过：在临时项目里真实读取并编辑文件，随后自动发现项目脚本、通过项目终端端口运行测试，并根据回执完成交付；验证了未加载 GitHub 等无关 MCP。此测试使用模拟模型与终端端口，不代表真实 Provider 或 OS 沙箱集成验收。
 - 本切片只补齐已有项目代码路径的文件读改能力。跨平台桌面真实会话、远程网页配对本机执行端，以及所有系统依赖的自动安装和恢复仍按前文记录分阶段验证；未提交、推送或发布。
+
+### Rust crate 缺失后按锁文件恢复并复验（2026-12-17）
+
+- 仅将 `cargo test`、`run`、`build`、`check`、`clippy`、`doc`、`bench`、`metadata` 的 crates.io 缺失诊断映射到恢复流程。`Cargo.lock` 必须为受支持格式，所有 registry 包都来自 crates.io 且带 SHA-256 checksum；Git 依赖、替代 registry、缺少校验和或项目/父目录存在 Cargo source 配置时不联网恢复。
+- 完全访问下，Agent 自动运行固定 `cargo fetch --locked`。缓存放在 SANMAO.AI 私有数据目录的项目专属 `CARGO_HOME`；Cargo 安装配置被检查，普通 Cargo 命令保持断网并复用缓存。恢复命令不执行 crate build scripts，随后 Agent 按沙箱回执重新运行原失败命令。
+- 定向行为测试 18 项通过；沙箱测试 14 项通过、1 项按设置跳过；Agent 自动恢复闭环 1 项通过。模拟调用验证命令顺序为“原检查失败 → 固定 fetch → 原检查通过”，未真实下载 crates.io 依赖，未调用 Provider。
+- 尚未证明未锁定 Rust 项目、私有 crate、自定义 registry 或任意系统包可以自动修复；这些场景会给 Agent 具体诊断并保持网络策略关闭。
+
+### .NET NuGet 缺失后按锁文件恢复并复验（2026-12-17）
+
+- Agent 仅对 `dotnet build/test/run/publish/pack` 输出的 `NETSDK1004`、`NU1101`、`NU1102` 依赖错误尝试自动恢复；C# 编译错误、NuGet 源连接失败、`--no-restore` 和恢复命令自身不会触发重复下载。
+- 自动恢复要求所选目录中恰有一个 `.csproj` / `.fsproj` / `.vbproj`，并存在受支持版本的 `packages.lock.json`，其中每个包都有有效 SHA-512 `contentHash`；项目和父级目录不能有自定义 `NuGet.Config`。否则继续断网诊断并如实报告阻塞点。
+- 固定命令使用 `dotnet restore --locked-mode`、只含 nuget.org 的临时配置和 SANMAO.AI 私有数据目录中的项目缓存。普通 dotnet 命令保持断网；恢复成功后 Agent 复跑原命令，按实际退出码继续修复或交付。
+- 本次行为测试覆盖了可信锁文件、损坏哈希、多项目目录、自定义源配置、恢复后缓存复用、错误分类和 Agent 自动复测。测试使用模拟终端，没有真实下载 NuGet 包，也未验证无锁文件、私有源或多项目 solution 的恢复路径。

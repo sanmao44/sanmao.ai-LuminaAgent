@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -8,7 +8,7 @@ import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd());
 const { createProjectTerminalSandboxRunner, isFixedPythonDependencyRestoreCommand } = load('./lib/agent/project-terminal-sandbox');
-const { PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, isFixedPnpmDependencyRestoreCommand, isFixedYarnDependencyRestoreCommand, projectPnpmDependencyRestoreCommand, projectYarnDependencyRestoreCommand } = load('./packages/contracts/project-terminal');
+const { PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND, PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, isFixedCargoDependencyRestoreCommand, isFixedDotnetDependencyRestoreCommand, isFixedPnpmDependencyRestoreCommand, isFixedYarnDependencyRestoreCommand, projectPnpmDependencyRestoreCommand, projectYarnDependencyRestoreCommand } = load('./packages/contracts/project-terminal');
 
 function sandboxProcess({ stdout = '', stderr = '', wait = { exitCode: 0, timedOut: false }, onKill } = {}) {
   const standardOutput = new PassThrough();
@@ -384,6 +384,127 @@ test('Go proxy access is limited to the fixed module download and an isolated mo
   assert.equal(spawnCount, 2, 'invalid requests never launch a process');
 });
 
+test('Cargo crates.io egress is limited to the fixed locked fetch and a private reusable CARGO_HOME', async (t) => {
+  const { project } = testDirectories(t);
+  const dataDirectory = mkdtempSync(path.join(os.tmpdir(), 'sanmao-cargo-sandbox-data-'));
+  t.after(() => rmSync(dataDirectory, { recursive: true, force: true }));
+  const cargoCacheDirectory = path.join(dataDirectory, 'agent', 'project-dependency-cache', 'cargo', 'fixture');
+  mkdirSync(cargoCacheDirectory, { recursive: true });
+  let request;
+  let spawnCount = 0;
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+    probe: async (value) => { request = value; return { tier: 'base-container', warnings: [] }; },
+    spawn: async (value) => { spawnCount += 1; request = value; return sandboxProcess(); },
+  };
+  const runner = createProjectTerminalSandboxRunner({
+    loadRuntime: async () => runtime,
+    getEnvironment: () => ({ PATH: 'safe-path', CARGO_HOME: 'attacker-home', CARGO_NET_OFFLINE: 'false' }),
+    getDataDirectory: () => dataDirectory,
+  });
+  assert.equal(isFixedCargoDependencyRestoreCommand(PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND), true);
+  assert.equal(isFixedCargoDependencyRestoreCommand(PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND + ' && sendSecrets()'), false);
+
+  const fetched = await runner({ directory: project, command: PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND,
+    networkProfile: 'cargo-crates', cargoCacheDirectory }, { id: 'cargo-restore', label: 'Cargo restore' });
+  assert.equal(fetched.state, 'succeeded');
+  assert.equal(request.environment.CARGO_HOME, cargoCacheDirectory);
+  assert.equal(request.environment.CARGO_REGISTRIES_CRATES_IO_PROTOCOL, 'sparse');
+  assert.equal(request.environment.CARGO_NET_OFFLINE, 'false');
+  assert.ok(request.filesystem.readwritePaths.includes(cargoCacheDirectory));
+  assert.deepEqual(request.network, {
+    egress: { default: 'deny', allow: [{ ports: [
+      { protocol: 'tcp', port: 443 }, { protocol: 'tcp', port: 53 }, { protocol: 'udp', port: 53 },
+    ] }] },
+    ingress: { default: 'deny', hostLoopback: 'deny' },
+  });
+
+  const checked = await runner({ directory: project, command: 'cargo test', cargoCacheDirectory }, {
+    id: 'cargo-project-test', label: 'Cargo project test',
+  });
+  assert.equal(checked.state, 'succeeded');
+  assert.equal(request.environment.CARGO_HOME, cargoCacheDirectory);
+  assert.equal(request.environment.CARGO_NET_OFFLINE, 'true', 'ordinary project commands reuse cached crates without network access');
+  assert.deepEqual(request.network, { egress: { default: 'deny' }, ingress: { default: 'deny', hostLoopback: 'deny' } });
+
+  writeFileSync(path.join(cargoCacheDirectory, 'config.toml'), '[source.crates-io]\nreplace-with = "private"\n', 'utf8');
+  const redirected = await runner({ directory: project, command: PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND,
+    networkProfile: 'cargo-crates', cargoCacheDirectory }, { id: 'redirected-cargo', label: 'redirected Cargo restore' });
+  assert.equal(redirected.started, false, 'a custom Cargo home cannot redirect the fixed crates.io egress');
+  rmSync(path.join(cargoCacheDirectory, 'config.toml'));
+
+  const rejected = await runner({ directory: project, command: PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND + ' && sendSecrets()',
+    networkProfile: 'cargo-crates', cargoCacheDirectory }, { id: 'invalid-cargo-command', label: 'invalid Cargo command' });
+  assert.equal(rejected.started, false);
+  assert.equal(spawnCount, 2, 'the egress profile rejects commands beyond cargo fetch --locked');
+});
+
+test('NuGet egress uses an isolated official-source config and private reusable package cache', async (t) => {
+  const { root, project } = testDirectories(t);
+  const dataDirectory = path.join(root, 'sanmao-data');
+  const packageCache = path.join(dataDirectory, 'agent', 'project-dependency-cache', 'nuget', 'fixture', 'packages');
+  mkdirSync(packageCache, { recursive: true });
+  writeFileSync(path.join(project, 'Fixture.csproj'), '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>', 'utf8');
+  writeFileSync(path.join(project, 'packages.lock.json'), JSON.stringify({
+    version: 1,
+    dependencies: { 'net8.0': { 'Example.Package': {
+      type: 'Direct', requested: '[1.2.3, )', resolved: '1.2.3', contentHash: Buffer.alloc(64, 4).toString('base64'),
+    } } },
+  }), 'utf8');
+  let request;
+  let restoreConfig = '';
+  let spawnCount = 0;
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+    probe: async (value) => {
+      request = value;
+      if (value.environment.NUGET_CONFIGFILE) restoreConfig = readFileSync(value.environment.NUGET_CONFIGFILE, 'utf8');
+      return { tier: 'base-container', warnings: [] };
+    },
+    spawn: async (value) => { spawnCount += 1; request = value; return sandboxProcess(); },
+  };
+  const runner = createProjectTerminalSandboxRunner({
+    loadRuntime: async () => runtime,
+    getDataDirectory: () => dataDirectory,
+    getEnvironment: () => ({ PATH: 'safe-path', NUGET_PACKAGES: 'attacker-cache', NUGET_CONFIGFILE: 'attacker-config', HOME: 'attacker-home' }),
+  });
+  assert.equal(isFixedDotnetDependencyRestoreCommand(PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND), true);
+  assert.equal(isFixedDotnetDependencyRestoreCommand(PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND + ' && sendSecrets()'), false);
+
+  const restored = await runner({ directory: project, command: PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND,
+    networkProfile: 'nuget-official', dotnetPackageCacheDirectory: packageCache }, { id: 'nuget-restore', label: 'NuGet restore' });
+  assert.equal(restored.state, 'succeeded');
+  assert.match(restoreConfig, /<clear\s*\/>/u);
+  assert.match(restoreConfig, /https:\/\/api\.nuget\.org\/v3\/index\.json/u);
+  assert.doesNotMatch(restoreConfig, /attacker|packages\.example/u);
+  assert.equal(request.environment.NUGET_PACKAGES, packageCache);
+  assert.notEqual(request.environment.DOTNET_CLI_HOME, 'attacker-home');
+  assert.ok(request.filesystem.readwritePaths.includes(packageCache));
+  const restoreScript = process.platform === 'win32'
+    ? Buffer.from(request.command.split(' ').at(-1), 'base64').toString('utf16le')
+    : request.command;
+  assert.match(restoreScript, /--configfile.*NUGET_CONFIGFILE/u);
+  assert.match(restoreScript, /--packages.*NUGET_PACKAGES/u);
+  assert.deepEqual(request.network, {
+    egress: { default: 'deny', allow: [{ ports: [
+      { protocol: 'tcp', port: 443 }, { protocol: 'tcp', port: 53 }, { protocol: 'udp', port: 53 },
+    ] }] },
+    ingress: { default: 'deny', hostLoopback: 'deny' },
+  });
+
+  const checked = await runner({ directory: project, command: 'dotnet test Fixture.csproj', dotnetPackageCacheDirectory: packageCache }, {
+    id: 'dotnet-test', label: 'dotnet test',
+  });
+  assert.equal(checked.state, 'succeeded');
+  assert.equal(request.environment.NUGET_PACKAGES, packageCache);
+  assert.equal(request.environment.NUGET_CONFIGFILE, undefined);
+  assert.deepEqual(request.network, { egress: { default: 'deny' }, ingress: { default: 'deny', hostLoopback: 'deny' } });
+
+  const rejected = await runner({ directory: project, command: PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND + ' && sendSecrets()',
+    networkProfile: 'nuget-official', dotnetPackageCacheDirectory: packageCache }, { id: 'invalid-nuget-restore', label: 'Invalid NuGet restore' });
+  assert.equal(rejected.started, false);
+  assert.equal(spawnCount, 2, 'invalid restore text never starts with network access');
+});
 test('a managed Go installation is exposed through a private read-only GOROOT', async (t) => {
   const { root, project } = testDirectories(t);
   const dataDirectory = path.join(root, 'sanmao-data');

@@ -19,7 +19,7 @@ const { createProjectCommandPort } = requireTs('./agent/project-command');
 const { createProjectTerminalPort } = requireTs('./agent/project-terminal');
 const { createProjectTerminalSandboxRunner } = requireTs('./agent/project-terminal-sandbox');
 const { PROJECT_OBSERVATION_COMMAND } = requireTs('./agent/project-observation-command');
-const { PROJECT_PYTHON_PIP_RESTORE_OPTIONS } = requireTs('../packages/contracts/project-terminal');
+const { PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND, PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_PIP_RESTORE_OPTIONS } = requireTs('../packages/contracts/project-terminal');
 const { createProviderCoordinator } = requireTs('../packages/model-runtime/provider-coordinator');
 const { createAgentModelInvoker } = requireTs('../packages/model-runtime/agent-invoker');
 const realApplicationContract = requireTs('../apps/api/agent-application-contract');
@@ -8329,6 +8329,150 @@ test('full-access Go dependency failures restore verified modules and retest the
   assert.equal(sandboxCommands[2].networkProfile, undefined);
 });
 
+test('full-access Cargo dependency failures fetch locked crates and retest the original command', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-cargo-crate-restore-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(path.join(root, 'Cargo.toml'), [
+    '[package]', 'name = "fixture"', 'version = "0.1.0"', 'edition = "2024"', '',
+    '[dependencies]', 'serde = "1"', '',
+  ].join('\n'), 'utf8');
+  writeFileSync(path.join(root, 'Cargo.lock'), [
+    'version = 4', '',
+    '[[package]]', 'name = "fixture"', 'version = "0.1.0"', '',
+    '[[package]]', 'name = "serde"', 'version = "1.0.0"',
+    'source = "registry+https://github.com/rust-lang/crates.io-index"', `checksum = "${'a'.repeat(64)}"`, '',
+  ].join('\n'), 'utf8');
+  const sandboxCommands = [];
+  const restoreEligibility = [];
+  let cargoRuns = 0;
+  let restoreRuns = 0;
+  const projectTerminal = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    getDataDirectory: () => path.join(root, '.sanmao-data'),
+    runSandboxedCommand: async (request, options) => {
+      sandboxCommands.push(request);
+      if (request.command === PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND) restoreRuns += 1;
+      const cargoTest = request.command === 'cargo test --all-targets';
+      if (cargoTest) cargoRuns += 1;
+      const missing = cargoTest && cargoRuns === 1;
+      return {
+        id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: root,
+        state: missing ? 'failed' : 'succeeded', exitCode: missing ? 101 : 0, durationMs: 1,
+        stdout: '', stderr: missing ? "error: no matching package named `serde` found\nlocation searched: crates.io index" : '',
+        outputTruncated: false, started: true,
+      };
+    },
+  });
+  const guardedProjectTerminal = {
+    ...projectTerminal,
+    automaticCargoDependencyRestoreCommand: (directory, failedCommand) => {
+      restoreEligibility.push(failedCommand);
+      return projectTerminal.automaticCargoDependencyRestoreCommand?.(directory, failedCommand);
+    },
+  };
+  const agent = harness({
+    filesystemRoots: [root],
+    projectTerminalPort: guardedProjectTerminal,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: () => {
+      if (cargoRuns === 0) return { content: null, tool_calls: [{ id: 'cargo-module-check', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'cargo test --all-targets' }),
+      } }] };
+      if (restoreRuns === 1 && cargoRuns === 1) return { content: null, tool_calls: [{ id: 'cargo-module-retest', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'cargo test --all-targets' }),
+      } }] };
+      return { content: 'Cargo 依赖已按 Cargo.lock 校验恢复，原 cargo test --all-targets 复测通过。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '运行 cargo test --all-targets；crate 缺失时按 Cargo.lock 恢复并复测。' }], { projectDirectory: root });
+
+  assert.equal(result.message, 'Cargo 依赖已按 Cargo.lock 校验恢复，原 cargo test --all-targets 复测通过。', JSON.stringify({
+    message: result.message, resultState: result.resultState, verificationGap: result.verificationGap,
+    restoreEligibility, restoreRuns, cargoRuns, commands: sandboxCommands.map(({ command }) => command),
+  }));
+  assert.deepEqual(restoreEligibility, ['cargo test --all-targets']);
+  assert.equal(restoreRuns, 1);
+  assert.equal(cargoRuns, 2);
+  assert.deepEqual(sandboxCommands.map(({ command }) => command), [
+    'cargo test --all-targets', PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND, 'cargo test --all-targets',
+  ]);
+  assert.equal(sandboxCommands[1].networkProfile, 'cargo-crates');
+  assert.equal(sandboxCommands[0].networkProfile, undefined);
+  assert.equal(sandboxCommands[2].networkProfile, undefined);
+  assert.equal(sandboxCommands[1].cargoCacheDirectory, sandboxCommands[2].cargoCacheDirectory);
+});
+
+test('full-access NuGet dependency failures restore a verified lockfile and retest the original command', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-dotnet-nuget-restore-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(path.join(root, 'Fixture.csproj'), '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>', 'utf8');
+  writeFileSync(path.join(root, 'packages.lock.json'), JSON.stringify({
+    version: 1,
+    dependencies: { 'net8.0': { 'Example.Package': {
+      type: 'Direct', requested: '[1.2.3, )', resolved: '1.2.3', contentHash: Buffer.alloc(64, 5).toString('base64'),
+    } } },
+  }), 'utf8');
+  const sandboxCommands = [];
+  const restoreEligibility = [];
+  let dotnetRuns = 0;
+  let restoreRuns = 0;
+  const projectTerminal = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    getDataDirectory: () => path.join(root, '.sanmao-data'),
+    runSandboxedCommand: async (request, options) => {
+      sandboxCommands.push(request);
+      if (request.command === PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND) restoreRuns += 1;
+      const dotnetTest = request.command === 'dotnet test Fixture.csproj';
+      if (dotnetTest) dotnetRuns += 1;
+      const missingAssets = dotnetTest && dotnetRuns === 1;
+      return {
+        id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: root,
+        state: missingAssets ? 'failed' : 'succeeded', exitCode: missingAssets ? 1 : 0, durationMs: 1,
+        stdout: '', stderr: missingAssets ? "error NETSDK1004: Assets file 'obj/project.assets.json' not found. Run a NuGet package restore to generate this file." : '',
+        outputTruncated: false, started: true,
+      };
+    },
+  });
+  const guardedProjectTerminal = {
+    ...projectTerminal,
+    automaticDotnetDependencyRestoreCommand: (directory, failedCommand) => {
+      restoreEligibility.push(failedCommand);
+      return projectTerminal.automaticDotnetDependencyRestoreCommand?.(directory, failedCommand);
+    },
+  };
+  const agent = harness({
+    filesystemRoots: [root],
+    projectTerminalPort: guardedProjectTerminal,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: () => {
+      if (dotnetRuns === 0) return { content: null, tool_calls: [{ id: 'dotnet-assets-check', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'dotnet test Fixture.csproj' }),
+      } }] };
+      if (restoreRuns === 1 && dotnetRuns === 1) return { content: null, tool_calls: [{ id: 'dotnet-assets-retest', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'dotnet test Fixture.csproj' }),
+      } }] };
+      return { content: 'NuGet 依赖已按锁文件恢复，原 dotnet test Fixture.csproj 复测通过。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '运行 dotnet test Fixture.csproj；依赖缺失时按 packages.lock.json 恢复并复测。' }], { projectDirectory: root });
+
+  assert.equal(result.message, 'NuGet 依赖已按锁文件恢复，原 dotnet test Fixture.csproj 复测通过。', JSON.stringify({
+    message: result.message, resultState: result.resultState, verificationGap: result.verificationGap,
+    restoreEligibility, restoreRuns, dotnetRuns, commands: sandboxCommands.map(({ command }) => command),
+  }));
+  assert.deepEqual(restoreEligibility, ['dotnet test Fixture.csproj']);
+  assert.equal(restoreRuns, 1);
+  assert.equal(dotnetRuns, 2);
+  assert.deepEqual(sandboxCommands.map(({ command }) => command), [
+    'dotnet test Fixture.csproj', PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND, 'dotnet test Fixture.csproj',
+  ]);
+  assert.equal(sandboxCommands[1].networkProfile, 'nuget-official');
+  assert.equal(sandboxCommands[0].networkProfile, undefined);
+  assert.equal(sandboxCommands[2].networkProfile, undefined);
+  assert.equal(sandboxCommands[1].dotnetPackageCacheDirectory, sandboxCommands[2].dotnetPackageCacheDirectory);
+});
 test('direct Python project commands preserve terminal approval and do not start early', async (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-python-command-approval-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

@@ -10,6 +10,16 @@ const YARN_BOOTSTRAP_SCRIPT_BASE64 = 'Y29uc3QgZnM9cmVxdWlyZSgibm9kZTpmcyIpLHA9cm
 const COREPACK_VERSION = '0.37.0';
 export const PROJECT_PYTHON_PIP_RESTORE_OPTIONS = '-m pip install --require-hashes --only-binary=:all: --upgrade --no-input --disable-pip-version-check --index-url=https://pypi.org/simple/ -r requirements.txt';
 export const PROJECT_PYTHON_DEPENDENCY_DIRECTORY = '.sanmao-agent-python-deps';
+export const PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND = 'cargo fetch --locked';
+export const PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND = 'dotnet restore --locked-mode --source https://api.nuget.org/v3/index.json';
+
+export function isFixedCargoDependencyRestoreCommand(command: unknown): command is string {
+  return command === PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND;
+}
+
+export function isFixedDotnetDependencyRestoreCommand(command: unknown): command is string {
+  return command === PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND;
+}
 export const PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND = {
   posix: `npm ${NPM_RESTORE_OPTIONS}`,
   windows: `npm.cmd ${NPM_RESTORE_OPTIONS}`,
@@ -64,7 +74,7 @@ export type AgentProjectFailureKind =
   | 'environment_failure'
   | 'unknown';
 
-export type AgentProjectDependencyRuntime = 'node' | 'python' | 'go' | 'unknown';
+export type AgentProjectDependencyRuntime = 'node' | 'python' | 'go' | 'cargo' | 'dotnet' | 'unknown';
 export type AgentProjectPackageManager = 'npm' | 'pnpm' | 'yarn';
 
 export type AgentProjectRepairTarget = { path: string; line: number; column: number };
@@ -101,6 +111,10 @@ export interface AgentProjectTerminalPort {
   automaticPythonDependencyRestoreCommand?(directory: string, failedCommand: string): string | undefined;
   /** Fixed Go module download only when go.mod/go.sum are validated for the public checksum service. */
   automaticGoDependencyRestoreCommand?(directory: string, failedCommand: string): string | undefined;
+  /** Fixed Cargo fetch only when Cargo.lock contains checksummed crates.io packages and no source overrides. */
+  automaticCargoDependencyRestoreCommand?(directory: string, failedCommand: string): string | undefined;
+  /** Fixed NuGet restore only when one project has a complete checksummed packages.lock.json. */
+  automaticDotnetDependencyRestoreCommand?(directory: string, failedCommand: string): string | undefined;
   listAuthorizedRoots(): readonly string[];
   validateDirectory(directory: string, authorizedRoots: readonly string[]): AgentProjectCommandSelection;
   run(input: AgentProjectTerminalRequest, options?: { signal?: AbortSignal; timeoutMs?: number; readOnly?: boolean; receipt?: AgentCommandReceipt }): Promise<AgentProjectTerminalResult>;

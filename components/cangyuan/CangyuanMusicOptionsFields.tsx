@@ -70,6 +70,69 @@ export default function CangyuanMusicOptionsFields({ profile, options, onChange,
     </label>
   );
 
+  if (profile.family === 'suno-v6') {
+    const taskType = options.taskType ?? 'text_to_music';
+    const needsAudio = taskType === 'upload_cover' || taskType === 'upload_extend' || taskType === 'reference_to_music';
+    const previewEnabled = options.sunoPreview === true;
+    const updateTaskType = (value: string) => update({
+      taskType: value as CangyuanMusicOptions['taskType'],
+      ...(value === 'lyrics_to_music' ? { instrumental: false } : {}),
+      ...(!['upload_cover', 'upload_extend', 'reference_to_music'].includes(value) ? { audioUrl: undefined } : {}),
+      ...(value !== 'upload_extend' ? { continueAt: undefined } : {}),
+    });
+    return (
+      <div className="cangyuan-music-options cangyuan-music-options-suno-v6">
+        <div className="cangyuan-music-fields-grid">
+          <div className="cangyuan-music-text-field">
+            <span>创作模式</span>
+            <SelectMenu value={taskType} ariaLabel="Suno 创作模式" className="cangyuan-field-select" menuClassName="cangyuan-field-select-menu" options={[
+              { value: 'text_to_music', label: '按描述创作' },
+              { value: 'lyrics_to_music', label: '按自定义歌词创作' },
+              { value: 'upload_cover', label: '上传音频翻唱' },
+              { value: 'upload_extend', label: '上传音频续写' },
+              { value: 'reference_to_music', label: '参考音频创作' },
+            ]} onChange={updateTaskType} />
+          </div>
+          {supports('title') && <label className="cangyuan-music-text-field"><span>曲名</span><input value={options.title ?? ''} maxLength={profile.titleMaxLength} onChange={(event) => update({ title: event.target.value || undefined })} placeholder={`可选，最多 ${profile.titleMaxLength ?? 80} 字符`} /></label>}
+{supports('version') && <label className="cangyuan-music-text-field"><span>生成风格</span><CangyuanSuggestionInput value={options.version ?? ''} ariaLabel="音乐生成版本" options={SUNO_VERSIONS} placeholder="自动选择，也可输入服务支持的版本" onChange={(value) => update({ version: value || undefined })} /></label>}
+{supports('personaId') && <label className="cangyuan-music-text-field"><span>人格编号</span><input value={options.personaId ?? ''} onChange={(event) => update({ personaId: event.target.value || undefined })} placeholder="可选" /></label>}
+{supports('personaModel') && <div className="cangyuan-music-text-field"><span>人格类型</span><SelectMenu value={customPersonaModel ? PERSONA_MODEL_CUSTOM : options.personaModel ?? ''} ariaLabel="人格类型" className="cangyuan-field-select" menuClassName="cangyuan-field-select-menu" options={[{ value: '', label: '不指定' }, { value: 'style_persona', label: '风格人格' }, { value: 'voice_persona', label: '声音人格' }, { value: PERSONA_MODEL_CUSTOM, label: '自定义' }]} onChange={(value) => { const selectCustom = value === PERSONA_MODEL_CUSTOM; setCustomPersonaModelSelected(selectCustom); update({ personaModel: selectCustom ? customPersonaModel ? options.personaModel : undefined : value || undefined }); }} /><small>推荐类型之外也可输入服务支持的值。</small></div>}
+{supports('personaModel') && customPersonaModel && <label className="cangyuan-music-text-field"><span>自定义人格类型</span><input value={options.personaModel ?? ''} onChange={(event) => update({ personaModel: event.target.value || undefined })} placeholder="输入自定义类型" /></label>}
+        </div>
+        {supports('lyrics') && <label className="cangyuan-music-text-field"><span>歌词</span><textarea value={options.lyrics ?? ''} maxLength={profile.lyricsMaxLength} rows={5} onChange={(event) => update({ lyrics: event.target.value || undefined })} placeholder={`按歌词创作时必填，最多 ${profile.lyricsMaxLength?.toLocaleString('zh-CN')} 字符`} />{taskType === 'lyrics_to_music' && <small>自定义歌词模式会使用人声，纯音乐选项固定关闭。</small>}</label>}
+        {supports('style_text') && <label className="cangyuan-music-text-field"><span>风格描述</span><textarea value={options.style_text ?? ''} maxLength={profile.styleTextMaxLength} rows={3} onChange={(event) => update({ style_text: event.target.value || undefined })} placeholder={`可选，最多 ${profile.styleTextMaxLength} 字符`} /></label>}
+        {needsAudio && <CangyuanMediaUploadField
+          fieldId="cangyuan-music-suno-v6-audio"
+          kind="audio"
+          label={taskType === 'upload_extend' ? '待续写音频' : taskType === 'upload_cover' ? '待翻唱音频' : '参考音频'}
+          value={options.audioUrl ?? ''}
+          onChange={(value) => update({ audioUrl: value || undefined })}
+          onUploadingChange={onUploadStateChange}
+          maxFileBytes={10 * 1024 * 1024}
+          maxDurationSeconds={30}
+          accept=".mp3,.wav,audio/mpeg,audio/wav"
+          note="仅 MP3 或 WAV，单段不超过 10 MiB、30 秒"
+        />}
+        {taskType === 'upload_extend' && <label className="cangyuan-music-text-field"><span>续写起点（秒）</span><input type="number" min="0" max="3600" step="1" value={options.continueAt ?? ''} onChange={(event) => update({ continueAt: event.target.value || undefined })} placeholder="必填，0–3600" /></label>}
+        <label className="cangyuan-checkbox-field"><input type="checkbox" checked={options.instrumental ?? false} disabled={taskType === 'lyrics_to_music'} onChange={(event) => update({ instrumental: event.target.checked })} /><span>纯音乐</span></label>
+        <label className="cangyuan-checkbox-field"><input type="checkbox" checked={previewEnabled} onChange={(event) => update({
+          sunoPreview: event.target.checked,
+          ...(!event.target.checked ? { duration: undefined, styleWeight: undefined, weirdnessConstraint: undefined, variety: undefined, vocalGender: undefined } : {}),
+        })} /><span>启用 Suno Preview 参数</span></label>
+        {previewEnabled && <>
+          <div className="cangyuan-music-fields-grid">
+            <label className="cangyuan-music-text-field"><span>目标时长（秒）</span><input type="number" min={profile.durationRange?.[0]} max={profile.durationRange?.[1]} step="1" value={options.duration ?? ''} onChange={(event) => update({ duration: event.target.value === '' ? undefined : Number(event.target.value) })} placeholder="自动" /></label>
+            <label className="cangyuan-music-text-field"><span>变化强度</span><CangyuanSuggestionInput value={options.variety ?? ''} ariaLabel="Suno 变化强度" options={['off', 'normal', 'high', 'extra', 'max']} placeholder="模型默认" onChange={(value) => update({ variety: value || undefined })} /></label>
+            <label className="cangyuan-music-text-field"><span>人声性别（自定义歌词）</span><CangyuanSuggestionInput value={options.vocalGender ?? ''} ariaLabel="Suno 人声性别" options={VOCAL_TYPES} placeholder="自动" onChange={(value) => update({ vocalGender: value || undefined })} /></label>
+          </div>
+          <div className="cangyuan-music-ranges">{numberField('风格贴合度', 'styleWeight')}{numberField('创作变化程度', 'weirdnessConstraint')}</div>
+        </>}
+        {taskType === 'lyrics_to_music' && <label className="cangyuan-music-text-field"><span>排除风格</span><input maxLength={profile.negativeTagsMaxLength} value={options.negativeTags ?? ''} onChange={(event) => update({ negativeTags: event.target.value || undefined })} placeholder="可选，最多 80 字符；仅用于人声歌词" /></label>}
+        <p className="cangyuan-model-note">请求数量参数固定为 1；实际结果通常返回 2 首。风格描述最多 200 字符。翻唱、续写和参考创作需要 MP3/WAV 音频；续写必须填写起点。Preview 精细参数需要先开启，并提供歌词或选择纯音乐。</p>
+      </div>
+    );
+  }
+
   if (profile.family === 'su2') {
     return (
       <div className="cangyuan-music-options">

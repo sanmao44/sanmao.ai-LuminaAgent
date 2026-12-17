@@ -83,19 +83,22 @@ function cangyuanTaskModels(state: PublicState | null, capability: 'music-genera
 function supportedMusicModels(state: PublicState | null) {
   return cangyuanTaskModels(state, 'music-generate').filter((model) => {
     const profile = getCangyuanMusicModelProfile(model.rawId);
-    return profile !== null && profile.family !== 'suno-sfx' && profile.family !== 'elevenlabs-sfx';
+    return profile !== null && profile.creatable !== false && profile.family !== 'suno-sfx' && profile.family !== 'elevenlabs-sfx';
   });
 }
 
 function supportedSoundEffectModels(state: PublicState | null) {
   return cangyuanTaskModels(state, 'sound-effect').filter((model) => {
     const profile = getCangyuanMusicModelProfile(model.rawId);
-    return profile?.family === 'suno-sfx' || profile?.family === 'elevenlabs-sfx';
+    return profile?.creatable !== false && (profile?.family === 'suno-sfx' || profile?.family === 'elevenlabs-sfx');
   });
 }
 
 function threeDModels(state: PublicState | null) {
-  return cangyuanTaskModels(state, '3d-generate').filter((model) => getCangyuan3DModelProfile(model.rawId) !== null);
+  return cangyuanTaskModels(state, '3d-generate').filter((model) => {
+    const profile = getCangyuan3DModelProfile(model.rawId);
+    return profile !== null && (!('creatable' in profile) || profile.creatable !== false);
+  });
 }
 
 function isLegacyTripoModel(model: RegistryModel | undefined) {
@@ -183,7 +186,7 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
   const [speechLogs, setSpeechLogs] = useState<GenerationLog[]>([]);
   const [speechHistoryLoading, setSpeechHistoryLoading] = useState(true);
   const [speechHistoryError, setSpeechHistoryError] = useState('');
-  const [continuation, setContinuation] = useState<{ uploadUrl: string; continueAt?: string; title: string } | null>(null);
+  const [continuation, setContinuation] = useState<{ uploadUrl: string; continueAt?: number; title: string } | null>(null);
   const [previewOutput, setPreviewOutput] = useState<{ taskId: string; output: CangyuanMediaOutput; outputIndex: number; modelName: string } | null>(null);
   const speechUrlRef = useRef('');
   const musicPollRef = useRef(false);
@@ -302,8 +305,8 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
   }, [speechModel?.id]);
 
   useEffect(() => {
-    if (mode === 'music' && continuation && creativeAudioModel?.rawId === 'suno-extend-audio') {
-      setMusicOptions({ uploadUrl: continuation.uploadUrl, ...(continuation.continueAt ? { continueAt: continuation.continueAt } : {}) });
+    if (mode === 'music' && continuation && creativeAudioProfile?.family === 'suno-v6') {
+      setMusicOptions({ audioUrl: continuation.uploadUrl, taskType: 'upload_extend', ...(continuation.continueAt !== undefined ? { continueAt: String(continuation.continueAt) } : {}) });
       return;
     }
     setMusicOptions({});
@@ -316,7 +319,7 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
     setMultiviewImages({});
     setTexture('standard');
     setPbr(false);
-    setTripoOptions({});
+    setTripoOptions(profile?.modelId.startsWith('tp1-') ? { texture: true } : {});
     setTrellisTextureSize('');
     setTrellisSeed('');
     setTrellisMeshSimplify('');
@@ -437,7 +440,7 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
     const promptRequired = kind === 'music' ? creativeAudioProfile?.promptRequired !== false : profile3d?.modelId === 'tripo3d' || generationMode === 'text-to-3d';
     const requiresSingleImage = kind === '3d' && (profile3d?.family === 'trellis' || generationMode === 'image-to-3d');
     if (!selectedModel || promptRequired && !prompt || busy) return;
-    if (kind === 'music' && mode === 'music' && continuation && (selectedModel.rawId !== 'suno-extend-audio' || musicOptions.uploadUrl !== continuation.uploadUrl)) {
+    if (kind === 'music' && mode === 'music' && continuation && (creativeAudioProfile?.family !== 'suno-v6' || musicOptions.audioUrl !== continuation.uploadUrl)) {
       setNotice({ kind: 'error', text: '请使用续写工作流和所选音频来源，或清除续写来源后继续。' });
       return;
     }
@@ -577,15 +580,15 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
       setNotice({ kind: 'error', text: '该结果没有可供续写的公开音频地址。' });
       return;
     }
-    const continuationModel = musicModels.find((model) => model.rawId === 'suno-extend-audio');
+    const continuationModel = musicModels.find((model) => model.rawId === 'suno-v6');
     if (!continuationModel) {
-      setNotice({ kind: 'error', text: '请先在模型库启用音乐续写模型。' });
+      setNotice({ kind: 'error', text: '请先在模型库启用 Suno v6。' });
       return;
     }
     setMusicModelId(continuationModel.id);
-    const continueAt = output.duration && output.duration > 0 ? String(output.duration) : undefined;
+    const continueAt = output.duration && output.duration > 0 ? output.duration : undefined;
     setContinuation({ uploadUrl: output.url, ...(continueAt ? { continueAt } : {}), title: output.title || task.modelName });
-    setMusicOptions({ uploadUrl: output.url, ...(continueAt ? { continueAt } : {}) });
+    setMusicOptions({ audioUrl: output.url, taskType: 'upload_extend', ...(continueAt !== undefined ? { continueAt: String(continueAt) } : {}) });
     setMusicPrompt((current) => current.trim() ? current : '延续原曲风格，自然展开后续段落');
     setMode('music');
     setNotice({ kind: 'info', text: continueAt ? `已选中音频，续写位置预填为 ${continueAt} 秒，可在提交前调整。` : '已选中音频，请确认续写位置后生成。' });
@@ -666,7 +669,7 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
                 else if (mode === 'music') {
                   const nextModel = musicModels.find((model) => model.id === value) || musicModels[0];
                   setMusicModelId(nextModel?.id || '');
-                  if (continuation && nextModel?.rawId !== 'suno-extend-audio') clearContinuation();
+                  if (continuation && nextModel?.rawId !== 'suno-v6') clearContinuation();
                 }
                 else if (mode === 'sound-effect') setSoundEffectModelId(value === 'auto' ? soundEffectModels[0]?.id || '' : value);
                 else {
@@ -675,7 +678,7 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
                   const nextProfile = getCangyuan3DModelProfile(nextModel?.rawId || '');
                   setModel3dId(nextModelId);
                   if (nextProfile) setGenerationMode((current) => reconcileCangyuan3DMode(nextProfile.modelId, current));
-                  if (nextProfile?.modelId !== CANGYUAN_TRIPO3D_V31_PUBLIC_MODEL) {
+                  if (!['tripo3d-v3.1', 'tp1-tripo3d-v3.1'].includes(nextProfile?.modelId || '')) {
                     setTripoOptions((current) => current.geometryQuality === undefined
                       ? current
                       : { ...current, geometryQuality: undefined });
@@ -824,8 +827,8 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
               <>
                 {mode === 'music' && continuation && <div className="cangyuan-continuation-banner"><span>续写来源：{continuation.title}</span><button type="button" aria-label="清除续写来源" onClick={clearContinuation}>清除</button></div>}
                 <label className="cangyuan-field-label" htmlFor="cangyuan-music-prompt">{mode === 'sound-effect' ? '音效描述' : '音乐提示词'}{creativeAudioProfile?.promptRequired ? '（必填）' : '（可选）'}</label>
-                <textarea id="cangyuan-music-prompt" className="cangyuan-prompt" value={musicPrompt} maxLength={creativeAudioProfile?.promptMaxLength} onChange={(event) => setMusicPrompt(event.target.value)} placeholder={creativeAudioProfile?.family === 'su2' ? '直接描述希望生成的音乐' : creativeAudioProfile?.family === 'suno-sfx' || creativeAudioProfile?.family === 'elevenlabs-sfx' ? '描述单个声音，例如关门声、雨打窗户' : creativeAudioProfile?.family === 'elevenlabs-music' ? '描述音乐内容、情绪与场景' : creativeAudioProfile?.family === 'suno-workflow' && !creativeAudioProfile.promptRequired ? '此工作流可根据来源素材处理，无需额外提示词' : mode === 'sound-effect' ? '描述想生成的声音效果' : '描述曲风、情绪、乐器与场景'} rows={8} />
-                <div className="cangyuan-field-foot"><span>{creativeAudioProfile?.family === 'su2' ? '仅使用提示词；每次固定生成 1 首' : creativeAudioProfile?.family === 'lyria' ? '一次生成 1 首；时长与节奏速度（每分钟拍数）为目标值，成片以实际结果为准' : creativeAudioProfile?.family === 'suno-sfx' ? '用于短音效，不是完整歌曲；结果可能包含多段音频' : creativeAudioProfile?.family === 'elevenlabs-sfx' ? '短音效用途；参数按所选型号的时长限制生效' : creativeAudioProfile?.family === 'elevenlabs-music' ? '默认时长 30 秒；高码率 MP3 会增加费用' : '歌词、风格与续作字段按所选型号发送'}</span><span>{creativeAudioProfile?.promptMaxLength ? `${musicPrompt.length}/${creativeAudioProfile.promptMaxLength}` : `${musicPrompt.length} 字`}</span></div>
+                <textarea id="cangyuan-music-prompt" className="cangyuan-prompt" value={musicPrompt} maxLength={creativeAudioProfile?.promptMaxLength} onChange={(event) => setMusicPrompt(event.target.value)} placeholder={creativeAudioProfile?.family === 'su2' ? '直接描述希望生成的音乐' : creativeAudioProfile?.family === 'elevenlabs-sfx' ? '描述单个声音，例如关门声、雨打窗户' : creativeAudioProfile?.family === 'elevenlabs-music' ? '描述音乐内容、情绪与场景' : creativeAudioProfile?.family === 'suno-workflow' && !creativeAudioProfile.promptRequired ? '此工作流可根据来源素材处理，无需额外提示词' : mode === 'sound-effect' ? '描述想生成的声音效果' : '描述曲风、情绪、乐器与场景'} rows={8} />
+                <div className="cangyuan-field-foot"><span>{creativeAudioProfile?.family === 'su2' ? '仅使用提示词；每次固定生成 1 首' : creativeAudioProfile?.family === 'lyria' ? '一次生成 1 首；时长与节奏速度（每分钟拍数）为目标值，成片以实际结果为准' : creativeAudioProfile?.family === 'elevenlabs-sfx' ? '短音效用途；参数按所选型号的时长限制生效' : creativeAudioProfile?.family === 'elevenlabs-music' ? '默认时长 30 秒；高码率 MP3 会增加费用' : '歌词、风格与续作字段按所选型号发送'}</span><span>{creativeAudioProfile?.promptMaxLength ? `${musicPrompt.length}/${creativeAudioProfile.promptMaxLength}` : `${musicPrompt.length} 字`}</span></div>
                 {creativeAudioProfile && <CangyuanMusicOptionsFields profile={creativeAudioProfile} options={musicOptions} onChange={setMusicOptions} onUploadStateChange={handleMediaUploadState} />}
                 <div className="cangyuan-submit-row">
                   <span>{creativeAudioModel?.displayName || '请选择模型'}</span>
@@ -879,7 +882,7 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
                   </div>
                 )}
                 {profile3d?.family === 'tripo' && (
-                  <CangyuanTripoQualityOptions profile={profile3d} options={tripoOptions} onChange={setTripoOptions} />
+                  <CangyuanTripoQualityOptions profile={profile3d} options={tripoOptions} mode={generationMode} onChange={setTripoOptions} />
                 )}
                 {isTrellisModel(model3d) && (
                   <div className="cangyuan-3d-trellis-options">

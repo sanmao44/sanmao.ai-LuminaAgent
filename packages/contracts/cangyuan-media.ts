@@ -50,10 +50,12 @@ export const CANGYUAN_MUSIC_OPTION_KEYS = Object.freeze([
 ] as const);
 
 export type CangyuanMusicOptionKey = typeof CANGYUAN_MUSIC_OPTION_KEYS[number];
+export type CangyuanSunoV6TaskType = 'text_to_music' | 'lyrics_to_music' | 'upload_cover' | 'upload_extend' | 'reference_to_music';
 export type CangyuanMusicParameterRange = readonly [minimum?: number, maximum?: number];
 export type CangyuanMusicModelProfile = {
   modelId: string;
   family: 'su2' | 'suno-v6' | 'prompt-music' | 'minimax-music' | 'lyria' | 'suno-sfx' | 'suno-workflow' | 'elevenlabs-music' | 'elevenlabs-sfx';
+  creatable?: boolean;
   supportsReferences: false;
   promptRequired: boolean;
   promptMaxLength?: number;
@@ -182,7 +184,7 @@ const CANGYUAN_MUSIC_MODEL_PROFILES: Readonly<Record<string, CangyuanMusicModelP
   'minimax-audio-music-3.0': Object.freeze({ modelId: 'minimax-audio-music-3.0', family: 'minimax-music', supportsReferences: false, promptRequired: true, allowedOptions: MINIMAX_MUSIC_OPTIONS }),
   'lyria-3.5': Object.freeze({ modelId: 'lyria-3.5', family: 'lyria', supportsReferences: false, promptRequired: true, promptMaxLength: 10_000, titleMaxLength: 160, lyricsMaxLength: 20_000, durationRange: Object.freeze([5, 300] as const), durationInteger: true, seedRange: Object.freeze([0, 2_147_483_647] as const), bpmRange: Object.freeze([30, 300] as const), allowedOptions: LYRIA_MUSIC_OPTIONS }),
   'lyria-3-pro': Object.freeze({ modelId: 'lyria-3-pro', family: 'lyria', supportsReferences: false, promptRequired: true, promptMaxLength: 10_000, titleMaxLength: 160, lyricsMaxLength: 20_000, durationRange: Object.freeze([5, 300] as const), durationInteger: true, seedRange: Object.freeze([0, 2_147_483_647] as const), bpmRange: Object.freeze([30, 300] as const), allowedOptions: LYRIA_MUSIC_OPTIONS }),
-  'suno-sfx': Object.freeze({ modelId: 'suno-sfx', family: 'suno-sfx', supportsReferences: false, promptRequired: true, soundTempoRange: Object.freeze([1, 300] as const), allowedOptions: SUNO_SFX_OPTIONS }),
+  'suno-sfx': Object.freeze({ modelId: 'suno-sfx', family: 'suno-sfx', creatable: false, supportsReferences: false, promptRequired: true, soundTempoRange: Object.freeze([1, 300] as const), allowedOptions: SUNO_SFX_OPTIONS }),
   'elevenlabs-music': Object.freeze({
     modelId: 'elevenlabs-music', family: 'elevenlabs-music', supportsReferences: false, promptRequired: true,
     promptMaxLength: 4_000, durationValues: Object.freeze([10, 30, 60, 120, 180]), durationDefault: 30,
@@ -203,7 +205,7 @@ const CANGYUAN_MUSIC_MODEL_PROFILES: Readonly<Record<string, CangyuanMusicModelP
   }),
   'suno-lyrics': workflowProfile('suno-lyrics', SUNO_LYRICS_OPTIONS, true),
   'suno-style-boost': workflowProfile('suno-style-boost', SUNO_STYLE_BOOST_OPTIONS, true),
-  'suno-extend-audio': workflowProfile('suno-extend-audio', SUNO_EXTEND_OPTIONS, true),
+  'suno-extend-audio': Object.freeze({ ...workflowProfile('suno-extend-audio', SUNO_EXTEND_OPTIONS, true), creatable: false }),
   'suno-add-instrumental': workflowProfile('suno-add-instrumental', SUNO_ADD_INSTRUMENTAL_OPTIONS, true),
   'suno-add-vocals': workflowProfile('suno-add-vocals', SUNO_ADD_VOCALS_OPTIONS, true),
   'suno-cover-audio': workflowProfile('suno-cover-audio', SUNO_COVER_AUDIO_OPTIONS, true),
@@ -260,6 +262,7 @@ export function parseCangyuanMusicOptions(value: unknown): CangyuanMusicOptions 
 export function validateCangyuanMusicInput(modelId: string, input: { prompt?: string } & CangyuanMusicOptions) {
   const profile = getCangyuanMusicModelProfile(modelId);
   if (!profile) throw new Error(`音乐模型尚未接入：${modelId}`);
+  if (profile.creatable === false) throw new Error(`${profile.modelId} 已停止新建任务，请改用当前支持的创作模式`);
   if (typeof input.prompt !== 'string' && input.prompt !== undefined) throw new Error('音乐描述必须是字符串');
   const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
   if (profile.promptRequired && !prompt) throw new Error('请输入音乐生成描述');
@@ -310,7 +313,6 @@ export function validateCangyuanMusicInput(modelId: string, input: { prompt?: st
     options.audioUrl = options.audioUrl.trim();
     if (!isPublicHttpUrl(options.audioUrl)) throw new Error('audioUrl 必须是公网音频地址');
   }
-  if (profile.family === 'suno-v6') validateSunoV6Options(profile, options);
   if (options.stemType !== undefined) {
     options.stemType = options.stemType.trim();
     if (!options.stemType) throw new Error('请选择音轨分离方式');
@@ -382,6 +384,7 @@ export function validateCangyuanMusicInput(modelId: string, input: { prompt?: st
     if (!options.output_format) throw new Error('输出格式不能为空');
   }
   validateMusicRange(profile.modelId, '音效节奏速度', options.sound_tempo, profile.soundTempoRange);
+  if (profile.family === 'suno-v6') validateSunoV6Options(profile, options);
 
   return { ...options, prompt };
 }
@@ -390,18 +393,15 @@ function validateSunoV6Options(
   profile: CangyuanMusicModelProfile,
   options: CangyuanMusicOptions,
 ) {
+  const taskTypes: readonly CangyuanSunoV6TaskType[] = ['text_to_music', 'lyrics_to_music', 'upload_cover', 'upload_extend', 'reference_to_music'];
   const taskType = options.taskType || 'text_to_music';
+  if (!taskTypes.includes(taskType)) throw new Error('taskType 不受支持');
   const audioTaskTypes = ['upload_cover', 'upload_extend', 'reference_to_music'];
-  const previewControls = [options.duration, options.styleWeight, options.weirdnessConstraint, options.variety];
 
   if (taskType === 'lyrics_to_music') {
     if (!options.lyrics?.trim()) throw new Error('task_type=lyrics_to_music 必须提供 lyrics');
     if (options.instrumental === true) throw new Error('task_type=lyrics_to_music 必须设置 instrumental=false');
     options.instrumental = false;
-  }
-  if (options.negativeTags !== undefined
-    && (taskType !== 'lyrics_to_music' || !options.lyrics?.trim() || options.instrumental === true)) {
-    throw new Error('negative_tags 仅适用于带自定义歌词的人声歌曲');
   }
   if (audioTaskTypes.includes(taskType) && !options.audioUrl) {
     throw new Error(`${taskType} 必须提供 audio_url`);
@@ -423,18 +423,26 @@ function validateSunoV6Options(
   }
 
   const hasLyricsOrInstrumental = Boolean(options.lyrics?.trim()) || options.instrumental === true;
-  if (options.sunoPreview === true && !hasLyricsOrInstrumental) {
-    throw new Error('suno_preview=true 时必须提供歌词或开启纯音乐');
-  }
+  const previewControls = [options.duration, options.styleWeight, options.weirdnessConstraint, options.variety];
   if (previewControls.some((value) => value !== undefined) && options.sunoPreview !== true) {
     throw new Error('duration、style_weight、weirdness_constraint、variety 需要开启 suno_preview=true');
   }
   if (previewControls.some((value) => value !== undefined) && !hasLyricsOrInstrumental) {
     throw new Error('Suno Preview 参数需要提供歌词或开启纯音乐');
   }
+  if (options.sunoPreview === true && !hasLyricsOrInstrumental) {
+    throw new Error('suno_preview=true 时必须提供歌词或开启纯音乐');
+  }
+  if (options.negativeTags !== undefined
+    && (taskType !== 'lyrics_to_music' || !options.lyrics?.trim() || options.instrumental === true)) {
+    throw new Error('negative_tags 仅适用于带自定义歌词的人声歌曲');
+  }
   if (options.vocalGender !== undefined
-    && (options.sunoPreview !== true || taskType !== 'lyrics_to_music' || !options.lyrics?.trim())) {
-    throw new Error('vocal_gender 需要开启 suno_preview 并提供自定义歌词');
+    && (taskType !== 'lyrics_to_music' || !options.lyrics?.trim())) {
+    throw new Error('vocal_gender 需要提供自定义歌词');
+  }
+  if (options.vocalGender !== undefined && options.sunoPreview !== true) {
+    throw new Error('vocal_gender 需要开启 suno_preview=true');
   }
 }
 
@@ -489,11 +497,14 @@ export type CangyuanMusicOptions = {
   output_format?: string;
   loop?: boolean;
   prompt_influence?: number;
+  taskType?: CangyuanSunoV6TaskType;
+  sunoPreview?: boolean;
+  variety?: string;
 };
 
 export type Cangyuan3DMode = 'text-to-3d' | 'image-to-3d' | 'multiview-to-3d';
 export type Cangyuan3DView = 'front' | 'back' | 'left' | 'right';
-export type Cangyuan3DTextureVersion = 'v3.5-20260815' | 'v3.0-20250812' | 'v2.5-20250123';
+export type Cangyuan3DTextureVersion = 'v3.5-20260815' | 'v3.0-20250812';
 
 export type Cangyuan3DOptions = {
   mode?: Cangyuan3DMode;
@@ -514,11 +525,25 @@ export type Cangyuan3DOptions = {
   textureQuality?: string;
   textureVersion?: string;
   quad?: boolean;
+  negativePrompt?: string;
+  delight?: boolean;
+  compress?: 'geometry';
+  modelSeed?: number;
+  textureSeed?: number;
+  imageSeed?: number;
+  autoSize?: boolean;
+  exportUv?: boolean;
+  exportOrientation?: '+x' | '-x' | '+y' | '-y';
+  enableImageAutofix?: boolean;
+  textureAlignment?: 'original_image' | 'geometry';
+  orientation?: 'default' | 'align_image';
+  symmetry?: boolean;
 };
 
 export type Cangyuan3DModelProfile =
   | {
     modelId: 'tripo3d';
+    creatable?: boolean;
     defaultMode: 'image-to-3d';
     defaultTexture: 'standard';
     defaultPbr: false;
@@ -533,13 +558,14 @@ export type Cangyuan3DModelProfile =
     family: 'trellis';
   }
   | {
-    modelId: 'tripo3d-v3.1' | 'tripo3d-p1' | 'tripo3d-p2';
+    modelId: 'tripo3d-v3.1' | 'tripo3d-p1' | 'tripo3d-p2' | 'tp1-tripo3d-v3.1' | 'tp1-tripo3d-p1' | 'tp1-tripo3d-p2';
     defaultMode: 'image-to-3d';
     supportedModes: readonly Cangyuan3DMode[];
     family: 'tripo';
     faceLimitRange: readonly [number, number];
     supportsGenerateParts: boolean;
     supportsQuad: boolean;
+    quadOutputFormat?: 'glb' | 'fbx';
   };
 
 export const CANGYUAN_TRIPO3D_PUBLIC_MODEL = 'tripo3d';
@@ -549,6 +575,7 @@ export const CANGYUAN_TRIPO3D_P2_PUBLIC_MODEL = 'tripo3d-p2';
 
 const TRIPO3D_PROFILE: Cangyuan3DModelProfile = Object.freeze({
   modelId: CANGYUAN_TRIPO3D_PUBLIC_MODEL,
+  creatable: false,
   defaultMode: 'image-to-3d',
   defaultTexture: 'standard',
   defaultPbr: false,
@@ -571,6 +598,7 @@ const TRIPO_V31_PROFILE: Cangyuan3DModelProfile = Object.freeze({
   faceLimitRange: Object.freeze([1, 2_000_000] as const),
   supportsGenerateParts: true,
   supportsQuad: true,
+  quadOutputFormat: 'fbx',
 });
 const TRIPO_P1_PROFILE: Cangyuan3DModelProfile = Object.freeze({
   modelId: CANGYUAN_TRIPO3D_P1_PUBLIC_MODEL,
@@ -580,6 +608,7 @@ const TRIPO_P1_PROFILE: Cangyuan3DModelProfile = Object.freeze({
   faceLimitRange: Object.freeze([50, 20_000] as const),
   supportsGenerateParts: false,
   supportsQuad: false,
+  quadOutputFormat: 'glb',
 });
 const TRIPO_P2_PROFILE: Cangyuan3DModelProfile = Object.freeze({
   modelId: CANGYUAN_TRIPO3D_P2_PUBLIC_MODEL,
@@ -589,6 +618,22 @@ const TRIPO_P2_PROFILE: Cangyuan3DModelProfile = Object.freeze({
   faceLimitRange: Object.freeze([48, 50_000] as const),
   supportsGenerateParts: false,
   supportsQuad: true,
+  quadOutputFormat: 'fbx',
+});
+const TP1_TRIPO_V31_PROFILE: Cangyuan3DModelProfile = Object.freeze({
+  modelId: 'tp1-tripo3d-v3.1', defaultMode: 'image-to-3d', supportedModes: TRIPO_MODES,
+  family: 'tripo', faceLimitRange: Object.freeze([500, 2_000_000] as const),
+  supportsGenerateParts: false, supportsQuad: true, quadOutputFormat: 'glb',
+});
+const TP1_TRIPO_P1_PROFILE: Cangyuan3DModelProfile = Object.freeze({
+  modelId: 'tp1-tripo3d-p1', defaultMode: 'image-to-3d', supportedModes: TRIPO_MODES,
+  family: 'tripo', faceLimitRange: Object.freeze([500, 20_000] as const),
+  supportsGenerateParts: false, supportsQuad: false, quadOutputFormat: 'glb',
+});
+const TP1_TRIPO_P2_PROFILE: Cangyuan3DModelProfile = Object.freeze({
+  modelId: 'tp1-tripo3d-p2', defaultMode: 'image-to-3d', supportedModes: TRIPO_MODES,
+  family: 'tripo', faceLimitRange: Object.freeze([500, 50_000] as const),
+  supportsGenerateParts: false, supportsQuad: true, quadOutputFormat: 'glb',
 });
 
 export function getCangyuan3DModelProfile(modelId: string): Cangyuan3DModelProfile | null {
@@ -597,6 +642,9 @@ export function getCangyuan3DModelProfile(modelId: string): Cangyuan3DModelProfi
   if (modelId === CANGYUAN_TRIPO3D_V31_PUBLIC_MODEL) return TRIPO_V31_PROFILE;
   if (modelId === CANGYUAN_TRIPO3D_P1_PUBLIC_MODEL) return TRIPO_P1_PROFILE;
   if (modelId === CANGYUAN_TRIPO3D_P2_PUBLIC_MODEL) return TRIPO_P2_PROFILE;
+  if (modelId === 'tp1-tripo3d-v3.1') return TP1_TRIPO_V31_PROFILE;
+  if (modelId === 'tp1-tripo3d-p1') return TP1_TRIPO_P1_PROFILE;
+  if (modelId === 'tp1-tripo3d-p2') return TP1_TRIPO_P2_PROFILE;
   return null;
 }
 
@@ -610,7 +658,7 @@ export function parseCangyuan3DOptions(value: unknown): Cangyuan3DOptions {
   if (value === undefined || value === null) return {};
   if (typeof value !== 'object' || Array.isArray(value)) throw new Error('三维 options 必须是对象');
   const input = value as Record<string, unknown>;
-  const allowed = ['mode', 'imageUrl', 'multiviewImages', 'texture', 'pbr', 'textureSize', 'seed', 'meshSimplify', 'ssGuidanceStrength', 'ssSamplingSteps', 'slatGuidanceStrength', 'slatSamplingSteps', 'faceLimit', 'generateParts', 'geometryQuality', 'textureQuality', 'textureVersion', 'quad'];
+  const allowed = ['mode', 'imageUrl', 'multiviewImages', 'texture', 'pbr', 'textureSize', 'seed', 'meshSimplify', 'ssGuidanceStrength', 'ssSamplingSteps', 'slatGuidanceStrength', 'slatSamplingSteps', 'faceLimit', 'generateParts', 'geometryQuality', 'textureQuality', 'textureVersion', 'quad', 'negativePrompt', 'delight', 'compress', 'modelSeed', 'textureSeed', 'imageSeed', 'autoSize', 'exportUv', 'exportOrientation', 'enableImageAutofix', 'textureAlignment', 'orientation', 'symmetry'];
   const unknown = Object.keys(input).filter((key) => !allowed.includes(key));
   if (unknown.length) throw new Error(`未支持的三维参数：${unknown.join(', ')}`);
   if (input.mode !== undefined && input.mode !== 'text-to-3d' && input.mode !== 'image-to-3d' && input.mode !== 'multiview-to-3d') throw new Error('mode 必须是 text-to-3d、image-to-3d 或 multiview-to-3d');
@@ -627,9 +675,19 @@ export function parseCangyuan3DOptions(value: unknown): Cangyuan3DOptions {
   if (input.generateParts !== undefined && typeof input.generateParts !== 'boolean') throw new Error('generateParts 必须是布尔值');
   if (input.quad !== undefined && typeof input.quad !== 'boolean') throw new Error('quad 必须是布尔值');
   if (input.faceLimit !== undefined && (typeof input.faceLimit !== 'number' || !Number.isInteger(input.faceLimit))) throw new Error('faceLimit 必须是整数');
-  for (const key of ['geometryQuality', 'textureQuality', 'textureVersion'] as const) {
+  for (const key of ['geometryQuality', 'textureQuality', 'textureVersion', 'negativePrompt'] as const) {
     if (input[key] !== undefined && (typeof input[key] !== 'string' || !input[key].trim())) throw new Error(`${key} 必须是非空字符串`);
   }
+  for (const key of ['delight', 'autoSize', 'exportUv', 'enableImageAutofix', 'symmetry'] as const) {
+    if (input[key] !== undefined && typeof input[key] !== 'boolean') throw new Error(`${key} 必须是布尔值`);
+  }
+  if (input.compress !== undefined && input.compress !== 'geometry') throw new Error('compress 仅支持 geometry');
+  for (const key of ['modelSeed', 'textureSeed', 'imageSeed'] as const) {
+    if (input[key] !== undefined && (typeof input[key] !== 'number' || !Number.isSafeInteger(input[key]))) throw new Error(`${key} 必须是安全整数`);
+  }
+  if (input.exportOrientation !== undefined && !['+x', '-x', '+y', '-y'].includes(String(input.exportOrientation))) throw new Error('exportOrientation 不受支持');
+  if (input.textureAlignment !== undefined && !['original_image', 'geometry'].includes(String(input.textureAlignment))) throw new Error('textureAlignment 不受支持');
+  if (input.orientation !== undefined && !['default', 'align_image'].includes(String(input.orientation))) throw new Error('orientation 不受支持');
   if (input.textureSize !== undefined && (typeof input.textureSize !== 'string' || !input.textureSize.trim())) throw new Error('textureSize 必须是非空字符串');
   if (input.seed !== undefined && (typeof input.seed !== 'string' || !input.seed.trim())) throw new Error('seed 必须是非空字符串');
   if (input.meshSimplify !== undefined && (typeof input.meshSimplify !== 'number' || !Number.isFinite(input.meshSimplify) || input.meshSimplify < 0.9 || input.meshSimplify > 0.98)) throw new Error('meshSimplify 必须在 0.9–0.98 之间');
@@ -645,6 +703,7 @@ export function parseCangyuan3DOptions(value: unknown): Cangyuan3DOptions {
 export function validateCangyuan3DInput(modelId: string, value: { prompt?: string } & Cangyuan3DOptions) {
   const profile = getCangyuan3DModelProfile(modelId);
   if (!profile) throw new Error(`三维模型尚未接入：${modelId}`);
+  if ('creatable' in profile && profile.creatable === false) throw new Error(`${profile.modelId} 已停止新建任务`);
   if (value.prompt !== undefined && typeof value.prompt !== 'string') throw new Error('物体描述必须是字符串');
   const prompt = (value.prompt || '').trim();
   const { prompt: _prompt, ...rawOptions } = value;
@@ -666,6 +725,13 @@ export function validateCangyuan3DInput(modelId: string, value: { prompt?: strin
   } else if (options.imageUrl !== undefined || options.multiviewImages !== undefined) {
     throw new Error('文生模式不能同时提交参考图片');
   }
+  if (mode !== 'text-to-3d' && options.negativePrompt !== undefined) throw new Error('negativePrompt 仅适用于文生模式');
+  if (options.negativePrompt && options.negativePrompt.length > (modelId.startsWith('tp1-') ? 2_000 : 255)) {
+    throw new Error(`negativePrompt 最多 ${modelId.startsWith('tp1-') ? 2_000 : 255} 个字符`);
+  }
+  if (mode === 'text-to-3d' && prompt.length > (modelId.startsWith('tp1-') ? 2_000 : 1_024)) {
+    throw new Error(`prompt 最多 ${modelId.startsWith('tp1-') ? 2_000 : 1_024} 个字符`);
+  }
 
   if (profile.modelId === 'tripo3d') {
     if (!prompt) throw new Error('Tripo3D 必须提供物体描述');
@@ -684,28 +750,57 @@ export function validateCangyuan3DInput(modelId: string, value: { prompt?: strin
       throw new Error('Trellis 不支持所提供的 Tripo 专属参数');
     }
   } else {
+    const modelId = profile.modelId;
+    const tp1 = modelId.startsWith('tp1-');
+    const isV31 = modelId === CANGYUAN_TRIPO3D_V31_PUBLIC_MODEL || modelId === 'tp1-tripo3d-v3.1';
+    const isP2 = modelId === CANGYUAN_TRIPO3D_P2_PUBLIC_MODEL || modelId === 'tp1-tripo3d-p2';
     if (options.textureSize !== undefined || options.seed !== undefined || options.meshSimplify !== undefined
       || options.ssGuidanceStrength !== undefined || options.ssSamplingSteps !== undefined
       || options.slatGuidanceStrength !== undefined || options.slatSamplingSteps !== undefined) {
       throw new Error(`${profile.modelId} 不支持 Trellis 专属参数`);
     }
-    if (options.geometryQuality !== undefined && profile.modelId !== CANGYUAN_TRIPO3D_V31_PUBLIC_MODEL) {
+    if (options.geometryQuality !== undefined && !isV31) {
       throw new Error(`${profile.modelId} 不支持 geometryQuality`);
     }
     if (options.texture !== undefined && typeof options.texture !== 'boolean') throw new Error(`${profile.modelId} 的 texture 必须是布尔值`);
-    if (options.faceLimit !== undefined && (options.faceLimit < profile.faceLimitRange[0] || options.faceLimit > profile.faceLimitRange[1])) {
-      throw new Error(`faceLimit 必须是 ${profile.faceLimitRange[0]}–${profile.faceLimitRange[1]} 之间的整数`);
+    if (tp1 && options.texture === undefined) throw new Error(`${modelId} 必须显式设置 texture`);
+    if (tp1 && options.texture === false && (options.pbr !== undefined || options.textureQuality !== undefined || options.delight !== undefined)) {
+      throw new Error(`${modelId} texture=false 时不支持 pbr、textureQuality 或 delight`);
     }
     if (options.generateParts !== undefined && !profile.supportsGenerateParts) throw new Error(`${profile.modelId} 不支持 generateParts`);
     if (options.quad !== undefined && !profile.supportsQuad) throw new Error(`${profile.modelId} 不支持 quad`);
-    if (profile.modelId === CANGYUAN_TRIPO3D_P2_PUBLIC_MODEL && options.quad === true && options.faceLimit !== undefined && options.faceLimit > 25_000) {
-      throw new Error('P2 quad 模式下 faceLimit 不能超过 25000');
-    }
-    if (options.textureQuality === 'fast' && options.textureVersion !== 'v3.5-20260815') {
+    if (tp1 && options.symmetry !== undefined && modelId !== 'tp1-tripo3d-p2') throw new Error(`${modelId} 不支持 symmetry`);
+    if (!tp1 && options.symmetry !== undefined) throw new Error(`${modelId} 不支持 symmetry`);
+    if (tp1 && !isV31 && options.negativePrompt !== undefined) throw new Error(`${modelId} 不支持 negativePrompt`);
+    if (tp1 && (options.textureVersion !== undefined || options.modelSeed !== undefined || options.textureSeed !== undefined
+      || options.imageSeed !== undefined || options.autoSize !== undefined || options.exportUv !== undefined
+      || options.exportOrientation !== undefined || options.enableImageAutofix !== undefined
+      || options.textureAlignment !== undefined || options.orientation !== undefined || options.compress !== undefined
+      || options.generateParts !== undefined)) throw new Error(`${modelId} 不支持所提供的生成参数`);
+    if (!tp1 && options.symmetry !== undefined) throw new Error(`${modelId} 不支持 symmetry`);
+    if (!isV31 && options.geometryQuality !== undefined) throw new Error(`${modelId} 不支持 geometryQuality`);
+    if ((!isV31 || tp1) && options.compress !== undefined) throw new Error(`${modelId} 不支持 compress`);
+    if (!tp1 && options.textureQuality === 'fast' && options.textureVersion !== 'v3.5-20260815') {
       throw new Error('textureQuality=fast 时必须设置 textureVersion=v3.5-20260815');
     }
-    if (options.generateParts === true && (options.texture !== false || options.pbr !== false || options.quad !== false)) {
-      throw new Error('generateParts=true 时 texture、pbr、quad 都必须显式设为 false');
+    const faceLimitMinimum = tp1 ? 500 : profile.faceLimitRange[0];
+    const faceLimitMaximum = profile.modelId === CANGYUAN_TRIPO3D_V31_PUBLIC_MODEL
+      ? options.quad === true ? 150_000 : options.geometryQuality === 'detailed' ? 2_000_000 : 1_500_000
+      : modelId === 'tp1-tripo3d-v3.1'
+        ? options.quad === true ? 50_000 : options.geometryQuality === 'detailed' ? 2_000_000 : 1_000_000
+        : isP2 && options.quad === true ? 25_000 : profile.faceLimitRange[1];
+    if (!tp1 && isP2 && options.quad === true && options.faceLimit !== undefined && options.faceLimit > faceLimitMaximum) throw new Error('P2 quad 模式下 faceLimit 不能超过 25000');
+    if (options.faceLimit !== undefined && (options.faceLimit < faceLimitMinimum || options.faceLimit > faceLimitMaximum)) {
+      throw new Error(`faceLimit 必须是 ${faceLimitMinimum}–${faceLimitMaximum} 之间的整数`);
+    }
+    if (options.imageSeed !== undefined && mode !== 'text-to-3d') throw new Error('imageSeed 仅适用于文生模式');
+    if (options.enableImageAutofix !== undefined && mode !== 'image-to-3d') throw new Error('enableImageAutofix 仅适用于图生模式');
+    if (options.textureAlignment !== undefined || options.orientation !== undefined) {
+      if (mode === 'text-to-3d') throw new Error('textureAlignment 和 orientation 仅适用于图生或多视图模式');
+      if (options.orientation !== undefined && options.texture === false) throw new Error('texture=false 时 orientation 不生效');
+    }
+    if (options.generateParts === true && (options.texture !== false || options.pbr !== false)) {
+      throw new Error('generateParts=true 时 texture 和 pbr 都必须显式设为 false');
     }
   }
 

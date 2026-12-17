@@ -5,7 +5,8 @@ import { StringDecoder } from 'node:string_decoder';
 import { writeFileSync } from 'node:fs';
 import type { AgentCommandStep, AgentCommandStepListener } from '@/packages/contracts/local-command';
 import { resolveLocalDataDir } from '@/lib/data-paths';
-import { isFixedPnpmDependencyRestoreCommand, isFixedYarnDependencyRestoreCommand, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, type AgentProjectTerminalRequest } from '@/packages/contracts/project-terminal';
+import { isFixedCargoDependencyRestoreCommand, isFixedDotnetDependencyRestoreCommand, isFixedPnpmDependencyRestoreCommand, isFixedYarnDependencyRestoreCommand, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, type AgentProjectTerminalRequest } from '@/packages/contracts/project-terminal';
+import { trustedDotnetProject } from './project-terminal-dotnet';
 import { projectProcessEnvironment } from './project-command';
 
 const OUTPUT_LIMIT_BYTES = 64 * 1024;
@@ -21,11 +22,15 @@ type MxcRuntime = Pick<MxcSdk, 'probe' | 'spawn' | 'policy'>;
 export type ProjectTerminalSandboxStep = AgentCommandStep & { started: boolean };
 export type ProjectTerminalSandboxRequest = AgentProjectTerminalRequest & {
   /** Set only by the infrastructure adapter after validating an ecosystem-specific locked restore. */
-  networkProfile?: 'npm-registry' | 'pnpm-registry' | 'yarn-registry' | 'python-pypi' | 'go-proxy';
+  networkProfile?: 'npm-registry' | 'pnpm-registry' | 'yarn-registry' | 'python-pypi' | 'go-proxy' | 'cargo-crates' | 'nuget-official';
   /** Private per-project module cache supplied by the infrastructure adapter; never model-controlled. */
   goModuleCacheDirectory?: string;
   /** Verified Go installation under the SANMAO data directory; never model-controlled. */
   goToolchainRootDirectory?: string;
+  /** Private per-project Cargo home under the SANMAO data directory; never model-controlled. */
+  cargoCacheDirectory?: string;
+  /** Private per-project NuGet package cache under the SANMAO data directory; never model-controlled. */
+  dotnetPackageCacheDirectory?: string;
 };
 export type ProjectTerminalSandboxOptions = {
   id: string;
@@ -78,6 +83,18 @@ function localDirectory(candidate: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function cargoHomeHasNoConfiguration(directory: string) {
+  for (const name of ['config', 'config.toml', 'credentials', 'credentials.toml']) {
+    try {
+      lstatSync(path.join(directory, name));
+      return false;
+    } catch (error) {
+      if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ENOENT') return false;
+    }
+  }
+  return true;
 }
 
 function localNonSymlinkDirectory(candidate: string): string | undefined {
@@ -229,6 +246,8 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
     const dataDirectory = localDirectory(getDataDirectory());
     const goModuleCacheDirectory = input.goModuleCacheDirectory ? localDirectory(input.goModuleCacheDirectory) : undefined;
     const goToolchainRootDirectory = input.goToolchainRootDirectory ? localNonSymlinkDirectory(input.goToolchainRootDirectory) : undefined;
+    const cargoCacheDirectory = input.cargoCacheDirectory ? localDirectory(input.cargoCacheDirectory) : undefined;
+    const dotnetPackageCacheDirectory = input.dotnetPackageCacheDirectory ? localDirectory(input.dotnetPackageCacheDirectory) : undefined;
     if (input.goModuleCacheDirectory && (!dataDirectory || !goModuleCacheDirectory || !isInside(goModuleCacheDirectory, dataDirectory))) {
       return terminalStep(base, false, 'failed', {
         durationMs: Math.round(performance.now() - createdAt),
@@ -241,11 +260,38 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
         error: 'Go 工具链必须位于 SANMAO.AI 私有数据目录；命令没有启动。',
       });
     }
+    if (input.cargoCacheDirectory && (!dataDirectory || !cargoCacheDirectory || !isInside(cargoCacheDirectory, dataDirectory))) {
+      return terminalStep(base, false, 'failed', {
+        durationMs: Math.round(performance.now() - createdAt),
+        error: 'Cargo 缓存必须位于 SANMAO.AI 私有数据目录；命令没有启动。',
+      });
+    }
+    if (input.dotnetPackageCacheDirectory && (!dataDirectory || !dotnetPackageCacheDirectory || !isInside(dotnetPackageCacheDirectory, dataDirectory))) {
+      return terminalStep(base, false, 'failed', {
+        durationMs: Math.round(performance.now() - createdAt),
+        error: 'NuGet 包缓存必须位于 SANMAO.AI 私有数据目录；命令没有启动。',
+      });
+    }
     if (input.networkProfile === 'go-proxy'
       && (input.command !== 'go mod download' || !goModuleCacheDirectory || options.readOnly)) {
       return terminalStep(base, false, 'failed', {
         durationMs: Math.round(performance.now() - createdAt),
         error: 'Go 网络恢复仅允许已锁定项目执行固定的 go mod download 命令；没有启动进程。',
+      });
+    }
+    if (input.networkProfile === 'cargo-crates'
+      && (!isFixedCargoDependencyRestoreCommand(input.command) || !cargoCacheDirectory || !cargoHomeHasNoConfiguration(cargoCacheDirectory) || options.readOnly)) {
+      return terminalStep(base, false, 'failed', {
+        durationMs: Math.round(performance.now() - createdAt),
+        error: 'Rust 依赖恢复仅允许固定的 Cargo 锁文件下载命令；没有启动进程。',
+      });
+    }
+    if (input.networkProfile === 'nuget-official'
+      && (!isFixedDotnetDependencyRestoreCommand(input.command) || !dotnetPackageCacheDirectory
+        || !trustedDotnetProject(input.directory) || options.readOnly)) {
+      return terminalStep(base, false, 'failed', {
+        durationMs: Math.round(performance.now() - createdAt),
+        error: 'NuGet 网络恢复仅允许单项目、完整哈希锁文件及官方源的固定 locked restore；没有启动进程。',
       });
     }
     const pythonDependencies = projectPythonDependencyDirectory(input.directory);
@@ -301,6 +347,27 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
     try {
       tempDirectory = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'sanmao-agent-sandbox-')));
       const environment = safeEnvironment(getEnvironment(), tempDirectory);
+      if (dotnetPackageCacheDirectory) {
+        environment.NUGET_PACKAGES = dotnetPackageCacheDirectory;
+        environment.DOTNET_CLI_HOME = path.join(tempDirectory, 'dotnet-cli-home');
+        environment.DOTNET_CLI_TELEMETRY_OPTOUT = '1';
+        environment.DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1';
+        environment.DOTNET_NOLOGO = '1';
+        environment.HOME = tempDirectory;
+        environment.USERPROFILE = tempDirectory;
+        environment.APPDATA = tempDirectory;
+        environment.LOCALAPPDATA = tempDirectory;
+        if (input.networkProfile === 'nuget-official') {
+          const nugetConfigFile = path.join(tempDirectory, 'NuGet.Config');
+          writeFileSync(nugetConfigFile, '<?xml version="1.0" encoding="utf-8"?>\n<configuration><packageSources><clear /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3" /></packageSources></configuration>\n', { flag: 'wx' });
+          environment.NUGET_CONFIGFILE = nugetConfigFile;
+        }
+      }
+      if (cargoCacheDirectory) {
+        environment.CARGO_HOME = cargoCacheDirectory;
+        environment.CARGO_REGISTRIES_CRATES_IO_PROTOCOL = 'sparse';
+        environment.CARGO_NET_OFFLINE = input.networkProfile === 'cargo-crates' ? 'false' : 'true';
+      }
       if (goModuleCacheDirectory || goToolchainRootDirectory) {
         environment.GOENV = 'off';
         environment.GOWORK = 'off';
@@ -394,19 +461,23 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
       }
       const writablePaths = options.readOnly
         ? [tempDirectory]
-        : [input.directory, tempDirectory, ...(goModuleCacheDirectory ? [goModuleCacheDirectory] : [])];
+        : [input.directory, tempDirectory, ...(goModuleCacheDirectory ? [goModuleCacheDirectory] : []), ...(cargoCacheDirectory ? [cargoCacheDirectory] : []), ...(dotnetPackageCacheDirectory ? [dotnetPackageCacheDirectory] : [])];
       const runtime = await loadRuntime();
       const discovered = runtime.policy.filesystem.getAvailableToolsPolicy(
         environment,
         process.platform === 'win32' ? { containerType: 'processcontainer' } : undefined,
       );
       const readonlyCandidates = options.readOnly
-        ? [...discovered.readonlyPaths, input.directory, ...(goModuleCacheDirectory ? [goModuleCacheDirectory] : []), ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : [])]
+        ? [...discovered.readonlyPaths, input.directory, ...(goModuleCacheDirectory ? [goModuleCacheDirectory] : []), ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(cargoCacheDirectory ? [cargoCacheDirectory] : []), ...(dotnetPackageCacheDirectory ? [dotnetPackageCacheDirectory] : [])]
         : [...discovered.readonlyPaths, ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : [])];
       const readonlyPaths = toolReadPaths(readonlyCandidates, writablePaths);
       const request: Parameters<MxcRuntime['spawn']>[0] = {
         containment: { type: 'process' },
-        command: sandboxCommand(input.command),
+        command: sandboxCommand(input.networkProfile === 'nuget-official'
+          ? input.command + (process.platform === 'win32'
+            ? ' --configfile "$env:NUGET_CONFIGFILE" --packages "$env:NUGET_PACKAGES"'
+            : ' --configfile "$NUGET_CONFIGFILE" --packages "$NUGET_PACKAGES"')
+          : input.command),
         workingDirectory: input.directory,
         timeoutMs,
         environment,

@@ -8,6 +8,7 @@ const angleSource = await readFile(new URL('../lib/angle-control.ts', import.met
 const modelSelectionSource = await readFile(new URL('../lib/model-selection.ts', import.meta.url), 'utf8');
 const routeSource = await readFile(new URL('../app/api/generate/route.ts', import.meta.url), 'utf8');
 const creativeContract = createTsRequire(process.cwd())('./packages/contracts/creative');
+const cangyuanImageCapabilities = createTsRequire(process.cwd())('./lib/cangyuan-image-capabilities');
 function load(source, dependencies = {}) {
   const compiled = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -34,6 +35,7 @@ function harness(options = {}) {
   const runtime = options.runtime || { provider: { id: 'test-provider', name: 'Test' }, model: { id: 'test-edit', rawId: 'gpt-image-2', displayName: 'Test Edit', capabilities: ['generate', 'edit', 'reference'] } };
   const route = load(routeSource, {
     '@/lib/angle-control': angle,
+    '@/lib/cangyuan-image-capabilities': cangyuanImageCapabilities,
     '@/apps/api/image-intent-composition': {
       resolveCanvasImageRequestIntent: async input => {
         calls.intentInputs.push(input);
@@ -218,7 +220,8 @@ test('invalid references, modes and out-of-range numbers fail before a model cal
 test('missing manual model is not silently replaced and plain prompt is kept without angleNote', async () => {
   const api = harness();
   assert.equal((await api.post({ camera: camera(), model: 'missing', references: [reference] })).status, 400);
-  assert.deepEqual(api.calls.modelLookups, ['missing']);
+  assert.deepEqual(api.calls.modelLookups, ['missing', 'missing']);
+  assert.deepEqual(api.calls.candidateLookups, []);
   const valid = harness();
   await valid.post({ camera: camera(), references: [reference], prompt: '保留窗户位置' });
   assert.match(valid.calls.edits[0].prompt, /USER REQUEST\n保留窗户位置/);
@@ -429,7 +432,8 @@ test('an explicitly selected model is not silently replaced when JEV chooses an 
   const body = await response.json();
   assert.equal(response.status, 400);
   assert.match(body.error, /当前选中的图片模型不支持改图/);
-  assert.deepEqual(api.calls.modelLookups, ['selected-model']);
+  assert.deepEqual(api.calls.modelLookups, ['selected-model', 'selected-model']);
+  assert.deepEqual(api.calls.candidateLookups, []);
   assert.equal(api.calls.edits.length + api.calls.generations.length, 0);
 });
 

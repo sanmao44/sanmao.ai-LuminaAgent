@@ -5,10 +5,12 @@ import { isFixedPythonDependencyRestoreCommand, runProjectTerminalCommandInSandb
 import { PROJECT_OBSERVATION_COMMAND } from './project-observation-command';
 import { commandStepPreview } from './command-step-preview';
 import { ensureGoToolchain, type GoToolchainResult } from './go-toolchain-runtime';
+import { cargoCacheHasNoConfiguration, cargoRestoreCommandFor, hasCargoManifest, safeCargoCacheDirectory, trustedCargoLockfile } from './project-terminal-cargo';
+import { dotnetRestoreCommandFor, safeDotnetPackageCacheDirectory, trustedDotnetProject } from './project-terminal-dotnet';
 import { validateAuthorizedDirectory } from './project-typecheck';
 import { listFilesystemRoots } from '@/lib/mcp/filesystem-roots';
 import { resolveLocalDataDir } from '@/lib/data-paths';
-import { isValidAgentProjectTerminalCommand, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, projectPnpmDependencyRestoreCommand, projectYarnDependencyRestoreCommand, type AgentProjectPackageManager, type AgentProjectTerminalPort } from '@/packages/contracts/project-terminal';
+import { isFixedCargoDependencyRestoreCommand, isValidAgentProjectTerminalCommand, PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND, PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, projectPnpmDependencyRestoreCommand, projectYarnDependencyRestoreCommand, type AgentProjectPackageManager, type AgentProjectTerminalPort } from '@/packages/contracts/project-terminal';
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MAX_TIMEOUT_MS = 300_000;
@@ -482,11 +484,25 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
     return checked.ok && checked.directory === directory && command && trustedGoModuleFiles(directory)
       ? command : undefined;
   };
+  const getAutomaticCargoDependencyRestoreCommand = (directory: string, failedCommand: string) => {
+    const checked = validateAuthorizedDirectory(directory, getAuthorizedRoots());
+    const command = cargoRestoreCommandFor(failedCommand);
+    return checked.ok && checked.directory === directory && command && trustedCargoLockfile(directory)
+      ? command : undefined;
+  };
+  const getAutomaticDotnetDependencyRestoreCommand = (directory: string, failedCommand: string) => {
+    const checked = validateAuthorizedDirectory(directory, getAuthorizedRoots());
+    const command = dotnetRestoreCommandFor(failedCommand);
+    return checked.ok && checked.directory === directory && command && trustedDotnetProject(directory)
+      ? command : undefined;
+  };
   return {
     observationCommand: PROJECT_OBSERVATION_COMMAND,
     automaticDependencyRestoreCommand: getAutomaticDependencyRestoreCommand,
     automaticPythonDependencyRestoreCommand: getAutomaticPythonDependencyRestoreCommand,
     automaticGoDependencyRestoreCommand: getAutomaticGoDependencyRestoreCommand,
+    automaticCargoDependencyRestoreCommand: getAutomaticCargoDependencyRestoreCommand,
+    automaticDotnetDependencyRestoreCommand: getAutomaticDotnetDependencyRestoreCommand,
     listAuthorizedRoots: getAuthorizedRoots,
     validateDirectory: (directory, roots) => validateAuthorizedDirectory(directory, roots),
     run: async (input, runOptions = {}) => {
@@ -515,15 +531,38 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
       }
       const goProxyRestore = command === 'go mod download' && Boolean(goModuleCacheDirectory)
         && trustedGoModuleFiles(checked.directory);
+      const cargoInvocation = /^cargo(?:\.exe)?\s/iu.test(command);
+      const cargoProject = cargoInvocation && hasCargoManifest(checked.directory);
+      const cargoCacheDirectory = cargoProject
+        ? safeCargoCacheDirectory(checked.directory, getDataDirectory()) : undefined;
+      if (cargoProject && !cargoCacheDirectory) {
+        return { command, directory: checked.directory, exitCode: null, stdout: '', stderr: '', durationMs: 0, timedOut: false, cancelled: false, outputTruncated: false, error: 'Cargo 项目缓存目录无法安全准备；命令没有启动。' };
+      }
+      const cargoCratesRestore = isFixedCargoDependencyRestoreCommand(command) && Boolean(cargoCacheDirectory)
+        && cargoCacheDirectory !== undefined && cargoCacheHasNoConfiguration(cargoCacheDirectory)
+        && trustedCargoLockfile(checked.directory);
+      const dotnetInvocation = /^dotnet(?:\.exe)?\s/iu.test(command);
+      const dotnetProject = dotnetInvocation && trustedDotnetProject(checked.directory);
+      const dotnetPackageCacheDirectory = dotnetProject
+        ? safeDotnetPackageCacheDirectory(checked.directory, getDataDirectory()) : undefined;
+      if (dotnetProject && !dotnetPackageCacheDirectory) {
+        return { command, directory: checked.directory, exitCode: null, stdout: '', stderr: '', durationMs: 0, timedOut: false, cancelled: false, outputTruncated: false, error: 'NuGet 包缓存目录无法安全准备；命令没有启动。' };
+      }
+      const nugetOfficialRestore = command === PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND
+        && Boolean(dotnetPackageCacheDirectory) && trustedDotnetProject(checked.directory);
       const report = (step: Parameters<typeof commandStepPreview>[0]) => runOptions.receipt?.onStep(commandStepPreview(step, true));
       const sandboxRequest = (goToolchainRootDirectory?: string) => ({ command, directory: checked.directory,
         ...(goModuleCacheDirectory ? { goModuleCacheDirectory } : {}),
+        ...(cargoCacheDirectory ? { cargoCacheDirectory } : {}),
+        ...(dotnetPackageCacheDirectory ? { dotnetPackageCacheDirectory } : {}),
         ...(goToolchainRootDirectory ? { goToolchainRootDirectory } : {}),
         ...(npmRegistryRestore ? { networkProfile: 'npm-registry' as const }
           : pnpmRegistryRestore ? { networkProfile: 'pnpm-registry' as const }
             : yarnRegistryRestore ? { networkProfile: 'yarn-registry' as const }
               : pythonIndexRestore ? { networkProfile: 'python-pypi' as const }
-              : goProxyRestore ? { networkProfile: 'go-proxy' as const } : {}) });
+              : goProxyRestore ? { networkProfile: 'go-proxy' as const }
+                : cargoCratesRestore ? { networkProfile: 'cargo-crates' as const }
+                  : nugetOfficialRestore ? { networkProfile: 'nuget-official' as const } : {}) });
       const runOptionsForCommand = {
         id: runOptions.receipt?.id || 'project-terminal', label: '沙箱终端命令', signal: runOptions.signal, timeoutMs, readOnly: runOptions.readOnly || command === PROJECT_OBSERVATION_COMMAND,
         ...(runOptions.receipt ? { onProgress: report } : {}),

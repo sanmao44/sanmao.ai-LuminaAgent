@@ -1,4 +1,4 @@
-import { getCangyuan3DModelProfile, validateCangyuan3DInput, validateCangyuanMusicInput, type Cangyuan3DOptions, type CangyuanMediaKind, type CangyuanMediaOutput, type CangyuanMediaTaskInput, type CangyuanMusicOptions } from '../packages/contracts/cangyuan-media';
+import { getCangyuan3DModelProfile, getCangyuanMusicModelProfile, validateCangyuan3DInput, validateCangyuanMusicInput, type Cangyuan3DOptions, type CangyuanMediaKind, type CangyuanMediaOutput, type CangyuanMediaTaskInput, type CangyuanMusicOptions } from '../packages/contracts/cangyuan-media';
 
 export type CangyuanMediaClient = {
   baseUrl: string;
@@ -23,13 +23,14 @@ export function cangyuanMediaUrl(baseUrl: string, kind: CangyuanMediaKind, taskI
 
 export function buildCangyuanMusicPayload(model: string, input: { prompt?: string } & CangyuanMusicOptions) {
   const normalized = validateCangyuanMusicInput(model, input);
+  const isSunoV6 = getCangyuanMusicModelProfile(model)?.family === 'suno-v6';
   return {
     model,
     ...(normalized.prompt ? { prompt: normalized.prompt } : {}),
     ...(normalized.n !== undefined ? { n: normalized.n } : { n: 1 }),
     ...(normalized.uploadUrl ? { upload_url: normalized.uploadUrl } : {}),
     ...(normalized.uploadUrls ? { upload_urls: normalized.uploadUrls } : {}),
-    ...(normalized.continueAt !== undefined ? { continue_at: normalized.continueAt } : {}),
+    ...(normalized.continueAt !== undefined ? { continue_at: isSunoV6 ? Number(normalized.continueAt) : normalized.continueAt } : {}),
     ...(normalized.infillStartS !== undefined ? { infill_start_s: normalized.infillStartS } : {}),
     ...(normalized.infillEndS !== undefined ? { infill_end_s: normalized.infillEndS } : {}),
     ...(normalized.audioUrl ? { audio_url: normalized.audioUrl } : {}),
@@ -47,8 +48,10 @@ export function buildCangyuanMusicPayload(model: string, input: { prompt?: strin
     ...('bpm' in normalized && normalized.bpm !== undefined ? { bpm: normalized.bpm } : {}),
     ...('audio_format' in normalized && normalized.audio_format !== undefined ? { audio_format: normalized.audio_format } : {}),
     ...('output_format' in normalized && normalized.output_format !== undefined ? { output_format: normalized.output_format } : {}),
-    ...('audioWeight' in normalized && normalized.audioWeight !== undefined ? { audioWeight: normalized.audioWeight } : {}),
-    ...('negativeTags' in normalized && normalized.negativeTags !== undefined ? { negativeTags: normalized.negativeTags } : {}),
+    ...(!isSunoV6 && normalized.audioWeight !== undefined ? { audioWeight: normalized.audioWeight } : {}),
+    ...(isSunoV6 && normalized.audioWeight !== undefined ? { audio_weight: normalized.audioWeight } : {}),
+    ...(!isSunoV6 && normalized.negativeTags !== undefined ? { negativeTags: normalized.negativeTags } : {}),
+    ...(isSunoV6 && normalized.negativeTags !== undefined ? { negative_tags: normalized.negativeTags } : {}),
     ...('personaId' in normalized && normalized.personaId !== undefined ? { personaId: normalized.personaId } : {}),
     ...('personaName' in normalized && normalized.personaName !== undefined ? { persona_name: normalized.personaName } : {}),
     ...('personaDescription' in normalized && normalized.personaDescription !== undefined ? { persona_description: normalized.personaDescription } : {}),
@@ -56,13 +59,19 @@ export function buildCangyuanMusicPayload(model: string, input: { prompt?: strin
     ...('customMode' in normalized && normalized.customMode !== undefined ? { custom_mode: normalized.customMode } : {}),
     ...('tags' in normalized && normalized.tags !== undefined ? { tags: normalized.tags } : {}),
     ...('stemName' in normalized && normalized.stemName !== undefined ? { stem_name: normalized.stemName } : {}),
-    ...('styleWeight' in normalized && normalized.styleWeight !== undefined ? { styleWeight: normalized.styleWeight } : {}),
+    ...(!isSunoV6 && normalized.styleWeight !== undefined ? { styleWeight: normalized.styleWeight } : {}),
+    ...(isSunoV6 && normalized.styleWeight !== undefined ? { style_weight: normalized.styleWeight } : {}),
     ...('version' in normalized && normalized.version !== undefined ? { version: normalized.version } : {}),
-    ...('vocalGender' in normalized && normalized.vocalGender !== undefined ? { vocalGender: normalized.vocalGender } : {}),
-    ...('weirdnessConstraint' in normalized && normalized.weirdnessConstraint !== undefined ? { weirdnessConstraint: normalized.weirdnessConstraint } : {}),
+    ...(!isSunoV6 && normalized.vocalGender !== undefined ? { vocalGender: normalized.vocalGender } : {}),
+    ...(isSunoV6 && normalized.vocalGender !== undefined ? { vocal_gender: normalized.vocalGender } : {}),
+    ...(!isSunoV6 && normalized.weirdnessConstraint !== undefined ? { weirdnessConstraint: normalized.weirdnessConstraint } : {}),
+    ...(isSunoV6 && normalized.weirdnessConstraint !== undefined ? { weirdness_constraint: normalized.weirdnessConstraint } : {}),
     ...('sound_key' in normalized && normalized.sound_key !== undefined ? { sound_key: normalized.sound_key } : {}),
     ...('sound_loop' in normalized && normalized.sound_loop !== undefined ? { sound_loop: normalized.sound_loop } : {}),
     ...('sound_tempo' in normalized && normalized.sound_tempo !== undefined ? { sound_tempo: normalized.sound_tempo } : {}),
+    ...('taskType' in normalized && normalized.taskType !== undefined ? { task_type: normalized.taskType } : {}),
+    ...('sunoPreview' in normalized && normalized.sunoPreview !== undefined ? { suno_preview: normalized.sunoPreview } : {}),
+    ...('variety' in normalized && normalized.variety !== undefined ? { variety: normalized.variety } : {}),
     ...('loop' in normalized && normalized.loop !== undefined ? { loop: normalized.loop } : {}),
     ...('prompt_influence' in normalized && normalized.prompt_influence !== undefined ? { prompt_influence: normalized.prompt_influence } : {}),
   };
@@ -75,10 +84,13 @@ export function buildCangyuanThreeDPayload(model: string, input: { prompt?: stri
   const normalized = validateCangyuan3DInput(model, input);
   const { prompt, ...options } = normalized;
   const mode = options.mode || profile.defaultMode;
-  const payload: Record<string, unknown> = { model, ...(prompt ? { prompt } : {}) };
+  const payload: Record<string, unknown> = { model, ...(mode === 'text-to-3d' && prompt ? { prompt } : {}) };
 
   if (mode === 'image-to-3d') payload.image_url = options.imageUrl;
-  if (mode === 'multiview-to-3d') payload.inputs = options.multiviewImages;
+  if (mode === 'multiview-to-3d') {
+    const views = Object.entries(options.multiviewImages || {});
+    payload.inputs = views.map(([view, url]) => ({ [view]: url }));
+  }
 
   if (profile.modelId === 'tripo3d') {
     payload.mode = mode;
@@ -98,15 +110,29 @@ export function buildCangyuanThreeDPayload(model: string, input: { prompt?: stri
     return payload;
   }
 
-  payload.mode = mode;
+  const isTaskProfile = profile.modelId.startsWith('tp1-');
+  if (!isTaskProfile) payload.mode = mode;
+  if (options.negativePrompt !== undefined) payload.negative_prompt = options.negativePrompt;
   if (options.texture !== undefined) payload.texture = options.texture;
-  if (options.pbr !== undefined) payload.pbr = options.pbr;
+  if (options.pbr !== undefined && (!isTaskProfile || options.texture === true)) payload.pbr = options.pbr;
   if (options.faceLimit !== undefined) payload.face_limit = options.faceLimit;
   if (options.generateParts !== undefined) payload.generate_parts = options.generateParts;
   if (options.geometryQuality !== undefined) payload.geometry_quality = options.geometryQuality;
   if (options.textureQuality !== undefined) payload.texture_quality = options.textureQuality;
   if (options.textureVersion !== undefined) payload.texture_version = options.textureVersion;
   if (options.quad !== undefined) payload.quad = options.quad;
+  if (options.delight !== undefined && (!isTaskProfile || options.texture === true)) payload.delight = options.delight;
+  if (options.compress !== undefined) payload.compress = options.compress;
+  if (options.modelSeed !== undefined) payload.model_seed = options.modelSeed;
+  if (options.textureSeed !== undefined) payload.texture_seed = options.textureSeed;
+  if (options.imageSeed !== undefined) payload.image_seed = options.imageSeed;
+  if (options.autoSize !== undefined) payload.auto_size = options.autoSize;
+  if (options.exportUv !== undefined) payload.export_uv = options.exportUv;
+  if (options.exportOrientation !== undefined) payload.export_orientation = options.exportOrientation;
+  if (options.enableImageAutofix !== undefined) payload.enable_image_autofix = options.enableImageAutofix;
+  if (options.textureAlignment !== undefined) payload.texture_alignment = options.textureAlignment;
+  if (options.orientation !== undefined) payload.orientation = options.orientation;
+  if (options.symmetry !== undefined) payload.symmetry = options.symmetry;
   return payload;
 }
 
@@ -171,7 +197,7 @@ async function requestTask(client: CangyuanMediaClient, kind: CangyuanMediaKind,
 function musicOutputs(response: Record<string, unknown>): CangyuanMediaOutput[] {
   const data = asRecord(response.data);
   const result = asRecord(response.result);
-  const candidates = [response.music_url, data.music_url, response.audio_url, data.audio_url, response.wav_url, data.wav_url,
+  const candidates = [response.data, response.music_url, data.music_url, response.audio_url, data.audio_url, response.wav_url, data.wav_url,
     response.midi_url, data.midi_url, response.artifact_url, data.artifact_url, response.file_url, data.file_url,
     response.outputs, data.outputs, result.outputs, result.data, response.result];
   const urls = candidates.flatMap((value) => Array.isArray(value) ? value : value === undefined ? [] : [value]);
@@ -179,6 +205,7 @@ function musicOutputs(response: Record<string, unknown>): CangyuanMediaOutput[] 
   const seen = new Set<string>();
   return urls.flatMap((value, index) => {
     const record = asRecord(value);
+    const metadata = asRecord(record.metadata);
     const url = typeof value === 'string' ? value.trim() : firstText(record.url, record.music_url, record.audio_url, record.wav_url, record.midi_url, record.artifact_url, record.file_url);
     const text = firstText(record.text, record.lyrics, record.content);
     if (!url && !text) return [];
@@ -186,21 +213,21 @@ function musicOutputs(response: Record<string, unknown>): CangyuanMediaOutput[] 
     const signature = url || `text:${text}`;
     if (seen.has(signature)) return [];
     seen.add(signature);
-    const jobId = firstText(arrayItem(extra.job_id, index));
-    const audioId = firstText(arrayItem(extra.audio_id, index));
-    const title = firstText(arrayItem(extra.title, index));
-    const duration = arrayItem(extra.duration, index);
-    const artifactType = firstText(record.artifact_type, record.type).toLowerCase();
+    const jobId = firstText(metadata.job_id, arrayItem(extra.job_id, index));
+    const audioId = firstText(metadata.audio_id, arrayItem(extra.audio_id, index));
+    const title = firstText(metadata.title, record.title, arrayItem(extra.title, index));
+    const duration = metadata.duration ?? record.duration ?? arrayItem(extra.duration, index);
+    const artifactType = firstText(record.artifact_type, record.kind, record.type, metadata.mime_type).toLowerCase();
     const type: CangyuanMediaOutput['artifactType'] = /midi/.test(artifactType) || url.toLowerCase().endsWith('.mid') || url.toLowerCase().endsWith('.midi')
       ? 'midi'
       : /wav/.test(artifactType) || url.toLowerCase().endsWith('.wav') ? 'wav'
         : /stem|vocal|instrument/.test(artifactType) ? 'stem'
-          : text && !url ? 'text' : 'audio';
+          : /text|lyric/.test(artifactType) || text && !url ? 'text' : 'audio';
     return [{
       ...(url ? { url } : {}),
       ...(text ? { text } : {}),
       ...(type !== 'audio' ? { artifactType: type } : {}),
-      ...(firstText(record.name, record.filename) ? { name: firstText(record.name, record.filename) } : {}),
+      ...(firstText(record.name, record.filename, metadata.name) ? { name: firstText(record.name, record.filename, metadata.name) } : {}),
       ...(jobId ? { jobId } : {}),
       ...(audioId ? { audioId } : {}),
       ...(title ? { title } : {}),

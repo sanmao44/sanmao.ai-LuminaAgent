@@ -7,7 +7,7 @@ import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd());
 const { isValidAgentProjectTerminalCommand } = load('./packages/contracts/project-terminal');
-const { PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS } = load('./packages/contracts/project-terminal');
+const { PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND, PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS } = load('./packages/contracts/project-terminal');
 const { projectTerminalDiagnostics } = load('./packages/tool-runtime/project-terminal-diagnostics');
 const { isExecutableProjectCodeRequest, shouldPreferProjectTerminalForCodeWork } = load('./lib/agent/project-terminal-fallback');
 
@@ -36,6 +36,8 @@ test('CLI-first preference applies only to executable code work with an authoriz
   assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: 'inspect the repository and run npm test' }), true);
   assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '运行 python app.py；缺依赖时按项目哈希锁安装后复测。' }), true);
   assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '在当前项目运行 pytest' }), true);
+  assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '运行 cargo test --all-targets' }), true);
+  assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '运行 dotnet test Fixture.csproj' }), true);
   for (const command of ['go test ./...', 'go run ./cmd/app', 'go build ./...', 'go vet ./...', 'go fmt ./...', 'go mod tidy']) {
     assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '运行 ' + command }), true, command);
   }
@@ -225,6 +227,127 @@ test('Go recovery requires a trusted module manifest and uses a private module c
     'every required module version must have a checksum entry');
 });
 
+test('Cargo recovery requires a locked crates.io graph and reuses a private cache after fetch', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-terminal-cargo-'));
+  const project = path.join(root, 'project');
+  const dataDirectory = path.join(root, 'sanmao-data');
+  await mkdir(project);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(path.join(project, 'Cargo.toml'), [
+    '[package]', 'name = "fixture"', 'version = "0.1.0"', 'edition = "2024"', '',
+    '[dependencies]', 'serde = "1"', '',
+  ].join('\n'));
+  const checksum = 'a'.repeat(64);
+  const cargoLock = (source = 'registry+https://github.com/rust-lang/crates.io-index', digest = checksum) => [
+    'version = 4', '',
+    '[[package]]', 'name = "fixture"', 'version = "0.1.0"', '',
+    '[[package]]', 'name = "serde"', 'version = "1.0.0"', `source = "${source}"`, `checksum = "${digest}"`, '',
+  ].join('\n');
+  await writeFile(path.join(project, 'Cargo.lock'), cargoLock());
+
+  const { createProjectTerminalPort } = load('./lib/agent/project-terminal');
+  const executions = [];
+  const port = createProjectTerminalPort({
+    listAuthorizedRoots: () => [project],
+    getDataDirectory: () => dataDirectory,
+    runSandboxedCommand: async (request) => {
+      executions.push(request);
+      return { id: 'cargo-restore', label: 'Cargo restore', executable: 'OS sandbox', args: [request.command],
+        directory: project, state: 'succeeded', exitCode: 0, durationMs: 1, stdout: '', stderr: '', outputTruncated: false, started: true };
+    },
+  });
+
+  assert.equal(port.automaticCargoDependencyRestoreCommand(project, 'cargo test --all-targets'), PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND);
+  assert.equal(port.automaticCargoDependencyRestoreCommand(project, 'cargo test --all-targets && echo unsafe'), undefined);
+  assert.equal(port.automaticCargoDependencyRestoreCommand(project, 'cargo fmt'), undefined, 'formatting errors do not trigger dependency downloads');
+  const fetched = await port.run({ directory: project, command: PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND });
+  const checked = await port.run({ directory: project, command: 'cargo test --all-targets' });
+  assert.equal(fetched.exitCode, 0);
+  assert.equal(checked.exitCode, 0);
+  assert.equal(executions[0].networkProfile, 'cargo-crates');
+  assert.ok(executions[0].cargoCacheDirectory.startsWith(dataDirectory));
+  assert.equal(executions[1].networkProfile, undefined, 'the original test remains network-denied');
+  assert.equal(executions[1].cargoCacheDirectory, executions[0].cargoCacheDirectory, 'the retry uses the fetched project cache');
+
+  await writeFile(path.join(project, 'Cargo.lock'), cargoLock('registry+https://attacker.example/index'));
+  assert.equal(port.automaticCargoDependencyRestoreCommand(project, 'cargo test'), undefined, 'alternate registry locks are not eligible');
+  await writeFile(path.join(project, 'Cargo.lock'), cargoLock('registry+https://github.com/rust-lang/crates.io-index', 'bad'));
+  assert.equal(port.automaticCargoDependencyRestoreCommand(project, 'cargo test'), undefined, 'every registry package needs a SHA-256 checksum');
+  await writeFile(path.join(project, 'Cargo.lock'), cargoLock('git+https://github.com/example/crate#0123456789abcdef'));
+  assert.equal(port.automaticCargoDependencyRestoreCommand(project, 'cargo test'), undefined, 'git dependencies are never auto-fetched');
+  await writeFile(path.join(project, 'Cargo.lock'), cargoLock());
+  await mkdir(path.join(project, '.cargo'));
+  await writeFile(path.join(project, '.cargo', 'config.toml'), '[source.crates-io]\nreplace-with = "private"\n');
+  assert.equal(port.automaticCargoDependencyRestoreCommand(project, 'cargo test'), undefined, 'Cargo source overrides disable automatic network recovery');
+  await port.run({ directory: project, command: PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND });
+  assert.equal(executions.at(-1).networkProfile, undefined, 'a stale restore command loses its egress when config changes');
+  await rm(path.join(project, '.cargo', 'config.toml'));
+  await rm(path.join(project, '.cargo'), { recursive: true, force: true });
+  await writeFile(path.join(executions[0].cargoCacheDirectory, 'config.toml'), '[source.crates-io]\nreplace-with = "private"\n');
+  await port.run({ directory: project, command: PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND });
+  assert.equal(executions.at(-1).networkProfile, undefined, 'a preexisting private Cargo home config cannot redirect crate downloads');
+});
+
+test('dotnet restores only a single locked project through a private NuGet cache', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-terminal-dotnet-'));
+  const project = path.join(root, 'project');
+  const dataDirectory = path.join(root, 'sanmao-data');
+  await mkdir(project);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const contentHash = Buffer.alloc(64, 7).toString('base64');
+  const lockfile = (hash = contentHash) => JSON.stringify({
+    version: 1,
+    dependencies: {
+      'net8.0': {
+        'Example.Package': { type: 'Direct', requested: '[1.2.3, )', resolved: '1.2.3', contentHash: hash },
+      },
+    },
+  });
+  await writeFile(path.join(project, 'Fixture.csproj'), '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>');
+  await writeFile(path.join(project, 'packages.lock.json'), lockfile());
+
+  const { createProjectTerminalPort } = load('./lib/agent/project-terminal');
+  const executions = [];
+  const port = createProjectTerminalPort({
+    listAuthorizedRoots: () => [project],
+    getDataDirectory: () => dataDirectory,
+    runSandboxedCommand: async (request) => {
+      executions.push(request);
+      return { id: 'dotnet-restore', label: 'NuGet restore', executable: 'OS sandbox', args: [request.command],
+        directory: project, state: 'succeeded', exitCode: 0, durationMs: 1, stdout: '', stderr: '', outputTruncated: false, started: true };
+    },
+  });
+
+  assert.equal(port.automaticDotnetDependencyRestoreCommand(project, 'dotnet test Fixture.csproj'), PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND);
+  assert.equal(port.automaticDotnetDependencyRestoreCommand(project, 'dotnet test Fixture.csproj --no-restore'), undefined);
+  assert.equal(port.automaticDotnetDependencyRestoreCommand(project, 'dotnet restore'), undefined, 'a failed restore is never offered as its own retry');
+  assert.equal(port.automaticDotnetDependencyRestoreCommand(project, 'dotnet test Fixture.csproj && sendSecrets()'), undefined);
+  assert.equal(port.automaticDotnetDependencyRestoreCommand(project, 'dotnet format Fixture.csproj'), undefined);
+
+  const restored = await port.run({ directory: project, command: PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND });
+  const checked = await port.run({ directory: project, command: 'dotnet test Fixture.csproj' });
+  assert.equal(restored.exitCode, 0);
+  assert.equal(checked.exitCode, 0);
+  assert.equal(executions[0].networkProfile, 'nuget-official');
+  assert.ok(executions[0].dotnetPackageCacheDirectory.startsWith(dataDirectory));
+  assert.equal(executions[1].networkProfile, undefined, 'ordinary dotnet commands remain offline');
+  assert.equal(executions[1].dotnetPackageCacheDirectory, executions[0].dotnetPackageCacheDirectory);
+
+  await writeFile(path.join(project, 'NuGet.Config'), '<configuration><packageSources><add key="private" value="https://packages.example" /></packageSources></configuration>');
+  assert.equal(port.automaticDotnetDependencyRestoreCommand(project, 'dotnet test Fixture.csproj'), undefined,
+    'custom NuGet sources disable automatic official-feed recovery');
+  await port.run({ directory: project, command: PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND });
+  assert.equal(executions.at(-1).networkProfile, undefined, 'a stale restore command loses egress after project configuration changes');
+  await rm(path.join(project, 'NuGet.Config'));
+
+  await writeFile(path.join(project, 'packages.lock.json'), lockfile('invalid-hash'));
+  assert.equal(port.automaticDotnetDependencyRestoreCommand(project, 'dotnet test Fixture.csproj'), undefined,
+    'every locked package needs a SHA-512 content hash');
+  await writeFile(path.join(project, 'packages.lock.json'), lockfile());
+  await writeFile(path.join(project, 'Second.csproj'), '<Project />');
+  assert.equal(port.automaticDotnetDependencyRestoreCommand(project, 'dotnet test Fixture.csproj'), undefined,
+    'ambiguous multi-project directories do not receive automatic restore');
+});
 test('a missing Go toolchain is installed privately and the original command is retried in the sandbox', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-terminal-go-toolchain-'));
   const project = path.join(root, 'project');
@@ -536,6 +659,57 @@ test('project terminal summarizes TAP and runtime failures while redacting stack
   assert.deepEqual(specReporter.failureDetails, ['测试失败：renders a missing value']);
 });
 
+test('Cargo crate failures identify the locked Rust recovery path', () => {
+  const result = projectTerminalDiagnostics({
+    command: 'cargo test --all-targets',
+    exitCode: 101,
+    outputTruncated: false,
+    stdout: '',
+    stderr: "error: no matching package named `serde` found\nlocation searched: crates.io index\nrequired by package `fixture v0.1.0`",
+  });
+  assert.ok(result.categories.includes('missing_module'));
+  assert.equal(result.failureKind, 'missing_dependency');
+  assert.equal(result.dependencyRuntime, 'cargo');
+  assert.match(result.recoveryHint, /Cargo\.lock/u);
+
+  const codeFailure = projectTerminalDiagnostics({
+    command: 'cargo test --all-targets', exitCode: 101, outputTruncated: false,
+    stdout: '', stderr: 'error[E0432]: unresolved import `crate::service`',
+  });
+  assert.equal(codeFailure.dependencyRuntime, undefined, 'ordinary Rust source errors do not trigger crate downloads');
+});
+
+test('NuGet package failures enable locked restore while C# compiler failures do not', () => {
+  const missingAssets = projectTerminalDiagnostics({
+    command: 'dotnet build Fixture.csproj', exitCode: 1, outputTruncated: false, stdout: '',
+    stderr: "error NETSDK1004: Assets file 'obj/project.assets.json' not found. Run a NuGet package restore to generate this file.",
+  });
+  assert.ok(missingAssets.categories.includes('missing_module'));
+  assert.equal(missingAssets.failureKind, 'missing_dependency');
+  assert.equal(missingAssets.dependencyRuntime, 'dotnet');
+  assert.match(missingAssets.recoveryHint, /packages\.lock\.json/u);
+
+  const packageUnavailable = projectTerminalDiagnostics({
+    command: 'dotnet test Fixture.csproj', exitCode: 1, outputTruncated: false, stdout: '',
+    stderr: "error NU1101: Unable to find package Example.Private. No packages exist with this id in source(s): nuget.org",
+  });
+  assert.equal(packageUnavailable.dependencyRuntime, 'dotnet');
+  assert.equal(packageUnavailable.failureKind, 'missing_dependency');
+
+  const compilerError = projectTerminalDiagnostics({
+    command: 'dotnet build Fixture.csproj', exitCode: 1, outputTruncated: false, stdout: '',
+    stderr: 'Fixture.cs(12,4): error CS0246: The type or namespace name could not be found',
+  });
+  assert.notEqual(compilerError.failureKind, 'missing_dependency');
+  assert.equal(compilerError.dependencyRuntime, undefined, 'source compilation errors never trigger package downloads');
+
+  const sourceUnavailable = projectTerminalDiagnostics({
+    command: 'dotnet test Fixture.csproj', exitCode: 1, outputTruncated: false, stdout: '',
+    stderr: 'error NU1301: Unable to load the service index for source https://api.nuget.org/v3/index.json',
+  });
+  assert.notEqual(sourceUnavailable.failureKind, 'missing_dependency', 'network failures are not mislabeled as missing packages');
+  assert.equal(sourceUnavailable.dependencyRuntime, undefined);
+});
 test('Go toolchain bootstrap failures reach the Agent as bounded actionable diagnostics', () => {
   const result = projectTerminalDiagnostics({
     command: 'go test ./...',

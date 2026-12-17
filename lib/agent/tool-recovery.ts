@@ -13,6 +13,7 @@ export function projectFailureRecoveryHint(failure: AgentToolFailureRecord) {
       if (failure.projectDependencyRuntime === 'node') return targetHint + 'Node 依赖缺失：仅在 npm 锁文件和官方 registry 验证通过后，运行固定 npm ci --ignore-scripts，再复测原检查。';
       if (failure.projectDependencyRuntime === 'python') return targetHint + 'Python 依赖缺失：仅对无冲突锁文件、逐项固定版本并附 SHA-256 哈希的 requirements.txt，将 wheel 安装到项目内受控依赖目录，再复测原命令。';
       if (failure.projectDependencyRuntime === 'go') return targetHint + 'Go 模块依赖缺失：核对 go.mod/go.sum；仅在依赖版本与 h1 校验值完整、没有 replace 或工作区覆盖时，通过固定的 go mod download 和官方 checksum database 恢复，再复测原命令。';
+      if (failure.projectDependencyRuntime === 'cargo') return targetHint + 'Rust crate 依赖缺失：仅在 Cargo.lock 全部 registry 源为 crates.io 且校验和完整、没有 Cargo source override 时执行固定 cargo fetch --locked，再复测原命令。';
       return targetHint + '缺少依赖但运行时未确认：先观察具体报错和项目锁文件，不要猜测 npm 或 pip。';
     case 'missing_executable':
       return targetHint + '诊断类型是缺少可执行文件：先盘点项目脚本、node_modules/.bin 和已安装 CLI，选择真实存在的最小替代，不要假设工具已安装。';

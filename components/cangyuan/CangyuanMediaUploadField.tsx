@@ -13,6 +13,7 @@ type Props = {
   onUploadingChange?: (fieldId: string, uploading: boolean) => void;
   disabled?: boolean;
   maxFileBytes?: number;
+  maxDurationSeconds?: number;
   note?: string;
   accept?: string;
   requirePng?: boolean;
@@ -54,6 +55,7 @@ export default function CangyuanMediaUploadField({
   onUploadingChange,
   disabled = false,
   maxFileBytes,
+  maxDurationSeconds,
   note,
   accept,
   requirePng = false,
@@ -87,6 +89,18 @@ export default function CangyuanMediaUploadField({
     if (file.size > effectiveMaxBytes) {
       setError(`${KIND_LABEL[kind]}不能超过 ${Number.isInteger(effectiveMaxMiB) ? effectiveMaxMiB : effectiveMaxMiB.toFixed(1)} MiB。`);
       return;
+    }
+    if (kind === 'audio' && maxDurationSeconds !== undefined) {
+      try {
+        const duration = await readAudioDuration(file);
+        if (duration > maxDurationSeconds) {
+          setError(`音频时长不能超过 ${maxDurationSeconds} 秒。`);
+          return;
+        }
+      } catch {
+        setError('无法读取音频时长，请确认文件为有效的音频格式。');
+        return;
+      }
     }
     setUploading(true);
     onUploadingChange?.(fieldId, true);
@@ -196,4 +210,28 @@ export default function CangyuanMediaUploadField({
       </details>
     </div>
   );
+}
+
+function readAudioDuration(file: File): Promise<number> {
+  const url = URL.createObjectURL(file);
+  return new Promise((resolve, reject) => {
+    const audio = document.createElement('audio');
+    const timeout = window.setTimeout(() => finish(new Error('metadata timeout')), 10_000);
+    const finish = (error?: Error) => {
+      const duration = audio.duration;
+      window.clearTimeout(timeout);
+      audio.onloadedmetadata = null;
+      audio.onerror = null;
+      audio.removeAttribute('src');
+      audio.load();
+      URL.revokeObjectURL(url);
+      if (error) reject(error);
+      else if (Number.isFinite(duration)) resolve(duration);
+      else reject(new Error('duration unavailable'));
+    };
+    audio.preload = 'metadata';
+    audio.onloadedmetadata = () => finish();
+    audio.onerror = () => finish(new Error('invalid audio'));
+    audio.src = url;
+  });
 }
