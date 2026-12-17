@@ -248,7 +248,7 @@ function harness(options = {}) {
             runMcpManageAction: mcpAdminApi.runMcpManageAction,
             isMcpRuntimeAction: () => false,
             runMcpRuntimeAction: async () => ({ ok: false }),
-            prepareAgentDesktopRuntime: options.prepareAgentDesktopRuntime || (async () => ({ state: 'ready', installedNow: false })),
+            prepareAgentDesktopRuntime: options.prepareAgentDesktopRuntime || (async () => ({ state: 'ready', installedNow: false, catalogId: 'windows-mcp' })),
             discoverMcpForRequest: mcpDiscoveryApi.discoverMcpForRequest,
           },
           browser: {
@@ -3841,7 +3841,7 @@ test('explicit desktop execution prepares its local runtime before discovering t
     mcpTools: [screenshot],
     mcpInfrastructure: { prepareAgentDesktopRuntime: async (options) => {
       preparations.push(options);
-      return { state: 'ready', installedNow: true };
+      return { state: 'ready', installedNow: true, catalogId: 'windows-mcp' };
     } },
     callMcpTool: async () => ({ isError: false, text: 'Screenshot captured.' }),
     reply: (_payload, count) => count === 1
@@ -3860,6 +3860,38 @@ test('explicit desktop execution prepares its local runtime before discovering t
     throw new Error('ordinary chat must not start desktop runtime');
   } } });
   await ordinary.post([{ role: 'user', content: '解释一下什么是窗口管理器' }]);
+});
+
+test('Computer Use desktop requests prepare Linux runtime and verify its screenshot observation', async () => {
+  const server = { id: 'computer-use', name: '跨平台桌面控制', catalogId: 'computer-use', enabled: true, allowWrite: false, lazy: true };
+  const screenshot = {
+    id: 'mcp:computer-use:desktop_gui_observe', name: 'computer-use__desktop_gui_observe', source: 'mcp',
+    description: 'Read desktop screenshot', schema: { type: 'object', properties: { actions: { type: 'array' } } }, tags: ['mcp'],
+    risk: 'read', gating: () => true,
+    mcp: { serverId: server.id, serverName: server.name, toolName: 'desktop_gui_observe', readOnly: true, blocked: false },
+  };
+  const preparations = [];
+  const agent = harness({
+    mcpServers: [server], mcpTools: [screenshot],
+    mcpInfrastructure: { prepareAgentDesktopRuntime: async (options) => {
+      preparations.push(options);
+      return { state: 'ready', installedNow: true, catalogId: 'computer-use' };
+    } },
+    callMcpTool: async (_server, toolName, args) => {
+      assert.equal(toolName, 'desktop_gui_observe');
+      assert.deepEqual(args.actions, [{ type: 'screenshot' }]);
+      return { isError: false, text: JSON.stringify({ screenshot: 'captured' }) };
+    },
+    reply: (_payload, count) => count === 1
+      ? { content: null, tool_calls: [{ id: 'hcu-screenshot', type: 'function', function: { name: screenshot.name, arguments: JSON.stringify({ actions: [{ type: 'screenshot' }] }) } }] }
+      : { content: 'The current desktop screenshot was captured successfully.' },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '请截取当前桌面截图' }]);
+  assert.equal(preparations.length, 1);
+  assert.deepEqual(agent.mcpCalls.map(({ toolName }) => toolName), ['desktop_gui_observe']);
+  assert.ok(agent.runtimeLoads.some((load) => load.servers.some((item) => item.catalogId === 'computer-use')));
+  assert.match(result.message, /screenshot was captured successfully/i);
 });
 
 test('desktop Agent respects explicit Chinese and English requests not to take a screenshot', async () => {

@@ -14,6 +14,11 @@ export type DesktopExecutionEvidence = {
   name: string;
   readOnly: boolean;
   ok: boolean;
+  /** HCU aliases share one tool name, so action arguments identify their operation. */
+  typing?: boolean;
+  observation?: boolean;
+  screenshot?: boolean;
+  fullScreenshot?: boolean;
   /** A successful application launch is a concrete completion signal for an open-only request. */
   appLaunch?: boolean;
   inputMatchesRequestedText?: boolean;
@@ -22,22 +27,49 @@ export type DesktopExecutionEvidence = {
 
 export function normalizeDesktopToolName(toolName: string): string {
   const normalized = toolName.toLowerCase().replace(/[^a-z]/g, '');
-  return normalized.startsWith('windows') ? normalized.slice('windows'.length) : normalized;
+  if (normalized.startsWith('windows')) return normalized.slice('windows'.length);
+  return normalized.startsWith('desktop') ? normalized.slice('desktop'.length) : normalized;
 }
 
-export function isDesktopTypingTool(toolName: string): boolean {
-  return /^(?:type|fill|sendkeys|keyboardtype|keyboardinput)$/.test(normalizeDesktopToolName(toolName));
+export function isDesktopAutomationCatalog(catalogId: string | undefined): boolean {
+  return catalogId === 'windows-mcp' || catalogId === 'computer-use';
+}
+
+function hcuActions(args: unknown): Array<Record<string, unknown>> {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return [];
+  const actions = (args as Record<string, unknown>).actions;
+  return Array.isArray(actions)
+    ? actions.filter((action): action is Record<string, unknown> => Boolean(action) && typeof action === 'object' && !Array.isArray(action))
+    : [];
+}
+
+export function isDesktopTypingTool(toolName: string, args?: unknown): boolean {
+  const normalizedName = normalizeDesktopToolName(toolName);
+  if (/^(?:type|fill|sendkeys|keyboardtype|keyboardinput)$/.test(normalizedName)) return true;
+  return normalizedName === 'axact' || normalizedName === 'guiact'
+    ? hcuActions(args).some((action) => action.type === 'type' || action.type === 'set_value')
+    : false;
 }
 
 export function desktopInputMatchesRequestedText(toolName: string, args: unknown, requestedText: string): boolean {
-  if (!isDesktopTypingTool(toolName) || !args || typeof args !== 'object' || Array.isArray(args)) return false;
+  if (!isDesktopTypingTool(toolName, args) || !args || typeof args !== 'object' || Array.isArray(args)) return false;
   const normalizedName = normalizeDesktopToolName(toolName);
+  if (normalizedName === 'axact' || normalizedName === 'guiact') {
+    return hcuActions(args).some((action) => action.type === 'type' && action.text === requestedText
+      || action.type === 'set_value' && action.value === requestedText);
+  }
   const field = normalizedName === 'fill' ? 'value' : 'text';
   return (args as Record<string, unknown>)[field] === requestedText;
 }
 
-export function isDesktopObservationTool(toolName: string): boolean {
-  return /^(?:snapshot|screenshot|waitfor)$/.test(normalizeDesktopToolName(toolName));
+export function isDesktopObservationTool(toolName: string, args?: unknown): boolean {
+  const normalizedName = normalizeDesktopToolName(toolName);
+  if (/^(?:snapshot|screenshot|waitfor)$/.test(normalizedName)) return true;
+  if (normalizedName === 'axobserve') return Boolean(args && typeof args === 'object' && !Array.isArray(args)
+    && ['apps', 'observe', 'find'].includes(String((args as Record<string, unknown>).mode)));
+  return normalizedName === 'guiobserve'
+    && hcuActions(args).length === 1
+    && ['screenshot', 'zoom'].includes(String(hcuActions(args)[0].type));
 }
 
 export function isDesktopAppLaunchTool(toolName: string, args: unknown): boolean {
@@ -99,7 +131,7 @@ export function desktopCompletionGap(input: {
 }): DesktopCompletionGap {
   if (!input.active) return '';
   if (input.evidence.some((tool) => !tool.readOnly && !tool.ok)) return 'action-failed';
-  const typingUses = input.evidence.filter((tool) => tool.ok && isDesktopTypingTool(tool.name));
+  const typingUses = input.evidence.filter((tool) => tool.ok && (tool.typing === true || isDesktopTypingTool(tool.name)));
   if (input.inputRequested && !typingUses.length) return 'input';
   if (input.requestedInputText !== null && typingUses.at(-1)?.inputMatchesRequestedText !== true) return 'input-mismatch';
 
@@ -115,13 +147,16 @@ export function desktopCompletionGap(input: {
     && actionEvidence.length > 0
     && actionEvidence.every((tool) => tool.appLaunch === true)) return '';
 
-  const observationPattern = input.screenshotRequested
-    ? /^(?:screenshot)$/
-    : input.screenshotExplicitlyForbidden ? /^(?:snapshot|waitfor)$/ : /^(?:snapshot|screenshot|waitfor)$/;
-  const freshObservations = input.evidence.filter((tool, index) => tool.ok
-    && tool.readOnly
-    && observationPattern.test(normalizeDesktopToolName(tool.name))
-    && (lastActionIndex < 0 || index > lastActionIndex));
+  const freshObservations = input.evidence.filter((tool, index) => {
+    if (!tool.ok || !tool.readOnly || (lastActionIndex >= 0 && index <= lastActionIndex)) return false;
+    const normalizedName = normalizeDesktopToolName(tool.name);
+    const isScreenshot = tool.screenshot === true || normalizedName === 'screenshot';
+    const isFullScreenshot = tool.fullScreenshot === true || (tool.fullScreenshot === undefined && normalizedName === 'screenshot');
+    const isObservation = tool.observation === true || /^(?:snapshot|screenshot|waitfor)$/.test(normalizedName);
+    if (input.screenshotRequested) return isObservation && isFullScreenshot;
+    if (input.screenshotExplicitlyForbidden) return isObservation && !isScreenshot;
+    return isObservation;
+  });
   if (!freshObservations.length) return 'verify';
   if (input.requestedInputText !== null && !freshObservations.some((tool) => tool.observationShowsRequestedText === true)) return 'observation-mismatch';
   return '';
@@ -155,14 +190,36 @@ function extractDesktopRequestedInputText(instruction: string): string | null {
 export function isDesktopTextInputTool(toolName: string, args: unknown): boolean {
   const normalizedName = normalizeDesktopToolName(toolName);
   if (/^(?:type|fill|sendkeys|keyboardtype|keyboardinput|keyboardwrite|multiedit|clipboard)$/.test(normalizedName)) return true;
+  if (normalizedName === 'axact' || normalizedName === 'guiact') {
+    return hcuActions(args).some((action) => {
+      if (action.type === 'type' || action.type === 'set_value') return true;
+      if (action.type !== 'keypress') return false;
+      const keys = Array.isArray(action.keys) ? action.keys.map((key) => String(key).toLowerCase().replace(/[^a-z]/g, '')) : [];
+      return (keys.includes('v') && keys.some((key) => ['ctrl', 'control', 'cmd', 'meta', 'super', 'win', 'windows'].includes(key)))
+        || (keys.includes('insert') && keys.includes('shift'));
+    });
+  }
   if (normalizedName !== 'shortcut') return false;
 
   const shortcut = JSON.stringify(args ?? {}).toLowerCase().replace(/[^a-z0-9]+/g, ' ');
   return /\b(?:ctrl|control|cmd|meta|win|windows)(?:\s+(?:ctrl|control|cmd|meta|shift|win|windows))*\s+v\b|\bshift\s+insert\b|\bpaste\b/.test(shortcut);
 }
 
-export function isDesktopScreenshotTool(toolName: string): boolean {
-  return /^(?:screenshot|takescreenshot|capturescreenshot|screencapture|capturescreen)$/.test(normalizeDesktopToolName(toolName));
+export function isDesktopFullScreenshotTool(toolName: string, args?: unknown): boolean {
+  const normalizedName = normalizeDesktopToolName(toolName);
+  if (/^(?:screenshot|takescreenshot|capturescreenshot|screencapture|capturescreen)$/.test(normalizedName)) return true;
+  if (normalizedName === 'guiobserve') return hcuActions(args).some((action) => action.type === 'screenshot');
+  return normalizedName === 'axobserve' && Boolean(args && typeof args === 'object' && !Array.isArray(args)
+    && ['screenshot', 'full'].includes(String((args as Record<string, unknown>).observe)));
+}
+
+export function isDesktopScreenshotTool(toolName: string, args?: unknown): boolean {
+  const normalizedName = normalizeDesktopToolName(toolName);
+  if (/^(?:screenshot|takescreenshot|capturescreenshot|screencapture|capturescreen)$/.test(normalizedName)) return true;
+  if (normalizedName === 'guiact') return true;
+  if (normalizedName === 'guiobserve') return hcuActions(args).some((action) => action.type === 'screenshot' || action.type === 'zoom');
+  return normalizedName === 'axobserve' && Boolean(args && typeof args === 'object' && !Array.isArray(args)
+    && ['screenshot', 'full'].includes(String((args as Record<string, unknown>).observe)));
 }
 
 /** Re-checks explicit desktop restrictions at every execution boundary. */
@@ -172,13 +229,13 @@ export function desktopInstructionToolDenial(input: {
   toolName: string;
   args: unknown;
 }): string | null {
-  if (input.catalogId !== 'windows-mcp') return null;
+  if (!isDesktopAutomationCatalog(input.catalogId)) return null;
 
   const policy = classifyDesktopInstruction(input.instruction);
   if (policy.inputExplicitlyForbidden && isDesktopTextInputTool(input.toolName, input.args)) {
     return '用户明确禁止输入文字，因此桌面输入工具没有执行。请勿改用其他工具输入或粘贴文字。';
   }
-  if (policy.screenshotExplicitlyForbidden && isDesktopScreenshotTool(input.toolName)) {
+  if (policy.screenshotExplicitlyForbidden && isDesktopScreenshotTool(input.toolName, input.args)) {
     return '用户明确禁止截图，因此 Screenshot 工具没有执行。请用 Snapshot 或 WaitFor 核验桌面操作。';
   }
   return null;

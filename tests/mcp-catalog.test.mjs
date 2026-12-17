@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { zipSync } from 'fflate';
+import { gzipSync } from 'node:zlib';
 import { buildMcpCatalogArchiveInstallerModule, buildMcpModule } from './tools-build.mjs';
 
 const mcp = await buildMcpModule();
@@ -27,9 +28,33 @@ async function fakeInstall(dataDir, id = 'playwright') {
   return bin;
 }
 
+function tarArchive(entries) {
+  const blocks = [];
+  for (const entry of entries) {
+    const content = Buffer.from(entry.content || '');
+    const header = Buffer.alloc(512);
+    header.write(entry.name, 0, 100, 'utf8');
+    const octal = (offset, length, value) => header.write(String(value.toString(8).padStart(length - 1, '0') + '\0'), offset, length, 'ascii');
+    octal(100, 8, entry.mode ?? 0o644);
+    octal(108, 8, 0);
+    octal(116, 8, 0);
+    octal(124, 12, content.length);
+    octal(136, 12, 0);
+    header.fill(0x20, 148, 156);
+    header[156] = (entry.type ?? '0').charCodeAt(0);
+    header.write('ustar\0', 257, 6, 'ascii');
+    header.write('00', 263, 2, 'ascii');
+    const checksum = header.reduce((sum, byte) => sum + byte, 0);
+    header.write(checksum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'ascii');
+    blocks.push(header, content, Buffer.alloc((512 - (content.length % 512)) % 512));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks));
+}
+
 test('目录里只有写死的条目，版本固定不用 latest', () => {
   const ids = mcp.MCP_CATALOG_ENTRIES.map((entry) => entry.id);
-  assert.deepEqual(ids, ['windows-mcp', 'playwright', 'filesystem', 'github', 'context7', 'deepwiki']);
+  assert.deepEqual(ids, ['windows-mcp', 'computer-use', 'playwright', 'filesystem', 'github', 'context7', 'deepwiki']);
   for (const entry of mcp.MCP_CATALOG_ENTRIES) {
     assert.ok(entry.name.length > 0, '面板要有中文名');
     assert.ok(entry.publisher.length > 0, '要写清楚是谁维护的');
@@ -105,6 +130,87 @@ test('Windows 桌面目录项固定 FlaUI 版本、平台资产和安全白名�
     ]);
     assert.deepEqual(writableDefinitions.map((tool) => tool.mcp.toolName), ['windows_screenshot', 'windows_click', 'windows_fill']);
   });
+});
+
+test('Linux Computer Use desktop catalog exposes isolated read and write tools', async () => {
+  const entry = mcp.findCatalogEntry('computer-use');
+  assert.equal(entry.installMode, 'optional-archive');
+  assert.equal(entry.stdioAdapter, 'computer-use-desktop');
+  assert.equal(entry.version, '1.0.1');
+  assert.deepEqual(entry.platforms, ['linux']);
+  assert.equal(entry.archive.assets.x64.format, 'tar.gz');
+  assert.equal(mcp.catalogEntryAvailable(entry, 'linux', 'x64'), true);
+  assert.equal(mcp.catalogEntryAvailable(entry, 'linux', 'arm64'), false);
+  assert.equal(mcp.catalogEntryAvailable(entry, 'darwin', 'x64'), false);
+  assert.deepEqual(entry.readOnlyTools, ['desktop_ax_observe', 'desktop_gui_observe']);
+  assert.deepEqual(entry.allowedTools, [
+    'desktop_ax_observe', 'desktop_ax_act', 'desktop_gui_observe', 'desktop_gui_act',
+  ]);
+
+  await withDataDir(async (dataDir) => {
+    const server = mcp.catalogServerConfig(entry, { dataDir, enabled: true, allowWrite: false });
+    assert.equal(server.command, process.execPath);
+    assert.equal(server.args[0], path.join(process.cwd(), 'lib', 'mcp', 'computer-use-mcp-bridge.mjs'));
+    assert.equal(server.args[1], path.join(dataDir, 'mcp', 'computer-use', 'runtime-1.0.1', 'computer-use'));
+    assert.deepEqual(server.args.slice(2), ['mcp']);
+    const tools = [
+      { name: 'desktop_ax_observe', annotations: { readOnlyHint: true }, inputSchema: { type: 'object', properties: {} } },
+      { name: 'desktop_ax_act', annotations: { readOnlyHint: false }, inputSchema: { type: 'object', properties: {} } },
+      { name: 'desktop_gui_observe', annotations: { readOnlyHint: true }, inputSchema: { type: 'object', properties: {} } },
+      { name: 'desktop_gui_act', annotations: { readOnlyHint: false }, inputSchema: { type: 'object', properties: {} } },
+    ];
+    assert.deepEqual(mcp.mcpToolDefinitions(server, tools).map((tool) => tool.mcp.toolName), [
+      'desktop_ax_observe', 'desktop_gui_observe',
+    ]);
+    const writable = mcp.catalogServerConfig(entry, { dataDir, enabled: true, allowWrite: true });
+    assert.deepEqual(mcp.mcpToolDefinitions(writable, tools).map((tool) => tool.mcp.toolName), entry.allowedTools);
+  });
+});
+
+test('Linux tar.gz runtime install accepts regular directories, preserves executable mode, and rejects traversal and links', async () => {
+  const entry = mcp.findCatalogEntry('computer-use');
+  const directoryArchive = tarArchive([
+    { name: 'docs/', type: '5', mode: 0o755 },
+    { name: 'computer-use', content: 'fake executable', mode: 0o755 },
+    { name: 'docs/README.txt', content: 'runtime docs', mode: 0o644 },
+  ]);
+  const assetFor = (bytes) => ({
+    url: 'https://example.test/computer-use.tar.gz', size: bytes.byteLength,
+    sha256: createHash('sha256').update(bytes).digest('hex'), executable: 'computer-use', format: 'tar.gz',
+  });
+  await withDataDir(async (dataDir) => {
+    const asset = assetFor(directoryArchive);
+    const target = { ...entry, archive: { assets: { [process.arch]: asset } } };
+    await archiveInstaller.installCatalogArchive(target, { dataDir }, {
+      fetchBytes: async (_url, request) => ({
+        url: asset.url,
+        data: directoryArchive.subarray(request.range.start, request.range.end + 1),
+        rangeTotalBytes: directoryArchive.byteLength,
+      }),
+    });
+    const runtimeRoot = path.join(dataDir, 'mcp', 'computer-use', 'runtime-1.0.1');
+    assert.equal(await readFile(path.join(runtimeRoot, 'computer-use'), 'utf8'), 'fake executable');
+    assert.equal(await readFile(path.join(runtimeRoot, 'docs', 'README.txt'), 'utf8'), 'runtime docs');
+    if (process.platform !== 'win32') assert.equal((await stat(path.join(runtimeRoot, 'computer-use'))).mode & 0o111, 0o111);
+    assert.equal(mcp.isCatalogInstalled(target, { dataDir }), true);
+  });
+
+  for (const malicious of [
+    tarArchive([{ name: '../escape', content: 'outside', mode: 0o644 }]),
+    tarArchive([{ name: 'computer-use', type: '2', content: 'target', mode: 0o777 }]),
+  ]) {
+    await withDataDir(async (dataDir) => {
+      const asset = assetFor(malicious);
+      const target = { ...entry, archive: { assets: { [process.arch]: asset } } };
+      await assert.rejects(() => archiveInstaller.installCatalogArchive(target, { dataDir }, {
+        fetchBytes: async (_url, request) => ({
+          url: asset.url,
+          data: malicious.subarray(request.range.start, request.range.end + 1),
+          rangeTotalBytes: malicious.byteLength,
+        }),
+      }), /越界|链接或特殊文件/);
+    });
+  }
 });
 
 test('FlaUI 运行包支持断点续传、SHA 校验和暂存安装', async () => {

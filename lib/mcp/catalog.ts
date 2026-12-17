@@ -156,9 +156,11 @@ export type McpCatalogEntry = {
   readOnlyTools?: readonly string[];
   /** Python/uv 运行时的固定规格；仅 optional-uv 条目使用。 */
   runtime?: { kind: 'node' | 'uv'; python?: string; uv?: string };
-  /** 自包含的、按平台架构固定校验值的 ZIP；仅 optional-archive 条目使用。 */
+  /** 本机 MCP 的有界协议适配器；只改变公开工具契约，不改变上游进程身份。 */
+  stdioAdapter?: 'computer-use-desktop';
+  /** 自包含的、按平台架构固定校验值的压缩包；仅 optional-archive 条目使用。 */
   archive?: {
-    assets: Partial<Record<'x64' | 'arm64', { url: string; size: number; sha256: string; executable: string }>>;
+    assets: Partial<Record<'x64' | 'arm64', { url: string; size: number; sha256: string; executable: string; format?: 'zip' | 'tar.gz' }>>;
   };
 };
 
@@ -370,6 +372,43 @@ export const MCP_CATALOG_ENTRIES: readonly McpCatalogEntry[] = [
     readOnlyTools: FLAUI_MCP_READ_ONLY_TOOLS,
     allowedTools: FLAUI_MCP_TOOLS,
     args: () => [],
+  },
+  {
+    id: 'computer-use',
+    intentKeywords: ['桌面', '窗口', '点击', '输入', '截图', '屏幕', '打开应用', '应用', '滚动', 'desktop', 'window', 'click', 'type', 'screenshot', 'screen', 'launch app'],
+    examples: ['查看 Linux X11 桌面窗口', '在 Linux 桌面应用中填写并核对内容', '截取当前 Linux 桌面画面'],
+    name: 'Linux 桌面控制（X11）',
+    summary: '通过本机无障碍树和屏幕操作窗口；观察与改动使用分离工具，执行后可读取实际变化。',
+    publisher: 'Microsoft Research',
+    homepage: 'https://github.com/microsoft/Hybrid-Computer-Use',
+    transport: 'stdio',
+    installMode: 'optional-archive',
+    trust: 'trusted-official',
+    capabilities: ['本机窗口', '无障碍树', '截图', '鼠标键盘', '操作后观察'],
+    permissions: ['process', 'fs:read', 'fs:write', 'external:write'],
+    defaultReadOnly: true,
+    defaultEnabled: false,
+    setup: { requiresAuth: false, requiresLocalRuntime: true },
+    toolSelection: { mode: 'allowlist', lazy: true },
+    version: '1.0.1',
+    installNote: 'Linux x64 / X11；首次使用下载固定版本并校验 SHA-256。运行还需当前登录桌面会话、AT-SPI2、Python GI 与 xdotool 等系统组件；缺少系统级依赖时会报告确切缺项，不会伪报已就绪。',
+    needsBrowser: false,
+    platforms: ['linux'],
+    stdioAdapter: 'computer-use-desktop',
+    archive: {
+      assets: {
+        x64: {
+          url: 'https://github.com/microsoft/Hybrid-Computer-Use/releases/download/v1.0.1/computer-use-1.0.1-linux-amd64.tar.gz',
+          size: 3_308_269,
+          sha256: 'f078cb073b8284e158b91dcc202d47e38acf5f1ecd99245328f9b15f0a48c2fc',
+          executable: 'computer-use',
+          format: 'tar.gz',
+        },
+      },
+    },
+    readOnlyTools: ['desktop_ax_observe', 'desktop_gui_observe'],
+    allowedTools: ['desktop_ax_observe', 'desktop_ax_act', 'desktop_gui_observe', 'desktop_gui_act'],
+    args: () => ['mcp'],
   },
   {
     id: 'playwright',
@@ -1146,14 +1185,27 @@ export function catalogServerConfig(
     // Filesystem 相反：默认只读，写权限要用户在面板里单独打开（任务书 §13）。
     allowWrite: options.allowWrite ?? catalogEntryAllowWrite(entry.id, options),
     catalogId: entry.id,
-    command: entry.installMode === 'optional-uv'
-      ? resolveCatalogUvExecutable(dataDir)
-      : entry.installMode === 'optional-archive'
-        ? catalogArchiveExecutablePath(entry, options)
-        : process.execPath,
-    args: entry.installMode === 'optional-uv'
-      ? ['--directory', installRoot, 'run', '--no-project', '--python', path.join(installRoot, '.venv', 'Scripts', 'python.exe'), 'windows-mcp', 'serve', '--control-policy', 'relaxed']
-      : entry.args({
+    command: entry.stdioAdapter === 'computer-use-desktop'
+      ? process.execPath
+      : entry.installMode === 'optional-uv'
+        ? resolveCatalogUvExecutable(dataDir)
+        : entry.installMode === 'optional-archive'
+          ? catalogArchiveExecutablePath(entry, options)
+          : process.execPath,
+    args: entry.stdioAdapter === 'computer-use-desktop'
+      ? [path.join(process.cwd(), 'lib', 'mcp', 'computer-use-mcp-bridge.mjs'), catalogArchiveExecutablePath(entry, options), ...entry.args({
+        installRoot,
+        dataDir,
+        browser: browser.channel,
+        browserMode,
+        browserExecutable,
+        roots,
+        allowedOrigins: origins.allowed || [],
+        blockedOrigins: origins.blocked || [],
+      })]
+      : entry.installMode === 'optional-uv'
+        ? ['--directory', installRoot, 'run', '--no-project', '--python', path.join(installRoot, '.venv', 'Scripts', 'python.exe'), 'windows-mcp', 'serve', '--control-policy', 'relaxed']
+        : entry.args({
       installRoot,
       dataDir,
       browser: browser.channel,

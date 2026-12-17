@@ -46,7 +46,7 @@ test('桌面任务在 Windows 首次使用时自动安装并启动固定的本�
       install: async (id, options) => { calls.push(['install', id, options.dataDir]); },
       start: async (id, options) => { calls.push(['start', id, options.dataDir]); },
     });
-    assert.deepEqual(result, { state: 'ready', installedNow: true });
+    assert.deepEqual(result, { state: 'ready', installedNow: true, catalogId: 'windows-mcp' });
     assert.deepEqual(calls, [
       ['install', 'windows-mcp', dir],
       ['start', 'windows-mcp', dir],
@@ -56,7 +56,7 @@ test('桌面任务在 Windows 首次使用时自动安装并启动固定的本�
   }
 });
 
-test('桌面运行时已安装时只启动一次；macOS 和 Linux 明确报告缺少原生适配器', async () => {
+test('Windows 与 Linux 桌面运行时已安装时只启动；仅未接入的平台才报告不支持', async () => {
   const calls = [];
   const dependencies = {
     isAvailable: () => true,
@@ -65,14 +65,14 @@ test('桌面运行时已安装时只启动一次；macOS 和 Linux 明确报告�
     start: async () => { calls.push('start'); },
   };
   const ready = await mcp.prepareAgentDesktopRuntime({}, { ...dependencies, platform: 'win32' });
-  assert.deepEqual(ready, { state: 'ready', installedNow: false });
-  assert.deepEqual(calls, ['start']);
-  for (const platform of ['darwin', 'linux']) {
-    const unsupported = await mcp.prepareAgentDesktopRuntime({}, { ...dependencies, platform });
-    assert.equal(unsupported.state, 'unsupported');
-    assert.match(unsupported.reason, new RegExp(platform));
-  }
-  assert.deepEqual(calls, ['start'], 'unsupported platforms must not download or start a Windows runtime');
+  assert.deepEqual(ready, { state: 'ready', installedNow: false, catalogId: 'windows-mcp' });
+  const linux = await mcp.prepareAgentDesktopRuntime({}, { ...dependencies, platform: 'linux' });
+  assert.deepEqual(linux, { state: 'ready', installedNow: false, catalogId: 'computer-use' });
+  assert.deepEqual(calls, ['start', 'start']);
+  const unsupported = await mcp.prepareAgentDesktopRuntime({}, { ...dependencies, platform: 'darwin' });
+  assert.equal(unsupported.state, 'unsupported');
+  assert.match(unsupported.reason, /darwin/);
+  assert.deepEqual(calls, ['start', 'start'], 'unsupported platforms must not start another OS runtime');
 });
 
 test('用户没明确要求时，启动和关闭本地运行时都被拒绝', async () => {

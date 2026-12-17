@@ -487,3 +487,42 @@ test('forbidden screenshot is omitted from continuation tools and blocked if the
   assert.ok(harness.state.audit.some(({ tool, decision, allowed }) => tool === 'Screenshot' && decision === 'block' && allowed === false));
   assert.equal(result.status, 200);
 });
+
+
+test('Computer Use authorization and completion use the actual AX/GUI operation arguments', () => {
+  const denied = (toolName, args) => desktopInstructionPolicy.desktopInstructionToolDenial({
+    instruction: '请点击确定，但不要截图。', catalogId: 'computer-use', toolName, args,
+  });
+  assert.match(denied('desktop_gui_act', { actions: [{ type: 'click', ref: 'e4' }] }), /禁止截图/,
+    'HCU GUI actions return screenshot pixels and must respect an explicit no-screenshot instruction');
+  assert.match(denied('desktop_gui_observe', { actions: [{ type: 'zoom', ref: 'e4' }] }), /禁止截图/);
+  assert.match(denied('desktop_ax_observe', { mode: 'observe', observe: 'full' }), /禁止截图/);
+  assert.equal(denied('desktop_ax_observe', { mode: 'observe', observe: 'tree' }), null);
+  assert.equal(desktopInstructionPolicy.isDesktopTextInputTool('desktop_ax_act', {
+    mode: 'act', actions: [{ type: 'keypress', keys: ['CTRL', 'V'] }],
+  }), true, 'paste shortcuts count as text input');
+
+  const common = { active: true, inputRequested: false, requestedInputText: null, screenshotExplicitlyForbidden: false };
+  assert.equal(desktopInstructionPolicy.desktopCompletionGap({
+    ...common, screenshotRequested: true,
+    evidence: [
+      { name: 'desktop_gui_act', readOnly: false, ok: true },
+      { name: 'desktop_gui_observe', readOnly: true, ok: true, observation: true, screenshot: true, fullScreenshot: true },
+    ],
+  }), '');
+  assert.equal(desktopInstructionPolicy.desktopCompletionGap({
+    ...common, screenshotRequested: true,
+    evidence: [{ name: 'desktop_ax_observe', readOnly: true, ok: true, observation: true }],
+  }), 'verify', 'a structured AX tree does not satisfy a screenshot request');
+  assert.equal(desktopInstructionPolicy.desktopCompletionGap({
+    ...common, screenshotRequested: true,
+    evidence: [{ name: 'desktop_gui_observe', readOnly: true, ok: true, observation: true, screenshot: true }],
+  }), 'verify', 'a cropped zoom observation does not satisfy a full-screen screenshot request');
+  assert.equal(desktopInstructionPolicy.desktopCompletionGap({
+    ...common, screenshotRequested: false, screenshotExplicitlyForbidden: true,
+    evidence: [
+      { name: 'desktop_ax_act', readOnly: false, ok: true },
+      { name: 'desktop_ax_observe', readOnly: true, ok: true, observation: true },
+    ],
+  }), '');
+});

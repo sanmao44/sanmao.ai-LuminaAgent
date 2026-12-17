@@ -468,7 +468,7 @@ export async function startCatalogServer(id: unknown, options: { dataDir?: strin
 }
 
 export type AgentDesktopRuntimePreparation =
-  | { state: 'ready'; installedNow: boolean }
+  | { state: 'ready'; installedNow: boolean; catalogId: string }
   | { state: 'unsupported'; reason: string };
 
 type AgentDesktopRuntimePreparationDependencies = {
@@ -484,14 +484,15 @@ export async function prepareAgentDesktopRuntime(
   options: { dataDir?: string; signal?: AbortSignal } = {},
   dependencies: Partial<AgentDesktopRuntimePreparationDependencies> = {},
 ): Promise<AgentDesktopRuntimePreparation> {
-  const entry = requireStdioCatalogEntry('windows-mcp');
   const platform = dependencies.platform ?? process.platform;
-  if (platform !== 'win32') {
-    return { state: 'unsupported', reason: `当前系统是 ${platform}，SANMAO.AI 尚未接入该系统的原生窗口控制适配器。` };
-  }
+  const catalogId = platform === 'win32' ? 'windows-mcp' : platform === 'linux' ? 'computer-use' : null;
+  if (!catalogId) return { state: 'unsupported', reason: `当前系统是 ${platform}，SANMAO.AI 尚未接入该系统的原生窗口控制适配器。` };
+  const entry = requireStdioCatalogEntry(catalogId);
   const isAvailable = dependencies.isAvailable ?? catalogEntryAvailable;
   if (!isAvailable(entry)) {
-    return { state: 'unsupported', reason: '当前 Windows 设备架构没有可用的桌面控制运行包。' };
+    return { state: 'unsupported', reason: platform === 'linux'
+      ? '当前 Linux 架构暂时没有可校验的桌面控制运行包。'
+      : '当前 Windows 设备架构没有可用的桌面控制运行包。' };
   }
   options.signal?.throwIfAborted();
   const runtimeOptions = { ...(options.dataDir ? { dataDir: options.dataDir } : {}) };
@@ -504,7 +505,7 @@ export async function prepareAgentDesktopRuntime(
   options.signal?.throwIfAborted();
   const start = dependencies.start ?? startCatalogServer;
   await start(entry.id, { ...runtimeOptions, ...(options.signal ? { signal: options.signal } : {}) });
-  return { state: 'ready', installedNow };
+  return { state: 'ready', installedNow, catalogId: entry.id };
 }
 
 /** 关掉服务：先落开关，再收进程，避免「开关说关了、进程还在跑」。 */

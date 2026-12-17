@@ -119,7 +119,7 @@ import type { YtDlpDownloadRequest } from '@/lib/yt-dlp-adapter';
 import { is65535ClaudeModelProvider } from '@/lib/providers';
 import { audioTranscriptionSelectionForChoice, parseAudioTranscriptionModelSelection, type AudioTranscriptionModelSelection } from '@/packages/contracts/audio-transcription';
 import { isAudioSubtitleRequest } from '@/packages/agent-core/audio-subtitle-intent';
-import { classifyDesktopInstruction, desktopCompletionGap as evaluateDesktopCompletion, desktopInputMatchesRequestedText, isDesktopAppLaunchTool, isDesktopObservationTool, isDesktopScreenshotTool, isDesktopTextInputTool, isDesktopTypingTool, normalizeDesktopToolName, type DesktopCompletionGap, type DesktopExecutionEvidence } from '@/packages/agent-core/desktop-instruction-policy';
+import { classifyDesktopInstruction, desktopCompletionGap as evaluateDesktopCompletion, desktopInputMatchesRequestedText, desktopInstructionToolDenial, isDesktopAppLaunchTool, isDesktopAutomationCatalog, isDesktopFullScreenshotTool, isDesktopObservationTool, isDesktopScreenshotTool, isDesktopTypingTool, normalizeDesktopToolName, type DesktopCompletionGap, type DesktopExecutionEvidence } from '@/packages/agent-core/desktop-instruction-policy';
 
 async function safeDiscoverMcpForRequest(discover: AgentMcpDiscovery, options: Parameters<AgentMcpDiscovery>[0]) {
   try {
@@ -2516,11 +2516,6 @@ ${imageModelText}`;
       : null;
     const canvasPatchRequest = !connector && !planning.contentOnly && isCanvasSource && Boolean(canvasDocument) && !imageGenerationRequest &&
       /(?:新增|添加|修改|更新|连接|删除|移除|移动|排列|布局|对齐|复制|分组).{0,24}(?:画布|节点|选中)|(?:画布|节点|选中).{0,24}(?:新增|添加|修改|更新|连接|删除|移除|移动|排列|布局|对齐|复制|分组)/.test(latestInstruction);
-    const mcpCatalogPriorities = [
-      ...(browserAutomationRequest && !tabbitAvailable ? ['playwright'] : []),
-      ...(filesystemRequest ? ['filesystem'] : []),
-      ...(requestRoute.desktopAutomation ? ['windows-mcp'] : []),
-    ];
     let desktopRuntimePreparation: Awaited<ReturnType<typeof prepareAgentDesktopRuntime>> | undefined;
     if (!connector && !isCanvasNodeExecution && requestModeAllowsExecution && requestRoute.policy.allowMcp
       && requestRoute.desktopAutomation && !likelyMcpManagementRequest(latestInstruction)) {
@@ -2551,6 +2546,11 @@ ${imageModelText}`;
         reportProgress({ stage: 'tool', message: '本机窗口操作能力已自动安装并启动，正在读取可用控件…' });
       }
     }
+    const mcpCatalogPriorities = [
+      ...(browserAutomationRequest && !tabbitAvailable ? ['playwright'] : []),
+      ...(filesystemRequest ? ['filesystem'] : []),
+      ...(requestRoute.desktopAutomation && desktopRuntimePreparation?.state === 'ready' ? [desktopRuntimePreparation.catalogId] : []),
+    ];
     const resolveMcpPriorityIds = (servers: ReturnType<typeof listMcpServers>) => mcpCatalogPriorities.flatMap((catalogId) =>
       servers.filter((server) => server.enabled && (server.catalogId === catalogId || server.id === catalogId)).map((server) => server.id),
     );
@@ -3185,7 +3185,8 @@ ${imageModelText}`;
       ...(assetDiscoveryRequest ? [assetDiscoveryTool] : []),
     ];
     const requestToolDefinitions = [...mcpTools, ...requestNativeTools];
-    const desktopAutomationRequest = mcpExecutionRequest && mcpRuntime.servers.some((server) => server.catalogId === 'windows-mcp');
+    const desktopCatalogId = mcpRuntime.servers.find((server) => isDesktopAutomationCatalog(server.catalogId))?.catalogId;
+    const desktopAutomationRequest = mcpExecutionRequest && Boolean(desktopCatalogId);
     const desktopInstructionPolicy = classifyDesktopInstruction(latestInstruction);
     const desktopInputRequested = desktopInstructionPolicy.inputRequested;
     const desktopRequestedInputText = desktopInstructionPolicy.requestedInputText;
@@ -3401,11 +3402,26 @@ const auditMcpCall = (
       llmMessages[0] = { role: 'system', content: system };
     }
     if (agentSystemPromptInUse && desktopAutomationRequest) {
-      const verificationTools = desktopCaptureRequested
-        ? 'Screenshot'
-        : desktopCaptureExplicitlyForbidden ? 'Snapshot 或 WaitFor' : 'Snapshot、Screenshot 或 WaitFor';
-      system += `\n\nWindows 桌面任务必须按顺序执行并核验：打开应用后，如还要点击或输入，先获取新的 Snapshot 确认目标窗口；完成点击或输入后重新获取 ${verificationTools} 核对结果。单纯“打开/启动应用”的请求，如果 App 工具已成功返回，可直接结束，不要为了形式再发一次观察调用。用户明确要求截图时，必须在最后一次操作后调用 Screenshot。${desktopCaptureExplicitlyForbidden ? '用户明确禁止截图，不得调用 Screenshot，只能用 Snapshot 或 WaitFor 核验。' : ''}${desktopInputExplicitlyForbidden ? '用户明确禁止输入文字，不得调用 Type、MultiEdit、Clipboard 或粘贴快捷键，也不要把未输入当成遗漏步骤。' : ''}Type 必须传入来自最新 Snapshot 的 loc=[x,y] 或 label，不能只传 text。任何工具错误或控制器不可用都表示任务未完成；不要把点击或输入当作已完成。`;
-      if (desktopRequestedInputText !== null) system += '\n\nFor a user-specified input literal, the Type argument must match it exactly, and the latest desktop observation text must contain it; otherwise the task is incomplete.';
+      const isComputerUse = desktopCatalogId === 'computer-use';
+      if (isComputerUse) {
+        const verificationTools = desktopCaptureRequested
+          ? 'GUI screenshot observation' : desktopCaptureExplicitlyForbidden ? 'AX observation' : 'AX observation or GUI screenshot observation';
+        system += '\n\nComputer Use 桌面任务必须先用 AX 只读观察获取当前应用和控件；点击、输入等改动只使用操作工具，并只依据刚获取的控件引用；每次改动后重新观察并核验实际状态。用户要求截图时，最后一次改动后必须获取 ' + verificationTools + '。' + (desktopCaptureExplicitlyForbidden
+          ? '用户明确禁止截图：不得调用 GUI 工具（它会返回屏幕像素），只用 AX 结构化观察核验。'
+          : '') + (desktopInputExplicitlyForbidden
+            ? '用户明确禁止输入文字：不得使用键盘输入或粘贴快捷键。'
+            : '') + '任何工具错误或控制器不可用都表示任务未完成；不得把点击或输入当成已完成。';
+        if (desktopRequestedInputText !== null) system += '\n\n用户指定的输入原文必须逐字匹配工具参数，并且最新的只读桌面观察必须显示该原文；否则任务未完成。';
+      } else {
+        const verificationTools = desktopCaptureRequested
+          ? 'Screenshot' : desktopCaptureExplicitlyForbidden ? 'Snapshot 或 WaitFor' : 'Snapshot、Screenshot 或 WaitFor';
+        system += '\n\nWindows 桌面任务必须按顺序执行并核验：打开应用后，如还要点击或输入，先获取新的 Snapshot 确认目标窗口；完成点击或输入后重新获取 ' + verificationTools + ' 核对结果。单纯“打开/启动应用”的请求，如果 App 工具已成功返回，可直接结束，不要为了形式再发一次观察调用。用户明确要求截图时，必须在最后一次操作后调用 Screenshot。' + (desktopCaptureExplicitlyForbidden
+          ? '用户明确禁止截图，不得调用 Screenshot，只能用 Snapshot 或 WaitFor 核验。'
+          : '') + (desktopInputExplicitlyForbidden
+            ? '用户明确禁止输入文字，不得调用 Type、MultiEdit、Clipboard 或粘贴快捷键，也不要把未输入当成遗漏步骤。'
+            : '') + 'Type 必须传入来自最新 Snapshot 的 loc=[x,y] 或 label，不能只传 text。任何工具错误或控制器不可用都表示任务未完成；不要把点击或输入当成已完成。';
+        if (desktopRequestedInputText !== null) system += '\n\nFor a user-specified input literal, the Type argument must match it exactly, and the latest desktop observation text must contain it; otherwise the task is incomplete.';
+      }
 
       llmMessages[0] = { role: 'system', content: system };
     }
@@ -3899,7 +3915,7 @@ const auditMcpCall = (
       if (name === agentDelegationTool.name && (projectTerminalFirstRequest || explicitDelegation)) return true;
       if (commandExecutionRequest) return isCommandExecutionToolName(name);
       if (assetDiscoveryRequest) return name === assetDiscoveryTool.name;
-      if (desktopAutomationRequest && catalogId === 'windows-mcp') return true;
+      if (desktopAutomationRequest && isDesktopAutomationCatalog(catalogId)) return true;
       if (mcpAdminRequest && name === 'mcp_manage') return true;
       if (browserAutomationRequest) return name === 'tabbit_browser' || catalogId === 'playwright';
       if (projectTerminalFirstRequest) return name === projectTerminalTool.name;
@@ -3911,7 +3927,7 @@ const auditMcpCall = (
     });
     const requiredToolNames = new Set(recoveryTools.map((tool) => tool.function.name));
     const remoteWrites = new Set(mcpTools.filter(tool => tool.mcp && !tool.mcp.readOnly
-      && !['filesystem', 'windows-mcp', 'playwright'].includes(mcpServerById.get(tool.mcp.serverId)?.catalogId || '')
+      && !['filesystem', 'windows-mcp', 'computer-use', 'playwright'].includes(mcpServerById.get(tool.mcp.serverId)?.catalogId || '')
       && tool.mcp.serverId !== 'tabbit').map(tool => tool.name));
     const mediaConflict = () => connector?.generatesMedia && conflictingMediaWrites(toolCalls, name => remoteWrites.has(name));
     const replanMedia = mediaConflict();
@@ -4456,14 +4472,10 @@ const auditMcpCall = (
         }
         if (!meta) return 'allow';
         const server = mcpServerById.get(meta.serverId);
-        if (server?.catalogId === 'windows-mcp') {
-          if (desktopInputExplicitlyForbidden && isDesktopTextInputTool(meta.toolName, args)) {
-            return denyDesktopInstructionTool(call.id, meta, policy.tool?.risk, '用户明确禁止输入文字，因此桌面输入工具没有执行。请勿改用其他工具输入或粘贴文字。');
-          }
-          if (desktopCaptureExplicitlyForbidden && isDesktopScreenshotTool(meta.toolName)) {
-            return denyDesktopInstructionTool(call.id, meta, policy.tool?.risk, '用户明确禁止截图，因此 Screenshot 工具没有执行。请用 Snapshot 或 WaitFor 核验桌面操作。');
-          }
-
+        if (isDesktopAutomationCatalog(server?.catalogId)) {
+          const restriction = desktopInstructionToolDenial({ instruction: latestInstruction, catalogId: server?.catalogId,
+            toolName: meta.toolName, args });
+          if (restriction) return denyDesktopInstructionTool(call.id, meta, policy.tool?.risk, restriction);
         }
         const guard = guardMcpCall(meta, args);
         if (call[MCP_JOB_READ] !== undefined && (!meta.readOnly || policy.tool?.risk !== 'read'
@@ -4524,7 +4536,7 @@ const auditMcpCall = (
         canvasPatch = toolExecutionState.canvasPatch; mcpToolCallCount = toolExecutionState.mcpToolCallCount; mcpTurnBudget = toolExecutionState.mcpTurnBudget; browserRecoveryNeeded = toolExecutionState.browserRecoveryNeeded; browserDownloadCount = toolExecutionState.browserDownloadCount; stalledMcpReason = toolExecutionState.stalledMcpReason; preparedCaption = toolExecutionState.preparedCaption; skillToolCalls = toolExecutionState.skillToolCalls; skillInstalls = toolExecutionState.skillInstalls; generatedArtifactCount = toolExecutionState.generatedArtifactCount;
         const mcpDefinition = mcpTools.find((candidate) => candidate.name === String(call.function.name));
         const desktopMeta = mcpDefinition?.mcp;
-        if (desktopMeta && mcpServerById.get(desktopMeta.serverId)?.catalogId === 'windows-mcp') {
+        if (desktopMeta && isDesktopAutomationCatalog(mcpServerById.get(desktopMeta.serverId)?.catalogId)) {
           let args: Record<string, unknown> = {};
           try {
             const parsed = parseToolArguments(String(call.function.arguments || '{}'));
@@ -4542,8 +4554,10 @@ const auditMcpCall = (
             stalledMcpReason = '目标应用需要 Windows 管理员权限，SANMAO.AI 无法替用户绕过 UAC；请由用户确认系统权限提示后再继续';
             toolExecutionState.stalledMcpReason = stalledMcpReason;
           }
-          const isTypingTool = isDesktopTypingTool(desktopMeta.toolName);
-          const isObservationTool = isDesktopObservationTool(desktopMeta.toolName);
+          const isTypingTool = isDesktopTypingTool(desktopMeta.toolName, args);
+          const isObservationTool = isDesktopObservationTool(desktopMeta.toolName, args);
+          const isScreenshotTool = isDesktopScreenshotTool(desktopMeta.toolName, args);
+          const isFullScreenshotTool = isDesktopFullScreenshotTool(desktopMeta.toolName, args);
           const appLaunch = isDesktopAppLaunchTool(desktopMeta.toolName, args);
           const observationText = typeof outcome?.content === 'string' ? outcome.content : '';
           const normalizedEvidence = observationText.replace(/\s+/g, ' ').trim();
@@ -4554,6 +4568,10 @@ const auditMcpCall = (
               readOnly: desktopMeta.readOnly,
               ok: outcome?.ok === true,
               ...(appLaunch ? { appLaunch } : {}),
+              ...(isTypingTool ? { typing: true } : {}),
+              ...(isObservationTool ? { observation: true } : {}),
+              ...(isScreenshotTool ? { screenshot: true } : {}),
+              ...(isFullScreenshotTool ? { fullScreenshot: true } : {}),
               ...(isTypingTool && desktopRequestedInputText !== null
                 ? { inputMatchesRequestedText: desktopInputMatchesRequestedText(desktopMeta.toolName, args, desktopRequestedInputText) }
                 : {}),
@@ -5322,7 +5340,8 @@ const auditMcpCall = (
           signal: '桌面操作已取消',
           stopped: '桌面操作达到调用或耗时上限',
         };
-        const failedDesktopTool = usedMcpTools.some((tool) => tool.server === mcpRuntime.servers.find((server) => server.catalogId === 'windows-mcp')?.name && !tool.ok && !desktopInstructionDeniedUses.has(tool));
+        const desktopServerNames = new Set(mcpRuntime.servers.filter((server) => isDesktopAutomationCatalog(server.catalogId)).map((server) => server.name));
+        const failedDesktopTool = usedMcpTools.some((tool) => desktopServerNames.has(tool.server) && !tool.ok && !desktopInstructionDeniedUses.has(tool));
 
         const verificationGap = desktopCompletionGap();
         const reason = verificationGap
