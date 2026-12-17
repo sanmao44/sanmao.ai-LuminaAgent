@@ -65,8 +65,8 @@ export default function SpeechAdvancedOptions({ profile, value, onChange, disabl
   const dialogueText = value.dialogueText ?? dialogueDraftFromValue(value.dialogue);
   const dialogueError = speechDialogueDraftError(dialogueText);
   const update = (patch: Partial<SpeechAdvancedDraft>) => onChange({ ...value, ...patch });
-  const isMiniMaxSpeech = /^minimax-speech-2\.8-(?:hd|turbo)(?:-tts)?$/.test(profile.publicModel);
-  const isCurrentMiniMaxSpeech = /^minimax-speech-2\.8-(?:hd|turbo)$/.test(profile.publicModel);
+  const isMiniMaxSpeech = /^(?:minimax-speech|minimax-audio-speech)-2\.8-(?:hd|turbo)(?:-tts)?$/.test(profile.publicModel);
+  const isCurrentMiniMaxSpeech = /^(?:minimax-speech|minimax-audio-speech)-2\.8-(?:hd|turbo)$/.test(profile.publicModel);
   const isLegacyMiniMaxSpeech = isMiniMaxSpeech && !isCurrentMiniMaxSpeech;
   const isElevenLabsVoiceClone = profile.publicModel === 'elevenlabs-voice-clone' || profile.publicModel === 'voice-clone-tts';
   const languageOptions = useMemo(() => [

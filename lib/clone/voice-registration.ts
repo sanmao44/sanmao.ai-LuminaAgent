@@ -21,7 +21,7 @@ export type SpeechVoiceRuntime = {
 export function speechVoicesEndpoint(provider: RuntimeProvider, modelId = '') {
   let base = runtimeBaseUrl(provider).replace(/\/+$/, '');
   const publicModel = parseCangyuanRoutedModelName(String(modelId || '').split(':').at(-1)?.split('/').at(-1) || '').publicModel;
-  if (isCangyuanProvider(provider) && /^minimax-speech-2\.8-(?:hd|turbo)(?:-tts)?$/i.test(publicModel)) {
+  if (isCangyuanProvider(provider) && /^(?:minimax-speech|minimax-audio-speech)-2\.8-(?:hd|turbo)(?:-tts|-clone)?$|^minimax-voice-clone$/i.test(publicModel)) {
     base = base.replace(/^https:\/\/ai\.cangyuansuanli\.cn(?=\/|$)/i, 'https://direct-api.cangyuansuanli.cn');
   }
   return /\/v1$/i.test(base) ? `${base}/audio/voices` : `${base}/v1/audio/voices`;
@@ -61,7 +61,7 @@ function normalizeVoice(value: unknown): SpeechVoiceRecord | null {
   const voiceId = typeof value.voice_id === 'string' ? value.voice_id.trim() : '';
   const name = typeof value.name === 'string' ? value.name.trim() : '';
   const status = typeof value.status === 'string' ? value.status.trim() : '';
-  if (!voiceId || !name || !status) return null;
+  if (!voiceId || !name) return null;
   const previewUrl = typeof value.preview_url === 'string' ? value.preview_url.trim() : '';
   let safePreviewUrl: string | undefined;
   try {
@@ -71,7 +71,7 @@ function normalizeVoice(value: unknown): SpeechVoiceRecord | null {
   return {
     voiceId: voiceId.slice(0, 240),
     name: name.slice(0, 80),
-    status: status.slice(0, 40),
+    ...(status ? { status: status.slice(0, 40) } : {}),
     ...(safePreviewUrl ? { previewUrl: safePreviewUrl } : {}),
   };
 }
@@ -79,7 +79,7 @@ function normalizeVoice(value: unknown): SpeechVoiceRecord | null {
 function normalizeRegistrationResponse(value: unknown): SpeechVoiceRecord {
   const source = isRecord(value) && isRecord(value.voice) ? value.voice : value;
   const voice = normalizeVoice(source);
-  if (!voice) throw new CangyuanSpeechVoiceError('登记接口已响应，但没有返回有效的音色编号。', true);
+  if (!voice?.status) throw new CangyuanSpeechVoiceError('登记接口已响应，但没有返回有效的音色编号或状态。', true);
   return voice;
 }
 
@@ -112,6 +112,9 @@ export async function registerCangyuanSpeechVoice(
         name: input.name,
         url: input.url,
         consent: true,
+        ...(input.registrationModel === 'minimax-voice-clone' && input.previewText ? { preview_text: input.previewText } : {}),
+        ...(input.registrationModel === 'minimax-voice-clone' && input.languageTag ? { language_tag: input.languageTag } : {}),
+        ...(input.registrationModel === 'minimax-voice-clone' && input.needNoiseReduction !== undefined ? { need_noise_reduction: input.needNoiseReduction } : {}),
       }),
       signal: withTimeout(signal, 270_000),
     });
@@ -133,7 +136,7 @@ export async function listCangyuanSpeechVoices(
   signal?: AbortSignal,
 ): Promise<readonly SpeechVoiceRecord[]> {
   const url = new URL(speechVoicesEndpoint(runtime.provider, runtime.model.rawId));
-  url.searchParams.set('model', input.registrationModel);
+  url.searchParams.set('model', input.catalogModel || input.registrationModel);
   let response: Response;
   try {
     response = await fetch(url.toString(), {
@@ -148,7 +151,8 @@ export async function listCangyuanSpeechVoices(
       : '读取已登记音色失败，请检查网络后重试。');
   }
   const value = await responseJson(response, runtime.provider.apiKey, '查询');
-  return normalizeVoiceListResponse(value);
+  const voices = normalizeVoiceListResponse(value);
+  return input.catalogModel ? voices.map(({ previewUrl: _previewUrl, ...voice }) => voice) : voices;
 }
 
 export async function previewCangyuanSpeechVoice(

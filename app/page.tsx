@@ -13,7 +13,7 @@ import AgentComposerMoreMenu from '@/components/AgentComposerMoreMenu';
 import AgentComposerModelPicker from '@/components/AgentComposerModelPicker';
 import { useAgentProjectAccess } from '@/components/useAgentProjectAccess';
 import { selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
-import { defaultWritableProjectForSoftwareBuild } from '@/packages/agent-core/software-project-request';
+import { defaultWritableProjectForAgentWork } from '@/packages/agent-core/software-project-request';
 import { reasoningEffortForModel, type AgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
 import { sanitizeAgentFollowUps } from '@/packages/contracts/agent';
 import { isAgentProjectDirectory } from '@/packages/contracts/project-command';
@@ -7489,8 +7489,9 @@ export default function Page() {
             ? (queuedTurn?.durationSeconds || normalizeOneTakeDuration(durationSeconds))
             : undefined;
         const followUp = queuedTurn ? (queuedTurn.followUp || null) : overrideRefs ? null : agentFollowUp;
-        const projectDirectory = requestInteractionMode === 'conversation' ? undefined : queuedTurn ? queuedTurn.projectDirectory : defaultWritableProjectForSoftwareBuild({
+        const projectDirectory = requestInteractionMode === 'conversation' ? undefined : queuedTurn ? queuedTurn.projectDirectory : defaultWritableProjectForAgentWork({
             requestText: content,
+            interactionMode: requestInteractionMode,
             selectedProject: agentProjectDirectory,
             writableProjects: !localCommand && !requestTask && !explicitSkillId && !refs.length && !files.length
                 && !projectAccess.busy ? projectAccess.access?.writeProjects || [] : [],
@@ -9323,6 +9324,8 @@ export default function Page() {
                                     !messages.length ? /*#__PURE__*/ _jsx(AgentWelcome, {
                                         orbState: agentOrbStatus.phase,
                                         examples: examples,
+                                        interactionMode: agentInteractionMode,
+                                        onInteractionModeChange: setAgentInteractionModePreference,
                                         recentDraft: recentAgentDraft,
                                         onSelectExample: (example, label)=>selectAgentExample(example, label)
                                     }) : /*#__PURE__*/ _jsxs(_Fragment, {
@@ -13686,6 +13689,7 @@ export default function Page() {
                             videoTasks,
                             canRestoreImage: canRestoreGenerationLogContext(selectedLog),
                             onRestoreImage: ()=>restoreGenerationLogContext(selectedLog),
+                            onAcceptedImageRecoveryComplete: ()=>refreshGenerationLogs({ syncNotice: false }),
                             onRestoreVideo: (task)=>{
                                 setSelectedLog(null);
                                 restoreVideoTask(task);

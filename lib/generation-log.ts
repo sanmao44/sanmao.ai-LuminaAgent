@@ -2,7 +2,7 @@ import { appendFile, copyFile, mkdir, readFile, readdir, rename, rm, stat, write
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { resolveStoredFileWithFallback } from './image-storage';
-import type { MediaKind, ReferenceImageRecord } from './types';
+import type { MediaKind, ProviderPlatform, ReferenceImageRecord } from './types';
 import type { GenerationSource } from './generation-source';
 import { resolveLocalDataDir } from './data-paths';
 import { projectResultStatus } from './task-result-projection';
@@ -37,6 +37,8 @@ export type GenerationLog = {
   tier?: string;
   series?: string;
   providerName?: string;
+  providerPlatform?: ProviderPlatform;
+  imageTask?: 'RASTER_LAYERING' | 'SVG_LAYERING';
   resolution?: string;
   aspectRatio?: string;
   outputSize?: string;
@@ -45,6 +47,8 @@ export type GenerationLog = {
   providerDurationMs?: number;
   storageDurationMs?: number;
   imageCount?: number;
+  imageSizeTier?: string;
+  imageExpiresAt?: string;
   imageUrls?: string[];
   /** Internal artifact evidence; chat responses should expose only actionable failures. */
   creativeReview?: CreativeReviewReport[];

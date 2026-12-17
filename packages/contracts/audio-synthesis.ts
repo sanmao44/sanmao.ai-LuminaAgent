@@ -157,6 +157,14 @@ const miniMaxSpeechProfile = (publicModel: string): SpeechModelProfile => Object
   advancedOptionKeys: Object.freeze(['voiceId', 'language', 'bitrate', 'channel', 'pitch', 'sampleRate', 'volume'] as const),
 });
 
+const miniMaxAudioSpeechProfile = (publicModel: string): SpeechModelProfile => Object.freeze({
+  ...miniMaxSpeechProfile(publicModel),
+  advancedOptionKeys: Object.freeze([
+    'voiceId', 'language', 'bitrate', 'channel', 'effectIntensity', 'effectPitch', 'effectTimbre',
+    'pitch', 'sampleRate', 'soundEffects', 'volume',
+  ] as const),
+});
+
 const miniMaxLegacySpeechProfile = (publicModel: string): SpeechModelProfile => Object.freeze({
   ...miniMaxSpeechProfile(publicModel),
   emotionOptions: Object.freeze(['happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised', 'calm', 'fluent', 'whisper'] as const),
@@ -186,8 +194,12 @@ const SPEECH_MODEL_PROFILES: Readonly<Record<string, SpeechModelProfile>> = Obje
   }),
   'elevenlabs-voice-clone': elevenLabsCloneProfile('elevenlabs-voice-clone'),
   'voice-clone-tts': legacyVoiceCloneProfile,
-  'minimax-speech-2.8-hd': miniMaxSpeechProfile('minimax-speech-2.8-hd'),
-  'minimax-speech-2.8-turbo': miniMaxSpeechProfile('minimax-speech-2.8-turbo'),
+  // The un-suffixed public names belong to MiniMax Audio. Speech 2.8 stays
+  // available through its documented legacy -tts names and separate voice pool.
+  'minimax-speech-2.8-hd': miniMaxAudioSpeechProfile('minimax-speech-2.8-hd'),
+  'minimax-speech-2.8-turbo': miniMaxAudioSpeechProfile('minimax-speech-2.8-turbo'),
+  'minimax-audio-speech-2.8-hd': miniMaxAudioSpeechProfile('minimax-audio-speech-2.8-hd'),
+  'minimax-audio-speech-2.8-turbo': miniMaxAudioSpeechProfile('minimax-audio-speech-2.8-turbo'),
   'minimax-speech-2.8-hd-tts': miniMaxLegacySpeechProfile('minimax-speech-2.8-hd-tts'),
   'minimax-speech-2.8-turbo-tts': miniMaxLegacySpeechProfile('minimax-speech-2.8-turbo-tts'),
 });

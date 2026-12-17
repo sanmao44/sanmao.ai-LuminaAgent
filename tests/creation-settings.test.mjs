@@ -21,8 +21,8 @@ const image65535Capabilities = createTsRequire(process.cwd())('./lib/65535-image
 const sourceUrl = new URL('../lib/creation/settings.ts', import.meta.url);
 const compiled = await compileTypeScript('../lib/creation/settings.ts', (source) => source
   .replace(
-    /^import\s+\{\s*BANANA3_IMAGE_RESOLUTIONS,\s*BANANA3_SVG_MAX_DIMENSION,\s*is65535Banana3Model,\s*is65535ImageComplexityModel\s*\}\s+from\s+["']@\/lib\/65535-image-capabilities["'];?\s*$/m,
-    'const { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, is65535Banana3Model, is65535ImageComplexityModel } = globalThis.__creationSettings65535Capabilities;',
+    /^import\s+\{\s*BANANA3_IMAGE_RESOLUTIONS,\s*BANANA3_SVG_MAX_DIMENSION,\s*GPT_IMAGE_2_N_RESOLUTIONS,\s*is65535Banana3Model,\s*is65535GptImage2NModel,\s*is65535ImageComplexityModel\s*\}\s+from\s+["']@\/lib\/65535-image-capabilities["'];?\s*$/m,
+    'const { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } = globalThis.__creationSettings65535Capabilities;',
   )
   .replace(
     /^import\s+\{\s*parseVideoModelParameterValues,\s*type\s+VideoModelParameterValues\s*\}\s+from\s+["']@\/packages\/contracts\/video-generation["'];?\s*$/m,
@@ -322,6 +322,24 @@ test('image settings preserve documented Cangyuan quality and output format valu
 
   assert.equal(result.quality, 'xhigh');
   assert.equal(result.outputFormat, 'svg');
+});
+
+test('65535 GPT Image 2-n settings omit unsupported controls and stay within documented output limits', () => {
+  const gptImage2NRuntime = {
+    ...runtime,
+    models: [
+      { id: 'gpt-image-2-n', rawId: 'gpt-image-2-n', providerId: '65535', kind: 'image', enabled: true, published: true, capabilities: ['generate'] },
+    ],
+    providers: [{ id: '65535', name: '65535', platform: '65535' }],
+    settings: { ...runtime.settings, defaultImageModelId: 'gpt-image-2-n' },
+  };
+  const result = settings.normalizeImageCreationSettings({
+    kind: 'image', model: 'gpt-image-2-n', count: 4, quality: 'high', resolution: '4K',
+  }, gptImage2NRuntime);
+
+  assert.equal(result.count, 1);
+  assert.equal(result.quality, '自动');
+  assert.equal(result.resolution, '2K');
 });
 
 test('legacy string masks remain readable while new feather metadata is normalized', () => {

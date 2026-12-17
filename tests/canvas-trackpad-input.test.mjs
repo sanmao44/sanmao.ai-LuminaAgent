@@ -37,12 +37,18 @@ test("middle-button pan leaves non-middle and rejected overlay events alone", ()
   assert.equal(starts, 2);
 });
 
-test("pixel-based two-finger trackpad scrolling pans while mouse-wheel steps keep zoom", () => {
+test("pixel trackpad scrolling pans vertically and horizontally while mouse-wheel steps zoom", () => {
   assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 24), true);
-  assert.equal(gestures.shouldCanvasPanWithWheel(0, -18, 120), true);
-  assert.equal(gestures.shouldCanvasPanWithWheel(1, 0, 1), false);
+  assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 180), true);
+  assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 100, -80), true);
+  assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 100, -120), false);
   assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 100), false);
   assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 120), false);
+  assert.equal(gestures.shouldCanvasPanWithWheel(0, -18, 120), true);
+  assert.equal(gestures.shouldCanvasPanWithWheel(0, 24, 0), true);
+  assert.equal(gestures.shouldCanvasPanWithWheel(0, 18, 12), true);
+  assert.equal(gestures.shouldCanvasPanWithWheel(0, 10, 20), true);
+  assert.equal(gestures.shouldCanvasPanWithWheel(1, 0, 1), false);
   assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 0), false);
   assert.deepEqual(
     gestures.panCanvasCameraByWheel({ x: 50, y: 80, zoom: 2 }, -12, 24),
@@ -57,6 +63,7 @@ test("canvas consumes trackpad pan before browser navigation and forwards its de
     deltaMode: 0,
     deltaX: -28,
     deltaY: 12,
+    wheelDeltaY: -36,
     preventDefault: () => effects.push("preventDefault"),
     stopPropagation: () => effects.push("stopPropagation"),
   };

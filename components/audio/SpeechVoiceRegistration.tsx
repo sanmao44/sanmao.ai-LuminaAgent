@@ -35,8 +35,8 @@ const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 function registrationModel(profile: SpeechModelProfile) {
   if (profile.publicModel === 'voice-clone-tts') return 'voice-clone-tts';
   if (profile.publicModel === 'elevenlabs-voice-clone') return 'elevenlabs-voice-clone';
-  if (profile.publicModel === 'minimax-speech-2.8-hd' || profile.publicModel === 'minimax-speech-2.8-hd-tts') return 'minimax-speech-2.8-hd';
-  if (profile.publicModel === 'minimax-speech-2.8-turbo' || profile.publicModel === 'minimax-speech-2.8-turbo-tts') return 'minimax-speech-2.8-turbo';
+  if (profile.publicModel === 'minimax-speech-2.8-hd' || profile.publicModel === 'minimax-audio-speech-2.8-hd') return 'minimax-speech-2.8-hd';
+  if (profile.publicModel === 'minimax-speech-2.8-turbo' || profile.publicModel === 'minimax-audio-speech-2.8-turbo') return 'minimax-speech-2.8-turbo';
   return '';
 }
 

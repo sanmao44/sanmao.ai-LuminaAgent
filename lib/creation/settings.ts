@@ -1,6 +1,6 @@
 import type { PublicState, RegistryModel } from "../types";
 import type { ImageModelParameters, ImageOutputFormat } from "@/packages/contracts/creative";
-import { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, is65535Banana3Model, is65535ImageComplexityModel } from "@/lib/65535-image-capabilities";
+import { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } from "@/lib/65535-image-capabilities";
 import { parseVideoModelParameterValues, type VideoModelParameterValues } from "@/packages/contracts/video-generation";
 import { getLastModelCall } from "../model-preferences";
 import { selectAutomaticModel } from "../model-selection";
@@ -383,6 +383,7 @@ export function normalizeImageCreationSettings(
   const isCangyuan = isCangyuanProvider(provider);
   const is65535 = provider?.platform === "65535" || /65535\.space/i.test(`${provider?.baseUrl || ""} ${provider?.videoBaseUrl || ""}`);
   const banana3 = is65535 && is65535Banana3Model(model?.rawId || "");
+  const gptImage2N = is65535 && is65535GptImage2NModel(model?.rawId || "");
   const supports65535Complexity = is65535 && is65535ImageComplexityModel(model?.rawId || "");
   const cangyuanProfile = isCangyuan && model
     ? getCangyuanImageModelProfile(model.rawId)
@@ -405,12 +406,17 @@ export function normalizeImageCreationSettings(
   const normalizedBanana3Resolution = BANANA3_IMAGE_RESOLUTIONS.includes(requestedResolution as (typeof BANANA3_IMAGE_RESOLUTIONS)[number])
     ? requestedResolution
     : fallback.resolution;
+  const normalizedGptImage2NResolution = GPT_IMAGE_2_N_RESOLUTIONS.includes(requestedResolution as (typeof GPT_IMAGE_2_N_RESOLUTIONS)[number])
+    ? requestedResolution
+    : "2K";
   const banana3Resolution = imageTask === "SVG_LAYERING"
     && !(["1K", "2K"] as const).includes(normalizedBanana3Resolution as "1K" | "2K")
     ? "2K"
     : normalizedBanana3Resolution;
   const resolution = cangyuanProfile?.resolutionEnum?.length
     ? cangyuanResolution || cangyuanProfile.resolutionDefault || cangyuanProfile.resolutionEnum[0]
+    : gptImage2N
+      ? normalizedGptImage2NResolution
     : banana3
       ? banana3Resolution
     : IMAGE_SIZE_TIERS.find((item) => item.value === requestedResolution)?.value || fallback.resolution;
@@ -528,7 +534,9 @@ export function normalizeImageCreationSettings(
       ? raw.backgroundMode
       : "auto";
   const qualityValues = ["auto", "low", "medium", "high", "xhigh", "max", "1", "4", "1k", "2k", "4k", "8k"] as const;
-  const quality = typeof raw.quality === "string" && qualityValues.includes(raw.quality as (typeof qualityValues)[number])
+  const quality = gptImage2N
+    ? "自动" as ImageCreationSettings["quality"]
+    : typeof raw.quality === "string" && qualityValues.includes(raw.quality as (typeof qualityValues)[number])
     ? cangyuanProfile?.qualityEnum.length && !cangyuanProfile.qualityEnum.includes(raw.quality)
       ? (cangyuanProfile.qualityDefault || "自动") as ImageCreationSettings["quality"]
       : raw.quality as ImageCreationSettings["quality"]
@@ -649,7 +657,7 @@ export function normalizeImageCreationSettings(
       imageDimensionMaximum,
       fallback.height,
     ),
-    count: imageTask ? 1 : clampInteger(raw.count, 1, imageCountLimit, fallback.count),
+    count: imageTask || gptImage2N ? 1 : clampInteger(raw.count, 1, imageCountLimit, fallback.count),
     quality,
     outputFormat,
     backgroundMode: layerDecomposition && backgroundMode === "api-transparent" ? "auto" : backgroundMode,

@@ -15,7 +15,7 @@ import { beginRuntimeRequest, RuntimeDrainingError } from '@/lib/runtime-operati
 import { normalizeStarApiLandscapeImages, normalizeStarApiLandscapePrompt } from '@/lib/image-orientation';
 import { invokeMediaModelCandidates } from '@/packages/model-runtime/media';
 import { getCangyuanImageModelProfile } from '@/lib/cangyuan-image-capabilities';
-import { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, is65535Banana3Model, is65535ImageComplexityModel } from '@/lib/65535-image-capabilities';
+import { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } from '@/lib/65535-image-capabilities';
 
 export const runtime = 'nodejs';
 export const maxDuration = 1800;
@@ -84,6 +84,17 @@ function ensureProviderImageBuffer(buffer: Buffer) {
   return buffer;
 }
 
+async function saveProviderImageTaskMetadata(logId: string | undefined, metadata: GeneratedImage['providerTaskMetadata']) {
+  if (!logId || !metadata) return;
+  const patch = {
+    ...(metadata.costUsd !== undefined ? { costUsd: metadata.costUsd } : {}),
+    ...(metadata.imageSizeTier ? { imageSizeTier: metadata.imageSizeTier, resolution: metadata.imageSizeTier } : {}),
+    ...(metadata.size ? { outputSize: metadata.size } : {}),
+    ...(metadata.expiresAt ? { imageExpiresAt: metadata.expiresAt } : {}),
+  };
+  if (Object.keys(patch).length) await finishGenerationLog(logId, patch).catch(() => undefined);
+}
+
 async function generatedImageBuffer(url: string, signal?: AbortSignal) {
   const embedded = dataUrlBuffer(url);
   if (embedded) return ensureProviderImageBuffer(embedded);
@@ -123,6 +134,7 @@ export async function POST(request: Request) {
   let runtimeProviderId = '';
   let storagePath = '';
   let providerImages: GeneratedImage[] = [];
+  let providerImageTaskMetadata: GeneratedImage['providerTaskMetadata'];
   let providerFinishedAt = 0;
   let localMaskSubmitted = false;
   let usedGenerationFallback = false;
@@ -314,6 +326,17 @@ export async function POST(request: Request) {
     }
     const runtimeIs65535 = runtime.provider.platform === '65535'
       || /65535\.space/i.test(String(runtime.provider.baseUrl || '') + ' ' + String(runtime.provider.videoBaseUrl || ''));
+    const runtimeIs65535GptImage2N = runtimeIs65535 && is65535GptImage2NModel(runtime.model.rawId);
+    if (runtimeIs65535GptImage2N) {
+      const requestedResolution = String(parsedImageParameters.value.resolution || body.resolution || '').trim().toUpperCase();
+      if (requestedResolution && !['AUTO', '自动'].includes(requestedResolution)
+        && !GPT_IMAGE_2_N_RESOLUTIONS.includes(requestedResolution as (typeof GPT_IMAGE_2_N_RESOLUTIONS)[number])) {
+        return Response.json({ error: '65535 gpt-image-2-n 不支持原生 4K，请选择 1K 或 2K。' }, { status: 400 });
+      }
+      if (Number(body.count || 1) !== 1) {
+        return Response.json({ error: '65535 gpt-image-2-n 不支持数量参数；请在提示词中说明需要生成几张图片。' }, { status: 400 });
+      }
+    }
     const runtimeSupportsComplexity = (runtimeIs65535 && is65535ImageComplexityModel(runtime.model.rawId))
       || (runtime.provider.platform === 'cangyuan'
         && getCangyuanImageModelProfile(runtime.model.rawId)?.advancedParameters?.includes('complexity') === true);
@@ -371,7 +394,7 @@ export async function POST(request: Request) {
     const input = {
       prompt: generationPrompt,
       aspectRatio: String(body.aspectRatio || '自动'),
-      count: Number(body.count || 1),
+      count: runtimeIs65535GptImage2N ? 1 : Number(body.count || 1),
       width: Number(body.width || 0),
       height: Number(body.height || 0),
       sizeMode,
@@ -410,6 +433,8 @@ export async function POST(request: Request) {
       modelId: runtime.model.id,
       modelName: runtime.model.displayName,
       providerName: runtime.provider.name,
+      providerPlatform: runtimeIs65535 ? '65535' : runtime.provider.platform,
+      ...(requestedImageTask ? { imageTask: requestedImageTask } : {}),
       aspectRatio: aspectRatioForLog,
       resolution: resolutionForLog,
       outputSize: outputSizeForLog,
@@ -444,6 +469,7 @@ export async function POST(request: Request) {
       },
       { allowFallbackBeforeProviderSubmission: requestedModelId === 'auto' },
     );
+    providerImageTaskMetadata = providerImages.find((image) => image.providerTaskMetadata)?.providerTaskMetadata;
     if (usedGenerationFallback && logId) {
       await finishGenerationLog(logId, { mode: modeForLog, operation: operationForLog }).catch(() => undefined);
     }
@@ -465,6 +491,7 @@ export async function POST(request: Request) {
     providerFinishedAt = Date.now();
     const generatedImages = normalizedImages;
     const stored = await persistGenerationResult({ images: generatedImages, storagePath, startedAt, providerFinishedAt, logId, downloadAuth: downloadAuthForResult });
+    await saveProviderImageTaskMetadata(logId, providerImageTaskMetadata);
     return Response.json({ ok: true, images: stored.images, mode: usedGenerationFallback ? 'generate-fallback' : imageOperation === 'edit' ? 'reference' : 'generate', operation: usedGenerationFallback ? 'generate' : imageOperation, ...(usedGenerationFallback ? { warning: '当前服务商不支持图片修改接口，已按普通生图生成新图。' } : {}), model: { id: runtime.model.id, name: runtime.model.displayName, provider: runtime.provider.name }, camera: cameraPayload, storagePath: stored.path });
   } catch (error) {
     if (error instanceof RuntimeDrainingError) {
@@ -482,6 +509,7 @@ export async function POST(request: Request) {
         logId,
         downloadAuth: downloadAuthForResult,
       }).catch(() => ({ images: providerImages, path: storagePath, remoteFallbacks: [] }));
+      await saveProviderImageTaskMetadata(logId, providerImageTaskMetadata);
       return Response.json({
         ok: true,
         images: providerResult.images,
@@ -493,11 +521,15 @@ export async function POST(request: Request) {
     }
     const cancelled = requestController.signal.aborted || (error instanceof Error && error.message === 'GENERATION_CANCELLED');
     const providerPossiblyAccepted = !cancelled && Boolean((error as { providerPossiblyAccepted?: boolean; providerAcceptedTask?: boolean } | null)?.providerPossiblyAccepted || (error as { providerAcceptedTask?: boolean } | null)?.providerAcceptedTask);
+    const providerTaskId = String((error as { providerTaskId?: unknown } | null)?.providerTaskId || '').trim() || undefined;
     const errorMessage = error instanceof Error ? error.message : '生图失败';
     const localEditFailure = localMaskSubmitted && providerImages.some((image) => Boolean(String(image.url || '').trim()));
-    const failure = { status: providerPossiblyAccepted ? 'pending' as const : 'error' as const, mode: modeForLog, operation: operationForLog, source: sourceForLog, prompt: promptForLog, presetId: presetIdForLog, presetName: presetNameForLog, aspectRatio: aspectRatioForLog, resolution: resolutionForLog, outputSize: outputSizeForLog, durationMs: Date.now() - startedAt, error: providerPossiblyAccepted ? '服务商已接收任务，正在生成，请勿重复提交。' : cancelled ? '任务已取消，已停止等待服务商返回' : localEditFailure ? `局部编辑后处理失败，未返回未受蒙版约束的图片：${errorMessage}` : errorMessage };
+    const pendingMessage = upstreamStatus === 402 && providerTaskId
+      ? `服务商任务已接收，但查询返回余额不足（HTTP 402）。补足余额后请用任务编号 ${providerTaskId} 查询结果，不要重新提交。`
+      : '服务商已接收任务，正在生成，请勿重复提交。';
+    const failure = { status: providerPossiblyAccepted ? 'pending' as const : 'error' as const, mode: modeForLog, operation: operationForLog, source: sourceForLog, prompt: promptForLog, presetId: presetIdForLog, presetName: presetNameForLog, aspectRatio: aspectRatioForLog, resolution: resolutionForLog, outputSize: outputSizeForLog, durationMs: Date.now() - startedAt, error: providerPossiblyAccepted ? pendingMessage : cancelled ? '任务已取消，已停止等待服务商返回' : localEditFailure ? `局部编辑后处理失败，未返回未受蒙版约束的图片：${errorMessage}` : errorMessage, ...(providerTaskId ? { providerTaskId } : {}) };
     if (logId) await finishGenerationLog(logId, failure).catch(() => undefined); else await appendGenerationLog(failure).catch(() => undefined);
-    if (providerPossiblyAccepted) return Response.json({ pending: true, taskId: logId, message: failure.error }, { status: 202 });
+    if (providerPossiblyAccepted) return Response.json({ pending: true, taskId: logId, ...(providerTaskId ? { providerTaskId } : {}), message: failure.error }, { status: 202 });
     return Response.json({ error: failure.error }, { status: cancelled ? 499 : 502 });
   } finally {
     await releaseRuntimeRequest();

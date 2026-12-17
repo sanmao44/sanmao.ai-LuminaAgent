@@ -20,8 +20,8 @@ const source = (await readFile(sourceUrl, 'utf8'))
     'const { getSpeechModelProfile } = globalThis.__providerCompatSpeechModelProfile;',
   )
   .replace(
-    "import { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, is65535Banana3Model, is65535ImageComplexityModel } from './65535-image-capabilities';",
-    'const { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, is65535Banana3Model, is65535ImageComplexityModel } = globalThis.__providerCompat65535ImageCapabilities;',
+    "import { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } from './65535-image-capabilities';",
+    'const { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } = globalThis.__providerCompat65535ImageCapabilities;',
   );
 const agnes = await readFile(new URL('../lib/agnes.ts', import.meta.url), 'utf8');
 const cangyuanCapabilities = (await readFile(new URL('../lib/cangyuan-image-capabilities.ts', import.meta.url), 'utf8'))
@@ -1752,6 +1752,70 @@ test('65535 Banana 3 native task payload uses model documented image and thinkin
   }), /仅支持 gemini-nano-banana-3/);
 });
 
+test('65535 GPT Image 2-n omits unsupported quality and n controls and rejects native 4K', () => {
+  const request = providers.build65535ImageTaskRequest('gpt-image-2-n', {
+    prompt: 'Create a consistent product image set',
+    quality: 'high',
+    count: 1,
+    resolution: '2K',
+  });
+  assert.equal(request.input.resolution, '2k');
+  assert.equal('quality' in request.input, false);
+  assert.equal('n' in request.input, false);
+  assert.throws(() => providers.build65535ImageTaskRequest('gpt-image-2-n', {
+    prompt: 'too large', resolution: '4K',
+  }), /不支持原生 4K/);
+  assert.throws(() => providers.build65535ImageTaskRequest('gpt-image-2-n', {
+    prompt: 'unsupported count', count: 2,
+  }), /不支持数量参数/);
+});
+
+test('65535 GPT Image 2-n preserves all images returned by its long-running task', async () => {
+  const calls = [];
+  const previousFetch = globalThis.fetch;
+  const previousSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (callback, delay, ...args) => previousSetTimeout(callback, delay === 2000 ? 0 : delay, ...args);
+  globalThis.fetch = async (url, init = {}) => {
+    const method = String(init.method || 'GET').toUpperCase();
+    calls.push({ method, url: String(url), init });
+    const body = method === 'POST'
+      ? { id: 'multi-image-task', status: 'pending' }
+      : { id: 'multi-image-task', kind: 'image', status: 'done', result_urls: [
+          'https://cdn.example.test/set-1.png',
+          'https://cdn.example.test/set-2.png',
+          'https://cdn.example.test/set-3.png',
+        ], image_size_tier: '2K', size: '2048x2048', cost_usd: 0.12, expires_at: '2026-12-18T12:00:00Z' };
+    return new Response(JSON.stringify(body), {
+      status: method === 'POST' ? 202 : 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    const images = await providers.generateImage({
+      type: 'openai-compatible', platform: '65535', baseUrl: 'https://api2.65535.space/v1', apiKey: 'test-key',
+    }, 'gpt-image-2-n', { prompt: 'Create three independent product views', count: 1 });
+    assert.deepEqual(images, [
+      { url: 'https://cdn.example.test/set-1.png' },
+      { url: 'https://cdn.example.test/set-2.png' },
+      { url: 'https://cdn.example.test/set-3.png' },
+    ]);
+    assert.deepEqual(images[0].providerTaskMetadata, {
+      costUsd: 0.12,
+      imageSizeTier: '2K',
+      size: '2048x2048',
+      expiresAt: '2026-12-18T12:00:00Z',
+    });
+  } finally {
+    globalThis.fetch = previousFetch;
+    globalThis.setTimeout = previousSetTimeout;
+  }
+  assert.deepEqual(calls.map((call) => call.method), ['POST', 'GET']);
+  const submitted = JSON.parse(calls[0].init.body);
+  assert.equal(submitted.model, 'gpt-image-2-n');
+  assert.equal('n' in submitted.input, false);
+  assert.equal('quality' in submitted.input, false);
+});
+
 test('65535 image task polls its native task host and keeps every SVG layer result', async () => {
   const calls = [];
   const previousFetch = globalThis.fetch;
@@ -3045,4 +3109,53 @@ test('chat completion stream forwards the caller deadline to provider header wai
     globalThis.fetch = previousFetch;
     globalThis.setTimeout = previousSetTimeout;
   }
+});
+
+test('65535 accepted image task recovery performs one authenticated GET and distinguishes pending, success and failure', async () => {
+  const previousFetch = globalThis.fetch;
+  const calls = [];
+  let responseBody = { task_id: 'accepted-task', status: 'processing' };
+  let responseStatus = 200;
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), method: String(init.method || 'GET').toUpperCase(), headers: new Headers(init.headers) });
+    return new Response(JSON.stringify(responseBody), {
+      status: responseStatus,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    const provider = {
+      type: 'openai-compatible', platform: '65535', baseUrl: 'https://api2.65535.space/v1', apiKey: 'fixture-key',
+    };
+    const pending = await providers.query65535ImageTask(provider, 'accepted-task');
+    assert.equal(pending.status, 'pending');
+
+    responseBody = { task_id: 'accepted-task', status: 'completed', result_urls: [
+      'https://cdn.example.test/recovered-1.png', 'https://cdn.example.test/recovered-2.png',
+    ], cost_usd: 0.08, image_size_tier: '2K', size: '2048x2048', expires_at: '2026-12-20T12:00:00Z' };
+    const success = await providers.query65535ImageTask(provider, 'accepted-task');
+    assert.equal(success.status, 'success');
+    assert.deepEqual(success.images.map((image) => image.url), [
+      'https://cdn.example.test/recovered-1.png', 'https://cdn.example.test/recovered-2.png',
+    ]);
+    assert.deepEqual(success.images[0].providerTaskMetadata, {
+      costUsd: 0.08, imageSizeTier: '2K', size: '2048x2048', expiresAt: '2026-12-20T12:00:00Z',
+    });
+
+    responseBody = { task_id: 'accepted-task', status: 'failed', error: { message: 'task rejected' } };
+    const failure = await providers.query65535ImageTask(provider, 'accepted-task');
+    assert.deepEqual(failure, { status: 'error', error: 'task rejected' });
+
+    responseBody = { error: { message: 'insufficient balance' } };
+    responseStatus = 402;
+    const balance = await providers.query65535ImageTask(provider, 'accepted-task');
+    assert.equal(balance.status, 'pending');
+    assert.match(balance.message, /balance|余额/i);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+  assert.equal(calls.length, 4);
+  assert.ok(calls.every((call) => call.method === 'GET'));
+  assert.ok(calls.every((call) => call.url === 'https://task-api-1-cn.65535.space/v1/tasks/accepted-task'));
+  assert.ok(calls.every((call) => call.headers.get('authorization') === 'Bearer fixture-key'));
 });

@@ -451,11 +451,22 @@ test('interaction mode is applied by the shared intent classifier without changi
   assert.equal(writableIncident.mode, 'execute');
   assert.ok(writableIncident.signals.includes('工作模式项目故障'));
 
+  const softwareIncident = intent.classifyAgentDeliverable('这个软件打不开了', {
+    interactionMode: 'work',
+    projectWritable: true,
+  });
+  assert.equal(softwareIncident.mode, 'execute');
+  assert.ok(softwareIncident.signals.includes('工作模式项目故障'));
+
   const readOnlyIncident = intent.classifyAgentDeliverable('当前项目构建失败', {
     interactionMode: 'work',
     projectWritable: false,
   });
   assert.notEqual(readOnlyIncident.mode, 'execute');
+  assert.notEqual(intent.classifyAgentDeliverable('这个软件打不开了', {
+    interactionMode: 'work',
+    projectWritable: false,
+  }).mode, 'execute');
 
   for (const question of ['为什么当前项目构建失败？', '如何修复当前项目的构建错误？']) {
     assert.notEqual(intent.classifyAgentDeliverable(question, {

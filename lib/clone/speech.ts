@@ -55,7 +55,7 @@ export async function resolveSpeechRuntime(modelId: string | null = null) {
 export function speechEndpoint(provider: RuntimeProvider, modelId?: string) {
   let base = runtimeBaseUrl(provider).replace(/\/+$/, '');
   const publicModel = parseCangyuanRoutedModelName(String(modelId || '').split(':').at(-1)?.split('/').at(-1) || '').publicModel;
-  if (isCangyuanProvider(provider) && /^minimax-speech-2\.8-(?:hd|turbo)(?:-tts)?$/i.test(publicModel)) {
+  if (isCangyuanProvider(provider) && /^(?:minimax-speech|minimax-audio-speech)-2\.8-(?:hd|turbo)(?:-tts)?$/i.test(publicModel)) {
     // Cangyuan documents MiniMax TTS on its public API host, separate from the console host.
     base = base.replace(/^https:\/\/ai\.cangyuansuanli\.cn(?=\/|$)/i, 'https://direct-api.cangyuansuanli.cn');
   }
@@ -241,15 +241,14 @@ export async function synthesizeSpeech(runtime: SpeechRuntime, input: SpeechRequ
     if (advancedOptions.applyTextNormalization) body.apply_text_normalization = advancedOptions.applyTextNormalization;
     if (engine) body.engine = engine;
     if (advancedOptions.languageCode) body.language_code = advancedOptions.languageCode;
-    const isCurrentMiniMaxSpeech = /^minimax-speech-2\.8-(?:hd|turbo)$/u.test(profile.publicModel);
+    const isCurrentMiniMaxSpeech = /^(?:minimax-speech|minimax-audio-speech)-2\.8-(?:hd|turbo)$/u.test(profile.publicModel);
     if (advancedOptions.language) {
-      if (isCurrentMiniMaxSpeech) body.language_boost = advancedOptions.language;
-      else body.language = advancedOptions.language;
+      body.language = advancedOptions.language;
     }
     if (advancedOptions.seed !== undefined) body.seed = advancedOptions.seed;
     if (advancedOptions.similarityBoost !== undefined) body.similarity_boost = advancedOptions.similarityBoost;
     if (advancedOptions.stability !== undefined) body.stability = advancedOptions.stability;
-    if (advancedOptions.voiceId) body.voice_id = /^minimax-speech-2\.8-(?:hd|turbo)(?:-tts)?$/u.test(profile.publicModel)
+    if (advancedOptions.voiceId) body.voice_id = /^(?:minimax-speech|minimax-audio-speech)-2\.8-(?:hd|turbo)$/u.test(profile.publicModel)
       ? resolveMiniMaxSystemVoiceId(advancedOptions.voiceId, providerKey) || advancedOptions.voiceId
       : advancedOptions.voiceId;
     if (advancedOptions.emotion) body.emotion = advancedOptions.emotion;
@@ -279,7 +278,9 @@ export async function synthesizeSpeech(runtime: SpeechRuntime, input: SpeechRequ
         if (looksLikeTextPayload(result.data)) throw new Error(speechProviderError(result.data.toString('utf8')));
         return { buffer: result.data, contentType: speechContentType(result.data, result.contentType, input.format) };
       }
-      const output = cangyuanAudioTaskOutput(result.task, 'speech');
+      const output = result.kind === 'url'
+        ? { url: result.url }
+        : cangyuanAudioTaskOutput(result.task, 'speech');
       const audioUrl = new URL(output.url);
       if (!['https:', 'http:'].includes(audioUrl.protocol) || audioUrl.username || audioUrl.password) {
         throw new Error('配音任务返回了无效的音频地址。');

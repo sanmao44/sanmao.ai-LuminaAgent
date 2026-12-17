@@ -20,10 +20,24 @@ export function shouldCanvasPanWithWheel(
   deltaMode: number,
   deltaX: number,
   deltaY: number,
+  wheelDeltaY?: number,
 ) {
-  return deltaMode === 0
-    && (deltaX !== 0 || deltaY !== 0)
-    && (deltaX !== 0 || Math.abs(deltaY) < 100);
+  if (deltaMode !== 0 || (deltaX === 0 && deltaY === 0)) return false;
+  // Any horizontal movement is a two-axis gesture, so keep it as a pan.
+  if (deltaX !== 0) return true;
+  // Where available, legacy wheelDeltaY is a better signal for classic mouse
+  // notches than deltaY alone. It is non-standard, so keep a fallback below.
+  if (wheelDeltaY !== undefined && wheelDeltaY !== 0)
+    return !isDiscreteMouseWheelStep(wheelDeltaY, 120);
+  // Fall back for browsers without wheelDeltaY. Wheel events do not expose
+  // their device type, so classic notch-sized deltas are the best signal.
+  return !isDiscreteMouseWheelStep(deltaY, 100)
+    && !isDiscreteMouseWheelStep(deltaY, 120);
+}
+
+function isDiscreteMouseWheelStep(value: number, step: number) {
+  const magnitude = Math.abs(value);
+  return magnitude >= step && Number.isInteger(magnitude / step);
 }
 
 export function panCanvasCameraByWheel<T extends { x: number; y: number }>(
@@ -38,6 +52,7 @@ type CanvasTrackpadWheelEvent = {
   deltaMode: number;
   deltaX: number;
   deltaY: number;
+  wheelDeltaY?: number;
   preventDefault: () => void;
   stopPropagation: () => void;
 };
@@ -46,7 +61,12 @@ export function handleCanvasTrackpadPanWheel(
   event: CanvasTrackpadWheelEvent,
   pan: (deltaX: number, deltaY: number) => void,
 ) {
-  if (!shouldCanvasPanWithWheel(event.deltaMode, event.deltaX, event.deltaY))
+  if (!shouldCanvasPanWithWheel(
+    event.deltaMode,
+    event.deltaX,
+    event.deltaY,
+    event.wheelDeltaY,
+  ))
     return false;
   event.preventDefault();
   event.stopPropagation();

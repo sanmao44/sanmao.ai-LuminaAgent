@@ -1,4 +1,6 @@
-import type { ChangeEvent, ComponentType, KeyboardEvent } from 'react';
+import { useMemo, useState, type ChangeEvent, type ComponentType, type KeyboardEvent } from 'react';
+import type { AgentInteractionMode } from '@/packages/contracts/planning';
+import { filterChatHistoryByMode, latestChatInteractionMode, type SidebarChatHistoryModeFilter } from './sidebar-chat-history-model';
 
 type IconProps = { name: string; size?: number };
 
@@ -6,7 +8,7 @@ export type ChatHistorySession = {
   id: string;
   title: string;
   updatedAt: number;
-  messages: Array<{ content: string }>;
+  messages: Array<{ content: string; role?: 'user' | 'assistant'; interactionMode?: AgentInteractionMode }>;
   persona?: string;
 };
 
@@ -76,12 +78,27 @@ export default function SidebarChatHistory({
   onToggleAll,
   onDeleteSelected,
 }: SidebarChatHistoryProps) {
+  const [modeFilter, setModeFilter] = useState<SidebarChatHistoryModeFilter>('all');
+  const modeFilteredSessions = useMemo(() => filterChatHistoryByMode(filteredSessions, modeFilter), [filteredSessions, modeFilter]);
+
   if (!visible) return null;
+
+  const modeLabels: Record<AgentInteractionMode, string> = {
+    auto: '自动',
+    conversation: '对话',
+    work: '工作',
+  };
+  const modeOptions: Array<{ value: SidebarChatHistoryModeFilter; label: string }> = [
+    { value: 'all', label: '全部' },
+    { value: 'auto', label: '自动' },
+    { value: 'conversation', label: '对话' },
+    { value: 'work', label: '工作' },
+  ];
 
   return (
     <>
       <div className="chat-history-head">
-        <span>助手历史</span>
+        <span>最近对话</span>
         <div>
           {personaChatCount > 0 && (
             <button
@@ -110,16 +127,30 @@ export default function SidebarChatHistory({
       </div>
       <div className="chat-history-search">
         <Icon name="search" size={14} />
-        <input value={search} onChange={onSearchChange} placeholder="快速查找历史对话" />
+        <input value={search} onChange={onSearchChange} placeholder="搜索对话内容" />
         {search && <button type="button" onClick={onClearSearch}>清空</button>}
       </div>
+      <div className="chat-history-mode-filter" role="group" aria-label="按最近一轮模式筛选对话">
+        {modeOptions.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            data-mode={option.value}
+            aria-pressed={modeFilter === option.value}
+            onClick={() => setModeFilter(option.value)}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
       <div className="chat-history-list">
-        {filteredSessions.length ? filteredSessions.map((session, index) => {
+        {modeFilteredSessions.length ? modeFilteredSessions.map((session, index) => {
           const busy = busyChatIds.includes(session.id);
           const renaming = renamingChatId === session.id;
           const historyGroup = historyGroupLabel(session.updatedAt);
-          const previousHistoryGroup = index > 0 ? historyGroupLabel(filteredSessions[index - 1].updatedAt) : '';
+          const previousHistoryGroup = index > 0 ? historyGroupLabel(modeFilteredSessions[index - 1].updatedAt) : '';
           const personaLabel = personaBadgeLabel(session.persona);
+          const sessionMode = latestChatInteractionMode(session.messages);
           return (
             <div key={session.id}>
               {historyGroup !== previousHistoryGroup && <div className="chat-history-group">{historyGroup}</div>}
@@ -158,6 +189,7 @@ export default function SidebarChatHistory({
                     <span>{session.title}</span>
                     <small className={busy ? 'busy' : ''}>
                       {personaLabel && <em className="chat-history-persona-tag">角色</em>}
+                      <em className={`chat-history-mode-badge mode-${sessionMode}`} title={`最近一轮：${modeLabels[sessionMode]}模式`}>{modeLabels[sessionMode]}</em>
                       {busy ? '正在回答…' : formatTime(session.updatedAt)}
                     </small>
                   </button>
@@ -178,7 +210,7 @@ export default function SidebarChatHistory({
           );
         }) : (
           <div className="chat-history-empty">
-            {sessions.length ? personaOnly ? '没有找到带角色设定的对话' : '没有找到匹配的历史对话' : '对话会自动保存在这里'}
+            {modeFilter !== 'all' ? `没有${modeLabels[modeFilter]}模式的对话` : sessions.length ? personaOnly ? '没有找到带角色设定的对话' : '没有找到匹配的历史对话' : '对话会自动保存在这里'}
           </div>
         )}
       </div>

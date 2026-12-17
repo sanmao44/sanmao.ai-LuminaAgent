@@ -1,5 +1,6 @@
 export type CangyuanAudioTaskResponse =
   | { kind: 'task'; task: Record<string, unknown> }
+  | { kind: 'url'; url: string }
   | { kind: 'direct'; data: Buffer; contentType: string };
 
 export type CangyuanAudioTaskRequest = {
@@ -10,10 +11,15 @@ export type CangyuanAudioTaskRequest = {
   operation: 'speech' | 'transcription';
 };
 
+type CangyuanAudioSpeechRequest = Omit<CangyuanAudioTaskRequest, 'operation'> & { operation: 'speech' };
+type CangyuanAudioTranscriptionRequest = Omit<CangyuanAudioTaskRequest, 'operation'> & { operation: 'transcription' };
+
 const POLL_INTERVAL_MS = 5_000;
 const MAX_WAIT_MS = 15 * 60 * 1_000;
 const MAX_RETRY_AFTER_MS = 60 * 1_000;
 
+export function requestCangyuanAudioTask(input: CangyuanAudioSpeechRequest): Promise<CangyuanAudioTaskResponse>;
+export function requestCangyuanAudioTask(input: CangyuanAudioTranscriptionRequest): Promise<Exclude<CangyuanAudioTaskResponse, { kind: 'url' }>>;
 export async function requestCangyuanAudioTask(
   input: CangyuanAudioTaskRequest,
 ): Promise<CangyuanAudioTaskResponse> {
@@ -40,6 +46,13 @@ export async function requestCangyuanAudioTask(
 
   if (!response.ok) {
     throw new Error(audioTaskError(input.operation, response.status, initial.payload, initial.text));
+  }
+
+  if (input.operation === 'speech') {
+    const audioUrl = asRecord(initial.payload).audio_url;
+    if (typeof audioUrl === 'string' && audioUrl.trim()) {
+      return { kind: 'url', url: audioUrl.trim() };
+    }
   }
 
   return {

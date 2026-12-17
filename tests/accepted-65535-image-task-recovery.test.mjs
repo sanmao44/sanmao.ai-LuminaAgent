@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import test from 'node:test';
+import { createTsRequire } from './ts-require.mjs';
+
+const root = process.cwd();
+const providersPath = path.resolve(root, 'lib/providers');
+const storePath = path.resolve(root, 'lib/store');
+const logPath = path.resolve(root, 'lib/generation-log');
+const persistencePath = path.resolve(root, 'lib/generation-persistence');
+const provider = { platform: '65535', baseUrl: 'https://api2.65535.space/v1', apiKey: 'fixture' };
+const model = { id: 'banana-model', rawId: 'gemini-nano-banana-3' };
+const image = { url: 'https://cdn.example.test/layer.png', providerTaskMetadata: { costUsd: 0.08, imageSizeTier: '2K', size: '2048x2048', expiresAt: '2026-12-20T12:00:00Z' } };
+
+function createHarness(overrides = {}) {
+  let log = {
+    id: 'local-log', createdAt: new Date(Date.now() - 1000).toISOString(),
+    status: 'pending', mode: 'generate', providerPlatform: '65535', providerTaskId: 'provider-task',
+    modelId: model.id, imageTask: 'RASTER_LAYERING', prompt: 'fixture',
+  };
+  const writes = [];
+  const calls = { query: [], persist: [] };
+  const fakeProviderModule = {
+    imageDownloadAuth: () => ({ providerName: '65535' }),
+    is65535Provider: (value) => value?.platform === '65535',
+    query65535ImageTask: async (...args) => { calls.query.push(args); return overrides.queryResult || { status: 'pending', message: 'still working' }; },
+  };
+  const fakeLogModule = {
+    findGenerationLog: async (id) => id === log.id ? log : undefined,
+    finishGenerationLog: async (id, patch) => { writes.push({ id, patch }); log = { ...log, ...patch }; },
+  };
+  const fakeStoreModule = {
+    getRuntimeImageModelForCapability: async () => ({ model, provider: { ...provider, imageStoragePath: '/images' } }),
+  };
+  const fakePersistenceModule = {
+    persistGenerationResult: async (options) => {
+      calls.persist.push(options);
+      return { images: options.images, path: '/images', remoteFallbacks: [] };
+    },
+  };
+  const load = createTsRequire(root, {
+    [providersPath]: fakeProviderModule,
+    [storePath]: fakeStoreModule,
+    [logPath]: fakeLogModule,
+    [persistencePath]: fakePersistenceModule,
+  });
+  const application = load('./apps/api/accepted-65535-image-task-recovery-application');
+  return { application, calls, writes, readLog: () => log };
+}
+
+test('accepted 65535 layering task can be polled once and remains pending without resubmission', async () => {
+  const harness = createHarness();
+  const result = await harness.application.recoverAccepted65535ImageTask({ logId: 'local-log' });
+
+  assert.equal(result.status, 'pending');
+  assert.match(result.message, /still working/);
+  assert.equal(harness.calls.query.length, 1);
+  assert.equal(harness.calls.query[0][1], 'provider-task');
+  assert.deepEqual(harness.calls.query[0][2], { allowSvgOutput: false, signal: undefined });
+  assert.equal(harness.calls.persist.length, 0);
+  assert.equal(harness.readLog().status, 'pending');
+  assert.equal(harness.readLog().errorCode, 'provider_result_pending');
+});
+
+test('completed accepted task persists every result and writes provider metadata into the original log', async () => {
+  const harness = createHarness({ queryResult: { status: 'success', images: [image, { url: 'https://cdn.example.test/layer-2.png' }] } });
+  const result = await harness.application.recoverAccepted65535ImageTask({ logId: 'local-log' });
+
+  assert.equal(result.status, 'success');
+  assert.equal(harness.calls.query[0][2].allowSvgOutput, false);
+  assert.equal(harness.calls.persist.length, 1);
+  assert.equal(harness.calls.persist[0].logId, 'local-log');
+  assert.equal(harness.calls.persist[0].images.length, 2);
+  assert.deepEqual(harness.writes.at(-1).patch, {
+    costUsd: 0.08, imageSizeTier: '2K', resolution: '2K', outputSize: '2048x2048', imageExpiresAt: '2026-12-20T12:00:00Z',
+  });
+  assert.equal(result.log.status, 'success');
+  assert.equal(result.log.imageUrls.length, 2);
+});
+
+test('invalid, unrelated and stale-unconfirmed logs are gated to prevent blind task lookups', async () => {
+  const invalid = createHarness();
+  assert.equal((await invalid.application.recoverAccepted65535ImageTask({ logId: '../other' })).status, 'error');
+  assert.equal(invalid.calls.query.length, 0);
+
+  const unrelated = createHarness();
+  unrelated.readLog().providerPlatform = 'custom';
+  const unavailable = await unrelated.application.recoverAccepted65535ImageTask({ logId: 'local-log' });
+  assert.equal(unavailable.status, 'error');
+  assert.equal(unrelated.calls.query.length, 0);
+
+  const stale = createHarness();
+  stale.readLog().status = 'error';
+  stale.readLog().errorCode = 'provider_result_unconfirmed';
+  const recovered = await stale.application.recoverAccepted65535ImageTask({ logId: 'local-log' });
+  assert.equal(recovered.status, 'pending');
+  assert.equal(stale.calls.query.length, 1);
+});

@@ -1,6 +1,6 @@
 import type { AgentIntentDecision, AgentInteractionMode } from '../contracts/planning';
 
-const PROJECT_REFERENCE = /(?:当前|这个|该|本(?:地)?)\s*(?:项目|仓库|代码|程序|应用|工程|测试|构建|脚本)|(?:项目|仓库|代码|程序|应用|工程|project|repository|codebase)/iu;
+const PROJECT_REFERENCE = /(?:当前|这个|该|本(?:地)?)\s*(?:项目|仓库|代码|软件|程序|应用|工程|测试|构建|脚本|工具)|(?:项目|仓库|代码|软件|程序|应用|工程|project|repository|codebase|software|application|app|program)/iu;
 const LOCAL_SCOPE = /(?:本地|本机|当前项目|这个项目|该项目|项目中|仓库|代码库|工作区|文件夹|文件目录|桌面|电脑|窗口|终端|命令行|浏览器页面|本地文件|本机应用)/iu;
 const LOCAL_ACTION = /(?:读取|查看|列出|修改|编辑|修复|删除|写入|新建|重命名|移动|运行|执行|测试|构建|编译|安装|启动|打开|点击|输入|截图|转换|上传|保存|排查|检查|create|edit|fix|delete|write|run|execute|test|build|install|open|click|type)/iu;
 const COMMAND_LINE = /(?:^|\s)(?:npm|npx|pnpm|yarn|bun|node|python(?:3)?|pip|pytest|cargo|rustc|go|dotnet|git)(?:\s|$)/iu;

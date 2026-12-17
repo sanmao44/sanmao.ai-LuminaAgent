@@ -940,6 +940,14 @@ test('work mode upgrades project failure reports only with server-confirmed writ
   assert.equal(writable.intent.mode, 'execute');
   assert.equal(writable.filesystem, true);
 
+  const softwareFailure = routing.classifyAgentRequest('这个软件打不开了', {}, {
+    interactionMode: 'work',
+    projectWritable: true,
+    webMode: 'off',
+  });
+  assert.equal(softwareFailure.intent.mode, 'execute');
+  assert.equal(softwareFailure.filesystem, true);
+
   const readOnly = routing.classifyAgentRequest('当前项目构建失败', {}, {
     interactionMode: 'work',
     projectWritable: false,
@@ -947,6 +955,14 @@ test('work mode upgrades project failure reports only with server-confirmed writ
   });
   assert.notEqual(readOnly.intent.mode, 'execute');
   assert.equal(readOnly.filesystem, false);
+
+  const readOnlySoftwareFailure = routing.classifyAgentRequest('这个软件打不开了', {}, {
+    interactionMode: 'work',
+    projectWritable: false,
+    webMode: 'off',
+  });
+  assert.notEqual(readOnlySoftwareFailure.intent.mode, 'execute');
+  assert.equal(readOnlySoftwareFailure.filesystem, false);
 
   const explicitCommand = routing.classifyAgentRequest('请运行 npm test', {}, {
     interactionMode: 'work',

@@ -7,11 +7,13 @@ import { BANANA3_SVG_MAX_DIMENSION } from "@/lib/65535-image-capabilities";
 
 type Props = {
   banana3: boolean;
+  image2n: boolean;
   complexity: boolean;
   referenceCount: number;
   portalZIndex: number;
   settings: ImageCreationSettings;
   onChange: (settings: ImageCreationSettings) => void;
+  visibility?: 'all' | 'mode' | 'advanced';
 };
 
 const layeringTasks: Array<{ value: ImageTask | "ordinary"; label: string }> = [
@@ -22,17 +24,25 @@ const layeringTasks: Array<{ value: ImageTask | "ordinary"; label: string }> = [
 
 export default function ImageModel65535Options({
   banana3,
+  image2n,
   complexity,
   referenceCount,
   portalZIndex,
   settings,
   onChange,
+  visibility = 'all',
 }: Props) {
   const canLayer = referenceCount <= 1;
 
   return (
     <>
-      {banana3 && (
+      {visibility !== 'mode' && image2n && (
+        <div className="creation-field">
+          <small>GPT Image 2-n</small>
+          <em>支持在提示词中要求多张统一风格的图片；此模型不支持质量、数量参数或原生 4K，单次生成可能需要约 400–500 秒。请在提示词中说明每张图的内容与比例。</em>
+        </div>
+      )}
+      {visibility !== 'advanced' && banana3 && (
         <div className="creation-field creation-65535-image-layering">
           <small>图片生成模式</small>
           <div className="canvas-parameter-options" role="group" aria-label="图片生成模式">
@@ -70,7 +80,7 @@ export default function ImageModel65535Options({
         </div>
       )}
 
-      {banana3 && (
+      {visibility !== 'mode' && banana3 && (
         <label className="creation-field">
           <small>思考档位</small>
           <SelectMenu
@@ -92,7 +102,7 @@ export default function ImageModel65535Options({
         </label>
       )}
 
-      {complexity && (
+      {visibility !== 'mode' && complexity && (
         <label className="creation-field">
           <small>规划复杂度</small>
           <SelectMenu

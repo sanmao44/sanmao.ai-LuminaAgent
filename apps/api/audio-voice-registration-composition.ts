@@ -8,8 +8,9 @@ import { CangyuanSpeechVoiceError, listCangyuanSpeechVoices, previewCangyuanSpee
 const REGISTRATION_TARGET_MODELS: Readonly<Record<SpeechVoiceRegistrationInput['registrationModel'], readonly string[]>> = Object.freeze({
   'voice-clone-tts': Object.freeze(['voice-clone-tts']),
   'elevenlabs-voice-clone': Object.freeze(['elevenlabs-voice-clone']),
-  'minimax-speech-2.8-hd': Object.freeze(['minimax-speech-2.8-hd', 'minimax-speech-2.8-turbo', 'minimax-speech-2.8-hd-tts', 'minimax-speech-2.8-turbo-tts']),
-  'minimax-speech-2.8-turbo': Object.freeze(['minimax-speech-2.8-hd', 'minimax-speech-2.8-turbo', 'minimax-speech-2.8-hd-tts', 'minimax-speech-2.8-turbo-tts']),
+  'minimax-voice-clone': Object.freeze(['minimax-speech-2.8-hd', 'minimax-speech-2.8-turbo', 'minimax-audio-speech-2.8-hd', 'minimax-audio-speech-2.8-turbo']),
+  'minimax-speech-2.8-hd-clone': Object.freeze(['minimax-speech-2.8-hd-tts']),
+  'minimax-speech-2.8-turbo-clone': Object.freeze(['minimax-speech-2.8-turbo-tts']),
 });
 
 async function runtimeFor(input: SpeechVoiceRegistrationInput | SpeechVoiceListInput | SpeechVoicePreviewInput) {

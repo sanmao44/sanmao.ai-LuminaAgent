@@ -28,13 +28,13 @@ export default function SidebarNavigation({
 }: SidebarNavigationProps) {
   return (
     <>
-      <div className="nav-caption image-tools-caption">创作</div>
-      <nav aria-label="创作工具" className="main-nav image-tools-nav">
+      <div className="nav-caption image-tools-caption">工具与记录</div>
+      <nav aria-label="工具与记录" className="main-nav image-tools-nav">
         <button aria-label="角度控制台" aria-current={section === 'angle' ? 'page' : undefined} data-tooltip="角度控制台" className={section === 'angle' ? 'active' : ''} onClick={() => onSection('angle')}>
           <Icon name="adjust" /><span>角度控制台</span>
         </button>
-        <button aria-label={historyNotice ? '创作记录，有新的作品' : logErrorNotice ? '创作记录，有失败任务' : '创作记录'} aria-current={section === 'history' || section === 'logs' ? 'page' : undefined} data-tooltip="创作记录" className={`${section === 'history' || section === 'logs' ? 'active' : ''} history-priority`} onClick={onRecordClick}>
-          <Icon name="history" /><span>创作记录</span>
+        <button aria-label={historyNotice ? '任务与作品，有新的作品' : logErrorNotice ? '任务与作品，有失败任务' : '任务与作品'} aria-current={section === 'history' || section === 'logs' ? 'page' : undefined} data-tooltip="任务与作品" className={`${section === 'history' || section === 'logs' ? 'active' : ''} history-priority`} onClick={onRecordClick}>
+          <Icon name="history" /><span>任务与作品</span>
           {(historyNotice || logErrorNotice) && <i className={logErrorNotice ? 'nav-notice-dot error' : 'nav-notice-dot success'} aria-hidden="true" />}
         </button>
       </nav>
