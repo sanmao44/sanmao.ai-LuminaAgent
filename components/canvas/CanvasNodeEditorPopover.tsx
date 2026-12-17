@@ -399,7 +399,7 @@ function CanvasNodeEditorPopover({
   const dockHint = isUpscaleNode && !isUpscaleResultDraft
     ? (upscaleMissingInput ? "请连接一张已完成的图片" : "连接图片后提交超分")
     : isAgentNode
-      ? "Enter 发送 · Shift + Enter 换行"
+      ? "Enter 生成文字 · Shift + Enter 换行"
       : inPlaceVideo
         ? "引用图片 · 生成新视频"
         : isVideoNode
@@ -412,7 +412,7 @@ function CanvasNodeEditorPopover({
               ? "共同提示词 + 逐条编辑、回车新增"
               : "";
   const promptPlaceholder = isAgentNode
-    ? "输入要交给 Agent 的任务"
+    ? "描述画面，或输入要整理的提示词 / 文案"
     : isVideoNode
       ? "描述动作、镜头和声音"
       : "描述画面主体、环境和光线";
@@ -428,7 +428,7 @@ function CanvasNodeEditorPopover({
       : isUpscaleResultDraft
         ? "生成新图"
       : isAgentNode
-        ? "发送"
+        ? "生成文字"
         : inPlaceVideo
           ? "生成新视频"
           : node.type === "generator"
@@ -1090,7 +1090,7 @@ function CanvasNodeEditorPopover({
             {(!isUpscaleNode || isUpscaleResultDraft) && (
             <div className="canvas-node-editor-prompt-wrap">
               <div className="canvas-node-editor-prompt-label">
-                <span>{isAgentNode ? "Agent 任务" : "提示词"}</span>
+                <span>{isAgentNode ? "提示词 / 文案" : "提示词"}</span>
                 <small>{promptLabelSmall}</small>
                 {promptOptimizationActions}
               </div>
@@ -1340,7 +1340,7 @@ function CanvasNodeEditorPopover({
          </div>}
        </div>
         {!promptExpanded && editorAction && <div className="canvas-node-editor-actions">
-          <span>{isUpscaleNode && !isUpscaleResultDraft ? "连接图片后提交超分" : node.type === "prompt" ? "Enter 发送 · Shift + Enter 换行" : inPlaceVideo ? "引用图片 · 生成新视频" : (node.type === "media" && data.kind === "image" && data.url) || isUpscaleResultDraft ? "当前图片作参考 · 右侧生成新图" : "Ctrl/Cmd + Enter 生成"}</span>
+          <span>{isUpscaleNode && !isUpscaleResultDraft ? "连接图片后提交超分" : node.type === "prompt" ? "Enter 生成文字 · Shift + Enter 换行" : inPlaceVideo ? "引用图片 · 生成新视频" : (node.type === "media" && data.kind === "image" && data.url) || isUpscaleResultDraft ? "当前图片作参考 · 右侧生成新图" : "Ctrl/Cmd + Enter 生成"}</span>
           <div className="canvas-node-editor-action-buttons">
             {isAgentNode && !promptExpanded && readyOneTakeReferences.length >= 2 && (
               <div className="one-take-duration-control canvas-agent-one-take-control">

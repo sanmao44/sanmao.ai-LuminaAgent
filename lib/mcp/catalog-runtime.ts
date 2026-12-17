@@ -274,15 +274,22 @@ function runNpmInstall(
  */
 export async function installCatalogServer(
   id: unknown,
-  options: { dataDir?: string } = {},
+  options: { dataDir?: string; signal?: AbortSignal } = {},
   dependencies: CatalogRuntimeDependencies = {},
 ): Promise<McpCatalogRuntimeStatus> {
   const entry = requireStdioCatalogEntry(id);
+  options.signal?.throwIfAborted();
   if (isCatalogInstalled(entry, options)) return catalogRuntimeStatus(entry.id, options);
   const current = installs.get(entry.id);
   if (current && !current.finished) throw new Error('这个服务正在安装中，请稍候');
   const controller = new AbortController();
   installs.set(entry.id, { child: null, controller, log: '', error: null, finished: false });
+  const abortInstallation = () => {
+    controller.abort(options.signal?.reason instanceof Error ? options.signal.reason : new Error('安装已取消'));
+    try { installs.get(entry.id)?.child?.kill(); } catch {}
+  };
+  options.signal?.addEventListener('abort', abortInstallation, { once: true });
+  if (options.signal?.aborted) abortInstallation();
   // 旧的本地 MCP 进程可能在 Windows 上持有可执行文件；替换运行目录前先收掉它，
   // 但保留用户的启用设置，后续正常启动流程会使用新可执行文件。
   closeStdioServer(entry.id);
@@ -332,6 +339,7 @@ export async function installCatalogServer(
       }
     }
   } finally {
+    options.signal?.removeEventListener('abort', abortInstallation);
     if (archiveTimer) clearTimeout(archiveTimer);
     const job = installs.get(entry.id);
     if (job) {
@@ -419,7 +427,8 @@ export function catalogRuntimeStatus(id: unknown, options: { dataDir?: string; r
  * 打开服务：先落开关，再把进程拉起来并列出工具。
  * 列工具失败不影响开关状态，但会把原因带回去（比如系统里没有可用的浏览器）。
  */
-export async function startCatalogServer(id: unknown, options: { dataDir?: string; roots?: readonly string[] } = {}): Promise<McpCatalogRuntimeStatus> {
+export async function startCatalogServer(id: unknown, options: { dataDir?: string; roots?: readonly string[]; signal?: AbortSignal } = {}): Promise<McpCatalogRuntimeStatus> {
+  options.signal?.throwIfAborted();
   const entry = requireStdioCatalogEntry(id);
   if (!catalogEntryAvailable(entry)) throw new Error('这个服务不适用于当前系统');
   if (!isCatalogInstalled(entry, options)) throw new Error('这个服务还没安装完成');
@@ -446,7 +455,8 @@ export async function startCatalogServer(id: unknown, options: { dataDir?: strin
   setCatalogEntryEnabled(entry.id, true, options);
   const config = catalogServerConfig(entry, { ...options, enabled: true, browser, browserMode, roots });
   try {
-    await listMcpServerTools(config, { timeouts: { list: 20_000 } });
+    await listMcpServerTools(config, { timeouts: { list: 20_000 }, signal: options.signal });
+    options.signal?.throwIfAborted();
   } catch (error) {
     setCatalogEntryEnabled(entry.id, false, options);
     const message = error instanceof Error ? error.message : '启动失败';
@@ -455,6 +465,46 @@ export async function startCatalogServer(id: unknown, options: { dataDir?: strin
     throw new Error(`${entry.name}启动失败：${message}`);
   }
   return catalogRuntimeStatus(entry.id, options);
+}
+
+export type AgentDesktopRuntimePreparation =
+  | { state: 'ready'; installedNow: boolean }
+  | { state: 'unsupported'; reason: string };
+
+type AgentDesktopRuntimePreparationDependencies = {
+  platform: NodeJS.Platform;
+  isAvailable: (entry: McpStdioCatalogEntry) => boolean;
+  isInstalled: (entry: McpStdioCatalogEntry, options: { dataDir?: string }) => boolean;
+  install: (id: string, options: { dataDir?: string; signal?: AbortSignal }) => Promise<unknown>;
+  start: (id: string, options: { dataDir?: string; signal?: AbortSignal }) => Promise<unknown>;
+};
+
+/** Prepare local desktop automation only when an Agent turn explicitly needs it. */
+export async function prepareAgentDesktopRuntime(
+  options: { dataDir?: string; signal?: AbortSignal } = {},
+  dependencies: Partial<AgentDesktopRuntimePreparationDependencies> = {},
+): Promise<AgentDesktopRuntimePreparation> {
+  const entry = requireStdioCatalogEntry('windows-mcp');
+  const platform = dependencies.platform ?? process.platform;
+  if (platform !== 'win32') {
+    return { state: 'unsupported', reason: `当前系统是 ${platform}，SANMAO.AI 尚未接入该系统的原生窗口控制适配器。` };
+  }
+  const isAvailable = dependencies.isAvailable ?? catalogEntryAvailable;
+  if (!isAvailable(entry)) {
+    return { state: 'unsupported', reason: '当前 Windows 设备架构没有可用的桌面控制运行包。' };
+  }
+  options.signal?.throwIfAborted();
+  const runtimeOptions = { ...(options.dataDir ? { dataDir: options.dataDir } : {}) };
+  const isInstalled = dependencies.isInstalled ?? isCatalogInstalled;
+  const installedNow = !isInstalled(entry, runtimeOptions);
+  if (installedNow) {
+    const install = dependencies.install ?? installCatalogServer;
+    await install(entry.id, { ...runtimeOptions, ...(options.signal ? { signal: options.signal } : {}) });
+  }
+  options.signal?.throwIfAborted();
+  const start = dependencies.start ?? startCatalogServer;
+  await start(entry.id, { ...runtimeOptions, ...(options.signal ? { signal: options.signal } : {}) });
+  return { state: 'ready', installedNow };
 }
 
 /** 关掉服务：先落开关，再收进程，避免「开关说关了、进程还在跑」。 */

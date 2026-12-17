@@ -507,6 +507,43 @@ test('contextual latest-update requests keep their topic in the web route plan',
   assert.match(decision.web.query, /特朗普/);
 });
 
+test('explicit corrections resume the requested search while feedback alone stays in chat', () => {
+  const correction = '刚才为什么搜错了？重新查一下特朗普最近的消息';
+  const decision = routing.classifyAgentRequest(correction, {}, { webMode: 'auto' });
+  assert.equal(intentApi.isAgentFeedback(correction), false);
+  assert.equal(intentApi.inferAgentRequestMode(correction), 'execute');
+  assert.equal(decision.route, 'web');
+  assert.equal(decision.tools.useNativeWeb, true);
+  assert.match(decision.web.query, /特朗普/);
+
+  const feedback = '刚才为什么搜错了？';
+  const feedbackDecision = routing.classifyAgentRequest(feedback, {}, { webMode: 'auto' });
+  assert.equal(intentApi.isAgentFeedback(feedback), true);
+  assert.equal(feedbackDecision.intent.mode, 'ask');
+  assert.equal(feedbackDecision.route, 'chat');
+  assert.equal(feedbackDecision.needsTools, false);
+
+  const contextual = routing.classifyAgentRequest('你的回答不对，请按最新资料重新核实', {
+    messages: [
+      { role: 'user', content: '特朗普最近有哪些消息？' },
+      { role: 'assistant', content: '上一轮回答。' },
+    ],
+  }, { webMode: 'auto' });
+  assert.equal(contextual.route, 'web');
+  assert.equal(contextual.tools.useNativeWeb, true);
+  assert.match(contextual.web.query, /特朗普最近有哪些消息/);
+});
+
+test('a correction that asks for project repair and retesting resumes the filesystem route', () => {
+  const instruction = '你前面代码修错了，按测试报错修好并复跑';
+  const decision = routing.classifyAgentRequest(instruction, {}, { webMode: 'off' });
+  assert.equal(intentApi.isAgentFeedback(instruction), false);
+  assert.equal(intentApi.inferAgentRequestMode(instruction), 'execute');
+  assert.equal(decision.route, 'filesystem');
+  assert.equal(decision.filesystem, true);
+  assert.equal(decision.tools.useFilesystemMcp, true);
+});
+
 test('gates MCP, skills and native web by the bounded route plan', () => {
   const chat = routing.classifyAgentRequest('什么是 Fast Browser Use？');
   assert.equal(chat.tools.useMcp, false);

@@ -4,7 +4,9 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-const load = createTsRequire(process.cwd());
+const load = createTsRequire(process.cwd(), {
+  './AgentExecutionPlanCard.module.css': { __esModule: true, default: {} },
+});
 const { default: AgentMessagePending } = load('./components/AgentMessagePending');
 const { default: AgentProgressSummary } = load('./components/AgentProgressSummary');
 

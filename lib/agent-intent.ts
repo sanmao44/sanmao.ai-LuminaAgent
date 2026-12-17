@@ -3,6 +3,7 @@ export type AgentRequestMode = 'execute' | 'ask' | 'discuss' | 'follow_up' | 'un
 import type { CreativeRoute } from '@/packages/contracts/creative';
 import type { AgentRequestRoute } from '@/packages/contracts/planning';
 import type { AgentBudgetProfile, AgentDecisionCapability, AgentDecisionOperation, AgentExecutionTarget, AgentStructuredDecision } from '@/packages/contracts/agent-decision';
+import { hasExplicitProjectRecoveryRequest, hasExplicitSearchRecoveryRequest } from '../packages/agent-core/execution-recovery-intent';
 
 export type AgentIntentMessage = {
   role?: 'user' | 'assistant' | string;
@@ -73,6 +74,8 @@ const visualTextArtifactPattern = /(?:图片|图像|海报|封面|插画|插图|
 const writeForVisualPattern = /(?:给|为|帮).{0,10}(?:图片|图像|海报|封面|插画|宣传图|广告图)[^，。！？!?；;]{0,12}(?:写|生成|优化|提供|输出|整理).{0,12}(?:文案|标题|描述|说明|提示词|prompt|配文)/i;
 const questionOrAnalysisPattern = /(?:为什么|怎么做|如何做|教程|步骤|方法|技巧|解释|分析|比较|建议|了解|是什么|是否|能不能|可以吗|吗[？?]?$|[？?]$)/i;
 const imageMetadataQuestionPattern = /(?:这张|这幅|该图|这张图|这幅图|图片|图像|结果|刚才|上一张).{0,36}(?:用什么|哪个|哪种|什么模型|模型名称|模型型号|服务商|供应商|参数|尺寸|比例|来源|生成记录|生成时间|生成信息)/i;
+const visualInspectionPattern = /(?:描述|介绍|分析|识别|辨认|观察|审视|点评|评价|看看|看一看).{0,18}(?:这张|这幅|图片|图像|照片|图中|图里|画面|主体|内容|场景|物体|人物|角色|车型|车辆|image|picture|photo|frame|scene)|(?:这张图|这幅图|图中|图里|图片|图像|照片|画面).{0,28}(?:是什么|有什么|有哪些|是谁|哪款|哪个品牌|什么品牌|什么车型|描述|分析|识别|辨认)|(?:这是什么|这是什么东西|这是什么车|这是谁|是什么品牌|哪款车|what(?:'s| is) (?:in|this)|describe (?:the|this) (?:image|picture|photo|frame)|analy[sz]e (?:the|this) (?:image|picture|photo|frame)|identify (?:the|this) (?:image|picture|photo|object)|(?:review|suggestions?) (?:for|about) (?:the|this) (?:image|picture|photo|design))/iu;
+const visualAdvicePattern = /(?:修改|调整|优化|改进|设计).{0,12}建议|(?:这张|图片|画面|图像|照片|图中).{0,20}(?:建议|点评|评价)/iu;
 const vagueCreativePattern = /(?:帮我|给我|请|我要|我想要|麻烦|来|做|搞|弄|生成|制作|创建|设计).{0,16}(?:宣传|推广|营销|广告|活动|新品|内容|方案|套|东西)(?:吧|呢|呀|啊)?$/i;
 const vagueFollowUpPattern = /^(?:继续|再来一个|再来一版|再来几版|这个再|这张再|按刚才|按照刚才|基于这个|基于这张|把它|它再|再短一点|再详细一点|更高级一点|更年轻一点|更简洁一点|优化一下|改一下|换一下|调整一下)/i;
 const directImageDeliveryCommandPattern = /^(?:(?:请|现在|直接|赶紧|快点|马上|立刻|尽快)\s*)?(?:(?:你)?给我|我(?:(?:(?:都)?说了|叫你(?:直接)?给我)\s*[，,]?\s*)?(?:我)?(?:就)?要|我想要|我叫你(?:直接)?给我|帮我)\s*(?:(?:赶紧|快点|马上|立刻|尽快|现在)\s*)?(?:生图|出图|生成(?:一张)?(?:图片?|图像|图)|画(?:图|一张图)|(?:一张)?(?:图片|图像|图))\s*(?:吧|啊|呀|呢)?[!！。.\s]*$/iu;
@@ -152,6 +155,7 @@ const unwantedActionReportPattern = /^(?:我(?:没有|没|并未|并没有)[^！
 
 /** Discussion of an action never authorizes replaying the action. */
 export function isAgentFeedback(text: string) {
+  if (hasExplicitSearchRecoveryRequest(text) || hasExplicitProjectRecoveryRequest(text)) return false;
   const action = /(?:联网|连网|上网|搜|查资料|去查|连什么网|连啥网|调用工具|打开浏览器)/u;
   const aboutAction = /^(?:请问|我想知道)?(?:你|您|助手|系统|它|他)?(?:刚才|刚刚|现在|目前|当前|这次|上一轮)?(?:到底|又|还)?(?:谁让|谁叫|怎么|为什么|为何|干嘛|凭什么|为啥|是不是|还要|非得|需要|非要|老是|总是|一直|擅自|自动|在干什么|连什么网)/u;
   const objection = /(?:我|用户).{0,6}(?:没|没有|从没|并未|未曾)(?:要求|让|叫|要|说|请|指示|授权)/u;
@@ -175,6 +179,8 @@ function hasExplicitExecutionFrame(text: string) {
     || contextualTaskPattern.test(text)
     || isExplicitMcpUse(text)
     || isMcpServiceManagementInstruction(text)
+    || hasExplicitSearchRecoveryRequest(text)
+    || hasExplicitProjectRecoveryRequest(text)
     || delegatedTaskPattern.test(text)
     || taskVerbPattern.test(text)
     || (localInspectionTargetPattern.test(text) && localInspectionActionPattern.test(text));
@@ -323,6 +329,18 @@ export function isPromptOnlyRequest(input: string) {
   if (!hasPromptRequest(value)) return false;
   if (hasIndependentPromptAndImageRequest(value)) return false;
   return true;
+}
+
+/** True when attached pixels are needed to answer the user's visual question. */
+export function requestsImageUnderstanding(input: string) {
+  if (!clean(input)) return true; // An image-only turn asks the Agent to inspect the attachment by default.
+  const text = imageTurnEvidence(input, true).instruction;
+  if (!text || isPromptOnlyRequest(text) || containsDirectImageDeliveryCommand(text)
+    || imageMetadataQuestionPattern.test(text)) return false;
+  if (visualAdvicePattern.test(text)) return true;
+  if (isImageEditRequest(text)) return false;
+  return visualInspectionPattern.test(text)
+    || /^(?:分析|描述|介绍|识别|辨认|看看|看一看|评价|点评)(?:一下|下)?[。！？?]*$/iu.test(text.trim());
 }
 
 /**

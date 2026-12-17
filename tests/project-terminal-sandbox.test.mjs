@@ -8,7 +8,7 @@ import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd());
 const { createProjectTerminalSandboxRunner, isFixedPythonDependencyRestoreCommand } = load('./lib/agent/project-terminal-sandbox');
-const { PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS } = load('./packages/contracts/project-terminal');
+const { PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, isFixedPnpmDependencyRestoreCommand, isFixedYarnDependencyRestoreCommand, projectPnpmDependencyRestoreCommand, projectYarnDependencyRestoreCommand } = load('./packages/contracts/project-terminal');
 
 function sandboxProcess({ stdout = '', stderr = '', wait = { exitCode: 0, timedOut: false }, onKill } = {}) {
   const standardOutput = new PassThrough();
@@ -181,6 +181,101 @@ test('npm dependency restore gets only its dedicated egress profile and isolated
   assert.equal(spawnCount, 1, 'a network profile cannot be attached to a different shell command');
 });
 
+test('pnpm restore accepts only the version-pinned install command and uses isolated public-registry state', async (t) => {
+  const { project } = testDirectories(t);
+  let request;
+  let spawnCount = 0;
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+    probe: async (value) => { request = value; return { tier: 'base-container', warnings: [] }; },
+    spawn: async (value) => { spawnCount += 1; request = value; return sandboxProcess(); },
+  };
+  const runner = createProjectTerminalSandboxRunner({
+    loadRuntime: async () => runtime,
+    getEnvironment: () => ({ PATH: 'safe-path', NPM_TOKEN: 'must-not-enter-the-child-environment', PNPM_CONFIG_REGISTRY: 'https://attacker.example/' }),
+  });
+  const command = projectPnpmDependencyRestoreCommand('9.0.0', process.platform);
+  assert.equal(isFixedPnpmDependencyRestoreCommand(command), true);
+  assert.equal(isFixedPnpmDependencyRestoreCommand(command + ' && sendSecrets()'), false);
+  assert.equal(isFixedPnpmDependencyRestoreCommand(command.replace(' --ignore-workspace', '')), false, 'the fixed egress command must isolate parent workspaces');
+  const result = await runner({ directory: project, command, networkProfile: 'pnpm-registry' }, {
+    id: 'pnpm-restore', label: 'pnpm restore',
+  });
+  const temporaryPath = request.filesystem.readwritePaths.find((entry) => entry !== project);
+  assert.equal(result.state, 'succeeded');
+  assert.deepEqual(request.network, {
+    egress: { default: 'deny', allow: [{ ports: [
+      { protocol: 'tcp', port: 443 }, { protocol: 'tcp', port: 53 }, { protocol: 'udp', port: 53 },
+    ] }] },
+    ingress: { default: 'deny', hostLoopback: 'deny' },
+  });
+  assert.equal(request.environment.NPM_CONFIG_REGISTRY, 'https://registry.npmjs.org/');
+  assert.equal(request.environment.NPM_CONFIG_IGNORE_SCRIPTS, 'true');
+  assert.equal(request.environment.PNPM_CONFIG_REGISTRY, 'https://registry.npmjs.org/');
+  assert.equal(request.environment.PNPM_CONFIG_HOME, temporaryPath);
+  assert.equal(request.environment.PNPM_CONFIG_STORE_DIR, path.join(temporaryPath, 'pnpm-store'));
+  assert.equal(request.environment.PNPM_CONFIG_IGNORE_SCRIPTS, 'true');
+  assert.equal(request.environment.PNPM_CONFIG_IGNORE_PNPMFILE, 'true');
+  assert.equal(request.environment.npm_config_userconfig, path.join(temporaryPath, 'empty-user.npmrc'));
+  assert.equal(request.environment.NPM_TOKEN, undefined);
+  assert.equal(request.environment.PNPM_CONFIG_REGISTRY.includes('attacker'), false);
+  assert.equal(existsSync(temporaryPath), false);
+
+  const rejected = await runner({ directory: project, command: command + ' && sendSecrets()', networkProfile: 'pnpm-registry' }, {
+    id: 'invalid-pnpm-command', label: 'invalid pnpm command',
+  });
+  assert.equal(rejected.started, false);
+  assert.equal(spawnCount, 1, 'network egress stays bound to the exact pnpm restore invocation');
+});
+
+test('Yarn restore accepts only the pinned Corepack command and disables project scripts in isolated state', async (t) => {
+  const { project } = testDirectories(t);
+  let request;
+  let spawnCount = 0;
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+    probe: async (value) => { request = value; return { tier: 'base-container', warnings: [] }; },
+    spawn: async (value) => { spawnCount += 1; request = value; return sandboxProcess(); },
+  };
+  const runner = createProjectTerminalSandboxRunner({
+    loadRuntime: async () => runtime,
+    getEnvironment: () => ({ PATH: 'safe-path', NPM_TOKEN: 'must-not-enter-the-child-environment', YARN_NPM_REGISTRY_SERVER: 'https://attacker.example/' }),
+  });
+  const command = projectYarnDependencyRestoreCommand('4.19.0', process.platform);
+  const pinnedCommand = projectYarnDependencyRestoreCommand(`4.19.0+sha512.${'a'.repeat(128)}`, process.platform);
+  assert.equal(isFixedYarnDependencyRestoreCommand(pinnedCommand), true);
+  assert.equal(isFixedYarnDependencyRestoreCommand(command), false, 'Corepack must receive a verified packageManager integrity value');
+  assert.equal(isFixedYarnDependencyRestoreCommand(pinnedCommand.replace('sha512.', 'sha224.')), false);
+  assert.equal(isFixedYarnDependencyRestoreCommand(pinnedCommand + ' && sendSecrets()'), false);
+  assert.equal(isFixedYarnDependencyRestoreCommand(pinnedCommand.replace('corepack@0.37.0', 'corepack@0.36.0')), false);
+  const result = await runner({ directory: project, command: pinnedCommand, networkProfile: 'yarn-registry' }, {
+    id: 'yarn-restore', label: 'yarn restore',
+  });
+  const temporaryPath = request.filesystem.readwritePaths.find((entry) => entry !== project);
+  assert.equal(result.state, 'succeeded');
+  assert.equal(request.environment.NPM_CONFIG_REGISTRY, 'https://registry.npmjs.org/');
+  assert.equal(request.environment.COREPACK_NPM_REGISTRY, 'https://registry.npmjs.org/');
+  assert.equal(request.environment.COREPACK_HOME, path.join(temporaryPath, 'corepack-home'));
+  assert.equal(request.environment.COREPACK_ON_UNVERIFIED_DOWNLOAD, 'error');
+  assert.equal(request.environment.YARN_NPM_REGISTRY_SERVER, 'https://registry.npmjs.org');
+  assert.equal(request.environment.YARN_ENABLE_SCRIPTS, 'false');
+  assert.equal(request.environment.YARN_ENABLE_GLOBAL_CACHE, 'true');
+  assert.equal(request.environment.YARN_NODE_LINKER, 'node-modules');
+  assert.equal(request.environment.yarn_enable_global_cache, 'true');
+  assert.equal(request.environment.yarn_node_linker, 'node-modules');
+  assert.equal(request.environment.LOCALAPPDATA, temporaryPath);
+  assert.equal(request.environment.YARN_GLOBAL_FOLDER, path.join(temporaryPath, 'yarn-global'));
+  assert.equal(request.environment.YARN_CACHE_FOLDER, path.join(temporaryPath, 'yarn-cache'));
+  assert.equal(request.environment.NPM_TOKEN, undefined);
+  assert.equal(existsSync(temporaryPath), false);
+
+  const rejected = await runner({ directory: project, command: pinnedCommand + ' && sendSecrets()', networkProfile: 'yarn-registry' }, {
+    id: 'invalid-yarn-command', label: 'invalid yarn command',
+  });
+  assert.equal(rejected.started, false);
+  assert.equal(spawnCount, 1, 'Yarn egress stays bound to the exact pinned restore command');
+});
+
 test('Python restore profile accepts only a fixed hash-locked wheel command and isolated PyPI config', async (t) => {
   const { project } = testDirectories(t);
   let request;
@@ -232,6 +327,95 @@ test('Python restore profile accepts only a fixed hash-locked wheel command and 
   });
   assert.equal(rejected.started, false);
   assert.equal(spawnCount, 2, 'the profile rejects any command beyond the fixed hashed wheel installation');
+});
+
+test('Go proxy access is limited to the fixed module download and an isolated module cache', async (t) => {
+  const { root, project } = testDirectories(t);
+  const dataDirectory = path.join(root, 'sanmao-data');
+  const cacheDirectory = path.join(dataDirectory, 'project-go-cache');
+  mkdirSync(cacheDirectory, { recursive: true });
+  let request;
+  let spawnCount = 0;
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+    probe: async (value) => { request = value; return { tier: 'base-container', warnings: [] }; },
+    spawn: async (value) => { spawnCount += 1; request = value; return sandboxProcess(); },
+  };
+  const runner = createProjectTerminalSandboxRunner({
+    loadRuntime: async () => runtime,
+    getDataDirectory: () => dataDirectory,
+    getEnvironment: () => ({
+      PATH: 'safe-path', GOPROXY: 'https://attacker.example', GOSUMDB: 'off',
+      GOWORK: 'attacker.work', GOENV: 'attacker.env', GOTOOLCHAIN: 'auto',
+    }),
+  });
+  const restored = await runner({ directory: project, command: 'go mod download', networkProfile: 'go-proxy',
+    goModuleCacheDirectory: cacheDirectory }, { id: 'go-restore', label: 'Go dependency restore' });
+  assert.equal(restored.state, 'succeeded');
+  assert.deepEqual(request.network, {
+    egress: { default: 'deny', allow: [{ ports: [
+      { protocol: 'tcp', port: 443 }, { protocol: 'tcp', port: 53 }, { protocol: 'udp', port: 53 },
+    ] }] },
+    ingress: { default: 'deny', hostLoopback: 'deny' },
+  });
+  assert.equal(request.environment.GOPROXY, 'https://proxy.golang.org');
+  assert.equal(request.environment.GOSUMDB, 'sum.golang.org');
+  assert.equal(request.environment.GOMODCACHE, cacheDirectory);
+  assert.equal(request.environment.GOWORK, 'off');
+  assert.equal(request.environment.GOENV, 'off');
+  assert.equal(request.environment.GOTOOLCHAIN, 'local');
+  assert.equal(request.environment.GOPRIVATE, '');
+  assert.ok(request.filesystem.readwritePaths.includes(cacheDirectory));
+
+  const networkDenied = await runner({ directory: project, command: 'go test ./...',
+    goModuleCacheDirectory: cacheDirectory }, { id: 'go-test', label: 'Go test' });
+  assert.equal(networkDenied.state, 'succeeded');
+  assert.deepEqual(request.network, { egress: { default: 'deny' }, ingress: { default: 'deny', hostLoopback: 'deny' } });
+  assert.equal(request.environment.GOPROXY, 'off');
+  assert.equal(request.environment.GOSUMDB, 'off');
+  assert.equal(request.environment.GOMODCACHE, cacheDirectory);
+
+  const invalidCommand = await runner({ directory: project, command: 'go mod download && sendSecrets()',
+    networkProfile: 'go-proxy', goModuleCacheDirectory: cacheDirectory }, { id: 'invalid-go-restore', label: 'Invalid Go restore' });
+  assert.equal(invalidCommand.started, false);
+  const outsideCache = await runner({ directory: project, command: 'go mod download', networkProfile: 'go-proxy',
+    goModuleCacheDirectory: project }, { id: 'outside-go-cache', label: 'Outside cache' });
+  assert.equal(outsideCache.started, false);
+  assert.equal(spawnCount, 2, 'invalid requests never launch a process');
+});
+
+test('a managed Go installation is exposed through a private read-only GOROOT', async (t) => {
+  const { root, project } = testDirectories(t);
+  const dataDirectory = path.join(root, 'sanmao-data');
+  const goRoot = path.join(dataDirectory, 'agent', 'toolchains', 'go', 'windows-amd64', 'go1.27.5');
+  mkdirSync(path.join(goRoot, 'bin'), { recursive: true });
+  let request;
+  let spawnCount = 0;
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+    probe: async (value) => { request = value; return { tier: 'base-container', warnings: [] }; },
+    spawn: async (value) => { spawnCount += 1; request = value; return sandboxProcess(); },
+  };
+  const runner = createProjectTerminalSandboxRunner({
+    loadRuntime: async () => runtime,
+    getDataDirectory: () => dataDirectory,
+    getEnvironment: () => ({ PATH: 'safe-path', GOROOT: 'attacker-root', GOTOOLCHAIN: 'auto' }),
+  });
+  const result = await runner({ directory: project, command: 'go test ./...', goToolchainRootDirectory: goRoot }, {
+    id: 'go-managed-toolchain', label: 'Go managed toolchain',
+  });
+  assert.equal(result.state, 'succeeded');
+  assert.equal(request.environment.GOROOT, goRoot);
+  assert.equal(request.environment.PATH, [path.join(goRoot, 'bin'), 'safe-path'].join(path.delimiter));
+  assert.equal(request.environment.GOTOOLCHAIN, 'local');
+  assert.equal(request.environment.GOPROXY, 'off');
+  assert.ok(request.filesystem.readonlyPaths.includes(goRoot));
+
+  const invalid = await runner({ directory: project, command: 'go version', goToolchainRootDirectory: project }, {
+    id: 'go-untrusted-toolchain', label: 'Go untrusted toolchain',
+  });
+  assert.equal(invalid.started, false);
+  assert.equal(spawnCount, 1, 'a toolchain outside the private data directory never starts');
 });
 
 test('Windows PowerShell command is encoded without changing the approved shell text', async (t) => {

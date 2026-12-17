@@ -36,6 +36,10 @@ test('CLI-first preference applies only to executable code work with an authoriz
   assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: 'inspect the repository and run npm test' }), true);
   assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '运行 python app.py；缺依赖时按项目哈希锁安装后复测。' }), true);
   assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '在当前项目运行 pytest' }), true);
+  for (const command of ['go test ./...', 'go run ./cmd/app', 'go build ./...', 'go vet ./...', 'go fmt ./...', 'go mod tidy']) {
+    assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '运行 ' + command }), true, command);
+  }
+  assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '请问如何运行 go test？' }), false);
   assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: '如何运行 npm test？' }), false);
   assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: 'Explain how npm test works.' }), false);
   assert.equal(isExecutableProjectCodeRequest({ ...executable, requestText: 'Can you fix the repository bug?' }), true);
@@ -166,6 +170,260 @@ test('only an unambiguous npm project with a public lockfile receives the fixed 
   assert.equal(executions[7].networkProfile, undefined, 'the network profile cannot be combined with shell commands');
 });
 
+test('Go recovery requires a trusted module manifest and uses a private module cache', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-terminal-go-'));
+  const project = path.join(root, 'project');
+  await mkdir(project);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const moduleHash = Buffer.alloc(32, 7).toString('base64');
+  const goMod = 'module example.com/fixture\n\ngo 1.24\n\nrequire example.com/dependency v1.2.3\n';
+  const goSum = 'example.com/dependency v1.2.3 h1:' + moduleHash + '\nexample.com/dependency v1.2.3/go.mod h1:' + moduleHash + '\n';
+  await writeFile(path.join(project, 'go.mod'), goMod);
+  await writeFile(path.join(project, 'go.sum'), goSum);
+  const { createProjectTerminalPort } = load('./lib/agent/project-terminal');
+  const executions = [];
+  const dataDirectory = path.join(root, 'sanmao-data');
+  const port = createProjectTerminalPort({
+    listAuthorizedRoots: () => [project],
+    getDataDirectory: () => dataDirectory,
+    runSandboxedCommand: async (request) => {
+      executions.push(request);
+      return { id: 'go-command', label: 'Go command', executable: 'OS sandbox', args: [request.command], directory: project,
+        state: 'succeeded', exitCode: 0, durationMs: 1, stdout: '', stderr: '', outputTruncated: false, started: true };
+    },
+  });
+
+  assert.equal(port.automaticGoDependencyRestoreCommand(project, 'go test ./...'), 'go mod download');
+  assert.equal(port.automaticGoDependencyRestoreCommand(project, 'go build ./cmd/app'), 'go mod download');
+  assert.equal(port.automaticGoDependencyRestoreCommand(project, 'go test ./... && echo unsafe'), undefined);
+  assert.equal(port.automaticGoDependencyRestoreCommand(path.dirname(project), 'go test ./...'), undefined,
+    'a project outside the authorized roots cannot receive dependency egress');
+
+  await port.run({ directory: project, command: 'go test ./...' });
+  assert.equal(executions[0].networkProfile, undefined, 'ordinary Go commands never receive dependency network access');
+  assert.ok(executions[0].goModuleCacheDirectory.startsWith(dataDirectory));
+  await port.run({ directory: project, command: 'go mod download' });
+  assert.equal(executions[1].networkProfile, 'go-proxy', 'only the fixed restore gets the Go proxy profile');
+
+  await writeFile(path.join(project, 'go.mod'), goMod + '\nreplace example.com/dependency => ../dependency\n');
+  assert.equal(port.automaticGoDependencyRestoreCommand(project, 'go test ./...'), undefined,
+    'local replace directives cannot widen module downloads');
+  await writeFile(path.join(project, 'go.mod'), goMod);
+  await writeFile(path.join(project, 'go.work'), 'go 1.24\nuse .\n');
+  assert.equal(port.automaticGoDependencyRestoreCommand(project, 'go test ./...'), undefined,
+    'workspace overrides are not accepted for automatic repair');
+  await rm(path.join(project, 'go.work'));
+  await writeFile(path.join(project, 'go.sum'), 'example.com/dependency v1.2.3 h1:' + moduleHash + '\n');
+  assert.equal(port.automaticGoDependencyRestoreCommand(project, 'go test ./...'), 'go mod download',
+    'a valid module checksum is sufficient when the go.mod checksum is not yet listed');
+  await writeFile(path.join(project, 'go.sum'), 'example.com/dependency v1.2.3 h1:invalid\n');
+  assert.equal(port.automaticGoDependencyRestoreCommand(project, 'go test ./...'), undefined,
+    'malformed checksum entries reject the network restore');
+  await writeFile(path.join(project, 'go.sum'), goSum);
+  await writeFile(path.join(project, 'go.mod'), goMod.replace('v1.2.3', 'v1.2.4'));
+  assert.equal(port.automaticGoDependencyRestoreCommand(project, 'go test ./...'), undefined,
+    'every required module version must have a checksum entry');
+});
+
+test('a missing Go toolchain is installed privately and the original command is retried in the sandbox', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-terminal-go-toolchain-'));
+  const project = path.join(root, 'project');
+  const dataDirectory = path.join(root, 'sanmao-data');
+  const toolchainRoot = path.join(dataDirectory, 'agent', 'toolchains', 'go', 'windows-amd64', 'go1.27.5');
+  await mkdir(project);
+  await mkdir(path.join(toolchainRoot, 'bin'), { recursive: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { createProjectTerminalPort } = load('./lib/agent/project-terminal');
+  const commands = [];
+  const setupProgress = [];
+  const receipts = [];
+  let installs = 0;
+  const port = createProjectTerminalPort({
+    listAuthorizedRoots: () => [project],
+    getDataDirectory: () => dataDirectory,
+    ensureGoToolchain: async (options) => {
+      installs += 1;
+      assert.equal(options.dataDir, dataDirectory);
+      options.onProgress({ stage: 'extracting', version: 'go1.27.5' });
+      return { executable: path.join(toolchainRoot, 'bin', 'go.exe'), rootDirectory: toolchainRoot,
+        directory: path.join(toolchainRoot, 'bin'), version: 'go1.27.5' };
+    },
+    runSandboxedCommand: async (request, options) => {
+      commands.push(request);
+      options.onProgress?.({ id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: project,
+        state: 'running', exitCode: null, durationMs: 1, stdout: '', stderr: '', outputTruncated: false, started: true });
+      const missing = commands.length === 1;
+      return { id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: project,
+        state: missing ? 'failed' : 'succeeded', exitCode: missing ? 1 : 0, durationMs: 1, stdout: '',
+        stderr: missing ? "go : The term 'go' is not recognized as the name of a cmdlet" : 'ok', outputTruncated: false, started: true };
+    },
+  });
+  const result = await port.run({ directory: project, command: 'go test ./...' }, {
+    receipt: { id: 'go-toolchain-recovery', onStep: (step) => { receipts.push(step); setupProgress.push(...step.args); } },
+  });
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.error, undefined);
+  assert.equal(installs, 1);
+  assert.deepEqual(commands.map((request) => request.command), ['go test ./...', 'go test ./...']);
+  assert.equal(commands[1].goToolchainRootDirectory, toolchainRoot);
+  assert.equal(commands[0].goToolchainRootDirectory, undefined);
+  assert.ok(receipts.some((step) => step.label === '自动准备 Go 工具链'));
+  assert.ok(setupProgress.some((value) => value.includes('go1.27.5')));
+});
+
+test('read-only Go inspections never trigger toolchain installation after a missing command', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-terminal-go-readonly-'));
+  const project = path.join(root, 'project');
+  await mkdir(project);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { createProjectTerminalPort } = load('./lib/agent/project-terminal');
+  let installs = 0;
+  let executions = 0;
+  const port = createProjectTerminalPort({
+    listAuthorizedRoots: () => [project],
+    ensureGoToolchain: async () => { installs += 1; throw new Error('must not install'); },
+    runSandboxedCommand: async (request) => {
+      executions += 1;
+      return { id: 'go-readonly', label: 'Go read only', executable: 'OS sandbox', args: [request.command], directory: project,
+        state: 'failed', exitCode: 1, durationMs: 1, stdout: '', stderr: 'go: command not found', outputTruncated: false, started: true };
+    },
+  });
+  await port.run({ directory: project, command: 'go version' }, { readOnly: true });
+  assert.equal(executions, 1);
+  assert.equal(installs, 0);
+});
+
+test('pnpm recovery requires its pinned manager, a public v9 lockfile, and a declared script', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-terminal-pnpm-'));
+  const project = path.join(root, 'project');
+  await mkdir(project);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const manifest = { name: 'fixture', packageManager: 'pnpm@9.0.0', scripts: { check: 'vite build' }, dependencies: { demo: '1.0.0' } };
+  const lockfile = (tarball = 'https://registry.npmjs.org/demo/-/demo-1.0.0.tgz', integrity = 'sha512-YQ==') => [
+    "lockfileVersion: '9.0'",
+    'importers:',
+    '  .:',
+    '    dependencies:',
+    '      demo:',
+    '        specifier: 1.0.0',
+    '        version: 1.0.0',
+    'packages:',
+    '  demo@1.0.0:',
+    `    resolution: {integrity: ${integrity}, tarball: ${tarball}}`,
+    'snapshots:',
+    '  demo@1.0.0: {}',
+    '',
+  ].join('\n');
+  await writeFile(path.join(project, 'package.json'), JSON.stringify(manifest));
+  await writeFile(path.join(project, 'pnpm-lock.yaml'), lockfile());
+  const { createProjectTerminalPort } = load('./lib/agent/project-terminal');
+  const { projectPnpmDependencyRestoreCommand } = load('./packages/contracts/project-terminal');
+  const executions = [];
+  const port = createProjectTerminalPort({
+    listAuthorizedRoots: () => [project],
+    runSandboxedCommand: async (request) => {
+      executions.push(request);
+      return { id: 'pnpm-restore', label: 'pnpm restore', executable: 'OS sandbox', args: [request.command], directory: project,
+        state: 'succeeded', exitCode: 0, durationMs: 1, stdout: '', stderr: '', outputTruncated: false, started: true };
+    },
+  });
+
+  const command = projectPnpmDependencyRestoreCommand('9.0.0', process.platform);
+  assert.equal(port.automaticDependencyRestoreCommand(project), command);
+  assert.equal(port.automaticDependencyRestoreCommand(project, 'check', 'pnpm'), command);
+  assert.equal(port.automaticDependencyRestoreCommand(project, 'missing', 'pnpm'), undefined, 'automatic repair cannot invent a script');
+  assert.equal(port.automaticDependencyRestoreCommand(project, 'check', 'npm'), undefined, 'a command cannot use another package manager lockfile');
+  await writeFile(path.join(root, 'pnpm-workspace.yaml'), 'packages:\n  - project\n');
+  assert.equal(port.automaticDependencyRestoreCommand(project), command, 'the fixed command is scoped to the project despite an ancestor workspace');
+  await rm(path.join(root, 'pnpm-workspace.yaml'));
+  const installed = await port.run({ directory: project, command });
+  assert.equal(installed.exitCode, 0);
+  assert.equal(executions[0].networkProfile, 'pnpm-registry');
+
+  await writeFile(path.join(project, 'pnpm-lock.yaml'), lockfile('https://packages.example/demo.tgz'));
+  assert.equal(port.automaticDependencyRestoreCommand(project), undefined, 'private tarball origins are not eligible');
+  await writeFile(path.join(project, 'pnpm-lock.yaml'), lockfile('https://registry.npmjs.org.attacker.example/demo.tgz'));
+  assert.equal(port.automaticDependencyRestoreCommand(project), undefined, 'a registry hostname suffix is not the official registry');
+  await writeFile(path.join(project, 'pnpm-lock.yaml'), lockfile('https://registry.npmjs.org/demo.tgz', ''));
+  assert.equal(port.automaticDependencyRestoreCommand(project), undefined, 'every locked package must carry integrity metadata');
+  await writeFile(path.join(project, 'pnpm-lock.yaml'), lockfile());
+  await writeFile(path.join(project, 'package.json'), JSON.stringify({ ...manifest, packageManager: 'pnpm@9.0.0-rc.1' }));
+  assert.equal(port.automaticDependencyRestoreCommand(project), undefined, 'only a stable exact pnpm version can be bootstrapped');
+  await writeFile(path.join(project, 'package.json'), JSON.stringify(manifest));
+  await writeFile(path.join(project, 'pnpm-lock.yaml'), lockfile().replace("'9.0'", "'6.0'"));
+  assert.equal(port.automaticDependencyRestoreCommand(project), undefined, 'unsupported lockfile formats stay out of automatic recovery');
+  await writeFile(path.join(project, 'pnpm-lock.yaml'), lockfile());
+  await writeFile(path.join(project, '.npmrc'), '//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n');
+  assert.equal(port.automaticDependencyRestoreCommand(project), undefined, 'project auth configuration blocks bootstrap and install');
+  await rm(path.join(project, '.npmrc'));
+  await writeFile(path.join(project, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
+  assert.equal(port.automaticDependencyRestoreCommand(project), undefined, 'workspace installs are not broadened to an entire repository');
+});
+
+test('Yarn recovery requires an exact manager, a trusted checksum lockfile and a public registry', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-terminal-yarn-'));
+  const project = path.join(root, 'project');
+  await mkdir(project);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { createProjectTerminalPort } = load('./lib/agent/project-terminal');
+  const { projectYarnDependencyRestoreCommand } = load('./packages/contracts/project-terminal');
+  const yarnIntegrity = `+sha512.${'a'.repeat(128)}`;
+  const executions = [];
+  const port = createProjectTerminalPort({
+    listAuthorizedRoots: () => [project],
+    runSandboxedCommand: async (request) => {
+      executions.push(request);
+      return { id: 'yarn-restore', label: 'yarn restore', executable: 'OS sandbox', args: [request.command], directory: project,
+        state: 'succeeded', exitCode: 0, durationMs: 1, stdout: '', stderr: '', outputTruncated: false, started: true };
+    },
+  });
+  const classicManifest = { name: 'fixture', packageManager: `yarn@1.22.22${yarnIntegrity}`, scripts: { check: 'vite build' }, dependencies: { demo: '^1.0.0' } };
+  const classicLock = [
+    '# yarn lockfile v1', '', 'demo@^1.0.0:', '  version "1.0.0"',
+    '  resolved "https://registry.yarnpkg.com/demo/-/demo-1.0.0.tgz#0123456789012345678901234567890123456789"',
+    `  integrity sha512-${Buffer.alloc(64).toString('base64')}`, '',
+  ].join('\n');
+  await writeFile(path.join(project, 'package.json'), JSON.stringify(classicManifest));
+  await writeFile(path.join(project, 'yarn.lock'), classicLock);
+  const classicCommand = projectYarnDependencyRestoreCommand(`1.22.22${yarnIntegrity}`, process.platform);
+  assert.equal(port.automaticDependencyRestoreCommand(project), classicCommand);
+  assert.equal(port.automaticDependencyRestoreCommand(project, 'check', 'yarn'), classicCommand);
+  assert.equal(port.automaticDependencyRestoreCommand(project, 'missing', 'yarn'), undefined);
+  assert.equal(port.automaticDependencyRestoreCommand(project, 'check', 'npm'), undefined);
+  const classicResult = await port.run({ directory: project, command: classicCommand });
+  assert.equal(classicResult.exitCode, 0);
+  assert.equal(executions.at(-1).networkProfile, 'yarn-registry');
+  await writeFile(path.join(project, 'yarn.lock'), classicLock.replace(`sha512-${Buffer.alloc(64).toString('base64')}`, 'sha512-YQ=='));
+  assert.equal(port.automaticDependencyRestoreCommand(project, 'check', 'yarn'), undefined, 'malformed integrity hashes are rejected');
+
+  const modernManifest = { ...classicManifest, packageManager: `yarn@4.19.0${yarnIntegrity}` };
+  const modernLock = [
+    '__metadata:', '  version: 8', '  cacheKey: 10c0', '',
+    '"demo@npm:^1.0.0":', '  version: 1.0.0', '  resolution: "demo@npm:1.0.0"',
+    `  checksum: 10c0/${'0'.repeat(128)}`, '  languageName: node', '  linkType: hard', '',
+  ].join('\n');
+  await writeFile(path.join(project, 'package.json'), JSON.stringify(modernManifest));
+  await writeFile(path.join(project, 'yarn.lock'), modernLock);
+  const modernCommand = projectYarnDependencyRestoreCommand(`4.19.0${yarnIntegrity}`, process.platform);
+  assert.equal(port.automaticDependencyRestoreCommand(project, 'check', 'yarn'), modernCommand);
+  await writeFile(path.join(project, 'package.json'), JSON.stringify({ ...modernManifest, packageManager: 'yarn@4.19.0' }));
+  assert.equal(port.automaticDependencyRestoreCommand(project, 'check', 'yarn'), undefined, 'an unhashed manager download is not eligible');
+  await writeFile(path.join(project, 'package.json'), JSON.stringify(modernManifest));
+  assert.match(modernCommand, /corepack@0\.37\.0/u);
+  assert.match(modernCommand, /node -e/u);
+  assert.match(modernCommand, /yarn@4\.19\.0\+sha512\./u);
+  await writeFile(path.join(project, 'yarn.lock'), modernLock.replace('demo@npm:1.0.0', 'demo@https://attacker.example/demo.tgz'));
+  assert.equal(port.automaticDependencyRestoreCommand(project, 'check', 'yarn'), undefined, 'non-npm resolutions never enable dependency egress');
+  await writeFile(path.join(project, 'yarn.lock'), modernLock.replace(`  checksum: 10c0/${'0'.repeat(128)}\n`, ''));
+  assert.equal(port.automaticDependencyRestoreCommand(project, 'check', 'yarn'), undefined, 'every package needs a checksum');
+  await writeFile(path.join(project, 'yarn.lock'), modernLock);
+  await writeFile(path.join(project, '.yarnrc.yml'), 'npmScopes:\n  private:\n    npmRegistryServer: https://attacker.example\n');
+  assert.equal(port.automaticDependencyRestoreCommand(project, 'check', 'yarn'), undefined, 'custom project Yarn configuration is rejected');
+  await rm(path.join(project, '.yarnrc.yml'));
+  await writeFile(path.join(project, '.npmrc'), '//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n');
+  assert.equal(port.automaticDependencyRestoreCommand(project, 'check', 'yarn'), undefined, 'auth configuration blocks bootstrap and install');
+});
+
 test('only a pinned SHA-256 requirements lock enables wheel-only Python recovery', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-terminal-python-'));
   const project = path.join(root, 'project');
@@ -278,6 +536,21 @@ test('project terminal summarizes TAP and runtime failures while redacting stack
   assert.deepEqual(specReporter.failureDetails, ['测试失败：renders a missing value']);
 });
 
+test('Go toolchain bootstrap failures reach the Agent as bounded actionable diagnostics', () => {
+  const result = projectTerminalDiagnostics({
+    command: 'go test ./...',
+    exitCode: 1,
+    outputTruncated: false,
+    stdout: '',
+    stderr: "go : The term 'go' is not recognized as the name of a cmdlet, function, script file, or operable program.",
+    error: 'Go 工具链自动准备失败，原命令未能完成重跑：Go 工具链归档的大小或 SHA-256 校验失败。',
+  });
+  assert.equal(result.failureKind, 'missing_executable');
+  assert.equal(result.missingCommand, 'go');
+  assert.match(result.recoveryHint, /Go 官方稳定清单/u);
+  assert.ok(result.failureDetails.some((detail) => detail.includes('SHA-256 校验失败')));
+});
+
 test('project terminal sends bounded compiler diagnostics to the model without exposing source paths or credential values', () => {
   const result = projectTerminalDiagnostics({
     exitCode: 2,
@@ -320,6 +593,17 @@ npm error code ELIFECYCLE`,
   assert.ok(missingPythonModule.categories.includes('missing_module'));
   assert.equal(missingPythonModule.failureKind, 'missing_dependency');
   assert.equal(missingPythonModule.dependencyRuntime, 'python');
+
+  const missingGoModule = projectTerminalDiagnostics({
+    command: 'go test ./...', exitCode: 1, outputTruncated: false, stdout: '',
+    stderr: 'no required module provides package example.com/dependency; to add it:\n\tgo get example.com/dependency',
+  });
+  assert.equal(missingGoModule.failureKind, 'missing_dependency');
+  assert.equal(missingGoModule.dependencyRuntime, 'go');
+  const goCodeFailure = projectTerminalDiagnostics({
+    command: 'go test ./...', exitCode: 1, outputTruncated: false, stdout: '', stderr: 'undefined: NewService',
+  });
+  assert.notEqual(goCodeFailure.dependencyRuntime, 'go', 'ordinary Go code failures do not trigger dependency repair');
 
   const missingExecutable = projectTerminalDiagnostics({
     exitCode: 1, outputTruncated: false, stdout: '', stderr: 'sh: 1: vite: not found',

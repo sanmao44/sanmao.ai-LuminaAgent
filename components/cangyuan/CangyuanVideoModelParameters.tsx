@@ -91,7 +91,7 @@ function ModelParameterField({
         onChange={(next) => onValueChange(next || undefined)}
         options={[
           { value: '', label: '请选择' },
-          ...enumValues.map((item) => ({ value: item, label: cangyuanVideoParameterEnumLabel(parameter.name, item) })),
+          ...enumValues.map((item) => ({ value: item, label: cangyuanVideoParameterEnumLabel(parameter.name, item, parameter) })),
         ]}
         ariaLabel={label}
       />

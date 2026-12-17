@@ -1,10 +1,19 @@
 import WorkspaceIcon from "@/components/WorkspaceIcon";
 import type { AgentProgressStep } from '@/packages/contracts/agent';
 import type { AgentExecutionStep } from '@/packages/contracts/agent-execution-step';
+import type { AgentExecutionPlanSummary, AgentVerificationSummary } from '@/packages/contracts/agent-plan';
 import { isAgentCommandStep } from '@/packages/contracts/agent-execution-step';
 import AgentCommandSteps from './AgentCommandSteps';
+import AgentExecutionPlanCard from './AgentExecutionPlanCard';
 
-type Props = { steps?: readonly AgentProgressStep[]; commandSteps?: readonly AgentExecutionStep[]; live?: boolean; collapsible?: boolean };
+type Props = {
+  steps?: readonly AgentProgressStep[];
+  commandSteps?: readonly AgentExecutionStep[];
+  executionPlan?: AgentExecutionPlanSummary;
+  verificationSummary?: AgentVerificationSummary;
+  live?: boolean;
+  collapsible?: boolean;
+};
 
 export function AgentProgressStepList({ steps = [], live = true }: Props) {
   if (!steps.length) return null;
@@ -23,7 +32,10 @@ export function AgentProgressStepList({ steps = [], live = true }: Props) {
 }
 
 /** The reply keeps the observed stages without exposing model reasoning or draft output. */
-export default function AgentProgressSummary({ steps = [], commandSteps = [], live = false, collapsible = false }: Props) {
+export default function AgentProgressSummary({ steps = [], commandSteps = [], executionPlan, verificationSummary, live = false, collapsible = false }: Props) {
+  // Keep the fixed composer compact while the run is active. The completed
+  // plan remains attached to this reply as a collapsed, inspectable receipt.
+  const planCard = executionPlan && !live ? <AgentExecutionPlanCard plan={executionPlan} verificationSummary={verificationSummary} /> : null;
   if (commandSteps.length || steps.some((step) => step.stage === 'workspace_tool')) {
     const commandCount = commandSteps.filter(isAgentCommandStep).filter((step) => step.kind !== 'file').length;
     const fileCount = commandSteps.filter((step) => isAgentCommandStep(step) && step.kind === 'file').length;
@@ -41,24 +53,22 @@ export default function AgentProgressSummary({ steps = [], commandSteps = [], li
       omittedCount ? `另有 ${omittedCount} 条省略记录` : '',
       workspaceStepCount ? `${workspaceStepCount} 个工作区步骤` : '',
     ].filter(Boolean);
-    return (
-      <details className="agent-progress-summary" open={commandCount > 0 || undefined}>
-        <summary>执行过程 · {counts.join(' · ')}</summary>
-        <AgentCommandSteps steps={commandSteps} live={live} />
-        {commandCount && steps.length && !workspaceStepCount ? (
-          <details className="agent-command-stages">
-            <summary>处理阶段 · {steps.length}</summary>
-            <AgentProgressStepList steps={steps} live={live} />
-          </details>
-        ) : <AgentProgressStepList steps={steps} live={live} />}
-      </details>
-    );
+    return <>{planCard}<details className="agent-progress-summary" open={commandCount > 0 || undefined}>
+      <summary>执行过程 · {counts.join(' · ')}</summary>
+      <AgentCommandSteps steps={commandSteps} live={live} />
+      {commandCount && steps.length && !workspaceStepCount ? (
+        <details className="agent-command-stages">
+          <summary>处理阶段 · {steps.length}</summary>
+          <AgentProgressStepList steps={steps} live={live} />
+        </details>
+      ) : <AgentProgressStepList steps={steps} live={live} />}
+    </details></>;
   }
-  if (!steps.length) return null;
+  if (!steps.length) return planCard;
   return (
-    <details className="agent-progress-summary">
+    <>{planCard}<details className="agent-progress-summary">
       <summary>{collapsible ? `处理过程 · ${steps.length} 个阶段` : `查看生成过程（${steps.length} 个阶段）`}</summary>
       <AgentProgressStepList steps={steps} live={live} />
-    </details>
+    </details></>
   );
 }

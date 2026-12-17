@@ -3,7 +3,7 @@ import type { McpJobReadback, McpJobReceipt } from '@/packages/contracts/mcp';
 import { connectorInstruction } from '@/packages/agent-core/connector-request';
 import { projectRetestAtCheckpoint } from '@/packages/agent-core/project-retest';
 import type { ProjectRetest, ProjectRetestReceipt } from '@/packages/contracts/agent-project-retest';
-import { readAgentVerificationSummary, type AgentVerificationSummary } from '@/packages/contracts/agent-plan';
+import { readAgentExecutionPlanSummary, readAgentVerificationSummary, type AgentVerificationSummary } from '@/packages/contracts/agent-plan';
 import { verificationReasons } from '@/packages/agent-core/delivery-verification';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentAssistantRunAction, AgentAssistantRunCheckpoint, AgentAssistantRunInputRequest, AgentAssistantRunInputSnapshot, AgentAssistantRunRecovery, AgentAssistantRunRecoveryContext, AgentAssistantRunReply, AgentAssistantRunResumeCapability } from '@/packages/contracts/agent';
@@ -166,11 +166,13 @@ function isActive(state: AgentAssistantRunExecutionRecord['state']) {
 
 function replyOf(record: AgentAssistantRunExecutionRecord, live?: Pick<LiveRun, 'commandSteps' | 'partialText'>): AgentAssistantRunReply & { run: AgentAssistantRunImageDeliveryStatus } {
   const verification = readAgentVerificationSummary(record.verificationSummary);
+  const executionPlan = readAgentExecutionPlanSummary(record.executionContext?.plan);
   const sequence = record.verificationSummary?.checkpointSequence;
   const currentSequence = record.checkpoint?.sequence ?? 0;
   // A crash mid-batch may leave only an earlier observation. Only show it as history on interruption.
   const showVerification = sequence !== undefined && Number.isSafeInteger(sequence) && sequence > 0
     && (sequence === currentSequence || (record.state === 'interrupted' && sequence < currentSequence));
+  const verificationSummaryHistorical = showVerification && record.state === 'interrupted' && sequence !== currentSequence;
   const recoveryInputRequest = record.state === 'interrupted'
     && record.recovery === 'safe_to_continue'
     && record.checkpoint?.phase === 'waiting'
@@ -186,10 +188,12 @@ function replyOf(record: AgentAssistantRunExecutionRecord, live?: Pick<LiveRun, 
       state: record.state,
       completedToolCalls: record.completedToolCalls,
       updatedAt: record.updatedAt,
+      ...(executionPlan ? { executionPlan } : {}),
       ...(record.state === 'failed' && typeof record.result?.verificationGap === 'string' && Object.hasOwn(verificationReasons, record.result.verificationGap)
         ? { verificationGap: record.result.verificationGap as keyof typeof verificationReasons } : {}),
       ...(record.checkpoint ? { checkpoint: record.checkpoint } : {}),
       ...(verification && showVerification ? { verificationSummary: { ...verification, checkpointSequence: sequence } } : {}),
+      ...(verificationSummaryHistorical ? { verificationSummaryHistorical: true as const } : {}),
       ...(record.state === 'interrupted' && record.recovery === 'safe_to_continue'
         && savedAgentImageAtCheckpoint(record.checkpoint, record.savedImageDelivery) ? { savedImageDeliveryAvailable: true as const } : {}),
       ...(record.state === 'interrupted' && record.recovery === 'safe_to_continue'

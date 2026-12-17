@@ -59,6 +59,7 @@ import { listFilesystemRoots, listFilesystemWriteRoots } from '@/lib/mcp/filesys
 import { recordMcpCall, summarizeMcpAuditText, type McpAuditDecision } from '@/lib/mcp/audit';
 import { runMcpManageAction } from '@/lib/mcp/admin';
 import { isMcpRuntimeAction, runMcpRuntimeAction } from '@/lib/mcp/runtime-admin';
+import { prepareAgentDesktopRuntime } from '@/lib/mcp/catalog-runtime';
 import { nativeSearchIsEnabled, runNativeWebSearch, stripNativeSearchProcess, type NativeSearchResult } from '@/lib/native-web-search';
 import { isTabbitCliAvailable, runTabbitBrowserAction } from '@/lib/tabbit-cli';
 import { importLocalImage, isLocalImageRead } from '@/lib/agent/local-image';
@@ -257,6 +258,7 @@ export type AgentApplicationInfrastructure = {
     runMcpManageAction: typeof runMcpManageAction;
     isMcpRuntimeAction: typeof isMcpRuntimeAction;
     runMcpRuntimeAction: typeof runMcpRuntimeAction;
+    prepareAgentDesktopRuntime: typeof prepareAgentDesktopRuntime;
     discoverMcpForRequest: typeof discoverMcpForRequest;
   };
   browser: { isTabbitCliAvailable: typeof isTabbitCliAvailable; runTabbitBrowserAction: typeof runTabbitBrowserAction };
@@ -455,7 +457,7 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
     models: { getPublicState, getRuntimeImageGenerationModel, getRuntimeImageModelCandidates, getRuntimeImageModelForCapability, getRuntimeModel, getRuntimeModelCandidates, getRuntimeIntentClassifierModel, filterModelsByActiveProviders, getProviderPreset },
     persistence: { appendGenerationLog, finishGenerationLog, startGenerationLog, persistGenerationResult },
     web: { planSearch, searchWeb },
-    mcp: { callMcpTool, MCP_CALL_TIMEOUT_MS, MCP_TOOL_MAX_CALLS_PER_TURN, MCP_TURN_TIME_BUDGET_MS, MCP_TOOL_SEPARATOR, lazyMcpGroupKeywords, loadMcpToolRuntime, mcpServersForTurn, listMcpServers, BROWSER_TOOL_GUIDE, TABBIT_BROWSER_TOOL_GUIDE, BROWSER_EXECUTION_LIMITS, browserExternalBlocker, browserTextNeedsContinuation, browserTextSubmissionGap, guardMcpServerCall, importBrowserArtifacts, shouldImportBrowserArtifacts, noteRemoteCatalogCallFailure, noteRemoteCatalogCallSuccess, listFilesystemRoots, listFilesystemWriteRoots, recordMcpCall, summarizeMcpAuditText, runMcpManageAction, isMcpRuntimeAction, runMcpRuntimeAction, discoverMcpForRequest },
+    mcp: { callMcpTool, MCP_CALL_TIMEOUT_MS, MCP_TOOL_MAX_CALLS_PER_TURN, MCP_TURN_TIME_BUDGET_MS, MCP_TOOL_SEPARATOR, lazyMcpGroupKeywords, loadMcpToolRuntime, mcpServersForTurn, listMcpServers, BROWSER_TOOL_GUIDE, TABBIT_BROWSER_TOOL_GUIDE, BROWSER_EXECUTION_LIMITS, browserExternalBlocker, browserTextNeedsContinuation, browserTextSubmissionGap, guardMcpServerCall, importBrowserArtifacts, shouldImportBrowserArtifacts, noteRemoteCatalogCallFailure, noteRemoteCatalogCallSuccess, listFilesystemRoots, listFilesystemWriteRoots, recordMcpCall, summarizeMcpAuditText, runMcpManageAction, isMcpRuntimeAction, runMcpRuntimeAction, prepareAgentDesktopRuntime, discoverMcpForRequest },
     browser: { isTabbitCliAvailable, runTabbitBrowserAction },
     filesystem: { persistImageBuffer, importLocalImage, isLocalImageRead, verifyFilesystemMove, prepareFilesystemEdit, callFilesystemEdit, isFilesystemEditCall, searchFilesystemText, isFilesystemTextSearchCall },
     skills: { buildAgentSkillContext, routeSkillRequest, createCapabilityPorts: createSkillCapabilityPorts, SKILL_TOOL_MAX_CALLS, stripToolCallMarkup },

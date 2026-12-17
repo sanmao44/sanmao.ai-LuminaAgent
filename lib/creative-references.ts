@@ -196,6 +196,7 @@ export function replaceNaturalReferenceLabels<T extends CreativeReferenceLike>(v
   const unresolved: string[] = [];
   let replaced = false;
   const patterns = [
+    /(第 *)(\d+|[一二两三四五六七八九十]+) *(?:张|幅)(?:图片|照片|图像|图)?/gi,
     /((?:参考|原始|输入|素材|图片|图|视频|Image|image|Video|video)\s*)(\d+|[一二两三四五六七八九十]+)(?![\d])/gi,
   ];
   let output = value;
@@ -217,6 +218,10 @@ export function replaceNaturalReferenceLabels<T extends CreativeReferenceLike>(v
       }
       const reference = references[index];
       if (isVideoLabel && reference.kind !== "video") return full;
+      if (/^第/i.test(prefix) && reference.kind !== "image") {
+        unresolved.push(full.trim());
+        return full;
+      }
       replaced = true;
       return `@${index + 1}`;
     });

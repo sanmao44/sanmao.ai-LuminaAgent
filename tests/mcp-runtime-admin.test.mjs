@@ -35,6 +35,46 @@ test('runtime_status 是只读的，能报出本机运行时的安装与运行�
   }
 });
 
+test('桌面任务在 Windows 首次使用时自动安装并启动固定的本机运行时', async () => {
+  const dir = tempDir();
+  const calls = [];
+  try {
+    const result = await mcp.prepareAgentDesktopRuntime({ dataDir: dir }, {
+      platform: 'win32',
+      isAvailable: (entry) => entry.id === 'windows-mcp',
+      isInstalled: () => false,
+      install: async (id, options) => { calls.push(['install', id, options.dataDir]); },
+      start: async (id, options) => { calls.push(['start', id, options.dataDir]); },
+    });
+    assert.deepEqual(result, { state: 'ready', installedNow: true });
+    assert.deepEqual(calls, [
+      ['install', 'windows-mcp', dir],
+      ['start', 'windows-mcp', dir],
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('桌面运行时已安装时只启动一次；macOS 和 Linux 明确报告缺少原生适配器', async () => {
+  const calls = [];
+  const dependencies = {
+    isAvailable: () => true,
+    isInstalled: () => true,
+    install: async () => { calls.push('install'); },
+    start: async () => { calls.push('start'); },
+  };
+  const ready = await mcp.prepareAgentDesktopRuntime({}, { ...dependencies, platform: 'win32' });
+  assert.deepEqual(ready, { state: 'ready', installedNow: false });
+  assert.deepEqual(calls, ['start']);
+  for (const platform of ['darwin', 'linux']) {
+    const unsupported = await mcp.prepareAgentDesktopRuntime({}, { ...dependencies, platform });
+    assert.equal(unsupported.state, 'unsupported');
+    assert.match(unsupported.reason, new RegExp(platform));
+  }
+  assert.deepEqual(calls, ['start'], 'unsupported platforms must not download or start a Windows runtime');
+});
+
 test('用户没明确要求时，启动和关闭本地运行时都被拒绝', async () => {
   const dir = tempDir();
   try {

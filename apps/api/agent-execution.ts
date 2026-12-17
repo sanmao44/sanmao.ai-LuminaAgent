@@ -4,8 +4,9 @@ import type { AgentRemoteDelivery } from '@/packages/contracts/agent';
 import type { McpJobReadback } from '@/packages/contracts/mcp';
 import { isDeepStrictEqual } from 'node:util';
 import { createDeliveryVerification } from '@/packages/agent-core/delivery-verification';
-import { directProjectChecks, nextProjectCheck, testReportContradictsSuccess } from '@/packages/agent-core/project-verification';
+import { directProjectChecks, discoveredProjectCheckCommands, nextProjectCheck, testReportContradictsSuccess } from '@/packages/agent-core/project-verification';
 import type { AgentVerificationGap, AgentVerificationScope, AgentVerificationSummary } from '@/packages/contracts/agent-plan';
+import type { ProjectTerminalObservation } from '@/packages/contracts/project-terminal';
 import type { ChatMessage } from '@/lib/providers';
 import { isArchiveToolCall } from '@/lib/tools';
 import { SKILL_TOOL_MAX_CALLS } from '@/lib/skills';
@@ -92,6 +93,10 @@ export type McpCapabilityFollowupOptions = {
   verification?: AgentVerificationScope;
   /** Only supplied for a direct, unattached request checked at the application boundary. */
   allowDirectChecks?: () => boolean;
+  /** Full-access, authorized project runs may execute a filtered existing check after a project write. */
+  allowAutomaticProjectChecks?: () => boolean;
+  /** Exact read-only probe command owned by the project-terminal adapter. */
+  projectObservationCommand?: string;
   onVerification?: (message: string) => void;
   jobServerDigest?: (id: string) => string | undefined;
   saveMcpJob?: (proof: McpJobReadback, callId: string) => Promise<void>;
@@ -377,6 +382,31 @@ function hasSuccessfulMcpReceipt(call: ToolLoopCall, results: readonly ToolLoopM
   return receipt.exitCode === 0 && !receipt.error && !receipt.timedOut && !receipt.cancelled && !testReportContradictsSuccess(receipt.observation);
 }
 
+function projectTerminalCommand(call: ToolLoopCall): string {
+  try {
+    const args: unknown = JSON.parse(call.function?.arguments?.trim() || '{}');
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return '';
+    const command = (args as Record<string, unknown>).command;
+    return typeof command === 'string' ? command.trim() : '';
+  } catch { return ''; }
+}
+
+function projectTerminalObservation(content: unknown): ProjectTerminalObservation | undefined {
+  try {
+    const result: unknown = JSON.parse(String(content || ''));
+    if (!result || typeof result !== 'object' || Array.isArray(result)) return;
+    const value = result as Record<string, unknown>;
+    if (value.ok !== true || value.exitCode !== 0 || !value.observation || typeof value.observation !== 'object'
+      || Array.isArray(value.observation)) return;
+    const observation = value.observation as Record<string, unknown>;
+    if (!Array.isArray(observation.markers) || !Array.isArray(observation.scripts)) return;
+    return {
+      markers: observation.markers.filter((item): item is string => typeof item === 'string').slice(0, 32),
+      scripts: observation.scripts.filter((item): item is string => typeof item === 'string').slice(0, 32),
+    };
+  } catch { return; }
+}
+
 const MAX_MCP_RECOVERIES_PER_TURN = 8;
 const MAX_MCP_RECOVERIES_PER_CATEGORY = 3;
 
@@ -407,7 +437,11 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
   const confirmedChecks: { command: string; exitCode: number }[] = [];
   let blockedByPolicy = false;
   const gap = () => blockedByPolicy ? undefined : deliveryCheck.gap(terminalCommandFailures.some((entry) => !entry.superseded));
-  let verificationPrompt: AgentVerificationGap | undefined;
+  let verificationPrompt: AgentVerificationGap | 'project_discovery' | undefined;
+  let discoveredProjectObservation: ProjectTerminalObservation | undefined;
+  let discoveredProjectObservationMutationVersion = -1;
+  const projectDiscoveryAttemptedVersions = new Set<number>();
+  const automaticProjectCheckAttempts = new Set<string>();
   const continueVerification = (reply: ToolLoopReply | null) => {
     const reason = gap();
     if (!reason || !reply || recovery.state !== 'none' || deferredCalls.length || !options.shouldContinue()) return false;
@@ -576,11 +610,19 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
   };
   const observeBatch = (calls: readonly ToolRuntimeCall[], execution: ToolRuntimeBatchExecution) => {
     blockedByPolicy ||= execution.failures.some((failure) => failure.category === 'policy_blocked');
+    const mutationVersionAtBatchStart = deliveryCheck.projectMutationVersion();
     for (const call of calls) {
+      let receiptContent: unknown;
       if (!execution.deferredCalls.length && !execution.stalled) {
         const receipts = execution.results.filter((item) => item.role === 'tool' && item.tool_call_id === call.id);
         const unique = call.id && !seenCallIds.has(call.id) && receipts.length === 1;
-        deliveryCheck.observe(call.function.name, call.function.arguments, unique ? receipts[0].content : undefined);
+        receiptContent = unique ? receipts[0].content : undefined;
+        deliveryCheck.observe(call.function.name, call.function.arguments, receiptContent);
+      }
+      if (call.function.name === options.verification?.terminalName
+        && options.projectObservationCommand && projectTerminalCommand(call) === options.projectObservationCommand) {
+        discoveredProjectObservation = projectTerminalObservation(receiptContent);
+        discoveredProjectObservationMutationVersion = discoveredProjectObservation ? mutationVersionAtBatchStart : -1;
       }
       if (call.id) seenCallIds.add(call.id);
       if (hasSuccessfulMcpReceipt(call, execution.results)) {
@@ -730,6 +772,35 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         stepReply = { content: null, tool_calls: [call] };
         return stepReply;
       }
+      const mutationVersion = deliveryCheck.projectMutationVersion();
+      const terminalName = options.verification?.terminalName;
+      if (options.failureRecovery && options.verification?.projectWork && !sequence
+        && gap() === 'project_check' && mutationVersion > 0 && recovery.state === 'none'
+        && !deferredCalls.length && !options.signal?.aborted && options.shouldContinue()
+        && options.allowAutomaticProjectChecks?.() && terminalName && allowedNames.has(terminalName)) {
+        if (discoveredProjectObservationMutationVersion !== mutationVersion) {
+          if (options.projectObservationCommand && callsLeft >= 2 && !projectDiscoveryAttemptedVersions.has(mutationVersion)) {
+            projectDiscoveryAttemptedVersions.add(mutationVersion);
+            verificationPrompt = 'project_discovery';
+            options.onVerification?.('代码已修改，正在读取项目已有检查脚本…');
+            stepReply = { content: null, tool_calls: [{ id: `verify_${randomUUID()}`, type: 'function',
+              function: { name: terminalName, arguments: JSON.stringify({ command: options.projectObservationCommand }) } }] };
+            return stepReply;
+          }
+        } else if (discoveredProjectObservation) {
+          const next = discoveredProjectCheckCommands(options.verification, discoveredProjectObservation)
+            .find(command => !automaticProjectCheckAttempts.has(`${mutationVersion}\0${command}`)
+              && deliveryCheck.canCheck(JSON.stringify({ command }), false));
+          if (next && callsLeft > 0) {
+            automaticProjectCheckAttempts.add(`${mutationVersion}\0${next}`);
+            verificationPrompt = 'project_check';
+            options.onVerification?.(`已按项目脚本自动选择 ${next}，正在运行并读取真实结果…`);
+            stepReply = { content: null, tool_calls: [{ id: `verify_${randomUUID()}`, type: 'function',
+              function: { name: terminalName, arguments: JSON.stringify({ command: next }) } }] };
+            return stepReply;
+          }
+        }
+      }
       const toolOptions = (recovery.state === 'repairing' || recovery.state === 'reflecting') && recoveryPlan
         ? { toolNames: recoveryPlan.toolNames }
         : verificationPrompt === 'readback' ? { toolNames: [...readOnlyToolNames] }
@@ -788,11 +859,15 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
       const acceptedCalls = calls.filter((call, index) => {
         const name = String(call?.function?.name || '');
         const allowed = allowedNames.has(name) && (!recoveryNames || recoveryNames.has(name));
+        const exactProjectObservation = name === options.verification?.terminalName && Boolean(options.projectObservationCommand)
+          && projectTerminalCommand(call) === options.projectObservationCommand;
         if (name === options.verification?.terminalName && (!call.id || seenCallIds.has(call.id)
-          || (deliveryCheck.isTerminalMutation(call.function?.arguments) && completedCalls.some(done =>
+          || (!exactProjectObservation && deliveryCheck.isTerminalMutation(call.function?.arguments) && completedCalls.some(done =>
             done.function.name === name && sameProjectTerminalCommand(call, done))))) return false;
         if (checkMode === 'readback' && !readOnlyToolNames.has(name)) return false;
         if (checkMode && checkMode !== 'readback' && name !== (options.verification?.terminalName ?? options.terminalCommandRecovery?.toolName)) return false;
+        if (checkMode === 'project_discovery' && (!options.projectObservationCommand
+          || projectTerminalCommand(call) !== options.projectObservationCommand)) return false;
         if (isMediaWrite(name) && (completedCalls.some(done => isMediaWrite(done.function.name))
           || calls.slice(0, index).some(prior => isMediaWrite(prior.function?.name)))) return false;
         if (deliveryCheck.isWrite(name) && (completedCalls.some((done) => sameToolArguments(call, done))

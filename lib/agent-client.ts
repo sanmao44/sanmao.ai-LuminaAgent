@@ -1,6 +1,6 @@
 "use client";
 
-import { readAgentVerificationSummary, type AgentVerificationCheck } from "@/packages/contracts/agent-plan";
+import { readAgentVerificationSummary, type AgentExecutionPlanSummary, type AgentVerificationCheck, type AgentVerificationSummary } from "@/packages/contracts/agent-plan";
 import type { AgentDeliverable } from "./agent-intent";
 import type { ChatFile } from "./client-history";
 import type { AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
@@ -196,6 +196,10 @@ export type AgentResponse = AgentParallelReviewResult & {
   /** 可展开查看的固定阶段摘要；不包含模型思考内容。 */
   progressSteps?: AgentProgressStep[];
   commandSteps?: AgentExecutionStep[];
+  /** Durable, display-only view of the plan that guided this managed run. */
+  executionPlan?: AgentExecutionPlanSummary;
+  /** Saved verification evidence for the latest durable checkpoint. */
+  verificationSummary?: AgentVerificationSummary;
   resultState?: "partial";
   verificationGap?: AgentAssistantRunStatus['verificationGap'];
   generations?: Array<Record<string, unknown>>;
@@ -706,6 +710,13 @@ function waitForAssistantPoll(delayMs: number, signal?: AbortSignal) {
   });
 }
 
+function managedRunEvidence(run: AgentAssistantRunStatus) {
+  return {
+    ...(run.executionPlan ? { executionPlan: run.executionPlan } : {}),
+    ...(run.verificationSummary ? { verificationSummary: run.verificationSummary } : {}),
+  };
+}
+
 /** Reattaching observes the existing run without re-submitting the Agent request. */
 export async function waitForAssistantRun(runId: string, options: AgentRequestOptions = {}, intervalMs = 900): Promise<AgentResponse> {
   let misses = 0;
@@ -766,11 +777,11 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
     }
     if (reply.run.state === "succeeded" || reply.run.state === "waiting_for_approval") {
       if (!reply.result) throw new Error("助手任务已结束，但未能读取交付结果。");
-      return { ...(reply.result as AgentResponse), ...(steps.length ? { commandSteps: steps } : {}) };
+      return { ...(reply.result as AgentResponse), ...managedRunEvidence(reply.run), ...(steps.length ? { commandSteps: steps } : {}) };
     }
     if (reply.run.state === "cancelled") {
       if (reply.result?.cancelled === true && reply.result.resultState === "partial") return {
-        ...(reply.result as AgentResponse), ...(steps.length ? { commandSteps: steps } : {}),
+        ...(reply.result as AgentResponse), ...managedRunEvidence(reply.run), ...(steps.length ? { commandSteps: steps } : {}),
       };
       throw Object.assign(new DOMException("已停止这一轮回答。", "AbortError"), {
         terminalState: "cancelled", progressSteps: reply.result?.progressSteps, commandSteps: steps,
@@ -780,7 +791,7 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
     if (reply.run.state === 'failed' && reply.run.verificationGap && reply.result?.ok !== false
       && reply.result?.resultState === 'partial' && reply.result.verificationGap === reply.run.verificationGap
       && typeof reply.result.message === 'string' && reply.result.message.trim()) {
-      return { ...(reply.result as AgentResponse), ...(steps.length ? { commandSteps: steps } : {}) };
+      return { ...(reply.result as AgentResponse), ...managedRunEvidence(reply.run), ...(steps.length ? { commandSteps: steps } : {}) };
     }
     if (reply.run.state === "failed" || reply.run.state === "interrupted") {
       const error = new Error(reply.run.error || String(reply.result?.error || "助手任务未完成。")) as AgentInterruptedRunError;

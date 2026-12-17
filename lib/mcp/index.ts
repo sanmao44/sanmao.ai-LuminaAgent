@@ -143,6 +143,7 @@ export {
   cancelCatalogInstall,
   catalogRuntimeStatus,
   installCatalogServer,
+  prepareAgentDesktopRuntime,
   resolveCatalogInstallLogFile,
   resolveNpmCliPath,
   sameArgs,

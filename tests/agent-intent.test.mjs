@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import ts from 'typescript';
 import { createTsRequire } from './ts-require.mjs';
 
 const shared = createTsRequire(process.cwd());
@@ -9,13 +7,7 @@ const { isPromptOnlyRequest } = shared('./lib/agent-intent');
 const canvasIntent = shared('./lib/canvas/run-context');
 const { likelyImageGenerationRequest } = shared('./lib/agent-web');
 
-const sourceUrl = new URL('../lib/agent-intent.ts', import.meta.url);
-const source = await readFile(sourceUrl, 'utf8');
-const compiled = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-  fileName: sourceUrl.pathname,
-}).outputText;
-const intent = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
+const intent = shared('./lib/agent-intent');
 
 test('routes explicit visual requests to an image deliverable', () => {
   assert.equal(intent.classifyAgentDeliverable('给我做一张带夏日特惠文字的新品海报').deliverable, 'IMAGE');
@@ -46,6 +38,25 @@ test('an explicit correction of an existing image remains an executable image ta
   const promptOnly = '给我一条拟人化牛羊对战的提示词';
   assert.equal(intent.classifyAgentDeliverable(promptOnly, { messages, hasReferences: true }).deliverable, 'TEXT');
   assert.equal(intent.imageTurnEvidence(promptOnly, true, { messages }).currentImageAction, false);
+});
+
+test('only visual inspection requests require image understanding from the attached pixels', () => {
+  for (const input of [
+    '请分析这张图片',
+    '描述下画面',
+    '图里的汽车是什么品牌？',
+    '我想要一份修改建议',
+    'What is in this picture?',
+  ]) assert.equal(intent.requestsImageUnderstanding(input), true, input);
+
+  for (const input of [
+    '把这张图的生图提示词改成电影感，背景换成深蓝',
+    '让人物更高挑一些',
+    '生成一张小米汽车广告图',
+    '请把示例“描述下画面”改成提示词',
+    '图片尺寸是多少？',
+  ]) assert.equal(intent.requestsImageUnderstanding(input), false, input);
+  assert.equal(intent.requestsImageUnderstanding(''), true, 'an image-only turn defaults to inspection');
 });
 
 test('routes a contextual image quantity change as an edit when an image is selected', () => {

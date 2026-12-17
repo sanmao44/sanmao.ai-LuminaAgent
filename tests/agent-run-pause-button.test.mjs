@@ -4,7 +4,10 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createTsRequire } from './ts-require.mjs';
 
-const load = createTsRequire(process.cwd(), { './AgentRunPauseButton.module.css': { default: {} } });
+const load = createTsRequire(process.cwd(), {
+  './AgentRunPauseButton.module.css': { default: {} },
+  './AgentExecutionPlanCard.module.css': { __esModule: true, default: { card: 'execution-plan-card' } },
+});
 const RunPauseButton = load('./components/AgentRunPauseButton').default;
 const render = (state, options = {}) => renderToStaticMarkup(createElement(RunPauseButton, {
   status: { runId: 'run-test', state, completedToolCalls: 0, updatedAt: '2026-12-02T00:00:00Z' },
@@ -49,6 +52,19 @@ test('a successful run has no redundant card and other task controls remain', ()
   assert.match(render('cancelled'), /role="status"/);
   assert.match(render('paused'), /继续任务/);
   assert.match(render('running'), /暂停任务/);
+});
+
+test('the fixed composer can keep run controls without expanding to show the full plan', () => {
+  const status = {
+    runId: 'run-plan', state: 'running', completedToolCalls: 0, updatedAt: '2026-12-16T00:00:00Z',
+    executionPlan: { revision: 1, status: 'running', objective: '打开 D 盘', acceptanceCriteria: [], steps: [
+      { id: 'interpret', kind: 'interpret', label: '确认意图与边界', purpose: '确认范围', status: 'completed' },
+      { id: 'execute', kind: 'execute', label: '执行授权动作', purpose: '按授权执行', status: 'running' },
+    ] },
+  };
+  const html = render('running', { status, showLifecycleControls: false, onStop() {} });
+  assert.doesNotMatch(html, /打开 D 盘|执行计划/);
+  assert.match(html, /停止任务/);
 });
 
 test('an interrupted run shows only checkpoint-bound verification information and the safe recovery action', () => {

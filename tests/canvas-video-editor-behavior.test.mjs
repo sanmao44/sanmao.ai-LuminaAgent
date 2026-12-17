@@ -166,10 +166,10 @@ test('changing resolution corrects a duration forbidden for that resolution', ()
   renderEditor('sd10-seedance-2.5', { resolution: '480p', duration: 20 }, (value) => { changed = value; });
   controls.find((control) => control.ariaLabel === '视频分辨率').onChange('720p');
   assert.equal(changed.resolution, '720p');
-  assert.equal(changed.duration, 12);
-  renderEditor('sd10-seedance-2.5', { resolution: '720p', duration: 12 });
+  assert.equal(changed.duration, 6);
+  renderEditor('sd10-seedance-2.5', { resolution: '720p', duration: 6 });
   const duration = controls.find((control) => control.ariaLabel === '视频时长');
-  assert.ok(duration.options.every((option) => option.value <= 12));
+  assert.ok(duration.options.every((option) => option.value <= 6));
 });
 
 test('long podcast durations retain direct entry and use a compact preset menu', () => {

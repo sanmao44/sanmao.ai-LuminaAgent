@@ -198,7 +198,6 @@ import {
 } from "@/lib/creation/image-presets";
 import { canvasNodeSupportsImagePresets } from "@/lib/canvas/image-presets";
 import { recordModelCall } from "@/lib/model-preferences";
-import { classifyAgentDeliverable } from "@/lib/agent-intent";
 import { getUpscaleCatalogModel } from "@/lib/upscale-catalog";
 import {
   inferCanvasInputRole,
@@ -7645,11 +7644,6 @@ export default function SuperCanvas() {
         ...contextMessages,
         { role: "user" as const, content: prompt },
       ];
-      const intentDecision = classifyAgentDeliverable(prompt, {
-        messages: contextMessages,
-        hasReferences: referenceNodes.some((node) => node.data.kind === "image" || node.data.kind === "video"),
-        hasFiles: false,
-      });
       const effectiveSettings: AgentCreationSettings = {
         ...settings,
         // An explicit model chosen on the node is authoritative, including
@@ -7732,14 +7726,17 @@ export default function SuperCanvas() {
         const agentReferenceNodes = referenceNodes.filter((node) => node.type === "prompt" || node.data.kind !== "audio");
         const response = await generateCanvasAgent({
           messages: agentMessages,
+          executionMode: "canvas-node",
           model: effectiveSettings.model,
-          webMode: effectiveSettings.webMode,
+          webMode: "off",
           task: request?.agentTask || inferCanvasAgentTask(prompt, agentReferenceNodes.some((node) => node.data.kind === "image")),
           runId: agentRunId,
           signal: agentRequestController.signal,
           ...(request?.durationSeconds !== undefined ? { durationSeconds: request.durationSeconds } : {}),
-          deliverable: request?.agentTask === "one_take_video_prompt" ? "TEXT" : intentDecision.deliverable,
-          intentReason: request?.agentTask === "one_take_video_prompt" ? "一镜到底只需要返回可复制的视频 Prompt" : intentDecision.reason,
+          deliverable: "TEXT",
+          intentReason: request?.agentTask === "one_take_video_prompt"
+            ? "只返回一份可复制的视频提示词"
+            : "画布提示词与文案节点只返回一份文字结果",
           ...(projectBrief ? { projectBrief } : {}),
           references: agentReferenceNodes.map((node) => node.type === "prompt"
             ? { id: `node-ref:${node.id}`, nodeId: node.id, kind: "text" as const, name: String(node.data.name || node.data.role || "文本上下文"), text: String(node.data.text || node.data.agentResponse || "") }
@@ -7785,17 +7782,10 @@ export default function SuperCanvas() {
           resolved.model?.displayName ||
           effectiveSettings.model;
         const imageSettings = readSharedCreationSettings("image", runtime);
-        const expectedDeliverable = request?.agentTask === "one_take_video_prompt"
-          ? "TEXT"
-          : intentDecision.deliverable;
-        const localAllowsImages = expectedDeliverable === "IMAGE" || expectedDeliverable === "BOTH";
-        // 图片由服务端实际工具结果证明，不能被模型返回的 deliverable 文案丢弃。
-        // 仍保留本地任务类型限制，避免文字任务意外把图片接入画布。
-        const acceptedImages = localAllowsImages
-          ? (response.images || []).filter((image) => Boolean(String(image.url || "").trim()))
-          : [];
-        if (response.images?.length && !acceptedImages.length && localAllowsImages)
-          addLog("Agent 返回了图片结果，但图片地址为空，未加入画布");
+        // Agent 节点只交付文字；模型返回的意外图片不会被接入画布。
+        const acceptedImages: NonNullable<typeof response.images> = [];
+        if (response.images?.length)
+          addLog("Agent 节点只接受文字结果，意外返回的图片已忽略");
         const imageNodes = acceptedImages.map((image, index) =>
           createMedia(
             "image",

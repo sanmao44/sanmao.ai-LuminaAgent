@@ -4,10 +4,13 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createTsRequire } from './ts-require.mjs';
 
-const load = createTsRequire(new URL('..', import.meta.url).pathname);
+const load = createTsRequire(new URL('..', import.meta.url).pathname, {
+  './AgentExecutionPlanCard.module.css': { __esModule: true, default: { card: 'execution-plan-card' } },
+});
 const AgentProgressSummary = load('./components/AgentProgressSummary').default;
 const AgentCommandSteps = load('./components/AgentCommandSteps').default;
 const { readCommandSteps } = load('./lib/agent/command-step-history');
+const { readAgentExecutionPlanSummary } = load('./packages/contracts/agent-plan');
 
 const command = {
   id: 'command-1', label: '检查项目', executable: 'npm', args: ['run', 'typecheck'],
@@ -83,6 +86,62 @@ test('empty history stays absent and generation history retains its existing col
     assertDetails(markup, 0);
     assert.ok(markup.includes(collapsible ? '处理过程 · 1 个阶段' : '查看生成过程（1 个阶段）'));
   }
+});
+
+test('the live composer stays compact and the settled reply retains its collapsed plan and verification receipt', () => {
+  const executionPlan = readAgentExecutionPlanSummary({
+    revision: 2,
+    status: 'running',
+    objective: '修复入口并运行测试',
+    acceptanceCriteria: ['测试通过', '浏览器中的登录流程符合产品要求'],
+    currentStepId: 'test',
+    budget: { maxCostUsd: 99 },
+    steps: [
+      { id: 'inspect', kind: 'inspect', label: '检查项目', purpose: '读取相关文件', status: 'completed', lastFailure: 'private error' },
+      { id: 'test', kind: 'execute', label: '运行测试', purpose: '验证改动', status: 'running', lastToolName: 'internal_tool_name' },
+    ],
+  });
+  const props = {
+    executionPlan,
+    verificationSummary: {
+      planRevision: 2,
+      passed: ['test'], pending: ['build'], checks: { passed: 1, total: 2 },
+      verifiedReadbacks: 0, pendingReadbacks: 0, pendingRetests: 0, unconfirmed: false,
+      criteriaEvidence: [
+        { criterionIndex: 0, status: 'passed', checks: ['test'] },
+        { criterionIndex: 1, status: 'unlinked', checks: [] },
+      ],
+    },
+  };
+  const liveMarkup = render({ ...props, live: true });
+  assert.doesNotMatch(liveMarkup, /execution-plan-card/u, 'a live execution plan must not stretch the composer');
+  const markup = render(props);
+
+  assert.match(markup, /<details class="execution-plan-card">/);
+  assert.doesNotMatch(markup, /<details class="execution-plan-card"[^>]*open=/u, 'settled plans stay collapsed by default');
+  assert.match(markup, /修复入口并运行测试/);
+  assert.match(markup, /测试通过/);
+  assert.match(markup, /已由测试验证/);
+  assert.match(markup, /尚未关联可执行检查/);
+  assert.match(markup, /运行测试/);
+  assert.match(markup, /已完成 1\/2 项检查/);
+  assert.match(markup, /通过：测试/);
+  assert.match(markup, /待完成：构建/);
+  assert.doesNotMatch(markup, /private error|internal_tool_name|99/);
+});
+
+test('verification from another plan revision stays historical and does not mark new criteria', () => {
+  const executionPlan = readAgentExecutionPlanSummary({
+    revision: 2, status: 'running', objective: '更新登录体验', acceptanceCriteria: ['登录页符合新规范'],
+    steps: [{ id: 'inspect', kind: 'inspect', label: '检查项目', purpose: '读取文件', status: 'completed' }],
+  });
+  const markup = render({ executionPlan, verificationSummary: {
+    planRevision: 1, passed: ['test'], pending: [], verifiedReadbacks: 0, pendingReadbacks: 0,
+    pendingRetests: 0, unconfirmed: false, criteriaEvidence: [{ criterionIndex: 0, status: 'passed', checks: ['test'] }],
+  } });
+
+  assert.match(markup, /上一计划\/检查点的验收结果/);
+  assert.doesNotMatch(markup, /已由测试验证/);
 });
 
 

@@ -156,6 +156,25 @@ test('unknown documented enum values are marked for official verification instea
   assert.equal(cangyuanVideoParameterEnumLabel('style_preset', 'vendor_style_x'), '待按官方说明核实（vendor_style_x）');
 });
 
+test('official enumLabels are rendered while the original enum values remain the wire values', () => {
+  const parameter = {
+    name: 'capture_mode',
+    type: 'string',
+    enum: ['16:9', '9:16'],
+    enumLabels: ['横屏', '竖屏'],
+  };
+  const { cangyuanVideoParameterEnumLabel } = load('./lib/cangyuan-video-model-catalog');
+  assert.equal(cangyuanVideoParameterEnumLabel(parameter.name, '9:16', parameter), '竖屏');
+
+  const markup = renderToStaticMarkup(createElement(CangyuanVideoModelParameters, {
+    spec: { publicModel: 'labeled-video', params: [parameter] },
+    values: { capture_mode: '9:16' },
+    onChange: () => undefined,
+  }));
+  assert.match(markup, /竖屏/);
+  assert.match(markup, /value="9:16"/);
+});
+
 test('untyped generate_audio fields stay hidden until the wire contract is documented', () => {
   const stringSpec = {
     publicModel: 'seedance-string-audio',

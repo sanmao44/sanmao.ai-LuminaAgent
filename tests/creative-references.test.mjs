@@ -122,6 +122,13 @@ test("turns natural image and video labels into real numbered mentions", () => {
 
   const chinese = refs.replaceNaturalReferenceLabels("图一接图二", available);
   assert.equal(chinese.value, "@1接@2");
+
+  const ordinal = refs.replaceNaturalReferenceLabels("按第三张图片生成", [
+    { id: "image-1", kind: "image", name: "图片一", url: "one" },
+    { id: "image-2", kind: "image", name: "图片二", url: "two" },
+    { id: "image-3", kind: "image", name: "图片三", url: "three" },
+  ]);
+  assert.equal(ordinal.value, "按@3生成");
 });
 
 test("keeps model names and unresolved natural labels as ordinary prompt text", () => {

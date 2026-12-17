@@ -13,10 +13,10 @@ test('connects completed and failed video cards to workbench parameter restore',
   assert.match(card, /onRestore\?: \(\) => void \| Promise<void>/);
   assert.match(card, /const canRestore = status === 'done' \|\| status === 'failed'/);
   assert.match(card, /canRestore && onRestore && <button[^>]+className="creative-video-restore"/);
-  assert.match(card, /恢复参数/);
+  assert.match(card, /恢复这条任务的生成参数/);
   assert.match(card, /parametersOpen/);
   assert.match(card, /className="creative-video-view-parameters"/);
-  assert.match(card, /查看参数/);
+  assert.match(card, /查看这条任务的生成参数/);
   assert.doesNotMatch(card, /复制视频地址/);
   assert.match(card, /className="creative-video-download"/);
   assert.doesNotMatch(studio, /复制视频地址/);

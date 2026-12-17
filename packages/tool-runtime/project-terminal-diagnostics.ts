@@ -24,6 +24,7 @@ const TYPESCRIPT_DIAGNOSTIC = /^(.+?\.(?:[cm]?[jt]sx?))\((\d+),(\d+)\): error (T
 const NPM_ERROR_CODE = /^npm error code ([A-Z0-9_]{2,64})$/iu;
 const MAX_FAILURE_DETAILS = 6;
 const MAX_DIAGNOSTIC_CHARS = 280;
+const GO_DEPENDENCY_FAILURE = /(?:no required module provides package|missing go\.sum entry for module|module lookup disabled by GOPROXY=off|cannot find module providing package|go:\s+downloading[^\r\n]*(?:\r?\n[\s\S]{0,1200})?(?:proxy\.golang\.org|connection refused|network is unreachable|no such host))/iu;
 
 function failureKind(categories: readonly string[], typeScriptCodes: readonly string[]): AgentProjectFailureKind {
   if (categories.includes('missing_module')) return 'missing_dependency';
@@ -36,9 +37,10 @@ function failureKind(categories: readonly string[], typeScriptCodes: readonly st
   return 'unknown';
 }
 
-function dependencyRuntime(output: string): AgentProjectDependencyRuntime {
+function dependencyRuntime(output: string, command = ''): AgentProjectDependencyRuntime {
   if (/\b(?:ModuleNotFoundError|ImportError)\b|\bNo module named\b/iu.test(output)) return 'python';
   if (/\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND)\b|\bCannot find (?:module|package)\b/iu.test(output)) return 'node';
+  if (/^go(?:\.exe)?\s+(?:test|run|build|vet|list)\b/iu.test(command) && GO_DEPENDENCY_FAILURE.test(output)) return 'go';
   return 'unknown';
 }
 
@@ -53,13 +55,16 @@ function missingCommand(output: string) {
   }
 }
 
-function recoveryHint(kind: AgentProjectFailureKind, runtime?: AgentProjectDependencyRuntime) {
+function recoveryHint(kind: AgentProjectFailureKind, runtime?: AgentProjectDependencyRuntime, missingExecutable?: string) {
   switch (kind) {
     case 'missing_dependency':
       if (runtime === 'python') return 'Python 解释器已识别；仅当 requirements.txt 每项都固定版本并带 SHA-256 哈希，且没有其他 Python 锁管理器时，将 wheel 安装到项目内受控依赖目录，再复测原命令。';
       if (runtime === 'node') return '先核对锁文件；仅在锁文件可信且只指向官方 npm registry 时运行固定依赖恢复命令，然后复测原检查。';
+      if (runtime === 'go') return 'Go 模块依赖缺失：仅在 go.mod/go.sum 完整、无 replace/workspace 且校验数据有效时，通过官方 Go module proxy 和 checksum database 下载固定依赖，再复测原命令。';
       return '先根据具体运行时报错识别依赖生态，再核对对应的锁文件；不要把未知模块错误映射成 npm 或 pip 安装。';
-    case 'missing_executable': return '先盘点项目脚本、node_modules/.bin 和已安装 CLI，选已存在的最小替代命令；不要假设宿主机已安装。';
+    case 'missing_executable':
+      if (missingExecutable?.toLowerCase() === 'go' || missingExecutable?.toLowerCase() === 'go.exe') return 'SANMAO 会在 Go 命令缺失时尝试从 Go 官方稳定清单下载、校验并安装工具链，然后重跑原命令。若准备失败，根据执行步骤和失败详情继续排查网络、系统架构或归档校验问题；不要改用未经核验的下载源。';
+      return '先盘点项目脚本、node_modules/.bin 和已安装 CLI，选已存在的最小替代命令；不要假设宿主机已安装。';
     case 'syntax_error': return '读取报错涉及的文件，修复语法或运行时错误后复测原命令。';
     case 'type_error': return '读取对应源码和类型定义，修复类型错误后复测原命令。';
     case 'test_failure': return '定位失败测试和相关实现，只修复当前失败原因，然后复测原命令。';
@@ -168,18 +173,25 @@ function failureDetails(output: string, directory?: string) {
 }
 
 /** Return only structured, redacted diagnostics to the model; full output stays in local command receipts. */
-export function projectTerminalDiagnostics(result: Pick<AgentCommandStep, 'stdout' | 'stderr' | 'outputTruncated' | 'exitCode'> & { command?: string; directory?: string }, probe?: string) {
+export function projectTerminalDiagnostics(result: Pick<AgentCommandStep, 'stdout' | 'stderr' | 'outputTruncated' | 'exitCode' | 'error'> & { command?: string; directory?: string }, probe?: string) {
   const observation = projectObservation(result, probe);
   const output = result.stdout + '\n' + result.stderr;
   const categories = TERMINAL_FAILURES.filter(([, pattern]) => pattern.test(output)).map(([code]) => code);
   const typeScriptCodes = [...new Set(output.match(/\bTS\d{3,5}(?=:|$)/gm) || [])].slice(0, 12);
   const details = result.exitCode !== 0 ? failureDetails(output, result.directory) : [];
+  const executionError = typeof result.error === 'string' ? safeDiagnosticMessage(result.error).slice(0, MAX_DIAGNOSTIC_CHARS) : '';
+  if (executionError && !details.includes(executionError)) details.unshift(executionError);
   const targets = result.exitCode !== 0 ? repairTargets(output, result.directory) : [];
   if (categories.includes('execution_policy_blocked')) {
     details.unshift('PowerShell 执行策略阻止了 .ps1 入口；改用同一工具的 .cmd/.exe 入口（如 npm.cmd），不要修改系统执行策略。');
   }
-  const diagnosed = result.exitCode !== 0 ? failureKind(categories, typeScriptCodes) : undefined;
-  const diagnosedRuntime = diagnosed === 'missing_dependency' ? dependencyRuntime(output) : undefined;
+  const command = String(result.command || '');
+  const goDependencyFailure = /^go(?:\.exe)?\s+(?:test|run|build|vet|list)\b/iu.test(command)
+    && GO_DEPENDENCY_FAILURE.test(output);
+  const diagnosed = result.exitCode !== 0
+    ? goDependencyFailure ? 'missing_dependency' : failureKind(categories, typeScriptCodes)
+    : undefined;
+  const diagnosedRuntime = diagnosed === 'missing_dependency' ? dependencyRuntime(output, command) : undefined;
   const missingExecutable = diagnosed === 'missing_executable' && categories.includes('missing_command')
     ? missingCommand(output) : undefined;
   return {
@@ -192,7 +204,7 @@ export function projectTerminalDiagnostics(result: Pick<AgentCommandStep, 'stdou
     ...(targets.length ? { repairTargets: targets } : {}),
     ...(diagnosed ? {
       failureKind: diagnosed,
-      recoveryHint: recoveryHint(diagnosed, diagnosedRuntime),
+      recoveryHint: recoveryHint(diagnosed, diagnosedRuntime, missingExecutable),
       ...(diagnosedRuntime ? { dependencyRuntime: diagnosedRuntime } : {}),
       ...(missingExecutable ? { missingCommand: missingExecutable } : {}),
     } : {}),

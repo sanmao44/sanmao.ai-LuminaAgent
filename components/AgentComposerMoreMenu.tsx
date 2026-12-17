@@ -122,6 +122,10 @@ export default function AgentComposerMoreMenu({ Icon, active = false, children, 
     if (event.target instanceof Element && event.target.closest('[data-agent-settings-dismiss]')) close();
   };
 
+  const closeAfterFileSelection = (event: React.ChangeEvent<HTMLDivElement>) => {
+    if (event.target instanceof Element && event.target.closest('[data-agent-settings-dismiss-on-change]')) close();
+  };
+
   return (
     <div ref={rootRef} className="agent-composer-more-settings">
       <button
@@ -147,6 +151,7 @@ export default function AgentComposerMoreMenu({ Icon, active = false, children, 
           aria-label={variant === 'add' ? 'Agent 添加操作' : 'Agent 可选设置'}
           style={{ left: position.left, bottom: position.bottom, maxHeight: position.maxHeight }}
           onClick={closeAfterAction}
+          onChange={closeAfterFileSelection}
         >
           {children}
         </div>,

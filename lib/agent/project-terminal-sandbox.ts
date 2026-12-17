@@ -4,7 +4,8 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { writeFileSync } from 'node:fs';
 import type { AgentCommandStep, AgentCommandStepListener } from '@/packages/contracts/local-command';
-import { PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, type AgentProjectTerminalRequest } from '@/packages/contracts/project-terminal';
+import { resolveLocalDataDir } from '@/lib/data-paths';
+import { isFixedPnpmDependencyRestoreCommand, isFixedYarnDependencyRestoreCommand, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, type AgentProjectTerminalRequest } from '@/packages/contracts/project-terminal';
 import { projectProcessEnvironment } from './project-command';
 
 const OUTPUT_LIMIT_BYTES = 64 * 1024;
@@ -20,7 +21,11 @@ type MxcRuntime = Pick<MxcSdk, 'probe' | 'spawn' | 'policy'>;
 export type ProjectTerminalSandboxStep = AgentCommandStep & { started: boolean };
 export type ProjectTerminalSandboxRequest = AgentProjectTerminalRequest & {
   /** Set only by the infrastructure adapter after validating an ecosystem-specific locked restore. */
-  networkProfile?: 'npm-registry' | 'python-pypi';
+  networkProfile?: 'npm-registry' | 'pnpm-registry' | 'yarn-registry' | 'python-pypi' | 'go-proxy';
+  /** Private per-project module cache supplied by the infrastructure adapter; never model-controlled. */
+  goModuleCacheDirectory?: string;
+  /** Verified Go installation under the SANMAO data directory; never model-controlled. */
+  goToolchainRootDirectory?: string;
 };
 export type ProjectTerminalSandboxOptions = {
   id: string;
@@ -40,6 +45,7 @@ type SandboxDependencies = {
   getEnvironment?: () => NodeJS.ProcessEnv;
   getNodeVersion?: () => string;
   getPlatform?: () => NodeJS.Platform;
+  getDataDirectory?: () => string;
 };
 
 function isSupportedRuntime(version: string, platform: NodeJS.Platform): boolean {
@@ -72,6 +78,16 @@ function localDirectory(candidate: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function localNonSymlinkDirectory(candidate: string): string | undefined {
+  if (!path.isAbsolute(candidate)) return undefined;
+  if (process.platform === 'win32' && !/^[a-z]:[\\/]/iu.test(candidate)) return undefined;
+  try {
+    const metadata = lstatSync(path.resolve(candidate));
+    if (!metadata.isDirectory() || metadata.isSymbolicLink()) return undefined;
+    return localDirectory(candidate);
+  } catch { return undefined; }
 }
 
 function isInside(target: string, parent: string): boolean {
@@ -164,6 +180,7 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
   const getEnvironment = dependencies.getEnvironment || projectProcessEnvironment;
   const getNodeVersion = dependencies.getNodeVersion || (() => process.version);
   const getPlatform = dependencies.getPlatform || (() => process.platform);
+  const getDataDirectory = dependencies.getDataDirectory || resolveLocalDataDir;
 
   return async (input, options) => {
     const createdAt = performance.now();
@@ -191,10 +208,44 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
         error: '依赖恢复网络策略只允许固定的锁文件安装命令；没有启动进程。',
       });
     }
+    if (input.networkProfile === 'pnpm-registry' && (!isFixedPnpmDependencyRestoreCommand(input.command) || options.readOnly)) {
+      return terminalStep(base, false, 'failed', {
+        durationMs: Math.round(performance.now() - createdAt),
+        error: 'pnpm 依赖恢复网络策略只允许固定的版本锁定安装命令；没有启动进程。',
+      });
+    }
+    if (input.networkProfile === 'yarn-registry' && (!isFixedYarnDependencyRestoreCommand(input.command) || options.readOnly)) {
+      return terminalStep(base, false, 'failed', {
+        durationMs: Math.round(performance.now() - createdAt),
+        error: 'Yarn 依赖恢复网络策略只允许固定的 Corepack 与 Yarn 版本锁定安装命令；没有启动进程。',
+      });
+    }
     if (input.networkProfile === 'python-pypi' && (!isFixedPythonDependencyRestoreCommand(input.command) || options.readOnly)) {
       return terminalStep(base, false, 'failed', {
         durationMs: Math.round(performance.now() - createdAt),
         error: 'Python 依赖恢复网络策略只允许固定的哈希校验 wheel 安装命令；没有启动进程。',
+      });
+    }
+    const dataDirectory = localDirectory(getDataDirectory());
+    const goModuleCacheDirectory = input.goModuleCacheDirectory ? localDirectory(input.goModuleCacheDirectory) : undefined;
+    const goToolchainRootDirectory = input.goToolchainRootDirectory ? localNonSymlinkDirectory(input.goToolchainRootDirectory) : undefined;
+    if (input.goModuleCacheDirectory && (!dataDirectory || !goModuleCacheDirectory || !isInside(goModuleCacheDirectory, dataDirectory))) {
+      return terminalStep(base, false, 'failed', {
+        durationMs: Math.round(performance.now() - createdAt),
+        error: 'Go 模块缓存必须位于 SANMAO.AI 私有数据目录；命令没有启动。',
+      });
+    }
+    if (input.goToolchainRootDirectory && (!dataDirectory || !goToolchainRootDirectory || !isInside(goToolchainRootDirectory, dataDirectory))) {
+      return terminalStep(base, false, 'failed', {
+        durationMs: Math.round(performance.now() - createdAt),
+        error: 'Go 工具链必须位于 SANMAO.AI 私有数据目录；命令没有启动。',
+      });
+    }
+    if (input.networkProfile === 'go-proxy'
+      && (input.command !== 'go mod download' || !goModuleCacheDirectory || options.readOnly)) {
+      return terminalStep(base, false, 'failed', {
+        durationMs: Math.round(performance.now() - createdAt),
+        error: 'Go 网络恢复仅允许已锁定项目执行固定的 go mod download 命令；没有启动进程。',
       });
     }
     const pythonDependencies = projectPythonDependencyDirectory(input.directory);
@@ -250,7 +301,29 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
     try {
       tempDirectory = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'sanmao-agent-sandbox-')));
       const environment = safeEnvironment(getEnvironment(), tempDirectory);
-      if (input.networkProfile === 'npm-registry') {
+      if (goModuleCacheDirectory || goToolchainRootDirectory) {
+        environment.GOENV = 'off';
+        environment.GOWORK = 'off';
+        environment.GOTOOLCHAIN = 'local';
+        environment.GOPROXY = input.networkProfile === 'go-proxy' ? 'https://proxy.golang.org' : 'off';
+        environment.GOSUMDB = input.networkProfile === 'go-proxy' ? 'sum.golang.org' : 'off';
+        environment.GOPRIVATE = '';
+        environment.GONOPROXY = '';
+        environment.GONOSUMDB = '';
+        if (goModuleCacheDirectory) environment.GOMODCACHE = goModuleCacheDirectory;
+        environment.GOCACHE = path.join(tempDirectory, 'go-build-cache');
+        environment.HOME = tempDirectory;
+        environment.USERPROFILE = tempDirectory;
+        environment.APPDATA = tempDirectory;
+        environment.LOCALAPPDATA = tempDirectory;
+        if (goToolchainRootDirectory) {
+          const goBinDirectory = localNonSymlinkDirectory(path.join(goToolchainRootDirectory, 'bin'));
+          if (!goBinDirectory) throw new Error('Go 工具链的 bin 目录无法安全访问。');
+          environment.GOROOT = goToolchainRootDirectory;
+          environment.PATH = [goBinDirectory, environment.PATH || ''].filter(Boolean).join(path.delimiter);
+        }
+      }
+      if (input.networkProfile === 'npm-registry' || input.networkProfile === 'pnpm-registry' || input.networkProfile === 'yarn-registry') {
         const emptyUserNpmConfig = path.join(tempDirectory, 'empty-user.npmrc');
         const emptyGlobalNpmConfig = path.join(tempDirectory, 'empty-global.npmrc');
         writeFileSync(emptyUserNpmConfig, '', { flag: 'wx' });
@@ -263,6 +336,46 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
         environment.NPM_CONFIG_FETCH_RETRIES = '1';
         environment.NPM_CONFIG_USERCONFIG = emptyUserNpmConfig;
         environment.NPM_CONFIG_GLOBALCONFIG = emptyGlobalNpmConfig;
+        environment.npm_config_registry = 'https://registry.npmjs.org/';
+        environment.npm_config_userconfig = emptyUserNpmConfig;
+        environment.npm_config_globalconfig = emptyGlobalNpmConfig;
+      }
+      if (input.networkProfile === 'pnpm-registry') {
+        environment.PNPM_CONFIG_HOME = tempDirectory;
+        environment.PNPM_CONFIG_REGISTRY = 'https://registry.npmjs.org/';
+        environment.PNPM_CONFIG_STORE_DIR = path.join(tempDirectory, 'pnpm-store');
+        environment.PNPM_CONFIG_IGNORE_SCRIPTS = 'true';
+        environment.PNPM_CONFIG_IGNORE_PNPMFILE = 'true';
+        environment.npm_config_store_dir = path.join(tempDirectory, 'pnpm-store');
+        environment.pnpm_config_store_dir = path.join(tempDirectory, 'pnpm-store');
+        environment.pnpm_config_registry = 'https://registry.npmjs.org/';
+        environment.pnpm_config_ignore_scripts = 'true';
+        environment.pnpm_config_ignore_pnpmfile = 'true';
+      }
+      if (input.networkProfile === 'yarn-registry') {
+        environment.COREPACK_HOME = path.join(tempDirectory, 'corepack-home');
+        environment.COREPACK_ENV_FILE = '0';
+        environment.COREPACK_ENABLE_PROJECT_SPEC = '1';
+        environment.COREPACK_ENABLE_AUTO_PIN = '0';
+        environment.COREPACK_ENABLE_STRICT = '1';
+        environment.COREPACK_DEFAULT_TO_LATEST = '0';
+        environment.COREPACK_ON_UNVERIFIED_DOWNLOAD = 'error';
+        environment.COREPACK_ENABLE_DOWNLOAD_PROMPT = '0';
+        environment.COREPACK_NPM_REGISTRY = 'https://registry.npmjs.org/';
+        // Berry PnP embeds its cache location in .pnp.cjs; keep installed packages
+        // in the authorized project's normal Yarn cache after sandbox cleanup.
+        environment.LOCALAPPDATA = tempDirectory;
+        environment.YARN_CACHE_FOLDER = path.join(tempDirectory, 'yarn-cache');
+        environment.YARN_GLOBAL_FOLDER = path.join(tempDirectory, 'yarn-global');
+        environment.YARN_ENABLE_GLOBAL_CACHE = 'true';
+        environment.YARN_NODE_LINKER = 'node-modules';
+        environment.YARN_ENABLE_SCRIPTS = 'false';
+        environment.YARN_NPM_REGISTRY_SERVER = 'https://registry.npmjs.org';
+        environment.yarn_enable_global_cache = 'true';
+        environment.yarn_global_folder = path.join(tempDirectory, 'yarn-global');
+        environment.yarn_node_linker = 'node-modules';
+        environment.yarn_enable_scripts = 'false';
+        environment.yarn_npm_registry_server = 'https://registry.npmjs.org';
       }
       if (input.networkProfile === 'python-pypi') {
         environment.PIP_CONFIG_FILE = getPlatform() === 'win32' ? 'NUL' : '/dev/null';
@@ -279,13 +392,18 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
       if (options.readOnly && overlaps(input.directory, tempDirectory)) {
         throw new Error('Read-only project overlaps the sandbox temporary directory.');
       }
-      const writablePaths = options.readOnly ? [tempDirectory] : [input.directory, tempDirectory];
+      const writablePaths = options.readOnly
+        ? [tempDirectory]
+        : [input.directory, tempDirectory, ...(goModuleCacheDirectory ? [goModuleCacheDirectory] : [])];
       const runtime = await loadRuntime();
       const discovered = runtime.policy.filesystem.getAvailableToolsPolicy(
         environment,
         process.platform === 'win32' ? { containerType: 'processcontainer' } : undefined,
       );
-      const readonlyPaths = toolReadPaths(options.readOnly ? [...discovered.readonlyPaths, input.directory] : discovered.readonlyPaths, writablePaths);
+      const readonlyCandidates = options.readOnly
+        ? [...discovered.readonlyPaths, input.directory, ...(goModuleCacheDirectory ? [goModuleCacheDirectory] : []), ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : [])]
+        : [...discovered.readonlyPaths, ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : [])];
+      const readonlyPaths = toolReadPaths(readonlyCandidates, writablePaths);
       const request: Parameters<MxcRuntime['spawn']>[0] = {
         containment: { type: 'process' },
         command: sandboxCommand(input.command),

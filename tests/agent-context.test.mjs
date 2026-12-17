@@ -31,10 +31,17 @@ test('analysis and generation resolve the same actual image within the conversat
   assert.equal(item.prompt, 'local.png');
 });
 
-test('new conversations cannot retrieve other conversations and ambiguous sets are not guessed', () => {
+test('conversation image selection stays local and resolves ordinals or the most recent image', () => {
   assert.equal(context.conversationImage('出图', []), null);
-  assert.equal(context.conversationImage('这张图怎么样', [{ role: 'assistant', images: [{ url: '/1.png' }, { url: '/2.png' }] }]), null);
-  assert.equal(context.conversationImage('第一张图', history), null);
+  assert.equal(context.conversationImage('这张图怎么样', [{ role: 'assistant', images: [{ url: '/1.png' }, { url: '/2.png' }] }])?.url, '/2.png');
+  assert.equal(context.conversationImage('第一张图', history)?.id, 'img1');
+  const imageReplies = [
+    { role: 'assistant', images: [{ id: 'reply-1', url: '/1.png' }] },
+    { role: 'assistant', images: [{ id: 'reply-2', url: '/2.png' }] },
+    { role: 'assistant', images: [{ id: 'reply-3', url: '/3.png' }] },
+  ];
+  assert.equal(context.conversationImage('按第三个回复生成图片', imageReplies)?.id, 'reply-3');
+  assert.equal(context.conversationImage('按第3张生成图片', imageReplies)?.id, 'reply-3');
   assert.equal(context.conversationImage('这张图怎么样', [{ role: 'user', references: [{ id: 'upload', dataUrl: 'data:image/png;base64,abc' }] }])?.id, 'upload');
 });
 
@@ -49,6 +56,9 @@ test('short image commands retain subject and ratio without leaking another conv
   const prompt = context.contextualImagePrompt('出图', history);
   assert.match(prompt, /鲁迅/);
   assert.match(prompt, /9:16/);
+  const selectedReply = context.contextualImagePrompt('按第三个回复生成图片', history);
+  assert.match(selectedReply, /第三个回复/);
+  assert.match(selectedReply, /鲁迅/);
   assert.equal(context.contextualImagePrompt('出图', []), '出图');
   assert.equal(context.contextualImagePrompt('画一张新的海报', history), '画一张新的海报');
   const metadata = context.conversationMessageText(history[1]);

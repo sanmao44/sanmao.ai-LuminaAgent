@@ -1,20 +1,31 @@
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { isFixedPythonDependencyRestoreCommand, runProjectTerminalCommandInSandbox, type ProjectTerminalSandboxRunner } from './project-terminal-sandbox';
 import { PROJECT_OBSERVATION_COMMAND } from './project-observation-command';
 import { commandStepPreview } from './command-step-preview';
+import { ensureGoToolchain, type GoToolchainResult } from './go-toolchain-runtime';
 import { validateAuthorizedDirectory } from './project-typecheck';
 import { listFilesystemRoots } from '@/lib/mcp/filesystem-roots';
-import { isValidAgentProjectTerminalCommand, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, type AgentProjectTerminalPort } from '@/packages/contracts/project-terminal';
+import { resolveLocalDataDir } from '@/lib/data-paths';
+import { isValidAgentProjectTerminalCommand, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, projectPnpmDependencyRestoreCommand, projectYarnDependencyRestoreCommand, type AgentProjectPackageManager, type AgentProjectTerminalPort } from '@/packages/contracts/project-terminal';
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MAX_TIMEOUT_MS = 300_000;
 
-type TerminalDependencies = { listAuthorizedRoots?: () => readonly string[]; runSandboxedCommand?: ProjectTerminalSandboxRunner };
+type TerminalDependencies = {
+  listAuthorizedRoots?: () => readonly string[];
+  runSandboxedCommand?: ProjectTerminalSandboxRunner;
+  getDataDirectory?: () => string;
+  ensureGoToolchain?: (options: Parameters<typeof ensureGoToolchain>[0]) => Promise<GoToolchainResult>;
+};
 
 const NPM_REGISTRY = 'registry.npmjs.org';
+const YARN_REGISTRY = 'registry.yarnpkg.com';
 const MAX_NPM_LOCKFILE_BYTES = 20 * 1024 * 1024;
 const MAX_REQUIREMENTS_FILE_BYTES = 1024 * 1024;
+const MAX_GO_MOD_FILE_BYTES = 1024 * 1024;
+const MAX_GO_SUM_FILE_BYTES = 20 * 1024 * 1024;
 const ALTERNATIVE_PACKAGE_LOCKFILES = ['pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb'] as const;
 const ALTERNATIVE_PYTHON_LOCKFILES = ['uv.lock', 'poetry.lock', 'Pipfile', 'Pipfile.lock', 'pylock.toml', 'pdm.lock'] as const;
 
@@ -45,6 +56,84 @@ function regularProjectFile(directory: string, name: string, maxBytes = MAX_NPM_
   if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > maxBytes) return undefined;
   const canonical = realpathSync.native(file);
   return insideProject(canonical, directory) ? file : undefined;
+}
+
+function safeGoCacheDirectory(directory: string, dataDirectory: string): string | undefined {
+  try {
+    mkdirSync(dataDirectory, { recursive: true, mode: 0o700 });
+    const dataRoot = realpathSync.native(dataDirectory);
+    const projectIdentity = process.platform === 'win32' ? directory.toLowerCase() : directory;
+    const digest = createHash('sha256').update(projectIdentity).digest('hex');
+    let current = dataRoot;
+    for (const segment of ['agent', 'project-dependency-cache', 'go', digest, 'pkg', 'mod']) {
+      current = path.join(current, segment);
+      try {
+        const metadata = lstatSync(current);
+        if (!metadata.isDirectory() || metadata.isSymbolicLink()) return undefined;
+      } catch (error) {
+        if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ENOENT') return undefined;
+        try { mkdirSync(current, { mode: 0o700 }); }
+        catch (createError) {
+          if (!createError || typeof createError !== 'object' || !('code' in createError) || createError.code !== 'EEXIST') return undefined;
+        }
+        const metadata = lstatSync(current);
+        if (!metadata.isDirectory() || metadata.isSymbolicLink()) return undefined;
+      }
+    }
+    const canonical = realpathSync.native(current);
+    return insideProject(canonical, dataRoot) ? canonical : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function trustedGoModuleFiles(directory: string): boolean {
+  try {
+    const goModPath = regularProjectFile(directory, 'go.mod', MAX_GO_MOD_FILE_BYTES);
+    const goSumPath = regularProjectFile(directory, 'go.sum', MAX_GO_SUM_FILE_BYTES);
+    if (!goModPath || !goSumPath || projectFileMayExist(directory, 'go.work')) return false;
+
+    const goMod = readFileSync(goModPath, 'utf8');
+    const directives = goMod.replace(/^\uFEFF/u, '').split(/\r?\n/u)
+      .map((line) => line.replace(/\s+\/\/.*$/u, '').trim())
+      .filter(Boolean);
+    if (directives.some((line) => /^replace(?:\s|\()/u.test(line))) return false;
+
+    const requirements: Array<{ module: string; version: string }> = [];
+    let inRequireBlock = false;
+    for (const line of directives) {
+      if (!inRequireBlock && /^require\s*\($/u.test(line)) { inRequireBlock = true; continue; }
+      if (inRequireBlock && line === ')') { inRequireBlock = false; continue; }
+      const requirement = inRequireBlock
+        ? /^([^\s]+)\s+(v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)(?:\s+\/\/\s*indirect)?$/u.exec(line)
+        : /^require\s+([^\s]+)\s+(v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)(?:\s+\/\/\s*indirect)?$/u.exec(line);
+      if (!requirement) continue;
+      const module = requirement[1];
+      if (!/^[A-Za-z0-9][A-Za-z0-9.-]*\/[^\s\\:]+$/u.test(module)) return false;
+      requirements.push({ module, version: requirement[2] });
+      if (requirements.length > 4096) return false;
+    }
+    if (inRequireBlock || requirements.length === 0) return false;
+
+    const goSum = readFileSync(goSumPath, 'utf8');
+    const sums = goSum.replace(/^\uFEFF/u, '').split(/\r?\n/u).filter(Boolean);
+    if (!sums.length || sums.length > 100_000) return false;
+    const validSums = new Set<string>();
+    for (const line of sums) {
+      const match = /^([^\s]+)\s+(v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?(?:\/go\.mod)?)\s+h1:([A-Za-z0-9+/]+={0,2})$/u.exec(line);
+      if (!match) return false;
+      const digest = Buffer.from(match[3], 'base64');
+      if (digest.byteLength !== 32 || digest.toString('base64') !== match[3]) return false;
+      validSums.add(`${match[1]} ${match[2]}`);
+    }
+    const escapeModule = (module: string) => module.replace(/[A-Z]/gu, (letter) => `!${letter.toLowerCase()}`);
+    return requirements.every(({ module, version }) => {
+      const escaped = escapeModule(module);
+      return validSums.has(`${escaped} ${version}`) || validSums.has(`${escaped} ${version}/go.mod`);
+    });
+  } catch {
+    return false;
+  }
 }
 
 function requirementsEntriesAreHashLocked(text: string) {
@@ -88,6 +177,11 @@ function pythonRestoreCommandFor(failedCommand: string) {
   return `${match[1].replace(/\s+/gu, ' ')} ${PROJECT_PYTHON_PIP_RESTORE_OPTIONS}`;
 }
 
+function goRestoreCommandFor(failedCommand: string) {
+  if (!failedCommand || /[;&|<>`\r\n]|\$\(/u.test(failedCommand)) return undefined;
+  return /^go(?:\.exe)?\s+(?:test|run|build|vet|list)\b/iu.test(failedCommand) ? 'go mod download' : undefined;
+}
+
 function projectFileMayExist(directory: string, name: string) {
   try {
     lstatSync(path.join(directory, name));
@@ -108,37 +202,7 @@ function lockedNpmDependenciesArePublic(directory: string) {
     const packageManager = (packageJson as { packageManager?: unknown }).packageManager;
     if (packageManager !== undefined && (typeof packageManager !== 'string' || !/^npm@\d+(?:\.|$)/u.test(packageManager))) return false;
     if (ALTERNATIVE_PACKAGE_LOCKFILES.some(name => projectFileMayExist(directory, name))) return false;
-
-    const npmrc = path.join(directory, '.npmrc');
-    try {
-      const config = lstatSync(npmrc);
-      if (!config.isFile() || config.isSymbolicLink() || config.size > 64 * 1024) return false;
-      const configLines = readFileSync(npmrc, 'utf8').split(/\r?\n/u)
-        .map((line) => line.replace(/\s*[#;].*$/u, '').trim())
-        .filter(Boolean);
-      if (configLines.some(line => line.startsWith('['))) return false;
-      const entries = configLines;
-      if (entries.some((line) => {
-        const separator = line.indexOf('=');
-        if (separator <= 0) return true;
-        const key = line.slice(0, separator).trim().toLowerCase();
-        const value = line.slice(separator + 1).trim();
-        if (key.includes('_auth') || key.includes('username') || key.includes('password')
-          || key === 'proxy' || key.endsWith('-proxy') || key === 'cert' || key === 'key' || key === 'cafile' || key === 'ca'
-          || key === 'strict-ssl' || key.startsWith('ssl-') || key === 'script-shell' || key === 'node-options') return true;
-        if (key.includes('registry') && key !== 'registry' && !key.endsWith(':registry')) return true;
-        if (key === 'registry' || key.endsWith(':registry')) {
-          try {
-            const registry = new URL(value);
-            return registry.protocol !== 'https:' || registry.hostname !== NPM_REGISTRY || registry.username
-              || registry.password || registry.port || registry.search || registry.hash || !['', '/'].includes(registry.pathname);
-          } catch { return true; }
-        }
-        return false;
-      })) return false;
-    } catch (error) {
-      if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) return false;
-    }
+    if (!projectRegistryConfigurationIsPublic(directory)) return false;
 
     const lock = JSON.parse(readFileSync(lockfile, 'utf8')) as unknown;
     let registryPackageCount = 0;
@@ -163,6 +227,214 @@ function lockedNpmDependenciesArePublic(directory: string) {
   }
 }
 
+function projectRegistryConfigurationIsPublic(directory: string) {
+  const npmrc = path.join(directory, '.npmrc');
+  try {
+    const config = lstatSync(npmrc);
+    if (!config.isFile() || config.isSymbolicLink() || config.size > 64 * 1024) return false;
+    const configLines = readFileSync(npmrc, 'utf8').split(/\r?\n/u)
+      .map((line) => line.replace(/\s*[#;].*$/u, '').trim())
+      .filter(Boolean);
+    if (configLines.some(line => line.startsWith('['))) return false;
+    if (configLines.some((line) => {
+      const separator = line.indexOf('=');
+      if (separator <= 0) return true;
+      const key = line.slice(0, separator).trim().toLowerCase();
+      const value = line.slice(separator + 1).trim();
+      if (key.includes('_auth') || key.includes('username') || key.includes('password')
+        || key === 'proxy' || key.endsWith('-proxy') || key === 'cert' || key === 'key' || key === 'cafile' || key === 'ca'
+        || key === 'strict-ssl' || key.startsWith('ssl-') || key === 'script-shell' || key === 'node-options') return true;
+      if (key.includes('registry') && key !== 'registry' && !key.endsWith(':registry')) return true;
+      if (key === 'registry' || key.endsWith(':registry')) {
+        try {
+          const registry = new URL(value);
+          return registry.protocol !== 'https:' || registry.hostname !== NPM_REGISTRY || registry.username
+            || registry.password || registry.port || registry.search || registry.hash || !['', '/'].includes(registry.pathname);
+        } catch { return true; }
+      }
+      return false;
+    })) return false;
+    return true;
+  } catch (error) {
+    return Boolean(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT');
+  }
+}
+
+function pnpmLockfileHasOnlyPublicRegistryPackages(text: string) {
+  if (text.includes('\\') || !/^lockfileVersion:\s*['"]?9\.0['"]?\s*$/mu.test(text)
+    || !/^importers:\s*$/mu.test(text) || !/^packages:\s*$/mu.test(text) || !/^snapshots:\s*$/mu.test(text)
+    || /(?:git\+|git:|ssh:|file:|link:|workspace:|portal:|github:|gitlab:|bitbucket:)/iu.test(text)
+    || /^\s*(?:repo|commit|directory):/mu.test(text)) return false;
+
+  for (const match of text.matchAll(/\bhttps?:\/\/[^\s'"<>]+/giu)) {
+    const value = match[0].replace(/[,)\]}]+$/u, '');
+    try {
+      const url = new URL(value);
+      if (url.protocol !== 'https:' || url.hostname !== NPM_REGISTRY || url.username || url.password
+        || url.port || url.search || url.hash) return false;
+    } catch { return false; }
+  }
+
+  const packageBlocks: string[] = [];
+  let inPackages = false;
+  let currentBlock: string[] = [];
+  for (const line of text.split(/\r?\n/u)) {
+    if (!inPackages) {
+      inPackages = /^packages:\s*$/u.test(line);
+      continue;
+    }
+    if (line && !/^\s/u.test(line) && !/^#/u.test(line)) break;
+    if (/^  \S/u.test(line) && !/^    /u.test(line) && !/^  #/u.test(line)) {
+      if (currentBlock.length) packageBlocks.push(currentBlock.join('\n'));
+      currentBlock = [line];
+    } else if (currentBlock.length) currentBlock.push(line);
+  }
+  if (currentBlock.length) packageBlocks.push(currentBlock.join('\n'));
+  if (!packageBlocks.length) return false;
+
+  return packageBlocks.every((block) => {
+    const resolution = block.search(/^    resolution:/mu);
+    if (resolution < 0) return false;
+    return /\bintegrity:\s*['"]?sha(?:256|384|512)-[A-Za-z0-9+/]+={0,2}/iu.test(block.slice(resolution));
+  });
+}
+
+function yarnIntegrityIsValid(value: string) {
+  return value.split(/\s+/u).every((entry) => {
+    const match = /^sha(256|384|512)-([A-Za-z0-9+/]+={0,2})$/u.exec(entry);
+    if (!match) return false;
+    const byteLength = Number(match[1]) / 8;
+    const digest = Buffer.from(match[2], 'base64');
+    return digest.byteLength === byteLength && digest.toString('base64') === match[2];
+  });
+}
+
+function yarnLockfileHasTrustedNpmPackages(text: string, managerMajor: number) {
+  if (!text || text.length > MAX_NPM_LOCKFILE_BYTES || text.includes('\\')) return false;
+  const lines = text.replace(/^\uFEFF/u, '').split(/\r?\n/u);
+  const blocks: string[][] = [];
+  let current: string[] | undefined;
+  for (const line of lines) {
+    if (!line || /^\s*#/u.test(line)) continue;
+    if (!/^\s/u.test(line)) {
+      current = [line];
+      blocks.push(current);
+    } else if (current) current.push(line);
+  }
+
+  if (managerMajor === 1) {
+    if (!/^# yarn lockfile v1\s*$/mu.test(text) || !blocks.length) return false;
+    return blocks.every((block) => {
+      const body = block.join('\n');
+      const resolved = /^ {2}resolved\s+"([^"\r\n]+)"\s*$/mu.exec(body)?.[1];
+      const integrity = /^ {2}integrity\s+(\S+(?:\s+\S+)*)\s*$/mu.exec(body)?.[1];
+      if (!resolved || !integrity || !yarnIntegrityIsValid(integrity)) return false;
+      try {
+        const url = new URL(resolved);
+        return url.protocol === 'https:' && [NPM_REGISTRY, YARN_REGISTRY].includes(url.hostname)
+          && !url.username && !url.password && !url.port && !url.search
+          && (!url.hash || /^#[a-f0-9]{40}$/iu.test(url.hash));
+      } catch { return false; }
+    });
+  }
+
+  if (!/^__metadata:\s*$/mu.test(text)) return false;
+  const packageBlocks = blocks.filter((block) => block[0] !== '__metadata:');
+  const workspaceRoots = packageBlocks.filter((block) => /^ {2}resolution:\s*["']?.+@workspace:\.["']?\s*$/mu.test(block.join('\n')));
+  const packages = packageBlocks.filter(block => !workspaceRoots.includes(block));
+  return workspaceRoots.length <= 1 && packages.length > 0 && packages.every((block) => {
+    const body = block.join('\n');
+    const resolution = /^ {2}resolution:\s*["']?([^"'\r\n]+?)["']?\s*$/mu.exec(body)?.[1];
+    return Boolean(resolution && /@npm:\S+$/u.test(resolution)
+      && /^ {2}checksum:\s*\S+\s*$/mu.test(body));
+  });
+}
+
+function yarnConfigurationIsSafe(directory: string, managerMajor: number) {
+  try {
+    const file = regularProjectFile(directory, '.yarnrc', 64 * 1024);
+    if (file) {
+      const lines = readFileSync(file, 'utf8').split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
+      if (!lines.every(line => line === 'cache-folder ".yarn/cache"' || line === 'ignore-scripts true'
+        || line === 'registry "https://registry.npmjs.org"')) return false;
+    }
+  } catch (error) {
+    if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) return false;
+  }
+  for (const candidate of ['.yarn', path.join('.yarn', 'cache')]) {
+    try {
+      const target = path.join(directory, candidate);
+      const metadata = lstatSync(target);
+      if (!metadata.isDirectory() || metadata.isSymbolicLink() || !insideProject(realpathSync.native(target), directory)) return false;
+    } catch (error) {
+      if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) return false;
+    }
+  }
+  if (managerMajor === 1) return !projectFileMayExist(directory, '.yarnrc.yml');
+  try {
+    const file = regularProjectFile(directory, '.yarnrc.yml', 64 * 1024);
+    if (!file) return false;
+    return readFileSync(file, 'utf8').split(/\r?\n/u).every((line) => {
+      const value = line.trim();
+      return !value || value.startsWith('#') || /^nodeLinker:\s*(?:node-modules|pnp)\s*$/u.test(value)
+        || /^cacheFolder:\s*\.yarn\/cache\s*$/u.test(value)
+        || /^enableGlobalCache:\s*false\s*$/u.test(value)
+        || /^enableScripts:\s*false\s*$/u.test(value)
+        || /^npmRegistryServer:\s*"https:\/\/registry\.npmjs\.org"\s*$/u.test(value);
+    });
+  } catch (error) {
+    return Boolean(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT');
+  }
+}
+
+function trustedYarnManagerVersion(directory: string) {
+  try {
+    const manifest = regularProjectFile(directory, 'package.json');
+    const lockfile = regularProjectFile(directory, 'yarn.lock');
+    if (!manifest || !lockfile || !projectRegistryConfigurationIsPublic(directory)
+      || ['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb']
+        .some(name => projectFileMayExist(directory, name))) return undefined;
+
+    const packageJson = JSON.parse(readFileSync(manifest, 'utf8')) as unknown;
+    if (!packageJson || typeof packageJson !== 'object' || Array.isArray(packageJson)) return undefined;
+    const record = packageJson as { packageManager?: unknown; workspaces?: unknown };
+    if (typeof record.packageManager !== 'string' || record.workspaces !== undefined) return undefined;
+    const manager = /^yarn@([1-9]\d{0,7}\.\d{1,8}\.\d{1,8})(\+sha(?:224\.[a-f0-9]{56}|512\.[a-f0-9]{128}))$/iu.exec(record.packageManager);
+    if (!manager || !manager[2] || !yarnConfigurationIsSafe(directory, Number(manager[1].split('.')[0]))) return undefined;
+
+    const lockText = readFileSync(lockfile, 'utf8');
+    return yarnLockfileHasTrustedNpmPackages(lockText, Number(manager[1].split('.')[0])) ? `${manager[1]}${manager[2] || ''}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function trustedPnpmManagerVersion(directory: string) {
+  try {
+    const manifest = regularProjectFile(directory, 'package.json');
+    const lockfile = regularProjectFile(directory, 'pnpm-lock.yaml');
+    if (!manifest || !lockfile || !projectRegistryConfigurationIsPublic(directory)
+      || ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'bun.lock', 'bun.lockb']
+        .some(name => projectFileMayExist(directory, name))
+      || projectFileMayExist(directory, 'pnpm-workspace.yaml')) return undefined;
+
+    const packageJson = JSON.parse(readFileSync(manifest, 'utf8')) as unknown;
+    if (!packageJson || typeof packageJson !== 'object' || Array.isArray(packageJson)) return undefined;
+    const record = packageJson as { packageManager?: unknown; workspaces?: unknown; pnpm?: unknown };
+    if (typeof record.packageManager !== 'string') return undefined;
+    const manager = /^pnpm@([1-9]\d{0,7})\.\d{1,8}\.\d{1,8}$/u.exec(record.packageManager);
+    const managerMajor = manager ? Number(manager[1]) : Number.NaN;
+    if (!manager || !Number.isSafeInteger(managerMajor) || managerMajor < 9 || record.workspaces !== undefined) return undefined;
+    if (record.pnpm && typeof record.pnpm === 'object' && !Array.isArray(record.pnpm)
+      && 'configDependencies' in record.pnpm) return undefined;
+
+    const lockText = readFileSync(lockfile, 'utf8');
+    return pnpmLockfileHasOnlyPublicRegistryPackages(lockText) ? record.packageManager.slice('pnpm@'.length) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function npmScriptExists(directory: string, scriptName: string) {
   if (!/^[A-Za-z0-9][A-Za-z0-9:_-]{0,79}$/u.test(scriptName)) return false;
   try {
@@ -181,11 +453,21 @@ function npmScriptExists(directory: string, scriptName: string) {
 export function createProjectTerminalPort(dependencies: TerminalDependencies = {}): AgentProjectTerminalPort {
   const getAuthorizedRoots = dependencies.listAuthorizedRoots || (() => listFilesystemRoots());
   const runSandboxedCommand = dependencies.runSandboxedCommand || runProjectTerminalCommandInSandbox;
-  const getAutomaticDependencyRestoreCommand = (directory: string, npmScript?: string) => {
+  const getDataDirectory = dependencies.getDataDirectory || resolveLocalDataDir;
+  const prepareGoToolchain = dependencies.ensureGoToolchain || ensureGoToolchain;
+  const getAutomaticDependencyRestoreCommand = (directory: string, scriptName?: string, packageManager?: AgentProjectPackageManager) => {
     const checked = validateAuthorizedDirectory(directory, getAuthorizedRoots());
-    return checked.ok && checked.directory === directory && lockedNpmDependenciesArePublic(checked.directory)
-      && (npmScript === undefined || npmScriptExists(checked.directory, npmScript))
-      ? projectNpmRestoreCommand() : undefined;
+    if (!checked.ok || checked.directory !== directory || (scriptName !== undefined && !npmScriptExists(directory, scriptName))) return undefined;
+    if (packageManager !== 'pnpm' && packageManager !== 'yarn' && lockedNpmDependenciesArePublic(directory)) return projectNpmRestoreCommand();
+    if (packageManager !== 'npm') {
+      const version = trustedPnpmManagerVersion(directory);
+      if (version) return projectPnpmDependencyRestoreCommand(version, process.platform);
+    }
+    if (packageManager !== 'npm' && packageManager !== 'pnpm') {
+      const version = trustedYarnManagerVersion(directory);
+      if (version) return projectYarnDependencyRestoreCommand(version, process.platform);
+    }
+    return undefined;
   };
   const getAutomaticPythonDependencyRestoreCommand = (directory: string, failedCommand: string) => {
     const checked = validateAuthorizedDirectory(directory, getAuthorizedRoots());
@@ -194,10 +476,17 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
       && lockedPythonDependenciesArePublic(checked.directory)
       ? command : undefined;
   };
+  const getAutomaticGoDependencyRestoreCommand = (directory: string, failedCommand: string) => {
+    const checked = validateAuthorizedDirectory(directory, getAuthorizedRoots());
+    const command = goRestoreCommandFor(failedCommand);
+    return checked.ok && checked.directory === directory && command && trustedGoModuleFiles(directory)
+      ? command : undefined;
+  };
   return {
     observationCommand: PROJECT_OBSERVATION_COMMAND,
     automaticDependencyRestoreCommand: getAutomaticDependencyRestoreCommand,
     automaticPythonDependencyRestoreCommand: getAutomaticPythonDependencyRestoreCommand,
+    automaticGoDependencyRestoreCommand: getAutomaticGoDependencyRestoreCommand,
     listAuthorizedRoots: getAuthorizedRoots,
     validateDirectory: (directory, roots) => validateAuthorizedDirectory(directory, roots),
     run: async (input, runOptions = {}) => {
@@ -210,16 +499,83 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
         return { command, directory: input.directory, exitCode: null, stdout: '', stderr: '', durationMs: 0, timedOut: false, cancelled: false, outputTruncated: false, error: checked.ok ? '项目目录在等待确认期间发生变化；命令没有启动。' : checked.reason };
       }
       const timeoutMs = Math.max(1_000, Math.min(runOptions.timeoutMs || DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS));
-      const npmRegistryRestore = command === getAutomaticDependencyRestoreCommand(checked.directory);
+      const npmRegistryRestore = command === getAutomaticDependencyRestoreCommand(checked.directory, undefined, 'npm');
+      const pnpmRegistryRestore = command === getAutomaticDependencyRestoreCommand(checked.directory, undefined, 'pnpm');
+      const yarnRegistryRestore = command === getAutomaticDependencyRestoreCommand(checked.directory, undefined, 'yarn');
       const pythonIndexRestore = isFixedPythonDependencyRestoreCommand(command)
         && Boolean(pythonDependencyDirectory(checked.directory))
         && lockedPythonDependenciesArePublic(checked.directory);
+      const goInvocation = /^go(?:\.exe)?\s/iu.test(command);
+      const goProject = goInvocation && projectFileMayExist(checked.directory, 'go.mod')
+        && Boolean(regularProjectFile(checked.directory, 'go.mod', MAX_GO_MOD_FILE_BYTES));
+      const goModuleCacheDirectory = goProject
+        ? safeGoCacheDirectory(checked.directory, getDataDirectory()) : undefined;
+      if (goProject && !goModuleCacheDirectory) {
+        return { command, directory: checked.directory, exitCode: null, stdout: '', stderr: '', durationMs: 0, timedOut: false, cancelled: false, outputTruncated: false, error: 'Go 项目模块缓存目录无法安全准备；命令没有启动。' };
+      }
+      const goProxyRestore = command === 'go mod download' && Boolean(goModuleCacheDirectory)
+        && trustedGoModuleFiles(checked.directory);
       const report = (step: Parameters<typeof commandStepPreview>[0]) => runOptions.receipt?.onStep(commandStepPreview(step, true));
-      const step = await runSandboxedCommand({ command, directory: checked.directory,
-        ...(npmRegistryRestore ? { networkProfile: 'npm-registry' as const } : pythonIndexRestore ? { networkProfile: 'python-pypi' as const } : {}) }, {
+      const sandboxRequest = (goToolchainRootDirectory?: string) => ({ command, directory: checked.directory,
+        ...(goModuleCacheDirectory ? { goModuleCacheDirectory } : {}),
+        ...(goToolchainRootDirectory ? { goToolchainRootDirectory } : {}),
+        ...(npmRegistryRestore ? { networkProfile: 'npm-registry' as const }
+          : pnpmRegistryRestore ? { networkProfile: 'pnpm-registry' as const }
+            : yarnRegistryRestore ? { networkProfile: 'yarn-registry' as const }
+              : pythonIndexRestore ? { networkProfile: 'python-pypi' as const }
+              : goProxyRestore ? { networkProfile: 'go-proxy' as const } : {}) });
+      const runOptionsForCommand = {
         id: runOptions.receipt?.id || 'project-terminal', label: '沙箱终端命令', signal: runOptions.signal, timeoutMs, readOnly: runOptions.readOnly || command === PROJECT_OBSERVATION_COMMAND,
         ...(runOptions.receipt ? { onProgress: report } : {}),
-      });
+      };
+      let step = await runSandboxedCommand(sandboxRequest(), runOptionsForCommand);
+      const missingGoToolchain = goInvocation && /(?:\bgo(?:\.exe)?\s*:\s*(?:command )?not found\b|['"]?go(?:\.exe)?['"]? is not recognized as (?:the name of )?(?:a cmdlet|an internal or external command)|CommandNotFoundException)/iu
+        .test(step.stdout + '\n' + step.stderr);
+      if (missingGoToolchain && !runOptions.readOnly && !runOptions.signal?.aborted) {
+        report(step);
+        const setupStartedAt = performance.now();
+        const setupStepId = `${runOptions.receipt?.id || 'project-terminal'}:go-toolchain`;
+        const setupReport = (args: string[], state: 'running' | 'succeeded' | 'failed' | 'cancelled', error?: string) => {
+          const setupStep = {
+            id: setupStepId, label: '自动准备 Go 工具链', executable: 'SANMAO Runtime Manager', args,
+            directory: checked.directory, state, exitCode: state === 'succeeded' ? 0 : state === 'failed' ? 1 : null,
+            durationMs: Math.round(performance.now() - setupStartedAt), stdout: '', stderr: '', outputTruncated: false,
+            ...(error ? { error } : {}),
+          } as const;
+          runOptions.receipt?.onStep(commandStepPreview(setupStep, false));
+        };
+        let goToolchain: GoToolchainResult;
+        try {
+          setupReport(['Go 缺失，检查官方稳定版本'], 'running');
+          goToolchain = await prepareGoToolchain({
+            signal: runOptions.signal || new AbortController().signal,
+            dataDir: getDataDirectory(),
+            onProgress: (progress) => {
+              const stage = progress.stage === 'downloading' ? `下载并校验 ${progress.version}`
+                : progress.stage === 'extracting' ? `展开 ${progress.version}` : `核验 ${progress.version}`;
+              const size = progress.downloadedBytes !== undefined && progress.totalBytes !== undefined
+                ? `${progress.downloadedBytes}/${progress.totalBytes} bytes` : '';
+              setupReport([stage, ...(size ? [size] : [])], 'running');
+            },
+          });
+          setupReport([`Go ${goToolchain.version} 已就绪，正在重跑原命令`], 'succeeded');
+          step = await runSandboxedCommand(sandboxRequest(goToolchain.rootDirectory), {
+            ...runOptionsForCommand,
+            id: `${runOptions.receipt?.id || 'project-terminal'}:go-retry`,
+          });
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : '未知错误';
+          const cancelled = runOptions.signal?.aborted === true;
+          setupReport([cancelled ? 'Go 工具链准备已取消' : 'Go 工具链准备失败'], cancelled ? 'cancelled' : 'failed', reason);
+          return {
+            command, directory: checked.directory, exitCode: step.exitCode, stdout: step.stdout, stderr: step.stderr,
+            durationMs: step.durationMs + Math.round(performance.now() - setupStartedAt),
+            timedOut: step.state === 'timed_out', cancelled: step.state === 'cancelled' || cancelled,
+            outputTruncated: step.outputTruncated,
+            error: cancelled ? 'Go 工具链自动准备已取消，原命令没有重跑。' : `Go 工具链自动准备失败，原命令未能完成重跑：${reason}`,
+          };
+        }
+      }
       const error = step.error || (step.state === 'timed_out' ? '命令超时并已由操作系统沙箱终止。'
         : step.state === 'cancelled' ? '命令已取消。'
           : step.state === 'unknown' ? '沙箱进程结束状态无法确认；请展开执行步骤核对。'

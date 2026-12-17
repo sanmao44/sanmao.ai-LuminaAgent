@@ -6,7 +6,7 @@
  */
 
 import type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
-import type { AgentVerificationGap, AgentVerificationSummary } from './agent-plan';
+import type { AgentExecutionPlanSummary, AgentVerificationGap, AgentVerificationSummary } from './agent-plan';
 import type { AgentExecutionContext } from './agent-execution-context';
 import type { AgentProjectCommandRequest, AgentProjectContext } from './project-command';
 import type { AgentCommandReceipt } from './local-command';
@@ -108,11 +108,15 @@ export type AgentAssistantRunStatus = {
   completedToolCalls: number;
   updatedAt: string;
   checkpoint?: AgentAssistantRunCheckpoint;
+  /** Bounded presentation projection of the durable plan; never grants a capability. */
+  executionPlan?: AgentExecutionPlanSummary;
   recovery?: AgentAssistantRunRecovery;
   resumeCapability?: AgentAssistantRunResumeCapability;
   error?: string;
   verificationGap?: AgentVerificationGap;
   verificationSummary?: AgentVerificationSummary & { checkpointSequence: number };
+  /** The saved verification belongs to an earlier checkpoint of an interrupted run. */
+  verificationSummaryHistorical?: true;
   /** Explicit recovery can only run the original check in a read-only sandbox. */
   projectRetestAvailable?: true;
   /** Only a status lookup for the existing external job is possible. */

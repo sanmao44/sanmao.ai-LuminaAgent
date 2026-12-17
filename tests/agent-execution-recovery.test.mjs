@@ -871,6 +871,75 @@ test('no new evidence stops verification nudges; read-only questions and cancell
   assert.equal(cancelled.prompts.length, 0);
 });
 
+test('full-access project edits run a fresh discovered check, while other policies keep the approval path', async () => {
+  const observationCommand = 'node -e "read known project scripts"';
+  const oldObservation = toolCall('old-project-observation', 'project_terminal', { command: observationCommand });
+  const edit = toolCall('verified-project-edit', 'edit_file', { path: '/project/src/fix.ts', oldText: 'wrong', newText: 'right' });
+  const scripts = { markers: ['package.json', 'package-lock.json'], scripts: ['test'] };
+  const initialResults = [
+    toolReceipt(oldObservation, true, { exitCode: 0, observation: scripts }),
+    toolReceipt(edit, true, { editVerified: true, editBaseSha256: 'before' }),
+  ];
+  const options = {
+    messages: [],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async (calls) => ({
+        results: calls.map((call) => {
+          const command = JSON.parse(call.function.arguments).command;
+          if (command === observationCommand) return toolReceipt(call, true, { exitCode: 0, observation: scripts });
+          if (command === 'npm run test') return toolReceipt(call, true, { exitCode: 0, observation: { tests: { total: 3, passed: 3, failed: 0 } } });
+          throw new Error(`Unexpected automatic command: ${command}`);
+        }),
+        deferredCalls: [], stalled: false, failures: [],
+      }),
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [],
+    recoveryFallbackTools: [{ function: { name: 'project_terminal' } }],
+    fallbackToolNames: ['project_terminal'],
+    terminalCommandRecovery: { toolName: 'project_terminal', failureCode: 'PROJECT_TERMINAL_EXIT_NONZERO' },
+    maxSteps: 5,
+    maxCalls: 5,
+    failureRecovery: true,
+    verification: { plan: { objective: '修复项目代码', acceptanceCriteria: [] }, projectWork: true, terminalName: 'project_terminal', tools: [
+      { name: 'edit_file', serverId: 'local', operation: 'edit_file', readOnly: false, filesystem: true },
+    ] },
+    projectObservationCommand: observationCommand,
+    priorBatch: { calls: [oldObservation, edit], execution: { results: initialResults, deferredCalls: [], stalled: false, failures: [] } },
+    shouldContinue: () => true,
+  };
+  const executed = [];
+  const auto = await runMcpCapabilityFollowup({
+    ...options,
+    allowAutomaticProjectChecks: () => true,
+    toolRuntime: {
+      ...options.toolRuntime,
+      executeCalls: async (calls) => {
+        for (const call of calls) executed.push(JSON.parse(call.function.arguments).command);
+        return options.toolRuntime.executeCalls(calls);
+      },
+    },
+    callModel: async () => ({ content: '修复并测试完成。', tool_calls: [] }),
+  });
+  assert.deepEqual(executed, [observationCommand, 'npm run test'], JSON.stringify({ auto, executed }));
+  assert.equal(auto.verificationGap, undefined);
+  assert.equal(auto.text, '修复并测试完成。');
+
+  let blockedExecutions = 0;
+  const approval = await runMcpCapabilityFollowup({
+    ...options,
+    allowAutomaticProjectChecks: () => false,
+    toolRuntime: {
+      ...options.toolRuntime,
+      executeCalls: async () => { blockedExecutions += 1; return { results: [], deferredCalls: [], stalled: false, failures: [] }; },
+    },
+    callModel: async () => ({ content: '已修复。', tool_calls: [] }),
+  });
+  assert.equal(blockedExecutions, 0, 'the execution policy prevents automatic command execution');
+  assert.equal(approval.verificationGap, 'project_check');
+});
+
 test('verified local writes are checked automatically through the same runtime without echoing file bodies', async () => {
   const write = (id, path, content = 'content') => toolCall(id, 'write', { path, content });
   const initial = [write('a', 'a.txt', 'old'), write('b', 'a.txt'), write('c', 'dir/b.txt')];

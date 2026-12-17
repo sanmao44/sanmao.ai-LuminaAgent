@@ -28,6 +28,7 @@ const MODULES = [
   'lib/skills',
   'lib/agent-intent',
   'packages/agent-core/local-device-request',
+  'packages/agent-core/execution-recovery-intent',
   'packages/agent-core/web-intent',
   'lib/agent-web',
   'lib/agent/context-budget',

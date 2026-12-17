@@ -747,6 +747,7 @@ test('validates Seedance Fast duration and line-specific frame constraints befor
       idempotencyKey: 'cangyuan-frame-reference-mix',
       input: {
         prompt: 'fixture prompt',
+        seconds: 5,
         firstFrame: 'https://assets.example/first.png',
         lastFrame: 'https://assets.example/last.png',
         referenceImages: ['https://assets.example/reference.png'],

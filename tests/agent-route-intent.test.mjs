@@ -195,7 +195,10 @@ function harness(options = {}) {
             getRuntimeImageModelForCapability: storeApi.getRuntimeImageModelForCapability,
             getRuntimeModel: async (id, kind) => kind === 'image' ? storeApi.getRuntimeModel(id, kind) : options.noChatModel ? null : storeApi.getRuntimeModel(id, kind),
             getRuntimeIntentClassifierModel: options.intentClassifierRuntime ? async () => options.intentClassifierRuntime : async () => null,
-            getRuntimeModelCandidates: async () => options.noChatModel ? [] : options.chatRuntimeCandidates || [runtime],
+            getRuntimeModelCandidates: async (modelId) => options.noChatModel ? []
+              : modelId === 'auto' && options.autoChatRuntimeCandidates
+                ? options.autoChatRuntimeCandidates
+                : options.chatRuntimeCandidates || [runtime],
             filterModelsByActiveProviders: (models) => models,
             getProviderPreset: () => ({ label: 'Test' }),
           },
@@ -245,6 +248,7 @@ function harness(options = {}) {
             runMcpManageAction: mcpAdminApi.runMcpManageAction,
             isMcpRuntimeAction: () => false,
             runMcpRuntimeAction: async () => ({ ok: false }),
+            prepareAgentDesktopRuntime: options.prepareAgentDesktopRuntime || (async () => ({ state: 'ready', installedNow: false })),
             discoverMcpForRequest: mcpDiscoveryApi.discoverMcpForRequest,
           },
           browser: {
@@ -596,6 +600,7 @@ test('Agent compacts oversized plain-text history through a real observed model 
 });
 test('unsupported model image input returns actionable first-party copy without leaking the local diagnostic', async () => {
   const agent = harness({
+    chatCapabilities: ['chat', 'vision'],
     describeProviderFailure: () => { throw new Error('known local input failures do not use the provider diagnostic formatter'); },
     reply: () => { throw Object.assign(new Error('private request material and adapter diagnostics'), {
       providerFailureKind: 'input', providerResponse: false, providerInputErrorCode: 'image_input_unsupported',
@@ -1102,6 +1107,7 @@ test('cinematic director passes custom requirements to a vision-capable model wi
     model: { id: 'vision-chat', rawId: 'vision-chat-1', displayName: 'Vision Chat', capabilities: ['chat', 'vision'], kind: 'chat' },
   };
   const agent = harness({
+    chatRuntimeCandidates: [visionRuntime],
     availableModels: [{ id: visionRuntime.model.id, kind: 'chat', enabled: true, published: true, capabilities: ['vision'], providerId: visionProvider.id }],
     availableProviders: [visionProvider],
     runtimeForModel: (id) => id === visionRuntime.model.id ? visionRuntime : undefined,
@@ -1120,6 +1126,38 @@ test('cinematic director passes custom requirements to a vision-capable model wi
   assert.equal(Array.isArray(userMessage.content), true);
   assert.match(userMessage.content[0].text, /镜头更快，保留产品 Logo/);
   assert.equal(userMessage.content[1].type, 'image_url');
+});
+
+test('image-based text answers switch from a selected non-vision model to an available vision model', async () => {
+  const visionProvider = { id: 'vision-provider', name: 'Vision', platform: 'openai', enabled: true };
+  const visionRuntime = {
+    provider: visionProvider,
+    model: { id: 'vision-chat', rawId: 'vision-chat-1', displayName: 'Vision Chat', capabilities: ['chat', 'vision'], kind: 'chat' },
+  };
+  const agent = harness({
+    autoChatRuntimeCandidates: [visionRuntime],
+    reply: () => ({ content: '图中是一辆小米汽车。' }),
+  });
+  const result = await agent.post([{ role: 'user', content: '图里的汽车是什么品牌？', references: [
+    { id: 'xiaomi-car', kind: 'image', name: '小米汽车.png', url: 'https://assets.test/xiaomi-car.png' },
+  ] }], { model: 'test-chat' });
+
+  assert.equal(agent.modelCalls[0].model, 'vision-chat-1');
+  assert.equal(agent.modelCalls[0].payload.messages.some((message) => message.role === 'user'
+    && Array.isArray(message.content) && message.content.some((part) => part.type === 'image_url')), true);
+  assert.match(result.message, /小米汽车/);
+  assert.equal(result.model, 'Vision Chat');
+});
+
+test('image-based text answers stop without inventing image details when no vision model is available', async () => {
+  const agent = harness({ reply: () => ({ content: '图片里是一头猪。' }) });
+  const result = await agent.post([{ role: 'user', content: '图里的汽车是什么品牌？', references: [
+    { id: 'xiaomi-car', kind: 'image', name: '小米汽车.png', url: 'https://assets.test/xiaomi-car.png' },
+  ] }], { model: 'test-chat' });
+
+  assert.equal(agent.modelCalls.length, 0);
+  assert.match(result.message, /不会猜测图片主题/);
+  assert.doesNotMatch(result.message, /一头猪/);
 });
 
 test('不支持原生工具调用的模型仍能通过本地 Excel 兜底生成真实 artifact', async () => {
@@ -1831,6 +1869,41 @@ for (const source of ['main', 'canvas']) {
 }
 
 for (const source of ['main', 'canvas']) {
+  test(source + ' rechecks a mistaken answer against the previous public topic', async () => {
+    const agent = harness({
+      intentClassifierRuntime: externalRouteClassifierRuntime,
+      mcpServers: [{ id: 'windows-test', name: 'Windows', enabled: true }],
+      reply: externalRouteReply('web'),
+      searchWeb: async (query) => ({ query, intent: { entities: [] }, results: [
+        { title: '最新资料', url: 'https://example.test/verified', snippet: '重新核实后的事实。' },
+      ], status: 'SEARCH_SUCCESS', resultCount: 1, rounds: 1 }),
+    });
+    const messages = [
+      { role: 'user', content: '特朗普最近有哪些消息？' },
+      { role: 'assistant', content: '上一轮回答中的待核实结论。' },
+      { role: 'user', content: '你的回答不对，请按最新资料重新核实' },
+    ];
+    await agent.post(messages, {
+      webMode: 'auto',
+      ...(source === 'canvas' ? { source: 'canvas', executionMode: 'agent-dock' } : {}),
+    });
+
+    assert.equal(agent.searchCalls.length, 1);
+    assert.match(agent.searchCalls[0][0], /特朗普最近有哪些消息/u);
+    assert.match(agent.searchCalls[0][0], /重新核实/u);
+    assert.equal(agent.discoveryCalls.length, 0, 'a public fact correction uses web search instead of probing MCP');
+    assert.equal(agent.mcpSelectionCalls.length, 0);
+    const payload = JSON.parse(agent.externalRouteClassifierCalls[0].payload.messages[1].content);
+    assert.equal(payload.proposedRoute, 'web');
+    assert.equal(payload.localDecision.contextNeed, 'recent');
+    assert.deepEqual(payload.recentConversation.map((message) => message.content), [
+      '特朗普最近有哪些消息？',
+      '上一轮回答中的待核实结论。',
+    ]);
+  });
+}
+
+for (const source of ['main', 'canvas']) {
   const surface = source === 'canvas' ? { source, executionMode: 'agent-dock' } : {};
   test(source + ' keeps local feedback, discussion and unsupported classifier choices away from all external tools', async () => {
     let nativeCalls = 0;
@@ -1900,6 +1973,28 @@ test('editing and Canvas node inputs cannot request a browser or a connection', 
     }
     for (const calls of [agent.searchCalls, agent.mcpCalls, agent.manageCalls, agent.externalRouteClassifierCalls,
       agent.discoveryCalls, agent.runtimeLoads, agent.tabbitCalls]) assert.equal(calls.length, 0);
+  }
+});
+
+test('Canvas prompt node returns one requested text result and never turns a screen description into an artifact task', async () => {
+  const agent = harness({ reply: () => ({ content: '一对新人站在婚礼现场，身后是暖色灯光与红色装饰。' }) });
+  const data = await agent.post([{ role: 'user', content: '描述一下画面' }], {
+    source: 'canvas', executionMode: 'canvas-node', webMode: 'always',
+  });
+
+  assert.equal(data.message, '一对新人站在婚礼现场，身后是暖色灯光与红色装饰。');
+  assert.equal(data.intentPreview.deliverable, 'TEXT');
+  assert.equal(data.webSearchDecision?.mode, 'off');
+  assert.equal(agent.modelCalls.length, 1);
+  const systemPrompt = agent.modelCalls[0].payload.messages.find((message) => message.role === 'system')?.content || '';
+  assert.match(systemPrompt, /提示词\/文案节点/);
+  assert.match(systemPrompt, /不要改成 HTML、代码或文件/);
+  assert.match(systemPrompt, /不要列出多个方向或执行计划/);
+  assert.match(systemPrompt, /仅返回用户本轮要的那一份文字结果/);
+  assert.equal(agent.modelCalls[0].payload.tools, undefined, 'canvas prompt nodes receive no callable tool schema');
+  for (const calls of [agent.searchCalls, agent.mcpCalls, agent.manageCalls, agent.discoveryCalls,
+    agent.runtimeLoads, agent.tabbitCalls, agent.imageModelCalls, agent.images]) {
+    assert.equal(calls.length, 0);
   }
 });
 
@@ -3732,6 +3827,41 @@ test('desktop Agent accepts a successful screenshot-only request as verified', a
   assert.equal(result.message, 'The current desktop screenshot was captured successfully.');
 });
 
+test('explicit desktop execution prepares its local runtime before discovering the desktop tools', async () => {
+  const server = { id: 'windows-test', name: 'windows-mcp', catalogId: 'windows-mcp', enabled: true, allowWrite: true, lazy: true };
+  const screenshot = {
+    id: 'mcp:windows-test:Screenshot', name: 'windows-test__Screenshot', source: 'mcp',
+    description: 'Capture the current screen', schema: { type: 'object', properties: {} }, tags: ['mcp'],
+    risk: 'read', gating: () => true,
+    mcp: { serverId: server.id, serverName: server.name, toolName: 'Screenshot', readOnly: true, blocked: false },
+  };
+  const preparations = [];
+  const agent = harness({
+    mcpServers: [server],
+    mcpTools: [screenshot],
+    mcpInfrastructure: { prepareAgentDesktopRuntime: async (options) => {
+      preparations.push(options);
+      return { state: 'ready', installedNow: true };
+    } },
+    callMcpTool: async () => ({ isError: false, text: 'Screenshot captured.' }),
+    reply: (_payload, count) => count === 1
+      ? { content: null, tool_calls: [{ id: 'desktop-screenshot', type: 'function', function: { name: 'windows-test__Screenshot', arguments: '{}' } }] }
+      : { content: 'The current desktop screenshot was captured successfully.' },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '请截取当前桌面截图' }]);
+  assert.equal(preparations.length, 1);
+  assert.ok(preparations[0].signal instanceof AbortSignal);
+  assert.ok(agent.runtimeLoads.some((load) => load.servers.some((item) => item.catalogId === 'windows-mcp')));
+  assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['Screenshot']);
+  assert.match(result.message, /screenshot was captured successfully/i);
+
+  const ordinary = harness({ mcpInfrastructure: { prepareAgentDesktopRuntime: async () => {
+    throw new Error('ordinary chat must not start desktop runtime');
+  } } });
+  await ordinary.post([{ role: 'user', content: '解释一下什么是窗口管理器' }]);
+});
+
 test('desktop Agent respects explicit Chinese and English requests not to take a screenshot', async () => {
   const server = { id: 'windows-test', name: 'windows-mcp', catalogId: 'windows-mcp', enabled: true, allowWrite: true, lazyLoad: true };
   const tool = (name, readOnly) => ({
@@ -4424,6 +4554,7 @@ test('Canvas JEV review cannot turn an explicit image description into generatio
   };
   const agent = harness({
     intentClassifierRuntime: classifierRuntime,
+    chatCapabilities: ['chat', 'vision'],
     reply: (_payload, _callCount, rawModel) => rawModel === 'jev-1.14'
       ? { content: '{"mode":"execute","deliverable":"IMAGE","confidence":"high","reason":"误读了选中图片"}' }
       : { content: '画面描绘了一处临水的古镇，前景有船只，远处是暖色天空。' },
@@ -5108,7 +5239,7 @@ test('an unreadable prior image correction does not fall back to an unreferenced
   assert.equal(agent.images.some((image) => image.mode === 'generate' && image.references?.length === 0), false);
 });
 
-test('ambiguous correction of a multi-image assistant result asks which image to edit', async () => {
+test('ambiguous correction of a multi-image assistant result uses its most recent image', async () => {
   const agent = harness({ imageCapabilities: ['generate', 'edit'] });
   const data = await agent.post([
     { role: 'assistant', content: '已生成两张图片。', images: [
@@ -5118,10 +5249,11 @@ test('ambiguous correction of a multi-image assistant result asks which image to
     { role: 'user', content: '这都不是我想要的，按拟人化重新来。' },
   ]);
 
-  assert.equal(data.deliverable, 'CLARIFY');
-  assert.equal(data.needsInput, true);
-  assert.equal(agent.images.length, 0);
-  assert.match(data.message, /多张|哪一张/u);
+  assert.notEqual(data.deliverable, 'CLARIFY');
+  assert.notEqual(data.needsInput, true);
+  assert.equal(agent.images.length, 1);
+  assert.equal(agent.images[0].mode, 'edit');
+  assert.match(agent.images[0].references[0], /second\.png/);
 });
 
 test('filesystem success prose is rejected when no tool has executed', async () => {
@@ -6478,7 +6610,7 @@ function creativeDecisionCalls(agent) {
   return agent.modelCalls.filter(({ model }) => model === 'jev-1.14');
 }
 
-test('semantic decision receives the bounded project execution context', async () => {
+test('semantic decision receives bounded project context without padding a prompt-only plan', async () => {
   let observed;
   const agent = harness({
     intentClassifierRuntime: creativeDecisionModel,
@@ -6501,9 +6633,7 @@ test('semantic decision receives the bounded project execution context', async (
   assert.equal(observed.objective, '先给我一条能复用的生图提示词，主题是窗边橘猫');
   assert.deepEqual(observed.acceptanceCriteria, ['比例必须是 4:5']);
   assert.equal(observed.decision.depth, 'deep');
-  assert.equal(observed.plan.version, 1);
-  assert.equal(observed.plan.steps[0].id, 'interpret');
-  assert.equal(observed.plan.budget.estimatedCostUsd, null);
+  assert.equal(observed.plan, undefined, 'a one-step prompt request does not need a displayed or model-facing execution plan');
   assert.equal(observed.authorization.routeCandidatesAreGrants, false);
   assert.equal(observed.authorization.modelMayExpandPermissions, false);
   assert.equal(observed.authorization.shell, 'unavailable');
@@ -6724,6 +6854,7 @@ const canvasAdviceTarget = {
 test('selected Canvas images and stale generation metadata cannot turn edit advice into a paid action', async () => {
   const agent = harness({
     intentClassifierRuntime: creativeDecisionModel,
+    chatCapabilities: ['chat', 'vision'],
     reply: (_payload, _number, model) => model === 'jev-1.14'
       ? creativeDecision('IMAGE') : { content: '建议先调低背景饱和度。', tool_calls: [creativeDecisionImageCall] },
   });
@@ -6738,6 +6869,7 @@ test('decision model timeout aborts the one review and a vague Canvas request ca
   let classifierSignal;
   const agent = harness({
     intentClassifierRuntime: creativeDecisionModel,
+    chatCapabilities: ['chat', 'vision'],
     reply: (_payload, _number, model, signal) => {
       if (model === 'jev-1.14') {
         classifierSignal = signal;
@@ -6817,6 +6949,18 @@ test('colloquial image requests retain the discussed scene and override the old 
   assert.equal(agent.images[0].aspectRatio, '21:9');
 });
 
+test('a numbered image direction in conversation context proceeds without asking for an attachment', async () => {
+  const agent = harness();
+  const data = await agent.post([
+    { role: 'assistant', content: '三个画面方向：\n1. 城市夜景中的小米汽车\n2. 山路弯道上的小米汽车\n3. 荒漠公路上的复古赛车电影感小米汽车' },
+    { role: 'user', content: '按第三张生成一张图片。' },
+  ]);
+  assert.notEqual(data.deliverable, 'CLARIFY');
+  assert.notEqual(data.needsInput, true);
+  assert.equal(agent.images.length, 1);
+  assert.match(agent.images[0].prompt, /荒漠公路上的复古赛车电影感小米汽车/);
+});
+
 test('unresolved image references ask a question instead of generating a guessed image', async () => {
   const agent = harness();
   const data = await agent.post([{ role: 'user', content: '根据第一张图生成海报' }]);
@@ -6825,9 +6969,9 @@ test('unresolved image references ask a question instead of generating a guessed
   assert.equal(data.intentPreview.deliverable, 'CLARIFY');
   assert.equal(data.intentPreview.route, 'clarify');
   assert.equal(data.intentPreview.mode, 'ask');
-  assert.equal(data.intentPreview.reason, '请求依赖一张参考图片，但当前消息没有提供可用图片。');
+  assert.equal(data.intentPreview.reason, '引用序号没有对应的会话素材或画面描述。');
   assert.equal(agent.images.length, 0);
-  assert.match(data.message, /哪张图片/);
+  assert.match(data.message, /补充画面描述/);
 });
 
 function contextFallbackCandidates() {
@@ -7811,6 +7955,137 @@ test('full-access missing npm script executable restores trusted locked dependen
   assert.equal(sandboxCommands[1].networkProfile, 'npm-registry', 'only the fixed locked restore receives dependency network access');
 });
 
+test('full-access missing pnpm script executable bootstraps the pinned package manager and retests the original script', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-pnpm-missing-script-executable-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+    name: 'fixture', packageManager: 'pnpm@9.0.0', scripts: { check: 'vite build' }, dependencies: { vite: '1.0.0' },
+  }), 'utf8');
+  writeFileSync(path.join(root, 'pnpm-lock.yaml'), [
+    "lockfileVersion: '9.0'", 'importers:', '  .:', '    dependencies:', '      vite:',
+    '        specifier: 1.0.0', '        version: 1.0.0', 'packages:', '  vite@1.0.0:',
+    '    resolution: {integrity: sha512-YQ==, tarball: https://registry.npmjs.org/vite/-/vite-1.0.0.tgz}',
+    'snapshots:', '  vite@1.0.0: {}', '',
+  ].join('\n'), 'utf8');
+  const { projectPnpmDependencyRestoreCommand } = createTsRequire(process.cwd())('./packages/contracts/project-terminal');
+  const restoreCommand = projectPnpmDependencyRestoreCommand('9.0.0', process.platform);
+  const sandboxCommands = [];
+  const restoreManagers = [];
+  let checkRuns = 0;
+  let restoreRuns = 0;
+  const projectTerminal = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    runSandboxedCommand: async (request, options) => {
+      sandboxCommands.push(request);
+      const restore = request.command === restoreCommand;
+      if (restore) restoreRuns += 1;
+      const check = request.command === 'pnpm run check';
+      if (check) checkRuns += 1;
+      const missing = check && checkRuns === 1;
+      return {
+        id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: root,
+        state: missing ? 'failed' : 'succeeded', exitCode: missing ? 127 : 0, durationMs: 1,
+        stdout: '', stderr: missing ? 'sh: 1: vite: not found' : '', outputTruncated: false, started: true,
+      };
+    },
+  });
+  const guardedProjectTerminal = {
+    ...projectTerminal,
+    automaticDependencyRestoreCommand: (directory, scriptName, packageManager) => {
+      restoreManagers.push([scriptName, packageManager]);
+      return projectTerminal.automaticDependencyRestoreCommand?.(directory, scriptName, packageManager);
+    },
+  };
+  const agent = harness({
+    filesystemRoots: [root],
+    projectTerminalPort: guardedProjectTerminal,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: () => {
+      if (!checkRuns) return { content: null, tool_calls: [{ id: 'missing-vite-check', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'pnpm run check' }),
+      } }] };
+      if (restoreRuns === 1 && checkRuns === 1) return { content: null, tool_calls: [{ id: 'pnpm-script-retest', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'pnpm run check' }),
+      } }] };
+      return { content: '已按 pnpm 锁文件恢复依赖，原 pnpm run check 复测通过。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '运行 pnpm run check；若项目里的本地命令缺失，请按锁文件恢复依赖并复测。' }], { projectDirectory: root });
+
+  assert.equal(result.message, '已按 pnpm 锁文件恢复依赖，原 pnpm run check 复测通过。');
+  assert.deepEqual(restoreManagers, [['check', 'pnpm']], 'recovery is bound to the exact declared pnpm script and manager');
+  assert.equal(restoreRuns, 1);
+  assert.equal(checkRuns, 2, 'the exact original pnpm project check is rerun after install');
+  assert.deepEqual(sandboxCommands.map(({ command }) => command), ['pnpm run check', restoreCommand, 'pnpm run check']);
+  assert.equal(sandboxCommands[1].networkProfile, 'pnpm-registry', 'only the fixed pinned pnpm restore receives dependency egress');
+});
+
+test('full-access missing Yarn script executable bootstraps pinned Corepack and retests the original script', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-yarn-missing-script-executable-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+    name: 'fixture', packageManager: `yarn@1.22.22+sha224.${'a'.repeat(56)}`, scripts: { check: 'vite build' }, dependencies: { vite: '^1.0.0' },
+  }), 'utf8');
+  writeFileSync(path.join(root, 'yarn.lock'), [
+    '# yarn lockfile v1', '', 'vite@^1.0.0:', '  version "1.0.0"',
+    '  resolved "https://registry.yarnpkg.com/vite/-/vite-1.0.0.tgz#0123456789012345678901234567890123456789"',
+    `  integrity sha512-${Buffer.alloc(64).toString('base64')}`, '',
+  ].join('\n'), 'utf8');
+  const { projectYarnDependencyRestoreCommand } = createTsRequire(process.cwd())('./packages/contracts/project-terminal');
+  const restoreCommand = projectYarnDependencyRestoreCommand(`1.22.22+sha224.${'a'.repeat(56)}`, process.platform);
+  const sandboxCommands = [];
+  const restoreManagers = [];
+  let checkRuns = 0;
+  let restoreRuns = 0;
+  const projectTerminal = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    runSandboxedCommand: async (request, options) => {
+      sandboxCommands.push(request);
+      const restore = request.command === restoreCommand;
+      if (restore) restoreRuns += 1;
+      const check = request.command === 'yarn run check';
+      if (check) checkRuns += 1;
+      const missing = check && checkRuns === 1;
+      return {
+        id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: root,
+        state: missing ? 'failed' : 'succeeded', exitCode: missing ? 127 : 0, durationMs: 1,
+        stdout: '', stderr: missing ? 'sh: 1: vite: not found' : '', outputTruncated: false, started: true,
+      };
+    },
+  });
+  const guardedProjectTerminal = {
+    ...projectTerminal,
+    automaticDependencyRestoreCommand: (directory, scriptName, packageManager) => {
+      restoreManagers.push([scriptName, packageManager]);
+      return projectTerminal.automaticDependencyRestoreCommand?.(directory, scriptName, packageManager);
+    },
+  };
+  const agent = harness({
+    filesystemRoots: [root],
+    projectTerminalPort: guardedProjectTerminal,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: () => {
+      if (!checkRuns) return { content: null, tool_calls: [{ id: 'missing-vite-check', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'yarn run check' }),
+      } }] };
+      if (restoreRuns === 1 && checkRuns === 1) return { content: null, tool_calls: [{ id: 'yarn-script-retest', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'yarn run check' }),
+      } }] };
+      return { content: '已按 Yarn 锁文件恢复依赖，原 yarn run check 复测通过。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '运行 yarn run check；若项目里的本地命令缺失，请按锁文件恢复依赖并复测。' }], { projectDirectory: root });
+
+  assert.equal(result.message, '已按 Yarn 锁文件恢复依赖，原 yarn run check 复测通过。');
+  assert.deepEqual(restoreManagers, [['check', 'yarn']], 'recovery is bound to the exact declared Yarn script and manager');
+  assert.equal(restoreRuns, 1);
+  assert.equal(checkRuns, 2, 'the exact original Yarn project check is rerun after install');
+  assert.deepEqual(sandboxCommands.map(({ command }) => command), ['yarn run check', restoreCommand, 'yarn run check']);
+  assert.equal(sandboxCommands[1].networkProfile, 'yarn-registry', 'only the fixed Yarn restore receives dependency egress');
+});
+
 test('full-access Python dependency failures with a hashed requirements lock install wheels and retest', async (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-python-hash-restore-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -7871,6 +8146,79 @@ test('full-access Python dependency failures with a hashed requirements lock ins
   assert.equal(pythonRuns, 2);
   assert.deepEqual(sandboxCommands.map(({ command }) => command), ['python app.py', restoreCommand, 'python app.py']);
   assert.equal(sandboxCommands[1].networkProfile, 'python-pypi');
+});
+
+test('full-access Go dependency failures restore verified modules and retest the original command', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-go-module-restore-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const checksum = Buffer.alloc(32, 9).toString('base64');
+  writeFileSync(path.join(root, 'go.mod'), [
+    'module example.com/fixture', '', 'go 1.24', '',
+    'require example.com/dependency v1.2.3', '',
+  ].join('\n'), 'utf8');
+  writeFileSync(path.join(root, 'go.sum'), [
+    'example.com/dependency v1.2.3 h1:' + checksum,
+    'example.com/dependency v1.2.3/go.mod h1:' + checksum,
+    '',
+  ].join('\n'), 'utf8');
+  const sandboxCommands = [];
+  const restoreEligibility = [];
+  let goRuns = 0;
+  let restoreRuns = 0;
+  const projectTerminal = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    getDataDirectory: () => path.join(root, '.sanmao-data'),
+    runSandboxedCommand: async (request, options) => {
+      sandboxCommands.push(request);
+      if (request.command === 'go mod download') restoreRuns += 1;
+      const goTest = request.command === 'go test ./...';
+      if (goTest) goRuns += 1;
+      const missing = goTest && goRuns === 1;
+      return {
+        id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: root,
+        state: missing ? 'failed' : 'succeeded', exitCode: missing ? 1 : 0, durationMs: 1,
+        stdout: '', stderr: missing ? 'no required module provides package example.com/dependency' : '',
+        outputTruncated: false, started: true,
+      };
+    },
+  });
+  const guardedProjectTerminal = {
+    ...projectTerminal,
+    automaticGoDependencyRestoreCommand: (directory, failedCommand) => {
+      restoreEligibility.push(failedCommand);
+      return projectTerminal.automaticGoDependencyRestoreCommand?.(directory, failedCommand);
+    },
+  };
+  let modelReplies = 0;
+  const agent = harness({
+    filesystemRoots: [root],
+    projectTerminalPort: guardedProjectTerminal,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: () => {
+      if (goRuns === 0) return { content: null, tool_calls: [{ id: 'go-module-check', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'go test ./...' }),
+      } }] };
+      if (restoreRuns === 1 && goRuns === 1) return { content: null, tool_calls: [{ id: 'go-module-retest', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'go test ./...' }),
+      } }] };
+      return { content: 'Go 依赖已按 go.sum 校验恢复，原 go test ./... 复测通过。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '运行 go test ./...；缺少依赖时按 go.sum 恢复后复测。' }], { projectDirectory: root });
+
+  assert.equal(result.message, 'Go 依赖已按 go.sum 校验恢复，原 go test ./... 复测通过。', JSON.stringify({
+    message: result.message,
+    resultState: result.resultState, verificationGap: result.verificationGap, restoreEligibility, restoreRuns, goRuns,
+    commands: sandboxCommands.map(({ command }) => command),
+  }));
+  assert.deepEqual(restoreEligibility, ['go test ./...']);
+  assert.equal(restoreRuns, 1);
+  assert.equal(goRuns, 2);
+  assert.deepEqual(sandboxCommands.map(({ command }) => command), ['go test ./...', 'go mod download', 'go test ./...']);
+  assert.equal(sandboxCommands[1].networkProfile, 'go-proxy', 'only the validated restore gets proxy access');
+  assert.equal(sandboxCommands[0].networkProfile, undefined);
+  assert.equal(sandboxCommands[2].networkProfile, undefined);
 });
 
 test('direct Python project commands preserve terminal approval and do not start early', async (t) => {
@@ -8000,7 +8348,7 @@ test('full-access Python dependency failures without hashes do not install from 
   assert.match(result.message, /原先失败的验证命令尚未复测通过/u);
 });
 
-test('real project OS sandbox closes the Agent repair and verification loop', {
+test('real project OS sandbox closes a correction follow-up repair and verification loop', {
   skip: process.env.SANMAO_RUN_AGENT_SANDBOX_LOOP_INTEGRATION === '1'
     ? false : 'Set SANMAO_RUN_AGENT_SANDBOX_LOOP_INTEGRATION=1 to run the Agent + host OS sandbox integration check',
 }, async (t) => {
@@ -8074,7 +8422,11 @@ test('real project OS sandbox closes the Agent repair and verification loop', {
     },
   });
 
-  const result = await agent.post([{ role: 'user', content: '在当前项目里用命令行运行 node check.cjs；若失败，依据报错修复并重新验证。' }], { projectDirectory: root });
+  const result = await agent.post([
+    { role: 'user', content: '在当前项目里用命令行运行 node check.cjs；若失败，依据报错修复并重新验证。' },
+    { role: 'assistant', content: '我已修复并验证通过。' },
+    { role: 'user', content: '你前面代码修错了，按测试报错修好并复跑' },
+  ], { projectDirectory: root });
 
   assert.equal(result.needsApproval, undefined, JSON.stringify(result));
   assert.equal(result.message, '已在项目 OS 沙箱内修复并重新运行验证，检查通过。');

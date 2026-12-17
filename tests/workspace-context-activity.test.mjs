@@ -11,6 +11,7 @@ const { load } = await buildLibModules([
   'lib/video-task-output',
   'lib/upscale-task-output',
   'lib/agent-intent',
+  'packages/agent-core/execution-recovery-intent',
   'lib/canvas/run-context',
   'lib/provenance/types',
   'lib/provenance/normalize',

@@ -1,5 +1,7 @@
 import type { AgentWebContextMessage, AgentWebDecision, AgentWebDecisionReason, AgentWebMode } from '../contracts/planning';
 import { selectLocalDeviceRequest } from './local-device-request';
+import { extractSearchRecoveryClause, hasExplicitProjectRecoveryRequest, hasExplicitSearchRecoveryRequest } from './execution-recovery-intent';
+export { hasExplicitProjectRecoveryRequest, hasExplicitSearchRecoveryRequest } from './execution-recovery-intent';
 
 const researchThenDeliverPattern = /^(?:请|帮我|请帮我)?\s*(?:先\s*)?(?:联网|上网|搜索|查询|查找|检索|查一下|查资料|查证|核验|核实)[^。！？]{1,240}?(?=(?:[,，]\s*(?:(?:然后|再|并)\s*)?|\s*(?:然后|再|并)\s*)(?:做成|制作|生成|导出|整理成|写成|输出|保存))/i;
 const stableConceptPattern = /^(?:请问)?(?:什么是|何为|请解释|解释一下|如何理解).{0,80}(?:概念|原理|定义|理论|算法|语法|函数|定理|物理|化学|数学|生物|编程|代码|机制|方法|光合作用|相对论|递归|向量|概率)[。.!！?？]*$/i;
@@ -7,11 +9,11 @@ const generalConceptPattern = /^(?:请问)?(?:什么是|何为|请解释|解释�
 const conversationalPattern = /^(?:你好|嗨|哈喽|谢谢|感谢|晚安|早上好|你好吗|你是谁|你叫什么|能帮我吗|可以吗|在吗|有人吗)[。.!！?？]*$/i;
 const strongLocationPattern = /(?:附近|周边|当地|在我这里|到哪里|哪里可以|哪个城市|路线|天气|温度|空气质量|交通|门票|酒店|餐厅|咖啡店|展览|演出|旅游|旅行|nearby|near me|weather|air quality|traffic|route|hotel|restaurant)/i;
 const localDeviceResourcePattern = /(?:(?:我(?:的)?(?:电脑|计算机)|电脑|本机|本设备|这台(?:电脑|机器|设备)|本地|local)[^，。！？?]{0,20}(?:笔记|文件|文档|图片|照片|视频|音频|音乐|模型|部署|数据库|代码|项目|仓库|目录|文件夹|磁盘|硬盘|缓存|环境|应用|软件|程序|数据|资料|脚本|配置|日志|端口|主机|服务器|CPU|内存|硬件|notes?|files?|documents?|models?|database|repo|folder)|(?:笔记|文件|文档|图片|照片|模型|数据|资料|代码|项目|数据库|缓存)[^，。！？]{0,6}(?:都|全)?(?:存|保存|存储|放)(?:在|到)?\s*(?:本机|本设备|本地))/i;
-const optOut = /(?:不要|别|无需|不用|不需要|禁止|关闭|关掉|不想|先不|不许|避免|请勿|无需再|不准|不必|不再|不能|没让|没要求).{0,12}(?:联网|连网|上网|搜索|查询|查找|检索|浏览)|(?:联网|连网|上网|搜索|查询|查找|检索|浏览).{0,8}(?:不要|别再|无需|不用|不需要|禁止|关闭|关掉)|(?:离线回答|仅根据(?:上文|对话|已有知识))|(?:do not|don't|don’t|never|no)\s+(?:use (?:the )?(?:internet|web)|search|browse|look up|go online)/iu;
+const optOut = /(?:不要|别|无需|不用|不需要|禁止|关闭|关掉|不想|先不|不许|避免|请勿|无需再|不准(?!确)|不必|不再|不能|没让|没要求).{0,12}(?:联网|连网|上网|搜索|查询|查找|检索|浏览)|(?:联网|连网|上网|搜索|查询|查找|检索|浏览).{0,8}(?:不要|别再|无需|不用|不需要|禁止|关闭|关掉)|(?:离线回答|仅根据(?:上文|对话|已有知识))|(?:do not|don't|don’t|never|no)\s+(?:use (?:the )?(?:internet|web)|search|browse|look up|go online)/iu;
 const localResource = /(?:[a-z][:：]?盘|[a-z]:[\\/]|已安装的?(?:应用|程序|软件)|我的?(?:桌面|文件|文档|照片|记录|项目|应用|软件|数据|资料)|本机|本设备|我的?(?:电脑|计算机|机器|笔记本)|这台(?:电脑|计算机|机器|设备)|当前(?:工作区|项目|目录)|(?:my|this) (?:computer|laptop|pc|machine|desktop)|installed (?:apps|applications|programs)|(?:下载|保存|放).{0,12}(?:桌面|下载目录)|(?:下载|安装).{1,32}安装(?:程序包|包|程序|器))/iu;
 // Require a request for retrieval with an object. A mention of search, or a
 // quotation about a tool, does not constitute a search instruction.
-const lookupLead = /^(?:(?:请(?:你)?|帮我|麻烦你?|给我|替我|先|再|直接|我想(?:让你)?|你帮我|能不能帮我)\s*)+/iu;
+const lookupLead = /^(?:(?:请(?:你)?|帮我|麻烦你?|给我|替我|先|再|重新|直接|我想(?:让你)?|你帮我|能不能帮我)\s*)+/iu;
 const lookup = /^(?:(?:联网|连网|上网|在网上|网上)(?:去|帮我|给我)?(?:搜(?:索|一下|一搜)?|查(?:询|一下|找|一查)?|看(?:一看|看)?|核实|核验|检索|了解)|搜(?:索|一下|一搜)|查(?:询|一下|找|证|资料|一查)|检索|核实|核验|找来源|给出处|(?:please\s+)?(?:search(?: the web)?(?: for)?|look\s*up|browse|verify)\s+)/iu;
 const nonSubject = /^(?:[吗呢么了的]|是什么(?:意思)?[?？。!！]*$|失败|干什么|干嘛|功能|能力|工具|服务|引擎|模式|结果|[，,;；:：?？。!！])/u;
 const serviceRecord = /(?:库存|订单|客户资料|我的(?:账户|账号|邮箱|邮件|日程|账单|余额|消息|聊天|笔记|日历|网盘|云盘|数据库)|\bmy (?:orders|account|mail|inbox|calendar|messages)\b)/iu;
@@ -24,7 +26,7 @@ export function isDirectAnswerTask(text: string) {
 }
 
 export function declinesExternalLookup(text: string) {
-  return optOut.test(text) || /(?:不要|不想|不需要|别|不用|禁止|没让|没有让|不必|无需|请勿).{0,10}(?:查|搜|看|访问|调用|读取|获取|打开网页|打开浏览器)/u.test(text);
+  return optOut.test(text) || /(?:不要|不想|不需要|别|不用|禁止|没让|没有让|不必|无需|请勿|不准(?!确)).{0,10}(?:查|搜|看|访问|调用|读取|获取|打开网页|打开浏览器)/u.test(text);
 }
 
 export function isServiceRecordRequest(text: string) {
@@ -96,9 +98,21 @@ export type WebIntentChecks = {
 export function decideWebAccess(mode: AgentWebMode, input: string, context: readonly AgentWebContextMessage[], checks: WebIntentChecks): AgentWebDecision {
   const text = normalize(input);
   const skip: AgentWebDecision = { shouldSearch: false, reason: mode === 'off' ? 'off' : 'ordinary-chat', query: '' };
-  const excluded = (value: string) => !value || declinesExternalLookup(value) || checks.isDiscussion(value)
-    || isLocalInformationRequest(value) || serviceRecord.test(value) || personalContext.test(value) || checks.isPageAction(value);
-  if (mode === 'off' || excluded(text)) return skip;
+  const recoveryClause = extractSearchRecoveryClause(text);
+  const explicitRecovery = Boolean(recoveryClause);
+  const excluded = (value: string, allowCorrectionContext = false) => !value || declinesExternalLookup(value)
+    || (checks.isDiscussion(value) && !(allowCorrectionContext && explicitRecovery))
+    || isLocalInformationRequest(value) || serviceRecord.test(value)
+    || (personalContext.test(value) && !(allowCorrectionContext && explicitRecovery)) || checks.isPageAction(value);
+  if (mode === 'off' || excluded(text, explicitRecovery)) return skip;
+  if (explicitRecovery) {
+    const directReason = publicReason(recoveryClause);
+    if (directReason) return { shouldSearch: true, reason: directReason, query: recoveryClause.slice(0, 320) };
+    const prior = context.findLast(message => message.role === 'user');
+    const topic = normalize(prior?.content || '');
+    if (topic.length > 320 || excluded(topic) || followUp.test(topic) || !publicReason(topic, true)) return skip;
+    return { shouldSearch: true, reason: 'context-follow-up', query: `${topic} ${recoveryClause}`.slice(0, 320) };
+  }
   if (followUp.test(text)) {
     // Only the nearest user turn can establish a public topic. Never include
     // assistant diagnoses, file content or a stale topic from an older turn.

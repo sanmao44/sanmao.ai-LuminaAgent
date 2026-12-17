@@ -1,4 +1,5 @@
 import type { AgentVerificationCheck as Check, AgentVerificationScope } from '../contracts/agent-plan';
+import type { ProjectTerminalObservation } from '../contracts/project-terminal';
 
 const checks: Record<Exclude<Check, 'verify'>, RegExp> = {
   test: /(?:运行|跑|执行|单元|集成|回归|自动化|通过)(?:一下|全部|所有|项目|单元)?测试|测试(?:通过|代码|程序|功能|项目)|(?:^|[，、。\s])测试(?:$|[，、。\s])|\b(?:test|tests|pytest|vitest|jest)\b/iu,
@@ -145,6 +146,44 @@ export function requestedChecks(scope?: AgentVerificationScope): Requirement[] {
   }
   if (!result.length && !excluded && /修复|修改|重构|写入|编写|编辑|新增|实现|验证|\b(?:fix|refactor|implement|modify|verify)\b/iu.test(goal)) result.push({ kind: 'verify' });
   return result;
+}
+
+/**
+ * Select only known project check scripts from the sandbox's filtered observation.
+ * Script bodies and arbitrary package.json keys never become shell text.
+ */
+export function discoveredProjectCheckCommands(scope: AgentVerificationScope | undefined, observation: ProjectTerminalObservation | undefined) {
+  if (!scope?.projectWork || !observation || !observation.markers?.includes('package.json')) return [];
+
+  const packageManagers = [
+    ['npm', ['package-lock.json', 'npm-shrinkwrap.json']],
+    ['pnpm', ['pnpm-lock.yaml']],
+    ['yarn', ['yarn.lock']],
+    ['bun', ['bun.lock', 'bun.lockb']],
+  ] as const;
+  const detected = packageManagers.flatMap(([manager, files]) => files.some(file => observation.markers?.includes(file)) ? [manager] : []);
+  if (detected.length > 1) return [];
+  const manager = detected[0] || 'npm';
+  const knownScripts = new Set(['test', 'test:unit', 'test:e2e', 'check', 'verify', 'validate', 'typecheck', 'type-check', 'lint', 'build']);
+  const available = new Set((observation.scripts || []).filter(script => knownScripts.has(script)));
+  const candidates: Record<Check, readonly string[]> = {
+    verify: ['check', 'verify', 'validate', 'test', 'test:unit', 'typecheck', 'type-check', 'lint', 'build'],
+    test: ['test', 'test:unit', 'test:e2e'],
+    build: ['build'],
+    typecheck: ['typecheck', 'type-check'],
+    lint: ['lint'],
+  };
+  const commands = new Set<string>();
+  for (const requirement of requestedChecks(scope)) {
+    if (requirement.command) {
+      const exact = /^(npm|pnpm|yarn|bun) run (test(?::[\w-]+)?|build(?::[\w-]+)?|type-?check(?::[\w-]+)?|lint(?::[\w-]+)?|check(?::[\w-]+)?|verify(?::[\w-]+)?|validate(?::[\w-]+)?)$/iu.exec(requirement.command);
+      if (exact && exact[1].toLowerCase() === manager && available.has(exact[2])) commands.add(`${manager} run ${exact[2]}`);
+      continue;
+    }
+    const script = candidates[requirement.kind].find(name => available.has(name));
+    if (script) commands.add(`${manager} run ${script}`);
+  }
+  return [...commands];
 }
 
 export function matchesCheck(item: Requirement, command: string) {

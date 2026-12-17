@@ -6623,7 +6623,8 @@ export default function Page() {
             if (message.id !== request.pendingId) return message;
             if (request.kind === 'retry') {
                 const versions = messageVersionsFor(message).map((version) => version.id === request.retryVersionId ? {
-                    ...version, content: data.message || '已完成。', images, files, ...(followUps ? { followUps } : {}), progressSteps: data.progressSteps || undefined, commandSteps: data.commandSteps || undefined, webSearch: data.webSearch || undefined,
+                    ...version, content: data.message || '已完成。', images, files, ...(followUps ? { followUps } : {}), progressSteps: data.progressSteps || undefined, commandSteps: data.commandSteps || undefined,
+                    executionPlan: data.executionPlan || undefined, verificationSummary: data.verificationSummary || undefined, webSearch: data.webSearch || undefined,
                     webSearchDecision: data.webSearchDecision || undefined, skills: Array.isArray(data.skills) && data.skills.length ? data.skills : undefined,
                     mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined, approval: data.approval || undefined,
                     deliverable: data.deliverable || 'TEXT', needsInput, verificationGap: data.verificationGap, remoteDelivery: data.remoteDelivery, intentPreview: data.intentPreview || undefined, interrupted: data.cancelled || undefined
@@ -6635,7 +6636,8 @@ export default function Page() {
             }
             const { assistantRun: _assistantRun, pending: _pending, activity: _activity, pendingSince: _pendingSince, ...rest } = message;
             return {
-                ...rest, content: data.message || '已完成。', images, files, ...(followUps ? { followUps } : {}), progressSteps: data.progressSteps || undefined, commandSteps: data.commandSteps || undefined, webSearch: data.webSearch || undefined,
+                ...rest, content: data.message || '已完成。', images, files, ...(followUps ? { followUps } : {}), progressSteps: data.progressSteps || undefined, commandSteps: data.commandSteps || undefined,
+                executionPlan: data.executionPlan || undefined, verificationSummary: data.verificationSummary || undefined, webSearch: data.webSearch || undefined,
                 webSearchDecision: data.webSearchDecision || undefined, skills: Array.isArray(data.skills) && data.skills.length ? data.skills : undefined,
                 mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined, fallbackFrom: data.fallbackFrom || undefined,
                 approval: data.approval || undefined, deliverable: data.deliverable || message.deliverable || 'TEXT', needsInput, verificationGap: data.verificationGap, remoteDelivery: data.remoteDelivery, intentPreview: data.intentPreview || undefined,
@@ -7336,6 +7338,8 @@ export default function Page() {
                         images,
                         files,
                         progressSteps: data.progressSteps || undefined,
+                        executionPlan: data.executionPlan || undefined,
+                        verificationSummary: data.verificationSummary || undefined,
                         ...(retryCommandSteps.length ? { commandSteps: retryCommandSteps } : {}),
                         webSearch: data.webSearch || undefined,
                         webSearchDecision: data.webSearchDecision || undefined,
@@ -7865,6 +7869,8 @@ export default function Page() {
                     generationTaskId: progressRunId,
                     files,
                     progressSteps: data.progressSteps || undefined,
+                    executionPlan: data.executionPlan || undefined,
+                    verificationSummary: data.verificationSummary || undefined,
                     commandSteps: data.commandSteps || undefined,
                     webSearch: data.webSearch || undefined,
                     webSearchDecision: data.webSearchDecision || undefined,
@@ -9443,6 +9449,8 @@ export default function Page() {
                                                                 message.role === 'assistant' && /*#__PURE__*/ _jsx(AgentProgressSummary, {
                                                                     collapsible: true,
                                                                     live: message.pending || message.retrying,
+                                                                    executionPlan: message.executionPlan,
+                                                                    verificationSummary: message.verificationSummary,
                                                                     commandSteps: message.commandSteps,
                                                                     steps: message.activity?.steps?.length ? message.activity.steps : message.progressSteps
                                                                 }),
@@ -9826,6 +9834,7 @@ export default function Page() {
                                                     status: waitingAssistantRunStatus,
                                                     onSubmitGuidance: submitActiveAssistantGuidance,
                                                     showWaitingStop: false,
+                                                    showExecutionPlan: false,
                                                     onAction: (action) => void controlActiveAssistantRun(action)
                                                 }),
                                                 /*#__PURE__*/ _jsxs("div", {
@@ -9856,6 +9865,7 @@ export default function Page() {
                                                                                                 hidden: true,
                                                                                                 accept: agentUploadAccept,
                                                                                                 multiple: true,
+                                                                                                "data-agent-settings-dismiss-on-change": "true",
                                                                                                 onChange: (e)=>{
                                                                                                     if (e.target.files) void addAgentAttachments(e.target.files);
                                                                                                     e.currentTarget.value = '';
@@ -9960,6 +9970,7 @@ export default function Page() {
                                                                     status: activeAssistantRunStatus,
                                                                     busy: activeAgentBusy,
                                                                     showLifecycleControls: false,
+                                                                    showExecutionPlan: false,
                                                                     onStop: () => void stopAgent(),
                                                                     onAction: (action) => void controlActiveAssistantRun(action)
                                                                 })

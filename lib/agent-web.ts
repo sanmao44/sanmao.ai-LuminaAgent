@@ -1,6 +1,6 @@
 import { isVideoDownloadBrowserSession, type VideoDownloadBrowserSession } from '../packages/contracts/video-download';
 import { sanitizeAgentFollowUps, type AgentFollowUpSuggestion } from '../packages/contracts/agent';
-import { decideWebAccess } from '../packages/agent-core/web-intent';
+import { decideWebAccess, hasExplicitProjectRecoveryRequest } from '../packages/agent-core/web-intent';
 export { agentResearchBeforeDelivery } from '../packages/agent-core/web-intent';
 import { isAgentFeedback, isCapabilityQuestion, isCreativeSimulation, isMcpServiceManagementInstruction, isMcpUsageQuestion, isPromptOnlyRequest } from './agent-intent';
 
@@ -148,7 +148,8 @@ export function likelyFilesystemRequest(input: string, previousAssistant = '') {
   const projectExecution = /(?:读取|查看|列出|打开|检查|修复|修改|运行|执行|测试|构建|编译|启动|定位|追踪).{0,24}(?:当前|本|这个)(?:项目|仓库)|(?:当前|本|这个)(?:项目|仓库).{0,24}(?:读取|查看|列出|打开|检查|修复|修改|运行|执行|测试|构建|编译|启动|定位|追踪)/i.test(text);
   const renameReply = /(?:改名|重命名)/.test(previousAssistant) && /^(?:[^\\/\r\n]+\.[a-z0-9]{1,8}|可以|好的|就这个)[。!！]*$/i.test(text);
   const bareProjectTarget = /(?:当前|本|这个)(?:项目|仓库)/i.test(targetText);
-  return (target && (action || filesystemEditActionPattern.test(text))) || (bareProjectTarget && projectExecution) || renameReply || /^(?:改名|重命名)(?:可以吗|吧|一下|为|成|[?？])/.test(text);
+  return (target && (action || filesystemEditActionPattern.test(text))) || (bareProjectTarget && projectExecution)
+    || hasExplicitProjectRecoveryRequest(text) || renameReply || /^(?:改名|重命名)(?:可以吗|吧|一下|为|成|[?？])/.test(text);
 }
 
 const directionItemPattern = /^\s*(?:(?:[-*+•])\s*|\d+[.)、]\s*)(.+?)\s*$/;

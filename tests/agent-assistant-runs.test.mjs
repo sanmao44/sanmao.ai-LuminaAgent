@@ -152,6 +152,49 @@ test('managed chat keeps recorded execution steps with the terminal reply', asyn
   assert.doesNotMatch(JSON.stringify(settled), /private provider body/);
 });
 
+test('managed run exposes its bounded saved plan during execution and after restart', async () => {
+  const runId = 'managed-plan-projection';
+  const ready = deferred();
+  const hold = deferred();
+  const { createAgentExecutionPlan } = requireTs('./packages/agent-core/execution-plan');
+  const plan = createAgentExecutionPlan({
+    objective: '修复项目并运行测试',
+    acceptanceCriteria: ['测试通过'],
+    route: 'filesystem',
+    deliverable: 'TEXT',
+    mode: 'execute',
+  });
+  plan.steps[0] = { ...plan.steps[0], lastFailure: 'private error body', lastToolName: 'internal_tool_name' };
+  plan.budget.maxCostUsd = 50;
+
+  await startAgentAssistantRun({ body: {}, signal: new AbortController().signal }, runId, owner, async (_input, execution) => {
+    await execution.checkpoint({ executionContext: { plan } });
+    ready.resolve();
+    await hold.promise;
+    return applicationJson({ ok: true, message: 'Done' });
+  });
+  await ready.promise;
+  try {
+    const active = await readAgentAssistantRun(owner, runId);
+    assert.equal(active.run.executionPlan.objective, plan.objective);
+    assert.equal(active.run.executionPlan.steps[0].label, plan.steps[0].label);
+    assert.equal('budget' in active.run.executionPlan, false);
+    assert.doesNotMatch(JSON.stringify(active.run.executionPlan), /private error body|internal_tool_name/u);
+
+    const restarted = await createRestartedRunStore();
+    try {
+      const recovered = await restarted.isolated.readAgentAssistantRun(owner, runId);
+      assert.equal(recovered.run.executionPlan.revision, plan.revision);
+      assert.equal(recovered.run.executionPlan.acceptanceCriteria[0], '测试通过');
+    } finally {
+      await restarted.cleanup();
+    }
+  } finally {
+    hold.resolve();
+    await waitForRun(runId, 'succeeded');
+  }
+});
+
 test('steering joins the original run once at its next model call, with owner and terminal guards', async () => {
   const runId = 'managed-steering-boundary';
   let startModel, finish;
@@ -1436,6 +1479,7 @@ test('a new tool attempt retires the previous summary and a restart shows it onl
     assert.equal(run.recovery, 'needs_review');
     assert.equal(run.checkpoint.sequence, 2);
     assert.equal(run.verificationSummary.checkpointSequence, 1);
+    assert.equal(run.verificationSummaryHistorical, true);
     assert.deepEqual(run.verificationSummary.passed, ['test']);
   } finally {
     await restarted.cleanup();

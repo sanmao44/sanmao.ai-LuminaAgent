@@ -1125,7 +1125,9 @@ test("canvas Agent exposes explicit guidance when a run is waiting for user inpu
 test('canvas renders the next approval with a single command history and clears the card at settlement', async () => {
   const { createElement } = await import('react');
   const { renderToStaticMarkup } = await import('react-dom/server');
-  const Execution = createTsRequire(process.cwd())('./components/AgentMessageExecution').default;
+  const Execution = createTsRequire(process.cwd(), {
+    './AgentExecutionPlanCard.module.css': { __esModule: true, default: {} },
+  })('./components/AgentMessageExecution').default;
   const props = { approvalResult: '检查失败', live: false, verificationGap: 'retest', commandSteps: [
     { id: 'first', label: '检查', directory: 'fixture', executable: 'npm', args: ['test'], state: 'failed', exitCode: 1, durationMs: 80 },
   ] };

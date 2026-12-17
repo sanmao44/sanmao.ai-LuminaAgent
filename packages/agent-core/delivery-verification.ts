@@ -1,4 +1,4 @@
-import type { AgentVerificationGap, AgentVerificationScope, AgentVerificationSummary, AgentVerificationTarget } from '../contracts/agent-plan';
+import type { AgentVerificationCheck, AgentVerificationGap, AgentVerificationScope, AgentVerificationSummary, AgentVerificationTarget } from '../contracts/agent-plan';
 import { checkIdentity, commandCheck, inspection, matchesCheck, requestedChecks, testReportContradictsSuccess } from './project-verification';
 
 export const verificationReasons: Record<AgentVerificationGap, string> = {
@@ -63,6 +63,20 @@ function writeProof(tool: AgentVerificationTarget, args: Fields, digest: (text: 
 export function createDeliveryVerification(scope: AgentVerificationScope | undefined, digest: (text: string) => string) {
   const tools = new Map(scope?.tools.map((tool) => [tool.name, tool]));
   const required = requestedChecks(scope);
+  const criteriaRequirementIndexes = scope?.projectWork && Number.isSafeInteger(scope.plan.revision)
+    ? scope.plan.acceptanceCriteria.slice(0, 12).map((criterion) => {
+      const described = requestedChecks({ ...scope, plan: { ...scope.plan, objective: '', acceptanceCriteria: [criterion] } })
+        .filter((item) => item.command || item.kind !== 'verify');
+      return [...new Set(described.flatMap((item) => required.flatMap((requirement, index) => {
+        const sameCheck = item.command ? requirement.command === item.command : requirement.kind === item.kind;
+        return sameCheck ? [index] : [];
+      })))];
+    })
+    : [];
+  const requirementOwners = new Map<number, number>();
+  for (const indexes of criteriaRequirementIndexes) {
+    for (const index of new Set(indexes)) requirementOwners.set(index, (requirementOwners.get(index) || 0) + 1);
+  }
   const passed = new Set<typeof required[number]>();
   const remaining = () => required.filter((item) => !passed.has(item));
   const pending = new Map<string, Proof>();
@@ -72,6 +86,7 @@ export function createDeliveryVerification(scope: AgentVerificationScope | undef
   const maxPrompts = Math.max(2, required.length + 1);
   let prompts = 0;
   let evidence = 0;
+  let projectMutationVersion = 0;
   const gap = (retest: boolean): AgentVerificationGap | undefined => {
     if (unconfirmed) return 'unconfirmed';
     if (retest) return 'retest';
@@ -100,19 +115,32 @@ export function createDeliveryVerification(scope: AgentVerificationScope | undef
       return reads;
     },
     summary(openRetests: readonly unknown[]): AgentVerificationSummary | undefined {
-      if (!required.length && !pending.size && !verifiedReadbacks && !openRetests.length && !unconfirmed) return;
       const failed = openRetests.map((args) => String(parse(args).command || ''));
       const categories = [...new Set(required.map(item => item.kind))];
       const missing = required.filter(item => !passed.has(item) || failed.some(command => matchesCheck(item, command))
         || (!item.command && item.kind === 'verify' && failed.length));
       const incomplete = new Set(missing.map(item => item.kind));
+      const criteriaEvidence = criteriaRequirementIndexes.map((indexes, criterionIndex) => {
+        const uniqueIndexes = [...new Set(indexes)];
+        const ambiguous = uniqueIndexes.some((index) => (requirementOwners.get(index) || 0) > 1);
+        if (!uniqueIndexes.length || ambiguous) return { criterionIndex, status: 'unlinked' as const, checks: [] };
+        const requirements = uniqueIndexes.map((index) => required[index]);
+        const checks = [...new Set(requirements.map((requirement) => requirement.kind))] as AgentVerificationCheck[];
+        const verified = requirements.every((requirement) => passed.has(requirement)
+          && !failed.some((command) => matchesCheck(requirement, command)));
+        return { criterionIndex, status: verified ? 'passed' as const : 'pending' as const, checks };
+      });
+      if (!required.length && !pending.size && !verifiedReadbacks && !openRetests.length && !unconfirmed && !criteriaEvidence.length) return;
       return {
+        ...(scope?.plan.revision ? { planRevision: scope.plan.revision } : {}),
         passed: categories.filter(kind => !incomplete.has(kind)), pending: categories.filter(kind => incomplete.has(kind)),
         ...(required.length > 1 ? { checks: { passed: required.length - missing.length, total: required.length } } : {}),
         verifiedReadbacks, pendingReadbacks: pending.size, pendingRetests: openRetests.length, unconfirmed,
+        ...(criteriaEvidence.length ? { criteriaEvidence } : {}),
       };
     },
     isWrite(name: string) { return tools.get(name)?.readOnly === false; },
+    projectMutationVersion() { return projectMutationVersion; },
     isTerminalMutation(rawArgs: unknown) {
       const command = String(parse(rawArgs).command || '').trim();
       return Boolean(command && !commandCheck(command) && !inspection(command));
@@ -142,6 +170,7 @@ export function createDeliveryVerification(scope: AgentVerificationScope | undef
         return;
       }
       if (terminal) {
+        if (!check && !inspection(command) && !receipt.observation) projectMutationVersion += 1;
         if (check) {
           for (const item of required) {
             if (!matchesCheck(item, command)) continue;
@@ -160,6 +189,7 @@ export function createDeliveryVerification(scope: AgentVerificationScope | undef
       const key = targetKey(tool, args, result);
       if (!tool.readOnly) {
         if (tool.filesystem && tool.operation === 'edit_file' && args.dryRun === true) return;
+        if (tool.filesystem) projectMutationVersion += 1;
         passed.clear();
         if (tool.filesystem && tool.operation === 'move_file' && receipt.moveVerified === true) {
           const source = targetKey(tool, { path: args.source }, {});

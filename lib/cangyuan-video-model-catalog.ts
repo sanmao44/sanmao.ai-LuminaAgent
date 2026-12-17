@@ -152,7 +152,14 @@ export function cangyuanVideoParameterValueLabel(name: string, value: string): s
     || value;
 }
 
-export function cangyuanVideoParameterEnumLabel(name: string, value: string): string {
+export function cangyuanVideoParameterEnumLabel(name: string, value: string, parameter?: CangyuanVideoParameterSpec): string {
+  const enumSource = parameter?.enum;
+  const enumValues = typeof enumSource === 'string'
+    ? enumSource.trim() ? [enumSource.trim()] : []
+    : Array.isArray(enumSource) ? enumSource : [];
+  const enumIndex = enumValues.findIndex((option) => option === value);
+  const documentedLabel = enumIndex < 0 ? undefined : parameter?.enumLabels?.[enumIndex]?.trim();
+  if (documentedLabel) return documentedLabel;
   const localized = cangyuanVideoParameterValueLabel(name, value);
   if (localized !== value || /^\d+(?:p|k)$/iu.test(value) || /^\d+:\d+$/u.test(value)) return localized;
   return `待按官方说明核实（${value}）`;

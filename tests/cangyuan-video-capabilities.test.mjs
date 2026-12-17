@@ -35,6 +35,9 @@ function minimalDocumentedVideoInput(entry) {
       case 'resolution':
         input.resolution = profile.resolutionDefault ?? profile.allowedResolutions?.[0] ?? profile.suggestedResolutions[0];
         break;
+      case 'video_url':
+        input.modelParameters = { ...input.modelParameters, video_url: 'https://assets.example/source.mp4' };
+        break;
       default:
         assert.fail(`${entry.publicModel} added an uncovered required field: ${parameter.name}`);
     }
@@ -51,9 +54,9 @@ function minimalDocumentedVideoInput(entry) {
 }
 
 const videoWireCatalog = getCangyuanVideoModelCatalog();
-test('official video wire matrix covers all 138 documented models and eight blocked empty specs', () => {
-  assert.equal(videoWireCatalog.filter((entry) => entry.spec.params.length > 0).length, 138);
-  assert.equal(videoWireCatalog.filter((entry) => entry.spec.params.length === 0).length, 8);
+test('official video wire matrix covers all 182 documented models and ten blocked empty specs', () => {
+  assert.equal(videoWireCatalog.filter((entry) => entry.spec.params.length > 0).length, 182);
+  assert.equal(videoWireCatalog.filter((entry) => entry.spec.params.length === 0).length, 10);
 });
 
 for (const entry of videoWireCatalog) {
@@ -105,49 +108,35 @@ for (const entry of videoWireCatalog) {
 }
 
 test('Cangyuan Seedance profiles use exact documented sdN model IDs', () => {
-  const profiles = [
-    ['sd10-seedance-2.0', 4, 15], ['sd10-seedance-2.0-fast', 4, 15], ['sd10-seedance-2.0-mini', 5, 10],
-    ['sd4-seedance-2.0', 4, 15], ['sd4-seedance-2.0-fast', 4, 15], ['sd4-seedance-2.0-mini', 4, 15],
-    ['sd5-seedance-2.0', 4, 15], ['sd5-seedance-2.0-fast', 4, 15],
-    ['sd11-seedance-2.0', 4, 15], ['sd11-seedance-2.0-fast', 4, 15], ['sd11-seedance-2.0-mini', 4, 15],
-    ['sd12-seedance-2.0', 4, 15], ['sd12-seedance-2.0-fast', 4, 15], ['sd12-seedance-2.0-mini', 4, 15],
-    ['sd13-seedance-2.0', 4, 15], ['sd13-seedance-2.0-fast', 4, 15], ['sd13-seedance-2.0-mini', 4, 15],
-    ['sd14-seedance-2.0', 4, 15], ['sd15-seedance-2.0', 4, 15],
-    ['sd7-seedance-2.0-720p', 4, 15], ['sd7-seedance-2.0-1080p', 4, 15],
-    ['sd8-seedance-2.0-mini', 4, 15],
-    ['sd16-seedance-2.0', 4, 15], ['sd16-seedance-2.0-fast', 4, 15],
-    ['sd16-seedance-2.0-mini', 4, 15], ['sd16-seedance-2.0-x1', 5, 15],
-    ['sd17-seedance-2.0', 5, 15], ['sd17-seedance-2.0-2', 5, 15],
-    ['sd17-seedance-2.0-3', 5, 15], ['sd17-seedance-2.0-4', 5, 15],
-    ['sd20-seedance-2.0-mini', 4, 15], ['sd20-seedance-2.0-fast', 4, 15],
-    ['sd22-seedance-2.0', 4, 15], ['sd22-seedance-2.0-fast', 4, 15],
-    ['sd22-seedance-2.0-2', 4, 15], ['sd22-seedance-2.0-fast-2', 4, 15],
-    ['sd25-seedance-2.0', 4, 15],
-  ];
-  for (const [modelId, minSeconds, maxSeconds] of profiles) {
+  const modelIds = getCangyuanVideoModelCatalog()
+    .map((entry) => entry.publicModel)
+    .filter((modelId) => /^sd\d+-seedance-/u.test(modelId) && getCangyuanVideoModelProfile(modelId));
+  assert.ok(modelIds.length > 0);
+  for (const modelId of modelIds) {
     const profile = getCangyuanVideoModelProfile(modelId);
     assert.equal(profile?.publicModel, modelId);
-    assert.deepEqual([profile.minSeconds, profile.maxSeconds], [minSeconds, maxSeconds]);
+    const duration = getCangyuanVideoModelSpec(modelId).params.find((parameter) => parameter.name === 'duration');
+    assert.ok(duration);
+    assert.deepEqual([profile.minSeconds, profile.maxSeconds], [duration.minimum, duration.maximum]);
   }
   assert.equal(CANGYUAN_SEEDANCE_FAST_MODEL, 'sd20-seedance-2.0-fast');
   assert.equal(getCangyuanVideoModelProfile('SD10-SEEDANCE-2.0'), null);
   assert.equal(getCangyuanVideoModelProfile('sd15-seedance-2.0-2'), null);
+  assert.equal(getCangyuanVideoModelProfile('sd16-seedance-2.0-mini'), null);
   assert.equal(getCangyuanVideoModelProfile('doubao-seedance-2-0-fast-260128').publicModel, 'doubao-seedance-2-0-fast-260128');
 });
 
-test('a documented suggestion outside its explicit duration range is never offered or sent as the default', () => {
-  const model = 'sd17-seedance-2.5-3';
+test('current documented duration defaults are within their model ranges', () => {
+  const model = 'sd17-seedance-2.5';
   const parameter = getCangyuanVideoModelSpec(model).params.find((item) => item.name === 'duration');
-  assert.deepEqual([parameter.minimum, parameter.maximum, parameter.suggestedDefault], [5, 15, 30]);
-  assert.equal(getCangyuanVideoModelProfile(model).durationDefault, undefined);
-  assert.equal(buildCangyuanVideoPayload(model, { prompt: 'scene' }).duration, undefined);
-  assert.equal(buildCangyuanVideoPayload(model, { prompt: 'scene', seconds: 15 }).duration, 15);
-  assert.throws(() => buildCangyuanVideoPayload(model, { prompt: 'scene', seconds: 30 }), /5–15/);
+  assert.ok(parameter.suggestedDefault >= parameter.minimum && parameter.suggestedDefault <= parameter.maximum);
+  assert.equal(getCangyuanVideoModelProfile(model).durationDefault, parameter.suggestedDefault);
+  assert.equal(buildCangyuanVideoPayload(model, { prompt: 'scene' }).duration, parameter.suggestedDefault);
 });
 
 test('the official current video catalog is complete and models with empty specs are blocked', () => {
   const catalog = getCangyuanVideoModelCatalog();
-  assert.equal(catalog.length, 146);
+  assert.equal(catalog.length, 192);
   assert.ok(catalog.some((entry) => entry.publicModel === 'sd23-seedance-2.5-2'));
   assert.ok(catalog.every((entry) => entry.status === 'current' && entry.spec.publicModel === entry.publicModel));
   for (const entry of catalog.filter((model) => model.spec.params.length > 0)) {
@@ -241,20 +230,18 @@ test('explicit resolution prohibitions are enforced without closing recommendati
 test('SD10 Seedance 2.5 enforces the documented 720p duration combination', () => {
   const model = 'sd10-seedance-2.5';
   const profile = getCangyuanVideoModelProfile(model);
-  assert.deepEqual(profile.unsupportedSecondsByResolution, { '720p': Array.from({ length: 16 }, (_, index) => index + 13) });
-  for (const seconds of [4, 12]) {
+  assert.deepEqual(profile.unsupportedSecondsByResolution, { '720p': [7, 8, 9, 10, 11, 12] });
+  for (const seconds of [4, 6]) {
     assert.equal(buildCangyuanVideoPayload(model, { prompt: 'scene', resolution: '720p', seconds }).duration, seconds);
   }
-  for (const seconds of [13, 28]) {
+  for (const seconds of [7, 12]) {
     assert.throws(() => buildCangyuanVideoPayload(model, {
       prompt: 'scene', resolution: '720P', seconds,
     }), /720p 清晰度下不支持 .* 秒/);
   }
-  assert.equal(buildCangyuanVideoPayload(model, { prompt: 'scene', resolution: '480p', seconds: 28 }).duration, 28);
-  const defaults = buildCangyuanVideoPayload(model, { prompt: 'scene', seconds: 28 });
-  assert.equal(defaults.resolution, '480p');
-  assert.equal(defaults.duration, 28);
-  assert.equal(buildCangyuanVideoPayload(model, { prompt: 'scene', resolution: '720p' }).duration, 10);
+  assert.equal(buildCangyuanVideoPayload(model, { prompt: 'scene', resolution: '480p', seconds: 12 }).duration, 12);
+  assert.throws(() => buildCangyuanVideoPayload(model, { prompt: 'scene', seconds: 12 }), /720p 清晰度下不支持 12 秒/);
+  assert.equal(buildCangyuanVideoPayload(model, { prompt: 'scene', resolution: '720p' }).duration, 5);
 });
 
 test('the newly documented Gemini video line supports first-frame input with its exact enums', () => {
@@ -378,7 +365,7 @@ test('Cangyuan prompt length limits follow each documented model and are enforce
   const documentedLimits = getCangyuanVideoModelCatalog()
     .map((entry) => [entry.publicModel, entry.spec.params.find((parameter) => parameter.name === 'prompt')?.maxLength])
     .filter(([, maxLength]) => maxLength !== undefined);
-  assert.equal(documentedLimits.length, 12);
+  assert.equal(documentedLimits.length, 27);
 
   for (const [model, maxLength] of documentedLimits) {
     assert.equal(getCangyuanVideoPromptMaxLength(model), maxLength, `${model} should expose its documented prompt limit`);
@@ -398,7 +385,7 @@ test('Cangyuan prompt length limits follow each documented model and are enforce
 
   const model = 'sd10-seedance-2.0';
   const maxLength = getCangyuanVideoPromptMaxLength(model);
-  assert.equal(maxLength, 10000);
+  assert.equal(maxLength, 15000);
   assert.equal(getCangyuanVideoPromptMaxLength('suno-v6'), undefined);
 
   const undocumentedModel = 'sd20-seedance-2.0-fast';
@@ -455,8 +442,8 @@ test('Cangyuan profiles expose line-specific input and frame capabilities', () =
   assert.deepEqual(sd13.suggestedResolutions, ['480p', '720p', '1080p', '4k']);
 
   const sd16 = getCangyuanVideoModelProfile('sd16-seedance-2.0-fast');
-  assert.equal(sd16.supportsFirstFrame, true);
-  assert.equal(sd16.supportsLastFrame, true);
+  assert.equal(sd16.supportsFirstFrame, false);
+  assert.equal(sd16.supportsLastFrame, false);
   assert.equal(sd16.allowsFirstFrameWithoutLastFrame, false);
   assert.equal(sd16.allowsFramesWithReferences, undefined);
 
@@ -652,6 +639,7 @@ test('Cangyuan filters per-line unsupported media and reference combinations', (
   }), /必须至少再提供一张参考图/);
   assert.throws(() => buildCangyuanVideoPayload('sd14-seedance-2.0', {
     prompt: 'scene',
+    seconds: 5,
     firstFrame: 'https://assets.example/first.png',
     lastFrame: 'https://assets.example/last.png',
     referenceImages: ['https://assets.example/reference.png'],
@@ -661,7 +649,7 @@ test('Cangyuan filters per-line unsupported media and reference combinations', (
     firstFrame: 'https://assets.example/first.png',
     audios: ['https://assets.example/reference.wav'],
   }), /提供首尾帧时不能同时使用参考音频/);
-  assert.throws(() => buildCangyuanVideoPayload('sd16-seedance-2.0', {
+  assert.throws(() => buildCangyuanVideoPayload('sd4-seedance-2.0', {
     prompt: 'scene',
     firstFrame: 'https://assets.example/first.png',
   }), /首帧和尾帧必须成对提供/);

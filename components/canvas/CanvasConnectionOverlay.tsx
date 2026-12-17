@@ -24,7 +24,7 @@ export const CONNECTION_NODE_OPTIONS: readonly CanvasConnectionNodeOption[] = [
   { kind: "video", icon: "video-node", label: "视频节点", description: "连接到视频生成节点" },
   { kind: "audio", icon: "audio-node", label: "音频节点", description: "作为视频生成的参考音频" },
   { kind: "threeD", icon: "three-d", label: "三维模型节点", description: "连接后配置三维生成任务" },
-  { kind: "text", icon: "text-node", label: "Agent 节点", description: "连接对话上下文并调用对话模型" },
+  { kind: "text", icon: "text-node", label: "提示词 / 文案节点", description: "结合连接素材生成一份文字结果，不执行操作" },
   { kind: "upscale", icon: "upscale", label: "超分节点", description: "连接一张已完成图片并打开超分设置" },
   { kind: "workflowImage", icon: "workflow-image", label: "图片变体生成器", description: "按多条要求批量生成图片变体" },
   { kind: "workflowVideo", icon: "workflow-video", label: "视频变体生成器", description: "按多条要求串行生成视频变体" },

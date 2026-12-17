@@ -5,6 +5,7 @@ import type { GenerationSource } from '../contracts/context';
 import type { AgentExecutionPlan } from '../contracts/agent-plan';
 import type { AgentStructuredDecision } from '../contracts/agent-decision';
 import { createAgentExecutionPlan } from './execution-plan';
+import { shouldPresentAgentExecutionPlan } from '../contracts/agent-plan';
 
 export type AgentExecutionContextInput = {
   runId?: string | null;
@@ -120,6 +121,17 @@ export function createAgentExecutionContext(input: AgentExecutionContextInput): 
     : 'agent';
   const brief = boundedBrief(input.projectBrief);
   const structuredDecision = boundedStructuredDecision(input.structuredDecision);
+  const plan = input.plan || createAgentExecutionPlan({
+    objective: input.objective,
+    acceptanceCriteria: boundedCriteria(input.acceptanceCriteria),
+    route: input.route,
+    deliverable: input.intent.deliverable,
+    mode: input.intent.mode,
+    routeCandidates: input.routeCandidates,
+    imageReferences: input.imageReferences,
+    videoReferences: input.videoReferences,
+    files: input.files,
+  });
   return {
     version: 1,
     ...(input.runId ? { runId: boundedText(input.runId, 120) } : {}),
@@ -150,17 +162,7 @@ export function createAgentExecutionContext(input: AgentExecutionContextInput): 
       hasCanvasTarget: input.hasCanvasTarget,
     },
     routeCandidates: [...new Set(input.routeCandidates.map((candidate) => boundedText(candidate, 64)).filter(Boolean))].slice(0, 12),
-    plan: input.plan || createAgentExecutionPlan({
-      objective: input.objective,
-      acceptanceCriteria: boundedCriteria(input.acceptanceCriteria),
-      route: input.route,
-      deliverable: input.intent.deliverable,
-      mode: input.intent.mode,
-      routeCandidates: input.routeCandidates,
-      imageReferences: input.imageReferences,
-      videoReferences: input.videoReferences,
-      files: input.files,
-    }),
+    ...(shouldPresentAgentExecutionPlan(plan) ? { plan } : {}),
     decision: { depth, maxOutputTokens: decisionOutputBudget[depth] },
     authorization: {
       enforcement: 'tool-runtime',
