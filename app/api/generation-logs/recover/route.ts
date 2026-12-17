@@ -1,4 +1,4 @@
-import { recoverAccepted65535ImageTask } from '@/apps/api/accepted-65535-image-task-recovery-application';
+import { recoverAccepted65535ImageTask } from '@/apps/api/accepted-65535-image-task-recovery-composition';
 import { isTrustedAppRequest } from '@/lib/auth';
 
 export const runtime = 'nodejs';

@@ -693,8 +693,8 @@ export async function preparePublicMediaBytes(data: Buffer, mimeValue: string, k
   const mime = cleanMime(mimeValue);
   if (!MIME_PATTERN.test(mime) || kindForMime(mime) !== kind) throw new PublicMediaError('文件格式与媒体类型不匹配。', 'AGNES_MEDIA_TYPE_NOT_ALLOWED');
   if (kind === 'image') await validateRelayImage(data, CANGYUAN_REFERENCE_IMAGE_MAX_BYTES);
-  if (kind === 'audio' && (data.byteLength > 25 * 1024 * 1024 || !RELAY_AUDIO_MIME_TYPES.has(mime))) {
-    throw new PublicMediaError('音频仅支持 MP3、WAV、OGG、FLAC、AAC 或 M4A，且不能超过 25 MiB（本站中转限制）。', 'AGNES_MEDIA_TYPE_NOT_ALLOWED');
+  if (kind === 'audio' && (data.byteLength > 50 * 1024 * 1024 || !RELAY_AUDIO_MIME_TYPES.has(mime))) {
+    throw new PublicMediaError('音频仅支持 MP3、WAV、OGG、FLAC、AAC 或 M4A，且不能超过 50 MiB（本站中转限制）。', 'AGNES_MEDIA_TYPE_NOT_ALLOWED');
   }
   if (kind === 'video') validateRelayVideo(data, mime);
 

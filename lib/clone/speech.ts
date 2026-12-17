@@ -243,12 +243,13 @@ export async function synthesizeSpeech(runtime: SpeechRuntime, input: SpeechRequ
     if (advancedOptions.languageCode) body.language_code = advancedOptions.languageCode;
     const isCurrentMiniMaxSpeech = /^(?:minimax-speech|minimax-audio-speech)-2\.8-(?:hd|turbo)$/u.test(profile.publicModel);
     if (advancedOptions.language) {
-      body.language = advancedOptions.language;
+      if (isCurrentMiniMaxSpeech) body.language_boost = advancedOptions.language;
+      else body.language = advancedOptions.language;
     }
     if (advancedOptions.seed !== undefined) body.seed = advancedOptions.seed;
     if (advancedOptions.similarityBoost !== undefined) body.similarity_boost = advancedOptions.similarityBoost;
     if (advancedOptions.stability !== undefined) body.stability = advancedOptions.stability;
-    if (advancedOptions.voiceId) body.voice_id = /^(?:minimax-speech|minimax-audio-speech)-2\.8-(?:hd|turbo)$/u.test(profile.publicModel)
+    if (advancedOptions.voiceId) body.voice_id = /^(?:minimax-speech|minimax-audio-speech)-2\.8-(?:hd|turbo)-tts$/u.test(profile.publicModel)
       ? resolveMiniMaxSystemVoiceId(advancedOptions.voiceId, providerKey) || advancedOptions.voiceId
       : advancedOptions.voiceId;
     if (advancedOptions.emotion) body.emotion = advancedOptions.emotion;

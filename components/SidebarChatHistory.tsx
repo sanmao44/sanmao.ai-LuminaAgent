@@ -98,7 +98,7 @@ export default function SidebarChatHistory({
   return (
     <>
       <div className="chat-history-head">
-        <span>最近对话</span>
+        <span>助手历史</span>
         <div>
           {personaChatCount > 0 && (
             <button
@@ -127,10 +127,10 @@ export default function SidebarChatHistory({
       </div>
       <div className="chat-history-search">
         <Icon name="search" size={14} />
-        <input value={search} onChange={onSearchChange} placeholder="搜索对话内容" />
+        <input value={search} onChange={onSearchChange} placeholder="搜索对话与工作记录" />
         {search && <button type="button" onClick={onClearSearch}>清空</button>}
       </div>
-      <div className="chat-history-mode-filter" role="group" aria-label="按最近一轮模式筛选对话">
+      <div className="chat-history-mode-filter" role="group" aria-label="按最近一轮模式筛选助手历史">
         {modeOptions.map((option) => (
           <button
             key={option.value}
@@ -210,7 +210,7 @@ export default function SidebarChatHistory({
           );
         }) : (
           <div className="chat-history-empty">
-            {modeFilter !== 'all' ? `没有${modeLabels[modeFilter]}模式的对话` : sessions.length ? personaOnly ? '没有找到带角色设定的对话' : '没有找到匹配的历史对话' : '对话会自动保存在这里'}
+            {modeFilter !== 'all' ? `没有${modeLabels[modeFilter]}模式的记录` : sessions.length ? personaOnly ? '没有找到带角色设定的对话' : '没有找到匹配的助手历史' : '对话和工作会话会保存在这里'}
           </div>
         )}
       </div>

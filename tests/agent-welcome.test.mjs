@@ -21,13 +21,20 @@ const stubRequire = (specifier) => specifier === '@/components/AgentOrb'
   ? ({ label, className, state }) => createElement('i', { 'data-label': label, className, 'data-state': state })
   : specifier === '@/components/AgentCreativeFlowIcon'
     ? ({ kind }) => createElement('span', { 'data-flow-icon': kind })
-    : require(specifier);new Function('require', 'module', 'exports', compiled)(stubRequire, module, module.exports);
+    : specifier === '@/components/AgentInteractionModeControl'
+      ? ({ mode, onChange }) => createElement('div', { 'data-mode-control': mode },
+        ...['auto', 'conversation', 'work'].map((value) => createElement('button', {
+          key: value, 'aria-pressed': value === mode, onClick: () => onChange(value),
+        }, value)))
+      : require(specifier);new Function('require', 'module', 'exports', compiled)(stubRequire, module, module.exports);
 const AgentWelcome = module.exports.default;
 
 test('AgentWelcome renders the empty conversation prompt and examples', () => {
   const markup = renderToStaticMarkup(createElement(AgentWelcome, {
     orbState: 'idle',
     examples: ['例子一', '例子二'],
+    interactionMode: 'auto',
+    onInteractionModeChange: () => {},
     onSelectExample: () => {},
   }));
   assert.match(markup, /agent-welcome/);
@@ -38,15 +45,25 @@ test('AgentWelcome renders the empty conversation prompt and examples', () => {
   assert.match(markup, /agent-welcome-orb/);
   assert.match(markup, /选择规划短片工作流/);
   assert.match(markup, /data-flow-icon="film"/);
+  assert.match(markup, /data-mode-control="auto"/);
+  assert.match(markup, /自动判断每条请求应该回答、联网还是执行/);
+  assert.match(markup, /data-mode-control="auto"/);
+  assert.match(markup, /自动判断每条请求应该回答、联网还是执行/);
 });
 
 test('AgentWelcome exposes the recent creative draft when available', () => {
   const markup = renderToStaticMarkup(createElement(AgentWelcome, {
     orbState: 'idle',
     examples: [],
+    interactionMode: 'work',
+    onInteractionModeChange: () => {},
     recentDraft: { title: '产品海报', prompt: '恢复这张产品海报' },
     onSelectExample: () => {},
   }));
   assert.match(markup, /继续最近创作/);
   assert.match(markup, /产品海报/);
+  assert.match(markup, /data-mode-control="work"/);
+  assert.match(markup, /处理并验证已授权项目中的任务/);
+  assert.match(markup, /data-mode-control="work"/);
+  assert.match(markup, /处理并验证已授权项目中的任务/);
 });

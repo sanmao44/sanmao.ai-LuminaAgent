@@ -56,7 +56,7 @@ function parseVoiceListInput(value: unknown): SpeechVoiceListInput {
   const catalogModel = value.catalogModel === undefined
     ? undefined
     : value.catalogModel === 'minimax-audio-speech-2.8-hd' ? value.catalogModel : null;
-  if (catalogModel === null) throw new SpeechVoiceRegistrationInputError('音色目录型号无效。');
+  if (catalogModel === null || catalogModel && model !== 'minimax-voice-clone') throw new SpeechVoiceRegistrationInputError('音色目录型号无效。');
   return { modelId: modelId(value.modelId), registrationModel: model, ...(catalogModel ? { catalogModel } : {}) };
 }
 

@@ -81,7 +81,7 @@ const props = {
 
 test('SidebarChatHistory preserves filtering, grouping and selection affordances', () => {
   const markup = renderToStaticMarkup(createElement(SidebarChatHistory, props));
-  assert.match(markup, /最近对话/);
+  assert.match(markup, /助手历史/);
   assert.match(markup, /角色 1/);
   assert.match(markup, /当前对话/);
   assert.match(markup, /今天/);
@@ -135,8 +135,8 @@ test('sidebar history presents active filters and the saved work mode label', ()
     renamingChatTitle: '',
   };
   const markup = renderToStaticMarkup(createElement(SidebarChatHistory, props));
-  assert.match(markup, /最近对话/u);
-  assert.match(markup, /按最近一轮模式筛选对话/u);
+  assert.match(markup, /助手历史/u);
+  assert.match(markup, /按最近一轮模式筛选助手历史/u);
   assert.match(markup, /data-mode="work"/u);
   assert.match(markup, /最近一轮：工作模式/u);
 });

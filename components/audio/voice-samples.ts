@@ -41,13 +41,11 @@ export const SAMPLE_TEXT = '你好，这是一段音色试听。';
 
 const VERIFIED_PROVIDER_KEY = 'cangyuan';
 const SPEECH_VOICE_SAMPLES = sampleManifest as Readonly<Record<string, Readonly<Record<string, GeneratedVoiceSample>>>>;
-const MINIMAX_REFERENCE_MODELS = Object.freeze(['minimax-speech-2.8-hd', 'minimax-speech-2.8-turbo', 'minimax-speech-2.8-hd-tts', 'minimax-speech-2.8-turbo-tts']);
+const MINIMAX_REFERENCE_MODELS = Object.freeze(['minimax-speech-2.8-hd-tts', 'minimax-speech-2.8-turbo-tts']);
 const SPEECH_SAMPLE_MODEL_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   'muse-tts': 'mu1-muse-tts',
   'elevenlabs-v4': 'elevenlabs-v4-tts',
   'elevenlabs-v4-turbo': 'elevenlabs-v4-tts',
-  'minimax-speech-2.8-hd': 'minimax-speech-2.8-hd-tts',
-  'minimax-speech-2.8-turbo': 'minimax-speech-2.8-turbo-tts',
 });
 const OFFICIAL_MINIMAX_SAMPLES = new Map<string, OfficialVoiceSample>(CANGYUAN_MINIMAX_VOICES.map((voice) => [voice.voiceId, {
   url: voice.previewUrl,
@@ -65,6 +63,7 @@ const OFFICIAL_MINIMAX_SAMPLES = new Map<string, OfficialVoiceSample>(CANGYUAN_M
 
 export function getSpeechVoiceSample(publicModel: string, voice: string, providerKey: string): SpeechVoiceSample | null {
   if (String(providerKey || '') !== VERIFIED_PROVIDER_KEY) return null;
+  if (/^(?:minimax-speech|minimax-audio-speech)-2\.8-(?:hd|turbo)$/u.test(publicModel)) return null;
   if (MINIMAX_REFERENCE_MODELS.includes(publicModel)) {
     const official = OFFICIAL_MINIMAX_SAMPLES.get(resolveMiniMaxSystemVoiceId(voice, providerKey) || voice);
     if (official) return official;

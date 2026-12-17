@@ -495,24 +495,14 @@ function Get-SanmaoServerInfo([int]$port) {
   try {
     $data = $health.Content | ConvertFrom-Json
     if ($data.service -ne 'sanmao-ai-studio') { return $null }
-    $relayMode = 'unknown'
-    $relayConfigured = $false
-    $relay = Invoke-SanmaoLocalHttp -Port $port -Path '/api/relay/status' -TimeoutMs 1000
-    if ($relay.Ok -and $relay.StatusCode -ge 200 -and $relay.StatusCode -lt 300) {
-      try {
-        $relayData = $relay.Content | ConvertFrom-Json
-        if ($relayData.mode -in @('relay', 'self-hosted', 'unavailable')) { $relayMode = [string]$relayData.mode }
-        $relayConfigured = [bool]$relayData.relayConfigured
-      } catch {}
-    }
+
     return [pscustomobject]@{
       Port = $port
       Version = [string]$data.version
       BuildId = [string]$data.buildId
       NetworkMode = if ($data.networkMode -eq 'lan') { 'lan' } else { 'local' }
       LifecycleEnabled = [bool]$data.lifecycleEnabled
-      MediaRelayMode = $relayMode
-      MediaRelayConfigured = $relayConfigured
+      MediaRelayFailoverEnabled = [bool]$data.automaticMediaRelayFailoverEnabled
     }
   } catch { return $null }
 }
@@ -908,6 +898,36 @@ function Stop-StartedServer {
     Stop-Process -Id $script:serverProcess.Id -Force -ErrorAction SilentlyContinue
   }
 }
+function Test-SanmaoFreeRelayWatchRunning([string]$Root) {
+  $escapedRoot = [regex]::Escape($Root)
+  $watchers = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+    $_.ProcessId -ne $PID -and
+    $_.CommandLine -and
+    $_.CommandLine -match 'free-relay-watch\.ps1' -and
+    $_.CommandLine -match $escapedRoot
+  })
+  return $watchers.Count -gt 0
+}
+function Start-SanmaoFreeRelayWatch([string]$Root, [int]$TargetProcessId, [int]$OriginPort) {
+  if (-not $script:FreeRelayRequested -or $TargetProcessId -le 0 -or (Test-SanmaoFreeRelayWatchRunning -Root $Root)) { return $false }
+  try {
+    $watchScript = Join-Path $PSScriptRoot 'free-relay-watch.ps1'
+    $watchOutPath = Join-Path $dataDir ('logs\free-relay-watch-' + [guid]::NewGuid().ToString('N') + '.out.log')
+    $watchErrPath = Join-Path $dataDir ('logs\free-relay-watch-' + [guid]::NewGuid().ToString('N') + '.err.log')
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $watchOutPath) | Out-Null
+    Start-Process -FilePath 'powershell.exe' `
+      -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $watchScript, '-Root', $Root, '-TargetProcessId', [string]$TargetProcessId, '-OriginPort', [string]$OriginPort) `
+      -WorkingDirectory $Root `
+      -WindowStyle Hidden `
+      -RedirectStandardOutput $watchOutPath `
+      -RedirectStandardError $watchErrPath | Out-Null
+    Write-SanmaoLauncherLog "已为服务 PID $TargetProcessId 启动媒体中转后台监视器。" 'INFO'
+    return $true
+  } catch {
+    Write-SanmaoLauncherLog "媒体中转后台监视器启动失败：$($_.Exception.Message)" 'WARN'
+    return $false
+  }
+}
 function Fail([string]$text) {
   Stop-StartedServer
   Stop-SanmaoFreeRelayTunnel -Root $root
@@ -1021,13 +1041,8 @@ if ($existing) {
   $buildStale = $identityStale -or (Test-SanmaoServedBuildStale) -or (Test-SanmaoBuildStale)
   if (($modeMismatch -or $lifecycleMismatch -or $buildStale -or $ForceRestart.IsPresent) -and $Lan.IsPresent) { Ensure-SanmaoLanPassword }
   $freeRelayMismatch =
-    ($script:FreeRelayRequested -and (
-      $existing.MediaRelayMode -ne 'relay' -or
-      -not (Test-SanmaoFreeRelayTunnel -Root $root) -or
-      -not (Test-SanmaoFreeRelayReachable -Root $root)
-    )) -or
-    (-not $script:FreeRelayRequested -and (Test-SanmaoFreeRelayTunnel -Root $root)) -or
-    (-not $script:MediaRelayRequired -and $existing.MediaRelayMode -eq 'relay')
+    ($script:FreeRelayRequested -and -not $existing.MediaRelayFailoverEnabled) -or
+    (-not $script:FreeRelayRequested -and (Test-SanmaoFreeRelayTunnel -Root $root))
   if ($modeMismatch -or $lifecycleMismatch -or $buildStale -or $ForceRestart.IsPresent -or $freeRelayMismatch) {
     $reason = if ($freeRelayMismatch -and $script:MediaRelayRequired) { '正在准备免费媒体中转通道' } elseif ($freeRelayMismatch) { '正在关闭不需要的临时通道' } elseif ($ForceRestart.IsPresent) { '正在应用新的局域网管理员密码' } elseif ($modeMismatch) { '正在切换网络共享模式' } elseif ($lifecycleMismatch) { '正在更新本地服务生命周期设置' } elseif ($identityStale) { '检测到当前服务不是本次构建' } else { '检测到源码比当前构建更新' }
     Write-Host "$reason，正在重启旧服务：http://127.0.0.1:$existingPort" -ForegroundColor Yellow
@@ -1043,6 +1058,10 @@ if ($existing) {
     } else {
       Write-Host "SANMAO.AI 已在运行：http://127.0.0.1:$existingPort" -ForegroundColor Green
       $openUrl = Get-SanmaoLocalUrl -Port $existingPort
+    }
+    if ($script:FreeRelayRequested -and $existing.MediaRelayFailoverEnabled) {
+      $relayProcess = @(Get-SanmaoNextProcessesAtPort $existingPort) | Select-Object -First 1
+      if ($relayProcess) { Start-SanmaoFreeRelayWatch -Root $root -TargetProcessId ([int]$relayProcess.ProcessId) -OriginPort $existingPort | Out-Null }
     }
     Remove-Item -LiteralPath $legacyMarkerPath -Force -ErrorAction SilentlyContinue
     Release-LauncherMutex
@@ -1380,36 +1399,8 @@ if (Test-Path -LiteralPath $builtSourceFingerprintPath -PathType Leaf) {
 }
 
 if ($freeRelayRequested) {
-  Write-Host '正在准备免费媒体中转通道…' -ForegroundColor Yellow
-  $freeRelayInfo = Start-SanmaoFreeRelayTunnel -Root $root -OriginPort $port
-  if ($freeRelayInfo) {
-    # The server reads the current URL from public-url.txt on each upload, so
-    # recovery does not require restarting the Next process.
-    $env:SANMAO_RELAY_MODE = '1'
-    $env:SANMAO_RELAY_PUBLIC_BASE_URL = $freeRelayInfo.PublicUrl
-    $env:SANMAO_MEDIA_RELAY_URL = $freeRelayInfo.PublicUrl
-    Write-SanmaoLauncherLog "已启动免费临时通道：$($freeRelayInfo.PublicUrl)" 'INFO'
-  } else {
-    Write-SanmaoLauncherLog '免费临时通道首次启动失败，监视器将自动重试。' 'WARN'
-  }
-  try {
-    $watchScript = Join-Path $PSScriptRoot 'free-relay-watch.ps1'
-    # The long-lived relay watchdog must not inherit this process's stdout/stderr
-    # handles, otherwise a parent that pipes this script's output (e.g. restart.ps1's
-    # Invoke-SanmaoScript) can block forever waiting for EOF. Redirect it to its own
-    # dedicated log files instead.
-    $watchOutPath = Join-Path $dataDir ('logs\free-relay-watch-' + [guid]::NewGuid().ToString('N') + '.out.log')
-    $watchErrPath = Join-Path $dataDir ('logs\free-relay-watch-' + [guid]::NewGuid().ToString('N') + '.err.log')
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $watchOutPath) | Out-Null
-    Start-Process -FilePath 'powershell.exe' `
-      -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $watchScript, '-Root', $root, '-TargetProcessId', [string]$script:serverProcess.Id, '-OriginPort', [string]$port) `
-      -WorkingDirectory $root `
-      -WindowStyle Hidden `
-      -RedirectStandardOutput $watchOutPath `
-      -RedirectStandardError $watchErrPath | Out-Null
-  } catch {
-    Write-SanmaoLauncherLog "免费临时通道自动清理监视器启动失败：$($_.Exception.Message)" 'WARN'
-  }
+  Write-Host '本地服务已就绪，免费媒体中转将在后台连接。' -ForegroundColor DarkGray
+  Start-SanmaoFreeRelayWatch -Root $root -TargetProcessId ([int]$script:serverProcess.Id) -OriginPort $port | Out-Null
 }
 
 $url = Get-SanmaoLocalUrl -Port $port

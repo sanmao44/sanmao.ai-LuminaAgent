@@ -37,13 +37,17 @@ test("middle-button pan leaves non-middle and rejected overlay events alone", ()
   assert.equal(starts, 2);
 });
 
-test("pixel trackpad scrolling pans vertically and horizontally while mouse-wheel steps zoom", () => {
-  assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 24), true);
-  assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 180), true);
-  assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 100, -80), true);
+test("continuous pixel scrolling pans while classic wheel ticks zoom", () => {
+  for (const deltaY of [24, 40, 80, 100, 180]) {
+    assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, deltaY, -deltaY), true);
+  }
+  assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 40, -120), false);
+  assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 80, -120), false);
   assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 100, -120), false);
+  assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 120, -120), false);
+  assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 24), false);
   assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 100), false);
-  assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 120), false);
+  assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 180), false);
   assert.equal(gestures.shouldCanvasPanWithWheel(0, -18, 120), true);
   assert.equal(gestures.shouldCanvasPanWithWheel(0, 24, 0), true);
   assert.equal(gestures.shouldCanvasPanWithWheel(0, 18, 12), true);
@@ -54,6 +58,22 @@ test("pixel trackpad scrolling pans vertically and horizontally while mouse-whee
     gestures.panCanvasCameraByWheel({ x: 50, y: 80, zoom: 2 }, -12, 24),
     { x: 62, y: 56, zoom: 2 },
   );
+});
+
+test("ambiguous vertical wheel stays available to the canvas zoom handler", () => {
+  const effects = [];
+  const event = {
+    deltaMode: 0,
+    deltaX: 0,
+    deltaY: 100,
+    preventDefault: () => effects.push("preventDefault"),
+    stopPropagation: () => effects.push("stopPropagation"),
+  };
+  assert.equal(
+    gestures.handleCanvasTrackpadPanWheel(event, () => assert.fail("vertical wheel must not pan without a trackpad signal")),
+    false,
+  );
+  assert.deepEqual(effects, []);
 });
 
 test("canvas consumes trackpad pan before browser navigation and forwards its delta", () => {

@@ -6,13 +6,15 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSP
 import { CANVAS_Z_INDEX } from '@/lib/canvas/layers';
 import { CANVAS_NODE_EDITOR_OVERLAY_POSITION_EVENT } from '@/components/canvas/overlay-events';
 import { useBodyScrollLock } from '@/lib/use-body-scroll-lock';
-import { findMiniMaxSystemVoice, getMiniMaxSystemVoices, searchMiniMaxSystemVoices } from '@/packages/contracts/minimax-system-voices';
+import { findMiniMaxSystemVoice, getMiniMaxSystemVoices, searchMiniMaxSystemVoices, type MiniMaxSystemVoice } from '@/packages/contracts/minimax-system-voices';
+import type { SpeechVoiceRecord } from '@/packages/contracts/audio-voice-registration';
 import VoiceSampleButton from '@/components/audio/VoiceSampleButton';
 import './MiniMaxVoicePicker.css';
 
 type Props = {
   model: string;
   providerKey: string;
+  modelId?: string;
   value: string;
   onChange: (value: string) => void;
   disabled?: boolean;
@@ -20,18 +22,19 @@ type Props = {
 
 const QUICK_LIMIT = 6;
 const RECENT_VOICE_KEY = 'sanmao.minimax.recent-voices.v1';
+const MINIMAX_AUDIO_CATALOG_MODEL = 'minimax-audio-speech-2.8-hd';
 const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
-function readRecentVoiceIds(providerKey: string): string[] {
+function readRecentVoiceIds(storageScope: string): string[] {
   try {
-    const value: unknown = JSON.parse(window.localStorage.getItem(`${RECENT_VOICE_KEY}:${providerKey}`) || '[]');
+    const value: unknown = JSON.parse(window.localStorage.getItem(`${RECENT_VOICE_KEY}:${storageScope}`) || '[]');
     return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string').slice(0, QUICK_LIMIT) : [];
   } catch {
     return [];
   }
 }
 
-export default function MiniMaxVoicePicker({ model, providerKey, value, onChange, disabled = false }: Props) {
+export default function MiniMaxVoicePicker({ model, providerKey, modelId, value, onChange, disabled = false }: Props) {
   const inputId = useId();
   const quickPanelId = useId();
   const dialogId = useId();
@@ -45,13 +48,28 @@ export default function MiniMaxVoicePicker({ model, providerKey, value, onChange
   const [query, setQuery] = useState('');
   const [language, setLanguage] = useState('all');
   const [recentVoiceIds, setRecentVoiceIds] = useState<string[]>([]);
+  const [catalogVoices, setCatalogVoices] = useState<SpeechVoiceRecord[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState('');
+  const [catalogReload, setCatalogReload] = useState(0);
   const [menuStyle, setMenuStyle] = useState<CSSProperties>({ position: 'fixed', visibility: 'hidden', left: 0, top: 0, width: 0 });
 
   useBodyScrollLock(dialogOpen);
 
-  const voices = useMemo(() => getMiniMaxSystemVoices(providerKey), [providerKey]);
-  const selected = useMemo(() => findMiniMaxSystemVoice(value, providerKey), [value, providerKey]);
+  const isAudioCatalog = providerKey === 'cangyuan' && /^minimax-audio-speech-2\.8-(?:hd|turbo)$/u.test(model);
+  const audioCatalogVoices = useMemo<readonly MiniMaxSystemVoice[]>(() => catalogVoices.map((voice, index) => ({
+    number: index + 1,
+    language: 'MiniMax Audio',
+    languageLabel: '系统音色',
+    voiceId: voice.voiceId,
+    name: voice.name,
+  })), [catalogVoices]);
+  const voices = useMemo(() => isAudioCatalog ? audioCatalogVoices : getMiniMaxSystemVoices(providerKey), [audioCatalogVoices, isAudioCatalog, providerKey]);
+  const selected = useMemo(() => isAudioCatalog
+    ? voices.find((voice) => voice.voiceId === value)
+    : findMiniMaxSystemVoice(value, providerKey), [isAudioCatalog, value, voices, providerKey]);
   const categories = useMemo(() => {
+    if (isAudioCatalog) return [{ id: 'all', label: '全部系统音色', count: voices.length }];
     const counts = new Map<string, number>();
     for (const voice of voices) counts.set(voice.languageLabel, (counts.get(voice.languageLabel) || 0) + 1);
     const preferred = ['中文（普通话）', '中文（粤语）', '英语'];
@@ -60,17 +78,56 @@ export default function MiniMaxVoicePicker({ model, providerKey, value, onChange
       { id: 'all', label: '全部音色', count: voices.length },
       ...[...preferred.filter((item) => counts.has(item)), ...remaining].map((label) => ({ id: label, label, count: counts.get(label) || 0 })),
     ];
-  }, [voices]);
-  const filteredVoices = useMemo(() => searchMiniMaxSystemVoices(query, providerKey).filter((voice) => language === 'all' || voice.languageLabel === language), [language, query, providerKey]);
+  }, [isAudioCatalog, voices]);
+  const filteredVoices = useMemo(() => {
+    if (isAudioCatalog) {
+      const normalized = query.trim().toLocaleLowerCase();
+      return voices.filter((voice) => !normalized || voice.voiceId.toLocaleLowerCase().includes(normalized) || voice.name.toLocaleLowerCase().includes(normalized));
+    }
+    return searchMiniMaxSystemVoices(query, providerKey).filter((voice) => language === 'all' || voice.languageLabel === language);
+  }, [isAudioCatalog, language, query, providerKey, voices]);
   const quickVoices = useMemo(() => {
-    const resolvedRecent = recentVoiceIds.map((id) => findMiniMaxSystemVoice(id, providerKey)).filter((voice) => voice !== undefined);
+    const resolvedRecent = recentVoiceIds.map((id) => voices.find((voice) => voice.voiceId === id)).filter((voice) => voice !== undefined);
     const recent = [...new Map(resolvedRecent.map((voice) => [voice.voiceId, voice])).values()];
-    const defaults = voices.filter((voice) => voice.languageLabel === '中文（普通话）').slice(0, QUICK_LIMIT);
+    const defaults = (isAudioCatalog ? voices : voices.filter((voice) => voice.languageLabel === '中文（普通话）')).slice(0, QUICK_LIMIT);
     const base = recent.length ? recent : defaults;
     return [...(selected && !base.some((voice) => voice.voiceId === selected.voiceId) ? [selected] : []), ...base].slice(0, QUICK_LIMIT);
-  }, [recentVoiceIds, selected, voices, providerKey]);
+  }, [recentVoiceIds, selected, voices, isAudioCatalog]);
 
-  useEffect(() => setRecentVoiceIds(readRecentVoiceIds(providerKey)), [providerKey]);
+  useEffect(() => {
+    setCatalogVoices([]);
+    setCatalogError('');
+    if (!isAudioCatalog) {
+      setCatalogLoading(false);
+      return;
+    }
+    if (!modelId) {
+      setCatalogLoading(false);
+      setCatalogError('请选择当前 MiniMax Audio 语音模型后读取音色目录。');
+      return;
+    }
+    const controller = new AbortController();
+    setCatalogLoading(true);
+    const query = new URLSearchParams({ modelId, registrationModel: 'minimax-voice-clone', catalogModel: MINIMAX_AUDIO_CATALOG_MODEL });
+    void fetch('/api/audio/voices?' + query.toString(), { cache: 'no-store', signal: controller.signal })
+      .then(async (response) => {
+        const result = await response.json() as { error?: unknown; voices?: unknown };
+        if (!response.ok || !Array.isArray(result.voices)) throw new Error(typeof result.error === 'string' ? result.error : '读取 MiniMax Audio 音色目录失败。');
+        const nextVoices = result.voices.filter((item): item is SpeechVoiceRecord => Boolean(item && typeof item === 'object'
+          && typeof (item as SpeechVoiceRecord).voiceId === 'string' && typeof (item as SpeechVoiceRecord).name === 'string'));
+        if (!controller.signal.aborted) setCatalogVoices(nextVoices);
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) setCatalogError(error instanceof Error ? error.message : '读取 MiniMax Audio 音色目录失败。');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setCatalogLoading(false);
+      });
+    return () => controller.abort();
+  }, [isAudioCatalog, modelId, catalogReload]);
+
+  const recentVoiceScope = providerKey + ':' + (isAudioCatalog ? 'minimax-audio' : 'speech-2.8');
+  useEffect(() => setRecentVoiceIds(readRecentVoiceIds(recentVoiceScope)), [recentVoiceScope]);
 
   useEffect(() => {
     if (!disabled && selected && selected.voiceId !== value) onChange(selected.voiceId);
@@ -156,7 +213,7 @@ export default function MiniMaxVoicePicker({ model, providerKey, value, onChange
     if (voices.some((voice) => voice.voiceId === voiceId)) {
       const next = [voiceId, ...recentVoiceIds.filter((id) => id !== voiceId)].slice(0, QUICK_LIMIT);
       setRecentVoiceIds(next);
-      try { window.localStorage.setItem(`${RECENT_VOICE_KEY}:${providerKey}`, JSON.stringify(next)); } catch { /* Local preference is optional. */ }
+      try { window.localStorage.setItem(`${RECENT_VOICE_KEY}:${recentVoiceScope}`, JSON.stringify(next)); } catch { /* Local preference is optional. */ }
     }
     setQuickOpen(false);
     setDialogOpen(false);
@@ -205,7 +262,7 @@ export default function MiniMaxVoicePicker({ model, providerKey, value, onChange
         <span className="minimax-voice-option-copy"><strong>{voice.name}</strong><small>{voice.languageLabel}</small></span>
         {isSelected && <b className="minimax-voice-check" aria-label="当前选中"><WorkspaceIcon name="check" size={15} /></b>}
       </button>
-      <span className="minimax-voice-sample"><VoiceSampleButton model={model} voice={voice.voiceId} providerKey={providerKey} compact /></span>
+      {!isAudioCatalog && <span className="minimax-voice-sample"><VoiceSampleButton model={model} voice={voice.voiceId} providerKey={providerKey} compact /></span>}
     </div>;
   }
 
@@ -226,7 +283,7 @@ export default function MiniMaxVoicePicker({ model, providerKey, value, onChange
       onClick={(event) => event.stopPropagation()}
     >
       <div className="minimax-voice-panel-head"><div><strong>快速选择</strong><small>{currentLabel}</small></div><button type="button" onClick={closeQuick} aria-label="关闭音色选择"><WorkspaceIcon name="close" size={16} /></button></div>
-      <div className="minimax-voice-quick-list"><div className="minimax-voice-section-title"><span>{quickLabel}</span><small>{quickVoices.length} 个</small></div>{quickVoices.map(renderVoice)}</div>
+      <div className="minimax-voice-quick-list"><div className="minimax-voice-section-title"><span>{quickLabel}</span><small>{quickVoices.length} 个</small></div>{isAudioCatalog && catalogLoading ? <p className="minimax-voice-empty">正在读取 MiniMax Audio 音色…</p> : catalogError && isAudioCatalog ? <p className="minimax-voice-empty" role="alert">{catalogError} <button type="button" onClick={() => setCatalogReload((current) => current + 1)}>重试</button></p> : quickVoices.map(renderVoice)}</div>
       <button type="button" className="minimax-voice-browse-all" onClick={openDialog}>浏览全部 {voices.length} 个音色 <span aria-hidden="true"><WorkspaceIcon name="rightArrow" size={16} /></span></button>
     </div>,
     document.body,
@@ -248,7 +305,7 @@ export default function MiniMaxVoicePicker({ model, providerKey, value, onChange
       }}
     >
       <section id={dialogId} className="minimax-voice-dialog" role="dialog" aria-modal="true" aria-labelledby={`${dialogId}-title`} tabIndex={-1} onKeyDown={trapDialogTab}>
-        <div className="minimax-voice-dialog-head"><div><strong id={`${dialogId}-title`}>选择音色</strong><small>MiniMax 系统音色 · {voices.length} 个{providerKey === 'cangyuan' ? ' · 官方参考样音，试听不消耗额度' : ''}</small></div><button type="button" className="minimax-voice-dialog-close" onClick={closeDialog} aria-label="关闭音色选择"><WorkspaceIcon name="close" size={16} /></button></div>
+        <div className="minimax-voice-dialog-head"><div><strong id={`${dialogId}-title`}>选择音色</strong><small>{isAudioCatalog ? 'MiniMax Audio 系统目录 · ' : 'MiniMax Speech 2.8 系统音色 · '}{voices.length} 个{isAudioCatalog ? ' · 目录编号可直接用于高保真和快速朗读' : providerKey === 'cangyuan' ? ' · 官方参考样音，试听不消耗额度' : ''}</small></div><button type="button" className="minimax-voice-dialog-close" onClick={closeDialog} aria-label="关闭音色选择"><WorkspaceIcon name="close" size={16} /></button></div>
         <label className="minimax-voice-dialog-search"><span aria-hidden="true"><WorkspaceIcon name="search" size={16} /></span><input ref={dialogSearchRef} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索音色名称或语言" aria-label="搜索音色名称或语言" />{query && <button type="button" aria-label="清空搜索" onClick={() => setQuery('')}><WorkspaceIcon name="close" size={16} /></button>}</label>
         <div className="minimax-voice-dialog-body">
           <aside className="minimax-voice-category-list" aria-label="按语言分类">
@@ -257,8 +314,10 @@ export default function MiniMaxVoicePicker({ model, providerKey, value, onChange
           <main className="minimax-voice-dialog-main">
             <div className="minimax-voice-dialog-summary"><strong>{filteredVoices.length} 个音色</strong><span>{language === 'all' ? '所有语言' : language}{query.trim() ? ` · 搜索“${query.trim()}”` : ''}</span></div>
             <div ref={dialogListRef} className="minimax-voice-dialog-list" aria-label="音色列表" onKeyDown={focusVoiceChoice}>
+              {isAudioCatalog && catalogLoading && <p className="minimax-voice-empty" role="status">正在读取 MiniMax Audio 音色…</p>}
+              {catalogError && isAudioCatalog && <p className="minimax-voice-empty" role="alert">{catalogError} <button type="button" onClick={() => setCatalogReload((current) => current + 1)}>重试</button></p>}
               {filteredVoices.map(renderVoice)}
-              {!filteredVoices.length && <p className="minimax-voice-empty">没有找到匹配的音色。试试其他音色名称或切换语言分类；克隆音色可在音色管理中选择。</p>}
+              {!catalogLoading && !catalogError && !filteredVoices.length && <p className="minimax-voice-empty">没有找到匹配的音色。试试其他音色名称或切换语言分类；克隆音色可在音色管理中选择。</p>}
             </div>
           </main>
         </div>

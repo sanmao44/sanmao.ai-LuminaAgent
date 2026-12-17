@@ -480,7 +480,7 @@ test('full-access missing executables trigger a bounded project observation befo
   assert.deepEqual(executions.map(({ command }) => command), [observation, 'node prepare-cli.cjs', 'npm run check']);
 });
 
-test('full-access terminal recovery rejects success prose after a different command without a passing retest', async () => {
+test('full-access terminal recovery requires evidence before classifying a dependency failure and rejects unverified success prose', async () => {
   const failed = toolCall('terminal-first', 'project_terminal', { command: 'npm test' });
   const recovery = toolCall('terminal-recovery', 'project_terminal', { command: 'npm run check' });
   const executions = [];
@@ -506,8 +506,8 @@ test('full-access terminal recovery rejects success prose after a different comm
       if (modelCalls === 1) {
         assert.deepEqual(toolOptions?.toolNames, ['project_terminal']);
         assert.match(modelPrompts[0], /不同的、最小必要/u);
-        assert.match(modelPrompts[0], /Node 模块缺失/u);
-        assert.match(modelPrompts[0], /npm ci --ignore-scripts/u);
+        assert.doesNotMatch(modelPrompts[0], /Node 模块缺失|npm ci --ignore-scripts/u,
+          'a generic ELIFECYCLE exit does not prove a missing dependency or authorize package installation');
         return { content: null, tool_calls: [recovery] };
       }
       return { content: '核验命令成功，任务完成。', tool_calls: [] };

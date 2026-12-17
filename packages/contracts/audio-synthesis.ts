@@ -160,8 +160,7 @@ const miniMaxSpeechProfile = (publicModel: string): SpeechModelProfile => Object
 const miniMaxAudioSpeechProfile = (publicModel: string): SpeechModelProfile => Object.freeze({
   ...miniMaxSpeechProfile(publicModel),
   advancedOptionKeys: Object.freeze([
-    'voiceId', 'language', 'bitrate', 'channel', 'effectIntensity', 'effectPitch', 'effectTimbre',
-    'pitch', 'sampleRate', 'soundEffects', 'volume',
+    'voiceId', 'language', 'bitrate', 'channel', 'pitch', 'sampleRate', 'volume',
   ] as const),
 });
 

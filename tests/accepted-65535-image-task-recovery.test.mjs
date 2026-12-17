@@ -1,13 +1,8 @@
 import assert from 'node:assert/strict';
-import path from 'node:path';
 import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
 const root = process.cwd();
-const providersPath = path.resolve(root, 'lib/providers');
-const storePath = path.resolve(root, 'lib/store');
-const logPath = path.resolve(root, 'lib/generation-log');
-const persistencePath = path.resolve(root, 'lib/generation-persistence');
 const provider = { platform: '65535', baseUrl: 'https://api2.65535.space/v1', apiKey: 'fixture' };
 const model = { id: 'banana-model', rawId: 'gemini-nano-banana-3' };
 const image = { url: 'https://cdn.example.test/layer.png', providerTaskMetadata: { costUsd: 0.08, imageSizeTier: '2K', size: '2048x2048', expiresAt: '2026-12-20T12:00:00Z' } };
@@ -23,28 +18,29 @@ function createHarness(overrides = {}) {
   const fakeProviderModule = {
     imageDownloadAuth: () => ({ providerName: '65535' }),
     is65535Provider: (value) => value?.platform === '65535',
-    query65535ImageTask: async (...args) => { calls.query.push(args); return overrides.queryResult || { status: 'pending', message: 'still working' }; },
+    query65535ImageTask: async (...args) => { calls.query.push(args); if (overrides.queryError) throw overrides.queryError; return overrides.queryResult || { status: 'pending', message: 'still working' }; },
   };
   const fakeLogModule = {
     findGenerationLog: async (id) => id === log.id ? log : undefined,
     finishGenerationLog: async (id, patch) => { writes.push({ id, patch }); log = { ...log, ...patch }; },
   };
   const fakeStoreModule = {
-    getRuntimeImageModelForCapability: async () => ({ model, provider: { ...provider, imageStoragePath: '/images' } }),
+    getRuntimeImageModelForCapability: async () => overrides.runtimeResult === null ? null : ({ model, provider: { ...(overrides.runtimeProvider || provider), imageStoragePath: '/images' } }),
   };
   const fakePersistenceModule = {
     persistGenerationResult: async (options) => {
       calls.persist.push(options);
+      if (overrides.persistError) throw overrides.persistError;
       return { images: options.images, path: '/images', remoteFallbacks: [] };
     },
   };
   const load = createTsRequire(root, {
-    [providersPath]: fakeProviderModule,
-    [storePath]: fakeStoreModule,
-    [logPath]: fakeLogModule,
-    [persistencePath]: fakePersistenceModule,
+    '@/lib/providers': fakeProviderModule,
+    '@/lib/store': fakeStoreModule,
+    '@/lib/generation-log': fakeLogModule,
+    '@/lib/generation-persistence': fakePersistenceModule,
   });
-  const application = load('./apps/api/accepted-65535-image-task-recovery-application');
+  const application = load('./apps/api/accepted-65535-image-task-recovery-composition');
   return { application, calls, writes, readLog: () => log };
 }
 
@@ -95,4 +91,41 @@ test('invalid, unrelated and stale-unconfirmed logs are gated to prevent blind t
   const recovered = await stale.application.recoverAccepted65535ImageTask({ logId: 'local-log' });
   assert.equal(recovered.status, 'pending');
   assert.equal(stale.calls.query.length, 1);
+});
+
+test('provider readback failures remain pending and can be retried without resubmitting generation', async () => {
+  const harness = createHarness({ queryError: new Error('temporary provider timeout') });
+  const result = await harness.application.recoverAccepted65535ImageTask({ logId: 'local-log' });
+
+  assert.equal(result.status, 'pending');
+  assert.match(result.message, /temporary provider timeout/u);
+  assert.equal(harness.calls.query.length, 1);
+  assert.equal(harness.calls.persist.length, 0);
+  assert.equal(harness.readLog().status, 'pending');
+});
+
+test('missing original provider configuration is explicit and never polls another provider', async () => {
+  const harness = createHarness({ runtimeResult: null });
+  const result = await harness.application.recoverAccepted65535ImageTask({ logId: 'local-log' });
+
+  assert.equal(result.status, 'error');
+  assert.match(result.message, /找不到原 65535 接口配置/u);
+  assert.equal(harness.calls.query.length, 0);
+  assert.equal(harness.calls.persist.length, 0);
+  assert.equal(harness.writes.length, 0);
+});
+
+test('local save failure keeps the accepted task recoverable and records the actual cause', async () => {
+  const harness = createHarness({
+    queryResult: { status: 'success', images: [image] },
+    persistError: new Error('disk is full'),
+  });
+  const result = await harness.application.recoverAccepted65535ImageTask({ logId: 'local-log' });
+
+  assert.equal(result.status, 'pending');
+  assert.match(result.message, /本地保存失败.*disk is full/u);
+  assert.equal(harness.calls.query.length, 1);
+  assert.equal(harness.calls.persist.length, 1);
+  assert.equal(harness.readLog().status, 'pending');
+  assert.equal(harness.readLog().errorCode, 'provider_result_pending');
 });

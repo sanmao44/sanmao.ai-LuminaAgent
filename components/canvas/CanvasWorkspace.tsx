@@ -6837,7 +6837,7 @@ export default function SuperCanvas() {
     const selectedReferences = imageReferenceRequest.references;
     const prompt = resolveImagePresetPrompt(imageReferenceRequest.prompt, presetId, customImagePresets);
     const generationPrompt = isOutpaintSource
-      ? `${prompt}\n\n只填充扩展画布的新增区域，严格沿用原图边缘的场景、透视和光线；原图区域必须保持原样。`
+      ? `${prompt}\n\n只填充扩展画布的新增区域，沿边界连续延展场景、纹理、结构、透视与光线；保持原图主体不变，边缘自然融合，不留硬边或接缝。`
       : prompt;
     if (source?.type === "upscale" && draft.operation === "edit" && (!paramsWithMask.mask || paramsWithMask.mask.url !== source.data.mask?.url)) {
       return notify("局部编辑范围已变化，请重新指定编辑范围。", "error");
@@ -7223,7 +7223,7 @@ export default function SuperCanvas() {
           mask: canvasHistoryMask(params.mask),
       }).then(() => setAssetRefresh((value) => value + 1)).catch(() => addLog("图片生成完成，但写入主界面历史失败"));
       notify(isOutpaintSource
-        ? `已填充 ${result.images.length} 张扩图，原图区域保持原像素`
+        ? `已填充 ${result.images.length} 张扩图，原图主体保持原像素，边缘已羽化融合`
         : source ? `已生成 ${result.images.length} 张新图片，原图已保留` : `已生成 ${result.images.length} 张图片`);
       addLog(`${source ? "图片续生成" : "恢复任务生成"}完成：${result.images.length} 张`);
     } catch (error) {

@@ -25,14 +25,22 @@ export function shouldCanvasPanWithWheel(
   if (deltaMode !== 0 || (deltaX === 0 && deltaY === 0)) return false;
   // Any horizontal movement is a two-axis gesture, so keep it as a pan.
   if (deltaX !== 0) return true;
-  // Where available, legacy wheelDeltaY is a better signal for classic mouse
-  // notches than deltaY alone. It is non-standard, so keep a fallback below.
+  // Chromium exposes classic wheel ticks through wheelDeltaY even when the OS
+  // scales deltaY to a smaller pixel distance. Precise trackpad events report
+  // matching pixel magnitudes, so compare both signals instead of guessing
+  // from common pixel sizes such as 40 or 100.
   if (wheelDeltaY !== undefined && wheelDeltaY !== 0)
-    return !isDiscreteMouseWheelStep(wheelDeltaY, 120);
-  // Fall back for browsers without wheelDeltaY. Wheel events do not expose
-  // their device type, so classic notch-sized deltas are the best signal.
-  return !isDiscreteMouseWheelStep(deltaY, 100)
-    && !isDiscreteMouseWheelStep(deltaY, 120);
+    return !isDiscreteMouseWheelEvent(deltaY, wheelDeltaY);
+  // Without a device tick signal, a vertical pixel wheel event is ambiguous.
+  // Leave it to the canvas zoom handler so ordinary mouse wheels never get
+  // captured as a pan. Horizontal/diagonal gestures were handled above.
+  return false;
+}
+
+function isDiscreteMouseWheelEvent(deltaY: number, wheelDeltaY: number) {
+  const tickMagnitude = Math.abs(wheelDeltaY);
+  if (!isDiscreteMouseWheelStep(tickMagnitude, 120)) return false;
+  return Math.abs(deltaY) === 120 || Math.abs(tickMagnitude - Math.abs(deltaY)) > 1;
 }
 
 function isDiscreteMouseWheelStep(value: number, step: number) {

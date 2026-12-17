@@ -1559,8 +1559,14 @@ export async function query65535ImageTask(
 
   const status = taskStatusFrom(data);
   if (/(fail|error|cancel|reject|expired)/.test(status)) {
-    const record = data as any;
-    return { status: 'error', error: String(record?.error?.message || record?.error_message || record?.error_code || record?.error || record?.message || '65535 图片任务失败：' + status) };
+    const record = data as {
+      error?: { message?: unknown } | string;
+      error_message?: unknown;
+      error_code?: unknown;
+      message?: unknown;
+    };
+    const nestedMessage = typeof record.error === 'object' && record.error ? record.error.message : undefined;
+    return { status: 'error', error: String(nestedMessage || record.error_message || record.error_code || record.error || record.message || '65535 图片任务失败：' + status) };
   }
   if (/^(done|complete|completed|success|succeeded|finished)$/.test(status)) {
     return { status: 'error', error: '65535 图片任务 ' + normalizedTaskId + ' 已完成，但没有返回可读取的图片结果。' };

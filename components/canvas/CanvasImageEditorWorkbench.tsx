@@ -96,7 +96,7 @@ type PreviewPan = { startX: number; startY: number; startOffset: Point };
 const PREVIEW_MIN_ZOOM = 1;
 const PREVIEW_MAX_ZOOM = 4;
 
-const DEFAULT_OUTPAINT_PROMPT = "只补全新增的白色区域，沿原图边缘自然延续内容、透视和光线；原图区域保持不变。";
+const DEFAULT_OUTPAINT_PROMPT = "只补全新增区域，参考原图边缘延展场景、纹理、透视与光线；保持原图主体不变，并在交界处自然羽化，避免硬边和接缝。";
 const TABS: Array<{ id: CanvasImageEditorOperation | "upscale"; label: string }> = [
   { id: "upscale", label: "超分" },
   { id: "outpaint", label: "扩图" },

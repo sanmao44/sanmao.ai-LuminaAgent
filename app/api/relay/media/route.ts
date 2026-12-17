@@ -7,7 +7,7 @@ import { beginRuntimeRequest, RuntimeDrainingError } from '@/lib/runtime-operati
 export const runtime = 'nodejs';
 
 const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
-const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 50 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
 const MAX_REQUEST_BYTES = Math.max(MAX_IMAGE_BYTES, MAX_AUDIO_BYTES, MAX_VIDEO_BYTES) + 128 * 1024;
 const RATE_WINDOW_MS = 10 * 60 * 1000;

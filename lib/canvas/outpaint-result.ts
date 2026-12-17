@@ -8,6 +8,19 @@ export type CanvasOutpaintSourceRect = {
   height: number;
 };
 
+const OUTPAINT_FEATHER_RATIO = 0.02;
+const OUTPAINT_FEATHER_MAX_PIXELS = 32;
+
+/** Keep the image interior pixel-exact while softening only a narrow boundary band. */
+export function canvasOutpaintFeatherWidth(sourceRect: CanvasOutpaintSourceRect) {
+  const shortestSide = Math.min(sourceRect.width, sourceRect.height);
+  return Math.min(
+    OUTPAINT_FEATHER_MAX_PIXELS,
+    Math.floor(shortestSide / 8),
+    Math.max(2, Math.round(shortestSide * OUTPAINT_FEATHER_RATIO)),
+  );
+}
+
 export function canvasOutpaintAspect(widthValue: number, heightValue: number) {
   const width = positiveInteger(widthValue);
   const height = positiveInteger(heightValue);
@@ -67,7 +80,94 @@ export function canvasOutpaintSourceRect(
   return { x, y, width: rectWidth, height: rectHeight };
 }
 
-/** Keep provider pixels only outside the original rectangle; restore that rectangle from the source canvas. */
+type OutpaintFeather = { axis: "x" | "y"; reverse?: boolean };
+
+function drawMaskedOutpaintSourceTile(
+  destination: CanvasRenderingContext2D,
+  source: CanvasImageSource,
+  tile: CanvasOutpaintSourceRect,
+  feathers: readonly OutpaintFeather[],
+) {
+  const overlay = document.createElement("canvas");
+  overlay.width = tile.width;
+  overlay.height = tile.height;
+  const context = overlay.getContext("2d");
+  if (!context) throw new Error("当前浏览器不支持扩图接缝融合。");
+  context.drawImage(source, tile.x, tile.y, tile.width, tile.height, 0, 0, tile.width, tile.height);
+  context.globalCompositeOperation = "destination-in";
+  for (const feather of feathers) {
+    const horizontal = feather.axis === "x";
+    const reverse = Boolean(feather.reverse);
+    const gradient = horizontal
+      ? context.createLinearGradient(reverse ? tile.width : 0, 0, reverse ? 0 : tile.width, 0)
+      : context.createLinearGradient(0, reverse ? tile.height : 0, 0, reverse ? 0 : tile.height);
+    gradient.addColorStop(0, "rgba(255,255,255,0)");
+    gradient.addColorStop(1, "rgba(255,255,255,1)");
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, tile.width, tile.height);
+  }
+  context.globalCompositeOperation = "source-over";
+  destination.drawImage(overlay, tile.x, tile.y);
+}
+
+function drawFeatheredOutpaintSource(
+  context: CanvasRenderingContext2D,
+  source: CanvasImageSource,
+  sourceRect: CanvasOutpaintSourceRect,
+) {
+  const feather = canvasOutpaintFeatherWidth(sourceRect);
+  if (!feather) {
+    context.drawImage(
+      source,
+      sourceRect.x,
+      sourceRect.y,
+      sourceRect.width,
+      sourceRect.height,
+      sourceRect.x,
+      sourceRect.y,
+      sourceRect.width,
+      sourceRect.height,
+    );
+    return;
+  }
+
+  const core = {
+    x: sourceRect.x + feather,
+    y: sourceRect.y + feather,
+    width: sourceRect.width - feather * 2,
+    height: sourceRect.height - feather * 2,
+  };
+  context.drawImage(source, core.x, core.y, core.width, core.height, core.x, core.y, core.width, core.height);
+
+  const horizontalSpan = sourceRect.width - feather * 2;
+  const verticalSpan = sourceRect.height - feather * 2;
+  drawMaskedOutpaintSourceTile(context, source, {
+    x: sourceRect.x + feather, y: sourceRect.y, width: horizontalSpan, height: feather,
+  }, [{ axis: "y" }]);
+  drawMaskedOutpaintSourceTile(context, source, {
+    x: sourceRect.x + feather, y: sourceRect.y + sourceRect.height - feather, width: horizontalSpan, height: feather,
+  }, [{ axis: "y", reverse: true }]);
+  drawMaskedOutpaintSourceTile(context, source, {
+    x: sourceRect.x, y: sourceRect.y + feather, width: feather, height: verticalSpan,
+  }, [{ axis: "x" }]);
+  drawMaskedOutpaintSourceTile(context, source, {
+    x: sourceRect.x + sourceRect.width - feather, y: sourceRect.y + feather, width: feather, height: verticalSpan,
+  }, [{ axis: "x", reverse: true }]);
+
+  const corners: Array<{ x: number; y: number; horizontal: OutpaintFeather; vertical: OutpaintFeather }> = [
+    { x: sourceRect.x, y: sourceRect.y, horizontal: { axis: "x" }, vertical: { axis: "y" } },
+    { x: sourceRect.x + sourceRect.width - feather, y: sourceRect.y, horizontal: { axis: "x", reverse: true }, vertical: { axis: "y" } },
+    { x: sourceRect.x, y: sourceRect.y + sourceRect.height - feather, horizontal: { axis: "x" }, vertical: { axis: "y", reverse: true } },
+    { x: sourceRect.x + sourceRect.width - feather, y: sourceRect.y + sourceRect.height - feather, horizontal: { axis: "x", reverse: true }, vertical: { axis: "y", reverse: true } },
+  ];
+  for (const corner of corners) {
+    drawMaskedOutpaintSourceTile(context, source, {
+      x: corner.x, y: corner.y, width: feather, height: feather,
+    }, [corner.horizontal, corner.vertical]);
+  }
+}
+
+/** Keep provider pixels outside the source and blend only a narrow source-edge band for a seamless join. */
 export async function compositeCanvasOutpaintResult(
   sourceUrl: string,
   generatedUrl: string,
@@ -107,17 +207,7 @@ export async function compositeCanvasOutpaintResult(
   context.imageSmoothingQuality = "high";
   context.drawImage(generated, 0, 0, canvasWidth, canvasHeight);
   context.imageSmoothingEnabled = false;
-  context.drawImage(
-    source,
-    sourceRect.x,
-    sourceRect.y,
-    sourceRect.width,
-    sourceRect.height,
-    sourceRect.x,
-    sourceRect.y,
-    sourceRect.width,
-    sourceRect.height,
-  );
+  drawFeatheredOutpaintSource(context, source, sourceRect);
   const blob = await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((value) => value ? resolve(value) : reject(new Error("扩图结果导出失败。")), "image/png");
   });

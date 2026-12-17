@@ -171,6 +171,7 @@ import AgentMessageImages from '@/components/AgentMessageImages';
 import AgentSelectionPush from '@/components/AgentSelectionPush';
 import SidebarNavigation from '@/components/SidebarNavigation';
 import SidebarBrandHeader from '@/components/SidebarBrandHeader';
+import SidebarNewSessionButton from '@/components/SidebarNewSessionButton';
 import ManualModelDialog from '@/components/ManualModelDialog';
 import AdminLogin from '@/components/AdminLogin';
 import ProviderList from '@/components/ProviderList';
@@ -9166,23 +9167,13 @@ export default function Page() {
                             closeSidebarOnMobile();
                         }
                     }),
-                    section === 'agent' && /*#__PURE__*/ _jsxs("button", {
-                        className: "new-chat",
-                        "aria-label": "新对话",
-                        "data-tooltip": "新对话",
+                    section === 'agent' && /*#__PURE__*/ _jsx(SidebarNewSessionButton, {
+                        mode: agentInteractionMode,
+                        Icon: Icon,
                         onClick: ()=>{
                             startNewChat();
                             closeSidebarOnMobile();
-                        },
-                        children: [
-                            /*#__PURE__*/ _jsx(Icon, {
-                                name: "plus",
-                                size: 17
-                            }),
-                            /*#__PURE__*/ _jsx("span", {
-                                children: "新对话"
-                            })
-                        ]
+                        }
                     }),
                     /*#__PURE__*/ _jsx(SidebarChatHistory, {
                         visible: sidebarOpen && section === 'agent',
