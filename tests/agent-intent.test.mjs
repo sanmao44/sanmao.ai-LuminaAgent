@@ -430,6 +430,15 @@ test('long scripts and fenced examples are text material rather than queued imag
   }
 });
 
+test('plan mode inspection is explicit and only allows the native project reader', () => {
+  const mode = shared('./packages/agent-core/interaction-mode');
+  assert.equal(mode.isAgentPlanModeProjectRequest('请检查当前项目代码并规划修复方案'), true);
+  assert.equal(mode.isAgentPlanModeProjectRequest('给我讲讲什么是 TypeScript'), false);
+  assert.equal(mode.isAgentPlanModeToolAllowed('project_files_read'), true);
+  assert.equal(mode.isAgentPlanModeToolAllowed('project_files_write'), false);
+  assert.equal(mode.isAgentPlanModeToolAllowed('project_terminal'), false);
+});
+
 test('interaction mode is applied by the shared intent classifier without changing automatic routing', () => {
   const request = '请修复当前项目的构建错误';
   assert.deepEqual(

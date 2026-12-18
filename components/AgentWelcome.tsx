@@ -44,6 +44,8 @@ const creativeFlows = [
 export default function AgentWelcome({ orbState, examples, interactionMode, onInteractionModeChange, recentDraft, onSelectExample }: AgentWelcomeProps) {
   const modeDescription = interactionMode === 'conversation'
     ? '讨论与查询，不会操作本地项目、命令或窗口。'
+    : interactionMode === 'plan'
+      ? '读取已选项目，先给实施计划；不会改文件或运行命令。'
     : interactionMode === 'work'
       ? '处理并验证已授权项目中的任务。'
       : '自动判断每条请求应该回答、联网还是执行。';

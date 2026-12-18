@@ -479,7 +479,7 @@ function cacheRelayUpload(key: string, entry: RelayUploadCacheEntry) {
   }
 }
 
-async function uploadToPublicMediaRelayUncached(data: Buffer, mime: string, kind: 'image' | 'video' | 'audio', relay: string): Promise<RelayUploadResult> {
+async function uploadToPublicMediaRelayUncached(data: Buffer, mime: string, kind: 'image' | 'video' | 'audio', relay: string, recoveryWaitMs = AUTOMATIC_RELAY_RECOVERY_WAIT_MS): Promise<RelayUploadResult> {
   const uploadToken = String(process.env.SANMAO_MEDIA_RELAY_UPLOAD_TOKEN || '').trim();
   const attempted = new Set<string>();
   // The shared relay is only the primary route in automatic mode. A local
@@ -488,11 +488,10 @@ async function uploadToPublicMediaRelayUncached(data: Buffer, mime: string, kind
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const candidates = relayCandidates(relay);
     const candidate = candidates.find((value) => !attempted.has(value) && !relayIsCoolingDown(value))
-      || candidates.find((value) => !relayIsCoolingDown(value))
+      || (automaticRelayFailoverEnabled() ? '' : candidates.find((value) => !relayIsCoolingDown(value)))
       || '';
     if (!candidate) {
-      await new Promise((resolve) => setTimeout(resolve, 750 * (attempt + 1)));
-      continue;
+      break;
     }
     attempted.add(candidate);
     let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -561,14 +560,14 @@ async function uploadToPublicMediaRelayUncached(data: Buffer, mime: string, kind
     }
   }
   if (automaticRelayFailoverEnabled() && relay === defaultMediaRelayUrl() && !runningRelayUrl()) {
-    const recoveredRelay = await waitForAutomaticRelay(AUTOMATIC_RELAY_RECOVERY_WAIT_MS);
+    const recoveredRelay = await waitForAutomaticRelay(recoveryWaitMs);
     if (recoveredRelay) return uploadToPublicMediaRelayUncached(data, mime, kind, recoveredRelay);
   }
   const mediaLabel = kind === 'audio' ? '音频' : kind === 'video' ? '视频' : '图片';
   throw new PublicMediaError(`${mediaLabel}暂时无法提交：自动中转服务不可用，请稍后重试；也可以在高级设置中配置自己的公网媒体地址。`, MEDIA_RELAY_UNAVAILABLE);
 }
 
-async function uploadToPublicMediaRelay(data: Buffer, mime: string, kind: 'image' | 'video' | 'audio') {
+async function uploadToPublicMediaRelay(data: Buffer, mime: string, kind: 'image' | 'video' | 'audio', recoveryWaitMs = AUTOMATIC_RELAY_RECOVERY_WAIT_MS) {
   const relay = mediaRelayUrl();
   if (!relay) return null;
 
@@ -593,7 +592,7 @@ async function uploadToPublicMediaRelay(data: Buffer, mime: string, kind: 'image
   const existing = relayUploadInFlight.get(cacheKey);
   if (existing) return existing;
 
-  const pending = uploadToPublicMediaRelayUncached(data, mime, kind, relay)
+  const pending = uploadToPublicMediaRelayUncached(data, mime, kind, relay, recoveryWaitMs)
     .then((result) => {
       const expiresAt = relayUploadExpiry(result);
       if (!expiresAt) return result;
@@ -646,7 +645,12 @@ export async function getPublicMediaTransportStatusLive() {
 
 export const getAgnesMediaTransportStatus = getPublicMediaTransportStatus;
 
-export async function preparePublicMediaUrl(value: string, kind: 'image' | 'video' | 'audio', ttlMs = AGNES_MEDIA_TTL_MS) {
+export async function preparePublicMediaUrl(
+  value: string,
+  kind: 'image' | 'video' | 'audio',
+  ttlMs = AGNES_MEDIA_TTL_MS,
+  options: { automaticRecoveryWaitMs?: number } = {},
+) {
   const input = String(value || '').trim();
   if (!input) return input;
   let loaded: { data: Buffer; mime: string } | null = null;
@@ -656,15 +660,18 @@ export async function preparePublicMediaUrl(value: string, kind: 'image' | 'vide
   if (!loaded) throw new PublicMediaError('当前服务商需要可公开访问的媒体地址；请提供有效的本地媒体或公网 URL。');
   const mime = cleanMime(loaded.mime);
   if (!MIME_PATTERN.test(mime) || kindForMime(mime) !== kind) throw new PublicMediaError('当前服务商只接受与媒体类型匹配的图片、视频或音频文件。', 'AGNES_MEDIA_TYPE_NOT_ALLOWED');
+  const recoveryWaitMs = Number.isFinite(options.automaticRecoveryWaitMs)
+    ? Math.max(0, Math.min(AUTOMATIC_RELAY_RECOVERY_WAIT_MS, Number(options.automaticRecoveryWaitMs)))
+    : AUTOMATIC_RELAY_RECOVERY_WAIT_MS;
   const configuredRelay = mediaRelayUrl();
   if (kind === 'image' && defaultMediaRelayUrl() && configuredRelay) {
     const relayMime = await validateRelayImage(loaded.data);
-    const uploaded = await uploadToPublicMediaRelay(loaded.data, relayMime, kind);
+    const uploaded = await uploadToPublicMediaRelay(loaded.data, relayMime, kind, recoveryWaitMs);
     if (uploaded) return uploaded.url;
   }
   if (kind === 'image' && automaticRelayFailoverEnabled()) {
     const configuredBase = publicBaseUrl();
-    const relay = configuredBase ? '' : await waitForAutomaticRelay(AUTOMATIC_RELAY_RECOVERY_WAIT_MS);
+    const relay = configuredBase ? '' : await waitForAutomaticRelay(recoveryWaitMs);
     const base = configuredBase || relay;
     if (!base) throw new PublicMediaError('图片暂时无法提交：自动中转服务不可用，请稍后重试；也可以在高级设置中配置自己的公网图片地址。', MEDIA_RELAY_UNAVAILABLE);
     const relayMime = await validateRelayImage(loaded.data);
@@ -678,7 +685,7 @@ export async function preparePublicMediaUrl(value: string, kind: 'image' | 'vide
 
   const relay = mediaRelayUrl();
   if (relay && kind === 'image') {
-    const uploaded = await uploadToPublicMediaRelay(loaded.data, mime, kind);
+    const uploaded = await uploadToPublicMediaRelay(loaded.data, mime, kind, recoveryWaitMs);
     if (uploaded) return uploaded.url;
   }
   const base = publicBaseUrl();

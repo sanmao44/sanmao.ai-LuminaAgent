@@ -120,7 +120,7 @@ export function formatChatExecutionSummary(summary: ChatHistoryExecutionSummary,
 }
 
 function isAgentInteractionMode(value: unknown): value is AgentInteractionMode {
-  return value === 'auto' || value === 'conversation' || value === 'work';
+  return value === 'auto' || value === 'conversation' || value === 'plan' || value === 'work';
 }
 
 /** Use the latest user turn's persisted mode; legacy turns use the server's auto default. */

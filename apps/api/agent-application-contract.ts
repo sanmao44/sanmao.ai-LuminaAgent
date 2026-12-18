@@ -61,6 +61,12 @@ export function publicModelInputErrorForCode(code: unknown): { errorCode: ModelP
       message: '当前选择的模型不支持图片输入。请切换到支持图片理解的模型（例如 DeepSeek Flash）后重试。',
     };
   }
+  if (code === 'media_input_unavailable') {
+    return {
+      errorCode: code,
+      message: '本地图片尚未发送给模型：当前没有可用的公网图片中转。请稍后重试，或在高级设置中配置公网媒体地址。',
+    };
+  }
   return null;
 }
 

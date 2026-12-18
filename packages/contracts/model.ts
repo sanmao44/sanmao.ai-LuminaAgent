@@ -4,7 +4,7 @@ export const MEDIA_MODEL_INPUT_NOT_SUBMITTED = 'MEDIA_MODEL_INPUT_NOT_SUBMITTED'
 export type ModelProviderFailureCode = typeof MEDIA_MODEL_INPUT_NOT_SUBMITTED;
 
 export type ModelProviderFailureKind = 'http' | 'transport' | 'timeout' | 'input';
-export type ModelProviderInputErrorCode = 'image_input_unsupported';
+export type ModelProviderInputErrorCode = 'image_input_unsupported' | 'media_input_unavailable';
 
 export type ModelProviderFailure = {
   providerPossiblyAccepted?: boolean;

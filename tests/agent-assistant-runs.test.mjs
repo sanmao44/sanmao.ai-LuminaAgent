@@ -969,6 +969,19 @@ test('managed stream input guidance is resolved from its known code without copy
   assert.doesNotMatch(JSON.stringify(failed), /private diagnostic/);
 });
 
+test('managed stream reports the known public image-relay failure without exposing adapter details', async () => {
+  const runId = 'assistant-stream-media-relay-unavailable';
+  const errorEvent = { type: 'error', errorCode: 'media_input_unavailable', message: 'private relay diagnostic' };
+  await startAgentAssistantRun({ body: {}, signal: new AbortController().signal }, runId, owner, async () => ({
+    kind: 'stream',
+    body: new Response(`data: ${JSON.stringify(errorEvent)}\n\n`).body,
+  }));
+  const failed = await waitForRun(runId, 'failed');
+  assert.equal(failed.run.error, '本地图片尚未发送给模型：当前没有可用的公网图片中转。请稍后重试，或在高级设置中配置公网媒体地址。');
+  assert.equal(failed.result.errorCode, 'media_input_unavailable');
+  assert.doesNotMatch(JSON.stringify(failed), /private relay diagnostic/);
+});
+
 test('unknown model stream failures remain generic in managed run history', async () => {
   const runId = 'assistant-stream-unknown-input';
   await startAgentAssistantRun({ body: {}, signal: new AbortController().signal }, runId, owner, async (_input, execution) => ({

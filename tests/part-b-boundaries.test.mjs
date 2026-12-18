@@ -84,6 +84,25 @@ test('conversation mode keeps project-scoped file writes conversational but allo
   assert.equal(downloadable.requestModeAllowsExecution, true);
 });
 
+test('Plan mode disables web and side effects while preserving the explicit project plan intent', () => {
+  const { planAgentRequest } = load('./packages/agent-core/request-planning');
+  const planningPorts = {
+    ...load('./lib/agent-web'), ...load('./lib/agent-intent'), ...load('./lib/agent-context'),
+    ...load('./lib/agent-routing'), ...load('./lib/creative-references'),
+  };
+  const plan = planAgentRequest({
+    body: { webMode: 'always', interactionMode: 'plan' },
+    messages: [{ role: 'user', content: '请检查当前项目代码并规划修复方案' }],
+    isCanvasSource: false, isCanvasNodeExecution: false, canvasTargetNodeIds: [], canvasTargetKind: 'none',
+    canvasTargetOperation: 'generate', projectWritable: true, ports: planningPorts,
+  });
+  assert.equal(plan.webMode, 'off');
+  assert.equal(plan.requestRoute.route, 'chat');
+  assert.equal(plan.requestRoute.policy.allowMcp, false);
+  assert.equal(plan.requestRoute.tools.useNativeWeb, false);
+  assert.equal(plan.requestModeAllowsExecution, false);
+});
+
 test('Agent planning passes trusted project write context into the software delivery route', () => {
   const { planAgentRequest } = load('./packages/agent-core/request-planning');
   const planningPorts = {

@@ -125,7 +125,7 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
   });
   const previousAssistantForRouting = [...messages].reverse().find((message) => message.role === 'assistant')?.content || '';
   const previousUserForGithubInstall = [...messages].slice(0, -1).reverse().find((message) => message.role === 'user')?.content || '';
-  const directGithubMcpRepo = !contentOnly && interactionMode !== 'conversation'
+  const directGithubMcpRepo = !contentOnly && interactionMode !== 'conversation' && interactionMode !== 'plan'
     ? ports.extractGithubMcpInstallRequest(latestInstruction, previousAssistantForRouting, previousUserForGithubInstall)
     : null;
   const canvasTargetExecution = isCanvasSource
@@ -142,10 +142,10 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
     || Boolean(previousImagePlan && imageAspectRatioCorrection)
     || Boolean(directGithubMcpRepo)
     || canvasTargetExecution;
-  const webMode = contentOnly ? 'off' : ports.resolveAgentWebMode(body.webMode, body.webSearch);
+  const webMode = contentOnly || interactionMode === 'plan' ? 'off' : ports.resolveAgentWebMode(body.webMode, body.webSearch);
   const routingStartedAt = Date.now();
   const explicitSkillId = typeof body.skillId === 'string' ? body.skillId.trim() : '';
-  const skillRoute = !contentOnly && interactionMode !== 'conversation' && ports.routeSkillRequest?.(latestInstruction, {
+  const skillRoute = !contentOnly && interactionMode !== 'conversation' && interactionMode !== 'plan' && ports.routeSkillRequest?.(latestInstruction, {
     ...(explicitSkillId ? { explicitSkillId } : {}),
     requestMode: intentDecision.mode,
   }) || {
@@ -170,8 +170,28 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
       && (latest?.content.trim() === latestInstruction || (isCanvasSource
         && latest?.content.trim().split(/\r?\n\r?\n(?=\[画布上下文\](?:\r?\n|$))/, 1)[0] === latestInstruction)),
   });
-  const requestRoute = input.connector && interactionMode !== 'conversation' ? connectorRoute(classified) : classified;
-  if (input.connector && interactionMode !== 'conversation') requestModeAllowsExecution = true;
+  const requestRoute = interactionMode === 'plan' ? {
+    ...classified,
+    review: undefined,
+    route: 'chat' as const,
+    artifactKind: 'none' as const,
+    intent: { ...classified.intent, mode: 'discuss' as const, deliverable: 'TEXT' as const, label: '实施计划',
+      summary: '只读取已授权项目并制定计划，不执行修改。',
+      reason: '计划模式关闭所有执行能力，仅允许读取已授权项目源码。' },
+    policy: { lane: 'answer' as const, web: 'forbid' as const, discoverMcp: false, allowMcp: false },
+    browserAutomation: false,
+    browserIntent: { ...classified.browserIntent, shouldAutomate: false, destination: '', steps: [] },
+    filesystem: false,
+    readOnlyMcpQuery: undefined,
+    web: { shouldSearch: false, reason: 'off' as const, query: '' },
+    information: { source: 'local-workspace' as const, needsExternalWeb: false, reason: '计划模式只读取用户明确选择的项目；不访问外部信息源。' },
+    needsTools: false,
+    tools: { ...classified.tools, useMcp: false, useBrowserMcp: false, useFilesystemMcp: false,
+      useSkills: false, useNativeWeb: false, useNativeArtifact: false, operation: undefined, primaryTool: 'chat' as const,
+      orderedTools: [], requiredCapabilities: [], sideEffect: false, reason: '只读项目规划；不启用外部工具。' },
+    candidates: [{ route: 'chat' as const, score: 100, signals: ['计划模式只读'] }],
+  } : input.connector && interactionMode !== 'conversation' ? connectorRoute(classified) : classified;
+  if (input.connector && interactionMode !== 'conversation' && interactionMode !== 'plan') requestModeAllowsExecution = true;
   // Browser continuation is authorized only when the route classifier found
   // an explicit page action attached to a recent, successful browser task.
   // This is request-scoped and does not promote browser verbs globally.
@@ -197,6 +217,11 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
       || requestRoute.intent.deliverable === 'BOTH'
       || requestRoute.readOnlyMcpQuery === true
       || (requestRoute.tools.useNativeArtifact && intentDecision.mode === 'execute');
+  } else if (interactionMode === 'plan') {
+    // Project inspection is exposed separately as one read-only native tool.
+    // This execution flag stays false so all write, generation, browser and
+    // external-service paths remain disabled.
+    requestModeAllowsExecution = false;
   }
   const routerMs = Date.now() - routingStartedAt;
   const latestMessage = messages[messages.length - 1]!;

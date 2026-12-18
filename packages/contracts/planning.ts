@@ -6,10 +6,10 @@ export type { CreativeReference } from './creative';
 export type AgentDeliverable = 'IMAGE' | 'TEXT' | 'BOTH' | 'CLARIFY' | 'OTHER';
 export type AgentRequestMode = 'execute' | 'ask' | 'discuss' | 'follow_up' | 'unknown';
 /** Per-turn interaction preference; never an authorization grant. */
-export type AgentInteractionMode = 'auto' | 'conversation' | 'work';
+export type AgentInteractionMode = 'auto' | 'conversation' | 'plan' | 'work';
 export type AgentInteractionModeProvenance = 'composer' | 'queued-start' | 'retry-original' | 'interrupted-resume' | 'legacy-default';
 export function isAgentInteractionMode(value: unknown): value is AgentInteractionMode {
-  return value === 'auto' || value === 'conversation' || value === 'work';
+  return value === 'auto' || value === 'conversation' || value === 'plan' || value === 'work';
 }
 export function isAgentInteractionModeProvenance(value: unknown): value is AgentInteractionModeProvenance {
   return value === 'composer' || value === 'queued-start' || value === 'retry-original'

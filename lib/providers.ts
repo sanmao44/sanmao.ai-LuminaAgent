@@ -101,10 +101,14 @@ export function is65535ClaudeModelProvider(provider: Pick<RuntimeProvider, 'plat
   }
 }
 
-async function preparePublicMediaUrl(value: string, kind: 'image' | 'video' | 'audio') {
+async function preparePublicMediaUrl(
+  value: string,
+  kind: 'image' | 'video' | 'audio',
+  options?: { automaticRecoveryWaitMs?: number },
+) {
   const input = String(value || '').trim();
   if (!input || (/^https?:\/\//i.test(input) && !isLocalProviderMediaUrl(input))) return input;
-  return (await import('./signed-media')).preparePublicMediaUrl(input, kind);
+  return (await import('./signed-media')).preparePublicMediaUrl(input, kind, undefined, options);
 }
 
 function isLocalProviderMediaUrl(value: string) {
@@ -4121,10 +4125,29 @@ function agnesTextEndpoint(provider: RuntimeProvider, protocol: ProviderTextProt
   return providerEndpoint(provider, provider.chatPath, '/chat/completions');
 }
 
+const AGNES_INLINE_IMAGE_RELAY_RECOVERY_WAIT_MS = 2_000;
+
+async function prepareAgnesChatMessages(messages: ChatMessage[]) {
+  return prepareProviderChatMessages(messages, async (value, kind) => {
+    try {
+      return await preparePublicMediaUrl(value, kind, { automaticRecoveryWaitMs: AGNES_INLINE_IMAGE_RELAY_RECOVERY_WAIT_MS });
+    } catch (error) {
+      const code = String((error as { code?: unknown } | null)?.code || '');
+      if (!['AGNES_MEDIA_RELAY_REQUIRED', 'AGNES_MEDIA_RELAY_UNAVAILABLE', 'AGNES_PUBLIC_MEDIA_URL_REQUIRED'].includes(code)) throw error;
+      if (kind === 'image' && /^data:image\/(?:jpe?g|png|webp|gif);base64,/i.test(value)) return value;
+      throw decorateProviderFailure(new Error('Public image relay is unavailable'), {
+        providerFailureKind: 'input',
+        providerResponse: false,
+        providerInputErrorCode: 'media_input_unavailable',
+      });
+    }
+  }, { prepareDataUrls: true });
+}
+
 async function agnesChatRequest(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none'; reasoningEffort?: ChatCompletionReasoningEffort }, options: { stream?: boolean } = {}) {
   const protocol = agnesTextProtocol(provider);
-  // Agnes requires a publicly reachable media URL.
-  const messages = await prepareProviderChatMessages(payload.messages, preparePublicMediaUrl, { prepareDataUrls: true });
+  // Prefer public media URLs, but preserve an inline image data URL when relay recovery fails.
+  const messages = await prepareAgnesChatMessages(payload.messages);
   const body: Record<string, unknown> = protocol === 'responses'
       ? { model: rawModelId, input: messages, max_output_tokens: 65536, ...(payload.tools?.length ? { tools: payload.tools } : {}), ...(options.stream ? { stream: true } : {}) }
       : protocol === 'messages'

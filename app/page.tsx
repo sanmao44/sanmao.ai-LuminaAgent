@@ -18,6 +18,7 @@ import { reasoningEffortForModel, type AgentReasoningEffort } from '@/packages/c
 import { sanitizeAgentFollowUps } from '@/packages/contracts/agent';
 import { isAgentProjectDirectory } from '@/packages/contracts/project-command';
 import { hasProjectCommandExit, readCommandSteps } from '@/lib/agent/command-step-history';
+import { projectTaskContinuationPrompt } from '@/lib/conversation/project-task-continuation';
 import ModelLibraryProviderPicker from '@/components/ModelLibraryProviderPicker';
 import { modelLibraryEmptyStateCopy } from '@/components/model-library-empty-state';
 import { isModelLibraryGroupExpanded, resetModelLibraryGroupExpansion, toggleModelLibraryGroupExpansion } from '@/components/model-library-group-expansion';
@@ -2831,7 +2832,7 @@ export default function Page() {
             setTaskSoundEnabled(taskResultSoundEnabled());
             setProviderSetupDismissed(localStorage.getItem(PROVIDER_SETUP_DISMISSED_STORAGE_KEY) === '1');
             const savedInteractionMode = localStorage.getItem('sanmao-agent-interaction-mode');
-            if (savedInteractionMode === 'conversation' || savedInteractionMode === 'work' || savedInteractionMode === 'auto') setAgentInteractionMode(savedInteractionMode);
+            if (savedInteractionMode === 'conversation' || savedInteractionMode === 'plan' || savedInteractionMode === 'work' || savedInteractionMode === 'auto') setAgentInteractionMode(savedInteractionMode);
             const savedWebMode = localStorage.getItem('sanmao-agent-web-mode');
             const savedWebSearch = localStorage.getItem('sanmao-agent-web-search');
             if (savedWebMode === 'auto' || savedWebMode === 'always' || savedWebMode === 'off') setAgentWebMode(savedWebMode);
@@ -3794,8 +3795,8 @@ export default function Page() {
         setTaskResultSoundEnabled(enabled);
         if (enabled) primeTaskSound();
     }
-    function setAgentInteractionModePreference(mode: 'auto' | 'conversation' | 'work') {
-        const nextMode = mode === 'conversation' || mode === 'work' ? mode : 'auto';
+    function setAgentInteractionModePreference(mode: 'auto' | 'conversation' | 'plan' | 'work') {
+        const nextMode = mode === 'conversation' || mode === 'plan' || mode === 'work' ? mode : 'auto';
         setAgentInteractionMode(nextMode);
         try { localStorage.setItem('sanmao-agent-interaction-mode', nextMode); } catch {}
     }
@@ -7144,6 +7145,35 @@ export default function Page() {
         const result = await sendAgent(followUpPromptForMessage(message, direction), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, followUpForMessage(message, direction));
         return result === true;
     }
+    function projectTaskContinuationForMessage(message) {
+        const sessionId = activeChatIdRef.current;
+        if (!sessionId) return null;
+        const sourceMessages = pendingChatMessagesRef.current.get(sessionId)
+            || (activeChatId === sessionId ? messages : chatSessions.find((session)=>session.id === sessionId)?.messages)
+            || [];
+        const assistantIndex = sourceMessages.findIndex((item)=>item.id === message.id);
+        if (assistantIndex < 0) return null;
+        const sourceUser = sourceMessages.slice(0, assistantIndex).findLast((item)=>item.role === 'user');
+        if (!sourceUser || !isAgentProjectDirectory(sourceUser.projectDirectory)
+            || sourceUser.interactionMode === 'conversation' || sourceUser.interactionMode === 'plan') return null;
+        const prompt = projectTaskContinuationPrompt(message.commandSteps);
+        return prompt ? { prompt, sourceMessages, sourceUser, sessionId } : null;
+    }
+    async function continueProjectTask(message) {
+        const continuation = projectTaskContinuationForMessage(message);
+        if (!continuation) return notify('这条消息没有可恢复的项目失败回执；请先查看执行步骤。');
+        if (busyChatIdsRef.current.has(continuation.sessionId)) return notify('当前对话正在执行，请等本轮结束后再继续');
+        const turn = {
+            id: uid('queued-turn'),
+            content: continuation.prompt,
+            references: [],
+            files: [],
+            projectDirectory: continuation.sourceUser.projectDirectory,
+            interactionMode: 'work',
+            createdAt: Date.now(),
+        };
+        await sendAgent(continuation.prompt, undefined, undefined, undefined, undefined, turn, continuation.sessionId, continuation.sourceMessages);
+    }
     async function retryAgentMessage(message, modelOverride = activeAgentModelId) {
         if (message.retrying || (message.remoteDelivery && !message.agentRunStatus?.mcpJobAvailable)) return;
         pauseChatAutoFollow();
@@ -7286,7 +7316,7 @@ export default function Page() {
                         : {}),
                     imageModelId: retryImageModelId,
                     ...(message.task === 'one_take_video_prompt' && message.durationSeconds !== undefined ? { task: message.task, durationSeconds: message.durationSeconds } : {}),
-                    interactionMode: latestUserMessage?.interactionMode === 'conversation' || latestUserMessage?.interactionMode === 'work' ? latestUserMessage.interactionMode : 'auto',
+                    interactionMode: latestUserMessage?.interactionMode === 'conversation' || latestUserMessage?.interactionMode === 'plan' || latestUserMessage?.interactionMode === 'work' ? latestUserMessage.interactionMode : 'auto',
                     interactionModeProvenance: 'retry-original',
                     webMode: agentWebMode,
                     webSearch: agentWebMode !== 'off',
@@ -9174,6 +9204,11 @@ export default function Page() {
                             startNewChat();
                             closeSidebarOnMobile();
                         },
+                        onStartPlan: ()=>{
+                            setAgentInteractionModePreference('plan');
+                            startNewChat();
+                            closeSidebarOnMobile();
+                        },
                         onStartWork: ()=>{
                             setAgentInteractionModePreference('work');
                             startNewChat();
@@ -9512,7 +9547,10 @@ export default function Page() {
                                                                     }
                                                                 }) : message.role === 'assistant' && message.pending ? /*#__PURE__*/ _jsx(AgentMessagePending, {
                                                                     content: waitingAssistantRunStatus?.runId === message.assistantRun?.runId && waitingAssistantRunStatus ? '等待补充信息…' : message.content,
-                                                                    elapsedSeconds: message.pendingSince ? Math.max(1, Math.round((generateClock - message.pendingSince) / 1000)) : undefined
+                                                                    elapsedSeconds: message.pendingSince ? Math.max(1, Math.round((generateClock - message.pendingSince) / 1000)) : undefined,
+                                                                    runStatus: activeAssistantRunStatus?.runId === message.assistantRun?.runId
+                                                                        ? activeAssistantRunStatus
+                                                                        : message.agentRunStatus
                                                                  }) : message.role === 'user' && !message.pending && isLongAgentMessage(message.content) ? /*#__PURE__*/ _jsx(AgentLongTextMessage, {
                                                                     text: message.content,
                                                                     onNotify: notify
@@ -9541,6 +9579,8 @@ export default function Page() {
                                                                     retryLabel: message.agentRunStatus?.mcpJobAvailable ? '查询原任务' : message.retrying ? '重新生成中…' : message.images?.length ? '重新生成图片' : '重新生成文本',
                                                                     retryTitle: message.agentRunStatus?.mcpJobAvailable ? '只读查询进度，不重新提交' : message.images?.length ? '在新的图片生成窗口中重新生成' : '在当前对话中生成一个新版本',
                                                                     retryActivity: message.retrying && !showAgentImageLoadingCard(message) ? message.activity?.message : undefined,
+                                                                    onContinueProjectTask: message.role === 'assistant' && !message.pending && !message.retrying && projectTaskContinuationForMessage(message) ? ()=>void continueProjectTask(message) : undefined,
+                                                                    continueProjectTaskBusy: Boolean(message.retrying),
                                                                     videoPushTitle: message.task === 'one_take_video_prompt' && message.durationSeconds ? `按 ${message.durationSeconds} 秒推送到视频面板` : undefined,
                                                                     Icon: Icon,
                                                                     onCopy: ()=>void copyMessage(message.content),

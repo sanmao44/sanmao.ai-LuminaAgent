@@ -58,3 +58,14 @@ export function applyAgentInteractionMode(input: {
 export function isWorkModeProjectIncident(input: string) {
   return PROJECT_REFERENCE.test(input) && FAILURE_EVIDENCE.test(input) && !NEGATED_FAILURE.test(input);
 }
+
+/** Plan mode may inspect an explicitly selected project, but does not grant writes or execution. */
+export function isAgentPlanModeProjectRequest(input: string) {
+  return /(?:计划|规划|方案|分析|检查|审查|阅读|查看|梳理|改进|修复|开发|实现|review|inspect|analy[sz]e|plan|implement|fix|build)/iu.test(input)
+    && /(?:项目|仓库|代码|软件|程序|应用|工程|功能|bug|问题|project|repository|codebase|code)/iu.test(input);
+}
+
+/** Plan mode can only execute the bounded, project-scoped reader. */
+export function isAgentPlanModeToolAllowed(toolName: string) {
+  return toolName === 'project_files_read';
+}

@@ -23,11 +23,18 @@ const stubRequire = (specifier) => specifier === '@/components/AgentOrb'
     ? ({ kind }) => createElement('span', { 'data-flow-icon': kind })
     : specifier === '@/components/AgentInteractionModeControl'
       ? ({ mode, onChange }) => createElement('div', { 'data-mode-control': mode },
-        ...['auto', 'conversation', 'work'].map((value) => createElement('button', {
+        ...['auto', 'conversation', 'plan', 'work'].map((value) => createElement('button', {
           key: value, 'aria-pressed': value === mode, onClick: () => onChange(value),
         }, value)))
       : require(specifier);new Function('require', 'module', 'exports', compiled)(stubRequire, module, module.exports);
 const AgentWelcome = module.exports.default;
+
+test('AgentWelcome exposes the project planning mode with its read-only scope', () => {
+  const markup = renderToStaticMarkup(createElement(AgentWelcome, { orbState: 'idle', examples: [], interactionMode: 'plan',
+    onInteractionModeChange() {}, onSelectExample() {} }));
+  assert.match(markup, /读取已选项目/);
+  assert.match(markup, /计划/);
+});
 
 test('AgentWelcome renders the empty conversation prompt and examples', () => {
   const markup = renderToStaticMarkup(createElement(AgentWelcome, {

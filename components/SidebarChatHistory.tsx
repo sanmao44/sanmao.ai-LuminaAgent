@@ -87,23 +87,29 @@ export default function SidebarChatHistory({
   const modeLabels: Record<AgentInteractionMode, string> = {
     auto: '自动',
     conversation: '对话',
+    plan: '计划',
     work: '工作',
   };
   const modeOptions: Array<{ value: SidebarChatHistoryModeFilter; label: string }> = [
     { value: 'all', label: `全部 ${filteredSessions.length}` },
     { value: 'auto', label: `自动 ${filterChatHistoryByMode(filteredSessions, 'auto').length}` },
     { value: 'conversation', label: `对话 ${filterChatHistoryByMode(filteredSessions, 'conversation').length}` },
+    { value: 'plan', label: `计划 ${filterChatHistoryByMode(filteredSessions, 'plan').length}` },
     { value: 'work', label: `工作 ${filterChatHistoryByMode(filteredSessions, 'work').length}` },
   ];
   const historyTitle = modeFilter === 'work'
     ? '工作任务'
     : modeFilter === 'conversation'
       ? '对话'
+      : modeFilter === 'plan'
+        ? '计划'
       : modeFilter === 'auto' ? '自动会话' : '最近会话';
   const searchPlaceholder = modeFilter === 'work'
     ? '搜索工作任务'
     : modeFilter === 'conversation'
       ? '搜索对话'
+      : modeFilter === 'plan'
+        ? '搜索计划会话'
       : modeFilter === 'auto' ? '搜索自动会话' : '搜索所有会话';
   const selectableVisibleIds = modeFilteredSessions.filter((session) => !busyChatIds.includes(session.id)).map((session) => session.id);
   const selectedVisibleIds = selectableVisibleIds.filter((id) => selectedIds.has(id));
