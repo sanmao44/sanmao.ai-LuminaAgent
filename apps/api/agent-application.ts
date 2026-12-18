@@ -5481,16 +5481,55 @@ const auditMcpCall = (
           const callTools = toolMode
             ? mcpRecoveryToolSchemas.filter((tool) => toolMode.toolNames.includes(String((tool as { function?: { name?: string } })?.function?.name || '')))
             : mcpRecoveryToolSchemas;
-          const reply = await trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, {
+          const callContinuation = () => trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, {
             messages,
             tools: callTools,
             tool_choice: 'auto',
-          }, requestController.signal).catch((error) => {
+          }, requestController.signal);
+          let reply: Awaited<ReturnType<typeof trackedChatCompletion>> | null = null;
+          let continuationRecoveryAttempts = 0;
+          try {
+            reply = await callContinuation();
+          } catch (error) {
             if (requestController.signal.aborted) throw requestController.signal.reason || error;
-            if (desktopAutomationRequest) mcpFollowupFailure = '桌面操作的模型续轮请求失败';
-            else if (!browserAutomationRequest) mcpFollowupFailure = error instanceof AgentContextBudgetExceededError ? 'context_budget' : 'provider_error';
-            return null;
-          });
+            let retryable = false;
+            let recoveryMessage = '模型续轮暂时失败，正在尝试恢复…';
+            if (error instanceof AgentContextBudgetExceededError) {
+              let compacted = false;
+              for (const message of messages) {
+                if (message.role !== 'tool' || typeof message.content !== 'string' || message.content.length <= 2_000) continue;
+                message.content = boundToolResult(message.content, 2_000);
+                compacted = true;
+              }
+              retryable = compacted;
+              recoveryMessage = compacted
+                ? '工具结果超出模型上下文预算，已压缩回执并重试续轮…'
+                : '模型上下文超出预算，正在尝试恢复…';
+              if (!compacted) mcpFollowupFailure = 'context_budget';
+            } else {
+              const failure = error as { name?: string; code?: string; providerFailureKind?: string; providerStatus?: number; status?: number } | null;
+              const status = Number(failure?.providerStatus ?? failure?.status);
+              const permanentHttpFailure = failure?.providerFailureKind === 'http'
+                && Number.isFinite(status) && status >= 400 && status < 500 && ![408, 425, 429].includes(status);
+              retryable = !permanentHttpFailure && failure?.name !== 'AbortError'
+                && failure?.code !== 'AGENT_RUN_CHECKPOINT_UNAVAILABLE' && status !== 499;
+            }
+            if (retryable && continuationRecoveryAttempts < 1) {
+              continuationRecoveryAttempts += 1;
+              reportProgress({ stage: 'thinking', message: recoveryMessage });
+              try {
+                // Retry model inference only; the loop dispatches returned tools separately.
+                reply = await callContinuation();
+              } catch (retryError) {
+                if (requestController.signal.aborted) throw requestController.signal.reason || retryError;
+                error = retryError;
+              }
+            }
+            if (!reply) {
+              if (desktopAutomationRequest) mcpFollowupFailure = '桌面操作的模型续轮请求失败';
+              else if (!browserAutomationRequest) mcpFollowupFailure = error instanceof AgentContextBudgetExceededError ? 'context_budget' : 'provider_error';
+            }
+          }
           const rawReply = reply?.choices?.[0]?.message || null;
           const inlineCalls = callTools.length && rawReply && !(Array.isArray(rawReply.tool_calls) && rawReply.tool_calls.length)
             ? parseInlineToolCalls(rawReply.content, callTools)

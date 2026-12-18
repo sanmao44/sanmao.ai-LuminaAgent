@@ -2917,53 +2917,43 @@ test('read-only Filesystem trace keeps its extended budget when edit tools are b
   assert.match(result.message, /已根据 20 次本地文件读取完成了跨文件追踪/);
   assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
 });
-test('a local MCP context budget stop returns bounded evidence and settles as incomplete for JSON and SSE', async () => {
+test('a local MCP continuation compresses oversized receipts and answers from the same tool result for JSON and SSE', async () => {
   for (const stream of [false, true]) {
-    for (const canSummarize of [false, true]) {
-      const agent = harness({
-        contextWindow: 12_000,
-        describeProviderFailure: (error) => error.message,
-        mcpServers: [filesystemReadTestServer],
-        mcpTools: filesystemReadTestTools,
-        callMcpTool: async () => ({ isError: false, text: `const digest = manifest.sha256;\n${'x'.repeat(32_000)}` }),
-        reply: (payload) => {
-          if (payload.tool_choice !== 'none') return filesystemReadTestReply('oversized-source', 'read_text_file', 'update.ts');
-          if (!canSummarize) throw new Error('summary unavailable');
-          return { content: '已核验一条证据：const digest = manifest.sha256。' };
-        },
-      });
-      const output = await agent.postRaw(new Request('http://localhost/api/agent', {
-        method: 'POST',
-        body: JSON.stringify({ messages: [filesystemReadTestMessage], webMode: 'off', ...(stream ? { stream: true } : {}) }),
-      }));
-      const response = stream
-        ? (await new Response(output.body).text()).trim().split(/\r?\n\r?\n/).map((frame) => JSON.parse(frame.slice(6))).find((event) => event.type === 'final')
-        : output.body;
-      const { message, mcpTools } = response;
-      assert.equal(output.kind, stream ? 'stream' : 'json', JSON.stringify(output.body));
-      assert.match(message, /^任务未完成：本轮内容超过模型上下文预算/, JSON.stringify(output.body));
-      assert.match(message, canSummarize ? /已核验一条证据/ : /尚未得到最终答案/);
-      assert.equal(mcpTools[0].ok, true);
-      assert.equal(agent.mcpCalls.length, 1);
-      assert.equal(agent.modelCalls.filter(({ payload }) => payload.tools?.length).length, 1, 'the overflowing continuation must never reach the provider');
-      const summaries = agent.modelCalls.filter(({ payload }) => payload.tool_choice === 'none');
-      assert.equal(summaries.length, 1);
-      const summary = summaries[0].payload;
-      assert.equal('tools' in summary, false);
-      assert.ok(summary.messages.some((message) => message.role === 'user' && message.content === filesystemReadTestMessage.content));
-      assert.ok(summary.messages.some((message) => message.role === 'assistant' && message.tool_calls?.some((call) => call.id === 'oversized-source')));
-      const evidence = summary.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'oversized-source');
-      assert.match(evidence.content, /manifest\.sha256/);
-      assert.match(evidence.content, /工具结果已截断/);
-      assert.ok(evidence.content.length <= 2_000);
-      assert.equal(agent.generationLogFinishes.length, 1);
-      assert.equal(agent.generationLogFinishes[0].status, 'error');
-      assert.match(agent.generationLogFinishes[0].error, /^任务未完成：本轮内容超过模型上下文预算/);
-    }
+    const agent = harness({
+      contextWindow: 12_000,
+      mcpServers: [filesystemReadTestServer],
+      mcpTools: filesystemReadTestTools,
+      callMcpTool: async () => ({ isError: false, text: 'const digest = manifest.sha256;\n' + 'x'.repeat(32_000) }),
+      reply: (payload, count) => {
+        if (count === 1) return filesystemReadTestReply('oversized-source', 'read_text_file', 'update.ts');
+        const evidence = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'oversized-source');
+        assert.ok(evidence, 'the recovery keeps the tool call receipt in context');
+        assert.match(evidence.content, /manifest\.sha256/);
+        assert.match(evidence.content, /工具结果已截断/);
+        assert.ok(evidence.content.length <= 2_000);
+        return { content: '已核验一条证据：const digest = manifest.sha256。' };
+      },
+    });
+    const output = await agent.postRaw(new Request('http://localhost/api/agent', {
+      method: 'POST',
+      body: JSON.stringify({ messages: [filesystemReadTestMessage], webMode: 'off', ...(stream ? { stream: true } : {}) }),
+    }));
+    const response = stream
+      ? (await new Response(output.body).text()).trim().split(/\r?\n\r?\n/).map((frame) => JSON.parse(frame.slice(6))).find((event) => event.type === 'final')
+      : output.body;
+    assert.equal(output.kind, stream ? 'stream' : 'json');
+    assert.match(response.message, /已核验一条证据：const digest = manifest\.sha256/);
+    assert.equal(response.mcpTools[0].ok, true);
+    assert.equal(agent.mcpCalls.length, 1);
+    assert.equal(agent.modelCalls.filter(({ payload }) => payload.tools?.length).length, 2,
+      'the second tool-capable request is the bounded continuation retry');
+    assert.equal(agent.modelCalls.filter(({ payload }) => payload.tool_choice === 'none').length, 0);
+    assert.equal(agent.generationLogFinishes.length, 1);
+    assert.equal(agent.generationLogFinishes[0].status, 'success');
   }
 });
 
-test('MCP provider continuation failure skips fallback summary and settles as incomplete for JSON and SSE', async () => {
+test('MCP continuation recovers one transient model failure without replaying completed tools for JSON and SSE', async () => {
   for (const stream of [false, true]) {
     const agent = harness({
       mcpToolMaxCallsPerTurn: 18,
@@ -2977,7 +2967,8 @@ test('MCP provider continuation failure skips fallback summary and settles as in
       callMcpTool: async (_server, _toolName, args) => ({ isError: false, text: JSON.stringify({ ok: true, query: args.query, repositories: ['one'] }) }),
       reply: (_payload, count) => {
         if (count === 1) return { content: null, tool_calls: [{ id: 'github-call', type: 'function', function: { name: 'github__search_repositories', arguments: JSON.stringify({ query: 'sanmao-ai' }) } }] };
-        throw new Error('test provider continuation failure');
+        if (count === 2) throw new Error('temporary provider outage');
+        return { content: '已根据 GitHub 返回结果整理出仓库列表。' };
       },
     });
     const request = new Request('http://localhost/api/agent', {
@@ -2995,16 +2986,59 @@ test('MCP provider continuation failure skips fallback summary and settles as in
       response = output.body;
     }
 
-    const { message } = response;
+    assert.match(response.message, /已根据 GitHub 返回结果整理出仓库列表/);
+    assert.deepEqual(agent.mcpCalls, [{ server: 'github', toolName: 'search_repositories', args: { query: 'sanmao-ai' } }]);
+    assert.equal(agent.modelCalls.length, 3, 'one initial call, one failed continuation and one recovery call');
+    assert.ok(agent.modelCalls[1].payload.messages.some((entry) => entry.role === 'tool'));
+    assert.ok(agent.modelCalls[2].payload.messages.some((entry) => entry.role === 'tool'));
+    assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'none').length, 0);
+    assert.equal(agent.generationLogFinishes.length, 1);
+    assert.equal(agent.generationLogFinishes[0].status, 'success');
+  }
+});
+
+test('MCP continuation stays incomplete when its bounded recovery also fails for JSON and SSE', async () => {
+  for (const stream of [false, true]) {
+    const agent = harness({
+      mcpToolMaxCallsPerTurn: 18,
+      mcpServers: [{ id: 'github', name: 'GitHub', enabled: true, allowWrite: false, catalogId: 'github' }],
+      mcpTools: [{
+        id: 'mcp:github:search_repositories', name: 'github__search_repositories', source: 'mcp',
+        description: 'Search repositories', schema: { type: 'object', properties: { query: { type: 'string' } } }, tags: ['mcp'], risk: 'read',
+        gating: () => true,
+        mcp: { serverId: 'github', serverName: 'GitHub', toolName: 'search_repositories', readOnly: true, blocked: false },
+      }],
+      callMcpTool: async (_server, _toolName, args) => ({ isError: false, text: JSON.stringify({ ok: true, query: args.query, repositories: ['one'] }) }),
+      reply: (_payload, count) => {
+        if (count === 1) return { content: null, tool_calls: [{ id: 'github-call', type: 'function', function: { name: 'github__search_repositories', arguments: JSON.stringify({ query: 'sanmao-ai' }) } }] };
+        throw new Error('provider unavailable in continuation');
+      },
+    });
+    const request = new Request('http://localhost/api/agent', {
+      method: 'POST',
+      body: JSON.stringify({ messages: [{ role: 'user', content: '帮我搜索 GitHub 项目列表并说明查到什么' }], webMode: 'off', ...(stream ? { stream: true } : {}) }),
+    });
+    const output = await agent.postRaw(request);
+    let response;
+    if (stream) {
+      assert.equal(output.kind, 'stream');
+      const events = (await new Response(output.body).text()).trim().split(/\r?\n\r?\n/).map((frame) => JSON.parse(frame.slice(6)));
+      response = events.find((event) => event.type === 'final');
+    } else {
+      assert.equal(output.kind, 'json');
+      response = output.body;
+    }
+
     assert.equal(response.resultState, 'partial');
     assert.equal(response.verificationGap, 'tool_incomplete');
     assert.deepEqual(agent.mcpCalls, [{ server: 'github', toolName: 'search_repositories', args: { query: 'sanmao-ai' } }]);
-    const failedContinuation = agent.modelCalls.find((call) => call.payload.tool_choice === 'auto' && call.payload.messages.some((entry) => entry.role === 'tool'));
-    assert.ok(failedContinuation, 'the failing continuation must occur after the MCP result was returned');
+    assert.equal(agent.modelCalls.length, 3, 'recovery is bounded to one additional model call');
+    assert.ok(agent.modelCalls[1].payload.messages.some((entry) => entry.role === 'tool'));
+    assert.ok(agent.modelCalls[2].payload.messages.some((entry) => entry.role === 'tool'));
     assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'none').length, 0, 'provider failures must not trigger a fallback summary');
-    assert.match(message, /^任务未完成：模型续轮请求失败/);
-    assert.match(message, /尚未得到最终答案/);
-    assert.doesNotMatch(message, /任务已完成|已成功完成/);
+    assert.match(response.message, /^任务未完成：模型续轮请求失败/);
+    assert.match(response.message, /尚未得到最终答案/);
+    assert.doesNotMatch(response.message, /任务已完成|已成功完成/);
     assert.equal(agent.generationLogFinishes.length, 1);
     assert.equal(agent.generationLogFinishes[0].status, 'error');
     assert.match(agent.generationLogFinishes[0].error, /模型续轮请求失败/);
