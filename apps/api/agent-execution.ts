@@ -84,6 +84,7 @@ export type McpCapabilityFollowupOptions = {
   mcpTools: readonly unknown[];
   recoveryFallbackTools?: readonly unknown[];
   fallbackToolNames?: readonly string[];
+  planUpdateToolName?: string;
   beforeRecoveryExecution?: (toolNames: readonly string[]) => void;
   maxSteps: number;
   maxCalls: number;
@@ -438,6 +439,7 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
   let blockedByPolicy = false;
   const gap = () => blockedByPolicy ? undefined : deliveryCheck.gap(terminalCommandFailures.some((entry) => !entry.superseded));
   let verificationPrompt: AgentVerificationGap | 'project_discovery' | undefined;
+  let planRevisionAwaitingRepair = false;
   let discoveredProjectObservation: ProjectTerminalObservation | undefined;
   let discoveredProjectObservationMutationVersion = -1;
   const projectDiscoveryAttemptedVersions = new Set<number>();
@@ -445,6 +447,9 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
   const continueVerification = (reply: ToolLoopReply | null) => {
     const reason = gap();
     if (!reason || !reply || recovery.state !== 'none' || deferredCalls.length || !options.shouldContinue()) return false;
+    // A revised plan may require a repair before the original failed check can be rerun.
+    // Keep that repair turn focused instead of switching tool selection into retest mode.
+    if (reason === 'retest' && planRevisionAwaitingRepair) return false;
     const prompt = deliveryCheck.prompt(reason);
     if (prompt) {
       verificationPrompt = reason;
@@ -562,7 +567,11 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         && (!failedToolNames.has(name) || (terminalCommandFailure && name === options.terminalCommandRecovery?.toolName))
         && (!attemptedReflectionToolNames.has(name) || (terminalCommandFailure && name === options.terminalCommandRecovery?.toolName)))
       : [];
-    const candidates = terminalCommandFailure ? terminalFallbackCandidates
+    const planUpdateCandidates = terminalCommandFailure && failures.every((failure) => failure.callId
+      && !terminalCommandPolicyBlockedCallIds.has(failure.callId))
+      && options.planUpdateToolName && allowedNames.has(options.planUpdateToolName)
+      ? [options.planUpdateToolName] : [];
+    const candidates = terminalCommandFailure ? [...terminalFallbackCandidates, ...planUpdateCandidates]
       : readOnlyCandidates.length ? readOnlyCandidates : terminalFallbackCandidates;
     const totalRecoveries = attemptedFailedCalls.length + reflectionCallAttempts + pendingRecoveries.length;
     if (totalRecoveries >= MAX_MCP_RECOVERIES_PER_TURN
@@ -899,6 +908,9 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         return false;
       });
       const rejectedCalls = calls.filter((call) => !acceptedCalls.includes(call));
+      if (planRevisionAwaitingRepair && acceptedCalls.some((call) => call.function?.name === options.terminalCommandRecovery?.toolName)) {
+        planRevisionAwaitingRepair = false;
+      }
       if (recovery.state === 'stopped') return calls.map((call) => rejectedToolResult(call));
       const [recoveryCall] = acceptedCalls;
       const isRepairAttempt = recovery.state === 'repairing';
@@ -907,9 +919,11 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
       const terminalCommandFailedCall = failedCall;
       if (isReflectionAttempt && (!recoveryPlan || calls.length !== acceptedCalls.length
         || acceptedCalls.some((call) => !call.function?.name
-          || (!readOnlyToolNames.has(call.function.name) && !fallbackToolNames.has(call.function.name))
+          || (!readOnlyToolNames.has(call.function.name) && !fallbackToolNames.has(call.function.name)
+            && !(call.function.name === options.planUpdateToolName && Boolean(recoveryPlan?.toolNames.includes(call.function.name))))
           || !call.id || seenCallIds.has(call.id))
-        || (acceptedCalls.some((call) => fallbackToolNames.has(String(call.function?.name || ''))) && acceptedCalls.length !== 1)
+        || (acceptedCalls.some((call) => fallbackToolNames.has(String(call.function?.name || ''))
+          || call.function?.name === options.planUpdateToolName) && acceptedCalls.length !== 1)
         || (terminalCommandRecoveryActive && terminalCommandFailedCall !== undefined && acceptedCalls.some((call) => call.function?.name === options.terminalCommandRecovery?.toolName && sameProjectTerminalCommand(call, terminalCommandFailedCall))))) {
         recovery.state = 'stopped';
         return calls.map((call) => rejectedToolResult(call));
@@ -976,12 +990,16 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
             recoveredCalls.push({ failedCallId: terminalCommandFailedCall.id, successfulCallId: recoveredTerminalCall.id });
           }
           const wasAutomaticObservation = automaticRecoveryKind === 'observation';
+          planRevisionAwaitingRepair = acceptedCalls.length === 1
+            && acceptedCalls[0]?.function?.name === options.planUpdateToolName;
           recovery.state = 'none';
           recoveryPlan = null;
           failedCall = undefined;
           automaticRecoveryKind = undefined;
           pendingRecoveryPrompt = wasAutomaticObservation
             ? '项目终端已完成一次只读环境盘点。这只提供了真实脚本、项目标记或可用线索，不代表修复成功。请依据盘点结果选择一个已授权、最小必要的修复或替代命令；成功后重新运行原失败的验证命令。不得把盘点回执当成完成，也不要原样重放失败命令。'
+            : acceptedCalls.length === 1 && acceptedCalls[0]?.function?.name === options.planUpdateToolName
+            ? '你已依据真实工具回执更新剩余计划。现在按更新后的计划继续执行；不要重跑失败的命令，先完成计划中的修复步骤，再运行原验收命令并依据真实输出复核。'
             : terminalRecovery
             ? 'project_terminal 修复/替代命令已在当前项目 OS 沙箱中成功返回。此回执只证明这一条命令成功，不代表原任务完成。若它用于修复或准备，请重新运行原失败的验证命令；读取真实结果后继续修复—验证，直到目标完成或达到本轮预算。不要重跑已成功的修复命令，也不要虚报。'
             : '只读替代调用已返回成功回执。保留之前所有成功结果，继续完成原任务剩余步骤；不得把只读回执当成写操作或最终效果已验证。';

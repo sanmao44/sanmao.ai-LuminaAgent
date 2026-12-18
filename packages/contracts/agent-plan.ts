@@ -66,6 +66,7 @@ export type AgentExecutionPlanSummary = {
   steps: Pick<AgentPlanStep, 'id' | 'kind' | 'label' | 'purpose' | 'status'>[];
   currentStepId?: string;
   replannedFromRevision?: number;
+  replanReason?: string;
 };
 
 const planStatuses: readonly AgentExecutionPlan['status'][] = ['ready', 'running', 'completed', 'blocked', 'needs_review'];
@@ -134,6 +135,10 @@ export function readAgentExecutionPlanSummary(value: unknown): AgentExecutionPla
   if (!shouldPresentAgentExecutionPlan({ steps, acceptanceCriteria, mode: source.mode as AgentExecutionPlan['mode'], deliverable: source.deliverable as AgentExecutionPlan['deliverable'] })) return;
   const currentStepId = displayPlanText(source.currentStepId, 100);
   const replannedFromRevision = source.replannedFromRevision;
+  const hasPreviousRevision = Number.isSafeInteger(replannedFromRevision)
+    && (replannedFromRevision as number) > 0
+    && (replannedFromRevision as number) < (revision as number);
+  const replanReason = hasPreviousRevision ? displayPlanText(source.replanReason, 500) : '';
   return {
     revision: revision as number,
     status: source.status as AgentExecutionPlan['status'],
@@ -141,8 +146,9 @@ export function readAgentExecutionPlanSummary(value: unknown): AgentExecutionPla
     acceptanceCriteria,
     steps,
     ...(currentStepId && seenIds.has(currentStepId) ? { currentStepId } : {}),
-    ...(Number.isSafeInteger(replannedFromRevision) && (replannedFromRevision as number) > 0
+    ...(hasPreviousRevision
       ? { replannedFromRevision: replannedFromRevision as number } : {}),
+    ...(replanReason ? { replanReason } : {}),
   };
 }
 

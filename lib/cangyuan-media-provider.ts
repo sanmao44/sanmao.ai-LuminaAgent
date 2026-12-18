@@ -74,6 +74,14 @@ export function buildCangyuanMusicPayload(model: string, input: { prompt?: strin
     ...('variety' in normalized && normalized.variety !== undefined ? { variety: normalized.variety } : {}),
     ...('loop' in normalized && normalized.loop !== undefined ? { loop: normalized.loop } : {}),
     ...('prompt_influence' in normalized && normalized.prompt_influence !== undefined ? { prompt_influence: normalized.prompt_influence } : {}),
+    ...(normalized.durationMinutes !== undefined ? { duration_minutes: normalized.durationMinutes } : {}),
+    ...(normalized.voiceId !== undefined ? { voice_id: normalized.voiceId } : {}),
+    ...(normalized.modelVersion !== undefined ? { model_version: normalized.modelVersion } : {}),
+    ...(normalized.similarityBoost !== undefined ? { similarity_boost: normalized.similarityBoost } : {}),
+    ...(normalized.stability !== undefined ? { stability: normalized.stability } : {}),
+    ...(normalized.removeBackgroundNoise !== undefined ? { remove_background_noise: normalized.removeBackgroundNoise } : {}),
+    ...(normalized.responseFormat !== undefined ? { response_format: normalized.responseFormat } : {}),
+    ...(normalized.sampleRate !== undefined ? { sample_rate: normalized.sampleRate } : {}),
   };
 }
 

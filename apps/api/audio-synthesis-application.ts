@@ -1,4 +1,4 @@
-import { SPEECH_OUTPUT_FORMATS, SPEECH_PLATFORM_TEXT_LIMIT, type AudioArtifactPersistencePort, type AudioSynthesisPort, type AudioSynthesisRequest, type AudioSynthesisResult, type SpeechAdvancedOptionKey, type SpeechDialogueLine, type SpeechOutputFormat } from '../../packages/contracts/audio-synthesis';
+import { isMiniMaxSpeechEffects, isMiniMaxSpeechTimberWeights, isSeedAudioModel, SPEECH_OUTPUT_FORMATS, SPEECH_PLATFORM_TEXT_LIMIT, type AudioArtifactPersistencePort, type AudioSynthesisPort, type AudioSynthesisRequest, type AudioSynthesisResult, type SeedAudioScenario, type SpeechAdvancedOptionKey, type SpeechDialogueLine, type SpeechOutputFormat } from '../../packages/contracts/audio-synthesis';
 
 const MAX_AUDIO_SYNTHESIS_TEXT_LENGTH = SPEECH_PLATFORM_TEXT_LIMIT;
 export const MAX_AUDIO_SYNTHESIS_BYTES = 50 * 1024 * 1024;
@@ -20,6 +20,12 @@ const SPEECH_OPTION_LABELS: Readonly<Record<SpeechAdvancedOptionKey, string>> = 
   effectIntensity: '力度效果',
   effectPitch: '音高效果',
   effectTimbre: '音色效果',
+  effects: '效果配置',
+  timberWeights: '音色权重',
+  scenario: '配音场景',
+  imageUrls: '参考图片地址',
+  audioUrls: '参考音频地址',
+  videoUrls: '参考视频地址',
   latexRead: '公式朗读',
   pitch: '音高',
   pronunciationTone: '发音标注',
@@ -117,13 +123,50 @@ function parseRequest(input: unknown): AudioSynthesisRequest {
     if (typeof value !== 'string') throw new AudioSynthesisInputError(`${label}必须是文本。`);
     return value.trim() || undefined;
   };
+  const voiceId = optionalString('voiceId');
+  const parsePublicUrlArray = (key: 'imageUrls' | 'audioUrls' | 'videoUrls', maximum: number) => {
+    const raw = source[key];
+    if (raw === undefined) return undefined;
+    if (!Array.isArray(raw) || raw.length > maximum) {
+      throw new AudioSynthesisInputError(`${SPEECH_OPTION_LABELS[key]}最多 ${maximum} 项。`);
+    }
+    return raw.map((item, index) => {
+      if (typeof item !== 'string' || item.length > 4096) {
+        throw new AudioSynthesisInputError(`${SPEECH_OPTION_LABELS[key]}第 ${index + 1} 项无效。`);
+      }
+      const value = item.trim();
+      let url: URL;
+      try { url = new URL(value); } catch { throw new AudioSynthesisInputError(`${SPEECH_OPTION_LABELS[key]}必须是公网 URL。`); }
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+        throw new AudioSynthesisInputError(`${SPEECH_OPTION_LABELS[key]}必须是无账号信息的 HTTP(S) URL。`);
+      }
+      return value;
+    });
+  };
+  const scenario = enumValue('scenario', ['text-reading', 'omni-dubbing'] as const) as SeedAudioScenario | undefined;
+  const seedScenario = isSeedAudioModel(modelId) ? scenario || 'text-reading' : scenario;
+  const imageUrls = parsePublicUrlArray('imageUrls', 1);
+  const audioUrls = parsePublicUrlArray('audioUrls', 6);
+  const videoUrls = parsePublicUrlArray('videoUrls', 1);
+  if (isSeedAudioModel(modelId)) {
+    const effectiveScenario = seedScenario || 'text-reading';
+    const limit = effectiveScenario === 'text-reading' ? 300 : 10_000;
+    if (text.length > limit) throw new AudioSynthesisInputError(`当前配音场景正文最多 ${limit} 个字符。`);
+    if (effectiveScenario === 'text-reading') {
+      if (!voiceId) throw new AudioSynthesisInputError('文本朗读必须填写 voice_id。');
+      if (imageUrls?.length || audioUrls?.length || videoUrls?.length) {
+        throw new AudioSynthesisInputError('文本朗读不能传参考图片、音频或视频。');
+      }
+    } else if (imageUrls?.length && (audioUrls?.length || videoUrls?.length)) {
+      throw new AudioSynthesisInputError('参考图片不能与参考音频或视频同时传入。');
+    }
+  }
   const applyTextNormalization = enumValue('applyTextNormalization', ['auto', 'on', 'off'] as const);
   const languageCode = optionalString('languageCode');
   const language = optionalString('language');
   const engine = optionalString('engine');
   const emotion = optionalString('emotion');
   const instruct = optionalString('instruct');
-  const voiceId = optionalString('voiceId');
   const seed = boundedNumber('seed', 0);
   if (seed !== undefined && !Number.isInteger(seed)) throw new AudioSynthesisInputError('随机种子必须是非负整数。');
   const similarityBoost = boundedNumber('similarityBoost', 0, 1);
@@ -134,6 +177,14 @@ function parseRequest(input: unknown): AudioSynthesisRequest {
   const effectIntensity = boundedNumber('effectIntensity', -100, 100);
   const effectPitch = boundedNumber('effectPitch', -100, 100);
   const effectTimbre = boundedNumber('effectTimbre', -100, 100);
+  const effects = source.effects;
+  if (effects !== undefined && !isMiniMaxSpeechEffects(effects)) {
+    throw new AudioSynthesisInputError('效果配置必须是 JSON 对象。');
+  }
+  const timberWeights = source.timberWeights;
+  if (timberWeights !== undefined && !isMiniMaxSpeechTimberWeights(timberWeights)) {
+    throw new AudioSynthesisInputError('音色权重必须是 JSON 数组。');
+  }
   const latexRead = booleanValue('latexRead');
   const pitch = boundedNumber('pitch', -12, 12);
   const pronunciationTone = optionalString('pronunciationTone');
@@ -183,6 +234,12 @@ function parseRequest(input: unknown): AudioSynthesisRequest {
     ...(effectIntensity !== undefined ? { effectIntensity } : {}),
     ...(effectPitch !== undefined ? { effectPitch } : {}),
     ...(effectTimbre !== undefined ? { effectTimbre } : {}),
+    ...(effects !== undefined ? { effects: effects as NonNullable<AudioSynthesisRequest['effects']> } : {}),
+    ...(timberWeights !== undefined ? { timberWeights } : {}),
+    ...(seedScenario ? { scenario: seedScenario } : {}),
+    ...(imageUrls ? { imageUrls } : {}),
+    ...(audioUrls ? { audioUrls } : {}),
+    ...(videoUrls ? { videoUrls } : {}),
     ...(latexRead !== undefined ? { latexRead } : {}),
     ...(pitch !== undefined ? { pitch } : {}),
     ...(pronunciationTone ? { pronunciationTone } : {}),

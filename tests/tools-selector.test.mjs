@@ -59,6 +59,7 @@ test('内置工具的风险分级固定，改级别必须是有意为之', () =>
       canvas_patch: 'write',
       video_download: 'write',
       project_terminal: 'dangerous',
+      agent_plan_update: 'write',
     },
   );
   assert.equal(tools.toolRisk('web_search'), 'read');

@@ -14,8 +14,13 @@ export function projectFailureRecoveryHint(failure: AgentToolFailureRecord) {
       if (failure.projectDependencyRuntime === 'python') return targetHint + 'Python 依赖缺失：仅对无冲突锁文件、逐项固定版本并附 SHA-256 哈希的 requirements.txt，将 wheel 安装到项目内受控依赖目录，再复测原命令。';
       if (failure.projectDependencyRuntime === 'go') return targetHint + 'Go 模块依赖缺失：核对 go.mod/go.sum；仅在依赖版本与 h1 校验值完整、没有 replace 或工作区覆盖时，通过固定的 go mod download 和官方 checksum database 恢复，再复测原命令。';
       if (failure.projectDependencyRuntime === 'cargo') return targetHint + 'Rust crate 依赖缺失：仅在 Cargo.lock 全部 registry 源为 crates.io 且校验和完整、没有 Cargo source override 时执行固定 cargo fetch --locked，再复测原命令。';
+      if (failure.projectDependencyRuntime === 'dotnet') return targetHint + 'NuGet 依赖缺失：仅对单个 .NET 项目、完整 packages.lock.json 和默认官方 NuGet 源执行 locked restore；检查自动恢复步骤的实际回执，随后复测原命令。自定义源、无完整锁文件或多个项目时不要改用任意下载命令。';
       return targetHint + '缺少依赖但运行时未确认：先观察具体报错和项目锁文件，不要猜测 npm 或 pip。';
     case 'missing_executable':
+      if (/^(?:python(?:\d+(?:\.\d+)?)?|py)$/iu.test(failure.projectMissingCommand || '')) return targetHint + '缺少 Python 解释器：只读检查不会安装；允许执行时，Project Terminal 会在 SANMAO 私有目录准备并校验 Python。若回执包含“自动准备 Python 运行时”，按其中的实际错误继续排查；不要运行未经校验的下载脚本或修改系统 PATH。';
+      if (/^(?:go(?:\.exe)?)$/iu.test(failure.projectMissingCommand || '')) return targetHint + '缺少 Go：只读检查不会安装；允许执行时，Project Terminal 会从 Go 官方发布清单准备私有工具链。若回执包含“自动准备 Go 工具链”，按其中的实际错误继续排查；不要改用未经核验的下载源或修改系统 PATH。';
+      if (/^(?:dotnet(?:\.exe)?)$/iu.test(failure.projectMissingCommand || '')) return targetHint + '缺少 .NET SDK：只读检查不会安装；符合项目命令和 global.json 条件且允许执行时，Project Terminal 会从 Microsoft 官方发布清单准备私有 SDK。若回执包含“自动准备 .NET SDK”，按其中的实际错误继续排查；不要改用未经核验的下载源或修改系统 PATH。';
+      if (/^(?:cargo|rustc|rustup)(?:\.exe)?$/iu.test(failure.projectMissingCommand || '')) return targetHint + '缺少 Rust 工具链：只读检查不会安装；项目 rust-toolchain 清单有效且允许执行时，Project Terminal 会按该清单或 stable 通道，从 Rust 官方端点校验并准备私有工具链。若回执包含准备步骤，按实际错误继续排查；不要运行未经校验的安装脚本。';
       return targetHint + '诊断类型是缺少可执行文件：先盘点项目脚本、node_modules/.bin 和已安装 CLI，选择真实存在的最小替代，不要假设工具已安装。';
     case 'syntax_error':
       return targetHint + '诊断类型是语法或运行时错误：读取相关文件，修复根因后重新运行原失败检查。';

@@ -175,6 +175,55 @@ test('tool, screenshot, and Ultra delegation receipts survive sanitization and r
   assert.match(renderToStaticMarkup(createElement(AgentCommandSteps, { steps })), /图像已随视觉模型请求发送；Provider 已返回响应/);
 });
 
+test('filesystem write receipts show scoped paths, edit evidence, and preview-only status', () => {
+  const steps = readCommandSteps([
+    { id: 'file-edit', kind: 'tool', label: 'MCP 调用', toolName: 'edit_file', state: 'succeeded', durationMs: 21,
+      filesystemWrite: {
+        operation: 'edit_file', mode: 'mutation', status: 'succeeded',
+        paths: [{ role: 'target', rootLabel: '项目', path: 'src/app.ts' }],
+        verification: 'readback_verified',
+        diff: '--- /private/project/src/app.ts\n+++ /private/project/src/app.ts\n@@ -1 +1 @@\n-old\n+new',
+      } },
+    { id: 'file-preview', kind: 'tool', label: 'MCP 调用', toolName: 'edit_file', state: 'succeeded', durationMs: 8,
+      filesystemWrite: {
+        operation: 'edit_file', mode: 'preview', status: 'succeeded',
+        paths: [{ role: 'target', rootLabel: '项目', path: 'src/next.ts' }],
+        verification: 'preview_only',
+      } },
+  ]);
+  const markup = render({ commandSteps: steps });
+
+  assert.match(markup, /编辑文件 · 项目\/src\/app\.ts/);
+  assert.match(markup, /写入后读回核验通过/);
+  assert.match(markup, /<dt>文件路径<\/dt><dd><code>项目\/src\/app\.ts<\/code><\/dd>/);
+  assert.match(markup, /--- 项目\/src\/app\.ts/);
+  assert.match(markup, /仅生成差异预览，未写入文件/);
+  assert.doesNotMatch(markup, /\/private\/project/u);
+});
+
+test('filesystem read receipts show the authorized relative path without retaining file content or digest values', () => {
+  const steps = readCommandSteps([
+    { id: 'file-read', kind: 'tool', label: '读取文件', toolName: 'read_text_file', state: 'succeeded', durationMs: 21,
+      filesystemReadReceipt: {
+        path: { role: 'target', rootLabel: '项目', path: 'src/agent.ts' },
+        status: 'succeeded', content_digest_recorded: true,
+      } },
+    { id: 'unsafe-read', kind: 'tool', label: '读取文件', toolName: 'read_file', state: 'succeeded', durationMs: 21,
+      filesystemReadReceipt: {
+        path: { role: 'target', rootLabel: '项目', path: '/private/project/secret.txt' },
+        status: 'succeeded', content_digest_recorded: true,
+      } },
+  ]);
+  const markup = render({ commandSteps: steps });
+
+  assert.equal(steps[0].filesystemReadReceipt?.path.path, 'src/agent.ts');
+  assert.equal(steps[1].filesystemReadReceipt, undefined);
+  assert.match(markup, /读取 · 项目\/src\/agent\.ts/u);
+  assert.match(markup, /<dt>文件路径<\/dt><dd><code>项目\/src\/agent\.ts<\/code><\/dd>/u);
+  assert.match(markup, /内容摘要回执<\/dt><dd>已记录（不含正文或摘要值）/u);
+  assert.doesNotMatch(markup, /private\/project|secret\.txt/u);
+});
+
 test('terminal receipts show uncertain and unstarted outcomes without a fabricated exit', () => {
   for (const [state, label] of [['timed_out', '超时'], ['cancelled', '已取消'], ['unknown', '待核对'], ['failed', '未启动']]) {
     const markup = render({ commandSteps: [{ ...command, executable: 'PowerShell · MXC 操作系统沙箱',

@@ -50,7 +50,8 @@ export function isNonConversationalModelId(value: unknown) {
 /** 判断一个模型 id / 展示名是不是「念台词」的配音模型。 */
 export function isSpeechModelId(value: unknown) {
   const text = String(value ?? '').toLowerCase();
-  return SPEECH_MODEL_PATTERN.test(text) && !SPEECH_HOST_PATTERN.test(text);
+  const registrationOnlyModel = /(?:^|[/:-])minimax-speech-2\.8-(?:hd|turbo)-clone(?:$|@id\d+$)/i.test(text);
+  return SPEECH_MODEL_PATTERN.test(text) && !SPEECH_HOST_PATTERN.test(text) && !registrationOnlyModel;
 }
 
 export function isAudioTranscriptionModelId(value: unknown) {

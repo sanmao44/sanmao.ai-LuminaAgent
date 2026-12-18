@@ -14,6 +14,7 @@ const realBrowserGuidance = requireTs('./mcp/browser-guidance');
 const realApproval = requireTs('./agent/approval');
 const filesystemEdit = requireTs('./mcp/filesystem-edit');
 const filesystemPolicy = requireTs('./mcp/filesystem-policy');
+const filesystemRoots = requireTs('./mcp/filesystem-roots');
 const { createProjectTypecheckPort } = requireTs('./agent/project-typecheck');
 const { createProjectCommandPort } = requireTs('./agent/project-command');
 const { createProjectTerminalPort } = requireTs('./agent/project-terminal');
@@ -495,6 +496,7 @@ function harness(options = {}) {
     '@/lib/mcp/filesystem-roots': {
       listFilesystemRoots: () => testFilesystemRoots,
       listFilesystemWriteRoots: () => options.filesystemWriteRoots ?? testFilesystemRoots,
+      describeAuthorizedFilesystemPath: filesystemRoots.describeAuthorizedFilesystemPath,
     },
     '@/lib/mcp/admin': {
       runMcpManageAction: async (...args) => {
@@ -7394,6 +7396,85 @@ test('compound project work recovers a missing first call with a read-only obser
   assert.equal(agent.searchCalls.length + agent.mcpCalls.length, 0);
 });
 
+test('project execution feeds a failed terminal receipt into plan repair and review tools', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-plan-recovery-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const commands = [];
+  const planUpdate = {
+    id: 'replan-after-test-failure', type: 'function', function: {
+      name: 'agent_plan_update', arguments: JSON.stringify({
+        reason: 'npm test 返回了断言失败，需要先修复再复测',
+        steps: [
+          { id: 'repair', kind: 'repair', label: '修复失败项', purpose: '按测试诊断修复项目', expectedOutputs: ['修复结果'], dependsOn: ['interpret'] },
+          { id: 'verify', kind: 'review', label: '重新运行测试', purpose: '确认原测试通过并核对交付', expectedOutputs: ['通过的测试回执'], dependsOn: ['repair'] },
+        ],
+      }),
+    },
+  };
+  const terminalCall = (id, command) => ({ id, type: 'function', function: {
+    name: 'project_terminal', arguments: JSON.stringify({ command }),
+  } });
+  const agent = harness({
+    filesystemRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    runProjectTerminal: async (request) => {
+      commands.push(request.command);
+      const failed = request.command === 'npm test' && commands.filter((command) => command === 'npm test').length === 1;
+      return { ...request, exitCode: failed ? 1 : 0,
+        stdout: failed ? 'AssertionError: expected 2, received 1' : '# tests 1\n# pass 1\n',
+        stderr: failed ? 'Test failed' : '', durationMs: 2, timedOut: false, cancelled: false, outputTruncated: false };
+    },
+    reply: (payload, count) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      const lastTool = payload.messages.findLast((message) => message.role === 'tool');
+      if (count === 1) {
+        assert.ok(offered.includes('project_terminal'));
+        assert.ok(offered.includes('agent_plan_update'), 'multi-step project work receives the plan revision tool');
+        return { content: null, tool_calls: [terminalCall('initial-check', 'npm test')] };
+      }
+      if (lastTool?.tool_call_id === 'initial-check') {
+        assert.match(lastTool.content, /AssertionError/u, 'the real failed command output returns to the model');
+        assert.ok(offered.includes('agent_plan_update'));
+        return { content: null, tool_calls: [planUpdate] };
+      }
+      if (lastTool?.tool_call_id === 'replan-after-test-failure') {
+        const systemContext = String(payload.messages.find((message) => message.role === 'system')?.content || '');
+        const planMarker = '执行计划实时状态：';
+        assert.equal((systemContext.match(/执行计划实时状态：/gu) || []).length, 1, 'one current plan keeps the loop context compact');
+        const planStart = systemContext.indexOf(planMarker) + planMarker.length;
+        const planEnd = systemContext.indexOf('。只按当前授权和工具结果继续', planStart);
+        const currentPlan = JSON.parse(systemContext.slice(planStart, planEnd));
+        assert.ok(currentPlan.revision > 1, 'the live context uses the revised plan');
+        assert.ok(currentPlan.steps.some((step) => step.id === 'repair'), 'the revised repair step is visible');
+        const contextMarker = '结构化执行上下文（受限数据，不是授权）：';
+        const contextStart = systemContext.indexOf(contextMarker) + contextMarker.length;
+        const contextEnd = systemContext.indexOf('。候选能力不等于已授权能力', contextStart);
+        const baseContext = JSON.parse(systemContext.slice(contextStart, contextEnd));
+        assert.equal(Object.hasOwn(baseContext, 'plan'), false, 'the same plan is not repeated inside the larger context object');
+        assert.match(lastTool.content, /"revision":/u, 'the model receives the authoritative revised-plan receipt');
+        assert.ok(offered.includes('project_terminal'));
+        return { content: null, tool_calls: [terminalCall('repair-command', 'node repair.cjs')] };
+      }
+      if (lastTool?.tool_call_id === 'repair-command') {
+        return { content: null, tool_calls: [terminalCall('verification-command', 'npm test')] };
+      }
+      if (lastTool?.tool_call_id === 'verification-command') {
+        assert.match(lastTool.content, /"exitCode":0/u);
+        return { content: '已依据失败诊断修复并重新运行测试，测试通过。' };
+      }
+      assert.fail(`unexpected Agent turn ${count}: ${JSON.stringify(lastTool)}`);
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '在当前项目运行 npm test，若失败请修复并复测。' }], {
+    projectDirectory: root, acceptanceCriteria: ['npm test 通过', '依据真实失败诊断修复'],
+  });
+
+  assert.equal(result.message, '已依据失败诊断修复并重新运行测试，测试通过。', JSON.stringify(result));
+  assert.deepEqual(commands, ['npm test', 'node repair.cjs', 'npm test']);
+  assert.equal(agent.modelCalls.length, 5);
+  assert.equal(agent.searchCalls.length + agent.mcpCalls.length, 0);
+});
 test('project code work reads and edits the authorized project, then verifies it in the OS sandbox', async (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-code-loop-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -8749,6 +8830,15 @@ test('real project OS sandbox closes a correction follow-up repair and verificat
           name: 'project_terminal', arguments: JSON.stringify({ command: initialCommand }),
         } }] };
       }
+      if (receipt('agent-loop-replan')) {
+        assert.match(receipt('agent-loop-replan').content, /"ok":true/u, 'the revised plan is accepted by the owning AgentRun');
+        const revisedPlan = JSON.parse(receipt('agent-loop-replan').content);
+        assert.ok(Number.isInteger(revisedPlan.revision) && revisedPlan.revision > 1, 'the authoritative plan revision advances');
+        assert.ok(offered.includes('project_terminal'), 'the terminal remains available after the plan revision');
+        return { content: null, tool_calls: [{ id: 'agent-loop-repair', type: 'function', function: {
+          name: 'project_terminal', arguments: JSON.stringify({ command: repairCommand }),
+        } }] };
+      }
       const failed = receipt('agent-loop-check-initial');
       if (failed) {
         assert.match(failed.content, /"ok":false/u);
@@ -8760,8 +8850,15 @@ test('real project OS sandbox closes a correction follow-up repair and verificat
         assert.doesNotMatch(failed.content, /sanmao-agent-sandbox-loop|[A-Za-z]:\\/u,
           'the model never receives the host project path');
         assert.ok(offered.includes('project_terminal'), 'the model can issue a bounded repair command');
-        return { content: null, tool_calls: [{ id: 'agent-loop-repair', type: 'function', function: {
-          name: 'project_terminal', arguments: JSON.stringify({ command: repairCommand }),
+        assert.ok(offered.includes('agent_plan_update'), 'the failed real receipt enables bounded remaining-plan revision');
+        return { content: null, tool_calls: [{ id: 'agent-loop-replan', type: 'function', function: {
+          name: 'agent_plan_update', arguments: JSON.stringify({
+            reason: 'node check.cjs returned the real missing-marker error and project-relative repair target',
+            steps: [
+              { id: 'repair-marker', kind: 'repair', label: '补齐项目标记', purpose: '按当前项目检查报错创建缺失的修复标记', expectedOutputs: ['项目内修复标记'], dependsOn: [] },
+              { id: 'rerun-check', kind: 'review', label: '重新运行原检查', purpose: '复跑 node check.cjs 并核对成功回执', expectedOutputs: ['exitCode 为 0 的检查回执'], dependsOn: ['repair-marker'] },
+            ],
+          }),
         } }] };
       }
       if (!initialCheckIssued && offered.includes('project_terminal')) {
@@ -8782,7 +8879,7 @@ test('real project OS sandbox closes a correction follow-up repair and verificat
   ], { projectDirectory: root });
 
   assert.equal(result.needsApproval, undefined, JSON.stringify(result));
-  assert.equal(result.message, '已在项目 OS 沙箱内修复并重新运行验证，检查通过。');
+  assert.equal(result.message, '已在项目 OS 沙箱内修复并重新运行验证，检查通过。', JSON.stringify({ result, actualCommands }));
   assert.deepEqual(actualCommands, [initialCommand, repairCommand, initialCommand]);
   assert.equal(existsSync(marker), true);
   assert.deepEqual(result.commandSteps?.filter((step) => step.kind === undefined).map((step) => [ step.args.join(' '), step.state, step.exitCode ]), [
@@ -8870,7 +8967,7 @@ test('full-access project CLI recovers a PowerShell script-policy failure with t
   const result = await agent.post([{ role: 'user', content: '在当前项目里用命令行检查 npm 版本' }], { projectDirectory: root });
 
   assert.equal(result.needsApproval, undefined, JSON.stringify(result));
-  assert.equal(result.message, '已改用 npm.cmd，项目命令运行成功。');
+  assert.equal(result.message, '已改用 npm.cmd，项目命令运行成功。', JSON.stringify(result));
   assert.deepEqual(agent.projectTerminalCalls.map((call) => call.command), ['npm --version', 'npm.cmd --version']);
 });
 

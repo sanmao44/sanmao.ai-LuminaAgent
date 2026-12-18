@@ -7,6 +7,7 @@ import type {
   AgentRequestMode,
   AgentRequestRoute,
 } from '../contracts';
+import { AGENT_PLAN_UPDATE_MAX_STEPS, AGENT_PLAN_UPDATE_TOOL_NAME, parseAgentPlanUpdateRequest } from '../contracts/agent-plan-update';
 
 export type AgentExecutionPlanInput = {
   objective: string;
@@ -53,7 +54,8 @@ function step(
   return { id, kind, label, purpose, expectedOutputs, dependsOn, status, attempts: 0 };
 }
 
-function toolKind(toolName: string): AgentPlanStepKind {
+function toolKind(toolName: string): AgentPlanStepKind | null {
+  if (toolName === AGENT_PLAN_UPDATE_TOOL_NAME) return null;
   const name = toolName.toLowerCase();
   if (/image_(generate|edit|upscale)|video_generate|audio_(generate|synthesize)|clone_/.test(name)) return 'generate';
   if (/document_generate|spreadsheet_generate|presentation_generate|archive_generate|file_generate/.test(name)) return 'export';
@@ -62,11 +64,35 @@ function toolKind(toolName: string): AgentPlanStepKind {
   return 'execute';
 }
 
+function dependenciesCompleted(steps: readonly AgentPlanStep[], item: AgentPlanStep) {
+  return item.dependsOn.every((id) => steps.some((dependency) => dependency.id === id && dependency.status === 'completed'));
+}
+
+function currentPlanStepId(steps: readonly AgentPlanStep[]) {
+  return steps.find((item) => item.status === 'running')?.id
+    || steps.find((item) => item.status === 'pending' && dependenciesCompleted(steps, item))?.id;
+}
+
 function findStepIndex(plan: AgentExecutionPlan, kind: AgentPlanStepKind) {
   const current = plan.currentStepId ? plan.steps.findIndex((item) => item.id === plan.currentStepId) : -1;
   const candidates = plan.steps
     .map((item, index) => ({ item, index }))
-    .filter(({ item }) => item.kind === kind && (item.status === 'pending' || item.status === 'running' || item.status === 'failed'));
+    .filter(({ item }) => item.kind === kind && (item.status === 'pending' || item.status === 'running' || item.status === 'failed')
+      && dependenciesCompleted(plan.steps, item));
+  return candidates.find(({ index }) => index >= current)?.index ?? candidates[0]?.index ?? -1;
+}
+
+function findProjectTerminalStepIndex(plan: AgentExecutionPlan) {
+  // project_terminal is intentionally one low-level tool for arbitrary project
+  // commands, so its name cannot distinguish repair from verification. Attribute
+  // each receipt to the next active step in the current plan instead.
+  const actionable = new Set<AgentPlanStepKind>(['inspect', 'execute', 'repair', 'review', 'generate', 'export']);
+  const current = plan.currentStepId ? plan.steps.findIndex((item) => item.id === plan.currentStepId) : -1;
+  const candidates = plan.steps
+    .map((item, index) => ({ item, index }))
+    .filter(({ item }) => actionable.has(item.kind)
+      && (item.status === 'pending' || item.status === 'running' || item.status === 'failed')
+      && dependenciesCompleted(plan.steps, item));
   return candidates.find(({ index }) => index >= current)?.index ?? candidates[0]?.index ?? -1;
 }
 
@@ -96,8 +122,9 @@ function buildSteps(input: AgentExecutionPlanInput): AgentPlanStep[] {
     steps.push(step('clarify', 'clarify', '补齐关键约束', '只询问会改变执行路径的缺失信息，不调用副作用工具。', ['明确的下一步指令'], ['interpret']));
     return steps;
   }
-  const hasExternalRoute = input.route === 'filesystem' || input.route === 'browser' || input.route === 'web' || input.routeCandidates?.includes('mcp');
-  if (input.route === 'filesystem' || input.routeCandidates?.includes('filesystem')) {
+  const hasInteractiveRoute = input.route === 'browser' || input.routeCandidates?.includes('browser') || input.routeCandidates?.includes('project-command');
+  const hasExternalRoute = input.route === 'filesystem' || input.route === 'browser' || input.route === 'web' || input.routeCandidates?.includes('mcp') || input.routeCandidates?.includes('project-command');
+  if (input.route === 'filesystem' || input.routeCandidates?.includes('filesystem') || hasInteractiveRoute) {
     steps.push(step('inspect', 'inspect', '检查输入素材', '读取可授权的参考素材、项目输入或外部页面，记录可用性与排除理由。', ['输入清单', '排除理由'], ['interpret']));
   }
   if (input.deliverable === 'IMAGE' || input.deliverable === 'BOTH') {
@@ -107,6 +134,10 @@ function buildSteps(input: AgentExecutionPlanInput): AgentPlanStep[] {
   if (hasExternalRoute) {
     const dependency = steps.at(-1)?.id || 'interpret';
     steps.push(step('execute', 'execute', '执行授权动作', '按工具能力、授权目录和审批策略执行外部动作，并保留输入输出。', ['工具结果'], [dependency]));
+  }
+  if (hasInteractiveRoute) {
+    const dependency = steps.at(-1)?.id || 'interpret';
+    steps.push(step('review', 'review', '核验实际结果', '对照用户目标和工具真实回执检查结果；未通过时依据诊断重排后续步骤。', ['目标核对结果', '下一步或完成依据'], [dependency]));
   }
   const producesArtifact = ['word', 'excel', 'ppt', 'archive', 'file'].includes(input.route);
   if (producesArtifact) {
@@ -133,6 +164,7 @@ export function createAgentExecutionPlan(input: AgentExecutionPlanInput): AgentE
     deliverable: input.deliverable,
     mode: input.mode,
     steps,
+    ...(currentPlanStepId(steps) ? { currentStepId: currentPlanStepId(steps) } : {}),
     budget: {
       currency: 'USD',
       maxToolCalls,
@@ -163,9 +195,89 @@ export function replanAgentExecutionPlan(plan: AgentExecutionPlan, input: Omit<A
   };
 }
 
+export type AgentExecutionPlanUpdate = { ok: true; plan: AgentExecutionPlan } | { ok: false; error: string };
+
+/** Apply a model proposal to remaining work while preserving the original goal, limits, and settled steps. */
+export function updateRemainingAgentExecutionPlan(plan: AgentExecutionPlan, value: unknown): AgentExecutionPlanUpdate {
+  const proposal = parseAgentPlanUpdateRequest(value);
+  if (!proposal) return { ok: false, error: '计划内容无效或超出长度限制；请只提交未完成步骤。' };
+  const protectedSteps = plan.steps.filter((item) => item.status === 'completed' || item.status === 'running');
+  if (protectedSteps.length + proposal.steps.length > AGENT_PLAN_UPDATE_MAX_STEPS) {
+    return { ok: false, error: `计划最多保留 ${AGENT_PLAN_UPDATE_MAX_STEPS} 个步骤。` };
+  }
+  const protectedIds = new Set(protectedSteps.map((item) => item.id));
+  if (proposal.steps.some((item) => protectedIds.has(item.id))) {
+    return { ok: false, error: '不能替换已完成或正在执行的步骤。' };
+  }
+  const ids = new Set(protectedIds);
+  for (const item of proposal.steps) {
+    if (ids.has(item.id) || new Set(item.dependsOn).size !== item.dependsOn.length) {
+      return { ok: false, error: '计划步骤 ID 必须唯一，依赖项不能重复。' };
+    }
+    ids.add(item.id);
+  }
+  const steps: AgentPlanStep[] = [
+    ...protectedSteps,
+    ...proposal.steps.map((item): AgentPlanStep => {
+      const previous = plan.steps.find((step) => step.id === item.id && step.status === 'failed');
+      return {
+        ...item,
+        status: 'pending',
+        attempts: previous?.attempts || 0,
+        ...(previous?.lastToolName ? { lastToolName: previous.lastToolName } : {}),
+        ...(previous?.lastFailure ? { lastFailure: previous.lastFailure } : {}),
+      };
+    }),
+  ];
+  const byId = new Map(steps.map((item) => [item.id, item]));
+  for (const item of steps) {
+    if (item.dependsOn.some((dependency) => !byId.has(dependency) || dependency === item.id)) {
+      return { ok: false, error: '计划包含不存在或自引用的步骤依赖。' };
+    }
+  }
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const hasCycle = (id: string): boolean => {
+    if (visiting.has(id)) return true;
+    if (visited.has(id)) return false;
+    visiting.add(id);
+    for (const dependency of byId.get(id)?.dependsOn || []) if (hasCycle(dependency)) return true;
+    visiting.delete(id);
+    visited.add(id);
+    return false;
+  };
+  if (steps.some((item) => hasCycle(item.id))) return { ok: false, error: '计划步骤之间存在循环依赖。' };
+  const orderedProposal: AgentPlanStep[] = [];
+  const orderedIds = new Set(protectedIds);
+  const remaining = steps.slice(protectedSteps.length);
+  while (remaining.length) {
+    const readyIndex = remaining.findIndex((item) => item.dependsOn.every((dependency) => orderedIds.has(dependency)));
+    if (readyIndex < 0) return { ok: false, error: '计划依赖无法按可执行顺序排列。' };
+    const [ready] = remaining.splice(readyIndex, 1);
+    orderedProposal.push(ready);
+    orderedIds.add(ready.id);
+  }
+  const orderedSteps = [...protectedSteps, ...orderedProposal];
+  const currentStepId = currentPlanStepId(orderedSteps);
+  return {
+    ok: true,
+    plan: {
+      ...plan,
+      revision: plan.revision + 1,
+      status: planStatus(steps),
+      steps: orderedSteps,
+      ...(currentStepId ? { currentStepId } : {}),
+      replanReason: boundedText(proposal.reason, 500),
+      replannedFromRevision: plan.revision,
+    },
+  };
+}
+
 export function applyAgentPlanToolEvent(plan: AgentExecutionPlan, event: AgentPlanToolEvent): AgentExecutionPlan {
   const kind = toolKind(event.toolName);
-  const index = findStepIndex(plan, kind);
+  const index = event.toolName.toLowerCase() === 'project_terminal'
+    ? findProjectTerminalStepIndex(plan)
+    : kind ? findStepIndex(plan, kind) : -1;
   if (index < 0) {
     // A second command may not have a dedicated plan step, but still consumes budget.
     if (event.phase !== 'completed') return plan;
@@ -177,9 +289,10 @@ export function applyAgentPlanToolEvent(plan: AgentExecutionPlan, event: AgentPl
     ? { ...current, status: 'running' as const, attempts: current.attempts + 1, lastToolName: boundedText(event.toolName, 200) }
     : { ...current, status: event.ok === false ? 'failed' as const : 'completed' as const, lastToolName: boundedText(event.toolName, 200), ...(event.failure ? { lastFailure: boundedText(event.failure, 500) } : {}) };
   const steps = withStep(plan, index, nextStep);
+  const currentStepId = event.phase === 'started' ? current.id : currentPlanStepId(steps);
   const isGeneration = kind === 'generate';
   const budget = event.phase === 'completed'
     ? { ...plan.budget, spentToolCalls: plan.budget.spentToolCalls + 1, spentGenerations: plan.budget.spentGenerations + (isGeneration ? 1 : 0) }
     : plan.budget;
-  return { ...plan, status: planStatus(steps), steps, currentStepId: current.id, budget };
+  return { ...plan, status: planStatus(steps), steps, ...(currentStepId ? { currentStepId } : {}), budget };
 }

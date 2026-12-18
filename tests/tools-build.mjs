@@ -16,6 +16,7 @@ const MODULES = [
   'packages/contracts/mcp',
   'packages/contracts/agent-execution-step',
   'packages/contracts/agent-plan',
+  'packages/contracts/agent-plan-update',
   'packages/contracts/agent-parallel-review',
   'packages/contracts/agent-context-compaction',
   'packages/contracts/mcp-runtime',
@@ -38,10 +39,12 @@ const MODULES = [
   'packages/tool-runtime/tool-loop',
   'packages/tool-runtime/runtime',
   'packages/tool-runtime/mcp-executor',
+  'packages/tool-runtime/agent-plan-update-capability',
   'lib/agent/progress',
   'lib/repositories/task-repository',
   'lib/repositories/mcp-config-repository',
   'lib/agent/command-step-history',
+  'lib/agent/filesystem-write-receipt',
   'lib/agent-client',
   'lib/task-store',
   'lib/agent/approval',
@@ -49,6 +52,7 @@ const MODULES = [
   'lib/tools/artifacts',
   'lib/tools/file',
   'lib/tools/terminal',
+  'lib/tools/plan',
   'lib/tools/image',
   'lib/tools/skills',
   'lib/tools/tabbit',
@@ -211,6 +215,10 @@ export async function buildToolRuntimeModule() {
 
 export async function buildMcpExecutorModule() {
   return load('packages/tool-runtime/mcp-executor.mjs');
+}
+
+export async function buildAgentPlanUpdateCapabilityModule() {
+  return load('packages/tool-runtime/agent-plan-update-capability.mjs');
 }
 
 export async function buildContextBudgetModule() {

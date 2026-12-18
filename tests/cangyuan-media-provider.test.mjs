@@ -497,6 +497,43 @@ test('music normalizer preserves text-only and non-MP3 artifacts as successful o
   ]);
 });
 
+test('ElevenLabs voice changer maps its documented audio, registered voice, and optional controls', () => {
+  assert.deepEqual(provider.buildCangyuanMusicPayload('elevenlabs-voice-changer', {
+    audioUrl: 'https://cdn.example.test/source.wav', durationMinutes: 1.25, voiceId: 'voice-123',
+    modelVersion: 'multilingual', seed: 0, similarityBoost: 0, stability: 1,
+    removeBackgroundNoise: true, responseFormat: 'wav', sampleRate: '48000',
+  }), {
+    model: 'elevenlabs-voice-changer', n: 1,
+    audio_url: 'https://cdn.example.test/source.wav', duration_minutes: 1.25, voice_id: 'voice-123',
+    model_version: 'multilingual', seed: 0, similarity_boost: 0, stability: 1,
+    remove_background_noise: true, response_format: 'wav', sample_rate: '48000',
+  });
+  assert.throws(() => provider.buildCangyuanMusicPayload('elevenlabs-voice-changer', {
+    audioUrl: 'https://cdn.example.test/source.wav', durationMinutes: 1,
+  }), /必须提供已登记的 voice_id/);
+  assert.throws(() => provider.buildCangyuanMusicPayload('elevenlabs-voice-changer', {
+    audioUrl: 'https://cdn.example.test/source.wav', durationMinutes: 5.01, voiceId: 'voice-123',
+  }), /必须在 0.01–5 分钟之间/);
+  assert.throws(() => provider.buildCangyuanMusicPayload('elevenlabs-voice-changer', {
+    audioUrl: 'https://cdn.example.test/source.wav', durationMinutes: 1, voiceId: 'voice-123', similarityBoost: 1.1,
+  }), /音色相似度必须在 0–1/);
+});
+
+test('ElevenLabs audio isolation requires public source audio and documented billing duration', () => {
+  assert.deepEqual(provider.buildCangyuanMusicPayload('elevenlabs-audio-isolation', {
+    audioUrl: 'https://cdn.example.test/source.mp3', durationMinutes: 0.077,
+  }), {
+    model: 'elevenlabs-audio-isolation', n: 1,
+    audio_url: 'https://cdn.example.test/source.mp3', duration_minutes: 0.077,
+  });
+  assert.throws(() => provider.buildCangyuanMusicPayload('elevenlabs-audio-isolation', {
+    audioUrl: 'https://cdn.example.test/source.mp3', durationMinutes: 0.05,
+  }), /不能小于 0.077 分钟/);
+  assert.throws(() => provider.buildCangyuanMusicPayload('elevenlabs-audio-isolation', {
+    audioUrl: 'https://127.0.0.1/source.mp3', durationMinutes: 1,
+  }), /公网音频地址/);
+});
+
 test('3D result URLs and provider states normalize without imposing a short task timeout', () => {
   assert.equal(provider.normalizeCangyuanTask('3d', { id: 'three-d', status: 'queued' }).status, 'pending');
   assert.equal(provider.normalizeCangyuanTask('3d', { id: 'three-d', status: 'in_progress' }).status, 'running');

@@ -15,6 +15,7 @@ export * from './creative-review';
 export * from './planning';
 export * from './agent-execution-context';
 export * from './agent-plan';
+export * from './agent-plan-update';
 export * from './agent-decision';
 export * from './project-command';
 export * from './project-terminal';

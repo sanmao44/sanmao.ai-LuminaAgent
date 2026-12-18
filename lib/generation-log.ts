@@ -53,6 +53,8 @@ export type GenerationLog = {
   /** Internal artifact evidence; chat responses should expose only actionable failures. */
   creativeReview?: CreativeReviewReport[];
   audioUrl?: string;
+  audioDurationSeconds?: number;
+  audioBillingMinutes?: number;
   /** Text returned by synchronous speech recognition. */
   textResult?: string;
   transcriptionSegments?: Array<{ start: number; end: number; text: string }>;

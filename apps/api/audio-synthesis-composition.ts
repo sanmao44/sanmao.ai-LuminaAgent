@@ -39,6 +39,8 @@ const audioSynthesisPort: AudioSynthesisPort = {
         ...(input.effectIntensity !== undefined ? { effectIntensity: input.effectIntensity } : {}),
         ...(input.effectPitch !== undefined ? { effectPitch: input.effectPitch } : {}),
         ...(input.effectTimbre !== undefined ? { effectTimbre: input.effectTimbre } : {}),
+        ...(input.effects !== undefined ? { effects: input.effects } : {}),
+        ...(input.timberWeights !== undefined ? { timberWeights: input.timberWeights } : {}),
         ...(input.latexRead !== undefined ? { latexRead: input.latexRead } : {}),
         ...(input.pitch !== undefined ? { pitch: input.pitch } : {}),
         ...(input.pronunciationTone ? { pronunciationTone: input.pronunciationTone } : {}),
@@ -46,6 +48,10 @@ const audioSynthesisPort: AudioSynthesisPort = {
         ...(input.soundEffects ? { soundEffects: input.soundEffects } : {}),
         ...(input.textNormalizationMode ? { textNormalizationMode: input.textNormalizationMode } : {}),
         ...(input.volume !== undefined ? { volume: input.volume } : {}),
+        ...(input.scenario ? { scenario: input.scenario } : {}),
+        ...(input.imageUrls ? { imageUrls: input.imageUrls } : {}),
+        ...(input.audioUrls ? { audioUrls: input.audioUrls } : {}),
+        ...(input.videoUrls ? { videoUrls: input.videoUrls } : {}),
         signal,
       });
       return {

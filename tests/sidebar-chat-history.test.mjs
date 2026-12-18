@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 const load = createTsRequire(new URL('../components', import.meta.url).pathname);
 const SidebarChatHistory = load('./SidebarChatHistory').default;
-const { filterChatHistoryByMode, latestChatInteractionMode, toggleChatHistorySelectionScope } = load('./sidebar-chat-history-model');
+const { filterChatHistoryByMode, formatChatExecutionSummary, latestChatExecutionSummary, latestChatInteractionMode, toggleChatHistorySelectionScope } = load('./sidebar-chat-history-model');
 
 const Icon = ({ name, size }) => createElement('i', { 'data-icon': name, 'data-size': size });
 const sessions = [
@@ -201,4 +201,53 @@ test('busy work sessions are described as work in progress', () => {
 
   assert.match(markup, /工作进行中…/u);
   assert.doesNotMatch(markup, /正在回答…/u);
+});
+
+test('work history summarizes the latest verified run and opens the full execution record', () => {
+  const plan = {
+    revision: 1,
+    status: 'completed',
+    objective: '修复入口并运行检查',
+    acceptanceCriteria: ['检查通过'],
+    currentStepId: 'verify',
+    steps: [
+      { id: 'inspect', kind: 'inspect', label: '检查项目', purpose: '读取相关文件', status: 'completed' },
+      { id: 'verify', kind: 'execute', label: '运行检查', purpose: '核对修改', status: 'completed' },
+    ],
+  };
+  const verificationSummary = {
+    passed: ['test'], pending: ['build'], checks: { passed: 1, total: 2 },
+    verifiedReadbacks: 0, pendingReadbacks: 0, pendingRetests: 0, unconfirmed: false,
+  };
+  const messages = [
+    { role: 'user', content: '修复项目', interactionMode: 'work' },
+    { role: 'assistant', content: '结果', executionPlan: plan, verificationSummary,
+      commandSteps: [
+        { id: 'read', kind: 'tool', label: '读取文件', toolName: 'read_text_file', state: 'succeeded', durationMs: 1,
+          filesystemReadReceipt: { path: { role: 'target', rootLabel: '项目', path: 'src/agent.ts' }, status: 'succeeded', content_digest_recorded: true } },
+        { id: 'edit', kind: 'tool', label: '编辑文件', toolName: 'edit_file', state: 'succeeded', durationMs: 1,
+          filesystemWrite: { paths: [{ role: 'target', rootLabel: '项目', path: 'src/other.ts' }] } },
+      ] },
+  ];
+  const summary = latestChatExecutionSummary(messages);
+  assert.equal(summary.status, 'needs_review', 'a successful run with a pending check must remain visibly unverified');
+  assert.equal(summary.currentStepNumber, 2);
+  assert.equal(summary.checksPassed, 1);
+  assert.equal(summary.checksTotal, 2);
+  assert.equal(summary.fileCount, 2);
+  assert.equal(formatChatExecutionSummary(summary), '待核验 · 验收 1/2 · 2 个文件');
+  assert.equal(formatChatExecutionSummary({ ...summary, status: 'waiting' }, true), '等待确认',
+    'a busy session awaiting approval must not be presented as actively running');
+  assert.match(formatChatExecutionSummary({ ...summary, status: 'failed' }, true), /^失败/u,
+    'a terminal failure must remain visible while the session is settling');
+
+  const session = { id: 'work-result', title: '修复项目', updatedAt: 1, messages };
+  const markup = renderToStaticMarkup(createElement(SidebarChatHistory, {
+    ...baseProps, sessions: [session], filteredSessions: [session],
+  }));
+  assert.match(markup, /chat-history-execution-summary" data-status="needs_review">待核验 · 验收 1\/2 · 2 个文件/u);
+  assert.match(markup, /打开会话查看执行步骤、实际输出和文件差异/u);
+
+  assert.equal(latestChatExecutionSummary([...messages, { role: 'user', content: '只解释方案', interactionMode: 'conversation' }]), undefined,
+    'a newer ordinary conversation must not inherit the previous work receipt');
 });

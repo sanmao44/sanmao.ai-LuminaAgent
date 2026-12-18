@@ -1016,6 +1016,38 @@ test('managed command receipts show the running process and preserve a real fail
   assert.deepEqual((await reloaded.readAgentAssistantRun(owner, runId)).commandSteps, [failedStep]);
 });
 
+test('managed file write receipts preserve relative paths and reject absolute paths', async () => {
+  const runId = 'assistant-file-write-receipt';
+  await startAgentAssistantRun({ body: {}, signal: new AbortController().signal }, runId, owner, async (_input, execution) => {
+    execution.recordCommandStep({
+      id: `${runId}:write`, kind: 'tool', label: 'MCP 调用', toolName: 'write_file', state: 'succeeded', durationMs: 8,
+      filesystemWrite: {
+        operation: 'write_file', mode: 'mutation', status: 'succeeded',
+        paths: [{ role: 'target', path: 'src/index.ts', rootLabel: '项目目录' }],
+        verification: 'tool_reported_success',
+        diff: '--- /private/user/project/src/index.ts\n+++ /private/user/project/src/index.ts\n@@ -1 +1 @@\n-old\n+new',
+      },
+    });
+    execution.recordCommandStep({
+      id: `${runId}:invalid`, kind: 'tool', label: 'MCP 调用', toolName: 'write_file', state: 'succeeded', durationMs: 2,
+      filesystemWrite: {
+        operation: 'write_file', mode: 'mutation', status: 'succeeded',
+        paths: [{ role: 'target', path: '/private/user/secrets.txt', rootLabel: '项目目录' }],
+        verification: 'tool_reported_success',
+      },
+    });
+    return { kind: 'json', body: { ok: true, message: 'done' } };
+  });
+  const succeeded = await waitForRun(runId, 'succeeded');
+  assert.equal(succeeded.commandSteps.length, 2);
+  assert.deepEqual(succeeded.commandSteps[0].filesystemWrite.paths, [
+    { role: 'target', path: 'src/index.ts', rootLabel: '项目目录' },
+  ]);
+  assert.match(succeeded.commandSteps[0].filesystemWrite.diff, /^--- 项目目录\/src\/index\.ts/mu);
+  assert.doesNotMatch(succeeded.commandSteps[0].filesystemWrite.diff, /\/private\/user/u);
+  assert.equal('filesystemWrite' in succeeded.commandSteps[1], false);
+});
+
 test('missing LibreOffice settles as failed with automatic preparation guidance in chat-facing status', async () => {
   const runId = 'assistant-office-engine-missing';
   const artifactId = '716b1af5-20fd-4bdb-a2b2-407439662af1';

@@ -22,6 +22,10 @@ const loader = createTsRequire(process.cwd(), {
     __esModule: true,
     default: ({ label }) => createElement('div', null, label),
   },
+  '@/components/audio/SpeechVoiceRegistration': {
+    __esModule: true,
+    default: () => createElement('div', null, 'voice registration UI'),
+  },
   './CangyuanMusicOptionsFields.css': {},
 });
 const musicFieldsModule = loader('./components/cangyuan/CangyuanMusicOptionsFields');
@@ -76,7 +80,7 @@ test('Suno stem UI makes type optional and only requires a track name for advanc
 });
 
 test('audio-node option layout renders every registered music and sound-effect model profile', () => {
-  assert.equal(CANGYUAN_MUSIC_MODEL_PROFILE_LIST.length, 30);
+  assert.equal(CANGYUAN_MUSIC_MODEL_PROFILE_LIST.length, 32);
 
   for (const profile of CANGYUAN_MUSIC_MODEL_PROFILE_LIST) {
     const markup = renderToStaticMarkup(createElement(CangyuanMusicOptionsFields, {
@@ -88,6 +92,26 @@ test('audio-node option layout renders every registered music and sound-effect m
 
     assert.match(markup, /class="cangyuan-music-options(?:\s|\")/, profile.modelId);
     assert.doesNotMatch(markup, /<details/, profile.modelId);
+  }
+});
+
+test('ElevenLabs audio processing controls expose billing duration, uploads, and only the documented voice registration path', () => {
+  for (const [modelId, minimum, maximum, durationLabel] of [
+    ['elevenlabs-voice-changer', '0.01', '5', '要变声的录音'],
+    ['elevenlabs-audio-isolation', '0.077', undefined, '待处理录音'],
+  ]) {
+    const markup = renderToStaticMarkup(createElement(CangyuanMusicOptionsFields, {
+      profile: getCangyuanMusicModelProfile(modelId),
+      options: { audioUrl: 'https://cdn.example.test/source.mp3', durationMinutes: Number(minimum), ...(modelId === 'elevenlabs-voice-changer' ? { voiceId: 'voice-1' } : {}) },
+      onChange: () => undefined,
+      modelId: 'registry-model-id',
+    }));
+    assert.match(markup, new RegExp(durationLabel));
+    assert.match(markup, new RegExp(`min="${minimum}"`));
+    if (maximum) assert.match(markup, new RegExp(`max="${maximum}"`));
+    else assert.doesNotMatch(markup, /aria-label="音频时长（分钟）"[^>]*max=/);
+    assert.match(markup, /按此计费/);
+    assert.equal(markup.includes('voice registration UI'), modelId === 'elevenlabs-voice-changer');
   }
 });
 

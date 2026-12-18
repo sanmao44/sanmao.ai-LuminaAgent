@@ -1,6 +1,6 @@
 export type CangyuanAudioTaskResponse =
   | { kind: 'task'; task: Record<string, unknown> }
-  | { kind: 'url'; url: string }
+  | { kind: 'url'; url: string; contentType?: string }
   | { kind: 'direct'; data: Buffer; contentType: string };
 
 export type CangyuanAudioTaskRequest = {
@@ -68,9 +68,17 @@ export async function requestCangyuanAudioTask(
   }
 
   if (input.operation === 'speech') {
-    const audioUrl = asRecord(initial.payload).audio_url;
+    const record = asRecord(initial.payload);
+    const data = asRecord(record.data);
+    const result = asRecord(data.result);
+    const firstAudio = Array.isArray(result.audios) ? asRecord(result.audios[0]) : {};
+    const audioUrl = firstAudio.url ?? record.audio_url;
     if (typeof audioUrl === 'string' && audioUrl.trim()) {
-      return { kind: 'url', url: audioUrl.trim() };
+      return {
+        kind: 'url',
+        url: audioUrl.trim(),
+        ...(typeof firstAudio.mime_type === 'string' ? { contentType: firstAudio.mime_type } : {}),
+      };
     }
   }
 

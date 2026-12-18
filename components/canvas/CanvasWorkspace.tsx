@@ -4139,12 +4139,16 @@ export default function SuperCanvas() {
         Boolean(event.target.closest(".media-viewer-stage"));
       if (overMediaViewer || event.ctrlKey || event.metaKey) return;
       if (isCanvasWheelIsolatedTargetWithOptions(event.target, true)) return;
-      handleCanvasTrackpadPanWheel(event, (deltaX, deltaY) => {
-        updateDoc((value) => ({
-          ...value,
-          camera: panCanvasCameraByWheel(value.camera, deltaX, deltaY),
-        }));
-      });
+      handleCanvasTrackpadPanWheel(
+        event,
+        (deltaX, deltaY) => {
+          updateDoc((value) => ({
+            ...value,
+            camera: panCanvasCameraByWheel(value.camera, deltaX, deltaY),
+          }));
+        },
+        (clientX, clientY, factor) => zoomAt(clientX, clientY, factor),
+      );
     };
     stage.addEventListener("wheel", handlePanWheel, {
       capture: true,

@@ -43,6 +43,8 @@ test("continuous pixel scrolling pans while classic wheel ticks zoom", () => {
   }
   assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 40, -120), false);
   assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 80, -120), false);
+  assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 742.857, -109), false);
+  assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 90.909, -90.909), true);
   assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 100, -120), false);
   assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 120, -120), false);
   assert.equal(gestures.shouldCanvasPanWithWheel(0, 0, 24), false);
@@ -60,6 +62,44 @@ test("continuous pixel scrolling pans while classic wheel ticks zoom", () => {
   );
 });
 
+test("Windows mouse wheel zoom uses one normalized wheel tick", () => {
+  const effects = [];
+  let result;
+  const event = {
+    deltaMode: 0,
+    deltaX: 0,
+    deltaY: -90.90908753125993,
+    wheelDeltaY: 109,
+    clientX: 420,
+    clientY: 280,
+    preventDefault: () => effects.push("preventDefault"),
+    stopPropagation: () => effects.push("stopPropagation"),
+  };
+  assert.equal(gestures.handleCanvasTrackpadPanWheel(event, () => assert.fail("mouse wheel must not pan"), (...args) => { result = args; }), true);
+  assert.deepEqual(effects, ["preventDefault", "stopPropagation"]);
+  assert.deepEqual(result, [420, 280, Math.exp(109 * 0.0014)]);
+  assert.equal(gestures.canvasMouseWheelZoomFactor(109), Math.exp(109 * 0.0014));
+});
+
+test("large Windows wheel pixels still normalize to one legacy wheel tick", () => {
+  const zooms = [];
+  const event = {
+    deltaMode: 0,
+    deltaX: 0,
+    deltaY: 742.857,
+    wheelDeltaY: -109,
+    clientX: 420,
+    clientY: 280,
+    preventDefault() {},
+    stopPropagation() {},
+  };
+  assert.equal(
+    gestures.handleCanvasTrackpadPanWheel(event, () => assert.fail("mouse wheel must not pan"), (...args) => zooms.push(args)),
+    true,
+  );
+  assert.deepEqual(zooms, [[420, 280, Math.exp(-109 * 0.0014)]]);
+});
+
 test("ambiguous vertical wheel stays available to the canvas zoom handler", () => {
   const effects = [];
   const event = {
@@ -70,7 +110,11 @@ test("ambiguous vertical wheel stays available to the canvas zoom handler", () =
     stopPropagation: () => effects.push("stopPropagation"),
   };
   assert.equal(
-    gestures.handleCanvasTrackpadPanWheel(event, () => assert.fail("vertical wheel must not pan without a trackpad signal")),
+    gestures.handleCanvasTrackpadPanWheel(
+      event,
+      () => assert.fail("vertical wheel must not pan without a trackpad signal"),
+      () => assert.fail("ambiguous vertical wheel must not be handled here"),
+    ),
     false,
   );
   assert.deepEqual(effects, []);
@@ -88,7 +132,11 @@ test("canvas consumes trackpad pan before browser navigation and forwards its de
     stopPropagation: () => effects.push("stopPropagation"),
   };
   assert.equal(
-    gestures.handleCanvasTrackpadPanWheel(event, (x, y) => { delta = { x, y }; }),
+    gestures.handleCanvasTrackpadPanWheel(
+      event,
+      (x, y) => { delta = { x, y }; },
+      () => assert.fail("trackpad pan must not zoom"),
+    ),
     true,
   );
   assert.deepEqual(effects, ["preventDefault", "stopPropagation"]);

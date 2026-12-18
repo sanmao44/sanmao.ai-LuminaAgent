@@ -1,14 +1,38 @@
 'use client';
 
 import WorkspaceIcon from '@/components/WorkspaceIcon';
-import { useEffect, useRef } from 'react';
+import { Fragment, useEffect, useRef } from 'react';
 import type { AgentCommandStep } from '@/packages/contracts/local-command';
-import type { AgentExecutionStep } from '@/packages/contracts/agent-execution-step';
+import type { AgentExecutionStep, AgentFileOperationReceipt, AgentFilesystemReadReceipt } from '@/packages/contracts/agent-execution-step';
 import { isAgentCommandStep } from '@/packages/contracts/agent-execution-step';
 
 const STATUS: Record<AgentCommandStep['state'], string> = {
   running: '运行中', succeeded: '成功', failed: '失败', timed_out: '超时', cancelled: '已取消', unknown: '待核对',
 };
+const FILE_OPERATION_LABEL: Record<AgentFileOperationReceipt['operation'], string> = {
+  write_file: '写入文件', edit_file: '编辑文件', create_directory: '创建目录', move_file: '移动文件',
+};
+const FILE_VERIFICATION_LABEL: Record<AgentFileOperationReceipt['verification'], string> = {
+  not_verified: '未做读回核验',
+  tool_reported_success: '工具报告成功，未做读回核验',
+  readback_verified: '写入后读回核验通过',
+  move_verified: '移动后的源与目标已核对',
+  preview_only: '仅生成差异预览，未写入文件',
+};
+
+function displayFilePath(path: AgentFileOperationReceipt['paths'][number] | AgentFilesystemReadReceipt['path']) {
+  return `${path.rootLabel}/${path.path}`;
+}
+
+function filesystemWriteSummary(receipt: AgentFileOperationReceipt) {
+  if (receipt.mode === 'preview') return `差异预览 · ${displayFilePath(receipt.paths[0])}`;
+  if (receipt.operation === 'move_file') return `移动 · ${displayFilePath(receipt.paths[0])} → ${displayFilePath(receipt.paths[1])}`;
+  return `${FILE_OPERATION_LABEL[receipt.operation]} · ${displayFilePath(receipt.paths[0])}`;
+}
+
+function filesystemReadSummary(receipt: AgentFilesystemReadReceipt) {
+  return `读取 · ${displayFilePath(receipt.path)}`;
+}
 
 function commandLine(step: AgentCommandStep) {
   return step.executable.includes('MXC 操作系统沙箱') ? step.args.join(' ') : [step.executable, ...step.args].join(' ');
@@ -74,12 +98,13 @@ export default function AgentCommandSteps({ steps, expandAll = false, live = fal
         <details key={step.id} className="agent-command-step" data-state={step.state} open={expandAll || activeParents.has(step.id) || undefined}>
           <summary title={step.kind === "tool" || step.kind === "image" ? step.toolName : step.label}>
             <span className="agent-command-caret" aria-hidden="true"><WorkspaceIcon name="right" size={13} /></span>
-            <span className="agent-command-label"><strong>{step.label}</strong><code>{step.kind === "delegation" ? `模型 · ${step.modelId}` : step.kind === "tool" ? step.toolName : step.kind === "image" ? `${step.imageCount} 张图片` : "步骤记录"}</code></span>
+            <span className="agent-command-label"><strong>{step.label}</strong><code>{step.kind === "delegation" ? `模型 · ${step.modelId}` : step.kind === "tool" ? step.filesystemWrite ? filesystemWriteSummary(step.filesystemWrite) : step.filesystemReadReceipt ? filesystemReadSummary(step.filesystemReadReceipt) : step.toolName : step.kind === "image" ? `${step.imageCount} 张图片` : "步骤记录"}</code></span>
             <span className="agent-command-status">{STATUS[step.state]}</span>
           </summary>
           <div className="agent-command-detail">
             {step.kind === "delegation" ? <><dl><dt>父任务</dt><dd><code>{step.parentRunId}</code></dd><dt>子任务</dt><dd>{step.index}</dd>{step.task ? <><dt>分工</dt><dd>{step.task}</dd></> : null}<dt>子任务运行 ID</dt><dd><code>{step.id}</code></dd>{step.modelCalls !== undefined ? <><dt>实际模型调用</dt><dd>{step.modelCalls}</dd></> : null}<dt>工具调用</dt><dd>{step.toolCalls}</dd>{step.totalTokens !== null ? <><dt>Token</dt><dd>{step.totalTokens}</dd></> : null}<dt>耗时</dt><dd>{(step.durationMs / 1_000).toFixed(2)} 秒</dd>{step.finding ? <><dt>报告</dt><dd>{step.finding}</dd></> : null}</dl>{(() => { const childCommands = steps.filter((item) => isAgentCommandStep(item) && item.agentRunId === step.id); return childCommands.length ? <section aria-label={`子智能体 ${step.index} 的 CLI 执行步骤`}><strong>CLI 执行步骤 · {childCommands.length}</strong><AgentCommandSteps steps={childCommands} expandAll={expandAll} live={live} /></section> : null; })()}</> : null}
-            {step.kind === "tool" ? <dl><dt>工具</dt><dd><code>{step.toolName}</code></dd>{step.outcome ? <><dt>结果</dt><dd>{step.outcome === "approval" ? "等待审批；未执行" : step.outcome === "denied" ? "权限阻止；未执行" : "执行停滞"}</dd></> : null}<dt>耗时</dt><dd>{(step.durationMs / 1_000).toFixed(2)} 秒</dd></dl> : null}
+            {step.kind === "tool" ? <><dl><dt>工具</dt><dd><code>{step.toolName}</code></dd>{step.filesystemWrite ? <><dt>文件操作</dt><dd>{FILE_OPERATION_LABEL[step.filesystemWrite.operation]}{step.filesystemWrite.mode === 'preview' ? '（预览）' : ''}</dd>{step.filesystemWrite.paths.map((filePath) => <Fragment key={`${step.id}-${filePath.role}`}><dt>{filePath.role === 'source' ? '原路径' : filePath.role === 'destination' ? '目标路径' : '文件路径'}</dt><dd><code>{displayFilePath(filePath)}</code></dd></Fragment>)}<dt>工具结果</dt><dd>{step.filesystemWrite.status === 'succeeded' ? '工具返回成功' : '工具返回失败'}</dd><dt>核验</dt><dd>{FILE_VERIFICATION_LABEL[step.filesystemWrite.verification]}</dd></> : null}{step.outcome ? <><dt>结果</dt><dd>{step.outcome === "approval" ? "等待审批；未执行" : step.outcome === "denied" ? "权限阻止；未执行" : "执行停滞"}</dd></> : null}<dt>耗时</dt><dd>{(step.durationMs / 1_000).toFixed(2)} 秒</dd></dl>{step.filesystemWrite?.diff ? <div><small>文件差异{step.filesystemWrite.diffTruncated ? '（已截短）' : ''}</small><CommandOutput text={step.filesystemWrite.diff} live={false} /></div> : null}</> : null}
+            {step.kind === "tool" && step.filesystemReadReceipt ? <dl><dt>文件操作</dt><dd>读取授权文件</dd><dt>文件路径</dt><dd><code>{displayFilePath(step.filesystemReadReceipt.path)}</code></dd><dt>工具结果</dt><dd>读取成功</dd><dt>内容摘要回执</dt><dd>{step.filesystemReadReceipt.content_digest_recorded ? '已记录（不含正文或摘要值）' : '没有摘要记录'}</dd><dt>耗时</dt><dd>{(step.durationMs / 1_000).toFixed(2)} 秒</dd></dl> : null}
             {step.kind === "image" ? <><dl><dt>图片</dt><dd>{step.imageCount}</dd><dt>模型输入</dt><dd>{step.modelInput === "received" ? "图像已随视觉模型请求发送；Provider 已返回响应" : step.modelInput === "pending" ? "图像准备加入下一次视觉模型请求" : "未确认发送给视觉模型"}</dd></dl>{step.previewUrls.length ? step.previewUrls.map((url, index) => <a key={`${step.id}-${index}`} href={url} target="_blank" rel="noreferrer"><img src={url} alt={`智能体查看的图像 ${index + 1}`} loading="lazy" style={{ display: "block", maxWidth: "100%", maxHeight: 300, objectFit: "contain", marginTop: 6 }} /></a>) : <small>没有可安全展示的本地预览图。</small>}</> : null}
             {step.kind === "omitted" ? <p>{step.count} 条步骤记录超过历史保留上限，未保留。</p> : null}
           </div>

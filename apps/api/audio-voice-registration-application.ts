@@ -93,8 +93,8 @@ function parseRegistrationInput(value: unknown): SpeechVoiceRegistrationInput {
   const languageTag = optionalRegistrationText(value.language_tag, '语言标签');
   const needNoiseReduction = optionalRegistrationBoolean(value.need_noise_reduction, '降噪设置');
   const hasAudioOptions = previewText !== undefined || languageTag !== undefined || needNoiseReduction !== undefined;
-  if (model !== 'minimax-voice-clone' && hasAudioOptions) {
-    throw new SpeechVoiceRegistrationInputError('试听句、语言标签和降噪设置仅适用于 MiniMax Audio 音色登记。');
+  if (model !== 'minimax-audio-voice-clone' && hasAudioOptions) {
+    throw new SpeechVoiceRegistrationInputError('试听句、语言标签和降噪设置仅适用于文档明确列出这些字段的 MiniMax Audio 兼容名。');
   }
   return {
     modelId: modelId(value.modelId),

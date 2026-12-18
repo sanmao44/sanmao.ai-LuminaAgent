@@ -1,6 +1,7 @@
 'use client';
 
 import WorkspaceIcon from '@/components/WorkspaceIcon';
+import { isMiniMaxAudioSpeechModel } from '@/packages/contracts/audio-synthesis';
 import { createPortal } from 'react-dom';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { CANVAS_Z_INDEX } from '@/lib/canvas/layers';
@@ -56,7 +57,7 @@ export default function MiniMaxVoicePicker({ model, providerKey, modelId, value,
 
   useBodyScrollLock(dialogOpen);
 
-  const isAudioCatalog = providerKey === 'cangyuan' && /^minimax-audio-speech-2\.8-(?:hd|turbo)$/u.test(model);
+  const isAudioCatalog = providerKey === 'cangyuan' && isMiniMaxAudioSpeechModel(model);
   const audioCatalogVoices = useMemo<readonly MiniMaxSystemVoice[]>(() => catalogVoices.map((voice, index) => ({
     number: index + 1,
     language: 'MiniMax Audio',

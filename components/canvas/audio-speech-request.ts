@@ -3,7 +3,9 @@ import {
   getSpeechModelProfile,
   getSpeechModelResponseFormats,
   getSpeechModelSpeedRange,
+  isSeedAudioModel,
   speechPublicModelId,
+  type SpeechAdvancedOptions,
   type SpeechOutputFormat,
 } from '@/packages/contracts/audio-synthesis';
 
@@ -32,6 +34,12 @@ export type CanvasSpeechRequestOptions = {
   effectIntensity?: number;
   effectPitch?: number;
   effectTimbre?: number;
+  effects?: SpeechAdvancedOptions['effects'];
+  timberWeights?: SpeechAdvancedOptions['timberWeights'];
+  scenario?: SpeechAdvancedOptions['scenario'];
+  imageUrls?: SpeechAdvancedOptions['imageUrls'];
+  audioUrls?: SpeechAdvancedOptions['audioUrls'];
+  videoUrls?: SpeechAdvancedOptions['videoUrls'];
   latexRead?: boolean;
   pitch?: number;
   pronunciationTone?: string;
@@ -52,7 +60,7 @@ export function buildCanvasSpeechRequest(input: CanvasSpeechRequestOptions) {
   const advancedOptions = getSpeechModelAdvancedOptions(profile?.publicModel || '', input, input.providerKey);
   return {
     text: input.text,
-    ...(input.voice.trim() && !input.voiceId?.trim() && !(profile?.supportsDialogue || profile?.requiresVoiceId) ? { voice: input.voice.trim() } : {}),
+    ...(input.voice.trim() && !input.voiceId?.trim() && !(profile?.supportsDialogue || profile?.requiresVoiceId) && !isSeedAudioModel(profile?.publicModel || '') ? { voice: input.voice.trim() } : {}),
     ...(input.modelId && input.modelId !== 'auto' ? { modelId: input.modelId } : {}),
     ...(input.format && (!formats || formats.includes(input.format)) ? { format: input.format } : {}),
     ...(input.speed !== undefined && (!profile || speedRange) ? { speed: input.speed } : {}),

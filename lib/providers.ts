@@ -16,6 +16,7 @@ import { getCangyuanImageModelProfile } from './cangyuan-image-capabilities';
 import type { CangyuanImageAdvancedParameter, CangyuanImageModelProfile } from './cangyuan-image-capabilities';
 import { isCangyuanProvider } from './cangyuan-provider';
 import { getCangyuanVideoModelCatalogEntry } from './cangyuan-video-model-catalog';
+import { getCangyuanMusicModelProfile } from '../packages/contracts/cangyuan-media';
 import { isSvgImageBytes } from './svg-image';
 import { isPublicImageAddress, providerImageReferenceReader, PROVIDER_IMAGE_REFERENCE_MAX_BYTES } from './provider-image-reference-reader';
 import { isIP } from 'node:net';
@@ -224,6 +225,18 @@ function discoveredModelCapabilities(item: any, provider?: RuntimeProvider, id =
   }
   if (/text[-_ ]?to[-_ ]?music|music[-_ ]?(?:generation|generate|creation)|\/music\/(?:generations|generate)(?:[/?"'\s]|$)/i.test(text)) {
     capabilities.push('music-generate');
+  }
+  if (isCangyuanProvider(provider)) {
+    const cangyuanMusicProfile = getCangyuanMusicModelProfile(id);
+    if (cangyuanMusicProfile?.family === 'elevenlabs-audio-processing') {
+      if (cangyuanMusicProfile.modelId === 'elevenlabs-voice-changer') capabilities.push('voice-conversion');
+      if (cangyuanMusicProfile.modelId === 'elevenlabs-audio-isolation') capabilities.push('audio-isolation');
+      capabilities.push('music-generate');
+    } else if (cangyuanMusicProfile?.family === 'suno-sfx' || cangyuanMusicProfile?.family === 'elevenlabs-sfx') {
+      capabilities.push('sound-effect');
+    } else if (cangyuanMusicProfile) {
+      capabilities.push('music-generate');
+    }
   }
   if (/(?:sound[-_ ]?effects?|\bsfx\b|foley)/i.test(text)) {
     capabilities.push('sound-effect');

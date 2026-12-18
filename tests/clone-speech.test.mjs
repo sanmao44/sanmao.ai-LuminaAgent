@@ -161,6 +161,31 @@ test('MiniMax 2.8 HD/Turbo speech maps documented controls to provider field nam
   } finally { stub.restore(); }
 });
 
+test('MiniMax Audio speech forwards its documented top-level fields without interpreting nested JSON', async () => {
+  const stub = stubFetch(() => audioResponse(mp3, 'audio/mpeg'));
+  const effects = { providerOpaqueOption: { enabled: true } };
+  const timberWeights = [{ providerOpaqueOption: 0.7 }, 'opaque'];
+  const input = {
+    text: 'MiniMax Audio JSON 参数', voiceId: 'audio-catalog-voice', format: 'mp3', speed: 1.25,
+    language: 'Chinese,Yue', bitrate: '128000', channel: '2', pitch: -3, sampleRate: '44100',
+    volume: 1.4, effects, timberWeights,
+  };
+  try {
+    for (const model of ['minimax-speech-2.8-hd@ID53744', 'minimax-audio-speech-2.8-turbo']) {
+      await speech.synthesizeSpeech(cangyuanRuntime(model), input);
+      assert.deepEqual(stub.calls.at(-1).body, {
+        model, input: input.text, response_format: 'mp3', voice_id: 'audio-catalog-voice', speed: 1.25,
+        language_boost: 'Chinese,Yue', bitrate: 128000, channel: 2, pitch: -3, sample_rate: 44100,
+        volume: 1.4, effects, timber_weights: timberWeights,
+      });
+    }
+    await assert.rejects(() => speech.synthesizeSpeech(cangyuanRuntime('minimax-speech-2.8-hd'), {
+      ...input, aigcWatermark: true,
+    }), /不支持这些设置.*生成内容水印/);
+    assert.equal(stub.calls.length, 2);
+  } finally { stub.restore(); }
+});
+
 test('legacy MiniMax system voice IDs resolve to the same official voice while other providers keep their native values', async () => {
   const stub = stubFetch(() => audioResponse(mp3, 'audio/mpeg'));
   try {

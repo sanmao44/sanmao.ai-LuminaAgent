@@ -14,6 +14,8 @@ type Props = {
   disabled?: boolean;
   maxFileBytes?: number;
   maxDurationSeconds?: number;
+  minDurationSeconds?: number;
+  onAudioDurationChange?: (durationSeconds: number | null) => void;
   note?: string;
   accept?: string;
   requirePng?: boolean;
@@ -23,19 +25,19 @@ type Props = {
 type UploadResponse = { url?: unknown; expiresAt?: unknown; error?: unknown };
 
 const MAX_SIZE_BYTES: Record<CangyuanMediaUploadKind, number> = {
-  audio: 25 * 1024 * 1024,
+  audio: 50 * 1024 * 1024,
   image: 30 * 1024 * 1024,
   video: 25 * 1024 * 1024,
 };
 
 const ACCEPTED_FILES: Record<CangyuanMediaUploadKind, string> = {
-  audio: '.mp3,.wav,.ogg,.flac,.aac,.m4a,audio/mpeg,audio/wav,audio/ogg,audio/flac,audio/aac,audio/mp4',
+  audio: '.mp3,.wav,.ogg,.flac,.aac,.m4a,.mp4,audio/mpeg,audio/wav,audio/ogg,audio/flac,audio/aac,audio/mp4,video/mp4',
   image: '.jpg,.jpeg,.png,.webp,.gif,image/jpeg,image/png,image/webp,image/gif',
   video: '.mp4,.mov,.webm,video/mp4,video/quicktime,video/webm',
 };
 
 const MAX_SIZE_LABEL: Record<CangyuanMediaUploadKind, string> = {
-  audio: 'MP3、WAV、OGG、FLAC、AAC、M4A · 最大 25 MiB',
+  audio: 'MP3、WAV、OGG、FLAC、AAC、M4A、MP4 · 最大 50 MiB',
   image: 'JPG、PNG、WebP、GIF · 最大 30 MiB',
   video: 'MP4、MOV、WebM · 最大 25 MiB',
 };
@@ -56,6 +58,8 @@ export default function CangyuanMediaUploadField({
   disabled = false,
   maxFileBytes,
   maxDurationSeconds,
+  minDurationSeconds,
+  onAudioDurationChange,
   note,
   accept,
   requirePng = false,
@@ -90,10 +94,16 @@ export default function CangyuanMediaUploadField({
       setError(`${KIND_LABEL[kind]}不能超过 ${Number.isInteger(effectiveMaxMiB) ? effectiveMaxMiB : effectiveMaxMiB.toFixed(1)} MiB。`);
       return;
     }
-    if (kind === 'audio' && maxDurationSeconds !== undefined) {
+    let audioDuration: number | undefined;
+    if (kind === 'audio' && (maxDurationSeconds !== undefined || minDurationSeconds !== undefined || onAudioDurationChange)) {
       try {
         const duration = await readAudioDuration(file);
-        if (duration > maxDurationSeconds) {
+        audioDuration = duration;
+        if (minDurationSeconds !== undefined && duration < minDurationSeconds) {
+          setError(`音频时长不能短于 ${minDurationSeconds} 秒。`);
+          return;
+        }
+        if (maxDurationSeconds !== undefined && duration > maxDurationSeconds) {
           setError(`音频时长不能超过 ${maxDurationSeconds} 秒。`);
           return;
         }
@@ -109,7 +119,9 @@ export default function CangyuanMediaUploadField({
     const form = new FormData();
     const uploadFile = requirePng && !file.type
       ? new File([file], file.name, { type: 'image/png', lastModified: file.lastModified })
-      : file;
+      : kind === 'audio' && file.name.toLowerCase().endsWith('.mp4') && file.type.toLowerCase() === 'video/mp4'
+        ? new File([file], file.name, { type: 'audio/mp4', lastModified: file.lastModified })
+        : file;
     form.set('file', uploadFile);
     form.set('kind', kind);
 
@@ -124,6 +136,7 @@ export default function CangyuanMediaUploadField({
         throw new Error(typeof result.error === 'string' ? result.error : `上传失败（${response.status}）`);
       }
       onChange(result.url);
+      if (audioDuration !== undefined) onAudioDurationChange?.(audioDuration);
       setFileName(file.name);
       setExpiresAt(typeof result.expiresAt === 'string' ? result.expiresAt : '');
     } catch (cause) {
@@ -139,6 +152,7 @@ export default function CangyuanMediaUploadField({
 
   function clear() {
     onChange('');
+    onAudioDurationChange?.(null);
     setFileName('');
     setExpiresAt('');
     setError('');
@@ -203,6 +217,7 @@ export default function CangyuanMediaUploadField({
             setExpiresAt('');
             setError('');
             onChange(event.target.value);
+          onAudioDurationChange?.(null);
           }}
           placeholder="https://…"
           aria-label={`${label}公网 URL`}

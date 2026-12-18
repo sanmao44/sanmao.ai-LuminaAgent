@@ -17,13 +17,14 @@ export type ToolPermissions =
   | 'fs:write'
   /** 会改动本机以外的数据（MCP 远程工具、以后的插件）。 */
   | 'external:write'
-  | 'process';
+  | 'process'
+  | 'agent:plan';
 
 /** 工具来源：native 内置、mcp 远程服务、plugin 插件清单。 */
 export type ToolSource = 'native' | 'mcp' | 'plugin';
 
 /** 能力标签：供 Agent 侧做行为分支，不参与下发判断。 */
-export type ToolTag = 'artifact' | 'archive' | 'image' | 'file' | 'video' | 'web' | 'skill' | 'tabbit' | 'mcp' | 'mcp-admin' | 'canvas' | 'command';
+export type ToolTag = 'artifact' | 'archive' | 'image' | 'file' | 'video' | 'web' | 'skill' | 'tabbit' | 'mcp' | 'mcp-admin' | 'canvas' | 'command' | 'plan';
 
 /**
  * 工具风险等级，口径按任务书 §9：
@@ -60,6 +61,8 @@ export type ToolGatingContext = {
   commandExecution?: boolean;
   /** 当前有已授权的项目工作区，可按需选择逐次审批的终端工具。 */
   projectTerminalExecution?: boolean;
+  /** A multi-step AgentRun may revise its uncompleted execution plan. */
+  agentPlanUpdate?: boolean;
   /** The current request explicitly asks to download a public video URL. */
   videoDownload?: boolean;
   /** 本轮明确要求盘点已授权的本地素材目录。 */
@@ -115,6 +118,7 @@ export const TOOL_GATE = {
   command: (context: ToolGatingContext) => Boolean(context.commandExecution),
   /** 有选中项目时才下发；执行本身仍逐次审批。 */
   projectTerminal: (context: ToolGatingContext) => Boolean(context.projectTerminalExecution),
+  planUpdate: (context: ToolGatingContext) => Boolean(context.agentPlanUpdate),
   video: (context: ToolGatingContext) => Boolean(context.videoDownload),
 } satisfies Record<string, (context: ToolGatingContext) => boolean>;
 

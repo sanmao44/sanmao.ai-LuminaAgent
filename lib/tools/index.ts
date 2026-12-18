@@ -10,6 +10,7 @@ import { selectToolsForTurn } from './selector';
 import { canvasPatchTool } from './canvas';
 import { videoDownloadTool } from './video';
 import { projectTerminalTool } from './terminal';
+import { agentPlanUpdateTool } from './plan';
 
 export * from './registry';
 export * from './executor';
@@ -34,6 +35,7 @@ export const TOOL_REGISTRY: readonly ToolDefinition[] = [
   canvasPatchTool,
   videoDownloadTool,
   projectTerminalTool,
+  agentPlanUpdateTool,
 ];
 
 const TOOL_BY_NAME = new Map(TOOL_REGISTRY.map((tool) => [tool.name, tool]));

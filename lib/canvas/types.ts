@@ -368,6 +368,12 @@ export type CanvasAudioDraft = {
   effectIntensity?: number;
   effectPitch?: number;
   effectTimbre?: number;
+  effects?: SpeechAdvancedOptions['effects'];
+  timberWeights?: SpeechAdvancedOptions['timberWeights'];
+  scenario?: SpeechAdvancedOptions['scenario'];
+  imageUrls?: SpeechAdvancedOptions['imageUrls'];
+  audioUrls?: SpeechAdvancedOptions['audioUrls'];
+  videoUrls?: SpeechAdvancedOptions['videoUrls'];
   latexRead?: boolean;
   pitch?: number;
   pronunciationTone?: string;

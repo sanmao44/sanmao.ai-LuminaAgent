@@ -19,6 +19,8 @@ import type { AgentCommandReceipt, AgentCommandStep } from '../contracts/local-c
 import { executeProjectTerminalCapability } from './project-terminal-capability';
 import { executeAssetDiscoveryCapability } from './asset-discovery-capability';
 import type { AgentAssetDiscoveryPort } from '../contracts/asset-discovery';
+import type { AgentPlanUpdatePort } from '../contracts/agent-plan-update';
+import { executeAgentPlanUpdateCapability } from './agent-plan-update-capability';
 export interface ToolExecutionAdapterBindings {
   observer?: RuntimeObserver;
   toolExecutionKind(name: unknown, tools: readonly unknown[]): string | null;
@@ -51,11 +53,12 @@ export interface ToolExecutionAdapterBindings {
   projectTerminalDirectory?: string;
   onProjectTerminalStep?: (step: AgentCommandStep) => void;
   assetDiscovery?: AgentAssetDiscoveryPort;
+  agentPlanUpdate?: AgentPlanUpdatePort;
 }
 export type ToolCallRun = { results: ChatMessage[]; deferred?: true; stalled?: true };
 export type ToolExecutionAdapterDependencies = ToolExecutionAdapterBindings & { state: ToolRuntimeState };
 export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDependencies) {
-  const { state, observer, toolExecutionKind, mcpTools, toolDefinitions = mcpTools, reportToolProgress, agentToolProgress, latest, requestController, normalizeGeneratedFile, deliverGeneratedFile, skillContext, skillPorts, skillInstaller, canvasDocument, parseToolArguments, validateCanvasPatch, imagePorts, mcpPorts, artifactInfrastructure, saveArtifactToProject, agentRunId, executionPublicState, videoDownload, deliverVideoToProject, videoStoragePath, projectCommand, projectTerminal, projectTerminalDirectory, onProjectTerminalStep, assetDiscovery } = dependencies;
+  const { state, observer, toolExecutionKind, mcpTools, toolDefinitions = mcpTools, reportToolProgress, agentToolProgress, latest, requestController, normalizeGeneratedFile, deliverGeneratedFile, skillContext, skillPorts, skillInstaller, canvasDocument, parseToolArguments, validateCanvasPatch, imagePorts, mcpPorts, artifactInfrastructure, saveArtifactToProject, agentRunId, executionPublicState, videoDownload, deliverVideoToProject, videoStoragePath, projectCommand, projectTerminal, projectTerminalDirectory, onProjectTerminalStep, assetDiscovery, agentPlanUpdate } = dependencies;
   return async (input: { call: ToolRuntimeCall; policy: ToolPolicyDecision; args: Record<string, unknown>; executionContext?: unknown }): Promise<ToolCallRun> => {
     const { call, policy, args } = input;
     const executionContext = input.executionContext as { stepCalls: readonly ToolCall[]; callIndex: number } | undefined;
@@ -65,6 +68,11 @@ export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDep
     const results: ChatMessage[] = [];
       const kind = toolExecutionKind(call?.function?.name, toolDefinitions);
       reportToolProgress(agentToolProgress(kind, String(call?.function?.name || ''), policy.tool?.mcp));
+      if (kind === 'plan-update') {
+        const execution = executeAgentPlanUpdateCapability({ callId: call.id, args, signal: requestController.signal, port: agentPlanUpdate });
+        results.push(execution.message);
+        return { results };
+      }
       if (kind === 'file') {
         const execution = executeFileCapability({
           callId: call.id,

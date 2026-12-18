@@ -4,9 +4,18 @@ import { useMemo } from 'react';
 import SelectMenu from '@/components/SelectMenu';
 import MiniMaxVoicePicker from '@/components/audio/MiniMaxVoicePicker';
 import SpeechVoiceRegistration from '@/components/audio/SpeechVoiceRegistration';
-import type { SpeechAdvancedOptions as SpeechAdvancedOptionsValue, SpeechDialogueLine, SpeechModelProfile, SpeechOutputFormat } from '@/packages/contracts/audio-synthesis';
+import { isMiniMaxAudioSpeechModel, isMiniMaxLegacySpeechTtsModel, isMiniMaxSpeechEffects, isMiniMaxSpeechTimberWeights } from '@/packages/contracts/audio-synthesis';
+import type { MiniMaxSpeechEffects, SpeechAdvancedOptions as SpeechAdvancedOptionsValue, SpeechDialogueLine, SpeechModelProfile, SpeechOutputFormat } from '@/packages/contracts/audio-synthesis';
 
-export type SpeechAdvancedDraft = Omit<SpeechAdvancedOptionsValue, 'dialogue'> & { dialogue?: SpeechDialogueLine[]; dialogueText?: string };
+export type SpeechAdvancedDraft = Omit<SpeechAdvancedOptionsValue, 'dialogue'> & {
+  dialogue?: SpeechDialogueLine[];
+  dialogueText?: string;
+  effectsJsonText?: string;
+  timberWeightsJsonText?: string;
+  imageUrlsText?: string;
+  audioUrlsText?: string;
+  videoUrlsText?: string;
+};
 
 const SPEECH_LANGUAGE_LABELS: Readonly<Record<string, string>> = {
   auto: '自动识别', zh: '中文', en: '英语', ja: '日语', ko: '韩语', de: '德语', fr: '法语',
@@ -46,6 +55,71 @@ export function speechDialogueDraftError(value: string): string | null {
   return null;
 }
 
+function parseSpeechEffectsDraft(value: string): { value?: MiniMaxSpeechEffects; error?: string } {
+  if (!value.trim()) return {};
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!isMiniMaxSpeechEffects(parsed)) return { error: '效果配置必须是 JSON 对象。' };
+    return { value: parsed as MiniMaxSpeechEffects };
+  } catch {
+    return { error: '效果配置不是有效的 JSON。' };
+  }
+}
+
+function parseSpeechTimberWeightsDraft(value: string): { value?: readonly unknown[]; error?: string } {
+  if (!value.trim()) return {};
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!isMiniMaxSpeechTimberWeights(parsed)) return { error: '音色权重必须是 JSON 数组。' };
+    return { value: parsed };
+  } catch {
+    return { error: '音色权重不是有效的 JSON。' };
+  }
+}
+
+function parseSpeechReferenceUrls(value: string, maximum: number, label: string): { urls?: string[]; error?: string } {
+  const urls = value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (urls.length > maximum) return { error: `${label}最多填写 ${maximum} 个 URL。` };
+  for (const [index, value] of urls.entries()) {
+    let url: URL;
+    try { url = new URL(value); } catch { return { error: `${label}第 ${index + 1} 行不是有效 URL。` }; }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+      return { error: `${label}必须使用无账号信息的 HTTP(S) URL。` };
+    }
+  }
+  return { urls };
+}
+
+export function speechAdvancedDraftError(profile: SpeechModelProfile | null | undefined, value: SpeechAdvancedDraft): string | null {
+  const keys = profile?.advancedOptionKeys || [];
+  if (keys.includes('scenario')) {
+    const scenario = value.scenario || 'text-reading';
+    if (scenario !== 'text-reading' && scenario !== 'omni-dubbing') return '请选择有效的 Seed Audio 场景。';
+    if (scenario === 'text-reading' && !value.voiceId?.trim()) return '文本朗读必须填写 voice_id。';
+    const images = parseSpeechReferenceUrls(value.imageUrlsText ?? value.imageUrls?.join('\n') ?? '', 1, '参考图片');
+    const audios = parseSpeechReferenceUrls(value.audioUrlsText ?? value.audioUrls?.join('\n') ?? '', 6, '参考音频');
+    const videos = parseSpeechReferenceUrls(value.videoUrlsText ?? value.videoUrls?.join('\n') ?? '', 1, '参考视频');
+    if (images.error || audios.error || videos.error) return images.error || audios.error || videos.error || null;
+    if (scenario === 'text-reading' && (images.urls?.length || audios.urls?.length || videos.urls?.length)) {
+      return '文本朗读不能传参考图片、音频或视频。';
+    }
+    if (scenario === 'omni-dubbing' && images.urls?.length && (audios.urls?.length || videos.urls?.length)) {
+      return '参考图片不能与参考音频或视频同时使用。';
+    }
+  }
+  if (keys.includes('effects')) {
+    const effectsText = value.effectsJsonText ?? (value.effects ? JSON.stringify(value.effects, null, 2) : '');
+    const effects = parseSpeechEffectsDraft(effectsText);
+    if (effects.error) return effects.error;
+  }
+  if (keys.includes('timberWeights')) {
+    const timberWeightsText = value.timberWeightsJsonText ?? (value.timberWeights ? JSON.stringify(value.timberWeights, null, 2) : '');
+    const timberWeights = parseSpeechTimberWeightsDraft(timberWeightsText);
+    if (timberWeights.error) return timberWeights.error;
+  }
+  return null;
+}
+
 function dialogueDraftFromValue(lines: readonly SpeechDialogueLine[] | undefined) {
   return lines?.map((line) => `${line.voice} | ${line.text}`).join('\n') || '';
 }
@@ -65,9 +139,15 @@ export default function SpeechAdvancedOptions({ profile, value, onChange, disabl
   const dialogueText = value.dialogueText ?? dialogueDraftFromValue(value.dialogue);
   const dialogueError = speechDialogueDraftError(dialogueText);
   const update = (patch: Partial<SpeechAdvancedDraft>) => onChange({ ...value, ...patch });
-  const isMiniMaxSpeech = /^(?:minimax-speech|minimax-audio-speech)-2\.8-(?:hd|turbo)(?:-tts)?$/.test(profile.publicModel);
-  const isCurrentMiniMaxSpeech = /^(?:minimax-speech|minimax-audio-speech)-2\.8-(?:hd|turbo)$/.test(profile.publicModel);
+  const isCurrentMiniMaxSpeech = isMiniMaxAudioSpeechModel(profile.publicModel);
+  const isMiniMaxSpeech = isCurrentMiniMaxSpeech || isMiniMaxLegacySpeechTtsModel(profile.publicModel);
   const isLegacyMiniMaxSpeech = isMiniMaxSpeech && !isCurrentMiniMaxSpeech;
+  const effectsJsonText = value.effectsJsonText ?? (value.effects ? JSON.stringify(value.effects, null, 2) : '');
+  const timberWeightsJsonText = value.timberWeightsJsonText ?? (value.timberWeights ? JSON.stringify(value.timberWeights, null, 2) : '');
+  const effectsDraftError = isCurrentMiniMaxSpeech ? parseSpeechEffectsDraft(effectsJsonText).error : undefined;
+  const timberWeightsDraftError = isCurrentMiniMaxSpeech ? parseSpeechTimberWeightsDraft(timberWeightsJsonText).error : undefined;
+  const isSeedAudio = profile.publicModel === 'seed-audio-1.5';
+  const seedScenario = value.scenario || 'text-reading';
   const isElevenLabsVoiceClone = profile.publicModel === 'elevenlabs-voice-clone' || profile.publicModel === 'voice-clone-tts';
   const languageOptions = useMemo(() => [
     ...(profile.languageCodes || []).map((code) => ({ value: code, label: SPEECH_LANGUAGE_LABELS[code] || code })),
@@ -78,6 +158,31 @@ export default function SpeechAdvancedOptions({ profile, value, onChange, disabl
   if (!profile.supportsAdvancedControls && !profile.supportsDialogue && !profile.supportsVoiceId) return null;
 
   const fields = <div className={`cangyuan-speech-advanced-grid${compact ? ' is-compact' : ''}`}>
+      {isSeedAudio && <>
+        <div className="cangyuan-speech-field"><span>配音场景</span><SelectMenu value={seedScenario} ariaLabel="Seed Audio 配音场景" options={[{ value: 'text-reading', label: '文本朗读' }, { value: 'omni-dubbing', label: '多模态配音' }]} onChange={(next) => update({
+          scenario: next as SpeechAdvancedDraft['scenario'],
+          ...(next === 'text-reading' ? { imageUrls: undefined, audioUrls: undefined, videoUrls: undefined, imageUrlsText: '', audioUrlsText: '', videoUrlsText: '' } : {}),
+        })} disabled={disabled} /></div>
+        <label className="cangyuan-speech-field"><span>voice_id{seedScenario === 'text-reading' ? '（必填）' : '（可选）'}</span><input value={value.voiceId ?? ''} disabled={disabled} placeholder="填写官方音色编号" onChange={(event) => update({ voiceId: event.target.value || undefined })} /><small>使用官方音色表中的编号；<a href="https://ai.cangyuansuanli.cn/docs/chapters/bytedance-seed-audio" target="_blank" rel="noreferrer">查看音色与场景说明</a></small></label>
+        {seedScenario === 'omni-dubbing' && <>
+          <label className="cangyuan-speech-field"><span>参考图片 URL（最多 1 条）</span><textarea rows={2} value={value.imageUrlsText ?? value.imageUrls?.join('\n') ?? ''} disabled={disabled} placeholder="每行一个公开可访问的 URL" onChange={(event) => {
+            const text = event.target.value;
+            const parsed = parseSpeechReferenceUrls(text, 1, '参考图片');
+            update({ imageUrlsText: text, imageUrls: parsed.error ? undefined : parsed.urls });
+          }} /></label>
+          <label className="cangyuan-speech-field"><span>参考音频 URL（最多 6 条）</span><textarea rows={3} value={value.audioUrlsText ?? value.audioUrls?.join('\n') ?? ''} disabled={disabled} placeholder="每行一个公开可访问的 URL" onChange={(event) => {
+            const text = event.target.value;
+            const parsed = parseSpeechReferenceUrls(text, 6, '参考音频');
+            update({ audioUrlsText: text, audioUrls: parsed.error ? undefined : parsed.urls });
+          }} /></label>
+          <label className="cangyuan-speech-field"><span>参考视频 URL（最多 1 条）</span><textarea rows={2} value={value.videoUrlsText ?? value.videoUrls?.join('\n') ?? ''} disabled={disabled} placeholder="每行一个公开可访问的 URL" onChange={(event) => {
+            const text = event.target.value;
+            const parsed = parseSpeechReferenceUrls(text, 1, '参考视频');
+            update({ videoUrlsText: text, videoUrls: parsed.error ? undefined : parsed.urls });
+          }} /></label>
+          <small className="cangyuan-mini-voice-note">参考图片不能与音频或视频同时使用；参考音频可以与视频同时使用。链接须能公开下载。</small>
+        </>}
+      </>}
       {profile.supportsDialogue && <label className="cangyuan-speech-field cangyuan-speech-dialogue-field">
         <span>多人对白</span>
         <textarea
@@ -123,6 +228,16 @@ export default function SpeechAdvancedOptions({ profile, value, onChange, disabl
         <label className="cangyuan-speech-field"><span>音高</span><input type="number" min={-12} max={12} step={1} value={value.pitch ?? ''} disabled={disabled} placeholder="-12 到 12" onChange={(event) => update({ pitch: event.target.value === '' ? undefined : Number(event.target.value) })} /></label>
         <div className="cangyuan-speech-field"><span>采样率</span><SelectMenu value={value.sampleRate ?? ''} ariaLabel="采样率" options={[{ value: '', label: '使用服务默认' }, ...(['8000', '16000', '22050', '24000', '32000', '44100'] as const).map((rate) => ({ value: rate, label: `${Number(rate) / 1000} kHz` }))]} onChange={(next) => update({ sampleRate: (next || undefined) as SpeechAdvancedDraft['sampleRate'] })} /></div>
         <label className="cangyuan-speech-field"><span>音量</span><input type="number" min={0.01} max={10} step={0.1} value={value.volume ?? ''} disabled={disabled} placeholder="0.01 到 10，默认 1" onChange={(event) => update({ volume: event.target.value === '' ? undefined : Number(event.target.value) })} /></label>
+        <label className="cangyuan-speech-field"><span>效果配置（JSON 对象）</span><textarea rows={4} value={effectsJsonText} disabled={disabled} placeholder="留空不发送；字段以当前型号文档为准" onChange={(event) => {
+          const next = event.target.value;
+          const parsed = parseSpeechEffectsDraft(next);
+          update({ effectsJsonText: next, effects: parsed.error ? undefined : parsed.value });
+        }} />{effectsDraftError && <small role="alert">{effectsDraftError}</small>}</label>
+        <label className="cangyuan-speech-field"><span>音色权重（JSON 数组）</span><textarea rows={4} value={timberWeightsJsonText} disabled={disabled} placeholder="留空不发送；数组项以当前型号文档为准" onChange={(event) => {
+          const next = event.target.value;
+          const parsed = parseSpeechTimberWeightsDraft(next);
+          update({ timberWeightsJsonText: next, timberWeights: parsed.error ? undefined : parsed.value });
+        }} />{timberWeightsDraftError && <small role="alert">{timberWeightsDraftError}</small>}</label>
       </>}
       {isLegacyMiniMaxSpeech && <>
         <div className="cangyuan-speech-field"><span>生成水印</span><SelectMenu value={value.aigcWatermark === undefined ? '' : String(value.aigcWatermark)} ariaLabel="生成水印" options={[{ value: '', label: '使用服务默认' }, { value: 'true', label: '开启' }, { value: 'false', label: '关闭' }]} onChange={(next) => update({ aigcWatermark: next === '' ? undefined : next === 'true' })} /></div>

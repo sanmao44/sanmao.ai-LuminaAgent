@@ -4077,3 +4077,7 @@ html[data-motion="on"] .models-page .model-group-head>.workspace-icon{transition
 .chat-history-mode-badge{display:inline-flex;align-items:center;margin-right:5px;padding:1px 5px;border:1px solid var(--agent-composer-border);border-radius:999px;background:var(--agent-history-hover);color:var(--agent-history-time);font-size:.85em;font-style:normal;font-weight:800;vertical-align:1px}
 .chat-history-mode-badge.mode-work{border-color:color-mix(in srgb,var(--accent) 38%,var(--agent-composer-border));background:var(--accent-soft-2);color:var(--accent-text)}
 .chat-history-mode-badge.mode-conversation{border-color:color-mix(in srgb,var(--agent-composer-border) 90%,transparent)}
+.chat-history-open .chat-history-execution-summary{display:block;max-width:100%;overflow:hidden;color:var(--agent-history-time);font-size:8px;font-weight:600;line-height:1.2;text-overflow:ellipsis;white-space:nowrap;-webkit-box-orient:initial;-webkit-line-clamp:initial}
+.chat-history-execution-summary[data-status="succeeded"]{color:var(--success,#37a875)}
+.chat-history-execution-summary[data-status="failed"],.chat-history-execution-summary[data-status="blocked"]{color:var(--danger,#d15b5b)}
+.chat-history-execution-summary[data-status="interrupted"],.chat-history-execution-summary[data-status="needs_review"],.chat-history-execution-summary[data-status="waiting"]{color:var(--warning,#b57824)}

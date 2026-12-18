@@ -1,8 +1,8 @@
 import type { McpToolMeta } from './mcp';
 
-export type ToolPermissions = 'network' | 'artifact:read' | 'artifact:write' | 'fs:read' | 'fs:write' | 'external:write' | 'process';
+export type ToolPermissions = 'network' | 'artifact:read' | 'artifact:write' | 'fs:read' | 'fs:write' | 'external:write' | 'process' | 'agent:plan';
 export type ToolSource = 'native' | 'mcp' | 'plugin';
-export type ToolTag = 'artifact' | 'archive' | 'image' | 'file' | 'video' | 'web' | 'skill' | 'tabbit' | 'mcp' | 'mcp-admin' | 'canvas' | 'command';
+export type ToolTag = 'artifact' | 'archive' | 'image' | 'file' | 'video' | 'web' | 'skill' | 'tabbit' | 'mcp' | 'mcp-admin' | 'canvas' | 'command' | 'plan';
 export type ToolRisk = 'read' | 'write' | 'external_side_effect' | 'dangerous';
 
 export type ToolGatingContext = {
@@ -15,6 +15,8 @@ export type ToolGatingContext = {
   commandExecution?: boolean;
   /** A selected project exists for an explicitly approved terminal command. */
   projectTerminalExecution?: boolean;
+  /** A multi-step AgentRun may revise its uncompleted execution plan. */
+  agentPlanUpdate?: boolean;
   /** The current request explicitly asks to download a public video URL. */
   videoDownload?: boolean;
 };

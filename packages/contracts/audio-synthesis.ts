@@ -13,6 +13,8 @@ export const SPEECH_OUTPUT_FORMATS = Object.freeze([
 
 export type SpeechOutputFormat = typeof SPEECH_OUTPUT_FORMATS[number];
 
+export type SeedAudioScenario = 'text-reading' | 'omni-dubbing';
+
 export const SPEECH_PLATFORM_TEXT_LIMIT = 10000;
 
 export const MINIMAX_SPEECH_LANGUAGE_OPTIONS = Object.freeze([
@@ -47,25 +49,31 @@ export type SpeechAdvancedOptionKey =
   | 'effectPitch'
   | 'effectTimbre'
   | 'effects'
+  | 'timberWeights'
   | 'latexRead'
   | 'pitch'
   | 'pronunciationTone'
   | 'sampleRate'
   | 'soundEffects'
   | 'textNormalizationMode'
-  | 'volume';
+  | 'volume'
+  | 'scenario'
+  | 'imageUrls'
+  | 'audioUrls'
+  | 'videoUrls';
 
 export const SPEECH_VOICE_PREVIEW_TEXT = '你好，这是一段音色试听。';
 
-export type MiniMaxSpeechEffects = {
-  auditoriumEcho?: boolean;
-  deepenLighten?: number;
-  lofiTelephone?: boolean;
-  nasalCrisp?: number;
-  robotic?: boolean;
-  spaciousEcho?: boolean;
-  strongerSofter?: number;
-};
+/** Officially documented as an object; nested fields are not specified here. */
+export type MiniMaxSpeechEffects = Readonly<Record<string, unknown>>;
+
+export function isMiniMaxSpeechEffects(value: unknown): value is MiniMaxSpeechEffects {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function isMiniMaxSpeechTimberWeights(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value);
+}
 
 export type SpeechModelProfile = {
   providerKey: 'cangyuan';
@@ -171,7 +179,7 @@ const miniMaxSpeechProfile = (publicModel: string): SpeechModelProfile => Object
 const miniMaxAudioSpeechProfile = (publicModel: string): SpeechModelProfile => Object.freeze({
   ...miniMaxSpeechProfile(publicModel),
   advancedOptionKeys: Object.freeze([
-    'voiceId', 'language', 'bitrate', 'channel', 'pitch', 'sampleRate', 'volume',
+    'voiceId', 'language', 'bitrate', 'channel', 'pitch', 'sampleRate', 'volume', 'effects', 'timberWeights',
   ] as const),
 });
 
@@ -179,6 +187,16 @@ const miniMaxLegacySpeechProfile = (publicModel: string): SpeechModelProfile => 
   ...miniMaxSpeechProfile(publicModel),
   emotionOptions: Object.freeze(['happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised', 'calm', 'fluent', 'whisper'] as const),
   advancedOptionKeys: Object.freeze(['voiceId', 'emotion', 'language', 'aigcWatermark', 'bitrate', 'channel', 'effectIntensity', 'effectPitch', 'effectTimbre', 'latexRead', 'pitch', 'pronunciationTone', 'sampleRate', 'soundEffects', 'textNormalizationMode', 'volume'] as const),
+});
+
+const seedAudioProfile: SpeechModelProfile = Object.freeze({
+  providerKey: 'cangyuan',
+  publicModel: 'seed-audio-1.5',
+  suggestedVoices: Object.freeze([] as const),
+  responseFormats: Object.freeze([] as const),
+  textMaxLength: 10_000,
+  supportsAdvancedControls: true,
+  advancedOptionKeys: Object.freeze(['scenario', 'voiceId', 'imageUrls', 'audioUrls', 'videoUrls'] as const),
 });
 
 const legacyVoiceCloneProfile: SpeechModelProfile = Object.freeze({
@@ -213,6 +231,7 @@ const SPEECH_MODEL_PROFILES: Readonly<Record<string, SpeechModelProfile>> = Obje
   'minimax-audio-speech-2.8-turbo': miniMaxAudioSpeechProfile('minimax-audio-speech-2.8-turbo'),
   'minimax-speech-2.8-hd-tts': miniMaxLegacySpeechProfile('minimax-speech-2.8-hd-tts'),
   'minimax-speech-2.8-turbo-tts': miniMaxLegacySpeechProfile('minimax-speech-2.8-turbo-tts'),
+  'seed-audio-1.5': seedAudioProfile,
 });
 
 export const SPEECH_MODEL_PROFILE_LIST: readonly SpeechModelProfile[] = Object.freeze(Object.values(SPEECH_MODEL_PROFILES));
@@ -225,6 +244,20 @@ export function getSpeechModelProfile(publicModel: string, providerKey?: string)
 
 export function speechPublicModelId(modelId: string): string {
   return String(modelId || '').split(':').at(-1)?.split('/').at(-1) || '';
+}
+
+export function isMiniMaxAudioSpeechModel(modelId: string): boolean {
+  const publicModel = parseCangyuanRoutedModelName(speechPublicModelId(modelId)).publicModel.toLowerCase();
+  return /^(?:minimax-speech|minimax-audio-speech)-2\.8-(?:hd|turbo)$/.test(publicModel);
+}
+
+export function isMiniMaxLegacySpeechTtsModel(modelId: string): boolean {
+  const publicModel = parseCangyuanRoutedModelName(speechPublicModelId(modelId)).publicModel.toLowerCase();
+  return /^minimax-speech-2\.8-(?:hd|turbo)-tts$/.test(publicModel);
+}
+
+export function isSeedAudioModel(modelId: string): boolean {
+  return parseCangyuanRoutedModelName(speechPublicModelId(modelId)).publicModel.toLowerCase() === 'seed-audio-1.5';
 }
 
 function isVoiceCloneProfile(profile: SpeechModelProfile) {
@@ -283,6 +316,11 @@ export type AudioSynthesisRequest = {
   effectPitch?: number;
   effectTimbre?: number;
   effects?: MiniMaxSpeechEffects;
+  timberWeights?: readonly unknown[];
+  scenario?: SeedAudioScenario;
+  imageUrls?: readonly string[];
+  audioUrls?: readonly string[];
+  videoUrls?: readonly string[];
   latexRead?: boolean;
   pitch?: number;
   pronunciationTone?: string;
@@ -302,7 +340,7 @@ export type SpeechDialogueLine = {
   voice: string;
 };
 
-export type SpeechAdvancedOptions = Pick<AudioSynthesisRequest, 'applyTextNormalization' | 'engine' | 'languageCode' | 'language' | 'seed' | 'similarityBoost' | 'stability' | 'voiceId' | 'emotion' | 'instruct' | 'dialogue' | 'aigcWatermark' | 'bitrate' | 'channel' | 'effectIntensity' | 'effectPitch' | 'effectTimbre' | 'latexRead' | 'pitch' | 'pronunciationTone' | 'sampleRate' | 'soundEffects' | 'textNormalizationMode' | 'volume'>;
+export type SpeechAdvancedOptions = Pick<AudioSynthesisRequest, 'applyTextNormalization' | 'engine' | 'languageCode' | 'language' | 'seed' | 'similarityBoost' | 'stability' | 'voiceId' | 'emotion' | 'instruct' | 'dialogue' | 'aigcWatermark' | 'bitrate' | 'channel' | 'effectIntensity' | 'effectPitch' | 'effectTimbre' | 'effects' | 'timberWeights' | 'latexRead' | 'pitch' | 'pronunciationTone' | 'sampleRate' | 'soundEffects' | 'textNormalizationMode' | 'volume' | 'scenario' | 'imageUrls' | 'audioUrls' | 'videoUrls'>;
 
 export type AudioSynthesisResult = {
   data: Uint8Array;

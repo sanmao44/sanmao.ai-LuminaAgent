@@ -115,6 +115,32 @@ test('MiniMax 2.8 speech options survive contract parsing without altering other
   });
   assert.deepEqual(received, options);
 });
+test('MiniMax Audio names share one profile and opaque effects and timber weights pass unchanged', async () => {
+  const profile = speechContract.getSpeechModelProfile('provider:minimax-speech-2.8-hd@ID53744', 'cangyuan');
+  assert.ok(profile.advancedOptionKeys.includes('effects'));
+  assert.ok(profile.advancedOptionKeys.includes('timberWeights'));
+  assert.equal(speechContract.isMiniMaxAudioSpeechModel('minimax-speech-2.8-hd@ID53744'), true);
+  assert.equal(speechContract.isMiniMaxAudioSpeechModel('minimax-audio-speech-2.8-turbo'), true);
+  assert.equal(speechContract.isMiniMaxAudioSpeechModel('minimax-speech-2.8-hd-tts'), false);
+  assert.equal(speechContract.isMiniMaxLegacySpeechTtsModel('minimax-speech-2.8-hd-tts'), true);
+
+  const effects = { providerOpaqueOption: { enabled: true } };
+  const timberWeights = [{ providerOpaqueOption: 0.7 }];
+  const options = {
+    text: 'MiniMax Audio 参数测试', modelId: 'provider:minimax-speech-2.8-hd@ID53744',
+    effects, timberWeights,
+  };
+  let received;
+  const port = { synthesize: async (input) => {
+    received = input;
+    return { data: new Uint8Array([1]), contentType: 'audio/mpeg', extension: 'mp3', engine: 'provider' };
+  } };
+  await application.synthesizeAudioRequest(options, port);
+  assert.deepEqual(received, options);
+  await assert.rejects(application.synthesizeAudioRequest({ ...options, effects: [] }, port), /效果配置必须是 JSON 对象/);
+  await assert.rejects(application.synthesizeAudioRequest({ ...options, timberWeights: {} }, port), /音色权重必须是 JSON 数组/);
+});
+
 test('dialogue synthesis keeps structured lines and enforces common input shape limits', async () => {
   let received;
   const port = { synthesize: async (input) => {
