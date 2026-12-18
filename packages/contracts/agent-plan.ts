@@ -135,7 +135,7 @@ export function readAgentPlanProposal(value: unknown): AgentPlanProposal | undef
         const item = option as Record<string, unknown>;
         const label = displayPlanText(item.label, 240);
         if (!label) return [];
-        return [{ id: planId(item.id, `option-${optionIndex + 1}`), label, details: displayPlanText(item.details, 360) }];
+        return [{ id: planId(item.id, `option-${optionIndex + 1}`), label, details: displayPlanText(item.details, 360), recommended: false }];
       });
       if (options.length < 2) continue;
       const recommendation = question.recommendedOptionId;

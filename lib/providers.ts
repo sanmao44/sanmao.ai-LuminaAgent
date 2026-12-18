@@ -2887,11 +2887,12 @@ export type DeepSeekToolSearchResponse = {
 
 export type DeepSeekToolFetchResult = { title: string; content: string };
 
-function deepSeekApiRoot(provider: Pick<DeepSeekApiProvider, 'baseUrl'>) {
+function deepSeekApiRoot(provider: DeepSeekApiProvider) {
   let url: URL;
   try { url = new URL(provider.baseUrl); }
   catch { throw new Error('DeepSeek API 地址无效'); }
   if (!/^https?:$/.test(url.protocol) || !url.hostname) throw new Error('DeepSeek API 地址必须使用 HTTP 或 HTTPS');
+  if (isCangyuanProvider(provider) && url.hostname.toLowerCase() === 'ai.cangyuansuanli.cn') url.hostname = 'direct-api.cangyuansuanli.cn';
   url.pathname = url.pathname.replace(/\/(?:v1|beta)\/?$/i, '').replace(/\/+$/, '');
   url.search = '';
   url.hash = '';
@@ -2968,7 +2969,7 @@ function deepSeekSearchResult(value: unknown, index: number): DeepSeekToolSearch
 }
 
 function requireDeepSeekToolProvider(provider: DeepSeekApiProvider) {
-  if (provider.platform !== 'deepseek') throw new Error('DeepSeek Search/Fetch 端点仅适用于 DeepSeek 官方服务商配置');
+  if (provider.platform !== 'deepseek' && !isCangyuanProvider(provider)) throw new Error('DeepSeek Search/Fetch 需要 DeepSeek 官方或沧元算力服务商配置。');
 }
 
 const DEEPSEEK_TOOL_MAX_RETRIES = 2;
@@ -3016,13 +3017,13 @@ export async function deepSeekToolSearch(provider: DeepSeekApiProvider, input: D
   if (typeof input.query !== 'string') throw new Error('DeepSeek 搜索 query 必须为字符串');
   const query = input.query.trim();
   const queryLength = Array.from(query).length;
-  if (!queryLength || queryLength > 128) throw new Error('DeepSeek 搜索 query 必须为 1 至 128 个字符');
+  if (!queryLength || queryLength > 10000) throw new Error('DeepSeek 搜索 query 必须为 1 至 10000 个字符');
   const count = input.count ?? 10;
   if (!Number.isInteger(count) || count < 1 || count > 50) throw new Error('DeepSeek 搜索 count 必须为 1 至 50');
   if (input.ori_question !== undefined && input.ori_question !== null) {
     if (typeof input.ori_question !== 'string') throw new Error('DeepSeek 搜索 ori_question 必须为字符串或 null');
     const originalQuestionLength = Array.from(input.ori_question).length;
-    if (!originalQuestionLength || originalQuestionLength > 128) throw new Error('DeepSeek 搜索 ori_question 必须为 1 至 128 个字符或 null');
+    if (!originalQuestionLength || originalQuestionLength > 10000) throw new Error('DeepSeek 搜索 ori_question 必须为 1 至 10000 个字符或 null');
   }
   if (input.localization !== undefined && typeof input.localization !== 'string') throw new Error('DeepSeek 搜索 localization 必须为字符串');
   if (input.need_content !== undefined && typeof input.need_content !== 'boolean') throw new Error('DeepSeek 搜索 need_content 必须为布尔值');

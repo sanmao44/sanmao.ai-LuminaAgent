@@ -3,7 +3,7 @@ import type { McpJobReadback, McpJobReceipt } from '@/packages/contracts/mcp';
 import { connectorInstruction } from '@/packages/agent-core/connector-request';
 import { projectRetestAtCheckpoint } from '@/packages/agent-core/project-retest';
 import type { ProjectRetest, ProjectRetestReceipt } from '@/packages/contracts/agent-project-retest';
-import { readAgentExecutionPlanSummary, readAgentVerificationSummary, type AgentVerificationSummary } from '@/packages/contracts/agent-plan';
+import { readAgentExecutionPlanSummary, readAgentPlanProposal, readAgentVerificationSummary, type AgentVerificationSummary } from '@/packages/contracts/agent-plan';
 import { verificationReasons } from '@/packages/agent-core/delivery-verification';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentAssistantRunAction, AgentAssistantRunCheckpoint, AgentAssistantRunInputRequest, AgentAssistantRunInputSnapshot, AgentAssistantRunRecovery, AgentAssistantRunRecoveryContext, AgentAssistantRunReply, AgentAssistantRunResumeCapability } from '@/packages/contracts/agent';
@@ -48,6 +48,8 @@ export type AgentAssistantRunInvoker = (
   input: AgentHttpInput,
   execution: AgentManagedExecutionControl,
 ) => Promise<AgentApplicationOutput>;
+
+export type AgentAssistantRunGuidanceKind = 'answer' | 'confirm_plan';
 
 type JobReader = (proof: McpJobReadback, execution: AgentManagedExecutionControl) => Promise<AgentApplicationOutput>;
 
@@ -231,6 +233,7 @@ function deferred(): Deferred {
 }
 
 function canReplayRequest(record: AgentAssistantRunExecutionRecord) {
+  if (record.resumeCapability === 'text_only' && record.inputSnapshot?.interactionMode === 'plan') return true;
   // A legacy multi-step run only retained the latest receipt; its history cannot be proven read-only.
   return record.requestReplaySafe ?? (record.completedToolCalls <= 1 && record.checkpoint?.replay === 'safe');
 }
@@ -335,14 +338,43 @@ function safeFailureMessage() {
 function inputRequestFromResult(result: Record<string, unknown>): AgentAssistantRunInputRequest | null {
   if (result.needsInput !== true) return null;
   const raw = result.inputRequest && typeof result.inputRequest === 'object' ? result.inputRequest as Record<string, unknown> : result;
+  const planProposal = readAgentPlanProposal(raw.planProposal);
+  if (planProposal) {
+    const kind = planProposal.state === 'ready' ? 'plan_confirmation' as const : 'plan_clarification' as const;
+    const question = planProposal.questions[0];
+    const prompt = typeof raw.prompt === 'string' && raw.prompt.trim()
+      ? raw.prompt.trim().slice(0, 4000)
+      : question?.prompt || '计划已整理。你可以补充或修改计划，也可以确认后开始执行。';
+    return {
+      questionId: randomUUID(),
+      kind,
+      prompt,
+      ...(question ? { options: question.options } : {}),
+      planProposal,
+      askedAt: nowIso(),
+    };
+  }
+  if (raw.kind === 'plan_clarification' || raw.kind === 'plan_confirmation') return null;
   const prompt = [raw.prompt, raw.message, raw.error].find((value) => typeof value === 'string' && value.trim()) as string | undefined;
   if (!prompt) return null;
   return {
     questionId: randomUUID(),
     prompt: prompt.trim().slice(0, 4000),
+    ...(raw.kind === 'input' ? { kind: 'input' as const } : {}),
     ...(typeof raw.placeholder === 'string' && raw.placeholder.trim() ? { placeholder: raw.placeholder.trim().slice(0, 500) } : {}),
     askedAt: nowIso(),
   };
+}
+
+function planContextForGuidance(request: AgentAssistantRunInputRequest | undefined) {
+  const plan = readAgentPlanProposal(request?.planProposal);
+  return plan
+    ? `计划讨论中的当前版本（服务端保存）：${JSON.stringify(plan)}\n\n${request?.prompt || ''}`
+    : request?.prompt || '';
+}
+
+function confirmedPlanInputText(plan: NonNullable<ReturnType<typeof readAgentPlanProposal>>) {
+  return `用户已确认按以下服务端保存的计划执行（revision ${plan.revision}）：${JSON.stringify(plan)}`;
 }
 
 function inputMessages(body: Record<string, unknown>): InputMessage[] {

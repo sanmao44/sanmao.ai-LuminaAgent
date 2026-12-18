@@ -52,7 +52,7 @@ export function inferNativeSearch(rawId: string, platform?: ProviderPlatform, me
   if (/(?:^|[/:_-])(?:sonar|sonar-[^/]+|perplexity)(?:$|[/:_-])/.test(id) || /perplexity|sonar/.test(id)) {
     return { detected: true, protocol: 'native-chat', detection: 'model-id' };
   }
-  if (platform === 'deepseek' && /(?:deepseek[-_ ]?flash|deepseek[-_ ]?v4.*(?:flash|pro))/.test(id)) {
+  if ((platform === 'deepseek' || platform === 'cangyuan') && /(?:deepseek[-_ ]?flash|deepseek[-_ ]?v4.*(?:flash|pro))/.test(id)) {
     return { detected: true, protocol: 'deepseek-tools', detection: 'provider' };
   }
   if (platform === 'google-gemini' && /gemini[-_ ]?\d/.test(id) && !/(?:embedding|aqa|tts|audio|robotics)/.test(id)) {

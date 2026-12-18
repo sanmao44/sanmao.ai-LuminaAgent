@@ -10,6 +10,8 @@
  */
 import { authHeaders, runtimeBaseUrl, type RuntimeProvider } from '../providers';
 import { isCangyuanProvider } from '../cangyuan-provider';
+import { synthesizeCangyuanDeepSeekTts } from '../cangyuan-tools';
+import { cangyuanDeepSeekToolForModel } from '../../packages/contracts/cangyuan-tools';
 import { getRuntimeModelCandidates } from '../store';
 import { getSpeechModelAdvancedOptions, getSpeechModelProfile, getSpeechModelResponseFormats, getSpeechModelSpeedRange, isMiniMaxAudioSpeechModel, isMiniMaxLegacySpeechTtsModel, isMiniMaxSpeechEffects, isMiniMaxSpeechTimberWeights, isSeedAudioModel, type AudioSynthesisRequest, type SpeechAdvancedOptionKey, type SpeechAdvancedOptions, type SpeechOutputFormat } from '../../packages/contracts/audio-synthesis';
 import { resolveMiniMaxSystemVoiceId } from '../../packages/contracts/minimax-system-voices';
@@ -185,6 +187,11 @@ export async function synthesizeSpeech(runtime: SpeechRuntime, input: SpeechRequ
     throw new Error('所选服务商暂不支持兼容的语音生成接口。');
   }
   const providerKey = isCangyuanProvider(runtime.provider) ? 'cangyuan' : undefined;
+  if (providerKey === 'cangyuan' && cangyuanDeepSeekToolForModel(runtime.model.rawId) === 'tts') {
+    if (input.format !== undefined && input.format !== 'wav' && input.format !== 'pcm') throw new Error('deepseek-tools-tts 只支持 WAV 或 PCM。');
+    const audio = await synthesizeCangyuanDeepSeekTts(runtime.provider, { text, ...(input.voice ? { voiceId: input.voice } : {}), ...(input.format ? { format: input.format } : {}) }, input.signal);
+    return { buffer: audio.bytes, contentType: speechContentType(audio.bytes, audio.contentType, input.format || 'wav') };
+  }
   const profile = getSpeechModelProfile(runtime.model.rawId, providerKey);
   if (profile) {
     const engine = input.engine || profile.defaultEngine;

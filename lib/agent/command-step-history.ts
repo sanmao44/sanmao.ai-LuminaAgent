@@ -128,7 +128,16 @@ function readStep(raw: unknown, live: boolean): AgentExecutionStep | null {
     const filesystemWrite = readFilesystemWrite(step.filesystemWrite);
     const filesystemReadReceipt = ['read_file', 'read_text_file'].includes(step.toolName)
       ? readFilesystemRead(step.filesystemReadReceipt) : undefined;
+    const executor = ['browser', 'web_search', 'mcp', 'tool'].includes(String(step.executor))
+      ? step.executor as Extract<AgentExecutionStep, { kind: 'tool' }>['executor'] : undefined;
+    const safeText = (value: unknown, limit: number) => typeof value === 'string'
+      ? value.replace(/[\u0000-\u001f\u007f]/gu, ' ').replace(/\s+/gu, ' ').trim().slice(0, limit) || undefined
+      : undefined;
     return { ...base, kind, toolName: step.toolName.slice(0, 180),
+      ...(executor ? { executor } : {}),
+      ...(safeText(step.service, 100) ? { service: safeText(step.service, 100) } : {}),
+      ...(safeText(step.actionLabel, 140) ? { actionLabel: safeText(step.actionLabel, 140) } : {}),
+      ...(safeText(step.resultSummary, 240) ? { resultSummary: safeText(step.resultSummary, 240) } : {}),
       ...(outcome === 'denied' || outcome === 'approval' || outcome === 'stalled' ? { outcome } : {}),
       ...(filesystemWrite ? { filesystemWrite } : {}), ...(filesystemReadReceipt ? { filesystemReadReceipt } : {}) };
   }

@@ -836,6 +836,10 @@ test('successful searches return provider links as source records without copyin
   assert.equal(result.webSearch.resultCount, 2);
   assert.equal(result.verificationGap, undefined);
   assert.deepEqual(result.webSearch.sourceLinks, [safe]);
+  const searchStep = result.commandSteps.find((step) => step.kind === 'tool' && step.executor === 'web_search');
+  assert.equal(searchStep.state, 'succeeded');
+  assert.match(searchStep.resultSummary, /获得 2 条来源；结果已回传 Agent/u);
+  assert.doesNotMatch(JSON.stringify(searchStep), /最新公告|body-fixture|summary-fixture/u);
   assert.equal(agent.runtimeLoads.length, 0);
 });
 
@@ -906,6 +910,9 @@ test('required search without results settles as unverified in JSON and SSE with
     assert.equal(result.webSearchDecision.status, 'failed');
     assert.match(result.webSearchDecision.reason, /超时/u);
     assert.doesNotMatch(JSON.stringify(result), /private-fixture-diagnostic/u);
+    const searchStep = result.commandSteps.find((step) => step.kind === 'tool' && step.executor === 'web_search');
+    assert.equal(searchStep.state, 'failed');
+    assert.match(searchStep.resultSummary, /超时/u);
     assert.equal(agent.searchCalls.length, 1);
     assert.equal(agent.modelCalls.length, 0);
     assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
@@ -3591,6 +3598,11 @@ test('English browser follow-ups discover Browser MCP and re-observe after a cli
   assert.ok(agent.calls.some((call) => call.messages.some((message) => /最近一次页面变更之后还没有新的成功页面观察/.test(String(message.content || '')))));
   assert.match(result.message, /收藏已完成/);
   assert.equal(result.verificationGap, undefined);
+  const browserSteps = result.commandSteps.filter((step) => step.kind === 'tool' && step.executor === 'browser');
+  assert.deepEqual(browserSteps.map((step) => step.actionLabel), ['点击网页元素', '读取网页状态']);
+  assert.ok(browserSteps.every((step) => step.service === 'Browser Control' && step.state === 'succeeded'));
+  assert.ok(browserSteps.every((step) => /回传 Agent/u.test(step.resultSummary)));
+  assert.doesNotMatch(JSON.stringify(browserSteps), /收藏|Snapshot/u, '执行记录不复制网页正文');
 });
 
 test('browser Agent cannot settle a click as completed without a fresh observation', async () => {

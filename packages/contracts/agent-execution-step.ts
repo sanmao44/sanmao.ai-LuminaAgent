@@ -10,6 +10,11 @@ type StepIdentity = Pick<AgentCommandStep, 'id' | 'label' | 'state' | 'durationM
 export type AgentToolStep = StepIdentity & {
   kind: 'tool';
   toolName: string;
+  /** Execution surface only; never includes arguments or returned page content. */
+  executor?: 'browser' | 'web_search' | 'mcp' | 'tool';
+  service?: string;
+  actionLabel?: string;
+  resultSummary?: string;
   outcome?: 'approval' | 'denied' | 'stalled';
   filesystemWrite?: AgentFileOperationReceipt;
   filesystemReadReceipt?: AgentFilesystemReadReceipt;

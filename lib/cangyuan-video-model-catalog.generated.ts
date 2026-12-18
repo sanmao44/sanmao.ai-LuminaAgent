@@ -20541,8 +20541,8 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         "async"
       ],
       "intro": "按条。不传清晰度按 720P，¥3.8。480P ¥3，1080P ¥14.8，4K ¥19.8。5–30 秒，不传按 5 秒。图最多 30，视频和音频各 10。不要首尾帧。480P、720P、1080P 画幅含 21:9、16:9、4:3、1:1、3:4、9:16、adaptive。4K 只接受 1:1、16:9、9:16。",
-      "facePolicy": "掺flash",
-      "nativePolicy": "推荐1080P/4K",
+      "facePolicy": "open",
+      "nativePolicy": "native",
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",

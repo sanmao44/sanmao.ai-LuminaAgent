@@ -5,6 +5,7 @@ import type { ComponentType } from "react";
 import { isProviderModelLibraryEnabled } from "@/lib/provider-availability";
 import { isManualModelProvider, providerPlatformLabel, providerTypeLabel } from "@/lib/provider-presentation";
 import type { ProviderConnection } from "@/lib/types";
+import CangyuanPricingCatalog from "@/components/cangyuan/CangyuanPricingCatalog";
 
 type ProviderIcon = ComponentType<{ name: string; size?: number }>;
 
@@ -94,6 +95,7 @@ export default function ProviderList({
               >
                 手动添加模型
               </button>
+              {provider.platform === "cangyuan" && <CangyuanPricingCatalog />}
               <button type="button" onClick={() => onOpenEdit(provider)}>
                 修改
               </button>

@@ -245,7 +245,7 @@ function directUserUrl(value: string) {
 }
 
 function deepSeekSearchQuery(query: string) {
-  const value = Array.from(query.trim()).slice(0, 128).join('');
+  const value = Array.from(query.trim()).slice(0, 10000).join('');
   return value || '网页搜索';
 }
 
@@ -285,7 +285,7 @@ async function deepSeekToolsSearch(provider: NativeSearchProvider, messages: Cha
   }
 
   const searchQuery = deepSeekSearchQuery(query || userText);
-  const originalQuestion = Array.from(userText || query).slice(0, 128).join('') || null;
+  const originalQuestion = Array.from(userText || query).slice(0, 10000).join('') || null;
   const response = await deepSeekToolSearch(provider, {
     query: searchQuery,
     count: 10,
@@ -416,3 +416,4 @@ export async function runNativeWebSearch(provider: NativeSearchProvider, model: 
     searchedAt: new Date().toISOString(),
   };
 }
+

@@ -9,6 +9,7 @@ import AngleConsole from '@/components/AngleConsole';
 import ModelPicker from '@/components/ModelPicker';
 import AgentReasoningControl from '@/components/AgentReasoningControl';
 import AgentProjectAccessControl from '@/components/AgentProjectAccessControl';
+import AgentTerminalPanel from '@/components/AgentTerminalPanel';
 import AgentComposerMoreMenu from '@/components/AgentComposerMoreMenu';
 import AgentComposerModelPicker from '@/components/AgentComposerModelPicker';
 import { useAgentProjectAccess } from '@/components/useAgentProjectAccess';
@@ -9913,6 +9914,7 @@ export default function Page() {
                                                                     className: "composer-utility-group",
                                                                     children: [
                                                                         /*#__PURE__*/ _jsx(AgentProjectAccessControl, { ...projectAccess, directory: agentProjectDirectory, onSelectDirectory: (directory)=>handleAgentProjectChange(directory, activeChatId, projectSelectionDraftScope) }, activeChatId),
+                                                                        /*#__PURE__*/ _jsx(AgentTerminalPanel, { directory: agentProjectDirectory, projectReady: Boolean(projectAccess.access?.available && agentProjectDirectory && projectAccess.access.projects.includes(agentProjectDirectory)) }),
                                                                         /*#__PURE__*/ _jsx(AgentComposerMoreMenu, {
                                                                             Icon: Icon,
                                                                             variant: "add",

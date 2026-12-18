@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -9,15 +9,11 @@ import { isFixedCargoDependencyRestoreCommand, isFixedDotnetDependencyRestoreCom
 import { trustedDotnetProject } from './project-terminal-dotnet';
 import { validateRustToolchainRoot } from './rust-toolchain-runtime';
 import { projectProcessEnvironment } from './project-command';
+import { canonicalProjectTerminalDirectory as localDirectory, nonSymlinkProjectTerminalDirectory as localNonSymlinkDirectory, projectTerminalEnvironment as safeEnvironment, projectTerminalPathInside as isInside, projectTerminalPathsOverlap as overlaps, projectTerminalReadonlyPaths as toolReadPaths } from './project-terminal-sandbox-policy';
 
 const OUTPUT_LIMIT_BYTES = 64 * 1024;
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MAX_TIMEOUT_MS = 300_000;
-const SAFE_ENVIRONMENT_KEYS = [
-  'NODE_ENV', 'PATH', 'PATHEXT', 'ComSpec', 'SystemRoot', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
-  'HOME', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME',
-] as const;
-
 type MxcSdk = typeof import('@microsoft/mxc-sdk/v1');
 type MxcRuntime = Pick<MxcSdk, 'probe' | 'spawn' | 'policy'>;
 export type ProjectTerminalSandboxStep = AgentCommandStep & { started: boolean };
@@ -72,28 +68,6 @@ function isSupportedRuntime(version: string, platform: NodeJS.Platform): boolean
   return false;
 }
 
-function safeEnvironment(source: NodeJS.ProcessEnv, tempDirectory: string): Record<string, string> {
-  const environment = Object.fromEntries(SAFE_ENVIRONMENT_KEYS.flatMap((key) => {
-    const value = source[key];
-    return value === undefined ? [] : [[key, value]];
-  }));
-  environment.TEMP = tempDirectory;
-  environment.TMP = tempDirectory;
-  environment.TMPDIR = tempDirectory;
-  return environment;
-}
-
-function localDirectory(candidate: string): string | undefined {
-  if (!path.isAbsolute(candidate)) return undefined;
-  if (process.platform === 'win32' && !/^[a-z]:[\\/]/iu.test(candidate)) return undefined;
-  try {
-    const canonical = realpathSync.native(path.resolve(candidate));
-    return statSync(canonical).isDirectory() ? canonical : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function cargoHomeHasNoConfiguration(directory: string) {
   for (const name of ['config', 'config.toml', 'credentials', 'credentials.toml']) {
     try {
@@ -104,16 +78,6 @@ function cargoHomeHasNoConfiguration(directory: string) {
     }
   }
   return true;
-}
-
-function localNonSymlinkDirectory(candidate: string): string | undefined {
-  if (!path.isAbsolute(candidate)) return undefined;
-  if (process.platform === 'win32' && !/^[a-z]:[\\/]/iu.test(candidate)) return undefined;
-  try {
-    const metadata = lstatSync(path.resolve(candidate));
-    if (!metadata.isDirectory() || metadata.isSymbolicLink()) return undefined;
-    return localDirectory(candidate);
-  } catch { return undefined; }
 }
 
 function pythonRuntimeExecutable(root: string, platform: NodeJS.Platform) {
@@ -129,11 +93,6 @@ function pythonRuntimeExecutable(root: string, platform: NodeJS.Platform) {
   return undefined;
 }
 
-function isInside(target: string, parent: string): boolean {
-  const relative = path.relative(parent, target);
-  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
-}
-
 function projectPythonDependencyDirectory(directory: string): { path: string; exists: boolean } | undefined {
   const project = localDirectory(directory);
   if (!project) return undefined;
@@ -146,21 +105,6 @@ function projectPythonDependencyDirectory(directory: string): { path: string; ex
   } catch (error) {
     return safeFailureCode(error) === 'ENOENT' ? { path: candidate, exists: false } : undefined;
   }
-}
-
-function overlaps(first: string, second: string): boolean {
-  return isInside(first, second) || isInside(second, first);
-}
-
-function toolReadPaths(paths: readonly string[], writablePaths: readonly string[]): string[] {
-  const writable = writablePaths.map(localDirectory).filter((entry): entry is string => Boolean(entry));
-  const result = new Set<string>();
-  for (const candidate of paths) {
-    const canonical = localDirectory(candidate);
-    if (!canonical || writable.some((allowed) => overlaps(canonical, allowed))) continue;
-    result.add(canonical);
-  }
-  return [...result];
 }
 
 function windowsArgument(command: string): string {

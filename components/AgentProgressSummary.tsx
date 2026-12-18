@@ -40,6 +40,9 @@ export default function AgentProgressSummary({ steps = [], commandSteps = [], ex
     const commandCount = commandSteps.filter(isAgentCommandStep).filter((step) => step.kind !== 'file').length;
     const fileCount = commandSteps.filter((step) => isAgentCommandStep(step) && step.kind === 'file').length;
     const toolCount = commandSteps.filter((step) => step.kind === 'tool').length;
+    const browserCount = commandSteps.filter((step) => step.kind === 'tool' && step.executor === 'browser').length;
+    const webSearchCount = commandSteps.filter((step) => step.kind === 'tool' && step.executor === 'web_search').length;
+    const otherToolCount = toolCount - browserCount - webSearchCount;
     const imageCount = commandSteps.filter((step) => step.kind === 'image').length;
     const delegationCount = commandSteps.filter((step) => step.kind === 'delegation').length;
     const workspaceChangeCount = commandSteps.filter((step) => step.kind === 'workspace').length;
@@ -48,7 +51,9 @@ export default function AgentProgressSummary({ steps = [], commandSteps = [], ex
     const counts = [
       commandCount ? `${commandCount} 条命令` : '',
       fileCount ? `${fileCount} 次文件操作` : '',
-      toolCount ? `${toolCount} 次工具调用` : '',
+      browserCount ? `浏览器执行 ${browserCount} 步` : '',
+      webSearchCount ? `网页搜索 ${webSearchCount} 次` : '',
+      otherToolCount ? `其他工具 ${otherToolCount} 次` : '',
       imageCount ? `${imageCount} 次图像观察` : '',
       delegationCount ? `${delegationCount} 个子智能体` : '',
       workspaceChangeCount ? `${workspaceChangeCount} 次工作区核对` : '',

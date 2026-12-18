@@ -201,6 +201,17 @@ const seedAudioProfile: SpeechModelProfile = Object.freeze({
   advancedOptionKeys: Object.freeze(['scenario', 'voiceId', 'imageUrls', 'audioUrls', 'videoUrls'] as const),
 });
 
+const deepSeekToolsTtsProfile: SpeechModelProfile = Object.freeze({
+  providerKey: 'cangyuan',
+  publicModel: 'deepseek-tools-tts',
+  suggestedVoices: Object.freeze(['stella', 'tide'] as const),
+  responseFormats: Object.freeze(['wav', 'pcm'] as const),
+  textMaxLength: 10_000,
+  defaultVoice: 'stella',
+  supportsAdvancedControls: false,
+  advancedOptionKeys: Object.freeze([] as const),
+});
+
 const modelInputOnlySpeechProfile = (publicModel: string): SpeechModelProfile => Object.freeze({
   providerKey: 'cangyuan',
   publicModel,
@@ -227,7 +238,7 @@ const SPEECH_MODEL_PROFILES: Readonly<Record<string, SpeechModelProfile>> = Obje
   // The current public model pages expose only the common Speech contract.
   // Keep the picker usable without guessing voice, format, or speed fields.
   'seed-tts-3.0': modelInputOnlySpeechProfile('seed-tts-3.0'),
-  'deepseek-tools-tts': modelInputOnlySpeechProfile('deepseek-tools-tts'),
+  'deepseek-tools-tts': deepSeekToolsTtsProfile,
   'qwen3-tts': modelInputOnlySpeechProfile('qwen3-tts'),
   'elevenlabs-v4': elevenLabsV4Profile('elevenlabs-v4', 'v4'),
   'elevenlabs-v4-turbo': elevenLabsV4Profile('elevenlabs-v4-turbo', 'turbo'),
