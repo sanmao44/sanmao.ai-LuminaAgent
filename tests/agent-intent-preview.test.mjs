@@ -32,6 +32,9 @@ test('Agent intent preview exposes a readable summary and the final planning det
   assert.match(markup, /参考近期对话/);
   assert.match(markup, /判断置信度/);
   assert.match(markup, /判断依据/);
+  assert.match(markup, /<dl class="agent-intent-preview-details">/);
+  assert.match(markup, /<div class="agent-intent-preview-field"><dt>规划路径<\/dt><dd>图片<\/dd><\/div>/);
+  assert.match(markup, /<div class="agent-intent-preview-field is-reason"><dt>判断依据<\/dt><dd>用户明确要求生成一张产品海报<\/dd><\/div>/);
   assert.match(markup, /用户明确要求生成一张产品海报/);
 });
 

@@ -87,7 +87,9 @@ test('SidebarChatHistory preserves filtering, grouping and selection affordances
   assert.match(markup, /更早/);
   assert.match(markup, /chat-history-selection-bar/);
   assert.match(markup, /已选 1 个会话/);
-  assert.match(markup, /data-mode="auto"/u);
+  assert.match(markup, /data-mode="all"/u);
+  assert.doesNotMatch(markup, /data-mode="auto"|data-mode="plan"/u);
+  assert.match(markup, /mode-auto/);
 });
 
 test('SidebarChatHistory is absent when the sidebar is closed', () => {
@@ -169,11 +171,13 @@ test('composer work mode does not silently filter the session history', () => {
   assert.match(markup, /data-mode="work" aria-pressed="false"/u);
 });
 
-test('automatic conversations have a direct mode filter and count', () => {
+test('sidebar keeps only the three compact history filters', () => {
   const markup = renderToStaticMarkup(createElement(SidebarChatHistory, { ...props, interactionMode: 'auto' }));
 
-  assert.match(markup, /data-mode="auto" aria-pressed="false">自动 2/u);
-  assert.match(markup, /自动 2/u);
+  assert.match(markup, /data-mode="all"/u);
+  assert.match(markup, /data-mode="conversation"/u);
+  assert.match(markup, /data-mode="work"/u);
+  assert.doesNotMatch(markup, /data-mode="auto"|data-mode="plan"/u);
 });
 
 test('running sessions stay visible above history filters and are not duplicated', () => {

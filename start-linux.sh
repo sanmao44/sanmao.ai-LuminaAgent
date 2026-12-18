@@ -93,7 +93,7 @@ case "${SANMAO_MEDIA_RELAY_URL:-}" in
   https://*.trycloudflare.com|https://*.trycloudflare.com/) unset SANMAO_MEDIA_RELAY_URL ;;
 esac
 FREE_RELAY_REQUESTED=0
-if free_relay_should_start "$MEDIA_RELAY_REQUIRED" "${SANMAO_MEDIA_RELAY_URL:-}"; then FREE_RELAY_REQUESTED=1; fi
+if free_relay_should_start "$MEDIA_RELAY_REQUIRED" "${SANMAO_MEDIA_RELAY_URL:-}" "$SHARED_MEDIA_RELAY_CONFIGURED"; then FREE_RELAY_REQUESTED=1; fi
 if [ "$FREE_RELAY_REQUESTED" -eq 1 ]; then
   free_relay_ensure_upload_token || { printf '%s\n' '无法为免费媒体中转生成临时授权。' >&2; exit 1; }
   unset SANMAO_RELAY_MODE SANMAO_RELAY_PUBLIC_BASE_URL SANMAO_RELAY_FAILOVER_ENABLED
@@ -105,12 +105,14 @@ if [ "$FREE_RELAY_REQUESTED" -eq 1 ]; then
   free_relay_stop "$ROOT_DIR"
   printf '%s\n' '正在准备免费媒体中转通道（首次运行会自动下载组件）…'
 else
-  unset SANMAO_RELAY_MODE SANMAO_RELAY_PUBLIC_BASE_URL
+  unset SANMAO_RELAY_MODE SANMAO_RELAY_PUBLIC_BASE_URL SANMAO_RELAY_FAILOVER_ENABLED
   case "${SANMAO_MEDIA_RELAY_URL:-}" in
     https://*.trycloudflare.com|https://*.trycloudflare.com/) unset SANMAO_MEDIA_RELAY_URL ;;
   esac
   free_relay_stop "$ROOT_DIR"
-  if [ "$MEDIA_RELAY_REQUIRED" -eq 1 ] && [ -n "${SANMAO_MEDIA_RELAY_URL:-}" ]; then
+  if [ "$MEDIA_RELAY_REQUIRED" -eq 1 ] && [ "$SHARED_MEDIA_RELAY_CONFIGURED" -eq 1 ]; then
+    printf '%s\n' '已配置共享媒体中转，跳过本机临时通道。'
+  elif [ "$MEDIA_RELAY_REQUIRED" -eq 1 ] && [ -n "${SANMAO_MEDIA_RELAY_URL:-}" ]; then
     printf '%s\n' '已配置自定义媒体中转地址，跳过本机临时通道。'
   fi
 fi

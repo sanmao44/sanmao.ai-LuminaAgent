@@ -1041,10 +1041,10 @@ if ($existing) {
   $buildStale = $identityStale -or (Test-SanmaoServedBuildStale) -or (Test-SanmaoBuildStale)
   if (($modeMismatch -or $lifecycleMismatch -or $buildStale -or $ForceRestart.IsPresent) -and $Lan.IsPresent) { Ensure-SanmaoLanPassword }
   $freeRelayMismatch =
-    ($script:FreeRelayRequested -and -not $existing.MediaRelayFailoverEnabled) -or
+    ($script:FreeRelayRequested -ne $existing.MediaRelayFailoverEnabled) -or
     (-not $script:FreeRelayRequested -and (Test-SanmaoFreeRelayTunnel -Root $root))
   if ($modeMismatch -or $lifecycleMismatch -or $buildStale -or $ForceRestart.IsPresent -or $freeRelayMismatch) {
-    $reason = if ($freeRelayMismatch -and $script:MediaRelayRequired) { '正在准备免费媒体中转通道' } elseif ($freeRelayMismatch) { '正在关闭不需要的临时通道' } elseif ($ForceRestart.IsPresent) { '正在应用新的局域网管理员密码' } elseif ($modeMismatch) { '正在切换网络共享模式' } elseif ($lifecycleMismatch) { '正在更新本地服务生命周期设置' } elseif ($identityStale) { '检测到当前服务不是本次构建' } else { '检测到源码比当前构建更新' }
+    $reason = if ($freeRelayMismatch -and $script:FreeRelayRequested) { '正在准备备用临时媒体通道' } elseif ($freeRelayMismatch -and $script:MediaRelayRequired -and $script:SharedMediaRelayConfigured) { '正在切换到固定共享媒体中转' } elseif ($freeRelayMismatch) { '正在关闭不需要的临时媒体通道' } elseif ($ForceRestart.IsPresent) { '正在应用新的局域网管理员密码' } elseif ($modeMismatch) { '正在切换网络共享模式' } elseif ($lifecycleMismatch) { '正在更新本地服务生命周期设置' } elseif ($identityStale) { '检测到当前服务不是本次构建' } else { '检测到源码比当前构建更新' }
     Write-Host "$reason，正在重启旧服务：http://127.0.0.1:$existingPort" -ForegroundColor Yellow
     Stop-SanmaoProcessAtPort $existingPort
     if (-not (Wait-SanmaoPortReleased $existingPort)) {

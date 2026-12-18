@@ -92,9 +92,7 @@ export default function SidebarChatHistory({
   };
   const modeOptions: Array<{ value: SidebarChatHistoryModeFilter; label: string }> = [
     { value: 'all', label: `全部 ${filteredSessions.length}` },
-    { value: 'auto', label: `自动 ${filterChatHistoryByMode(filteredSessions, 'auto').length}` },
     { value: 'conversation', label: `对话 ${filterChatHistoryByMode(filteredSessions, 'conversation').length}` },
-    { value: 'plan', label: `计划 ${filterChatHistoryByMode(filteredSessions, 'plan').length}` },
     { value: 'work', label: `工作 ${filterChatHistoryByMode(filteredSessions, 'work').length}` },
   ];
   const historyTitle = modeFilter === 'work'

@@ -6,6 +6,8 @@
 .agent-welcome-heading h1 { font-size: 24px; line-height: 1.35; font-weight: 650; letter-spacing: 0; margin: 0 0 4px; }
 .agent-welcome-heading p { margin: 0; color: var(--modern-muted); font-size: var(--type-control); line-height: 1.6; }
 .agent-welcome-mode { display: grid; justify-items: center; gap: 7px; margin: -7px 0 22px; }
+.agent-plan-proposal-message { width: min(760px, 100%); margin-top: 10px; }
+.agent-plan-proposal-error { margin: 6px 0 0; color: var(--danger, #c2414b); font-size: 12px; }
 .agent-welcome-mode-label { color: var(--modern-secondary); font-size: var(--type-caption); font-weight: 650; }
 .agent-welcome-mode .agent-interaction-mode-control { width: min(300px, 100%); }
 .agent-welcome-mode .agent-interaction-mode-control > button { min-height: 34px; font-size: var(--type-control); }

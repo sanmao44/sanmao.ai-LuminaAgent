@@ -1221,6 +1221,37 @@ test('a manually selected free Agnes vision model falls back after an image time
   assert.match(result.message, /城市街景/u);
 });
 
+test('a manually selected free Agnes vision model falls back when image relay input is rejected', async () => {
+  const primary = {
+    provider: { id: 'agnes-provider', name: 'Agnes', platform: 'agnes', enabled: true },
+    model: { id: 'agnes-2.5-flash', rawId: 'agnes-2.5-flash', displayName: 'Agnes 2.5 Flash', kind: 'chat', billing: 'free', capabilities: ['chat', 'vision'] },
+  };
+  const freeFallback = {
+    provider: { id: 'fallback-provider', name: 'Free vision', platform: 'openai', enabled: true },
+    model: { id: 'free-vision', rawId: 'free-vision', displayName: 'Free Vision', kind: 'chat', billing: 'free', capabilities: ['chat', 'vision'] },
+  };
+  const agent = harness({
+    chatRuntimeCandidates: [primary],
+    autoChatRuntimeCandidates: [primary, freeFallback],
+    reply: (_payload, _attempt, model) => {
+      if (model === 'agnes-2.5-flash') {
+        throw Object.assign(new Error('Public image relay is unavailable'), {
+          providerFailureKind: 'input',
+          providerResponse: false,
+        });
+      }
+      return { content: '备用视觉模型已识别出图片中的人物和街景。' };
+    },
+  });
+  const result = await agent.post([{ role: 'user', content: '描述这张图', references: [
+    { id: 'image-1', kind: 'image', name: '参考图', url: 'https://assets.test/reference.png' },
+  ] }], { model: 'agnes-2.5-flash' });
+
+  assert.deepEqual(agent.modelCalls.map((call) => call.model), ['agnes-2.5-flash', 'free-vision']);
+  assert.equal(result.model, 'Free Vision');
+  assert.match(result.message, /备用视觉模型/u);
+});
+
 test('image-based text answers stop without inventing image details when no vision model is available', async () => {
   const agent = harness({ reply: () => ({ content: '图片里是一头猪。' }) });
   const result = await agent.post([{ role: 'user', content: '图里的汽车是什么品牌？', references: [

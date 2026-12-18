@@ -116,13 +116,13 @@ test("launchers enable free relay only for configured providers that need public
 
   assert.match(macLauncher, /media_relay_required\(\)/);
   assert.match(macLauncher, /SANMAO_DATA_DIR/);
-  assert.match(macLauncher, /free_relay_should_start "\$MEDIA_RELAY_REQUIRED"/);
+  assert.match(macLauncher, /free_relay_should_start "\$MEDIA_RELAY_REQUIRED".*"\$SHARED_MEDIA_RELAY_CONFIGURED"/);
   assert.match(macLauncher, /shared_media_relay_configured\(\)/);
   assert.match(macLauncher, /media-relay-policy\.mjs/);
   assert.match(macLauncher, /free_relay_stop "\$ROOT_DIR"/);
   assert.match(linuxLauncher, /MEDIA_RELAY_REQUIRED=0/);
   assert.match(linuxLauncher, /SANMAO_DATA_DIR/);
-  assert.match(linuxLauncher, /free_relay_should_start "\$MEDIA_RELAY_REQUIRED"/);
+  assert.match(linuxLauncher, /free_relay_should_start "\$MEDIA_RELAY_REQUIRED".*"\$SHARED_MEDIA_RELAY_CONFIGURED"/);
   assert.match(linuxLauncher, /media-relay-policy\.mjs/);
   assert.match(linuxLauncher, /free_relay_stop "\$ROOT_DIR"/);
 

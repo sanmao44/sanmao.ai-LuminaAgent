@@ -32,6 +32,20 @@ test('a busy run that asks a question still presents an enabled, labeled form', 
   assert.doesNotMatch(html, /\bdisabled\b|停止任务/);
 });
 
+test('plan guidance stays compact in the composer while its proposal is rendered in the conversation', () => {
+  const html = render('waiting_for_input', {
+    status: {
+      runId: 'run-plan-wait', state: 'waiting_for_input', completedToolCalls: 0, updatedAt: '2026-12-19T00:00:00Z',
+      inputRequest: { questionId: 'plan-question', prompt: '计划已整理。', askedAt: '2026-12-19T00:00:00Z',
+        planProposal: { version: 1, state: 'ready', revision: 1, objective: '修复上传问题', summary: '计划摘要。', assumptions: [],
+          questions: [], steps: [{ id: 'fix', title: '修复', details: '修改上传逻辑', outputs: [] }], acceptanceCriteria: ['上传成功'], risks: [] } },
+    },
+    async onSubmitGuidance() {},
+  });
+  assert.match(html, /也可以补充或修改计划/);
+  assert.doesNotMatch(html, /计划摘要|修改上传逻辑|待确认的执行计划/);
+});
+
 test('a surface with its own answer editor still has a stop control', () => {
   const html = render('waiting_for_input', { busy: true });
   assert.match(html, /停止任务/);

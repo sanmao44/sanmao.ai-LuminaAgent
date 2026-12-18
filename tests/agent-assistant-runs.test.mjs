@@ -482,6 +482,50 @@ test('waiting-for-input guidance continues the same run once and rejects stale o
   assert.equal(foreign.status, 404);
 });
 
+test('plan clarification keeps its saved proposal and explicit confirmation continues in work mode', async () => {
+  const receivedBodies = [];
+  const runId = 'assistant-plan-confirm-10';
+  const clarification = { version: 1, state: 'clarifying', revision: 1, objective: '修复上传失败并验证', summary: '先确认验收范围。', assumptions: [],
+    questions: [{ id: 'checks', prompt: '是否需要运行项目检查？', recommendedOptionId: 'yes', options: [
+      { id: 'yes', label: '修复并运行检查', details: '完成后核对结果', recommended: true },
+      { id: 'edit-only', label: '只修改文件', details: '不运行验证', recommended: false },
+    ] }], steps: [], acceptanceCriteria: [], risks: [] };
+  const ready = { version: 1, state: 'ready', revision: 2, objective: '修复上传失败并运行项目检查', summary: '按确认范围修复并验证。', assumptions: [],
+    questions: [], steps: [{ id: 'inspect', title: '定位上传失败原因', details: '检查上传路径和真实错误', outputs: ['根因'] },
+      { id: 'repair', title: '修复并验证', details: '完成修改后运行项目检查', outputs: ['通过的检查结果'] }], acceptanceCriteria: ['上传路径成功', '项目检查通过'], risks: [] };
+  let invocations = 0;
+  await startAgentAssistantRun(
+    { body: { interactionMode: 'plan', interactionModeProvenance: 'composer', intentText: '修复上传失败', messages: [{ role: 'user', content: '修复上传失败' }] }, signal: new AbortController().signal },
+    runId, owner, async (input) => {
+      invocations += 1;
+      receivedBodies.push(input.body);
+      if (invocations === 1) return { kind: 'json', body: { ok: true, needsInput: true, message: '请确认验收范围。', inputRequest: { prompt: '是否需要运行项目检查？', planProposal: clarification } } };
+      if (invocations === 2) return { kind: 'json', body: { ok: true, needsInput: true, message: '计划已整理。', inputRequest: { prompt: '计划已整理。', planProposal: ready } } };
+      return { kind: 'json', body: { ok: true, message: '已按确认计划完成并验证。', deliverable: 'TEXT' } };
+    },
+  );
+  const firstWait = await waitForRun(runId, 'waiting_for_input');
+  const firstQuestion = firstWait.run.inputRequest.questionId;
+  assert.equal(firstWait.run.inputRequest.kind, 'plan_clarification');
+  assert.equal(firstWait.run.inputRequest.planProposal.objective, clarification.objective);
+  assert.equal((await submitAgentAssistantRunGuidance(owner, runId, firstQuestion, '选择方案：修复并运行检查')).ok, true);
+  const readyWait = await waitForRun(runId, 'waiting_for_input');
+  assert.equal(readyWait.run.inputRequest.kind, 'plan_confirmation');
+  assert.equal(receivedBodies[1].interactionMode, 'plan');
+  assert.match(receivedBodies[1].messages.at(-2).content, /计划讨论中的当前版本（服务端保存）/u);
+  assert.ok(receivedBodies[1].messages.at(-2).content.includes(clarification.objective));
+  assert.equal((await submitAgentAssistantRunGuidance(owner, runId, readyWait.run.inputRequest.questionId, '确认计划并开始执行')).ok, true);
+  await waitForRun(runId, 'succeeded');
+  assert.equal(invocations, 3);
+  assert.equal(receivedBodies[2].interactionMode, 'work');
+  assert.equal(receivedBodies[2].interactionModeProvenance, 'plan-confirmed');
+  assert.match(receivedBodies[2].intentText, /用户已确认按以下服务端保存的计划执行（revision 2）/u);
+  assert.ok(receivedBodies[2].intentText.includes(JSON.stringify(ready)));
+  assert.ok(receivedBodies[2].messages.at(-2).content.includes(ready.objective));
+  assert.ok(receivedBodies[2].messages.at(-2).content.includes('定位上传失败原因'));
+  assert.equal(receivedBodies[2].messages.at(-1).content, '确认计划并开始执行');
+});
+
 test('guidance keeps the original intent and attachments while rotating question IDs', async () => {
   const receivedBodies = [];
   const prompts = ['请告诉我要检查哪个目录。', '还需要知道输出格式。'];

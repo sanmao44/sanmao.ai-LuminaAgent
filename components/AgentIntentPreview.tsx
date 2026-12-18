@@ -67,15 +67,15 @@ export default function AgentIntentPreview({ preview }: { preview: AgentIntentPr
         <strong>{deliverable}</strong>
         <span>{mode}</span>
       </summary>
-      <div className="agent-intent-preview-details">
-        <span><b>规划路径</b>{routeLabels[preview.route]}</span>
-        {preview.operation ? <span><b>操作</b>{operationLabels[preview.operation]}</span> : null}
-        {preview.tool ? <span><b>主工具</b>{toolLabels[preview.tool] || preview.tool}</span> : null}
-        {preview.orderedTools && preview.orderedTools.length > 1 ? <span><b>工具顺序</b>{preview.orderedTools.map(tool => toolLabels[tool] || tool).join(' → ')}</span> : null}
-        <span><b>上下文</b>{contextLabels[preview.contextNeed]}</span>
-        <span><b>判断置信度</b>{confidenceLabels[preview.confidence]}</span>
-        <p><b>判断依据</b><span>{preview.reason}</span></p>
-      </div>
+      <dl className="agent-intent-preview-details">
+        <div className="agent-intent-preview-field"><dt>规划路径</dt><dd>{routeLabels[preview.route]}</dd></div>
+        {preview.operation ? <div className="agent-intent-preview-field"><dt>操作</dt><dd>{operationLabels[preview.operation]}</dd></div> : null}
+        {preview.tool ? <div className="agent-intent-preview-field"><dt>主工具</dt><dd>{toolLabels[preview.tool] || preview.tool}</dd></div> : null}
+        {preview.orderedTools && preview.orderedTools.length > 1 ? <div className="agent-intent-preview-field"><dt>工具顺序</dt><dd>{preview.orderedTools.map(tool => toolLabels[tool] || tool).join(' → ')}</dd></div> : null}
+        <div className="agent-intent-preview-field"><dt>上下文</dt><dd>{contextLabels[preview.contextNeed]}</dd></div>
+        <div className="agent-intent-preview-field"><dt>判断置信度</dt><dd>{confidenceLabels[preview.confidence]}</dd></div>
+        <div className="agent-intent-preview-field is-reason"><dt>判断依据</dt><dd>{preview.reason}</dd></div>
+      </dl>
     </details>
   );
 }
