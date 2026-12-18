@@ -105,6 +105,24 @@ function readStep(raw: unknown, live: boolean): AgentExecutionStep | null {
       toolCalls: integer(step.toolCalls, 0, 64) ? step.toolCalls : 0,
       ...(base.state === 'succeeded' && typeof step.finding === 'string' ? { finding: step.finding.slice(0, AGENT_REVIEW_MAX_FINDING_CHARS) } : {}) };
   }
+  if (kind === 'workspace' && (step.coverage === 'complete' || step.coverage === 'partial' || step.coverage === 'unavailable')
+    && Array.isArray(step.files) && integer(step.totalChanges, 0)) {
+    const files: Extract<AgentExecutionStep, { kind: 'workspace' }>['files'] = [];
+    for (const rawFile of step.files.slice(0, 100)) {
+      if (!rawFile || typeof rawFile !== 'object' || Array.isArray(rawFile)) continue;
+      const file = rawFile as Record<string, unknown>;
+      if (typeof file.path !== 'string' || !file.path || file.path.length > 640
+        || file.path.startsWith('/') || /^[a-z]:/iu.test(file.path)
+        || file.path.replace(/\\/gu, '/').split('/').some((part) => part === '..')
+        || /[\u0000-\u001f]/u.test(file.path)
+        || (file.change !== 'added' && file.change !== 'modified' && file.change !== 'deleted')) continue;
+      files.push({ path: file.path.replace(/\\/gu, '/'), change: file.change });
+    }
+    const reason = step.reason === 'partial_snapshot' || step.reason === 'baseline_unavailable' || step.reason === 'final_snapshot_unavailable'
+      ? step.reason : undefined;
+    return { ...base, kind, coverage: step.coverage, ...(reason ? { reason } : {}), files,
+      ...(step.filesTruncated === true || step.totalChanges > files.length ? { filesTruncated: true } : {}), totalChanges: step.totalChanges };
+  }
   if (kind === 'tool' && typeof step.toolName === 'string') {
     const outcome = step.outcome;
     const filesystemWrite = readFilesystemWrite(step.filesystemWrite);

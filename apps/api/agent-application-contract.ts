@@ -1,5 +1,7 @@
 import type { ModelProviderFailure, ModelProviderInputErrorCode } from '../../packages/contracts/model';
 import type { AgentContextCompactionSnapshot } from '../../packages/contracts/agent-context-compaction';
+import type { AgentProjectWorkspaceSnapshot } from '../../packages/contracts/project-terminal';
+import type { AgentWorkspaceChangeStep } from '../../packages/contracts/agent-execution-step';
 
 export type AgentAssistantCheckpointInput = {
   phase: 'before_tool' | 'after_tool' | 'waiting' | 'terminal';
@@ -19,6 +21,10 @@ export type AgentAssistantExecutionControl = {
   /** Private, bounded model-generated history summary retained with a managed run. */
   readContextCompaction?(): AgentContextCompactionSnapshot | null;
   saveContextCompaction?(snapshot: Omit<AgentContextCompactionSnapshot, 'checkpointSequence'>): Promise<void>;
+  /** Private, bounded project fingerprints persisted only while a managed run is active. */
+  readWorkspaceBaseline?(): AgentProjectWorkspaceSnapshot | null;
+  saveWorkspaceBaseline?(snapshot: AgentProjectWorkspaceSnapshot): Promise<void>;
+  registerWorkspaceReview?(review: () => Promise<AgentWorkspaceChangeStep>): void;
   checkpoint(options?: {
     completedToolCall?: boolean;
     checkpoint?: AgentAssistantCheckpointInput;

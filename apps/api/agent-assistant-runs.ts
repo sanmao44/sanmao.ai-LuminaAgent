@@ -19,6 +19,9 @@ import { createTaskRepository } from '@/lib/repositories/task-repository';
 import { finishAgentRun } from '@/lib/agent/progress';
 import { mergeCommandSteps, readCommandSteps } from '@/lib/agent/command-step-history';
 import type { AgentExecutionStep, AgentExecutionStepListener } from '@/packages/contracts/agent-execution-step';
+import type { AgentWorkspaceChangeStep } from '@/packages/contracts/agent-execution-step';
+import type { AgentProjectWorkspaceSnapshot } from '@/packages/contracts/project-terminal';
+import { readAgentProjectWorkspaceSnapshot } from '@/packages/contracts/project-terminal';
 import { publicModelInputErrorForCode, type AgentApplicationOutput, type AgentAssistantExecutionControl } from './agent-application-contract';
 import type { AgentHttpInput } from './agent-http-contract';
 
@@ -81,6 +84,8 @@ export type AgentAssistantRunExecutionRecord = {
   error?: string;
   result?: Record<string, unknown>;
   commandSteps?: AgentExecutionStep[];
+  /** Private baseline retained only while this project task is active, waiting or recoverable. */
+  workspaceBaseline?: AgentProjectWorkspaceSnapshot;
   inputRequest?: AgentAssistantRunInputRequest;
   /** Kept privately across restart so a safe waiting run can accept its original answer. */
   recoveryInputRequest?: AgentAssistantRunInputRequest;
@@ -107,6 +112,8 @@ type LiveRun = {
   controller: AbortController;
   record: AgentAssistantRunExecutionRecord;
   commandSteps: Map<string, AgentExecutionStep>;
+  workspaceReview?: () => Promise<AgentWorkspaceChangeStep>;
+  workspaceReviewFinished: boolean;
   partialText: string;
   pauseRequested: boolean;
   pauseWaiter: Deferred | null;
@@ -684,6 +691,7 @@ function launchLiveRun(
     controller,
     record,
     commandSteps: new Map(readCommandSteps(record.commandSteps).map((step) => [step.id, step])),
+    workspaceReviewFinished: false,
     partialText: '',
     pauseRequested: false,
     pauseWaiter: null,
@@ -722,6 +730,23 @@ function launchLiveRun(
       if (!previous || step.state !== 'running') {
         // Retain a bounded start/finish receipt across restart; live output is not written on every chunk.
         void writeRun(live, { commandSteps: readCommandSteps([...live.commandSteps.values()], true) }).catch(() => undefined);
+      }
+    },
+    readWorkspaceBaseline() {
+      return readAgentProjectWorkspaceSnapshot(live.record.workspaceBaseline);
+    },
+    async saveWorkspaceBaseline(snapshot) {
+      if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
+      if (readAgentProjectWorkspaceSnapshot(live.record.workspaceBaseline)) return;
+      const safeSnapshot = readAgentProjectWorkspaceSnapshot(snapshot);
+      if (!safeSnapshot) throw new Error('Invalid workspace review snapshot');
+      const persisted = await writeRun(live, { workspaceBaseline: safeSnapshot });
+      if (!persisted) throw controller.signal.reason || new Error('AGENT_RUN_CHECKPOINT_UNAVAILABLE');
+    },
+    registerWorkspaceReview(review) {
+      if (liveRuns.get(record.id) === live) {
+        live.workspaceReview = review;
+        live.workspaceReviewFinished = false;
       }
     },
     readContextCompaction() {
@@ -910,6 +935,7 @@ function launchLiveRun(
         : pendingJob ? 'interrupted'
         : explicitFailure || finalResultUnconfirmed || (result.needsApproval && !approval) ? 'failed'
         : approval ? 'waiting_for_approval' : 'succeeded';
+      if (terminal !== 'waiting_for_approval' && terminal !== 'interrupted') await settleWorkspaceReview();
       if (managedInput.body.source !== 'canvas' && !Array.isArray(result.progressSteps)) {
         const progress = await finishAgentRun(record.runId, { outcome: terminal === 'waiting_for_approval' || terminal === 'interrupted' ? 'waiting' : terminal === 'succeeded' ? 'completed' : terminal });
         if (progress?.steps?.length) result.progressSteps = progress.steps;
@@ -934,12 +960,14 @@ function launchLiveRun(
         inputRequest: undefined,
         savedImageDelivery: undefined,
         contextCompaction: undefined,
+        workspaceBaseline: terminal === 'waiting_for_approval' || terminal === 'interrupted' ? live.record.workspaceBaseline : undefined,
         result,
       }, () => liveRuns.get(record.id) === live && (terminal === 'cancelled' || !controller.signal.aborted));
       if (persisted && liveRuns.get(record.id) === live) liveRuns.delete(record.id);
     } catch (error: unknown) {
       live.settling = true;
       const cancelled = controller.signal.aborted;
+      await settleWorkspaceReview();
       const failureMessage = safeFailureMessage();
       const progress = managedInput.body.source === 'canvas' ? undefined
         : await finishAgentRun(record.runId, { outcome: cancelled ? 'cancelled' : 'failed' });
@@ -950,12 +978,25 @@ function launchLiveRun(
         inputRequest: undefined,
         savedImageDelivery: undefined,
         contextCompaction: undefined,
+        workspaceBaseline: undefined,
         ...(progress?.steps?.length ? { result: { progressSteps: progress.steps } } : {}),
       }, () => liveRuns.get(record.id) === live);
       if (persisted && liveRuns.get(record.id) === live) liveRuns.delete(record.id);
     } finally {
       live.pauseWaiter?.resolve();
       if (live.cancelSettlementTimer) clearTimeout(live.cancelSettlementTimer);
+    }
+  };
+
+  const settleWorkspaceReview = async () => {
+    if (live.workspaceReviewFinished || !live.workspaceReview || !isActive(live.record.state)) return;
+    live.workspaceReviewFinished = true;
+    try { execution.recordCommandStep?.(await live.workspaceReview()); }
+    catch {
+      execution.recordCommandStep?.({
+        id: `${record.runId}:workspace-review`, label: '工作区变更核对', kind: 'workspace',
+        state: 'unknown', coverage: 'unavailable', reason: 'final_snapshot_unavailable', files: [], totalChanges: 0, durationMs: 0,
+      });
     }
   };
 

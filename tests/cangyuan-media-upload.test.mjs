@@ -90,7 +90,7 @@ test('rejects audio above the Cangyuan upload limit before publishing', async ()
   bytes.set([0x49, 0x44, 0x33]);
   await assert.rejects(() => app.uploadCangyuanMedia({
     kind: 'audio', fileName: 'long.mp3', mimeType: 'audio/mpeg', bytes,
-  }, { publish: async () => { publishCalls += 1; return { url: 'https://relay.example/media' }; } }), /不能超过 25 MiB/);
+  }, { publish: async () => { publishCalls += 1; return { url: 'https://relay.example/media' }; } }), /不能超过 50 MiB/);
   assert.equal(publishCalls, 0);
 });
 

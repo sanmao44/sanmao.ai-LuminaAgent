@@ -157,10 +157,10 @@ function buildToolPlan(input: ToolPlanInput): AgentToolPlan {
     add('browser', 'browser');
   }
   if (filesystem) {
-    operation = /(?:修改|编辑|修复|删除|写入|创建|重命名|移动|运行|执行|构建|测试|安装|启动|部署|打包)/i.test(text) ? 'execute' : 'inspect';
+    operation = /(?:修改|编辑|修复|删除|写入|写|创建|重命名|移动|运行|执行|构建|测试|安装|启动|部署|打包)/i.test(text) ? 'execute' : 'inspect';
     executionTarget = 'local-workspace';
     add('filesystem', 'filesystem-read');
-    if (operation === 'execute' && /(?:修改|编辑|修复|删除|写入|创建|重命名|移动|安装|启动|部署|打包)/i.test(text)) add('filesystem', 'filesystem-write');
+    if (operation === 'execute' && /(?:修改|编辑|修复|删除|写入|写|创建|重命名|移动|安装|启动|部署|打包)/i.test(text)) add('filesystem', 'filesystem-write');
     if (selectLocalProjectCommand(text) || /(?:运行|执行|测试|构建|编译|typecheck|lint|npm\s+(?:run\s+)?(?:test|build|check))/i.test(text)) add('project-command', 'project-command');
   }
   if (connectorAction || base.useMcp) {
@@ -350,7 +350,12 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   const fileDeliveryRequested = likelyFileGenerationRequest(text)
     || (softwareBuildRequest && options.projectWritable !== true
       && !(options.interactionMode === 'work' && isWorkModeProjectIncident(text)));
-  const artifactKindCandidate = artifactKindFor(text, fileDeliveryRequested);
+  // “文档” may describe a converter's input format. For software requests,
+  // select project execution when writable access exists and a runnable file
+  // otherwise; never turn that feature noun into a Word deliverable.
+  const artifactKindCandidate = softwareBuildRequest
+    ? fileDeliveryRequested ? 'file' as const : 'none' as const
+    : artifactKindFor(text, fileDeliveryRequested);
   const desktopIntent = conversationMode ? { shouldAutomate: false, reason: 'conversation-mode' } : classifyDesktopAutomation(text);
   const browserIntent: BrowserAutomationIntent = browserContinuation && !currentBrowserIntent.shouldAutomate
     ? {

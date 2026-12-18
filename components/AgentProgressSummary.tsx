@@ -42,6 +42,7 @@ export default function AgentProgressSummary({ steps = [], commandSteps = [], ex
     const toolCount = commandSteps.filter((step) => step.kind === 'tool').length;
     const imageCount = commandSteps.filter((step) => step.kind === 'image').length;
     const delegationCount = commandSteps.filter((step) => step.kind === 'delegation').length;
+    const workspaceChangeCount = commandSteps.filter((step) => step.kind === 'workspace').length;
     const omittedCount = commandSteps.reduce((count, step) => count + (step.kind === 'omitted' ? step.count : 0), 0);
     const workspaceStepCount = steps.filter((step) => step.stage === 'workspace_tool').length;
     const counts = [
@@ -50,6 +51,7 @@ export default function AgentProgressSummary({ steps = [], commandSteps = [], ex
       toolCount ? `${toolCount} 次工具调用` : '',
       imageCount ? `${imageCount} 次图像观察` : '',
       delegationCount ? `${delegationCount} 个子智能体` : '',
+      workspaceChangeCount ? `${workspaceChangeCount} 次工作区核对` : '',
       omittedCount ? `另有 ${omittedCount} 条省略记录` : '',
       workspaceStepCount ? `${workspaceStepCount} 个工作区步骤` : '',
     ].filter(Boolean);

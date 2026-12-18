@@ -19,6 +19,7 @@ const { createProjectTypecheckPort } = requireTs('./agent/project-typecheck');
 const { createProjectCommandPort } = requireTs('./agent/project-command');
 const { createProjectTerminalPort } = requireTs('./agent/project-terminal');
 const { createProjectTerminalSandboxRunner } = requireTs('./agent/project-terminal-sandbox');
+const { createAgentProjectFilesystemPort } = requireTs('./agent/project-filesystem');
 const { PROJECT_OBSERVATION_COMMAND } = requireTs('./agent/project-observation-command');
 const { PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND, PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_PIP_RESTORE_OPTIONS } = requireTs('../packages/contracts/project-terminal');
 const { createProviderCoordinator } = requireTs('../packages/model-runtime/provider-coordinator');
@@ -262,6 +263,11 @@ function harness(options = {}) {
             },
           },
           filesystem: {
+            projectFiles: options.projectFilesystemPort || createAgentProjectFilesystemPort({
+              listAuthorizedRoots: filesystemRootsApi.listFilesystemRoots,
+              listAuthorizedWriteRoots: filesystemRootsApi.listFilesystemWriteRoots,
+              dataDir: options.projectFilesystemDataDir || path.join(os.tmpdir(), 'sanmao-agent-project-filesystem-test-data'),
+            }),
             persistImageBuffer: async () => null,
             importLocalImage: async () => null,
             isLocalImageRead: () => false,
@@ -6060,17 +6066,22 @@ test('HTML generation uses one tool-free full-document call with an extended dea
 });
 
 
-test('a software build without a writable project generates a downloadable, validated HTML artifact', async () => {
-  const instruction = '帮我做一个支持音频、视频、文本及文件一键转码的小工具。';
-  const content = '<!doctype html><html><head><meta charset="utf-8"><title>转码工具</title></head><body><main><input id="file" type="file"><button id="convert">开始转换</button></main><script>document.getElementById("convert").addEventListener("click", () => {});</script></body></html>';
+test('a software build without a writable project routes to a downloadable HTML artifact', async () => {
+  const instruction = '写个能一键转码音频、视频、文档的转换工具';
+  const placeholder = '<!doctype html><html><head><meta charset="utf-8"><title>转码工具</title></head><body><main><input id="file" type="file"><button id="convert">开始转换</button></main><script>document.getElementById("convert").addEventListener("click", () => {});</script></body></html>';
+  const content = '<!doctype html><html><head><meta charset="utf-8"><title>文件转换工具</title></head><body><main><input id="file" type="file"><button id="convert">转换</button><a id="download"></a></main><script>document.getElementById("convert").addEventListener("click", async () => { const file = document.getElementById("file").files[0]; if (!file) return; const source = await file.text(); const output = new Blob([JSON.stringify(source.split(/\\r?\\n/))], { type: "application/json" }); const link = document.getElementById("download"); link.href = URL.createObjectURL(output); link.download = file.name + ".json"; link.click(); });</script></body></html>';
   const fence = String.fromCharCode(96).repeat(3);
   const agent = harness({
     describeProviderFailure: (error) => error instanceof Error ? error.message : String(error),
-    reply: (payload) => {
+    reply: (payload, count) => {
       assert.equal(payload.tool_choice, 'none');
       assert.equal(payload.tools, undefined);
-      assert.match(payload.messages.at(-1).content, /完整的 \.html 文件/u);
-      assert.match(payload.messages.find((message) => message.role === 'system')?.content || '', /自包含在一个文件内/u);
+      assert.match(payload.messages.find((message) => message.role === 'system')?.content || '', /真实可操作的界面并实现用户要求的核心功能/u);
+      if (count === 1) {
+        assert.match(payload.messages.at(-1).content, /完整的 \.html 文件/u);
+        return { content: fence + 'html\n' + placeholder + '\n' + fence };
+      }
+      assert.match(payload.messages.at(-1).content, /文件读取、处理和结果导出链路/u);
       return { content: fence + 'html\n' + content + '\n' + fence };
     },
   });
@@ -6080,7 +6091,8 @@ test('a software build without a writable project generates a downloadable, vali
   assert.match(data.files[0].name, /\.html$/u);
   assert.equal(data.files[0].mimeType, 'text/html;charset=utf-8');
   assert.equal(data.files[0].content, content);
-  assert.equal(agent.modelCalls.length, 1);
+  assert.equal(agent.documentCalls.length, 0, 'a document format handled by the tool must not route to Word generation');
+  assert.equal(agent.modelCalls.length, 2, 'an inert HTML shell is repaired before delivery');
   assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
 });
 test('HTML generation continues one length-limited model output and delivers only the complete file', async () => {
@@ -7614,20 +7626,93 @@ test('read-only project Filesystem is not described as an edit tool', async (t) 
   assert.equal(agent.projectTerminalCalls.length, 1);
 });
 
-
-test('local file requests fall back to an approved project terminal when Filesystem is unavailable', async (t) => {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-filesystem-fallback-'));
+test('software build without Filesystem MCP reads, writes and verifies the selected project', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-native-files-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, 'src'));
+  writeFileSync(path.join(root, 'src', 'main.js'), 'export const value = 1;\n');
+  const target = path.join(root, 'src', 'main.js');
+  const commands = [];
+  const content = `<!doctype html><meta charset="utf-8"><title>文件转换工具</title><input id="file" type="file"><button id="convert">转换为文本</button><a id="download"></a><script>document.getElementById('convert').onclick=async()=>{const f=document.getElementById('file').files[0];if(!f)return alert('请选择文件');const text=await f.text();const blob=new Blob([text],{type:'text/plain'});const a=document.getElementById('download');a.href=URL.createObjectURL(blob);a.download=f.name+'.txt';a.click()};</script>`;
   const agent = harness({
     filesystemRoots: [root],
-    reply: (payload) => {
+    filesystemWriteRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    runProjectTerminal: async (request, runOptions) => {
+      commands.push(request.command);
+      runOptions.receipt?.onStep?.({ id: 'native-files-test', label: '沙箱终端命令', executable: 'npm', args: ['test'],
+        directory: root, state: 'succeeded', exitCode: 0, durationMs: 1, stdout: '# tests 1\\n# pass 1\\n', stderr: '', outputTruncated: false, started: true });
+      return { command: request.command, directory: root, exitCode: 0, stdout: '# tests 1\\n# pass 1\\n', stderr: '', durationMs: 1,
+        timedOut: false, cancelled: false, outputTruncated: false };
+    },
+    reply: (payload, count) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      const toolResult = (name) => payload.messages.findLast((message) => message.role === 'tool' && message.name === name);
+      if (count === 1) {
+        assert.ok(offered.includes('project_files_read'));
+        assert.ok(offered.includes('project_files_write'));
+        assert.ok(offered.includes('project_terminal'));
+        assert.equal(offered.some((name) => ['document_generate', 'spreadsheet_generate', 'presentation_generate', 'archive_generate', 'file_generate'].includes(name)), false,
+          'a selected writable project must use the software execution lane instead of file delivery');
+        assert.equal(offered.some((name) => name.startsWith('filesystem__')), false);
+        return { content: null, tool_calls: [{ id: 'native-source-read', type: 'function', function: {
+          name: 'project_files_read', arguments: JSON.stringify({ operation: 'read', path: 'src/main.js' }),
+        } }] };
+      }
+      if (count === 2) {
+        assert.match(payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'native-source-read')?.content || '', /export const value = 1/u);
+        return { content: null, tool_calls: [{ id: 'native-source-edit', type: 'function', function: {
+          name: 'project_files_write', arguments: JSON.stringify({ operation: 'edit', path: 'src/main.js', edits: [
+            { oldText: 'export const value = 1;', newText: 'export const value = 2;' },
+          ] }),
+        } }] };
+      }
+      if (count === 3) {
+        assert.match(payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'native-source-edit')?.content || '', /"verified":true/u);
+        assert.equal(readFileSync(target, 'utf8'), 'export const value = 2;\n');
+        return { content: null, tool_calls: [{ id: 'native-project-test', type: 'function', function: {
+          name: 'project_terminal', arguments: JSON.stringify({ command: 'npm test' }),
+        } }] };
+      }
+      if (count === 4) {
+        assert.match(payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'native-project-test')?.content || '', /"exitCode":0/u);
+        return { content: '已在当前授权项目中读取并编辑源码，随后通过项目沙箱运行测试。' };
+      }
+      throw new Error(`unexpected model call ${count}`);
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '写个能一键转码音频、视频、文档的转换工具' }], { projectDirectory: root });
+
+  assert.equal(result.message, '已在当前授权项目中读取并编辑源码，随后通过项目沙箱运行测试。');
+  assert.equal(readFileSync(target, 'utf8'), 'export const value = 2;\n');
+  assert.deepEqual(commands, ['npm test']);
+  assert.equal(agent.mcpCalls.length, 0, 'project file access must not depend on a Filesystem MCP server');
+  assert.equal(agent.discoveryCalls.length, 0, 'project file access must not trigger generic MCP discovery');
+  assert.ok(content.includes('createObjectURL'));
+});
+
+
+test('local file requests read the authorized project natively when Filesystem MCP is unavailable', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-filesystem-fallback-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(path.join(root, 'README.md'), '# Selected Project\n');
+  const agent = harness({
+    filesystemRoots: [root],
+    filesystemWriteRoots: [],
+    reply: (payload, count) => {
       const tools = payload.tools || [];
-      assert.ok(tools.some((tool) => tool.function.name === 'project_terminal'));
-      assert.deepEqual(tools.map((tool) => tool.function.name), ['project_terminal']);
+      if (count > 1) {
+        const source = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'native-filesystem-fallback');
+        assert.match(source?.content || '', /Selected Project/u);
+        return { content: 'README 已读取，项目名称是 Selected Project。' };
+      }
+      assert.ok(tools.some((tool) => tool.function.name === 'project_files_read'));
+      assert.equal(tools.some((tool) => tool.function.name === 'project_files_write'), false);
       return {
         content: null,
-        tool_calls: [{ id: 'filesystem-terminal-fallback', type: 'function', function: {
-          name: 'project_terminal', arguments: JSON.stringify({ command: 'Get-Content -Raw README.md' }),
+        tool_calls: [{ id: 'native-filesystem-fallback', type: 'function', function: {
+          name: 'project_files_read', arguments: JSON.stringify({ operation: 'read', path: 'README.md' }),
         } }],
       };
     },
@@ -7635,13 +7720,10 @@ test('local file requests fall back to an approved project terminal when Filesys
 
   const result = await agent.post([{ role: 'user', content: '请读取当前项目的 README.md，并总结主要内容。' }], { projectDirectory: root });
 
-  assert.equal(result.needsApproval, true, JSON.stringify(result));
-  assert.equal(result.approval.calls.length, 1);
-  assert.deepEqual(result.approval.calls[0].operation, {
-    type: 'project-terminal', directory: root, command: 'Get-Content -Raw README.md',
-  });
-  assert.equal(agent.modelCalls.length, 1, 'the unavailable Filesystem path is omitted before the first model call');
-  assert.equal(agent.mcpCalls.length, 0, 'no unavailable MCP call should be attempted');
+  assert.match(result.message, /Selected Project/u);
+  assert.equal(agent.projectTerminalCalls.length, 0, 'reading a file does not require executing a shell command');
+  assert.equal(agent.mcpCalls.length, 0, 'the native read does not require a Filesystem MCP server');
+  assert.equal(agent.modelCalls.length, 2, 'the file receipt is returned to the model for its requested summary');
 });
 
 test('project repair requests get a command-line fallback when Filesystem MCP is unavailable', async (t) => {
@@ -9275,7 +9357,7 @@ test('standalone chat image with inconclusive evidence remains a candidate witho
 test('unavailable HTML runtime keeps a downloadable draft, no project copy or billable repair', async () => {
   const root = process.cwd();
   let copies = 0;
-  const agent = harness({ progress: htmlProgressFixture(), filesystemRoots: [root],
+  const agent = harness({ progress: htmlProgressFixture(), filesystemRoots: [root], filesystemWriteRoots: [],
     projectArtifactDelivery: { save: async () => { copies += 1; } },
     reviewHtml: async () => ({ runtime: 'unknown', motion: 'unknown', visual: 'unknown', issues: [] }),
     reply: () => ({ content: animatedInteractiveHtml }),
@@ -9852,4 +9934,66 @@ test('外部异步交付先调整有冲突的生成批次，未合并时整批�
     assert.equal(agent.modelCalls.length, first ? 2 : 3);
     assert.match(result.message, repaired ? /clip.mp4/ : /本批提交/);
   }
+});
+
+test('已授权项目文件能力可在无 Filesystem MCP 时列出、搜索、读取、创建和编辑', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-files-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, 'src'));
+  writeFileSync(path.join(root, 'src', 'value.ts'), 'export const value = 1;\n', 'utf8');
+  const port = createAgentProjectFilesystemPort({
+    listAuthorizedRoots: () => [root],
+    listAuthorizedWriteRoots: () => [root],
+    dataDir: path.join(root, '.app-data'),
+  });
+  const run = (request) => port.execute({ directory: root, request });
+
+  const listed = await run({ operation: 'list', path: 'src' });
+  assert.equal(listed.ok, true);
+  assert.match(listed.text, /value\.ts/u);
+
+  const searched = await run({ operation: 'search', path: '.', query: 'value = 1' });
+  assert.equal(searched.ok, true);
+  assert.match(searched.text, /src[\\/]value\.ts/u);
+  assert.doesNotMatch(searched.text, new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'u'));
+
+  const read = await run({ operation: 'read', path: 'src/value.ts' });
+  assert.equal(read.ok, true);
+  assert.match(read.text, /export const value = 1/u);
+
+  const created = await run({ operation: 'create', path: 'src/new.ts', content: 'export const created = true;\n' });
+  assert.equal(created.ok, true);
+  assert.equal(created.verified, true);
+  assert.match((await run({ operation: 'read', path: 'src/new.ts' })).text, /export const created = true;/u);
+  const duplicate = await run({ operation: 'create', path: 'src/new.ts', content: 'overwrite' });
+  assert.equal(duplicate.ok, false, 'create must never overwrite an existing file');
+
+  const edited = await run({ operation: 'edit', path: 'src/value.ts', edits: [{ oldText: 'value = 1', newText: 'value = 2' }] });
+  assert.equal(edited.ok, true);
+  assert.equal(edited.verified, true);
+  assert.match((await run({ operation: 'read', path: 'src/value.ts' })).text, /export const value = 2;/u);
+});
+
+test('项目文件能力拒绝越界、敏感文件读取和无写授权操作', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-files-policy-'));
+  const outside = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-files-outside-'));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  });
+  writeFileSync(path.join(root, '.env'), 'TOKEN=private', 'utf8');
+  writeFileSync(path.join(outside, 'private.txt'), 'outside', 'utf8');
+  const readOnly = createAgentProjectFilesystemPort({
+    listAuthorizedRoots: () => [root],
+    listAuthorizedWriteRoots: () => [],
+    dataDir: path.join(os.tmpdir(), 'sanmao-private-data'),
+  });
+
+  const traversal = await readOnly.execute({ directory: root, request: { operation: 'read', path: '../project-files-outside/private.txt' } });
+  assert.equal(traversal.ok, false);
+  const secret = await readOnly.execute({ directory: root, request: { operation: 'read', path: '.env' } });
+  assert.equal(secret.ok, false);
+  const write = await readOnly.execute({ directory: root, request: { operation: 'create', path: 'new.txt', content: 'blocked' } });
+  assert.equal(write.ok, false);
+  assert.equal(readFileSync(path.join(outside, 'private.txt'), 'utf8'), 'outside');
 });

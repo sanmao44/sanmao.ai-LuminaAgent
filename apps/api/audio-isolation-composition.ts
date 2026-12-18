@@ -1,4 +1,4 @@
-import type { AudioIsolationPersistencePort, AudioIsolationProviderPort } from '@/packages/contracts/audio-isolation';
+import { CANGYUAN_MINIMAX_AUDIO_ISOLATION_MODEL, type AudioIsolationPersistencePort, type AudioIsolationProviderPort } from '@/packages/contracts/audio-isolation';
 import { isCangyuanProvider } from '@/lib/cangyuan-provider';
 import { getRuntimeModelCandidates, getPublicState } from '@/lib/store';
 import { parseCangyuanRoutedModelName } from '@/packages/contracts/cangyuan-model-routing';
@@ -16,7 +16,7 @@ const provider: AudioIsolationProviderPort = {
       throw new AudioIsolationUnavailableError('所选型号当前不可用，或不支持沧元人声提取接口。');
     }
     const rawModel = parseCangyuanRoutedModelName(runtime.model.rawId.split(':').at(-1)?.split('/').at(-1) || '').publicModel.toLowerCase();
-    if (rawModel !== 'minimax-audio-voice-isolator') {
+    if (rawModel !== CANGYUAN_MINIMAX_AUDIO_ISOLATION_MODEL) {
       throw new AudioIsolationUnavailableError('当前仅接入了 MiniMax Audio 人声提取。');
     }
     return isolateCangyuanAudio(runtime, input, signal);

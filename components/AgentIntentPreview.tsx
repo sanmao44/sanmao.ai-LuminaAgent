@@ -57,7 +57,7 @@ const toolLabels: Record<string, string> = {
 };
 
 export default function AgentIntentPreview({ preview }: { preview: AgentIntentPreviewData }) {
-  const deliverable = deliverableLabels[preview.deliverable];
+  const deliverable = preview.workProduct === 'software' ? '软件/工具成品' : deliverableLabels[preview.deliverable];
   const mode = modeLabels[preview.mode];
 
   return (

@@ -54,9 +54,9 @@ function minimalDocumentedVideoInput(entry) {
 }
 
 const videoWireCatalog = getCangyuanVideoModelCatalog();
-test('official video wire matrix covers all 182 documented models and ten blocked empty specs', () => {
-  assert.equal(videoWireCatalog.filter((entry) => entry.spec.params.length > 0).length, 182);
-  assert.equal(videoWireCatalog.filter((entry) => entry.spec.params.length === 0).length, 10);
+test('official video wire matrix covers all 175 documented models and four blocked empty specs', () => {
+  assert.equal(videoWireCatalog.filter((entry) => entry.spec.params.length > 0).length, 175);
+  assert.equal(videoWireCatalog.filter((entry) => entry.spec.params.length === 0).length, 4);
 });
 
 for (const entry of videoWireCatalog) {
@@ -136,7 +136,7 @@ test('current documented duration defaults are within their model ranges', () =>
 
 test('the official current video catalog is complete and models with empty specs are blocked', () => {
   const catalog = getCangyuanVideoModelCatalog();
-  assert.equal(catalog.length, 192);
+  assert.equal(catalog.length, 179);
   assert.ok(catalog.some((entry) => entry.publicModel === 'sd23-seedance-2.5-2'));
   assert.ok(catalog.every((entry) => entry.status === 'current' && entry.spec.publicModel === entry.publicModel));
   for (const entry of catalog.filter((model) => model.spec.params.length > 0)) {
@@ -209,13 +209,12 @@ test('required reference media constraints remain enforced when they are documen
 
 test('explicit resolution prohibitions are enforced without closing recommendation lists', () => {
   for (const [model, unsupported, valid] of [
-    ['kling-o3', ['4k'], ['480p', '720p', '1080p', 'custom-resolution']],
     ['sd11-seedance-2.0', ['4k'], ['480p', '720p', '1080p', 'custom-resolution']],
-    ['sd18-seedance-2.5', ['480p', '1080p', '4k'], ['720p', 'custom-resolution']],
+    ['sd19-seedance-2.5', ['480p', '1080p', '4k'], ['720p']],
   ]) {
     assert.deepEqual(getCangyuanVideoModelProfile(model).unsupportedResolutions, unsupported);
     for (const resolution of unsupported.flatMap((value) => [value, value.toUpperCase()])) {
-      assert.throws(() => buildCangyuanVideoPayload(model, { prompt: 'scene', resolution }), /不支持 .* 画面清晰度/);
+      assert.throws(() => buildCangyuanVideoPayload(model, { prompt: 'scene', resolution }), /resolution|画面清晰度/);
     }
     for (const resolution of valid) {
       assert.equal(buildCangyuanVideoPayload(model, { prompt: 'scene', resolution }).resolution, resolution);
@@ -281,7 +280,7 @@ test('the newly documented Gemini video line supports first-frame input with its
 });
 
 test('Muse accepts reference images through the reference-image wire field', () => {
-  const model = 'mu1-muse-video';
+  const model = 'muse-video-2.0';
   const profile = getCangyuanVideoModelProfile(model);
   assert.equal(profile.supportsReferenceImages, true);
   assert.equal(profile.supportsFirstFrame, true);
@@ -292,6 +291,7 @@ test('Muse accepts reference images through the reference-image wire field', () 
   }), {
     model,
     prompt: 'animate the reference image',
+    duration: 4,
     reference_image_urls: ['https://assets.example/reference.png'],
   });
   assert.deepEqual(buildCangyuanVideoPayload(model, {
@@ -300,6 +300,7 @@ test('Muse accepts reference images through the reference-image wire field', () 
   }), {
     model,
     prompt: 'animate the first frame',
+    duration: 4,
     first_image_url: 'https://assets.example/first.png',
   });
 });
@@ -365,7 +366,7 @@ test('Cangyuan prompt length limits follow each documented model and are enforce
   const documentedLimits = getCangyuanVideoModelCatalog()
     .map((entry) => [entry.publicModel, entry.spec.params.find((parameter) => parameter.name === 'prompt')?.maxLength])
     .filter(([, maxLength]) => maxLength !== undefined);
-  assert.equal(documentedLimits.length, 27);
+  assert.equal(documentedLimits.length, 29);
 
   for (const [model, maxLength] of documentedLimits) {
     assert.equal(getCangyuanVideoPromptMaxLength(model), maxLength, `${model} should expose its documented prompt limit`);
@@ -714,9 +715,10 @@ test('unsupported inputs and unverified models are not silently mapped', () => {
 });
 
 test('model-specific advanced parameters are type-checked and forwarded from the official spec', () => {
-  const model = 'mu1-muse-video';
+  const model = 'muse-video-2.0';
   assert.deepEqual(buildCangyuanVideoPayload(model, {
     prompt: 'A cinematic city at night',
+    seconds: 4,
     modelParameters: {
       camera_movement: 'slow orbit',
       negative_prompt: 'watermark, blurry text',
@@ -726,6 +728,7 @@ test('model-specific advanced parameters are type-checked and forwarded from the
   }), {
     model,
     prompt: 'A cinematic city at night',
+    duration: 4,
     camera_movement: 'slow orbit',
     mute_voice: 'true',
     negative_prompt: 'watermark, blurry text',

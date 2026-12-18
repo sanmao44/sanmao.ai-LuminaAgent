@@ -65,6 +65,33 @@ test('accepts synchronous plain text and removes a duplicate v1 path suffix', as
   assert.equal(result.text, 'recognized words');
 });
 
+test('Gemini 3.5 transcription sends only model and file when the model page has no field contract', async () => {
+  calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init, form: init.body });
+    return Response.json({
+      id: 'task-1', object: 'audio.task', type: 'transcription', model: 'gemini-3.5-transcribe',
+      status: 'completed', data: [{ kind: 'text', text: '识别到的内容。', metadata: { segments: [{ start: 0, end: 2, text: '识别到的内容。' }] } }],
+      metadata: { language: 'zh' },
+    });
+  };
+
+  const result = await providerAdapter.transcribeOpenAiCompatibleAudio({
+    ...runtime('https://direct-api.cangyuansuanli.cn/v1'),
+    model: { id: 'gemini-transcribe', rawId: 'gemini-3.5-transcribe@ID53744', displayName: 'Gemini 3.5 转写' },
+    provider: { baseUrl: 'https://direct-api.cangyuansuanli.cn/v1', apiKey: 'test-key', platform: 'cangyuan' },
+  }, request('json'));
+
+  assert.equal(calls[0].url, 'https://direct-api.cangyuansuanli.cn/v1/audio/transcriptions');
+  assert.equal(calls[0].form.get('model'), 'gemini-3.5-transcribe@ID53744');
+  assert.equal(calls[0].form.get('file').name, 'meeting.wav');
+  for (const field of ['language', 'prompt', 'response_format', 'temperature', 'async']) {
+    assert.equal(calls[0].form.has(field), false, `${field} is not part of this model's registered contract`);
+  }
+  assert.equal(result.text, '识别到的内容。');
+  assert.deepEqual(result.segments, [{ start: 0, end: 2, text: '识别到的内容。' }]);
+});
+
 test('surfaces provider validation errors without starting a retry', async () => {
   let callsCount = 0;
   globalThis.fetch = async () => {

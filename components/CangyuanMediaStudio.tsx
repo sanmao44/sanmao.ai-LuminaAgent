@@ -10,6 +10,7 @@ import CangyuanSuggestionInput from '@/components/cangyuan/CangyuanSuggestionInp
 import CangyuanMediaUploadField from '@/components/cangyuan/CangyuanMediaUploadField';
 import CangyuanMusicOptionsFields, { cangyuanMusicTaskKindName } from '@/components/cangyuan/CangyuanMusicOptionsFields';
 import AudioTranscription from '@/components/AudioTranscription';
+import AudioIsolationStudio from '@/components/audio/AudioIsolationStudio';
 import CangyuanThreeDScenarioPicker from '@/components/cangyuan/CangyuanThreeDScenarioPicker';
 import CangyuanTripoQualityOptions, { applyTripoQualityOptions } from '@/components/cangyuan/CangyuanTripoQualityOptions';
 import CangyuanReferenceImagePreview from '@/components/cangyuan/CangyuanReferenceImagePreview';
@@ -44,7 +45,7 @@ import { filterModelsByActiveProviders } from '@/lib/provider-availability';
 import { CANGYUAN_3D_TASK_POLL_INTERVAL_MS, CANGYUAN_MEDIA_TASK_POLL_INTERVAL_MS, nextCangyuanTaskPollBatch } from '@/lib/cangyuan-media-task-polling';
 import './CangyuanMediaStudio.css';
 
-type StudioMode = 'speech' | 'transcription' | 'music' | 'sound-effect' | '3d';
+type StudioMode = 'speech' | 'transcription' | 'audio-isolation' | 'music' | 'sound-effect' | '3d';
 type StudioNotice = { kind: 'error' | 'info' | 'success'; text: string } | null;
 type SpeechResult = { url: string; name: string; modelName: string; contentType: string; extension: string };
 
@@ -395,6 +396,8 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
           source: 'workspace',
           ...(!speechProfile
             ? (speechCustomVoice.trim() ? { voice: speechCustomVoice.trim() } : {})
+            : speechProfile.parameterContract === 'model-input-only'
+              ? {}
             : speechProfile && !isSeedAudio && !usesRegisteredVoice && !speechProfile.supportsDialogue && !speechProfile.requiresVoiceId && speechVoiceChoice === 'custom'
               ? (speechCustomVoice.trim() ? { voice: speechCustomVoice.trim() } : {})
               : (speechProfile && !isSeedAudio && !usesRegisteredVoice && !speechProfile.supportsDialogue && !speechProfile.requiresVoiceId && speechVoiceChoice ? { voice: speechVoiceChoice } : {})),
@@ -638,11 +641,12 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
         <div>
           <p className="cangyuan-studio-eyebrow">创作工作台</p>
           <h1>媒体生成</h1>
-          <p>配音、转写、音乐与三维模型在一个工作区中使用和管理。</p>
+          <p>配音、转写、人声提取、音乐与三维模型在一个工作区中使用和管理。</p>
         </div>
         <nav className="cangyuan-studio-tabs" aria-label="生成类型">
           <button type="button" className={mode === 'speech' ? 'active' : ''} aria-pressed={mode === 'speech'} onClick={() => { setMode('speech'); setNotice(null); }}><WorkspaceIcon name="microphone" size={18} />配音</button>
           <button type="button" className={mode === 'transcription' ? 'active' : ''} aria-pressed={mode === 'transcription'} onClick={() => { setMode('transcription'); setNotice(null); }}><WorkspaceIcon name="transcript" size={18} />转写</button>
+          <button type="button" className={mode === 'audio-isolation' ? 'active' : ''} aria-pressed={mode === 'audio-isolation'} onClick={() => { setMode('audio-isolation'); setNotice(null); }}><WorkspaceIcon name="audio" size={18} />人声提取</button>
           <button type="button" className={mode === 'music' ? 'active' : ''} aria-pressed={mode === 'music'} onClick={() => { setMode('music'); setNotice(null); }}><WorkspaceIcon name="music" size={18} />音乐</button>
           <button type="button" className={mode === 'sound-effect' ? 'active' : ''} aria-pressed={mode === 'sound-effect'} onClick={() => { setMode('sound-effect'); setNotice(null); }}><WorkspaceIcon name="audio" size={18} />音效</button>
           <button type="button" className={mode === '3d' ? 'active' : ''} aria-pressed={mode === '3d'} onClick={() => { setMode('3d'); setNotice(null); }}><WorkspaceIcon name="cube" size={18} />三维</button>
@@ -659,6 +663,8 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
       {!loadingState && !stateError && (
         mode === 'transcription' && publicState
           ? <AudioTranscription state={publicState} onOpenModels={onOpenModels} onNotify={onNotify} />
+          : mode === 'audio-isolation' && publicState
+            ? <AudioIsolationStudio state={publicState} onOpenModels={onOpenModels} />
           : <div className="cangyuan-studio-layout">
           <section className="cangyuan-studio-form" aria-label={`${mode === 'speech' ? '配音' : isCreativeAudioMode ? creativeAudioKindName : '三维'}生成设置`}>
             <div className="cangyuan-form-heading">
@@ -743,7 +749,7 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
                 </div>}
                 {speechProfile && (
                   <div className="cangyuan-speech-options" aria-label="配音参数">
-                    {!speechProfile.supportsDialogue && !speechProfile.requiresVoiceId && !usesRegisteredVoice && <div className="cangyuan-speech-field">
+                    {speechProfile.parameterContract !== 'model-input-only' && !speechProfile.supportsDialogue && !speechProfile.requiresVoiceId && !usesRegisteredVoice && <div className="cangyuan-speech-field">
                       <span>音色</span>
                       <SelectMenu
                         value={speechVoiceChoice}
@@ -764,7 +770,8 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
                     </div>}
                     {usesRegisteredVoice && !selectedSystemVoice && !isMiniMaxAudioSpeech && <small className="cangyuan-speech-note">当前使用自备或已登记音色，生成时会使用该音色，不会以系统音色替代。</small>}
                     {usesRegisteredVoice && isMiniMaxAudioSpeech && <small className="cangyuan-speech-note">所选 MiniMax Audio 系统音色会直接用于生成；当前目录没有可核验的本地样音。</small>}
-                    {!usesRegisteredVoice && !speechProfile.supportsDialogue && !speechProfile.requiresVoiceId && speechVoiceChoice === 'custom' && (
+                    {speechProfile.parameterContract === 'model-input-only' && <small className="cangyuan-speech-note">官方尚未登记该型号的专属字段；当前只提交模型名和正文。</small>}
+                    {speechProfile.parameterContract !== 'model-input-only' && !usesRegisteredVoice && !speechProfile.supportsDialogue && !speechProfile.requiresVoiceId && speechVoiceChoice === 'custom' && (
                       <label className="cangyuan-speech-field" htmlFor="cangyuan-speech-custom-voice">
                         <span>自定义音色</span>
                         <input

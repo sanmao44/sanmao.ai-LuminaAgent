@@ -56,7 +56,15 @@ export type AgentDelegationStep = StepIdentity & Pick<AgentDelegationReceipt, 'p
 };
 
 export type AgentOmittedStep = StepIdentity & { kind: 'omitted'; count: number };
-export type AgentExecutionStep = AgentCommandStep | AgentToolStep | AgentImageStep | AgentDelegationStep | AgentOmittedStep;
+export type AgentWorkspaceChangeStep = StepIdentity & {
+  kind: 'workspace';
+  coverage: 'complete' | 'partial' | 'unavailable';
+  reason?: 'partial_snapshot' | 'baseline_unavailable' | 'final_snapshot_unavailable';
+  files: Array<{ path: string; change: 'added' | 'modified' | 'deleted' }>;
+  filesTruncated?: boolean;
+  totalChanges: number;
+};
+export type AgentExecutionStep = AgentCommandStep | AgentToolStep | AgentImageStep | AgentDelegationStep | AgentWorkspaceChangeStep | AgentOmittedStep;
 export type AgentExecutionStepListener = (step: AgentExecutionStep) => void;
 
 export function isAgentCommandStep(step: AgentExecutionStep): step is AgentCommandStep {

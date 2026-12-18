@@ -119,6 +119,8 @@ import type { AgentProjectCommandPort } from '@/packages/contracts/project-comma
 import { createProjectCommandPort } from '@/lib/agent/project-command';
 import type { AgentProjectTerminalPort } from '@/packages/contracts/project-terminal';
 import { createProjectTerminalPort } from '@/lib/agent/project-terminal';
+import type { AgentProjectFilesystemPort } from '@/packages/contracts/project-filesystem';
+import { createAgentProjectFilesystemPort } from '@/lib/agent/project-filesystem';
 import { createAgentImageReviewer, verifySavedAgentImage } from '@/lib/creative-review/image';
 import { reviewCreativeVisualsLocally } from '@/lib/creative-review/local-vision';
 import type { CreativeVisualReviewer } from '@/packages/contracts/creative-review-visual';
@@ -263,6 +265,7 @@ export type AgentApplicationInfrastructure = {
   };
   browser: { isTabbitCliAvailable: typeof isTabbitCliAvailable; runTabbitBrowserAction: typeof runTabbitBrowserAction };
   filesystem: {
+    projectFiles: AgentProjectFilesystemPort;
     persistImageBuffer: typeof persistImageBuffer;
     importLocalImage: typeof importLocalImage;
     isLocalImageRead: typeof isLocalImageRead;
@@ -459,7 +462,8 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
     web: { planSearch, searchWeb },
     mcp: { callMcpTool, MCP_CALL_TIMEOUT_MS, MCP_TOOL_MAX_CALLS_PER_TURN, MCP_TURN_TIME_BUDGET_MS, MCP_TOOL_SEPARATOR, lazyMcpGroupKeywords, loadMcpToolRuntime, mcpServersForTurn, listMcpServers, BROWSER_TOOL_GUIDE, TABBIT_BROWSER_TOOL_GUIDE, BROWSER_EXECUTION_LIMITS, browserExternalBlocker, browserTextNeedsContinuation, browserTextSubmissionGap, guardMcpServerCall, importBrowserArtifacts, shouldImportBrowserArtifacts, noteRemoteCatalogCallFailure, noteRemoteCatalogCallSuccess, listFilesystemRoots, listFilesystemWriteRoots, recordMcpCall, summarizeMcpAuditText, runMcpManageAction, isMcpRuntimeAction, runMcpRuntimeAction, prepareAgentDesktopRuntime, discoverMcpForRequest },
     browser: { isTabbitCliAvailable, runTabbitBrowserAction },
-    filesystem: { persistImageBuffer, importLocalImage, isLocalImageRead, verifyFilesystemMove, prepareFilesystemEdit, callFilesystemEdit, isFilesystemEditCall, searchFilesystemText, isFilesystemTextSearchCall },
+    filesystem: { persistImageBuffer, importLocalImage, isLocalImageRead, verifyFilesystemMove, prepareFilesystemEdit, callFilesystemEdit, isFilesystemEditCall, searchFilesystemText, isFilesystemTextSearchCall,
+      projectFiles: createAgentProjectFilesystemPort({ listAuthorizedRoots: listFilesystemRoots, listAuthorizedWriteRoots: listFilesystemWriteRoots, dataDir: resolveLocalDataDir() }) },
     skills: { buildAgentSkillContext, routeSkillRequest, createCapabilityPorts: createSkillCapabilityPorts, SKILL_TOOL_MAX_CALLS, stripToolCallMarkup },
     search: { nativeSearchIsEnabled, runNativeWebSearch, stripNativeSearchProcess },
     data: { resolveLocalDataDir },

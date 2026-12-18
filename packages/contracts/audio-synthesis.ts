@@ -80,6 +80,8 @@ export type SpeechModelProfile = {
   publicModel: string;
   suggestedVoices: readonly string[];
   responseFormats: readonly SpeechOutputFormat[];
+  /** This model page has no per-model fields; submit only the shared model/input contract. */
+  parameterContract?: 'model-input-only';
   textMaxLength?: number;
   defaultVoice?: string;
   speedRange?: { min: number; max: number };
@@ -199,6 +201,16 @@ const seedAudioProfile: SpeechModelProfile = Object.freeze({
   advancedOptionKeys: Object.freeze(['scenario', 'voiceId', 'imageUrls', 'audioUrls', 'videoUrls'] as const),
 });
 
+const modelInputOnlySpeechProfile = (publicModel: string): SpeechModelProfile => Object.freeze({
+  providerKey: 'cangyuan',
+  publicModel,
+  suggestedVoices: Object.freeze([] as const),
+  responseFormats: Object.freeze([] as const),
+  parameterContract: 'model-input-only',
+  supportsAdvancedControls: false,
+  advancedOptionKeys: Object.freeze([] as const),
+});
+
 const legacyVoiceCloneProfile: SpeechModelProfile = Object.freeze({
   ...elevenLabsCloneProfile('voice-clone-tts'),
   advancedOptionKeys: Object.freeze(['engine', 'language', 'seed', 'similarityBoost', 'stability', 'voiceId', 'emotion', 'instruct'] as const),
@@ -212,6 +224,11 @@ const SPEECH_MODEL_PROFILES: Readonly<Record<string, SpeechModelProfile>> = Obje
   'gemini-3.8-flash-tts': geminiSpeechProfile('gemini-3.8-flash-tts'),
   'gemini-3.8-flash-lite-tts': geminiSpeechProfile('gemini-3.8-flash-lite-tts'),
   'grok-voice-latest': geminiSpeechProfile('grok-voice-latest'),
+  // The current public model pages expose only the common Speech contract.
+  // Keep the picker usable without guessing voice, format, or speed fields.
+  'seed-tts-3.0': modelInputOnlySpeechProfile('seed-tts-3.0'),
+  'deepseek-tools-tts': modelInputOnlySpeechProfile('deepseek-tools-tts'),
+  'qwen3-tts': modelInputOnlySpeechProfile('qwen3-tts'),
   'elevenlabs-v4': elevenLabsV4Profile('elevenlabs-v4', 'v4'),
   'elevenlabs-v4-turbo': elevenLabsV4Profile('elevenlabs-v4-turbo', 'turbo'),
   // Older public aliases remain accepted because the API documents them as compatible names.

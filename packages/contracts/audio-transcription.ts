@@ -1,3 +1,5 @@
+import { parseCangyuanRoutedModelName } from './cangyuan-model-routing';
+
 export const AUDIO_TRANSCRIPTION_RESPONSE_FORMATS = Object.freeze([
   'json',
   'text',
@@ -22,6 +24,13 @@ export type AudioTranscriptionModelSelection = {
 
 export const LOCAL_AUDIO_TRANSCRIPTION_MODEL_ID = 'local-whisper';
 export const MOARK_AUDIO_TRANSCRIPTION_MODEL_ID = 'moark-sensevoice-small';
+export const CANGYUAN_GEMINI_TRANSCRIPTION_MODEL = 'gemini-3.5-transcribe';
+
+/** This current model has no registered per-model fields beyond model and file. */
+export function isCangyuanFileOnlyTranscriptionModel(modelId: string) {
+  const rawModelId = String(modelId || '').split('/').at(-1)?.split(':').at(-1) || '';
+  return parseCangyuanRoutedModelName(rawModelId).publicModel.toLowerCase() === CANGYUAN_GEMINI_TRANSCRIPTION_MODEL;
+}
 
 export function audioTranscriptionSelectionForChoice(modelId: string): AudioTranscriptionModelSelection {
   if (modelId === LOCAL_AUDIO_TRANSCRIPTION_MODEL_ID) return { source: 'local' };

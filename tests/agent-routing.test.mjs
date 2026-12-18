@@ -405,6 +405,24 @@ test('chooses bounded artifact routes before generic text or visual nouns', () =
   assert.equal(routing.classifyAgentRequest('生成一张海报').route, 'image');
 });
 
+test('software tool requests do not become Office documents because a feature mentions documents', () => {
+  const request = '写个能一键转码音频、视频、文档的转换工具';
+  const withoutProject = routing.classifyAgentRequest(request, {}, { webMode: 'off' });
+  assert.equal(withoutProject.route, 'file');
+  assert.equal(withoutProject.artifactKind, 'file');
+  assert.equal(withoutProject.tools.primaryTool, 'artifact-generation');
+
+  const withProject = routing.classifyAgentRequest(request, {}, { webMode: 'off', projectWritable: true });
+  assert.equal(withProject.route, 'filesystem');
+  assert.equal(withProject.artifactKind, 'none');
+  assert.equal(withProject.tools.primaryTool, 'filesystem');
+  assert.equal(withProject.tools.operation, 'execute');
+
+  const documentAboutTool = routing.classifyAgentRequest('写个说明文档介绍这个转码工具', {}, { webMode: 'off' });
+  assert.equal(documentAboutTool.route, 'word');
+  assert.equal(documentAboutTool.artifactKind, 'word');
+});
+
 test('explicit HTML delivery selects the file route when the request also describes a visual scene', () => {
   const request = '画只鹅骑自行车的svg动画，html交付，带交互控件！';
   const decision = routing.classifyAgentRequest(request);

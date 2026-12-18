@@ -56,6 +56,8 @@ export type AgentIntentPreviewRoute = AgentRequestRoute | 'mcp' | 'native-web' |
 export type AgentIntentPreview = Pick<AgentIntentDecision, 'deliverable' | 'mode' | 'reason' | 'confidence'> & {
   /** Sanitized route and small execution summary; full candidates and permissions stay server-side. */
   route: AgentIntentPreviewRoute;
+  /** Separates a software build from plain text even though source files are text. */
+  workProduct?: 'software';
   contextNeed: AgentContextNeed;
   /** Small user-visible execution summary; authorization remains in Tool Runtime. */
   operation?: AgentDecisionOperation;

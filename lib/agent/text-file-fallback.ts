@@ -8,7 +8,7 @@ export type TextFileFallbackCall = {
   function: { name: 'file_generate'; arguments: string };
 };
 
-export type HtmlFileRequirementIssue = HtmlReviewIssue | 'complete-html' | 'svg-graphic' | 'animation' | 'interactive-control' | 'interaction-handler';
+export type HtmlFileRequirementIssue = HtmlReviewIssue | 'complete-html' | 'svg-graphic' | 'animation' | 'interactive-control' | 'interaction-handler' | 'file-conversion-flow';
 
 export type TextFileFallbackResult =
   | { ok: true; call: TextFileFallbackCall }
@@ -129,6 +129,7 @@ const HTML_ISSUE_DESCRIPTIONS: Record<HtmlFileRequirementIssue, string> = {
   animation: '缺少可识别的动画实现（CSS keyframes/transition、SVG animate 或 JavaScript 动画）',
   'interactive-control': '缺少可操作的交互控件',
   'interaction-handler': '交互控件没有可识别的事件处理逻辑',
+  'file-conversion-flow': '文件转换器缺少文件读取、处理和结果导出链路',
 };
 
 /** Format static HTML requirement gaps for a concise user-facing explanation. */
@@ -139,6 +140,9 @@ export function formatHtmlFileRequirementIssues(issues: readonly HtmlFileRequire
 const htmlAnimationPattern = /@keyframes\b|\banimation(?:-name)?\s*:|\btransition\s*:|<animate(?:Transform|Motion)?\b|\brequestAnimationFrame\s*\(|\.animate\s*\(|\bgsap\.(?:to|from|fromTo|timeline)\s*\(/iu;
 const htmlInteractiveControlPattern = /<(?:button|input|select|textarea)\b|\brole\s*=\s*["']button["']/iu;
 const htmlInteractionHandlerPattern = /\bon(?:click|pointerdown|pointerup|keydown|keyup|change|input)\s*=|\baddEventListener\s*\(|\b(?:onclick|onpointerdown|onkeydown)\s*=/iu;
+const htmlFileInputPattern = /<input\b[^>]*\btype\s*=\s*["']?file\b|\baddEventListener\s*\(\s*["']drop["']/iu;
+const htmlFileProcessingPattern = /\.(?:arrayBuffer|text|stream)\s*\(|\bFileReader\b|\bFormData\b|\bAudioContext\b|\bdecodeAudioData\s*\(|\bVideo(?:Encoder|Decoder)\b|\bffmpeg\b|\bfetch\s*\(/iu;
+const htmlDownloadOutputPattern = /\bnew\s+Blob\s*\(|\bcreateObjectURL\s*\(|\.download\s*=|<a\b[^>]*\bdownload\b|\.blob\s*\(/iu;
 
 /** Static delivery sanity checks only; this does not execute scripts or claim visual quality. */
 export function requestsHtmlAnimation(instruction: string) {
@@ -154,6 +158,14 @@ export function htmlFileRequirementIssues(instruction: string, content: string):
   if (/(?:交互|互动|控件|按钮|可操作|一键)/iu.test(instruction)) {
     if (!htmlInteractiveControlPattern.test(content)) issues.push('interactive-control');
     if (!htmlInteractionHandlerPattern.test(content)) issues.push('interaction-handler');
+  }
+  if (isSoftwareProjectBuildRequest(instruction)
+    && /(?:转码|转换|convert|transcod)/iu.test(instruction)
+    && /(?:文件|文档|音频|视频|图片)/iu.test(instruction)
+    && (!htmlFileInputPattern.test(content)
+      || !htmlFileProcessingPattern.test(content)
+      || !htmlDownloadOutputPattern.test(content))) {
+    issues.push('file-conversion-flow');
   }
   return issues;
 }

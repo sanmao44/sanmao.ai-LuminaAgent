@@ -63,6 +63,12 @@ test('speech profiles distinguish official model limits from the platform input 
   assert.equal(speechContract.getSpeechModelProfile('minimax-speech-2.8-turbo-tts', 'cangyuan').requiresVoiceId, true);
   assert.equal(speechContract.getSpeechModelProfile('minimax-speech-2.8-hd-tts', 'other-provider'), null);
   assert.deepEqual(speechContract.getSpeechModelResponseFormats('minimax-speech-2.8-hd-tts', undefined, 'cangyuan'), ['mp3', 'wav', 'flac']);
+  for (const model of ['seed-tts-3.0', 'deepseek-tools-tts', 'qwen3-tts']) {
+    const profile = speechContract.getSpeechModelProfile(model, 'cangyuan');
+    assert.equal(profile?.parameterContract, 'model-input-only', model);
+    assert.deepEqual(speechContract.getSpeechModelResponseFormats(model, undefined, 'cangyuan'), []);
+    assert.equal(speechContract.getSpeechModelProfile(model, 'other-provider'), null);
+  }
   assert.deepEqual(speechContract.getSpeechModelSpeedRange('minimax-speech-2.8-turbo-tts', undefined, 'cangyuan'), { min: 0.5, max: 2 });
   assert.deepEqual(speechContract.getSpeechModelSpeedRange('voice-clone-tts', 'elevenlabs-v4', 'cangyuan'), { min: 0.7, max: 1.2 });
   for (const engine of [undefined, 'qwen3', 'chatterbox']) {

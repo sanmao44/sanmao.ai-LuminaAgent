@@ -4,11 +4,15 @@ import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd());
 const { defaultWritableProjectForAgentWork, isSoftwareProjectBuildRequest } = load('./packages/agent-core/software-project-request');
-const { isTextFileFallbackRequested, isHtmlFileGenerationRequested, makeTextFileFallbackCall } = load('./lib/agent/text-file-fallback');
+const projectExecution = load('./lib/agent/project-terminal-fallback');
+const { htmlFileRequirementIssues, isTextFileFallbackRequested, isHtmlFileGenerationRequested, makeTextFileFallbackCall } = load('./lib/agent/text-file-fallback');
 
 test('software creation is distinct from video creation when media words describe file capabilities', () => {
   const request = '帮我做一个支持音频、视频、文本及文件一键转码的小工具。';
   assert.equal(isSoftwareProjectBuildRequest(request), true);
+  assert.equal(isSoftwareProjectBuildRequest('写个能一键转码音频、视频、文档的转换工具'), true);
+  assert.equal(isSoftwareProjectBuildRequest('写一个能批量转换图片和视频格式的软件'), true);
+  assert.equal(isSoftwareProjectBuildRequest('写一篇文档介绍这个转码工具'), false);
   assert.equal(isSoftwareProjectBuildRequest('帮我开发一个视频转码软件。'), true);
   assert.equal(isSoftwareProjectBuildRequest('给我做一个视频转码小工具。'), true);
   assert.equal(isSoftwareProjectBuildRequest('我要做一个视频格式转换程序。'), true);
@@ -25,11 +29,16 @@ test('software creation is distinct from video creation when media words describ
 });
 
 test('software creation without a workspace enters the actual HTML artifact and verification lane', () => {
-  const request = '帮我做一个支持音频、视频、文本及文件一键转码的小工具。';
+  const request = '写个能一键转码音频、视频、文档的转换工具';
   assert.equal(isTextFileFallbackRequested(request), true);
   assert.equal(isHtmlFileGenerationRequested(request), true);
+  const placeholder = '<!doctype html><html><head><meta charset="utf-8"><title>转码工具</title></head><body><input type="file"><button>开始转换</button><script>document.querySelector("button").addEventListener("click", () => {});</script></body></html>';
+  assert.ok(htmlFileRequirementIssues(request, placeholder).includes('file-conversion-flow'), 'a visible but inert converter must fail review');
+  assert.equal(makeTextFileFallbackCall({ response: `\x60\x60\x60html\n${placeholder}\n\x60\x60\x60`, instruction: request, callId: 'placeholder' }).ok, false);
+
+  const workingFileFlow = '<!doctype html><html><head><meta charset="utf-8"><title>文件转换工具</title></head><body><input id="file" type="file"><button id="convert">转换</button><a id="download"></a><script>document.getElementById("convert").addEventListener("click", async () => { const file = document.getElementById("file").files[0]; if (!file) return; const source = await file.text(); const output = new Blob([JSON.stringify(source.split(/\\r?\\n/))], { type: "application/json" }); const link = document.getElementById("download"); link.href = URL.createObjectURL(output); link.download = file.name + ".json"; link.click(); });</script></body></html>';
   const generated = makeTextFileFallbackCall({
-    response: '```html\n<!doctype html><html><head><meta charset="utf-8"><title>转码工具</title></head><body><button onclick="convert()">开始转换</button><input type="file"><script>function convert() { return true; }</script></body></html>\n```',
+    response: `\x60\x60\x60html\n${workingFileFlow}\n\x60\x60\x60`,
     instruction: request,
     callId: 'test-software-artifact',
   });
@@ -37,8 +46,27 @@ test('software creation without a workspace enters the actual HTML artifact and 
   if (generated.ok) {
     const args = JSON.parse(generated.call.function.arguments);
     assert.match(args.files[0].filename, /\.html$/u);
-    assert.match(args.files[0].content, /<button/u);
+    assert.match(args.files[0].content, /\.text\s*\(/u);
+    assert.match(args.files[0].content, /URL\.createObjectURL/u);
   }
+
+  const reportedRequest = '写个能一键转码音频、视频、文档的转换工具';
+  assert.equal(isTextFileFallbackRequested(reportedRequest), true);
+  assert.equal(isHtmlFileGenerationRequested(reportedRequest), true);
+  assert.equal(projectExecution.isExecutableProjectCodeRequest({
+    executionAllowed: true,
+    projectSelected: true,
+    projectWritable: true,
+    interactionMode: 'auto',
+    requestText: reportedRequest,
+  }), true);
+  assert.equal(projectExecution.shouldPreferProjectTerminalForCodeWork({
+    actionRequested: true,
+    executionAllowed: true,
+    projectSelected: true,
+    terminalAvailable: true,
+    requestText: reportedRequest,
+  }), true);
 });
 
 test('work requests auto-select only one previously writable project root', () => {

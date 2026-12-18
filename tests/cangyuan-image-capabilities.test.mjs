@@ -5,11 +5,14 @@ import { createTsRequire } from './ts-require.mjs';
 const { CANGYUAN_IMAGE_PUBLIC_MODEL_NAMES, getCangyuanImageModelProfile } =
   createTsRequire(process.cwd())('./lib/cangyuan-image-capabilities');
 
-test('registry covers the 79 exact public image model names', () => {
-  assert.equal(CANGYUAN_IMAGE_PUBLIC_MODEL_NAMES.length, 79);
-  assert.equal(new Set(CANGYUAN_IMAGE_PUBLIC_MODEL_NAMES).size, 79);
+test('registry covers the current image model names and excludes deprecated Midjourney sizes', () => {
+  assert.equal(CANGYUAN_IMAGE_PUBLIC_MODEL_NAMES.length, 77);
+  assert.equal(new Set(CANGYUAN_IMAGE_PUBLIC_MODEL_NAMES).size, 77);
   assert.equal(getCangyuanImageModelProfile('Midjourney-v8.1')?.publicModel, 'Midjourney-v8.1');
   assert.equal(getCangyuanImageModelProfile('midjourney-v8.1'), null);
+  assert.equal(getCangyuanImageModelProfile('midjourney')?.publicModel, 'midjourney');
+  assert.equal(getCangyuanImageModelProfile('midjourney-1k'), null);
+  assert.equal(getCangyuanImageModelProfile('midjourney-2k'), null);
   assert.equal(getCangyuanImageModelProfile('unlisted-image-model'), null);
 });
 
@@ -57,14 +60,12 @@ test('gateway variants retain their documented count and format differences', ()
 test('resolution enums and absent parameters stay distinct from size recommendations', () => {
   const gemini = getCangyuanImageModelProfile('gemini-3-pro-image-preview');
   const describe = getCangyuanImageModelProfile('mj2-midjourney-describe');
-  const midjourneyEdit = getCangyuanImageModelProfile('midjourney-2k');
-  assert.ok(gemini && describe && midjourneyEdit);
+  assert.ok(gemini && describe);
   assert.deepEqual(gemini.qualityEnum, ['1k', '2k', '4k']);
   assert.equal(gemini.sizeRecommendations.includes('1K'), false);
   assert.equal(describe.supportsSize, false);
   assert.equal(describe.imagesMaxItems, 1);
   assert.equal(describe.supportsMask, false);
-  assert.equal(midjourneyEdit.supportsMask, true);
 });
 
 test('mutating a returned profile cannot alter later lookups', () => {

@@ -1,3 +1,5 @@
+export const CANGYUAN_MINIMAX_AUDIO_ISOLATION_MODEL = 'minimax-audio-voice-isolator';
+
 export type AudioIsolationRequest = {
   modelId: string;
   audioUrl: string;

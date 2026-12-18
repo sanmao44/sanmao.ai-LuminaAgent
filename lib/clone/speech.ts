@@ -230,6 +230,7 @@ export async function synthesizeSpeech(runtime: SpeechRuntime, input: SpeechRequ
     }
     if (profile.supportsDialogue && (!input.dialogue?.length || input.dialogue.length > 50)) throw new Error('多人对白需要 1 到 50 句。');
     if (!profile.supportsDialogue && input.dialogue?.length) throw new Error('当前配音型号不支持多人对白。');
+    if (input.voice && profile.parameterContract === 'model-input-only') throw new Error(`语音模型 ${profile.publicModel} 当前只登记了 model 和 input 字段。`);
     if (input.voice && (profile.supportsDialogue || profile.requiresVoiceId)) throw new Error('当前配音型号使用对白音色或已登记的音色编号，不能再传预设音色。');
     const speedRange = getSpeechModelSpeedRange(profile.publicModel, engine, providerKey);
     // Earlier workspace/canvas drafts always included the neutral UI default.

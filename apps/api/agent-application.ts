@@ -9,10 +9,11 @@ import { selectSanmaoDocsRequest } from '@/packages/agent-core/sanmao-docs-reque
 import { prepareHyperframesApproval, prepareHyperframesComposition, runLocalProjectCommandTurn, selectAgentProjectCommandDirectory } from '@/apps/api/agent-local-command';
 import { isSelectedProjectDirectory, projectFilesystemWriteRoots } from '@/lib/agent/project-typecheck';
 import { AGENT_PROJECT_TERMINAL_EXIT_NONZERO, isValidAgentProjectTerminalCommand } from '@/packages/contracts/project-terminal';
-import type { AgentProjectPackageManager } from '@/packages/contracts/project-terminal';
+import { readAgentProjectWorkspaceSnapshot, type AgentProjectPackageManager } from '@/packages/contracts/project-terminal';
 import { type AgentExecutionStep, type AgentImageStep, type AgentToolStep } from '@/packages/contracts/agent-execution-step';
 import { readCommandSteps } from '@/lib/agent/command-step-history';
 import { projectTerminalTool } from '@/lib/tools/terminal';
+import { projectFilesReadTool, projectFilesWriteTool } from '@/lib/tools/project-filesystem';
 import { runProjectRetest, trackProjectRetest } from './agent-project-retest';
 import { PROJECT_TERMINAL_FALLBACK_INSTRUCTIONS, isExecutableProjectCodeRequest, shouldOfferProjectTerminalFallback, shouldPreferProjectTerminalForCodeWork } from '@/lib/agent/project-terminal-fallback';
 import { selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
@@ -89,6 +90,7 @@ import { filesystemEditPreviewRecoveryText, toolOutcomeKey, toolOutcomeText, typ
 import { createAgentFilesystemWriteReceipt } from '@/lib/agent/filesystem-write-receipt';
 import { createAgentFilesystemReadReceipt } from '@/lib/agent/filesystem-read-receipt';
 import { commandStepPreview } from '@/lib/agent/command-step-preview';
+import { workspaceChangeReviewStep } from '@/packages/agent-core/workspace-change-review';
 import { artifactFallbackKindFor, artifactInputHasContent, makeArtifactFallbackCall } from '@/lib/agent/artifact-fallback';
 import { inspectAgentHtml } from './agent-html-verification';
 import { assessSearchSources } from './agent-search-verification';
@@ -1447,10 +1449,15 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     const { latestInstruction, previousImagePlan, continuesImageRequest, batchPlanContent, intentDecision, previousAssistantForRouting, directGithubMcpRepo, webMode, routerMs, modelContextMessages, routeSummary, requestedDeliverable: plannedDeliverable, requestedIntentReason: plannedIntentReason } = planning;
     const softwareBuildRequest = isSoftwareProjectBuildRequest(latestInstruction);
     let requestRoute = planning.requestRoute;
-    directHtmlFileGenerationRequested = !connector && isHtmlFileGenerationRequested(latestInstruction);
+    directHtmlFileGenerationRequested = !connector && !projectWritable && isHtmlFileGenerationRequested(latestInstruction);
     let requestModeAllowsExecution = planning.requestModeAllowsExecution;
     let requestedDeliverable = plannedDeliverable;
     let requestedIntentReason = plannedIntentReason;
+    if (softwareBuildRequest) {
+      requestedIntentReason = projectWritable
+        ? '识别为软件/工具开发任务，将在已授权项目中实现并核验。'
+        : '识别为软件/工具开发任务，将交付可运行文件，不生成介绍文档。';
+    }
     let assetDiscoveryRequest = false;
     const commandExecutionRequest = !conversationMode && !connector && requestModeAllowsExecution && !isCanvasNodeExecution
       && isExplicitControlledCommandExecutionRequest(latestInstruction);
@@ -1477,6 +1484,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         reason: String(requestedIntentReason || '').slice(0, 320),
         confidence: intentPreviewConfidence,
         route,
+        ...(softwareBuildRequest ? { workProduct: 'software' as const } : {}),
         contextNeed: requestRoute.contextNeed,
         ...(requestRoute.tools.operation ? { operation: requestRoute.tools.operation } : {}),
         ...(requestRoute.tools.primaryTool ? { tool: requestRoute.tools.primaryTool } : {}),
@@ -2256,7 +2264,10 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         ? streamResult(null, { fallback: clarification, images: [], files: [], generations: [], model: agentRuntime.model.displayName, needsInput: true })
         : applicationJson({ ok: true, message: clarification, images: [], files: [], deliverable: 'CLARIFY', needsInput: true });
     }
-    const routeArtifactRequest = artifactRouteIsGenerated(requestRoute.route);
+    // A converter / software request may mention “documents” as an input
+    // format. Once classified as software work, never let that noun reopen
+    // the Office artifact lane.
+    const routeArtifactRequest = !softwareBuildRequest && artifactRouteIsGenerated(requestRoute.route);
     const videoDownloadRequest = !conversationMode && requestModeAllowsExecution && !isCanvasNodeExecution && !isReversePromptTask && !isOneTakeVideoPromptTask && !isCinematicDirectorTask && !isSmartVariantPlanningTask && !isPromptOptimizationTask && !identityQuestion && videoDownloadCandidate;
     const requestedVideoUrl = videoDownloadRequest ? videoDownloadUrl(latestInstruction, previousUserMessages) : '';
     const browserSessionAuthorization = videoDownloadRequest
@@ -2266,7 +2277,10 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       && sameHttpUrl(browserSessionAuthorization.url, requestedVideoUrl)
       ? browserSessionAuthorization
       : undefined;
-    const fileGenerationRequest = !connector && requestModeAllowsExecution && !isCanvasNodeExecution && !isReversePromptTask && !isOneTakeVideoPromptTask && !isCinematicDirectorTask && !isSmartVariantPlanningTask && !isPromptOptimizationTask && !identityQuestion && (likelyFileGenerationRequest(latestInstruction) || requestRoute.artifactKind === 'file');
+    const fileGenerationRequest = !connector && !(softwareBuildRequest && projectWritable)
+      && requestModeAllowsExecution && !isCanvasNodeExecution && !isReversePromptTask && !isOneTakeVideoPromptTask
+      && !isCinematicDirectorTask && !isSmartVariantPlanningTask && !isPromptOptimizationTask && !identityQuestion
+      && (likelyFileGenerationRequest(latestInstruction) || requestRoute.artifactKind === 'file');
     fileDeliveryDeadlineRequested ||= fileGenerationRequest;
     // 上一轮助手提出可以交付文件、本轮用户只回“1/好/可以”时，也要继续下发 Office 工具。
     const previousAssistantText = (() => {
@@ -2278,7 +2292,9 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     })();
     const artifactFollowUpRequest = requestModeAllowsExecution && !isCanvasNodeExecution && !isReversePromptTask && !isOneTakeVideoPromptTask && !isCinematicDirectorTask && !isSmartVariantPlanningTask && !isPromptOptimizationTask && !identityQuestion && isArtifactFollowUpRequest(previousAssistantText, latestInstruction);
     const skillInstallationRequest = requestRoute.tools.useSkills && !requestRoute.skillRoute.matched && !requestRoute.skillRoute.explicit;
-    const artifactGenerationRequest = !connector && !skillInstallationRequest && (presentationImageGenerationRequest
+    const artifactGenerationRequest = !connector && !skillInstallationRequest
+      && !(softwareBuildRequest && projectWritable)
+      && (presentationImageGenerationRequest
       || fileGenerationRequest
       || routeArtifactRequest
       || artifactFollowUpRequest
@@ -2322,6 +2338,12 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       interactionMode,
       requestText: latestInstruction,
     });
+    const projectFilesystemAuthorized = !conversationMode && requestModeAllowsExecution && !isCanvasNodeExecution
+      && typeof projectDirectory === 'string'
+      && isSelectedProjectDirectory(projectDirectory, projectTerminal.listAuthorizedRoots())
+      && (filesystemRequest || projectCodeExecutionRequest);
+    let projectFilesystemReadAllowed = projectFilesystemAuthorized;
+    let projectFilesystemWriteAllowed = projectFilesystemAuthorized && projectWritable && !filesystemEditRequestMode(latestInstruction);
     if (projectCodeExecutionRequest) {
       projectCommandRouteRequired = true;
       routeCandidates = buildRouteCandidates();
@@ -2338,6 +2360,31 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         reason: 'project-command-capability',
       });
       agentExecutionContext = buildAgentExecutionContext();
+    }
+    const managedWorkspaceReview = projectCodeExecutionRequest
+      && typeof projectDirectory === 'string'
+      && input.execution?.readWorkspaceBaseline && input.execution.saveWorkspaceBaseline
+      && input.execution.registerWorkspaceReview;
+    if (managedWorkspaceReview && typeof projectDirectory === 'string') {
+      const reviewStartedAt = performance.now();
+      let baseline = readAgentProjectWorkspaceSnapshot(input.execution?.readWorkspaceBaseline?.());
+      if (!baseline && projectTerminal.snapshotWorkspace) {
+        try {
+          baseline = readAgentProjectWorkspaceSnapshot(await projectTerminal.snapshotWorkspace(projectDirectory));
+          if (baseline) await input.execution?.saveWorkspaceBaseline?.(baseline);
+        } catch { baseline = null; }
+      }
+      input.execution?.registerWorkspaceReview?.(async () => {
+        let current = null;
+        if (projectTerminal.snapshotWorkspace) {
+          try { current = readAgentProjectWorkspaceSnapshot(await projectTerminal.snapshotWorkspace(projectDirectory)); }
+          catch { current = null; }
+        }
+        return workspaceChangeReviewStep(
+          `${agentRunId || 'agent'}:workspace-review`, baseline, current,
+          performance.now() - reviewStartedAt,
+        );
+      });
     }
     // Code tasks still use the OS sandbox for commands, but source inspection
     // and reviewed edits need the already-authorized local Filesystem tools.
@@ -3136,6 +3183,8 @@ ${imageModelText}`;
       imageAllowed: imageToolsAllowed,
       mcpAdmin: mcpAdminRequest,
       canvas: canvasPatchRequest,
+      projectFilesystemRead: projectFilesystemReadAllowed,
+      projectFilesystemWrite: projectFilesystemWriteAllowed,
       commandExecution: commandExecutionRequest,
       agentPlanUpdate: !isCanvasNodeExecution
         && shouldPresentAgentExecutionPlan(agentPlan)
@@ -3245,7 +3294,7 @@ ${imageModelText}`;
     //   ...(priorityServerIds.length ? { priorityServerIds } : {}),
     // }).catch(() => ({ servers: [], tools: [] }));
     const textFileFallbackRequested = fileGenerationRequest && isTextFileFallbackRequested(latestInstruction);
-    directHtmlFileGenerationRequested = textFileFallbackRequested && isHtmlFileGenerationRequested(latestInstruction);
+    directHtmlFileGenerationRequested = textFileFallbackRequested && !projectWritable && isHtmlFileGenerationRequested(latestInstruction);
     const textManifest = filesystemActionRequest && mcpAllowedThisTurn && textFileFallbackRequested
       && !directHtmlFileGenerationRequested && !presentationImageGenerationRequest && !filesystemEditRequestMode(latestInstruction)
       ? declaredTextArtifacts(latestInstruction) : [];
@@ -3261,6 +3310,25 @@ ${imageModelText}`;
         return Boolean(server && server.catalogId !== 'filesystem' && server.catalogId !== 'playwright'
           && !isDesktopAutomationCatalog(server.catalogId));
       });
+    const mcpServerById = new Map(mcpRuntime.servers.map((server) => [server.id, server] as const));
+    const activeProjectFilesystemTools = mcpTools.filter((tool) => {
+      const server = tool.mcp ? mcpServerById.get(tool.mcp.serverId) : undefined;
+      return Boolean(projectDirectory && requestedFilesystemRoots.includes(projectDirectory)
+        && tool.mcp && !tool.mcp.blocked && server?.catalogId === 'filesystem' && server.transport === 'stdio');
+    });
+    const projectFilesystemMcpReadAvailable = activeProjectFilesystemTools.some((tool) =>
+      ['read_file', 'read_text_file', 'read_multiple_files', 'search_text', 'list_directory', 'list_directory_with_sizes']
+        .includes(String(tool.mcp?.toolName || '')));
+    const projectFilesystemMcpWriteAvailable = projectWritable && activeProjectFilesystemTools.some((tool) =>
+      ['edit_file', 'write_file'].includes(String(tool.mcp?.toolName || '')));
+    // Keep the existing Filesystem MCP path (including its sensitive-file and
+    // write approvals) when it is actually available; native project access is
+    // the fallback that removes MCP as a setup dependency.
+    projectFilesystemReadAllowed = projectFilesystemAuthorized && !projectFilesystemMcpReadAvailable;
+    projectFilesystemWriteAllowed = projectFilesystemAuthorized && projectWritable
+      && !filesystemEditRequestMode(latestInstruction) && !projectFilesystemMcpWriteAvailable;
+    gatingContext.projectFilesystemRead = projectFilesystemReadAllowed;
+    gatingContext.projectFilesystemWrite = projectFilesystemWriteAllowed;
     const requestNativeTools = [
       // Conversation mode may perform read-only connector lookups but cannot
       // delegate work or invoke another native action tool.
@@ -3278,12 +3346,13 @@ ${imageModelText}`;
     const desktopCaptureRequested = desktopInstructionPolicy.screenshotRequested;
     const desktopCaptureExplicitlyForbidden = desktopInstructionPolicy.screenshotExplicitlyForbidden;
 
-    const mcpServerById = new Map(mcpRuntime.servers.map((server) => [server.id, server] as const));
     const selectedProjectFilesystemToolNames = new Set(mcpTools.filter((tool) => {
       const server = tool.mcp ? mcpServerById.get(tool.mcp.serverId) : undefined;
       return Boolean(projectDirectory && requestedFilesystemRoots.includes(projectDirectory)
         && tool.mcp && !tool.mcp.blocked && server?.catalogId === 'filesystem' && server.transport === 'stdio');
     }).map((tool) => tool.name));
+    if (projectFilesystemReadAllowed) selectedProjectFilesystemToolNames.add(projectFilesReadTool.name);
+    if (projectFilesystemWriteAllowed) selectedProjectFilesystemToolNames.add(projectFilesWriteTool.name);
     const jobServerDigests = new Map(mcpRuntime.servers.map(server => [server.id, approvalServerDigest(server)]));
 const mcpFilesystemRoots = mcpAllowedThisTurn ? [...requestedFilesystemRoots] : [];
 const mcpFilesystemWriteRoots = mcpAllowedThisTurn ? [...listFilesystemWriteRoots()] : [];
@@ -3424,7 +3493,8 @@ const auditMcpCall = (
       const isCallableEditTool = tool.mcp.toolName === 'edit_file';
       if (catalogId !== 'filesystem' && !isCallableEditTool) return false;
       return initialCallableTools.some((schema) => schema.function.name === tool.name);
-    });
+    }) || initialCallableTools.some((tool) => tool.function.name === projectFilesReadTool.name
+      || tool.function.name === projectFilesWriteTool.name);
     if (requestModeAllowsExecution && filesystemActionRequest && !callableFilesystemToolAvailable && !projectTerminalToolAvailable) {
       requestedDeliverable = 'CLARIFY';
       intentPreviewMode = 'ask';
@@ -3456,6 +3526,8 @@ const auditMcpCall = (
     const tabbitBrowserToolAvailable = callableTools.some((tool: any) => tool?.function?.name === 'tabbit_browser');
     const callableFilesystemEdit = mcpTools.some((tool) => tool.mcp && !tool.mcp.blocked && isFilesystemEditCall(mcpServerById.get(tool.mcp.serverId), tool.mcp.toolName)
       && callableTools.some((schema) => schema.function.name === tool.name));
+    const callableProjectFilesRead = initialCallableTools.some((tool) => tool.function.name === projectFilesReadTool.name);
+    const callableProjectFilesWrite = initialCallableTools.some((tool) => tool.function.name === projectFilesWriteTool.name);
     // 只读代码追踪常见地需要“搜索正文 → 读命中行 → 追下一文件”多次往返。
     // 写入、浏览器和其他 MCP 任务继续沿用原来的 8 轮上限；只把已识别为本地文件、且没有可调用写工具的追踪任务放宽到 12 轮。
     const callableFilesystemRead = (filesystemRequest || projectCodeExecutionRequest) && !callableFilesystemEdit && mcpTools.some((tool) => {
@@ -3474,12 +3546,16 @@ const auditMcpCall = (
       }
       if (filesystemActionRequest || projectCodeExecutionRequest) {
         system += projectTerminalFirstRequest
-          ? callableFilesystemEdit
-            ? '\n\n代码任务：用本地 Filesystem MCP 在当前授权项目读取、搜索和编辑源码；遵守该目录读写授权、敏感文件审批与差异确认。用 project_terminal 沙箱运行命令，等待真实回执；修改后复核差异并重跑验收。沙箱失败不得转到宿主 Shell。'
+          ? callableProjectFilesRead
+            ? `\n\n代码任务：用 project_files_read 在已授权项目内列目录、读取和搜索源码${callableProjectFilesWrite ? '；用户要求改动时用 project_files_write 创建或精确编辑源码，并确认读回校验' : '；当前项目只读，不得声称修改'}。修改后用 project_terminal 在同一项目沙箱运行验收并复核真实结果；不依赖 Filesystem MCP，沙箱失败不得转到宿主 Shell。`
+            : callableFilesystemEdit
+              ? '\n\n代码任务：用本地 Filesystem MCP 在当前授权项目读取、搜索和编辑源码；遵守该目录读写授权、敏感文件审批与差异确认。用 project_terminal 沙箱运行命令，等待真实回执；修改后复核差异并重跑验收。沙箱失败不得转到宿主 Shell。'
             : callableFilesystemToolAvailable
               ? '\n\n代码任务：本地 Filesystem MCP 只用于当前授权项目的可用读取和搜索；通过 project_terminal 在同一项目沙箱运行命令，并仅在写权限和审批允许时编辑。依据真实回执修复，编辑后复核差异并重跑验收；不得假称已读写，也不得将沙箱失败转到宿主 Shell。'
               : '\n\n代码任务：用 project_terminal 沙箱运行测试、构建和命令；当前没有可用的本地 Filesystem 源码工具，不要假称已读取或修改源码。依据真实回执尝试可行的项目级命令；若任务需要直接检查或编辑源码，说明缺少的具体能力和阻塞。沙箱失败不得转到宿主 Shell。'
-          : callableFilesystemToolAvailable
+          : callableProjectFilesRead
+            ? `\n\n本地文件任务使用 project_files_read 读取当前授权项目；${callableProjectFilesWrite ? '按用户要求可使用 project_files_write 写入并确认读回结果。' : '当前仅有读取权限，不得修改。'}`
+            : callableFilesystemToolAvailable
             ? '\n\n本地文件任务优先使用已可用的 Filesystem。只有连接不可用或工具调用明确失败时，才使用 project_terminal 执行最小必要的读取、搜索、修改或验证命令；先根据实际错误调整方案，不要原样重复失败命令。'
             : '\n\n当前没有可调用的 Filesystem MCP；请用 project_terminal 继续处理当前已授权项目，必要的每条命令仍须单独审批，并在审批后核对真实结果。';
       }
@@ -3523,7 +3599,7 @@ const auditMcpCall = (
     }
     const skillToolsOnly = callableTools.filter((tool: any) => isSkillToolCall({ function: { name: tool?.function?.name } }));
     const artifactToolsOnly = initialCallableTools.filter((tool: any) => isArtifactToolCall({ function: { name: tool?.function?.name } }) || tool?.function?.name === 'file_generate');
-    const artifactFallbackKind = artifactGenerationRequest && !textFileFallbackRequested
+    const artifactFallbackKind = artifactGenerationRequest && !textFileFallbackRequested && !softwareBuildRequest
       ? artifactFallbackKindFor(requestRoute.route, `${latestInstruction}\n${previousAssistantText}`)
       : null;
     if (textDelivery) {
@@ -4016,7 +4092,8 @@ const auditMcpCall = (
       if (mcpAdminRequest && name === 'mcp_manage') return true;
       if (browserAutomationRequest) return name === 'tabbit_browser' || catalogId === 'playwright';
       if (projectTerminalFirstRequest) return name === projectTerminalTool.name || selectedProjectFilesystemToolNames.has(name);
-      if (filesystemActionRequest) return name === projectTerminalTool.name || Boolean(meta && (catalogId === 'filesystem' || meta.toolName === 'edit_file'));
+      if (filesystemActionRequest) return name === projectTerminalTool.name || selectedProjectFilesystemToolNames.has(name)
+        || Boolean(meta && (catalogId === 'filesystem' || meta.toolName === 'edit_file'));
       if (artifactGenerationRequest && (artifactToolsOnly.some((tool) => tool.function.name === name)
         || (presentationImageGenerationRequest && name === 'image_generate'))) return true;
       if (mcpExecutionRequest) return Boolean(meta) || name === projectTerminalTool.name;
@@ -4363,6 +4440,8 @@ const auditMcpCall = (
       state: toolExecutionState,
       agentPlanUpdate: agentPlanUpdatePort,
       assetDiscovery,
+      projectFilesystem: filesystemInfrastructure.projectFiles,
+      ...(projectFilesystemReadAllowed && projectDirectory ? { projectFilesystemDirectory: projectDirectory } : {}),
       observer: runtimeObserver,
       toolExecutionKind, mcpTools, toolDefinitions: requestToolDefinitions, reportToolProgress, agentToolProgress, latest, requestController, normalizeGeneratedFile, skillContext, skillPorts, skillInstaller: { kind: 'agent', name: '画布助手', detail: 'agent' }, canvasDocument, parseToolArguments, validateCanvasPatch, agentRunId, projectCommand, projectTerminal, projectTerminalDirectory: typeof projectDirectory === 'string' ? projectDirectory : undefined, onProjectTerminalStep: recordExecutionStep, saveArtifactToProject: projectArtifacts.saveArtifact, deliverGeneratedFile: htmlGap ? undefined : projectArtifacts.file, deliverVideoToProject: ({ file, sourcePath, sourceRoot }: { file: AgentGeneratedFile; sourcePath: string; sourceRoot: string }) => projectArtifacts.localFile(file, sourcePath, sourceRoot), MCP_MANAGE_LABELS, isMcpRuntimeAction, runMcpRuntimeAction, latestInstruction, runMcpManageAction, executionPublicState, runTabbitBrowserAction, mcpToolCallLimit, browserMetrics, auditMcpCall, mcpServerById, isBrowserMutationTool, browserToolName, browserMutationBatches, mcpTurnBudgetLimit, mcpFilesystemRoots, localDataDir, persistImageBuffer, mcpRepeatTracker, agentTurnStartedAt, ARTIFACT_MAX_PER_TURN, appendPageContext, reportProgress, videoDownload: async (request: YtDlpDownloadRequest) => { const ffmpeg = resolveFfmpeg ? await resolveFfmpeg() : undefined; const result = await downloadWithYtDlp({ ...request, ...(ffmpeg ? { ffmpegPath: ffmpeg.command } : {}) }); return { filePath: result.filePath, bytes: result.bytes }; }, videoStoragePath: executionPublicState.settings.videoStoragePath || getDefaultVideoStoragePath(), imagePorts: {
         observer: runtimeObserver,
@@ -5203,7 +5282,8 @@ const auditMcpCall = (
         || tool?.function?.name === AGENT_PLAN_UPDATE_TOOL_NAME
         || selectedProjectFilesystemToolNames.has(String(tool?.function?.name || ''));
       return ['mcp', 'tabbit'].includes(toolExecutionKind(tool?.function?.name, requestToolDefinitions) || '')
-        || tool?.function?.name === AGENT_PLAN_UPDATE_TOOL_NAME;
+        || tool?.function?.name === AGENT_PLAN_UPDATE_TOOL_NAME
+        || selectedProjectFilesystemToolNames.has(String(tool?.function?.name || ''));
     });
     const filesystemRecoveryRequested = toolOutcomes.some((outcome) => outcome.ok === false
       && (outcome.filesystemTextRead?.kind === 'missing' || outcome.filesystemTextRead?.kind === 'invalid-range'))
@@ -5339,7 +5419,10 @@ const auditMcpCall = (
       && failure.code === AGENT_PROJECT_TERMINAL_EXIT_NONZERO
       && failure.evidence.some((item) => item.kind === 'result' && item.signal === 'process_exit_code' && typeof item.value === 'number' && item.value !== 0));
     const shouldContinueProjectTerminalSteps = (projectTerminalFirstRequest || filesystemActionRequest || commandExecutionRequest) && executionCalls.some(call =>
-      call.function.name === projectTerminalTool.name || (projectTerminalFirstRequest && call.function.name === agentDelegationTool.name));
+      call.function.name === projectTerminalTool.name
+      || (projectTerminalFirstRequest && (call.function.name === agentDelegationTool.name
+        || selectedProjectFilesystemToolNames.has(call.function.name)))
+      || (filesystemActionRequest && selectedProjectFilesystemToolNames.has(call.function.name)));
     const hasInitialPlanUpdateCall = executionCalls.some((call) => call.function.name === AGENT_PLAN_UPDATE_TOOL_NAME);
     const hasRecoverableInitialToolFailure = mcpToolCallCount > 0 || hasInitialMcpFailure || hasInitialTerminalExitFailure || hasInitialPlanUpdateCall;
     const hasRecoveryToolSchema = mcpFollowupTools.length > 0 || callableTools.some((tool) => tool.function.name === AGENT_PLAN_UPDATE_TOOL_NAME)

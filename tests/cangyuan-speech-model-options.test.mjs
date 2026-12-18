@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
-const { supportedSpeechModels, supportedTranscriptionModels, supportedMusicModels, supportedThreeDModels } = createTsRequire(process.cwd())('./components/audio/model-options');
+const { supportedSpeechModels, supportedTranscriptionModels, supportedMusicModels, supportedThreeDModels, supportedMiniMaxAudioIsolationModels } = createTsRequire(process.cwd())('./components/audio/model-options');
 const { inferModel } = createTsRequire(process.cwd())('./lib/store');
 
-test('all seven Cangyuan speech models are inferred into the speech picker while Muse ASR stays excluded', () => {
+test('new Cangyuan TTS models enter the speech picker while Muse ASR stays excluded', () => {
   const provider = { id: 'cangyuan', type: 'openai-compatible', platform: 'cangyuan' };
   const speechModelIds = [
     'elevenlabs-dialogue',
@@ -14,6 +14,9 @@ test('all seven Cangyuan speech models are inferred into the speech picker while
     'minimax-speech-2.8-hd-tts',
     'minimax-speech-2.8-turbo-tts',
     'mu1-muse-tts',
+    'seed-tts-3.0',
+    'deepseek-tools-tts',
+    'qwen3-tts',
     'voice-clone-tts',
   ];
   const models = speechModelIds.map((rawId, index) => {
@@ -49,7 +52,40 @@ test('all seven Cangyuan speech models are inferred into the speech picker while
 
   const state = { providers: [provider], models };
   assert.deepEqual(supportedSpeechModels(state).map((model) => model.rawId), speechModelIds);
-  assert.deepEqual(supportedTranscriptionModels(state).map((model) => model.rawId), ['mu1-muse-asr']);
+  const currentAsrModels = ['muse-asr', 'gemini-3.5-transcribe'];
+  for (const rawId of currentAsrModels) {
+    const inferred = inferModel(rawId, 'cangyuan');
+    assert.equal(inferred.kind, 'audio', rawId);
+    assert.ok(inferred.capabilities.includes('transcription'), rawId);
+    models.push({
+      id: `cangyuan-${rawId}`,
+      providerId: provider.id,
+      providerName: '沧元算力',
+      rawId,
+      kind: inferred.kind,
+      enabled: true,
+      published: true,
+      capabilities: inferred.capabilities,
+    });
+  }
+  assert.deepEqual(supportedTranscriptionModels(state).map((model) => model.rawId), ['mu1-muse-asr', ...currentAsrModels]);
+});
+
+test('MiniMax voice isolation stays in its dedicated Cangyuan workflow', () => {
+  const provider = { id: 'cangyuan', type: 'openai-compatible', platform: 'cangyuan' };
+  const isolation = inferModel('minimax-audio-voice-isolator', 'cangyuan');
+  const elevenLabsIsolation = inferModel('elevenlabs-audio-isolation', 'cangyuan');
+  assert.ok(isolation.capabilities.includes('audio-isolation'));
+  assert.equal(isolation.capabilities.includes('speech'), false);
+
+  const state = {
+    providers: [provider],
+    models: [
+      { id: 'minimax-isolation', providerId: provider.id, rawId: 'minimax-audio-voice-isolator', enabled: true, published: true, capabilities: isolation.capabilities },
+      { id: 'elevenlabs-isolation', providerId: provider.id, rawId: 'elevenlabs-audio-isolation', enabled: true, published: true, capabilities: elevenLabsIsolation.capabilities },
+    ],
+  };
+  assert.deepEqual(supportedMiniMaxAudioIsolationModels(state).map((model) => model.id), ['minimax-isolation']);
 });
 
 test('model inference preserves every explicitly declared audio task capability', () => {

@@ -105,6 +105,48 @@ export type AgentProjectTerminalResult = {
   error?: string;
 };
 
+/** Private, bounded file fingerprints for comparing one authorized project across an AgentRun. */
+export type AgentProjectWorkspaceSnapshot = {
+  version: 1;
+  directoryKey: string;
+  complete: boolean;
+  files: Array<{ path: string; digest: string; size: number }>;
+};
+
+export const AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_FILES = 3_000;
+export const AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_ENTRIES = 8_192;
+export const AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_FILE_BYTES = 1024 * 1024;
+export const AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_TOTAL_BYTES = 64 * 1024 * 1024;
+
+export function readAgentProjectWorkspaceSnapshot(value: unknown): AgentProjectWorkspaceSnapshot | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  if (raw.version !== 1 || typeof raw.directoryKey !== 'string' || !/^[a-f0-9]{64}$/u.test(raw.directoryKey)
+    || typeof raw.complete !== 'boolean' || !Array.isArray(raw.files)
+    || raw.files.length > AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_FILES) return null;
+  const files: AgentProjectWorkspaceSnapshot['files'] = [];
+  const seen = new Set<string>();
+  let totalBytes = 0;
+  for (const value of raw.files) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const file = value as Record<string, unknown>;
+    if (typeof file.path !== 'string' || !file.path || file.path.length > 640
+      || file.path.startsWith('/') || /^[a-z]:/iu.test(file.path)
+      || file.path.replace(/\\/gu, '/').split('/').some((part) => !part || part === '.' || part === '..')
+      || /[\u0000-\u001f]/u.test(file.path)
+      || typeof file.digest !== 'string' || !/^[a-f0-9]{64}$/u.test(file.digest)
+      || typeof file.size !== 'number' || !Number.isSafeInteger(file.size) || file.size < 0
+      || file.size > AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_FILE_BYTES) return null;
+    const normalizedPath = file.path.replace(/\\/gu, '/');
+    if (seen.has(normalizedPath)) return null;
+    seen.add(normalizedPath);
+    totalBytes += file.size;
+    if (totalBytes > AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_TOTAL_BYTES) return null;
+    files.push({ path: normalizedPath, digest: file.digest, size: file.size });
+  }
+  return { version: 1, directoryKey: raw.directoryKey, complete: raw.complete, files };
+}
+
 export interface AgentProjectTerminalPort {
   /** Optional fixed probe supplied by the sandbox adapter, never taken from a request. */
   readonly observationCommand?: string;
@@ -122,6 +164,8 @@ export interface AgentProjectTerminalPort {
   automaticRustToolchainRequest?(directory: string, failedCommand: string): AgentRustToolchainRequest | undefined;
   listAuthorizedRoots(): readonly string[];
   validateDirectory(directory: string, authorizedRoots: readonly string[]): AgentProjectCommandSelection;
+  /** Read-only snapshot; file contents and fingerprints must never be returned to the user or model. */
+  snapshotWorkspace?(directory: string): Promise<AgentProjectWorkspaceSnapshot | null>;
   run(input: AgentProjectTerminalRequest, options?: { signal?: AbortSignal; timeoutMs?: number; readOnly?: boolean; receipt?: AgentCommandReceipt }): Promise<AgentProjectTerminalResult>;
 }
 
