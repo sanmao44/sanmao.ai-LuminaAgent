@@ -69,6 +69,87 @@ export type AgentExecutionPlanSummary = {
   replanReason?: string;
 };
 
+/** A bounded plan-mode proposal. It is advisory until the user confirms it. */
+export type AgentPlanProposal = {
+  version: 1;
+  state: 'clarifying' | 'ready';
+  revision: number;
+  objective: string;
+  summary: string;
+  assumptions: string[];
+  questions: AgentPlanQuestion[];
+  steps: Array<{ id: string; title: string; details: string; outputs: string[] }>;
+  acceptanceCriteria: string[];
+  risks: string[];
+};
+
+export type AgentPlanQuestion = {
+  id: string;
+  prompt: string;
+  options: Array<{ id: string; label: string; details: string; recommended: boolean }>;
+};
+
+const planProposalStates = ['clarifying', 'ready'] as const;
+
+function planId(value: unknown, fallback: string) {
+  const text = displayPlanText(value, 80).replace(/[^\p{L}\p{N}_-]+/gu, '-').replace(/^-+|-+$/gu, '');
+  return text || fallback;
+}
+
+/** Validate model-authored plan data before it is persisted or shown to the user. */
+export function readAgentPlanProposal(value: unknown): AgentPlanProposal | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  const source = value as Record<string, unknown>;
+  if (source.version !== 1 || !planProposalStates.includes(source.state as AgentPlanProposal['state'])) return;
+  const objective = displayPlanText(source.objective, 1200);
+  const summary = displayPlanText(source.summary, 2400);
+  if (!objective || !summary) return;
+  const revision = Number.isSafeInteger(source.revision) && Number(source.revision) > 0 ? Number(source.revision) : 1;
+  const readList = (raw: unknown, maxItems: number, maxChars: number) => {
+    if (!Array.isArray(raw)) return [];
+    return raw.slice(0, maxItems).map((item) => displayPlanText(item, maxChars)).filter(Boolean);
+  };
+  const assumptions = readList(source.assumptions, 8, 500);
+  const acceptanceCriteria = readList(source.acceptanceCriteria, 12, 500);
+  const risks = readList(source.risks, 8, 500);
+  const steps: AgentPlanProposal['steps'] = [];
+  if (Array.isArray(source.steps)) {
+    for (const [index, raw] of source.steps.slice(0, 12).entries()) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const step = raw as Record<string, unknown>;
+      const title = displayPlanText(step.title, 180);
+      const details = displayPlanText(step.details, 700);
+      if (!title || !details) continue;
+      steps.push({ id: planId(step.id, `step-${index + 1}`), title, details, outputs: readList(step.outputs, 4, 240) });
+    }
+  }
+  const questions: AgentPlanQuestion[] = [];
+  if (Array.isArray(source.questions)) {
+    for (const [index, raw] of source.questions.slice(0, 3).entries()) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const question = raw as Record<string, unknown>;
+      const prompt = displayPlanText(question.prompt, 700);
+      if (!prompt || !Array.isArray(question.options)) continue;
+      let options = question.options.slice(0, 4).flatMap((option, optionIndex) => {
+        if (!option || typeof option !== 'object' || Array.isArray(option)) return [];
+        const item = option as Record<string, unknown>;
+        const label = displayPlanText(item.label, 240);
+        if (!label) return [];
+        return [{ id: planId(item.id, `option-${optionIndex + 1}`), label, details: displayPlanText(item.details, 360) }];
+      });
+      if (options.length < 2) continue;
+      const recommendation = question.recommendedOptionId;
+      const recommendedIndex = typeof recommendation === 'string' ? options.findIndex((option) => option.id === recommendation) : -1;
+      if (recommendedIndex > 0) options.unshift(...options.splice(recommendedIndex, 1));
+      options = options.map((option, optionIndex) => ({ ...option, recommended: optionIndex === 0 }));
+      questions.push({ id: planId(question.id, `question-${index + 1}`), prompt, options });
+    }
+  }
+  if (source.state === 'clarifying' && questions.length === 0) return;
+  if (source.state === 'ready' && (steps.length === 0 || questions.length > 0)) return;
+  return { version: 1, state: source.state as AgentPlanProposal['state'], revision, objective, summary, assumptions, questions, steps, acceptanceCriteria, risks };
+}
+
 const planStatuses: readonly AgentExecutionPlan['status'][] = ['ready', 'running', 'completed', 'blocked', 'needs_review'];
 const planStepKinds: readonly AgentPlanStepKind[] = ['interpret', 'inspect', 'generate', 'review', 'repair', 'export', 'answer', 'clarify', 'execute'];
 const planStepStatuses: readonly AgentPlanStepStatus[] = ['pending', 'running', 'completed', 'failed', 'blocked', 'skipped'];

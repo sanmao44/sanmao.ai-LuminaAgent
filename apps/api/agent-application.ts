@@ -109,8 +109,8 @@ import { noteAgentModelFailure, noteAgentModelSuccess, orderAgentModelCandidates
 import { prepareAgentRequestContext } from '@/packages/agent-core/request-context';
 import { creativeProjectBriefInstruction } from '@/packages/agent-core/project-brief';
 import { createAgentExecutionContext } from '@/packages/agent-core/execution-context';
-import type { AgentVerificationGap } from '@/packages/contracts/agent-plan';
-import { shouldPresentAgentExecutionPlan } from '@/packages/contracts/agent-plan';
+import type { AgentPlanProposal, AgentVerificationGap } from '@/packages/contracts/agent-plan';
+import { readAgentPlanProposal, shouldPresentAgentExecutionPlan } from '@/packages/contracts/agent-plan';
 import { AGENT_PLAN_UPDATE_TOOL_NAME, type AgentPlanUpdatePort } from '@/packages/contracts/agent-plan-update';
 import { verificationReasons } from '@/packages/agent-core/delivery-verification';
 import { applyAgentPlanToolEvent, createAgentExecutionPlan, replanAgentExecutionPlan, updateRemainingAgentExecutionPlan } from '@/packages/agent-core/execution-plan';
@@ -568,6 +568,72 @@ async function transcribeAudioAttachment(
 /** MCP 管理动作在界面徽标上的中文名。 */
 const MCP_MANAGE_LABELS: Record<string, string> = { list: '列出服务', probe: '连接自检', add: '添加服务', update: '修改配置', remove: '删除服务', install_from_repo: '安装 GitHub MCP', runtime_status: '查看本地运行时', runtime_start: '启动本地运行时', runtime_stop: '关闭本地运行时' };
 
+function planModeProposalFromText(text: string): AgentPlanProposal | undefined {
+  const candidates = [text.trim(), text.match(/```(?:json)?\s*([\s\S]*?)```/iu)?.[1]?.trim()]
+    .filter((value): value is string => Boolean(value));
+  for (const candidate of candidates) {
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      const proposal = readAgentPlanProposal(parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>).plan ?? parsed
+        : parsed);
+      if (proposal) return proposal;
+    } catch { /* The model may wrap its JSON in a short preamble; use the bounded fallback below. */ }
+  }
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    try {
+      const parsed: unknown = JSON.parse(text.slice(start, end + 1));
+      const proposal = readAgentPlanProposal(parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>).plan ?? parsed
+        : parsed);
+      if (proposal) return proposal;
+    } catch { /* Invalid model output must not become an executable plan. */ }
+  }
+  return undefined;
+}
+
+function planModeFallbackProposal(instruction: string): AgentPlanProposal {
+  return {
+    version: 1,
+    state: 'clarifying',
+    revision: 1,
+    objective: instruction.replace(/\s+/gu, ' ').trim().slice(0, 1200) || '完成用户提出的任务',
+    summary: '我还没有足够明确的执行范围，先确认你希望得到什么结果。',
+    assumptions: [],
+    questions: [{
+      id: 'deliverable',
+      prompt: '为了避免计划走偏，你希望我按什么范围执行？',
+      options: [
+        { id: 'complete', label: '按原请求完整完成并验证（推荐）', details: '在确认计划后执行，并检查交付结果。' },
+        { id: 'changes-only', label: '只完成修改，不运行验证', details: '减少运行检查，但结果不会经过测试确认。' },
+        { id: 'analysis-only', label: '只分析并给出方案', details: '不修改项目文件。' },
+      ],
+    }],
+    steps: [],
+    acceptanceCriteria: [],
+    risks: [],
+  };
+}
+
+function planProposalMessage(proposal: AgentPlanProposal) {
+  const lines = [proposal.summary, '', `目标：${proposal.objective}`];
+  if (proposal.assumptions.length) lines.push('', '当前假设：', ...proposal.assumptions.map((item) => `- ${item}`));
+  if (proposal.state === 'ready') {
+    const tableText = (value: string) => value.replace(/\|/gu, '\\|');
+    lines.push('', '| 步骤 | 执行内容 | 预期产出 |', '| --- | --- | --- |',
+      ...proposal.steps.map((step, index) => `| ${index + 1}. ${tableText(step.title)} | ${tableText(step.details)} | ${tableText(step.outputs.join('；') || '按验收标准完成')} |`));
+    if (proposal.acceptanceCriteria.length) lines.push('', '验收标准：', ...proposal.acceptanceCriteria.map((item) => `- ${item}`));
+    if (proposal.risks.length) lines.push('', '需要注意：', ...proposal.risks.map((item) => `- ${item}`));
+    lines.push('', '计划已整理，确认后才会切换到工作模式执行。');
+  } else {
+    const question = proposal.questions[0];
+    if (question) lines.push('', question.prompt);
+  }
+  return lines.join('\n');
+}
+
 export type AgentApplicationInput = AgentHttpInput & {
   execution?: AgentManagedExecutionControl;
   localDevice?: LocalDeviceBinding;
@@ -1018,7 +1084,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       } : payload);
     };
 
-    const officePdfRequest = !connector && latestMessage && !isCanvasSource && !isCanvasNodeExecution && !body.task && !body.skillId
+    const officePdfRequest = !planMode && !connector && latestMessage && !isCanvasSource && !isCanvasNodeExecution && !body.task && !body.skillId
       ? parseOfficePdfRequest(typeof body.intentText === 'string' && body.intentText.trim() ? body.intentText : latestMessage.content)
       : null;
     if (officePdfRequest) {
@@ -1043,7 +1109,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         ...(execution ? { checkpoint: async (completed, metadata) => { await checkpoint(completed, metadata); } } : {}),
       });
     }
-    const spreadsheetDelivery = !connector && latestMessage && !isCanvasSource && !isCanvasNodeExecution && !body.task && !body.skillId
+    const spreadsheetDelivery = !planMode && !connector && latestMessage && !isCanvasSource && !isCanvasNodeExecution && !body.task && !body.skillId
       && !latestMessage.files?.length && !latestMessage.references?.length
       ? selectSpreadsheetDelivery(messages, typeof body.intentText === 'string' ? body.intentText : undefined)
       : null;
@@ -2083,7 +2149,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       && (semanticDecision.structured.operation === 'generate' || semanticDecision.structured.operation === 'edit')
       ? semanticDecision.structured.operation
       : undefined;
-    if (semanticImageOperation === 'edit' && !hasCurrentImageReference) {
+    if (!planMode && semanticImageOperation === 'edit' && !hasCurrentImageReference) {
       requestedDeliverable = 'CLARIFY';
       intentPreviewMode = 'ask';
       intentPreviewConfidence = 'low';

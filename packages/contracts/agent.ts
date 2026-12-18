@@ -6,7 +6,7 @@
  */
 
 import type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
-import type { AgentExecutionPlanSummary, AgentVerificationGap, AgentVerificationSummary } from './agent-plan';
+import type { AgentExecutionPlanSummary, AgentPlanProposal, AgentVerificationGap, AgentVerificationSummary } from './agent-plan';
 import type { AgentExecutionContext } from './agent-execution-context';
 import type { AgentProjectCommandRequest, AgentProjectContext } from './project-command';
 import type { AgentCommandReceipt } from './local-command';
@@ -27,6 +27,9 @@ export type AgentAssistantRunInputRequest = {
   questionId: string;
   prompt: string;
   placeholder?: string;
+  kind?: 'input' | 'plan_clarification' | 'plan_confirmation';
+  options?: AgentPlanProposal['questions'][number]['options'];
+  planProposal?: AgentPlanProposal;
   askedAt: string;
 };
 
