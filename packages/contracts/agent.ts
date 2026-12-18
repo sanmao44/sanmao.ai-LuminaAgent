@@ -6,15 +6,20 @@
  */
 
 import type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
+import type { AgentVerificationGap, AgentVerificationSummary } from './agent-plan';
 import type { AgentExecutionContext } from './agent-execution-context';
 import type { AgentProjectCommandRequest, AgentProjectContext } from './project-command';
-import type { AgentCommandReceipt, AgentCommandStep } from './local-command';
+import type { AgentCommandReceipt } from './local-command';
+import type { AgentExecutionStep } from './agent-execution-step';
 
 export type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
 
 export type AgentRunId = string;
 
-export type AgentAssistantRunAction = 'pause' | 'resume' | 'resume_interrupted' | 'cancel';
+/** Public receipt detail only. Never an authorization or an external content review. */
+export type AgentRemoteDelivery = 'link_only' | 'unverified';
+
+export type AgentAssistantRunAction = 'pause' | 'resume' | 'resume_interrupted' | 'resume_mcp_job' | 'cancel';
 
 /** Information the assistant exposes when it must wait for a user answer. */
 export type AgentAssistantRunInputRequest = {
@@ -99,13 +104,21 @@ export type AgentAssistantRunRecoveryContext = {
 /** Lifecycle of a user-facing assistant task, separate from tool approval. */
 export type AgentAssistantRunStatus = {
   runId: AgentRunId;
-  state: 'running' | 'pausing' | 'paused' | 'waiting_for_input' | 'cancelling' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
+  state: 'running' | 'pausing' | 'paused' | 'waiting_for_input' | 'waiting_for_approval' | 'executing_approval' | 'cancelling' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
   completedToolCalls: number;
   updatedAt: string;
   checkpoint?: AgentAssistantRunCheckpoint;
   recovery?: AgentAssistantRunRecovery;
   resumeCapability?: AgentAssistantRunResumeCapability;
   error?: string;
+  verificationGap?: AgentVerificationGap;
+  verificationSummary?: AgentVerificationSummary & { checkpointSequence: number };
+  /** Explicit recovery can only run the original check in a read-only sandbox. */
+  projectRetestAvailable?: true;
+  /** Only a status lookup for the existing external job is possible. */
+  mcpJobAvailable?: true;
+  /** One automatic read-only continuation, claimed atomically on the server. */
+  mcpJobAutoResumeAvailable?: true;
   /** Current live clarification; absent after the run is interrupted. */
   inputRequest?: AgentAssistantRunInputRequest;
   /** Safe-to-resume clarification retained after a service restart. */
@@ -115,7 +128,7 @@ export type AgentAssistantRunStatus = {
 /** User-visible execution stages. These records contain status labels only. */
 export type AgentProgressStage =
   | 'thinking' | 'web_search' | 'tool' | 'artifact' | 'skill' | 'mcp' | 'image' | 'answering' | 'workspace_tool'
-  | 'html_preparation' | 'html_generation' | 'html_receiving' | 'html_validation' | 'html_repair' | 'html_packaging' | 'html_delivery';
+  | 'html_preparation' | 'html_generation' | 'html_receiving' | 'html_validation' | 'html_runtime' | 'html_repair' | 'html_packaging' | 'html_delivery';
 
 export type AgentProgressOutcome = 'completed' | 'failed' | 'cancelled';
 
@@ -284,7 +297,7 @@ export type AgentAssistantRunReply = {
   /** Bounded prefix of the assistant's visible answer, including after a stop. */
   partialText?: string;
   result?: Record<string, unknown>;
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
 };
 
 export type AgentRunState =
@@ -369,6 +382,7 @@ export type AgentApprovalCall = {
   operation?:
     | { type: 'project-typecheck' | 'project-command'; directory: string; commandId?: AgentProjectCommandRequest['commandId'] }
     | { type: 'project-terminal'; directory: string; command: string }
+    | { type: 'install-package'; packageId: string; version: string }
     | { type: 'hyperframes-render'; project: string; output: string };
 };
 

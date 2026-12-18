@@ -9,6 +9,9 @@ export type AgentCommandStep = {
   id: string;
   label: string;
   kind?: 'file';
+  agentRunId?: string;
+  started?: boolean;
+  argumentsTruncated?: boolean;
   executable: string;
   args: readonly string[];
   directory: string;

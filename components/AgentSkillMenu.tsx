@@ -1,5 +1,6 @@
 'use client';
 
+import WorkspaceIcon from '@/components/WorkspaceIcon';
 import { useEffect, useMemo, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { filterSkills, type SkillPickerEntry } from '@/lib/skill-picker';
 
@@ -89,7 +90,7 @@ export default function AgentSkillMenu({ id, open, skills, query, activeIndex, f
           onMouseEnter={() => onActiveIndexChange(index)}
           onClick={() => onSelect(skill)}
         >
-          <span className="agent-skill-menu-mark" aria-hidden="true">✦</span>
+          <span className="agent-skill-menu-mark" aria-hidden="true"><WorkspaceIcon name={skill.selectionKind === 'plugin' ? 'plugin' : 'skill'} size={15} /></span>
           <span className="agent-skill-menu-copy">
             <span className="agent-skill-menu-head">
               <strong>{skill.name}</strong>

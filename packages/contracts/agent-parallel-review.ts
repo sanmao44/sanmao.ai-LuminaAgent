@@ -37,3 +37,21 @@ export function readAgentReviewReceipts(value: unknown): AgentReviewReceipt[] {
     }];
   });
 }
+
+export const AGENT_DELEGATION_TOOL = 'agent_delegate';
+export const AGENT_DELEGATION_COUNT = 2;
+export const AGENT_DELEGATION_TASK_MAX_CHARS = 360;
+
+export type AgentDelegationReceipt = {
+  runId: string;
+  parentRunId: string;
+  modelId: string;
+  index: number;
+  task: string;
+  state: 'running' | 'succeeded' | 'failed' | 'timed_out' | 'cancelled';
+  durationMs: number;
+  totalTokens: number | null;
+  modelCalls: number;
+  toolCalls: number;
+  finding?: string;
+};

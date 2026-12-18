@@ -1,9 +1,10 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent as ReactClipboardEvent, PointerEvent as ReactPointerEvent } from "react";
-import AgentApprovalCard, { type AgentApprovalOutcome } from "@/components/AgentApprovalCard";
-import AgentApprovalResult from "@/components/AgentApprovalResult";
+import type { AgentApprovalOutcome } from "@/components/AgentApprovalCard";
+import AgentMessageExecution from "@/components/AgentMessageExecution";
 import { ChatFilePreviewPortal, type ChatFilePreview } from "@/components/ChatFilePreviewDialog";
 import type { ChatFile } from "@/lib/client-history";
 import { readAgentChatFile } from "@/lib/agent/attachment-client";
@@ -27,12 +28,15 @@ import type { ReferenceMentionOption } from "@/components/ReferenceMentionMenu";
 import { invalidReferenceMentionNumbers, replaceNaturalReferenceLabels } from "@/lib/creative-references";
 import { filterSkills, groupSkillsForPicker, skillMessageValue, skillSlashQuery, skillTriggerText, type SkillPickerEntry } from "@/lib/skill-picker";
 import type { AgentWebMode } from "@/lib/creation/settings";
-import type { AgentApproval, AgentApprovalCall, AgentFilesystemUndo, AgentGeneratedFile, AgentMcpToolUse, AgentResponse } from "@/lib/agent-client";
+import { readStoredApproval, readStoredMcpTools } from "@/lib/agent/stored-approval";
+import { resolvedApprovalPresentation } from "@/lib/agent/approval-session";
+import type { AgentApproval, AgentFilesystemUndo, AgentGeneratedFile, AgentMcpToolUse, AgentResponse } from "@/lib/agent-client";
 import { workspaceExecutionSteps, type AgentAssistantRunAction, type AgentAssistantRunStatus, type AgentProgressStep } from "@/packages/contracts/agent";
+import { isAgentVerificationGap } from "@/packages/contracts/agent-plan";
 import AgentProgressSummary from "@/components/AgentProgressSummary";
 import { parseHyperframesRequest } from "@/packages/agent-core/hyperframes-request";
-import { readCommandSteps } from "@/lib/agent/command-step-history";
-import type { AgentCommandStep } from "@/packages/contracts/local-command";
+import { mergeCommandSteps, readCommandSteps } from "@/lib/agent/command-step-history";
+import type { AgentExecutionStep } from "@/packages/contracts/agent-execution-step";
 import { isAgentReasoningEffort, reasoningEffortForModel, type AgentReasoningEffort, type AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
 import { readAgentReviewReceipts, type AgentParallelReviewOptions, type AgentParallelReviewResult } from "@/packages/contracts/agent-parallel-review";
 import { assistantRunGuidance as getAssistantRunGuidance, canControlAssistantRun, controlAssistantRun, pollAgentProgress, sendAssistantRunGuidance, shouldAcceptAssistantRunStatus, waitForAssistantRun } from "@/lib/agent-client";
@@ -152,7 +156,8 @@ export type CanvasAgentDockMessage = AgentParallelReviewResult & {
   approval?: AgentApproval;
   /** 用户处理过确认之后的结果文案：刷新后继续显示结果，而不是又冒出按钮。 */
   approvalResult?: string;
-  commandSteps?: AgentCommandStep[];
+  verificationGap?: AgentAssistantRunStatus['verificationGap'];
+  commandSteps?: AgentExecutionStep[];
   progressSteps?: AgentProgressStep[];
   filesystemUndos?: AgentFilesystemUndo[];
   /** 这一轮真正落到外部服务上的调用：让用户看得见助手用了哪个外部工具。 */
@@ -425,45 +430,6 @@ function chipIdUnderPoint(container: HTMLElement | null, draggedId: string, clie
   return null;
 }
 
-/* 本地存下来的确认卡与工具徽标只用于显示：字段对不上就整段丢掉，别把坏数据渲染进面板。 */
-function readStoredApproval(value: unknown): AgentApproval | undefined {
-  if (!value || typeof value !== "object") return undefined;
-  const approval = value as Partial<AgentApproval>;
-  const id = typeof approval.id === "string" ? approval.id.trim() : "";
-  if (!id) return undefined;
-  const calls: AgentApprovalCall[] = (Array.isArray(approval.calls) ? approval.calls : [])
-    .filter((call): call is AgentApprovalCall => Boolean(call) && typeof call === "object")
-    .map((call) => ({
-      id: String(call.id || ""),
-      server: String(call.server || ""),
-      tool: String(call.tool || ""),
-      risk: String(call.risk || ""),
-      reason: String(call.reason || ""),
-      ...(call.argsPreview ? { argsPreview: String(call.argsPreview) } : {}),
-      ...(typeof call.filesystemDiff === "string" ? { filesystemDiff: call.filesystemDiff } : {}),
-      ...(call.operation?.type === "hyperframes-render" && typeof call.operation.project === "string" && typeof call.operation.output === "string"
-        ? { operation: { type: "hyperframes-render" as const, project: call.operation.project, output: call.operation.output } }
-        : {}),
-      ...(call.operation?.type === "project-command" && typeof call.operation.directory === "string"
-        ? { operation: { type: "project-command" as const, directory: call.operation.directory, commandId: call.operation.commandId } }
-        : {}),
-    }));
-  return { id, expiresAt: Number(approval.expiresAt || 0) || 0, message: String(approval.message || ""), calls };
-}
-
-function readStoredMcpTools(value: unknown): AgentMcpToolUse[] {
-  if (!Array.isArray(value)) return [];
-  return (value as AgentMcpToolUse[])
-    .filter((tool) => Boolean(tool) && typeof tool === "object")
-    .map((tool) => ({
-      server: String(tool.server || ""),
-      name: String(tool.name || ""),
-      readOnly: tool.readOnly === true,
-      ok: tool.ok !== false,
-    }))
-    .filter((tool) => Boolean(tool.server || tool.name));
-}
-
 /* 文件产物只保留元数据与取件地址：本地会话存不下二进制，刷新后按 id 重新取。 */
 function readStoredFiles(value: unknown): AgentGeneratedFile[] {
   if (!Array.isArray(value)) return [];
@@ -570,6 +536,7 @@ function readStoredMessageExtras(message: unknown): Partial<CanvasAgentDockMessa
       && typeof undo.path === "string" && Number.isFinite(undo.expiresAt));
   return {
     ...(approval ? { approval } : {}),
+    ...(isAgentVerificationGap(source.verificationGap) ? { verificationGap: source.verificationGap } : {}),
     ...(commandSteps.length ? { commandSteps } : {}),
     ...(progressSteps.length ? { progressSteps } : {}),
     ...(filesystemUndos.length ? { filesystemUndos } : {}),
@@ -657,7 +624,7 @@ function readSession(context: WorkspaceContext): CanvasAgentDockSession | null {
             ...(message.activity && typeof message.activity === "object" ? { activity: { stage: String(message.activity.stage || "answering"), message: String(message.activity.message || "正在执行…") } } : {}),
              ...(message.agentRunStatus && typeof message.agentRunStatus === "object"
                && typeof message.agentRunStatus.runId === "string"
-               && ["running", "pausing", "paused", "waiting_for_input", "cancelling", "succeeded", "failed", "cancelled", "interrupted"].includes(message.agentRunStatus.state)
+               && ["running", "pausing", "paused", "waiting_for_input", "waiting_for_approval", "executing_approval", "cancelling", "succeeded", "failed", "cancelled", "interrupted"].includes(message.agentRunStatus.state)
                ? { agentRunStatus: message.agentRunStatus as AgentAssistantRunStatus }
                : {}),
             ...(message.assistantRun && typeof message.assistantRun === "object" && typeof message.assistantRun.runId === "string" && typeof message.assistantRun.scopeKey === "string"
@@ -735,11 +702,17 @@ export default function CanvasAgentDock({
   const [draftImages, setDraftImages] = useState<DraftPastedImage[]>([]);
   const [draftFiles, setDraftFiles] = useState<ChatFile[]>([]);
   const [composerMenu, setComposerMenu] = useState<"add" | "settings" | null>(null);
+  const composerSettingsRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!composerMenu) return;
     const closeOnOutsidePointer = (event: PointerEvent) => {
       const target = event.target;
-      if (target instanceof Element && target.closest(".canvas-agent-dock-composer-menu-root")) return;
+      if (target instanceof Element) {
+        if (target.closest(".canvas-agent-dock-composer-menu-root")) return;
+        // The reasoning listbox is portaled; it still belongs to these settings.
+        const listboxId = composerSettingsRef.current?.querySelector('[aria-haspopup="listbox"][aria-expanded="true"]')?.getAttribute("aria-controls");
+        if (listboxId && document.getElementById(listboxId)?.contains(target)) return;
+      }
       setComposerMenu(null);
     };
     document.addEventListener("pointerdown", closeOnOutsidePointer, true);
@@ -770,6 +743,7 @@ export default function CanvasAgentDock({
     setModel(next);
   }
   const [autoApply, setAutoApply] = useState(true);
+  const composerReasoningLabel = draftReasoningEffort === "auto" ? "自动" : draftReasoningEffort;
   const [memory, setMemory] = useState<CanvasAgentDockMemory | undefined>();
   const sessionScopeKey = `${context.creativeProjectId || "default"}:${context.canvasId || "default"}`;
   const queueBarrier = canvasQueueBarrier(messages, sessionScopeKey);
@@ -1450,7 +1424,9 @@ export default function CanvasAgentDock({
       ...(response.mcpTools?.length ? { mcpTools: readStoredMcpTools(response.mcpTools) } : {}),
       ...(response.parallelReviews?.length ? { parallelReviews: readAgentReviewReceipts(response.parallelReviews) } : {}),
       ...(response.files?.length ? { files: readStoredFiles(response.files) } : {}),
+      verificationGap: response.verificationGap,
       progressSteps: workspaceExecutionSteps(response.progressSteps),
+      ...(response.commandSteps?.length ? { commandSteps: response.commandSteps } : {}),
       ...(canvasPatch ? { canvasPatch, ...(canvasPatchApplied ? { canvasPatchApplied: true } : {}), ...(canvasPatchError ? { canvasPatchError } : {}) } : {}),
     };
     setMessages((value) => value.map((message) => message.id === run.pendingId ? stored : message));
@@ -1585,6 +1561,12 @@ export default function CanvasAgentDock({
         wait: (runId, signal) => waitForAssistantRun(runId, {
           signal,
           onRunStatus: observeStatus,
+          onCommandSteps: (steps) => {
+            if (!isCurrentCanvasAssistantRun(activeRunRef.current, active)) return;
+            setMessages((current) => current.map((item) => item.id === message.id
+              ? { ...item, commandSteps: steps }
+              : item));
+          },
           onRunConnectionIssue: (detail) => { if (detail) setProgressDetail(detail); },
         }),
       });
@@ -1601,20 +1583,21 @@ export default function CanvasAgentDock({
     } catch (error) {
       if (controller.signal.aborted) return;
       const interruptedRun = (error as { agentRunStatus?: AgentAssistantRunStatus } | null)?.agentRunStatus;
+      const commandSteps = readCommandSteps((error as { commandSteps?: unknown } | null)?.commandSteps);
       const nextStatus = interruptedRun || observedStatus;
       const reason = error instanceof Error ? error.message : "继续原任务失败，请稍后重试。";
       setMessages((current) => current.map((item) => {
         if (item.id !== message.id) return item;
         if (nextStatus.state === "failed") {
-          return { ...item, pending: undefined, activity: undefined, assistantRun: undefined, interrupted: undefined, error: reason, agentRunStatus: nextStatus, content: "任务执行失败：" + reason };
+          return { ...item, pending: undefined, activity: undefined, assistantRun: undefined, interrupted: undefined, error: reason, agentRunStatus: nextStatus, content: "任务执行失败：" + reason, ...(commandSteps.length ? { commandSteps } : {}) };
         }
         if (nextStatus.state === "cancelled") {
-          return { ...item, pending: undefined, activity: undefined, assistantRun: undefined, interrupted: true, agentRunStatus: nextStatus, content: "这条任务已取消。" };
+          return { ...item, pending: undefined, activity: undefined, assistantRun: undefined, interrupted: true, agentRunStatus: nextStatus, content: "这条任务已取消。", ...(commandSteps.length ? { commandSteps } : {}) };
         }
         if (nextStatus.state === "interrupted") {
-          return { ...item, pending: undefined, activity: undefined, interrupted: true, agentRunStatus: nextStatus };
+          return { ...item, pending: undefined, activity: undefined, interrupted: true, agentRunStatus: nextStatus, ...(commandSteps.length ? { commandSteps } : {}) };
         }
-        return { ...item, pending: true, activity: { stage: "running", message: "正在重新连接原任务…" }, agentRunStatus: nextStatus };
+        return { ...item, pending: true, activity: { stage: "running", message: "正在重新连接原任务…" }, agentRunStatus: nextStatus, ...(commandSteps.length ? { commandSteps } : {}) };
       }));
       if (nextStatus.state !== "interrupted" && nextStatus.state !== "cancelled") notify(reason, "error");
     } finally {
@@ -2067,6 +2050,12 @@ export default function CanvasAgentDock({
               activeRun.remoteRequestStarted = true;
             },
             onRunStatus: (next) => updateManagedRunStatus(next, { runId: progressRunId, scopeKey: runScopeKey, pendingId: assistantMessageId }),
+            onCommandSteps: (steps) => {
+              if (!isCurrent()) return;
+              setMessages((current) => current.map((message) => message.id === assistantMessageId
+                ? { ...message, commandSteps: steps }
+                : message));
+            },
             onRunConnectionIssue: (message) => {
               if (isCurrent()) setProgressDetail(message);
             },
@@ -2163,6 +2152,8 @@ export default function CanvasAgentDock({
             ...(mcpTools.length ? { mcpTools } : {}),
             ...(parallelReviews.length ? { parallelReviews } : {}),
             ...(files.length ? { files } : {}),
+            verificationGap: response.verificationGap,
+            ...(response.commandSteps?.length ? { commandSteps: response.commandSteps } : {}),
             progressSteps: workspaceExecutionSteps(response.progressSteps),
             ...(canvasPatch ? { canvasPatch } : {}),
           } : message));
@@ -2196,6 +2187,7 @@ export default function CanvasAgentDock({
         if (!isCurrent()) return;
         const message = error instanceof Error ? error.message : "Agent 请求失败";
         const interruptedRun = (error as { agentRunStatus?: AgentAssistantRunStatus } | null)?.agentRunStatus;
+        const commandSteps = readCommandSteps((error as { commandSteps?: unknown } | null)?.commandSteps);
         const partial = streamTextRef.current.trim();
         const unconfirmed = canvasRunOutcomeUnconfirmed(error, activeRun.remoteRequestStarted);
         const stopped = !unconfirmed && (activeRun.cancelRequested || (error instanceof DOMException && error.name === "AbortError"));
@@ -2215,15 +2207,18 @@ export default function CanvasAgentDock({
               ...item, pending: undefined, activity: undefined, interrupted: true,
               content: partial || "任务在服务重启后中断，请检查原任务的恢复状态。",
               agentRunStatus: interruptedRun, error: undefined,
+              ...(commandSteps.length ? { commandSteps } : {}),
             };
           }
-          if (stopped) return finalizeCanvasAssistantRunMessage(item, partial);
+          if (stopped) return { ...finalizeCanvasAssistantRunMessage(item, partial), ...(commandSteps.length ? { commandSteps } : {}) };
           return {
             ...item, pending: undefined, activity: undefined,
             assistantRun: unconfirmed ? item.assistantRun : undefined,
             outcomeUnconfirmed: unconfirmed || undefined,
             content: unconfirmed ? `原任务结果待核对：${friendly}` : `请求失败：${friendly}`,
             error: message,
+
+            ...(commandSteps.length ? { commandSteps } : {}),
             ...(unconfirmed ? {} : {
               retryText: lastUserTextRef.current,
               ...(turnNodeReferences.length ? { retryReferences: turnNodeReferences } : {}),
@@ -2477,12 +2472,15 @@ export default function CanvasAgentDock({
       /* 处理过的确认卡不再显示按钮：结果存到消息上，刷新后还在。 */
       const next: CanvasAgentDockMessage = {
         ...item,
+        ...resolvedApprovalPresentation(item, outcome),
         approvalResult: String(outcome.message || (outcome.rejected ? "已取消这一步操作，没有执行。" : "已执行完成。")),
         filesystemUndos: outcome.filesystemUndos,
-        ...(outcome.commandSteps ? { commandSteps: outcome.commandSteps } : {}),
+        verificationGap: outcome.verificationGap,
+        ...(outcome.commandSteps ? { commandSteps: mergeCommandSteps(item.commandSteps, outcome.commandSteps) } : {}),
         ...(outcome.files?.length ? { files: [...(item.files || []), ...outcome.files] } : {}),
       };
-      delete next.approval;
+      if (outcome.approval) next.approval = outcome.approval;
+      else delete next.approval;
       if (outcome.mcpTools?.length) next.mcpTools = [...(item.mcpTools || []), ...outcome.mcpTools];
       return next;
     }));
@@ -2807,10 +2805,10 @@ export default function CanvasAgentDock({
             </svg>
           </button>
           <button type="button" onClick={clearSession} title="新建对话" aria-label="新建对话">
-            ＋
+            <WorkspaceIcon name="plus" size={16} />
           </button>
           <button type="button" onClick={() => onToggle(false)} title="收起 Agent 助手" aria-label="收起 Agent 助手">
-            —
+            <WorkspaceIcon name="minus" size={16} />
           </button>
         </div>
       </header>
@@ -2821,7 +2819,7 @@ export default function CanvasAgentDock({
               <strong>让 Agent 和画布一起工作</strong>
               <small>结构操作先确认，明确的出图请求会直接生成结果。</small>
             </div>
-            <button type="button" onClick={() => setHelpOpen(false)} aria-label="关闭使用指南">×</button>
+            <button type="button" onClick={() => setHelpOpen(false)} aria-label="关闭使用指南"><WorkspaceIcon name="close" size={15} /></button>
           </div>
           <ol className="canvas-agent-dock-help-steps">
             <li><b>1</b><span><strong>选择对象</strong><small>选中节点后再提问；未选中时读取整张画布概况。</small></span></li>
@@ -2891,7 +2889,7 @@ export default function CanvasAgentDock({
                     {mentionIndex}
                   </b>
                 ) : null}
-                {chip.thumb ? <img src={chip.thumb} alt="" /> : <i aria-hidden="true">{chip.kind === "text" ? "T" : "▣"}</i>}
+                {chip.thumb ? <img src={chip.thumb} alt="" /> : <i aria-hidden="true"><WorkspaceIcon name={chip.kind === "text" ? "file" : "image"} size={14} /></i>}
                 <span>{chip.label}</span>
               </button>
             );
@@ -3033,21 +3031,8 @@ export default function CanvasAgentDock({
                 {collapsedMessages.has(message.id) ? `展开全文（${message.content.length.toLocaleString()} 字）` : "收起"}
               </button>
             ) : null}
-            {message.approval ? (
-              <AgentApprovalCard
-                approval={message.approval}
-                onResolved={(outcome) => resolveMessageApproval(message.id, outcome)}
-              />
-            ) : null}
-            {message.approvalResult ? (
-              <AgentApprovalResult
-                message={message.approvalResult}
-                filesystemUndos={message.filesystemUndos}
-                commandSteps={message.commandSteps}
-                onResolved={(outcome) => resolveMessageApproval(message.id, outcome)}
-              />
-            ) : null}
-            <AgentProgressSummary steps={message.progressSteps} />
+            <AgentMessageExecution {...message} live={Boolean(message.pending || message.activity)}
+              onResolved={(outcome) => resolveMessageApproval(message.id, outcome)} />
             {message.images?.length ? (
               message.images.some((image) => image.batchId) || message.batchItems?.length ? (
                 <div className="canvas-agent-dock-batch-summary">
@@ -3221,20 +3206,13 @@ export default function CanvasAgentDock({
                     <small>在下方输入答案即可继续这条任务。</small>
                   </div>
                 ) : (
-                  <>
-                    <AgentRunPauseButton
-                      status={message.agentRunStatus}
-                      busy={busy}
-                      onAction={(action) => action === "resume_interrupted"
-                        ? void resumeInterruptedManagedRun(message)
-                        : void controlManagedRun(action)}
-                    />
-                    {!canControlAssistantRun(message.agentRunStatus, "resume_interrupted") ? (
-                      <small className="canvas-agent-dock-run-guidance" role="status">
-                        {getAssistantRunGuidance(message.agentRunStatus).detail}
-                      </small>
-                    ) : null}
-                  </>
+                  <AgentRunPauseButton
+                    status={message.agentRunStatus}
+                    busy={busy}
+                    onAction={(action) => action === "resume_interrupted"
+                      ? void resumeInterruptedManagedRun(message)
+                      : void controlManagedRun(action)}
+                  />
                 )
               ) : null}
               {message.interrupted && message.id === lastAssistantId && !message.agentRunStatus ? (
@@ -3293,7 +3271,7 @@ export default function CanvasAgentDock({
         ) : null}
         {!atBottom ? (
           <button type="button" className="canvas-agent-dock-jump" onClick={jumpToBottom} aria-label="回到最新消息">
-            ↓ 最新消息
+            <WorkspaceIcon name="arrowDown" size={15} /> 最新消息
           </button>
         ) : null}
       </div>
@@ -3415,8 +3393,8 @@ export default function CanvasAgentDock({
           />
         ) : null}
         {draftFiles.length ? <div className="canvas-agent-dock-draft-files" aria-label="待发送文件">
-          {draftFiles.map((file) => <span key={file.id} title={file.name}><span aria-hidden="true">▤</span><strong>{file.name}</strong><small>{formatAgentFileSize(file.size || 0)}</small>
-            <button type="button" onClick={() => removeDraftFile(file.id)} aria-label={`移除附件 ${file.name}`}>×</button></span>)}
+          {draftFiles.map((file) => <span key={file.id} title={file.name}><span aria-hidden="true"><WorkspaceIcon name="file" size={15} /></span><strong>{file.name}</strong><small>{formatAgentFileSize(file.size || 0)}</small>
+            <button type="button" onClick={() => removeDraftFile(file.id)} aria-label={`移除附件 ${file.name}`}><WorkspaceIcon name="close" size={15} /></button></span>)}
         </div> : null}
         {draftImages.length ? (
           <div className="canvas-agent-dock-pasted-images" aria-label="待发送图片">
@@ -3543,7 +3521,7 @@ export default function CanvasAgentDock({
               </button>
               {composerMenu === "add" ? <div className="canvas-agent-dock-composer-popover" role="menu" aria-label="添加到本轮">
                 <button type="button" role="menuitem" onClick={() => { setComposerMenu(null); fileInputRef.current?.click(); }}>
-                  <span aria-hidden="true">↥</span><span><strong>上传文件</strong><small>图片、文本、Office、PDF</small></span>
+                  <span aria-hidden="true"><WorkspaceIcon name="upload" size={16} /></span><span><strong>上传文件</strong><small>图片、文本、Office、PDF</small></span>
                 </button>
                 <button type="button" role="menuitem" onClick={() => { setComposerMenu(null); openSkillMenu(""); }}>
                   <SkillIcon size={14} /><span><strong>选择技能</strong><small>指定本轮使用的技能</small></span>
@@ -3596,15 +3574,20 @@ export default function CanvasAgentDock({
             </div>
           </div>
           <div className="canvas-agent-dock-composer-actions" role="group" aria-label="本轮选项与发送">
-            <div className="canvas-agent-dock-composer-menu-root">
-              <button type="button" className={`canvas-agent-dock-menu-trigger canvas-agent-dock-settings-trigger${composerMenu === "settings" ? " is-open" : ""}${webMode !== "off" || draftReasoningEffort !== "auto" || draftParallelReview ? " has-settings" : ""}`}
-                title={`运行设置：${WEB_MODE_LABELS[webMode]} · 推理 ${draftReasoningEffort === "auto" ? "自动" : draftReasoningEffort}${draftParallelReview ? " · 并行复核" : ""}`}
-                aria-label={`运行设置，当前联网${WEB_MODE_LABELS[webMode]}，推理${draftReasoningEffort === "auto" ? "自动" : draftReasoningEffort}`}
+            <div ref={composerSettingsRef} className="canvas-agent-dock-composer-menu-root" onKeyDown={(event) => {
+              if (event.key !== "Escape" || event.defaultPrevented || composerMenu !== "settings") return;
+              event.preventDefault();
+              setComposerMenu(null);
+              event.currentTarget.querySelector<HTMLButtonElement>(".canvas-agent-dock-settings-trigger")?.focus();
+            }}>
+              <button type="button" className={`canvas-agent-dock-menu-trigger canvas-agent-dock-settings-trigger${composerMenu === "settings" ? " is-open" : ""}${!autoApply || webMode !== "off" || draftReasoningEffort !== "auto" || draftParallelReview ? " has-settings" : ""}`}
+                title={`运行设置：${WEB_MODE_LABELS[webMode]} · 推理 ${composerReasoningLabel}${draftParallelReview ? " · 并行复核" : ""}${autoApply ? "" : " · 自动写回已关闭"}`}
+                aria-label={`运行设置，当前联网${WEB_MODE_LABELS[webMode]}，推理${composerReasoningLabel}${draftParallelReview ? "，并行复核" : ""}${autoApply ? "" : "，自动写回已关闭"}`}
                 aria-haspopup="dialog" aria-expanded={composerMenu === "settings"}
                 onClick={() => { closeSkillMenu(); setComposerMenu((current) => current === "settings" ? null : "settings"); }}>
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.4 2.8h3.2l.5 2a5.6 5.6 0 0 1 1.2.7l1.9-.8 1.6 2.8-1.5 1.4a5.7 5.7 0 0 1 0 1.5l1.5 1.4-1.6 2.8-1.9-.8a5.6 5.6 0 0 1-1.2.7l-.5 2H8.4l-.5-2a5.6 5.6 0 0 1-1.2-.7l-1.9.8-1.6-2.8 1.5-1.4a5.7 5.7 0 0 1 0-1.5L3.2 7.5l1.6-2.8 1.9.8a5.6 5.6 0 0 1 1.2-.7z"/><circle cx="10" cy="10" r="2.3" /></svg>
               </button>
-              {composerMenu === "settings" ? <div className="canvas-agent-dock-composer-popover canvas-agent-dock-settings-popover" role="dialog" aria-label="联网和推理设置">
+              {composerMenu === "settings" ? <div className="canvas-agent-dock-composer-popover canvas-agent-dock-settings-popover" role="dialog" aria-label="Agent 运行设置">
                 <span className="canvas-agent-dock-popover-heading">联网模式</span>
                 <button type="button" className={`canvas-agent-dock-web ${webMode}`} onClick={cycleWebMode} disabled={busy}
                   aria-label={`联网模式：${WEB_MODE_LABELS[webMode]}`} title={`${WEB_MODE_HINTS[webMode]}；点击切换到「${WEB_MODE_LABELS[nextWebMode]}」`}>
@@ -3615,17 +3598,12 @@ export default function CanvasAgentDock({
                   onChange={setReasoningEffort} onModelChange={changeChatModel}
                   modelSelectionDisabled={busy} portalZIndex={CANVAS_Z_INDEX.modalPopover} />
                 <AgentParallelReviewControl visible={draftReasoningEffort === "max"} enabled={parallelReview} onChange={setParallelReview} />
+                <label className="canvas-agent-dock-auto" title="开启后，图片和不含删除的 Patch 会自动写入；删除操作与复杂画布计划始终需要确认。明确要求保存时，文字回复也会创建节点。">
+                  <input type="checkbox" checked={autoApply} onChange={(event) => setAutoApply(event.target.checked)} />
+                  <span>自动写回</span>
+                </label>
               </div> : null}
             </div>
-            <label className="canvas-agent-dock-auto" title="开启后，图片和不含删除的 Patch 会自动写入；删除操作与复杂画布计划始终需要确认。明确要求保存时，文字回复也会创建节点。">
-              <input
-                type="checkbox"
-                aria-label="自动写回"
-                checked={autoApply}
-                onChange={(event) => setAutoApply(event.target.checked)}
-              />
-              <span>自动写回</span>
-            </label>
             {busy ? (
               <button type="button" className="canvas-agent-dock-stop" onClick={stop}>停止当前任务</button>
             ) : null}

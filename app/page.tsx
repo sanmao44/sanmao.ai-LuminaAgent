@@ -3,6 +3,8 @@
 /* __next_internal_client_entry_do_not_use__ default auto */ import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-runtime";
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import Icon from '@/components/WorkspaceIcon';
+import WorkspaceEmptyArt from '@/components/WorkspaceEmptyArt';
 import AngleConsole from '@/components/AngleConsole';
 import ModelPicker from '@/components/ModelPicker';
 import AgentReasoningControl from '@/components/AgentReasoningControl';
@@ -27,7 +29,8 @@ import { saveImagesToDirectory } from '@/lib/browser-image-directory';
 import { defaultResponsesPath, getProviderPreset, normalizeResponsesPath, providerPresets } from '@/lib/provider-presets';
 import { agnesBillingLabel } from '@/lib/agnes';
 import AgnesConnectionGuide from '@/components/AgnesConnectionGuide';
-import { loadImageDirectoryHandle, saveImageDirectoryHandle, clearImageDirectoryHandle, type ChatFile } from '@/lib/client-history';
+import { loadImageDirectoryHandle, saveImageDirectoryHandle, clearImageDirectoryHandle, type ChatFile, type ChatHistoryMessage } from '@/lib/client-history';
+import { appendAgentRunGuidanceMessage, createAgentGuidanceSubmissionTracker, mergeAcceptedAgentRunGuidanceHistory, mergeAgentRunGuidanceMessages } from '@/lib/conversation/agent-guidance-history';
 import { assetRepository } from '@/lib/repositories/asset-repository';
 import Link from 'next/link';
 import LocalEditEditor from '@/components/MaskEditor';
@@ -55,6 +58,7 @@ import { classifyAgentDeliverable, resolveCreativeRoute } from '@/lib/agent-inte
 import { isImageDeliverable } from '@/packages/tool-runtime/image-turn-policy';
 import { selectSpreadsheetDelivery } from '@/packages/agent-core/spreadsheet-delivery';
 import { conversationImage, conversationMessageText } from '@/lib/agent-context';
+import { isImageResultRecoveryRequest, planImageResultRecovery, resolveImageResultRecovery } from '@/lib/conversation/image-result-recovery';
 import { agentGeneratedChatFiles, controlAssistantRun, pollAgentProgress, requestAgent, sendAssistantRunGuidance, shouldAcceptAssistantRunStatus, waitForAssistantRun } from '@/lib/agent-client';
 import AgentRunPauseButton from '@/components/AgentRunPauseButton';
 import { editConversationMemory, prepareConversationMemory, selectRelevantConversationMessages, validConversationMemory } from '@/lib/agent-memory';
@@ -155,6 +159,7 @@ import AgentMessageReferences from '@/components/AgentMessageReferences';
 import AgentMessageTools from '@/components/AgentMessageTools';
 import AgentMessagePending from '@/components/AgentMessagePending';
 import AgentProgressSummary from '@/components/AgentProgressSummary';
+import AgentImageReview from '@/components/AgentImageReview';
 import AgentMessageLabel from '@/components/AgentMessageLabel';
 import AgentIntentPreview from '@/components/AgentIntentPreview';
 import AgentDeliveryBadge from '@/components/AgentDeliveryBadge';
@@ -197,7 +202,7 @@ import { buildChatFilePreviewContent, chatFilePreviewKindLabel, chatFileTypeLabe
 import { buildGalleryItems } from '@/lib/creation/gallery-items';
 import { storeImages } from '@/lib/image-storage-client';
 import { applyMessageVersion, messageVersionIndex, messageVersionsFor, normalizeAgentModelId, normalizeAssistantImageSources, normalizeChatSession } from '@/lib/conversation/session-normalization';
-import { managedAssistantRunOutcome, settleManagedAssistantRunMessage } from '@/lib/conversation/assistant-run-lifecycle';
+import { interruptedAssistantStatus, managedAssistantRunOutcome, retainInterruptedAssistantRun, settleManagedAssistantRunMessage } from '@/lib/conversation/assistant-run-lifecycle';
 import { agentModelIdForSessionWrite, reasoningEffortForSessionWrite, saveSessionAgentModel } from '@/lib/conversation/session-model';
 import { agentProjectForSessionWrite, saveSessionAgentProject } from '@/lib/conversation/session-agent-project';
 import { prepareAgentReferences } from '@/lib/agent/reference-preparation';
@@ -205,6 +210,7 @@ import { historyArtifactFiles, officePdfSourcesForHistory } from '@/lib/agent/ar
 import { parseHyperframesRequest } from '@/packages/agent-core/hyperframes-request';
 import { selectSanmaoDocsRequest } from '@/packages/agent-core/sanmao-docs-request';
 import { parseOfficePdfRequest } from '@/packages/agent-core/office-pdf';
+import { selectLocalDeviceRequest } from '@/packages/agent-core/local-device-request';
 import { selectLocalProjectCommand } from '@/lib/agent-routing';
 import { chatFileToCreativeReference, createCreativeReferenceFromFile, readAgentChatFile } from '@/lib/agent/attachment-client';
 import { makeWhiteBackgroundTransparent } from '@/lib/image-editor/transparent-background';
@@ -353,569 +359,6 @@ async function downloadShareImage(item) {
         modelName: item.modelName,
         createdAt: item.createdAt,
         references,
-    });
-}
-/** 历史里助手生成过的 Office/ZIP 文件只回传元数据，服务端才能在下一轮继续引用或打包。 */
-function Icon({ name, size = 18 }) {
-    const paths = {
-        agent: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M12 3l1.1 3.1L16 7.2l-2.9 1.1L12 11.5l-1.1-3.2L8 7.2l2.9-1.1L12 3Z"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M6.5 12.5l.7 2 1.8.7-1.8.7-.7 2-.7-2-1.8-.7 1.8-.7.7-2Z"
-                                                     })
-                                                 ]
-        }),
-        image: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "3",
-                    y: "4",
-                    width: "18",
-                    height: "16",
-                    rx: "3"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "m6 16 4-4 3 3 2-2 3 3"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "8",
-                    cy: "9",
-                    r: "1.4"
-                })
-            ]
-        }),
-        file: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M6.5 3h7l4.5 4.5V21h-11.5V3Z"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M13.5 3v4.5H18"
-                })
-            ]
-        }),
-        video: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "3",
-                    y: "5",
-                    width: "13",
-                    height: "14",
-                    rx: "3"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "m16 10 5-3v10l-5-3Z"
-                })
-            ]
-        }),
-        audio: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M9 18V6l10-2v12"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "6.5",
-                    cy: "18",
-                    r: "2.5"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "16.5",
-                    cy: "16",
-                    r: "2.5"
-                })
-            ]
-        }),
-        canvas: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "3.5",
-                    y: "3.5",
-                    width: "7",
-                    height: "7",
-                    rx: "1.6"
-                }),
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "13.5",
-                    y: "3.5",
-                    width: "7",
-                    height: "7",
-                    rx: "1.6"
-                }),
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "3.5",
-                    y: "13.5",
-                    width: "7",
-                    height: "7",
-                    rx: "1.6"
-                }),
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "13.5",
-                    y: "13.5",
-                    width: "7",
-                    height: "7",
-                    rx: "1.6"
-                })
-            ]
-        }),
-        menu: /*#__PURE__*/ _jsx(_Fragment, {
-            children: /*#__PURE__*/ _jsx("path", {
-                d: "M4 7h16M4 12h16M4 17h16"
-            })
-        }),
-        history: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M4 7h10a6 6 0 1 1-5.4 8.6"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M4 7 7 4M4 7l3 3"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M14 9v4l2.5 1.5"
-                })
-            ]
-        }),
-        logs: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "5",
-                    y: "3.5",
-                    width: "14",
-                    height: "17",
-                    rx: "2"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M8.5 8h7M8.5 12h7M8.5 16h4.5"
-                })
-            ]
-        }),
-        model: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "4",
-                    y: "4",
-                    width: "6",
-                    height: "6",
-                    rx: "1.5"
-                }),
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "14",
-                    y: "4",
-                    width: "6",
-                    height: "6",
-                    rx: "1.5"
-                }),
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "4",
-                    y: "14",
-                    width: "6",
-                    height: "6",
-                    rx: "1.5"
-                }),
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "14",
-                    y: "14",
-                    width: "6",
-                    height: "6",
-                    rx: "1.5"
-                })
-            ]
-        }),
-        plug: /*#__PURE__*/ _jsx(_Fragment, {
-            children: /*#__PURE__*/ _jsx("path", {
-                d: "M8 3v5M16 3v5M6 8h12v2a6 6 0 0 1-6 6v5"
-            })
-        }),
-        plus: /*#__PURE__*/ _jsx("path", {
-            d: "M12 5v14M5 12h14"
-        }),
-        sun: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "12",
-                    cy: "12",
-                    r: "3.5"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"
-                })
-            ]
-        }),
-        moon: /*#__PURE__*/ _jsx("path", {
-            d: "M20 15.2A8.4 8.4 0 0 1 8.8 4 8.5 8.5 0 1 0 20 15.2Z"
-        }),
-        upload: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M12 16V4M7 9l5-5 5 5"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M5 14v5h14v-5"
-                })
-            ]
-        }),
-        send: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "m4 5 16 7-16 7 3-7-3-7Z"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M7 12h13"
-                })
-            ]
-        }),
-        stop: /*#__PURE__*/ _jsx("rect", {
-            x: "7",
-            y: "7",
-            width: "10",
-            height: "10",
-            rx: "1.5"
-        }),
-        pause: /*#__PURE__*/ _jsx("path", { d: "M9 6v12m6-12v12" }),
-        play: /*#__PURE__*/ _jsx("path", { d: "m8 5 12 7-12 7Z" }),
-        download: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M12 3v12M7 10l5 5 5-5"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M4 19h16"
-                })
-            ]
-        }),
-        share: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("circle", { cx: "18", cy: "5", r: "2.5" }),
-                /*#__PURE__*/ _jsx("circle", { cx: "6", cy: "12", r: "2.5" }),
-                /*#__PURE__*/ _jsx("circle", { cx: "18", cy: "19", r: "2.5" }),
-                /*#__PURE__*/ _jsx("path", { d: "m8.3 10.8 7.4-4.3M8.3 13.2l7.4 4.3" })
-            ]
-        }),
-        trash: /*#__PURE__*/ _jsx(_Fragment, {
-            children: /*#__PURE__*/ _jsx("path", {
-                d: "M5 7h14M9 7V4h6v3M8 10v8M12 10v8M16 10v8M6 7l1 14h10l1-14"
-            })
-        }),
-        folder: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M3.5 7.5h6l1.7 2h9.3v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-8.5a2 2 0 0 1 2-2Z"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M3.5 7.5v-1a2 2 0 0 1 2-2h4l1.7 2h5.3"
-                })
-            ]
-        }),
-        reuse: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M7 7h10v10H7z"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M4 14V4h10M10 20h10V10"
-                })
-            ]
-        }),
-        retry: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M20 11a8 8 0 1 0 1 4"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M20 4v7h-7"
-                })
-            ]
-        }),
-        edit: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "m4 17-.7 3.7L7 20l10.8-10.8-3-3L4 17Z"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "m13.8 7.2 3 3"
-                })
-            ]
-        }),
-        adjust: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M4 7h10M18 7h2M4 17h2M10 17h10"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "16",
-                    cy: "7",
-                    r: "2"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "8",
-                    cy: "17",
-                    r: "2"
-                })
-            ]
-        }),
-        settings: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "12",
-                    cy: "12",
-                    r: "3"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-1.8 1.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-2.6V20a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1-1.8-1.8.1-.1A1.7 1.7 0 0 0 8 15a1.7 1.7 0 0 0-1.6-1H6v-2.6h.4A1.7 1.7 0 0 0 8 10a1.7 1.7 0 0 0-.3-1.9l-.1-.1 1.8-1.8.1.1a1.7 1.7 0 0 0 1.9.3 1.7 1.7 0 0 0 1-1.6v-.2H15V5a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1 1.8 1.8-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2V14H21a1.7 1.7 0 0 0-1.6 1Z"
-                })
-            ]
-        }),
-        wechat: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M10 4.5c-4 0-7.3 2.4-7.3 5.5 0 1.7 1 3.2 2.5 4.2l-.7 2.6 2.8-1.5c.8.2 1.7.3 2.7.3 3.9 0 7.1-2.3 7.1-5.4S14 4.5 10 4.5Z",
-                    fill: "currentColor",
-                    stroke: "none"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M14.5 9.1c3.7.2 6.4 2.3 6.4 5.1 0 1.2-.5 2.3-1.4 3.2l.5 2-2.4-1.3c-.7.2-1.4.3-2.1.3-3.3 0-5.9-1.9-6.3-4.4 2.8-.4 4.9-2.2 5.3-4.9Z",
-                    fill: "currentColor",
-                    stroke: "none"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "7.2",
-                    cy: "10",
-                    r: ".8",
-                    fill: "#16a05d",
-                    stroke: "none"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "11.9",
-                    cy: "10",
-                    r: ".8",
-                    fill: "#16a05d",
-                    stroke: "none"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "13.5",
-                    cy: "14.6",
-                    r: ".7",
-                    fill: "#16a05d",
-                    stroke: "none"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "17.6",
-                    cy: "14.6",
-                    r: ".7",
-                    fill: "#16a05d",
-                    stroke: "none"
-                })
-            ]
-        }),
-        support: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M5 5.5h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-8l-6 4v-13a2 2 0 0 1 2-2Z"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M9 10h6M9 13h4"
-                })
-            ]
-        }),
-        star: /*#__PURE__*/ _jsx("path", {
-            d: "m12 3 2.7 5.5 6 .9-4.4 4.2 1 6-5.3-2.8-5.3 2.8 1-6-4.4-4.2 6-.9L12 3Z"
-        }),
-        close: /*#__PURE__*/ _jsx("path", {
-            d: "M6 6l12 12M18 6 6 18"
-        }),
-        search: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "10.5",
-                    cy: "10.5",
-                    r: "6.5"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "m16 16 4.5 4.5"
-                })
-            ]
-        }),
-        globe: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "12",
-                    cy: "12",
-                    r: "8.5"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M3.5 12h17M12 3.5c2.2 2.3 3.3 5.1 3.3 8.5s-1.1 6.2-3.3 8.5c-2.2-2.3-3.3-5.1-3.3-8.5S9.8 5.8 12 3.5Z"
-                })
-            ]
-        }),
-        chevron: /*#__PURE__*/ _jsx("path", {
-            d: "m8 10 4 4 4-4"
-        }),
-        check: /*#__PURE__*/ _jsx("path", {
-            d: "m5 12 4 4L19 6"
-        }),
-        more: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "5",
-                    cy: "12",
-                    r: "1",
-                    fill: "currentColor",
-                    stroke: "none"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "12",
-                    cy: "12",
-                    r: "1",
-                    fill: "currentColor",
-                    stroke: "none"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "19",
-                    cy: "12",
-                    r: "1",
-                    fill: "currentColor",
-                    stroke: "none"
-                })
-            ]
-        }),
-        left: /*#__PURE__*/ _jsx("path", {
-            d: "m15 18-6-6 6-6"
-        }),
-        right: /*#__PURE__*/ _jsx("path", {
-            d: "m9 6 6 6-6 6"
-        }),
-        copy: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "8",
-                    y: "8",
-                    width: "11",
-                    height: "11",
-                    rx: "2"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M16 8V5H5v11h3"
-                })
-            ]
-        }),
-        full: /*#__PURE__*/ _jsx(_Fragment, {
-            children: /*#__PURE__*/ _jsx("path", {
-                d: "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"
-            })
-        }),
-        shrink: /*#__PURE__*/ _jsx(_Fragment, {
-            children: /*#__PURE__*/ _jsx("path", {
-                d: "M8 3v5H3m18 0h-5V3M16 21v-5h5M3 16h5v5"
-            })
-        }),
-        user: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("circle", { cx: "12", cy: "8", r: "3" }),
-                /*#__PURE__*/ _jsx("path", { d: "M5 20a7 7 0 0 1 14 0" })
-            ]
-        }),
-        brain: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", { d: "M9 4.5a3 3 0 0 0-3 3v.5a3.5 3.5 0 0 0 0 7v.5a3 3 0 0 0 3 3" }),
-                /*#__PURE__*/ _jsx("path", { d: "M15 4.5a3 3 0 0 1 3 3v.5a3.5 3.5 0 0 1 0 7v.5a3 3 0 0 1-3 3" }),
-                /*#__PURE__*/ _jsx("path", { d: "M9 8.5c1.5 0 2 1 3 1s1.5-1 3-1M9 15.5c1.5 0 2-1 3-1s1.5 1 3 1M12 9.5v5" })
-            ]
-        }),
-        preview: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M3.5 12s3.1-5 8.5-5 8.5 5 8.5 5-3.1 5-8.5 5-8.5-5-8.5-5Z"
-                }),
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "12",
-                    cy: "12",
-                    r: "2.5"
-                })
-            ]
-        }),
-        compare: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("rect", {
-                    x: "4",
-                    y: "4",
-                    width: "16",
-                    height: "16",
-                    rx: "2"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M12 4v16"
-                })
-            ]
-        }),
-        zoomIn: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "11",
-                    cy: "11",
-                    r: "7"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "m16 16 5 5M11 8v6M8 11h6"
-                })
-            ]
-        }),
-        zoomOut: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("circle", {
-                    cx: "11",
-                    cy: "11",
-                    r: "7"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "m16 16 5 5M8 11h6"
-                })
-            ]
-        }),
-        upscale: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M8 4H4v4M16 4h4v4M8 20H4v-4M16 20h4v-4"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "m9 15 6-6M10 9h5v5"
-                })
-            ]
-        }),
-        flip: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M12 4v16M5 7h4M5 17h4M15 7h4M15 17h4"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "m8 4-3 3 3 3M16 14l3 3-3 3"
-                })
-            ]
-        }),
-        rotate: /*#__PURE__*/ _jsxs(_Fragment, {
-            children: [
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M5 8a7 7 0 1 1 1 8"
-                }),
-                /*#__PURE__*/ _jsx("path", {
-                    d: "M5 4v4h4"
-                })
-            ]
-        })
-    };
-    return /*#__PURE__*/ _jsx("svg", {
-        width: size,
-        height: size,
-        viewBox: "0 0 24 24",
-        fill: "none",
-        stroke: "currentColor",
-        strokeWidth: "1.8",
-        strokeLinecap: "round",
-        strokeLinejoin: "round",
-        "aria-hidden": true,
-        children: paths[name] || paths.more
     });
 }
 function Dropdown({ value, options, onChange, placeholder = '请选择', className = '', menuClassName = '' }) {
@@ -1305,7 +748,7 @@ function EditorModal({ editor, editModelOptions, upscaleModelOptions, defaultUps
                                                     ]
                                                 }),
                                                 /*#__PURE__*/ _jsx("em", {
-                                                    children: "→"
+                                                    children: /*#__PURE__*/ _jsx(Icon, { name: "rightArrow", size: 16 })
                                                 }),
                                                 /*#__PURE__*/ _jsxs("strong", {
                                                     children: [
@@ -2688,6 +2131,7 @@ export default function Page() {
     const queuedTurnsBySessionRef = useRef(new Map());
     const queuedDrainRef = useRef(new Set());
     const queueGuidanceRef = useRef(new Set());
+    const queuedGuidanceSubmissionRef = useRef(createAgentGuidanceSubmissionTracker());
     const queuedAgentSenderRef = useRef<typeof sendAgent | null>(null);
     const chatSaveQueuesRef = useRef(new Map());
     useEffect(()=>{
@@ -4796,7 +4240,7 @@ export default function Page() {
                             const data = await res.json();
                             if (!res.ok) throw new Error(data.error || '恢复完整备份失败');
                             await restoreClientBackup(data.client);
-                            notify(`${data.includesSecrets ? (data.externalMasterKey ? '完整备份恢复完成，但原备份依赖 SANMAO_MASTER_KEY；请在当前环境配置相同主密钥。' : '完整加密备份恢复完成') : '内容备份恢复完成（API Key 未包含，已保留当前设备密钥）'}：${data.restoredImages || 0} 个图片文件、${data.restoredSkills || 0} 个技能，正在重新加载`);
+                            notify(`${data.includesSecrets ? (data.externalMasterKey ? '完整备份恢复完成，但原备份依赖 SANMAO_MASTER_KEY；请在当前环境配置相同主密钥。' : '完整加密备份恢复完成') : '内容备份恢复完成（保留匹配的本机接口凭据；旧包可能包含 MCP 配置）'}：${data.restoredImages || 0} 个图片文件、${data.restoredSkills || 0} 个技能，正在重新加载`);
                             window.setTimeout(()=>window.location.reload(), 700);
                         } catch (error) {
                             notify(error instanceof Error ? error.message : '恢复完整备份失败');
@@ -4900,7 +4344,7 @@ export default function Page() {
             const res = await fetch('/api/storage/open', { method: 'POST' });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || '打开目录失败');
-            notify('已请求在应用所在电脑打开图片库');
+            notify('已请求在应用所在电脑打开媒体库');
         } catch (error) {
             notify(error instanceof Error ? error.message : '打开目录失败');
         }
@@ -4915,14 +4359,14 @@ export default function Page() {
                     'Content-Type': 'application/json'
                 },
                 body: JSON.stringify({
-                    imageStoragePath: next
+                    mediaStoragePath: next
                 })
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || '保存失败');
-            setStoragePath(data.state?.settings?.imageStoragePath || '');
+            setStoragePath(data.state?.settings?.mediaStoragePath || '');
             setState(data.state);
-            notify(next ? '图片存储路径已保存' : '已恢复默认存储路径');
+            notify(next ? '媒体库根目录已保存' : '已恢复默认媒体库');
         } catch (error) {
             notify(error instanceof Error ? error.message : '保存失败');
         } finally{
@@ -5006,6 +4450,12 @@ export default function Page() {
             setWebSearchApiBusy(false);
         }
     }
+    function displayAgentSession(id, history) {
+        const visible = pendingChatMessagesRef.current.get(id) || history;
+        const request = agentRequestsRef.current.get(id);
+        setMessages(visible);
+        setActiveAssistantRunStatus(request ? request.runStatus || null : interruptedAssistantStatus(visible));
+    }
     async function refreshChatSessions() {
         const originalActiveId = activeChatIdRef.current;
         try {
@@ -5039,7 +4489,7 @@ export default function Page() {
                 activeChatIdRef.current = current.id;
                 agentPersonaRef.current = current.persona || '';
                 setActiveChatId(current.id);
-                setMessages(pendingChatMessagesRef.current.get(current.id) || current.messages);
+                displayAgentSession(current.id, current.messages);
                 if (current.id !== originalActiveId) requestChatScrollAfterCommit();
                 void startNextQueuedAgentTurn(current.id);
             }
@@ -5066,7 +4516,7 @@ export default function Page() {
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || '读取配置失败');
             setState(data);
-            setStoragePath(data.settings?.imageStoragePath || '');
+            setStoragePath(data.settings?.mediaStoragePath || '');
             if (data.settings?.webSearchProvider) setWebSearchApiProvider(data.settings.webSearchProvider);
             if (!data.providers?.length && localStorage.getItem(PROVIDER_SETUP_DISMISSED_STORAGE_KEY) !== '1') setSection('providers');
         } catch (error) {
@@ -5780,6 +5230,7 @@ export default function Page() {
             storedImages.map((image)=>({
                 url: image.url,
                 localFileName: image.localFileName,
+                creativeReview: image.creativeReview,
                 revisedPrompt: image.revisedPrompt
             })),
             {
@@ -6804,25 +6255,42 @@ export default function Page() {
             });
         }
     }
-    async function persistAgentSession(id, nextMessages, initialModelId = 'auto', initialProject = null, initialReasoningEffort?: AgentReasoningEffort) {
-        const storedMessages = normalizeAssistantImageSources(nextMessages.filter((message)=>!message.pending || message.assistantRun?.runId).map(({ pending: _pending, activity: _activity, ...message })=>message));
-        if (!storedMessages.length) return;
+    async function persistAgentSession(
+        id,
+        nextMessages,
+        initialModelId = 'auto',
+        initialProject = null,
+        initialReasoningEffort?: AgentReasoningEffort,
+        mergeLatestMessages?: (latest: ChatHistoryMessage[], persisted: ChatHistoryMessage[]) => ChatHistoryMessage[],
+    ) {
+        const suppliedMessages = normalizeAssistantImageSources(nextMessages.filter((message)=>!message.pending || message.assistantRun?.runId).map(({ pending: _pending, activity: _activity, ...message })=>message));
+        if (!suppliedMessages.length) return;
         const now = Date.now();
         const existing = chatSessions.find((session)=>session.id === id);
-        const firstUser = storedMessages.find((message)=>message.role === 'user')?.content.trim() || '新对话';
-        const session = {
-            id,
-            projectId: existing?.projectId || readWorkspaceContext().creativeProjectId,
-            title: existing?.title || firstUser.slice(0, 30),
-            createdAt: existing?.createdAt || now,
-            updatedAt: now,
-            messages: storedMessages,
-            persona: id === activeChatIdRef.current ? (agentPersonaRef.current || existing?.persona || agentPersonaDraft) : existing?.persona || '',
-            memory: validConversationMemory(chatMemoryRef.current.get(id), storedMessages),
-            queuedTurns: normalizeAgentQueuedTurns(queuedTurnsBySessionRef.current.get(id))
-        };
         await queueChatSave(id, async ()=>{
             const persisted = await conversationRepository.get(id);
+            const latestMessages = pendingChatMessagesRef.current.get(id) || suppliedMessages;
+            const sourceMessages = mergeLatestMessages
+                ? mergeLatestMessages(latestMessages, persisted?.messages || [])
+                : nextMessages;
+            const storedMessages = normalizeAssistantImageSources(sourceMessages.filter((message)=>!message.pending || message.assistantRun?.runId).map(({ pending: _pending, activity: _activity, ...message })=>message));
+            if (!storedMessages.length) return;
+            if (mergeLatestMessages) {
+                pendingChatMessagesRef.current.set(id, sourceMessages);
+                if (activeChatIdRef.current === id) setMessages(sourceMessages);
+            }
+            const firstUser = storedMessages.find((message)=>message.role === 'user')?.content.trim() || '新对话';
+            const session = {
+                id,
+                projectId: existing?.projectId || readWorkspaceContext().creativeProjectId,
+                title: existing?.title || firstUser.slice(0, 30),
+                createdAt: existing?.createdAt || now,
+                updatedAt: now,
+                messages: storedMessages,
+                persona: id === activeChatIdRef.current ? (agentPersonaRef.current || existing?.persona || agentPersonaDraft) : existing?.persona || '',
+                memory: validConversationMemory(chatMemoryRef.current.get(id), storedMessages),
+                queuedTurns: normalizeAgentQueuedTurns(queuedTurnsBySessionRef.current.get(id))
+            };
             const messages = mergeResolvedApprovalOutcomes(storedMessages, persisted?.messages || []);
             const next = { ...session, title: persisted?.title || session.title, createdAt: persisted?.createdAt || session.createdAt, updatedAt: Math.max(now, persisted?.updatedAt || 0), agentModelId: agentModelIdForSessionWrite(persisted, initialModelId), reasoningEffort: reasoningEffortForSessionWrite(persisted, initialReasoningEffort), projectDirectory: agentProjectForSessionWrite(persisted, initialProject), messages, memory: validConversationMemory(chatMemoryRef.current.get(id), messages) };
             await conversationRepository.save(next);
@@ -6857,9 +6325,32 @@ export default function Page() {
     function queuedTurnsForSession(sessionId) {
         return normalizeAgentQueuedTurns(queuedTurnsBySessionRef.current.get(sessionId));
     }
+    function recordAcceptedAgentRunGuidance(sessionId, request, guidanceInput) {
+        const guidance = {
+            id: uid('msg'),
+            runId: request.runId,
+            queueItemId: guidanceInput.queueItemId || uid('guidance'),
+            content: guidanceInput.content,
+            projectDirectory: guidanceInput.projectDirectory,
+            assistantMessageId: guidanceInput.assistantMessageId || request.pendingId,
+        };
+        const currentMessages = pendingChatMessagesRef.current.get(sessionId)
+            || (activeChatIdRef.current === sessionId ? messages : chatSessions.find((session)=>session.id === sessionId)?.messages)
+            || [];
+        const updatedMessages = appendAgentRunGuidanceMessage(currentMessages, guidance);
+        pendingChatMessagesRef.current.set(sessionId, updatedMessages);
+        if (activeChatIdRef.current === sessionId) setMessages(updatedMessages);
+        if (guidanceInput.removeQueuedItem) {
+            setQueuedTurns(sessionId, removeQueuedAgentTurn(queuedTurnsForSession(sessionId), guidance.queueItemId));
+        }
+        const mergeLatest = (latest: ChatHistoryMessage[], persisted: ChatHistoryMessage[]) =>
+            mergeAcceptedAgentRunGuidanceHistory(latest, persisted, guidance);
+        void persistAgentSession(sessionId, updatedMessages, 'auto', guidance.projectDirectory, undefined, mergeLatest)
+            .catch(()=>notify('引导已接受并保留在当前页面，但历史保存失败；请勿重复发送。'));
+    }
     async function editQueuedAgentTurn(itemId, action) {
         const sessionId = activeChatIdRef.current;
-        if (!sessionId || queueGuidanceRef.current.has(sessionId)
+        if (!sessionId || queueGuidanceRef.current.has(sessionId) || queuedGuidanceSubmissionRef.current.hasSession(sessionId)
             || (queuedDrainRef.current.has(sessionId) && !agentRequestsRef.current.get(sessionId)?.submitted)) return false;
         const previous = queuedTurnsForSession(sessionId);
         if (!previous.some((turn) => turn.id === itemId)) return false;
@@ -6901,22 +6392,35 @@ export default function Page() {
         }
         if (!request.managed || !request.accepted) return notify('当前任务还未准备好接收引导');
         if ((turn.projectDirectory ?? null) !== (request.projectDirectory ?? null)) return notify('项目不同，这条消息将按原项目继续排队');
+        const tracker = queuedGuidanceSubmissionRef.current;
+        if (!tracker.begin(sessionId, itemId)) return;
         const status = request.runStatus;
-        queueGuidanceRef.current.add(sessionId);
         try {
             if (status?.state === 'waiting_for_input' && status.inputRequest?.questionId) {
-                await submitActiveAssistantGuidance(request.runId, status.inputRequest.questionId, turn.content);
+                await submitActiveAssistantGuidance(request.runId, status.inputRequest.questionId, turn.content, {
+                    queueItemId: itemId,
+                    projectDirectory: turn.projectDirectory,
+                    removeQueuedItem: true,
+                    submissionTracked: true,
+                });
             } else {
                 await sendAssistantRunGuidance(request.runId, '', turn.content, { steerItemId: itemId });
+                recordAcceptedAgentRunGuidance(sessionId, request, {
+                    queueItemId: itemId,
+                    content: turn.content,
+                    projectDirectory: turn.projectDirectory,
+                    assistantMessageId: request.pendingId,
+                    removeQueuedItem: true,
+                });
             }
-            setQueuedTurns(sessionId, removeQueuedAgentTurn(queuedTurnsForSession(sessionId), itemId));
-            await persistAgentSession(sessionId, pendingChatMessagesRef.current.get(sessionId) || messages);
-            notify('引导已交给当前任务');
+            notify('引导已加入历史消息并交给当前任务');
         } catch (error) {
             notify(error instanceof Error ? error.message : '引导提交失败');
         } finally {
-            queueGuidanceRef.current.delete(sessionId);
-            if (!agentRequestsRef.current.has(sessionId)) void startNextQueuedAgentTurn(sessionId);
+            tracker.finish(sessionId, itemId);
+            if (!agentRequestsRef.current.has(sessionId) && !tracker.hasSession(sessionId) && !queueGuidanceRef.current.has(sessionId)) {
+                void startNextQueuedAgentTurn(sessionId);
+            }
         }
     }
     // A run reattached during boot still drains with the current model catalog.
@@ -6927,7 +6431,8 @@ export default function Page() {
         if (!loadingState && activeChatId) void startNextQueuedAgentTurn(activeChatId);
     }, [loadingState, activeChatId]);
     async function startNextQueuedAgentTurn(sessionId, itemId) {
-        if (!queuedAgentSenderRef.current || agentRequestsRef.current.has(sessionId) || queuedDrainRef.current.has(sessionId) || queueGuidanceRef.current.has(sessionId)) return;
+        if (!queuedAgentSenderRef.current || agentRequestsRef.current.has(sessionId) || queuedDrainRef.current.has(sessionId)
+            || queueGuidanceRef.current.has(sessionId) || queuedGuidanceSubmissionRef.current.hasSession(sessionId)) return;
         if (!queuedTurnsForSession(sessionId).length) return;
         queuedDrainRef.current.add(sessionId);
         let next;
@@ -6935,7 +6440,8 @@ export default function Page() {
         try {
             const saved = await queueChatSave(sessionId, () => conversationRepository.get(sessionId));
             const sendQueuedTurn = queuedAgentSenderRef.current;
-            if (!saved || !sendQueuedTurn || agentRequestsRef.current.has(sessionId) || queueGuidanceRef.current.has(sessionId)) return;
+            if (!saved || !sendQueuedTurn || agentRequestsRef.current.has(sessionId) || queueGuidanceRef.current.has(sessionId)
+                || queuedGuidanceSubmissionRef.current.hasSession(sessionId)) return;
             const queue = queuedTurnsForSession(sessionId);
             next = itemId ? queue.find((turn) => turn.id === itemId) : firstQueuedAgentTurn(queue);
             if (!next) return;
@@ -6959,7 +6465,14 @@ export default function Page() {
         request.commandSteps = commandSteps;
         const current = pendingChatMessagesRef.current.get(sessionId);
         if (!current) return;
-        const updated = current.map((message)=>message.id === request.pendingId ? { ...message, commandSteps } : message);
+        const updated = current.map((message)=>{
+            if (message.id !== request.pendingId) return message;
+            if (!request.retryVersionId) return { ...message, commandSteps };
+            const versions = messageVersionsFor(message).map((version)=>version.id === request.retryVersionId
+                ? { ...version, commandSteps }
+                : version);
+            return applyMessageVersion(message, versions, messageVersionIndex(message), true);
+        });
         pendingChatMessagesRef.current.set(sessionId, updated);
         if (activeChatIdRef.current === sessionId) setMessages(updated);
     }
@@ -7003,6 +6516,8 @@ export default function Page() {
             activity = { stage: status.state, message: status.state === 'paused' ? '任务已暂停' : '正在安全暂停…' };
         } else if (status.state === 'cancelling') {
             activity = { stage: 'cancelling', message: '正在停止当前任务…' };
+        } else if (status.state === 'waiting_for_approval') {
+            activity = { stage: 'approval', message: '等待确认，尚未执行这一步' };
         } else if (status.state === 'waiting_for_input') {
             activity = { stage: 'waiting_for_input', message: '等待补充信息…' };
         } else if (status.state === 'running' && ['waiting_for_input', 'paused', 'pausing'].includes(previousState)) {
@@ -7017,6 +6532,15 @@ export default function Page() {
         } : message);
         pendingChatMessagesRef.current.set(sessionId, updated);
         if (activeChatIdRef.current === sessionId) setMessages(updated);
+    }
+    async function preserveInterruptedTurn(sessionId, request, error) {
+        const retained = retainInterruptedAssistantRun(pendingChatMessagesRef.current.get(sessionId) || [], request, error);
+        if (!retained) return false;
+        request.runStatus = retained.status;
+        pendingChatMessagesRef.current.set(sessionId, retained.messages);
+        if (activeChatIdRef.current === sessionId) setMessages(retained.messages);
+        await persistAgentSession(sessionId, retained.messages).catch(() => undefined);
+        return true;
     }
     function attachManagedAssistantRun(sessionId, sessionMessages) {
         if (agentRequestsRef.current.has(sessionId)) return;
@@ -7086,7 +6610,7 @@ export default function Page() {
         const current = pendingChatMessagesRef.current.get(sessionId) || [];
         const pendingMessage = current.find((message) => message.id === request.pendingId);
         if (!pendingMessage) return;
-        const latestUser = [...current].reverse().find((message) => message.role === 'user');
+        const latestUser = [...current].reverse().find((message) => message.role === 'user' && !message.agentGuidance);
         const references = latestUser?.references || [];
         const needsInput = data.needsInput === true || data.deliverable === 'CLARIFY';
         let images = [];
@@ -7097,16 +6621,18 @@ export default function Page() {
                 providerName: generation?.providerName, aspectRatio: generation?.aspectRatio || '自动', source: 'agent', references
             }, undefined, undefined, request.runId);
         }
+        if (!isCurrentAgentRequest(sessionId, request.requestId)) return;
+        const latestMessages = pendingChatMessagesRef.current.get(sessionId) || current;
         const files = agentGeneratedChatFiles(data.files, () => uid('file'));
         const followUps = followUpsForMessage(data.followUps, pendingMessage.id);
-        const completed = current.map((message) => {
+        const completed = latestMessages.map((message) => {
             if (message.id !== request.pendingId) return message;
             if (request.kind === 'retry') {
                 const versions = messageVersionsFor(message).map((version) => version.id === request.retryVersionId ? {
                     ...version, content: data.message || '已完成。', images, files, ...(followUps ? { followUps } : {}), progressSteps: data.progressSteps || undefined, commandSteps: data.commandSteps || undefined, webSearch: data.webSearch || undefined,
                     webSearchDecision: data.webSearchDecision || undefined, skills: Array.isArray(data.skills) && data.skills.length ? data.skills : undefined,
                     mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined, approval: data.approval || undefined,
-                    deliverable: data.deliverable || 'TEXT', needsInput, intentPreview: data.intentPreview || undefined, interrupted: data.cancelled || undefined
+                    deliverable: data.deliverable || 'TEXT', needsInput, verificationGap: data.verificationGap, remoteDelivery: data.remoteDelivery, intentPreview: data.intentPreview || undefined, interrupted: data.cancelled || undefined
                 } : version);
                 const { assistantRun: _assistantRun, pending: _pending, pendingSince: _pendingSince, agentRunStatus: _agentRunStatus, ...rest } = message;
                 const result = applyMessageVersion({ ...rest, activity: undefined, retrying: false }, versions, versions.findIndex((version) => version.id === request.retryVersionId));
@@ -7118,7 +6644,7 @@ export default function Page() {
                 ...rest, content: data.message || '已完成。', images, files, ...(followUps ? { followUps } : {}), progressSteps: data.progressSteps || undefined, commandSteps: data.commandSteps || undefined, webSearch: data.webSearch || undefined,
                 webSearchDecision: data.webSearchDecision || undefined, skills: Array.isArray(data.skills) && data.skills.length ? data.skills : undefined,
                 mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined, fallbackFrom: data.fallbackFrom || undefined,
-                approval: data.approval || undefined, deliverable: data.deliverable || message.deliverable || 'TEXT', needsInput, intentPreview: data.intentPreview || undefined,
+                approval: data.approval || undefined, deliverable: data.deliverable || message.deliverable || 'TEXT', needsInput, verificationGap: data.verificationGap, remoteDelivery: data.remoteDelivery, intentPreview: data.intentPreview || undefined,
                 interrupted: data.cancelled || undefined, agentRunStatus: data.cancelled ? request.runStatus : undefined,
                 ...(message.task ? { task: message.task, durationSeconds: data.durationSeconds || message.durationSeconds } : {})
             };
@@ -7183,7 +6709,8 @@ export default function Page() {
         const working = current.map((item) => {
             if (item.id !== message.id) return item;
             const { agentRunStatus: _agentRunStatus, agentRunRecoveryIssue: _agentRunRecoveryIssue, ...rest } = item;
-            return { ...rest, pending: true, interrupted: undefined, activity: { stage: 'answering', message: '正在从检查点继续…' } };
+            return { ...rest, pending: true, interrupted: undefined, ...(status.mcpJobAvailable ? { approvalResult: undefined } : {}),
+                activity: { stage: 'answering', message: status.mcpJobAvailable ? '正在查询原任务进度…' : '正在从检查点继续…' } };
         });
         pendingChatMessagesRef.current.set(sessionId, working);
         if (activeChatIdRef.current === sessionId) setMessages(working);
@@ -7196,6 +6723,7 @@ export default function Page() {
             const result = await waitForAssistantRun(request.runId, {
                 signal: request.controller.signal,
                 onRunStatus: (nextStatus) => updateAssistantRunStatus(sessionId, request, nextStatus),
+                onCommandSteps: (steps) => showAssistantCommandSteps(sessionId, request, steps),
                 onEvent: (event) => appendReattachedAgentReply(sessionId, request, event),
                 onRunConnectionIssue: (detail) => { request.connectionIssue = detail; }
             });
@@ -7213,22 +6741,49 @@ export default function Page() {
             pendingChatMessagesRef.current.set(sessionId, settled);
             if (activeChatIdRef.current === sessionId) setMessages(settled);
             await persistAgentSession(sessionId, settled).catch(() => undefined);
-            notify(error instanceof Error ? error.message : '无法从检查点继续助手任务');
+            if (!outcome.status?.mcpJobAvailable) notify(error instanceof Error ? error.message : '无法从检查点继续助手任务');
         } finally {
             if (isCurrentAgentRequest(sessionId, requestId)) {
                 await completeAgentRequest(sessionId, requestId, request);
             }
         }
     }
-    async function submitActiveAssistantGuidance(runId, questionId, text) {
+    async function submitActiveAssistantGuidance(runId, questionId, text, guidanceOptions?: {
+        queueItemId?: string;
+        projectDirectory?: string | null;
+        removeQueuedItem?: boolean;
+        submissionTracked?: boolean;
+    }) {
         const sessionId = activeChatIdRef.current;
         const request = sessionId && agentRequestsRef.current.get(sessionId);
-        if (!request?.managed || request.runId !== runId || request.runStatus?.state !== 'waiting_for_input'
+        if (!sessionId || !request?.managed || request.runId !== runId || request.runStatus?.state !== 'waiting_for_input'
             || request.runStatus.inputRequest?.questionId !== questionId) {
             throw new Error('当前问题已更新，请查看任务状态。');
         }
-        const reply = await sendAssistantRunGuidance(runId, questionId, text, { signal: request.controller.signal });
-        updateAssistantRunStatus(sessionId, request, reply.run);
+        const queueItemId = guidanceOptions?.queueItemId || uid('guidance');
+        const tracker = queuedGuidanceSubmissionRef.current;
+        const ownsSubmission = !guidanceOptions?.submissionTracked;
+        if (ownsSubmission && !tracker.begin(sessionId, queueItemId)) throw new Error('这条引导正在提交。');
+        try {
+            const reply = await sendAssistantRunGuidance(runId, questionId, text, { signal: request.controller.signal });
+            updateAssistantRunStatus(sessionId, request, reply.run);
+            recordAcceptedAgentRunGuidance(sessionId, request, {
+                queueItemId,
+                content: text,
+                projectDirectory: guidanceOptions && Object.prototype.hasOwnProperty.call(guidanceOptions, 'projectDirectory')
+                    ? guidanceOptions.projectDirectory
+                    : request.projectDirectory,
+                assistantMessageId: request.pendingId,
+                removeQueuedItem: guidanceOptions?.removeQueuedItem,
+            });
+        } finally {
+            if (ownsSubmission) {
+                tracker.finish(sessionId, queueItemId);
+                if (!agentRequestsRef.current.has(sessionId) && !tracker.hasSession(sessionId) && !queueGuidanceRef.current.has(sessionId)) {
+                    void startNextQueuedAgentTurn(sessionId);
+                }
+            }
+        }
     }
     async function controlActiveAssistantRun(action) {
         const sessionId = activeChatIdRef.current;
@@ -7331,6 +6886,7 @@ export default function Page() {
         setDraftAgentProject(null);
         setDraftAgentReasoningEffort('auto');
         setMessages([]);
+        setActiveAssistantRunStatus(null);
         setAgentRefs([]);
         setAgentFiles([]);
         setAgentSkillId('');
@@ -7348,9 +6904,7 @@ export default function Page() {
         activeChatIdRef.current = session.id;
         agentPersonaRef.current = session.persona || '';
         setActiveChatId(session.id);
-        setMessages(pendingChatMessagesRef.current.get(session.id) || normalized.messages);
-        const recoveredInterruptedRun = [...normalized.messages].reverse().find((message) => message.role === 'assistant' && message.agentRunStatus?.state === 'interrupted')?.agentRunStatus || null;
-        setActiveAssistantRunStatus(agentRequestsRef.current.get(session.id)?.runStatus || recoveredInterruptedRun);
+        displayAgentSession(session.id, normalized.messages);
         if (!agentRequestsRef.current.has(session.id)) attachManagedAssistantRun(session.id, normalized.messages);
         void startNextQueuedAgentTurn(session.id);
         setAgentRefs([]);
@@ -7413,7 +6967,7 @@ export default function Page() {
             setDraftAgentModelId('auto');
             setDraftAgentProject(null);
             setDraftAgentReasoningEffort('auto');
-            setMessages(next ? pendingChatMessagesRef.current.get(next.id) || next.messages : []);
+            displayAgentSession(next?.id, next?.messages || []);
             setAgentFollowUp(null);
             resetMessageSelection();
         }
@@ -7534,6 +7088,7 @@ export default function Page() {
                 setDraftAgentReasoningEffort('auto');
             }
             setMessages((old)=>old.filter((item)=>!selectedAgentMessages.has(item.id)));
+            if (!agentRequestsRef.current.has(sessionId)) setActiveAssistantRunStatus(interruptedAssistantStatus(nextMessages));
             setAgentFollowUp((old)=>old && selectedAgentMessages.has(old.messageId) ? null : old);
             resetMessageSelection();
         }
@@ -7590,11 +7145,15 @@ export default function Page() {
         return result === true;
     }
     async function retryAgentMessage(message, modelOverride = activeAgentModelId) {
-        if (message.retrying) return;
+        if (message.retrying || (message.remoteDelivery && !message.agentRunStatus?.mcpJobAvailable)) return;
         pauseChatAutoFollow();
         const sessionId = activeChatIdRef.current;
         if (!sessionId) return notify('请先发送一条消息后再重新生成');
         if (busyChatIdsRef.current.has(sessionId)) return notify('当前对话正在回答，完成后再重新生成');
+        if (message.agentRunStatus?.mcpJobAvailable) {
+            if (!interruptedAssistantStatus([message])) return notify('未能核对原任务，请先查看外部服务的任务记录。');
+            return resumeInterruptedManagedAssistantRun(sessionId, message, message.agentRunStatus);
+        }
         const messageIndex = messages.findIndex((item)=>item.id === message.id);
         if (messageIndex < 0) return;
         const contextMessages = messages.slice(0, messageIndex).filter((item)=>!item.pending);
@@ -7736,6 +7295,7 @@ export default function Page() {
                 }, {
                 signal: requestController.signal,
                 onRunStatus: (status) => updateAssistantRunStatus(sessionId, agentRequest, status),
+                onCommandSteps: (steps) => showAssistantCommandSteps(sessionId, agentRequest, steps),
                 onEvent: (event)=>{
                     if (event.type === 'status') updateRetryActivity({
                         stage: event.stage || 'answering',
@@ -7752,6 +7312,7 @@ export default function Page() {
                     if (event.type === 'error') throw new Error(event.message || '助手流式响应失败');
                 }
             });
+            stopRetryProgress();
             streamUpdateScheduler.flush();
             if (requestController.signal.aborted || !isCurrentRequest()) return;
             void refreshGenerationLogs();
@@ -7771,6 +7332,7 @@ export default function Page() {
             }
             if (requestController.signal.aborted || !isCurrentRequest()) return;
             const files = agentGeneratedChatFiles(data.files, () => uid('file'));
+            const retryCommandSteps = readCommandSteps(Array.isArray(data.commandSteps) && data.commandSteps.length ? data.commandSteps : agentRequest.commandSteps);
             const completedMessages = (pendingChatMessagesRef.current.get(sessionId) || workingMessages).map((item)=>{
                 if (item.id !== message.id) return item;
                 const versions = messageVersionsFor(item).map((version)=>version.id === retryVersionId ? {
@@ -7780,12 +7342,14 @@ export default function Page() {
                         images,
                         files,
                         progressSteps: data.progressSteps || undefined,
+                        ...(retryCommandSteps.length ? { commandSteps: retryCommandSteps } : {}),
                         webSearch: data.webSearch || undefined,
                         webSearchDecision: data.webSearchDecision || undefined,
                         skills: Array.isArray(data.skills) && data.skills.length ? data.skills : undefined,
                         mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined,
                         approval: data.approval || undefined,
                         deliverable: data.deliverable || 'TEXT',
+                        verificationGap: data.verificationGap, remoteDelivery: data.remoteDelivery,
                         needsInput: data.needsInput === true || data.deliverable === 'CLARIFY',
                         interrupted: data.cancelled || undefined,
                         intentPreview: data.intentPreview || undefined,
@@ -7804,11 +7368,12 @@ export default function Page() {
                 restoreMessageViewport(message.id, beforeTop);
             }
             await persistAgentSession(sessionId, completedMessages);
-            notify(`已生成第 ${workingVersions.length} 个文本版本`);
+            notify('已生成新的文本版本');
         } catch (error) {
             const errorName = error instanceof Error ? error.name : '';
-            const errorMessage = error instanceof Error ? error.message : '';
+            const errorMessage = error instanceof Error ? error.message : '重新生成失败';
             const cancelled = agentRequest.stopped || requestController.signal.aborted || errorName === 'AbortError' || errorMessage === 'AGENT_CANCELLED';
+            if (isCurrentRequest() && await preserveInterruptedTurn(sessionId, agentRequest, error)) return;
             if (cancelled) {
                 if (isCurrentRequest()) {
                     agentRequest.stopped = true;
@@ -7817,11 +7382,27 @@ export default function Page() {
                 return;
             }
             if (!isCurrentRequest()) return;
-            const restoredMessages = messages.map((item)=>item.id === message.id ? applyMessageVersion(item, originalVersions, originalActiveVersion) : item);
+            const latestMessages = pendingChatMessagesRef.current.get(sessionId) || messages;
+            const retryCommandSteps = readCommandSteps(agentRequest.commandSteps);
+            const restoredMessages = latestMessages.map((item)=>{
+                if (item.id !== message.id) return item;
+                if (!retryCommandSteps.length) return applyMessageVersion(item, originalVersions, originalActiveVersion);
+                const failedAttemptVersion = {
+                    ...retryVersion,
+                    content: agentRequest.partialText?.trim() || '本次重新生成失败；已保留实际命令执行步骤。',
+                    ...(Array.isArray(agentRequest.progressSteps) && agentRequest.progressSteps.length ? { progressSteps: agentRequest.progressSteps } : {}),
+                    commandSteps: retryCommandSteps,
+                };
+                const versions = [...originalVersions, failedAttemptVersion];
+                const { assistantRun: _assistantRun, pendingSince: _pendingSince, ...rest } = item;
+                return applyMessageVersion({ ...rest, activity: undefined, retrying: false }, versions, versions.length - 1);
+            });
             pendingChatMessagesRef.current.delete(sessionId);
             if (activeChatIdRef.current === sessionId) setMessages(restoredMessages);
             await persistAgentSession(sessionId, restoredMessages).catch(()=>undefined);
-            notify(error instanceof Error ? error.message : '重新生成失败');
+            notify(retryCommandSteps.length
+                ? `${errorMessage}（已将失败尝试和 ${retryCommandSteps.length} 条实际执行步骤保存在新版本中）`
+                : errorMessage);
             void refreshGenerationLogs();
             void refreshAgentModelHealth();
         } finally{
@@ -7848,7 +7429,9 @@ export default function Page() {
         const renderCommand = !task && !queuedTurn?.task ? parseHyperframesRequest(rawContent) : null;
         const fixedCommand = !task && !queuedTurn?.task && !explicitSkillId && !incomingReferences.length && !incomingFiles.length
             ? selectLocalProjectCommand(rawContent) : null;
-        const localCommand = Boolean(officePdfCommand || renderCommand || fixedCommand);
+        const deviceRequest = !task && !queuedTurn?.task && !explicitSkillId && !incomingReferences.length && !incomingFiles.length && !overrideRefs?.length
+            ? selectLocalDeviceRequest(rawContent) : undefined;
+        const localCommand = Boolean(officePdfCommand || renderCommand || fixedCommand || deviceRequest);
         const docsRequest = !task && !queuedTurn?.task ? selectSanmaoDocsRequest(rawContent, explicitSkillId) : null;
         if (!availableChatModels.length && !hasAudioAttachment && !localCommand && !docsRequest) {
             if (queuedTurn) throw new Error('排队消息启动时没有可用对话模型，消息已保留在队列中');
@@ -7977,6 +7560,7 @@ export default function Page() {
             content: likelyImageRequest ? '正在构思画面…' : '正在准备回答…',
             pending: true,
             assistantRun: { runId: progressRunId, pendingSince, task: requestTask, durationSeconds: oneTakeDuration, deliverable: selectedDeliverable, model: requestModelId, imageModelId: requestImageModelId, projectDirectory },
+            generationTaskId: progressRunId,
             pendingSince,
             activity: likelyImageRequest ? { stage: 'image_planning', message: '正在构思画面…', imageFlow: true } : { stage: 'answering', message: '正在准备回答…' }
         };
@@ -7991,6 +7575,80 @@ export default function Page() {
         ];
         const shouldShowSession = !sessionIdOverride || activeChatIdRef.current === sessionId;
         if (shouldShowSession) activeChatIdRef.current = sessionId;
+        const imageRecoveryPlan = !requestTask && !refs.length && !files.length
+            && isImageResultRecoveryRequest(requestContent)
+            ? planImageResultRecovery(currentSessionMessages)
+            : null;
+        if (imageRecoveryPlan) {
+            setChatBusy(sessionId, true);
+            const recoveryPending = { id: pendingId, role: 'assistant', content: '正在核对本轮图片任务…', pending: true, generationTaskId: imageRecoveryPlan.kind === 'task' ? imageRecoveryPlan.taskId : undefined };
+            const recoveryWorking = [...nextMessages, recoveryPending];
+            pendingChatMessagesRef.current.set(sessionId, recoveryWorking);
+            if (shouldShowSession) {
+                setActiveChatId(sessionId);
+                setMessages(recoveryWorking);
+                setActiveAssistantRunStatus(null);
+            }
+            if (!queuedTurn) {
+                setAgentInput('');
+                setAgentLongPaste('');
+                setAgentSkillId('');
+                setAgentInputBeforeOptimization(null);
+                setAgentRefs([]);
+                setAgentFiles([]);
+                setAgentFollowUp(null);
+            }
+            try {
+                const recovery = await resolveImageResultRecovery(currentSessionMessages, (taskId) => getGenerationLog(taskId));
+                let recoveredImages = [];
+                let recoveryMessage = '没有找到与这条回复关联的可恢复图片；原任务未重新提交。请在任务日志中核对该次结果。';
+                if (recovery.kind === 'recovered' && recovery.source === 'conversation') {
+                    recoveredImages = [...recovery.images];
+                    recoveryMessage = '已把当前对话上一条回复中已有的图片重新显示；没有重新调用图片模型。';
+                } else if (recovery.kind === 'recovered' && recovery.source === 'task') {
+                    try {
+                        recoveredImages = await recordImages(recovery.urls.map((url) => ({ url })), {
+                            prompt: recovery.log.prompt || requestContent,
+                            modelId: recovery.log.modelId,
+                            modelName: recovery.log.modelName,
+                            providerName: recovery.log.providerName,
+                            aspectRatio: recovery.log.aspectRatio || '自动',
+                            outputSize: recovery.log.outputSize,
+                            source: 'agent',
+                        }, undefined, undefined, recovery.taskId);
+                        recoveryMessage = '已从当前对话这条原任务记录找回图片；没有重新调用图片模型。';
+                    } catch {
+                        recoveryMessage = '已找到原任务成功记录，但读取图片失败；没有重新提交任务，请检查原图文件后再试。';
+                    }
+                } else if (recovery.kind === 'waiting') {
+                    recoveryMessage = '原任务目前还没有可交付的图片结果；我没有重新提交，避免重复计费。请稍后再核对任务日志。';
+                } else if (recovery.kind === 'not_found') {
+                    recoveryMessage = '没有找到与这条回复关联的原任务记录；我没有重新提交图片任务。请在任务日志中核对结果。';
+                } else if (recovery.kind === 'failed') {
+                    recoveryMessage = '原任务记录里没有成功图片结果；我没有自动重试。确认任务状态后再决定是否重试。';
+                } else if (recovery.reason === 'task_unreadable') {
+                    recoveryMessage = '暂时无法读取原任务记录；没有重新提交图片任务，请稍后再核对。';
+                }
+                const completed = [...nextMessages, {
+                    id: pendingId, role: 'assistant', content: recoveryMessage, images: recoveredImages, files: [],
+                    generationTaskId: imageRecoveryPlan.kind === 'task' ? imageRecoveryPlan.taskId : undefined,
+                    deliverable: recoveredImages.length ? 'IMAGE' : 'OTHER',
+                }];
+                pendingChatMessagesRef.current.set(sessionId, completed);
+                if (activeChatIdRef.current === sessionId) setMessages(completed);
+                await persistAgentSession(sessionId, completed, agentModelId, projectDirectory, requestReasoningEffort).catch(() => {
+                    if (activeChatIdRef.current === sessionId) setMessages(completed);
+                    notify('图片已核对，但对话记录保存失败；请稍后重试保存。');
+                });
+                void refreshGenerationLogs();
+                return true;
+            } finally {
+                pendingChatMessagesRef.current.delete(sessionId);
+                if (agentRequestsRef.current.get(sessionId)?.requestId === requestId) agentRequestsRef.current.delete(sessionId);
+                setChatBusy(sessionId, false);
+                void startNextQueuedAgentTurn(sessionId);
+            }
+        }
         pendingChatMessagesRef.current.set(sessionId, [
             ...nextMessages,
             pending
@@ -8026,7 +7684,7 @@ export default function Page() {
                     ...nextMessages,
                     pending
                 ];
-                const updated = current.map((message)=>message.id === pendingId ? {
+                const updated = current.map((message)=>message.id === pendingId && message.pending ? {
                             ...message,
                             ...patch
                         } : message);
@@ -8161,6 +7819,7 @@ export default function Page() {
                     if (event.type === 'error') throw new Error(event.message || '助手流式响应失败');
                 }
             });
+            stopAgentProgress();
             streamUpdateScheduler.flush();
             if (requestController.signal.aborted || !isCurrentRequest()) return;
             void refreshGenerationLogs();
@@ -8196,14 +7855,20 @@ export default function Page() {
             }
             if (requestController.signal.aborted || !isCurrentRequest()) return;
             const files = agentGeneratedChatFiles(data.files, () => uid('file'));
+            const completedHistory = mergeAgentRunGuidanceMessages(
+                nextMessages,
+                pendingChatMessagesRef.current.get(sessionId) || [],
+                progressRunId,
+            );
             const completed = [
-                ...nextMessages,
+                ...completedHistory,
                 {
                     id: pendingId,
                     role: 'assistant',
                     content: data.message || '已完成。',
                     ...(followUpsForMessage(data.followUps, pendingId) ? { followUps: followUpsForMessage(data.followUps, pendingId) } : {}),
                     images: items,
+                    generationTaskId: progressRunId,
                     files,
                     progressSteps: data.progressSteps || undefined,
                     commandSteps: data.commandSteps || undefined,
@@ -8214,6 +7879,7 @@ export default function Page() {
                     fallbackFrom: data.fallbackFrom || undefined,
                     approval: data.approval || undefined,
                     deliverable: data.deliverable || selectedDeliverable,
+                    verificationGap: data.verificationGap, remoteDelivery: data.remoteDelivery,
                     needsInput: data.needsInput === true || data.deliverable === 'CLARIFY',
                     interrupted: data.cancelled || undefined,
                     agentRunStatus: data.cancelled ? agentRequest.runStatus : undefined,
@@ -8231,6 +7897,7 @@ export default function Page() {
             const errorName = error instanceof Error ? error.name : '';
             const errorMessage = error instanceof Error ? error.message : '';
             const cancelled = agentRequest.stopped || requestController.signal.aborted || errorName === 'AbortError' || errorMessage === 'AGENT_CANCELLED';
+            if (isCurrentRequest() && await preserveInterruptedTurn(sessionId, agentRequest, error)) return;
             if (queuedTurn && !agentRequest.submitted && isCurrentRequest() && !cancelled) {
                 pendingChatMessagesRef.current.delete(sessionId);
                 if (activeChatIdRef.current === sessionId) setMessages(currentSessionMessages);
@@ -8247,12 +7914,18 @@ export default function Page() {
                 return;
             }
             if (!isCurrentRequest()) return;
+            const failedHistory = mergeAgentRunGuidanceMessages(
+                nextMessages,
+                pendingChatMessagesRef.current.get(sessionId) || [],
+                progressRunId,
+            );
             const failed = [
-                ...nextMessages,
+                ...failedHistory,
                 {
                     id: pendingId,
                     role: 'assistant',
                     content: `请求失败：${error instanceof Error ? error.message : '未知错误'}`,
+                    generationTaskId: progressRunId,
                     agentError: true,
                     agentErrorModelId: requestModelId,
                     ...(error?.commandSteps?.length ? { commandSteps: error.commandSteps } : {}),
@@ -8287,10 +7960,11 @@ export default function Page() {
             if (inFlight) pendingChatMessagesRef.current.set(sessionId, mergeResolvedApprovalOutcomes(inFlight, updated.messages));
             if (activeChatIdRef.current === sessionId) {
                 setMessages((current)=>mergeResolvedApprovalOutcomes(current, updated.messages));
+                if (outcome?.agentRunStatus?.mcpJobAvailable && !agentRequestsRef.current.has(sessionId)) setActiveAssistantRunStatus(outcome.agentRunStatus);
             }
             return true;
         });
-        if (resolved) void startNextQueuedAgentTurn(sessionId);
+        if (resolved && !outcome?.agentRunStatus?.mcpJobAvailable) void startNextQueuedAgentTurn(sessionId);
     }
     async function toggleFavorite(item) {
         await assetRepository.patchGallery(item.id, {
@@ -9273,7 +8947,7 @@ export default function Page() {
         if (typeof window === 'undefined') return;
         window.scrollTo({
             top: position === 'bottom' ? document.documentElement.scrollHeight : 0,
-            behavior: 'smooth'
+            behavior: document.documentElement.dataset.motion === 'off' ? 'instant' : 'smooth'
         });
     }
     function scrollPaginationToTop() {
@@ -9295,6 +8969,8 @@ export default function Page() {
                     className: `use-check ${inUse ? 'checked' : ''}`,
                     onClick: ()=>void toggleModelUse(model),
                     title: inUse ? '停止使用' : '使用这个模型',
+                    "aria-label": (inUse ? '停止使用 ' : '使用模型 ') + model.displayName,
+                    "aria-pressed": inUse,
                     children: inUse && /*#__PURE__*/ _jsx(Icon, {
                         name: "check",
                         size: 15
@@ -9305,7 +8981,9 @@ export default function Page() {
                     className: `model-card-favorite ${favorite ? 'active' : ''}`,
                     onClick: ()=>setModelFavorite(model.id, !favorite),
                     title: favorite ? '取消收藏' : '收藏模型',
-                    children: "★"
+                    "aria-pressed": favorite,
+                    "aria-label": favorite ? '取消收藏' : '收藏模型',
+                    children: /*#__PURE__*/ _jsx(Icon, { name: "star", size: 17 })
                 }),
                 model.source === 'manual' && /*#__PURE__*/ _jsx("button", {
                     type: "button",
@@ -9325,10 +9003,11 @@ export default function Page() {
                             className: "model-card-title",
                             children: [
                                 /*#__PURE__*/ _jsx("strong", {
+                                    title: model.displayName,
                                     children: model.displayName
                                 }),
                                 /*#__PURE__*/ _jsx("span", {
-                                className: `kind-badge ${model.kind}`,
+                                    className: `kind-badge ${model.kind}`,
                                     children: modelLibraryCategoryLabel(model)
                                 }),
                                 model.source === 'manual' && /*#__PURE__*/ _jsx("span", {
@@ -9345,16 +9024,17 @@ export default function Page() {
                                     children: agnesBillingLabel(model.billing)
                                 }),
                                 inUse && /*#__PURE__*/ _jsx("span", {
+                                    className: "model-use-status",
                                     children: "使用中"
                                 })
                             ]
                         }),
-                        /*#__PURE__*/ _jsx("p", {
-                            children: model.providerName
-                        }),
-                        /*#__PURE__*/ _jsx("small", {
-                            title: model.rawId,
-                            children: model.rawId
+                        /*#__PURE__*/ _jsxs("div", {
+                            className: "model-card-meta",
+                            children: [
+                                /*#__PURE__*/ _jsx("span", { title: model.providerName, children: model.providerName }),
+                                /*#__PURE__*/ _jsx("small", { title: model.rawId, children: model.rawId })
+                            ]
                         })
                     ]
                 }),
@@ -9362,24 +9042,14 @@ export default function Page() {
                     className: "model-type-control",
                     children: [
                         /*#__PURE__*/ _jsxs("div", {
-                            className: "model-type-control-label",
-                            children: [
-                                /*#__PURE__*/ _jsx("span", {
-                                    children: "模型分类"
-                                }),
-                                /*#__PURE__*/ _jsx("em", {
-                                    className: `model-kind-status ${model.kind}`,
-                                    children: model.kind === 'unknown' ? '待分类' : modelKindLabel(model.kind).replace('模型', '')
-                                })
-                            ]
-                        }),
-                        /*#__PURE__*/ _jsxs("div", {
                             className: "segmented mini model-kind-segmented",
-                            "aria-label": "模型分类",
+                            role: "group",
+                            "aria-label": `${model.displayName} 的模型分类`,
                             children: [
                                 /*#__PURE__*/ _jsx("button", {
                                     type: "button",
                                     className: `model-kind-option chat ${model.kind === 'chat' ? 'active' : ''}`,
+                                    "aria-pressed": model.kind === 'chat',
                                     disabled: modelKindBusy.has(model.id),
                                     onClick: ()=>void setModelKind(model, 'chat'),
                                     children: "对话"
@@ -9387,6 +9057,7 @@ export default function Page() {
                                 /*#__PURE__*/ _jsx("button", {
                                     type: "button",
                                     className: `model-kind-option image ${model.kind === 'image' ? 'active' : ''}`,
+                                    "aria-pressed": model.kind === 'image',
                                     disabled: modelKindBusy.has(model.id),
                                     onClick: ()=>void setModelKind(model, 'image'),
                                     children: "图片"
@@ -9394,6 +9065,7 @@ export default function Page() {
                                 /*#__PURE__*/ _jsx("button", {
                                     type: "button",
                                     className: `model-kind-option video ${model.kind === 'video' ? 'active' : ''}`,
+                                    "aria-pressed": model.kind === 'video',
                                     disabled: modelKindBusy.has(model.id),
                                     onClick: ()=>void setModelKind(model, 'video'),
                                     children: "视频"
@@ -9401,6 +9073,7 @@ export default function Page() {
                                 /*#__PURE__*/ _jsx("button", {
                                     type: "button",
                                     className: `model-kind-option audio ${model.kind === 'audio' ? 'active' : ''}`,
+                                    "aria-pressed": model.kind === 'audio',
                                     disabled: modelKindBusy.has(model.id),
                                     onClick: ()=>void setModelKind(model, 'audio'),
                                     children: "音频"
@@ -9408,6 +9081,7 @@ export default function Page() {
                                 /*#__PURE__*/ _jsx("button", {
                                     type: "button",
                                     className: `model-kind-option 3d ${model.kind === '3d' ? 'active' : ''}`,
+                                    "aria-pressed": model.kind === '3d',
                                     disabled: modelKindBusy.has(model.id),
                                     onClick: ()=>void setModelKind(model, '3d'),
                                     children: "三维"
@@ -9674,16 +9348,13 @@ export default function Page() {
                                                                         /*#__PURE__*/ _jsx("span", {
                                                                             children: message.role === 'user' ? '你' : 'SANMAO.AI'
                                                                         }),
-                                                                         message.role === 'assistant' && !message.pending && /*#__PURE__*/ _jsx("small", {
-                                                                             children: "选中文字可一键推送生图或下载文件"
-                                                                         }),
                                                                           message.role === 'user' && message.queued && /*#__PURE__*/ _jsx("small", {
                                                                               className: "message-queued-badge",
                                                                               children: "排队中"
                                                                           }),
                                                                          message.role === 'assistant' && message.interrupted && /*#__PURE__*/ _jsx("small", {
                                                                              className: "message-interrupted-badge",
-                                                                             children: message.agentRunRecoveryIssue ? '状态待核实' : message.agentRunStatus?.state === 'interrupted' ? '任务中断' : message.agentRunStatus?.state === 'cancelled' ? '任务已取消' : '已停止'
+                                                                             children: message.agentRunRecoveryIssue ? '状态待核实' : message.agentRunStatus?.state === 'interrupted' ? (message.agentRunStatus.mcpJobAvailable ? '等待外部结果' : '任务中断') : message.agentRunStatus?.state === 'cancelled' ? '任务已取消' : '已停止'
                                                                          }),
                                                                          message.role === 'assistant' && !message.pending && (message.webSearch || message.webSearchDecision) && /*#__PURE__*/ _jsxs("small", {
                                                                              className: "message-web-badge",
@@ -9714,17 +9385,18 @@ export default function Page() {
                                                                                 children: `MCP · ${message.mcpTools.length} 次调用${message.mcpTools.some((tool)=>!tool.ok) ? ' · 含失败' : ''}`
                                                                             })
                                                                         }),
-                                                                         message.role === 'assistant' && !message.pending && message.intentPreview && /*#__PURE__*/ _jsx(AgentIntentPreview, {
+                                                                         message.role === 'assistant' && !message.pending && !message.remoteDelivery && message.intentPreview && /*#__PURE__*/ _jsx(AgentIntentPreview, {
                                                                              preview: message.intentPreview
                                                                          }),
                                                                          message.role === 'assistant' && !message.pending && message.needsInput && /*#__PURE__*/ _jsx("small", {
                                                                              className: "message-needs-input-badge",
                                                                              children: "等待补充信息"
                                                                          }),
-                                                                         message.role === 'assistant' && !message.pending && !message.intentPreview && /*#__PURE__*/ _jsx(AgentDeliveryBadge, {
+                                                                         message.role === 'assistant' && !message.pending && !message.agentRunStatus?.mcpJobAvailable && (message.remoteDelivery || !message.intentPreview || message.verificationGap) && /*#__PURE__*/ _jsx(AgentDeliveryBadge, {
+                                                                             verificationGap: message.verificationGap, remoteDelivery: message.remoteDelivery,
                                                                              deliverable: message.deliverable,
                                                                              files: message.files,
-                                                                             hasApproval: Boolean(message.approval || message.approvalResult)
+                                                                             hasApproval: Boolean(message.approval || (message.approvalResult && !message.verificationGap))
                                                                          }),
                                                                         message.role === 'assistant' && !message.pending && messageVersionsFor(message).length > 1 && /*#__PURE__*/ _jsx(AgentMessageVersionSwitch, {
                                                                             index: messageVersionIndex(message),
@@ -9739,8 +9411,8 @@ export default function Page() {
                                                                 message.role === 'assistant' && !message.pending && message.approval && /*#__PURE__*/ _jsx(AgentApprovalCard, {
                                                                     approval: message.approval,
                                                                     onResolved: (outcome)=>resolveAgentApprovalMessage(activeChatId, message, outcome)
-                                                                }),
-                                                                message.role === 'assistant' && !message.pending && message.approvalResult && /*#__PURE__*/ _jsx(AgentApprovalResult, {
+                                                                }, message.approval.id),
+                                                                message.role === 'assistant' && !message.pending && message.approvalResult && (message.content !== message.approvalResult || message.filesystemUndos?.length > 0) && /*#__PURE__*/ _jsx(AgentApprovalResult, {
                                                                     message: message.approvalResult,
                                                                     filesystemUndos: message.filesystemUndos,
                                                                     onResolved: (outcome)=>resolveAgentApprovalMessage(activeChatId, message, outcome)
@@ -9774,6 +9446,7 @@ export default function Page() {
                                                                                 ])
                                                                         }, item.id)
                                                                 }) : null,
+                                                                message.role === 'assistant' && message.images?.length ? _jsx(AgentImageReview, { images: message.images }) : null,
                                                                 message.role === 'assistant' && /*#__PURE__*/ _jsx(AgentProgressSummary, {
                                                                     collapsible: true,
                                                                     live: message.pending || message.retrying,
@@ -9838,14 +9511,14 @@ export default function Page() {
                                                                   !message.pending && !agentMessageSelectionActive && /*#__PURE__*/ _jsx(AgentMessageTools, {
                                                                     role: message.role,
                                                                     retrying: Boolean(message.retrying),
-                                                                    retryLabel: message.retrying ? '重新生成中…' : message.images?.length ? '重新生成图片' : '重新生成文本',
-                                                                    retryTitle: message.images?.length ? '在新的图片生成窗口中重新生成' : '在当前对话中生成一个新版本',
+                                                                    retryLabel: message.agentRunStatus?.mcpJobAvailable ? '查询原任务' : message.retrying ? '重新生成中…' : message.images?.length ? '重新生成图片' : '重新生成文本',
+                                                                    retryTitle: message.agentRunStatus?.mcpJobAvailable ? '只读查询进度，不重新提交' : message.images?.length ? '在新的图片生成窗口中重新生成' : '在当前对话中生成一个新版本',
                                                                     retryActivity: message.retrying && !showAgentImageLoadingCard(message) ? message.activity?.message : undefined,
                                                                     videoPushTitle: message.task === 'one_take_video_prompt' && message.durationSeconds ? `按 ${message.durationSeconds} 秒推送到视频面板` : undefined,
                                                                     Icon: Icon,
                                                                     onCopy: ()=>void copyMessage(message.content),
                                                                     onFollowUp: ()=>followUpFromMessage(message),
-                                                                    onRetry: ()=>void retryAgentMessage(message),
+                                                                    onRetry: message.remoteDelivery && !message.agentRunStatus?.mcpJobAvailable ? undefined : ()=>void retryAgentMessage(message),
                                                                     onPushImage: ()=>pushTextToGenerate(message.content),
                                                                     onPushVideo: ()=>pushTextToVideo(message.content, true, message.durationSeconds),
                                                                     onDelete: ()=>beginAgentMessageSelection(message.id)
@@ -10018,9 +9691,6 @@ export default function Page() {
                                                 agentFiles.length > 0 && /*#__PURE__*/ _jsx(AgentChatFileList, {
                                                     files: agentFiles,
                                                     Icon,
-                                                    onDownload: (file)=>{
-                                                        void downloadChatFile(file).catch(()=>notify('文件下载失败'));
-                                                    },
                                                     isPreviewable: isPreviewableChatFile,
                                                     fileTypeLabel: (file)=>isAgentAudioAttachment(file) ? '音频 ' : chatFileTypeLabel(file),
                                                     formatSize: formatFileSize,
@@ -10175,33 +9845,53 @@ export default function Page() {
                                                                     className: "composer-utility-group",
                                                                     children: [
                                                                         /*#__PURE__*/ _jsx(AgentProjectAccessControl, { ...projectAccess, directory: agentProjectDirectory, onSelectDirectory: (directory)=>handleAgentProjectChange(directory, activeChatId, projectSelectionDraftScope) }, activeChatId),
-                                                                        /*#__PURE__*/ _jsxs("label", {
-                                                                    className: "icon-upload",
-                                                                    "aria-label": "添加图片或文件",
-                                                                    title: "添加图片或文件",
-                                                                    children: [
-                                                                        /*#__PURE__*/ _jsx("input", {
-                                                                            type: "file",
-                                                                            hidden: true,
-                                                                            accept: agentUploadAccept,
-                                                                            multiple: true,
-                                                                            onChange: (e)=>{
-                                                                                if (e.target.files) void addAgentAttachments(e.target.files);
-                                                                                e.currentTarget.value = '';
-                                                                            }
-                                                                        }),
-                                                                        /*#__PURE__*/ _jsx(Icon, {
-                                                                            name: "plus",
-                                                                            size: 16
-                                                                        }),
-                                                                        /*#__PURE__*/ _jsx("span", {
-                                                                            children: "图片 / 文件"
-                                                                        })
-                                                                    ]
-                                                                }),
-                                                                        /*#__PURE__*/ _jsxs(AgentComposerMoreMenu, {
+                                                                        /*#__PURE__*/ _jsx(AgentComposerMoreMenu, {
                                                                             Icon: Icon,
-                                                                            active: Boolean(agentSkillId || agentWebMode !== 'auto' || activeAgentImageModelId !== 'auto' || agentReasoningEffort !== 'auto'),
+                                                                            variant: "add",
+                                                                            active: Boolean(agentSkillId || agentSkillMenuOpen),
+                                                                            children: /*#__PURE__*/ _jsxs("section", {
+                                                                                className: "agent-composer-add-section",
+                                                                                children: [
+                                                                                    /*#__PURE__*/ _jsx("small", { children: "添加到本轮" }),
+                                                                                    /*#__PURE__*/ _jsxs("label", {
+                                                                                        className: "agent-composer-add-action",
+                                                                                        "aria-label": "添加图片或文件",
+                                                                                        title: "添加图片或文件",
+                                                                                        children: [
+                                                                                            /*#__PURE__*/ _jsx("input", {
+                                                                                                type: "file",
+                                                                                                hidden: true,
+                                                                                                accept: agentUploadAccept,
+                                                                                                multiple: true,
+                                                                                                onChange: (e)=>{
+                                                                                                    if (e.target.files) void addAgentAttachments(e.target.files);
+                                                                                                    e.currentTarget.value = '';
+                                                                                                }
+                                                                                            }),
+                                                                                            /*#__PURE__*/ _jsx(Icon, { name: "upload", size: 15 }),
+                                                                                            /*#__PURE__*/ _jsx("span", { children: "图片 / 文件" })
+                                                                                        ]
+                                                                                    }),
+                                                                                    /*#__PURE__*/ _jsxs("button", {
+                                                                                        type: "button",
+                                                                                        className: `agent-composer-add-action agent-composer-skill-button${agentSkillMenuOpen ? " active" : ""}`,
+                                                                                        "data-agent-settings-dismiss": "true",
+                                                                                        disabled: activeAgentBusy,
+                                                                                        onClick: ()=>agentSkillMenuOpen ? closeAgentSkillMenu() : openAgentSkillMenu(''),
+                                                                                        title: "默认由助手自动选择；需要时可指定，也可在输入框输入 / 呼出",
+                                                                                        "aria-label": "选择本轮技能",
+                                                                                        children: [
+                                                                                            /*#__PURE__*/ _jsx(SkillIcon, { size: 14 }),
+                                                                                            /*#__PURE__*/ _jsx("span", { children: "选择技能" }),
+                                                                                            /*#__PURE__*/ _jsx("small", { children: agentSkillId ? "已指定" : "自动" })
+                                                                                        ]
+                                                                                    })
+                                                                                ]
+                                                                            })
+                                                                        }),
+                                                                        /*#__PURE__*/ _jsx(AgentComposerMoreMenu, {
+                                                                            Icon: Icon,
+                                                                            active: Boolean(agentWebMode !== 'auto' || activeAgentImageModelId !== 'auto' || agentReasoningEffort !== 'auto'),
                                                                             children: /*#__PURE__*/ _jsxs(_Fragment, {
                                                                                 children: [
                                                                                     /*#__PURE__*/ _jsxs("section", {
@@ -10215,25 +9905,6 @@ export default function Page() {
                                                                                                 onChange: (mode)=>{
                                                                                                     setAgentWebModePreference(mode);
                                                                                                 }
-                                                                                            })
-                                                                                        ]
-                                                                                    }),
-                                                                                    /*#__PURE__*/ _jsxs("section", {
-                                                                                        className: "agent-composer-settings-section",
-                                                                                        children: [
-                                                                                            /*#__PURE__*/ _jsx("small", { children: "技能" }),
-                                                                                            /*#__PURE__*/ _jsxs("button", {
-                                                                                                type: "button",
-                                                                                                className: `agent-quick-button agent-composer-skill-button${agentSkillMenuOpen ? " active" : ""}`,
-                                                                                                "data-agent-settings-dismiss": "true",
-                                                                                                disabled: activeAgentBusy,
-                                                                                                onClick: ()=>agentSkillMenuOpen ? closeAgentSkillMenu() : openAgentSkillMenu(''),
-                                                                                                title: "默认由助手自动选择；点击可指定，也可在输入框输入 / 呼出",
-                                                                                                "aria-label": "选择本轮技能",
-                                                                                                children: [
-                                                                                                    /*#__PURE__*/ _jsx(SkillIcon, { size: 14 }),
-                                                                                                    /*#__PURE__*/ _jsx("span", { children: agentSkillId ? "已指定" : "自动匹配" })
-                                                                                                ]
                                                                                             })
                                                                                         ]
                                                                                     }),
@@ -10622,7 +10293,7 @@ export default function Page() {
                                                         children: "移除"
                                                     }),
                                                     /*#__PURE__*/ _jsx("small", {
-                                                        className: generateRefs.length !== 1 || generateRefs[0]?.kind !== 'image' ? 'mask-hint warning' : '',
+                                                        className: generateRefs.length && (generateRefs.length !== 1 || generateRefs[0]?.kind !== 'image') ? 'mask-hint warning' : 'mask-hint',
                                                         children: generateRefs.some((ref)=>ref.pending) ? '参考图正在准备，完成后即可提交' : generateRefs.length !== 1 || generateRefs[0]?.kind !== 'image' ? '局部编辑仅支持 1 张图片参考' : generateMask ? '编辑范围内会生成新内容' : '可选：指定只修改参考图的局部区域'
                                                     })
                                                 ]
@@ -10699,7 +10370,7 @@ export default function Page() {
                                                                                 ]
                                                                             }),
                                                                             /*#__PURE__*/ _jsx("em", {
-                                                                                children: "→"
+                                                                                children: /*#__PURE__*/ _jsx(Icon, { name: "rightArrow", size: 16 })
                                                                             }),
                                                                             /*#__PURE__*/ _jsxs("strong", {
                                                                                 children: [
@@ -11225,7 +10896,8 @@ export default function Page() {
                                                             /*#__PURE__*/ _jsx("button", {
                                                                 type: "button",
                                                                 onClick: ()=>setCount((v)=>Math.max(1, v - 1)),
-                                                                children: "−"
+                                                                "aria-label": "减少生成数量",
+                                                                children: /*#__PURE__*/ _jsx(Icon, { name: "minus", size: 16 })
                                                             }),
                                                             /*#__PURE__*/ _jsx("strong", {
                                                                 children: count
@@ -11233,7 +10905,8 @@ export default function Page() {
                                                             /*#__PURE__*/ _jsx("button", {
                                                                 type: "button",
                                                                 onClick: ()=>setCount((v)=>Math.min(8, v + 1)),
-                                                                children: "＋"
+                                                                "aria-label": "增加生成数量",
+                                                                children: /*#__PURE__*/ _jsx(Icon, { name: "plus", size: 16 })
                                                             })
                                                         ]
                                                     })
@@ -11546,18 +11219,12 @@ export default function Page() {
                                             }) : /*#__PURE__*/ _jsxs("div", {
                                                 className: "empty-result",
                                                 children: [
-                                                    /*#__PURE__*/ _jsx("div", {
-                                                        className: "empty-icon",
-                                                        children: /*#__PURE__*/ _jsx(Icon, {
-                                                            name: "image",
-                                                            size: 28
-                                                        })
-                                                    }),
+                                                    /*#__PURE__*/ _jsx(WorkspaceEmptyArt, { kind: "image" }),
                                                     /*#__PURE__*/ _jsx("h2", {
                                                         children: "生成结果会出现在这里"
                                                     }),
                                                     /*#__PURE__*/ _jsx("p", {
-                                                        children: "你可以连续提交多轮任务，不必等待上一轮完成。每轮结果会按不同颜色分组，并自动保存到创作记录。"
+                                                        children: "可连续提交任务。结果按批次分组，自动保存到创作记录。"
                                                     })
                                                 ]
                                             })
@@ -11624,7 +11291,7 @@ export default function Page() {
                                                     ['image', '图片'],
                                                     ['video', '视频'],
                                                     ['audio', '音频']
-                                                ].map(([value, label])=>/*#__PURE__*/ _jsx("button", { type: "button", className: historyMediaFilter === value ? 'active' : '', onClick: ()=>setHistoryMediaFilter(value), children: label }, value))
+                                                ].map(([value, label])=>/*#__PURE__*/ _jsx("button", { type: "button", className: historyMediaFilter === value ? 'active' : '', "aria-pressed": historyMediaFilter === value, onClick: ()=>setHistoryMediaFilter(value), children: label }, value))
                                             }),
                                             /*#__PURE__*/ _jsx("div", {
                                                 className: "filter-chips",
@@ -11869,13 +11536,7 @@ export default function Page() {
                                     }) : hasCreativeRecords ? null : /*#__PURE__*/ _jsxs("div", {
                                         className: "history-empty",
                                         children: [
-                                            /*#__PURE__*/ _jsx("div", {
-                                                className: "empty-icon",
-                                                children: /*#__PURE__*/ _jsx(Icon, {
-                                                    name: "history",
-                                                    size: 28
-                                                })
-                                            }),
+                                            /*#__PURE__*/ _jsx(WorkspaceEmptyArt, { kind: "history" }),
                                             /*#__PURE__*/ _jsx("h2", {
                                                 children: gallery.length || videoTasks.length ? '没有符合条件的作品' : '还没有创作记录'
                                             }),
@@ -11957,7 +11618,7 @@ export default function Page() {
                                         "aria-label": "清空已添加的视频参考图",
                                         children: /*#__PURE__*/ _jsx("span", {
                                             "aria-hidden": "true",
-                                            children: "×"
+                                            children: /*#__PURE__*/ _jsx(Icon, { name: "close", size: 16 })
                                         })
                                     })
                                 ]
@@ -11980,15 +11641,11 @@ export default function Page() {
                                             /*#__PURE__*/ _jsxs("div", {
                                                 className: "log-toolbar-copy",
                                                 children: [
-                                                    /*#__PURE__*/ _jsx("span", {
-                                                        className: "log-eyebrow",
-                                                        children: "RUN MONITOR"
-                                                    }),
                                                     /*#__PURE__*/ _jsx("strong", {
                                                         children: "任务日志"
                                                     }),
                                                     /*#__PURE__*/ _jsx("small", {
-                                                        children: "同步展示 LLM、图片、视频和音频任务的进行中、成功和失败状态"
+                                                        children: "查看对话和媒体生成进度"
                                                     })
                                                 ]
                                             }),
@@ -12013,7 +11670,7 @@ export default function Page() {
                                                                 className: "log-search-clear",
                                                                 onClick: ()=>setLogSearch(''),
                                                                 "aria-label": "清除搜索",
-                                                                children: "×"
+                                                                children: /*#__PURE__*/ _jsx(Icon, { name: "close", size: 16 })
                                                             })
                                                         ]
                                                     }),
@@ -12025,7 +11682,7 @@ export default function Page() {
                                                             ['video', '视频'],
                                                             ['audio', '音频'],
                                                             ['llm', 'LLM']
-                                                        ].map(([value, label])=>/*#__PURE__*/ _jsx("button", { type: "button", className: historyMediaFilter === value ? 'active' : '', onClick: ()=>setHistoryMediaFilter(value), children: label }, value))
+                                                        ].map(([value, label])=>/*#__PURE__*/ _jsx("button", { type: "button", className: historyMediaFilter === value ? 'active' : '', "aria-pressed": historyMediaFilter === value, onClick: ()=>setHistoryMediaFilter(value), children: label }, value))
                                                     }),
                                                      /*#__PURE__*/ _jsx("div", {
                                                          className: "filter-chips log-filters",
@@ -12154,116 +11811,10 @@ export default function Page() {
                                             })
                                         ]
                                     }),
-                                    /*#__PURE__*/ _jsxs("div", {
-                                        className: "storage-settings surface",
-                                        children: [
-                                            /*#__PURE__*/ _jsxs("div", {
-                                                children: [
-                                                    /*#__PURE__*/ _jsx("strong", {
-                                                        children: "图片存储路径"
-                                                    }),
-                                                    /*#__PURE__*/ _jsx("small", {
-                                                        children: "保存到应用所在电脑的图片库；留空使用默认媒体库。浏览器额外保存独立于此路径，已有图片不会搬移。"
-                                                    })
-                                                ]
-                                            }),
-                                            /*#__PURE__*/ _jsxs("div", {
-                                                className: "storage-row",
-                                                children: [
-                                                    /*#__PURE__*/ _jsx("input", {
-                                                        value: storagePath,
-                                                        onChange: (e)=>setStoragePath(e.target.value),
-                                                        placeholder: "留空使用默认图片库，或填写完整目录路径",
-                                                        "aria-label": "图片库路径"
-                                                    }),
-                                                    /*#__PURE__*/ _jsx("button", {
-                                                        className: "ghost-button",
-                                                        disabled: storageBusy,
-                                                        onClick: ()=>void saveStoragePath(''),
-                                                        children: "使用默认路径"
-                                                    }),
-                                                    /*#__PURE__*/ _jsx("button", {
-                                                        className: "primary-small",
-                                                        disabled: storageBusy,
-                                                        onClick: ()=>void saveStoragePath(),
-                                                        children: storageBusy ? '保存中…' : '保存路径'
-                                                    }),
-                                                    /*#__PURE__*/ _jsx("button", {
-                                                        className: "primary-small open-storage-button",
-                                                        disabled: storageBusy,
-                                                        onClick: async ()=>{
-                                                            const res = await fetch('/api/storage/open', {
-                                                                method: 'POST'
-                                                            });
-                                                            const data = await res.json();
-                                                            if (!res.ok) notify(data.error || '打开目录失败');
-                                                        },
-                                                        children: "打开已保存目录"
-                                                    }),
-                                                    /*#__PURE__*/ _jsx("button", {
-                                                        className: "ghost-button local-folder-button",
-                                                        onClick: ()=>void chooseLocalDirectory(),
-                                                        children: "选择额外保存目录"
-                                                    }),
-                                                    localDirectoryName && /*#__PURE__*/ _jsxs("span", {
-                                                        className: "local-folder-name",
-                                                        children: [
-                                                            "已选择：",
-                                                            localDirectoryName
-                                                        ]
-                                                    })
-                                                ]
-                                            }),
-                                            /*#__PURE__*/ _jsxs("div", {
-                                                className: "log-cleanup-row",
-                                                children: [
-                                                    /*#__PURE__*/ _jsxs("div", {
-                                                        children: [
-                                                            /*#__PURE__*/ _jsx("strong", {
-                                                                children: "日志清理"
-                                                            }),
-                                                            /*#__PURE__*/ _jsx("small", {
-                                                                children: "建议保留最近 90 天；只清理日志不会删除图片。"
-                                                            })
-                                                        ]
-                                                    }),
-                                                    /*#__PURE__*/ _jsxs("div", {
-                                                        className: "log-cleanup-actions",
-                                                        children: [
-                                                            /*#__PURE__*/ _jsx("button", {
-                                                                className: "ghost-button",
-                                                                disabled: cleanupBusy,
-                                                                onClick: ()=>askCleanupGenerationLogs(90, false),
-                                                                children: "清理 90 天前日志"
-                                                            }),
-                                                            /*#__PURE__*/ _jsx("button", {
-                                                                className: "ghost-button",
-                                                                disabled: cleanupBusy,
-                                                                onClick: ()=>askCleanupGenerationLogs(90, true),
-                                                                children: "清理日志及图片"
-                                                            }),
-                                                            /*#__PURE__*/ _jsx("button", {
-                                                                className: "ghost-button danger-text-button",
-                                                                disabled: cleanupBusy,
-                                                                onClick: ()=>askCleanupGenerationLogs(undefined, false),
-                                                                children: "清空全部日志"
-                                                            })
-                                                        ]
-                                                    })
-                                                ]
-                                            })
-                                        ]
-                                    }),
                                     !filteredGenerationLogs.length ? /*#__PURE__*/ _jsxs("div", {
                                         className: "history-empty",
                                         children: [
-                                            /*#__PURE__*/ _jsx("div", {
-                                                className: "empty-icon",
-                                                children: /*#__PURE__*/ _jsx(Icon, {
-                                                    name: "history",
-                                                    size: 28
-                                                })
-                                            }),
+                                            /*#__PURE__*/ _jsx(WorkspaceEmptyArt, { kind: "logs" }),
                                             /*#__PURE__*/ _jsx("h2", {
                                                 children: generationLogs.length ? '没有符合条件的任务' : '还没有生成任务'
                                             }),
@@ -12610,7 +12161,7 @@ export default function Page() {
                                                                                     }),
                                                                                     /*#__PURE__*/ _jsx("span", {
                                                                                         className: "settings-provider-chevron",
-                                                                                        children: "⌄"
+                                                                                        children: /*#__PURE__*/ _jsx(Icon, { name: "chevron", size: 16 })
                                                                                     })
                                                                                 ]
                                                                             }),
@@ -12648,7 +12199,7 @@ export default function Page() {
                                                                                             }),
                                                                                             webSearchAnySearchSelected && /*#__PURE__*/ _jsx("span", {
                                                                                                 className: "settings-provider-check",
-                                                                                                children: "✓"
+                                                                                                children: /*#__PURE__*/ _jsx(Icon, { name: "check", size: 16 })
                                                                                             })
                                                                                         ]
                                                                                     }),
@@ -12682,7 +12233,7 @@ export default function Page() {
                                                                                             }),
                                                                                             !webSearchAnySearchSelected && /*#__PURE__*/ _jsx("span", {
                                                                                                 className: "settings-provider-check",
-                                                                                                children: "✓"
+                                                                                                children: /*#__PURE__*/ _jsx(Icon, { name: "check", size: 16 })
                                                                                             })
                                                                                         ]
                                                                                     })
@@ -12720,12 +12271,12 @@ export default function Page() {
                                                             /*#__PURE__*/ _jsxs("div", {
                                                                 className: "settings-api-help",
                                                                 children: [
-                                                                    /*#__PURE__*/ _jsx("a", {
+                                                                    /*#__PURE__*/ _jsxs("a", {
                                                                         className: "primary-small settings-api-apply",
                                                                         href: webSearchApiKeyUrl,
                                                                         target: "_blank",
                                                                         rel: "noreferrer",
-                                                                        children: webSearchAnySearchSelected ? "↗ 获取 AnySearch API Key" : "↗ 获取百度千帆 API Key"
+                                                                        children: [_jsx(Icon, { name: "upRight", size: 15 }), webSearchAnySearchSelected ? " 获取 AnySearch API Key" : " 获取百度千帆 API Key"]
                                                                     }),
                                                                     /*#__PURE__*/ _jsx("span", {
                                                                         className: "settings-api-help-copy",
@@ -12771,7 +12322,8 @@ export default function Page() {
                                             }),
                                     storage: _jsx(ImageStorageSettings, {
                                         path: storagePath,
-                                        savedPath: state.settings?.imageStoragePath || '',
+                                        savedPath: state.settings?.mediaStoragePath || '',
+                                        legacyStorage: state.settings?.mediaStorageUsesLegacyPaths === true,
                                         busy: storageBusy,
                                         directoryName: localDirectoryName,
                                         onPathChange: setStoragePath,
@@ -12805,7 +12357,7 @@ export default function Page() {
                                                     }),
                                                     /*#__PURE__*/ _jsx("p", {
                                                         className: "settings-card-note",
-                                                         children: "完整备份包含接口配置、加密密钥、日志、图库索引、助手对话、界面参数、服务端图片/视频/音频、任务队列、MCP 配置和已安装技能，并使用独立密码加密；自动快照覆盖同样的配置与素材，但不含已安装技能和附件。密码不会保存，请务必妥善保管。"
+                                                         children: "完整备份可用于迁移，包含接口配置、密钥、日志、历史、媒体、任务、MCP 配置和已安装技能。自动快照用于本机恢复：新版通常保留最近 3 个恢复点，媒体去重，不含已安装技能和附件。"
                                                     }),
                                                     /*#__PURE__*/ _jsxs("div", {
                                                         className: "settings-backup-summary",
@@ -12882,9 +12434,9 @@ export default function Page() {
                                                              }),
                                                              /*#__PURE__*/ _jsxs("span", {
                                                                  children: [
-                                                                     "快照占用 ",
+                                                                     "备份目录占用 ",
                                                                      /*#__PURE__*/ _jsx("b", {
-                                                                         children: formatStorageBytes(localSnapshots.reduce((sum, item)=>sum + Number(item.bytes || 0), 0))
+                                                                         children: typeof storageUsage?.snapshots?.bytes === 'number' ? formatStorageBytes(storageUsage.snapshots.bytes) : '—'
                                                                      })
                                                                  ]
                                                              }),
@@ -12892,7 +12444,7 @@ export default function Page() {
                                                      }),
                                                      /*#__PURE__*/ _jsx("small", {
                                                          className: "settings-backup-latest",
-                                                         children: localSnapshots[0] ? `最近快照 ${new Date(localSnapshots[0].createdAt).toLocaleString()} · ${formatStorageBytes(localSnapshots[0].bytes)}` : '尚无自动快照'
+                                                         children: localSnapshots[0] ? `最近快照归档 ${new Date(localSnapshots[0].createdAt).toLocaleString()} · ${formatStorageBytes(localSnapshots[0].bytes)}` : '尚无自动快照'
                                                      }),
                                                      localSnapshots[0]?.skippedMediaCount ? /*#__PURE__*/ _jsx("small", {
                                                          className: "settings-backup-warning",
@@ -12962,7 +12514,7 @@ export default function Page() {
                                                     }),
                                                     /*#__PURE__*/ _jsx("small", {
                                                         className: "settings-backup-warning",
-                                                         children: "内容备份不包含 API Key；完整加密备份会在明确确认后包含可迁移密钥。两种备份都使用独立密码加密，请妥善保存备份文件和密码。"
+                                                         children: "新内容备份不导出已保存的接口凭据或 MCP 配置；完整备份可包含这两项。两种备份都用独立密码加密，请妥善保存文件和密码。"
                                                     })
                                                 ]
                                             }),
@@ -13053,7 +12605,7 @@ export default function Page() {
                                                         children: "接口服务商"
                                                     }),
                                                     /*#__PURE__*/ _jsx("p", {
-                                                        children: "选择你使用的平台，填写密钥后直接测试连接。协议、接口路径和鉴权方式都由 SANMAO.AI 自动适配，不需要手动调整。"
+                                                        children: "添加服务商后，填入密钥并测试连接。"
                                                     })
                                                 ]
                                             }),
@@ -13079,16 +12631,6 @@ export default function Page() {
                                                 ]
                                             })
                                         ]
-                                    }),
-                                    /*#__PURE__*/ _jsx(JimengProviderCard, {
-                                        providers: state.providers,
-                                        onStateChanged: setState,
-                                        onNotify: notify
-                                    }),
-                                    /*#__PURE__*/ _jsx(UpscaleConnectionGuide, {
-                                        connections: state.upscaleConnections || [],
-                                        onStateChanged: setState,
-                                        onNotify: notify
                                     }),
                                     providerModalOpen && typeof document !== 'undefined' && /*#__PURE__*/ createPortal(/*#__PURE__*/ _jsx("div", {
                                         className: "provider-editor-backdrop",
@@ -13252,7 +12794,7 @@ export default function Page() {
                                                                                 /*#__PURE__*/ _jsx("strong", { children: "即梦 CLI 登录" }),
                                                                                 /*#__PURE__*/ _jsx("small", { children: providerEditId ? "无需把账号密码交给应用，使用官方设备授权登录。" : "先保存服务配置，再开始设备授权登录。" })
                                                                             ] }),
-                                                                            /*#__PURE__*/ _jsx("a", { href: "https://bytedance.larkoffice.com/wiki/FVTwwm0bGiishxkKOoScdHR2nsg", target: "_blank", rel: "noreferrer", children: "官方安装与登录说明 ↗" })
+                                                                            /*#__PURE__*/ _jsxs("a", { href: "https://bytedance.larkoffice.com/wiki/FVTwwm0bGiishxkKOoScdHR2nsg", target: "_blank", rel: "noreferrer", children: ["官方安装与登录说明 ", _jsx(Icon, { name: "upRight", size: 15 })] })
                                                                         ]
                                                                     }),
                                                                     /*#__PURE__*/ _jsxs("div", {
@@ -13317,6 +12859,7 @@ export default function Page() {
                                     }),
                                     visibleProviders.length ? /*#__PURE__*/ _jsx(ProviderList, {
                                         providers: visibleProviders,
+                                        logoFor: (platform) => getProviderPreset(platform).logo,
                                         editingProviderId: providerEditId,
                                         syncingProviderId: syncingId,
                                         Icon: Icon,
@@ -13365,6 +12908,16 @@ export default function Page() {
                                                 children: "清空搜索"
                                             })
                                         ]
+                                    }),
+                                    /*#__PURE__*/ _jsx(JimengProviderCard, {
+                                        providers: state.providers,
+                                        onStateChanged: setState,
+                                        onNotify: notify
+                                    }),
+                                    /*#__PURE__*/ _jsx(UpscaleConnectionGuide, {
+                                        connections: state.upscaleConnections || [],
+                                        onStateChanged: setState,
+                                        onNotify: notify
                                     })
                                 ]
                             })),
@@ -13386,7 +12939,7 @@ export default function Page() {
                                                         children: "模型库"
                                                     }),
                                                     /*#__PURE__*/ _jsx("p", {
-                                                        children: "模型读取回来后，不需要“启用 + 发布”两步。直接勾选“使用”，它就会出现在助手或生图页面的模型下拉菜单里。"
+                                                        children: "勾选模型后，即可在对应工作台使用。"
                                                     })
                                                 ]
                                             }),
@@ -13418,9 +12971,7 @@ export default function Page() {
                                         children: [
                                             /*#__PURE__*/ _jsxs("div", {
                                                 children: [
-                                                    /*#__PURE__*/ _jsx("span", {
-                                                        children: "默认助手模型"
-                                                    }),
+                                                    /*#__PURE__*/ _jsxs("span", { children: [/*#__PURE__*/ _jsx(Icon, { name: "agent", size: 16 }), "默认助手模型"] }),
                                                     /*#__PURE__*/ _jsx(ModelPicker, {
                                                         models: availableChatModels,
                                                         value: state.settings.agentModelId || 'auto',
@@ -13437,9 +12988,7 @@ export default function Page() {
                                             }),
                                             /*#__PURE__*/ _jsxs("div", {
                                                 children: [
-                                                    /*#__PURE__*/ _jsx("span", {
-                                                        children: "默认图片模型"
-                                                    }),
+                                                    /*#__PURE__*/ _jsxs("span", { children: [/*#__PURE__*/ _jsx(Icon, { name: "image", size: 16 }), "默认图片模型"] }),
                                                     /*#__PURE__*/ _jsx(ModelPicker, {
                                                         models: availableGenerationModels,
                                                         value: state.settings.defaultImageModelId || 'auto',
@@ -13456,7 +13005,7 @@ export default function Page() {
                                             }),
                                             /*#__PURE__*/ _jsxs("div", {
                                                 children: [
-                                                    /*#__PURE__*/ _jsx("span", { children: "默认视频模型" }),
+                                                    /*#__PURE__*/ _jsxs("span", { children: [/*#__PURE__*/ _jsx(Icon, { name: "video", size: 16 }), "默认视频模型"] }),
                                                     /*#__PURE__*/ _jsx(ModelPicker, {
                                                         models: availableVideoModels,
                                                         value: state.settings.defaultVideoModelId || 'auto',
@@ -13472,9 +13021,7 @@ export default function Page() {
                                             /*#__PURE__*/ _jsxs("div", {
                                                 className: "model-library-default-provider",
                                                 children: [
-                                                    /*#__PURE__*/ _jsx("span", {
-                                                        children: "默认厂商"
-                                                    }),
+                                                    /*#__PURE__*/ _jsxs("span", { children: [/*#__PURE__*/ _jsx(Icon, { name: "plug", size: 16 }), "默认厂商"] }),
                                                     /*#__PURE__*/ _jsxs("div", {
                                                         children: [
                                                             /*#__PURE__*/ _jsx(ModelLibraryProviderPicker, {
@@ -13487,7 +13034,7 @@ export default function Page() {
                                                                 onChange: (value)=>void patchSettings({ defaultProviderId: value })
                                                             }),
                                                             /*#__PURE__*/ _jsx("small", {
-                                                                children: "自动模式优先使用这里指定的厂商；手动选择模型时不受影响。"
+                                                                children: "仅在自动选择模型时优先使用该厂商。"
                                                             })
                                                         ]
                                                     })
@@ -13653,6 +13200,8 @@ export default function Page() {
                                         children: [
                                             /*#__PURE__*/ _jsx("div", {
                                                 className: "model-kind-tabs surface",
+                                                role: "group",
+                                                "aria-label": "按模型用途筛选",
                                                 children: [
                                                     [
                                                         'all',
@@ -13700,6 +13249,7 @@ export default function Page() {
                                                     ]
                                                 ].map(([kind, label])=>/*#__PURE__*/ _jsxs("button", {
                                                         className: modelKindFilter === kind ? 'active' : '',
+                                                        "aria-pressed": modelKindFilter === kind,
                                                         onClick: ()=>setModelKindFilter(kind),
                                                         children: [
                                                             /*#__PURE__*/ _jsx("span", {
@@ -13762,6 +13312,7 @@ export default function Page() {
                                                                 children: [
                                                                     /*#__PURE__*/ _jsxs("div", {
                                                                         children: [
+                                                                            /*#__PURE__*/ _jsx(Icon, { name: "model", size: 18 }),
                                                                             /*#__PURE__*/ _jsx("h2", {
                                                                                 children: group[0].providerName
                                                                             }),
@@ -13777,7 +13328,8 @@ export default function Page() {
                                                                             group.filter((model)=>model.enabled && model.published).length,
                                                                             " 个已启用"
                                                                         ]
-                                                                    })
+                                                                    }),
+                                                                    /*#__PURE__*/ _jsx(Icon, { name: "chevron", size: 18 })
                                                                 ]
                                                             }),
                                                             /*#__PURE__*/ _jsx("div", {
@@ -13802,7 +13354,7 @@ export default function Page() {
                                                 children: [
                                                     /*#__PURE__*/ _jsx("b", {
                                                         "aria-hidden": "true",
-                                                        children: "↑"
+                                                        children: /*#__PURE__*/ _jsx(Icon, { name: "up", size: 16 })
                                                     }),
                                                     /*#__PURE__*/ _jsx("span", {
                                                         children: "顶部"
@@ -13817,7 +13369,7 @@ export default function Page() {
                                                 children: [
                                                     /*#__PURE__*/ _jsx("b", {
                                                         "aria-hidden": "true",
-                                                        children: "↓"
+                                                        children: /*#__PURE__*/ _jsx(Icon, { name: "chevron", size: 16 })
                                                     }),
                                                     /*#__PURE__*/ _jsx("span", {
                                                         children: "底部"
@@ -14606,7 +14158,7 @@ export default function Page() {
                 children: [
                     /*#__PURE__*/ _jsx("span", {
                         className: "angle-result-toast-mark",
-                        children: "✓"
+                        children: /*#__PURE__*/ _jsx(Icon, { name: "check", size: 16 })
                     }),
                     /*#__PURE__*/ _jsxs("div", {
                         children: [

@@ -46,7 +46,7 @@ export default function SidebarFooterActions({
         </div>
       )}
       <button className="support-rail-button" type="button" onClick={onOpenSupport} aria-label="交流与支持" data-tooltip="交流与支持">
-        <span className="support-rail-icon">✦</span><span>交流与支持</span>
+        <Icon name="support" size={20} /><span>交流与支持</span>
       </button>
     </>
   );

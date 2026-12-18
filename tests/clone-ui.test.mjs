@@ -212,7 +212,7 @@ test("管线包含抽帧、拆解、配音、生图、生视频五步与三条�
   assert.match(pipeline, /const voiceMode: 'model' \| 'offline' \| 'none' = speechRuntime \? 'model' : offlineSpeechSupported\(\) \? 'offline' : 'none';/);
   assert.match(pipeline, /if \(voiceMode !== 'none'\) \{/);
   // 配音落盘必须按服务商真实返回的容器（Gitee 会忽略 response_format 直接回 wav）。
-  assert.match(pipeline, /persistAudioBuffer\(audio\.buffer, audio\.contentType\)/);
+  assert.match(pipeline, /persistAudioBuffer\(audio\.buffer, audio\.contentType, audioStoragePath\)/);
   assert.match(pipeline, /audioExtension\(audio\.contentType\)/);
   assert.match(pipeline, /generateShotImage\(imageRuntime, executionJob, shot\)/);
   assert.match(pipeline, /cloneShotDirection\(shot, job\.options\.brief\)/);
@@ -346,8 +346,6 @@ test("拆解轨道自动优先带视觉的模型，不再被默认纯文本模�
 
 test("参考素材可以在弹窗里直接导入，成片落盘后清掉任务临时目录", () => {
   assert.match(dialog, /onImportReference\?: \(\) => void;/);
-  assert.match(dialog, /＋ 导入参考素材/);
-  assert.match(dialog, /＋ 导入新的参考素材/);
   assert.match(canvas, /onImportReference=\{\(\) => openFilePicker\(screenToWorld/);
   // 参考视频副本 / 抽帧 / 配音探测文件在成片落盘后没有保留价值，不清就会一直堆着。
   assert.match(pipeline, /export async function cleanupCloneJobDirectory\(id: string\)/);

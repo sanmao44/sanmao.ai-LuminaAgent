@@ -169,7 +169,12 @@ export function replanAgentExecutionPlan(plan: AgentExecutionPlan, input: Omit<A
 export function applyAgentPlanToolEvent(plan: AgentExecutionPlan, event: AgentPlanToolEvent): AgentExecutionPlan {
   const kind = toolKind(event.toolName);
   const index = findStepIndex(plan, kind);
-  if (index < 0) return plan;
+  if (index < 0) {
+    // A second command may not have a dedicated plan step, but still consumes budget.
+    if (event.phase !== 'completed') return plan;
+    return { ...plan, budget: { ...plan.budget, spentToolCalls: plan.budget.spentToolCalls + 1,
+      spentGenerations: plan.budget.spentGenerations + (kind === 'generate' ? 1 : 0) } };
+  }
   const current = plan.steps[index];
   const nextStep = event.phase === 'started'
     ? { ...current, status: 'running' as const, attempts: current.attempts + 1, lastToolName: boundedText(event.toolName, 200) }

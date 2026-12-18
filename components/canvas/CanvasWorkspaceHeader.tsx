@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useEffect, useRef, useState } from "react";
 import AgentOrb, { busyOrbState } from "@/components/AgentOrb";
 import type { CanvasProject } from "@/lib/canvas/types";
@@ -113,17 +114,13 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
             <span className="canvas-brand-copy">
               <b>SANMAO.AI</b>
               <small className="canvas-brand-workspace">
-                <span className="canvas-brand-workspace-mark" aria-hidden="true">✦</span>
                 <span className="canvas-brand-workspace-label">编辑画布</span>
                 <span className="canvas-brand-workspace-divider" aria-hidden="true">·</span>
                 <span className="canvas-brand-project-name">{currentProject?.name || "无限画布"}</span>
               </small>
             </span>
             <span className={`canvas-brand-chevron ${projectMenuOpen ? "open" : ""}`} aria-hidden="true">
-              <svg className="canvas-brand-chevron-icon" viewBox="0 0 20 20" focusable="false">
-                <path d="M5.25 7.5 10 12.25 14.75 7.5" />
-                <path d="M6.5 4.25h7" />
-              </svg>
+              <WorkspaceIcon name="chevron" size={18} />
             </span>
           </button>
           <button
@@ -133,10 +130,7 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
             onClick={() => onNavigateHome()}
           >
             <span className="canvas-home-icon" aria-hidden="true">
-              <svg viewBox="0 0 18 18" focusable="false">
-                <path d="M8 4.5 4.5 8 8 11.5" />
-                <path d="M4.8 8H13.5" />
-              </svg>
+              <WorkspaceIcon name="leftArrow" size={16} />
             </span>
             <span className="canvas-home-label">主界面</span>
           </button>
@@ -144,18 +138,22 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
           <button
             type="button"
             className="canvas-icon-button"
+            aria-label="撤销"
+            title="撤销"
             onClick={onUndo}
             disabled={!canUndo}
           >
-            ↶
+            <WorkspaceIcon name="undo" size={18} />
           </button>
           <button
             type="button"
             className="canvas-icon-button"
+            aria-label="重做"
+            title="重做"
             onClick={onRedo}
             disabled={!canRedo}
           >
-            ↷
+            <WorkspaceIcon name="redo" size={18} />
           </button>
           <button
             type="button"
@@ -165,7 +163,7 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
             title={`${snapEnabled ? "关闭" : "开启"}节点吸附：拖动节点时自动对齐边缘和中心线`}
             onClick={onToggleSnap}
           >
-            ⌖ 吸附 {snapEnabled ? "开" : "关"}
+            <WorkspaceIcon name="snap" size={16} /> 吸附 {snapEnabled ? "开" : "关"}
           </button>
           <span className="canvas-separator" />
           <button
@@ -173,21 +171,21 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
             className="canvas-soft-button canvas-import-button"
             onClick={onOpenFilePicker}
           >
-            ＋ 导入素材
+            <WorkspaceIcon name="upload" size={16} /> 导入素材
           </button>
           {!topbarCollapsed && <button
             type="button"
             className={`canvas-soft-button canvas-shortcuts-button ${activePanel === "shortcuts" ? "active" : ""}`}
             onClick={() => onTogglePanel("shortcuts")}
           >
-            ⌨ 快捷键
+            <WorkspaceIcon name="keyboard" size={16} /> 快捷键
           </button>}
           {!topbarCollapsed && <button
             type="button"
             className={`canvas-soft-button canvas-settings-button ${activePanel === "settings" ? "active" : ""}`}
             onClick={() => onTogglePanel("settings")}
           >
-            ⚙ 设置
+            <WorkspaceIcon name="settings" size={16} /> 设置
           </button>}
           {!topbarCollapsed && <>
           <button
@@ -197,7 +195,7 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
             title="资产库（A）"
             onClick={onToggleAssetLibrary}
           >
-            ◈ 资产
+            <WorkspaceIcon name="assets" size={16} /> 资产
           </button>
           <button
             type="button"
@@ -206,7 +204,7 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
             title="项目进度、生成任务和活动记录"
             onClick={() => onTogglePanel("activity")}
           >
-            ◫ 项目
+            <WorkspaceIcon name="folder" size={16} /> 项目
           </button>
           <button
             type="button"
@@ -228,7 +226,7 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
             aria-label={theme === "light" ? "切换深色界面" : "切换浅色界面"}
             title={theme === "light" ? "切换深色界面" : "切换浅色界面"}
           >
-            {theme === "light" ? "☾ 深色" : "☀ 浅色"}
+            <WorkspaceIcon name={theme === "light" ? "moon" : "sun"} size={16} /> {theme === "light" ? "深色" : "浅色"}
           </button>}
           <div className="canvas-topbar-spacer" />
           <span
@@ -249,7 +247,7 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
           title={topbarCollapsed ? "展开顶部工具栏" : "收起顶部工具栏"}
           onClick={onToggleTopbar}
         >
-          <span className="canvas-topbar-toggle-icon" aria-hidden="true">{topbarCollapsed ? "⌄" : "⌃"}</span>
+          <span className="canvas-topbar-toggle-icon" aria-hidden="true"><WorkspaceIcon name={topbarCollapsed ? "chevron" : "up"} size={16} /></span>
           <span>{topbarCollapsed ? "展开工具栏" : "收起"}</span>
         </button>
       </header>
@@ -268,7 +266,7 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
             </div>
             {projectSearchVisible && (
               <label className="canvas-project-search">
-                <span aria-hidden="true">⌕</span>
+                <span aria-hidden="true"><WorkspaceIcon name="search" size={16} /></span>
                 <input
                   ref={projectSearchRef}
                   value={projectQuery}
@@ -276,26 +274,32 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
                   placeholder="搜索项目名称…"
                   onChange={(event) => setProjectQuery(event.target.value)}
                 />
-                {projectQuery && <button type="button" aria-label="清空项目搜索" onClick={() => setProjectQuery("")}>×</button>}
+                {projectQuery && <button type="button" aria-label="清空项目搜索" onClick={() => setProjectQuery("")}><WorkspaceIcon name="close" size={14} /></button>}
               </label>
             )}
             <div className="canvas-project-section-title">切换项目</div>
-            {visibleProjects.map((project) => (
-              <div
-                className={`canvas-project-row ${project.id === activeProjectId ? "active" : ""}`}
-                key={project.id}
-              >
-                <button type="button" onClick={() => onOpenProject(project.id)}>
-                  <span className="canvas-project-dot">✦</span>
-                  <span>
-                    <b>{project.name}</b>
-                    <small>{new Date(project.updatedAt).toLocaleDateString("zh-CN")}</small>
-                  </span>
-                </button>
-                {project.id === activeProjectId && <i>✓</i>}
-              </div>
-            ))}
-            {!visibleProjects.length && <div className="canvas-project-empty">没有匹配的项目</div>}
+            <div className="canvas-project-list">
+              {visibleProjects.map((project) => (
+                <div
+                  className={`canvas-project-row ${project.id === activeProjectId ? "active" : ""}`}
+                  key={project.id}
+                >
+                  <button
+                    type="button"
+                    aria-current={project.id === activeProjectId ? "true" : undefined}
+                    onClick={() => onOpenProject(project.id)}
+                  >
+                    <span className="canvas-project-dot"><WorkspaceIcon name="canvas" size={15} /></span>
+                    <span className="canvas-project-row-copy">
+                      <b title={project.name}>{project.name}</b>
+                      <small>{new Date(project.updatedAt).toLocaleDateString("zh-CN")}</small>
+                    </span>
+                    {project.id === activeProjectId && <WorkspaceIcon name="check" size={15} />}
+                  </button>
+                </div>
+              ))}
+              {!visibleProjects.length && <div className="canvas-project-empty">没有匹配的项目</div>}
+            </div>
             <div className="canvas-project-versions">
               <div className="canvas-project-section-title">版本与创作设定</div>
               <div className="canvas-project-versions-head">
@@ -321,7 +325,7 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
                         title={`删除 ${version.label}`}
                         onClick={() => onDeleteProjectVersion(version.id)}
                       >
-                        <span aria-hidden="true">×</span>
+                        <span aria-hidden="true"><WorkspaceIcon name="close" size={14} /></span>
                       </button>
                     </div>
                   ))}
@@ -329,10 +333,9 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
               ) : <small className="canvas-project-versions-empty">保存后可从这里恢复项目版本</small>}
             </div>
             <CanvasProjectBriefEditor brief={projectBrief} referenceAssetIds={projectReferenceAssetIds} referenceAssets={projectReferenceAssets} onRemoveReference={onRemoveProjectReference} onSave={onSaveProjectBrief} />
-            <div className="canvas-project-footer">
-              <div className="canvas-project-section-title">项目操作</div>
+            <div className="canvas-project-footer" role="group" aria-label="项目操作">
               <div className="canvas-popover-actions">
-                <button type="button" className="canvas-project-primary-action" onClick={onNewProject}>＋ 新建画布</button>
+                <button type="button" className="canvas-project-primary-action" onClick={onNewProject}><WorkspaceIcon name="plus" size={16} /> 新建画布</button>
                 <button
                   type="button"
                   disabled={!currentProject}

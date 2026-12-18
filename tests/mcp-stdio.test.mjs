@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -110,8 +111,12 @@ test('local Filesystem returns exact numbered source lines beyond the regular MC
     const raw = await mcp.callMcpTool(server, 'read_text_file', { path: 'source.ts' });
     assert.equal(raw.isError, false);
     assert.match(raw.text, /结果过长已截断/);
+    const fullText = Array.from({ length: 280 }, (_, index) => `  const line${index + 1} = '${'x'.repeat(80)}';\r`).join('\n');
+    assert.equal(raw.fileTextSha256, createHash('sha256').update(fullText).digest('hex'));
+    assert.equal((await mcp.callMcpTool(server, 'read_text_file', { path: 'source.ts', head: 1 })).fileTextSha256, undefined);
     const required = await mcp.callMcpTool(server, 'read_text_file', { path: 'source.ts', startLine: 275, endLine: 276 });
     assert.equal(required.isError, false);
+    assert.equal(required.fileTextSha256, undefined);
     assert.deepEqual(required.text.split('\n'), [275, 276].map((line) => `${line}:   const line${line} = '${'x'.repeat(80)}';`));
     const found = await mcp.callMcpTool(server, 'read_text_file', { path: 'source.ts', findText: 'LINE275 ' });
     assert.equal(found.isError, false);

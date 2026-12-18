@@ -76,6 +76,11 @@ test('text file fallback classification distinguishes text deliverables from Off
   assert.equal(isHtmlFileGenerationRequested('不要生成 HTML 文件'), false);
 });
 
+test('verb-first HTML delivery wins over an embedded SVG animation format', () => {
+  const instruction = '帮我做一个SVG动画，画面是一个老奶奶骑着鸵鸟在沙漠中奔跑。要求画面精致、细节丰富，并加入一些交互效果。“请交付HTML。';
+  assert.equal(isTextFileFallbackRequested(instruction), true);
+  assert.equal(isHtmlFileGenerationRequested(instruction), true);
+});
 test('an HTML page remains an HTML file when its animation uses SVG', () => {
   const instruction = '生成一个小丑骑单轮车的 SVG 动画 HTML 交互页面，要求具备交互功能，设计要精致，并加入一些小巧思。';
   assert.equal(isHtmlFileGenerationRequested(instruction), true);

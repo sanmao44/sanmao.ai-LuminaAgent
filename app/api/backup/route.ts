@@ -4,7 +4,8 @@ import { isAdminRequest } from '@/lib/auth';
 import { resolveLocalDataDir, resolveProviderConfigDir } from '@/lib/data-paths';
 import { isSqliteActive } from '@/lib/database/sqlite';
 import { getStoredStateForBackup, type StoreData } from '@/lib/store';
-import { BackupRestoreTransaction } from '@/lib/backup-restore-transaction';
+import { BackupRestoreTransaction, withStorageMaintenance } from '@/lib/backup-restore-transaction';
+import { createLocalSnapshotUnderLock } from '@/lib/local-snapshots';
 import { markSqliteDatabaseChanged, openSqliteDatabase, replaceSqliteDomain, sqliteDatabasePath } from '@/lib/database/sqlite';
 
 export const runtime = 'nodejs';
@@ -16,7 +17,10 @@ const keyPath = path.join(providerConfigDir, 'master.key');
 const logPath = path.join(dataDir, 'generation-logs.jsonl');
 
 async function readOptional(file: string) {
-  try { return await readFile(file, 'utf8'); } catch { return ''; }
+  try { return await readFile(file, 'utf8'); } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return '';
+    throw error;
+  }
 }
 
 function validateState(raw: string) {
@@ -61,11 +65,13 @@ export async function POST(request: Request) {
     if (masterKey && !/^[a-f0-9]{64}$/i.test(masterKey)) throw new Error('备份中的主密钥格式无效');
 
     await mkdir(dataDir, { recursive: true });
-    await BackupRestoreTransaction.recover(dataDir);
-    const transaction = new BackupRestoreTransaction(dataDir, `legacy-backup-${process.pid}-${Date.now()}`);
-    let stagedDatabase = '';
-    try {
-      if (isSqliteActive(dataDir)) {
+    await withStorageMaintenance(dataDir, async () => {
+      await BackupRestoreTransaction.recover(dataDir);
+      await createLocalSnapshotUnderLock('before-legacy-restore');
+      const transaction = new BackupRestoreTransaction(dataDir, `legacy-backup-${process.pid}-${Date.now()}`);
+      let stagedDatabase = '';
+      try {
+        if (isSqliteActive(dataDir)) {
         stagedDatabase = path.join(dataDir, `.restore-legacy-db-${process.pid}-${Date.now()}.sqlite`);
         await copyFile(sqliteDatabasePath(dataDir), stagedDatabase);
         const db = openSqliteDatabase(stagedDatabase);
@@ -75,16 +81,17 @@ export async function POST(request: Request) {
         await transaction.copy(stagedDatabase, sqliteDatabasePath(dataDir));
       } else {
         await transaction.write(statePath, state);
+        }
+        if (masterKey && !process.env.SANMAO_MASTER_KEY?.trim()) await transaction.write(keyPath, `${masterKey}\n`);
+        await transaction.write(logPath, generationLogs);
+        await transaction.commit();
+      } catch (error) {
+        await transaction.rollback();
+        throw error;
+      } finally {
+        if (stagedDatabase) await rm(stagedDatabase, { force: true }).catch(() => undefined);
       }
-      if (masterKey && !process.env.SANMAO_MASTER_KEY?.trim()) await transaction.write(keyPath, `${masterKey}\n`);
-      await transaction.write(logPath, generationLogs);
-      await transaction.commit();
-    } catch (error) {
-      await transaction.rollback();
-      throw error;
-    } finally {
-      if (stagedDatabase) await rm(stagedDatabase, { force: true }).catch(() => undefined);
-    }
+    });
     return Response.json({ ok: true, externalMasterKey: Boolean(process.env.SANMAO_MASTER_KEY?.trim()) });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : '恢复服务端数据失败' }, { status: 400 });

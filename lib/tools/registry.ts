@@ -65,6 +65,7 @@ export type ToolGatingContext = {
   /** 本轮明确要求盘点已授权的本地素材目录。 */
   assetDiscovery?: boolean;
   parallelReview?: boolean;
+  delegation?: boolean;
 };
 
 export type ToolDefinition = {
@@ -88,12 +89,6 @@ export type ToolDefinition = {
   gating: (context: ToolGatingContext) => boolean;
   /** 默认 true；置 false 表示运行时禁用：不下发，也拒绝执行。 */
   enabled?: boolean;
-  /**
-   * 模型看不到这个工具（gating 为假），但执行层仍然接受调用。
-   * 只有「调用时机由本地先决策」的工具才该打开，目前是 web_search：
-   * 联网与否在请求模型之前就判断完了，工具分支只是模型跑偏时的兜底。
-   */
-  acceptUnlisted?: boolean;
   /** 远程 MCP 工具的溯源信息；native 工具没有这一项。 */
   mcp?: McpToolMeta;
 };

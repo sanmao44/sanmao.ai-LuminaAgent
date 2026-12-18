@@ -37,6 +37,57 @@ function storedName(url) {
   return new URL(url, 'http://sanmao.test').searchParams.get('name');
 }
 
+test('one configured media library root routes new images, videos and audio into type folders', async () => {
+  await withStorageFixture(async ({ root, store, storage, load }) => {
+    const videoStorage = load('./lib/video-storage');
+    const audioStorage = load('./lib/audio-storage');
+    const library = path.join(root, 'unified-library');
+    await store.patchSettings({ mediaStoragePath: library });
+    const state = await store.getPublicState();
+    assert.equal(state.settings.mediaStoragePath, library);
+    assert.equal(state.settings.imageStoragePath, path.join(library, 'images'));
+    assert.equal(state.settings.videoStoragePath, path.join(library, 'videos'));
+    assert.equal(state.settings.audioStoragePath, path.join(library, 'audio'));
+    assert.equal(state.settings.mediaStorageUsesLegacyPaths, false);
+
+    const image = await storage.persistImageBuffer(png, 'image/png', state.settings.imageStoragePath);
+    const video = await videoStorage.persistVideoBuffer(Buffer.from('video'), 'video/mp4', state.settings.videoStoragePath);
+    const audio = await audioStorage.persistAudioBuffer(Buffer.from('audio'), 'audio/mpeg', state.settings.audioStoragePath);
+    assert.equal(image.path, path.join(library, 'images'));
+    assert.equal(video.path, path.join(library, 'videos'));
+    assert.equal(audio.path, path.join(library, 'audio'));
+    for (const kind of ['images', 'videos', 'audio']) {
+      const files = await fsPromises.readdir(path.join(library, kind));
+      assert.equal(files.some((name) => name.startsWith('.sanmao-storage-')), false);
+      assert.equal(files.length, 1);
+    }
+  });
+});
+
+test('unifying a legacy split library keeps old files readable without moving them', async () => {
+  await withStorageFixture(async ({ root, store, storage, load, media }) => {
+    const videoStorage = load('./lib/video-storage');
+    const imageRoot = path.join(root, 'old-images');
+    const videoRoot = path.join(root, 'old-videos');
+    await store.patchSettings({ imageStoragePath: imageRoot, videoStoragePath: videoRoot });
+    const oldImage = await storage.persistImageBuffer(png, 'image/png', imageRoot);
+    const oldVideo = await videoStorage.persistVideoBuffer(Buffer.from('old-video'), 'video/mp4', videoRoot);
+
+    const library = path.join(root, 'new-media-library');
+    await store.patchSettings({ mediaStoragePath: library });
+    const state = await store.getPublicState();
+    assert.equal(state.settings.mediaStorageUsesLegacyPaths, false);
+    assert.equal(storage.resolveStoredFileWithFallback(state.settings.imageStoragePath, oldImage.name), path.join(imageRoot, oldImage.name));
+    assert.equal(videoStorage.resolveStoredVideoFileWithFallback(state.settings.videoStoragePath, oldVideo.name), path.join(videoRoot, oldVideo.name));
+    assert.deepEqual(await fsPromises.readdir(imageRoot), [oldImage.name]);
+    assert.deepEqual(await fsPromises.readdir(videoRoot), [oldVideo.name]);
+    assert.ok(media.lookupOnlyMediaRoots('image').includes(imageRoot));
+    assert.ok(media.lookupOnlyMediaRoots('video').includes(videoRoot));
+    assert.equal(state.settings.imageStoragePath, path.join(library, 'images'));
+    assert.equal(state.settings.videoStoragePath, path.join(library, 'videos'));
+  });
+});
+
 test('switching default → custom A → custom B → default keeps old image URLs readable without moving files', async () => {
   await withStorageFixture(async ({ root, storage, store }) => {
     const original = await storage.persistImageBuffer(png);

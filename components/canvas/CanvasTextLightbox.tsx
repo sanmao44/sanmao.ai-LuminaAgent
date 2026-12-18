@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CanvasNode } from "@/lib/canvas/types";
 
@@ -201,7 +202,7 @@ export default function CanvasTextLightbox({
             {!editing && editable && <button className="canvas-text-edit-trigger" type="button" onClick={() => { setDraft(text); clearSelection(); setEditing(true); }}>编辑</button>}
             {!editing && <button type="button" onClick={() => void copyText()}>复制全文</button>}
             <button type="button" onClick={onClose} aria-label="关闭 Agent 回复">
-              ×
+              <WorkspaceIcon name="close" size={18} />
             </button>
           </div>
         </header>

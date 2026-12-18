@@ -30,13 +30,23 @@ if [ ! -x node_modules/.bin/next ] || [ ! -x node_modules/ffmpeg-static/ffmpeg ]
   if [ -f package-lock.json ] && [ ! -d node_modules ]; then npm ci --include=dev --prefer-offline; else npm install --include=dev --prefer-offline; fi
   printf '%s' "$DEPENDENCY_FINGERPRINT" > node_modules/.sanmao-deps.sha256
 fi
-if [ ! -f .next/BUILD_ID ]; then npm run build; fi
 PORT="${SANMAO_PORT:-3210}"
 case "$PORT" in
   ''|*[!0-9]*) PORT=3210 ;;
 esac
 if [ "$PORT" -lt 1024 ] || [ "$PORT" -gt 65525 ]; then PORT=3210; fi
 if [ "$PORT" -ge 3210 ] && [ "$PORT" -le 3220 ]; then PORT=3210; fi
+SOURCE_MARKER="$ROOT_DIR/.next/.sanmao-source-fingerprint"
+CURRENT_SOURCE=$(node "$SCRIPT_DIR/scripts/source-fingerprint.mjs" --root "$ROOT_DIR")
+BUILT_SOURCE=$(tr -d '\r\n' < "$SOURCE_MARKER" 2>/dev/null || true)
+if [ ! -f .next/BUILD_ID ] || [ -z "$CURRENT_SOURCE" ] || [ "$CURRENT_SOURCE" != "$BUILT_SOURCE" ]; then
+  if curl --noproxy '*' -fsS --connect-timeout 0.3 --max-time 1 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+    printf '%s\n' '已有服务正在运行，请从应用内重启以安全更新。' >&2
+    exit 1
+  fi
+  npm run build
+  printf '%s\n' "$CURRENT_SOURCE" > "$SOURCE_MARKER"
+fi
 resolve_provider_config_dir() {
   CONFIG_DIR="${SANMAO_PROVIDER_CONFIG_DIR:-${SANMAO_DATA_DIR:-}}"
   if [ -n "$CONFIG_DIR" ]; then
@@ -79,9 +89,16 @@ SHARED_MEDIA_RELAY_CONFIGURED=0
 if node "$SCRIPT_DIR/scripts/media-relay-policy.mjs" --has-default-relay; then
   SHARED_MEDIA_RELAY_CONFIGURED=1
 fi
-if [ "$MEDIA_RELAY_REQUIRED" -eq 1 ] && [ "$SHARED_MEDIA_RELAY_CONFIGURED" -eq 0 ]; then
-  unset SANMAO_RELAY_MODE SANMAO_RELAY_PUBLIC_BASE_URL
+case "${SANMAO_MEDIA_RELAY_URL:-}" in
+  https://*.trycloudflare.com|https://*.trycloudflare.com/) unset SANMAO_MEDIA_RELAY_URL ;;
+esac
+FREE_RELAY_REQUESTED=0
+if free_relay_should_start "$MEDIA_RELAY_REQUIRED" "${SANMAO_MEDIA_RELAY_URL:-}"; then FREE_RELAY_REQUESTED=1; fi
+if [ "$FREE_RELAY_REQUESTED" -eq 1 ]; then
+  free_relay_ensure_upload_token || { printf '%s\n' '无法为免费媒体中转生成临时授权。' >&2; exit 1; }
+  unset SANMAO_RELAY_MODE SANMAO_RELAY_PUBLIC_BASE_URL SANMAO_RELAY_FAILOVER_ENABLED
   export SANMAO_RELAY_MODE=1
+  export SANMAO_RELAY_FAILOVER_ENABLED=1
   case "${SANMAO_MEDIA_RELAY_URL:-}" in
     https://*.trycloudflare.com|https://*.trycloudflare.com/) unset SANMAO_MEDIA_RELAY_URL ;;
   esac
@@ -93,8 +110,8 @@ else
     https://*.trycloudflare.com|https://*.trycloudflare.com/) unset SANMAO_MEDIA_RELAY_URL ;;
   esac
   free_relay_stop "$ROOT_DIR"
-  if [ "$MEDIA_RELAY_REQUIRED" -eq 1 ] && [ "$SHARED_MEDIA_RELAY_CONFIGURED" -eq 1 ]; then
-    printf '%s\n' '已配置固定媒体中转地址，跳过本机临时通道。'
+  if [ "$MEDIA_RELAY_REQUIRED" -eq 1 ] && [ -n "${SANMAO_MEDIA_RELAY_URL:-}" ]; then
+    printf '%s\n' '已配置自定义媒体中转地址，跳过本机临时通道。'
   fi
 fi
 export SANMAO_LIFECYCLE=1
@@ -123,9 +140,10 @@ if [ "$READY" -ne 1 ]; then
   printf '%s\n' 'SANMAO.AI 服务启动超时。' >&2
   exit 1
 fi
-if [ "$MEDIA_RELAY_REQUIRED" -eq 1 ] && [ "$SHARED_MEDIA_RELAY_CONFIGURED" -eq 0 ]; then
+if [ "$FREE_RELAY_REQUESTED" -eq 1 ]; then
   if RELAY_URL=$(free_relay_start "$ROOT_DIR" "$PORT"); then
     export SANMAO_RELAY_MODE=1
+    export SANMAO_RELAY_FAILOVER_ENABLED=1
     export SANMAO_RELAY_PUBLIC_BASE_URL="$RELAY_URL"
     export SANMAO_MEDIA_RELAY_URL="$RELAY_URL"
   else

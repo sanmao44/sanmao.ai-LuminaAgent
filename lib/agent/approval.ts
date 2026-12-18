@@ -9,11 +9,13 @@
  * 所以浏览器动作按「最近看到的页面内容 + 参数」判风险，而不是按工具名一刀切。
  */
 import { randomUUID } from 'node:crypto';
+import type { AgentTerminalReview } from '@/packages/contracts/agent-plan';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { resolveLocalDataDir } from '@/lib/data-paths';
 import type { ToolDefinition, ToolGatingContext, ToolRisk } from '@/lib/tools/registry';
 import type { AgentApprovalCall, AgentFilesystemUndo, AgentProjectTypecheckRequest } from '@/packages/contracts/agent';
+import type { LocalPackageApproval } from '@/packages/contracts/local-device';
 import type { HyperframesRequest } from '@/packages/contracts/local-command';
 import type { AgentExplicitReasoningEffort } from '@/packages/contracts/agent-reasoning';
 import type { AgentProjectCommandRequest } from '@/packages/contracts/project-command';
@@ -98,6 +100,7 @@ const BROWSER_EGRESS_TOOLS = new Set(['browser_file_upload', 'browser_drop']);
 
 /** 免不掉确认的工具（见 unbypassableApprovalReason）与给用户看的理由。 */
 const UNBYPASSABLE_APPROVAL_REASONS: ReadonlyMap<string, string> = new Map([
+  ['device_install', '它会在本机安装应用'],
   ...[...BROWSER_CODE_TOOLS].map((name) => [name, '它会在页面里执行代码'] as const),
   ...[...BROWSER_EGRESS_TOOLS].map((name) => [name, '它会把本机文件传到外部站点'] as const),
 ]);
@@ -118,10 +121,13 @@ export type PendingToolCall = {
   reason: string;
   args: unknown;
   filesystemEdit?: FilesystemEditApproval;
+  serverConfigDigest?: string;
+  requiresMediaReceipt?: true;
   projectTypecheck?: AgentProjectTypecheckRequest;
   projectCommand?: AgentProjectCommandRequest;
   projectTerminal?: AgentProjectTerminalRequest;
   hyperframes?: HyperframesRequest;
+  deviceInstall?: LocalPackageApproval;
   /** Server-selected page navigation: no model or generic MCP continuation after approval. */
   browserLink?: { url: string; serverConfigDigest?: string };
 };
@@ -131,6 +137,8 @@ export type PendingToolCall = {
  * 发出去的对话、模型的工具调用消息、已经执行出来的结果、还没执行的调用。
  */
 export type ToolApprovalRecord = {
+  /** Set by the live managed run, never supplied by the model or the approval client. */
+  assistantRunId?: string;
   id: string;
   createdAt: number;
   expiresAt: number;
@@ -146,6 +154,7 @@ export type ToolApprovalRecord = {
   projectDirectory?: string;
   /** Number of follow-up terminal approvals already proposed for this turn. */
   terminalFollowUps?: number;
+  terminalReview?: AgentTerminalReview;
 };
 
 /**
@@ -580,6 +589,7 @@ export function describePendingCall(call: PendingToolCall): AgentApprovalCall {
     ...(call.projectTypecheck ? { operation: { type: 'project-typecheck', directory: call.projectTypecheck.directory } } : {}),
     ...(call.projectCommand ? { operation: { type: 'project-command', commandId: call.projectCommand.commandId, directory: call.projectCommand.directory } } : {}),
     ...(call.projectTerminal ? { operation: { type: 'project-terminal', directory: call.projectTerminal.directory, command: call.projectTerminal.command } } : {}),
+    ...(call.deviceInstall ? { operation: { type: 'install-package', packageId: call.deviceInstall.packageId, version: call.deviceInstall.version } } : {}),
     ...(call.hyperframes ? { operation: { type: 'hyperframes-render', project: call.hyperframes.project, output: call.hyperframes.output } } : {}),
   };
 }

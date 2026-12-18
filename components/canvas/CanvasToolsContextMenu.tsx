@@ -1,6 +1,7 @@
 "use client";
 
 import AgentOrb from "@/components/AgentOrb";
+import CanvasActionIcon from "@/components/canvas/CanvasActionIcon";
 import { CanvasContextMenuFrame } from "@/components/canvas/CanvasContextMenu";
 
 export type CanvasToolsContextMenuPosition = {
@@ -77,22 +78,22 @@ export default function CanvasToolsContextMenu({
         onUpload(position.world);
       }}
     >
-      <span className="canvas-menu-icon" aria-hidden="true">⇧</span>
+      <span className="canvas-menu-icon" aria-hidden="true"><CanvasActionIcon name="upload" /></span>
       <span className="canvas-menu-copy">
         <b>上传</b>
       </span>
-      <span className="canvas-menu-arrow" aria-hidden="true">›</span>
+      <span className="canvas-menu-arrow" aria-hidden="true"><CanvasActionIcon name="chevron-right" /></span>
     </button>
     <button
       type="button"
       className="canvas-menu-item canvas-menu-item-create"
       onClick={onOpenCreate}
     >
-      <span className="canvas-menu-icon" aria-hidden="true">＋</span>
+      <span className="canvas-menu-icon" aria-hidden="true"><CanvasActionIcon name="add-node" /></span>
       <span className="canvas-menu-copy">
         <b>添加节点</b>
       </span>
-      <span className="canvas-menu-arrow" aria-hidden="true">›</span>
+      <span className="canvas-menu-arrow" aria-hidden="true"><CanvasActionIcon name="chevron-right" /></span>
     </button>
     <button
       type="button"
@@ -102,7 +103,7 @@ export default function CanvasToolsContextMenu({
         void onPaste(position.world);
       }}
     >
-      <span className="canvas-menu-icon" aria-hidden="true">⌘</span>
+      <span className="canvas-menu-icon" aria-hidden="true"><CanvasActionIcon name="paste" /></span>
       <span className="canvas-menu-copy">
         <b>粘贴</b>
       </span>
@@ -118,7 +119,7 @@ export default function CanvasToolsContextMenu({
       }}
       disabled={!canUndo}
     >
-      <span className="canvas-menu-icon" aria-hidden="true">↶</span>
+      <span className="canvas-menu-icon" aria-hidden="true"><CanvasActionIcon name="undo" /></span>
       <span className="canvas-menu-copy">
         <b>撤销</b>
       </span>
@@ -133,7 +134,7 @@ export default function CanvasToolsContextMenu({
       }}
       disabled={!canRedo}
     >
-      <span className="canvas-menu-icon" aria-hidden="true">↷</span>
+      <span className="canvas-menu-icon" aria-hidden="true"><CanvasActionIcon name="redo" /></span>
       <span className="canvas-menu-copy">
         <b>重做</b>
       </span>
@@ -148,11 +149,11 @@ export default function CanvasToolsContextMenu({
         onArrange();
       }}
     >
-      <span className="canvas-menu-icon" aria-hidden="true">⌗</span>
+      <span className="canvas-menu-icon" aria-hidden="true"><CanvasActionIcon name="arrange-grid" /></span>
       <span className="canvas-menu-copy">
         <b>一键整理</b>
       </span>
-      <span className="canvas-menu-arrow" aria-hidden="true">›</span>
+      <span className="canvas-menu-arrow" aria-hidden="true"><CanvasActionIcon name="chevron-right" /></span>
     </button>
     <button
       type="button"
@@ -162,7 +163,7 @@ export default function CanvasToolsContextMenu({
         onFit();
       }}
     >
-      <span className="canvas-menu-icon" aria-hidden="true">⛶</span>
+      <span className="canvas-menu-icon" aria-hidden="true"><CanvasActionIcon name="fit" /></span>
       <span className="canvas-menu-copy">
         <b>适应视图</b>
       </span>
@@ -178,7 +179,7 @@ export default function CanvasToolsContextMenu({
       disabled={!emptyContentCount}
       title="删除没有实际内容的节点，包括已连线节点；可通过撤销恢复"
     >
-      <span className="canvas-menu-icon" aria-hidden="true">⌫</span>
+      <span className="canvas-menu-icon" aria-hidden="true"><CanvasActionIcon name="clean" /></span>
       <span className="canvas-menu-copy">
         <b>清理空内容（{emptyContentCount}）</b>
       </span>

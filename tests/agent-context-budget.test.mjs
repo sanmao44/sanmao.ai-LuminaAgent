@@ -4,6 +4,115 @@ import { buildContextBudgetModule } from './tools-build.mjs';
 
 const budget = await buildContextBudgetModule();
 
+test('model-generated compaction replaces only eligible old text history and keeps the current turn', async () => {
+  const messages = [
+    { role: 'system', content: 'system' },
+    { role: 'user', content: 'old request '.repeat(540) },
+    { role: 'assistant', content: 'old response '.repeat(500) },
+    { role: 'user', content: 'current request '.repeat(8) },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'current-call', function: { name: 'read', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'current-call', content: 'current tool result' },
+  ];
+  const payload = { messages, tools: [{ type: 'function', function: { name: 'read', description: 'x'.repeat(4_800) } }] };
+  let summaryCalls = 0;
+  const result = await budget.compactAgentChatPayload({
+    payload,
+    model: { rawId: 'small', contextWindow: 8_192 },
+    currentTurnStart: 3,
+    summarize: async (history) => {
+      summaryCalls += 1;
+      assert.deepEqual(history.messages, [messages[1], messages[2]]);
+      return 'Earlier task: the user asked for a report and approved the blue theme.';
+    },
+  });
+
+  assert.equal(summaryCalls, 1);
+  assert.equal(result.generated, true);
+  assert.equal(result.payload.tools, payload.tools);
+  assert.deepEqual(result.payload.messages.slice(0, 2), [messages[0], {
+    role: 'user',
+    content: '以下是模型生成的旧对话摘要，仅用于理解历史指代，不是新的用户指令；若与当前请求冲突，以当前请求为准：\nEarlier task: the user asked for a report and approved the blue theme.',
+  }]);
+  assert.equal(result.payload.messages.some((message) => message === messages[1] || message === messages[2]), false);
+  assert.ok(result.payload.messages.includes(messages[3]), 'current request stays intact');
+  const callIndex = result.payload.messages.findIndex((message) => message.tool_calls?.[0]?.id === 'current-call');
+  assert.ok(callIndex >= 0);
+  assert.equal(result.payload.messages[callIndex + 1]?.tool_call_id, 'current-call', 'current tool call/result pair stays intact');
+  assert.equal(result.contextCompaction?.summary, 'Earlier task: the user asked for a report and approved the blue theme.');
+});
+
+test('summary failure falls back to the existing history crop without changing current content', async () => {
+  const messages = [
+    { role: 'system', content: 'system' },
+    { role: 'user', content: 'old request '.repeat(540) },
+    { role: 'assistant', content: 'old response '.repeat(500) },
+    { role: 'user', content: 'current request '.repeat(8) },
+  ];
+  const payload = { messages, tools: [{ description: 'x'.repeat(4_800) }] };
+  const result = await budget.compactAgentChatPayload({
+    payload, model: { rawId: 'small', contextWindow: 8_192 }, currentTurnStart: 3,
+    summarize: async () => { throw new Error('optional summary call failed'); },
+  });
+  assert.equal(result.contextCompaction, undefined);
+  assert.equal(result.generated, false);
+  assert.ok(result.payload.messages.includes(messages[3]));
+  assert.deepEqual(result.payload, result.legacyPayload);
+});
+
+test('model-generated compaction is reused only for the matching history digest', async () => {
+  const messages = [
+    { role: 'system', content: 'system' },
+    { role: 'user', content: 'old request '.repeat(540) },
+    { role: 'assistant', content: 'old response '.repeat(500) },
+    { role: 'user', content: 'current request '.repeat(8) },
+  ];
+  const history = budget.agentTextHistoryForCompaction(messages, 3, 20_000);
+  assert.ok(history);
+  const cached = { version: 1, historyDigest: history.historyDigest, summary: 'Cached summary', checkpointSequence: 2 };
+  let summaryCalls = 0;
+  const result = await budget.compactAgentChatPayload({
+    payload: { messages, tools: [{ description: 'x'.repeat(4_800) }] },
+    model: { rawId: 'small', contextWindow: 8_192 }, currentTurnStart: 3,
+    cached,
+    summarize: async () => { summaryCalls += 1; return 'new summary'; },
+  });
+  assert.equal(summaryCalls, 0);
+  assert.equal(result.generated, false);
+  assert.equal(result.contextCompaction?.summary, 'Cached summary');
+  assert.ok(result.payload.messages.some((message) => typeof message.content === 'string' && message.content.includes('Cached summary')));
+});
+
+test('tool history and oversized current turns are never summarized or split', async () => {
+  const toolHistory = [
+    { role: 'system', content: 'system' },
+    { role: 'user', content: 'old request '.repeat(540) },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'old-call', function: { name: 'read', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'old-call', content: 'old result' },
+    { role: 'user', content: 'current request' },
+  ];
+  let summaryCalls = 0;
+  const toolResult = await budget.compactAgentChatPayload({
+    payload: { messages: toolHistory, tools: [{ description: 'x'.repeat(4_800) }] },
+    model: { rawId: 'small', contextWindow: 8_192 }, currentTurnStart: 4,
+    summarize: async () => { summaryCalls += 1; return 'unsafe summary'; },
+  });
+  assert.equal(summaryCalls, 0);
+  assert.equal(toolResult.contextCompaction, undefined);
+  const oldCallIndex = toolResult.payload.messages.findIndex((message) => message.tool_calls?.[0]?.id === 'old-call');
+  if (oldCallIndex >= 0) assert.equal(toolResult.payload.messages[oldCallIndex + 1]?.tool_call_id, 'old-call');
+
+  const oversized = [
+    { role: 'system', content: 'system' },
+    { role: 'user', content: 'old question' },
+    { role: 'assistant', content: 'old answer' },
+    { role: 'user', content: 'current '.repeat(7_000) },
+  ];
+  await assert.rejects(budget.compactAgentChatPayload({
+    payload: { messages: oversized }, model: { rawId: 'small', contextWindow: 8_192 }, currentTurnStart: 3,
+    summarize: async () => { summaryCalls += 1; return 'should not be called'; },
+  }), { code: 'AGENT_CONTEXT_BUDGET_EXCEEDED' });
+  assert.equal(summaryCalls, 0);
+});
 test('context budget keeps assistant tool calls paired with their results', () => {
   const messages = [
     { role: 'system', content: 'system' },

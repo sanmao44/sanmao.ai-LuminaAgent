@@ -1,5 +1,6 @@
 'use client';
 
+import WorkspaceIcon from '@/components/WorkspaceIcon';
 import { createPortal } from 'react-dom';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent } from 'react';
@@ -148,8 +149,8 @@ export default function ModelLibraryProviderPicker({ providers, value, onChange 
       onPointerCancel={(event) => event.stopPropagation()}
       onWheel={(event) => event.stopPropagation()}
     >
-      <div className="model-picker-panel-head"><div><strong>选择默认厂商</strong><small>{providers.length} 家厂商 · 按名称或 ID 搜索</small></div><button type="button" onClick={() => { setOpen(false); triggerRef.current?.focus(); }} aria-label="关闭">×</button></div>
-      <label className="model-picker-search model-library-provider-search"><span aria-hidden="true">⌕</span><input
+      <div className="model-picker-panel-head"><div><strong>选择默认厂商</strong><small>{providers.length} 家厂商 · 按名称或 ID 搜索</small></div><button type="button" onClick={() => { setOpen(false); triggerRef.current?.focus(); }} aria-label="关闭"><WorkspaceIcon name="close" size={16} /></button></div>
+      <label className="model-picker-search model-library-provider-search"><span aria-hidden="true"><WorkspaceIcon name="search" size={16} /></span><input
         ref={searchRef}
         value={query}
         onChange={(event) => {
@@ -166,10 +167,10 @@ export default function ModelLibraryProviderPicker({ providers, value, onChange 
         aria-controls={optionListId}
         aria-activedescendant={`model-library-provider-option-${encodeURIComponent(highlightedValue || 'auto')}`}
         placeholder="搜索厂商名称或 ID"
-      /><kbd>Esc</kbd>{query && <button type="button" aria-label="清空搜索" onClick={() => { setQuery(''); setHighlightedValue(value || ''); searchRef.current?.focus(); }}>×</button>}</label>
+      /><kbd>Esc</kbd>{query && <button type="button" aria-label="清空搜索" onClick={() => { setQuery(''); setHighlightedValue(value || ''); searchRef.current?.focus(); }}><WorkspaceIcon name="close" size={16} /></button>}</label>
       <div className="model-library-provider-list" id={optionListId} role="listbox" aria-label="可用厂商">
         <button type="button" role="option" id="model-library-provider-option-auto" aria-selected={!value} className={`model-library-provider-option ${!value ? 'selected' : ''} ${highlightedValue === '' ? 'highlighted' : ''}`} onMouseEnter={() => setHighlightedValue('')} onClick={() => choose('')}>
-          <span><strong>自动 · 不指定厂商</strong><small>按可用模型自动回退</small></span><b>自动</b>{!value && <i aria-hidden="true">✓</i>}
+          <span><strong>自动 · 不指定厂商</strong><small>按可用模型自动回退</small></span><b>自动</b>{!value && <i aria-hidden="true"><WorkspaceIcon name="check" size={14} /></i>}
         </button>
         {filteredProviders.map((provider) => <button
           type="button"
@@ -180,7 +181,7 @@ export default function ModelLibraryProviderPicker({ providers, value, onChange 
           key={provider.id}
           onMouseEnter={() => setHighlightedValue(provider.id)}
           onClick={() => choose(provider.id)}
-        ><span><strong>{provider.name}</strong><small>{provider.id}</small></span><b>{provider.availableModelCount} 个可用模型</b>{provider.id === value && <i aria-hidden="true">✓</i>}</button>)}
+        ><span><strong>{provider.name}</strong><small>{provider.id}</small></span><b>{provider.availableModelCount} 个可用模型</b>{provider.id === value && <i aria-hidden="true"><WorkspaceIcon name="check" size={14} /></i>}</button>)}
         {!filteredProviders.length && <div className="model-picker-empty">没有找到匹配的厂商</div>}
       </div>
     </div>, document.body)}

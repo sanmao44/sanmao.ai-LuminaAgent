@@ -264,9 +264,6 @@ type ProviderFailure = Error & ModelProviderFailure & {
   providerUsage?: Record<string, unknown>;
   providerUrl?: string;
   providerMethod?: string;
-  providerPossiblyAccepted?: boolean;
-  providerAcceptedTask?: boolean;
-  providerTaskId?: string;
 };
 
 /** Convert provider failures into a short message the Agent panel can act on. */
@@ -437,12 +434,15 @@ async function parseResponse(response: Response, allowSvgOutput = false) {
   }
   const responseRequestId = requestIdFrom(data, text, response.headers);
   if (!response.ok) {
-    throw providerResponseError(response.status, data, text, responseRequestId);
+    throw providerResponseError(response.status, data, text, responseRequestId, response.headers);
   }
   return attachProviderResponseMeta(data, { contentType, byteLength: bytes.byteLength, status: response.status, requestId: responseRequestId });
 }
 
-function providerResponseError(status: number, data: any, text: string, requestId = '') {
+function providerResponseError(status: number, data: any, text: string, requestId = '', headers?: Headers) {
+  const retryAfter = status === 429 ? headers?.get('retry-after')?.trim() : undefined;
+  const delay = retryAfter && /^\d+$/u.test(retryAfter) ? Number(retryAfter) * 1000
+    : retryAfter && /GMT$/iu.test(retryAfter) ? Date.parse(retryAfter) - Date.now() : NaN;
   const detail = data?.error?.message || data?.error || data?.message || text || `HTTP ${status}`;
   const detailText = typeof detail === 'string' ? detail.slice(0, 900) : JSON.stringify(detail).slice(0, 900);
   const prefix = status === 401
@@ -468,6 +468,7 @@ function providerResponseError(status: number, data: any, text: string, requestI
     providerStatus: status,
     ...(providerErrorCode ? { providerErrorCode, code: providerErrorCode } : {}),
     providerRequestId: requestId,
+    ...(Number.isFinite(delay) && delay >= 0 ? { providerRetryAfterMs: delay } : {}),
     ...(status >= 500 ? { providerPossiblyAccepted: true } : {}),
   });
 }
@@ -495,15 +496,24 @@ function combineStreamSignals(signal: AbortSignal, timeoutSignal: AbortSignal) {
   return controller.signal;
 }
 
+function providerConnectionCode(error: unknown) {
+  const source = error instanceof Error ? error : undefined;
+  const cause = source?.cause && typeof source.cause === 'object' ? source.cause as { code?: unknown } : undefined;
+  return String(cause?.code || (source as { code?: unknown } | undefined)?.code || '').toUpperCase();
+}
+
 function connectionFailure(url: string, error: unknown, method = 'GET') {
   const host = (() => { try { return new URL(url).host; } catch { return url; } })();
   const path = (() => { try { return new URL(url).pathname || '/'; } catch { return url; } })();
   const source = error instanceof Error ? error : new Error(String(error));
   const cause = source.cause && typeof source.cause === 'object' ? source.cause as { code?: unknown; message?: unknown } : undefined;
-  const code = String(cause?.code || '').toUpperCase();
+  const code = providerConnectionCode(source);
   const detail = String(cause?.message || source.message || '').trim();
   const lowLevel = code || source.name || 'FETCH_FAILED';
-  const possiblyAccepted = method === 'POST';
+  // Only transport codes that establish a failed connection are safe to replay.
+  // Socket resets, response timeouts and error text cannot prove non-submission.
+  const preConnect = /^(?:EAI_AGAIN|ENOTFOUND|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT)$/u.test(code);
+  const possiblyAccepted = method === 'POST' && !preConnect;
 
   if (source.name === 'TimeoutError' || /TIMEOUT|TIMEDOUT/.test(code) || /timed out/i.test(detail)) {
     return decorateProviderFailure(new Error(`调用 ${method} ${host}${path} 超时。${possiblyAccepted ? '请求可能已被服务商接收并产生费用，请先查服务商任务/用量，再决定是否重试。' : '请检查服务商 API 地址、网络、DNS 和防火墙。'}（${lowLevel}）`), {
@@ -543,7 +553,7 @@ async function fetchJson(url: string, init: RequestInit, timeout = 120000, signa
   } catch (error) {
     if (signal?.aborted) throw signal.reason || error;
     if (error instanceof Error && (error as Error & { providerResponse?: boolean }).providerResponse) throw error;
-    if (error instanceof Error && (error.name === 'TimeoutError' || /timed out/i.test(error.message))) throw providerTimeoutFailure(url, timeout, method);
+    if (error instanceof Error && !providerConnectionCode(error) && (error.name === 'TimeoutError' || /timed out/i.test(error.message))) throw providerTimeoutFailure(url, timeout, method);
     throw connectionFailure(url, error, method);
   }
 }
@@ -944,7 +954,7 @@ export async function externalRouteClassificationCompletion(provider: RuntimePro
   const data = await requestJevSystemOne(provider, rawModelId, state, {
     route: {
       type: 'choice',
-      instructions: '当前请求需要哪种外部能力？只根据用户实际要完成的事情判断，不因提到工具名称而调用。',
+      instructions: '只判断请求是否需要指定的 proposedRoute。仅可选择该候选项或 none。反馈、否定、提到工具或需求不明都选 none。',
       criteria: {
         none: '不需要访问外部信息或已连接服务；包括普通问答、解释、写作和创意生成。',
         web: '需要查询当前信息、外部实时事实或核验公开网页内容。',
@@ -2058,10 +2068,15 @@ async function waitForApimartTask(provider: RuntimeProvider, initial: any, signa
   throw acceptedProviderTaskError(new Error('APIMart 图片任务等待超时，请稍后到服务商后台查看任务状态'), taskId);
 }
 
-function upscaleStatusEndpoint(provider: RuntimeProvider, taskId: string, initial?: any) {
-  const configured = String(provider.imageUpscaleStatusPath || initial?.status_url || (provider.platform === '65535' ? '/v1/tasks/{taskId}' : '')).trim();
-  if (!configured) return '';
-  const path = configured.includes('{taskId}') ? configured.replaceAll('{taskId}', encodeURIComponent(taskId)) : `${configured.replace(/\/+$/, '')}/${encodeURIComponent(taskId)}`;
+function upscaleStatusEndpoint(provider: RuntimeProvider, taskId: string, initial: { status_url?: unknown }) {
+  const configured = String(provider.imageUpscaleStatusPath || '').trim();
+  const receiptUrl = typeof initial?.status_url === 'string' ? initial.status_url.trim() : '';
+  const target = configured || receiptUrl || (is65535Provider(provider) ? '/v1/tasks/{taskId}' : '');
+  if (!target) return '';
+  const id = encodeURIComponent(taskId);
+  const path = /\{(?:taskId|task_id|id)\}/.test(target)
+    ? target.replace(/\{(?:taskId|task_id|id)\}/g, id)
+    : configured ? `${target.replace(/\/+$/, '')}/${id}` : target;
   if (/^https?:\/\//i.test(path)) return path;
   const base = runtimeBaseUrl(provider).replace(/\/+$/, '');
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
@@ -2073,9 +2088,10 @@ function upscaleStatusEndpoint(provider: RuntimeProvider, taskId: string, initia
   return `${base}${suffix.startsWith('/') ? suffix : `/${suffix}`}`;
 }
 
-async function waitForUpscaleTask(provider: RuntimeProvider, initial: any, signal?: AbortSignal) {
+async function waitForUpscaleTask(provider: RuntimeProvider, initial: any, signal?: AbortSignal, onTaskAccepted?: (taskId: string) => Promise<void>) {
   const taskId = taskIdFrom(initial);
   if (!taskId) return normalizeImages(initial);
+  await onTaskAccepted?.(taskId);
   const statusUrl = upscaleStatusEndpoint(provider, taskId, initial);
   if (!statusUrl) throw acceptedProviderTaskError(new Error(`服务商返回了异步任务 ${taskId}，请在“接口服务 → 高级兼容设置”填写图片超分任务查询路径，例如 /tasks/{taskId}`), taskId);
   const deadline = Date.now() + IMAGE_REQUEST_TIMEOUT;
@@ -2119,7 +2135,7 @@ async function waitForUpscaleTask(provider: RuntimeProvider, initial: any, signa
     const images = extractImages(data);
     if (images.length) return normalizeImages(data);
     const status = taskStatusFrom(data);
-    if (/(fail|error|cancel|reject)/.test(status)) throw new Error(String(data?.error_message || data?.error?.message || data?.error || data?.message || `超分任务失败：${status}`));
+    if (/(?:^|[_ -])(?:fail(?:ed|ure)?|error|cancel(?:led|ed)|rejected)$/.test(status.trim())) throw terminalProviderTaskError(String(data?.error_message || data?.error?.message || data?.error || data?.message || `超分任务失败：${status}`));
   }
   throw acceptedProviderTaskError(new Error('图片超分任务等待超时，请稍后到服务商控制台查看任务状态'), taskId);
 }
@@ -2403,7 +2419,7 @@ export async function generateImageWithReferences(provider: RuntimeProvider, raw
   return editImage(provider, rawModelId, { ...input, fidelity: input.fidelity || 'high' }, signal);
 }
 
-export async function upscaleImage(provider: RuntimeProvider, rawModelId: string, input: { reference: string; size: string; prompt?: string; seed?: number; colorCorrection?: string; resizeMethod?: string }, signal?: AbortSignal): Promise<GeneratedImage[]> {
+export async function upscaleImage(provider: RuntimeProvider, rawModelId: string, input: { reference: string; size: string; prompt?: string; seed?: number; colorCorrection?: string; resizeMethod?: string; onTaskAccepted?: (taskId: string) => Promise<void> }, signal?: AbortSignal): Promise<GeneratedImage[]> {
   if (provider.videoTransport === 'jimeng-cli' || provider.platform === 'jimeng-cli') return (await import('./jimeng-image')).runJimengImageUpscale(provider, input, signal);
   const reference = normalizeReference(input.reference);
   if (!/^\d+x\d+$/i.test(input.size)) throw new Error('SeedVR2 必须提供 WIDTHxHEIGHT 格式的目标尺寸，例如 2048x2048');
@@ -2432,7 +2448,7 @@ export async function upscaleImage(provider: RuntimeProvider, rawModelId: string
       throw error;
     }
     const images = extractImages(data);
-    return images.length ? normalizeImages(data) : await waitForUpscaleTask(provider, data, signal);
+    return images.length ? normalizeImages(data) : await waitForUpscaleTask(provider, data, signal, input.onTaskAccepted);
   }
 
   const jsonBodies: Array<Record<string, unknown>> = [
@@ -2449,7 +2465,7 @@ export async function upscaleImage(provider: RuntimeProvider, rawModelId: string
         throw error;
       }
       const images = extractImages(data);
-      return images.length ? normalizeImages(data) : await waitForUpscaleTask(provider, data, signal);
+      return images.length ? normalizeImages(data) : await waitForUpscaleTask(provider, data, signal, input.onTaskAccepted);
     } catch (error) {
       if (signal?.aborted) throw error;
       if (isAcceptedProviderTask(error) || !canRetryImageRequest(error)) throw error;
@@ -2467,7 +2483,7 @@ export async function upscaleImage(provider: RuntimeProvider, rawModelId: string
     const response = await fetch(endpoint, { method: 'POST', headers: authHeaders(provider), body: form, cache: 'no-store', signal: combineSignals(signal, IMAGE_REQUEST_TIMEOUT) });
     const data = await parseResponse(response);
     const images = extractImages(data);
-    return images.length ? normalizeImages(data) : await waitForUpscaleTask(provider, data, signal);
+    return images.length ? normalizeImages(data) : await waitForUpscaleTask(provider, data, signal, input.onTaskAccepted);
   } catch (error) {
     if (signal?.aborted) throw uncertainProviderSubmissionError(error);
     if (!canRetryImageRequest(error)) throw error;
@@ -4050,14 +4066,14 @@ async function fetchStreamingResponse(url: string, init: RequestInit, timeout: n
       const text = await response.text();
       let data: any = {};
       try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
-      throw providerResponseError(response.status, data, text, requestIdFrom(data, text, response.headers));
+      throw providerResponseError(response.status, data, text, requestIdFrom(data, text, response.headers), response.headers);
     }
     return response;
   } catch (error) {
     if (parentSignal?.aborted) throw parentSignal.reason || error;
     if (timeoutController.signal.aborted) throw providerTimeoutFailure(url, timeout, method);
     if (error instanceof Error && (error as ProviderFailure).providerResponse) throw error;
-    if (error instanceof Error && (error.name === 'TimeoutError' || /timed out/i.test(error.message))) {
+    if (error instanceof Error && !providerConnectionCode(error) && (error.name === 'TimeoutError' || /timed out/i.test(error.message))) {
       throw providerTimeoutFailure(url, timeout, method);
     }
     throw connectionFailure(url, error, method);

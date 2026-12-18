@@ -453,7 +453,7 @@ test("the stage keeps the dock interactive so the panel never clears the selecti
     interactionTargetsSource,
     /"\.canvas-agent-dock",\s*\n\s*"\.canvas-agent-dock-rail",\s*\n\s*"\.canvas-workbench",/,
   );
-  assert.match(canvas, /\.canvas-node-editor-popover\.is-prompt-expanded,\.canvas-agent-dock",/);
+  assert.match(canvas, /\.canvas-node-editor-popover\.is-prompt-expanded,\.canvas-agent-dock,\[data-canvas-interaction-isolate\]",/);
 });
 
 test("the dock session is persisted only after hydration so reloads keep the conversation", () => {
@@ -1122,26 +1122,46 @@ test("canvas Agent exposes explicit guidance when a run is waiting for user inpu
   assert.match(styles, /canvas-agent-dock-run-guidance/);
 });
 
-test("a waiting approval on the canvas gets the same confirm card as the main chat", () => {
-  // 画布里的危险外部操作以前只有一句说明，没有「允许 / 拒绝」；现在复用主对话的确认卡。
-  assert.match(component, /import AgentApprovalCard, \{ type AgentApprovalOutcome \} from "@\/components\/AgentApprovalCard";/);
-  assert.match(component, /approval\?: AgentApproval;/);
-  assert.match(component, /approvalResult\?: string;/);
-  assert.match(component, /mcpTools\?: AgentMcpToolUse\[\];/);
-  assert.match(component, /const approval = readStoredApproval\(response\.approval\);/);
-  assert.match(component, /if \(approval && !openRef\.current\) notify\(/);
-  assert.match(component, /\{message\.approval \? \(\s*<AgentApprovalCard\s+approval=\{message\.approval\}\s+onResolved=\{\(outcome\) => resolveMessageApproval\(message\.id, outcome\)\}\s+\/>/);
-  assert.match(component, /<AgentApprovalResult\s+message=\{message\.approvalResult\}\s+filesystemUndos=\{message\.filesystemUndos\}\s+commandSteps=\{message\.commandSteps\}\s+onResolved=\{\(outcome\) => resolveMessageApproval\(message\.id, outcome\)\}\s+\/>/);
-  // 处理过的确认卡不再留按钮，结果跟着消息走。
-  assert.match(component, /delete next\.approval;/);
-  assert.match(component, /next\.mcpTools = \[\.\.\.\(item\.mcpTools \|\| \[\]\), \.\.\.outcome\.mcpTools\];/);
+test('canvas renders the next approval with a single command history and clears the card at settlement', async () => {
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const Execution = createTsRequire(process.cwd())('./components/AgentMessageExecution').default;
+  const props = { approvalResult: '检查失败', live: false, verificationGap: 'retest', commandSteps: [
+    { id: 'first', label: '检查', directory: 'fixture', executable: 'npm', args: ['test'], state: 'failed', exitCode: 1, durationMs: 80 },
+  ] };
+  const approval = { id: 'next', message: '修复后请复测', expiresAt: Date.now() + 60000, calls: [] };
+  const pending = renderToStaticMarkup(createElement(Execution, { ...props, approval }));
+  assert.match(pending, /修复后请复测/);
+  assert.match(pending, /允许本次/);
+  assert.match(pending, /拒绝/);
+  assert.doesNotMatch(pending, /验收未通过/);
+  assert.equal(pending.match(/class="agent-command-step"/g)?.length, 1);
+  const finished = renderToStaticMarkup(createElement(Execution, props));
+  assert.doesNotMatch(finished, /允许本次|拒绝/);
+  assert.match(finished, /验收未通过/);
+  assert.match(finished, /检查失败/);
+  assert.equal(finished.match(/class="agent-command-step"/g)?.length, 1);
 });
 
-test("a stored canvas session restores approvals and tool badges without trusting bad data", () => {
-  assert.match(component, /function readStoredApproval\(value: unknown\): AgentApproval \| undefined \{/);
-  assert.match(component, /function readStoredMcpTools\(value: unknown\): AgentMcpToolUse\[\] \{/);
-  assert.match(component, /\.\.\.readStoredMessageExtras\(message\),/);
-  assert.match(component, /if \(!value \|\| typeof value !== "object"\) return undefined;/);
+test('a stored canvas session restores structured approval actions and tool badges from display fields only', () => {
+  const { readStoredApproval, readStoredMcpTools } = createTsRequire(process.cwd())('./lib/agent/stored-approval');
+  assert.equal(readStoredApproval(null), undefined);
+  assert.equal(readStoredApproval({ id: ' ', calls: [] }), undefined);
+  const operations = [
+    { type: 'project-terminal', command: 'node check.cjs', directory: '/demo' },
+    { type: 'project-typecheck', directory: '/demo' },
+    { type: 'project-command', directory: '/demo', commandId: 'test' },
+    { type: 'install-package', packageId: 'demo', version: '1.0' },
+    { type: 'hyperframes-render', project: 'demo', output: 'out.mp4' },
+  ];
+  const stored = readStoredApproval({ id: 'sample', policy: 'always', calls: [null,
+    ...operations.map(operation => ({ operation: { ...operation, extra: 'private' } })),
+    { operation: { type: 'project-terminal', command: 4, directory: '/demo' } },
+  ] });
+  assert.equal(stored.policy, 'always');
+  assert.deepEqual(stored.calls.map(call => call.operation), [...operations, undefined]);
+  assert.deepEqual(readStoredMcpTools([null, {}, { server: 'mock', name: 'list', readOnly: true, ok: false, extra: 'private' }]),
+    [{ server: 'mock', name: 'list', readOnly: true, ok: false }]);
 });
 
 test("canvas replies name the external tools they actually used", () => {

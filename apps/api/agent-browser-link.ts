@@ -42,6 +42,7 @@ type BrowserLinkMcp = Pick<AgentApplicationInfrastructure['mcp'], 'callMcpTool' 
 
 /** A single, application-selected navigation. Never sends the page, diagnostics or full URL to a model. */
 export async function runAgentBrowserLink(input: {
+  assistantRunId?: string;
   url: string;
   enabled: boolean;
   approved?: PendingToolCall;
@@ -160,7 +161,7 @@ export async function runAgentBrowserLink(input: {
   if (pending) {
     const message = `请确认在浏览器打开 ${new URL(url).hostname}。确认前不会访问目标页。`;
     try {
-      const record = createApproval({ model: '', provider: '', messages: [], assistant: { content: null, tool_calls: [] }, executed: [], pending: [pending], gating });
+      const record = createApproval({ assistantRunId: input.assistantRunId, model: '', provider: '', messages: [], assistant: { content: null, tool_calls: [] }, executed: [], pending: [pending], gating });
       return { body: { ok: true, message, deliverable: 'TEXT', needsApproval: true,
         approval: { id: record.id, expiresAt: record.expiresAt, message, policy: approvalPolicy, calls: [describePendingCall(pending)] } } };
     } catch { return failure('未能保存浏览器确认，链接没有打开。请重新发送。'); }

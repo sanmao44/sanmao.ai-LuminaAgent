@@ -1,3 +1,5 @@
+import { cleanupExpiredMedia, getMedia, MediaQuotaExceededError, storeMedia as writeMedia } from "./media-store.mjs";
+
 const MEDIA_PATH = "/api/relay/media";
 const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
@@ -361,29 +363,30 @@ async function readBoundedBody(stream, maximumBytes) {
   return body;
 }
 
-async function storeMedia(env, requestUrl, body, mime, byteLength) {
+async function storeMedia(env, requestUrl, body, mime) {
   const id = crypto.randomUUID();
   const expiresAt = Date.now() + MEDIA_TTL_MS;
-  const key = mediaKey(id, expiresAt);
   try {
-    await env.MEDIA_BUCKET.put(key, body, {
-      httpMetadata: { contentType: mime, cacheControl: "private, no-store" },
+    const stored = await writeMedia(env.MEDIA_DB, id, body, mime, expiresAt);
+    const payload = id + "." + expiresAt;
+    const token = payload + "." + await sign(payload, signingSecret(env));
+    const origin = new URL(requestUrl).origin;
+    return json({
+      ok: true,
+      url: origin + MEDIA_PATH + "/" + encodeURIComponent(token),
+      expiresAt: new Date(expiresAt).toISOString(),
+      bytes: stored.bytes,
     });
   } catch (error) {
-    if (error instanceof UploadValidationError) return json({ error: error.message }, error.status);
+    if (error instanceof UploadValidationError || error?.status === 413 || error?.status === 415) {
+      return json({ error: error.message }, error.status);
+    }
+    if (error instanceof MediaQuotaExceededError) {
+      return json({ error: "共享免费中转容量暂时已用完，请稍后重试" }, 429, { "Retry-After": "900" });
+    }
     console.error("media relay storage failed", error instanceof Error ? error.name : "UnknownError");
     return json({ error: "媒体中转暂时不可用" }, 503);
   }
-
-  const payload = id + "." + expiresAt;
-  const token = payload + "." + await sign(payload, signingSecret(env));
-  const origin = new URL(requestUrl).origin;
-  return json({
-    ok: true,
-    url: origin + MEDIA_PATH + "/" + encodeURIComponent(token),
-    expiresAt: new Date(expiresAt).toISOString(),
-    bytes: typeof byteLength === "function" ? byteLength() : byteLength,
-  });
 }
 
 function base64Url(bytes) {
@@ -416,12 +419,8 @@ function signingSecret(env) {
   return new TextEncoder().encode(secret).byteLength >= 32 ? secret : "";
 }
 
-function mediaKey(id, expiresAt) {
-  return "media/" + String(expiresAt).padStart(13, "0") + "/" + id;
-}
-
 async function handleUpload(request, env) {
-  if (!env.MEDIA_BUCKET || typeof env.MEDIA_BUCKET.put !== "function" || !signingSecret(env)) {
+  if (!env.MEDIA_DB || typeof env.MEDIA_DB.prepare !== "function" || typeof env.MEDIA_DB.batch !== "function" || !signingSecret(env)) {
     return json({ error: "媒体中转服务配置不完整" }, 503);
   }
   if (String(env.MEDIA_UPLOADS_ENABLED || "true").toLowerCase() === "false") {
@@ -453,7 +452,7 @@ async function handleUpload(request, env) {
       return json({ error: "上传内容读取失败" }, 400);
     }
 
-    return storeMedia(env, request.url, upload.body, upload.mime, upload.byteLength);
+    return storeMedia(env, request.url, upload.body, upload.mime);
   }
 
   const rawAudioMime = normalizeAudioMime(mediaType);
@@ -468,7 +467,7 @@ async function handleUpload(request, env) {
     }
     if (!bytes) return json({ error: "音频不能超过 25 MiB（本站上传限制）" }, 413);
     if (!bytes.length || detectAudioMime(bytes) !== rawAudioMime) return json({ error: "音频内容与声明格式不一致或格式不受支持" }, 415);
-    return storeMedia(env, request.url, bytes, rawAudioMime, bytes.byteLength);
+    return storeMedia(env, request.url, bytes, rawAudioMime);
   }
 
   const rawVideoMime = normalizeVideoMime(mediaType);
@@ -480,7 +479,7 @@ async function handleUpload(request, env) {
       if (error instanceof UploadValidationError) return json({ error: error.message }, error.status);
       return json({ error: "上传内容读取失败" }, 400);
     }
-    return storeMedia(env, request.url, upload.body, upload.mime, upload.byteLength);
+    return storeMedia(env, request.url, upload.body, upload.mime);
   }
 
   if (!/^multipart\/form-data\s*;/iu.test(contentType)) {
@@ -539,11 +538,11 @@ async function handleUpload(request, env) {
       : kind === "video" ? "视频内容与声明格式不一致或格式不受支持"
         : "只支持有效的 JPG、PNG、WebP 或 GIF 图片" }, 415);
   }
-  return storeMedia(env, request.url, bytes, mime, bytes.byteLength);
+  return storeMedia(env, request.url, bytes, mime);
 }
 
 async function handleRead(url, env) {
-  if (!env.MEDIA_BUCKET || typeof env.MEDIA_BUCKET.get !== "function" || !signingSecret(env)) {
+  if (!env.MEDIA_DB || typeof env.MEDIA_DB.prepare !== "function" || typeof env.MEDIA_DB.batch !== "function" || !signingSecret(env)) {
     return json({ error: "媒体中转服务配置不完整" }, 503);
   }
   let token;
@@ -566,20 +565,19 @@ async function handleRead(url, env) {
 
   let media;
   try {
-    media = await env.MEDIA_BUCKET.get(mediaKey(parts[0], expiresAt));
+    media = await getMedia(env.MEDIA_DB, parts[0], expiresAt);
   } catch (error) {
     console.error("media relay read failed", error instanceof Error ? error.name : "UnknownError");
     return json({ error: "媒体中转暂时不可用" }, 503);
   }
   if (!media) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
 
-  const contentType = ALLOWED_MEDIA_MIME_TYPES.has(String(media.httpMetadata?.contentType || ""))
-    ? media.httpMetadata.contentType
-    : "application/octet-stream";
+  const contentType = ALLOWED_MEDIA_MIME_TYPES.has(media.mime) ? media.mime : "application/octet-stream";
   return new Response(media.body, {
     status: 200,
     headers: {
       "Cache-Control": "private, no-store",
+      "Content-Length": String(media.totalBytes),
       "Content-Type": contentType,
       "X-Content-Type-Options": "nosniff",
     },
@@ -590,14 +588,14 @@ async function handleFetch(request, env) {
   const url = new URL(request.url);
   if (request.method === "GET" && url.pathname === "/api/health") {
     const ready = Boolean(
-      env.MEDIA_BUCKET
-      && typeof env.MEDIA_BUCKET.put === "function"
-      && typeof env.MEDIA_BUCKET.get === "function"
+      env.MEDIA_DB
+      && typeof env.MEDIA_DB.prepare === "function"
+      && typeof env.MEDIA_DB.batch === "function"
       && env.UPLOAD_LIMITER
       && String(env.MEDIA_UPLOADS_ENABLED || "true").toLowerCase() !== "false"
       && signingSecret(env),
     );
-    return json({ service: "sanmao-ai-studio", ok: ready, relay: "r2" }, ready ? 200 : 503);
+    return json({ service: "sanmao-ai-studio", ok: ready, relay: "d1" }, ready ? 200 : 503);
   }
   if (url.pathname === MEDIA_PATH && request.method === "POST") return handleUpload(request, env);
   if (url.pathname.startsWith(MEDIA_PATH + "/") && request.method === "GET") return handleRead(url, env);
@@ -612,7 +610,9 @@ export async function fetchHandler(request, env) {
     return json({ error: "媒体中转暂时不可用" }, 500);
   }
 }
-
 export default {
   fetch: fetchHandler,
+  scheduled(_controller, env, context) {
+    context.waitUntil(cleanupExpiredMedia(env.MEDIA_DB));
+  },
 };

@@ -2,7 +2,7 @@ import type { CanvasPatch } from '../contracts/canvas';
 import type { ChatMessage } from '../contracts/chat';
 
 export type GeneratedFile = { name: string; size: number; [key: string]: unknown };
-export type ToolCall = { id?: string; function?: { name?: string; arguments?: string } };
+export type ToolCall = import('./tool-loop').ToolLoopCall;
 export type RuntimeImage = {
   provider: unknown;
   model: { id: string; rawId: string; displayName: string; capabilities?: readonly string[] };
@@ -15,8 +15,6 @@ export type RuntimeImage = {
 
 /** Mutable turn-local state shared by capability ports. */
 export type ToolRuntimeState = {
-  webSearchData?: unknown;
-  webSearchError?: string;
   generatedFiles: GeneratedFile[];
   canvasPatch?: CanvasPatch;
   mcpToolCallCount: number;

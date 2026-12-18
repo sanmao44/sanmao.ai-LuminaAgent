@@ -74,8 +74,10 @@ const video = await importTypeScript(videoUrl, `${videoPlatformSource}\n${videoS
 
 const signedUrl = new URL('../lib/signed-media.ts', import.meta.url);
 const signedSource = await readFile(signedUrl, 'utf8');
+globalThis.__providerTestUndiciAgent = createTsRequire(process.cwd())('undici').Agent;
 globalThis.__providerTestSharp = sharp;
 const signed = await importTypeScript(signedUrl, signedSource
+  .replace("import { Agent } from 'undici';", 'const Agent = globalThis.__providerTestUndiciAgent;')
   .replace("import sharp from 'sharp';", 'const sharp = globalThis.__providerTestSharp;')
   .replace(/import \{ resolveStoredFileWithFallback \} from '\.\/image-storage';\r?\n/, 'const resolveStoredFileWithFallback = () => null;\n')
   .replace(/import \{ resolveStoredVideoFileWithFallback \} from '\.\/video-storage';\r?\n/, 'const resolveStoredVideoFileWithFallback = () => null;\n')
@@ -85,6 +87,7 @@ const signed = await importTypeScript(signedUrl, signedSource
   .replace(/import \{ resolveLocalDataDir, resolveProviderConfigDir \} from '\.\/data-paths';\r?\n/, 'const resolveLocalDataDir = () => process.env.SANMAO_DATA_DIR || path.join(process.cwd(), ".data"); const resolveProviderConfigDir = resolveLocalDataDir;\n')
   .replace(/import \{ renameWithRetry, withFileLock \} from '\.\/file-lock';\r?\n/, 'const withFileLock = async (_filePath, operation) => operation(); const renameWithRetry = async (from, to, renameFile = rename) => renameFile(from, to);\n'));
 delete globalThis.__providerTestSharp;
+delete globalThis.__providerTestUndiciAgent;
 
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
@@ -506,7 +509,7 @@ test('uses the shared media relay for local images without sending API credentia
   }
 });
 
-test('uses the stable default relay raw stream instead of a running quick tunnel', async () => {
+test('uses the stable default relay without forwarding the local tunnel token', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-default-relay-'));
   const previous = {
     dataDir: process.env.SANMAO_DATA_DIR,
@@ -514,11 +517,13 @@ test('uses the stable default relay raw stream instead of a running quick tunnel
     relay: process.env.SANMAO_MEDIA_RELAY_URL,
     defaultRelay: process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL,
     publicBase: process.env.SANMAO_PUBLIC_BASE_URL,
+    uploadToken: process.env.SANMAO_MEDIA_RELAY_UPLOAD_TOKEN,
   };
   process.env.SANMAO_DATA_DIR = root;
   process.env.SANMAO_RELAY_MODE = '1';
   process.env.SANMAO_MEDIA_RELAY_URL = 'https://stale.trycloudflare.com';
   process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL = 'https://shared-relay.example';
+  process.env.SANMAO_MEDIA_RELAY_UPLOAD_TOKEN = 'runtime-local-secret';
   delete process.env.SANMAO_PUBLIC_BASE_URL;
   await mkdir(path.join(root, 'free-relay'), { recursive: true });
   await writeFile(path.join(root, 'free-relay', 'public-url.txt'), 'https://stale.trycloudflare.com\n');
@@ -538,6 +543,7 @@ test('uses the stable default relay raw stream instead of a running quick tunnel
     assert.equal(calls.length, 1);
     assert.equal(calls[0].url, 'https://shared-relay.example/api/relay/media');
     assert.equal(calls[0].init.headers['content-type'], 'image/png');
+    assert.equal(calls[0].init.headers['x-sanmao-relay-token'], undefined);
     assert.ok(calls[0].init.body instanceof Blob);
     assert.deepEqual(await calls[0].init.body.arrayBuffer(), relayTestPngBytes.buffer.slice(
       relayTestPngBytes.byteOffset,
@@ -549,6 +555,224 @@ test('uses the stable default relay raw stream instead of a running quick tunnel
     if (previous.relay === undefined) delete process.env.SANMAO_MEDIA_RELAY_URL; else process.env.SANMAO_MEDIA_RELAY_URL = previous.relay;
     if (previous.defaultRelay === undefined) delete process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL; else process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL = previous.defaultRelay;
     if (previous.publicBase === undefined) delete process.env.SANMAO_PUBLIC_BASE_URL; else process.env.SANMAO_PUBLIC_BASE_URL = previous.publicBase;
+    if (previous.uploadToken === undefined) delete process.env.SANMAO_MEDIA_RELAY_UPLOAD_TOKEN; else process.env.SANMAO_MEDIA_RELAY_UPLOAD_TOKEN = previous.uploadToken;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('fails over from the shared Worker to the current local tunnel and avoids stale cached tunnel URLs', async () => {
+  const relayFailoverPngBytes = await sharp({ create: { width: 1, height: 1, channels: 4, background: { r: 17, g: 93, b: 201, alpha: 1 } } }).png().toBuffer();
+  const relayFailoverPng = `data:image/png;base64,${relayFailoverPngBytes.toString('base64')}`;
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-relay-failover-'));
+  const previous = {
+    dataDir: process.env.SANMAO_DATA_DIR,
+    mode: process.env.SANMAO_RELAY_MODE,
+    failover: process.env.SANMAO_RELAY_FAILOVER_ENABLED,
+    relay: process.env.SANMAO_MEDIA_RELAY_URL,
+    defaultRelay: process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL,
+    publicBase: process.env.SANMAO_PUBLIC_BASE_URL,
+    uploadToken: process.env.SANMAO_MEDIA_RELAY_UPLOAD_TOKEN,
+  };
+  process.env.SANMAO_DATA_DIR = root;
+  process.env.SANMAO_RELAY_MODE = '1';
+  process.env.SANMAO_RELAY_FAILOVER_ENABLED = '1';
+  process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL = 'https://shared-relay.example';
+  process.env.SANMAO_MEDIA_RELAY_UPLOAD_TOKEN = 'runtime-local-secret';
+  delete process.env.SANMAO_MEDIA_RELAY_URL;
+  delete process.env.SANMAO_PUBLIC_BASE_URL;
+  await mkdir(path.join(root, 'free-relay'), { recursive: true });
+  const relayPath = path.join(root, 'free-relay', 'public-url.txt');
+  await writeFile(relayPath, 'https://backup-one.trycloudflare.com\n');
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    const address = String(url);
+    if (address.startsWith('https://shared-relay.example/')) {
+      calls.push({ origin: 'https://shared-relay.example', headers: init.headers, dispatcher: init.dispatcher });
+      throw new TypeError('connect timeout');
+    }
+    const origin = new URL(address).origin;
+    calls.push({ origin, headers: init.headers, body: init.body, dispatcher: init.dispatcher });
+    return new Response(JSON.stringify({
+      ok: true,
+      url: origin + '/api/relay/media/fallback-token',
+      expiresAt: '2099-01-01T00:30:00.000Z',
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+
+  try {
+    const first = await signed.preparePublicMediaUrl(relayFailoverPng, 'image');
+    assert.equal(first, 'https://backup-one.trycloudflare.com/api/relay/media/fallback-token');
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].origin, 'https://shared-relay.example');
+    assert.equal(calls[0].headers?.['x-sanmao-relay-token'], undefined);
+    assert.equal(calls[0].dispatcher, undefined, 'shared Worker keeps the normal system-proxy route');
+    assert.equal(calls[1].origin, 'https://backup-one.trycloudflare.com');
+    assert.ok(calls[1].dispatcher, 'Quick Tunnel requests use an explicit direct dispatcher');
+    assert.equal(calls[1].headers['x-sanmao-relay-token'], 'runtime-local-secret');
+    assert.equal(calls[1].body.get('kind'), 'image');
+
+    assert.equal(await signed.preparePublicMediaUrl(relayFailoverPng, 'image'), first);
+    assert.equal(calls.length, 2);
+
+    await writeFile(relayPath, 'https://backup-two.trycloudflare.com\n');
+    const recovered = await signed.preparePublicMediaUrl(relayFailoverPng, 'image');
+    assert.equal(recovered, 'https://backup-two.trycloudflare.com/api/relay/media/fallback-token');
+    assert.equal(calls.length, 3);
+    assert.equal(calls[2].origin, 'https://backup-two.trycloudflare.com');
+  } finally {
+    if (previous.dataDir === undefined) delete process.env.SANMAO_DATA_DIR; else process.env.SANMAO_DATA_DIR = previous.dataDir;
+    if (previous.mode === undefined) delete process.env.SANMAO_RELAY_MODE; else process.env.SANMAO_RELAY_MODE = previous.mode;
+    if (previous.failover === undefined) delete process.env.SANMAO_RELAY_FAILOVER_ENABLED; else process.env.SANMAO_RELAY_FAILOVER_ENABLED = previous.failover;
+    if (previous.relay === undefined) delete process.env.SANMAO_MEDIA_RELAY_URL; else process.env.SANMAO_MEDIA_RELAY_URL = previous.relay;
+    if (previous.defaultRelay === undefined) delete process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL; else process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL = previous.defaultRelay;
+    if (previous.publicBase === undefined) delete process.env.SANMAO_PUBLIC_BASE_URL; else process.env.SANMAO_PUBLIC_BASE_URL = previous.publicBase;
+    if (previous.uploadToken === undefined) delete process.env.SANMAO_MEDIA_RELAY_UPLOAD_TOKEN; else process.env.SANMAO_MEDIA_RELAY_UPLOAD_TOKEN = previous.uploadToken;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('falls back to the local tunnel when the shared relay reports exhausted capacity', async () => {
+  const relayCapacityPngBytes = await sharp({ create: { width: 1, height: 1, channels: 4, background: { r: 213, g: 47, b: 89, alpha: 1 } } }).png().toBuffer();
+  const relayCapacityPng = `data:image/png;base64,${relayCapacityPngBytes.toString('base64')}`;
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-relay-capacity-'));
+  const previous = {
+    dataDir: process.env.SANMAO_DATA_DIR,
+    mode: process.env.SANMAO_RELAY_MODE,
+    failover: process.env.SANMAO_RELAY_FAILOVER_ENABLED,
+    relay: process.env.SANMAO_MEDIA_RELAY_URL,
+    defaultRelay: process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL,
+    publicBase: process.env.SANMAO_PUBLIC_BASE_URL,
+    uploadToken: process.env.SANMAO_MEDIA_RELAY_UPLOAD_TOKEN,
+  };
+  process.env.SANMAO_DATA_DIR = root;
+  process.env.SANMAO_RELAY_MODE = '1';
+  process.env.SANMAO_RELAY_FAILOVER_ENABLED = '1';
+  process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL = 'https://capacity-relay.example';
+  process.env.SANMAO_MEDIA_RELAY_UPLOAD_TOKEN = 'runtime-local-secret';
+  delete process.env.SANMAO_MEDIA_RELAY_URL;
+  delete process.env.SANMAO_PUBLIC_BASE_URL;
+  await mkdir(path.join(root, 'free-relay'), { recursive: true });
+  await writeFile(path.join(root, 'free-relay', 'public-url.txt'), 'https://capacity-backup.trycloudflare.com\n');
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    const address = String(url);
+    calls.push({ url: address, headers: init.headers });
+    if (address === 'https://capacity-relay.example/api/relay/media') {
+      return new Response(JSON.stringify({ error: '共享免费中转容量暂时已用完，请稍后重试' }), {
+        status: 429,
+        headers: { 'content-type': 'application/json', 'retry-after': '900' },
+      });
+    }
+    const origin = new URL(address).origin;
+    return new Response(JSON.stringify({
+      ok: true,
+      url: origin + '/api/relay/media/capacity-token',
+      expiresAt: '2099-01-01T00:30:00.000Z',
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+
+  try {
+    const url = await signed.preparePublicMediaUrl(relayCapacityPng, 'image');
+    assert.equal(url, 'https://capacity-backup.trycloudflare.com/api/relay/media/capacity-token');
+    assert.deepEqual(calls.map((call) => call.url), [
+      'https://capacity-relay.example/api/relay/media',
+      'https://capacity-backup.trycloudflare.com/api/relay/media',
+    ]);
+    assert.equal(calls[0].headers?.['x-sanmao-relay-token'], undefined);
+    assert.equal(calls[1].headers['x-sanmao-relay-token'], 'runtime-local-secret');
+  } finally {
+    if (previous.dataDir === undefined) delete process.env.SANMAO_DATA_DIR; else process.env.SANMAO_DATA_DIR = previous.dataDir;
+    if (previous.mode === undefined) delete process.env.SANMAO_RELAY_MODE; else process.env.SANMAO_RELAY_MODE = previous.mode;
+    if (previous.failover === undefined) delete process.env.SANMAO_RELAY_FAILOVER_ENABLED; else process.env.SANMAO_RELAY_FAILOVER_ENABLED = previous.failover;
+    if (previous.relay === undefined) delete process.env.SANMAO_MEDIA_RELAY_URL; else process.env.SANMAO_MEDIA_RELAY_URL = previous.relay;
+    if (previous.defaultRelay === undefined) delete process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL; else process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL = previous.defaultRelay;
+    if (previous.publicBase === undefined) delete process.env.SANMAO_PUBLIC_BASE_URL; else process.env.SANMAO_PUBLIC_BASE_URL = previous.publicBase;
+    if (previous.uploadToken === undefined) delete process.env.SANMAO_MEDIA_RELAY_UPLOAD_TOKEN; else process.env.SANMAO_MEDIA_RELAY_UPLOAD_TOKEN = previous.uploadToken;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('does not bypass the shared relay upload rate limit', async () => {
+  const relayCapacityPngBytes = await sharp({ create: { width: 1, height: 1, channels: 4, background: { r: 213, g: 47, b: 89, alpha: 1 } } }).png().toBuffer();
+  const relayCapacityPng = `data:image/png;base64,${relayCapacityPngBytes.toString('base64')}`;
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-relay-rate-limit-'));
+  const previous = {
+    dataDir: process.env.SANMAO_DATA_DIR,
+    mode: process.env.SANMAO_RELAY_MODE,
+    failover: process.env.SANMAO_RELAY_FAILOVER_ENABLED,
+    relay: process.env.SANMAO_MEDIA_RELAY_URL,
+    defaultRelay: process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL,
+    publicBase: process.env.SANMAO_PUBLIC_BASE_URL,
+    uploadToken: process.env.SANMAO_MEDIA_RELAY_UPLOAD_TOKEN,
+  };
+  process.env.SANMAO_DATA_DIR = root;
+  process.env.SANMAO_RELAY_MODE = '1';
+  process.env.SANMAO_RELAY_FAILOVER_ENABLED = '1';
+  process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL = 'https://rate-limit-relay.example';
+  process.env.SANMAO_MEDIA_RELAY_UPLOAD_TOKEN = 'runtime-local-secret';
+  delete process.env.SANMAO_MEDIA_RELAY_URL;
+  delete process.env.SANMAO_PUBLIC_BASE_URL;
+  await mkdir(path.join(root, 'free-relay'), { recursive: true });
+  await writeFile(path.join(root, 'free-relay', 'public-url.txt'), 'https://rate-limit-backup.trycloudflare.com\n');
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    return new Response(JSON.stringify({ error: '上传过于频繁，请稍后重试' }), {
+      status: 429,
+      headers: { 'content-type': 'application/json', 'retry-after': '60' },
+    });
+  };
+
+  try {
+    await assert.rejects(
+      signed.preparePublicMediaUrl(relayCapacityPng, 'image'),
+      /上传过于频繁，请稍后重试/,
+    );
+    assert.deepEqual(calls, ['https://rate-limit-relay.example/api/relay/media']);
+  } finally {
+    if (previous.dataDir === undefined) delete process.env.SANMAO_DATA_DIR; else process.env.SANMAO_DATA_DIR = previous.dataDir;
+    if (previous.mode === undefined) delete process.env.SANMAO_RELAY_MODE; else process.env.SANMAO_RELAY_MODE = previous.mode;
+    if (previous.failover === undefined) delete process.env.SANMAO_RELAY_FAILOVER_ENABLED; else process.env.SANMAO_RELAY_FAILOVER_ENABLED = previous.failover;
+    if (previous.relay === undefined) delete process.env.SANMAO_MEDIA_RELAY_URL; else process.env.SANMAO_MEDIA_RELAY_URL = previous.relay;
+    if (previous.defaultRelay === undefined) delete process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL; else process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL = previous.defaultRelay;
+    if (previous.publicBase === undefined) delete process.env.SANMAO_PUBLIC_BASE_URL; else process.env.SANMAO_PUBLIC_BASE_URL = previous.publicBase;
+    if (previous.uploadToken === undefined) delete process.env.SANMAO_MEDIA_RELAY_UPLOAD_TOKEN; else process.env.SANMAO_MEDIA_RELAY_UPLOAD_TOKEN = previous.uploadToken;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('live relay status uses the healthy local tunnel when the shared Worker is unreachable', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-relay-live-status-'));
+  const previous = {
+    dataDir: process.env.SANMAO_DATA_DIR,
+    mode: process.env.SANMAO_RELAY_MODE,
+    defaultRelay: process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL,
+    relay: process.env.SANMAO_MEDIA_RELAY_URL,
+  };
+  process.env.SANMAO_DATA_DIR = root;
+  process.env.SANMAO_RELAY_MODE = '1';
+  process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL = 'https://shared-relay.example';
+  delete process.env.SANMAO_MEDIA_RELAY_URL;
+  await mkdir(path.join(root, 'free-relay'), { recursive: true });
+  await writeFile(path.join(root, 'free-relay', 'public-url.txt'), 'https://status-backup.trycloudflare.com\n');
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), dispatcher: init?.dispatcher });
+    if (String(url).startsWith('https://shared-relay.example/')) throw new TypeError('connect timeout');
+    return new Response(JSON.stringify({ service: 'sanmao-ai-studio', ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const status = await signed.getPublicMediaTransportStatusLive();
+    assert.equal(status.mode, 'relay');
+    assert.equal(status.reachable, true);
+    assert.equal(status.publicUrl, 'https://status-backup.trycloudflare.com');
+    assert.equal(calls[0].dispatcher, undefined, 'shared Worker keeps the normal system-proxy route');
+    assert.ok(calls[1].dispatcher, 'Quick Tunnel health checks bypass the startup-captured proxy');
+  } finally {
+    if (previous.dataDir === undefined) delete process.env.SANMAO_DATA_DIR; else process.env.SANMAO_DATA_DIR = previous.dataDir;
+    if (previous.mode === undefined) delete process.env.SANMAO_RELAY_MODE; else process.env.SANMAO_RELAY_MODE = previous.mode;
+    if (previous.defaultRelay === undefined) delete process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL; else process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL = previous.defaultRelay;
+    if (previous.relay === undefined) delete process.env.SANMAO_MEDIA_RELAY_URL; else process.env.SANMAO_MEDIA_RELAY_URL = previous.relay;
     await rm(root, { recursive: true, force: true });
   }
 });

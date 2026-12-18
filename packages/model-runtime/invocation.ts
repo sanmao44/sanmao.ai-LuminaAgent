@@ -1,8 +1,12 @@
+import type { ModelProviderFailure } from '../contracts/model';
+import { providerRecovery, waitForProvider } from './provider-recovery';
 import type { RuntimeObserver } from '../contracts/observability';
 
 export type ProviderInvocationOptions<T, R> = {
   current: () => T;
   canFailover: boolean;
+  tools?: boolean;
+  reportRetry?: (kind: 'reconnect' | 'rate') => void;
   advance: () => boolean;
   operation: (runtime: T, signal: AbortSignal) => Promise<R>;
   signal: AbortSignal;
@@ -21,7 +25,9 @@ export type ProviderInvocationOptions<T, R> = {
  * helper owns the shared attempt lifecycle and bounded provider telemetry.
  */
 export async function invokeProviderWithFailover<T, R>(options: ProviderInvocationOptions<T, R>): Promise<R> {
-  while (true) {
+  let retried = false;
+  for (let count = 1; ; count++) {
+    options.signal.throwIfAborted();
     const runtime = options.current();
     const startedAt = Date.now();
     const attempt = options.nextAttempt();
@@ -35,10 +41,21 @@ export async function invokeProviderWithFailover<T, R>(options: ProviderInvocati
       void options.observer?.emit({ operationId, kind: 'provider', phase: 'completed', at: Date.now(), durationMs, status: 'completed', identity });
       return result;
     } catch (error) {
+      options.signal.throwIfAborted();
       if (options.isCancelled?.(error)) throw error;
       const durationMs = Date.now() - startedAt;
       options.onFailure?.(runtime, error, durationMs);
       void options.observer?.emit({ operationId, kind: 'provider', phase: 'failed', at: Date.now(), durationMs, status: 'failed', identity, errorClass: error instanceof Error ? error.name : 'UnknownError' });
+      const action = providerRecovery(error, Boolean(options.tools));
+      if (action === 'stop' || count >= 3) throw error;
+      const delay = action === 'reconnect' ? 250 : action === 'rate' ? (error as ModelProviderFailure).providerRetryAfterMs : undefined;
+      if (!retried && delay !== undefined && Number.isFinite(delay) && delay >= 0 && delay <= 3_000
+        && (action === 'reconnect' || action === 'rate')) {
+        retried = true;
+        options.reportRetry?.(action);
+        await waitForProvider(Math.max(100, delay), options.signal);
+        continue;
+      }
       if (!options.canFailover || !options.advance()) throw error;
     }
   }

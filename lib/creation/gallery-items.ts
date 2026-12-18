@@ -5,6 +5,7 @@ import type { ProvenanceEdge, ProvenanceEdgeDraft } from '../provenance/types';
 import type { ImageOutputFormat } from '@/packages/contracts/creative';
 
 export type GalleryImageInput = {
+  creativeReview?: GalleryItem['creativeReview'];
   url: string;
   localFileName?: string;
   revisedPrompt?: string;
@@ -81,6 +82,7 @@ export function buildGalleryItems(
     return {
       id,
       url: image.url,
+      ...(image.creativeReview?.artifactRef === image.url ? { creativeReview: image.creativeReview } : {}),
       localFileName: image.localFileName,
       prompt: image.localFileName || meta.prompt,
       presetId: meta.presetId,

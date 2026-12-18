@@ -25,7 +25,7 @@ export default function ProviderListToolbar({ search, visibleCount, totalCount, 
         />
         {search && (
           <button type="button" onClick={() => onSearchChange("")} aria-label="清空服务商搜索">
-            ×
+            <Icon name="close" size={16} />
           </button>
         )}
       </label>

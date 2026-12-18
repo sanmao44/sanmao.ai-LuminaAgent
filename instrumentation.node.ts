@@ -1,5 +1,10 @@
-import { startTaskReconciler } from './apps/worker/task-reconciler';
+import { recoverInterruptedStorageRestore } from './lib/backup-restore-transaction';
+import { resolveLocalDataDir } from './lib/data-paths';
 
-export function register() {
+export async function register() {
+  if (process.env.NEXT_PHASE === 'phase-production-build') return;
+  await recoverInterruptedStorageRestore(resolveLocalDataDir());
+  // Worker imports may open the authoritative database; do not load them before recovery.
+  const { startTaskReconciler } = await import('./apps/worker/task-reconciler');
   startTaskReconciler();
 }

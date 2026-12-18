@@ -66,6 +66,8 @@ export function messageVersionsFor(message: ConversationMessage): ConversationVe
       ...(message.progressSteps?.length ? { progressSteps: message.progressSteps } : {}),
       ...(message.commandSteps?.length ? { commandSteps: message.commandSteps } : {}),
       interrupted: message.interrupted,
+      ...(message.remoteDelivery ? { remoteDelivery: message.remoteDelivery } : {}),
+      ...(message.verificationGap ? { verificationGap: message.verificationGap } : {}),
       ...(message.needsInput !== undefined ? { needsInput: message.needsInput } : {}),
       ...(message.followUps?.length ? { followUps: message.followUps } : {}),
       webSearch: message.webSearch,
@@ -96,7 +98,7 @@ export function applyMessageVersion(
 ): ConversationMessage {
   const version = versions[activeVersion];
   const hasVersionSearch = versions.some((entry) => entry.webSearch || entry.webSearchDecision);
-  const { needsInput: _messageNeedsInput, followUps: _messageFollowUps, progressSteps: _oldProgressSteps, commandSteps: _oldCommandSteps, ...messageWithoutVersionFields } = message;
+  const { remoteDelivery: _oldDelivery, verificationGap: _oldGap, needsInput: _messageNeedsInput, followUps: _messageFollowUps, progressSteps: _oldProgressSteps, commandSteps: _oldCommandSteps, ...messageWithoutVersionFields } = message;
   return {
     ...messageWithoutVersionFields,
     content: version.content,
@@ -105,6 +107,8 @@ export function applyMessageVersion(
     ...(version.progressSteps?.length ? { progressSteps: version.progressSteps } : {}),
     ...(version.commandSteps?.length ? { commandSteps: version.commandSteps } : {}),
     interrupted: version.interrupted,
+    ...(version.remoteDelivery ? { remoteDelivery: version.remoteDelivery } : {}),
+    ...(version.verificationGap ? { verificationGap: version.verificationGap } : {}),
     ...(Object.prototype.hasOwnProperty.call(version, 'needsInput') ? { needsInput: version.needsInput } : {}),
     // Follow-up suggestions belong to the selected response version. A retry
     // creates a new version without the old suggestions until the new result

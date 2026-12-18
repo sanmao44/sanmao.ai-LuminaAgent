@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { forwardRef, type ClipboardEvent as ReactClipboardEvent } from "react";
 import AgentOrb, { busyOrbState } from "@/components/AgentOrb";
 import CanvasReferenceDraftStrip from "@/components/CanvasReferenceDraftStrip";
@@ -140,7 +141,7 @@ const CanvasDeck = forwardRef<HTMLDivElement, CanvasDeckProps>(function CanvasDe
                   onModeChange("image");
                 }}
               >
-                ✦ 图片
+                <WorkspaceIcon name="image" size={16} /> 图片
               </button>
               <button
                 type="button"
@@ -150,7 +151,7 @@ const CanvasDeck = forwardRef<HTMLDivElement, CanvasDeckProps>(function CanvasDe
                   onModeChange("video");
                 }}
               >
-                ▶ 视频
+                <WorkspaceIcon name="video" size={15} /> 视频
               </button>
               <button
                 type="button"
@@ -192,7 +193,7 @@ const CanvasDeck = forwardRef<HTMLDivElement, CanvasDeckProps>(function CanvasDe
               aria-label={deckCollapsed ? "展开创作面板" : "收起创作面板"}
               onClick={onToggleCollapsed}
             >
-              {deckCollapsed ? "⌃" : "⌄"}
+              <WorkspaceIcon name={deckCollapsed ? "up" : "chevron"} size={16} />
             </button>
           </div>
           {!deckCollapsed && !selectedAudioNode && (
@@ -226,7 +227,7 @@ const CanvasDeck = forwardRef<HTMLDivElement, CanvasDeckProps>(function CanvasDe
                       aria-label="导入参考素材"
                       onClick={() => onOpenFilePicker()}
                     >
-                      ＋
+                      <WorkspaceIcon name="plus" size={16} />
                     </button>
                   )}
                   {reuseDraft ? (
@@ -241,7 +242,7 @@ const CanvasDeck = forwardRef<HTMLDivElement, CanvasDeckProps>(function CanvasDe
                       emptyLabel="添加参考图"
                         trailing={
                           <>
-                            <button type="button" disabled={!reuseDraft.references.length} onClick={() => void onReverseReusePrompt()}>⌁ 反推</button>
+                            <button type="button" disabled={!reuseDraft.references.length} onClick={() => void onReverseReusePrompt()}><WorkspaceIcon name="search" size={15} /> 反推</button>
                           </>
                         }
                     />
@@ -316,9 +317,9 @@ const CanvasDeck = forwardRef<HTMLDivElement, CanvasDeckProps>(function CanvasDe
                   />
                   </div>
                   <div className="canvas-deck-prompt-actions" aria-label="提示词操作">
-                    {activeDeckPrompt.trim() && <button type="button" className="canvas-prompt-ai-action" disabled={canvasPromptOptimizing} aria-busy={canvasPromptOptimizing} title={chatModelsAvailable ? "使用 AI 优化当前提示词" : "请先在模型库启用对话模型"} onClick={() => void onOptimizePrompt()}><span aria-hidden="true">✦</span><span>{canvasPromptOptimizing ? "优化中…" : "AI 优化"}</span></button>}
-                    {((reuseDraft && reusePromptBeforeOptimization !== null) || (!reuseDraft && deckPromptBeforeOptimization !== null)) && <button type="button" className="canvas-prompt-undo-action" disabled={canvasPromptOptimizing} onClick={onUndoPromptOptimization}><span aria-hidden="true">↶</span><span>撤销</span></button>}
-                    {activeDeckPrompt.trim() && <button type="button" className="canvas-prompt-clear-action" aria-label={reuseDraft ? "清空复用提示词" : "清空提示词"} onClick={onClearPrompt}><span aria-hidden="true">⌫</span><span>清空</span></button>}
+                    {activeDeckPrompt.trim() && <button type="button" className="canvas-prompt-ai-action" disabled={canvasPromptOptimizing} aria-busy={canvasPromptOptimizing} title={chatModelsAvailable ? "使用 AI 优化当前提示词" : "请先在模型库启用对话模型"} onClick={() => void onOptimizePrompt()}><span aria-hidden="true"><WorkspaceIcon name="agent" size={16} /></span><span>{canvasPromptOptimizing ? "优化中…" : "AI 优化"}</span></button>}
+                    {((reuseDraft && reusePromptBeforeOptimization !== null) || (!reuseDraft && deckPromptBeforeOptimization !== null)) && <button type="button" className="canvas-prompt-undo-action" disabled={canvasPromptOptimizing} onClick={onUndoPromptOptimization}><span aria-hidden="true"><WorkspaceIcon name="undo" size={15} /></span><span>撤销</span></button>}
+                    {activeDeckPrompt.trim() && <button type="button" className="canvas-prompt-clear-action" aria-label={reuseDraft ? "清空复用提示词" : "清空提示词"} onClick={onClearPrompt}><span aria-hidden="true"><WorkspaceIcon name="clear" size={15} /></span><span>清空</span></button>}
                   </div>
                   <button
                     type="button"
@@ -329,7 +330,7 @@ const CanvasDeck = forwardRef<HTMLDivElement, CanvasDeckProps>(function CanvasDe
                     title={`${runButtonTitle}（Ctrl + Enter）`}
                     onClick={() => void onRun()}
                   >
-                    <span aria-hidden="true">✦</span>
+                    <span aria-hidden="true"><WorkspaceIcon name="agent" size={16} /></span>
                     <b>{runButtonLabel}</b>
                     <small>Ctrl + Enter</small>
                   </button>
@@ -351,7 +352,7 @@ const CanvasDeck = forwardRef<HTMLDivElement, CanvasDeckProps>(function CanvasDe
                           title={!smartVariantSources.length ? "请先连接至少一个有文案的 Agent 节点" : "使用 AI 整理变体"}
                           onClick={() => void onOpenSmartVariant()}
                         >
-                          ✦ {smartVariantLoading ? "分析中…" : "一键变体"}
+                          <WorkspaceIcon name="agent" size={15} /> {smartVariantLoading ? "分析中…" : "一键变体"}
                         </button>
                         <span>{variantRequirementCount} 条</span>
                       </div>
@@ -368,7 +369,7 @@ const CanvasDeck = forwardRef<HTMLDivElement, CanvasDeckProps>(function CanvasDe
                       note="每条要求都会叠加到共同提示词，并按顺序生成独立结果。"
                     />
                     {smartVariantBeforeApply !== null && (
-                      <button type="button" className="canvas-smart-variant-undo" onClick={onUndoSmartVariant}>↶ 撤销上次应用</button>
+                      <button type="button" className="canvas-smart-variant-undo" onClick={onUndoSmartVariant}><WorkspaceIcon name="undo" size={15} /> 撤销上次应用</button>
                     )}
                   </div>
                 )}

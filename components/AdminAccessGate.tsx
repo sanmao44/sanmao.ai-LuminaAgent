@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import type { FormEvent, ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { readCachedAdminSession, requestAdminSession } from "@/lib/admin-session";
@@ -76,7 +77,7 @@ export default function AdminAccessGate({ children, initialRequired = true }: Ad
     return (
       <main className="canvas-access-page">
         <section className="canvas-access-card" aria-live="polite">
-          <span className="canvas-access-mark">✦</span>
+          <span className="canvas-access-mark"><WorkspaceIcon name="user" size={24} /></span>
           <strong>正在检查访问权限</strong>
           <small>请稍候…</small>
         </section>
@@ -88,7 +89,7 @@ export default function AdminAccessGate({ children, initialRequired = true }: Ad
     return (
       <main className="canvas-access-page">
         <section className="canvas-access-card">
-          <span className="canvas-access-mark">!</span>
+          <span className="canvas-access-mark"><WorkspaceIcon name="failed" size={24} /></span>
           <strong>无法检查访问权限</strong>
           <p>{sessionError}</p>
           <button type="button" onClick={() => {
@@ -114,7 +115,7 @@ export default function AdminAccessGate({ children, initialRequired = true }: Ad
   return (
     <main className="canvas-access-page">
       <section className="canvas-access-card">
-        <span className="canvas-access-mark">✦</span>
+        <span className="canvas-access-mark"><WorkspaceIcon name="user" size={24} /></span>
         <span className="canvas-access-eyebrow">LAN WORKSPACE</span>
         <h1>进入超级画板</h1>
         <p>这是同一台电脑上的局域网共享画布，请输入管理员密码继续。</p>

@@ -1,3 +1,4 @@
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import type { CanvasNode, CanvasVariantState } from "@/lib/canvas/types";
 import CanvasProcessingIndicator, {
   type CanvasProcessingKind,
@@ -73,7 +74,7 @@ export default function CanvasGeneratorNodeCard({
   return (
     <div className="canvas-generator-card">
       <div className="canvas-generator-head">
-        <span>{kind === "video" ? "▶" : "✦"}</span>
+        <span><WorkspaceIcon name={kind === "video" ? "video" : "image"} size={18} /></span>
         <div className="canvas-generator-head-copy">
           <CanvasInlineNameEditor
             value={node.data.name}
@@ -121,7 +122,7 @@ export default function CanvasGeneratorNodeCard({
             onRetryFailedVariants();
           }}
         >
-          ↻ 重试失败项（{failedVariants}）
+          <WorkspaceIcon name="retry" size={15} /> 重试失败项（{failedVariants}）
         </button>
       )}
       {editorOutputs.length > 0 && (

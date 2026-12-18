@@ -1,5 +1,6 @@
 'use client';
 
+import WorkspaceIcon, { type WorkspaceIconName } from '@/components/WorkspaceIcon';
 import { useId, useState, type ReactNode } from 'react';
 import styles from './SettingsWorkspace.module.css';
 
@@ -15,6 +16,7 @@ type SettingsCategory = keyof SettingsWorkspaceProps;
 
 type CategoryDescription = {
   id: SettingsCategory;
+  icon: WorkspaceIconName;
   label: string;
   summary: string;
   title: string;
@@ -25,6 +27,7 @@ type CategoryDescription = {
 const categories: readonly CategoryDescription[] = [
   {
     id: 'preferences',
+    icon: 'adjust',
     label: '偏好',
     summary: '界面与通知',
     title: '界面与通知',
@@ -33,6 +36,7 @@ const categories: readonly CategoryDescription[] = [
   },
   {
     id: 'network',
+    icon: 'globe',
     label: '联网',
     summary: '搜索来源与连接',
     title: '联网搜索',
@@ -41,14 +45,16 @@ const categories: readonly CategoryDescription[] = [
   },
   {
     id: 'storage',
+    icon: 'storage',
     label: '存储',
-    summary: '图片保存位置',
-    title: '图片与存储',
-    description: '管理应用的图片保存位置与浏览器额外保存目录。',
+    summary: '媒体库位置',
+    title: '媒体库与存储',
+    description: '统一设置图片、视频和音频的媒体库根目录，并按类型自动分类。',
     saveHint: '修改路径后需要保存',
   },
   {
     id: 'backup',
+    icon: 'backup',
     label: '备份',
     summary: '导出与恢复',
     title: '备份与恢复',
@@ -57,6 +63,7 @@ const categories: readonly CategoryDescription[] = [
   },
   {
     id: 'maintenance',
+    icon: 'maintenance',
     label: '维护',
     summary: '后台服务与日志',
     title: '运行与维护',
@@ -85,6 +92,7 @@ export default function SettingsWorkspace(props: SettingsWorkspaceProps) {
           >
             <span>{category.label}</span>
             <small>{category.summary}</small>
+            <WorkspaceIcon name={category.icon} size={19} />
           </button>
         ))}
       </nav>

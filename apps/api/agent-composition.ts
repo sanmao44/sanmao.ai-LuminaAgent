@@ -1,3 +1,7 @@
+import { localDevicePort } from '@/lib/agent/local-device';
+import type { LocalDevicePort } from '@/packages/contracts/local-device';
+import type { HtmlReviewPort } from '@/packages/contracts/agent-html-review';
+import { createHtmlReviewer } from '@/lib/agent/html-review';
 import {
   chatCompletion,
   intentClassificationCompletion,
@@ -101,13 +105,22 @@ import { createAssetDiscoveryPort } from '@/lib/asset-discovery';
 import { routeSkillRequest as routeSkillRequestFromMetadata } from '@/packages/agent-core/skill-routing';
 import type { SkillRouteDecision, SkillRouteOptions } from '@/packages/contracts/skill';
 import type { AgentProjectTypecheckPort } from '@/packages/contracts/agent';
-import { createProjectTypecheckPort } from '@/lib/agent/project-typecheck';
+import { createProjectTypecheckPort, isSelectedProjectDirectory } from '@/lib/agent/project-typecheck';
+import type { ProjectRetestPort, ProjectRetest } from '@/packages/contracts/agent-project-retest';
+import { fingerprintRetestProject } from '@/lib/agent/project-retest-fingerprint';
+import { resumeMcpJob } from './agent-mcp-job-resume';
+import type { McpJobReadback } from '@/packages/contracts/mcp';
+import { assessToolApproval, normalizeMcpApprovalPolicy, toolApprovalPolicy } from '@/lib/agent/approval';
+import { projectTerminalTool } from '@/lib/tools/terminal';
+import { runProjectRetest } from './agent-project-retest';
+import type { AgentManagedExecutionControl } from './agent-assistant-runs';
 import type { AgentProjectCommandPort } from '@/packages/contracts/project-command';
 import { createProjectCommandPort } from '@/lib/agent/project-command';
 import type { AgentProjectTerminalPort } from '@/packages/contracts/project-terminal';
 import { createProjectTerminalPort } from '@/lib/agent/project-terminal';
 import { createAgentImageReviewer, verifySavedAgentImage } from '@/lib/creative-review/image';
 import { reviewCreativeVisualsLocally } from '@/lib/creative-review/local-vision';
+import type { CreativeVisualReviewer } from '@/packages/contracts/creative-review-visual';
 import { reviewImageConsistencyLocally } from '@/lib/creative-review/local-image-consistency';
 import type { CreativeImageReviewer } from '@/packages/contracts/creative-review-image';
 import type { AgentSavedImageDelivery } from '@/packages/contracts/agent-image-delivery';
@@ -156,8 +169,10 @@ export type AgentApplicationInfrastructure = {
   projectTypecheck: AgentProjectTypecheckPort;
   projectCommand: AgentProjectCommandPort;
   projectTerminal: AgentProjectTerminalPort;
+  projectRetest?: ProjectRetestPort;
+  device?: LocalDevicePort;
   assetDiscovery: AgentAssetDiscoveryPort;
-  creativeReview: { reviewImageArtifact: CreativeImageReviewer };
+  creativeReview: { reviewImageArtifact: CreativeImageReviewer; reviewHtml: HtmlReviewPort };
   provider: {
     chatCompletion: typeof chatCompletion;
     intentClassificationCompletion?: typeof intentClassificationCompletion;
@@ -273,6 +288,35 @@ export type AgentApplicationInfrastructure = {
   health: { orderAgentModelCandidates: typeof orderAgentModelCandidates; noteAgentModelSuccess: typeof noteAgentModelSuccess; noteAgentModelFailure: typeof noteAgentModelFailure };
 };
 
+const projectRetest: ProjectRetestPort = {
+  fingerprint: fingerprintRetestProject,
+  authorize: async (directory) => normalizeMcpApprovalPolicy((await getPublicState()).settings.mcpApprovalPolicy) === 'full'
+    && toolApprovalPolicy(projectTerminalTool.id) !== 'block' && isSelectedProjectDirectory(directory, listFilesystemRoots()),
+};
+
+export async function runComposedMcpJobReadback(proof: McpJobReadback, execution: AgentManagedExecutionControl) {
+  const release = await beginRuntimeRequest('agent');
+  try {
+    return await resumeMcpJob(proof, execution, {
+      listMcpServers, loadMcpToolRuntime, callMcpTool, guardMcpServerCall, recordMcpCall,
+      MCP_CALL_TIMEOUT_MS, MCP_TOOL_MAX_CALLS_PER_TURN, MCP_TURN_TIME_BUDGET_MS,
+      allowed: (definition, args) => {
+        if (!definition.gating({ fileGeneration: false, deliveryRequest: false, skillsEnabled: false,
+          imageAllowed: false, mcpAdmin: false, canvas: false })) return false;
+        const assessment = assessToolApproval({ definition, args, policy: 'always', toolPolicy: toolApprovalPolicy(definition.id) });
+        return !assessment.blocked && !assessment.required;
+      },
+    });
+  } finally { await release(); }
+}
+
+export async function runComposedProjectRetest(proof: ProjectRetest, execution: AgentManagedExecutionControl) {
+  const release = await beginRuntimeRequest('agent');
+  try {
+    return await runProjectRetest(proof, execution, projectRetest, createProjectTerminalPort({ listAuthorizedRoots: listFilesystemRoots }));
+  } finally { await release(); }
+}
+
 export async function runComposedSavedAgentImageDelivery(receipt: AgentSavedImageDelivery, signal: AbortSignal) {
   const release = await beginRuntimeRequest('agent');
   try {
@@ -286,6 +330,7 @@ export async function runComposedSavedAgentImageDelivery(receipt: AgentSavedImag
 }
 
 export function createAgentApplicationInfrastructure(): AgentApplicationInfrastructure {
+  const reviewAgentVisuals: CreativeVisualReviewer = (input) => reviewCreativeVisualsLocally(input, { deadlineMs: 45_000 });
   const routeSkillRequest = (input: string, options: { dataDir?: string } & SkillRouteOptions = {}) => {
     const routeOptions: SkillRouteOptions = {
       ...(options.explicitSkillId ? { explicitSkillId: options.explicitSkillId } : {}),
@@ -313,6 +358,8 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
     projectTypecheck: createProjectTypecheckPort({ listAuthorizedRoots: listFilesystemRoots }),
     projectCommand: createProjectCommandPort({ listAuthorizedRoots: listFilesystemRoots }),
     projectTerminal: createProjectTerminalPort({ listAuthorizedRoots: listFilesystemRoots }),
+    projectRetest,
+    device: localDevicePort,
     assetDiscovery: createAssetDiscoveryPort({
       listAuthorizedRoots: listFilesystemRoots,
       dataDir: resolveLocalDataDir(),
@@ -323,8 +370,8 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
         return durationSeconds === null ? null : { durationSeconds };
       },
     }),
-    creativeReview: { reviewImageArtifact: createAgentImageReviewer({
-      visualReviewer: reviewCreativeVisualsLocally, consistencyReviewer: reviewImageConsistencyLocally,
+    creativeReview: { reviewHtml: createHtmlReviewer(reviewAgentVisuals), reviewImageArtifact: createAgentImageReviewer({
+      visualReviewer: reviewAgentVisuals, consistencyReviewer: reviewImageConsistencyLocally,
     }) },
     provider: { chatCompletion, intentClassificationCompletion, externalRouteClassificationCompletion, chatCompletionStream, supportsChatReasoningEffort, describeProviderFailure, editImage, generateImage, generateImageWithReferences, imageDownloadAuth },
     artifacts: {
@@ -428,6 +475,7 @@ export type AgentApplicationCompositionOptions<TRuntime extends AgentComposition
   operationIdPrefix: string;
   nextAttempt: () => number;
   reportFallback?: (from: TRuntime, to: TRuntime) => void;
+  reportRetry?: (kind: 'reconnect' | 'rate') => void;
   isCancelled?: (error: unknown) => boolean;
   timeoutMs: number;
   failoverTimeoutMs: number;
@@ -440,6 +488,8 @@ export type AgentApplicationCompositionOptions<TRuntime extends AgentComposition
   onCurrent?: (runtime: TRuntime) => void;
   onUsage?: (response: ChatResponse) => void;
   invokeProvider?: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
+  /** Separate observed provider call for optional, model-generated history summaries. */
+  invokeContextSummary?: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
   invokeProviderStream?: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<StreamResponse>;
   infrastructure?: AgentApplicationInfrastructure;
 };
@@ -450,6 +500,7 @@ export type AgentApplicationComposition<TRuntime extends AgentCompositionRuntime
   invokeChatModel: (payload: ChatPayload, signal?: AbortSignal) => Promise<ChatResponse>;
   invokeChatModelStream: (payload: ChatPayload, signal?: AbortSignal) => Promise<StreamResponse>;
   invokeSpecificChatModel: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
+  invokeContextSummaryModel: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
   invokeSpecificChatModelStream<TResult>(
     runtime: TRuntime,
     payload: ChatPayload,
@@ -486,6 +537,7 @@ export function createAgentApplicationComposition<TRuntime extends AgentComposit
     observer,
     nextAttempt: options.nextAttempt,
     reportFallback: options.reportFallback,
+    reportRetry: options.reportRetry,
     isCancelled: options.isCancelled,
     timeoutMs: options.timeoutMs,
     failoverTimeoutMs: options.failoverTimeoutMs,
@@ -512,6 +564,13 @@ export function createAgentApplicationComposition<TRuntime extends AgentComposit
     invokeChatModelStream: (payload, signal) => invoker.invokeWith(
       payload,
       (runtime, callSignal) => (options.invokeProviderStream || ((selected, body, streamSignal) => chatCompletionStream(selected.provider, selected.model.rawId, body, streamSignal)))(runtime, payload, callSignal),
+      signal,
+    ),
+    invokeContextSummaryModel: (runtime, payload, signal) => invoker.invokeSpecificWith(
+      runtime,
+      payload,
+      (selectedRuntime, callSignal) => (options.invokeContextSummary
+        || ((selected, body, invokeSignal) => chatCompletion(selected.provider, selected.model.rawId, body, invokeSignal)))(selectedRuntime, payload, callSignal),
       signal,
     ),
     invokeSpecificChatModel: (runtime, payload, signal) => invoker.invokeSpecificWith(

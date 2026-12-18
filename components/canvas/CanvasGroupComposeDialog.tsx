@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
 import {
   gridCompositeLayout,
@@ -527,7 +528,7 @@ export default function CanvasGroupComposeDialog({
           </div>
           <div className="canvas-compose-head-actions">
             <button type="button" className="canvas-compose-reset" onClick={resetSettings} disabled={busy}>恢复默认</button>
-            <button type="button" className="canvas-compose-close" onClick={onClose} disabled={busy} aria-label="关闭宫格拼接设置">×</button>
+            <button type="button" className="canvas-compose-close" onClick={onClose} disabled={busy} aria-label="关闭宫格拼接设置"><WorkspaceIcon name="close" size={18} /></button>
           </div>
         </header>
 
@@ -540,9 +541,9 @@ export default function CanvasGroupComposeDialog({
 
             <div className="canvas-compose-preview-toolbar">
               <div className="canvas-compose-preview-zoom" role="group" aria-label="预览缩放">
-                <button type="button" onClick={() => setPreviewZoom((value) => Math.max(PREVIEW_ZOOM_MIN, Number((value - 0.15).toFixed(2))))} disabled={previewZoom <= PREVIEW_ZOOM_MIN} aria-label="缩小预览">−</button>
+                <button type="button" onClick={() => setPreviewZoom((value) => Math.max(PREVIEW_ZOOM_MIN, Number((value - 0.15).toFixed(2))))} disabled={previewZoom <= PREVIEW_ZOOM_MIN} aria-label="缩小预览"><WorkspaceIcon name="minus" size={16} /></button>
                 <output>{Math.round(previewZoom * 100)}%</output>
-                <button type="button" onClick={() => setPreviewZoom((value) => Math.min(PREVIEW_ZOOM_MAX, Number((value + 0.15).toFixed(2))))} disabled={previewZoom >= PREVIEW_ZOOM_MAX} aria-label="放大预览">＋</button>
+                <button type="button" onClick={() => setPreviewZoom((value) => Math.min(PREVIEW_ZOOM_MAX, Number((value + 0.15).toFixed(2))))} disabled={previewZoom >= PREVIEW_ZOOM_MAX} aria-label="放大预览"><WorkspaceIcon name="plus" size={16} /></button>
                 <button type="button" onClick={() => setPreviewZoom(1)} aria-label="适应窗口预览">适应</button>
               </div>
               <span className="canvas-compose-preview-size">{displayedLayout.width} × {displayedLayout.height}px</span>
@@ -598,8 +599,8 @@ export default function CanvasGroupComposeDialog({
                             <span className="canvas-compose-preview-cell-number">{index + 1}</span>
                             <span className="canvas-compose-preview-cell-name">{source.name}</span>
                             <div className="canvas-compose-preview-cell-tools" onPointerDown={(event) => event.stopPropagation()}>
-                              <button type="button" onClick={() => moveSource(source.id, -1)} disabled={index === 0 || busy} aria-label={`第 ${index + 1} 张图片上移`}>↑</button>
-                              <button type="button" onClick={() => moveSource(source.id, 1)} disabled={index === previewSources.length - 1 || busy} aria-label={`第 ${index + 1} 张图片下移`}>↓</button>
+                              <button type="button" onClick={() => moveSource(source.id, -1)} disabled={index === 0 || busy} aria-label={`第 ${index + 1} 张图片上移`}><WorkspaceIcon name="arrowUp" size={15} /></button>
+                              <button type="button" onClick={() => moveSource(source.id, 1)} disabled={index === previewSources.length - 1 || busy} aria-label={`第 ${index + 1} 张图片下移`}><WorkspaceIcon name="arrowDown" size={15} /></button>
                             </div>
                           </div>
                         );

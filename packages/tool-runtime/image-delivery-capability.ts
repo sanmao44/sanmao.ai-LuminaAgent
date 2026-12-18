@@ -1,3 +1,4 @@
+import type { AgentVerificationGap } from '../contracts/agent-plan';
 import type { AgentAssistantRunCheckpoint, AgentGeneratedFile } from '../contracts/agent';
 import { projectDeliveryImageName } from '../contracts/project-artifact';
 import {
@@ -7,6 +8,15 @@ import {
   type VerifySavedAgentImage,
 } from '../contracts/agent-image-delivery';
 import { isCreativeReviewReport, type CreativeReviewReport } from '../contracts/creative-review';
+
+/** A saved image and a visually verified delivery have different postconditions. */
+export function agentImageVerificationGap(artifactRef: string, report: unknown): AgentVerificationGap | undefined {
+  if (!isCreativeReviewReport(report) || report.mediaKind !== 'image' || report.artifactRef !== artifactRef) return 'visual_review';
+  if (report.capability.status === 'fail' || report.safety.status === 'fail') return 'image_review';
+  const checks = report.capability.evidence;
+  if (!['image_decode', 'pixel_dimensions', 'brief_visual_compliance'].every((dimension) =>
+    checks.some((entry) => entry.dimension === dimension && entry.status === 'pass'))) return 'visual_review';
+}
 
 export function captureAgentImageDelivery(input: {
   report: CreativeReviewReport;

@@ -3,6 +3,7 @@ import type { CanvasDocument, CanvasNode, CanvasNodeParams, CanvasTaskTracking }
 import type { GenerationLog } from '@/lib/generation-log';
 import { CANVAS_TASK_STALE_AFTER_MS } from './activity-log';
 import { canvasVariantBatchStatus } from './variant-status';
+import { canBatchRetryUpscaleTask, type UpscaleRetryDisposition } from '../upscale-task-retry-policy';
 
 export function canvasNodeTaskIds(node: CanvasNode | undefined) {
   if (!node) return [];
@@ -27,7 +28,11 @@ function canvasVideoNodeTaskId(node: CanvasNode) {
 }
 
 export function canvasNodeActiveTaskIds(node: CanvasNode | undefined) {
-  if (!node || node.data.url || node.data.taskTracking === 'stale' || node.data.taskTracking === 'stopped') return [];
+  if (!node || node.data.taskTracking === 'stale' || node.data.taskTracking === 'stopped') return [];
+  const activeUpscaleWithPreviousImage = node.type === 'upscale'
+    && (node.data.status === 'queued' || node.data.status === 'running')
+    && Boolean(node.data.upscaleRequestId);
+  if (node.data.url && !activeUpscaleWithPreviousImage) return [];
   const activeStatus = (status: unknown) => status === 'queued' || status === 'running' || status === 'pending';
   const isActiveId = (value: unknown) => String(value || '').trim();
   if (node.type === 'generator' && node.data.variantStates?.length) {
@@ -130,17 +135,33 @@ export function canvasBackgroundTaskTargets(nodes: readonly CanvasNode[]): Canva
       continue;
     }
     if (!canRecoverCanvasTaskInBackground(node)) continue;
-    const taskId = String(node.data.jobId || node.data.generation?.taskId || (node.type === 'upscale' ? node.data.upscaleRequestId : '') || '').trim();
+    const taskId = String(node.type === 'upscale'
+      ? node.data.jobId || node.data.upscaleRequestId || ''
+      : node.data.jobId || node.data.generation?.taskId || '').trim();
     if (taskId) targets.push({ nodeId: node.id, taskId });
   }
   return targets;
 }
 
+/** An active upscale without its request key cannot be queried safely. */
+export function canvasUpscaleTaskIdentityMissing(node: CanvasNode | undefined) {
+  if (node?.type !== 'upscale' || String(node.data.upscaleRequestId || '').trim()) return false;
+  return node.data.status === 'queued' || node.data.status === 'running'
+    || node.data.taskTracking === 'stale' || node.data.taskTracking === 'stopped';
+}
+
+/** A retained upscale task identity must be reconciled before another paid request can start. */
+export function canvasUpscaleTaskRequiresRecovery(node: CanvasNode | undefined) {
+  if (node?.type !== 'upscale' || !String(node.data.upscaleRequestId || '').trim()) return false;
+  return node.data.status === 'queued' || node.data.status === 'running'
+    || node.data.taskTracking === 'stale' || node.data.taskTracking === 'stopped';
+}
+
 /** Active videos have their own poller; failed or paused nodes still need late-result checks. */
 export function canRecoverCanvasTaskInBackground(node: CanvasNode) {
   if (node.type === 'upscale') {
-    return (node.data.status === 'running' || node.data.taskTracking === 'stale' || node.data.taskTracking === 'stopped')
-      && Boolean(node.data.jobId || node.data.upscaleRequestId) && Boolean(node.data.upscaleRequestId) && !node.data.url;
+    // A retry may retain its previous image URL; queued and running requests still need reconciliation.
+    return canvasUpscaleTaskRequiresRecovery(node);
   }
   if (node.type === 'angle') return Boolean(node.data.jobId)
     && (node.data.taskTracking === 'stale' || node.data.taskTracking === 'stopped');
@@ -252,12 +273,37 @@ export function mergeCanvasTaskImages(document: CanvasDocument, nodeId: string, 
   return next;
 }
 
+type UpscaleRecoveryReceipt = {
+  status?: string;
+  errorCode?: string;
+  providerTaskId?: string;
+  retryDisposition?: UpscaleRetryDisposition;
+};
+
+type UpscaleRecoveryStatus = 'queued' | 'processing' | 'succeeded' | 'failed' | 'unconfirmed';
+const CANVAS_UPSCALE_LOCAL_WAIT_MS = 4 * 60_000;
+
+/** Provider results win over local timeouts, cancellation, and other observation failures. */
+export function canvasUpscaleRecoveryStatus(
+  snapshot: UpscaleRecoveryReceipt | null | undefined,
+  log: UpscaleRecoveryReceipt | null | undefined,
+  hasImageUrl: boolean,
+): UpscaleRecoveryStatus {
+  if (hasImageUrl || snapshot?.status === 'succeeded' || log?.status === 'success') return 'succeeded';
+  if (snapshot?.status === 'queued' || snapshot?.status === 'processing') return snapshot.status;
+  if (snapshot?.status === 'failed' && canBatchRetryUpscaleTask({ ...snapshot, status: 'failed' })) return 'failed';
+  if (!snapshot && log?.status === 'error'
+    && (log.errorCode === 'upscale_provider_failed' || canBatchRetryUpscaleTask({ ...log, status: 'failed' }))) return 'failed';
+  if (snapshot?.status === 'failed' || snapshot?.status === 'cancelled' || log?.status === 'error') return 'unconfirmed';
+  return 'processing';
+}
+
 /** Resolve an upscale result from its Worker snapshot, falling back to the persisted generation log. */
 export function canvasUpscaleTaskImageUrl(
   snapshot: { images?: readonly { url?: unknown }[]; task?: { localImageUrl?: unknown; remoteImageUrl?: unknown } } | null | undefined,
   log?: { imageUrls?: readonly unknown[] } | null,
 ) {
-  return [snapshot?.images?.[0]?.url, snapshot?.task?.localImageUrl, snapshot?.task?.remoteImageUrl, ...(log?.imageUrls || [])]
+  return [...(snapshot?.images || []).map((image) => image?.url), snapshot?.task?.localImageUrl, snapshot?.task?.remoteImageUrl, ...(log?.imageUrls || [])]
     .map((url) => String(url || '').trim())
     .find(Boolean) || '';
 }
@@ -267,15 +313,17 @@ export function recoverCanvasUpscaleTask(document: CanvasDocument, input: {
   nodeId: string;
   taskId: string;
   requestId: string;
-  status: 'queued' | 'processing' | 'succeeded' | 'failed' | 'cancelled';
+  status: UpscaleRecoveryStatus;
   imageUrl?: string;
   modelName?: string;
   error?: string;
-}) {
+  now?: number;
+}): CanvasDocument {
   const current = nodeById(document, input.nodeId);
   if (current?.type !== 'upscale'
     || (String(current.data.jobId || '') !== input.taskId && String(current.data.upscaleRequestId || '') !== input.taskId)
-    || String(current.data.upscaleRequestId || '') !== input.requestId) return document;
+    || String(current.data.upscaleRequestId || '') !== input.requestId
+    || (current.data.status === 'completed' && current.data.url)) return document;
 
   const imageUrl = String(input.imageUrl || '').trim();
   if (imageUrl) {
@@ -308,9 +356,19 @@ export function recoverCanvasUpscaleTask(document: CanvasDocument, input: {
     };
   }
 
-  if (input.status === 'queued' || input.status === 'processing' || input.status === 'succeeded') return document;
-  const error = String(input.error || (input.status === 'cancelled' ? '超分任务已取消' : '超分处理失败'));
-  if (current.data.status === 'failed' && current.data.statusLabel === error) return document;
+  if (input.status === 'queued' || input.status === 'processing') {
+    const startedAt = current.data.processingStartedAt;
+    if (!startedAt || (input.now ?? Date.now()) - startedAt < CANVAS_UPSCALE_LOCAL_WAIT_MS) return document;
+  }
+  const tracking: CanvasTaskTracking | undefined = input.status === 'failed'
+    ? undefined
+    : current.data.taskTracking === 'stopped' ? 'stopped' : 'stale';
+  const statusLabel = input.status === 'failed'
+    ? input.error || '超分处理失败'
+    : input.status === 'succeeded'
+      ? '超分已完成，图片地址暂不可用；请勿重复提交'
+      : '超分结果待确认，已停止本机等待；请检查结果，勿重复提交';
+  if (current.data.status === 'failed' && current.data.statusLabel === statusLabel && current.data.taskTracking === tracking) return document;
   return {
     ...document,
     nodes: document.nodes.map((node) => node.id === current.id ? {
@@ -318,7 +376,9 @@ export function recoverCanvasUpscaleTask(document: CanvasDocument, input: {
       data: {
         ...node.data,
         status: 'failed' as const,
-        statusLabel: error,
+        statusLabel,
+        taskTracking: tracking,
+        taskUpdatedAt: undefined,
         progress: undefined,
         processingStartedAt: undefined,
       },
@@ -547,7 +607,7 @@ export function markCanvasTaskObservationEnded(document: CanvasDocument, input: 
       .map((value) => String(value || '').trim())
       .filter(Boolean);
     const selected = nodeIds.has(node.id) || Boolean(taskId && recordedIds.includes(taskId));
-    if (!selected || node.data.url || node.data.status === 'completed') return node;
+    if (!selected || (node.data.url && node.type !== 'upscale') || node.data.status === 'completed') return node;
     // A newer task may already own this node. Never let a late error mark it failed.
     if (taskId && recordedIds.length && !recordedIds.includes(taskId)) return node;
     if ((!taskId || !recordedIds.includes(taskId)) && !['queued', 'running'].includes(String(node.data.status || ''))) return node;

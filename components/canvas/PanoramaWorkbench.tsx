@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import * as THREE from "three";
 import type { ClientReferenceImage } from "@/lib/types";
@@ -274,7 +275,7 @@ export default function PanoramaWorkbench({
             <h2>{view.title}</h2>
             <p>{view.detail}</p>
           </div>
-          <button type="button" onClick={onClose} aria-label="关闭360°查看">×</button>
+          <button type="button" onClick={onClose} aria-label="关闭360°查看"><WorkspaceIcon name="close" size={18} /></button>
         </header>
 
         <div
@@ -322,7 +323,7 @@ export default function PanoramaWorkbench({
                 : "兼容模式：只显示原图正面，背面没有可用图像。"}
           </span>
           <div>
-            <button type="button" onClick={resetView}>↺ 回到原始方向</button>
+            <button type="button" onClick={resetView}><WorkspaceIcon name="undo" size={16} /> 回到原始方向</button>
             {isEquirectangular && onApply && (
               <button type="button" className="primary" onClick={applyCurrentView} disabled={applying || !loaded || failed}>
                 {applying ? "正在应用…" : "应用为平面图片"}

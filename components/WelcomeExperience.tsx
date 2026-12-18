@@ -1,5 +1,7 @@
 'use client';
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
+
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 
 export const WELCOME_SEEN_STORAGE_KEY = 'sanmao-welcome-seen-v1';
@@ -148,7 +150,7 @@ export default function WelcomeExperience({ theme, onEnter }: WelcomeExperienceP
               <strong>进入工作台</strong>
               <small>OPEN STUDIO</small>
             </span>
-            <span className="welcome-enter-arrow" aria-hidden="true">↗</span>
+            <span className="welcome-enter-arrow" aria-hidden="true"><WorkspaceIcon name="upRight" size={15} /></span>
           </button>
           <div className="welcome-launch-bottom" aria-hidden="true">
             <span />

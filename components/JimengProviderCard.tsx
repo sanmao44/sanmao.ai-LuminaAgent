@@ -1,5 +1,7 @@
 'use client';
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
+
 import { useEffect, useMemo, useState } from 'react';
 import type { ProviderConnection, PublicState } from '@/lib/types';
 import type { JimengAccount } from '@/lib/jimeng-cli';
@@ -161,7 +163,7 @@ export default function JimengProviderCard({ providers, onStateChanged, onNotify
       </div>
     </div>
     <JimengAccountSummary account={auth.account} checkedAt={auth.accountCheckedAt} error={auth.accountError} loading={accountBusy || auth.status === 'detecting' || auth.status === 'starting' || auth.status === 'checking'} onRefresh={provider ? () => void refreshAccount() : undefined} />
-    {auth.verificationUri && <div className="jimeng-provider-auth-box"><div><span>授权窗口已准备</span><a href={auth.verificationUri} target="_blank" rel="noreferrer">如果没有自动打开，点击这里继续授权 ↗</a></div><b>{auth.userCode || '—'}</b></div>}
-    {!installed && <div className="jimeng-provider-install"><span>{installLauncher ? `未找到即梦画布 CLI？请双击安装包中的“${installLauncher}”，或执行官方安装命令。` : '未找到即梦画布 CLI？请按官方说明安装。'}</span><a href={OFFICIAL_URL} target="_blank" rel="noreferrer">官方 CLI 说明 ↗</a><button type="button" onClick={() => void copyInstallCommand()}>复制安装命令</button><code>{installCommand}</code></div>}
+    {auth.verificationUri && <div className="jimeng-provider-auth-box"><div><span>授权窗口已准备</span><a href={auth.verificationUri} target="_blank" rel="noreferrer">如果没有自动打开，点击这里继续授权 <WorkspaceIcon name="upRight" size={15} /></a></div><b>{auth.userCode || '—'}</b></div>}
+    {!installed && <div className="jimeng-provider-install"><span>{installLauncher ? `未找到即梦画布 CLI？请双击安装包中的“${installLauncher}”，或执行官方安装命令。` : '未找到即梦画布 CLI？请按官方说明安装。'}</span><a href={OFFICIAL_URL} target="_blank" rel="noreferrer">官方 CLI 说明 <WorkspaceIcon name="upRight" size={15} /></a><button type="button" onClick={() => void copyInstallCommand()}>复制安装命令</button><code>{installCommand}</code></div>}
   </article>;
 }

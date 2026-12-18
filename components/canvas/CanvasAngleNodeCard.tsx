@@ -1,3 +1,4 @@
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import type {
   CanvasAngleParams,
   CanvasGenerationStatus,
@@ -48,7 +49,7 @@ export default function CanvasAngleNodeCard({
   return (
     <div className="canvas-angle-card">
       <div className="canvas-angle-card-head">
-        <span className="canvas-angle-card-icon" aria-hidden="true">◈</span>
+        <span className="canvas-angle-card-icon" aria-hidden="true"><WorkspaceIcon name="adjust" size={18} /></span>
         <div><CanvasInlineNameEditor value={node?.data.name} fallback="角度控制" ariaLabel="角度节点名称" onCommit={onRename} editing={renaming} onEditingChange={onRenamingChange} className="canvas-inline-name-editor canvas-node-name" /><small>相机视角 · 主体 · 光影</small></div>
         <span className={`canvas-angle-card-state ${status}`}>
           {canvasAngleCardStateLabel(status, pending, hasReference)}

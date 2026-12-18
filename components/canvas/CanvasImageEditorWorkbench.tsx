@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import {
   useCallback,
   useEffect,
@@ -96,13 +97,13 @@ const PREVIEW_MIN_ZOOM = 1;
 const PREVIEW_MAX_ZOOM = 4;
 
 const DEFAULT_OUTPAINT_PROMPT = "只补全新增的白色区域，沿原图边缘自然延续内容、透视和光线；原图区域保持不变。";
-const TABS: Array<{ id: CanvasImageEditorOperation | "upscale"; label: string; icon: string }> = [
-  { id: "upscale", label: "超分", icon: "↗" },
-  { id: "outpaint", label: "扩图", icon: "四" },
-  { id: "resize", label: "缩放", icon: "↔" },
-  { id: "crop", label: "裁切", icon: "⌗" },
-  { id: "grid", label: "宫格切分", icon: "▦" },
-  { id: "transform", label: "镜像-旋转", icon: "⟳" },
+const TABS: Array<{ id: CanvasImageEditorOperation | "upscale"; label: string }> = [
+  { id: "upscale", label: "超分" },
+  { id: "outpaint", label: "扩图" },
+  { id: "resize", label: "缩放" },
+  { id: "crop", label: "裁切" },
+  { id: "grid", label: "宫格切分" },
+  { id: "transform", label: "镜像-旋转" },
 ];
 const CROP_ASPECTS: Array<{ id: CropAspect; label: string }> = [
   { id: "original", label: "原图" },
@@ -543,7 +544,7 @@ export default function CanvasImageEditorWorkbench({ node, document, stageRef, o
           onClick={() => removeCustomGridLine(axis, index)}
           aria-label={`删除第${index + 1}条${directionLabel}分割线`}
           title="删除分割线"
-        >×</button>
+        ><WorkspaceIcon name="close" size={15} /></button>
       </div>
     );
   };
@@ -564,7 +565,7 @@ export default function CanvasImageEditorWorkbench({ node, document, stageRef, o
           <b>图片编辑</b>
           <small>{operation === "grid" ? "原图保留 · 输出多个节点" : "节点内就地处理"}</small>
         </div>
-        <button type="button" className="canvas-image-editor-close" onClick={onClose} aria-label="关闭图片编辑">×</button>
+        <button type="button" className="canvas-image-editor-close" onClick={onClose} aria-label="关闭图片编辑"><WorkspaceIcon name="close" size={15} /></button>
       </div>
       <nav className="canvas-image-editor-tabs" aria-label="图片编辑操作">
         {TABS.map((tab) => (
@@ -572,10 +573,11 @@ export default function CanvasImageEditorWorkbench({ node, document, stageRef, o
             type="button"
             key={tab.id}
             className={tab.id === operation ? "active" : ""}
+            aria-pressed={tab.id === "upscale" ? undefined : tab.id === operation}
             onClick={() => tab.id === "upscale" ? onUpscale() : setOperation(tab.id)}
             title={tab.id === "upscale" ? "创建独立超分节点" : tab.label}
           >
-            <span aria-hidden="true">{tab.icon}</span><em>{tab.label}</em>
+            <span aria-hidden="true"><WorkspaceIcon name={tab.id === "transform" ? "rotate" : tab.id} size={18} /></span><em>{tab.label}</em>
           </button>
         ))}
       </nav>
@@ -649,15 +651,15 @@ export default function CanvasImageEditorWorkbench({ node, document, stageRef, o
           <div className="canvas-image-editor-grid-custom">
             <div className="canvas-image-editor-grid-custom-head"><b>自定义分割线</b><small>最多 8 条 / 方向</small></div>
             <div className="canvas-image-editor-grid-custom-actions">
-              <button type="button" className="canvas-image-editor-grid-custom-add vertical" onClick={() => addCustomGridLine("vertical")} disabled={gridLines.vertical.length >= CANVAS_IMAGE_GRID_MAX_LINES} aria-label="添加竖线" title="添加竖线到当前最大分格"><span aria-hidden="true">↕</span><strong>＋竖线</strong><em>{gridLines.vertical.length}/{CANVAS_IMAGE_GRID_MAX_LINES}</em></button>
-              <button type="button" className="canvas-image-editor-grid-custom-add horizontal" onClick={() => addCustomGridLine("horizontal")} disabled={gridLines.horizontal.length >= CANVAS_IMAGE_GRID_MAX_LINES} aria-label="添加横线" title="添加横线到当前最大分格"><span aria-hidden="true">↔</span><strong>＋横线</strong><em>{gridLines.horizontal.length}/{CANVAS_IMAGE_GRID_MAX_LINES}</em></button>
+              <button type="button" className="canvas-image-editor-grid-custom-add vertical" onClick={() => addCustomGridLine("vertical")} disabled={gridLines.vertical.length >= CANVAS_IMAGE_GRID_MAX_LINES} aria-label="添加竖线" title="添加竖线到当前最大分格"><span aria-hidden="true"><WorkspaceIcon name="vertical" size={16} /></span><strong>＋竖线</strong><em>{gridLines.vertical.length}/{CANVAS_IMAGE_GRID_MAX_LINES}</em></button>
+              <button type="button" className="canvas-image-editor-grid-custom-add horizontal" onClick={() => addCustomGridLine("horizontal")} disabled={gridLines.horizontal.length >= CANVAS_IMAGE_GRID_MAX_LINES} aria-label="添加横线" title="添加横线到当前最大分格"><span aria-hidden="true"><WorkspaceIcon name="horizontal" size={16} /></span><strong>＋横线</strong><em>{gridLines.horizontal.length}/{CANVAS_IMAGE_GRID_MAX_LINES}</em></button>
             </div>
           </div>
           <div className="canvas-image-editor-readout"><span>输出切片<strong>{gridColumns} × {gridRows} · {gridPreviewRects.length} 张</strong></span><i>·</i><span>原图保留<strong>自动成组</strong></span></div>
         </div>}
         {operation === "transform" && <div className="canvas-image-editor-controls">
           <div className="canvas-image-editor-section-title"><b>镜像-旋转</b><small>实时预览，保持原图清晰度</small></div>
-          <div className="canvas-image-editor-transform-row"><button type="button" onClick={() => setRotation((value) => ((value + 270) % 360) as 0 | 90 | 180 | 270)}>↶ 左转</button><button type="button" onClick={() => setRotation((value) => ((value + 90) % 360) as 0 | 90 | 180 | 270)}>↷ 右转</button><span>{rotation}°</span><button type="button" className={flipX ? "active" : ""} onClick={() => setFlipX((value) => !value)}>↔ 水平</button><button type="button" className={flipY ? "active" : ""} onClick={() => setFlipY((value) => !value)}>↕ 垂直</button></div>
+          <div className="canvas-image-editor-transform-row"><button type="button" onClick={() => setRotation((value) => ((value + 270) % 360) as 0 | 90 | 180 | 270)}><WorkspaceIcon name="undo" size={16} /> 左转</button><button type="button" onClick={() => setRotation((value) => ((value + 90) % 360) as 0 | 90 | 180 | 270)}><WorkspaceIcon name="redo" size={16} /> 右转</button><span>{rotation}°</span><button type="button" aria-pressed={flipX} className={flipX ? "active" : ""} onClick={() => setFlipX((value) => !value)}><WorkspaceIcon name="horizontal" size={16} /> 水平</button><button type="button" aria-pressed={flipY} className={flipY ? "active" : ""} onClick={() => setFlipY((value) => !value)}><WorkspaceIcon name="vertical" size={16} /> 垂直</button></div>
         </div>}
         {(sizeError || sizeLimitWarning || gridSaveWarning) && <small className="canvas-image-editor-warning">{sizeError || sizeLimitWarning || gridSaveWarning}</small>}
         {error && <div className="canvas-image-editor-error">{error}</div>}

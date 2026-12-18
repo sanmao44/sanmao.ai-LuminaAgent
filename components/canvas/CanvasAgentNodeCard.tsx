@@ -1,3 +1,4 @@
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import {
   useEffect,
   useRef,
@@ -70,6 +71,9 @@ export default function CanvasAgentNodeCard({
   const [copyFeedback, setCopyFeedback] = useState("");
   const copyRevisionRef = useRef(0);
   const canSelectResponseText = Boolean(agentResponse && status === "completed" && !editing);
+  const fallbackName = role || "Agent 节点";
+  const showRole = node.data.name && node.data.name !== fallbackName;
+  const showModelInHeader = model && (status === "failed" || status === "running");
 
   useEffect(() => {
     copyRevisionRef.current += 1;
@@ -95,7 +99,7 @@ export default function CanvasAgentNodeCard({
         <span><AgentOrb state={canvasPromptOrbState(status)} size={16} label="" /></span>
         <CanvasInlineNameEditor
           value={node.data.name}
-          fallback={String(role || "Agent 节点")}
+          fallback={fallbackName}
           ariaLabel="Agent 节点名称"
           onCommit={onRename}
           editing={renaming}
@@ -104,7 +108,11 @@ export default function CanvasAgentNodeCard({
           inputClassName="canvas-inline-name-editor-input canvas-agent-node-name-input"
         />
       </div>
-      <small className="canvas-agent-node-kind-label">{String(role || "Agent 节点")}{model ? ` · ${String(model)}` : ""}</small>
+      {(showRole || showModelInHeader) && (
+        <small className="canvas-agent-node-kind-label">
+          {[showRole && fallbackName, showModelInHeader && model].filter(Boolean).join(" · ")}
+        </small>
+      )}
       {pending && (
         <CanvasProcessingIndicator
           label={processingLabel}
@@ -161,7 +169,7 @@ export default function CanvasAgentNodeCard({
             ? String(statusLabel || "Agent 请求失败，可在下方重试")
             : model
               ? `对话模型 · ${String(model)}`
-              : "可连接为对话上下文，也可作为图片或视频提示词"}
+              : "连到其他节点，作为上下文或提示词"}
       </small>
       {canSelectResponseText && (
         <>
@@ -213,7 +221,7 @@ export default function CanvasAgentNodeCard({
                 onUseAsImagePrompt();
               }}
             >
-              ↗ 转图片
+              <WorkspaceIcon name="image" size={15} /> 转图片
             </button>
             <button
               type="button"

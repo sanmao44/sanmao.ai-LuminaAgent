@@ -1,3 +1,4 @@
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import type { CanvasNode, CanvasVideoEditorState } from "@/lib/canvas/types";
 import { normalizeVideoEditorState } from "@/lib/canvas/video-editor";
 import CanvasInlineNameEditor from "@/components/canvas/CanvasInlineNameEditor";
@@ -28,7 +29,7 @@ export default function VideoEditorNode({ state: rawState, inputs, onOpen, node,
     <div className="canvas-video-editor-card" data-canvas-wheel-isolate>
       <div className="canvas-video-editor-head">
         <div className="canvas-video-editor-title">
-          <span className="canvas-video-editor-icon" aria-hidden="true">✂</span>
+          <span className="canvas-video-editor-icon" aria-hidden="true"><WorkspaceIcon name="cut" size={19} /></span>
           <div>
             <CanvasInlineNameEditor value={node.data.name} fallback="视频编辑节点" ariaLabel="视频编辑节点名称" onCommit={onRename} editing={renaming} onEditingChange={onRenamingChange} className="canvas-inline-name-editor canvas-node-name" />
             <small>多轨剪辑、裁剪、分割和字幕</small>
@@ -56,7 +57,7 @@ export default function VideoEditorNode({ state: rawState, inputs, onOpen, node,
         <div className="canvas-video-editor-inputs" aria-label="已连接素材">
           {inputs.slice(0, 5).map((input) => (
             <span key={input.id} title={String(input.data.name || "素材")}>
-              <i>{input.data.kind === "audio" ? "♫" : input.data.kind === "video" ? "▶" : "▣"}</i>
+              <i><WorkspaceIcon name={input.data.kind === "audio" || input.data.kind === "video" ? input.data.kind : "image"} size={14} /></i>
               {String(input.data.name || "素材")}
             </span>
           ))}

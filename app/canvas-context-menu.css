@@ -101,3 +101,13 @@
 @media(max-width:540px){.canvas-node-quick-menu-trigger .canvas-node-quick-caret{display:none}.canvas-node-quick-menu{width:min(248px,calc(100vw - 16px))}.canvas-node-quick-title-copy{display:none}}
 
 .canvas-menu-item-clone .canvas-menu-icon{border-color:color-mix(in srgb,#8b5cf6 38%,var(--line));background:color-mix(in srgb,#8b5cf6 16%,var(--panel-3));color:#8b5cf6}
+
+
+/* SVG actions share one compact stroke language across canvas menus. */
+.canvas-menu-icon>svg{width:17px;height:17px;display:block;overflow:visible}
+.canvas-menu-arrow{display:grid;place-items:center}
+.canvas-menu-arrow>svg{width:14px;height:14px;display:block}
+html:not([data-motion="off"]) .canvas-context-menu .canvas-menu-icon>svg{transition:transform .18s cubic-bezier(.2,.8,.2,1)}
+html:not([data-motion="off"]) .canvas-context-menu button.canvas-menu-item:enabled:is(:hover,:focus-visible) .canvas-menu-icon>svg{transform:scale(1.06)}
+html[data-motion="off"] .canvas-menu-icon>svg,html[data-motion="off"] .canvas-menu-arrow{transition:none!important}
+html[data-motion="off"] .canvas-menu-item:hover .canvas-menu-icon>svg{transform:none!important}

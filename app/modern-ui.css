@@ -1,4 +1,4 @@
-/* 2026 desktop creative cockpit: loaded last so the redesign is one reversible layer. */
+/* 2026 desktop creative cockpit: base tokens and shared surfaces. */
 :root,
 html[data-theme="light"] {
   color-scheme: light;
@@ -58,6 +58,8 @@ html[data-theme="dark"] {
 
 html[data-theme="light"], html[data-theme="dark"] {
   --font-ui: "Segoe UI Variable", "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --action-solid: #5747ce;
+  --action-solid-hover: #493aba;
   --type-caption: 12px;
   --type-control: 13px;
   --type-body: 14px;
@@ -203,9 +205,15 @@ input[type="checkbox"], input[type="radio"], progress { accent-color: var(--mode
 .mobile-sidebar-toggle.ui-control--icon { width: 44px; }
 
 /* Super Canvas remains the high-salience product differentiator. */
-.super-canvas-entry { border-color: color-mix(in srgb, var(--modern-accent) 72%, var(--modern-line)); background: linear-gradient(135deg, var(--modern-canvas-from), var(--modern-canvas-to)); color: #fff; box-shadow: 0 8px 22px color-mix(in srgb, var(--modern-accent) 27%, transparent), inset 0 1px 0 rgb(255 255 255 / 26%); }
-.super-canvas-entry:hover, .super-canvas-entry:focus-visible { border-color: var(--modern-accent-2); background: linear-gradient(135deg, var(--modern-canvas-from), var(--modern-canvas-to)); color: #fff; box-shadow: 0 10px 28px color-mix(in srgb, var(--modern-accent) 38%, transparent), 0 0 0 3px color-mix(in srgb, var(--modern-accent) 16%, transparent); transform: translateY(-1px); }
-.super-canvas-entry-badge { background: rgb(255 255 255 / 20%); color: #fff; }
+.super-canvas-entry {
+  background: linear-gradient(125deg, var(--modern-canvas-from), var(--modern-canvas-to));
+  color: #fff;
+  box-shadow: var(--modern-action-shadow), inset 0 1px 0 rgb(255 255 255 / 18%);
+}
+.super-canvas-entry:is(:hover, :focus-visible) {
+  border-color: var(--modern-accent-2);
+  box-shadow: var(--modern-action-shadow-hover);
+}
 
 /* Light canvas elevation is carried by borders and selection rings first. */
 html[data-theme="light"] .canvas-node.selected {
@@ -310,7 +318,6 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
 /* Video creation surface: readable controls, one strong submit action, quiet framing. */
 .video-studio-page { gap: var(--space-3); padding: 20px clamp(16px, 2vw, 32px) 32px; }
 .video-studio-hero { min-height: 0; padding: 16px 20px; border-color: var(--modern-line); border-radius: var(--radius-surface); background: var(--modern-panel); box-shadow: none; }
-.video-hero-orb, .video-eyebrow, .video-hero-tags { display: none; }
 .video-studio-hero h1 { margin: 0 0 5px; font-size: 22px; line-height: 1.3; }
 .video-studio-hero p { max-width: 72ch; font-size: var(--type-caption); line-height: 1.6; }
 .video-studio-grid { gap: var(--space-3); }
@@ -798,6 +805,16 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
 .agent-web-mode-option:hover { background: var(--modern-accent-soft); color: var(--modern-ink); }
 .agent-web-mode-option[aria-pressed="true"] { background: var(--modern-accent-soft); color: var(--modern-ink); font-weight: 700; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--modern-focus) 40%, transparent); }
 .agent-composer-settings-panel .composer-reasoning { width: 100%; min-width: 0; }
+.agent-composer-settings-panel.agent-composer-settings-panel--add { width: min(224px, calc(100vw - 24px)); gap: 4px; }
+.agent-composer-add-section { display: grid; gap: 4px; min-width: 0; }
+.agent-composer-add-section > small { padding: 1px 5px 4px; color: var(--text-2); font-size: 11px; font-weight: 700; }
+.agent-composer-add-action { display: flex; align-items: center; gap: 9px; box-sizing: border-box; width: 100%; min-width: 0; min-height: 36px; padding: 0 9px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--modern-ink); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.agent-composer-add-action:hover:not(:disabled), .agent-composer-add-action:focus-visible { background: var(--modern-accent-soft); color: var(--modern-ink); outline: none; }
+.agent-composer-add-action:focus-visible { border-color: var(--modern-focus); }
+.agent-composer-add-action:disabled { color: var(--modern-muted); cursor: default; }
+.agent-composer-add-action > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-composer-add-action > small { margin-left: auto; color: var(--text-2); font-size: 10px; white-space: nowrap; }
+.agent-composer-add-action.agent-composer-skill-button.active { background: var(--modern-accent-soft); color: var(--accent-text); }
 @media (max-width: 780px) {
   .agent-composer-more-settings-trigger { width: 38px; min-width: 38px; height: 38px; }
   .agent-composer-settings-panel { width: min(340px, calc(100vw - 24px)); }

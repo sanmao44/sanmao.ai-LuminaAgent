@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import type { CanvasNode, CanvasUpscaleParams } from "@/lib/canvas/types";
 import CanvasProcessingIndicator, {
   type CanvasProcessingKind,
@@ -46,7 +47,7 @@ export default function CanvasUpscaleNodeCard({
 
   return (
     <div className={`canvas-upscale-card${hasResult ? " has-result" : ""}`}>
-      <div className="canvas-upscale-card-head"><span>↗</span><div><CanvasInlineNameEditor value={data.name} fallback="图片超分" ariaLabel="超分节点名称" onCommit={onRename} editing={renaming} onEditingChange={onRenamingChange} className="canvas-inline-name-editor canvas-node-name" /><small>{hasResult ? "超分节点生成的结果" : "独立超分节点"}</small></div></div>
+      <div className="canvas-upscale-card-head"><span><WorkspaceIcon name="upscale" size={18} /></span><div><CanvasInlineNameEditor value={data.name} fallback="图片超分" ariaLabel="超分节点名称" onCommit={onRename} editing={renaming} onEditingChange={onRenamingChange} className="canvas-inline-name-editor canvas-node-name" /><small>{hasResult ? "超分节点生成的结果" : "独立超分节点"}</small></div></div>
       {pending ? (
         <div className="canvas-upscale-card-loading">
           <CanvasProcessingIndicator
@@ -74,7 +75,7 @@ export default function CanvasUpscaleNodeCard({
               )
             }
           />
-          <span className="canvas-upscale-result-badge"><i>↗</i>{data.status === "failed" ? "上次超分结果" : "超分节点生成的结果"}</span>
+          <span className="canvas-upscale-result-badge"><i><WorkspaceIcon name="upscale" size={14} /></i>{data.status === "failed" ? "上次超分结果" : "超分节点生成的结果"}</span>
           {imageResolution && (
             <span
               className="canvas-image-resolution canvas-upscale-resolution"

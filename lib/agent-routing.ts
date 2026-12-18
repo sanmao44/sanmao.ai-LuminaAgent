@@ -1,34 +1,15 @@
-import { agentInstructionText, classifyAgentDeliverable, inferAgentRequestMode, isCapabilityQuestion, isExplicitMcpUse, isMcpUsageQuestion, type AgentDeliverable, type AgentIntentContext, type AgentIntentDecision, type AgentIntentMessage } from '@/lib/agent-intent';
+import { agentInstructionText, classifyAgentDeliverable, inferAgentRequestMode, isAgentFeedback, isCreativeSimulation, isCapabilityQuestion, isExplicitMcpUse, isMcpUsageQuestion, type AgentDeliverable, type AgentIntentContext, type AgentIntentDecision, type AgentIntentMessage } from '@/lib/agent-intent';
 import { agentResearchBeforeDelivery, classifyBrowserAutomation, classifyDesktopAutomation, extractGithubMcpInstallRequest, likelyArtifactGenerationRequest, likelyFileGenerationRequest, likelyFilesystemRequest, likelyMcpManagementRequest, likelyVideoDownloadRequest, prohibitsFileDelivery, shouldUseAgentWebSearch, standaloneBrowserUrl, type BrowserAutomationIntent } from '@/lib/agent-web';
+import { declinesExternalLookup, isLocalInformationRequest, isServiceRecordRequest, isDirectAnswerTask } from '@/packages/agent-core/web-intent';
 import { classifyAgentInformationSource } from '@/packages/agent-core/information-routing';
-import { scanProjectPathMentions, selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
-import type { AgentInformationDecision, AgentRequestDecision as ContractAgentRequestDecision, AgentRequestRoutingOptions } from '@/packages/contracts/planning';
+import { hasAdditionalProjectWork, projectExecutionExcluded, scanProjectPathMentions, selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
+import type { AgentExternalRouteDecision, AgentContextNeed, AgentRequestDecision, AgentRequestRoutingOptions,
+  AgentArtifactKind, AgentRequestRoute, AgentWebPolicy, AgentToolPlan, AgentRequestCandidate as AgentRouteCandidate } from '@/packages/contracts/planning';
 import type { SkillRouteDecision } from '@/packages/contracts/skill';
 import { isAgentProjectCommandId, type AgentProjectCommandId } from '@/packages/contracts/project-command';
 
-export type AgentArtifactKind = 'none' | 'word' | 'excel' | 'ppt' | 'archive' | 'file';
-export type AgentContextNeed = 'none' | 'recent' | 'required';
-export type AgentWebPolicy = 'forbid' | 'allow' | 'require';
-export type AgentRequestRoute = 'chat' | 'text' | 'image' | 'both' | 'word' | 'excel' | 'ppt' | 'archive' | 'file' | 'browser' | 'filesystem' | 'web' | 'clarify';
-export type AgentToolPlan = {
-  useMcp: boolean;
-  useBrowserMcp: boolean;
-  useFilesystemMcp: boolean;
-  useSkills: boolean;
-  useNativeWeb: boolean;
-  useNativeArtifact: boolean;
-  reason: string;
-};
-
-export type AgentRouteCandidate = {
-  route: AgentRequestRoute;
-  score: number;
-  signals: string[];
-};
-
-export type AgentRequestDecision = ContractAgentRequestDecision;
-export type AgentExternalRoute = 'none' | 'web' | 'mcp';
-export type AgentExternalRouteDecision = { route: AgentExternalRoute; reason: string };
+export type { AgentArtifactKind, AgentContextNeed, AgentWebPolicy, AgentRequestRoute, AgentToolPlan,
+  AgentRequestCandidate as AgentRouteCandidate, AgentRequestDecision, AgentExternalRoute, AgentExternalRouteDecision } from '@/packages/contracts/planning';
 
 /** Parse the bounded routing result returned by the configured decision model. */
 export function parseAgentExternalRouteDecision(value: unknown): AgentExternalRouteDecision | null {
@@ -96,7 +77,9 @@ function isGithubRepositoryQuery(text: string, messages: AgentIntentMessage[]) {
   // 只有明确的远端 PR/Issue 等实体才在没有当前轮 GitHub 字样时沿用该上下文，
   // 避免把普通本地项目问题误发给 GitHub MCP。
   if (/(?:pull request|\bpr\b|issue|commit|提交|分支|branch|release)/i.test(text)) return true;
-  return messages.some((message) => /github(?:\.com)?/i.test(String(message.content || '')));
+  const prior = messages.findLast(message => message.role === 'user');
+  return /(?:这个|那个|该|上述|上面(?:的)?)(?:仓库|repo)/iu.test(text)
+    && /github(?:\.com)?/iu.test(prior?.content || '');
 }
 function artifactKindFor(text: string, fileDeliveryRequested: boolean) {
   // A local file edit can mention both an extension and "write" in a
@@ -131,6 +114,7 @@ export function isExplicitCommandExecutionRequest(input: string) {
 }
 
 function hasExplicitCommandExecutionRequest(text: string) {
+  if (projectExecutionExcluded(text)) return false;
   const command = /(?:`[^`]*(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|check|typecheck)\b[^`]*`|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|check|typecheck)\b|\b(?:typecheck|type-check|lint|build|test|check)\b)/i.exec(text);
   if (!command) return false;
 
@@ -146,6 +130,7 @@ function hasExplicitCommandExecutionRequest(text: string) {
 
 /** A request for the app's fixed command is enough to build its approval, without a chat model. */
 export function selectLocalProjectCommand(input: string): AgentProjectCommandId | 'typecheck' | null {
+  if (/[\r\n]/u.test(input.trim())) return null;
   const direct = selectDirectLocalProjectCheck(input);
   if (direct) return direct;
   const text = String(input || '').replace(/\s+/g, ' ').trim();
@@ -158,8 +143,13 @@ export function selectLocalProjectCommand(input: string): AgentProjectCommandId 
   if (commands.length !== 1) return null;
   const [command, name] = commands[0];
   const index = commands[0].index;
-  const before = text.slice(0, index);
+  const before = commandText.slice(0, index);
+  // A named script or another runner must go to the project loop intact.
+  // Reducing e.g. test:e2e or node --test to the fixed test script changes the task.
+  if (/^(?:[:.][\w-]|-)/u.test(commandText.slice(index + command.length))
+    || /(?:[-./\\:]|\b(?:node|go|cargo|dotnet|vite|next|exec|npx)\s+)$/iu.test(before)) return null;
   const after = text.slice(index + command.length).replace(/^[`”」"']/u, '').trim();
+  if (hasAdditionalProjectWork(before, after)) return null;
   // Extra command arguments, chaining and requests for a subsequent edit do not use a single-script approval.
   if (/[;&|<>$\x60]/u.test(command) || /^(?:--?|[;&|<>$\x60]|[a-z0-9_./])/iu.test(after)
     || /(?:并|然后|同时|之后|接着)\s*(?:修复|修改|改正|格式化|执行|运行)|\b(?:and|then)\s+(?:fix|edit|run|execute)\b/iu.test(after)
@@ -237,7 +227,11 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
     };
   }
   const requestMode = intent.mode || inferAgentRequestMode(text);
-  const currentBrowserIntent = classifyBrowserAutomation(text);
+  const capabilityQuestion = isCapabilityQuestion(text);
+  const discussion = isAgentFeedback(text) || isCreativeSimulation(text) || capabilityQuestion || isMcpUsageQuestion(text);
+  const mayRequestExternalData = !discussion && !isDirectAnswerTask(text) && !declinesExternalLookup(text);
+  const currentBrowserIntent: BrowserAutomationIntent = mayRequestExternalData ? classifyBrowserAutomation(text)
+    : { shouldAutomate: false, destination: '', steps: [], confidence: 'high', reason: 'declined-navigation' };
   const browserContinuation = currentBrowserIntent.reason === 'declined-navigation' ? null : recentBrowserContinuation(text, messages);
   const filesystemContinuation = isFilesystemLocationContinuation(text, messages);
   const executable = requestMode === 'execute' || requestMode === 'follow_up' || Boolean(browserContinuation) || filesystemContinuation;
@@ -274,33 +268,38 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   // Web search is a read-only route. It must be evaluated before the
   // execute/ask distinction so questions such as "今天有什么新闻？" can
   // search without becoming an MCP operation.
-  const capabilityQuestion = isCapabilityQuestion(text);
   const skillActivation = skillRoute.enabled && (skillRoute.matched || skillRoute.explicit);
-  const githubRepositoryQuery = !isMcpUsageQuestion(text) && isGithubRepositoryQuery(text, messages);
-  const suggestedWeb = !text || skillActivation || skillInstallation
-    ? { shouldSearch: false, reason: 'ordinary-chat' as const, query: text }
+  const localDevice = isLocalInformationRequest(text);
+  const serviceQuery = mayRequestExternalData && isServiceRecordRequest(text)
+    && (executable || /^(?:请|帮我|请帮我)?(?:查一下|查询|列出|读取|检查|看看|显示)/u.test(text));
+  const githubRepositoryQuery = mayRequestExternalData && isGithubRepositoryQuery(text, messages);
+  const research = !context.hasFiles && !context.hasReferences ? agentResearchBeforeDelivery(text) : '';
+  const nonSearchDelivery = (artifactKind !== 'none' && !research) || ['IMAGE', 'BOTH'].includes(intent.deliverable);
+  const suggestedWeb = !text || skillActivation || skillInstallation || context.hasFiles || context.hasReferences || nonSearchDelivery
+    ? { shouldSearch: false, reason: 'ordinary-chat' as const, query: '' }
     : shouldUseAgentWebSearch(options.webMode || 'auto', text, webContext);
-  const explicitExternalAction = executable && (
+  const explicitExternalAction = mayRequestExternalData && executable && (
     isExplicitMcpUse(text)
     || (externalServiceActionPattern.test(text) && /(?:mcp|连接|接入|调用|同步|提交|发送|创建|更新|删除)/i.test(text))
   );
   // GitHub repository/PR/Issue queries are read-only actions even when written
   // as a question. They need MCP discovery and tool execution, but do not
   // grant any write permission.
-  const connectorAction = !skillInstallation && executable && (browserAutomation || filesystem || desktopAutomation || likelyMcpManagementRequest(text) || explicitExternalAction)
-    || githubRepositoryQuery;
+  const connectorAction = !skillInstallation && (githubRepositoryQuery || serviceQuery
+    || (executable && (browserAutomation || filesystem || desktopAutomation || (mayRequestExternalData && likelyMcpManagementRequest(text)) || explicitExternalAction)));
   const information = classifyAgentInformationSource(text, {
     capabilityQuestion,
     browserAutomation,
     filesystem,
     externalAction: connectorAction,
+    localDevice,
     webShouldSearch: suggestedWeb.shouldSearch && !connectorAction,
   });
-  const web = information.source === 'internal-capability' || skillActivation || skillInstallation
-    ? { shouldSearch: false, reason: 'ordinary-chat' as const, query: text }
-    : suggestedWeb;
+  const web = information.needsExternalWeb ? suggestedWeb
+    : { shouldSearch: false, reason: options.webMode === 'off' ? 'off' as const : 'ordinary-chat' as const, query: '' };
   if (web.shouldSearch && !connectorAction && artifactKind === 'none' && !['IMAGE', 'BOTH'].includes(intent.deliverable)) {
     return {
+      ...(web.reason !== 'always' && web.reason !== 'explicit-search' ? { review: 'web' as const } : {}),
       policy: { lane: 'search', web: 'require', discoverMcp: false, allowMcp: false },
       intent, route: 'web', artifactKind: 'none',
       contextNeed: contextInfo.need, contextReason: contextInfo.reason,
@@ -313,7 +312,7 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   // Non-execution modes never enter an executable candidate route. This is a
   // shared side-effect gate for capability questions, discussions and unclear
   // turns; feature words alone cannot activate image/file/web/MCP/Skill work.
-  if (!executable && !web.shouldSearch && !skillActivation && !githubRepositoryQuery) {
+  if (!executable && !web.shouldSearch && !skillActivation && !connectorAction) {
     return {
       policy: { lane: 'answer', web: 'forbid', discoverMcp: false, allowMcp: false },
       intent,
@@ -363,22 +362,28 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   const useFilesystemMcp = filesystem;
   const useSkills = !browserAutomation && !filesystem && !intent.deliverable.toString().match(/^(IMAGE|BOTH)$/) && (skillActivation || skillInstallation);
   const useNativeArtifact = !skillInstallation && (artifactRouteIsGenerated(route) || artifactKind !== 'none' || fileDeliveryRequested || (!filesystem && likelyArtifactGenerationRequest(text)));
-  const research = useNativeArtifact && !context.hasFiles && !context.hasReferences && !connectorAction && web.shouldSearch
-    ? agentResearchBeforeDelivery(text) : '';
-  const useNativeWeb = web.shouldSearch && !connectorAction && (route === 'web' || Boolean(research));
-  if (research) web.query = research;
+  const useNativeWeb = web.shouldSearch && !connectorAction && (route === 'web' || Boolean(research && useNativeArtifact));
+  if (useNativeWeb && research && useNativeArtifact) web.query = research;
   const reason = useMcp ? '检测到外部服务或本地执行动作，优先使用受控 MCP。'
     : useSkills ? '检测到流程/模板/规范需求，先按需检索技能。'
       : useNativeWeb ? '检测到需要外部事实，先联网再回答。'
         : useNativeArtifact ? '检测到明确文件交付，调用对应内置工具。' : '普通回答不加载额外工具。';
   // Capability discovery is an execution resource. Do not probe every enabled
   // connector for an otherwise ordinary or ambiguous conversation turn.
-  const discoverMcp = !skillInstallation && (executable || githubRepositoryQuery) && (useMcp || (route === 'chat' && intent.mode === 'execute'));
+  const discoverMcp = useMcp;
+  const reviewMcp = !needsTools && !useNativeArtifact && mayRequestExternalData && !localDevice && route === 'chat'
+    && intent.mode === 'execute' && needsMcpCapabilityDiscovery(intent.mode, text, Boolean(context.hasFiles || context.hasReferences));
   const webPolicy: AgentWebPolicy = useNativeWeb ? 'require' : 'forbid';
-  return { policy: { lane: 'action', web: webPolicy, discoverMcp, allowMcp: useMcp || discoverMcp }, intent, route, artifactKind, contextNeed: contextInfo.need, contextReason: contextInfo.reason, desktopAutomation, browserAutomation, browserIntent, filesystem, web, information, needsTools, tools: { useMcp, useBrowserMcp, useFilesystemMcp, useSkills, useNativeWeb, useNativeArtifact, reason }, skillRoute, candidates };
+  return {
+    ...(reviewMcp ? { review: 'mcp' as const } : {}),
+    policy: { lane: needsTools ? 'action' : 'answer', web: webPolicy, discoverMcp, allowMcp: useMcp },
+    intent, route, artifactKind, contextNeed: contextInfo.need, contextReason: contextInfo.reason,
+    desktopAutomation, browserAutomation, browserIntent, filesystem, web, information, needsTools,
+    tools: { useMcp, useBrowserMcp, useFilesystemMcp, useSkills, useNativeWeb, useNativeArtifact, reason }, skillRoute, candidates,
+  };
 }
 
-/** Keep enough recent context for continuity while dropping stale turns. */
+/** Ambiguous execution requests may be reviewed before any connector is loaded. */
 export function needsMcpCapabilityDiscovery(mode: string, instruction: string, isolated: boolean) {
   return !isolated && ['execute', 'follow_up', 'unknown'].includes(mode)
     && !/^(?:怎么|如何|怎样|为什么|解释|介绍|说明|教我|告诉我)/.test(instruction.trim());

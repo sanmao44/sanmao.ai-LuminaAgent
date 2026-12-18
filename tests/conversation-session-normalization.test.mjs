@@ -231,3 +231,43 @@ test('reply history only shows the progress of the selected version', () => {
   assert.deepEqual(html.progressSteps, progressSteps);
   assert.deepEqual(normalization.normalizeChatSession(session([html]), 'project').messages[0].progressSteps, progressSteps);
 });
+
+test('command receipts stay attached to the version that actually ran them', () => {
+  const commandStep = {
+    id: 'retry-command-1', label: '检查项目', executable: 'node', args: ['--version'], directory: 'C:/repo',
+    state: 'succeeded', exitCode: 0, durationMs: 12, stdout: 'v22.0.0', stderr: '', outputTruncated: false,
+  };
+  const result = normalization.normalizeChatSession(session([{
+    id: 'assistant', role: 'assistant', content: '重试未完成', activeVersion: 1,
+    versions: [
+      { id: 'answer', content: '上一版回答', createdAt: 1 },
+      { id: 'failed-retry', content: '重试未完成', commandSteps: [commandStep], createdAt: 2 },
+    ],
+  }]), 'project').messages[0];
+
+  assert.deepEqual(result.commandSteps, [commandStep]);
+  const previous = normalization.applyMessageVersion(result, result.versions, 0);
+  assert.equal(previous.commandSteps, undefined);
+  const retry = normalization.applyMessageVersion(previous, result.versions, 1);
+  assert.deepEqual(retry.commandSteps, [commandStep]);
+});
+
+test('verification belongs to the selected version after retry and reload', () => {
+  const draft = { id: 'draft', role: 'assistant', verificationGap: 'visual_review', content: '待验收' };
+  const versions = [...normalization.messageVersionsFor(draft), { id: 'verified', content: '已核验', createdAt: 1 }];
+  const fixed = normalization.applyMessageVersion(draft, versions, 1);
+  assert.equal(fixed.verificationGap, undefined);
+  const restored = normalization.normalizeChatSession(session([{ ...fixed, activeVersion: 0 }])).messages[0];
+  assert.equal(restored.verificationGap, 'visual_review');
+  assert.equal(normalization.applyMessageVersion(restored, versions, 1).verificationGap, undefined);
+});
+
+test('remote delivery status stays with the correct response version across a reload', () => {
+  const remote = { id: 'm1', role: 'assistant', remoteDelivery: 'link_only', content: '已核对链接' };
+  const versions = [...normalization.messageVersionsFor(remote), { id: 'v2', content: '文字', createdAt: 1 }];
+  const text = normalization.applyMessageVersion(remote, versions, 1);
+  assert.equal(text.remoteDelivery, undefined);
+  const restored = normalization.normalizeChatSession(session([{ ...text, activeVersion: 0 }])).messages[0];
+  assert.equal(restored.remoteDelivery, 'link_only');
+  assert.equal(normalization.applyMessageVersion(restored, versions, 1).remoteDelivery, undefined);
+});

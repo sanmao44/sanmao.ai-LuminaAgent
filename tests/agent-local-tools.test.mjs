@@ -133,9 +133,36 @@ test('a restored command receipt keeps exit evidence and does not claim a runnin
 });
 
 
+test('restored terminal receipts keep a complete bounded command and mark output clipped by history', () => {
+  const command = 'Get-Content -Raw src/index.ts; ' + 'x'.repeat(700);
+  const step = readCommandSteps([{
+    id: 'long-command', label: '项目检查', directory: '/project', executable: 'PowerShell', args: [command],
+    state: 'succeeded', exitCode: 0, durationMs: 2, stdout: 'o'.repeat(16_001), stderr: '', outputTruncated: false,
+  }], true)[0];
+  assert.equal(step.args[0], command, 'the 2,048-character terminal contract is not cut at 320 characters');
+  assert.equal(step.stdout.length, 16_000);
+  assert.equal(step.outputTruncated, true, 'history-level clipping is visible instead of silent');
+  assert.equal(commandStepPreview({ ...step, kind: 'file' }).kind, 'file');
+});
+
 test('agent command output redaction hides generic token assignments before provider analysis', () => {
   const result = commandOutputPreview({ stdout: 'TS2304: Cannot find name\nTOKEN=fixture-private-token\n', stderr: 'Build failed', outputTruncated: false }, false);
   assert.match(result.stdout, /TS2304/);
   assert.match(result.stdout, /敏感输出已隐藏/);
   assert.doesNotMatch(JSON.stringify(result), /fixture-private-token/);
+});
+
+test('terminal preview exposes numeric test counts, structured project facts and known failure classes only', () => {
+  const receipt = { id: '1', label: '沙箱终端', executable: 'PowerShell（MXC 操作系统沙箱）', args: ['node --test'],
+    state: 'running', directory: '/fixture', exitCode: null, durationMs: 200, outputTruncated: false,
+    stdout: 'ℹ tests 12\nℹ pass 10\nℹ fail 2\nCreating an optimized production build ... private data\nfixture-private',
+    stderr: 'TypeError: fixture-private\nTOKEN=hidden\nMODULE_NOT_FOUND: fixture-private' };
+  const live = commandStepPreview(receipt, true);
+  assert.match(live.stdout, /ℹ tests 12\nℹ pass 10\nℹ fail 2\nCreating an optimized production build/);
+  assert.match(live.stderr, /TypeError[\s\S]*MODULE_NOT_FOUND/);
+  assert.doesNotMatch(JSON.stringify(live), /private|TOKEN|hidden/);
+  const done = { ...receipt, state: 'succeeded', exitCode: 0, stderr: '' };
+  const manifest = commandStepPreview({ ...done, args: ['cat package.json'], stdout: JSON.stringify({ scripts: { build: 'private body', custom: 'other' } }) }, true);
+  assert.equal(manifest.stdout, '常用脚本：build');
+  assert.equal(commandStepPreview({ ...done, args: ['node --version'], stdout: 'v24.2.1' }, true).stdout, '版本：24.2.1');
 });

@@ -78,7 +78,6 @@ test("video canvas cards expose a persistent visual and accessible distinction",
   assert.match(component, /formatCanvasVideoDuration\(data\.durationMs\)/);
   assert.match(mediaCard, /className=\{`canvas-media-card\$\{data\.kind === "video" \? " video" : data\.kind === "audio" \? " audio" : ""\}`\}/);
   assert.match(mediaCard, /className="canvas-video-mark"/);
-  assert.match(mediaCard, /▶ 视频\{videoDuration \? ` · \$\{videoDuration\}` : ""\}/);
   assert.match(mediaCard, /className=\{`canvas-video-play/);
   assert.match(mediaCard, /title=\{videoControlLabel\}/);
   assert.match(mediaCard, /aria-label=\{`\$\{videoControlLabel\}/);

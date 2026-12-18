@@ -167,7 +167,7 @@ test('fixed-check permission is grouped with project controls and disabled when 
   assert.ok(toggle);
   assert.equal(toggle.props['aria-pressed'], false);
   assert.match(toggle.props['aria-label'], /固定检查权限：每次确认/u);
-  assert.match(toggle.props['aria-description'], /固定检查.*通用终端命令.*仍需审批/u);
+  assert.match(toggle.props['aria-description'], /固定检查.*通用终端命令默认逐条审批.*完全访问.*系统沙箱.*自动执行/u);
   assert.equal(toggle.props.children[1].props.children, '固定检查：确认');
   toggle.props.onClick();
   await new Promise((resolve) => setImmediate(resolve));

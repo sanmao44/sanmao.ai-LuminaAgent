@@ -1,8 +1,10 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useEffect, useState, type FormEvent } from "react";
 import { CREATIVE_PROJECT_DELIVERABLE_OPTIONS, type CreativeProjectBrief, type CreativeProjectDeliverable } from "@/packages/contracts/creative";
 import type { ProjectVisualReference } from "@/lib/canvas/project-visual-references";
+import { CANVAS_Z_INDEX } from "@/lib/canvas/layers";
 import SelectMenu from "@/components/SelectMenu";
 
 const EMPTY_BRIEF: CreativeProjectBrief = { intent: "", style: "", audience: "", constraints: "", deliverable: "auto" };
@@ -54,7 +56,7 @@ export default function CanvasProjectBriefEditor({
                   <span key={assetId} className="canvas-project-reference-chip">
                     {asset?.url ? <img src={asset.url} alt="" /> : null}
                     <b>{asset?.name || "已保存参考图"}</b>
-                    {onRemoveReference && <button type="button" aria-label={`移除${asset?.name || "项目参考图"}`} onClick={() => onRemoveReference(assetId)}>×</button>}
+                    {onRemoveReference && <button type="button" aria-label={`移除${asset?.name || "项目参考图"}`} onClick={() => onRemoveReference(assetId)}><WorkspaceIcon name="close" size={15} /></button>}
                   </span>
                 );
               })}
@@ -75,6 +77,7 @@ export default function CanvasProjectBriefEditor({
           <SelectMenu
             className="canvas-project-deliverable-select"
             menuClassName="canvas-project-deliverable-menu"
+            portalZIndex={CANVAS_Z_INDEX.modalPopover}
             value={draft.deliverable || "auto"}
             ariaLabel="交付目标"
             options={DELIVERABLE_OPTIONS}

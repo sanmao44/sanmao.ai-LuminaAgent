@@ -1,6 +1,14 @@
+import { mcpJobAtCheckpoint, sameMcpJob } from '@/packages/agent-core/mcp-job';
+import type { McpJobReadback, McpJobReceipt } from '@/packages/contracts/mcp';
+import { connectorInstruction } from '@/packages/agent-core/connector-request';
+import { projectRetestAtCheckpoint } from '@/packages/agent-core/project-retest';
+import type { ProjectRetest, ProjectRetestReceipt } from '@/packages/contracts/agent-project-retest';
+import { readAgentVerificationSummary, type AgentVerificationSummary } from '@/packages/contracts/agent-plan';
+import { verificationReasons } from '@/packages/agent-core/delivery-verification';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentAssistantRunAction, AgentAssistantRunCheckpoint, AgentAssistantRunInputRequest, AgentAssistantRunInputSnapshot, AgentAssistantRunRecovery, AgentAssistantRunRecoveryContext, AgentAssistantRunReply, AgentAssistantRunResumeCapability } from '@/packages/contracts/agent';
 import type { AgentExecutionContext } from '@/packages/contracts/agent-execution-context';
+import { isAgentContextCompactionSnapshot, type AgentContextCompactionSnapshot } from '@/packages/contracts/agent-context-compaction';
 import { isAgentImageToolCheckpoint, SAVED_IMAGE_UNVERIFIABLE, type AgentSavedImageDelivery, type AgentAssistantRunImageDeliveryStatus } from '@/packages/contracts/agent-image-delivery';
 import { savedAgentImageAtCheckpoint } from '@/packages/tool-runtime/image-delivery-capability';
 import { isAgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
@@ -8,24 +16,36 @@ import { isAgentProjectDirectory } from '@/packages/contracts/project-command';
 import type { AgentAssistantRunReviewSnapshot } from '@/packages/contracts/agent-parallel-review';
 import { createTaskRepository } from '@/lib/repositories/task-repository';
 import { finishAgentRun } from '@/lib/agent/progress';
-import { readCommandSteps } from '@/lib/agent/command-step-history';
-import type { AgentCommandStep, AgentCommandStepListener } from '@/packages/contracts/local-command';
+import { mergeCommandSteps, readCommandSteps } from '@/lib/agent/command-step-history';
+import type { AgentExecutionStep, AgentExecutionStepListener } from '@/packages/contracts/agent-execution-step';
 import { publicModelInputErrorForCode, type AgentApplicationOutput, type AgentAssistantExecutionControl } from './agent-application-contract';
 import type { AgentHttpInput } from './agent-http-contract';
 
 type ManagedRunCheckpointOptions = NonNullable<Parameters<AgentAssistantExecutionControl['checkpoint']>[0]> & {
   savedImageDelivery?: AgentSavedImageDelivery;
+  jobRead?: McpJobReceipt | 'retryable';
 };
 
 export type AgentManagedExecutionControl = Omit<AgentAssistantExecutionControl, 'checkpoint'> & {
+  readonly runId?: string;
+  /** The original user message and answers to server-issued clarification questions. */
+  readClarifiedInstruction?: () => string | undefined;
+  /** Pin a preflight selection across replies. This does not authorize a tool. */
+  waitingConnector?: () => string | undefined;
+  rememberWaitingConnector?: (id: string) => void;
   checkpoint(options?: ManagedRunCheckpointOptions): Promise<void>;
-  recordCommandStep?: AgentCommandStepListener;
+  recordCommandStep?: AgentExecutionStepListener;
+  takeProjectRetest?: () => ProjectRetest | undefined;
+  saveMcpJob?: (proof: McpJobReadback, callId: string) => Promise<void>;
+  saveVerificationSummary?: (summary: AgentVerificationSummary, lastCallId: string, retest?: ProjectRetest) => Promise<void>;
 };
 
 export type AgentAssistantRunInvoker = (
   input: AgentHttpInput,
   execution: AgentManagedExecutionControl,
 ) => Promise<AgentApplicationOutput>;
+
+type JobReader = (proof: McpJobReadback, execution: AgentManagedExecutionControl) => Promise<AgentApplicationOutput>;
 
 export type AgentAssistantRunExecutionRecord = {
   id: string;
@@ -40,8 +60,16 @@ export type AgentAssistantRunExecutionRecord = {
   /** Last visible answer prefix saved only if the user stops. */
   partialText?: string;
   completedToolCalls: number;
+  /** Private, cumulative replay permission, persisted with each tool checkpoint. */
+  requestReplaySafe?: boolean;
   updatedAt: string;
   checkpoint?: AgentAssistantRunCheckpoint;
+  verificationSummary?: AgentAssistantRunReply['run']['verificationSummary'];
+  projectRetest?: ProjectRetestReceipt;
+  savedMcpJob?: McpJobReadback & { sequence: number; retryableRead?: boolean };
+  mcpJobAutoResumeUsed?: true;
+  /** Private continuation data; never included in public run replies. */
+  contextCompaction?: AgentContextCompactionSnapshot;
   /** Private receipt, atomically bound to the last completed image tool. */
   savedImageDelivery?: AgentSavedImageDelivery;
   /** Last bounded routing context observed at a durable checkpoint. */
@@ -51,13 +79,19 @@ export type AgentAssistantRunExecutionRecord = {
   inputSnapshot?: AgentAssistantRunReviewSnapshot;
   error?: string;
   result?: Record<string, unknown>;
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
   inputRequest?: AgentAssistantRunInputRequest;
   /** Kept privately across restart so a safe waiting run can accept its original answer. */
   recoveryInputRequest?: AgentAssistantRunInputRequest;
+  waitingConnectorId?: string;
+  clarificationTurnIndex?: number;
 };
 
 export type AgentAssistantRunActionOutcome = AgentAssistantRunReply | null;
+
+function pendingJobMessage(job: McpJobReadback) {
+  return `外部任务 ${job.id} 已提交，尚未确认最终结果。可以继续查询原任务，不会重新提交。`;
+}
 
 type Deferred = { promise: Promise<void>; resolve: () => void };
 type InputMessage = Record<string, unknown>;
@@ -71,17 +105,18 @@ type LiveRun = {
   executionGeneration: number;
   controller: AbortController;
   record: AgentAssistantRunExecutionRecord;
-  commandSteps: Map<string, AgentCommandStep>;
+  commandSteps: Map<string, AgentExecutionStep>;
   partialText: string;
   pauseRequested: boolean;
   pauseWaiter: Deferred | null;
   settling: boolean;
+  retesting: boolean;
   guidanceInFlight: boolean;
   input: AgentHttpInput;
   initialIntentText: string;
   initialUserAttachments: InitialUserAttachments;
   guidanceTexts: string[];
-  steering: Map<string, { text: string; ready: Deferred; applied: boolean }>;
+  steering: Map<string, { text: string }>;
   invoke: AgentAssistantRunInvoker;
   execute?: (input: AgentHttpInput) => Promise<void>;
   writeChain: Promise<unknown>;
@@ -130,6 +165,12 @@ function isActive(state: AgentAssistantRunExecutionRecord['state']) {
 }
 
 function replyOf(record: AgentAssistantRunExecutionRecord, live?: Pick<LiveRun, 'commandSteps' | 'partialText'>): AgentAssistantRunReply & { run: AgentAssistantRunImageDeliveryStatus } {
+  const verification = readAgentVerificationSummary(record.verificationSummary);
+  const sequence = record.verificationSummary?.checkpointSequence;
+  const currentSequence = record.checkpoint?.sequence ?? 0;
+  // A crash mid-batch may leave only an earlier observation. Only show it as history on interruption.
+  const showVerification = sequence !== undefined && Number.isSafeInteger(sequence) && sequence > 0
+    && (sequence === currentSequence || (record.state === 'interrupted' && sequence < currentSequence));
   const recoveryInputRequest = record.state === 'interrupted'
     && record.recovery === 'safe_to_continue'
     && record.checkpoint?.phase === 'waiting'
@@ -145,9 +186,19 @@ function replyOf(record: AgentAssistantRunExecutionRecord, live?: Pick<LiveRun, 
       state: record.state,
       completedToolCalls: record.completedToolCalls,
       updatedAt: record.updatedAt,
+      ...(record.state === 'failed' && typeof record.result?.verificationGap === 'string' && Object.hasOwn(verificationReasons, record.result.verificationGap)
+        ? { verificationGap: record.result.verificationGap as keyof typeof verificationReasons } : {}),
       ...(record.checkpoint ? { checkpoint: record.checkpoint } : {}),
+      ...(verification && showVerification ? { verificationSummary: { ...verification, checkpointSequence: sequence } } : {}),
       ...(record.state === 'interrupted' && record.recovery === 'safe_to_continue'
         && savedAgentImageAtCheckpoint(record.checkpoint, record.savedImageDelivery) ? { savedImageDeliveryAvailable: true as const } : {}),
+      ...(record.state === 'interrupted' && record.recovery === 'safe_to_continue'
+        && projectRetestAtCheckpoint(record) ? { projectRetestAvailable: true as const } : {}),
+      ...(record.state === 'interrupted' && record.recovery === 'safe_to_continue'
+        && mcpJobAtCheckpoint(record) ? {
+          mcpJobAvailable: true as const,
+          ...(!record.mcpJobAutoResumeUsed ? { mcpJobAutoResumeAvailable: true as const } : {}),
+        } : {}),
       ...(record.recovery ? { recovery: record.recovery } : {}),
       ...(record.resumeCapability ? { resumeCapability: record.resumeCapability } : {}),
       ...(record.error ? { error: record.error } : {}),
@@ -166,18 +217,36 @@ function deferred(): Deferred {
   return { promise, resolve: resolvePromise };
 }
 
+function canReplayRequest(record: AgentAssistantRunExecutionRecord) {
+  // A legacy multi-step run only retained the latest receipt; its history cannot be proven read-only.
+  return record.requestReplaySafe ?? (record.completedToolCalls <= 1 && record.checkpoint?.replay === 'safe');
+}
+
+function replayBarrier(current: AgentAssistantRunExecutionRecord, patch: Partial<AgentAssistantRunExecutionRecord>) {
+  const checkpoint = patch.checkpoint;
+  if (checkpoint?.phase !== 'before_tool' && checkpoint?.phase !== 'after_tool' && patch.completedToolCalls === undefined) return {};
+  const unfinished = current.checkpoint?.phase === 'before_tool'
+    && (checkpoint?.phase !== 'after_tool' || current.checkpoint.toolCallId !== checkpoint.toolCallId);
+  const requestReplaySafe = canReplayRequest(current) && !unfinished && (checkpoint?.phase === 'before_tool'
+    || (checkpoint?.phase === 'after_tool' && checkpoint.outcome === 'completed'
+      && checkpoint.replay === 'safe' && !isAgentImageToolCheckpoint(checkpoint)));
+  // A bound image receipt authorizes delivery only, never a fresh provider invocation.
+  if (!requestReplaySafe && checkpoint?.replay === 'safe' && !patch.savedImageDelivery) {
+    return { requestReplaySafe, checkpoint: { ...checkpoint, replay: 'manual' as const } };
+  }
+  return { requestReplaySafe };
+}
+
 async function writeRun(
   run: LiveRun,
   patch: Partial<AgentAssistantRunExecutionRecord>,
   shouldWrite?: () => boolean,
+  jobRead?: ManagedRunCheckpointOptions['jobRead'],
 ) {
   const operation = run.writeChain.then(async () => {
     if (shouldWrite && !shouldWrite()) return null;
-    const updated = await store.mutate((tasks) => {
-      const index = tasks.findIndex((task) => task.id === run.storageId);
-      if (index < 0) return null;
-      const current = tasks[index];
-      if (current.state === 'succeeded' || current.state === 'failed' || current.state === 'cancelled') return null;
+    const updated = await store.updateIf(run.storageId, (current) => {
+      if (!isActive(current.state) || current.ownerHash !== run.record.ownerHash || current.runId !== run.record.runId) return null;
       const currentGeneration = Number.isInteger(current.executionGeneration) ? current.executionGeneration : 0;
       if (current.instanceId !== run.instanceId || currentGeneration !== run.executionGeneration) {
         // A newer process has claimed this run. Stop this invocation before it
@@ -186,17 +255,39 @@ async function writeRun(
         if (liveRuns.get(run.storageId) === run) liveRuns.delete(run.storageId);
         return null;
       }
+      if (patch.mcpJobAutoResumeUsed) {
+        const job = liveJobForReadback(current);
+        if (!job || current.checkpoint?.sequence !== run.record.checkpoint?.sequence
+          || !sameMcpJob(job, liveJobForReadback(run.record))) return null;
+      }
+      const saved = current.savedMcpJob;
+      // Carry the private proof across the exact read and its matching receipt only.
+      const probe = patch.checkpoint;
+      const carry = probe && saved && mcpJobAtCheckpoint(current) && probe.toolName === saved.reader
+        && probe.inputDigest === saved.inputDigest && (probe.phase === 'before_tool' && probe.outcome === 'unknown'
+          || probe.phase === 'after_tool' && current.checkpoint?.phase === 'before_tool'
+            && current.checkpoint.toolCallId === probe.toolCallId && (jobRead === 'retryable' ? probe.outcome === 'failed'
+              : probe.outcome === 'completed' && jobRead?.kind === saved.kind && jobRead.id === saved.id && jobRead.state !== 'failed'));
       const next = {
         ...current,
+        ...(probe || (patch.state && !isActive(patch.state) && patch.state !== 'interrupted')
+          ? { savedMcpJob: carry ? { ...saved, sequence: probe.sequence, retryableRead: jobRead === 'retryable' } : undefined } : {}),
+        ...(patch.checkpoint || (patch.state && !isActive(patch.state)) ? { projectRetest: undefined } : {}),
         ...patch,
+        ...replayBarrier(current, patch),
         executionGeneration: run.executionGeneration,
         updatedAt: nowIso(),
         id: run.storageId,
       };
-      tasks[index] = next;
-      run.record = next;
       return next;
     });
+    // Publish only a committed revision. Missing/replaced rows must stop the
+    // invocation before another tool is started, never act as a checkpoint.
+    if (updated) run.record = updated;
+    else if (liveRuns.get(run.storageId) === run) {
+      run.controller.abort(new Error('AGENT_STALE_EXECUTION'));
+      liveRuns.delete(run.storageId);
+    }
     return updated;
   });
   run.writeChain = operation.then(() => undefined, () => undefined);
@@ -460,7 +551,7 @@ function inputFromSnapshot(snapshot: AgentAssistantRunReviewSnapshot, checkpoint
 }
 
 function initialUserMessage(body: Record<string, unknown>) {
-  return inputMessages(body).find((message) => message.role === 'user');
+  return inputMessages(body).findLast((message) => message.role === 'user');
 }
 
 function initialIntentText(body: Record<string, unknown>) {
@@ -541,10 +632,27 @@ async function collectOutput(output: AgentApplicationOutput, onDelta: (text: str
   return { result: { ...final, message: String(final.message || streamedText || '') }, status: output.status ?? 200 };
 }
 
+function isPendingJobResult(status: number, result: Record<string, unknown>) {
+  // A successful SSE final omits `ok`, unlike its JSON equivalent.
+  return status === 200 && (result.ok === true || (result.type === 'final' && result.ok === undefined))
+    && result.resultState === 'partial' && result.mcpJobPending === true && result.verificationGap === 'readback'
+    && !result.needsApproval && !result.approval && !result.cancelled && !result.needsInput;
+}
+
+/** Only the last, isolated external readback may continue without another user turn. */
+function liveJobForReadback(record: AgentAssistantRunExecutionRecord) {
+  const checks = readAgentVerificationSummary(record.verificationSummary);
+  if (record.state !== 'running' || record.mcpJobAutoResumeUsed || record.projectRetest || record.savedImageDelivery
+    || isAgentImageToolCheckpoint(record.checkpoint) || !checks || checks.pendingReadbacks !== 1
+    || checks.unconfirmed || checks.pendingRetests || checks.pending.length) return;
+  return mcpJobAtCheckpoint(record);
+}
+
 function launchLiveRun(
   record: AgentAssistantRunExecutionRecord,
   input: AgentHttpInput,
   invoke: AgentAssistantRunInvoker,
+  readJob?: JobReader,
 ): LiveRun {
   const controller = new AbortController();
   const initialBody = input.body && typeof input.body === 'object' && !Array.isArray(input.body) ? input.body : {};
@@ -554,11 +662,12 @@ function launchLiveRun(
     executionGeneration: Number.isInteger(record.executionGeneration) ? record.executionGeneration as number : 0,
     controller,
     record,
-    commandSteps: new Map(),
+    commandSteps: new Map(readCommandSteps(record.commandSteps).map((step) => [step.id, step])),
     partialText: '',
     pauseRequested: false,
     pauseWaiter: null,
     settling: false,
+    retesting: false,
     guidanceInFlight: false,
     input: { body: initialBody, signal: controller.signal },
     initialIntentText: initialIntentText(initialBody),
@@ -570,7 +679,19 @@ function launchLiveRun(
   };
   liveRuns.set(record.id, live);
 
+  let waitingConnectorId = record.waitingConnectorId;
   const execution: AgentManagedExecutionControl = {
+    runId: record.runId,
+    waitingConnector: () => waitingConnectorId,
+    rememberWaitingConnector(id) { waitingConnectorId ??= id; },
+    readClarifiedInstruction() {
+      if (live.record.completedToolCalls) return;
+      const start = live.record.clarificationTurnIndex;
+      if (start === undefined || start < 0) return;
+      const turns = inputMessages(live.input.body).slice(start).filter(message => message.role === 'user');
+      if (turns.length < 2 || turns.some(message => typeof message.content !== 'string')) return;
+      return turns.map(message => connectorInstruction(String(message.content), initialBody.source === 'canvas')).join('\n\n');
+    },
     signal: controller.signal,
     now: Date.now,
     recordCommandStep(step) {
@@ -582,12 +703,55 @@ function launchLiveRun(
         void writeRun(live, { commandSteps: readCommandSteps([...live.commandSteps.values()], true) }).catch(() => undefined);
       }
     },
+    readContextCompaction() {
+      const saved = live.record.contextCompaction;
+      const checkpointSequence = live.record.checkpoint?.sequence || 0;
+      return isAgentContextCompactionSnapshot(saved) && saved.checkpointSequence <= checkpointSequence ? saved : null;
+    },
+    takeProjectRetest() {
+      // Live fallback and restart use the same committed receipt, never an in-memory proposal.
+      if (controller.signal.aborted || live.steering.size || live.retesting || live.record.state !== 'running') return;
+      const receipt = projectRetestAtCheckpoint(live.record);
+      if (receipt) live.retesting = true;
+      return receipt;
+    },
+    async saveMcpJob(proof, callId) {
+      controller.signal.throwIfAborted();
+      const checkpoint = live.record.checkpoint;
+      if (live.steering.size || checkpoint?.phase !== 'after_tool' || checkpoint.toolCallId !== callId) return;
+      const savedMcpJob = { ...proof, sequence: checkpoint.sequence };
+      if (!mcpJobAtCheckpoint({ ...live.record, savedMcpJob })) return;
+      await writeRun(live, { savedMcpJob, verificationSummary: {
+        passed: [], pending: [], pendingRetests: 0, pendingReadbacks: 1, verifiedReadbacks: 0,
+        unconfirmed: false, checkpointSequence: checkpoint.sequence,
+      } }, () => !controller.signal.aborted && !live.steering.size && live.record.checkpoint?.sequence === checkpoint.sequence);
+    },
+    async saveVerificationSummary(summary, lastCallId, retest) {
+      if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
+      const safe = readAgentVerificationSummary(summary);
+      const checkpoint = live.record.checkpoint;
+      if (!safe || checkpoint?.phase !== 'after_tool' || !lastCallId || checkpoint.toolCallId !== lastCallId) return;
+      const projectRetest = retest && !live.steering.size && checkpoint.outputDigest
+        && safe.pendingRetests === 1 && safe.pending.length === 1 && safe.pending[0] === 'verify' && !safe.passed.length
+        && !safe.unconfirmed && !safe.pendingReadbacks && !safe.verifiedReadbacks
+        ? projectRetestAtCheckpoint({ ...live.record, projectRetest: {
+          ...retest, checkpointSequence: checkpoint.sequence, repairOutputDigest: checkpoint.outputDigest,
+        } }) : undefined;
+      const persisted = await writeRun(live, { projectRetest, verificationSummary: { ...safe, checkpointSequence: checkpoint.sequence } },
+        () => !controller.signal.aborted && live.record.checkpoint?.sequence === checkpoint.sequence);
+      if (!persisted && live.record.checkpoint?.sequence === checkpoint.sequence) {
+        throw controller.signal.reason || new Error('AGENT_RUN_CHECKPOINT_UNAVAILABLE');
+      }
+    },
+    async saveContextCompaction(snapshot) {
+      if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
+      const contextCompaction = { ...snapshot, checkpointSequence: live.record.checkpoint?.sequence || 0 };
+      if (!isAgentContextCompactionSnapshot(contextCompaction)) throw new Error('Invalid Agent context compaction snapshot');
+      const persisted = await writeRun(live, { contextCompaction });
+      if (!persisted) throw controller.signal.reason || new Error('AGENT_RUN_CHECKPOINT_UNAVAILABLE');
+    },
     readSteering() {
       if (controller.signal.aborted || live.record.state !== 'running') return [];
-      for (const entry of live.steering.values()) {
-        entry.applied = true;
-        entry.ready.resolve();
-      }
       return [...live.steering.values()].map((entry) => entry.text);
     },
     async checkpoint(options = {}) {
@@ -607,9 +771,9 @@ function launchLiveRun(
           completedToolCalls: live.record.completedToolCalls + 1,
           ...(checkpoint ? { checkpoint, savedImageDelivery: savedAgentImageAtCheckpoint(checkpoint, options.savedImageDelivery) } : {}),
           ...(executionContext ? { executionContext } : {}),
-        });
+        }, undefined, options.jobRead);
       } else if (checkpoint) {
-        await writeRun(live, { checkpoint, savedImageDelivery: undefined, ...(executionContext ? { executionContext } : {}) });
+        await writeRun(live, { checkpoint, savedImageDelivery: undefined, ...(executionContext ? { executionContext } : {}) }, undefined, options.jobRead);
       } else if (executionContext) {
         await writeRun(live, { executionContext });
       }
@@ -644,7 +808,7 @@ function launchLiveRun(
     const canCommit = () => liveRuns.get(record.id) === live && !controller.signal.aborted;
     try {
       const output = await invoke(managedInput, execution);
-      const { result, status, publicError } = await collectOutput(output, (delta) => {
+      let { result, status, publicError } = await collectOutput(output, (delta) => {
         if (!canCommit() || live.partialText.length >= MAX_PARTIAL_ANSWER_CHARS) return;
         const remaining = MAX_PARTIAL_ANSWER_CHARS - live.partialText.length;
         live.partialText += delta.slice(0, remaining);
@@ -653,9 +817,37 @@ function launchLiveRun(
       // A provider can finish without a later tool checkpoint. Keep its result
       // in this invocation until the requested pause has been resumed.
       if (live.pauseRequested) await execution.checkpoint();
-      for (const entry of live.steering.values()) entry.ready.resolve();
-      const explicitFailure = status >= 400 || result.ok === false;
-      const waiting = canCommit() && !explicitFailure && live.record.completedToolCalls === completedToolCallsAtStart
+      // The active worker and the post-restart client share ONE durable read-only attempt.
+      const job = readJob && canCommit() && !live.retesting && !live.steering.size
+        && isPendingJobResult(status, result) && liveJobForReadback(live.record);
+      if (job && readJob) {
+        live.retesting = true;
+        const claimed = await writeRun(live, { mcpJobAutoResumeUsed: true }, () => canCommit() && !live.steering.size
+          && sameMcpJob(liveJobForReadback(live.record), job));
+        if (claimed) {
+          await execution.checkpoint();
+          try {
+            const next = await collectOutput(await readJob(job, execution), () => {});
+            const original = result;
+            ({ result, status, publicError } = next);
+            for (const key of ['mcpTools', 'toolTrace']) {
+              if (Array.isArray(original[key])) result[key] = [...original[key], ...(Array.isArray(result[key]) ? result[key] : [])];
+            }
+            for (const key of ['model', 'modelId', 'providerName', 'intentPreview', 'progressSteps', 'images', 'files', 'generations']) {
+              if (original[key] !== undefined && result[key] === undefined) result[key] = original[key];
+            }
+          } catch (error) {
+            // A failed lookup can leave the original job pending. Never turn a revoked proof into a resume action.
+            if (!canCommit() || !mcpJobAtCheckpoint(live.record)) throw error;
+          }
+        }
+        if (live.pauseRequested) await execution.checkpoint();
+      }
+      const gap = result.verificationGap;
+      const verificationFailure = typeof gap === 'string' && Object.hasOwn(verificationReasons, gap)
+        ? `任务未完成：${verificationReasons[gap as keyof typeof verificationReasons]}。` : undefined;
+      const explicitFailure = status >= 400 || result.ok === false || Boolean(verificationFailure);
+      const waiting = canCommit() && !result.needsApproval && !explicitFailure && live.record.completedToolCalls === completedToolCallsAtStart
         ? inputRequestFromResult(result)
         : null;
       if (waiting) {
@@ -666,7 +858,7 @@ function launchLiveRun(
         // Once a prior tool has completed, replaying the whole request is no
         // longer safe: keep the run review-only instead of risking a duplicate.
         const previousCheckpoint = live.record.checkpoint;
-        const canReplayWaitingRun = live.record.completedToolCalls === 0
+        const canReplayWaitingRun = canReplayRequest(live.record) && live.record.completedToolCalls === 0
           && (!previousCheckpoint || previousCheckpoint.phase === 'waiting');
         const waitingCheckpoint: AgentAssistantRunCheckpoint = {
           sequence: (live.record.checkpoint?.sequence || 0) + 1,
@@ -681,6 +873,8 @@ function launchLiveRun(
           checkpoint: waitingCheckpoint,
           savedImageDelivery: undefined,
           inputRequest: waiting,
+          waitingConnectorId,
+          clarificationTurnIndex: live.record.clarificationTurnIndex ?? inputMessages(live.input.body).findLastIndex(message => message.role === 'user'),
           result,
         }, canCommit);
         if (!persisted) return;
@@ -689,13 +883,22 @@ function launchLiveRun(
       live.settling = true;
       const providerResultUnconfirmed = result.resultState === 'unconfirmed' || result.errorCode === 'provider_result_unconfirmed';
       const finalResultUnconfirmed = status === 202 || result.pending === true || providerResultUnconfirmed;
-      const terminal = controller.signal.aborted ? 'cancelled' : explicitFailure || finalResultUnconfirmed ? 'failed' : 'succeeded';
+      const approval = pendingApproval(result);
+      const pendingJob = isPendingJobResult(status, result) && mcpJobAtCheckpoint(live.record);
+      const terminal = controller.signal.aborted ? 'cancelled'
+        : pendingJob ? 'interrupted'
+        : explicitFailure || finalResultUnconfirmed || (result.needsApproval && !approval) ? 'failed'
+        : approval ? 'waiting_for_approval' : 'succeeded';
       if (managedInput.body.source !== 'canvas' && !Array.isArray(result.progressSteps)) {
-        const progress = await finishAgentRun(record.runId, { outcome: terminal === 'succeeded' ? 'completed' : terminal });
+        const progress = await finishAgentRun(record.runId, { outcome: terminal === 'waiting_for_approval' || terminal === 'interrupted' ? 'waiting' : terminal === 'succeeded' ? 'completed' : terminal });
         if (progress?.steps?.length) result.progressSteps = progress.steps;
       }
       const persisted = await writeRun(live, {
         state: terminal,
+        ...(terminal === 'waiting_for_approval' ? { requestReplaySafe: false, checkpoint: {
+          phase: 'waiting' as const, outcome: 'deferred' as const, replay: 'manual' as const,
+          sequence: (live.record.checkpoint?.sequence ?? 0) + 1, recordedAt: nowIso(),
+        } } : {}),
         ...(terminal !== 'succeeded' && live.partialText ? { partialText: live.partialText } : {}),
         ...(terminal === 'failed' ? {
           error: providerResultUnconfirmed
@@ -704,16 +907,17 @@ function launchLiveRun(
               ? '本轮没有收到可核验的最终结果；任务已结束。'
               : live.record.savedImageDelivery && result.errorCode === SAVED_IMAGE_UNVERIFIABLE && typeof result.message === 'string'
                 ? result.message
-                : publicError ?? safeFailureMessage(),
-        } : { error: undefined }),
+                : verificationFailure ?? publicError ?? safeFailureMessage(),
+        } : terminal === 'interrupted' && pendingJob ? { recovery: 'safe_to_continue' as const, error: pendingJobMessage(pendingJob) }
+          : { error: undefined }),
         inputRequest: undefined,
         savedImageDelivery: undefined,
+        contextCompaction: undefined,
         result,
       }, () => liveRuns.get(record.id) === live && (terminal === 'cancelled' || !controller.signal.aborted));
       if (persisted && liveRuns.get(record.id) === live) liveRuns.delete(record.id);
     } catch (error: unknown) {
       live.settling = true;
-      for (const entry of live.steering.values()) entry.ready.resolve();
       const cancelled = controller.signal.aborted;
       const failureMessage = safeFailureMessage();
       const progress = managedInput.body.source === 'canvas' ? undefined
@@ -724,6 +928,7 @@ function launchLiveRun(
         ...(cancelled ? { error: undefined } : { error: failureMessage }),
         inputRequest: undefined,
         savedImageDelivery: undefined,
+        contextCompaction: undefined,
         ...(progress?.steps?.length ? { result: { progressSteps: progress.steps } } : {}),
       }, () => liveRuns.get(record.id) === live);
       if (persisted && liveRuns.get(record.id) === live) liveRuns.delete(record.id);
@@ -746,31 +951,31 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
       }
       return candidate.resumeCapability === 'text_only' ? 'needs_review' : 'cannot_resume';
     }
+    if (candidate.savedMcpJob) return candidate.state !== 'cancelling' && mcpJobAtCheckpoint(candidate) ? 'safe_to_continue' : 'needs_review';
+    if (candidate.state !== 'cancelling' && projectRetestAtCheckpoint(candidate)) return 'safe_to_continue';
     const checkpointRecovery: AgentAssistantRunRecovery = !candidate.checkpoint
       ? 'cannot_resume'
       : ((candidate.checkpoint.phase === 'after_tool' && candidate.checkpoint.outcome === 'completed')
         || (candidate.checkpoint.phase === 'waiting' && candidate.checkpoint.outcome === 'deferred'))
-        && candidate.checkpoint.replay === 'safe'
+        && candidate.state !== 'cancelling' && canReplayRequest(candidate) && candidate.checkpoint.replay === 'safe'
         ? 'safe_to_continue'
         : 'needs_review';
     return candidate.resumeCapability !== 'text_only' ? 'cannot_resume' : checkpointRecovery;
   };
-  const updated = await store.mutate((tasks) => {
-    const index = tasks.findIndex((task) => task.id === record.id);
-    if (index < 0) return null;
-    const current = tasks[index];
+  const updated = await store.updateIf(record.id, (current) => {
     const currentGeneration = Number.isInteger(current.executionGeneration) ? current.executionGeneration : 0;
     const recordGeneration = Number.isInteger(record.executionGeneration) ? record.executionGeneration as number : 0;
     // A newer writer already claimed or completed the run. Preserve that
     // durable state instead of turning a finished task back to interrupted.
-    if (!isActive(current.state) || current.instanceId !== record.instanceId || currentGeneration !== recordGeneration) return current;
+    if (!isActive(current.state) || current.instanceId !== record.instanceId || currentGeneration !== recordGeneration) return null;
     // Classify the checkpoint from the same durable revision that is being
     // transitioned; an earlier read may miss a just-completed tool call.
     const recovery = classifyRecovery(current);
+    const job = recovery === 'safe_to_continue' && mcpJobAtCheckpoint(current);
     const next = {
       ...current,
       state: 'interrupted' as const,
-      error: recovery === 'safe_to_continue'
+      error: job ? pendingJobMessage(job) : recovery === 'safe_to_continue'
         ? '服务进程已重启；上一个已完成步骤不会自动重放，请显式确认后从检查点继续。'
         : recovery === 'needs_review'
           ? '服务进程已重启；任务可能已经产生外部副作用，请先检查已有产物。'
@@ -784,11 +989,12 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
       updatedAt: nowIso(),
       id: record.id,
     };
-    tasks[index] = next;
     return next;
   });
-  const recordGeneration = Number.isInteger(record.executionGeneration) ? record.executionGeneration as number : 0;
-  return updated || { ...record, state: 'interrupted' as const, inputRequest: undefined, recovery: classifyRecovery(record), executionGeneration: recordGeneration + 1 };
+  if (updated) return updated;
+  const latest = await store.find(record.id);
+  if (!latest || latest.ownerHash !== record.ownerHash || latest.runId !== record.runId) throw new Error('AGENT_STALE_EXECUTION');
+  return latest;
 }
 
 async function findOwnedRecord(owner: string, runId: string) {
@@ -804,24 +1010,42 @@ async function observeRecord(owner: string, runId: string): Promise<AgentAssista
   if (!found) return null;
   let { record } = found;
   const live = liveRuns.get(found.id);
-  if (isActive(record.state) && (!live || record.instanceId !== INSTANCE_ID)) {
-    record = await markInterrupted(record);
+  if (live && (record.executionGeneration ?? 0) > live.executionGeneration) {
+    // A newer owner has already claimed/settled the task. Do not mistake the
+    // new owner's execution for a crashed process or mask it with stale output.
+    live.controller.abort(new Error('AGENT_STALE_EXECUTION'));
+    live.pauseWaiter?.resolve();
     liveRuns.delete(found.id);
+    return replyOf(record);
+  }
+  if (isActive(record.state) && !live) record = await markInterrupted(record);
+  if (!live && approvalExpired(record, Date.now())) {
+    const expired = await store.updateIf(record.id, (current) => {
+      if (!approvalExpired(current, Date.now())) return null;
+      if (current.state === 'executing_approval' && mcpJobAtCheckpoint(current)) {
+        return { ...current, state: 'interrupted', recovery: 'safe_to_continue', updatedAt: nowIso(),
+          error: '已保留原任务回执，可以继续查询进度。', result: undefined };
+      }
+      const error = current.state === 'waiting_for_approval' ? '确认已过期，这一步没有执行。'
+        : '确认后的执行回执未能核实，请先检查实际结果，避免重复操作。';
+      return { ...current, state: 'failed', updatedAt: nowIso(), error, result: { ok: false, message: error, verificationGap: 'unconfirmed' } };
+    });
+    record = expired ?? (await findOwnedRecord(owner, runId))?.record ?? record;
   }
   return replyOf(live?.record || record, live);
 }
 
 /**
  * Starts one ephemeral, resumable execution. Same owner+runId is idempotent;
- * an owner mismatch is returned as null. Only lifecycle metadata and the
- * completed result are persisted; request messages, context, and credentials
- * stay in the live invocation closure.
+ * an owner mismatch is returned as null. Recovery data is limited to the
+ * bounded input snapshot, checkpoints, and private tool receipts.
  */
 export async function startAgentAssistantRun(
   input: AgentHttpInput,
   runIdValue: string,
   owner: string,
   invoke: AgentAssistantRunInvoker,
+  readJob?: JobReader,
 ): Promise<AgentAssistantRunActionOutcome> {
   const runId = normalizedRunId(runIdValue);
   if (!runId || !owner.trim()) return null;
@@ -844,6 +1068,7 @@ export async function startAgentAssistantRun(
     instanceId: INSTANCE_ID,
     state: 'running',
     completedToolCalls: 0,
+    requestReplaySafe: true,
     updatedAt: createdAt,
     resumeCapability: snapshot.capability,
     ...(snapshot.snapshot ? { inputSnapshot: snapshot.snapshot } : {}),
@@ -853,7 +1078,7 @@ export async function startAgentAssistantRun(
   const live = launchLiveRun(
     inserted.task,
     { body: initialBody, signal: input.signal },
-    invoke,
+    invoke, readJob,
   );
   return replyOf(live.record);
 }
@@ -925,7 +1150,7 @@ export type AgentAssistantRunResumeOutcome =
   | { ok: false; status: 404 | 409; error: string };
 
 /**
- * An image receipt resumes only final delivery, without replaying the request.
+ * Image, external job and project receipts authorize only delivery or read-only verification.
  * All other recoveries keep the existing bounded text-only snapshot policy.
  */
 export async function resumeInterruptedAgentAssistantRun(
@@ -933,6 +1158,9 @@ export async function resumeInterruptedAgentAssistantRun(
   runIdValue: string,
   invoke: AgentAssistantRunInvoker,
   deliverImage?: (receipt: AgentSavedImageDelivery, signal: AbortSignal) => Promise<AgentApplicationOutput>,
+  retestProject?: (proof: ProjectRetest, execution: AgentManagedExecutionControl) => Promise<AgentApplicationOutput>,
+  readJob?: JobReader,
+  mode: 'manual' | 'auto_job_only' = 'manual',
 ): Promise<AgentAssistantRunResumeOutcome> {
   const runId = normalizedRunId(runIdValue);
   if (!runId || !owner.trim()) return { ok: false, status: 404, error: '找不到这个任务。' };
@@ -949,7 +1177,7 @@ export async function resumeInterruptedAgentAssistantRun(
       return { ok: false, status: 409, error: '任务当前仍在运行，请使用暂停或取消。' };
     }
     if (record.state !== 'interrupted') {
-      if (isActive(record.state) && (!live || record.instanceId !== INSTANCE_ID)) {
+      if (mode === 'manual' && isActive(record.state) && (!live || record.instanceId !== INSTANCE_ID)) {
         record = await markInterrupted(record);
       } else {
         return { ok: false, status: 409, error: '只有已中断的任务可以从检查点继续。' };
@@ -963,36 +1191,60 @@ export async function resumeInterruptedAgentAssistantRun(
     const imageCheckpoint = isAgentImageToolCheckpoint(record.checkpoint);
     const imageReceipt = imageCheckpoint ? savedAgentImageAtCheckpoint(record.checkpoint, record.savedImageDelivery) : undefined;
     const inputSnapshot = record.inputSnapshot;
-    if (imageCheckpoint ? !imageReceipt || !deliverImage : record.resumeCapability !== 'text_only' || !inputSnapshot) {
+    const retest = projectRetestAtCheckpoint(record);
+    const job = mcpJobAtCheckpoint(record);
+    if (mode === 'auto_job_only' && (!job || !readJob || record.mcpJobAutoResumeUsed)) {
+      return { ok: false, status: 409, error: '原任务没有可用的自动查询机会，请刷新任务状态。' };
+    }
+    if (record.savedMcpJob ? !job || !readJob || imageCheckpoint || record.projectRetest
+      : imageCheckpoint ? !imageReceipt || !deliverImage : record.projectRetest ? !retest || !retestProject
+      : !canReplayRequest(record) || record.resumeCapability !== 'text_only' || !inputSnapshot) {
       return { ok: false, status: 409, error: '当前缺少安全续跑所需的已保存回执或文本上下文；请先核对原任务记录。' };
     }
 
     // Claim the durable record atomically before creating a new live execution.
     // This closes the double-click race even when two requests arrive together.
-    const claimed = await store.mutate((tasks) => {
-      const index = tasks.findIndex((task) => task.id === found.id);
-      if (index < 0 || tasks[index].state !== 'interrupted' || tasks[index].executionGeneration !== record.executionGeneration) return null;
+    const claimed = await store.updateIf(found.id, (current) => {
+      if (current.state !== 'interrupted' || current.executionGeneration !== record.executionGeneration
+        || current.instanceId !== record.instanceId || current.ownerHash !== record.ownerHash || current.runId !== record.runId
+        || current.recovery !== 'safe_to_continue' || current.checkpoint?.sequence !== record.checkpoint?.sequence
+        || (mode === 'auto_job_only' && current.mcpJobAutoResumeUsed)
+        || !sameMcpJob(mcpJobAtCheckpoint(current), job)
+        || JSON.stringify(projectRetestAtCheckpoint(current)) !== JSON.stringify(retest)) return null;
       const next = {
-        ...tasks[index],
+        ...current,
         state: 'running' as const,
         instanceId: INSTANCE_ID,
-        executionGeneration: (Number.isInteger(tasks[index].executionGeneration) ? tasks[index].executionGeneration as number : 0) + 1,
+        executionGeneration: (Number.isInteger(current.executionGeneration) ? current.executionGeneration as number : 0) + 1,
         recovery: undefined,
         error: undefined,
         inputRequest: undefined,
         recoveryInputRequest: undefined,
+        verificationSummary: undefined,
+        projectRetest: undefined, // Consume the proof in the same atomic claim.
+        // A manual read also supersedes any automatic attempt from another tab.
+        ...(job ? { mcpJobAutoResumeUsed: true as const } : {}),
         result: undefined,
         updatedAt: nowIso(),
       };
-      tasks[index] = next;
       return next;
     });
     if (!claimed) return { ok: false, status: 409, error: '任务已经被其他恢复请求抢占或已结束。' };
 
     const signal = new AbortController().signal;
+    if (job && readJob) {
+      const resumed = launchLiveRun(claimed, { body: { managedRun: true, runId }, signal }, (_input, execution) => readJob(job, execution));
+      resumed.retesting = true;
+      return { ok: true, reply: replyOf(resumed.record) };
+    }
+    if (retest && retestProject) {
+      const resumed = launchLiveRun(claimed, { body: { managedRun: true, runId }, signal }, (_input, execution) => retestProject(retest, execution));
+      resumed.retesting = true;
+      return { ok: true, reply: replyOf(resumed.record) };
+    }
     const liveRun = imageReceipt && deliverImage
       ? launchLiveRun(claimed, { body: { managedRun: true, runId }, signal }, (_input, execution) => deliverImage(imageReceipt, execution.signal))
-      : launchLiveRun(claimed, inputFromSnapshot(inputSnapshot!, record.checkpoint!, claimed.completedToolCalls, claimed.runId, signal, record.executionContext), invoke);
+      : launchLiveRun(claimed, inputFromSnapshot(inputSnapshot!, record.checkpoint!, claimed.completedToolCalls, claimed.runId, signal, record.executionContext), invoke, readJob);
     return { ok: true, reply: replyOf(liveRun.record) };
   } finally {
     interruptedResumeInFlight.delete(found.id);
@@ -1010,23 +1262,19 @@ export async function steerAgentAssistantRun(owner: string, runId: string, itemI
   if (!found) return { ok: false, status: 404, error: '找不到这个任务。' };
   const live = liveRuns.get(found.id);
   const unavailable = { ok: false, status: 409, error: '本轮未能接收引导，消息保留在队列。' } as const;
-  if (!live || live.settling || live.record.state !== 'running' || live.controller.signal.aborted || live.input.body.source === 'canvas') return unavailable;
+  if (!live || live.settling || live.retesting || live.record.state !== 'running' || live.controller.signal.aborted || live.input.body.source === 'canvas') return unavailable;
   const previous = live.steering.get(itemId);
   if (previous && previous.text !== text) return unavailable;
   if (!previous && live.steering.size >= 5) return unavailable;
-  const entry = previous || { text, ready: deferred(), applied: false };
-  live.steering.set(itemId, entry);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([entry.ready.promise, new Promise<void>((resolve) => { timer = setTimeout(resolve, 12_000); })]);
-    if (!entry.applied) {
-      live.steering.delete(itemId);
-      return unavailable;
-    }
-    return { ok: true, reply: replyOf(live.record) };
-  } finally {
-    clearTimeout(timer);
+  if (!previous) {
+    live.steering.set(itemId, { text });
+    await live.writeChain; // A receipt may be committing while this message is accepted.
+    if (live.record.projectRetest || live.record.savedMcpJob) await writeRun(live, { projectRetest: undefined, savedMcpJob: undefined });
   }
+  // Accept the steering on the live run immediately. Context preparation or a
+  // long provider call may delay the next model boundary; the UI must not wait
+  // for readSteering() (or time out and silently remove an accepted message).
+  return { ok: true, reply: replyOf(live.record) };
 }
 
 /**
@@ -1039,6 +1287,7 @@ export async function submitAgentAssistantRunGuidance(
   questionIdValue: string,
   textValue: string,
   invoke?: AgentAssistantRunInvoker,
+  readJob?: JobReader,
 ): Promise<AgentAssistantRunGuidanceOutcome> {
   const runId = normalizedRunId(runIdValue);
   const questionId = String(questionIdValue || '').trim();
@@ -1084,10 +1333,7 @@ export async function submitAgentAssistantRunGuidance(
         return { ok: false, status: 409, error: '补充信息超出安全恢复快照范围，未提交；请在当前会话重新说明任务。' };
       }
 
-      const claimed = await store.mutate((tasks) => {
-        const index = tasks.findIndex((task) => task.id === found.id);
-        if (index < 0) return null;
-        const current = tasks[index];
+      const claimed = await store.updateIf(found.id, (current) => {
         if (current.state !== 'interrupted'
           || current.instanceId !== record.instanceId
           || current.executionGeneration !== record.executionGeneration
@@ -1106,10 +1352,10 @@ export async function submitAgentAssistantRunGuidance(
           error: undefined,
           inputRequest: undefined,
           recoveryInputRequest: undefined,
+          verificationSummary: undefined,
           result: undefined,
           updatedAt: nowIso(),
         };
-        tasks[index] = next;
         return next;
       });
       if (!claimed) return { ok: false, status: 409, error: '任务已经被其他恢复请求抢占或已结束。' };
@@ -1127,7 +1373,7 @@ export async function submitAgentAssistantRunGuidance(
           },
         },
       };
-      const resumed = launchLiveRun(claimed, resumedInput, invoke);
+      const resumed = launchLiveRun(claimed, resumedInput, invoke, readJob);
       return { ok: true, reply: replyOf(resumed.record) };
     } finally {
       interruptedResumeInFlight.delete(found.id);
@@ -1174,6 +1420,7 @@ export async function submitAgentAssistantRunGuidance(
       error: undefined,
       inputRequest: undefined,
       recoveryInputRequest: undefined,
+      verificationSummary: undefined,
       result: undefined,
       resumeCapability: latestSnapshot.capability,
       ...(latestSnapshot.snapshot ? { inputSnapshot: latestSnapshot.snapshot } : { inputSnapshot: undefined }),
@@ -1188,4 +1435,78 @@ export async function submitAgentAssistantRunGuidance(
   } finally {
     live.guidanceInFlight = false;
   }
+}
+
+function pendingApproval(result?: Record<string, unknown>) {
+  const approval = result?.approval;
+  if (!result?.needsApproval || !approval || typeof approval !== 'object' || !('id' in approval)
+    || typeof approval.id !== 'string' || !approval.id || !('expiresAt' in approval) || typeof approval.expiresAt !== 'number'
+    || !Number.isFinite(approval.expiresAt)) return;
+  return { id: approval.id, expiresAt: approval.expiresAt };
+}
+
+function approvalExpired(record: AgentAssistantRunExecutionRecord, now: number) {
+  if (record.state === 'waiting_for_approval') return (pendingApproval(record.result)?.expiresAt ?? 0) <= now;
+  // Bound observation after a process exit. Never replay a claimed external effect.
+  return record.state === 'executing_approval' && Date.parse(record.updatedAt) + 15 * 60_000 <= now;
+}
+
+/** Fence continuation by the authenticated owner and the current single-use approval. */
+export async function beginAssistantApproval(owner: string, runId: string, approvalId: string) {
+  const digest = ownerHash(owner);
+  const id = storageId(digest, runId);
+  const started = await store.updateIf(id, (current) => {
+    if (current.ownerHash !== digest || current.runId !== runId || current.state !== 'waiting_for_approval'
+      || pendingApproval(current.result)?.id !== approvalId || approvalExpired(current, Date.now())) return null;
+    return { ...current, state: 'executing_approval', updatedAt: nowIso() };
+  });
+  if (!started) return null;
+  const saveMcpJob = async (proof: McpJobReadback, callId: string) => {
+    const updated = await store.updateIf(id, current => {
+      if (current.ownerHash !== digest || current.runId !== runId || current.state !== 'executing_approval'
+        || pendingApproval(current.result)?.id !== approvalId || current.savedMcpJob) return null;
+      const sequence = (current.checkpoint?.sequence ?? 0) + 1;
+      const checkpoint: AgentAssistantRunCheckpoint = { sequence, toolCallId: callId, phase: 'after_tool',
+        outcome: 'completed', replay: 'manual', recordedAt: nowIso() };
+      const savedMcpJob = { ...proof, sequence };
+      if (!mcpJobAtCheckpoint({ ...current, savedMcpJob, checkpoint })) return null;
+      return { ...current, savedMcpJob, checkpoint, updatedAt: nowIso() };
+    });
+    if (!updated) throw new Error('AGENT_APPROVAL_STALE');
+  };
+  const settle = async (status: number, outcome: Record<string, unknown>, steps: AgentExecutionStep[], verifiedJobRead?: McpJobReadback) => {
+    const updated = await store.updateIf(id, (current) => {
+      if (current.ownerHash !== digest || current.runId !== runId || current.state !== 'executing_approval'
+        || pendingApproval(current.result)?.id !== approvalId) return null;
+      const next = status === 200 && pendingApproval(outcome);
+      const rejected = outcome.rejected === true;
+      // Only the verified, same-job reader may supersede its own earlier transport errors.
+      const tools = Array.isArray(outcome.mcpTools) ? outcome.mcpTools : [];
+      const last = tools.at(-1);
+      const recovered = verifiedJobRead && sameMcpJob(mcpJobAtCheckpoint(current), verifiedJobRead)
+        && last?.readOnly === true && last.ok === true && tools[0]?.ok === true && tools[0].readOnly === false
+        && last.server === tools[0].server && tools.slice(1).every(tool => tool?.readOnly === true
+          && tool.server === last.server && tool.name === last.name);
+      const failed = status !== 200 || outcome.ok !== true || outcome.pending === true || outcome.resultState === 'unconfirmed'
+        || Boolean(outcome.verificationGap) || Boolean(outcome.needsApproval && !next)
+        || (!recovered && tools.some(tool => tool?.ok === false));
+      const pendingJob = !rejected && isPendingJobResult(status, outcome) && mcpJobAtCheckpoint(current);
+      const state = rejected ? 'cancelled' : next ? 'waiting_for_approval' : pendingJob ? 'interrupted' : failed ? 'failed' : 'succeeded';
+      const error = pendingJob ? pendingJobMessage(pendingJob)
+        : state === 'failed' ? '确认后的步骤未通过验收，请先核对执行结果。' : undefined;
+      const progress = current.result?.progressSteps;
+      const result = { ...current.result, approval: undefined, needsApproval: undefined, verificationGap: undefined,
+        ...(Array.isArray(progress) ? { progressSteps: progress.filter(step => step?.status !== 'waiting') } : {}),
+        ...(status === 200 ? outcome : { ok: false, message: error, verificationGap: 'unconfirmed' }) };
+      const observed = Array.isArray(outcome.mcpTools) ? outcome.mcpTools.length : steps.some(step => 'started' in step && step.started === false) ? 0 : 1;
+      return { ...current, state, error, result, updatedAt: nowIso(), commandSteps: mergeCommandSteps(current.commandSteps, steps),
+        completedToolCalls: current.completedToolCalls + (rejected || status !== 200 ? 0 : observed),
+        ...(pendingJob ? { recovery: 'safe_to_continue' as const } : { savedMcpJob: undefined }),
+        checkpoint: pendingJob ? current.checkpoint : { sequence: (current.checkpoint?.sequence ?? 0) + 1, recordedAt: nowIso(),
+          phase: next ? 'waiting' : 'terminal', replay: 'manual', outcome: next ? 'deferred' : rejected ? 'not_started' : failed ? 'failed' : 'completed' } };
+    });
+    if (!updated) throw new Error('AGENT_APPROVAL_STALE');
+    return replyOf(updated).run;
+  };
+  return Object.assign(settle, { saveMcpJob });
 }

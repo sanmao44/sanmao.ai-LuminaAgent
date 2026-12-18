@@ -1,5 +1,7 @@
 'use client';
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
+
 import { useState } from 'react';
 import SelectMenu from '@/components/SelectMenu';
 import type { PublicState, UpscaleConnection, UpscaleProviderId } from '@/lib/types';
@@ -90,7 +92,7 @@ export default function UpscaleConnectionGuide({ connections, onStateChanged, on
   }
 
   function renderLink(href: string, label: string) {
-    return <a href={href} target="_blank" rel="noopener noreferrer" key={href}>{label} ↗</a>;
+    return <a href={href} target="_blank" rel="noopener noreferrer" key={href}>{label} <WorkspaceIcon name="upRight" size={15} /></a>;
   }
 
   function renderCard(provider: UpscaleProviderId) {
@@ -107,7 +109,7 @@ export default function UpscaleConnectionGuide({ connections, onStateChanged, on
       {!connection?.connected && <div className="upscale-connection-steps">
         <strong>照着下面做就行</strong>
         <ol>
-          <li><b>1</b><span>打开官方密钥页面</span><a href={links.keys} target="_blank" rel="noopener noreferrer">打开密钥页面 ↗</a></li>
+          <li><b>1</b><span>打开官方密钥页面</span><a href={links.keys} target="_blank" rel="noopener noreferrer">打开密钥页面 <WorkspaceIcon name="upRight" size={15} /></a></li>
           {tencent ? <>
             <li><b>2</b><span>如果出现安全提示，勾选“我已知晓风险”，点击“继续使用”</span></li>
             <li><b>3</b><span>点击“新建密钥”，复制 SecretId 和 SecretKey</span></li>
@@ -119,10 +121,10 @@ export default function UpscaleConnectionGuide({ connections, onStateChanged, on
         </ol>
         <small>{tencent ? '截图中的“切换使用子账号密钥”不用点；本工具只需要这两个密钥。' : '不用进入“用户”或创建 RAM 用户，本工具只需要这两个 AccessKey 值。'}</small>
       </div>}
-      {tencent && storageLink && (!connection?.connected || bucketSetupNeeded) && <div className={`upscale-connection-bucket ${bucketSetupNeeded ? 'needs-setup' : ''}`}><strong>腾讯云还需要一个 COS 存储桶</strong><span>没有存储桶时，先开通 COS 并创建一个“私有”存储桶；创建后进入该存储桶开启“数据万象（CI）”处理，再回到这里点击检测。</span><a href={storageLink} target="_blank" rel="noopener noreferrer">去创建存储桶 ↗</a></div>}
-      {!tencent && aliyunServiceSetupNeeded && <div className="upscale-connection-bucket needs-setup"><strong>阿里云还差 1 步：开通“图像生产”</strong><span>AccessKey 有效，但当前账号还不能调用图像超分。打开官方页面，开通图像生产后回到这里重新检测。</span><a href={links.open} target="_blank" rel="noopener noreferrer">去开通图像生产 ↗</a></div>}
-      <div className="upscale-connection-cost"><strong>费用说明</strong><span>{tencent ? 'COS 和数据万象通常按量计费；新用户可能有免费额度，超出后才收费。' : '阿里云通常提供免费体验或额度，正式 API 是否收费以官方价格页为准。'}</span><a href={links.pricing} target="_blank" rel="noopener noreferrer">查看官方价格 ↗</a></div>
-      <details className="upscale-connection-more"><summary>更多官方信息（可跳过）</summary><div className="upscale-connection-links"><a href={links.open} target="_blank" rel="noopener noreferrer">去开通高清服务 ↗</a>{links.docs.map((href, index) => renderLink(href, index === 0 ? '查看标准文档' : '查看生成式文档'))}</div></details>
+      {tencent && storageLink && (!connection?.connected || bucketSetupNeeded) && <div className={`upscale-connection-bucket ${bucketSetupNeeded ? 'needs-setup' : ''}`}><strong>腾讯云还需要一个 COS 存储桶</strong><span>没有存储桶时，先开通 COS 并创建一个“私有”存储桶；创建后进入该存储桶开启“数据万象（CI）”处理，再回到这里点击检测。</span><a href={storageLink} target="_blank" rel="noopener noreferrer">去创建存储桶 <WorkspaceIcon name="upRight" size={15} /></a></div>}
+      {!tencent && aliyunServiceSetupNeeded && <div className="upscale-connection-bucket needs-setup"><strong>阿里云还差 1 步：开通“图像生产”</strong><span>AccessKey 有效，但当前账号还不能调用图像超分。打开官方页面，开通图像生产后回到这里重新检测。</span><a href={links.open} target="_blank" rel="noopener noreferrer">去开通图像生产 <WorkspaceIcon name="upRight" size={15} /></a></div>}
+      <div className="upscale-connection-cost"><strong>费用说明</strong><span>{tencent ? 'COS 和数据万象通常按量计费；新用户可能有免费额度，超出后才收费。' : '阿里云通常提供免费体验或额度，正式 API 是否收费以官方价格页为准。'}</span><a href={links.pricing} target="_blank" rel="noopener noreferrer">查看官方价格 <WorkspaceIcon name="upRight" size={15} /></a></div>
+      <details className="upscale-connection-more"><summary>更多官方信息（可跳过）</summary><div className="upscale-connection-links"><a href={links.open} target="_blank" rel="noopener noreferrer">去开通高清服务 <WorkspaceIcon name="upRight" size={15} /></a>{links.docs.map((href, index) => renderLink(href, index === 0 ? '查看标准文档' : '查看生成式文档'))}</div></details>
       <div className="upscale-connection-fields">
         <label><span>第 1 行：{credentialNames[0]}</span><input value={form.first} onChange={(event) => update(provider, { first: event.target.value })} autoComplete="off" placeholder={connection?.connected ? '留空，继续使用已保存密钥' : `粘贴 ${credentialNames[0]}`} /></label>
         <label><span>第 2 行：{credentialNames[1]}</span><input type="password" value={form.second} onChange={(event) => update(provider, { second: event.target.value })} autoComplete="new-password" placeholder={connection?.connected ? '留空，继续使用已保存密钥' : `粘贴 ${credentialNames[1]}`} /></label>

@@ -8,8 +8,8 @@ export const webSearchTool = defineTool({
   permissions: ['network'],
   tags: ['web'],
   source: 'native',
+  // Reserved name. Only the reviewed request plan may start a search.
   gating: TOOL_GATE.never,
-  acceptUnlisted: true,
   schema: {
     type: 'object', properties: {
       query: { type: 'string', description: '适合搜索引擎的简洁中文检索式，包含主题、时间范围和必要限定。' },

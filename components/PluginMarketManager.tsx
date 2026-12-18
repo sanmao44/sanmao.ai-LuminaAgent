@@ -1,5 +1,6 @@
 'use client';
 
+import WorkspaceIcon from '@/components/WorkspaceIcon';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useBodyScrollLock } from '@/lib/use-body-scroll-lock';
 import type { PluginCatalogEntry, PluginInstalledComponents, PluginMarketplaceSnapshot, PluginMarketplaceSourceId, PluginInstallResult } from '@/packages/contracts/plugin';
@@ -46,7 +47,7 @@ const SEARCH_AUTOFILL = ':is(:autofill, :-webkit-autofill)';
 export function PluginMarketSearch({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   return (
     <form className={styles.search} role="search" autoComplete="off" onSubmit={(event) => event.preventDefault()}>
-      <span aria-hidden="true">⌕</span>
+      <span aria-hidden="true"><WorkspaceIcon name="search" size={16} /></span>
       <input
         type="search"
         name="plugin-market-query"
@@ -71,7 +72,7 @@ export function PluginMarketSearch({ value, onChange }: { value: string; onChang
           if (field.matches(SEARCH_AUTOFILL)) field.value = value;
         }}
       />
-      {value ? <button type="button" className={styles.clearSearch} onClick={() => onChange('')} aria-label="清除搜索词" title="清除搜索词">×</button> : null}
+      {value ? <button type="button" className={styles.clearSearch} onClick={() => onChange('')} aria-label="清除搜索词" title="清除搜索词"><WorkspaceIcon name="close" size={16} /></button> : null}
     </form>
   );
 }
@@ -498,8 +499,8 @@ export default function PluginMarketManager({ disabled, icon }: { disabled: bool
             <div className={styles.headerActions}>
               <input ref={uploadInput} className={styles.hiddenInput} type="file" accept=".zip,application/zip" aria-label="选择兼容插件 ZIP" onChange={(event) => void importZip(event.target.files?.[0])} />
               <button type="button" className={styles.importButton} onClick={() => uploadInput.current?.click()} disabled={Boolean(installing)} title="导入 Codex / Claude 插件包或技能 ZIP">导入 ZIP</button>
-              <button type="button" className={styles.iconButton} onClick={() => { if (view === 'catalog') void load(true); void loadInstalled(); }} disabled={busy || loadingInstalled || Boolean(installing)} title="刷新" aria-label="刷新">↻</button>
-              <button type="button" className={styles.close} onClick={() => dialog.current?.close()} aria-label="关闭插件市场">×</button>
+              <button type="button" className={styles.iconButton} onClick={() => { if (view === 'catalog') void load(true); void loadInstalled(); }} disabled={busy || loadingInstalled || Boolean(installing)} title="刷新" aria-label="刷新"><WorkspaceIcon name="retry" size={16} /></button>
+              <button type="button" className={styles.close} onClick={() => dialog.current?.close()} aria-label="关闭插件市场"><WorkspaceIcon name="close" size={16} /></button>
             </div>
           </header>
 

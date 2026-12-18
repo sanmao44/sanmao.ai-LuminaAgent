@@ -14,6 +14,17 @@ function normalizePath(target) {
  * 返回值可直接当成 require 传给 new Function('require', ...)。
  */
 export function createTsRequire(baseDir, overrides = {}) {
+  return loadTsModules(baseDir, overrides);
+}
+
+// A suite with hundreds of isolated Agent instances can reuse the compiler's
+// output, never module exports, mocks, side effects or a previous source version.
+export function createTsRequireSuite() {
+  const outputByFile = new Map();
+  return (baseDir, overrides = {}) => loadTsModules(baseDir, overrides, outputByFile);
+}
+
+function loadTsModules(baseDir, overrides, outputByFile) {
   // Windows 上来自 fileURLToPath 之外的路径可能带前导斜杠，先归一化再解析依赖。
   const base = path.resolve(normalizePath(baseDir));
   let projectRoot = base;
@@ -70,7 +81,9 @@ export function createTsRequire(baseDir, overrides = {}) {
         ? `${resolved}.ts`
         : `${resolved}.tsx`;
     if (cache.has(file)) return cache.get(file).exports;
-    const compiled = ts.transpileModule(readFileSync(file, 'utf8'), {
+    const source = readFileSync(file, 'utf8');
+    const prior = outputByFile?.get(file);
+    const compiled = prior?.source === source ? prior.compiled : ts.transpileModule(source, {
       compilerOptions: {
         esModuleInterop: true,
         jsx: ts.JsxEmit.ReactJSX,
@@ -79,6 +92,7 @@ export function createTsRequire(baseDir, overrides = {}) {
       },
       fileName: file,
     }).outputText;
+    if (outputByFile && prior?.source !== source) outputByFile.set(file, { source, compiled });
     const module = { exports: {} };
     cache.set(file, module);
     const localRequire = (next) => {

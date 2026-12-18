@@ -1,5 +1,6 @@
 'use client';
 
+import WorkspaceIcon from '@/components/WorkspaceIcon';
 import { createPortal } from 'react-dom';
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { CANVAS_Z_INDEX } from '@/lib/canvas/layers';
@@ -177,7 +178,7 @@ export default function CangyuanSuggestionInput({ value, options, onChange, aria
         onPointerDown={(event) => event.preventDefault()}
         onClick={() => open ? setOpen(false) : showSuggestions()}
       >
-        <span aria-hidden="true">⌄</span>
+        <span aria-hidden="true"><WorkspaceIcon name="chevron" size={16} /></span>
       </button>
       {open && typeof document !== 'undefined' && createPortal(
         <div
@@ -201,7 +202,7 @@ export default function CangyuanSuggestionInput({ value, options, onChange, aria
               onClick={() => choose(option.value)}
             >
               <span>{option.label}</span>
-              {option.value === currentValue && <span aria-hidden="true">✓</span>}
+              {option.value === currentValue && <span aria-hidden="true"><WorkspaceIcon name="check" size={14} /></span>}
             </div>
           )) : <div className={styles.empty}>无匹配建议，可直接输入</div>}
         </div>,

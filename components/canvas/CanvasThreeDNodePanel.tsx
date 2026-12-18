@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RegistryModel } from "@/lib/types";
 import type { CanvasNode, CanvasThreeDDraft, CanvasThreeDTaskSnapshot } from "@/lib/canvas/types";
@@ -261,7 +262,7 @@ export default function CanvasThreeDNodePanel({
   }
 
   function canvasPickButton(slot: CanvasThreeDReferenceSlot) {
-    return onPickFromCanvas && <button type="button" className={styles.canvasPick} disabled={busy || activeTask} onClick={() => onPickFromCanvas(slot)} aria-label={`从画布选择${slot === "image" ? "参考图片" : VIEWS.find((view) => view.key === slot)?.label}`}>⌁ 画布点选</button>;
+    return onPickFromCanvas && <button type="button" className={styles.canvasPick} disabled={busy || activeTask} onClick={() => onPickFromCanvas(slot)} aria-label={`从画布选择${slot === "image" ? "参考图片" : VIEWS.find((view) => view.key === slot)?.label}`}><WorkspaceIcon name="pointer" size={15} /> 画布点选</button>;
   }
 
   function referencePreview(slot: CanvasThreeDReferenceSlot) {
@@ -375,8 +376,8 @@ export default function CanvasThreeDNodePanel({
                           />
                           {referencePreview(view.key)}
                           {multiviewImages[view.key] && <div className={styles.viewActions}>
-                            <button type="button" aria-label={`${view.label}图片前移`} disabled={index === 0 || busy || activeTask} onClick={() => commitDraft(swapCanvasThreeDViews(latestDraftRef.current, referencesRef.current, view.key, VIEWS[index - 1].key))}>← 前移</button>
-                            <button type="button" aria-label={`${view.label}图片后移`} disabled={index === VIEWS.length - 1 || busy || activeTask} onClick={() => commitDraft(swapCanvasThreeDViews(latestDraftRef.current, referencesRef.current, view.key, VIEWS[index + 1].key))}>后移 →</button>
+                            <button type="button" aria-label={`${view.label}图片前移`} disabled={index === 0 || busy || activeTask} onClick={() => commitDraft(swapCanvasThreeDViews(latestDraftRef.current, referencesRef.current, view.key, VIEWS[index - 1].key))}><WorkspaceIcon name="leftArrow" size={13} /> 前移</button>
+                            <button type="button" aria-label={`${view.label}图片后移`} disabled={index === VIEWS.length - 1 || busy || activeTask} onClick={() => commitDraft(swapCanvasThreeDViews(latestDraftRef.current, referencesRef.current, view.key, VIEWS[index + 1].key))}>后移 <WorkspaceIcon name="rightArrow" size={13} /></button>
                           </div>}
                         </div>
                       ))}

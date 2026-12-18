@@ -281,6 +281,32 @@ test('managed reply polling delivers only new text and delivers the last prefix 
   assert.deepEqual(text, ['第一段', '第二段']);
 });
 
+test('reattaching a managed run reports each observed command receipt and returns the final receipt', async () => {
+  const runId = 'reattach-command-receipts';
+  const runningStep = {
+    id: 'compile', label: 'compile', executable: 'npm', args: ['run', 'check'], directory: '/fixture',
+    state: 'running', exitCode: null, durationMs: 0, stdout: '', stderr: '', outputTruncated: false,
+  };
+  const completedStep = { ...runningStep, state: 'succeeded', exitCode: 0, durationMs: 120, stdout: 'check passed' };
+  const snapshots = [
+    { run: { runId, state: 'running', completedToolCalls: 1, updatedAt: new Date().toISOString() }, commandSteps: [runningStep] },
+    { run: { runId, state: 'succeeded', completedToolCalls: 1, updatedAt: new Date().toISOString() }, commandSteps: [completedStep], result: { ok: true, message: 'done' } },
+  ];
+  const observed = [];
+  let statusReads = 0;
+  const result = await withFetch(async (input) => {
+    assert.match(String(input), new RegExp('/api/agent/runs/' + runId + '/execution$'));
+    statusReads += 1;
+    const snapshot = snapshots.shift();
+    assert.ok(snapshot, 'must not poll after the terminal receipt');
+    return Response.json(snapshot);
+  }, () => client.waitForAssistantRun(runId, { onCommandSteps: (steps) => observed.push(steps) }, 0));
+
+  assert.equal(statusReads, 2);
+  assert.deepEqual(observed, [[runningStep], [completedStep]]);
+  assert.deepEqual(result.commandSteps, [completedStep]);
+});
+
 test('managed cancellation returns its partial file delivery when the server has verified it', async () => {
   const run = { runId: 'cancel-verified-files', state: 'cancelled', completedToolCalls: 3, updatedAt: new Date().toISOString() };
   const result = { ok: false, cancelled: true, resultState: 'partial', message: '本轮已停止。', files: [{ name: 'b.md' }] };
@@ -290,4 +316,82 @@ test('managed cancellation returns its partial file delivery when the server has
   await withFetch(async () => Response.json({ run, result: { cancelled: true } }), async () => {
     await assert.rejects(client.waitForAssistantRun(run.runId), (error) => error.name === 'AbortError' && error.terminalState === 'cancelled');
   });
+});
+
+test('failed verification returns only the matching candidate and preserves the terminal failure label', async () => {
+  const run = { runId: 'review-candidate', state: 'failed', verificationGap: 'visual_review', completedToolCalls: 1, updatedAt: new Date().toISOString() };
+  const result = { ok: true, resultState: 'partial', verificationGap: 'visual_review', message: '保留候选稿', images: [{ url: 'candidate.png' }] };
+  assert.equal(client.assistantRunGuidance(run).label, '验收未通过');
+  await withFetch(async () => Response.json({ run, result }), async () => {
+    assert.deepEqual(await client.waitForAssistantRun(run.runId), result);
+  });
+  for (const patch of [{ verificationGap: 'retest' }, { resultState: 'complete' }, { ok: false }, { message: '' }]) {
+    await withFetch(async () => Response.json({ run, result: { ...result, ...patch } }), async () => {
+      await assert.rejects(client.waitForAssistantRun(run.runId), (error) => error.terminalState === 'failed');
+    });
+  }
+});
+
+test('unchanged polls avoid redundant UI updates without suppressing stream deltas or recovery', async () => {
+  let polls = 0;
+  const statuses = [], deltas = [];
+  const running = { runId: 'dedup-status', state: 'running', updatedAt: '2026-01-01T00:00:00Z', completedToolCalls: 0 };
+  await withFetch(async () => {
+    if (++polls === 3) throw new Error('offline');
+    return Response.json(polls === 5 ? { run: { ...running, state: 'succeeded' }, result: { message: 'done' } }
+      : { run: running, partialText: 'abc'.slice(0, polls) });
+  }, async () => {
+    await client.waitForAssistantRun(running.runId, { onRunStatus: run => statuses.push(run.connectionIssue ? 'offline' : run.state),
+      onEvent: event => deltas.push(event.text) }, 0);
+  });
+  assert.deepEqual(statuses, ['running', 'offline', 'running', 'succeeded']);
+  assert.deepEqual(deltas, ['a', 'b', 'c']);
+});
+
+test('pending approval is delivered once, without further polling or an execution success label', async () => {
+  const run = { runId: 'approval-test', state: 'waiting_for_approval', completedToolCalls: 0, updatedAt: new Date().toISOString() };
+  let requests = 0;
+  await withFetch(async () => { requests++; return Response.json({ run, result: { needsApproval: true, approval: { id: 'apv' } } }); }, async () => {
+    const result = await client.waitForAssistantRun(run.runId, { signal: AbortSignal.timeout(2000) }, 1);
+    assert.equal(result.approval.id, 'apv');
+    assert.equal(requests, 1);
+    assert.equal(client.assistantRunStatusLabel(run), '等待确认');
+    assert.equal(client.canControlAssistantRun(run, 'resume'), false);
+  });
+});
+
+test('the waiting page automatically reads only a confirmed original job once across transient HTTP failures', async () => {
+  const run = { runId: 'job-ui', state: 'interrupted', updatedAt: '2026-12-12', completedToolCalls: 1, recovery: 'safe_to_continue', mcpJobAvailable: true, mcpJobAutoResumeAvailable: true };
+  for (const scenario of ['success', 'race', 'lost', 'still_pending']) {
+    const calls = [], seen = [];
+    await withFetch(async (url, options) => {
+      assert.equal(url, '/api/agent/runs/job-ui/execution');
+      calls.push(options.method || 'GET');
+      if (calls.length === 1) return Response.json({ run });
+      if (calls.length === 2) {
+        assert.deepEqual(JSON.parse(options.body), { action: 'resume_mcp_job' });
+        if (scenario === 'race') return Response.json({}, { status: 409 });
+        if (scenario === 'lost') throw new TypeError('disconnected');
+        return Response.json({ run: { ...run, state: 'running' } }, { status: 202 });
+      }
+      if (scenario === 'still_pending') return Response.json({ run });
+      return Response.json({ run: { ...run, state: 'succeeded' }, result: { message: '收到原结果' } });
+    }, async () => {
+      const result = client.waitForAssistantRun(run.runId, { onRunStatus: status => seen.push(status.state), signal: AbortSignal.timeout(3000) }, 1);
+      if (scenario === 'still_pending') await assert.rejects(result, e => e.name === 'AgentInterruptedError' && e.agentRunStatus.mcpJobAvailable);
+      else { assert.equal((await result).message, '收到原结果'); assert.ok(!seen.includes('interrupted')); }
+    });
+    assert.deepEqual(calls, ['GET', 'POST', 'GET']);
+  }
+});
+
+test('automatic job queries never resume text, project, image, unsafe or already consumed checkpoints', async () => {
+  for (const extra of [{ resumeCapability: 'text_only' }, { projectRetestAvailable: true }, { savedImageDeliveryAvailable: true },
+    { mcpJobAvailable: true }, { mcpJobAutoResumeAvailable: true }, { mcpJobAvailable: true, mcpJobAutoResumeAvailable: true, recovery: 'needs_review' }]) {
+    const run = { runId: 'no-auto', state: 'interrupted', updatedAt: '2026-12-12', completedToolCalls: 1, recovery: 'safe_to_continue', ...extra };
+    let requests = 0;
+    await withFetch(async (_url, options) => { requests++; assert.equal(options.body, undefined); return Response.json({ run }); },
+      () => assert.rejects(client.waitForAssistantRun(run.runId, { signal: AbortSignal.timeout(3000) }, 1), { name: 'AgentInterruptedError' }));
+    assert.equal(requests, 1);
+  }
 });

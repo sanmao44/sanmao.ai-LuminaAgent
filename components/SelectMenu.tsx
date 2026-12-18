@@ -1,5 +1,6 @@
 'use client';
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { createPortal } from 'react-dom';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { CANVAS_Z_INDEX } from '@/lib/canvas/layers';
@@ -199,7 +200,7 @@ export default function SelectMenu<T extends string | number>({ value, options, 
     >
       {selected?.icon && <span className="select-menu-trigger-icon" aria-hidden="true">{selected.icon}</span>}
       <span className="select-menu-trigger-copy">{triggerLabel ?? (selected?.label || '请选择')}</span>
-      <span className="select-menu-chevron" aria-hidden="true">⌄</span>
+      <span className="select-menu-chevron" aria-hidden="true"><WorkspaceIcon name="chevron" size={16} /></span>
     </button>
     {open && typeof document !== 'undefined' && createPortal(<div ref={menuRef} id={menuId} style={{ ...menuStyle, zIndex: portalZIndex }} className={`select-menu-popover ${menuClassName}`.trim()} role="listbox" aria-label={ariaLabel} tabIndex={-1} onPointerDown={(event) => event.stopPropagation()} onPointerMove={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()} onPointerCancel={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()} onKeyDown={handleMenuKeyDown}>
       {options.map((option) => <button
@@ -238,10 +239,10 @@ export default function SelectMenu<T extends string | number>({ value, options, 
               onDelete(option.value);
             }}
           >
-            ×
+            <WorkspaceIcon name="close" size={14} />
           </span>
         )}
-        {option.value === value && <span className="select-menu-check" aria-hidden="true">✓</span>}
+        {option.value === value && <span className="select-menu-check" aria-hidden="true"><WorkspaceIcon name="check" size={15} /></span>}
       </button>)}
     </div>, document.body)}
   </div>;

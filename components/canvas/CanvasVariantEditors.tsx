@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import {
   memo,
   useCallback,
@@ -239,7 +240,7 @@ export const CanvasVariantRequirementsEditor = memo(function CanvasVariantRequir
                       focusContentEditableEnd(rowRefs.current[index] || null);
                     }}
                   >
-                    +
+                    <WorkspaceIcon name="plus" size={15} />
                   </button>
                 ) : (
                   <>
@@ -257,7 +258,7 @@ export const CanvasVariantRequirementsEditor = memo(function CanvasVariantRequir
                         moveRow(index, -1);
                       }}
                     >
-                      ↑
+                      <WorkspaceIcon name="arrowUp" size={15} />
                     </button>
                     <button
                       type="button"
@@ -273,7 +274,7 @@ export const CanvasVariantRequirementsEditor = memo(function CanvasVariantRequir
                         moveRow(index, 1);
                       }}
                     >
-                      ↓
+                      <WorkspaceIcon name="arrowDown" size={15} />
                     </button>
                     <button
                       type="button"
@@ -289,7 +290,7 @@ export const CanvasVariantRequirementsEditor = memo(function CanvasVariantRequir
                         deleteRow(index);
                       }}
                     >
-                      ×
+                      <WorkspaceIcon name="trash" size={15} />
                     </button>
                   </>
                 )}
@@ -365,7 +366,7 @@ export function CanvasGeneratorHelp({ kind }: { kind: CanvasMediaKind }) {
               title="关闭使用帮助"
               onClick={() => setOpen(false)}
             >
-              ×
+              <WorkspaceIcon name="close" size={17} />
             </button>
           </div>
           <ol>

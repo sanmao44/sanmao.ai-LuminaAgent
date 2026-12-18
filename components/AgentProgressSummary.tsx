@@ -1,8 +1,10 @@
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import type { AgentProgressStep } from '@/packages/contracts/agent';
-import type { AgentCommandStep } from '@/packages/contracts/local-command';
+import type { AgentExecutionStep } from '@/packages/contracts/agent-execution-step';
+import { isAgentCommandStep } from '@/packages/contracts/agent-execution-step';
 import AgentCommandSteps from './AgentCommandSteps';
 
-type Props = { steps?: readonly AgentProgressStep[]; commandSteps?: readonly AgentCommandStep[]; live?: boolean; collapsible?: boolean };
+type Props = { steps?: readonly AgentProgressStep[]; commandSteps?: readonly AgentExecutionStep[]; live?: boolean; collapsible?: boolean };
 
 export function AgentProgressStepList({ steps = [], live = true }: Props) {
   if (!steps.length) return null;
@@ -10,7 +12,7 @@ export function AgentProgressStepList({ steps = [], live = true }: Props) {
     <ol className="agent-progress-steps" aria-label={steps.some((step) => step.stage === 'workspace_tool') ? '执行步骤' : '生成阶段记录'}>
       {steps.map((step, index) => (
         <li key={`${step.stage}-${index}`} data-status={step.status}>
-          <span className="agent-progress-step-mark" aria-hidden="true">{step.status === 'completed' ? '✓' : step.status === 'failed' ? '!' : '–'}</span>
+          <span className="agent-progress-step-mark" aria-hidden="true"><WorkspaceIcon size={15} name={step.status === 'completed' ? 'check' : step.status === 'failed' ? 'failed' : step.status === 'cancelled' ? 'cancelled' : 'waiting'} /></span>
           <span>{step.message}{step.status === 'failed' ? '（未完成）' : step.status === 'cancelled' ? '（已停止）' : step.status === 'waiting' ? '（等待审批）' : step.status === 'active' ? (live ? '（进行中）' : '（结果未确认）') : ''}
             {step.durationMs !== undefined ? ` · ${step.durationMs < 1000 ? `${step.durationMs} ms` : `${(step.durationMs / 1000).toFixed(1)} s`}` : ''}
           </span>
@@ -23,11 +25,33 @@ export function AgentProgressStepList({ steps = [], live = true }: Props) {
 /** The reply keeps the observed stages without exposing model reasoning or draft output. */
 export default function AgentProgressSummary({ steps = [], commandSteps = [], live = false, collapsible = false }: Props) {
   if (commandSteps.length || steps.some((step) => step.stage === 'workspace_tool')) {
+    const commandCount = commandSteps.filter(isAgentCommandStep).filter((step) => step.kind !== 'file').length;
+    const fileCount = commandSteps.filter((step) => isAgentCommandStep(step) && step.kind === 'file').length;
+    const toolCount = commandSteps.filter((step) => step.kind === 'tool').length;
+    const imageCount = commandSteps.filter((step) => step.kind === 'image').length;
+    const delegationCount = commandSteps.filter((step) => step.kind === 'delegation').length;
+    const omittedCount = commandSteps.reduce((count, step) => count + (step.kind === 'omitted' ? step.count : 0), 0);
+    const workspaceStepCount = steps.filter((step) => step.stage === 'workspace_tool').length;
+    const counts = [
+      commandCount ? `${commandCount} 条命令` : '',
+      fileCount ? `${fileCount} 次文件操作` : '',
+      toolCount ? `${toolCount} 次工具调用` : '',
+      imageCount ? `${imageCount} 次图像观察` : '',
+      delegationCount ? `${delegationCount} 个子智能体` : '',
+      omittedCount ? `另有 ${omittedCount} 条省略记录` : '',
+      workspaceStepCount ? `${workspaceStepCount} 个工作区步骤` : '',
+    ].filter(Boolean);
     return (
-      <>
-        <AgentCommandSteps steps={commandSteps} />
-        <AgentProgressStepList steps={steps} live={live} />
-      </>
+      <details className="agent-progress-summary" open={commandCount > 0 || undefined}>
+        <summary>执行过程 · {counts.join(' · ')}</summary>
+        <AgentCommandSteps steps={commandSteps} live={live} />
+        {commandCount && steps.length && !workspaceStepCount ? (
+          <details className="agent-command-stages">
+            <summary>处理阶段 · {steps.length}</summary>
+            <AgentProgressStepList steps={steps} live={live} />
+          </details>
+        ) : <AgentProgressStepList steps={steps} live={live} />}
+      </details>
     );
   }
   if (!steps.length) return null;

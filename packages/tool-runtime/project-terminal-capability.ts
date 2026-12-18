@@ -5,6 +5,7 @@ import {
   type AgentProjectTerminalPort,
 } from '../contracts/project-terminal';
 import type { AgentCommandReceipt } from '../contracts/local-command';
+import { readOnlyProjectObservation } from './project-observation';
 import { projectTerminalDiagnostics } from './project-terminal-diagnostics';
 import type { ToolRuntimeCall } from './runtime';
 
@@ -22,6 +23,7 @@ export async function executeProjectTerminalCapability(input: {
   port?: AgentProjectTerminalPort;
   directory?: string;
   receipt?: AgentCommandReceipt;
+  readOnly?: boolean;
 }) {
   const command = typeof input.args.command === 'string' ? input.args.command.trim() : '';
   if (!isValidAgentProjectTerminalCommand(command)) {
@@ -43,13 +45,15 @@ export async function executeProjectTerminalCapability(input: {
     execution = await input.port.run({ command, directory: input.directory }, {
       signal: input.signal,
       receipt: input.receipt,
+      ...(input.readOnly || readOnlyProjectObservation(command, input.port.observationCommand) ? { readOnly: true } : {}),
     });
+    if (execution.command !== command || execution.directory !== input.directory) throw new Error('Mismatched terminal receipt');
   } catch {
     const result = { ok: false, error: '沙箱执行未返回可确认结果；未进行自动重试。', errorCode: 'PROJECT_TERMINAL_EXECUTION_UNCONFIRMED' };
     return { message: toolMessage(input.call.id, result), result };
   }
 
-  const diagnostics = projectTerminalDiagnostics(execution);
+  const diagnostics = projectTerminalDiagnostics(execution, input.port.observationCommand);
   const confirmedNonzeroExit = execution.exitCode !== null && execution.exitCode !== 0
     && !execution.timedOut && !execution.cancelled;
   const ok = execution.exitCode === 0 && !execution.error && !execution.timedOut && !execution.cancelled;

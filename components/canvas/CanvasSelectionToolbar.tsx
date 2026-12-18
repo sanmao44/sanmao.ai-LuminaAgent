@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import AgentOrb, { busyOrbState } from "@/components/AgentOrb";
 import type { CanvasAlignment, CanvasDistribution } from "@/lib/canvas/model";
 
@@ -74,21 +75,23 @@ export default function CanvasSelectionToolbar({
           <AgentOrb state={busyOrbState(agentBusy)} size={13} label="" />
           问 Agent
         </button>
-        <button type="button" onClick={onMakeGroup}>⌘ 成组</button>
+        <button type="button" onClick={onMakeGroup}><WorkspaceIcon name="canvas" size={16} /> 成组</button>
         {selectedImageCount >= 2 && (
           <button type="button" title="按选择顺序打包下载图片" aria-label={`批量下载 ${selectedImageCount} 张图片`} disabled={batchDownloading} onClick={onDownloadSelectedImages}>
-            {batchDownloading ? "⌛ 打包中…" : `↓ 下载 ${selectedImageCount} 张`}
+            <WorkspaceIcon name={batchDownloading ? "waiting" : "download"} size={16} />
+            {batchDownloading ? "打包中…" : `下载 ${selectedImageCount} 张`}
           </button>
         )}
         {selectedVideoCount >= 2 && (
           <button type="button" title="按选择顺序打包下载视频" aria-label={"批量下载 " + selectedVideoCount + " 个视频"} disabled={batchDownloading} onClick={onDownloadSelectedVideos}>
-            {batchDownloading ? "⌛ 打包中…" : "↓ 下载 " + selectedVideoCount + " 个视频"}
+            <WorkspaceIcon name={batchDownloading ? "waiting" : "download"} size={16} />
+            {batchDownloading ? "打包中…" : `下载 ${selectedVideoCount} 个视频`}
           </button>
         )}
-        <button type="button" onClick={onArrange} title="按节点父子关系整理选中对象">⌗ 整理选中</button>
-        <button type="button" onClick={onDuplicate}>⧉ 复制</button>
-        <button type="button" onClick={onFit}>⌗ 聚焦</button>
-        <button type="button" className="danger" onClick={onDelete}>⌫ 删除</button>
+        <button type="button" onClick={onArrange} title="按节点父子关系整理选中对象"><WorkspaceIcon name="grid" size={16} /> 整理选中</button>
+        <button type="button" onClick={onDuplicate}><WorkspaceIcon name="copy" size={16} /> 复制</button>
+        <button type="button" onClick={onFit}><WorkspaceIcon name="full" size={16} /> 聚焦</button>
+        <button type="button" className="danger" onClick={onDelete}><WorkspaceIcon name="trash" size={16} /> 删除</button>
       </div>
       <div className="canvas-selection-layout-toolbar" aria-label="节点布局工具" onPointerDown={(event) => event.stopPropagation()}>
         <div className="canvas-selection-layout-group alignment" aria-label="节点对齐">

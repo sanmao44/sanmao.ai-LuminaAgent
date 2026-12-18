@@ -1,12 +1,13 @@
+import type { CreativeReviewReport } from '@/packages/contracts/creative-review';
 import type { ClientReferenceImage, ReferenceImageRecord, WebSearchDecisionMeta, WebSearchMeta } from './types';
 import type { AngleCameraState } from './angle-control';
 import { emitWorkspaceChange, emitWorkspaceMutation } from './workspace-events';
 import type { StorageWriteGuard } from '@/packages/contracts';
-import type { AgentAssistantRunStatus, AgentFollowUpSuggestion, AgentProgressStep } from '@/packages/contracts/agent';
+import type { AgentAssistantRunStatus, AgentFollowUpSuggestion, AgentProgressStep, AgentRemoteDelivery } from '@/packages/contracts/agent';
 import type { AgentQueuedTurn } from '@/packages/contracts/agent-queue';
 import type { AgentProjectContext } from '@/packages/contracts/project-command';
 import type { AgentReasoningOptions } from '@/packages/contracts/agent-reasoning';
-import type { AgentCommandStep } from '@/packages/contracts/local-command';
+import type { AgentExecutionStep } from '@/packages/contracts/agent-execution-step';
 import type { UpscaleOutputFormat } from './types';
 import type { LocalEditAnnotation } from './local-edit';
 import type { ConversationMemory } from './agent-memory';
@@ -21,6 +22,7 @@ export type GalleryLocalEditMask = {
 };
 
 export type GalleryItem = {
+  creativeReview?: CreativeReviewReport;
   id: string;
   url: string;
   localFileName?: string;
@@ -76,15 +78,17 @@ export type ChatFile = {
 };
 
 export type ChatMessageVersion = {
+  remoteDelivery?: AgentRemoteDelivery;
   id: string;
   content: string;
   images?: GalleryItem[];
   files?: ChatFile[];
   progressSteps?: AgentProgressStep[];
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
   interrupted?: boolean;
   /** The assistant is waiting for a user clarification before execution. */
   needsInput?: boolean;
+  verificationGap?: AgentAssistantRunStatus['verificationGap'];
   followUps?: AgentFollowUpSuggestion[];
   webSearch?: WebSearchMeta;
   webSearchDecision?: WebSearchDecisionMeta;
@@ -98,13 +102,16 @@ export type ChatFollowUp = {
 };
 
 export type ChatHistoryMessage = AgentProjectContext & {
+  remoteDelivery?: AgentRemoteDelivery;
   id: string;
   role: 'user' | 'assistant';
   content: string;
   images?: GalleryItem[];
+  /** Agent run ID used to recover this turn's image result from its original task log. */
+  generationTaskId?: string;
   files?: ChatFile[];
   progressSteps?: AgentProgressStep[];
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
   references?: ClientReferenceImage[];
   interrupted?: boolean;
   versions?: ChatMessageVersion[];
@@ -115,8 +122,11 @@ export type ChatHistoryMessage = AgentProjectContext & {
   webSearchDecision?: WebSearchDecisionMeta;
   /** The active assistant response requires user clarification. */
   needsInput?: boolean;
+  verificationGap?: AgentAssistantRunStatus['verificationGap'];
   /** Link to the active assistant run so this conversation can reconnect after a reload. */
   assistantRun?: AgentProjectContext & { runId: string; retryVersionId?: string; previousVersionIndex?: number; pendingSince: number; task?: string; durationSeconds?: number; deliverable?: string; model?: string; imageModelId?: string };
+  /** A user instruction accepted as live guidance for an in-progress assistant run. */
+  agentGuidance?: { runId: string; queueItemId: string; assistantMessageId?: string };
   /** Latest durable status retained when a managed Agent run reaches a terminal or interrupted state. */
   agentRunStatus?: AgentAssistantRunStatus;
   /** True while this user turn is accepted but waiting for the active Agent run. */

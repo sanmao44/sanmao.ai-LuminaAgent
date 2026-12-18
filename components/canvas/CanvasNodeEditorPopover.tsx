@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import {
   useCallback,
   useEffect,
@@ -46,12 +47,13 @@ import { BUILTIN_IMAGE_PRESETS, type CustomImagePreset, type ImagePreset, visibl
 import { IMAGE_QUALITY_OPTIONS, resolveAvailableCreationModel, type CreationSettings, type VideoCreationSettings } from "@/lib/creation/settings";
 import { requestPromptOptimization } from "@/lib/creation/agent";
 import { canvasNodeSupportsImagePresets } from "@/lib/canvas/image-presets";
+import { canvasUpscaleTaskIdentityMissing, canvasUpscaleTaskRequiresRecovery } from "@/lib/canvas/task-recovery";
 import {
   canvasZoomResponsiveNodeEditorWidth,
   placeCanvasNodeEditor,
 } from "@/lib/canvas/editor-layout";
 import { canvasVisibleStageWidth } from "@/lib/canvas/menu-layout";
-import { nodeLabel } from "@/lib/canvas/menu-labels";
+import { defaultDraftMediaLabel, nodeLabel } from "@/lib/canvas/menu-labels";
 import { replaceNaturalReferenceLabels, resolveCreativeReferenceRoles } from "@/lib/creative-references";
 import {
   canvasCurrentImageReferenceDefault,
@@ -102,6 +104,7 @@ export type CanvasNodeEditorPopoverProps = {
     node: CanvasNode,
     options?: { useCurrentImageAsReference?: boolean; presetId?: string; presetName?: string; excludedProjectReferenceAssetIds?: string[] },
   ) => void;
+  onRecoverUpscale: (node: CanvasNode) => void;
   onOneTake: (node: CanvasNode, durationSeconds: number) => void;
   onNotify: (message: string, kind?: "ok" | "error") => void;
   onEditorPromptChange: (node: CanvasNode, value: string) => void;
@@ -182,6 +185,7 @@ function CanvasNodeEditorPopover({
   onLocalEditRemove,
   onToggleEditor,
   onGenerate,
+  onRecoverUpscale,
   projectVisualReferences = [],
   onOneTake,
   onNotify,
@@ -280,7 +284,9 @@ function CanvasNodeEditorPopover({
     ),
   );
   const size = nodeSize(node);
+  const upscaleTaskIdentityMissing = canvasUpscaleTaskIdentityMissing(node);
   const pending = data.status === "queued" || data.status === "running";
+  const upscaleRecoveryAction = upscaleTaskIdentityMissing || canvasUpscaleTaskRequiresRecovery(node);
   const upscaleMissingInput = isUpscaleNode && !isUpscaleResultDraft && !upscaleSourceUrl;
   const editorReferences = node.type === "media" && data.kind === "image"
     ? canvasImageReferencesForContinuation(document, node.id)
@@ -404,17 +410,17 @@ function CanvasNodeEditorPopover({
             ? "当前图片作参考 · 右侧生成新图"
             : node.type === "generator"
               ? "共同提示词 + 逐条编辑、回车新增"
-              : "Ctrl/Cmd + Enter 生成";
+              : "";
   const promptPlaceholder = isAgentNode
-    ? "输入 Agent 任务… 输入 @ 引用节点"
+    ? "输入要交给 Agent 的任务"
     : isVideoNode
-      ? "描述动作、镜头和声音… 输入 @ 引用节点"
-      : "描述想生成的画面… 输入 @ 引用节点";
+      ? "描述动作、镜头和声音"
+      : "描述画面主体、环境和光线";
   const promptLabelSmall = promptExpanded
     ? "@ 引用节点 · 编辑完成后点击保存"
-    : isAgentNode
-      ? "@ 引用节点 · Enter 发送"
-      : "@ 引用节点 · Ctrl/Cmd + Enter 生成";
+    : isDockNode || inPlaceVideo
+      ? "@ 引用节点 · Ctrl/Cmd + Enter 生成"
+      : "@ 引用节点";
   const generateLabel = pending
     ? "处理中…"
     : isUpscaleNode && !isUpscaleResultDraft
@@ -437,6 +443,10 @@ function CanvasNodeEditorPopover({
     return true;
   };
   const submitEditorGeneration = (options?: { useCurrentImageAsReference?: boolean; presetId?: string; presetName?: string; excludedProjectReferenceAssetIds?: string[] }) => {
+    if (upscaleRecoveryAction) {
+      onRecoverUpscale(node);
+      return;
+    }
     if (blockIncompatibleImageModel()) return;
     onGenerate(node, options);
   };
@@ -454,6 +464,21 @@ function CanvasNodeEditorPopover({
     }
     onGenerate(node);
   };
+
+  const upscaleRecoveryTooltip = upscaleTaskIdentityMissing ? "缺少任务编号；请核对服务商记录" : "查询已有结果，不会重复提交";
+  const upscaleRecoveryButton = !promptExpanded && upscaleRecoveryAction ? (
+    <button type="button" className="canvas-node-editor-generate" {...(isDockNode ? { "data-tooltip": upscaleRecoveryTooltip } : { title: upscaleRecoveryTooltip })} onClick={() => onRecoverUpscale(node)}>
+      {upscaleTaskIdentityMissing ? "核对任务编号" : "检查结果"}
+    </button>
+  ) : null;
+  // Keep Save beside the expand control even when the canvas is panned past the footer.
+  const editorAction = !audioNode && !threeDNode && (promptExpanded || !isDockNode) ? (
+    upscaleRecoveryButton ?? <button
+      type="button"
+      className="canvas-node-editor-generate"
+      title={promptExpanded ? "保存编辑内容" : imageModelCompatibilityError || (upscaleMissingInput ? "请连接一张已完成的图片" : inPlaceVideo ? "生成新的结果卡片" : undefined)}
+      disabled={!promptExpanded && (pending || upscaleMissingInput)} onClick={handleEditorAction}>{editorActionLabel}</button>
+  ) : null;
 
   const hasPresetReferenceImage = canUseCurrentImageAsReference || Boolean(branchDraft?.sourceNodeId && data.url) || editorReferences.some(isCanvasReadyImageSource) || branchReferences.some((reference) => reference.kind === "image" && Boolean(reference.url));
   const supportsImagePresets = isUpscaleResultDraft || canvasNodeSupportsImagePresets(node);
@@ -573,6 +598,8 @@ function CanvasNodeEditorPopover({
       ? current.filter((id) => id !== assetId)
       : current.includes(assetId) ? current : [...current, assetId]);
   };
+  const draftLabel = defaultDraftMediaLabel(node);
+  const editorTitle = draftLabel ? (audioNode ? "音频创作" : `生成${draftLabel}`) : nodeLabel(node);
   const editorSubtitle = node.type === "generator"
     ? (data.kind === "video" ? "视频变体 · 生成新视频" : "变体 · 生成新图")
     : node.type === "prompt"
@@ -654,9 +681,9 @@ function CanvasNodeEditorPopover({
 
   const promptOptimizationActions = (
     <div className="canvas-node-editor-prompt-actions" aria-label="提示词操作">
-      {visibleEditorPrompt.trim() && <button type="button" className="canvas-prompt-clear-action" disabled={promptOptimizing} title="清空当前节点提示词" aria-label="清空当前节点提示词" onClick={() => { handleEditorPromptChange(""); setPromptBeforeOptimization(null); window.setTimeout(() => promptRef.current?.focus(), 0); }}><span aria-hidden="true">⌫</span><span>清空</span></button>}
-      {visibleEditorPrompt.trim() && <button type="button" disabled={promptOptimizing} aria-busy={promptOptimizing} title={editorChatAvailable ? "使用 AI 优化当前提示词" : "请先在模型库启用对话模型"} onClick={() => void optimizeEditorPrompt()}><span aria-hidden="true">✦</span><span>{promptOptimizing ? "优化中…" : "AI 优化"}</span></button>}
-      {promptBeforeOptimization !== null && <button type="button" disabled={promptOptimizing} title="撤销 AI 优化" onClick={undoEditorPromptOptimization}><span aria-hidden="true">↶</span><span>撤销</span></button>}
+      {visibleEditorPrompt.trim() && <button type="button" className="canvas-prompt-clear-action" disabled={promptOptimizing} title="清空当前节点提示词" aria-label="清空当前节点提示词" onClick={() => { handleEditorPromptChange(""); setPromptBeforeOptimization(null); window.setTimeout(() => promptRef.current?.focus(), 0); }}><span aria-hidden="true"><WorkspaceIcon name="clear" size={14} /></span><span>清空</span></button>}
+      {visibleEditorPrompt.trim() && <button type="button" disabled={promptOptimizing} aria-busy={promptOptimizing} title={editorChatAvailable ? "使用 AI 优化当前提示词" : "请先在模型库启用对话模型"} onClick={() => void optimizeEditorPrompt()}><span aria-hidden="true"><WorkspaceIcon name="agent" size={15} /></span><span>{promptOptimizing ? "优化中…" : "AI 优化"}</span></button>}
+      {promptBeforeOptimization !== null && <button type="button" disabled={promptOptimizing} title="撤销 AI 优化" onClick={undoEditorPromptOptimization}><span aria-hidden="true"><WorkspaceIcon name="undo" size={15} /></span><span>撤销</span></button>}
     </div>
   );
 
@@ -669,6 +696,12 @@ function CanvasNodeEditorPopover({
     const textarea = promptRef.current;
     if (!textarea) return;
     const syncPromptHeight = () => {
+      if (promptExpanded && window.matchMedia("(min-width: 1024px)").matches) {
+        // The desktop expansion fills its flex track, including the scrollable area.
+        textarea.style.height = "";
+        textarea.style.overflowY = "auto";
+        return;
+      }
       const mobile = window.matchMedia("(max-width: 720px)").matches;
       const shortViewport = window.innerHeight <= 620;
       const baseMinHeight = promptExpanded
@@ -789,12 +822,12 @@ function CanvasNodeEditorPopover({
           widthProfile.max,
         );
     setEditorWidth((current) => current === popoverWidth ? current : popoverWidth);
-    // Keep the editor below its node. Neighboring cards are independent canvas
-    // content and must never push the selected node's editor sideways.
+    // Compact video controls can set a wider shell than the zoom profile.
+    // Center the rendered border box, also after a ResizeObserver notification.
     const editorPosition = placeCanvasNodeEditor(
       anchor,
       visibleStage,
-      { width: popoverWidth },
+      { width: popoverRef.current?.offsetWidth || popoverWidth },
       14,
     );
     const nextPosition = {
@@ -856,7 +889,6 @@ function CanvasNodeEditorPopover({
         top: position.top,
         width: `${editorWidth || (promptExpanded ? 860 : audioNode ? 520 : threeDNode ? 500 : 680)}px`,
         "--canvas-node-editor-width": `${editorWidth || (promptExpanded ? 860 : audioNode ? 520 : threeDNode ? 500 : 680)}px`,
-        ...(promptExpanded ? { height: "760px" } : {}),
       } as CSSProperties}
       onPointerDown={(event) => {
         const target = event.target as Node;
@@ -872,15 +904,14 @@ function CanvasNodeEditorPopover({
       <div className="canvas-node-editor-surface">
        <div className="canvas-node-editor-head">
         <div className="canvas-node-editor-identity">
-          <span className="canvas-node-editor-status-dot" aria-hidden="true" />
           <div>
-            <b>{nodeLabel(node)}</b>
-             <small>{editorSubtitle} · 节点内编辑</small>
+            <b>{editorTitle}</b>
+            {(!draftLabel || isOutpaintSource) && editorSubtitle !== editorTitle && <small>{editorSubtitle}</small>}
           </div>
         </div>
         <div className="canvas-node-editor-head-actions">
-          <span>编辑中</span>
-           {!audioNode && node.type !== "upscale" && <button
+          {promptExpanded && editorAction}
+          {!audioNode && node.type !== "upscale" && <button
             type="button"
             className="canvas-node-editor-expand"
             title={promptExpanded ? "收回编辑" : "放大编辑"}
@@ -892,7 +923,7 @@ function CanvasNodeEditorPopover({
               setPromptExpanded((value) => !value);
             }}
           >
-            <span aria-hidden="true">{promptExpanded ? "⤡" : "⤢"}</span>
+            <span aria-hidden="true"><WorkspaceIcon name={promptExpanded ? "shrink" : "full"} size={16} /></span>
            </button>}
           <button
             type="button"
@@ -900,7 +931,7 @@ function CanvasNodeEditorPopover({
             {...(isDockNode ? { "data-tooltip": node.type === "upscale" && pending ? "收起超分面板" : "关闭节点参数" } : { title: node.type === "upscale" && pending ? "收起超分面板" : "关闭节点参数" })}
             onClick={() => onToggleEditor(node)}
             aria-label={node.type === "upscale" && pending ? "收起超分面板" : "关闭节点参数"}
-          >×</button>
+          ><WorkspaceIcon name="close" size={16} /></button>
         </div>
       </div>
       <div className="canvas-node-editor-body">
@@ -952,15 +983,15 @@ function CanvasNodeEditorPopover({
                 onNotify={onNotify}
               />
               <button type="button" className="canvas-node-editor-dock-chip" onClick={() => onPickFromCanvas ? onPickFromCanvas() : imageDockFileRef.current?.click()} aria-label="从画布选择参考素材" data-tooltip="从画布选择参考素材">
-                <span aria-hidden="true">⌁</span> 参考
+                <span aria-hidden="true"><WorkspaceIcon name="link" size={15} /></span> 参考
               </button>
               {onPickFromCanvas && <button type="button" className="canvas-node-editor-dock-chip" onClick={() => imageDockFileRef.current?.click()} aria-label="上传参考素材" data-tooltip="上传参考素材">
-                <span aria-hidden="true">↥</span> 上传
+                <span aria-hidden="true"><WorkspaceIcon name="upload" size={15} /></span> 上传
               </button>}
               {node.type === "media" && node.data.kind === "image" && node.data.url && onLocalEdit && maskState && (
                 <div className="canvas-node-editor-dock-local-edit" role="group" aria-label="局部编辑操作">
                   <button type="button" className="canvas-node-editor-dock-chip canvas-node-editor-dock-chip-edit" onClick={() => onLocalEdit()} aria-label="局部编辑" data-tooltip="局部编辑">
-                    <span aria-hidden="true">✎</span> 局部编辑
+                    <span aria-hidden="true"><WorkspaceIcon name="edit" size={15} /></span> 局部编辑
                   </button>
                   {onLocalEditRemove && (
                     <button
@@ -1011,7 +1042,7 @@ function CanvasNodeEditorPopover({
               {node.type === "generator" && (
                 <div className="canvas-node-editor-dock-variant-wrap">
                   <button type="button" className="canvas-node-editor-dock-chip" onClick={() => setImageDockPanel((value) => value === "variant" ? null : "variant")} aria-label="变体要求" aria-expanded={imageDockPanel === "variant"} aria-controls="canvas-node-dock-variant" data-tooltip="变体要求">
-                    <span aria-hidden="true">⧉</span> 变体
+                    <span aria-hidden="true"><WorkspaceIcon name="copy" size={15} /></span> 变体
                   </button>
                   {imageDockPanel === "variant" && (
                     <div id="canvas-node-dock-variant" className="canvas-node-editor-dock-popover canvas-node-editor-dock-drawer is-variant" role="dialog" aria-label="变体要求" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()}>
@@ -1024,8 +1055,8 @@ function CanvasNodeEditorPopover({
                         <div className="canvas-node-editor-dock-variant-actions">
                           <span className="canvas-node-editor-dock-variant-count">{variantRequirements.length} 条</span>
                           <CanvasGeneratorHelp kind={data.kind === "video" ? "video" : "image"} />
-                          {(data.variantRequirementsText ?? variantRequirements.join("\n")).trim() && <button type="button" className="canvas-prompt-clear-action" title="清空变体要求" aria-label="清空变体要求" onClick={() => onVariantRequirementsChange(node, "")}>⌫ <span>清空</span></button>}
-                          <button type="button" aria-label="关闭变体" onClick={() => setImageDockPanel(null)}>×</button>
+                          {(data.variantRequirementsText ?? variantRequirements.join("\n")).trim() && <button type="button" className="canvas-prompt-clear-action" title="清空变体要求" aria-label="清空变体要求" onClick={() => onVariantRequirementsChange(node, "")}><WorkspaceIcon name="clear" size={14} /> <span>清空</span></button>}
+                          <button type="button" aria-label="关闭变体" onClick={() => setImageDockPanel(null)}><WorkspaceIcon name="close" size={16} /></button>
                         </div>
                       </div>
                       <div className="canvas-node-variant-editor">
@@ -1044,7 +1075,7 @@ function CanvasNodeEditorPopover({
                 </div>
               )}
               {smartVariantAction}
-              <span className="canvas-node-editor-dock-hint">{dockHint}</span>
+              {dockHint && <span className="canvas-node-editor-dock-hint">{dockHint}</span>}
             </div>
             {projectReferencePreviewKind && <CanvasProjectReferencePreview
               references={projectVisualReferences}
@@ -1105,7 +1136,7 @@ function CanvasNodeEditorPopover({
             ) : isUpscaleNode && !isUpscaleResultDraft ? (
               <div className="canvas-upscale-input-note">
                 <span>输入：{upscaleSourceUrl ? "已连接一张图片" : "未连接图片"}</span>
-                {onPickFromCanvas && <button type="button" onClick={() => onPickFromCanvas()}>⌁ 画布点选</button>}
+                {onPickFromCanvas && <button type="button" onClick={() => onPickFromCanvas()}><WorkspaceIcon name="pointer" size={15} /> 画布点选</button>}
               </div>
             ) : (
               <CanvasNodeReferenceStrip
@@ -1153,7 +1184,7 @@ function CanvasNodeEditorPopover({
                     <div className="canvas-node-editor-dock-drawer-grip" aria-hidden="true" />
                     <div className="canvas-node-editor-dock-popover-head">
                       <b>生成参数</b>
-                      <button type="button" aria-label="关闭参数" onClick={() => setImageDockPanel(null)}>×</button>
+                      <button type="button" aria-label="关闭参数" onClick={() => setImageDockPanel(null)}><WorkspaceIcon name="close" size={16} /></button>
                     </div>
                     <div className="canvas-node-editor-dock-drawer-body">
                     {isUpscaleNode && !isUpscaleResultDraft && upscaleParams && onUpscaleParamsChange ? (
@@ -1178,7 +1209,7 @@ function CanvasNodeEditorPopover({
                   </div>
                 )}
               </div>
-              <button type="button" className="canvas-node-editor-generate" data-tooltip={imageModelCompatibilityError || (promptExpanded ? "保存编辑内容" : upscaleMissingInput ? "请连接一张已完成的图片" : inPlaceVideo ? "生成新的结果卡片" : undefined)} disabled={!promptExpanded && (pending || upscaleMissingInput)} onClick={handleEditorAction}>{editorActionLabel}</button>
+              {!promptExpanded && (upscaleRecoveryButton ?? <button type="button" className="canvas-node-editor-generate" data-tooltip={imageModelCompatibilityError || (upscaleMissingInput ? "请连接一张已完成的图片" : inPlaceVideo ? "生成新的结果卡片" : undefined)} disabled={pending || upscaleMissingInput} onClick={handleEditorAction}>{editorActionLabel}</button>)}
             </div>
             <input ref={imageDockFileRef} hidden type="file" multiple accept={referenceFileAccept} onChange={(event) => { if (event.target.files) onAddReferenceFiles(node.id, [...event.target.files]); event.currentTarget.value = ""; }} />
            </div>
@@ -1197,7 +1228,7 @@ function CanvasNodeEditorPopover({
             <div className="canvas-node-editor-prompt-wrap">
               <div className="canvas-node-editor-prompt-label">
                 <span>{node.type === "prompt" ? "Agent 任务" : "提示词"}</span>
-                <small>@ 引用节点 · {promptExpanded ? "编辑完成后点击保存" : node.type === "prompt" ? "Enter 发送" : "Ctrl/Cmd + Enter 生成"}</small>
+                <small>{promptLabelSmall}</small>
                 {promptOptimizationActions}
               </div>
               <ReferenceMentionEditor
@@ -1212,7 +1243,7 @@ function CanvasNodeEditorPopover({
                 onPaste={handleNodePromptPaste}
                 onChange={handleEditorPromptChange}
                 onMentionSelect={(_candidateIndex, value) => handleEditorPromptChange(value)}
-                 placeholder={node.type === "prompt" ? "输入 Agent 任务… 输入 @ 引用节点" : data.kind === "video" ? "描述动作、镜头和声音… 输入 @ 引用节点" : "描述想生成的画面… 输入 @ 引用节点"}
+                placeholder={promptPlaceholder}
                  onKeyDown={(event) => {
                    if (!promptExpanded && event.key === "Enter" && (node.type === "prompt" ? !event.shiftKey : (event.ctrlKey || event.metaKey))) {
                      event.preventDefault();
@@ -1247,7 +1278,7 @@ function CanvasNodeEditorPopover({
             ) : isUpscaleNode && !isUpscaleResultDraft ? (
               <div className="canvas-upscale-input-note">
                 <span>输入：{upscaleSourceUrl ? "已连接一张图片" : "未连接图片"}</span>
-                {onPickFromCanvas && <button type="button" onClick={() => onPickFromCanvas()}>⌁ 画布点选</button>}
+                {onPickFromCanvas && <button type="button" onClick={() => onPickFromCanvas()}><WorkspaceIcon name="pointer" size={15} /> 画布点选</button>}
               </div>
             ) : (
               <CanvasNodeReferenceStrip
@@ -1275,7 +1306,7 @@ function CanvasNodeEditorPopover({
                 <div className="canvas-node-variant-editor-head">
                   <label>变体要求 <small>逐条编辑、回车新增 · {variantRequirements.length} 条</small></label>
                   <CanvasGeneratorHelp kind={data.kind === "video" ? "video" : "image"} />
-                  {(data.variantRequirementsText ?? variantRequirements.join("\n")).trim() && <button type="button" className="canvas-prompt-clear-action" title="清空变体要求" aria-label="清空变体要求" onClick={() => onVariantRequirementsChange(node, "")}>⌫ <span>清空</span></button>}
+                  {(data.variantRequirementsText ?? variantRequirements.join("\n")).trim() && <button type="button" className="canvas-prompt-clear-action" title="清空变体要求" aria-label="清空变体要求" onClick={() => onVariantRequirementsChange(node, "")}><WorkspaceIcon name="clear" size={14} /> <span>清空</span></button>}
                 </div>
                 <CanvasVariantRequirementsEditor
                   value={data.variantRequirementsText ?? variantRequirements.join("\n")}
@@ -1308,8 +1339,8 @@ function CanvasNodeEditorPopover({
           </div>
          </div>}
        </div>
-        {!audioNode && !threeDNode && (promptExpanded || !isDockNode) && <div className="canvas-node-editor-actions">
-          <span>{promptExpanded ? "编辑完成后点击保存" : isUpscaleNode && !isUpscaleResultDraft ? "连接图片后提交超分" : node.type === "prompt" ? "Enter 发送 · Shift + Enter 换行" : inPlaceVideo ? "引用图片 · 生成新视频" : (node.type === "media" && data.kind === "image" && data.url) || isUpscaleResultDraft ? "当前图片作参考 · 右侧生成新图" : "Ctrl/Cmd + Enter 生成"}</span>
+        {!promptExpanded && editorAction && <div className="canvas-node-editor-actions">
+          <span>{isUpscaleNode && !isUpscaleResultDraft ? "连接图片后提交超分" : node.type === "prompt" ? "Enter 发送 · Shift + Enter 换行" : inPlaceVideo ? "引用图片 · 生成新视频" : (node.type === "media" && data.kind === "image" && data.url) || isUpscaleResultDraft ? "当前图片作参考 · 右侧生成新图" : "Ctrl/Cmd + Enter 生成"}</span>
           <div className="canvas-node-editor-action-buttons">
             {isAgentNode && !promptExpanded && readyOneTakeReferences.length >= 2 && (
               <div className="one-take-duration-control canvas-agent-one-take-control">
@@ -1319,7 +1350,7 @@ function CanvasNodeEditorPopover({
                   disabled={pending}
                   onClick={() => setOneTakeDurationOpen(true)}
                 >
-                  🎬 一镜到底
+                  <WorkspaceIcon name="video" size={16} /> 一镜到底
                 </button>
                 <OneTakeDurationPicker
                   open={oneTakeDurationOpen}
@@ -1332,7 +1363,7 @@ function CanvasNodeEditorPopover({
                 />
               </div>
             )}
-            <button type="button" className="canvas-node-editor-generate" title={imageModelCompatibilityError || (promptExpanded ? "保存编辑内容" : upscaleMissingInput ? "请连接一张已完成的图片" : inPlaceVideo ? "生成新的结果卡片" : undefined)} disabled={!promptExpanded && (pending || upscaleMissingInput)} onClick={handleEditorAction}>{editorActionLabel}</button>
+            {editorAction}
           </div>
         </div>}
       </div>

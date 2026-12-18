@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 
 function formatCanvasAudioTime(seconds: number) {
@@ -84,7 +85,7 @@ export default function CanvasAudioPlayer({
         title={playing ? "暂停" : "播放"}
         onClick={togglePlayback}
       >
-        <span aria-hidden="true">{playing ? "Ⅱ" : "▶"}</span>
+        <span aria-hidden="true"><WorkspaceIcon name={playing ? "pause" : "play"} size={15} /></span>
       </button>
       <div className="canvas-audio-player-track">
         <input
@@ -109,7 +110,7 @@ export default function CanvasAudioPlayer({
       </div>
       {!compact && (
         <label className="canvas-audio-player-volume" title="音量">
-          <span aria-hidden="true">◖</span>
+          <span aria-hidden="true"><WorkspaceIcon name={volume === 0 ? "muted" : "volume"} size={15} /></span>
           <input
             type="range"
             min="0"

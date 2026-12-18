@@ -1,0 +1,109 @@
+import type { AgentVerificationCheck as Check, AgentVerificationScope } from '../contracts/agent-plan';
+
+const checks: Record<Exclude<Check, 'verify'>, RegExp> = {
+  test: /(?:运行|跑|执行|单元|集成|回归|自动化|通过)(?:一下|全部|所有|项目|单元)?测试|测试(?:通过|代码|程序|功能|项目)|(?:^|[，、。\s])测试(?:$|[，、。\s])|\b(?:test|tests|pytest|vitest|jest)\b/iu,
+  build: /构建|编译|\bbuild\b/iu,
+  typecheck: /类型检查|\btype-?check\b|\btsc\b/iu,
+  lint: /\b(?:eslint|lint)\b/iu,
+};
+
+/** Recognize actual check invocations, not diagnostic output containing a command name. */
+export function commandCheck(command: string): Check | undefined {
+  if (!command || /[;&|<>`\r\n]|\$\(|(?:^|\s)(?:--help|--version|--if-present|--listTests|--list|--collect-only|--dry-run|--showConfig|--passWithNoTests|-h|-v)(?:\s|$|=)/iu.test(command)) return;
+  const cli = command.trim().replace(/^(?:npx(?:\.cmd)?|pnpm exec)\s+/iu, '')
+    .replace(/^(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?\s+(?:run\s+)?/iu, '');
+  if (/^(?:test(?:[:.][\w-]+)*|vitest|jest|pytest|mocha|node(?:\.exe)?\s+--test|python(?:3)?\s+-m\s+pytest|(?:go|cargo|dotnet)\s+test)(?:\s|$)/iu.test(cli)
+    && !/^test(?:\s|$)/iu.test(command)) return 'test';
+  if (/^(?:build(?:[:.][\w-]+)*|(?:go|cargo|dotnet|vite|next)\s+build)(?:\s|$)/iu.test(cli)) return 'build';
+  if (/^(?:(?:typecheck|type-check)(?:[:.][\w-]+)*|tsc)(?:\s|$)/iu.test(cli)) return 'typecheck';
+  if (/^(?:lint(?:[:.][\w-]+)*|eslint)(?:\s|$)/iu.test(cli) && !/--fix\b/u.test(cli)) return 'lint';
+  if (/^(?:(?:check|verify|validate)(?:[:.][\w-]+)*|node(?:\.exe)?\s+(?:[.\w/-]+\/)?(?:check|verify|validate)\.[cm]?js|node\s+--check|git\s+diff\s+--check)(?:\s|$)/iu.test(cli)) return 'verify';
+}
+
+export function inspection(command: string) {
+  if (/^(?:node|npm|pnpm|yarn|bun|python3?|git|cargo|tsc)(?:\.cmd|\.exe)? --version$/iu.test(command)) return true;
+  return !/[;&|<>`\r\n]|\$\(|--output\b/iu.test(command)
+    && /^(?:get-(?:command|childitem|content|item)|ls|cat|rg|where\.exe|git\s+(?:status|diff|log|show))(?:\s|$)/iu.test(command);
+}
+
+type Requirement = { kind: Check; command?: string };
+const named = /\b(?:(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?[ \t]+(?:run[ \t]+)?(?:test|build|type-?check|lint|check|verify|validate)(?:[:.][\w-]+)*|node(?:\.exe)?[ \t]+--test(?:[ \t]+[\w./\\-]+\.[cm]?[jt]sx?)?)(?![\w:-]|\.[\w-])/giu;
+const negated = /(?:不要|不用|无需|禁止|跳过|别|不必|暂不|\b(?:skip|do not|don't|never)\b)\s*(?:运行|执行|进行|跑|run|execute)?\s*[`"'“]?$/iu;
+
+/** Normalize wrappers and equivalent script spelling, retaining runner, case, arguments and path. */
+export function checkIdentity(command: string) {
+  return command.trim().replace(/[ \t]+/gu, ' ')
+    .replace(/^(node|npm|pnpm|yarn|bun)(?:\.cmd|\.exe)? /iu, (_, name: string) => name.toLowerCase() + ' ')
+    .replace(/^(npm|pnpm|yarn|bun) (?:run )?((?:test|build|type-?check|lint|check|verify|validate)(?:[:.][\w-]+)*)(?= |$)/u, '$1 run $2');
+}
+
+// Only the complete, current user turn can supply an executable list. Keep this grammar
+// smaller than the evidence matcher. Never splice an arbitrary substring into a shell.
+export function directProjectChecks(input: string): string[] | undefined {
+  if (!input || input.length > 600 || /[\r\n]/u.test(input)) return;
+  const text = input.trim().replace(/[。！.!]$/u, '').trim();
+  const lead = /^(?:(?:请\s*)?(?:帮我\s*)?(?:在(?:当前|本|这个)项目(?:目录)?(?:里|中|内)?\s*)?(?:(?:用|使用|通过)受控(?:终端|命令执行器|\s*shell)\s*)?(?:依次|分别|先)?(?:运行|执行|跑)(?:一下)?\s*|(?:please\s+)?(?:run|execute)\s+)/iu;
+  if (!lead.test(text)) return;
+  const parts = text.replace(lead, '').split(/\s*(?:[、，,]\s*(?:(?:然后|再|并|接着|and\b|then\b)\s*)?|以及|并且|然后|接着|和|并|再|\band\b|\bthen\b)\s*(?:(?:运行|执行|跑|run\b|execute\b)\s*)?/iu);
+  if (parts.length > 8) return;
+  const commands = new Map<string, string>();
+  for (const part of parts) {
+    const literal = part.trim().replace(/^`([^`]+)`$/u, '$1');
+    const script = /^(npm|pnpm|yarn|bun)\s+(?:run\s+(test(?::unit|:e2e)?|lint|build|typecheck|type-check|check|verify|validate)|(test))$/u.exec(literal);
+    const file = /^node\s+--test(?:\s+((?:\w[\w-]*\/)*\w[\w-]*(?:\.[\w-]+)*\.[cm]?js))?$/u.exec(literal);
+    const command = script ? `${script[1]} ${script[2] ? 'run ' + script[2] : 'test'}`
+      : file ? 'node --test' + (file[1] ? ' ' + file[1] : '') : undefined;
+    if (!command || commands.has(checkIdentity(command))) return;
+    commands.set(checkIdentity(command), command);
+  }
+  return [...commands.values()];
+}
+
+/** Continue only an uninterrupted prefix of successful receipts, never replay a failed/missing one. */
+export function nextProjectCheck(commands: readonly string[], receipts: readonly { command: string; exitCode: number; tests?: unknown }[]) {
+  if (receipts.length > commands.length || receipts.some((receipt, index) => receipt.exitCode !== 0
+    || receipt.command !== commands[index] || testReportContradictsSuccess(receipt))) return;
+  return commands[receipts.length];
+}
+
+/** Requirements describe evidence only. Free-form criteria cannot grant permission to execute commands. */
+export function requestedChecks(scope?: AgentVerificationScope): Requirement[] {
+  if (!scope?.projectWork) return [];
+  const result: Requirement[] = [];
+  const explicit = new Set<string>();
+  const goal = [scope.plan.objective, ...scope.plan.acceptanceCriteria].join('\n');
+  const skipped = /(?:不要|不用|无需|禁止|跳过|别|不必|暂不)\s*(?:运行|执行|进行|跑)?\s*(?:测试|验证|构建|编译|检查|类型检查|lint)|\b(?:skip|do not run|don't run) (?:tests?|checks?|build|typecheck|lint)\b/giu;
+  let excluded = false;
+  const active = goal.replace(named, (text: string, offset: number) => {
+    const before = goal.slice(Math.max(0, offset - 60), offset);
+    if (negated.test(before)) { excluded = true; return ' '; }
+    const command = checkIdentity(text);
+    const kind = commandCheck(command);
+    if (kind && !explicit.has(command)) {
+      result.push({ kind, command });
+      explicit.add(command);
+    }
+    return ' ';
+  }).replace(skipped, () => { excluded = true; return ' '; });
+  for (const [kind, pattern] of Object.entries(checks)) {
+    if (pattern.test(active) && !result.some(item => item.kind === kind)) result.push({ kind: kind as Check });
+  }
+  if (!result.length && !excluded && /修复|修改|重构|写入|编写|编辑|新增|实现|验证|\b(?:fix|refactor|implement|modify|verify)\b/iu.test(goal)) result.push({ kind: 'verify' });
+  return result;
+}
+
+export function matchesCheck(item: Requirement, command: string) {
+  if (item.command) return item.command === checkIdentity(command);
+  const kind = commandCheck(command);
+  return Boolean(kind && (item.kind === 'verify' || item.kind === kind));
+}
+
+/** Missing statistics carry no additional evidence. A complete, contradictory report vetoes exit code zero. */
+export function testReportContradictsSuccess(observation: unknown) {
+  if (!observation || typeof observation !== 'object' || !('tests' in observation) || observation.tests === undefined) return false;
+  const report = observation.tests;
+  if (!report || typeof report !== 'object' || !('passed' in report) || !('failed' in report) || !('total' in report)) return true;
+  const { passed, total, failed } = report;
+  return typeof passed !== 'number' || !Number.isSafeInteger(passed) || passed <= 0 || failed !== 0
+    || typeof total !== 'number' || !Number.isSafeInteger(total) || total < passed;
+}

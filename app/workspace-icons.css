@@ -1,0 +1,85 @@
+/* The same optical weight and state treatment in the main UI and on canvas. */
+.workspace-icon {
+  flex: none;
+  display: inline-block;
+  vertical-align: middle;
+  pointer-events: none;
+}
+.workspace-icon .icon-plane {
+  fill: currentColor;
+  fill-opacity: .08;
+}
+:is(button.active, [aria-pressed="true"], [aria-current="page"], .super-canvas-entry) .workspace-icon .icon-plane {
+  fill-opacity: .22;
+}
+[aria-pressed="true"] .workspace-icon[data-icon="star"] { fill: currentColor; }
+
+/* Only the meaningful part moves. No idle loops, layout shifts or timers. */
+@keyframes icon-cue {
+  50% { transform: var(--icon-cue); }
+}
+@media (min-width: 1024px) {
+  .workspace-icon :is(.icon-detail, .icon-wave, .icon-plane) {
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+  .workspace-icon:is([data-icon="audio"], [data-icon="audio-node"]) .icon-detail { --icon-cue: scaleY(1.35); }
+  .workspace-icon .icon-wave { --icon-cue: scaleY(.55); }
+  .workspace-icon:is([data-icon="video"], [data-icon="video-node"]) { --icon-cue: translateX(1.8px); }
+  .workspace-icon:is([data-icon="image"], [data-icon="image-node"]) { --icon-cue: scale(1.5); }
+  .workspace-icon[data-icon="agent"] { --icon-cue: translateX(1.3px); }
+  .workspace-icon:is([data-icon="model"], [data-icon="plugin"]) { --icon-cue: rotate(45deg); }
+  .workspace-icon[data-icon="mcp"] { --icon-cue: scale(1.22); }
+  .workspace-icon[data-icon="history"] .icon-detail { --icon-cue: rotate(24deg); transform-origin: 0 69%; }
+  .workspace-icon[data-icon="arrowUp"] { --icon-cue: translateY(-2px); }
+  .workspace-icon[data-icon="arrowDown"] { --icon-cue: translateY(2px); }
+  .workspace-icon[data-icon="leftArrow"] { --icon-cue: translateX(-2px); }
+  .workspace-icon[data-icon="rightArrow"] { --icon-cue: translateX(2px); }
+  .workspace-icon[data-icon="upRight"] { --icon-cue: translate(1.5px, -1.5px); }
+  .workspace-icon[data-icon="volume"] { --icon-cue: scaleY(1.22); }
+  .workspace-icon[data-icon="plug"] { --icon-cue: translateY(1.5px); }
+  .workspace-icon[data-icon="canvas"] { --icon-cue: translate(-1.5px, -1.5px); }
+  .workspace-icon[data-icon="upload"] { --icon-cue: translateY(-1.75px); }
+  .workspace-icon[data-icon="download"] { --icon-cue: translateY(2px); }
+  html[data-motion="on"] .workspace-icon .icon-plane {
+    transition: fill-opacity .16s ease, transform .2s cubic-bezier(.2,.75,.3,1);
+  }
+  html[data-motion="on"] :is(button:enabled, a[href]):not([aria-disabled="true"]):is(:hover, :focus-visible) .workspace-icon :is(.icon-detail, .icon-wave) {
+    animation: icon-cue .22s ease-in-out;
+  }
+  html[data-motion="on"] :is(button:enabled, a[href]):not([aria-disabled="true"]):is(:hover, :focus-visible) .workspace-icon .icon-wave {
+    animation-delay: 45ms;
+  }
+  html[data-motion="on"] button:enabled:not([aria-disabled="true"]):is(:hover, :focus-visible) .workspace-icon[data-icon="settings"] .icon-plane {
+    transform: rotate(30deg);
+  }
+  html[data-motion="on"] .model-picker-favorite .workspace-icon { transition: fill .18s ease; }
+  .select-menu .select-menu-chevron { display: inline-grid; place-items: center; flex: none; width: 16px; height: 16px; }
+  .select-menu .select-menu-check { display: inline-grid; place-items: center; }
+  :is(.sidebar, .canvas-topbar, .canvas-empty-state-actions, .cangyuan-studio-tabs, .model-picker-panel, .canvas-image-editor-tabs) button:focus-visible {
+    outline: var(--focus-width) solid var(--modern-focus);
+    outline-offset: var(--focus-offset);
+  }
+}
+
+/* Larger illustrations are confined to empty views, independent of actionable glyphs. */
+.workspace-empty-art {
+  display: block;
+  width: 124px;
+  height: auto;
+  margin: 0 auto 8px;
+  overflow: visible;
+  color: var(--modern-accent);
+  pointer-events: none;
+}
+.workspace-empty-art[data-tone="warm"] { color: #bc681f; }
+.workspace-empty-art[data-tone="blue"] { color: #446ec5; }
+.workspace-empty-art[data-tone="teal"] { color: #27847f; }
+html[data-theme="dark"] .workspace-empty-art[data-tone="warm"] { color: #eead6f; }
+html[data-theme="dark"] .workspace-empty-art[data-tone="blue"] { color: #92b4ff; }
+html[data-theme="dark"] .workspace-empty-art[data-tone="teal"] { color: #64c7ba; }
+.workspace-empty-art .art-sheet {
+  fill: color-mix(in srgb, currentColor 6%, var(--modern-panel));
+  stroke-opacity: .62;
+}
+.workspace-empty-art .icon-plane { fill: currentColor; fill-opacity: .12; }

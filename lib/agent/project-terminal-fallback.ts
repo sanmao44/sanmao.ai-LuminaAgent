@@ -1,9 +1,50 @@
+import { projectExecutionExcluded } from '@/packages/agent-core/local-project-check';
+
 export type ProjectTerminalFallbackGate = {
   executionAllowed: boolean;
   canvasExecution: boolean;
   projectSelected: boolean;
   actionNeedsTools: boolean;
 };
+
+export type ProjectTerminalPreferenceInput = {
+  actionRequested: boolean;
+  executionAllowed: boolean;
+  projectSelected: boolean;
+  terminalAvailable: boolean;
+  requestText: string;
+};
+
+const PROJECT_INCIDENT = /(?:项目|仓库|服务|程序).{0,32}(?:启动不了|跑不起来|打不开|无法启动|启动失败|运行异常|报错|崩溃|闪退)/u;
+const PROJECT_CODE_WORK_TERMS = /(?:代码|源码|源代码|编程|脚本|bug|构建|测试|lint|typecheck|npm|pnpm|yarn|vitest|jest|pytest|cargo|go test|\bgit\s+(?:status|diff|log|show|branch|switch|checkout|add|commit|merge|rebase|stash|fetch|pull|push)\b|source\s*code|codebase|repository|repo|debug|build|\btests?\b)/iu;
+const PROJECT_CODE_ACTION_TERMS = /(?:定位|修好|解决|诊断|检查|查看|浏览|读取|搜索|查找|分析|审查|排查|修复|修改|编辑|重构|编写|写入|新增|创建|删除|运行|执行|测试|构建|编译|安装|验证|格式化|启动|打包|对比|列出|打开|inspect|read|search|find|analy[sz]e|review|debug|fix|edit|refactor|write|create|delete|run|execute|test|build|compile|install|verify|format|start|package|compare|list|open)/iu;
+const PROJECT_CODE_INFORMATION_QUESTION = /^\s*(?:(?:请问|如何|怎么|为什么|为何|说明|解释)|(?:please\s+)?(?:explain|describe|what(?:\s+is|\s+does)?|how(?:\s+do\s+i|\s+to)?|why|tell\s+me|i\s+want\s+to\s+know)\b|(?:please\s+)?(?:can|could)\s+you\s+(?:explain|describe|tell\s+me|show\s+me|help\s+me\s+understand)\b)/iu;
+const REMOTE_REPOSITORY_DATA_REQUEST = /\b(?:github|gitlab|bitbucket)\b.{0,120}\b(?:issue|issues|pull\s+requests?|merge\s+requests?|releases?|workflows?|actions?)\b/iu;
+
+export type ProjectCodeExecutionInput = {
+  executionAllowed: boolean;
+  projectSelected: boolean;
+  requestText: string;
+};
+
+/** Identify an explicit local project-code action rather than a code-related question. */
+export function isExecutableProjectCodeRequest(input: ProjectCodeExecutionInput): boolean {
+  return input.executionAllowed
+    && input.projectSelected
+    && !projectExecutionExcluded(input.requestText)
+    && !PROJECT_CODE_INFORMATION_QUESTION.test(input.requestText)
+    && !REMOTE_REPOSITORY_DATA_REQUEST.test(input.requestText)
+    && (PROJECT_INCIDENT.test(input.requestText)
+      ? /排查|诊断|定位|检查|解决|修复|修好|帮我|分析/u.test(input.requestText)
+      : PROJECT_CODE_WORK_TERMS.test(input.requestText) && PROJECT_CODE_ACTION_TERMS.test(input.requestText));
+}
+
+/** Prefer observed CLI work only for executable code tasks in a selected project. */
+export function shouldPreferProjectTerminalForCodeWork(input: ProjectTerminalPreferenceInput): boolean {
+  return input.actionRequested
+    && input.terminalAvailable
+    && isExecutableProjectCodeRequest(input);
+}
 
 /** Offer the local terminal only for tool-backed actions in an authorized project. */
 export function shouldOfferProjectTerminalFallback(input: ProjectTerminalFallbackGate): boolean {

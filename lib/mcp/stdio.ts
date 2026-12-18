@@ -8,6 +8,7 @@
  * - 只实现 initialize / tools/list / tools/call，MCP 其余能力（resources/prompts/sampling）先不碰。
  */
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { resolveLocalDataDir } from '@/lib/data-paths';
@@ -19,7 +20,7 @@ import {
   MCP_PROTOCOL_VERSION,
   McpError,
   negotiateMcpProtocolVersion,
-  resultText,
+  parseMcpCallResult,
   type McpProtocolNegotiation,
   type McpRequestOptions,
 } from './protocol';
@@ -405,7 +406,15 @@ export async function callStdioTool(
       if (typeof content !== 'string') return { text: '文件工具未返回可标记行号的文本。', isError: true };
       return formatFilesystemTextRange(content, range);
     }
-    return { text: resultText(result), isError: Boolean(result?.isError) };
+    const parsed = parseMcpCallResult(result);
+    // The model-facing text is trimmed and may be truncated. Bind evidence to the original UTF-8 text.
+    if (!parsed.isError && server.catalogId === 'filesystem' && ['read_file', 'read_text_file'].includes(toolName)
+      && args.head === undefined && args.tail === undefined) {
+      const single = Array.isArray(result?.content) && result.content.length === 1 ? result.content[0] : undefined;
+      const fullText: unknown = result?.structuredContent?.content ?? (single?.type === 'text' ? single.text : undefined);
+      if (typeof fullText === 'string') parsed.fileTextSha256 = createHash('sha256').update(fullText).digest('hex');
+    }
+    return parsed;
   });
 }
 

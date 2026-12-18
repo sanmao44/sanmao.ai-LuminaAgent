@@ -1,9 +1,8 @@
 import { isAdminRequest, isTrustedAppRequest } from '@/lib/auth';
 import { beginRuntimeRequest } from '@/lib/runtime-operation';
-import { resumeAgentRun } from '@/lib/agent/resume';
-import { approvedHyperframesExecutor } from '@/apps/api/agent-local-command';
-import { runHyperframes } from '@/lib/agent/hyperframes';
-import type { AgentCommandStep, AgentCommandStepListener } from '@/packages/contracts/local-command';
+import { resumeAssistantApproval } from '@/apps/api/agent-approval-continuation';
+import { assistantRunOwner, browserBinding } from '@/apps/api/agent-project-access-transport';
+import type { AgentExecutionStepListener } from '@/packages/contracts/agent-execution-step';
 
 export const runtime = 'nodejs';
 
@@ -29,20 +28,12 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const { id } = await context.params;
   const controller = new AbortController();
   const signal = AbortSignal.any([request.signal, controller.signal]);
-  const steps = new Map<string, AgentCommandStep>();
-  async function run(onStep?: AgentCommandStepListener) {
+  async function run(onStep?: AgentExecutionStepListener) {
     try {
-      const outcome = await resumeAgentRun({
-        id: decode(id),
-        action: (body as { action?: unknown })?.action,
-        allowLocalProjectTypecheck: true,
-        allowLocalProjectCommand: true,
-        allowLocalProjectTerminal: true,
-        signal,
-        ...(isAdminRequest(request) ? { executeHyperframes: approvedHyperframesExecutor(runHyperframes) } : {}),
-        onCommandStep: (step) => { steps.set(step.id, step); onStep?.(step); },
+      return await resumeAssistantApproval({
+        id: decode(id), action: (body as { action?: unknown })?.action,
+        owner: assistantRunOwner(request), local: browserBinding(request), admin: isAdminRequest(request), signal, onStep,
       });
-      return { status: outcome.status, body: { ...outcome.body, ...(steps.size ? { commandSteps: [...steps.values()] } : {}) } };
     } catch {
       return { status: 502, body: { error: '未能核对续跑结果，请先检查实际输出。' } };
     } finally {

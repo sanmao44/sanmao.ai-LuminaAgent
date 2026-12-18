@@ -1,5 +1,6 @@
 'use client';
 
+import WorkspaceIcon from '@/components/WorkspaceIcon';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SpeechModelProfile } from '@/packages/contracts/audio-synthesis';
 import { taskResultSoundPlayer } from '@/lib/task-result-audio';
@@ -326,7 +327,7 @@ export default function SpeechVoiceRegistration({ profile, modelId, value, onCha
       {expanded && <div className="speech-voice-registration-body">
         <div className="speech-voice-registration-list-heading">
           <strong>已登记音色</strong>
-          <button type="button" className="speech-voice-registration-refresh" onClick={() => void loadVoices()} disabled={disabled || loadingVoices} aria-label="刷新音色列表" title="刷新音色列表">↻</button>
+          <button type="button" className="speech-voice-registration-refresh" onClick={() => void loadVoices()} disabled={disabled || loadingVoices} aria-label="刷新音色列表" title="刷新音色列表"><WorkspaceIcon name="retry" size={16} /></button>
         </div>
         {loadingVoices ? <p className="speech-voice-registration-state" role="status">正在读取音色…</p> : voices.length ? (
           <ul className="speech-voice-registration-list">

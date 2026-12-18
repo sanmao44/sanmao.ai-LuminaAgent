@@ -181,7 +181,7 @@ function staleGenerationLogPatch(log: GenerationLog, now: number) {
     status: 'error' as const,
     durationMs: Math.max(0, now - new Date(log.createdAt).getTime()),
     error: '任务超时或服务中断，未收到服务商完成回执',
-    ...(log.mode === 'generate' || log.mode === 'edit' || log.mode === 'audio'
+    ...(log.mode === 'generate' || log.mode === 'edit' || log.mode === 'audio' || log.mode === 'upscale'
       ? { errorCode: 'provider_result_unconfirmed' }
       : {}),
   };

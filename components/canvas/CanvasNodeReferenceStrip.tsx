@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useRef, useState, type DragEvent as ReactDragEvent } from "react";
 import type { CanvasDocument, CanvasInputRole, CanvasNode, CanvasRuntimeState } from "@/lib/canvas/types";
 import { resolveCanvasVideoInputs } from "@/lib/canvas/references";
@@ -99,7 +100,7 @@ export default function CanvasNodeReferenceStrip({
         <span>{index + 1}</span>
         {reference.data.kind === "video" ? <video src={reference.data.url} muted playsInline /> : reference.data.kind === "audio" ? (
           <span className="canvas-editor-reference-audio-preview" aria-label="音频参考">
-            <span aria-hidden="true">♫</span>
+            <span aria-hidden="true"><WorkspaceIcon name="audio" size={16} /></span>
             <i aria-hidden="true"><b /><b /><b /><b /><b /><b /><b /></i>
           </span>
         ) : <img src={reference.data.url} alt={reference.data.name || `引用 ${index + 1}`} />}
@@ -107,7 +108,7 @@ export default function CanvasNodeReferenceStrip({
       {role && (
         <b className="canvas-editor-reference-name">{reference.data.name || (reference.data.kind === "video" ? "视频素材" : reference.data.kind === "audio" ? "音频素材" : "图片素材")}</b>
       )}
-      <button type="button" className="canvas-editor-reference-remove" aria-label={`移除引用 ${index + 1}`} onClick={() => onRemove(target.id, reference.id)}>×</button>
+      <button type="button" className="canvas-editor-reference-remove" aria-label={`移除引用 ${index + 1}`} onClick={() => onRemove(target.id, reference.id)}><WorkspaceIcon name="close" size={14} /></button>
     </div>
   );
 
@@ -120,7 +121,7 @@ export default function CanvasNodeReferenceStrip({
       <span className="canvas-editor-slot-label"><b>{label}</b><small>{reference ? "已连接" : "拖入图片"}</small></span>
       {reference ? renderItem(reference, references.findIndex((item) => item.id === reference.id), "slot-item", slotRole) : (
         <button type="button" className="canvas-editor-frame-slot-empty" onClick={() => onPickFromCanvas?.(slotRole)}>
-          ＋ 从画布选择
+          <WorkspaceIcon name="plus" size={15} /> 从画布选择
         </button>
       )}
     </div>
@@ -148,8 +149,8 @@ export default function CanvasNodeReferenceStrip({
            {isVideoTarget && connectedVideos.length > 0 && <small>视频输入 {connectedVideos.length}/{videoLimits?.maxReferenceVideos ?? 10}</small>}
            {isVideoTarget && references.some((item) => item.data.kind === "audio") && <small>音频输入 {references.filter((item) => item.data.kind === "audio").length}/{videoLimits?.maxAudios ?? 10}</small>}
           {isVideoTarget && target.data.videoInputModeAuto === false && onRestoreAutomatic && <button type="button" onClick={() => onRestoreAutomatic(target.id)}>恢复自动</button>}
-          {onPickFromCanvas && <button type="button" onClick={() => onPickFromCanvas()}>⌁ 画布点选</button>}
-          <button type="button" onClick={() => inputRef.current?.click()}>＋ 添加</button>
+          {onPickFromCanvas && <button type="button" onClick={() => onPickFromCanvas()}><WorkspaceIcon name="pointer" size={15} /> 画布点选</button>}
+          <button type="button" onClick={() => inputRef.current?.click()}><WorkspaceIcon name="plus" size={14} /> 添加</button>
         </div>
       </div>
       {imageWarning && <div className="canvas-editor-video-warning">已连接图片不会参与本次生成；当前为文生视频模式。</div>}
@@ -169,7 +170,7 @@ export default function CanvasNodeReferenceStrip({
             {contexts.map((context, index) => (
               <button type="button" className="canvas-editor-context-item" key={context.id} onClick={() => onTextPreview(context)} title="点击查看完整文本引用">
                 <span>{index + 1}</span>
-                <b>{context.type === "prompt" ? "▤ Agent 文本" : context.data.kind === "video" ? "▶ 视频生成器" : "▣ 图片生成器"}</b>
+                <b><WorkspaceIcon name={context.type === "prompt" ? "file" : context.data.kind === "video" ? "video" : "image"} size={14} /> {context.type === "prompt" ? "Agent 文本" : context.data.kind === "video" ? "视频生成器" : "图片生成器"}</b>
                 <small>{String(context.data.text || context.data.prompt || "上下文")}</small>
               </button>
             ))}

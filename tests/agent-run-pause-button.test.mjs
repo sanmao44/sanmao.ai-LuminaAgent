@@ -50,3 +50,43 @@ test('a successful run has no redundant card and other task controls remain', ()
   assert.match(render('paused'), /继续任务/);
   assert.match(render('running'), /暂停任务/);
 });
+
+test('an interrupted run shows only checkpoint-bound verification information and the safe recovery action', () => {
+  const status = { runId: 'interrupted-test', state: 'interrupted', completedToolCalls: 3,
+    recovery: 'needs_review', checkpoint: { sequence: 6 }, verificationSummary: { checkpointSequence: 4,
+      passed: ['test'], pending: ['build', 'typecheck'], verifiedReadbacks: 1, pendingReadbacks: 2, pendingRetests: 1,
+      unconfirmed: true, command: 'private' } };
+  const html = render('interrupted', { status });
+  assert.match(html, /已通过测试.*待检查构建、类型检查.*已读回核对 1 次.*2 个目标待读回.*1 项失败检查待复测.*未确认.*可能已过期/u);
+  assert.doesNotMatch(html, /private|<button/u);
+  const safe = { ...status, recovery: 'safe_to_continue', resumeCapability: 'text_only', checkpoint: { sequence: 4 } };
+  assert.match(render('interrupted', { status: safe }), /需重新核验.*从检查点继续/u);
+  const counted = checks => render('interrupted', { status: { ...safe, verificationSummary: { ...safe.verificationSummary, checks } } });
+  assert.match(counted({ passed: 2, total: 4, command: 'private' }), /项目检查已通过 2\/4 项/u);
+  for (const checks of [{ passed: 5, total: 4 }, { passed: -1, total: 4 }, { passed: 2, total: 3 }, { passed: 'private', total: 4 }]) {
+    assert.doesNotMatch(counted(checks), /private|项目检查已通过/u);
+  }
+  for (const invalid of [{ passed: ['private'] }, { checkpointSequence: 15 }, { pendingRetests: -1 }, { pending: ['test'] }]) {
+    const changed = { ...safe, verificationSummary: { ...safe.verificationSummary, ...invalid } };
+    assert.doesNotMatch(render('interrupted', { status: changed }), /private|上次验收记录/u);
+  }
+});
+
+test('saved image recovery is reachable even when the original request has non-replayable attachments', () => {
+  const status = { runId: 'saved-image', state: 'interrupted', recovery: 'safe_to_continue',
+    resumeCapability: 'none', savedImageDeliveryAvailable: true };
+  assert.match(render('interrupted', { status }), /不会重新生成.*<button.*继续交付已保存的图片/u);
+  assert.doesNotMatch(render('interrupted', { status: { ...status, recovery: 'needs_review' } }), /<button/u);
+});
+
+test('project recovery explicitly offers verification only and never shows private receipts', () => {
+  const status = { runId: 'proof', state: 'interrupted', recovery: 'safe_to_continue', resumeCapability: 'text_only', projectRetestAvailable: true };
+  assert.match(render('interrupted', { status }), /核对项目内容与授权.*只复测，不重做修复/u);
+  assert.doesNotMatch(render('interrupted', { status: { ...status, recovery: 'needs_review' } }), /<button/u);
+});
+
+test('interrupted job offers status-only recovery, including non-replayable requests', () => {
+  const status = { runId: 'remote', state: 'interrupted', recovery: 'safe_to_continue', resumeCapability: 'none', mcpJobAvailable: true };
+  assert.match(render('interrupted', { status }), /只查询原任务进度.*<button.*继续查询进度/u);
+  assert.doesNotMatch(render('interrupted', { status: { ...status, recovery: 'needs_review' } }), /<button/u);
+});

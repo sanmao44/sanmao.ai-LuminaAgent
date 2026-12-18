@@ -2,6 +2,7 @@ import { refreshVideoTask } from './video-task';
 import { refreshUpscaleTask } from './upscale-task';
 import { listRunnableUpscaleTasks } from '../../lib/upscale-task-store';
 import { listRunnableVideoTasks } from '../../lib/video-task-store';
+import { RuntimeDrainingError, withRuntimeRequest } from '../../lib/runtime-operation';
 
 const RECONCILE_INTERVAL_MS = 5_000;
 const MAX_CONCURRENT_TASKS = 2;
@@ -61,12 +62,21 @@ export async function reconcileDueTasks(
 
 export function createTaskReconciler(
   dependencies: TaskReconcilerDependencies,
-  options: { intervalMs?: number; concurrency?: number; maxTasks?: number } = {},
+  options: {
+    intervalMs?: number;
+    concurrency?: number;
+    maxTasks?: number;
+    runCycle?: (reconcile: () => Promise<TaskReconciliationResult>) => Promise<TaskReconciliationResult>;
+  } = {},
 ) {
   const intervalMs = Math.max(250, Math.floor(options.intervalMs ?? RECONCILE_INTERVAL_MS));
   let started = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let inFlight: Promise<void> | undefined;
+  const reconcile = () => {
+    const action = () => reconcileDueTasks(dependencies, options);
+    return options.runCycle ? options.runCycle(action) : action();
+  };
 
   const schedule = () => {
     if (!started || timer) return;
@@ -79,9 +89,10 @@ export function createTaskReconciler(
 
   const runCycle = () => {
     if (inFlight) return inFlight;
-    inFlight = reconcileDueTasks(dependencies, options)
+    inFlight = reconcile()
       .then(() => undefined)
       .catch((error) => {
+        if (error instanceof RuntimeDrainingError) return;
         console.error('[task-reconciler] cycle failed', error instanceof Error ? error.name : 'UnknownError');
       })
       .finally(() => {
@@ -103,7 +114,7 @@ export function createTaskReconciler(
       timer = undefined;
     },
     reconcileOnce() {
-      return reconcileDueTasks(dependencies, options);
+      return reconcile();
     },
   };
 }
@@ -122,7 +133,7 @@ export function startTaskReconciler() {
     onTaskError(task, error) {
       console.error(`[task-reconciler] ${task.kind} task refresh failed`, task.id, error instanceof Error ? error.name : 'UnknownError');
     },
-  });
+  }, { runCycle: (reconcile) => withRuntimeRequest('task-reconciler', reconcile) });
   globalState.__SANMAO_TASK_RECONCILER__ = reconciler;
   reconciler.start();
 }

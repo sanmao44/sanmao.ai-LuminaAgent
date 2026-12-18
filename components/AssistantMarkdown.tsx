@@ -4,6 +4,7 @@ import { Fragment, useEffect, useId, useRef, useState, type ComponentType, type 
 import AssistantCodeBlock from "./AssistantCodeBlock";
 import AssistantMarkdownTable from "./AssistantMarkdownTable";
 import { isChatDirectionHeading } from "@/lib/agent-web";
+import { projectDeliveryImageName } from "@/packages/contracts/project-artifact";
 
 type FollowUpDirection = string | { id?: string; label: string; prompt: string; sourceMessageId?: string };
 type DirectionPicker = {
@@ -29,14 +30,20 @@ function directionDisplayLabel(direction: FollowUpDirection) {
 }
 
 function renderInlineMarkdown(text: string): ReactNode[] {
-  const pattern = /(\*\*[^*]+\*\*|__[^_]+__|`[^`]+`|\[[^\]]+\]\((?:https?:\/\/[^)\s]+|\/builtin-skills\/sanmao-docs\/references\/[a-z]+\.md)\)|\*[^*]+\*|_[^_]+_)/g;
+  const pattern = /(!\[[^\]]*\]\([^)\s]+\)|\*\*[^*]+\*\*|__[^_]+__|`[^`]+`|\[[^\]]+\]\((?:https?:\/\/[^)\s]+|\/builtin-skills\/sanmao-docs\/references\/[a-z]+\.md)\)|\*[^*]+\*|_[^_]+_)/g;
   const nodes: ReactNode[] = [];
   let cursor = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text))) {
     if (match.index > cursor) nodes.push(text.slice(cursor, match.index));
     const token = match[0];
-    if (token.startsWith("**") || token.startsWith("__")) nodes.push(<strong key={`${match.index}-b`}>{token.slice(2, -2)}</strong>);
+    if (token.startsWith("![")) {
+      const image = token.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/u);
+      nodes.push(image && projectDeliveryImageName(image[2])
+        ? <img className="assistant-markdown-image" src={image[2]} alt={image[1]} loading="lazy" decoding="async" style={{ display: "block", maxWidth: "100%", maxHeight: 640, objectFit: "contain", margin: "12px auto", borderRadius: 8 }} key={`${match.index}-image`} />
+        : token);
+    }
+    else if (token.startsWith("**") || token.startsWith("__")) nodes.push(<strong key={`${match.index}-b`}>{token.slice(2, -2)}</strong>);
     else if (token.startsWith("`")) nodes.push(<code className="inline-code" key={`${match.index}-c`}>{token.slice(1, -1)}</code>);
     else if (token.startsWith("[")) {
       const link = token.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+|\/builtin-skills\/sanmao-docs\/references\/[a-z]+\.md)\)$/);

@@ -21,7 +21,7 @@ export default function ProviderPresetSummary({ preset, Icon }: ProviderPresetSu
       </div>
       <div className="provider-auto-note-actions">
         <em>兼容参数已自动配置</em>
-        {preset.apiKeyUrl && <a className="provider-key-link" href={preset.apiKeyUrl} target="_blank" rel="noreferrer">↗ 一键获取 API Key</a>}
+        {preset.apiKeyUrl && <a className="provider-key-link" href={preset.apiKeyUrl} target="_blank" rel="noreferrer"><Icon name="upRight" size={15} /> 一键获取 API Key</a>}
       </div>
     </div>
   );

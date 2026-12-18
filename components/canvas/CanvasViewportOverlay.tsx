@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import type { CanvasCamera } from "@/lib/canvas/types";
 import type { CanvasSnapGuide } from "@/lib/canvas/snap";
 
@@ -39,7 +40,7 @@ export default function CanvasViewportOverlay({
       )}
       {referencePickerActive && (
         <div className="canvas-hint canvas-reference-picker-hint" role="status" aria-live="polite">
-          <span aria-hidden="true">⌁</span>
+          <span aria-hidden="true"><WorkspaceIcon name="link" size={16} /></span>
           <div>
             <b>正在选择参考素材</b>
             <small>点击画布中的可用节点选择参考；空白处可平移，按 Esc 取消</small>

@@ -2,6 +2,7 @@ import type { AudioArtifactPersistencePort, AudioSynthesisPort } from '@/package
 import { offlineSpeechSupported, synthesizeOfflineSpeech } from '@/lib/clone/offline-speech';
 import { audioExtension, resolveSpeechRuntime, synthesizeSpeech } from '@/lib/clone/speech';
 import { persistAudioBuffer } from '@/lib/audio-storage';
+import { getPublicState } from '@/lib/store';
 import { AudioSynthesisUnavailableError, synthesizeAndPersistAudio, synthesizeAudioRequest } from './audio-synthesis-application';
 
 const audioSynthesisPort: AudioSynthesisPort = {
@@ -71,7 +72,8 @@ const audioSynthesisPort: AudioSynthesisPort = {
 
 const audioArtifactPersistence: AudioArtifactPersistencePort = {
   async persist(data, contentType) {
-    const stored = await persistAudioBuffer(Buffer.from(data), contentType);
+    const state = await getPublicState();
+    const stored = await persistAudioBuffer(Buffer.from(data), contentType, state.settings.audioStoragePath);
     return { url: stored.url };
   },
 };

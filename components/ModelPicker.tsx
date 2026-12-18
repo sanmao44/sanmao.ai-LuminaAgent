@@ -1,5 +1,6 @@
 'use client';
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react';
@@ -370,9 +371,9 @@ export default function ModelPicker({
     return <div className={`model-picker-option ${isSelected ? 'selected' : ''}`} key={model.id} role={scope === 'dialog' ? 'listitem' : 'group'}>
       <button type="button" className="model-picker-option-main" onClick={() => choose(model.id)} aria-pressed={isSelected} data-model-picker-choice={model.id} tabIndex={activeChoice === model.id ? 0 : -1} onFocus={() => scope === 'quick' ? setQuickActiveChoice(model.id) : setDialogActiveChoice(model.id)}>
         <span className="model-picker-option-copy"><strong>{model.displayName}</strong><small>{model.providerName} · {model.rawId}</small><span className="model-picker-capabilities">{model.capabilities.filter((item) => modelCapabilityLabel(item)).slice(0, 4).map((item) => <em className={capabilityClasses[item] || ''} key={item}>{modelCapabilityLabel(item)}</em>)}{healthLabel && <em className={`model-picker-health ${modelHealth?.state || ''}`}>{healthLabel}</em>}</span></span>
-        {isSelected && <b className="model-picker-check">✓</b>}
+        {isSelected && <b className="model-picker-check"><WorkspaceIcon name="check" size={16} /></b>}
       </button>
-      <button type="button" className={`model-picker-favorite ${isFavorite ? 'active' : ''}`} aria-label={isFavorite ? `取消收藏 ${model.displayName}` : `收藏 ${model.displayName}`} aria-pressed={isFavorite} data-model-picker-favorite onClick={() => toggleFavorite(model.id)}>★</button>
+      <button type="button" className={`model-picker-favorite ${isFavorite ? 'active' : ''}`} aria-label={isFavorite ? `取消收藏 ${model.displayName}` : `收藏 ${model.displayName}`} aria-pressed={isFavorite} data-model-picker-favorite onClick={() => toggleFavorite(model.id)}><WorkspaceIcon name="star" size={16} /></button>
     </div>;
   }
 
@@ -386,7 +387,7 @@ export default function ModelPicker({
         : '';
     return <button type="button" className={`model-picker-auto ${value === 'auto' ? 'selected' : ''}`} onClick={() => choose('auto')} aria-pressed={value === 'auto'} data-model-picker-choice="__auto__" tabIndex={activeChoice === '__auto__' ? 0 : -1} onFocus={() => scope === 'quick' ? setQuickActiveChoice('__auto__') : setDialogActiveChoice('__auto__')}>
       <span><strong>{automaticMode === 'clone' ? '自动选择（克隆策略）' : '自动选择'}</strong><small>{autoHealthHint || automaticHint || (defaultProviderName ? `默认厂商：${defaultProviderName}` : '使用默认厂商，失败时自动回退')}{autoModel ? ` · 当前推荐 ${autoModel.displayName}` : ''}</small></span>
-      {value === 'auto' && <b className="model-picker-check">✓</b>}
+      {value === 'auto' && <b className="model-picker-check"><WorkspaceIcon name="check" size={16} /></b>}
     </button>;
   }
 
@@ -433,8 +434,8 @@ export default function ModelPicker({
       }}
     >
       <section id={dialogId} className="model-picker-dialog" role="dialog" aria-modal="true" aria-labelledby={`${dialogId}-title`} tabIndex={-1} onKeyDown={trapDialogTab}>
-        <div className="model-picker-dialog-head"><div><strong id={`${dialogId}-title`}>浏览全部模型</strong><small>{capabilityLabel || '当前能力'} · {availableModels.length} 个可用模型</small></div><button type="button" className="model-picker-dialog-close" onClick={closeDialog} aria-label="关闭模型选择">×</button></div>
-        <label className="model-picker-dialog-search"><span>⌕</span><input ref={dialogSearchRef} value={dialogQuery} onChange={(event) => setDialogQuery(event.target.value)} placeholder="搜索模型、原始 ID 或服务商…" aria-label="搜索模型" onKeyDown={(event) => {
+        <div className="model-picker-dialog-head"><div><strong id={`${dialogId}-title`}>浏览全部模型</strong><small>{capabilityLabel || '当前能力'} · {availableModels.length} 个可用模型</small></div><button type="button" className="model-picker-dialog-close" onClick={closeDialog} aria-label="关闭模型选择"><WorkspaceIcon name="close" size={16} /></button></div>
+        <label className="model-picker-dialog-search"><span><WorkspaceIcon name="search" size={16} /></span><input ref={dialogSearchRef} value={dialogQuery} onChange={(event) => setDialogQuery(event.target.value)} placeholder="搜索模型、原始 ID 或服务商…" aria-label="搜索模型" onKeyDown={(event) => {
           const action = modelPickerKeyboardAction(event.key);
           if (action === 'next' || action === 'previous') {
             const choices = dialogListRef.current?.querySelectorAll<HTMLElement>('[data-model-picker-choice]');
@@ -449,7 +450,7 @@ export default function ModelPicker({
             const target = modelPickerKeyboardActivationTarget(effectiveDialogActiveChoice, dialogChoiceIds);
             if (target) { event.preventDefault(); choose(target); }
           }
-        }}/><kbd>Esc</kbd>{dialogQuery && <button type="button" aria-label="清空搜索" onClick={() => setDialogQuery('')}>×</button>}</label>
+        }}/><kbd>Esc</kbd>{dialogQuery && <button type="button" aria-label="清空搜索" onClick={() => setDialogQuery('')}><WorkspaceIcon name="close" size={16} /></button>}</label>
         <div className="model-picker-dialog-body">
           <aside className="model-picker-provider-filter" aria-label="按服务商筛选"><button type="button" className={dialogProviderId === 'all' ? 'active' : ''} aria-pressed={dialogProviderId === 'all'} onClick={() => setDialogProviderId('all')}><span>全部模型</span><b>{availableModels.length}</b></button>{providerOptions.map((provider) => <button type="button" className={dialogProviderId === provider.id ? 'active' : ''} aria-pressed={dialogProviderId === provider.id} key={provider.id} onClick={() => setDialogProviderId(provider.id)}><span>{provider.name}</span><b>{provider.count}</b></button>)}</aside>
           <main className="model-picker-dialog-main">
@@ -481,7 +482,7 @@ export default function ModelPicker({
       onWheel={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
     >
-      <div className="model-picker-panel-head"><div><strong>快速选择</strong><small>{capabilityLabel || '当前能力'} · {availableModels.length} 个可用模型</small></div><button type="button" onClick={closeQuick} aria-label="关闭模型选择">×</button></div>
+      <div className="model-picker-panel-head"><div><strong>快速选择</strong><small>{capabilityLabel || '当前能力'} · {availableModels.length} 个可用模型</small></div><button type="button" onClick={closeQuick} aria-label="关闭模型选择"><WorkspaceIcon name="close" size={16} /></button></div>
       <div className="model-picker-scroll">
         <div ref={quickListRef} role="group" aria-label="快速选择模型" onKeyDown={(event) => focusChoiceInList(event, quickListRef)}>
         <section className="model-picker-section model-picker-auto-section" aria-label="推荐模型"><div className="model-picker-section-title"><span>推荐模型</span><small>普通情况下使用自动</small></div>{renderAutoChoice('quick')}{!quickShowsAll && quickModelGroups.recommended.map((model) => renderModel(model, 'quick'))}</section>
@@ -490,7 +491,7 @@ export default function ModelPicker({
           {quickModelGroups.favorites.length > 0 && <section className="model-picker-section" aria-label="收藏模型"><div className="model-picker-section-title"><span>收藏模型</span><small>{quickModelGroups.favorites.length} 个常用模型</small></div>{quickModelGroups.favorites.map((model) => renderModel(model, 'quick'))}</section>}
         </>}
         </div>
-        <button type="button" className="model-picker-browse-all" onClick={() => openDialog()}>浏览全部 {availableModels.length} 个模型 <span>→</span></button>
+        <button type="button" className="model-picker-browse-all" onClick={() => openDialog()}>浏览全部 {availableModels.length} 个模型 <span><WorkspaceIcon name="rightArrow" size={16} /></span></button>
       </div>
     </div>,
     document.body,

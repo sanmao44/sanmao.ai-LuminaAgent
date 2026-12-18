@@ -44,12 +44,25 @@ export type ToolRuntimeDependencies = {
   observer?: RuntimeObserver;
 };
 
-const ENVIRONMENT_ERROR_CODES = new Set([
+const NETWORK_ERROR_CODES = [
   'ECONNABORTED', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH',
   'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET', 'MCP_TIMEOUT',
+];
+const ENVIRONMENT_ERROR_CODES = new Set([
+  ...NETWORK_ERROR_CODES,
   'PROCESS_NOT_FOUND', 'PROCESS_ACCESS_DENIED', 'PROCESS_START_FAILED', 'COMMAND_TIMEOUT',
   'ASSET_DIRECTORY_NOT_FOUND', 'ASSET_DIRECTORY_READ_FAILED',
 ]);
+/** Only the adapter's own transport code can justify retrying a read. Ignore upstream prose. */
+export function transientToolReadFailure(callId: string | undefined, results: readonly ToolLoopMessage[]) {
+  const [message] = results;
+  if (!callId || results.length !== 1 || message?.role !== 'tool' || message.tool_call_id !== callId) return false;
+  try {
+    const envelope: unknown = JSON.parse(String(message.content));
+    if (!isRecord(envelope) || envelope.ok !== false || typeof envelope.transportErrorCode !== 'string') return false;
+    return NETWORK_ERROR_CODES.includes(envelope.transportErrorCode) || /^MCP_HTTP_(?:408|502|503|504)$/u.test(envelope.transportErrorCode);
+  } catch { return false; }
+}
 const ARGUMENT_ERROR_CODES = new Set(['INVALID_ARGUMENT', 'INVALID_TOOL_ARGUMENTS', 'VALIDATION_ERROR', 'SCHEMA_VALIDATION_FAILED']);
 const PROJECT_COMMAND_POLICY_CODES = new Set(['PROJECT_PATH_REJECTED', 'PROJECT_PATH_CHANGED']);
 const PROJECT_COMMAND_CAPABILITY_CODES = new Set(['CAPABILITY_MISSING', 'PROJECT_MANIFEST_INVALID', 'PROJECT_SCRIPT_NOT_FOUND', 'PROJECT_PACKAGE_MANAGER_NOT_FOUND']);

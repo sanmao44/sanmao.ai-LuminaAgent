@@ -15,6 +15,15 @@ export const MEDIA_DIRECTORY_NAMES: Record<MediaKind, string> = {
 
 export const MEDIA_KINDS: MediaKind[] = ['image', 'video', 'audio'];
 
+export type MediaStorageSettings = {
+  mediaStoragePath?: string;
+  imageStoragePath?: string;
+  videoStoragePath?: string;
+  audioStoragePath?: string;
+};
+
+export type MediaStoragePaths = Record<MediaKind, string>;
+
 const REGISTRY_FILE = 'media-roots.json';
 const MAX_REGISTERED_ROOTS = 24;
 
@@ -36,6 +45,46 @@ export function resolveMediaRootDir(cwd = process.cwd(), configured: string | un
 /** 某一类媒体的默认目录，例如 <mediaRoot>/images。 */
 export function mediaDirectory(kind: MediaKind, cwd = process.cwd()) {
   return path.join(resolveMediaRootDir(cwd), MEDIA_DIRECTORY_NAMES[kind]);
+}
+
+/** Resolve the single configured library, or preserve pre-upgrade per-kind paths. */
+export function resolveMediaStoragePaths(settings: MediaStorageSettings = {}, cwd = process.cwd()): MediaStoragePaths {
+  if (Object.prototype.hasOwnProperty.call(settings, 'mediaStoragePath')) {
+    const configured = String(settings.mediaStoragePath || '').trim() || undefined;
+    const root = resolveMediaRootDir(cwd, configured);
+    return Object.fromEntries(MEDIA_KINDS.map((kind) => [kind, path.join(root, MEDIA_DIRECTORY_NAMES[kind])])) as MediaStoragePaths;
+  }
+
+  const legacyPaths: Record<MediaKind, string | undefined> = {
+    image: settings.imageStoragePath || process.env.SANMAO_IMAGE_STORAGE_PATH,
+    video: settings.videoStoragePath || process.env.SANMAO_VIDEO_STORAGE_PATH,
+    audio: settings.audioStoragePath || process.env.SANMAO_AUDIO_STORAGE_PATH,
+  };
+  return Object.fromEntries(MEDIA_KINDS.map((kind) => [
+    kind,
+    path.resolve(cwd, String(legacyPaths[kind] || '').trim() || mediaDirectory(kind, cwd)),
+  ])) as MediaStoragePaths;
+}
+
+/** A legacy split configuration opens its image directory until the user unifies it. */
+export function usesLegacyMediaStoragePaths(settings: MediaStorageSettings = {}, cwd = process.cwd()) {
+  if (Object.prototype.hasOwnProperty.call(settings, 'mediaStoragePath')) return false;
+  const current = resolveMediaStoragePaths(settings, cwd);
+  const unifiedDefault = resolveMediaStoragePaths({ mediaStoragePath: '' }, cwd);
+  return MEDIA_KINDS.some((kind) => path.resolve(current[kind]) !== path.resolve(unifiedDefault[kind]));
+}
+
+export function resolveMediaStorageRoot(settings: MediaStorageSettings = {}, cwd = process.cwd()) {
+  if (Object.prototype.hasOwnProperty.call(settings, 'mediaStoragePath')) {
+    return resolveMediaRootDir(cwd, String(settings.mediaStoragePath || '').trim() || undefined);
+  }
+  const paths = resolveMediaStoragePaths(settings, cwd);
+  const image = path.resolve(paths.image);
+  const video = path.resolve(paths.video);
+  if (path.basename(image) === MEDIA_DIRECTORY_NAMES.image
+    && path.basename(video) === MEDIA_DIRECTORY_NAMES.video
+    && path.dirname(image) === path.dirname(video)) return path.dirname(image);
+  return image;
 }
 
 function registryPath(cwd = process.cwd()) {

@@ -1,10 +1,11 @@
 "use client";
 
+import { readAgentVerificationSummary, type AgentVerificationCheck } from "@/packages/contracts/agent-plan";
 import type { AgentDeliverable } from "./agent-intent";
 import type { ChatFile } from "./client-history";
 import type { AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
 import type { AgentParallelReviewOptions, AgentParallelReviewResult } from "@/packages/contracts/agent-parallel-review";
-import type { AgentApprovalCall, AgentAssistantRunAction, AgentAssistantRunReply, AgentAssistantRunStatus, AgentFilesystemUndo, AgentFollowUpSuggestion, AgentGeneratedFile as AgentGeneratedFileContract, AgentProjectTypecheckResult } from "@/packages/contracts/agent";
+import type { AgentApprovalCall, AgentAssistantRunAction, AgentAssistantRunReply, AgentAssistantRunStatus, AgentRemoteDelivery, AgentFilesystemUndo, AgentFollowUpSuggestion, AgentGeneratedFile as AgentGeneratedFileContract, AgentProjectTypecheckResult } from "@/packages/contracts/agent";
 import type { CreativeRoute } from "@/packages/contracts/creative";
 import type { CreativeReviewReport } from "@/packages/contracts/creative-review";
 import type { AgentAssistantRunImageDeliveryStatus } from "@/packages/contracts/agent-image-delivery";
@@ -16,7 +17,8 @@ import type { CanvasDocument } from "./canvas/types";
 import type { CanvasPatch } from "./canvas/patch";
 import type { CanvasAgentTarget } from "./canvas/run-context";
 import type { AudioTranscriptionModelSelection } from "@/packages/contracts/audio-transcription";
-import type { AgentCommandStep, AgentCommandStepListener, AgentCommandFile } from "@/packages/contracts/local-command";
+import type { AgentCommandFile } from "@/packages/contracts/local-command";
+import type { AgentExecutionStep, AgentExecutionStepListener } from "@/packages/contracts/agent-execution-step";
 import { AGENT_PROJECT_GRANT_HEADER, isAgentProjectGrantRevision } from "@/packages/contracts/project-command";
 import { readCommandSteps } from "./agent/command-step-history";
 import type { OfficePdfSource } from "@/packages/contracts/artifact";
@@ -149,6 +151,9 @@ export type AgentApproval = {
 
 /** 用户点过「允许 / 取消」之后，续跑接口回传的结果。 */
 export type AgentResumeResult = {
+  remoteDelivery?: AgentRemoteDelivery;
+  agentRunStatus?: AgentAssistantRunStatus;
+  verificationGap?: AgentAssistantRunStatus['verificationGap'];
   ok?: boolean;
   approval?: AgentApproval;
   needsApproval?: boolean;
@@ -157,7 +162,7 @@ export type AgentResumeResult = {
   mcpTools?: AgentMcpToolUse[];
   filesystemUndos?: AgentFilesystemUndo[];
   projectTypecheckResult?: AgentProjectTypecheckResult;
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
   files?: AgentCommandFile[];
   resumeStatus?: number;
   error?: string;
@@ -165,6 +170,7 @@ export type AgentResumeResult = {
 };
 
 export type AgentResponse = AgentParallelReviewResult & {
+  remoteDelivery?: AgentRemoteDelivery;
   ok?: boolean;
   message: string;
   model?: string;
@@ -189,8 +195,9 @@ export type AgentResponse = AgentParallelReviewResult & {
   files?: AgentGeneratedFile[];
   /** 可展开查看的固定阶段摘要；不包含模型思考内容。 */
   progressSteps?: AgentProgressStep[];
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
   resultState?: "partial";
+  verificationGap?: AgentAssistantRunStatus['verificationGap'];
   generations?: Array<Record<string, unknown>>;
   webSearch?: Record<string, unknown> | null;
   webSearchDecision?: Record<string, unknown>;
@@ -217,7 +224,7 @@ export type AgentResponse = AgentParallelReviewResult & {
 export type AgentStreamEvent = Omit<AgentResponse, "message"> & {
   message?: string;
   type?: "status" | "delta" | "final" | "error" | "approval_required" | "command_step";
-  commandStep?: AgentCommandStep;
+  commandStep?: AgentExecutionStep;
   stage?: string;
   text?: string;
 };
@@ -233,7 +240,7 @@ export type AgentAssistantRunStatusView = AgentAssistantRunStatus & {
 export type AgentRequestOptions = {
   signal?: AbortSignal;
   projectGrantRevision?: string;
-  onCommandSteps?: (steps: AgentCommandStep[]) => void;
+  onCommandSteps?: (steps: AgentExecutionStep[]) => void;
   onEvent?: (event: AgentStreamEvent) => void;
   onRunStatus?: (status: AgentAssistantRunStatusView) => void;
   onRunConnectionIssue?: (message: string) => void;
@@ -244,7 +251,7 @@ type AgentInterruptedRunError = Error & {
   terminalState?: AgentAssistantRunStatus['state'];
   resultUnconfirmed?: boolean;
   progressSteps?: AgentProgressStep[];
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
 };
 
 function abortError(signal: AbortSignal) {
@@ -321,7 +328,7 @@ export async function readAgentEventStream(
 export async function resumeAgentRun(
   id: string,
   action: "approve" | "reject" | "undo",
-  options: { signal?: AbortSignal; onCommandStep?: AgentCommandStepListener } = {},
+  options: { signal?: AbortSignal; onCommandStep?: AgentExecutionStepListener } = {},
 ): Promise<AgentResumeResult> {
   const response = await fetch(`/api/agent/runs/${encodeURIComponent(id)}`, {
     cache: "no-store",
@@ -415,8 +422,14 @@ export function pollAgentProgress(
   let message = "";
   let steps: AgentProgressStep[] = [];
   let elapsed = 0;
+  let timer: number | undefined;
   const stop = () => {
     stopped = true;
+    if (timer !== undefined) {
+      globalThis.clearTimeout(timer);
+      timer = undefined;
+    }
+    options.signal?.removeEventListener('abort', stop);
   };
   if (options.signal?.aborted) stop();
   else options.signal?.addEventListener("abort", stop, { once: true });
@@ -443,11 +456,8 @@ export function pollAgentProgress(
         }
       }
     }
-    if (snapshot?.done || polls >= maxPolls) {
-      stopped = true;
-      return;
-    }
-    window.setTimeout(() => void tick(), intervalMs);
+    if (stopped || snapshot?.done || polls >= maxPolls) return stop();
+    timer = window.setTimeout(() => { timer = undefined; void tick(); }, intervalMs);
   };
   void tick();
   return stop;
@@ -506,15 +516,44 @@ export async function requestAgent(
 }
 
 export type AgentAssistantRunGuidance = {
-  kind: "working" | "paused" | "waiting_for_input" | "stopping" | "terminal";
+  kind: "working" | "paused" | "waiting_for_input" | "waiting_for_approval" | "stopping" | "terminal";
   label: string;
   detail: string;
   inputPrompt?: string;
   inputPlaceholder?: string;
 };
 
+const checkNames: Record<AgentVerificationCheck, string> = {
+  test: '测试', build: '构建', typecheck: '类型检查', lint: '代码规范检查', verify: '项目检查',
+};
+
+function verificationHistory(status: AgentAssistantRunStatus) {
+  const summary = readAgentVerificationSummary(status.verificationSummary);
+  const sequence = status.verificationSummary?.checkpointSequence;
+  const current = status.checkpoint?.sequence;
+  if (!summary || !sequence || !Number.isSafeInteger(sequence) || sequence < 1 || !current || sequence > current) return '';
+  const { passed, pending, verifiedReadbacks, pendingReadbacks, pendingRetests, unconfirmed } = summary;
+  const parts = [
+    summary.checks && `项目检查已通过 ${summary.checks.passed}/${summary.checks.total} 项`,
+    passed.length && `已通过${passed.map((key) => checkNames[key]).join('、')}`,
+    pending.length && `待检查${pending.map((key) => checkNames[key]).join('、')}`,
+    verifiedReadbacks && `已读回核对 ${verifiedReadbacks} 次`,
+    pendingReadbacks && `${pendingReadbacks} 个目标待读回`,
+    pendingRetests && `${pendingRetests} 项失败检查待复测`,
+    unconfirmed && '存在未确认的工具回执',
+  ].filter(Boolean);
+  const caveat = sequence < current ? '后续步骤尚未核验，以上记录可能已过期。' : '继续后需重新核验。';
+  return ` 上次验收记录中，${parts.join('，')}。${caveat}`;
+}
+
 /** Shared user-facing guidance for both the main chat and Canvas Agent. */
-export function assistantRunGuidance(status: AgentAssistantRunStatus): AgentAssistantRunGuidance {
+export function assistantRunGuidance(status: AgentAssistantRunImageDeliveryStatus): AgentAssistantRunGuidance {
+  if (status.state === "waiting_for_approval") return {
+    kind: "waiting_for_approval", label: "等待确认", detail: "请查看消息中的操作和影响范围。确认后才会执行。",
+  };
+  if (status.state === "executing_approval") return {
+    kind: "working", label: "正在执行已确认的步骤", detail: "正在核对执行结果，请勿重复提交。",
+  };
   if (status.state === "paused") return {
     kind: "paused",
     label: "任务已暂停",
@@ -550,6 +589,18 @@ export function assistantRunGuidance(status: AgentAssistantRunStatus): AgentAssi
     label: "停止中",
     detail: "正在等待当前步骤结束。",
   };
+  if (status.state === 'interrupted' && status.mcpJobAvailable && canControlAssistantRun(status, 'resume_interrupted')) return {
+    kind: 'terminal', label: '外部任务已受理', detail: '继续时只查询原任务进度，不会重新提交。',
+  };
+  if (status.state === 'interrupted' && status.projectRetestAvailable && canControlAssistantRun(status, 'resume_interrupted')) return {
+    kind: 'terminal', label: '修复后复测中断', detail: '将核对项目内容与授权，只读运行原检查，不会重复修改文件。',
+  };
+  if (status.state === 'interrupted' && status.savedImageDeliveryAvailable && canControlAssistantRun(status, 'resume_interrupted')) return {
+    kind: 'terminal', label: '图片已保存，交付中断', detail: '继续时会核对原图并交付，不会重新生成或再次计费。',
+  };
+  if (status.state === 'failed' && status.verificationGap) return {
+    kind: 'terminal', label: '验收未通过', detail: status.error || '尚未取得完成任务所需的证据。',
+  };
   if (["succeeded", "failed", "cancelled", "interrupted"].includes(status.state)) return {
     kind: "terminal",
     label: status.state === "succeeded"
@@ -559,7 +610,7 @@ export function assistantRunGuidance(status: AgentAssistantRunStatus): AgentAssi
         : status.state === "cancelled"
           ? "任务已取消"
           : "任务已中断",
-    detail: status.state === "succeeded"
+    detail: (status.state === "succeeded"
       ? status.error || "这轮任务已经结束。"
       : status.state === "failed"
         ? status.error || "这轮任务执行失败，未生成可交付结果。"
@@ -569,7 +620,8 @@ export function assistantRunGuidance(status: AgentAssistantRunStatus): AgentAssi
             ? "上一个工具步骤已确认完成；不会自动重放，可显式从检查点继续。"
             : status.recovery === "needs_review"
               ? "任务停在可能产生外部副作用的工具步骤；请先检查已有产物，再决定是否重试。"
-              : status.error || "任务缺少可重建的执行上下文，请检查已有产物后再决定是否重新提交。",
+              : status.error || "任务缺少可重建的执行上下文，请检查已有产物后再决定是否重新提交。")
+      + (status.state === 'interrupted' ? verificationHistory(status) : ''),
   };
   return {
     kind: "working",
@@ -584,15 +636,17 @@ export function assistantRunStatusLabel(status: AgentAssistantRunStatus) {
 
 function isAssistantRunStatus(value: AgentAssistantRunStatus | undefined, runId: string): value is AgentAssistantRunStatus {
   return value?.runId === runId && typeof value.updatedAt === "string" && Number.isFinite(value.completedToolCalls)
-    && ["running", "paused", "pausing", "waiting_for_input", "cancelling", "succeeded", "failed", "cancelled", "interrupted"].includes(value.state);
+    && ["running", "paused", "pausing", "waiting_for_input", "waiting_for_approval", "executing_approval", "cancelling", "succeeded", "failed", "cancelled", "interrupted"].includes(value.state);
 }
 
 export function canControlAssistantRun(status: AgentAssistantRunImageDeliveryStatus, action: AgentAssistantRunAction) {
   if (action === "pause") return status.state === "running";
   if (action === "resume") return status.state === "paused";
+  if (action === "resume_mcp_job") return status.state === "interrupted" && status.recovery === "safe_to_continue"
+    && status.mcpJobAvailable === true && status.mcpJobAutoResumeAvailable === true;
   if (action === "resume_interrupted") return status.state === "interrupted"
     && status.recovery === "safe_to_continue"
-    && (status.resumeCapability === "text_only" || status.savedImageDeliveryAvailable === true);
+    && (status.resumeCapability === "text_only" || status.savedImageDeliveryAvailable === true || status.mcpJobAvailable === true);
   return status.state === "running" || status.state === "pausing" || status.state === "paused";
 }
 
@@ -655,8 +709,10 @@ function waitForAssistantPoll(delayMs: number, signal?: AbortSignal) {
 /** Reattaching observes the existing run without re-submitting the Agent request. */
 export async function waitForAssistantRun(runId: string, options: AgentRequestOptions = {}, intervalMs = 900): Promise<AgentResponse> {
   let misses = 0;
+  let attemptedJobRead = false;
   let disconnected = false;
   let lastStatus: AgentAssistantRunStatus | undefined;
+  let statusSignature = "";
   let lastCommandSteps = "";
   let lastPartialText = "";
   while (true) {
@@ -664,8 +720,16 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
     let reply: AgentAssistantRunReply;
     try {
       reply = await assistantRunRequest(runId, options.signal);
+      if (!attemptedJobRead && canControlAssistantRun(reply.run, "resume_mcp_job")) {
+        // A lost POST response or a competing tab must lead back to GET, never another submission.
+        attemptedJobRead = true;
+        reply = await assistantRunRequest(runId, options.signal, "resume_mcp_job");
+      }
       misses = 0;
-      if (disconnected) options.onRunConnectionIssue?.("");
+      if (disconnected) {
+        options.onRunConnectionIssue?.("");
+        statusSignature = ""; // Force a fresh projection after a transient warning.
+      }
       disconnected = false;
     } catch (error) {
       if (options.signal?.aborted) throw abortError(options.signal);
@@ -685,9 +749,10 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
       continue;
     }
     lastStatus = reply.run;
-    // Sending the durable status again intentionally clears any transient
-    // connection warning in the UI after the first successful read.
-    options.onRunStatus?.(reply.run);
+    // Stream deltas and command output are independent of the lifecycle record.
+    const signature = options.onRunStatus ? JSON.stringify(reply.run) : "";
+    if (signature !== statusSignature) options.onRunStatus?.(reply.run);
+    statusSignature = signature;
     const partialText = reply.partialText;
     if (typeof partialText === "string" && partialText.length > lastPartialText.length && partialText.startsWith(lastPartialText)) {
       options.onEvent?.({ type: "delta", text: partialText.slice(lastPartialText.length) });
@@ -699,7 +764,7 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
       if (lastCommandSteps !== signature) options.onCommandSteps?.(steps);
       lastCommandSteps = signature;
     }
-    if (reply.run.state === "succeeded") {
+    if (reply.run.state === "succeeded" || reply.run.state === "waiting_for_approval") {
       if (!reply.result) throw new Error("助手任务已结束，但未能读取交付结果。");
       return { ...(reply.result as AgentResponse), ...(steps.length ? { commandSteps: steps } : {}) };
     }
@@ -710,6 +775,12 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
       throw Object.assign(new DOMException("已停止这一轮回答。", "AbortError"), {
         terminalState: "cancelled", progressSteps: reply.result?.progressSteps, commandSteps: steps,
       });
+    }
+    // Keep failed verification visible without hiding the user's saved candidate or command history.
+    if (reply.run.state === 'failed' && reply.run.verificationGap && reply.result?.ok !== false
+      && reply.result?.resultState === 'partial' && reply.result.verificationGap === reply.run.verificationGap
+      && typeof reply.result.message === 'string' && reply.result.message.trim()) {
+      return { ...(reply.result as AgentResponse), ...(steps.length ? { commandSteps: steps } : {}) };
     }
     if (reply.run.state === "failed" || reply.run.state === "interrupted") {
       const error = new Error(reply.run.error || String(reply.result?.error || "助手任务未完成。")) as AgentInterruptedRunError;

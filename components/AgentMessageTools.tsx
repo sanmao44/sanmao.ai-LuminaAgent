@@ -10,7 +10,7 @@ type AgentMessageToolsProps = {
   Icon: ComponentType<{ name: string; size?: number }>;
   onCopy: () => void;
   onFollowUp: () => void;
-  onRetry: () => void;
+  onRetry?: () => void;
   onPushImage: () => void;
   onPushVideo: () => void;
   onDelete: () => void;
@@ -44,10 +44,10 @@ export default function AgentMessageTools({
             <Icon name="agent" size={14} />
             围绕此条追问
           </button>
-          <button type="button" className="message-retry" disabled={retrying} title={retryTitle} onClick={onRetry}>
+          {onRetry && <button type="button" className="message-retry" disabled={retrying} title={retryTitle} onClick={onRetry}>
             <Icon name="retry" size={14} />
             {retryLabel}
-          </button>
+          </button>}
           {retryActivity ? <span className="message-retry-activity">{retryActivity}</span> : null}
           <button type="button" onClick={onPushImage}>
             <Icon name="image" size={14} />

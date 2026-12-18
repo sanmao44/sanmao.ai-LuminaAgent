@@ -44,6 +44,11 @@ test('plan execution updates remain bounded and count generation attempts', () =
   assert.equal(completed.budget.spentToolCalls, 1);
   assert.equal(completed.budget.spentGenerations, 1);
   assert.equal(completed.budget.spentCostUsd, null);
+  const again = applyAgentPlanToolEvent(completed, { phase: 'started', toolName: 'image_generate' });
+  const retried = applyAgentPlanToolEvent(again, { phase: 'completed', toolName: 'image_generate', ok: false });
+  assert.equal(again.budget.spentToolCalls, 1);
+  assert.equal(retried.budget.spentToolCalls, 2);
+  assert.equal(retried.budget.spentGenerations, 2);
 });
 
 test('semantic changes replan without discarding completed interpretation', () => {

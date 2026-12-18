@@ -391,46 +391,11 @@ function Install-SanmaoFfmpegBinary([string]$TargetPath) {
 
 
 function Get-SanmaoSourceFingerprint {
-  if (Get-Command node -ErrorAction SilentlyContinue) {
-    $scriptPath = Join-Path $PSScriptRoot 'source-fingerprint.mjs'
-    $commandOutput = & node $scriptPath --root $root 2>$null
-    if ($LASTEXITCODE -eq 0) {
-      $fingerprint = [string]($commandOutput | Select-Object -Last 1)
-      $fingerprint = $fingerprint.Trim()
-      if ($fingerprint -match '^[a-f0-9]{64}$') { return $fingerprint }
-    }
-  }
-
-  $files = @()
-  foreach ($directory in @('app', 'components', 'lib', 'public')) {
-    $path = Join-Path $root $directory
-    if (Test-Path -LiteralPath $path) { $files += Get-ChildItem -LiteralPath $path -Recurse -File -Force -ErrorAction SilentlyContinue }
-  }
-  foreach ($fileName in @('next.config.ts', 'next.config.js', 'tsconfig.json', 'package.json', 'package-lock.json')) {
-    $path = Join-Path $root $fileName
-    if (Test-Path -LiteralPath $path -PathType Leaf) { $files += Get-Item -LiteralPath $path }
-  }
-  $files += Get-ChildItem -LiteralPath $root -Filter '.env*' -File -Force -ErrorAction SilentlyContinue
-  $hash = [System.Security.Cryptography.SHA256]::Create()
-  try {
-    # Sort by full path using an ordinal (case-sensitive) comparer so the ordering
-    # exactly matches the Node runtime's default Array.prototype.sort() ordering.
-    $fullPaths = [System.Collections.Generic.List[string]]::new()
-    foreach ($file in $files) { [void]$fullPaths.Add($file.FullName) }
-    $fullPaths.Sort([System.Collections.Generic.Comparer[string]]::Create([System.Comparison[string]]{ param($a,$b) [string]::CompareOrdinal($a,$b) }))
-    foreach ($fullPath in $fullPaths) {
-      $relative = $fullPath.Substring($root.Length).TrimStart('\', '/') -replace '\\', '/'
-      $pathBytes = [System.Text.Encoding]::UTF8.GetBytes($relative)
-      $nullBytes = [byte[]](0)
-      $contentBytes = [System.IO.File]::ReadAllBytes($fullPath)
-      [void]$hash.TransformBlock($pathBytes, 0, $pathBytes.Length, $pathBytes, 0)
-      [void]$hash.TransformBlock($nullBytes, 0, 1, $nullBytes, 0)
-      if ($contentBytes.Length -gt 0) { [void]$hash.TransformBlock($contentBytes, 0, $contentBytes.Length, $contentBytes, 0) }
-      [void]$hash.TransformBlock($nullBytes, 0, 1, $nullBytes, 0)
-    }
-    [void]$hash.TransformFinalBlock([byte[]]@(), 0, 0)
-    return ([System.BitConverter]::ToString($hash.Hash)).Replace('-', '').ToLowerInvariant()
-  } finally { $hash.Dispose() }
+  $scriptPath = Join-Path $PSScriptRoot 'source-fingerprint.mjs'
+  $commandOutput = & node $scriptPath --root $root
+  $fingerprint = ([string]($commandOutput | Select-Object -Last 1)).Trim()
+  if ($LASTEXITCODE -ne 0 -or $fingerprint -notmatch '^[a-f0-9]{64}$') { throw '未能核对源码版本，请确认程序文件完整且可读。' }
+  return $fingerprint
 }
 
 # Releases before 0.7.5 overwrote apply-update.ps1 with their running updater
@@ -506,8 +471,14 @@ function Import-SanmaoDefaultMediaRelayUrl {
 }
 
 Import-SanmaoDefaultMediaRelayUrl
+$null = Clear-SanmaoStaleQuickTunnelUrl
 $script:MediaRelayRequired = Test-SanmaoMediaRelayRequired
 $script:SharedMediaRelayConfigured = Test-SanmaoDefaultMediaRelayConfigured
+$script:ExplicitMediaRelayConfigured = -not [string]::IsNullOrWhiteSpace([string]$env:SANMAO_MEDIA_RELAY_URL)
+$script:FreeRelayRequested = Test-SanmaoFreeRelayRequested `
+  -MediaRelayRequired ([bool]$script:MediaRelayRequired) `
+  -SharedMediaRelayConfigured ([bool]$script:SharedMediaRelayConfigured) `
+  -ExplicitMediaRelayConfigured ([bool]$script:ExplicitMediaRelayConfigured)
 
 function Get-SanmaoPackageVersion {
   try {
@@ -1047,18 +1018,15 @@ if ($existing) {
   $modeMismatch = $existing.NetworkMode -ne $networkMode
   $lifecycleMismatch = $existing.LifecycleEnabled -ne (-not $Lan.IsPresent)
   $identityStale = Test-SanmaoServerIdentityStale -ServerInfo $existing
-  $buildStale = (Test-SanmaoBuildStale -or Test-SanmaoServedBuildStale -or $identityStale)
+  $buildStale = $identityStale -or (Test-SanmaoServedBuildStale) -or (Test-SanmaoBuildStale)
   if (($modeMismatch -or $lifecycleMismatch -or $buildStale -or $ForceRestart.IsPresent) -and $Lan.IsPresent) { Ensure-SanmaoLanPassword }
   $freeRelayMismatch =
-    ($script:MediaRelayRequired -and -not $script:SharedMediaRelayConfigured -and (
-      $existing.MediaRelayMode -in @('unknown', 'unavailable') -or
-      ($FreeRelay.IsPresent -and $existing.MediaRelayMode -eq 'relay' -and (
-        -not (Test-SanmaoFreeRelayTunnel -Root $root) -or
-        -not (Test-SanmaoFreeRelayReachable -Root $root)
-      ))
+    ($script:FreeRelayRequested -and (
+      $existing.MediaRelayMode -ne 'relay' -or
+      -not (Test-SanmaoFreeRelayTunnel -Root $root) -or
+      -not (Test-SanmaoFreeRelayReachable -Root $root)
     )) -or
-    ($script:SharedMediaRelayConfigured -and $script:MediaRelayRequired -and $existing.MediaRelayMode -in @('unknown', 'unavailable')) -or
-    ($script:SharedMediaRelayConfigured -and (Test-SanmaoFreeRelayTunnel -Root $root)) -or
+    (-not $script:FreeRelayRequested -and (Test-SanmaoFreeRelayTunnel -Root $root)) -or
     (-not $script:MediaRelayRequired -and $existing.MediaRelayMode -eq 'relay')
   if ($modeMismatch -or $lifecycleMismatch -or $buildStale -or $ForceRestart.IsPresent -or $freeRelayMismatch) {
     $reason = if ($freeRelayMismatch -and $script:MediaRelayRequired) { '正在准备免费媒体中转通道' } elseif ($freeRelayMismatch) { '正在关闭不需要的临时通道' } elseif ($ForceRestart.IsPresent) { '正在应用新的局域网管理员密码' } elseif ($modeMismatch) { '正在切换网络共享模式' } elseif ($lifecycleMismatch) { '正在更新本地服务生命周期设置' } elseif ($identityStale) { '检测到当前服务不是本次构建' } else { '检测到源码比当前构建更新' }
@@ -1275,34 +1243,7 @@ $buildIdPath = Join-Path $root '.next\BUILD_ID'
 
 $needBuild = (-not $SkipBuild.IsPresent) -and (($ForceBuild.IsPresent) -or ($env:SANMAO_FORCE_BUILD -eq '1') -or (-not (Test-SanmaoBuildArtifacts)))
 if (-not $needBuild -and -not $SkipBuild.IsPresent) {
-  $buildTime = (Get-Item -LiteralPath $buildIdPath).LastWriteTimeUtc
-  $files = @()
-  foreach ($d in @('app', 'components', 'lib', 'public')) {
-    $dir = Join-Path $root $d
-    if (Test-Path -LiteralPath $dir) { $files += Get-ChildItem -LiteralPath $dir -Recurse -File -Force -ErrorAction SilentlyContinue }
-  }
-  foreach ($f in @('next.config.ts', 'next.config.js', 'tsconfig.json', 'package.json', 'package-lock.json')) {
-    $p = Join-Path $root $f
-    if (Test-Path -LiteralPath $p) { $files += Get-Item -LiteralPath $p }
-  }
-  $files += Get-ChildItem -LiteralPath $root -Filter '.env*' -File -Force -ErrorAction SilentlyContinue
-  $newest = $files | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
-  $needBuild = $true
-  if ($newest -and $newest.LastWriteTimeUtc -lt $buildTime) { $needBuild = $false }
-}
-if (-not $needBuild -and -not $SkipBuild.IsPresent) {
-  $builtSourceFingerprintPath = Join-Path $root '.next\.sanmao-source-fingerprint'
-  $currentSourceFingerprint = Get-SanmaoSourceFingerprint
-  if (-not (Test-Path -LiteralPath $builtSourceFingerprintPath -PathType Leaf)) {
-    $needBuild = $true
-  } else {
-    try {
-      $builtFingerprint = (Get-Content -LiteralPath $builtSourceFingerprintPath -Raw -ErrorAction Stop).Trim().ToLowerInvariant()
-      if (-not $builtFingerprint -or $builtFingerprint -ne $currentSourceFingerprint) { $needBuild = $true }
-    } catch {
-      $needBuild = $true
-    }
-  }
+  $needBuild = Test-SanmaoBuildStale
 }
 
 if ($SkipBuild.IsPresent) {
@@ -1363,27 +1304,28 @@ if (Test-Port $port) {
   Fail "固定端口 $port 已被占用。为避免启动到另一套浏览器数据，已停止自动换端口；请关闭占用进程后重试。"
 }
 
-$freeRelayRequested = Test-SanmaoFreeRelayRequested `
-  -MediaRelayRequired ([bool]$script:MediaRelayRequired) `
-  -SharedMediaRelayConfigured ([bool]$script:SharedMediaRelayConfigured)
-Write-SanmaoLauncherLog "媒体中转启动决策：required=$($script:MediaRelayRequired)，shared=$($script:SharedMediaRelayConfigured)，enabled=$freeRelayRequested" 'INFO'
+$freeRelayRequested = [bool]$script:FreeRelayRequested
+Write-SanmaoLauncherLog "媒体中转启动决策：required=$($script:MediaRelayRequired)，shared=$($script:SharedMediaRelayConfigured)，explicit=$($script:ExplicitMediaRelayConfigured)，enabled=$freeRelayRequested" 'INFO'
 if ($freeRelayRequested) {
+  # Keep a per-run upload token in the launcher/server process tree only.
+  $null = Initialize-SanmaoFreeRelayUploadToken
   # Set relay mode before the Next process starts. The tunnel itself is
   # created after the local health endpoint is ready; otherwise cloudflared
   # can publish an address that points at a service which is not listening yet.
-  Remove-Item Env:SANMAO_RELAY_MODE, Env:SANMAO_RELAY_PUBLIC_BASE_URL -ErrorAction SilentlyContinue
+  Remove-Item Env:SANMAO_RELAY_MODE, Env:SANMAO_RELAY_PUBLIC_BASE_URL, Env:SANMAO_RELAY_FAILOVER_ENABLED -ErrorAction SilentlyContinue
   $env:SANMAO_RELAY_MODE = '1'
+  $env:SANMAO_RELAY_FAILOVER_ENABLED = '1'
   if ($env:SANMAO_MEDIA_RELAY_URL -match '^https://[a-z0-9-]+\.trycloudflare\.com/?$') {
     Remove-Item Env:SANMAO_MEDIA_RELAY_URL -ErrorAction SilentlyContinue
   }
-} elseif (-not $script:MediaRelayRequired -or $script:SharedMediaRelayConfigured) {
-  Remove-Item Env:SANMAO_RELAY_MODE, Env:SANMAO_RELAY_PUBLIC_BASE_URL -ErrorAction SilentlyContinue
+} elseif (-not $script:MediaRelayRequired -or -not $freeRelayRequested) {
+  Remove-Item Env:SANMAO_RELAY_MODE, Env:SANMAO_RELAY_PUBLIC_BASE_URL, Env:SANMAO_RELAY_FAILOVER_ENABLED -ErrorAction SilentlyContinue
   if ($env:SANMAO_MEDIA_RELAY_URL -match '^https://[a-z0-9-]+\.trycloudflare\.com/?$') {
     Remove-Item Env:SANMAO_MEDIA_RELAY_URL -ErrorAction SilentlyContinue
   }
   Stop-SanmaoFreeRelayTunnel -Root $root
-  if ($script:SharedMediaRelayConfigured -and $script:MediaRelayRequired) {
-    Write-SanmaoLauncherLog '已配置固定媒体中转地址，跳过本机临时通道。' 'INFO'
+  if ($script:SharedMediaRelayConfigured -and $script:MediaRelayRequired -and -not $script:ExplicitMediaRelayConfigured) {
+    Write-SanmaoLauncherLog '已配置固定媒体中转地址；本机免费通道作为故障备用。' 'INFO'
   }
 }
 

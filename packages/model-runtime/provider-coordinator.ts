@@ -22,6 +22,7 @@ export type ProviderCoordinatorOptions<T extends ProviderRuntime> = {
   observer?: RuntimeObserver;
   nextAttempt: () => number;
   reportFallback?: (from: T, to: T) => void;
+  reportRetry?: (kind: 'reconnect' | 'rate') => void;
   isCancelled?: (error: unknown) => boolean;
   timeoutMs: number;
   failoverTimeoutMs: number;
@@ -51,7 +52,7 @@ export class ProviderCoordinator<T extends ProviderRuntime> {
   get automatic() { return this.options.requestedModelId === 'auto'; }
   get candidates() { return this.ordered; }
   get hasCandidate() { return Boolean(this.current); }
-  canFailover(payload: { tools?: readonly unknown[] } | undefined) {
+  useShortDeadline(payload: { tools?: readonly unknown[] } | undefined) {
     return this.automatic && this.ordered.length > 1 && !payload?.tools?.length;
   }
   advance() {
@@ -67,16 +68,17 @@ export class ProviderCoordinator<T extends ProviderRuntime> {
     signal: AbortSignal,
     operation: (runtime: T, callSignal: AbortSignal) => Promise<TResponse>,
   ) {
-    const canFailover = this.canFailover(payload);
+    const shortDeadline = this.useShortDeadline(payload);
     return invokeProviderWithFailover({
       current: () => this.current,
-      canFailover,
+      canFailover: this.automatic && this.ordered.length > 1,
+      tools: Boolean(payload.tools?.length),
       advance: () => this.advance(),
       signal,
       operation: (runtime, callSignal) => withProviderResponseDeadline({
         signal,
-        timeoutMs: this.options.timeoutFor?.(runtime, canFailover ? 'failover' : 'manual')
-          || (canFailover ? this.options.failoverTimeoutMs : this.options.timeoutMs),
+        timeoutMs: this.options.timeoutFor?.(runtime, shortDeadline ? 'failover' : 'manual')
+          || (shortDeadline ? this.options.failoverTimeoutMs : this.options.timeoutMs),
         idleTimeoutMs: this.options.idleTimeoutMs,
         operation: (deadlineSignal) => operation(runtime, deadlineSignal || callSignal),
         timeoutError: this.options.timeoutError,
@@ -86,6 +88,7 @@ export class ProviderCoordinator<T extends ProviderRuntime> {
       operationIdPrefix: this.options.operationIdPrefix,
       observer: this.options.observer,
       nextAttempt: this.options.nextAttempt,
+      reportRetry: this.options.reportRetry,
       onSuccess: this.options.health?.onSuccess,
       onFailure: this.options.health?.onFailure,
     });
@@ -108,6 +111,7 @@ export class ProviderCoordinator<T extends ProviderRuntime> {
       operationIdPrefix: this.options.operationIdPrefix,
       observer: this.options.observer,
       nextAttempt: this.options.nextAttempt,
+      reportRetry: this.options.reportRetry,
       onSuccess: this.options.health?.onSuccess,
       onFailure: this.options.health?.onFailure,
     });
@@ -147,6 +151,7 @@ export class ProviderCoordinator<T extends ProviderRuntime> {
       operationIdPrefix: this.options.operationIdPrefix,
       observer: this.options.observer,
       nextAttempt: this.options.nextAttempt,
+      reportRetry: this.options.reportRetry,
       onSuccess: this.options.health?.onSuccess,
       onFailure: this.options.health?.onFailure,
     });

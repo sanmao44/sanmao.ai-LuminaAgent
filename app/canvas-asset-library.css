@@ -83,3 +83,20 @@
 .canvas-asset-action-danger{border-color:var(--danger)!important;background:var(--danger);color:#fff}
 .canvas-asset-action-dialog button:disabled{opacity:.48;cursor:not-allowed}
 .canvas-asset-action-dialog button:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 55%,transparent);outline-offset:2px}
+
+/* Keep selection controls and drop targets visually distinct in the project drawer. */
+@media (min-width: 1024px) {
+  .canvas-asset-drawer :is(header small, .canvas-asset-project-filter span, .canvas-asset-summary span, .canvas-asset-new-collection-head small, .canvas-asset-empty small, .canvas-global-asset-copy p) { font-size: 11px; line-height: 1.45; }
+  .canvas-asset-drawer :is(.canvas-asset-search input, .canvas-asset-kind button, .canvas-asset-project-filter button, .canvas-asset-summary b,
+    .canvas-asset-filters .select-menu-trigger-copy, .canvas-asset-collection-dropzone b, .canvas-asset-new-collection-head b, .canvas-asset-new-collection-form input,
+    .canvas-asset-new-collection-form button, .canvas-global-asset-actions button, .canvas-global-asset-actions a, .canvas-asset-empty b) { font-size: var(--type-caption); }
+  .canvas-asset-drawer .canvas-asset-kind button { display: inline-flex; align-items: center; justify-content: center; gap: 4px; padding-inline: 4px; }
+  .canvas-asset-drawer .canvas-asset-collection-dropzone { margin: 12px; border-color: var(--line-strong); background: var(--panel-2); }
+  .canvas-asset-drawer .canvas-asset-new-collection { grid-template-columns: 1fr; margin: 0 12px 12px; padding: 0; background: none; border: 0; box-shadow: none; }
+  .canvas-asset-drawer .canvas-asset-new-collection-head > span:last-child { display: flex; align-items: baseline; gap: 8px; }
+  .canvas-asset-drawer .canvas-asset-new-collection-icon { display: none; }
+  .canvas-asset-drawer .canvas-asset-new-collection-form button { background: var(--action-solid); color: white; border: 0; box-shadow: none; }
+  .canvas-asset-drawer .canvas-asset-summary { gap: 10px; }
+  .canvas-asset-drawer .canvas-asset-summary b { flex: none; }
+  .canvas-asset-drawer .canvas-global-asset-actions :is(button, a) { display: inline-flex; align-items: center; justify-content: center; gap: 3px; min-height: 28px; }
+}

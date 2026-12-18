@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useRef, useState, type DragEvent, type ReactNode } from "react";
 import type { CanvasReferenceDraft } from "@/lib/canvas/reuse";
 
@@ -84,7 +85,7 @@ export default function CanvasReferenceDraftStrip({
         <div>
           {onPickFromCanvas && (
             <button type="button" disabled={disabled} onClick={onPickFromCanvas}>
-              ⌁ 画布点选
+              <WorkspaceIcon name="pointer" size={15} /> 画布点选
             </button>
           )}
           {onPaste && (
@@ -131,11 +132,11 @@ export default function CanvasReferenceDraftStrip({
               disabled={disabled}
             >
               {reference.kind === "text" ? (
-                <span className="canvas-reference-draft-text-thumb"><b>▤</b><small>{textPreview(reference.text || "")}</small></span>
+                <span className="canvas-reference-draft-text-thumb"><b><WorkspaceIcon name="file" size={16} /></b><small>{textPreview(reference.text || "")}</small></span>
               ) : reference.kind === "video" ? (
                 <video src={reference.url} muted playsInline />
               ) : reference.kind === "audio" ? (
-                <span className="canvas-reference-draft-audio-thumb" aria-label="音频引用">♫</span>
+                <span className="canvas-reference-draft-audio-thumb" aria-label="音频引用"><WorkspaceIcon name="audio" size={18} /></span>
               ) : (
                 <img src={reference.url} alt={reference.name} />
               )}
@@ -149,7 +150,7 @@ export default function CanvasReferenceDraftStrip({
               disabled={disabled}
               onClick={() => onRemove(reference.id)}
             >
-              ×
+              <WorkspaceIcon name="close" size={14} />
             </button>
           </div>
         ))}
@@ -163,7 +164,7 @@ export default function CanvasReferenceDraftStrip({
               else inputRef.current?.click();
             }}
           >
-            <span>＋</span>
+            <span><WorkspaceIcon name="plus" size={18} /></span>
             <small>{onPickFromCanvas ? "从画布选择" : references.length ? "继续添加" : emptyLabel}</small>
           </button>
         )}

@@ -1176,7 +1176,7 @@ export async function assembleCloneVideo(input: AssemblyInput) {
     const outputFile = path.join(input.workingDirectory, 'final.mp4');
     await assembleRenderedSegments(segments, outputFile);
     const buffer = await readFile(outputFile);
-    const stored = await persistVideoBuffer(buffer, 'video/mp4');
+    const stored = await persistVideoBuffer(buffer, 'video/mp4', input.videoStoragePath);
     return { url: stored.url, mime: 'video/mp4', width: dimensions.width, height: dimensions.height, warnings };
   } finally {
     // 生成失败也要清掉片段、字幕和下载的远程素材，避免长任务反复重试把磁盘占满。

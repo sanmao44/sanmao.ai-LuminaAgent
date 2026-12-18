@@ -6,7 +6,7 @@ type ChatFileItem = ChatFile & { sourceSize?: number };
 type AgentChatFileListProps = {
   files: ChatFileItem[];
   Icon: ComponentType<{ name: string; size?: number }>;
-  onDownload: (file: ChatFileItem) => void;
+  onDownload?: (file: ChatFileItem) => void;
   onPreview?: (file: ChatFileItem) => void;
   onRemove?: (file: ChatFileItem) => void;
   isPreviewable: (file: ChatFileItem) => boolean;
@@ -62,7 +62,7 @@ export default function AgentChatFileList({ files, Icon, onDownload, onPreview, 
           </div>
           <div className="message-file-actions">
             {onPreview && isPreviewable(file) ? <button type="button" className="message-file-preview" onClick={(event) => { event.stopPropagation(); onPreview(file); }} title={isVideoFile(file) ? '播放视频' : '预览文件'}><Icon name={isVideoFile(file) ? 'video' : 'preview'} size={14} />{isVideoFile(file) ? '播放预览' : '预览'}</button> : null}
-            {!file.sourceSize ? <button type="button" className="message-file-download" onClick={(event) => { event.stopPropagation(); onDownload(file); }} title="下载到本机"><Icon name="download" size={14} />{/\.zip$/i.test(file.name) ? '下载 ZIP' : '下载'}</button> : null}
+            {onDownload && !file.sourceSize ? <button type="button" className="message-file-download" onClick={(event) => { event.stopPropagation(); onDownload(file); }} title="下载到本机"><Icon name="download" size={14} />{/\.zip$/i.test(file.name) ? '下载 ZIP' : '下载'}</button> : null}
             {onSaveToProject && file.artifactId && !file.projectSaved ? (() => {
               const saved = savedFiles[file.id]?.scope === scope ? savedFiles[file.id] : null;
               const isSaving = savingIds.includes(file.id);

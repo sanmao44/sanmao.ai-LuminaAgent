@@ -1,8 +1,12 @@
 import { isLocalLifecycleEnabled, releaseLocalSession, touchLocalSession } from '@/lib/local-lifecycle';
 import { isTrustedAppRequest } from '@/lib/auth';
 import { ensureLocalSnapshot } from '@/lib/local-snapshots';
+import { purgeExpiredMediaTrash } from '@/lib/generation-log';
 
 export const runtime = 'nodejs';
+
+const MEDIA_TRASH_PURGE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+let lastMediaTrashPurgeAt = 0;
 
 const noStoreHeaders = { 'Cache-Control': 'no-store' };
 
@@ -25,6 +29,10 @@ export async function POST(request: Request) {
     const sessionId = body.sessionId.trim();
     if (body.event === 'heartbeat') {
       touchLocalSession(sessionId);
+      if (Date.now() - lastMediaTrashPurgeAt >= MEDIA_TRASH_PURGE_INTERVAL_MS) {
+        lastMediaTrashPurgeAt = Date.now();
+        await purgeExpiredMediaTrash();
+      }
       await ensureLocalSnapshot();
     }
     else if (body.event === 'close') releaseLocalSession(sessionId);

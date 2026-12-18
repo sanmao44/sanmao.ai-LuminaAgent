@@ -6,7 +6,7 @@ import type { ToolDefinition, ToolGatingContext, ToolPermissions, ToolSource } f
  *
  * v1 的规则很窄，但每条都能说清来源：
  * - 名字不在注册表里 → 拒绝（模型不该调用没声明的工具）。
- * - 本轮门控没通过 → 拒绝（这个工具这轮根本没下发给模型），除非它声明了 acceptUnlisted。
+ * - 本轮门控没通过 → 拒绝（这个工具这轮根本没下发给模型）。
  * - MCP 写入类工具而服务没打开「允许写入」→ 拒绝。
  */
 export type ToolPolicyDecision = {
@@ -45,7 +45,7 @@ export function resolveToolPolicy(
         || `MCP 工具 ${tool.name} 会改动外部数据，需要先在 MCP 面板为「${tool.mcp.serverName}」打开「允许写入」才能调用。`,
     };
   }
-  if (!tool.acceptUnlisted && !tool.gating(context)) {
+  if (!tool.gating(context)) {
     return {
       ...base,
       allowed: false,

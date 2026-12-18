@@ -1,5 +1,13 @@
 import type { CanvasNode } from "@/lib/canvas/types";
 
+// Only shorten the automatic name in tool surfaces. The card keeps the editable name.
+export function defaultDraftMediaLabel(node: CanvasNode) {
+  const { kind, name, status, url } = node.data;
+  if (node.type !== "media" || url || status !== "draft") return null;
+  const label = kind === "image" ? "图片" : kind === "video" ? "视频" : kind === "audio" ? "音频" : null;
+  return label && (!name?.trim() || name.trim() === `空${label}节点`) ? label : null;
+}
+
 export function nodeLabel(node: CanvasNode) {
   const customName = typeof node.data.name === "string" ? node.data.name.trim() : "";
   if (customName) return customName;

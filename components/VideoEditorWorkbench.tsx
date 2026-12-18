@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
 import type {
   CanvasDocument,
@@ -42,13 +43,13 @@ type MoveState = { clipId: string; track: CanvasVideoEditorTrack; offset: number
 type PreviewMoveState = { clipId: string; startX: number; startY: number; pointerX: number; pointerY: number; before: CanvasVideoEditorState } | null;
 
 const TRACKS: Array<{ id: CanvasVideoEditorTrack; label: string; icon: string }> = [
-  { id: "video", label: "视频 · V1", icon: "▶" },
-  { id: "audio", label: "音频 · A1", icon: "♫" },
-  { id: "reference-audio", label: "参考环境音 / 音乐 · A2", icon: "♫" },
-  { id: "caption", label: "字幕", icon: "T" },
-  { id: "graphics", label: "画面字卡", icon: "▣" },
-  { id: "broll", label: "B-roll", icon: "▣" },
-  { id: "effect", label: "动效", icon: "✦" },
+  { id: "video", label: "视频 · V1", icon: "video" },
+  { id: "audio", label: "音频 · A1", icon: "audio" },
+  { id: "reference-audio", label: "参考环境音 / 音乐 · A2", icon: "music" },
+  { id: "caption", label: "字幕", icon: "caption" },
+  { id: "graphics", label: "画面字卡", icon: "image" },
+  { id: "broll", label: "B-roll", icon: "video" },
+  { id: "effect", label: "动效", icon: "motion" },
 ];
 
 const MIN_CLIP_DURATION = 0.05;
@@ -163,7 +164,7 @@ export default function VideoEditorWorkbench({ node, document, onClose, onChange
   const [future, setFuture] = useState<CanvasVideoEditorState[]>([]);
   const [creating, setCreating] = useState(false);
   const [speechCaptionMessage, setSpeechCaptionMessage] = useState<string | null>(null);
-  const [previewBounds, setPreviewBounds] = useState({ width: 0, viewportWidth: 0, viewportHeight: 0 });
+  const [previewBounds, setPreviewBounds] = useState({ width: 0, height: 0, viewportWidth: 0, viewportHeight: 0 });
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const brollVideoRefs = useRef(new Map<string, HTMLVideoElement>());
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -173,6 +174,7 @@ export default function VideoEditorWorkbench({ node, document, onClose, onChange
   const workbenchNodeIdRef = useRef(node.id);
   const previewColumnRef = useRef<HTMLDivElement | null>(null);
   const timelineRef = useRef<HTMLDivElement | null>(null);
+  const trackLabelsRef = useRef<HTMLDivElement | null>(null);
   const videoLaneRef = useRef<HTMLDivElement | null>(null);
   const suppressNextClipClickRef = useRef(false);
   const duration = Math.max(1, draft.projectDuration);
@@ -208,6 +210,7 @@ export default function VideoEditorWorkbench({ node, document, onClose, onChange
     const syncBounds = () => {
       setPreviewBounds({
         width: column.clientWidth,
+        height: column.clientHeight,
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
       });
@@ -461,6 +464,7 @@ export default function VideoEditorWorkbench({ node, document, onClose, onChange
     if (nextTrack) setExtraTrackIds((current) => [...current, nextTrack.id]);
   };
   const timelineWidth = Math.max(560, duration * timelineZoom);
+  const rulerInterval = timelineZoom < 56 ? 2 : 1;
   const timelineLabelWidth = () => {
     // Labels now live in a fixed sibling column; keep this helper for older
     // diagnostics while ensuring coordinates are always timeline-local.
@@ -500,7 +504,9 @@ export default function VideoEditorWorkbench({ node, document, onClose, onChange
     // for the inspector and timeline. The body becomes a vertical scroller on
     // narrow viewports, so the preview never overlaps the inspector.
     const cssHeightLimit = previewBounds.viewportWidth <= 560 ? 220 : previewBounds.viewportWidth <= 820 ? 260 : 420;
-    const maxHeight = Math.max(180, Math.min(cssHeightLimit, previewBounds.viewportHeight * 0.42));
+    // Leave the transport row (43px) and its gap in the measured column when tracks are added.
+    const availableHeight = previewBounds.viewportWidth >= 1024 ? Math.max(1, previewBounds.height - 56) : cssHeightLimit;
+    const maxHeight = Math.min(availableHeight, Math.max(180, Math.min(cssHeightLimit, previewBounds.viewportHeight * 0.42)));
     const width = Math.min(previewBounds.width, maxHeight * previewAspect);
     return {
       width: `${Math.round(width)}px`,
@@ -509,7 +515,7 @@ export default function VideoEditorWorkbench({ node, document, onClose, onChange
     };
   }, [previewAspect, previewBounds]);
   const previewPlaybarStyle: CSSProperties = previewFrameStyle.width
-    ? { width: previewFrameStyle.width, alignSelf: "center" }
+    ? { width: `max(min(100%, 480px), ${previewFrameStyle.width})`, alignSelf: "center" }
     : {};
   const captionPreviewStyle: CSSProperties = activeCaption
     ? {
@@ -734,7 +740,7 @@ export default function VideoEditorWorkbench({ node, document, onClose, onChange
 
   const continuePreviewMove = (clientX: number, clientY: number) => {
     if (!previewMove) return;
-    const width = Math.max(1, previewBounds.width);
+    const width = Math.max(1, Number.parseFloat(String(previewFrameStyle.width)) || previewBounds.width);
     const height = Math.max(1, previewFrameStyle.height ? Number.parseFloat(String(previewFrameStyle.height)) : width / projectAspect);
     const nextX = clamp(previewMove.startX + ((clientX - previewMove.pointerX) / width) * 2, -1, 1);
     const nextY = clamp(previewMove.startY + ((clientY - previewMove.pointerY) / height) * 2, -1, 1);
@@ -816,7 +822,7 @@ export default function VideoEditorWorkbench({ node, document, onClose, onChange
       setPreviewMove(null);
     };
     return watchPointerDrag(handlePointerMove, handlePointerUp);
-  }, [previewMove, previewBounds.width, previewFrameStyle.height, projectAspect]);
+  }, [previewMove, previewBounds.width, previewFrameStyle.width, previewFrameStyle.height, projectAspect]);
 
   useEffect(() => {
     if (!scrubbing) return;
@@ -923,14 +929,14 @@ export default function VideoEditorWorkbench({ node, document, onClose, onChange
     <div className="canvas-modal-backdrop canvas-video-editor-backdrop" onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onPointerMove={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} onContextMenu={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()}>
       <section className={`canvas-workbench canvas-video-editor-workbench tool-${toolMode}`} role="dialog" aria-modal="true" aria-labelledby="canvas-video-editor-title" onPointerDown={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()} onClick={(event) => { const control = event.target instanceof Element ? event.target.closest("button, select") : null; if (control instanceof HTMLElement) control.blur(); }}>
         <header className="canvas-workbench-head">
-          <div className="canvas-workbench-title"><span className="canvas-video-editor-icon" aria-hidden="true">✂</span><div><b id="canvas-video-editor-title">视频剪辑工作台</b><small>{String(node.data.name || "视频编辑节点")} · 草稿不会修改原视频</small></div></div>
-          <div className="canvas-workbench-head-actions"><span className="canvas-video-editor-plan-badge">编辑草稿</span><button type="button" onClick={undo} disabled={!history.length} aria-label="撤销" title="撤销（Ctrl+Z）">↶</button><button type="button" onClick={redo} disabled={!future.length} aria-label="重做" title="重做（Ctrl+Shift+Z）">↷</button><button type="button" className="canvas-video-editor-create" onClick={() => void createOutput()} disabled={!videoSourceAvailable || creating} title="创建剪辑：将整条时间线导出为新节点">{creating ? "导出中…" : "导出成片"}</button><button type="button" onClick={onClose} disabled={creating} aria-label="关闭视频剪辑工作台" title="关闭">×</button></div>
+          <div className="canvas-workbench-title"><span className="canvas-video-editor-icon" aria-hidden="true"><WorkspaceIcon name="cut" size={20} /></span><div><b id="canvas-video-editor-title">视频剪辑工作台</b><small>{String(node.data.name || "视频编辑节点")} · 草稿不会修改原视频</small></div></div>
+          <div className="canvas-workbench-head-actions"><span className="canvas-video-editor-plan-badge">编辑草稿</span><button type="button" onClick={undo} disabled={!history.length} aria-label="撤销" title="撤销（Ctrl+Z）"><WorkspaceIcon name="undo" size={16} /></button><button type="button" onClick={redo} disabled={!future.length} aria-label="重做" title="重做（Ctrl+Shift+Z）"><WorkspaceIcon name="redo" size={16} /></button><button type="button" className="canvas-video-editor-create" onClick={() => void createOutput()} disabled={!videoSourceAvailable || creating} title="创建剪辑：将整条时间线导出为新节点">{creating ? "导出中…" : "导出成片"}</button><button type="button" onClick={onClose} disabled={creating} aria-label="关闭视频剪辑工作台" title="关闭"><WorkspaceIcon name="close" size={16} /></button></div>
         </header>
 
         <div className="canvas-video-editor-body">
           <div className="canvas-video-editor-preview-column" ref={previewColumnRef}>
             <div className="canvas-video-editor-preview" style={{ ...previewFrameStyle, ...previewLayoutStyle }} aria-label="视频剪辑预览" onPointerDown={beginPreviewMove} onWheel={adjustPreviewScale}>
-              {previewNode?.data.url && previewNode.data.kind === "video" ? <video ref={videoRef} src={String(previewNode.data.url)} playsInline preload="metadata" style={previewStyle} onTimeUpdate={(event) => { if (!playing || transportRate < 0 || !activeVideo) return; const playbackRate = activeVideo.playbackRate || 1; const sourceElapsed = (event.currentTarget.currentTime - activeVideo.sourceOffset) / playbackRate; setCurrentTime(clamp(activeVideo.start + sourceElapsed / Math.max(1, transportRate), activeVideo.start, clipEnd(activeVideo))); }} /> : previewNode?.data.url && previewNode.data.kind === "image" ? <img src={String(previewNode.data.url)} alt={String(previewNode.data.name || "视频画面")} style={previewStyle} /> : <div className="canvas-video-editor-preview-empty"><span>✂</span><b>等待视频素材</b><small>连接一个视频节点后即可裁剪和创建新片段</small></div>}
+              {previewNode?.data.url && previewNode.data.kind === "video" ? <video ref={videoRef} src={String(previewNode.data.url)} playsInline preload="metadata" style={previewStyle} onTimeUpdate={(event) => { if (!playing || transportRate < 0 || !activeVideo) return; const playbackRate = activeVideo.playbackRate || 1; const sourceElapsed = (event.currentTarget.currentTime - activeVideo.sourceOffset) / playbackRate; setCurrentTime(clamp(activeVideo.start + sourceElapsed / Math.max(1, transportRate), activeVideo.start, clipEnd(activeVideo))); }} /> : previewNode?.data.url && previewNode.data.kind === "image" ? <img src={String(previewNode.data.url)} alt={String(previewNode.data.name || "视频画面")} style={previewStyle} /> : <div className="canvas-video-editor-preview-empty"><span><WorkspaceIcon name="cut" size={28} /></span><b>等待视频素材</b><small>连接一个视频节点后即可裁剪和创建新片段</small></div>}
               {activeBrollClips.map((clip) => {
                 const source = sourceNodeForClip(document, clip);
                 if (!source?.data.url) return null;
@@ -946,7 +952,7 @@ export default function VideoEditorWorkbench({ node, document, onClose, onChange
               {activeGraphics?.text && <div className="canvas-video-editor-caption-preview canvas-video-editor-graphics-preview" style={graphicsPreviewStyle}>{activeGraphics.text}</div>}
               <span className="canvas-video-editor-timecode">{timecodeLabel(currentTime, true)} / {timecodeLabel(duration, true)}</span>
             </div>
-            <div className="canvas-video-editor-playbar" style={previewPlaybarStyle}><button type="button" onClick={() => seek(0)} title="回到开头（Home）" aria-label="回到开头">|&lt;</button><button type="button" className="primary" onClick={togglePlayback} title={playing ? "暂停（K / 空格）" : "播放（空格）"} aria-label={playing ? "暂停" : "播放"}>{playing ? "Ⅱ" : "▶"}</button><button type="button" onClick={() => seek(duration)} title="跳到结尾（End）" aria-label="跳到结尾">&gt;|</button><input type="range" min="0" max={duration} step="0.01" value={Math.min(currentTime, duration)} onChange={(event) => seek(Number(event.target.value))} aria-label="播放头位置"/><output>{timecodeLabel(currentTime, true)}</output><span className="canvas-video-editor-transport-hint">J {transportRate < 0 ? `${Math.abs(transportRate)}×` : "倒放"} · K 停止 · L {transportRate > 0 && playing ? `${transportRate}×` : "正放"}</span></div>
+            <div className="canvas-video-editor-playbar" style={previewPlaybarStyle}><button type="button" onClick={() => seek(0)} title="回到开头（Home）" aria-label="回到开头"><WorkspaceIcon name="first" size={16} /></button><button type="button" className="primary" onClick={togglePlayback} title={playing ? "暂停（K / 空格）" : "播放（空格）"} aria-label={playing ? "暂停" : "播放"}><WorkspaceIcon name={playing ? "pause" : "play"} size={18} /></button><button type="button" onClick={() => seek(duration)} title="跳到结尾（End）" aria-label="跳到结尾"><WorkspaceIcon name="last" size={16} /></button><input type="range" min="0" max={duration} step="0.01" value={Math.min(currentTime, duration)} onChange={(event) => seek(Number(event.target.value))} aria-label="播放头位置"/><output>{timecodeLabel(currentTime, true)}</output><span className="canvas-video-editor-transport-hint">J {transportRate < 0 ? `${Math.abs(transportRate)}×` : "倒放"} · K 停止 · L {transportRate > 0 && playing ? `${transportRate}×` : "正放"}</span></div>
           </div>
           {(() => {
             const clip = activeAudioClips[0];
@@ -989,9 +995,9 @@ export default function VideoEditorWorkbench({ node, document, onClose, onChange
               {selectedClip.track === "video" && selectedClip.start > 0 && <div className="canvas-video-editor-transform canvas-video-editor-transition-settings"><div className="canvas-video-editor-section-title"><b>入场转场</b><small>保留参考片的镜头衔接</small></div><div className="canvas-video-editor-choice"><span>类型</span><div><button type="button" className={!selectedClip.transitionIn || selectedClip.transitionIn === "cut" ? "active" : ""} onClick={() => setClipPatch({ transitionIn: "cut", transitionDuration: 0 })}>硬切</button><button type="button" className={selectedClip.transitionIn === "fade" ? "active" : ""} onClick={() => setClipPatch({ transitionIn: "fade" })}>淡入</button><button type="button" className={selectedClip.transitionIn === "dissolve" ? "active" : ""} onClick={() => setClipPatch({ transitionIn: "dissolve" })}>叠化</button><button type="button" className={selectedClip.transitionIn === "wipe" ? "active" : ""} onClick={() => setClipPatch({ transitionIn: "wipe" })}>擦除</button><button type="button" className={selectedClip.transitionIn === "slide" ? "active" : ""} onClick={() => setClipPatch({ transitionIn: "slide" })}>滑入</button></div></div>{selectedClip.transitionIn && selectedClip.transitionIn !== "cut" && selectedClip.transitionIn !== "none" && <><label className="canvas-video-editor-range-field"><span>时长</span><div><input aria-label="转场时长" type="range" min="0.05" max="2" step="0.01" value={selectedClip.transitionDuration ?? 0.24} onChange={(event) => setClipPatch({ transitionDuration: Number(event.target.value) })} /><output>{(selectedClip.transitionDuration ?? 0.24).toFixed(2)}s</output></div></label><div className="canvas-video-editor-choice"><span>方向</span><div><button type="button" className={(selectedClip.transitionDirection || "left") === "left" ? "active" : ""} onClick={() => setClipPatch({ transitionDirection: "left" })}>左</button><button type="button" className={selectedClip.transitionDirection === "right" ? "active" : ""} onClick={() => setClipPatch({ transitionDirection: "right" })}>右</button><button type="button" className={selectedClip.transitionDirection === "up" ? "active" : ""} onClick={() => setClipPatch({ transitionDirection: "up" })}>上</button><button type="button" className={selectedClip.transitionDirection === "down" ? "active" : ""} onClick={() => setClipPatch({ transitionDirection: "down" })}>下</button></div></div></>}</div>}
               {selectedClip.track === "video" && <div className="canvas-video-editor-transform canvas-video-editor-motion-settings"><div className="canvas-video-editor-section-title"><b>运动路径</b><small>按参考镜头分析结果插值</small></div><div className="canvas-video-editor-choice"><span>类型</span><div><button type="button" className={!selectedClip.motionPath || selectedClip.motionPath === "none" ? "active" : ""} onClick={() => setClipPatch({ motionPath: "none" })}>静止</button><button type="button" className={selectedClip.motionPath === "pan-left" ? "active" : ""} onClick={() => setClipPatch({ motionPath: "pan-left" })}>左移</button><button type="button" className={selectedClip.motionPath === "pan-right" ? "active" : ""} onClick={() => setClipPatch({ motionPath: "pan-right" })}>右移</button><button type="button" className={selectedClip.motionPath === "zoom-in" ? "active" : ""} onClick={() => setClipPatch({ motionPath: "zoom-in" })}>推近</button><button type="button" className={selectedClip.motionPath === "zoom-out" ? "active" : ""} onClick={() => setClipPatch({ motionPath: "zoom-out" })}>拉远</button></div></div><div className="canvas-video-editor-choice"><span>垂直</span><div><button type="button" className={selectedClip.motionPath === "pan-up" ? "active" : ""} onClick={() => setClipPatch({ motionPath: "pan-up" })}>上移</button><button type="button" className={selectedClip.motionPath === "pan-down" ? "active" : ""} onClick={() => setClipPatch({ motionPath: "pan-down" })}>下移</button></div></div></div>}
               {selectedClip.track === "video" && <><div className="canvas-video-editor-choice"><span>速度</span><div>{([0.5, 1, 1.5, 2] as const).map((rate) => <button type="button" key={rate} className={(selectedClip.playbackRate || 1) === rate ? "active" : ""} onClick={() => setClipPatch({ playbackRate: rate })}>{rate}x</button>)}</div></div><div className="canvas-video-editor-choice"><span>显示方式</span><div><button type="button" className={(selectedClip.fit || "contain") === "contain" ? "active" : ""} onClick={() => setClipPatch({ fit: "contain" })}>适应</button><button type="button" className={selectedClip.fit === "cover" ? "active" : ""} onClick={() => setClipPatch({ fit: "cover" })}>填充</button></div></div><div className="canvas-video-editor-transform"><div className="canvas-video-editor-section-title"><b>画面变换</b><small>拖动预览或调整参数</small></div><label className="canvas-video-editor-range-field"><span>缩放</span><div><input aria-label="素材缩放" type="range" min="0.1" max="4" step="0.05" value={selectedClip.scale ?? 1} onChange={(event) => setClipPatch({ scale: Number(event.target.value) })} /><output>{Math.round((selectedClip.scale ?? 1) * 100)}%</output></div></label><label className="canvas-video-editor-range-field"><span>X 位置</span><div><input aria-label="素材 X 位置" type="range" min="-1" max="1" step="0.01" value={selectedClip.x ?? 0} onChange={(event) => setClipPatch({ x: Number(event.target.value) })} /><output>{(selectedClip.x ?? 0).toFixed(2)}</output></div></label><label className="canvas-video-editor-range-field"><span>Y 位置</span><div><input aria-label="素材 Y 位置" type="range" min="-1" max="1" step="0.01" value={selectedClip.y ?? 0} onChange={(event) => setClipPatch({ y: Number(event.target.value) })} /><output>{(selectedClip.y ?? 0).toFixed(2)}</output></div></label><label className="canvas-video-editor-range-field"><span>不透明度</span><div><input aria-label="素材不透明度" type="range" min="0" max="1" step="0.05" value={selectedClip.opacity ?? 1} onChange={(event) => setClipPatch({ opacity: Number(event.target.value) })} /><output>{Math.round((selectedClip.opacity ?? 1) * 100)}%</output></div></label><button type="button" className="canvas-video-editor-reset-transform" onClick={() => setClipPatch({ scale: 1, x: 0, y: 0, opacity: 1 })}>重置变换</button></div></>}
-              <div className="canvas-video-editor-inspector-actions"><button type="button" onClick={splitSelected} disabled={!canSplitSelected} title="在播放头处分割">✂ 分割</button><button type="button" className="danger" onClick={deleteSelected} title="删除片段">删除</button></div>
+              <div className="canvas-video-editor-inspector-actions"><button type="button" onClick={splitSelected} disabled={!canSplitSelected} title="在播放头处分割"><WorkspaceIcon name="cut" size={16} /> 分割</button><button type="button" className="danger" onClick={deleteSelected} title="删除片段">删除</button></div>
             </div> : <div className="canvas-video-editor-inspector-empty"><b>未选择片段</b><small>点击时间轴中的片段查看属性，或点击空白查看项目状态。</small><div><span>项目时长</span><b>{timecodeLabel(duration, true)}</b></div><div><span>视频片段</span><b>{draft.clips.filter((clip) => clip.track === "video").length} 个</b></div></div>}
-            <div className="canvas-video-editor-inspector-footer"><button type="button" onClick={() => { const next = addVideoEditorCaption(draft, "新字幕", currentTime, 3); emit(next); setSelectedClipId(next.clips.at(-1)?.id || null); }}>＋ 添加字幕</button><span>{draft.clips.length} 个片段</span></div>
+            <div className="canvas-video-editor-inspector-footer"><button type="button" onClick={() => { const next = addVideoEditorCaption(draft, "新字幕", currentTime, 3); emit(next); setSelectedClipId(next.clips.at(-1)?.id || null); }}><WorkspaceIcon name="plus" size={14} /> 添加字幕</button><span>{draft.clips.length} 个片段</span></div>
           </aside>
         </div>
 
@@ -999,34 +1005,41 @@ export default function VideoEditorWorkbench({ node, document, onClose, onChange
           <div className="canvas-video-editor-timeline-toolbar">
             <div><b>时间线</b><small>{draft.aspect} · {projectSize.width}×{projectSize.height} · {draft.fps} fps · {timecodeLabel(duration)}</small></div>
             <div className="canvas-video-editor-timeline-actions">
-              <div className="canvas-video-editor-tool-toggle" role="group" aria-label="编辑工具"><button type="button" className={toolMode === "select" ? "active" : ""} onClick={() => setToolMode("select")} title="选择工具（V）">V</button><button type="button" className={toolMode === "razor" ? "active" : ""} onClick={() => setToolMode("razor")} title="剃刀工具（C）">✂ C</button></div>
-              <button type="button" className={`canvas-video-editor-snap${snapEnabled ? " active" : ""}`} onClick={() => setSnapEnabled((value) => !value)} title="切换时间线吸附（拖动片段时）">吸附</button>
+              <div className="canvas-video-editor-tool-toggle" role="group" aria-label="编辑工具"><button type="button" className={toolMode === "select" ? "active" : ""} onClick={() => setToolMode("select")} aria-pressed={toolMode === "select"} aria-label="选择工具" title="选择工具（V）"><WorkspaceIcon name="pointer" size={16} /> V</button><button type="button" className={toolMode === "razor" ? "active" : ""} onClick={() => setToolMode("razor")} aria-pressed={toolMode === "razor"} aria-label="剃刀工具" title="剃刀工具（C）"><WorkspaceIcon name="cut" size={16} /> C</button></div>
+              <button type="button" className={`canvas-video-editor-snap${snapEnabled ? " active" : ""}`} onClick={() => setSnapEnabled((value) => !value)} aria-pressed={snapEnabled} title="切换时间线吸附（拖动片段时）"><WorkspaceIcon name="snap" size={15} /> 吸附</button>
               <label className="canvas-video-editor-project-setting"><span>比例</span><SelectMenu ariaLabel="项目比例" className="canvas-video-editor-project-select" menuClassName="canvas-video-editor-project-menu" menuWidth={112} value={draft.aspect} options={ASPECT_PRESETS.map((aspect) => ({ value: aspect, label: aspect }))} onChange={(aspect) => emit({ ...draft, aspect })} /></label>
               <label className="canvas-video-editor-project-setting"><span>分辨率</span><SelectMenu ariaLabel="项目分辨率" className="canvas-video-editor-project-select" menuClassName="canvas-video-editor-project-menu" menuWidth={112} value={draft.resolution || "1080p"} options={RESOLUTION_PRESETS.map((resolution) => ({ value: resolution, label: resolution }))} onChange={(resolution) => emit({ ...draft, resolution: resolution as CanvasVideoEditorState["resolution"] })} /></label>
               {draft.clips.some((clip) => clip.track === "reference-audio") && <label className="canvas-video-editor-project-setting canvas-video-editor-ducking-setting"><input type="checkbox" checked={draft.referenceAudioDucking === true} onChange={(event) => emit({ ...draft, referenceAudioDucking: event.target.checked })} /><span>配音压低环境音</span></label>}
-              <button type="button" onClick={splitSelected} disabled={!canSplitSelected} title="在播放头处分割（S）">✂ 分割 <kbd>S</kbd></button>
+              <button type="button" onClick={splitSelected} disabled={!canSplitSelected} title="在播放头处分割（S）"><WorkspaceIcon name="cut" size={16} /> 分割 <kbd>S</kbd></button>
               <button type="button" onClick={deleteSelected} disabled={!selectedClip} title="删除所选片段（Delete）">删除 <kbd>Del</kbd></button>
-              <button type="button" className="canvas-video-editor-icon-button" onClick={() => setTimeDisplayMode((value) => value === "seconds" ? "frames" : "seconds")} aria-label={timeDisplayMode === "seconds" ? "切换为按帧显示时间码" : "切换为按秒显示时间码"} title={timeDisplayMode === "seconds" ? "按秒显示时间码" : "按帧显示时间码"}>{timeDisplayMode === "seconds" ? "s" : "▦"}</button>
-              <button type="button" className="canvas-video-editor-icon-button" onClick={addTrack} disabled={!canAddTrack} aria-label="添加轨道" title={canAddTrack ? "添加轨道" : "所有轨道已显示"}>＋</button>
-               <div className="canvas-video-editor-zoom"><button type="button" onClick={() => adjustTimelineZoom(-12)} aria-label="缩小时间线" title="缩小时间线">−</button><span>{Math.round(timelineZoom)} px/{timeDisplayMode === "frames" ? "帧" : "s"}</span><button type="button" onClick={() => adjustTimelineZoom(12)} aria-label="放大时间线" title="放大时间线">＋</button></div>
+              <button type="button" className="canvas-video-editor-icon-button" onClick={() => setTimeDisplayMode((value) => value === "seconds" ? "frames" : "seconds")} aria-label={timeDisplayMode === "seconds" ? "切换为按帧显示时间码" : "切换为按秒显示时间码"} title={timeDisplayMode === "seconds" ? "按秒显示时间码" : "按帧显示时间码"}>{timeDisplayMode === "seconds" ? "s" : <WorkspaceIcon name="grid" size={15} />}</button>
+              <button type="button" className="canvas-video-editor-icon-button" onClick={addTrack} disabled={!canAddTrack} aria-label="添加轨道" title={canAddTrack ? "添加轨道" : "所有轨道已显示"}><WorkspaceIcon name="plus" size={15} /></button>
+               <div className="canvas-video-editor-zoom"><button type="button" onClick={() => adjustTimelineZoom(-12)} aria-label="缩小时间线" title="缩小时间线"><WorkspaceIcon name="minus" size={15} /></button><span>{Math.round(timelineZoom)} px/{timeDisplayMode === "frames" ? "帧" : "s"}</span><button type="button" onClick={() => adjustTimelineZoom(12)} aria-label="放大时间线" title="放大时间线"><WorkspaceIcon name="plus" size={15} /></button></div>
             </div>
           </div>
           <div className="canvas-video-editor-shortcuts"><span><kbd>Space</kbd> 播放</span><span><kbd>J</kbd><kbd>K</kbd><kbd>L</kbd> 变速播放</span><span><kbd>I</kbd><kbd>O</kbd> 入点/出点</span><span><kbd>Alt/Ctrl+滚轮</kbd> 缩放</span><span><kbd>s/帧</kbd> 时间码</span><span className="canvas-video-editor-mark-readout">{inPoint === null ? "入点 —" : `入点 ${timecodeLabel(inPoint, true)}`} · {outPoint === null ? "出点 —" : `出点 ${timecodeLabel(outPoint, true)}`}<button type="button" onClick={clearMarks} disabled={inPoint === null && outPoint === null}>清除</button></span></div>
           <div className="canvas-video-editor-timeline-layout">
-            <div className="canvas-video-editor-track-label-column">
+            <div ref={trackLabelsRef} className="canvas-video-editor-track-label-column" onWheel={(event) => {
+              if (timelineRef.current && !event.ctrlKey && !event.metaKey && !event.altKey) {
+                event.stopPropagation();
+                timelineRef.current.scrollTop += event.deltaY;
+              }
+            }}>
               <div className="canvas-video-editor-ruler-label-spacer" />
               {allTracks.map((track) => {
                 const muted = draft.mutedTracks.includes(track.id);
                 const trackEnabled = !draft.disabledTracks?.includes(track.id);
-                return <div className={`canvas-video-editor-track-label-row track-${track.id}`} key={track.id}><div className="canvas-video-editor-track-label"><span>{track.icon}</span><b>{track.label}</b><button type="button" className="canvas-video-editor-track-toggle" onClick={() => emit(toggleVideoEditorTrackEnabled(draft, track.id))} aria-pressed={trackEnabled} aria-label={trackEnabled ? `关闭${track.label}` : `开启${track.label}`} title={trackEnabled ? "关闭轨道" : "开启轨道"}>{trackEnabled ? "◉" : "○"}</button>{track.id !== "caption" && <button type="button" className="canvas-video-editor-track-mute" onClick={() => emit(toggleVideoEditorTrackMute(draft, track.id))} aria-label={muted ? `取消静音${track.label}` : `静音${track.label}`} title={muted ? "取消静音" : "静音"}>{muted ? "♩̸" : "♩"}</button>}</div></div>;
+                return <div className={`canvas-video-editor-track-label-row track-${track.id}`} key={track.id}><div className="canvas-video-editor-track-label"><span><WorkspaceIcon name={track.icon} size={15} /></span><b title={track.label}>{track.label}</b><button type="button" className="canvas-video-editor-track-toggle" onClick={() => emit(toggleVideoEditorTrackEnabled(draft, track.id))} aria-pressed={trackEnabled} aria-label={trackEnabled ? `关闭${track.label}` : `开启${track.label}`} title={trackEnabled ? "关闭轨道" : "开启轨道"}><WorkspaceIcon name={trackEnabled ? "preview" : "hidden"} size={14} /></button>{track.id !== "caption" && <button type="button" className="canvas-video-editor-track-mute" aria-pressed={muted} onClick={() => emit(toggleVideoEditorTrackMute(draft, track.id))} aria-label={muted ? `取消静音${track.label}` : `静音${track.label}`} title={muted ? "取消静音" : "静音"}><WorkspaceIcon name={muted ? "muted" : "volume"} size={14} /></button>}</div></div>;
               })}
             </div>
-            <div ref={timelineRef} className="canvas-video-editor-timeline" data-canvas-wheel-isolate onWheel={handleTimelineWheel}>
-              <div className="canvas-video-editor-timeline-content" style={{ width: timelineWidth }}>
-                <div className="canvas-video-editor-timeline-ruler" style={{ width: timelineWidth }} onPointerDown={(event) => beginScrub(event, true)} onPointerMove={continueScrub} onPointerUp={endScrub} onPointerCancel={endScrub}>{markedRange && <i className="canvas-video-editor-mark-range" style={markedRange} aria-hidden="true" />}{Array.from({ length: Math.floor(duration) + 1 }, (_, index) => <span key={index} style={{ left: index * timelineZoom }}>{timecodeLabel(index)}</span>)}{inPoint !== null && <b className="canvas-video-editor-mark in" style={{ left: inPoint * timelineZoom }} aria-label="入点" />} {outPoint !== null && <b className="canvas-video-editor-mark out" style={{ left: outPoint * timelineZoom }} aria-label="出点" />}<i className="canvas-video-editor-playhead" style={{ left: currentTime * timelineZoom }} /></div>
+            <div ref={timelineRef} className="canvas-video-editor-timeline" data-canvas-wheel-isolate onWheel={handleTimelineWheel} onScroll={(event) => {
+              if (trackLabelsRef.current) trackLabelsRef.current.scrollTop = event.currentTarget.scrollTop;
+            }}>
+              <div className="canvas-video-editor-timeline-content" style={{ width: timelineWidth, "--second-width": `${timelineZoom}px` } as CSSProperties}>
+                <div className="canvas-video-editor-timeline-ruler" style={{ width: timelineWidth }} onPointerDown={(event) => beginScrub(event, true)} onPointerMove={continueScrub} onPointerUp={endScrub} onPointerCancel={endScrub}>{markedRange && <i className="canvas-video-editor-mark-range" style={markedRange} aria-hidden="true" />}{Array.from({ length: Math.floor(duration / rulerInterval) + 1 }, (_, index) => <span key={index} style={{ left: index * rulerInterval * timelineZoom }}>{timecodeLabel(index * rulerInterval)}</span>)}{inPoint !== null && <b className="canvas-video-editor-mark in" style={{ left: inPoint * timelineZoom }} aria-label="入点" />} {outPoint !== null && <b className="canvas-video-editor-mark out" style={{ left: outPoint * timelineZoom }} aria-label="出点" />}<i className="canvas-video-editor-playhead" style={{ left: currentTime * timelineZoom }} /></div>
                 {allTracks.map((track) => {
               const trackClips = draft.clips.filter((clip) => clip.track === track.id);
-              return <div className={`canvas-video-editor-track-row track-${track.id}`} key={track.id}><div ref={track.id === "video" ? videoLaneRef : undefined} className={`canvas-video-editor-track-lane${draft.disabledTracks?.includes(track.id) ? " disabled" : ""}`} style={{ width: timelineWidth }} onPointerDown={(event) => beginScrub(event, true)} onPointerMove={continueScrub} onPointerUp={endScrub} onPointerCancel={endScrub}>{markedRange && <i className="canvas-video-editor-mark-range" style={markedRange} aria-hidden="true" />}{trackClips.map((clip) => <div key={clip.id} className={`canvas-video-editor-clip clip-${clip.type}${clip.id === selectedClipId ? " selected" : ""}`} style={{ left: clip.start * timelineZoom, width: Math.max(30, clip.duration * timelineZoom) }}><button type="button" className="canvas-video-editor-clip-select" onPointerDown={(event) => beginMove(event, clip)} onClick={() => { if (suppressNextClipClickRef.current) { suppressNextClipClickRef.current = false; return; } setSelectedClipId(clip.id); }} title={`${clipLabel(clip)} · ${timecodeLabel(clip.duration, true)} · 拖动移动`}><span>{clip.type === "caption" ? "T" : track.icon}</span><b>{clipLabel(clip)}</b><small>{timecodeLabel(clip.duration, true)}</small></button>{clip.id === selectedClipId && clip.track !== "caption" && <><button type="button" className="canvas-video-editor-trim start" aria-label="裁剪开始时间" onPointerDown={(event) => beginTrim(event, clip.id, "start")} /><button type="button" className="canvas-video-editor-trim end" aria-label="裁剪结束时间" onPointerDown={(event) => beginTrim(event, clip.id, "end")} /></>}</div>)}<i className="canvas-video-editor-playhead" style={{ left: currentTime * timelineZoom }} /></div></div>;
+              return <div className={`canvas-video-editor-track-row track-${track.id}`} key={track.id}><div ref={track.id === "video" ? videoLaneRef : undefined} className={`canvas-video-editor-track-lane${draft.disabledTracks?.includes(track.id) ? " disabled" : ""}`} style={{ width: timelineWidth }} onPointerDown={(event) => beginScrub(event, true)} onPointerMove={continueScrub} onPointerUp={endScrub} onPointerCancel={endScrub}>{markedRange && <i className="canvas-video-editor-mark-range" style={markedRange} aria-hidden="true" />}{trackClips.map((clip) => <div key={clip.id} className={`canvas-video-editor-clip clip-${clip.type}${clip.id === selectedClipId ? " selected" : ""}`} style={{ left: clip.start * timelineZoom, width: Math.max(30, clip.duration * timelineZoom) }}><button type="button" className="canvas-video-editor-clip-select" onPointerDown={(event) => beginMove(event, clip)} onClick={() => { if (suppressNextClipClickRef.current) { suppressNextClipClickRef.current = false; return; } setSelectedClipId(clip.id); }} title={`${clipLabel(clip)} · ${timecodeLabel(clip.duration, true)} · 拖动移动`}><span><WorkspaceIcon name={clip.type === "caption" ? "caption" : track.icon} size={14} /></span><b>{clipLabel(clip)}</b><small>{timecodeLabel(clip.duration, true)}</small></button>{clip.id === selectedClipId && clip.track !== "caption" && <><button type="button" className="canvas-video-editor-trim start" aria-label="裁剪开始时间" onPointerDown={(event) => beginTrim(event, clip.id, "start")} /><button type="button" className="canvas-video-editor-trim end" aria-label="裁剪结束时间" onPointerDown={(event) => beginTrim(event, clip.id, "end")} /></>}</div>)}<i className="canvas-video-editor-playhead" style={{ left: currentTime * timelineZoom }} /></div></div>;
               })}
               </div>
             </div>

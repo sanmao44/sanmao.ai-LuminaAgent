@@ -1,17 +1,22 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { mergeCommandSteps } from "@/lib/agent/command-step-history";
 import { AgentCommandRunning } from "@/components/AgentCommandSteps";
-import type { AgentCommandFile, AgentCommandStep } from "@/packages/contracts/local-command";
-import { resumeAgentRun, type AgentApproval, type AgentFilesystemUndo, type AgentMcpToolUse } from "@/lib/agent-client";
+import type { AgentCommandFile } from "@/packages/contracts/local-command";
+import type { AgentExecutionStep } from "@/packages/contracts/agent-execution-step";
+import { resumeAgentRun, type AgentApproval, type AgentResumeResult, type AgentFilesystemUndo, type AgentMcpToolUse } from "@/lib/agent-client";
 
 export type AgentApprovalOutcome = {
+  remoteDelivery?: AgentResumeResult['remoteDelivery'];
+  agentRunStatus?: AgentResumeResult['agentRunStatus'];
+  verificationGap?: AgentResumeResult['verificationGap'];
   message: string;
   approval?: AgentApproval;
   rejected?: boolean;
   mcpTools?: AgentMcpToolUse[];
   filesystemUndos?: AgentFilesystemUndo[];
-  commandSteps?: AgentCommandStep[];
+  commandSteps?: AgentExecutionStep[];
   files?: AgentCommandFile[];
 };
 
@@ -47,22 +52,23 @@ type Props = {
  */
 export default function AgentApprovalCard({ approval, onResolved }: Props) {
   const [busy, setBusy] = useState(false);
-  const [steps, setSteps] = useState<AgentCommandStep[]>([]);
+  const [steps, setSteps] = useState<AgentExecutionStep[]>([]);
   const active = useRef<AbortController | null>(null);
   const [error, setError] = useState("");
   const expired = Number(approval?.expiresAt || 0) <= Date.now();
   const calls = Array.isArray(approval?.calls) ? approval.calls : [];
-  const command = calls.some((call) => call.operation?.type === "project-command" || call.operation?.type === "project-typecheck" || call.operation?.type === "project-terminal" || call.operation?.type === "hyperframes-render");
+  const command = calls.some((call) => call.operation?.type === "project-command" || call.operation?.type === "project-typecheck" || call.operation?.type === "project-terminal" || call.operation?.type === "hyperframes-render" || call.operation?.type === "install-package");
+  const terminal = calls.length === 1 && calls[0].operation?.type === 'project-terminal';
   const policyNote = POLICY_NOTES[String(approval?.policy || "")] || "";
 
   async function decide(action: "approve" | "reject") {
     if (active.current) return;
     const controller = new AbortController();
     active.current = controller;
-    const observed = new Map<string, AgentCommandStep>();
+    const observed = new Map<string, AgentExecutionStep>();
     setBusy(true);
     setError("");
-    const onCommandStep = (step: AgentCommandStep) => {
+    const onCommandStep = (step: AgentExecutionStep) => {
       observed.set(step.id, step);
       setSteps([...observed.values()]);
     };
@@ -71,13 +77,18 @@ export default function AgentApprovalCard({ approval, onResolved }: Props) {
         signal: controller.signal,
         ...(command ? { onCommandStep } : {}),
       });
+      const receipts = mergeCommandSteps([...observed.values()], result.commandSteps);
+      const unconfirmed = receipts.some(step => step.state === 'unknown' && step.kind !== 'omitted');
       onResolved?.({
-        message: String(result.message || (result.rejected ? "已取消这一步操作，没有执行。" : "已执行完成。")),
+        message: unconfirmed ? "未收到最终执行回执，请先核对实际结果。" : String(result.message || (result.rejected ? "已取消这一步操作，没有执行。" : "已执行完成。")),
         approval: result.approval,
+        agentRunStatus: result.agentRunStatus,
+        remoteDelivery: result.remoteDelivery,
         rejected: result.rejected,
         mcpTools: result.mcpTools,
         filesystemUndos: result.filesystemUndos,
-        commandSteps: result.commandSteps,
+        verificationGap: unconfirmed ? 'unconfirmed' : result.verificationGap,
+        commandSteps: receipts.length ? receipts : undefined,
         files: result.files,
       });
     } catch (reason) {
@@ -88,6 +99,7 @@ export default function AgentApprovalCard({ approval, onResolved }: Props) {
           message: controller.signal.aborted
             ? "已请求停止。最终退出状态待核对，请确认结果后再发起。"
             : "本次执行的最终回执未确认。请核对实际结果后再发起。",
+          verificationGap: 'unconfirmed',
           commandSteps: pendingSteps,
         });
       } else {
@@ -101,15 +113,15 @@ export default function AgentApprovalCard({ approval, onResolved }: Props) {
 
 
   return (
-    <div className="agent-approval">
+    <div className={`agent-approval${terminal ? ' agent-terminal-approval' : ''}`} aria-busy={busy}>
       <div className="agent-approval-head">
         <span className="agent-approval-mark" aria-hidden="true">!</span>
         <div>
-          <strong>这一步需要你确认</strong>
-          <small>{String(approval?.message || "助手想执行一个有副作用的操作。")}</small>
+          <strong>{busy ? '正在处理本次确认…' : terminal ? '允许在当前项目中运行这条命令？' : '这一步需要你确认'}</strong>
+          {!terminal && <small>{String(approval?.message || "助手想执行一个有副作用的操作。")}</small>}
         </div>
       </div>
-      {calls.length ? (
+      {calls.length && !(terminal && busy && steps.length) ? (
         <ul className="agent-approval-calls">
           {calls.map((call) => (
             <li key={call.id}>
@@ -117,23 +129,26 @@ export default function AgentApprovalCard({ approval, onResolved }: Props) {
               <code>{call.tool}</code>
               <em>{RISK_LABELS[call.risk] || call.risk}</em>
               {call.operation?.type === "project-typecheck" || call.operation?.type === "project-command" ? (
-                <small className="agent-approval-args">项目目录：{call.operation.directory}</small>
+                <small className="agent-approval-args">项目目录：{call.operation.directory}<br />固定检查将直接运行本机进程。</small>
               ) : null}
               {call.operation?.type === "project-terminal" ? (
-                <small className="agent-approval-args">工作目录：{call.operation.directory}<br /><code>{call.operation.command}</code><br />命令以本机用户权限运行；项目目录不构成系统沙箱。</small>
+                <small className="agent-approval-args"><code>{call.operation.command}</code>工作目录：{call.operation.directory}</small>
+              ) : null}
+              {call.operation?.type === "install-package" ? (
+                <small className="agent-approval-args">来源为 WinGet 默认社区源<br />软件包 <code>{call.operation.packageId}</code> · 版本 {call.operation.version}<br />安装会更改本机，可能出现系统授权或许可提示。安装后将再次检查版本。</small>
               ) : null}
               {call.operation?.type === "hyperframes-render" ? (
                 <small className="agent-approval-args">新建项目 {call.operation.project} · 输出 {call.operation.output}</small>
               ) : null}
               <small>{call.reason}</small>
               {call.filesystemDiff ? <pre className="agent-approval-diff" aria-label="文件改动预览">{call.filesystemDiff}</pre> : null}
-              {call.argsPreview ? <small className="agent-approval-args">{call.argsPreview}</small> : null}
+              {call.argsPreview && !terminal ? <small className="agent-approval-args">{call.argsPreview}</small> : null}
             </li>
           ))}
         </ul>
       ) : null}
       {busy && command ? <AgentCommandRunning steps={steps} onStop={() => active.current?.abort()} /> : null}
-      {expired && !busy ? (
+      {busy && command ? null : expired && !busy ? (
         <p className="agent-approval-note">这条确认已经过期，需要重新说一次需求。</p>
       ) : (
         <div className="agent-approval-actions">
@@ -145,8 +160,8 @@ export default function AgentApprovalCard({ approval, onResolved }: Props) {
           </button>
         </div>
       )}
-      {policyNote ? <p className="agent-approval-note">{policyNote}</p> : null}
-      <p className="agent-approval-note">只执行这一次，不会自动重试；确认内容 10 分钟后作废。</p>
+      {policyNote && !busy && !terminal ? <p className="agent-approval-note">{policyNote}</p> : null}
+      {!busy && <p className="agent-approval-note">只执行这一次，不会自动重试。确认内容 10 分钟后作废。</p>}
       {error ? <p className="agent-approval-error">{error}</p> : null}
     </div>
   );

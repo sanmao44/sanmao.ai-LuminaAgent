@@ -1,3 +1,4 @@
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { previewAgentLongPaste } from "@/lib/agent/long-paste";
 
 type Props = {
@@ -16,7 +17,7 @@ export default function AgentLongTextPasteCard({ text, onReveal, onRemove }: Pro
         <div className="agent-long-paste-actions">
           <small>{text.length} 字符待发送</small>
           <button type="button" onClick={onReveal}>
-            在文本框中显示 <span aria-hidden="true">›</span>
+            在文本框中显示 <span aria-hidden="true"><WorkspaceIcon name="right" size={13} /></span>
           </button>
         </div>
       </div>
@@ -27,7 +28,7 @@ export default function AgentLongTextPasteCard({ text, onReveal, onRemove }: Pro
         aria-label="移除长文本"
         title="移除长文本"
       >
-        ×
+        <WorkspaceIcon name="close" size={15} />
       </button>
     </div>
   );

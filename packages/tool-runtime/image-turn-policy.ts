@@ -41,15 +41,20 @@ export function resolveImageTurnIntent(input: {
   const fallback = !localProtectsText && !mentionsPrompt
     ? directImage || (currentImageAction && local.confidence === 'high' && isExecutableImageIntent(local) ? local : null)
     : null;
+  const explicitImageEvidence = Boolean(directImage || currentImageAction);
   if (semantic?.confidence === 'high') {
     if (isImageDeliverable(semantic.deliverable)) {
       const supported = !localProtectsText && (currentImageAction || imageActionCandidate || fallback || contextConfirmation);
       if (supported && isExecutableImageIntent(semantic)) return semantic;
       return !isImageDeliverable(local.deliverable) && !currentImageAction ? local : clarifyImageIntent;
     }
-    // An abstention cannot discard an independently explicit direct command.
-    // A resolved TEXT/OTHER decision is not an abstention.
-    if (semantic.deliverable !== 'CLARIFY') return semantic;
+    // A high confidence TEXT/OTHER result can answer a discussion or prompt
+    // request, but it cannot erase direct evidence that this turn asks for an
+    // image. The local decision remains the executable fallback in that case.
+    if (semantic.deliverable !== 'CLARIFY') {
+      if (explicitImageEvidence && fallback) return fallback;
+      return semantic;
+    }
   }
   return fallback || (currentImageAction || isImageDeliverable(local.deliverable) ? clarifyImageIntent : local);
 }

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { createTsRequire } from './ts-require.mjs';
 
 async function loadTypeScript(path, dependencies) {
   const sourceUrl = new URL(path, import.meta.url);
@@ -31,19 +33,7 @@ const imageRequest = await loadTypeScript('../lib/canvas/image-reference-request
   '@/packages/contracts/creative': { MAX_IMAGE_REFERENCES: 16 },
   '@/lib/model-picker': modelPicker,
 });
-const variantStatus = await loadTypeScript('../lib/canvas/variant-status.ts', {});
-const taskRecovery = await loadTypeScript('../lib/canvas/task-recovery.ts', {
-  './variant-status': variantStatus,
-  './model': {
-    addEdge: value => value,
-    createMedia: () => ({}),
-    nodeById: (document, id) => document.nodes.find(node => node.id === id),
-    nodeSize: () => ({ w: 0, h: 0 }),
-  },
-  './activity-log': {
-    displayGenerationLogStatus: log => log.status === 'error' && log.errorCode === 'provider_result_unconfirmed' ? 'unconfirmed' : log.status,
-  },
-});
+const taskRecovery = createTsRequire(fileURLToPath(new URL('../lib/', import.meta.url)))('./canvas/task-recovery.ts');
 
 test('Canvas image preflight calls JEV once and returns the same operation metadata for submission', async () => {
   const preview = {

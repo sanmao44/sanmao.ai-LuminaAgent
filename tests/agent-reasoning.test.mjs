@@ -98,7 +98,7 @@ test('Agnes 3.0 Flash sends the documented Thinking settings for Chat Completion
   ]);
 });
 
-test('the reasoning menu exposes automatic routing only for supported effort levels', () => {
+test('the reasoning menu exposes model-supported effort levels and Ultra orchestration', () => {
   const base = { enabled: true, published: true, kind: 'chat', capabilities: ['chat'], providerName: 'Fixture' };
   const model = (id, agentReasoningEfforts, overrides = {}) => ({ ...base, id, rawId: id, displayName: id, agentReasoningEfforts, ...overrides });
   const models = [model('DeepSeek', ['low', 'high', 'max']), model('Agnes', ['enabled']), model('GPT', ['none', 'low', 'medium', 'high', 'xhigh']), model('plain'), model('hidden', ['enabled'], { enabled: false })];
@@ -110,29 +110,28 @@ test('the reasoning menu exposes automatic routing only for supported effort lev
   const deepSeekMenu = control('DeepSeek', 'high');
   assert.match(renderToStaticMarkup(deepSeekMenu), /<button[^>]*aria-label="推理强度"[^>]*>/);
   assert.equal(deepSeekMenu.props.value, 'high');
-  assert.deepEqual(deepSeekMenu.props.options.map(({ value }) => value), ['auto', 'low', 'high', 'max']);
+  assert.deepEqual(deepSeekMenu.props.options.map(({ value }) => value), ['auto', 'low', 'high', 'max', 'ultra']);
   deepSeekMenu.props.onChange('max');
   deepSeekMenu.props.onChange('enabled');
   const agnesMenu = control('Agnes', 'max');
   assert.equal(agnesMenu.props.value, 'auto');
-  assert.deepEqual(agnesMenu.props.options.map(({ value }) => value), ['auto', 'enabled']);
+  assert.deepEqual(agnesMenu.props.options.map(({ value }) => value), ['auto', 'enabled', 'ultra']);
   agnesMenu.props.onChange('max');
   agnesMenu.props.onChange('enabled');
   const gptMenu = control('GPT', 'xhigh');
   assert.equal(gptMenu.props.value, 'xhigh');
-  assert.deepEqual(gptMenu.props.options.map(({ value }) => value), ['auto', 'none', 'low', 'medium', 'high', 'xhigh']);
-  const unsupported = control('plain', 'max');
-  const html = renderToStaticMarkup(unsupported);
-  assert.match(html, /不提供|不可调/);
-  assert.doesNotMatch(html, /<button[^>]*disabled/);
-  assert.deepEqual(unsupported.props.options.map(({ value }) => value), ['unavailable', 'model:DeepSeek', 'model:Agnes', 'model:GPT']);
-  unsupported.props.onChange('model:Agnes');
+  assert.deepEqual(gptMenu.props.options.map(({ value }) => value), ['auto', 'none', 'low', 'medium', 'high', 'xhigh', 'ultra']);
+  const plainModel = control('plain', 'max');
+  assert.equal(plainModel.props.value, 'auto');
+  assert.deepEqual(plainModel.props.options.map(({ value }) => value), ['auto', 'ultra']);
+  plainModel.props.onChange('ultra');
   const automatic = control('auto', 'high');
   assert.equal(automatic.props.value, 'high');
-  assert.deepEqual(automatic.props.options.map(({ value }) => value), ['auto', 'none', 'low', 'medium', 'high', 'xhigh', 'max', 'enabled']);
+  assert.deepEqual(automatic.props.options.map(({ value }) => value), ['auto', 'none', 'low', 'medium', 'high', 'xhigh', 'max', 'enabled', 'ultra']);
   assert.match(automatic.props.options.find(({ value }) => value === 'high').description, /仅使用支持此档位的模型/u);
   automatic.props.onChange('max');
+  automatic.props.onChange('ultra');
   control('auto', 'auto', true).props.onChange('low');
-  assert.deepEqual(efforts, ['max', 'enabled', 'max', 'low']);
-  assert.deepEqual(selected, ['Agnes']);
+  assert.deepEqual(efforts, ['max', 'enabled', 'ultra', 'max', 'ultra', 'low']);
+  assert.deepEqual(selected, []);
 });

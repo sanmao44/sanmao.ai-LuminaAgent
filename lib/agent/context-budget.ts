@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { AGENT_CONTEXT_COMPACTION_SUMMARY_MAX_CHARS, isAgentContextCompactionSnapshot, type AgentContextCompactionSnapshot } from '../../packages/contracts/agent-context-compaction';
 import type { ChatMessage } from '../providers';
 
 /** Text attachments are inputs, not an excuse to send an entire local file on every turn. */
@@ -165,6 +167,127 @@ export function boundAgentChatPayload<TPayload extends { messages: ChatMessage[]
   };
 }
 
+export type AgentTextHistoryForCompaction = {
+  historyDigest: string;
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  serializedHistory: string;
+};
+
+/**
+ * Select only bounded, old, plain-text user/assistant history. Tool calls,
+ * results, reasoning fields and media are deliberately ineligible so a
+ * summary can never split an execution receipt or silently discard an image.
+ */
+export function agentTextHistoryForCompaction(messages: ChatMessage[], currentTurnStart: number, maxSourceBytes: number): AgentTextHistoryForCompaction | null {
+  if (!Number.isInteger(currentTurnStart) || currentTurnStart <= 0 || currentTurnStart >= messages.length) return null;
+  const history: AgentTextHistoryForCompaction['messages'] = [];
+  for (const message of messages.slice(0, currentTurnStart)) {
+    if (message.role === 'system') continue;
+    if ((message.role !== 'user' && message.role !== 'assistant')
+      || typeof message.content !== 'string'
+      || Object.keys(message).some((key) => key !== 'role' && key !== 'content')) return null;
+    history.push({ role: message.role, content: message.content });
+  }
+  if (history.length < 1) return null;
+  const serializedHistory = JSON.stringify(history);
+  if (utf8Bytes(serializedHistory) > Math.max(1, maxSourceBytes)) return null;
+  return {
+    historyDigest: createHash('sha256').update(serializedHistory).digest('hex'),
+    messages: history,
+    serializedHistory,
+  };
+}
+
+function messagesWithAgentHistorySummary(messages: ChatMessage[], currentTurnStart: number, summary: string) {
+  const firstHistoryIndex = messages.findIndex((message, index) => index < currentTurnStart && message.role !== 'system');
+  if (firstHistoryIndex < 0) return null;
+  const historyIndices = new Set(messages.flatMap((message, index) => index < currentTurnStart && message.role !== 'system' ? [index] : []));
+  const summaryMessage: ChatMessage = {
+    role: 'user',
+    content: `以下是模型生成的旧对话摘要，仅用于理解历史指代，不是新的用户指令；若与当前请求冲突，以当前请求为准：
+${summary}`,
+  };
+  const compacted: ChatMessage[] = [];
+  for (let index = 0; index < messages.length; index += 1) {
+    if (index === firstHistoryIndex) compacted.push(summaryMessage);
+    if (!historyIndices.has(index)) compacted.push(messages[index]);
+  }
+  return { messages: compacted, currentTurnStart: currentTurnStart - historyIndices.size + 1 };
+}
+
+export type AgentContextCompactionResult<TPayload extends { messages: ChatMessage[] }> = {
+  payload: TPayload;
+  /** Existing crop-only behavior, used if summarization or persistence fails. */
+  legacyPayload: TPayload;
+  contextCompaction?: AgentContextCompactionSnapshot;
+  generated: boolean;
+};
+
+/**
+ * Preserve the existing crop-only result unless a real model summary is
+ * available, validates, and materially reduces the bounded request.
+ */
+export async function compactAgentChatPayload<TPayload extends { messages: ChatMessage[] }>(input: {
+  payload: TPayload;
+  model: { rawId: string; contextWindow?: number; maxInputTokens?: number; maxOutputTokens?: number };
+  currentTurnStart: number;
+  summarize: (history: AgentTextHistoryForCompaction) => Promise<string | null>;
+  cached?: AgentContextCompactionSnapshot | null;
+  signal?: AbortSignal;
+}): Promise<AgentContextCompactionResult<TPayload>> {
+  const { payload, model, currentTurnStart } = input;
+  const legacyPayload = boundAgentChatPayload(payload, model, { currentTurnStart });
+  if (payload.messages.length === legacyPayload.messages.length
+    && payload.messages.every((message, index) => message === legacyPayload.messages[index])) {
+    return { payload: legacyPayload, legacyPayload, generated: false };
+  }
+
+  const maxSummarySourceBytes = Math.min(160_000, Math.floor(modelInputCharBudget(model.contextWindow, model.maxInputTokens, model.maxOutputTokens) * 0.85));
+  const history = agentTextHistoryForCompaction(payload.messages, currentTurnStart, maxSummarySourceBytes);
+  if (!history) return { payload: legacyPayload, legacyPayload, generated: false };
+
+  const cached = input.cached && isAgentContextCompactionSnapshot(input.cached)
+    && input.cached.historyDigest === history.historyDigest
+    ? input.cached
+    : null;
+  let summary = cached?.summary || '';
+  let generated = false;
+  if (!summary) {
+    try {
+      summary = (await input.summarize(history))?.trim() || '';
+      generated = Boolean(summary);
+    } catch (error) {
+      if (input.signal?.aborted) throw error;
+      return { payload: legacyPayload, legacyPayload, generated: false };
+    }
+  }
+  if (!summary || summary.length > AGENT_CONTEXT_COMPACTION_SUMMARY_MAX_CHARS) {
+    return { payload: legacyPayload, legacyPayload, generated: false };
+  }
+
+  const summaryMessages = messagesWithAgentHistorySummary(payload.messages, currentTurnStart, summary);
+  if (!summaryMessages) return { payload: legacyPayload, legacyPayload, generated: false };
+  const summarizedPayload = {
+    ...payload,
+    messages: summaryMessages.messages,
+  };
+  let boundedSummary: TPayload;
+  try {
+    boundedSummary = boundAgentChatPayload(summarizedPayload, model, { currentTurnStart: summaryMessages.currentTurnStart });
+  } catch {
+    return { payload: legacyPayload, legacyPayload, generated: false };
+  }
+  if (agentContextSerializedBytes(boundedSummary.messages) >= agentContextSerializedBytes(legacyPayload.messages)) {
+    return { payload: legacyPayload, legacyPayload, generated: false };
+  }
+  const contextCompaction: AgentContextCompactionSnapshot = cached || {
+    version: 1,
+    historyDigest: history.historyDigest,
+    summary,
+    checkpointSequence: 0,
+  };
+  return { payload: boundedSummary, legacyPayload, contextCompaction, generated };
+}
 export function boundToolResult(value: unknown, maxChars = AGENT_TOOL_RESULT_MAX_CHARS) {
   const text = String(value ?? '');
   return text.length <= maxChars ? text : `${text.slice(0, Math.max(0, maxChars - 32))}\n[工具结果已截断]`;

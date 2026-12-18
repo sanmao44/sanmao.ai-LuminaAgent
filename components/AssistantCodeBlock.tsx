@@ -75,7 +75,7 @@ export default function AssistantCodeBlock({ language, code, Icon, onNotify }: A
   const canRun = ["html", "htm", "svg", "xml"].includes(normalizedLanguage);
   return <div className={`assistant-code-block ${expanded ? "expanded" : ""}`}>
     <div className="assistant-code-toolbar"><span className="assistant-code-language">{normalizedLanguage}</span><div className="assistant-code-actions">
-      {canRun && <button type="button" onClick={runCode}><span className="code-run-symbol">▶</span>运行</button>}
+      {canRun && <button type="button" onClick={runCode}><span className="code-run-symbol"><Icon name="play" size={13} /></span>运行</button>}
       <button type="button" onClick={downloadCode}><Icon name="download" size={13} />下载</button>
       <button type="button" onClick={() => void copyCode()}><Icon name="copy" size={13} />复制</button>
       <button type="button" onClick={() => setExpanded((value) => !value)}><Icon name={expanded ? "close" : "full"} size={13} />{expanded ? "关闭" : "全屏"}</button>

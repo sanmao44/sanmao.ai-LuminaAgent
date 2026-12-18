@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useEffect, useState } from "react";
 import SelectMenu from "@/components/SelectMenu";
 import type { CanvasRuntimeState, CanvasUpscaleParams } from "@/lib/canvas/types";
@@ -83,7 +84,7 @@ export default function CanvasUpscaleSettingsPanel({
           <div className="canvas-upscale-scale-options">{supportedScales.map((scale) => <button key={scale} type="button" className={params.scale === scale ? "active" : ""} aria-pressed={params.scale === scale} aria-label={`${scale}×`} onClick={() => onChange({ ...params, scale: scale as CanvasUpscaleParams["scale"] })}>{scale}×</button>)}</div>
         </div>
       </div>
-      <div className="canvas-upscale-size-readout"><span><small>原图</small><strong>{sourceSize ? `${sourceSize.width}×${sourceSize.height}` : sourceSizeError ? "读取失败" : "读取中…"}</strong></span><b>→</b><span><small>{isCloudModel ? "输出" : "目标"}</small><strong>{target ? `${target.width}×${target.height}` : sourceSizeError ? "无法计算" : "计算中…"}</strong></span></div>
+      <div className="canvas-upscale-size-readout"><span><small>原图</small><strong>{sourceSize ? `${sourceSize.width}×${sourceSize.height}` : sourceSizeError ? "读取失败" : "读取中…"}</strong></span><b><WorkspaceIcon name="rightArrow" size={16} /></b><span><small>{isCloudModel ? "输出" : "目标"}</small><strong>{target ? `${target.width}×${target.height}` : sourceSizeError ? "无法计算" : "计算中…"}</strong></span></div>
       {!isCloudModel && <div className="canvas-upscale-setting-row">
         <label className="canvas-upscale-field"><span className="canvas-upscale-field-label"><strong>随机种子</strong></span><input type="number" min={0} value={params.seed} aria-label="随机种子" onChange={(event) => onChange({ ...params, seed: Math.max(0, Math.round(Number(event.target.value) || 0)) })} /></label>
         <div className="canvas-upscale-field"><div className="canvas-upscale-field-label"><strong>颜色校正</strong></div><SelectMenu value={params.colorCorrection} portalZIndex={portalZIndex} onChange={(value) => onChange({ ...params, colorCorrection: value })} ariaLabel="颜色校正" className="canvas-upscale-select" menuClassName="canvas-upscale-select-popover" options={[...colorCorrectionOptions]} /></div>

@@ -1,3 +1,4 @@
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CanvasAudioDraft, CanvasAudioGenerationMeta, CanvasAudioMusicDraft, CanvasAudioMusicTask, CanvasAudioTranscriptionDraft, CanvasAudioTranscriptionMeta, CanvasNode } from "@/lib/canvas/types";
 import type { ProviderConnection, RegistryModel } from "@/lib/types";
@@ -792,7 +793,7 @@ export default function CanvasAudioNodePanel({
         {showAudioSource && <aside className="canvas-audio-panel-source" aria-label="音频素材与生成记录">
           <div className="canvas-audio-panel-intro">
             <div className="canvas-audio-panel-intro-copy">
-              <span className="canvas-audio-panel-icon" aria-hidden="true">♫</span>
+              <span className="canvas-audio-panel-icon" aria-hidden="true"><WorkspaceIcon name="audio" size={18} /></span>
               <div>
                 <b>音频素材</b>
                 <small>试听、替换或连接到视频节点</small>

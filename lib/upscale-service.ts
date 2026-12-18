@@ -297,6 +297,7 @@ export function publicUpscaleTask(task: UpscaleTask | null) {
     remoteImageUrl: task.remoteImageUrl,
     storageError: task.storageError,
     errorCode: task.errorCode,
+    retryDisposition: task.retryDisposition,
     error: task.error,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,

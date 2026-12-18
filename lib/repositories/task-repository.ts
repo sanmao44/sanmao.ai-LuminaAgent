@@ -1,19 +1,19 @@
 import { createTaskStore, type TaskRecord } from '../task-store';
 import type { TaskRepository } from './types';
-import { assertSqliteAuthority, isSqliteActive, listSqliteRecords, readSqliteRecord, sqliteAuthorityId, withSqliteTransaction } from '../database/sqlite';
+import { isSqliteActive, sqliteAuthorityId, withSqliteAuthority, withSqliteTransaction } from '../database/sqlite';
 import type { DatabaseSync } from 'node:sqlite';
 
 export type TaskRepositoryOptions = {
   fileName: string;
   fileMode?: number;
   maxList?: number;
+  /** Disable file projections for authorization records. */
+  cacheReads?: boolean;
 };
 
 /**
- * TEMPORARY MIGRATION ADAPTER: durable task records currently live in a JSON
- * file under the local data directory. The path and file format stay inside
- * the adapter so Task Runtime can later change persistence without changing
- * task services.
+ * Bind one task repository to the active authority at creation. The legacy
+ * JSON path and SQLite domain are mutually exclusive, including after cutover.
  */
 export function createTaskRepository<TTask extends TaskRecord>(options: TaskRepositoryOptions): TaskRepository<TTask> {
   if (isSqliteActive()) return createSqliteTaskRepository<TTask>(options);
@@ -23,6 +23,7 @@ export function createTaskRepository<TTask extends TaskRecord>(options: TaskRepo
   };
   return {
     mutate: async (fn) => { assertStoreUnchanged(); return store.mutate(fn); },
+    updateIf: async (id, change) => { assertStoreUnchanged(); return store.updateIf(id, change); },
     find: async (id) => { assertStoreUnchanged(); return store.find(id); },
     findByIdempotencyKey: async (key) => { assertStoreUnchanged(); return store.findByKey(key); },
     list: async (limit) => { assertStoreUnchanged(); return store.list(limit); },
@@ -37,61 +38,113 @@ function createSqliteTaskRepository<TTask extends TaskRecord>(options: TaskRepos
   const domain = `task:${options.fileName}`;
   const authorityId = sqliteAuthorityId();
   if (!authorityId) throw new Error('SQLite database is not active');
-  const assertAuthority = () => assertSqliteAuthority(authorityId);
+  const read = <R>(fn: (db: DatabaseSync) => R) => withSqliteAuthority(authorityId, fn);
   let mutationChain: Promise<unknown> = Promise.resolve();
-  const readAll = async () => listSqliteRecords<TTask>(domain).map((entry) => entry.value);
-  const readAllFromDatabase = (db: DatabaseSync) => (db.prepare('SELECT record_key as key, value FROM sanmao_records WHERE domain = ? ORDER BY sort_order DESC').all(domain) as Array<{ key: string; value: string }>).map((row) => JSON.parse(row.value) as TTask);
-  const writeAll = (db: DatabaseSync, tasks: TTask[]) => {
-    const current = new Set((db.prepare('SELECT record_key as key FROM sanmao_records WHERE domain = ?').all(domain) as Array<{ key: string }>).map((entry) => entry.key));
-    const insert = db.prepare(`INSERT INTO sanmao_records(domain, record_key, value, updated_at, sort_order)
-      VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(domain, record_key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, sort_order = excluded.sort_order`);
-    for (const task of tasks) {
-      insert.run(domain, task.id, JSON.stringify(task), new Date().toISOString(), tasks.length - tasks.indexOf(task));
-      current.delete(task.id);
-    }
-    for (const id of current) db.prepare('DELETE FROM sanmao_records WHERE domain = ? AND record_key = ?').run(domain, id);
-  };
-  const mutate = <R>(fn: (tasks: TTask[]) => R | Promise<R>) => {
-    const operation = mutationChain.then(async () => {
-      assertAuthority();
-      return withSqliteTransaction(async (db) => {
-        const tasks = readAllFromDatabase(db);
-        const result = await fn(tasks);
-        writeAll(db, tasks);
-        return result;
-      });
-    });
+  const write = <R>(fn: (db: DatabaseSync) => R | Promise<R>) => {
+    const operation = mutationChain.then(() => withSqliteTransaction(fn, undefined, authorityId));
     mutationChain = operation.then(() => undefined, () => undefined);
     return operation;
   };
+  const decode = (row?: { value?: unknown }): TTask | null => row ? JSON.parse(String(row.value)) as TTask : null;
+  const get = (db: DatabaseSync, id: string) => decode(db.prepare(
+    'SELECT value FROM sanmao_records WHERE domain = ? AND record_key = ?',
+  ).get(domain, id));
+  const getByKey = (db: DatabaseSync, key: string) => decode(db.prepare(`SELECT value FROM sanmao_records
+    WHERE domain = ? AND domain GLOB 'task:*' AND json_extract(value, '$.idempotencyKey') = ?
+    ORDER BY sort_order DESC LIMIT 1`).get(domain, key));
+  const updateIf = (id: string, change: (current: TTask) => Partial<TTask> | null) => write((db) => {
+    const current = get(db, id);
+    if (!current) return null;
+    const patch = change(current);
+    if (!patch) return null;
+    const next = { ...current, ...patch, id };
+    db.prepare('UPDATE sanmao_records SET value = ?, updated_at = ? WHERE domain = ? AND record_key = ?')
+      .run(JSON.stringify(next), new Date().toISOString(), domain, id);
+    return next;
+  });
+
+  // Multi-record operations (retry claims, pruning) retain their atomic array contract.
+  // Keep the original serialized values: callbacks can modify nested objects in place.
+  const mutate = <R>(fn: (tasks: TTask[]) => R | Promise<R>) => write(async (db) => {
+    const rows = db.prepare('SELECT record_key AS id, value, sort_order FROM sanmao_records WHERE domain = ? ORDER BY sort_order DESC')
+      .all(domain) as Array<{ id: string; value: string; sort_order: number }>;
+    const tasks = rows.map((row) => JSON.parse(row.value) as TTask);
+    const result = await fn(tasks);
+    const original = new Map(rows.map((row) => [row.id, row]));
+    const sameOrder = tasks.length === rows.length && tasks.every((task, i) => task.id === rows[i].id);
+    const insert = db.prepare(`INSERT INTO sanmao_records(domain, record_key, value, updated_at, sort_order)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(domain, record_key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, sort_order = excluded.sort_order`);
+    const now = new Date().toISOString();
+    tasks.forEach((task, i) => {
+      const old = original.get(task.id);
+      const order = sameOrder ? rows[i].sort_order : tasks.length - i;
+      const value = JSON.stringify(task);
+      if (!old || old.value !== value || old.sort_order !== order) insert.run(domain, task.id, value, now, order);
+      original.delete(task.id);
+    });
+    for (const id of original.keys()) db.prepare('DELETE FROM sanmao_records WHERE domain = ? AND record_key = ?').run(domain, id);
+    return result;
+  });
   const maxList = Math.max(1, options.maxList ?? 500);
   return {
-    mutate,
-    async find(id) { assertAuthority(); return readSqliteRecord<TTask>(domain, id); },
-    async findByIdempotencyKey(key) { assertAuthority(); return (await readAll()).find((task) => task.idempotencyKey === key) || null; },
-    async list(limit = 100) { assertAuthority(); return (await readAll()).slice(0, Math.min(maxList, Math.max(1, limit))); },
+    mutate, updateIf,
+    async find(id) { return read((db) => get(db, id)); },
+    async findByIdempotencyKey(key) { return read((db) => getByKey(db, key)); },
+    async list(limit = 100) {
+      const size = Math.trunc(Math.min(maxList, Math.max(1, limit))) || 0;
+      return read((db) => db.prepare('SELECT value FROM sanmao_records WHERE domain = ? ORDER BY sort_order DESC LIMIT ?')
+        .all(domain, size).map((row) => decode(row)!));
+    },
     async page(pageOptions = {}) {
-      assertAuthority();
       const maxPageSize = Math.max(1, pageOptions.maxPageSize ?? 100);
       const pageSize = Math.min(maxPageSize, Math.max(1, Math.round(Number(pageOptions.pageSize) || pageOptions.defaultPageSize || 12)));
-      const all = await readAll();
-      const matched = pageOptions.matches ? all.filter(pageOptions.matches) : all;
-      const filtered = pageOptions.compare ? [...matched].sort(pageOptions.compare) : matched;
-      const total = filtered.length;
-      const totalPages = Math.max(1, Math.ceil(total / pageSize));
-      const page = Math.min(Math.max(1, Math.round(Number(pageOptions.page) || 1)), totalPages);
-      return { tasks: filtered.slice((page - 1) * pageSize, page * pageSize), total, page, pageSize, totalPages };
+      return read((db) => {
+        const filters = ["domain = ? AND domain GLOB 'task:*'"];
+        const args = [domain];
+        if (pageOptions.ids) {
+          filters.push('record_key IN (SELECT value FROM json_each(?))');
+          args.push(JSON.stringify(pageOptions.ids));
+        }
+        if (pageOptions.statuses) {
+          filters.push("json_extract(value, '$.status') IN (SELECT value FROM json_each(?))");
+          args.push(JSON.stringify(pageOptions.statuses));
+        }
+        const from = `FROM sanmao_records WHERE ${filters.join(' AND ')}`;
+        // A plain ORDER BY makes SQLite scan the entire domain-order index for
+        // an IN list. Sort only the status/key candidates, including on v1 images.
+        const order = pageOptions.ids || pageOptions.statuses ? '+sort_order' : 'sort_order';
+        const query = `SELECT value ${from} ORDER BY ${order} DESC`;
+        // Count and rows must describe the same version even with other process writers.
+        db.exec('BEGIN');
+        try {
+          const candidates = pageOptions.matches || pageOptions.compare
+            ? db.prepare(query).all(...args).map((row) => decode(row)!) : undefined;
+          const matched = pageOptions.matches ? candidates?.filter(pageOptions.matches) : candidates;
+          const total = matched?.length ?? Number(db.prepare(`SELECT COUNT(*) AS n ${from}`).get(...args)?.n);
+          const totalPages = Math.max(1, Math.ceil(total / pageSize));
+          const page = Math.min(Math.max(1, Math.round(Number(pageOptions.page) || 1)), totalPages);
+          const start = (page - 1) * pageSize;
+          if (pageOptions.compare) matched?.sort(pageOptions.compare);
+          const tasks = matched ? matched.slice(start, start + pageSize) : db.prepare(`${query} LIMIT ? OFFSET ?`)
+            .all(...args, pageSize, start).map((row) => decode(row)!);
+          return { tasks, total, page, pageSize, totalPages };
+        } finally { db.exec('ROLLBACK'); }
+      });
     },
     async insert(task) {
-      return mutate((tasks) => {
-        const existing = task.idempotencyKey ? tasks.find((item) => item.idempotencyKey === task.idempotencyKey) : undefined;
+      return write((db) => {
+        const existing = task.idempotencyKey ? getByKey(db, task.idempotencyKey) : null;
         if (existing) return { task: existing, created: false };
-        tasks.unshift(task);
+        db.prepare(`INSERT INTO sanmao_records(domain, record_key, value, updated_at, sort_order)
+          SELECT ?, ?, ?, ?, COALESCE(MAX(sort_order), 0) + 1 FROM sanmao_records WHERE domain = ?`)
+          .run(domain, task.id, JSON.stringify(task), new Date().toISOString(), domain);
         return { task, created: true };
       });
     },
-    async update(id, patch) { return mutate((tasks) => { const index = tasks.findIndex((task) => task.id === id); if (index < 0) return null; tasks[index] = { ...tasks[index], ...patch, id }; return tasks[index]; }); },
-    async remove(id) { return mutate((tasks) => { const index = tasks.findIndex((task) => task.id === id); if (index < 0) return null; const [removed] = tasks.splice(index, 1); return removed; }); },
+    async update(id, patch) { return updateIf(id, () => patch); },
+    async remove(id) {
+      return write((db) => decode(db.prepare('DELETE FROM sanmao_records WHERE domain = ? AND record_key = ? RETURNING value').get(domain, id)));
+    },
   };
 }

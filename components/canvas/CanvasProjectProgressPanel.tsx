@@ -1,9 +1,12 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import type { CanvasProjectProgress, CanvasProjectProgressAction } from "@/lib/canvas/project-progress";
 import type { CanvasProjectQuality } from "@/lib/canvas/project-quality";
 import type { CanvasWorkspaceRecommendation } from "@/lib/canvas/workspace-recommendation";
 import { CREATIVE_PROJECT_DELIVERABLE_OPTIONS } from "@/packages/contracts/creative";
+
+const stageIcons = { brief: "adjust", content: "file", visual: "image", audio: "audio", edit: "cut", history: "history" } as const;
 
 export default function CanvasProjectProgressPanel({
   projectName,
@@ -56,19 +59,19 @@ export default function CanvasProjectProgressPanel({
       <section className="canvas-project-progress-next" aria-labelledby="canvas-project-progress-next-title">
         <div className="canvas-project-progress-eyebrow">推荐下一步</div>
         <button type="button" onClick={onRecommendation}>
-          <span className="canvas-project-progress-next-mark" aria-hidden="true">→</span>
+          <span className="canvas-project-progress-next-mark" aria-hidden="true"><WorkspaceIcon name="rightArrow" size={16} /></span>
           <span className="canvas-project-progress-next-copy">
             <b id="canvas-project-progress-next-title">{recommendation.title}</b>
             <small>{recommendation.detail}</small>
           </span>
-          <span className="canvas-project-progress-next-arrow" aria-hidden="true">›</span>
+          <span className="canvas-project-progress-next-arrow" aria-hidden="true"><WorkspaceIcon name="right" size={15} /></span>
         </button>
       </section>
       {progress.scaffold && onScaffold ? (
         <button type="button" className="canvas-project-scaffold" onClick={onScaffold}>
-          <span className="canvas-project-scaffold-mark" aria-hidden="true">✦</span>
+          <span className="canvas-project-scaffold-mark" aria-hidden="true"><WorkspaceIcon name="agent" size={17} /></span>
           <span><b>{progress.scaffold.label}</b><small>{progress.scaffold.detail}</small></span>
-          <span aria-hidden="true">›</span>
+          <span aria-hidden="true"><WorkspaceIcon name="right" size={15} /></span>
         </button>
       ) : null}
 
@@ -87,11 +90,11 @@ export default function CanvasProjectProgressPanel({
               <li className={check.severity} key={check.id}>
                 {check.action ? (
                   <button type="button" onClick={() => onAction(check.action!)}>
-                    <span className="canvas-project-quality-mark" aria-hidden="true">{check.severity === "error" ? "!" : check.severity === "warning" ? "·" : "i"}</span>
-                    <span><b>{check.label}</b><small>{check.detail}</small></span><span aria-hidden="true">›</span>
+                    <span className="canvas-project-quality-mark" aria-hidden="true"><WorkspaceIcon name={check.severity === "error" ? "failed" : check.severity === "warning" ? "warning" : "info"} size={16} /></span>
+                    <span><b>{check.label}</b><small>{check.detail}</small></span><span aria-hidden="true"><WorkspaceIcon name="right" size={15} /></span>
                   </button>
                 ) : (
-                  <div><span className="canvas-project-quality-mark" aria-hidden="true">i</span><span><b>{check.label}</b><small>{check.detail}</small></span></div>
+                  <div><span className="canvas-project-quality-mark" aria-hidden="true"><WorkspaceIcon name="info" size={16} /></span><span><b>{check.label}</b><small>{check.detail}</small></span></div>
                 )}
               </li>
             ))}
@@ -109,7 +112,7 @@ export default function CanvasProjectProgressPanel({
           const content = (
             <>
               <span className="canvas-project-progress-stage-mark" aria-hidden="true">
-                {stage.status === "done" ? "✓" : stage.status === "next" ? "→" : "·"}
+                <WorkspaceIcon name={stage.status === "done" ? "check" : stageIcons[stage.id]} size={16} />
               </span>
               <span className="canvas-project-progress-stage-copy">
                 <b>{stage.label}</b>
@@ -133,7 +136,7 @@ export default function CanvasProjectProgressPanel({
 
       <div className="canvas-project-progress-export">
         <div>
-          <b>带走完整项目</b>
+          <b>项目导出</b>
           <small>包含项目设定、画布结构、素材来源索引和版本记录。</small>
         </div>
         <button type="button" disabled={!canExport} onClick={onExportPackage}>导出项目包</button>

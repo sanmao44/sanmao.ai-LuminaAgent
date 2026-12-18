@@ -108,7 +108,7 @@ test("launchers enable free relay only for configured providers that need public
   assert.match(windowsLauncher, /media-relay-policy\.mjs/);
   assert.match(windowsLauncher, /if \(\$freeRelayRequested\)/);
   assert.match(windowsLauncher, /Test-SanmaoDefaultMediaRelayConfigured/);
-  assert.match(windowsLauncher, /elseif \(-not \$script:MediaRelayRequired -or \$script:SharedMediaRelayConfigured\)/);
+  assert.match(windowsLauncher, /elseif \(-not \$script:MediaRelayRequired -or -not \$freeRelayRequested\)/);
   assert.match(windowsLauncher, /media-relay-policy\.mjs/);
   assert.match(windowsLauncher, /Stop-SanmaoFreeRelayTunnel -Root \$root/);
   assert.match(windowsLauncher, /free-relay-watch\.ps1/);
@@ -116,13 +116,13 @@ test("launchers enable free relay only for configured providers that need public
 
   assert.match(macLauncher, /media_relay_required\(\)/);
   assert.match(macLauncher, /SANMAO_DATA_DIR/);
-  assert.match(macLauncher, /if \[ "\$MEDIA_RELAY_REQUIRED" -eq 1 \] && \[ "\$SHARED_MEDIA_RELAY_CONFIGURED" -eq 0 \]; then/);
+  assert.match(macLauncher, /free_relay_should_start "\$MEDIA_RELAY_REQUIRED"/);
   assert.match(macLauncher, /shared_media_relay_configured\(\)/);
   assert.match(macLauncher, /media-relay-policy\.mjs/);
   assert.match(macLauncher, /free_relay_stop "\$ROOT_DIR"/);
   assert.match(linuxLauncher, /MEDIA_RELAY_REQUIRED=0/);
   assert.match(linuxLauncher, /SANMAO_DATA_DIR/);
-  assert.match(linuxLauncher, /if \[ "\$MEDIA_RELAY_REQUIRED" -eq 1 \] && \[ "\$SHARED_MEDIA_RELAY_CONFIGURED" -eq 0 \]; then/);
+  assert.match(linuxLauncher, /free_relay_should_start "\$MEDIA_RELAY_REQUIRED"/);
   assert.match(linuxLauncher, /media-relay-policy\.mjs/);
   assert.match(linuxLauncher, /free_relay_stop "\$ROOT_DIR"/);
 
@@ -139,8 +139,8 @@ test('media relay policy includes enabled vision chats and keeps native video lo
   assert.equal(requiresMediaRelay({ providers: [{ id: 'native', apiKey: 'configured', videoTransport: 'native-task' }], models: [{ providerId: 'native', kind: 'video', capabilities: ['video-generate'] }] }), false);
   assert.equal(requiresMediaRelay({ providers: [visionProvider], models: [{ providerId: 'deepseek', kind: 'video', capabilities: ['video-generate'] }] }), true);
   assert.equal(hasDefaultMediaRelay({ SANMAO_DEFAULT_MEDIA_RELAY_URL: 'https://relay.example' }), true);
-  assert.equal(hasDefaultMediaRelay({ SANMAO_DEFAULT_MEDIA_RELAY_URL: 'http://relay.example' }), false);
-  assert.equal(hasDefaultMediaRelay({ SANMAO_DEFAULT_MEDIA_RELAY_URL: 'https://localhost' }), false);
+  assert.equal(hasDefaultMediaRelay({ SANMAO_DEFAULT_MEDIA_RELAY_URL: 'http://relay.example' }, ''), false);
+  assert.equal(hasDefaultMediaRelay({ SANMAO_DEFAULT_MEDIA_RELAY_URL: 'https://localhost' }, ''), false);
   assert.equal(getDefaultMediaRelayUrl({}, 'https://release-relay.example/'), 'https://release-relay.example');
   assert.equal(getDefaultMediaRelayUrl({ SANMAO_DEFAULT_MEDIA_RELAY_URL: 'https://override.example/' }, 'https://release-relay.example'), 'https://override.example');
   assert.equal(getDefaultMediaRelayUrl({ SANMAO_DEFAULT_MEDIA_RELAY_URL: 'http://invalid.example' }, 'https://release-relay.example'), 'https://release-relay.example');

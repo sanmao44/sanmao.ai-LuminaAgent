@@ -26,6 +26,28 @@ test('routes explicit visual requests to an image deliverable', () => {
   assert.notEqual(intent.classifyAgentDeliverable('怎么画只猫').deliverable, 'IMAGE');
 });
 
+test('an explicit correction of an existing image remains an executable image task', () => {
+  const messages = [{ role: 'assistant', content: '已生成牛羊对抗图', images: [{ url: '/first-image.png' }] }];
+  const correction = '不是这种感觉的，我要的是拟人化的。';
+
+  assert.equal(intent.classifyAgentDeliverable(correction).deliverable, 'OTHER');
+  assert.equal(intent.classifyAgentDeliverable(correction, { messages }).deliverable, 'IMAGE');
+  assert.equal(intent.imageTurnEvidence(correction, false, { messages }).currentImageAction, true);
+  assert.equal(intent.classifyAgentDeliverable(correction, { hasReferences: true }).deliverable, 'IMAGE');
+  assert.equal(intent.resolveCreativeRoute(correction, { hasReferences: true }).operation, 'edit');
+
+  for (const input of ['你给我生图！', '我都说了，我要图。', '你妈的！我叫你给我出图。']) {
+    assert.equal(intent.classifyAgentDeliverable(input).deliverable, 'IMAGE', input);
+    assert.equal(intent.imageTurnEvidence(input, false).currentImageAction, true, input);
+  }
+
+  assert.equal(intent.classifyAgentDeliverable('这张图不对，请给我写一段文字说明。', { hasReferences: true, messages }).deliverable, 'TEXT');
+
+  const promptOnly = '给我一条拟人化牛羊对战的提示词';
+  assert.equal(intent.classifyAgentDeliverable(promptOnly, { messages, hasReferences: true }).deliverable, 'TEXT');
+  assert.equal(intent.imageTurnEvidence(promptOnly, true, { messages }).currentImageAction, false);
+});
+
 test('routes a contextual image quantity change as an edit when an image is selected', () => {
   const text = '画面上多几只骆驼。';
   const decision = intent.classifyAgentDeliverable(text, { hasReferences: true });
@@ -208,6 +230,15 @@ test('supports both deliverables and asks for clarification when the format is m
   assert.equal(intent.classifyAgentDeliverable('帮我做个新品宣传').deliverable, 'CLARIFY');
 });
 
+test('a short assent accepts only the latest explicit image-generation offer', () => {
+  const offeredImage = [{ role: 'assistant', content: '如果你愿意，我可以直接继续按这个提示词生成。' }];
+  const accepted = intent.classifyAgentDeliverable('快点！快点！', { messages: offeredImage });
+  assert.equal(accepted.deliverable, 'IMAGE');
+  assert.equal(accepted.mode, 'follow_up');
+
+  assert.notEqual(intent.classifyAgentDeliverable('快点！快点！', { messages: [{ role: 'assistant', content: '我可以继续帮你优化提示词。' }] }).deliverable, 'IMAGE');
+  assert.notEqual(intent.classifyAgentDeliverable('快点！快点！', { messages: [{ role: 'assistant', content: '已生成图片。', images: [{ url: '/api/storage/file?name=old.png' }] }] }).deliverable, 'IMAGE');
+});
 test('uses the latest output as context for short follow-ups', () => {
   assert.equal(intent.classifyAgentDeliverable('背景换成黑色', {
     messages: [{ role: 'assistant', content: '已完成第一版。', images: [{ id: 'image-1' }] }],

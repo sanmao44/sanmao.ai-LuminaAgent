@@ -2,6 +2,17 @@ import type { WorkspaceSnapshot } from './workspace-types';
 
 export const CURRENT_BACKUP_SCHEMA_VERSION = 1;
 
+/** The persisted MCP envelope is shared by portable archives and local snapshots. */
+export function parseBackupMcpConfig(data: Buffer) {
+  let value: unknown;
+  try { value = JSON.parse(data.toString('utf8')); }
+  catch { throw new Error('备份 MCP 配置 JSON 无效'); }
+  if (!value || typeof value !== 'object' || !Array.isArray((value as { servers?: unknown }).servers)) {
+    throw new Error('备份 MCP 配置格式无效');
+  }
+  return value;
+}
+
 export type CanonicalBackupClient = {
   workspace: WorkspaceSnapshot;
 };

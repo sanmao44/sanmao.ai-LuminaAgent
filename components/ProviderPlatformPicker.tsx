@@ -25,10 +25,11 @@ export default function ProviderPlatformPicker({ presets, selectedPlatform, Icon
             <button
               type="button"
               className={selectedPlatform === preset.value ? "active" : ""}
+              aria-pressed={selectedPlatform === preset.value}
               onClick={() => onSelect(preset.value)}
             >
               <b className={preset.logo ? "platform-logo" : ""}>
-                {preset.logo ? <img src={preset.logo} alt="" /> : preset.short.slice(0, 2)}
+                {preset.logo ? <img src={preset.logo} alt="" /> : <Icon name="plug" size={19} />}
               </b>
               <span>
                 <strong>{preset.label}</strong>
@@ -45,7 +46,7 @@ export default function ProviderPlatformPicker({ presets, selectedPlatform, Icon
                 rel="noreferrer"
                 onClick={(event) => event.stopPropagation()}
               >
-                ↗ 获取 API Key
+                <Icon name="upRight" size={13} /> 获取 API Key
               </a>
             )}
             {preset.notice && <span className={`platform-notice ${preset.noticeTone === "success" ? "success" : ""}`}>{preset.notice}</span>}

@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useCallback, useEffect, useRef, useState, type DragEvent as ReactDragEvent, type FormEvent as ReactFormEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { type AssetRecord, type AssetSource } from "@/lib/assets";
@@ -448,7 +449,7 @@ export default function CanvasAssetDrawer({
         aria-label={`展开全局资产中心，共 ${assets.length} 个资产`}
         title="展开全局资产中心"
       >
-        <span>◈</span>
+        <span><WorkspaceIcon name="assets" size={19} /></span>
         <b>{assets.length}</b>
       </button>
     );
@@ -464,7 +465,7 @@ export default function CanvasAssetDrawer({
       >
         <header>
           <div>
-            <span>◈</span>
+            <span><WorkspaceIcon name="assets" size={19} /></span>
             <span>
               <b>全局资产中心</b>
               <small>历史、视频任务与所有画布</small>
@@ -477,32 +478,33 @@ export default function CanvasAssetDrawer({
               aria-label="收起资产中心"
               title="收起为窄轨"
             >
-              —
+              <WorkspaceIcon name="minus" size={16} />
             </button>
             <button type="button" onClick={onClose} aria-label="关闭资产中心">
-              ×
+              <WorkspaceIcon name="close" size={16} />
             </button>
           </div>
         </header>
         <div className="canvas-asset-toolbar">
           <label className="canvas-asset-search">
-            <span>⌕</span>
+            <span><WorkspaceIcon name="search" size={16} /></span>
             <input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder="搜索名称、提示词或模型…"
             />
             {query && (
-              <button type="button" onClick={() => setQuery("")}>
-                ×
+              <button type="button" aria-label="清空资产搜索" onClick={() => setQuery("")}>
+                <WorkspaceIcon name="close" size={16} />
               </button>
             )}
           </label>
-          <label className="canvas-asset-search"><span>#</span><input value={tagFilter} onChange={(event) => setTagFilter(event.target.value)} placeholder="按标签筛选…" /></label>
+          <label className="canvas-asset-search"><span><WorkspaceIcon name="tag" size={15} /></span><input value={tagFilter} onChange={(event) => setTagFilter(event.target.value)} placeholder="按标签筛选…" /></label>
           <div className="canvas-asset-kind" role="group" aria-label="资产类型">
             <button
               type="button"
               className={kind === "all" ? "active" : ""}
+              aria-pressed={kind === "all"}
               onClick={() => setKind("all")}
             >
               全部
@@ -510,6 +512,7 @@ export default function CanvasAssetDrawer({
             <button
               type="button"
               className={kind === "image" ? "active" : ""}
+              aria-pressed={kind === "image"}
               onClick={() => setKind("image")}
             >
               图片
@@ -517,6 +520,7 @@ export default function CanvasAssetDrawer({
             <button
               type="button"
               className={kind === "video" ? "active" : ""}
+              aria-pressed={kind === "video"}
               onClick={() => setKind("video")}
             >
               视频
@@ -524,6 +528,7 @@ export default function CanvasAssetDrawer({
             <button
               type="button"
               className={kind === "audio" ? "active" : ""}
+              aria-pressed={kind === "audio"}
               onClick={() => setKind("audio")}
             >
               音频
@@ -531,9 +536,10 @@ export default function CanvasAssetDrawer({
             <button
               type="button"
               className={favoritesOnly ? "active favorite" : ""}
+              aria-pressed={favoritesOnly}
               onClick={() => setFavoritesOnly((value) => !value)}
             >
-              ★ 收藏
+              <WorkspaceIcon name="star" size={14} /> 收藏
             </button>
           </div>
           {creativeProjectId && (
@@ -563,7 +569,7 @@ export default function CanvasAssetDrawer({
                   deletable: !item.builtin,
                 }))}
               />
-              <button type="button" disabled={collection === "all" || !collections.some((item) => item.id === collection && item.builtin !== true)} onClick={() => void renameCollection(collection)} title="重命名当前自定义集合" aria-label="重命名当前资产集合">✎</button>
+              <button type="button" disabled={collection === "all" || !collections.some((item) => item.id === collection && item.builtin !== true)} onClick={() => void renameCollection(collection)} title="重命名当前自定义集合" aria-label="重命名当前资产集合"><WorkspaceIcon name="edit" size={15} /></button>
             </div>
             <SelectMenu
               value={source}
@@ -591,11 +597,11 @@ export default function CanvasAssetDrawer({
           </div>
         </div>
         <div className={`canvas-asset-collection-dropzone ${isAssignableCanvasAssetCollection(collection) ? "" : "needs-collection"}`}>
-          <span>⌘</span><b>{isAssignableCanvasAssetCollection(collection) ? "把画布节点拖到这里归类" : "先选择未分类或自定义集合"}</b><small>{isAssignableCanvasAssetCollection(collection) ? "拖动节点右上角 ↗，节点不会从画布移除" : "智能筛选视图不能作为归类目标"}</small>
+          <span><WorkspaceIcon name="folder" size={21} /></span><b>{isAssignableCanvasAssetCollection(collection) ? "把画布节点拖到这里归类" : "先选择未分类或自定义集合"}</b><small>{isAssignableCanvasAssetCollection(collection) ? "从节点右上角拖入，不会移除原节点" : "智能筛选视图不能作为归类目标"}</small>
         </div>
         <div className="canvas-asset-new-collection" aria-label="新建资产合集">
           <div className="canvas-asset-new-collection-head">
-            <span className="canvas-asset-new-collection-icon" aria-hidden="true">＋</span>
+            <span className="canvas-asset-new-collection-icon" aria-hidden="true"><WorkspaceIcon name="folder" size={17} /></span>
             <span>
               <b>新建合集</b>
               <small>创建后自动切换到新合集</small>
@@ -603,7 +609,7 @@ export default function CanvasAssetDrawer({
           </div>
           <div className="canvas-asset-new-collection-form">
             <input value={newCollectionName} onChange={(event) => setNewCollectionName(event.target.value)} placeholder="输入合集名称，例如：灵感参考" aria-label="新合集名称" onKeyDown={(event) => { if (event.key === "Enter") void createCollection(); }} />
-            <button type="button" onClick={() => void createCollection()} disabled={!newCollectionName.trim()} aria-busy={savingCollection}><span aria-hidden="true">＋</span>{savingCollection ? "保存中" : "创建"}</button>
+            <button type="button" onClick={() => void createCollection()} disabled={!newCollectionName.trim()} aria-busy={savingCollection}><span aria-hidden="true"><WorkspaceIcon name="plus" size={16} /></span>{savingCollection ? "保存中" : "创建"}</button>
           </div>
         </div>
         {selectedAssetIds.size > 0 && <div className="canvas-asset-bulk-bar">
@@ -622,7 +628,7 @@ export default function CanvasAssetDrawer({
           </div>
           {loading ? (
             <div className="canvas-asset-loading">
-              <span>✦</span>正在聚合资产…
+              <span><WorkspaceIcon name="waiting" size={18} /></span>正在聚合资产…
             </div>
           ) : filtered.length ? (
             <div className="canvas-global-asset-grid">
@@ -657,13 +663,13 @@ export default function CanvasAssetDrawer({
                       />
                     ) : asset.kind === "audio" ? (
                       <div className="canvas-global-asset-audio-preview">
-                        <span aria-hidden="true">♫</span>
+                        <span aria-hidden="true"><WorkspaceIcon name="audio" size={18} /></span>
                         <b>参考音频</b>
                       </div>
                     ) : (
                       <img src={asset.url} alt={asset.name} loading="lazy" draggable={false} />
                     )}
-                    <span>{asset.kind === "video" ? "▶ 视频" : asset.kind === "audio" ? "♫ 音频" : "▣ 图片"}</span>
+                    <span><WorkspaceIcon name={asset.kind} size={14} /> {asset.kind === "video" ? "视频" : asset.kind === "audio" ? "音频" : "图片"}</span>
                   </button>
                   <div className="canvas-global-asset-copy">
                     <label className="canvas-asset-select"><input type="checkbox" checked={selectedAssetIds.has(asset.id)} onChange={(event) => setSelectedAssetIds((current) => { const next = new Set(current); if (event.target.checked) next.add(asset.id); else next.delete(asset.id); return next; })} aria-label={`选择资产 ${asset.name}`} /><b title={asset.name}>{asset.name}</b></label>
@@ -682,7 +688,7 @@ export default function CanvasAssetDrawer({
                       aria-label={`将${asset.name}添加到画布`}
                       onClick={() => onAdd(asset)}
                     >
-                      ＋ 画布
+                      <WorkspaceIcon name="plus" size={14} /> 画布
                     </button>
                     <button
                       type="button"
@@ -691,7 +697,7 @@ export default function CanvasAssetDrawer({
                       aria-label={canReference ? `将${asset.name}作为参考素材` : "添加参考前请先选择节点或对象组"}
                       onClick={() => onReference(asset)}
                     >
-                      ⌁ 参考
+                      <WorkspaceIcon name="link" size={14} /> 参考
                     </button>
                     {asset.kind === "image" && <button
                       type="button"
@@ -700,32 +706,33 @@ export default function CanvasAssetDrawer({
                       aria-pressed={isProjectReference}
                       aria-label={`${isProjectReference ? "移除" : "设为"}${asset.name}的项目默认参考`}
                       onClick={() => onSetProjectReference(asset)}
-                    >{isProjectReference ? "★ 项目" : "☆ 项目"}</button>}
+                    ><WorkspaceIcon name="star" size={14} /> 项目</button>}
                     <button
                       type="button"
                       title="在画布中定位此资产"
                       aria-label={`在画布中定位${asset.name}`}
                       onClick={() => onLocate(asset)}
                     >
-                      ⌖
+                      <WorkspaceIcon name="snap" size={16} />
                     </button>
                     <button
                       type="button"
                       title="添加标签"
                       aria-label={`给${asset.name}添加标签`}
                       onClick={() => openAssetActionDialog({ kind: "add-tag", assetId: asset.id, value: "" })}
-                    >#</button>
+                    ><WorkspaceIcon name="tag" size={15} /></button>
                     <button
                       type="button"
+                      aria-pressed={asset.favorite}
                       className={asset.favorite ? "active" : ""}
                       title={asset.favorite ? "取消收藏" : "加入收藏"}
                       aria-label={asset.favorite ? `取消收藏${asset.name}` : `收藏${asset.name}`}
                       onClick={() => void toggleFavorite(asset)}
                     >
-                      ★
+                      <WorkspaceIcon name="star" size={16} />
                     </button>
                     <a href={asset.url} download={asset.name} title="下载资产" aria-label={`下载${asset.name}`}>
-                      ↓
+                      <WorkspaceIcon name="download" size={16} />
                     </a>
                     <button
                       type="button"
@@ -734,7 +741,7 @@ export default function CanvasAssetDrawer({
                       aria-label={`隐藏${asset.name}`}
                       onClick={() => void hideAsset(asset)}
                     >
-                      ×
+                      <WorkspaceIcon name="hidden" size={16} />
                     </button>
                   </div>
                 </article>;
@@ -742,7 +749,7 @@ export default function CanvasAssetDrawer({
             </div>
           ) : (
             <div className="canvas-asset-empty">
-              <span>◇</span>
+              <span><WorkspaceIcon name="assets" size={24} /></span>
               <b>没有匹配的资产</b>
               <small>调整筛选，或从主界面生成、上传素材。</small>
             </div>
@@ -769,12 +776,12 @@ export default function CanvasAssetDrawer({
           >
             <header>
               <div>
-                <span aria-hidden="true">{assetActionDialog.kind === "delete-collection" ? "⌫" : assetActionDialog.kind === "rename-collection" ? "✎" : "#"}</span>
+                <span aria-hidden="true"><WorkspaceIcon name={assetActionDialog.kind === "delete-collection" ? "trash" : assetActionDialog.kind === "rename-collection" ? "edit" : "tag"} size={17} /></span>
                 <h2 id="canvas-asset-action-title">
                   {assetActionDialog.kind === "delete-collection" ? "删除资产集合" : assetActionDialog.kind === "rename-collection" ? "重命名资产集合" : "添加资产标签"}
                 </h2>
               </div>
-              <button type="button" aria-label="关闭对话框" disabled={savingAssetAction} onClick={() => setAssetActionDialog(null)}>×</button>
+              <button type="button" aria-label="关闭对话框" disabled={savingAssetAction} onClick={() => setAssetActionDialog(null)}><WorkspaceIcon name="close" size={17} /></button>
             </header>
             <p id="canvas-asset-action-description">
               {assetActionDialog.kind === "delete-collection"
@@ -832,8 +839,8 @@ export default function CanvasAssetDrawer({
                   {preview.modelName ? ` · ${preview.modelName}` : ""}
                 </small>
               </div>
-              <button type="button" onClick={() => setPreview(null)}>
-                ×
+              <button type="button" aria-label="关闭资产预览" onClick={() => setPreview(null)}>
+                <WorkspaceIcon name="close" size={16} />
               </button>
             </header>
             <div className="canvas-asset-preview-stage">
@@ -847,17 +854,17 @@ export default function CanvasAssetDrawer({
             </div>
             <footer>
               <button type="button" onClick={() => onAdd(preview)}>
-                ＋ 添加到画布
+                <WorkspaceIcon name="plus" size={16} /> 添加到画布
               </button>
               <button
                 type="button"
                 disabled={!canReference}
                 onClick={() => onReference(preview)}
               >
-                ⌁ 作为参考
+                <WorkspaceIcon name="link" size={16} /> 作为参考
               </button>
               <a href={preview.url} download={preview.name}>
-                ↓ 下载
+                <WorkspaceIcon name="download" size={16} /> 下载
               </a>
             </footer>
           </div>

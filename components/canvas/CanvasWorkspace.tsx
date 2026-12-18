@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import {
   useCallback,
   useEffect,
@@ -20,8 +21,9 @@ import {
   type SetStateAction,
 } from "react";
 import { useRouter } from "next/navigation";
-import { canRecoverCanvasTaskInBackground, canvasBackgroundTaskTargets, canvasGenerationLogRecoveryStatus, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasCurrentTask, canvasNodeHasTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, mergeCanvasTaskImages, recoverCanvasTask, recoverCanvasUpscaleTask, canvasUpscaleTaskImageUrl, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking } from "@/lib/canvas/task-recovery";
+import { canRecoverCanvasTaskInBackground, markCanvasTaskObservationEnded, canvasUpscaleTaskIdentityMissing, canvasUpscaleTaskRequiresRecovery, canvasGenerationLogRecoveryStatus, canvasNodeCanStopTask, canvasNodeForGenerationLog, canvasNodeHasCurrentTask, canvasNodeHasTask, canvasNodeIsActivelyTrackingTask, canvasNodeTaskIds, canvasVideoTaskSnapshotExpired, canvasVideoTaskSnapshotRetryDelayMs, canvasUpscaleRecoveryStatus, mergeCanvasTaskImages, recoverCanvasTask, recoverCanvasUpscaleTask, canvasUpscaleTaskImageUrl, retainCanvasVideoTaskAfterMissingSnapshot, stopCanvasTaskTracking, canvasBackgroundTaskTargets } from "@/lib/canvas/task-recovery";
 import { canvasAudioGenerationRecoveryDraft, canvasImageGenerationRecoveryDraft, createCanvasAudioRecoveryDraftNode } from "@/lib/canvas/task-context-recovery";
+import { readCanvasUpscaleGenerationLog, waitForCanvasUpscaleResult } from "@/lib/canvas/upscale-result-polling";
 import { retryCanvasVideoLogs, type CanvasVideoRetryResult } from "@/lib/canvas/batch-video-retry";
 import { retryCanvasUpscaleLogs, type CanvasUpscaleRetryResult } from "@/lib/canvas/batch-upscale-retry";
 import { applyCanvasTaskRecordRecovery, applyCanvasVideoTaskRecovery, inspectCanvasTaskRecord } from "@/lib/canvas/task-record-recovery";
@@ -126,6 +128,7 @@ import {
   retryCanvasVideoTask,
   retryFailedCanvasVideoTask,
   retryFailedCanvasUpscaleTask,
+  canvasUpscaleCanResubmitAfterError,
   generateCanvasUpscale,
   getCanvasUpscaleTask,
   generateCanvasVideo,
@@ -767,17 +770,10 @@ function formatPercent(value: number) {
   return `${Math.round(value * 100)}%`;
 }
 
-async function waitForCanvasUpscaleTask(taskId: string, requestId = taskId) {
-  for (let attempt = 0; attempt < 120; attempt += 1) {
-    await new Promise<void>((resolve) => window.setTimeout(resolve, attempt === 0 ? 800 : 2000));
-    const latest = await getCanvasUpscaleTask(taskId);
-    if (latest.images?.length || latest.task?.status === "succeeded") return latest;
-    if (latest.task?.status === "failed") throw new Error(latest.task.error || "高清处理失败");
-    if (latest.task?.status === "cancelled") throw new Error("高清任务已取消。");
-  }
-  throw Object.assign(new Error("高清处理仍在后台运行，结果会继续同步到画布。"), {
-    generationPending: true as const,
-    taskId: requestId,
+async function waitForCanvasUpscaleTask(taskId: string, requestId: string) {
+  return waitForCanvasUpscaleResult(taskId, requestId, {
+    readTask: (id) => getCanvasUpscaleTask(id, AbortSignal.timeout(10_000)),
+    readLog: (id) => getCanvasAgentGeneration(id, AbortSignal.timeout(10_000)),
   });
 }
 
@@ -2367,18 +2363,22 @@ export default function SuperCanvas() {
   // A browser refresh or a dropped Agent stream must not turn a still-running
   // provider task into a permanent canvas failure. Reconcile persisted task
   // ids with the server log and let the terminal result update the node.
-  const reconcileBackgroundCanvasTasks = useCallback(async () => {
-    const projectTask = captureProjectTask();
+  const reconcileBackgroundCanvasTasks = useCallback(async (onlyNodeId?: string, projectId?: string) => {
+    const projectTask = captureProjectTask(projectId);
     const { updateDoc, readDocument } = projectTask;
     if (!ready || !mountedRef.current) return;
     const document = readDocument();
-    const candidates = document.nodes.flatMap((node) => {
-      const directTaskId = String(node.data.jobId || node.data.generation?.taskId || (node.type === "upscale" ? node.data.upscaleRequestId : "") || "").trim();
-      const taskIds = canRecoverCanvasTaskInBackground(node)
-        ? (directTaskId ? [directTaskId] : [])
-        : canvasBackgroundTaskTargets([node]).map((target) => target.taskId);
-      return taskIds.map((taskId) => ({ node, taskId }));
-    });
+    const candidates = document.nodes
+      .filter((node) => !onlyNodeId || node.id === onlyNodeId)
+      .flatMap((node) => {
+        const directTaskId = String(node.type === "upscale"
+          ? node.data.jobId || node.data.upscaleRequestId || ""
+          : node.data.jobId || node.data.generation?.taskId || "").trim();
+        const taskIds = canRecoverCanvasTaskInBackground(node)
+          ? (directTaskId ? [directTaskId] : [])
+          : canvasBackgroundTaskTargets([node]).map((target) => target.taskId);
+        return taskIds.map((taskId) => ({ node, taskId }));
+      });
     for (const candidate of candidates) {
       const { node, taskId } = candidate;
       const recoveryKey = `${projectTask.projectId}:${node.id}:${taskId}`;
@@ -2387,40 +2387,27 @@ export default function SuperCanvas() {
       try {
         const currentNode = nodeById(readDocument(), node.id) || node;
         if (currentNode.type === "upscale") {
+          if (!canvasUpscaleTaskRequiresRecovery(currentNode)) continue;
           const requestId = String(currentNode.data.upscaleRequestId || "").trim();
-          if (!requestId) continue;
           const workerTaskId = String(currentNode.data.jobId || "").trim();
-          const snapshot = workerTaskId ? await getCanvasUpscaleTask(workerTaskId).catch(() => null) : null;
-          const snapshotImageUrl = canvasUpscaleTaskImageUrl(snapshot);
-          const log = snapshotImageUrl ? null : await getCanvasAgentGeneration(requestId).catch(() => null);
-          const imageUrl = canvasUpscaleTaskImageUrl(snapshot, log);
-          if (snapshot?.task) {
-            updateDoc((value) => recoverCanvasUpscaleTask(value, {
-              nodeId: node.id,
-              taskId: workerTaskId,
-              requestId,
-              status: imageUrl ? "succeeded" : snapshot.task.status,
-              imageUrl,
-              modelName: snapshot.model?.name,
-              error: snapshot.task.error,
-            }));
-            continue;
-          }
-          const recoveredLog = log ?? await getCanvasAgentGeneration(requestId).catch(() => null);
-          const fallbackImageUrl = canvasUpscaleTaskImageUrl(null, recoveredLog);
-          const status: "succeeded" | "failed" | "processing" = fallbackImageUrl || recoveredLog?.status === "success"
-            ? "succeeded"
-            : recoveredLog?.status === "error"
-              ? "failed"
-              : "processing";
-          updateDoc((value) => recoverCanvasUpscaleTask(value, {
-            nodeId: node.id,
-            taskId: workerTaskId || requestId,
+          const snapshot = workerTaskId ? await getCanvasUpscaleTask(workerTaskId, AbortSignal.timeout(10_000)).catch(() => null) : null;
+          const log = canvasUpscaleTaskImageUrl(snapshot) ? null : await readCanvasUpscaleGenerationLog(
             requestId,
-            status,
-            imageUrl: fallbackImageUrl,
-            error: recoveredLog?.error,
-          }));
+            workerTaskId,
+            (id) => getCanvasAgentGeneration(id, AbortSignal.timeout(10_000)),
+          );
+          const imageUrl = canvasUpscaleTaskImageUrl(snapshot, log);
+          updateDoc((value) => canvasUpscaleTaskRequiresRecovery(nodeById(value, node.id))
+            ? recoverCanvasUpscaleTask(value, {
+                nodeId: node.id,
+                taskId: workerTaskId || requestId,
+                requestId,
+                status: canvasUpscaleRecoveryStatus(snapshot?.task, log, Boolean(imageUrl)),
+                imageUrl,
+                modelName: snapshot?.model?.name,
+                error: snapshot?.task?.error || log?.error,
+              })
+            : value);
           continue;
         }
         if (currentNode.type === "media" && currentNode.data.kind === "video") {
@@ -2483,6 +2470,22 @@ export default function SuperCanvas() {
       }
     }
   }, [captureProjectTask, addLog, finalizeOutpaintUrls, ready, runtime, updateDoc]);
+
+  const checkCanvasUpscaleResult = useCallback((nodeId: string, projectTask = captureProjectTask()) => {
+    const current = nodeById(projectTask.readDocument(), nodeId);
+    if (canvasUpscaleTaskIdentityMissing(current)) {
+      const statusLabel = "超分任务编号缺失，请先核对服务商记录，勿重复提交";
+      projectTask.updateDoc((value) => canvasUpscaleTaskIdentityMissing(nodeById(value, nodeId))
+        ? markCanvasTaskObservationEnded(value, { nodeIds: [nodeId], statusLabel, tracking: "stale" })
+        : value);
+      projectTask.ifActive(() => notify(statusLabel, "error"));
+      return true;
+    }
+    if (!canvasUpscaleTaskRequiresRecovery(current)) return false;
+    void reconcileBackgroundCanvasTasks(nodeId, projectTask.projectId);
+    projectTask.ifActive(() => notify("正在查询已有超分任务结果，不会重复提交"));
+    return true;
+  }, [captureProjectTask, notify, reconcileBackgroundCanvasTasks]);
 
   useEffect(() => {
     if (!ready) return;
@@ -7520,6 +7523,7 @@ export default function SuperCanvas() {
     const requestedNode = request?.nodeId
       ? nodeById(readDocument(), request.nodeId)
       : selectedSingle;
+    if (requestedNode?.type === "upscale" && checkCanvasUpscaleResult(requestedNode.id, projectTask)) return;
     if (requestedNode?.type === "media" && requestedNode.data.kind === "audio") {
       notify("音频节点是独立素材输入，请将它连接到视频节点后生成。", "error");
       return;
@@ -8594,6 +8598,7 @@ export default function SuperCanvas() {
   }, [captureProjectTask,
     addLog,
     addNode,
+    checkCanvasUpscaleResult,
     commit,
     deckSource,
     mentionCandidates,
@@ -10028,6 +10033,7 @@ export default function SuperCanvas() {
         return;
       }
       const currentNode = nodeById(canvasCoreRef.current.document(), node.id) || node;
+      if (currentNode.type === "upscale" && checkCanvasUpscaleResult(currentNode.id)) return;
       const inPlaceVideo = canvasVideoTargetHasImageReference(canvasCoreRef.current.document(), currentNode);
       if (reuseDraft?.sourceNodeId === currentNode.id && !inPlaceVideo) {
         const draft = cloneReuseDraft(reuseDraft);
@@ -10111,7 +10117,7 @@ export default function SuperCanvas() {
       setExpandedEditorId(null);
       void runGenerationRef.current?.(generationRequest);
     },
-    [commit, customImagePresets, editorDrafts, editorParamsFor, editorPromptFor, notify, reuseDraft, runReuseGeneration],
+    [checkCanvasUpscaleResult, commit, customImagePresets, editorDrafts, editorParamsFor, editorPromptFor, notify, reuseDraft, runReuseGeneration],
   );
 
   const updateUpscaleParams = useCallback((node: CanvasNode, params: CanvasUpscaleParams) => {
@@ -11732,11 +11738,20 @@ export default function SuperCanvas() {
     const projectTask = captureProjectTask();
     const { updateDoc, commit, readDocument, setSelectedIds, setSelectedGroupId } = projectTask;
     if (node.type !== "upscale") return;
+    const currentNode = nodeById(readDocument(), node.id);
+    if (currentNode?.type !== "upscale") return;
+    node = currentNode;
+    const previousRequestId = String(node.data.upscaleRequestId || "");
+    if (checkCanvasUpscaleResult(node.id, projectTask)) return;
     const source = canvasUpscaleSource(readDocument(), node.id);
     if (!source?.data.url) return notify("请连接一张已完成的图片", "error");
     const params = (node.data.params && typeof node.data.params === "object" ? node.data.params : {}) as CanvasUpscaleParams;
     const dimensions = await loadImageDimensions(String(source.data.url)).catch(() => null);
     if (!dimensions) return notify("无法读取原图尺寸", "error");
+    const latestNode = nodeById(readDocument(), node.id);
+    if (latestNode?.type !== "upscale") return;
+    if (checkCanvasUpscaleResult(latestNode.id, projectTask) || String(latestNode.data.upscaleRequestId || "") !== previousRequestId) return;
+    node = latestNode;
     const requestedCloudModel = params.model !== "auto"
       ? runtime?.upscaleModels?.find((model) => model.id === params.model)
         || getUpscaleCatalogModel(params.model)
@@ -11755,9 +11770,7 @@ export default function SuperCanvas() {
       ? { width: Math.max(1, Math.round(dimensions.width * scale)), height: Math.max(1, Math.round(dimensions.height * scale)) }
       : seedVrTargetSize(dimensions.width, dimensions.height, scale, params.target || "auto");
     const size = isCloudModel ? undefined : `${targetDimensions.width}x${targetDimensions.height}`;
-    const requestTaskId = node.data.status === "running" && node.data.upscaleRequestId
-      ? String(node.data.upscaleRequestId)
-      : uid("upscale-task");
+    const requestTaskId = uid("upscale-task");
     const activeKey = `upscale-node:${node.id}`;
     if (generationKeysRef.current.has(activeKey)) return;
     generationKeysRef.current.add(activeKey); setGenerationKeys(new Set(generationKeysRef.current));
@@ -11765,9 +11778,37 @@ export default function SuperCanvas() {
     // the canvas stays usable; selecting the node again can reopen it while
     // the card continues to show progress.
     projectTask.ifActive(() => setExpandedEditorId((current) => current === node.id ? null : current));
-    updateDoc((value) => ({ ...value, nodes: value.nodes.map((item) => item.id === node.id ? { ...item, data: { ...item.data, status: "running", statusLabel: "超分处理中", progress: undefined, processingStartedAt: Date.now(), upscaleRequestId: requestTaskId } } : item) }));
+    const taskStartedAt = Date.now();
+    let requestStarted = false;
+    updateDoc((value) => {
+      const current = nodeById(value, node.id);
+      if (current?.type !== "upscale" || String(current.data.upscaleRequestId || "") !== previousRequestId
+        || canvasUpscaleTaskIdentityMissing(current) || canvasUpscaleTaskRequiresRecovery(current)) return value;
+      requestStarted = true;
+      return { ...value, nodes: value.nodes.map((item) => item.id === node.id ? {
+        ...item,
+        data: {
+          ...item.data,
+          jobId: undefined,
+          status: "running",
+          statusLabel: "超分处理中",
+          progress: undefined,
+          processingStartedAt: taskStartedAt,
+          taskTracking: undefined,
+          taskUpdatedAt: undefined,
+          upscaleRequestId: requestTaskId,
+          generation: item.data.generation ? { ...item.data.generation, taskId: requestTaskId, updatedAt: taskStartedAt } : item.data.generation,
+        },
+      } : item) };
+    });
+    if (!requestStarted) {
+      generationKeysRef.current.delete(activeKey);
+      setGenerationKeys(new Set(generationKeysRef.current));
+      return;
+    }
+    let submittedTaskId = "";
     try {
-      let result = await generateCanvasUpscale({
+      const submitted = await generateCanvasUpscale({
         taskId: requestTaskId,
         sourceImageId: String(source.data.sourceAssetId || source.id),
         prompt: params.prompt || "Upscale this image",
@@ -11785,27 +11826,50 @@ export default function SuperCanvas() {
           resizeMethod: params.algorithm || "lanczos",
         }),
       });
-      const submittedTaskId = result.taskId;
-      if (submittedTaskId && (result.status === "queued" || result.status === "processing")) {
-        updateDoc((value) => ({ ...value, nodes: value.nodes.map((item) => item.id === node.id ? {
-          ...item,
-          data: {
-            ...item.data,
-            jobId: submittedTaskId,
-            upscaleRequestId: requestTaskId,
-            generation: item.data.generation ? { ...item.data.generation, taskId: requestTaskId, updatedAt: Date.now() } : item.data.generation,
-          },
-        } : item) }));
-        result = await waitForCanvasUpscaleTask(submittedTaskId, requestTaskId);
+      submittedTaskId = String(submitted?.taskId || "").trim();
+      if (submittedTaskId) {
+        updateDoc((value) => {
+          const current = nodeById(value, node.id);
+          if (current?.type !== "upscale" || current.data.upscaleRequestId !== requestTaskId
+            || (current.data.status === "completed" && current.data.url)) return value;
+          return { ...value, nodes: value.nodes.map((item) => item.id === node.id ? {
+            ...item,
+            data: {
+              ...item.data,
+              jobId: submittedTaskId,
+              upscaleRequestId: requestTaskId,
+              generation: item.data.generation ? { ...item.data.generation, taskId: requestTaskId, updatedAt: Date.now() } : item.data.generation,
+            },
+          } : item) };
+        });
       }
-      if (!result.images?.length) throw new Error("服务端没有返回超分结果");
+      const snapshot = submittedTaskId && (submitted?.status === "queued" || submitted?.status === "processing")
+        ? await waitForCanvasUpscaleTask(submittedTaskId, requestTaskId)
+        : null;
+      const result = snapshot || submitted;
+      const resultUrl = canvasUpscaleTaskImageUrl(result);
+      if (!resultUrl) {
+        const status = canvasUpscaleRecoveryStatus(snapshot?.task || submitted, null, false);
+        updateDoc((value) => recoverCanvasUpscaleTask(value, {
+          nodeId: node.id,
+          taskId: submittedTaskId || requestTaskId,
+          requestId: requestTaskId,
+          status: status === "queued" || status === "processing" ? "unconfirmed" : status,
+          error: snapshot?.task?.error,
+        }));
+        return;
+      }
       const resultCreatedAt = Date.now();
-      const resultUrl = String(result.images[0].url || "");
-      if (!resultUrl) throw new Error("服务端没有返回超分图片");
       // Keep the upscale node as the output node. The incoming source edge is
       // retained, while the node itself now carries the generated image and
       // an explicit marker for UI/history consumers.
-      commit((value) => ({ ...value, nodes: value.nodes.map((item) => item.id === node.id ? {
+      let resultCommitted = false;
+      commit((value) => {
+        const current = nodeById(value, node.id);
+        if (current?.type !== "upscale" || current.data.upscaleRequestId !== requestTaskId
+          || (current.data.status === "completed" && current.data.url)) return value;
+        resultCommitted = true;
+        return { ...value, nodes: value.nodes.map((item) => item.id === node.id ? {
         ...item,
         ...(item.data.autoFit !== false ? upscaleCardSizeForRatio(targetDimensions.width / targetDimensions.height) : {}),
         data: {
@@ -11837,7 +11901,9 @@ export default function SuperCanvas() {
             createdAt: resultCreatedAt,
           },
         },
-      } : item) }));
+      } : item) };
+      });
+      if (!resultCommitted) return;
       setSelectedIds(new Set([node.id])); setSelectedGroupId(null);
       recordModelCall({
         context: "upscale",
@@ -11858,7 +11924,7 @@ export default function SuperCanvas() {
       });
       notify("超分完成，结果已写入当前节点"); addLog(`图片超分完成：${source.data.name || source.id}`);
       const sourceImageId = String(source.data.sourceAssetId || source.id);
-      void recordCanvasImages(result.images, {
+      void recordCanvasImages(result.images?.length ? result.images : [{ url: resultUrl }], {
         prompt: params.prompt || "Upscale this image",
         source: "upscale",
         modelId: result.model?.id || params.model,
@@ -11879,20 +11945,20 @@ export default function SuperCanvas() {
         .catch(() => addLog("图片超分完成，但写入主界面历史失败"));
     } catch (error) {
       const message = error instanceof Error ? error.message : "超分失败";
-      if (isCanvasBackgroundTaskError(error)) {
-        updateDoc((value) => ({
-          ...value,
-          nodes: value.nodes.map((item) => item.id === node.id
-            ? { ...item, data: { ...item.data, status: "running" as const, statusLabel: "服务商已接收，等待结果" } }
-            : item),
-        }));
-        notify("服务商已接收超分任务，结果会自动写入画布");
-        return;
-      }
-      updateDoc((value) => ({ ...value, nodes: value.nodes.map((item) => item.id === node.id ? { ...item, data: { ...item.data, status: "failed", statusLabel: message, processingStartedAt: undefined } } : item) }));
-      notify(message, "error");
+      const current = nodeById(readDocument(), node.id);
+      if (current?.type !== "upscale" || current.data.upscaleRequestId !== requestTaskId
+        || (current.data.status === "completed" && current.data.url)) return;
+      const canRetry = !submittedTaskId && canvasUpscaleCanResubmitAfterError(error);
+      updateDoc((value) => recoverCanvasUpscaleTask(value, {
+        nodeId: node.id,
+        taskId: submittedTaskId || requestTaskId,
+        requestId: requestTaskId,
+        status: canRetry ? "failed" : "unconfirmed",
+        error: message,
+      }));
+      projectTask.ifActive(() => notify(canRetry ? message : "超分结果尚未确认，请检查结果，勿重复提交", canRetry ? "error" : undefined));
     } finally { generationKeysRef.current.delete(activeKey); setGenerationKeys(new Set(generationKeysRef.current)); }
-  }, [captureProjectTask, addLog, commit, notify, runtime, updateDoc]);
+  }, [captureProjectTask, addLog, checkCanvasUpscaleResult, notify, runtime]);
   runUpscaleNodeRef.current = runUpscaleNode;
 
 
@@ -12809,6 +12875,10 @@ export default function SuperCanvas() {
     if (!canInspectRecord || !taskId) {
       throw new Error("当前任务不需要核对原任务记录。");
     }
+    if (exactTaskNode?.type === "upscale") {
+      checkCanvasUpscaleResult(exactTaskNode.id, captureProjectTask(canvasId));
+      return;
+    }
     const record = await getCanvasAgentGeneration(taskId).catch(() => null);
     if (!record) {
       notify("暂时无法读取原任务记录，未重新提交任务。", "error");
@@ -12877,7 +12947,7 @@ export default function SuperCanvas() {
       return;
     }
     notify("原任务已确认结束但没有可用图片，未重新提交任务。", "error");
-  }, [activeProjectId, cancellableCanvasTaskIds, captureProjectTask, currentProject?.projectId, finalizeOutpaintUrls, notify, queueAutomaticProjectCheckpoint, refreshGenerationLogs, runtime]);
+  }, [activeProjectId, cancellableCanvasTaskIds, captureProjectTask, checkCanvasUpscaleResult, currentProject?.projectId, finalizeOutpaintUrls, notify, queueAutomaticProjectCheckpoint, refreshGenerationLogs, runtime]);
   const retryGenerationLog = useCallback(async (log: CanvasGenerationLog) => {
     const taskId = String(log.taskId || log.id);
     const kind = generationLogKind(log);
@@ -13496,7 +13566,7 @@ export default function SuperCanvas() {
           },
           {
             id: "cancel-angle",
-            icon: "×",
+            icon: "close",
             label: "取消生成",
             disabled: !pending,
             onClick: () => cancelAngleGeneration(node.id),
@@ -13848,21 +13918,21 @@ export default function SuperCanvas() {
       },
       {
         id: "copy-nodes",
-        icon: "⧉",
+        icon: "copy",
         label: "复制节点",
         title: "复制当前选中的画布节点",
         onClick: close(() => void copySelection()),
       },
       {
         id: "paste",
-        icon: "⌘",
+        icon: "paste",
         label: "粘贴",
         title: "粘贴节点或剪贴板图片到右键位置附近",
         onClick: close(() => void pasteFromClipboard(contextMenu?.world)),
       },
       {
         id: "duplicate",
-        icon: "＋",
+        icon: "duplicate",
         label: "创建副本",
         title: "在画布中直接创建当前选区的副本",
         onClick: close(duplicateSelection),
@@ -13872,27 +13942,27 @@ export default function SuperCanvas() {
     const layerActions: CanvasQuickAction[] = [
       {
         id: "bring-to-front",
-        icon: "⇈",
+        icon: "bring-to-front",
         label: "置于顶层",
         title: "将选中节点作为连续区块移到最上层",
         onClick: close(() => reorderSelection("bring-to-front", layerTargetIds)),
       },
       {
         id: "bring-to-back",
-        icon: "⇊",
+        icon: "bring-to-back",
         label: "置于底层",
         title: "将选中节点作为连续区块移到最底层",
         onClick: close(() => reorderSelection("bring-to-back", layerTargetIds)),
       },
       {
         id: "raise",
-        icon: "↑",
+        icon: "raise",
         label: "上移一层",
         onClick: close(() => reorderSelection("raise", layerTargetIds)),
       },
       {
         id: "lower",
-        icon: "↓",
+        icon: "lower",
         label: "下移一层",
         onClick: close(() => reorderSelection("lower", layerTargetIds)),
       },
@@ -14783,6 +14853,7 @@ export default function SuperCanvas() {
                   : { ...current, [editorNode.id]: value });
               }}
               onGenerate={runEditorGeneration}
+              onRecoverUpscale={(node) => { checkCanvasUpscaleResult(node.id); }}
               onOneTake={runOneTakeForAgentNode}
               smartVariantAction={editorNode.type === "generator" && editorNode.id === selectedSingle?.id ? (
                 <>
@@ -14960,12 +15031,12 @@ export default function SuperCanvas() {
                               chooseGroupArrangeMode(option.value);
                             }}
                           >
-                            <span>{option.icon}</span>
+                            <span><WorkspaceIcon name={option.value} size={16} /></span>
                             <i>
                               <b>{option.label}</b>
                               <small>{option.description}</small>
                             </i>
-                            {arrangeMode === option.value && <em>✓</em>}
+                            {arrangeMode === option.value && <em><WorkspaceIcon name="check" size={15} /></em>}
                           </button>
                         ))}
                       </div>
@@ -15261,7 +15332,7 @@ export default function SuperCanvas() {
       {reusePreview && (
         <div className="canvas-modal-backdrop canvas-reference-preview-backdrop" onClick={(event) => { if (event.target === event.currentTarget) setReusePreview(null); }}>
           <div className="canvas-reference-preview-modal canvas-draft-reference-preview">
-            <header><div><b>{reusePreview.name}</b><small>临时复用参考图 · 不会修改原节点</small></div><button type="button" onClick={() => setReusePreview(null)} aria-label="关闭参考图预览">×</button></header>
+            <header><div><b>{reusePreview.name}</b><small>临时复用参考图 · 不会修改原节点</small></div><button type="button" onClick={() => setReusePreview(null)} aria-label="关闭参考图预览"><WorkspaceIcon name="close" size={18} /></button></header>
             <div className="canvas-reference-preview-stage">{reusePreview.kind === "video" ? <video src={reusePreview.url} controls playsInline /> : <img src={reusePreview.url} alt={reusePreview.name} />}</div>
             <footer><button type="button" onClick={() => { removeReuseReference(reusePreview.id); setReusePreview(null); }}>移除这张参考图</button><button type="button" onClick={() => setReusePreview(null)}>关闭</button></footer>
           </div>
@@ -15384,7 +15455,7 @@ export default function SuperCanvas() {
         <div
           className={`canvas-toast ${notice.kind === "error" ? "error" : ""}`}
         >
-          <span>✦</span>
+          <span><WorkspaceIcon name={notice.kind === "error" ? "failed" : "check"} size={16} /></span>
           <b>{notice.message}</b>
         </div>
       )}

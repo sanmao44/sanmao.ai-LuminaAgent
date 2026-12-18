@@ -19,6 +19,12 @@ function Write-SanmaoFreeRelayWatchLog([string]$Message, [string]$Level = 'INFO'
 
 $unhealthyChecks = 0
 $startupDeadline = (Get-Date).AddSeconds(45)
+$retryFailures = 0
+$nextRetryAt = Get-Date
+if (-not (Test-SanmaoFreeRelayTunnel -Root $Root)) {
+  $retryFailures = 1
+  $nextRetryAt = (Get-Date).AddSeconds((Get-SanmaoFreeRelayRetryDelaySeconds -FailureCount $retryFailures))
+}
 while ($true) {
   $target = Get-Process -Id $TargetProcessId -ErrorAction SilentlyContinue
   if (-not $target) {
@@ -28,30 +34,44 @@ while ($true) {
 
   $relayRunning = Test-SanmaoFreeRelayTunnel -Root $Root
   if (-not $relayRunning) {
-    Write-SanmaoFreeRelayWatchLog 'Media relay process exited; rebuilding the tunnel.' 'WARN'
-    $newRelay = Start-SanmaoFreeRelayTunnel -Root $Root -OriginPort $OriginPort
-    if ($newRelay) {
-      $unhealthyChecks = 0
-      Write-SanmaoFreeRelayWatchLog "Media relay recovered: $($newRelay.PublicUrl)" 'INFO'
-    } else {
-      $unhealthyChecks = 0
-      Write-SanmaoFreeRelayWatchLog 'Media relay recovery failed; retrying.' 'WARN'
+    if (Test-SanmaoFreeRelayRetryDue -Now (Get-Date) -NextRetryAt $nextRetryAt) {
+      Write-SanmaoFreeRelayWatchLog 'Media relay process exited; rebuilding the tunnel.' 'WARN'
+      $newRelay = Start-SanmaoFreeRelayTunnel -Root $Root -OriginPort $OriginPort
+      if ($newRelay) {
+        $unhealthyChecks = 0
+        $retryFailures = 0
+        $nextRetryAt = Get-Date
+        Write-SanmaoFreeRelayWatchLog "Media relay recovered: $($newRelay.PublicUrl)" 'INFO'
+      } else {
+        $unhealthyChecks = 0
+        $retryFailures = [Math]::Min($retryFailures + 1, 5)
+        $retryDelay = Get-SanmaoFreeRelayRetryDelaySeconds -FailureCount $retryFailures
+        $nextRetryAt = (Get-Date).AddSeconds($retryDelay)
+        Write-SanmaoFreeRelayWatchLog "Media relay recovery failed; retrying in $retryDelay seconds." 'WARN'
+      }
     }
   } elseif ((Get-Date) -ge $startupDeadline -and -not (Test-SanmaoFreeRelayReachable -Root $Root)) {
     $unhealthyChecks += 1
-    if ($unhealthyChecks -ge 3) {
+    if ($unhealthyChecks -ge 3 -and (Test-SanmaoFreeRelayRetryDue -Now (Get-Date) -NextRetryAt $nextRetryAt)) {
       Write-SanmaoFreeRelayWatchLog 'Media relay public URL is unreachable; replacing the tunnel.' 'WARN'
       $newRelay = Start-SanmaoFreeRelayTunnel -Root $Root -OriginPort $OriginPort
       if ($newRelay) {
         $unhealthyChecks = 0
+        $retryFailures = 0
+        $nextRetryAt = Get-Date
         Write-SanmaoFreeRelayWatchLog "Media relay recovered: $($newRelay.PublicUrl)" 'INFO'
       } else {
         $unhealthyChecks = 0
-        Write-SanmaoFreeRelayWatchLog 'Media relay recovery failed; retrying.' 'WARN'
+        $retryFailures = if ($retryFailures -lt 1) { 1 } else { [Math]::Min($retryFailures + 1, 5) }
+        $retryDelay = Get-SanmaoFreeRelayRetryDelaySeconds -FailureCount $retryFailures
+        $nextRetryAt = (Get-Date).AddSeconds($retryDelay)
+        Write-SanmaoFreeRelayWatchLog "Media relay recovery failed; retrying in $retryDelay seconds." 'WARN'
       }
     }
   } else {
     $unhealthyChecks = 0
+    $retryFailures = 0
+    $nextRetryAt = Get-Date
   }
 
   Start-Sleep -Seconds 10

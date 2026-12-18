@@ -6,15 +6,57 @@
   return (Join-Path $dataDir 'free-relay')
 }
 
+function Clear-SanmaoStaleQuickTunnelUrl {
+  if ($env:SANMAO_MEDIA_RELAY_URL -match '^https://[a-z0-9-]+\.trycloudflare\.com/?$') {
+    Remove-Item Env:SANMAO_MEDIA_RELAY_URL -ErrorAction SilentlyContinue
+    return $true
+  }
+  return $false
+}
 function Test-SanmaoFreeRelayRequested {
   param(
     [bool]$MediaRelayRequired,
-    [bool]$SharedMediaRelayConfigured
+    [bool]$SharedMediaRelayConfigured,
+    [bool]$ExplicitMediaRelayConfigured = $false
   )
 
-  return $MediaRelayRequired -and -not $SharedMediaRelayConfigured
+  # Keep a free quick tunnel in standby whenever the application needs public
+  # media URLs. The configured shared relay remains the primary route; the
+  # tunnel is used only when the shared route cannot be reached. An explicit
+  # user relay is respected and does not get silently replaced.
+  return $MediaRelayRequired -and -not $ExplicitMediaRelayConfigured
 }
 
+function Initialize-SanmaoFreeRelayUploadToken {
+  if ([string]::IsNullOrWhiteSpace($env:SANMAO_MEDIA_RELAY_UPLOAD_TOKEN)) {
+    $bytes = New-Object byte[] 32
+    $generator = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $generator.GetBytes($bytes) } finally { $generator.Dispose() }
+    $env:SANMAO_MEDIA_RELAY_UPLOAD_TOKEN = [System.BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
+  }
+  return $true
+}
+
+function Get-SanmaoFreeRelayRetryDelaySeconds {  param([Parameter(Mandatory = $true)][int]$FailureCount)
+
+  if ($FailureCount -le 0) { return 0 }
+  switch ([Math]::Min($FailureCount, 5)) {
+    1 { return 30 }
+    2 { return 60 }
+    3 { return 120 }
+    4 { return 240 }
+    default { return 300 }
+  }
+}
+
+function Test-SanmaoFreeRelayRetryDue {
+  param(
+    [Parameter(Mandatory = $true)][datetime]$Now,
+    [Parameter(Mandatory = $true)][datetime]$NextRetryAt
+  )
+
+  return $Now -ge $NextRetryAt
+}
 function Get-SanmaoFreeRelayPreferencePath {
   param([Parameter(Mandatory = $true)][string]$Root)
 
@@ -199,10 +241,15 @@ function Start-SanmaoFreeRelayTunnel {
       $publicUrl = $match.Value.TrimEnd('/')
       # Probe the candidate directly; the app must not see it until healthy.
       $reachable = $false
-      for ($probeAttempt = 0; $probeAttempt -lt 40; $probeAttempt++) {
+      # Cloudflare may publish the hostname before its edge route is reachable.
+      # Keep the connected tunnel alive for a bounded propagation window instead
+      # of discarding it after a few fast probes.
+      $probeDeadline = (Get-Date).AddSeconds(90)
+      while ((Get-Date) -lt $probeDeadline) {
         if ($process.HasExited) { break }
         if (Test-SanmaoFreeRelayReachable -Root $Root -PublicUrl $publicUrl) { $reachable = $true; break }
-        Start-Sleep -Milliseconds 500
+        $remainingMs = [int][Math]::Max(0, ($probeDeadline - (Get-Date)).TotalMilliseconds)
+        if ($remainingMs -gt 0) { Start-Sleep -Milliseconds ([Math]::Min(1000, $remainingMs)) }
       }
       if ($reachable) {
         Set-Content -LiteralPath (Join-Path $stateRoot 'public-url.txt') -Value $publicUrl -Encoding ASCII

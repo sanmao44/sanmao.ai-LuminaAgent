@@ -3,10 +3,10 @@ import type { ToolCall, RuntimeImage, ToolRuntimeState } from './capability-stat
 import type { RuntimeObserver } from '../contracts/observability';
 import type { CreativeReviewEvidence, CreativeReviewReport } from '../contracts/creative-review';
 import type { CreativeImageReviewer } from '../contracts/creative-review-image';
-import { invokeMediaModelCandidates } from '../model-runtime/media';
+import { invokeMediaModelCandidates, isSafeMediaInputFallbackError } from '../model-runtime/media';
 import type { AgentSavedImageDelivery } from '../contracts/agent-image-delivery';
 import type { AgentGeneratedFile } from '../contracts/agent';
-import { captureAgentImageDelivery } from './image-delivery-capability';
+import { agentImageVerificationGap, captureAgentImageDelivery } from './image-delivery-capability';
 
 export type ImageCapabilityPorts = {
   observer?: RuntimeObserver;
@@ -18,6 +18,7 @@ export type ImageCapabilityPorts = {
   extractBatchPrompts: (content: string) => string[];
   fallbackImagePrompt: string;
   requestedImageCapability?: 'generate' | 'edit' | 'reference';
+  strictImageEditReference?: boolean;
   latestRefs: readonly Record<string, unknown>[];
   trackedChatCompletion: (provider: unknown, model: string, payload: Record<string, unknown>, signal?: AbortSignal) => Promise<{ choices?: Array<{ message?: { content?: unknown } }> } | null>;
   agentRuntime: { provider: unknown; model: { rawId: string } };
@@ -36,6 +37,7 @@ export type ImageCapabilityPorts = {
   persistGenerationResult: (options: Record<string, unknown>) => Promise<{ images: RuntimeImage[] }>;
   reviewImageArtifact?: CreativeImageReviewer;
   localReviewEnabled?: boolean;
+  requireVerifiedProjectImage?: boolean;
   deliverImageToProject?: (artifactRef: string, storagePath?: string) => Promise<AgentGeneratedFile | null>;
   onSavedImageDelivery?: (callId: string, receipt: AgentSavedImageDelivery) => void;
   imageDownloadAuth: (provider: unknown) => unknown;
@@ -45,6 +47,7 @@ export type ImageCapabilityPorts = {
   /** Canvas delivery and explicit prompt delivery use an evidence-based caption. */
   skipCaption?: boolean;
   includeGenerationPrompt?: boolean;
+  imageBatchQuantityPreplanned?: boolean;
   executionPublicState: { settings: { imageStoragePath?: string } };
 };
 
@@ -90,13 +93,67 @@ function projectConfirmedCreativeReview(report: CreativeReviewReport): Confirmed
   };
 }
 
-export function normalizeImagePromptBatch(input: { args: Record<string, unknown>; latestInstruction: string; batchPlanContent?: string; fallbackImagePrompt: string; isBareImageExecution: (value: string) => boolean; extractBatchPrompts: (value: string) => string[] }) {
+function parseRequestedImageQuantity(instruction: string) {
+  const number = '(\\d{1,2}|[零一二两三四五六七八九十]{1,3})';
+  const explicit = [...instruction.matchAll(new RegExp('(?:共|一共|总共|总计|合计|需要|我想要|我要|(?:请|帮我|麻烦|给我)?(?:生成|制作|绘制|出图|生图|画)(?:给我|一组|一套)?)\\s*' + number + '\\s*张', 'gu'))];
+  const initial = instruction.match(new RegExp('^\\s*' + number + '\\s*张', 'u'));
+  const raw = explicit.at(-1)?.[1] || initial?.[1];
+  if (!raw) return null;
+  const digits: Record<string, number> = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  const quantity = /^\d+$/.test(raw)
+    ? Number(raw)
+    : raw === '十'
+      ? 10
+      : raw.startsWith('十')
+        ? 10 + (digits[raw.slice(1)] || 0)
+        : raw.includes('十')
+          ? (digits[raw[0]] || 0) * 10 + (digits[raw.slice(2)] || 0)
+          : digits[raw];
+  return Number.isInteger(quantity) && quantity > 0 && quantity <= 20 ? quantity : null;
+}
+
+function requestedImageViews(instruction: string) {
+  const views: Array<{ key: string; label: string }> = [];
+  const viewPattern = /正面|正视|前视|front(?:\s+view)?|侧面|侧视|侧向|侧身|side(?:\s+view)?|背面|背视|后视|背影|后方|back(?:\s+view)?/giu;
+  const labels: Record<string, { key: string; label: string }> = {
+    正面: { key: 'front', label: '正面视角' }, 正视: { key: 'front', label: '正面视角' }, 前视: { key: 'front', label: '正面视角' }, front: { key: 'front', label: '正面视角' },
+    侧面: { key: 'side', label: '侧面视角' }, 侧视: { key: 'side', label: '侧面视角' }, 侧向: { key: 'side', label: '侧面视角' }, 侧身: { key: 'side', label: '侧面视角' }, side: { key: 'side', label: '侧面视角' },
+    背面: { key: 'back', label: '背面视角' }, 背视: { key: 'back', label: '背面视角' }, 后视: { key: 'back', label: '背面视角' }, 背影: { key: 'back', label: '背面视角' }, 后方: { key: 'back', label: '背面视角' }, back: { key: 'back', label: '背面视角' },
+  };
+  for (const match of instruction.matchAll(viewPattern)) {
+    const view = labels[match[0].toLocaleLowerCase()];
+    if (view && !views.some((item) => item.key === view.key)) views.push(view);
+  }
+  return views;
+}
+
+export function normalizeImagePromptBatch(input: { args: Record<string, unknown>; latestInstruction: string; batchPlanContent?: string; fallbackImagePrompt: string; isBareImageExecution: (value: string) => boolean; extractBatchPrompts: (value: string) => string[]; honorRequestedQuantity?: boolean }) {
   const { args, latestInstruction, batchPlanContent, fallbackImagePrompt, isBareImageExecution, extractBatchPrompts } = input;
   const requestedPrompts = Array.isArray(args.prompts) ? args.prompts.map((value: unknown) => String(value || '').trim()).filter(Boolean).slice(0, 20) : [];
   const deterministicBatchPrompts = batchPlanContent && (isBareImageExecution(latestInstruction) || /(?:套图|详情图|批量生图|批量出图|一套图|一组图|系列图|多张图|组图)/i.test(latestInstruction)) ? extractBatchPrompts(batchPlanContent) : [];
-  const effectiveRequestedPrompts = deterministicBatchPrompts.length ? deterministicBatchPrompts : requestedPrompts;
+  const modelPrompts = deterministicBatchPrompts.length ? deterministicBatchPrompts : requestedPrompts;
+  const quantity = input.honorRequestedQuantity === false ? null : parseRequestedImageQuantity(latestInstruction);
+  const views = quantity ? requestedImageViews(latestInstruction) : [];
+  const onePrompt = modelPrompts[0] || String(args.prompt || '').trim() || fallbackImagePrompt;
+  // A clear user-specified count outranks a model's single-image count. Splitting
+  // it into count=1 prompt jobs also works with providers that ignore count > 1.
+  const quantityPrompts = quantity
+    ? quantity === 1
+      ? [onePrompt]
+      : views.length === quantity
+        ? views.map((view, index) => (modelPrompts[index] || onePrompt) + '\n\n独立图片视角：' + view.label + '。只呈现此角度的一张完整图片；保持同一主体、参考图中的身份特征和整体风格，不得把多个视角拼在同一张图内。')
+        : modelPrompts.length >= quantity
+          ? modelPrompts.slice(0, quantity)
+          : Array.from({ length: quantity }, (_unused, index) => {
+            const itemPrompt = modelPrompts[index] || onePrompt;
+            return index < modelPrompts.length
+              ? itemPrompt
+              : itemPrompt + '\n\n请单独生成同主题的第 ' + (index + 1) + ' 张图片；与同批其他图片保持主体和整体风格一致，同时呈现不同构图或视觉细节，禁止拼图或把多张图片合成一张。';
+          })
+    : [];
+  const effectiveRequestedPrompts = quantityPrompts.length ? quantityPrompts : modelPrompts;
   const prompts = effectiveRequestedPrompts.length ? effectiveRequestedPrompts : [!args.prompt || isBareImageExecution(String(args.prompt)) ? fallbackImagePrompt : String(args.prompt)];
-  return { requestedPrompts, effectiveRequestedPrompts, prompts, prompt: prompts[0], count: effectiveRequestedPrompts.length ? 1 : Math.max(1, Math.min(8, Number(args.count || 1))) };
+  return { requestedPrompts, effectiveRequestedPrompts, prompts, prompt: prompts[0], requestedQuantity: quantity, count: effectiveRequestedPrompts.length ? 1 : Math.max(1, Math.min(8, Number(args.count || 1))) };
 }
 
 export async function executeImageCapability(input: ImageCapabilityInput): Promise<{ results: ChatMessage[] }> {
@@ -104,15 +161,15 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
   if (!input.ports?.imageToolsAllowed) return { results };
   const {
     observer, latest, requestController, imageToolsAllowed, batchPlanContent,
-    isBareImageExecution, extractBatchPrompts, fallbackImagePrompt, requestedImageCapability, latestRefs,
+    isBareImageExecution, extractBatchPrompts, fallbackImagePrompt, requestedImageCapability, strictImageEditReference, latestRefs,
     trackedChatCompletion, agentRuntime, requestedAgentImageModelId, getRuntimeImageGenerationModel,
     getRuntimeImageModelForCapability, appendGenerationLog, sourceForLog, taskContext, startGenerationLog,
     referenceRecords, getRuntimeImageModelCandidates, editImage, generateImage, generateImageWithReferences,
-    persistGenerationResult, imageDownloadAuth, finishGenerationLog, reviewImageArtifact, localReviewEnabled, deliverImageToProject, onSavedImageDelivery, latestInstruction, agentRunId, skipCaption, includeGenerationPrompt, executionPublicState,
+    persistGenerationResult, imageDownloadAuth, finishGenerationLog, reviewImageArtifact, localReviewEnabled, deliverImageToProject, onSavedImageDelivery, latestInstruction, agentRunId, skipCaption, includeGenerationPrompt, imageBatchQuantityPreplanned, executionPublicState,
   } = input.ports;
   let { generated, preparedCaption, batchItems, generations } = state;
       const startedAt = Date.now();
-      const promptBatch = normalizeImagePromptBatch({ args, latestInstruction: latestInstruction || '', batchPlanContent, fallbackImagePrompt, isBareImageExecution, extractBatchPrompts });
+      const promptBatch = normalizeImagePromptBatch({ args, latestInstruction: latestInstruction || '', batchPlanContent, fallbackImagePrompt, isBareImageExecution, extractBatchPrompts, honorRequestedQuantity: !imageBatchQuantityPreplanned });
       const { effectiveRequestedPrompts, prompts, prompt, count } = promptBatch;
       const aspectRatio = String(
         latestInstruction?.match(/\b(?:1:1|2:3|3:2|3:4|4:3|9:16|16:9|21:9)\b/g)?.at(-1)
@@ -158,7 +215,7 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
         ? 'reference-generate'
         : requestedCapability;
       const strategyCapabilities: Array<'edit' | 'reference' | 'generate'> = requiredImageCapability === 'edit'
-        ? ['edit', 'reference', 'generate']
+        ? strictImageEditReference ? ['edit', 'reference'] : ['edit', 'reference', 'generate']
         : requiredImageCapability === 'reference' ? ['reference', 'generate'] : ['generate'];
       let imageRuntime: ImageModelCandidate | null = null;
       for (const capability of strategyCapabilities) {
@@ -180,7 +237,9 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
         }
       }
       if (!imageRuntime) {
-        const diagnosis = '当前模型库没有可用的图片生成或图片处理模型。请检查图片模型是否已启用、已发布，所属服务商是否可用。';
+        const diagnosis = strictImageEditReference
+          ? '无法读取上一张图片或当前没有兼容的图片编辑模型；为避免误生成另一张无关图片，本轮未生成。请重新附上要修改的图片后重试。'
+          : '当前模型库没有可用的图片生成或图片处理模型。请检查图片模型是否已启用、已发布，所属服务商是否可用。';
         await appendGenerationLog({ status: 'error', mode: requestedMode, operation: requiredImageCapability, source: sourceForLog, prompt, aspectRatio, count, durationMs: Date.now() - startedAt, error: '没有可用的图片模型', ...taskContext }).catch(() => undefined);
         results.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, error: diagnosis, diagnosis }) });
         return { results };
@@ -201,6 +260,7 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
         count,
         ...taskContext,
       }).catch(() => null);
+      let imageReferenceRejected = false;
       try {
         const images: RuntimeImage[] = [];
         const batchId = effectiveRequestedPrompts.length > 1 ? `agent-batch-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` : undefined;
@@ -278,6 +338,7 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
                 imageCount: resultsByPrompt[promptIndex].length,
               });
             } catch (error) {
+              if (strictImageEditReference && isSafeMediaInputFallbackError(error)) imageReferenceRejected = true;
               if ((error as { providerPossiblyAccepted?: boolean; providerAcceptedTask?: boolean } | null)?.providerPossiblyAccepted
                 || (error as { providerAcceptedTask?: boolean } | null)?.providerAcceptedTask) throw error;
               resultsByPrompt[promptIndex] = [];
@@ -311,9 +372,11 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
             .sort((a, b) => Number(a.index) - Number(b.index))
             .map((item) => `${Number(item.index) + 1}：${String(item.error)}`)
             .join('；');
-          throw new Error(details
+          throw Object.assign(new Error(details
             ? `图片服务未返回可交付结果：${details}`
-            : '图片服务没有返回图片，本轮未生成成功');
+            : '图片服务没有返回图片，本轮未生成成功'), {
+            imageReferenceRejected: strictImageEditReference && imageReferenceRejected,
+          });
         }
         const successfulRuntime = images.find((image) => image.itemRuntime)?.itemRuntime;
         if (successfulRuntime) {
@@ -392,7 +455,10 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
             generatedImageOutputs[index].url = report.artifactRef;
           }
         });
-        const projectFiles = deliverImageToProject
+        requestController.signal.throwIfAborted();
+        const candidateOnly = input.ports.requireVerifiedProjectImage && reviewSingleImageLocally
+          && agentImageVerificationGap(String(generatedImageOutputs[0].url || ''), creativeReviews[0]);
+        const projectFiles = deliverImageToProject && !candidateOnly
           ? await Promise.all(generatedImageOutputs.map((image) => deliverImageToProject(String(image.url || ''), executionPublicState.settings.imageStoragePath)))
           : [];
         for (const file of projectFiles) if (file) state.generatedFiles.push(file);
@@ -454,9 +520,14 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
           if (requestController.signal.aborted) throw requestController.signal.reason || error;
         }
         const providerError = error instanceof Error ? error.message : '图片工具失败';
+        const referenceUnreadable = strictImageEditReference
+          && ((error as { imageReferenceRejected?: unknown } | null)?.imageReferenceRejected === true
+            || isSafeMediaInputFallbackError(error));
         const message = possiblyAccepted
           ? '图片生成结果未核验：' + providerError + '。服务商可能已接收任务；为避免重复计费，本轮没有自动重试。'
-          : providerError;
+          : referenceUnreadable
+            ? '上一张图片无法读取或格式不受支持；本轮没有退化成无参考生图。请重新附上要修改的图片后重试。'
+            : providerError;
         const failurePatch = { status: 'error' as const, mode: mode as 'generate' | 'edit', operation, taskKind: 'media' as const, source: sourceForLog, prompt, aspectRatio, modelId: selectedImageRuntime.model.id, modelName: selectedImageRuntime.model.displayName, providerName: String((selectedImageRuntime.provider as { name?: unknown }).name || ''), count, durationMs: Date.now() - startedAt, error: message, ...(possiblyAccepted ? { errorCode: 'provider_result_unconfirmed' } : {}), ...(pendingProviderTaskId ? { providerTaskId: pendingProviderTaskId } : {}), ...taskContext };
         if (mediaLogId) await finishGenerationLog(mediaLogId, failurePatch).catch(() => undefined);
         else await appendGenerationLog(failurePatch).catch(() => undefined);

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createTsRequire } from "./ts-require.mjs";
 
 const styles = await readFile(
   new URL("../app/agent-orb.css", import.meta.url),
@@ -69,7 +72,23 @@ test("orb sizing and motion follow project conventions", () => {
   assert.match(styles, /\.agent-orb-status\.agent-orb-status-error \{/);
 });
 
-test("orb component stays dependency free and pauses when idle", () => {
+test("idle assistant shows its static navigation mark and keeps live state labels", () => {
+  const Orb = createTsRequire(import.meta.dirname)("@/components/AgentOrb").default;
+  const render = props => renderToStaticMarkup(createElement(Orb, props));
+  const idle = render({ size: 18 });
+  assert.match(idle, /data-icon="agent"/);
+  assert.match(idle, /aria-label="助手空闲"/);
+  assert.doesNotMatch(idle, /agent-orb-glow/);
+  assert.doesNotMatch(render({ label: "" }), /aria-label=/);
+  for (const [state, label] of [["thinking", "助手正在思考"], ["speaking", "助手正在回答"], ["error", "助手出错了"]]) {
+    const live = render({ state });
+    assert.ok(live.includes(label));
+    assert.doesNotMatch(live, /data-icon="agent"/);
+  }
+  assert.match(render({ state: "idle", levelRef: { current: .5 } }), /agent-orb-core/);
+});
+
+test("orb component follows visibility and motion preferences", () => {
   assert.match(component, /export type AgentOrbState =/);
   assert.match(
     component,
@@ -79,7 +98,6 @@ test("orb component stays dependency free and pauses when idle", () => {
   assert.match(component, /visibilitychange/);
   assert.match(component, /attributeFilter: \['data-motion'\]/);
   assert.match(component, /document\.documentElement\.dataset\.motion === 'off'/);
-  assert.doesNotMatch(component, /^import .* from '(?!react)/m);
 });
 
 test("assistant surfaces reuse the orb for every visible phase", async () => {

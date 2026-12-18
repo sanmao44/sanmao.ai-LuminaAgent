@@ -62,3 +62,9 @@ test('assistant message tools retain retry state and conditionally render video 
   const withoutVideo = renderToStaticMarkup(createElement(AgentMessageTools, { ...props, videoPushTitle: undefined }));
   assert.doesNotMatch(withoutVideo, /推送到视频/);
 });
+
+test('a receipt without a retry action offers follow-up but no resubmission button', () => {
+  const markup = renderToStaticMarkup(createElement(AgentMessageTools, { role: 'assistant', Icon, retryLabel: '重新生成文本' }));
+  assert.match(markup, /围绕此条追问/);
+  assert.doesNotMatch(markup, /message-retry|重新生成文本/);
+});

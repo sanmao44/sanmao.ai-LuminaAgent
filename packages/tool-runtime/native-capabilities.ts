@@ -6,8 +6,6 @@ import { isVideoDownloadBrowserSession, type VideoDownloadBrowserSession } from 
 
 export type NativeCapabilityResult = {
   message: ChatMessage;
-  webSearchData?: unknown;
-  webSearchError?: string;
   files?: Array<{ name: string; size: number; [key: string]: unknown }>;
   canvasPatch?: CanvasPatch;
 };
@@ -28,10 +26,6 @@ type NativeCapabilityInput = {
   callId?: string;
   args: Record<string, unknown>;
   signal: AbortSignal;
-  latestContent?: unknown;
-  searchQuery?: string;
-  searchWeb?: (query: string, signal: AbortSignal) => Promise<unknown>;
-  formatWebSearchContext?: (value: unknown) => string;
   normalizeGeneratedFile?: (raw: unknown, index: number) => AgentGeneratedFile | null;
   canvasDocument?: unknown;
   parseToolArguments?: (raw?: string) => unknown;
@@ -60,24 +54,6 @@ function videoMimeType(name: string) {
   if (lower.endsWith('.mov')) return 'video/quicktime';
   if (lower.endsWith('.ogv')) return 'video/ogg';
   return 'video/mp4';
-}
-
-export async function executeWebCapability(input: NativeCapabilityInput): Promise<NativeCapabilityResult> {
-  const query = input.searchQuery || String(input.args.query || input.latestContent || '').trim().slice(0, 320);
-  if (!query || !input.searchWeb || !input.formatWebSearchContext) {
-    return { message: toolMessage(input.callId, { ok: false, error: '搜索问题不能为空' }) };
-  }
-  try {
-    const webSearchData = await input.searchWeb(query, input.signal);
-    return { message: toolMessage(input.callId, input.formatWebSearchContext(webSearchData)), webSearchData };
-  } catch (error) {
-    if (input.signal.aborted) throw input.signal.reason || error;
-    const webSearchError = error instanceof Error ? error.message : '联网搜索失败';
-    return {
-      message: toolMessage(input.callId, { ok: false, error: webSearchError, instruction: '如实说明无法完成实时核验，不要伪造最新事实或来源。' }),
-      webSearchError,
-    };
-  }
 }
 
 export function executeFileCapability(input: NativeCapabilityInput): { message: ChatMessage; files?: AgentGeneratedFile[] } {

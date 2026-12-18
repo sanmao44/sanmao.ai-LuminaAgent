@@ -1,5 +1,6 @@
 'use client';
 
+import WorkspaceIcon from '@/components/WorkspaceIcon';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MutableRefObject, PointerEvent as ReactPointerEvent } from 'react';
@@ -256,7 +257,7 @@ function AngleMenu<T extends string>({ label, value, options, onChange, ariaLabe
             onClick={() => choose(option.value, index)}
           >
             <span><b>{option.label}</b>{option.hint && <small>{option.hint}</small>}</span>
-            {option.value === value && <i aria-hidden="true">✓</i>}
+            {option.value === value && <i aria-hidden="true"><WorkspaceIcon name="check" size={14} /></i>}
           </div>
         ))}
       </div>
@@ -1561,7 +1562,7 @@ export default function AngleConsole({ theme, reference, initialCamera, initialC
       <input type="range" min={min} max={max} step={step} disabled={!viewpoint.changeView} value={sliderValue} onChange={(event) => updateCamera({ [key]: Number(event.target.value) * scale } as CameraPatch)} aria-label={`${label} 快速滑块`}/>
       <AngleNumberInput value={value} step={step} min={min} max={max} label={label} disabled={!viewpoint.changeView} onCommit={(next) => updateCamera({ [key]: next * scale } as CameraPatch)}/>
       <em>{suffix}</em>
-      <button type="button" className="angle-value-reset" disabled={isDefault || !viewpoint.changeView} onClick={() => updateCamera({ [key]: ANGLE_DEFAULTS[key] } as CameraPatch)} title={`重置${label}`} aria-label={`重置${label}`}>↺</button>
+      <button type="button" className="angle-value-reset" disabled={isDefault || !viewpoint.changeView} onClick={() => updateCamera({ [key]: ANGLE_DEFAULTS[key] } as CameraPatch)} title={`重置${label}`} aria-label={`重置${label}`}><WorkspaceIcon name="undo" size={14} /></button>
     </label>;
   };
 
@@ -1572,7 +1573,7 @@ export default function AngleConsole({ theme, reference, initialCamera, initialC
       <input type="range" min={min} max={max} step={step} value={value} onChange={(event) => updateLighting({ [key]: Number(event.target.value) })} aria-label={`${label}快速滑块`}/>
       <AngleNumberInput value={value} step={step} min={min} max={max} label={label} onCommit={(next) => updateLighting({ [key]: next })}/>
       <em>{suffix}</em>
-      <button type="button" className="angle-value-reset" onClick={() => updateLighting({ [key]: LIGHTING_DEFAULTS[key] })} title={`重置${label}`} aria-label={`重置${label}`}>↺</button>
+      <button type="button" className="angle-value-reset" onClick={() => updateLighting({ [key]: LIGHTING_DEFAULTS[key] })} title={`重置${label}`} aria-label={`重置${label}`}><WorkspaceIcon name="undo" size={14} /></button>
     </label>;
   };
   return <section className="angle-page angle-viewpoint-console" onPaste={handlePaste} onDragStart={(event) => { if ((event.target as HTMLElement).closest('img')) event.preventDefault(); }} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); const files = Array.from(event.dataTransfer.files || []).filter((file) => file.type.startsWith('image/')); if (files.length) { replaceReferenceFiles(files); onNotify(`已添加 ${files.length} 张参考图`); } }}>
@@ -1704,7 +1705,7 @@ export default function AngleConsole({ theme, reference, initialCamera, initialC
       <section ref={helpDialogRef} className="angle-help-dialog" role="dialog" aria-modal="true" aria-label="角度控制台使用说明" aria-labelledby="angle-help-title" tabIndex={-1} onClick={(event) => event.stopPropagation()}>
         <header className="angle-help-head">
           <div><span>QUICK START</span><h2 id="angle-help-title">三步掌握视角与光影</h2><p>以原始参考图为起点，告诉模型想从哪里看、如何布光。三维预览是方向和构图示意，不是原图的三维还原。</p></div>
-          <button type="button" className="angle-help-close" data-angle-help-close onClick={() => setHelpOpen(false)} aria-label="关闭使用说明">×</button>
+          <button type="button" className="angle-help-close" data-angle-help-close onClick={() => setHelpOpen(false)} aria-label="关闭使用说明"><WorkspaceIcon name="close" size={18} /></button>
         </header>
         <div className="angle-help-scroll">
           <ol className="angle-help-steps">
@@ -1761,7 +1762,7 @@ export default function AngleConsole({ theme, reference, initialCamera, initialC
       <div className="angle-result-shell" onClick={(event) => event.stopPropagation()}>
         <div className="angle-result-head">
           <div><b>生成结果</b><small>{viewedResult.angle ? viewedResult.angle.viewpoint ? referenceViewLabel(generationCamera(viewedResult.angle).yaw) : `旧版 ${angleName(viewedResult.angle.yaw)}` : viewedResult.modelName}</small></div>
-          <button type="button" className="angle-result-close" autoFocus onClick={() => setResultModalOpen(false)} aria-label="关闭">×</button>
+          <button type="button" className="angle-result-close" autoFocus onClick={() => setResultModalOpen(false)} aria-label="关闭"><WorkspaceIcon name="close" size={18} /></button>
         </div>
         <div className="angle-result-modal-stage">
           {resultMode === 'single' && <div className="angle-result-single"><img src={viewedResult.url} alt="生成结果"/></div>}
@@ -1769,7 +1770,7 @@ export default function AngleConsole({ theme, reference, initialCamera, initialC
             <img src={reference.dataUrl || reference.url} alt="原图"/>
             <div className="angle-result-swipe-top" style={{ clipPath: `inset(0 ${100 - comparePosition}% 0 0)` }}><img src={viewedResult.url} alt="生成结果"/></div>
             <span className="angle-result-label before">原图</span><span className="angle-result-label after">生成结果</span>
-            <div className="angle-result-divider" style={{ left: `${comparePosition}%` }} onPointerDown={handleComparePointerDown} onPointerMove={handleComparePointerMove} onPointerUp={handleComparePointerUp} onPointerCancel={handleComparePointerUp} role="slider" aria-label="原图与生成结果分割位置" aria-valuemin={0} aria-valuemax={100} aria-valuenow={comparePosition} tabIndex={0} onKeyDown={(event) => { if (event.key === 'ArrowLeft') setComparePosition((value) => Math.max(0, value - 1)); if (event.key === 'ArrowRight') setComparePosition((value) => Math.min(100, value + 1)); }}><span>↔</span></div>
+            <div className="angle-result-divider" style={{ left: `${comparePosition}%` }} onPointerDown={handleComparePointerDown} onPointerMove={handleComparePointerMove} onPointerUp={handleComparePointerUp} onPointerCancel={handleComparePointerUp} role="slider" aria-label="原图与生成结果分割位置" aria-valuemin={0} aria-valuemax={100} aria-valuenow={comparePosition} tabIndex={0} onKeyDown={(event) => { if (event.key === 'ArrowLeft') setComparePosition((value) => Math.max(0, value - 1)); if (event.key === 'ArrowRight') setComparePosition((value) => Math.min(100, value + 1)); }}><span><WorkspaceIcon name="horizontal" size={16} /></span></div>
             <input className="angle-compare-range" aria-label="对比位置" type="range" min="0" max="100" value={comparePosition} onChange={(event) => setComparePosition(Number(event.target.value))}/>
           </div>}
           {resultMode === 'split' && <div className="angle-result-split"><div><img src={reference.dataUrl || reference.url} alt="原图"/><span>原图</span></div><div><img src={viewedResult.url} alt="生成结果"/><span>生成结果</span></div></div>}

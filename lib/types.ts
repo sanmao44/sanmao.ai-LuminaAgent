@@ -5,6 +5,7 @@ import type { ProviderCreativeTaskProtocol } from '@/packages/contracts/provider
 import type { AudioModelClassification } from '@/packages/contracts/model-classification';
 import type { AgentReasoningModelCapability } from '@/packages/contracts/agent-reasoning';
 import type { AgentSearchSourceLink } from '@/packages/contracts/agent-search';
+import type { MediaLibrarySettings } from '@/packages/contracts/storage';
 
 export type { ProviderCreativeTaskProtocol } from '@/packages/contracts/provider-creative-task';
 
@@ -184,7 +185,7 @@ export type UpscaleModel = {
   kind: 'image';
 };
 
-export type AppSettings = {
+export type AppSettings = MediaLibrarySettings & {
   agentModelId: string | null;
   /** Optional server-side model used only to classify ambiguous requests. */
   intentClassifierModelId?: string | null;
@@ -193,6 +194,9 @@ export type AppSettings = {
   defaultProviderId: string | null;
   imageStoragePath?: string;
   videoStoragePath?: string;
+  /** Computed read-only paths returned for storage adapters. */
+  audioStoragePath?: string;
+  mediaStorageUsesLegacyPaths?: boolean;
   webSearchProvider?: WebSearchApiProvider | null;
   webSearchConfigured?: boolean;
   webSearchKeyMasked?: string;

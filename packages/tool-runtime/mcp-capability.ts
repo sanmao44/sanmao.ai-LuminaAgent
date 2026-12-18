@@ -1,7 +1,8 @@
-import { TOOL_LOOP_MCP_REPEAT_LIMIT, mcpCallSignature, trackMcpRepeat } from './tool-loop';
-import { executeMcpTool, executeTabbitTool } from './mcp-executor';
+import { transientToolReadFailure } from './runtime';
+import { MCP_JOB_READ, TOOL_LOOP_MCP_REPEAT_LIMIT, mcpCallSignature, trackMcpRepeat } from './tool-loop';
+import { executeMcpTool, executeTabbitTool, type McpVisionContext } from './mcp-executor';
 import type { ChatMessage } from '../contracts/chat';
-import type { McpCallResult } from '../contracts/mcp';
+import { redactMcpBinaryText, type McpCallResult, type McpImageContent } from '../contracts/mcp';
 import type { ToolPolicyDecision } from '../contracts/tool';
 import type { RuntimeObserver } from '../contracts/observability';
 import type { AgentGeneratedFile } from '../contracts/agent';
@@ -23,6 +24,7 @@ export type McpCapabilityDependencies = {
   stepCalls: readonly ToolCall[];
   callIndex: number;
   observer?: RuntimeObserver;
+  vision?: McpVisionContext;
   requestController: AbortController;
   agentRunId?: string;
   latestInstruction?: string;
@@ -67,7 +69,7 @@ export type McpCapabilityInfrastructure = {
   shouldImportBrowserArtifacts: (catalogId: string, failed: boolean) => boolean;
   noteRemoteCatalogCallFailure: (server: McpServer, text: string, options?: { onlyAuth?: boolean }) => void;
   noteRemoteCatalogCallSuccess: (server: McpServer) => void;
-  importLocalImage: (path: string, options: { roots: readonly string[]; dataDir?: string }, persist: (bytes: Buffer) => Promise<{ url: string }>) => Promise<{ name: string; size: number; url: string }>;
+  importLocalImage: (path: string, options: { roots: readonly string[]; dataDir?: string; includeModelImage?: boolean; signal?: AbortSignal }, persist: (bytes: Buffer, mimeType?: string) => Promise<{ url: string }>) => Promise<{ name: string; size: number; url: string; image?: McpImageContent }>;
   isLocalImageRead: (toolName: string, args: Record<string, unknown>) => boolean;
   verifyFilesystemMove: (args: Record<string, unknown>) => Promise<string | null>;
   browserToolName: (name: string) => string;
@@ -195,11 +197,9 @@ export async function executeMcpCapability(input: McpCapabilityDependencies): Pr
   input.reportProgress({ stage: 'mcp', message: `正在调用 MCP：${meta.serverName} / ${meta.toolName}` });
   if (server.catalogId === 'playwright' && input.isBrowserMutationTool(input.browserToolName(meta.toolName || ''))) input.browserMutationBatches.add(input.stepCalls as object);
   try {
-    const localImage = server.catalogId === 'filesystem' && input.isLocalImageRead(meta.toolName, args)
-      ? await input.importLocalImage(String(args.path), { roots: input.mcpFilesystemRoots, dataDir: input.localDataDir }, (bytes) => input.persistImageBuffer(bytes, 'image/png', input.executionPublicState.settings.imageStoragePath))
-      : null;
+    let localImage: Awaited<ReturnType<McpCapabilityInfrastructure['importLocalImage']>> | null = null;
     const executeCall = () => executeMcpTool({
-      callId: call.id, server, meta, args, signal: input.requestController.signal,
+      callId: call.id, server, meta, args, jobRead: call[MCP_JOB_READ] !== undefined, signal: input.requestController.signal,
       timeoutMs: Math.max(5_000, Math.min(
         input.mcpCallTimeoutMs,
         isWindowsMcpServer(server) ? WINDOWS_MCP_CALL_TIMEOUT_MS : Number.POSITIVE_INFINITY,
@@ -207,7 +207,17 @@ export async function executeMcpCapability(input: McpCapabilityDependencies): Pr
       )), decision: 'call', retry: meta.readOnly,
       dependencies: {
         observer: input.observer,
-        call: async (targetServer, toolName, callArgs, options) => localImage ? { isError: false, text: JSON.stringify({ name: localImage.name, size: localImage.size, image: localImage.url, displayed: true }) } : input.mcpCall(targetServer, toolName, callArgs, options),
+        vision: input.vision,
+        call: async (targetServer, toolName, callArgs, options) => {
+          if (server.catalogId !== 'filesystem' || !input.isLocalImageRead(meta.toolName, args)) return input.mcpCall(targetServer, toolName, callArgs, options);
+          localImage = await input.importLocalImage(String(args.path), {
+            roots: input.mcpFilesystemRoots, dataDir: input.localDataDir,
+            includeModelImage: input.vision?.supportsVision() === true, signal: options.signal,
+          }, (bytes, mimeType) => input.persistImageBuffer(bytes, mimeType || 'image/png', input.executionPublicState.settings.imageStoragePath));
+          return { isError: false, text: JSON.stringify({ name: localImage.name, size: localImage.size, image: localImage.url,
+            ...(!localImage.image ? { imageInput: 'skipped_model_unsupported', instruction: '当前 Agent 模型未明确支持 vision，未向模型注入图片，不得声称已查看。' } : {}) }),
+            ...(localImage.image ? { images: [localImage.image] } : {}) };
+        },
         verifyFilesystemMove: (moveArgs) => input.verifyFilesystemMove(moveArgs),
         onRemoteFailure: (targetServer, reason, options) => input.noteRemoteCatalogCallFailure(targetServer, reason, options),
         onRemoteSuccess: (targetServer) => input.noteRemoteCatalogCallSuccess(targetServer),
@@ -237,7 +247,6 @@ export async function executeMcpCapability(input: McpCapabilityDependencies): Pr
       ? windowsMcpControlUnavailableReason(mcpExecution.text) || ''
       : '';
     const result = { isError: !mcpExecution.ok, text: mcpExecution.text };
-    state.mcpTurnBudget -= Date.now() - mcpStartedAt;
     state.usedMcpTools.push({ server: meta.serverName, name: meta.toolName, readOnly: meta.readOnly, ok: !result.isError, ...(isEditPreview ? { preview: true } : {}) });
     const userControlWaitSeconds = isWindowsMcpServer(server) && mcpExecution.result?.isError
       ? windowsMcpUserControlWaitSeconds(result.text)
@@ -256,7 +265,12 @@ export async function executeMcpCapability(input: McpCapabilityDependencies): Pr
       for (const key of input.mcpRepeatTracker.keys()) if (key.startsWith('mcp-failure:')) input.mcpRepeatTracker.delete(key);
     }
     const repeatKey = result.isError ? failureKey : `mcp-success:${mcpCallSignature(meta.serverId, meta.toolName, args)}`;
-    const repeats = trackMcpRepeat(input.mcpRepeatTracker, repeatKey, result.text);
+    // A bounded status poll may legitimately return the same progress for many seconds.
+    const job = mcpExecution.result?.job;
+    const polling = meta.readOnly && call[MCP_JOB_READ] !== undefined
+      && ((!result.isError && job?.state === 'pending' && call[MCP_JOB_READ] === job.id)
+        || transientToolReadFailure(call.id, [mcpExecution.message]));
+    const repeats = polling ? 0 : trackMcpRepeat(input.mcpRepeatTracker, repeatKey, result.text);
     const repeatLimit = result.isError ? 2 : TOOL_LOOP_MCP_REPEAT_LIMIT;
     if (repeats >= repeatLimit) {
       const repeatedKind = result.isError ? '错误' : '结果';
@@ -271,11 +285,12 @@ export async function executeMcpCapability(input: McpCapabilityDependencies): Pr
     return { results: [mcpExecution.message] };
   } catch (error) {
     if (input.requestController.signal.aborted) throw input.requestController.signal.reason || error;
-    state.mcpTurnBudget -= Date.now() - mcpStartedAt;
     state.usedMcpTools.push({ server: meta.serverName, name: meta.toolName, readOnly: meta.readOnly, ok: false, ...(isEditPreview ? { preview: true } : {}) });
-    const reason = error instanceof Error ? error.message : 'MCP 调用失败';
+    const reason = redactMcpBinaryText(error instanceof Error ? error.message : 'MCP 调用失败');
     if (server.catalogId === 'playwright') { state.browserUses.push({ name: meta.toolName, ok: false, args, result: reason }); input.browserMetrics.record(meta.toolName, false, reason, Date.now() - mcpStartedAt); state.browserRecoveryNeeded = true; }
     return { results: [toolMessage(call.id, { ok: false, error: meta.readOnly ? reason : `${reason}；这次调用是否已经在外部生效无法确认，请先核实结果，再决定是否重试。` })] };
+  } finally {
+    state.mcpTurnBudget -= Date.now() - mcpStartedAt;
   }
 }
 

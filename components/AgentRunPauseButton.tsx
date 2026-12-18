@@ -1,9 +1,10 @@
 import { useId, useRef, useState } from "react";
-import type { AgentAssistantRunAction, AgentAssistantRunInputRequest, AgentAssistantRunStatus } from "@/packages/contracts/agent";
-import { assistantRunGuidance, assistantRunStatusLabel } from "@/lib/agent-client";
+import type { AgentAssistantRunImageDeliveryStatus } from "@/packages/contracts/agent-image-delivery";
+import type { AgentAssistantRunAction, AgentAssistantRunInputRequest } from "@/packages/contracts/agent";
+import { assistantRunGuidance, assistantRunStatusLabel, canControlAssistantRun } from "@/lib/agent-client";
 import styles from "./AgentRunPauseButton.module.css";
 
-type AgentRunPauseStatus = AgentAssistantRunStatus & {
+type AgentRunPauseStatus = AgentAssistantRunImageDeliveryStatus & {
   /** Read-side warning; the durable run state remains in `state`. */
   connectionIssue?: string;
 };
@@ -108,7 +109,7 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
     );
   }
   if (status.state === "interrupted") {
-    const resumable = status.recovery === "safe_to_continue" && status.resumeCapability === "text_only";
+    const resumable = canControlAssistantRun(status, "resume_interrupted");
     const guidance = assistantRunGuidance(status);
     return (
       <div className={styles.terminal} role="status" aria-live="polite">
@@ -120,17 +121,17 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
             type="button"
             className={styles.button}
             disabled={busy}
-            title="从最近一个已确认完成的检查点继续；不会自动重放上一步"
+            title={status.mcpJobAvailable ? "核对连接和读取权限，查询原任务" : status.projectRetestAvailable ? "核对项目版本并在只读沙箱内运行原检查" : status.savedImageDeliveryAvailable ? "核对并交付原图，不会再次生成" : "从最近一个已确认完成的检查点继续，不会自动重放上一步"}
             onClick={() => onAction("resume_interrupted")}
           >
-            从检查点继续
+            {status.mcpJobAvailable ? "继续查询进度" : status.projectRetestAvailable ? "只复测，不重做修复" : status.savedImageDeliveryAvailable ? "继续交付已保存的图片" : "从检查点继续"}
           </button>
         ) : null}
       </div>
     );
   }
   if (status.state === "succeeded") return connectionNotice;
-  if (["failed", "cancelled"].includes(status.state)) {
+  if (["failed", "cancelled", "waiting_for_approval", "executing_approval"].includes(status.state)) {
     const guidance = assistantRunGuidance(status);
     return (
       <div className={styles.terminal} role="status" aria-live="polite">

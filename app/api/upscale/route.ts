@@ -14,12 +14,13 @@ export const runtime = 'nodejs';
 export const maxDuration = 1800;
 
 export async function POST(request: Request) {
-  if (!isTrustedAppRequest(request)) return Response.json({ error: '需要管理员登录。' }, { status: 401 });
+  if (!isTrustedAppRequest(request)) return Response.json({ error: '需要管理员登录。', upscaleRequestNotSubmitted: true }, { status: 401 });
   const startedAt = Date.now();
   let promptForLog = '';
   let sourceForLog: GenerationSource = 'workspace';
   let errorStatus = 502;
   let logId: string | undefined;
+  let providerRequestStarted = false;
   let releaseRuntimeRequest = async () => {};
   try {
     releaseRuntimeRequest = await beginRuntimeRequest('image-upscale');
@@ -34,6 +35,7 @@ export async function POST(request: Request) {
     const requestedModel = String(body.model || 'auto').trim();
     const hasConnectedCloud = publicState.upscaleConnections.some((connection) => connection.connected);
     if (isUpscaleModelId(requestedModel) || (requestedModel === 'auto' && hasConnectedCloud)) {
+      providerRequestStarted = true;
       const cloud = await runUpscaleGeneration({
         reference,
         sourceImageId: String(body.sourceImageId || '').trim() || undefined,
@@ -72,27 +74,45 @@ export async function POST(request: Request) {
     // Once a billable upscale request starts, a browser disconnect must not
     // abort the provider call. Keep it alive so its result can be persisted
     // and recovered from the generation log by the canvas.
-    const images = await upscaleImage(runtime.provider, runtime.model.rawId, { reference: resolvedReference, size, seed, colorCorrection, resizeMethod, prompt: String(body.prompt || '') });
+    const generationLogId = logId;
+    providerRequestStarted = true;
+    const images = await upscaleImage(runtime.provider, runtime.model.rawId, {
+      reference: resolvedReference, size, seed, colorCorrection, resizeMethod, prompt: String(body.prompt || ''),
+      onTaskAccepted: async (providerTaskId) => {
+        await finishGenerationLog(generationLogId, { providerTaskId }).catch(() => undefined);
+      },
+    });
     const providerFinishedAt = Date.now();
     const stored = await persistGenerationResult({ images, storagePath: publicState.settings.imageStoragePath, startedAt, providerFinishedAt, logId, downloadAuth: imageDownloadAuth(runtime.provider) });
     return Response.json({ ok: true, images: stored.images, storagePath: stored.path, size, seed, colorCorrection, resizeMethod, model: { id: runtime.model.id, name: runtime.model.displayName, provider: runtime.provider.name } });
   } catch (error) {
     if (error instanceof RuntimeDrainingError) {
-      return Response.json({ error: error.message, retryable: true }, { status: 409 });
+      return Response.json({ error: error.message, retryable: true, upscaleRequestNotSubmitted: true }, { status: 409 });
     }
     const cancelled = error instanceof Error && error.message === 'GENERATION_CANCELLED';
     const message = cancelled ? '任务已取消，已停止等待服务商返回' : error instanceof Error ? error.message : '图片超分失败。';
     const failure = { status: 'error' as const, mode: 'upscale' as const, source: sourceForLog, prompt: promptForLog, durationMs: Date.now() - startedAt, error: message };
-    const providerFailure = error && typeof error === 'object' ? error as { providerPossiblyAccepted?: unknown; providerTaskId?: unknown } : undefined;
+    const providerFailure = error && typeof error === 'object' ? error as {
+      providerPossiblyAccepted?: unknown; providerTaskId?: unknown; providerTaskTerminalFailure?: unknown;
+    } : undefined;
     const providerPossiblyAccepted = providerFailure?.providerPossiblyAccepted === true;
-    // Keep the generation log pending when the provider may already own a
-    // billable task; canvas recovery can reconcile it by this request id.
-    if (logId && !providerPossiblyAccepted) await finishGenerationLog(logId, failure).catch(() => undefined);
-    else if (!logId) await appendGenerationLog(failure).catch(() => undefined);
+    const providerTerminalFailure = providerFailure?.providerTaskTerminalFailure === true && !providerPossiblyAccepted;
+    const providerTaskId = typeof providerFailure?.providerTaskId === 'string' ? providerFailure.providerTaskId : undefined;
+    // A lost receipt is not an upstream failure. Preserve the accepted task's identity.
+    if (logId && providerPossiblyAccepted && providerTaskId) {
+      await finishGenerationLog(logId, { providerTaskId }).catch(() => undefined);
+    } else if (logId && !providerPossiblyAccepted) {
+      await finishGenerationLog(logId, {
+        ...failure,
+        ...(providerTerminalFailure ? { errorCode: 'upscale_provider_failed' } : {}),
+      }).catch(() => undefined);
+    } else if (!logId) await appendGenerationLog(failure).catch(() => undefined);
     return Response.json({
       error: message,
+      ...(!providerRequestStarted ? { upscaleRequestNotSubmitted: true } : {}),
+      ...(providerTerminalFailure ? { upscaleTaskTerminal: true } : {}),
       ...(providerPossiblyAccepted ? { providerPossiblyAccepted: true } : {}),
-      ...(typeof providerFailure?.providerTaskId === 'string' ? { providerTaskId: providerFailure.providerTaskId } : {}),
+      ...(providerTaskId ? { providerTaskId } : {}),
     }, { status: cancelled ? 499 : errorStatus });
   } finally {
     await releaseRuntimeRequest();

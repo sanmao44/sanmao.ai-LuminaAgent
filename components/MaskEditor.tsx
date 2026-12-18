@@ -1,5 +1,6 @@
 'use client';
 
+import WorkspaceIcon from '@/components/WorkspaceIcon';
 import { useEffect, useRef, useState } from 'react';
 import { useBodyScrollLock } from '@/lib/use-body-scroll-lock';
 import { CANVAS_Z_INDEX } from '@/lib/canvas/layers';
@@ -1640,7 +1641,7 @@ export default function LocalEditEditor({ imageUrl, initialMaskDataUrl, initialA
         {error && <div className="mask-editor-error local-edit-error" role="alert">{error}</div>}
         <div className="mask-editor-head local-edit-workbench-head">
           <div><span>图片工作台</span><h2 id="local-edit-title">局部编辑</h2><small>透明和过渡区域会生成新内容，白色区域保护原图；提交后生成新结果，原图不会被覆盖。</small></div>
-          <button type="button" className="icon-button" disabled={saving || smartBusy} onClick={onCancel} aria-label="关闭局部编辑">×</button>
+          <button type="button" className="icon-button" disabled={saving || smartBusy} onClick={onCancel} aria-label="关闭局部编辑"><WorkspaceIcon name="close" size={18} /></button>
         </div>
         <div className="local-edit-mode-switch" role="group" aria-label="局部编辑功能">
           <span>功能</span>
@@ -1670,9 +1671,9 @@ export default function LocalEditEditor({ imageUrl, initialMaskDataUrl, initialA
           <div className="local-edit-workbench-tool-row local-edit-workbench-view-tools">
             <button type="button" disabled={!ready || saving || smartBusy || Boolean(pendingAnnotation) || Boolean(movingAnnotation) || history.index <= 0} onClick={undo} title="Ctrl/Cmd + Z">撤销</button>
             <button type="button" disabled={!ready || saving || smartBusy || Boolean(pendingAnnotation) || Boolean(movingAnnotation) || history.index + 1 >= history.length} onClick={redo} title="Ctrl/Cmd + Shift + Z">重做</button>
-            <button type="button" disabled={!ready || saving} onClick={() => zoomBy(-0.1)}>−</button>
+            <button type="button" disabled={!ready || saving} aria-label="缩小预览" onClick={() => zoomBy(-0.1)}><WorkspaceIcon name="minus" size={16} /></button>
             <output aria-label="缩放比例">{Math.round(zoom * 100)}%</output>
-            <button type="button" disabled={!ready || saving} onClick={() => zoomBy(0.1)}>＋</button>
+            <button type="button" disabled={!ready || saving} aria-label="放大预览" onClick={() => zoomBy(0.1)}><WorkspaceIcon name="plus" size={16} /></button>
             <button type="button" disabled={!ready || saving} onClick={fitCanvas}>适应</button>
           </div>
         </div>

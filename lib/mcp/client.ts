@@ -15,7 +15,7 @@ import {
   MCP_PROTOCOL_VERSION,
   McpError,
   negotiateMcpProtocolVersion,
-  resultText,
+  parseMcpCallResult,
   type McpProtocolNegotiation,
   type McpRequestOptions,
   type McpTimeouts,
@@ -169,7 +169,7 @@ async function readCapped(response: Response, limit = MCP_MAX_RESPONSE_BYTES) {
   return new TextDecoder('utf-8').decode(merged);
 }
 
-/** SSE 响应里每条 data: 是一个 JSON-RPC 报文，取最后一条有效消息。 */
+/** SSE 中保留所有 JSON-RPC 报文，由调用方核对唯一的响应编号。 */
 function parseSseMessages(text: string) {
   const messages: JsonRpcMessage[] = [];
   for (const block of text.split(/\r?\n\r?\n/)) {
@@ -228,14 +228,15 @@ async function post(
         response = await (options.fetchImpl || fetch)(server.url, requestInit);
       }
       const issued = response.headers.get('mcp-session-id');
-      if (issued) sessions.set(key, issued);
-    if (response.status === 401 || response.status === 403) throw new McpError(server.name, `MCP 服务拒绝访问（${response.status}），请检查请求头里的凭据`);
-    if (response.status === 404 || response.status === 405) throw new McpError(server.name, `MCP 服务地址不支持 Streamable HTTP（${response.status}），换用支持 Streamable HTTP 的远程地址`);
-    if (response.status >= 400) throw new McpError(server.name, `MCP 服务返回 ${response.status}`);
+      if (issued && response.ok) sessions.set(key, issued);
+    if (response.status === 401 || response.status === 403) throw new McpError(server.name, `MCP 服务拒绝访问（${response.status}），请检查请求头里的凭据`, 'MCP_AUTH');
+    if (response.status === 404 || response.status === 405) throw new McpError(server.name, `MCP 服务地址不支持 Streamable HTTP（${response.status}），换用支持 Streamable HTTP 的远程地址`, session && response.status === 404 ? 'MCP_SESSION_EXPIRED' : 'MCP_ENDPOINT');
+    if (response.status >= 400) throw new McpError(server.name, `MCP 服务返回 ${response.status}`, `MCP_HTTP_${response.status}`);
     if (!options.expectReply) return null;
     const messages = await parseMcpResponse(server, response);
-    const message = messages.find((item) => item && item.id !== undefined && String(item.id) === String(payload.id)) || messages.find((item) => item?.result || item?.error) || null;
-    if (!message) throw new McpError(server.name, 'MCP 服务没有返回结果');
+    const replies = messages.filter(item => item && item.id !== undefined && item.id === payload.id);
+    if (replies.length !== 1) throw new McpError(server.name, 'MCP 服务没有返回唯一匹配的结果', 'MCP_INVALID_REPLY');
+    const [message] = replies;
     if (message.error) throw new McpError(server.name, String(message.error.message || 'MCP 调用失败'));
     return message.result ?? null;
   } catch (error) {
@@ -254,6 +255,16 @@ async function post(
 async function ensureSession(server: McpServerConfig, options: McpClientOptions & { signal?: AbortSignal; protocolVersion?: string }) {
   const key = sessionKey(server);
   if (sessions.has(key)) return;
+  try {
+    await initializeSession(server, options, key);
+  } catch (error) {
+    sessions.delete(key);
+    negotiations.delete(key);
+    throw error;
+  }
+}
+
+async function initializeSession(server: McpServerConfig, options: McpClientOptions & { signal?: AbortSignal; protocolVersion?: string }, key: string) {
   // 上一次握手发现服务端版本更新时，这一次直接按它来问；默认仍是本地常量。
   const known = negotiations.get(key);
   const requested = options.protocolVersion || (known?.newerServerVersion ? known.negotiated : MCP_PROTOCOL_VERSION);
@@ -270,8 +281,8 @@ async function ensureSession(server: McpServerConfig, options: McpClientOptions 
   if (!result || typeof result !== 'object') throw new McpError(server.name, 'MCP 服务没有完成握手');
   // 版本对不上只记下来（面板上标注），不当成错误：连得上比版本号一致更重要。
   negotiations.set(key, negotiateMcpProtocolVersion(result?.protocolVersion, requested));
-  // 规范要求的确认通知；服务端不回内容，失败也不影响后续调用。
-  await post(server, { jsonrpc: '2.0', method: 'notifications/initialized' }, { ...options, timeoutMs: options.timeouts?.init ?? MCP_INIT_TIMEOUT_MS, expectReply: false }).catch(() => null);
+  // A failed handshake has not submitted the tool. Never retain a rejected session.
+  await post(server, { jsonrpc: '2.0', method: 'notifications/initialized' }, { ...options, timeoutMs: options.timeouts?.init ?? MCP_INIT_TIMEOUT_MS, expectReply: false });
 }
 
 /**
@@ -282,13 +293,23 @@ async function ensureSession(server: McpServerConfig, options: McpClientOptions 
  * 所以只有调用方明确说 retry !== false 时才重放。
  */
 async function withSession<T>(server: McpServerConfig, options: McpCallOptions, run: () => Promise<T>): Promise<T> {
-  await ensureSession(server, options);
+  let ready = false;
   try {
+    options.signal?.throwIfAborted();
+    await ensureSession(server, options);
+    ready = true;
+    options.signal?.throwIfAborted();
     return await run();
   } catch (error) {
-    if (options.retry === false || !(error instanceof McpError) || options.signal?.aborted) throw error;
+    if (!ready || (error instanceof McpError && error.code === 'MCP_AUTH')) sessions.delete(sessionKey(server));
+    if ((ready && options.retry === false) || !(error instanceof McpError) || options.signal?.aborted) throw error;
+    if (/^(?:MCP_AUTH|MCP_ENDPOINT|MCP_OVERSIZE|MCP_INVALID_REPLY|MCP_HTTP_4\d\d)$/u.test(error.code || '')) throw error;
+    // Initial transport failure used to bypass session recovery entirely. Never replay a write.
+    if (!ready && !/^(?:MCP_HTTP_5\d\d|MCP_TIMEOUT|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|UND_ERR_CONNECT_TIMEOUT)$/u.test(error.code || '')) throw error;
+    options.onReconnect?.();
     sessions.delete(sessionKey(server));
     await ensureSession(server, options);
+    options.signal?.throwIfAborted();
     return await run();
   }
 }
@@ -374,7 +395,7 @@ export async function callMcpTool(
       method: 'tools/call',
       params: { name: toolName, arguments: args },
     }, { ...options, timeoutMs: options.timeouts?.call ?? MCP_CALL_TIMEOUT_MS, expectReply: true });
-    return { text: resultText(result), isError: Boolean(result?.isError) };
+    return parseMcpCallResult(result);
   });
 }
 

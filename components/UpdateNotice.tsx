@@ -1,5 +1,6 @@
 'use client';
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useBodyScrollLock } from '@/lib/use-body-scroll-lock';
 
@@ -383,7 +384,7 @@ export default function UpdateNotice() {
               aria-label="关闭更新提示"
               onClick={() => void clearFailedUpdate()}
             >
-              ×
+              <WorkspaceIcon name="close" size={16} />
             </button>
           ) : null}
         </div>
@@ -420,7 +421,7 @@ export default function UpdateNotice() {
           </div>
         {checkNotice ? (
           <div className={`version-check-result ${checkNoticeTone}`} role="status" aria-live="polite">
-            <span className="version-check-result-mark" aria-hidden="true">{checkNoticeTone === 'success' ? '✓' : '!'}</span>
+            <span className="version-check-result-mark" aria-hidden="true"><WorkspaceIcon name={checkNoticeTone === 'success' ? 'check' : 'failed'} size={15} /></span>
             <span>{checkNotice}</span>
           </div>
         ) : null}
@@ -428,7 +429,7 @@ export default function UpdateNotice() {
         {hasUpdate ? (
           <button type="button" className="version-update-button" onClick={() => setShowModal(true)}>
             <span>发现 v{status?.latestVersion}</span>
-            <span aria-hidden="true">→</span>
+            <span aria-hidden="true"><WorkspaceIcon name="rightArrow" size={15} /></span>
           </button>
         ) : null}
         <div className="version-card-actions">
@@ -439,7 +440,7 @@ export default function UpdateNotice() {
       {hasUpdate && showModal ? (
         <div className="update-modal-backdrop" role="presentation" onClick={(event) => { if (event.target === event.currentTarget) setShowModal(false); }}>
           <section className="update-modal" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
-            <div className="update-modal-icon" aria-hidden="true">↗</div>
+            <div className="update-modal-icon" aria-hidden="true"><WorkspaceIcon name="upRight" size={21} /></div>
             <div className="update-modal-copy">
               <span className="update-modal-eyebrow">SANMAO.AI 更新提醒</span>
               <h2 id="update-modal-title">发现新版本 v{status?.latestVersion}</h2>
@@ -448,7 +449,7 @@ export default function UpdateNotice() {
               {applyState !== 'idle' || updateProgress ? (
                 <div className={`update-progress ${applyState} ${progressPercent !== null ? 'is-determinate' : ''}`} role="status" aria-live="polite">
                   <div className="update-progress-head">
-                    {updateProgress?.stage === 'failed' || applyState === 'error' ? <span className="update-progress-error-mark" aria-hidden="true">!</span> : <span className="update-progress-spinner" aria-hidden="true" />}
+                    {updateProgress?.stage === 'failed' || applyState === 'error' ? <span className="update-progress-error-mark" aria-hidden="true"><WorkspaceIcon name="failed" size={17} /></span> : <span className="update-progress-spinner" aria-hidden="true" />}
                     <strong>{updateProgress ? progressLabel : applyState === 'working' ? '正在启动更新' : applyState === 'started' ? '更新进行中' : '更新失败'}</strong>
                     {updateProgress?.stage !== 'failed' && applyState !== 'error' ? <span className="update-progress-dots" aria-hidden="true">...</span> : null}
                   </div>

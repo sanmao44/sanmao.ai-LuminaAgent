@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type { CreationSettings, ImageCreationSettings, VideoCreationSettings } from "@/lib/creation/settings";
 import type { ImageVersionInfo, MediaViewerItem, MediaViewerReference } from "@/lib/canvas/media-viewer";
@@ -480,9 +481,9 @@ export default function MediaViewer({
           </div>
           <div className="media-viewer-header-actions">
             <div className="canvas-media-zoom-controls" aria-label="预览缩放">
-              <button type="button" onClick={() => updateZoom(zoom - 0.1)} title="缩小">−</button>
+              <button type="button" onClick={() => updateZoom(zoom - 0.1)} title="缩小" aria-label="缩小"><WorkspaceIcon name="minus" size={16} /></button>
               <button type="button" className="zoom-readout" onClick={resetView} title="恢复原比例">{Math.round(zoom * 100)}%</button>
-              <button type="button" onClick={() => updateZoom(zoom + 0.1)} title="放大">＋</button>
+              <button type="button" onClick={() => updateZoom(zoom + 0.1)} title="放大" aria-label="放大"><WorkspaceIcon name="plus" size={16} /></button>
             </div>
             <button
               type="button"
@@ -493,31 +494,27 @@ export default function MediaViewer({
               onClick={() => setExpanded((value) => !value)}
             >
               <span className="media-viewer-button-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  {expanded
-                    ? <path d="M8 3v5H3m18 0h-5V3M16 21v-5h5M3 16h5v5" />
-                    : <path d="M3 8V3h5m8 0h5v5m0 8v5h-5M8 21H3v-5" />}
-                </svg>
+                <WorkspaceIcon name={expanded ? "shrink" : "full"} size={16} />
               </span>
             </button>
             {onNavigate && <span className="media-viewer-nav-hint">← / → 切换</span>}
-            <button type="button" className={`media-viewer-header-button media-viewer-toggle-button ${compare ? "active" : ""}`} onClick={() => setCompare((value) => !value)} disabled={!canCompare}>
-              <span className="media-viewer-button-icon" aria-hidden="true">{compare ? "◉" : "◌"}</span>
+            <button type="button" className={`media-viewer-header-button media-viewer-toggle-button ${compare ? "active" : ""}`} aria-pressed={compare} onClick={() => setCompare((value) => !value)} disabled={!canCompare}>
+              <span className="media-viewer-button-icon" aria-hidden="true"><WorkspaceIcon name={compare ? "image" : "compare"} size={16} /></span>
               <span>{compare ? "单图预览" : "前后对比"}</span>
             </button>
             {canCompare && compare && (
               <div className="media-viewer-compare-mode" role="group" aria-label="对比模式">
-                <button type="button" className={compareMode === "slider" ? "active" : ""} onClick={() => setCompareMode("slider")}><span aria-hidden="true">↔</span>滑块</button>
-                <button type="button" className={compareMode === "side-by-side" ? "active" : ""} onClick={() => setCompareMode("side-by-side")}><span aria-hidden="true">▥</span>并排</button>
+                <button type="button" className={compareMode === "slider" ? "active" : ""} onClick={() => setCompareMode("slider")}><span aria-hidden="true"><WorkspaceIcon name="horizontal" size={16} /></span>滑块</button>
+                <button type="button" className={compareMode === "side-by-side" ? "active" : ""} onClick={() => setCompareMode("side-by-side")}><span aria-hidden="true"><WorkspaceIcon name="compare" size={16} /></span>并排</button>
               </div>
             )}
-            {item.versionInfo && <button type="button" className={`media-viewer-header-button media-viewer-settings-button ${showParameters ? "active" : ""}`} onClick={() => setShowParameters((value) => !value)}><span className="media-viewer-button-icon" aria-hidden="true">ⓘ</span><span>参数查看</span></button>}
-            {onAngle && item.kind === "image" && <button type="button" className="media-viewer-header-button media-viewer-panorama-button" onClick={onAngle} title="打开真实360°球体查看器"><span className="media-viewer-button-icon" aria-hidden="true">◌</span><span>360°查看</span></button>}
+            {item.versionInfo && <button type="button" className={`media-viewer-header-button media-viewer-settings-button ${showParameters ? "active" : ""}`} onClick={() => setShowParameters((value) => !value)}><span className="media-viewer-button-icon" aria-hidden="true"><WorkspaceIcon name="adjust" size={16} /></span><span>参数查看</span></button>}
+            {onAngle && item.kind === "image" && <button type="button" className="media-viewer-header-button media-viewer-panorama-button" onClick={onAngle} title="打开真实360°球体查看器"><span className="media-viewer-button-icon" aria-hidden="true"><WorkspaceIcon name="globe" size={16} /></span><span>360°查看</span></button>}
             <div className="media-viewer-download-group" role="group" aria-label="下载">
-              <button type="button" className="media-viewer-download-button original" onClick={() => download("original")}><span className="media-viewer-button-icon" aria-hidden="true">↓</span><span>{item.kind === "video" ? "原视频" : item.kind === "audio" ? "原音频" : "原图"}</span></button>
-              <button type="button" className="media-viewer-download-button share" onClick={() => download("share")} disabled={item.kind !== "image"}><span className="media-viewer-button-icon" aria-hidden="true">⇩</span><span>分享版</span></button>
+              <button type="button" className="media-viewer-download-button original" onClick={() => download("original")}><span className="media-viewer-button-icon" aria-hidden="true"><WorkspaceIcon name="download" size={16} /></span><span>{item.kind === "video" ? "原视频" : item.kind === "audio" ? "原音频" : "原图"}</span></button>
+              <button type="button" className="media-viewer-download-button share" onClick={() => download("share")} disabled={item.kind !== "image"}><span className="media-viewer-button-icon" aria-hidden="true"><WorkspaceIcon name="share" size={16} /></span><span>分享版</span></button>
             </div>
-            <button type="button" className="media-viewer-close-button" onClick={onClose} aria-label="关闭预览"><span aria-hidden="true">×</span></button>
+            <button type="button" className="media-viewer-close-button" onClick={onClose} aria-label="关闭预览"><span aria-hidden="true"><WorkspaceIcon name="close" size={18} /></span></button>
           </div>
         </header>
 
@@ -597,7 +594,7 @@ export default function MediaViewer({
             <div className="media-viewer-reference-list">
               {references.map((reference, index) => (
                 <button type="button" className={reference.id === selectedReference?.id ? "active" : ""} key={reference.id} onClick={() => { setSelectedReferenceId(reference.id); if (reference.kind === "image") setCompare(true); }}>
-                  {reference.kind === "video" ? <video src={reference.url} muted playsInline /> : reference.kind === "audio" ? <span className="media-viewer-audio-thumb">♫</span> : <img src={reference.url} alt={reference.name} />}
+                  {reference.kind === "video" ? <video src={reference.url} muted playsInline /> : reference.kind === "audio" ? <span className="media-viewer-audio-thumb"><WorkspaceIcon name="audio" size={22} /></span> : <img src={reference.url} alt={reference.name} />}
                   <span>{reference.kind === "audio" ? "音频" : "图"} {index + 1}</span>
                 </button>
               ))}

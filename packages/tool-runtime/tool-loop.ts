@@ -25,7 +25,9 @@ export function trackMcpRepeat(tracker: McpRepeatTracker, key: string, text: unk
   return count;
 }
 
-export type ToolLoopCall = { id?: string; function?: { name?: string; arguments?: string } };
+/** Internal mark only for bounded readback. JSON from a model or client cannot set a symbol. */
+export const MCP_JOB_READ = Symbol('mcp.job.read');
+export type ToolLoopCall = { [MCP_JOB_READ]?: string | number; id?: string; function?: { name?: string; arguments?: string } };
 export type ToolLoopMessage = { role: 'assistant' | 'system' | 'user' | 'tool'; content?: unknown; tool_calls?: unknown; reasoning_content?: unknown; server_tool_calls?: unknown; tool_call_id?: string };
 export type ToolLoopReply = { content?: unknown; tool_calls?: unknown; reasoning_content?: unknown; server_tool_calls?: unknown };
 export type ToolLoopTraceStep = { step: number; calls: string[]; durationMs: number; continued: boolean };

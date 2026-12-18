@@ -13,7 +13,7 @@ const MISSING_PREVIEW = '这条文件编辑确认缺少可核对的预览，本�
 
 type EditScope = { roots: readonly string[]; writeRoots: readonly string[]; dataDir?: string };
 type Edit = { oldText: string; newText: string };
-type EditResult = { isError: boolean; text: string };
+type EditResult = { isError: boolean; text: string; editVerified?: true; editBaseSha256?: string };
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
 export function isFilesystemEditCall(server: { catalogId?: string; transport?: string } | undefined, toolName: string) {
@@ -172,7 +172,12 @@ export async function callFilesystemEdit(args: Record<string, unknown>, scope: E
     await replaceReviewedFile(args, scope, {
       target, fromSha256: baseSha256, bytes: planned.bytes, mode: planned.mode, signal: options.signal, staleMessage: STALE_EDIT,
     });
-    return { isError: false, text: diff };
+    // Re-read after the atomic replace. Never retry a write with an uncertain outcome.
+    let verified = false;
+    try { verified = editTarget(args, scope) === target && sha256(readRegularFile(target).bytes) === resultSha256; }
+    catch { /* The file may have changed or become unreadable after rename. */ }
+    if (!verified) return { isError: true, text: '文件已执行替换，但读回结果无法核实。请检查文件，勿重复写入。' };
+    return { isError: false, text: diff, editVerified: true, editBaseSha256: baseSha256 };
   } catch (error) {
     if (options.signal?.aborted) throw error;
     return { isError: true, text: errorText(error) };
