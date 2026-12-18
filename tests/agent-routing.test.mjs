@@ -708,7 +708,7 @@ test('未知站点的多步搜索和排序任务进入浏览器 MCP 路由', () 
 });
 
 test('routes current-information questions to native web without MCP', () => {
-  for (const input of ['今天 AI 界有什么新闻？', '推送今日 AI 界新闻', '推送今日娱乐圈新闻']) {
+  for (const input of ['今天 AI 界有什么新闻？', '推送今日 AI 界新闻', '推送今日娱乐圈新闻', '推送今日娱乐讯息', '推送今日科技资讯', '推送今日AI界新闻。', '推送昨天娱乐圈新闻', '推送娱乐圈新闻']) {
     const decision = routing.classifyAgentRequest(input, {}, { webMode: 'auto' });
     assert.equal(decision.route, 'web', input);
     assert.equal(decision.tools.useNativeWeb, true, input);
@@ -717,6 +717,10 @@ test('routes current-information questions to native web without MCP', () => {
     assert.deepEqual(decision.policy, { lane: 'search', web: 'require', discoverMcp: false, allowMcp: false });
     assert.equal(routing.routeNeedsSemanticReview(decision), false);
   }
+  const feed = routing.classifyAgentRequest('推送娱乐圈新闻', {}, { webMode: 'auto' });
+  assert.equal(feed.web.reason, 'explicit-search');
+  assert.equal(feed.web.query, '推送娱乐圈新闻');
+  assert.equal(feed.review, undefined);
 });
 
 test('research before file delivery keeps both capabilities in a single route', () => {

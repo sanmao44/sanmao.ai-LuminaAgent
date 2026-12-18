@@ -140,6 +140,7 @@ import MainColumn from '@/components/MainColumn';
 import WorkspaceTopbar from '@/components/WorkspaceTopbar';
 import SidebarFooterActions from '@/components/SidebarFooterActions';
 import SidebarChatHistory from '@/components/SidebarChatHistory';
+import { toggleChatHistorySelectionScope } from '@/components/sidebar-chat-history-model';
 import AgentContextDock from '@/components/AgentContextDock';
 import AgentConversationSources from '@/components/AgentConversationSources';
 import AgentWelcome from '@/components/AgentWelcome';
@@ -2657,11 +2658,6 @@ export default function Page() {
         chatHistorySearch,
         chatPersonaOnly
     ]);
-    const selectableChatSessionIds = useMemo(()=>chatSessions.filter((session)=>!busyChatIds.includes(session.id)).map((session)=>session.id), [
-        chatSessions,
-        busyChatIds
-    ]);
-    const allChatSessionsSelected = selectableChatSessionIds.length > 0 && selectableChatSessionIds.every((id)=>selectedChatSessions.has(id));
     const activeAgentBusy = activeChatId ? busyChatIds.includes(activeChatId) : false;
     const [activeAssistantRunStatus, setActiveAssistantRunStatus] = useState(null);
     const waitingAssistantRunStatus = activeAssistantRunStatus?.state === 'waiting_for_input' ? activeAssistantRunStatus : null;
@@ -4499,7 +4495,7 @@ export default function Page() {
                 void startNextQueuedAgentTurn(current.id);
             }
         } catch (error) {
-            notify(error instanceof Error ? error.message : '读取助手历史失败');
+            notify(error instanceof Error ? error.message : '读取会话记录失败');
         }
     }
     async function refreshAdmin() {
@@ -6986,7 +6982,7 @@ export default function Page() {
         }
         setConfirmState({
             title: '删除这段对话？',
-            text: `将从本机助手历史中删除“${session.title || '未命名对话'}”，此操作不可恢复。`,
+            text: `将从本机会话记录中删除“${session.title || '未命名对话'}”，此操作不可恢复。`,
             danger: true,
             confirmText: '确认删除',
             action: async ()=>{
@@ -7008,15 +7004,12 @@ export default function Page() {
             return next;
         });
     }
-    function toggleAllChatSessionSelection() {
-        const selectableIds = chatSessions.filter((session)=>!busyChatIdsRef.current.has(session.id)).map((session)=>session.id);
-        const allSelected = selectableIds.length > 0 && selectableIds.every((id)=>selectedChatSessions.has(id));
-        setSelectedChatSessions(allSelected ? new Set() : new Set(selectableIds));
+    function toggleAllChatSessionSelection(visibleIds: string[]) {
+        const selectableIds = visibleIds.filter((id)=>!busyChatIdsRef.current.has(id));
+        setSelectedChatSessions((old)=>toggleChatHistorySelectionScope(old, selectableIds));
     }
-    async function deleteSelectedChatSessions() {
-        const ids = [
-            ...selectedChatSessions
-        ].filter((id)=>!busyChatIdsRef.current.has(id));
+    async function deleteSelectedChatSessions(visibleIds: string[]) {
+        const ids = visibleIds.filter((id)=>selectedChatSessions.has(id) && !busyChatIdsRef.current.has(id));
         if (!ids.length) return;
         await deleteChatSessions(ids);
         setChatSelectionMode(false);
@@ -9168,9 +9161,21 @@ export default function Page() {
                         }
                     }),
                     section === 'agent' && /*#__PURE__*/ _jsx(SidebarNewSessionButton, {
+                        sidebarOpen: sidebarOpen,
                         mode: agentInteractionMode,
                         Icon: Icon,
-                        onClick: ()=>{
+                        onStartAuto: ()=>{
+                            setAgentInteractionModePreference('auto');
+                            startNewChat();
+                            closeSidebarOnMobile();
+                        },
+                        onStartConversation: ()=>{
+                            setAgentInteractionModePreference('conversation');
+                            startNewChat();
+                            closeSidebarOnMobile();
+                        },
+                        onStartWork: ()=>{
+                            setAgentInteractionModePreference('work');
                             startNewChat();
                             closeSidebarOnMobile();
                         }
@@ -9184,7 +9189,6 @@ export default function Page() {
                         search: chatHistorySearch,
                         selectionMode: chatSelectionMode,
                         selectedIds: selectedChatSessions,
-                        allSelected: allChatSessionsSelected,
                         activeChatId: activeChatId,
                         busyChatIds: busyChatIds,
                         renamingChatId: renamingChatId,
@@ -9197,7 +9201,8 @@ export default function Page() {
                         onSearchChange: (event)=>setChatHistorySearch(event.target.value),
                         onClearSearch: ()=>setChatHistorySearch(''),
                         onToggleSelectionMode: toggleChatSelectionMode,
-                        onOpenSession: (session)=>{
+                        onOpenSession: (session, mode)=>{
+                            setAgentInteractionModePreference(mode);
                             openChatSession(session);
                             closeSidebarOnMobile();
                         },

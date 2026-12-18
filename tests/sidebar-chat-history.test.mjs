@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 const load = createTsRequire(new URL('../components', import.meta.url).pathname);
 const SidebarChatHistory = load('./SidebarChatHistory').default;
-const { filterChatHistoryByMode, latestChatInteractionMode } = load('./sidebar-chat-history-model');
+const { filterChatHistoryByMode, latestChatInteractionMode, toggleChatHistorySelectionScope } = load('./sidebar-chat-history-model');
 
 const Icon = ({ name, size }) => createElement('i', { 'data-icon': name, 'data-size': size });
 const sessions = [
@@ -15,6 +15,7 @@ const sessions = [
 ];
 const baseProps = {
   visible: true,
+  interactionMode: 'auto',
   sessions: [],
   filteredSessions: [],
   personaChatCount: 0,
@@ -22,7 +23,6 @@ const baseProps = {
   search: '',
   selectionMode: false,
   selectedIds: new Set(),
-  allSelected: false,
   activeChatId: null,
   busyChatIds: [],
   renamingChatId: null,
@@ -55,7 +55,6 @@ const props = {
   search: '对话',
   selectionMode: true,
   selectedIds: new Set(['active']),
-  allSelected: false,
   activeChatId: 'active',
   busyChatIds: ['old'],
   renamingChatId: null,
@@ -80,16 +79,15 @@ const props = {
 };
 
 test('SidebarChatHistory preserves filtering, grouping and selection affordances', () => {
-  const markup = renderToStaticMarkup(createElement(SidebarChatHistory, props));
-  assert.match(markup, /助手历史/);
+  const markup = renderToStaticMarkup(createElement(SidebarChatHistory, { ...props, busyChatIds: [] }));
+  assert.match(markup, /最近会话/);
   assert.match(markup, /角色 1/);
   assert.match(markup, /当前对话/);
   assert.match(markup, /今天/);
   assert.match(markup, /更早/);
   assert.match(markup, /chat-history-selection-bar/);
-  assert.match(markup, /已选 1 段/);
-  assert.match(markup, /正在回答…/);
-  assert.match(markup, /disabled/);
+  assert.match(markup, /已选 1 个会话/);
+  assert.match(markup, /data-mode="auto"/u);
 });
 
 test('SidebarChatHistory is absent when the sidebar is closed', () => {
@@ -116,6 +114,8 @@ test('sidebar history mode filtering follows the latest user turn and defaults l
   assert.deepEqual(filterChatHistoryByMode(sessions, 'work').map((session) => session.id), ['work']);
   assert.deepEqual(filterChatHistoryByMode(sessions, 'conversation').map((session) => session.id), ['conversation']);
   assert.deepEqual(filterChatHistoryByMode(sessions, 'all').map((session) => session.id), ['legacy', 'work', 'conversation']);
+  assert.deepEqual([...toggleChatHistorySelectionScope(new Set(['hidden']), ['a', 'b'])], ['hidden', 'a', 'b']);
+  assert.deepEqual([...toggleChatHistorySelectionScope(new Set(['hidden', 'a', 'b']), ['a', 'b'])], ['hidden']);
 });
 
 test('sidebar history presents active filters and the saved work mode label', () => {
@@ -128,15 +128,77 @@ test('sidebar history presents active filters and the saved work mode label', ()
     search: '',
     selectionMode: false,
     selectedIds: new Set(),
-    allSelected: false,
     activeChatId: null,
     busyChatIds: [],
     renamingChatId: null,
     renamingChatTitle: '',
   };
   const markup = renderToStaticMarkup(createElement(SidebarChatHistory, props));
-  assert.match(markup, /助手历史/u);
-  assert.match(markup, /按最近一轮模式筛选助手历史/u);
+  assert.match(markup, /最近会话/u);
+  assert.match(markup, /按会话模式筛选/u);
   assert.match(markup, /data-mode="work"/u);
   assert.match(markup, /最近一轮：工作模式/u);
+});
+
+test('composer work mode does not silently filter the session history', () => {
+  const markup = renderToStaticMarkup(createElement(SidebarChatHistory, {
+    ...baseProps,
+    interactionMode: 'work',
+    sessions: [],
+    filteredSessions: [],
+  }));
+
+  assert.match(markup, /最近会话/u);
+  assert.match(markup, /placeholder="搜索所有会话"/u);
+  assert.match(markup, /data-mode="all" aria-pressed="true">全部 0/u);
+  assert.match(markup, /data-mode="work" aria-pressed="false"/u);
+});
+
+test('automatic conversations have a direct mode filter and count', () => {
+  const markup = renderToStaticMarkup(createElement(SidebarChatHistory, { ...props, interactionMode: 'auto' }));
+
+  assert.match(markup, /data-mode="auto" aria-pressed="false">自动 2/u);
+  assert.match(markup, /自动 2/u);
+});
+
+test('running sessions stay visible above history filters and are not duplicated', () => {
+  const runningConversation = {
+    id: 'running-conversation',
+    title: '正在处理的对话',
+    updatedAt: 300,
+    messages: [{ role: 'user', content: '解释一下', interactionMode: 'conversation' }],
+  };
+  const finishedWork = {
+    id: 'finished-work',
+    title: '已完成的项目修复',
+    updatedAt: 200,
+    messages: [{ role: 'user', content: '修复项目', interactionMode: 'work' }],
+  };
+  const sessions = [runningConversation, finishedWork];
+  const markup = renderToStaticMarkup(createElement(SidebarChatHistory, {
+    ...baseProps,
+    interactionMode: 'work',
+    sessions,
+    filteredSessions: sessions,
+    busyChatIds: [runningConversation.id],
+  }));
+
+  assert.match(markup, /aria-label="正在处理的会话"/u);
+  assert.match(markup, /正在回答…/u);
+  assert.match(markup, /已完成的项目修复/u);
+  assert.equal(markup.match(/正在处理的对话/gu)?.length, 1);
+});
+
+test('busy work sessions are described as work in progress', () => {
+  const workSession = { id: 'work', title: '修复项目', updatedAt: 1, messages: [{ role: 'user', content: '修复项目', interactionMode: 'work' }] };
+  const markup = renderToStaticMarkup(createElement(SidebarChatHistory, {
+    ...baseProps,
+    interactionMode: 'work',
+    sessions: [workSession],
+    filteredSessions: [workSession],
+    busyChatIds: ['work'],
+  }));
+
+  assert.match(markup, /工作进行中…/u);
+  assert.doesNotMatch(markup, /正在回答…/u);
 });

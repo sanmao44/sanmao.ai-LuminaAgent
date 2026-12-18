@@ -27,3 +27,15 @@ export function filterChatHistoryByMode<T extends { messages: readonly ChatHisto
 ): T[] {
   return mode === 'all' ? [...sessions] : sessions.filter((session) => latestChatInteractionMode(session.messages) === mode);
 }
+
+/** Toggle selection for the currently visible sessions while preserving hidden selections. */
+export function toggleChatHistorySelectionScope(selectedIds: ReadonlySet<string>, visibleIds: readonly string[]): Set<string> {
+  if (!visibleIds.length) return new Set(selectedIds);
+  const allVisibleSelected = visibleIds.every((id) => selectedIds.has(id));
+  const next = new Set(selectedIds);
+  for (const id of visibleIds) {
+    if (allVisibleSelected) next.delete(id);
+    else next.add(id);
+  }
+  return next;
+}

@@ -539,6 +539,34 @@ test('a managed Go installation is exposed through a private read-only GOROOT', 
   assert.equal(spawnCount, 1, 'a toolchain outside the private data directory never starts');
 });
 
+test('a managed Rust toolchain is exposed read-only with its validated channel and isolated Cargo home', async (t) => {
+  const { project, root } = testDirectories(t);
+  const dataDirectory = path.join(root, 'sanmao-data');
+  const rustRoot = path.join(dataDirectory, 'agent', 'toolchains', 'rust', 'fixture');
+  const cargoBin = path.join(rustRoot, 'cargo', 'bin');
+  mkdirSync(cargoBin, { recursive: true });
+  mkdirSync(path.join(rustRoot, 'rustup'), { recursive: true });
+  for (const name of ['rustup', 'cargo', 'rustc']) writeFileSync(path.join(cargoBin, `${name}${process.platform === 'win32' ? '.exe' : ''}`), 'fixture executable');
+  const environments = [];
+  let readonlyPaths = [];
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+    probe: async (request) => { environments.push(request.environment); readonlyPaths = request.filesystem.readonlyPaths; return { tier: 'base-container', warnings: [] }; },
+    spawn: async () => sandboxProcess(),
+  };
+  const runner = createProjectTerminalSandboxRunner({
+    getDataDirectory: () => dataDirectory,
+    loadRuntime: async () => runtime,
+  });
+  const result = await runner({ directory: project, command: 'cargo test', rustToolchainRootDirectory: rustRoot, rustToolchainChannel: '1.94.0' }, { id: 'rust-managed', label: 'Rust test' });
+  assert.equal(result.state, 'succeeded', result.error);
+  assert.equal(environments[0].RUSTUP_HOME, path.join(rustRoot, 'rustup'));
+  assert.equal(environments[0].RUSTUP_TOOLCHAIN, '1.94.0');
+  assert.ok(environments[0].PATH.startsWith(cargoBin));
+  assert.ok(readonlyPaths.includes(rustRoot), 'the installed toolchain stays read-only inside the OS sandbox');
+  assert.match(environments[0].CARGO_HOME, /cargo-home/u, 'project build cache is isolated from rustup installation state');
+});
+
 test('Windows PowerShell command is encoded without changing the approved shell text', async (t) => {
   const { project } = testDirectories(t);
   let request;

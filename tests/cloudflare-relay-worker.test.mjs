@@ -319,14 +319,14 @@ test('enforces the streaming video limit without relying on Content-Length', asy
   assert.equal(database.objects.size, 0);
 });
 
-test('rejects raw audio over the 25 MiB relay limit before reading it', async () => {
+test('rejects raw audio over the 50 MiB relay limit before reading it', async () => {
   const { env, database } = makeEnvironment();
   const response = await worker.fetch(new Request('https://relay.example.workers.dev/api/relay/media', {
     method: 'POST',
     headers: {
       'cf-connecting-ip': '192.0.2.10',
       'content-type': 'audio/mpeg',
-      'content-length': String(25 * 1024 * 1024 + 1),
+      'content-length': String(50 * 1024 * 1024 + 1),
     },
     body: MP3_HEADER,
   }), env);
@@ -387,17 +387,30 @@ test('enforces the shared relay per-IP rate limit', async () => {
   assert.equal(database.objects.size, 0);
 });
 
-test('rejects oversized multipart bodies beyond the image upload limit even when content length is absent', async () => {
+test('rejects a multipart image over the image limit when content length is absent', async () => {
   const { env, database } = makeEnvironment();
-  const body = new Uint8Array(30 * 1024 * 1024 + 128 * 1024 + 1);
+  const boundary = 'sanmao-limit-test';
+  const prefixText = '--' + boundary + '\r\nContent-Disposition: form-data; name="kind"\r\n\r\nimage\r\n--' + boundary + '\r\nContent-Disposition: form-data; name="file"; filename="oversized.png"\r\nContent-Type: image/png\r\n\r\n';
+  const prefix = new TextEncoder().encode(prefixText);
+  const oversizedFile = new Uint8Array(30 * 1024 * 1024 + 1);
+  const suffix = new TextEncoder().encode('\r\n--' + boundary + '--\r\n');
   const request = new Request('https://relay.example.workers.dev/api/relay/media', {
     method: 'POST',
     headers: {
       'cf-connecting-ip': '192.0.2.10',
-      'content-type': 'multipart/form-data; boundary=test',
+      'content-type': 'multipart/form-data; boundary=' + boundary,
     },
-    body,
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(prefix);
+        controller.enqueue(oversizedFile);
+        controller.enqueue(suffix);
+        controller.close();
+      },
+    }),
+    duplex: 'half',
   });
+  assert.equal(request.headers.get('content-length'), null);
   const response = await worker.fetch(request, env);
   assert.equal(response.status, 413);
   assert.equal(database.objects.size, 0);

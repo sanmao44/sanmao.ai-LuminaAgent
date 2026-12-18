@@ -77,6 +77,9 @@ export type AgentProjectFailureKind =
 export type AgentProjectDependencyRuntime = 'node' | 'python' | 'go' | 'cargo' | 'dotnet' | 'unknown';
 export type AgentProjectPackageManager = 'npm' | 'pnpm' | 'yarn';
 
+/** A deliberately small Rustup configuration supported by automatic recovery. */
+export type AgentRustToolchainRequest = { channel: string; components: string[]; targets: string[] };
+
 export type AgentProjectRepairTarget = { path: string; line: number; column: number };
 
 /** A narrow projection of successful reads. Never include raw shell output, script bodies or arbitrary names. */
@@ -115,6 +118,8 @@ export interface AgentProjectTerminalPort {
   automaticCargoDependencyRestoreCommand?(directory: string, failedCommand: string): string | undefined;
   /** Fixed NuGet restore only when one project has a complete checksummed packages.lock.json. */
   automaticDotnetDependencyRestoreCommand?(directory: string, failedCommand: string): string | undefined;
+  /** Rustup toolchain preparation policy for an explicit Rust project command. */
+  automaticRustToolchainRequest?(directory: string, failedCommand: string): AgentRustToolchainRequest | undefined;
   listAuthorizedRoots(): readonly string[];
   validateDirectory(directory: string, authorizedRoots: readonly string[]): AgentProjectCommandSelection;
   run(input: AgentProjectTerminalRequest, options?: { signal?: AbortSignal; timeoutMs?: number; readOnly?: boolean; receipt?: AgentCommandReceipt }): Promise<AgentProjectTerminalResult>;

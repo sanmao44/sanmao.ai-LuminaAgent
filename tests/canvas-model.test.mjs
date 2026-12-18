@@ -58,6 +58,9 @@ async function loadTypeScript(path) {
       compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
       fileName: settingsUrl.pathname,
     }).outputText.replace(
+      /^\s*import\s+\{\s*BANANA3_IMAGE_RESOLUTIONS,\s*BANANA3_SVG_MAX_DIMENSION,\s*GPT_IMAGE_2_N_RESOLUTIONS,\s*is65535Banana3Model,\s*is65535GptImage2NModel,\s*is65535ImageComplexityModel\s*\}\s+from\s+["']@\/lib\/65535-image-capabilities["'];?\s*$/m,
+      'const { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } = globalThis.__canvasModel65535Capabilities;',
+    ).replace(
       /^\s*import\s+\{\s*getLastModelCall\s*\}\s+from\s+["']\.\.\/model-preferences["'];?\s*$/m,
       'const getLastModelCall = () => null;',
     ).replace(
@@ -126,7 +129,14 @@ async function loadTypeScript(path) {
       /^\s*import\s+\{[\s\S]*?\}\s+from\s+["']\.\/video-clip["'];?\s*$/m,
       '',
     );
-    return import(`data:text/javascript;base64,${Buffer.from(`${cangyuanRoutingRuntime}\n${cangyuanImageRuntime}\n${cangyuanProviderRuntime}\n${localEditRuntime}\n${settingsCompiled}\n${maskCompiled}\n${layersCompiled}\n${videoEditorCompiled}\n${videoClipCompiled}\n${viewportCompiled}\n${modelCompiled}`).toString('base64')}`);
+    const previousCapabilities = globalThis.__canvasModel65535Capabilities;
+    globalThis.__canvasModel65535Capabilities = createTsRequire(process.cwd())('./lib/65535-image-capabilities');
+    try {
+      return await import(`data:text/javascript;base64,${Buffer.from(`${cangyuanRoutingRuntime}\n${cangyuanImageRuntime}\n${cangyuanProviderRuntime}\n${localEditRuntime}\n${settingsCompiled}\n${maskCompiled}\n${layersCompiled}\n${videoEditorCompiled}\n${videoClipCompiled}\n${viewportCompiled}\n${modelCompiled}`).toString('base64')}`);
+    } finally {
+      if (previousCapabilities === undefined) delete globalThis.__canvasModel65535Capabilities;
+      else globalThis.__canvasModel65535Capabilities = previousCapabilities;
+    }
   }
   return import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
 }

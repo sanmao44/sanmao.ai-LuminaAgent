@@ -6,6 +6,8 @@ import { PROJECT_OBSERVATION_COMMAND } from './project-observation-command';
 import { commandStepPreview } from './command-step-preview';
 import { ensureGoToolchain, type GoToolchainResult } from './go-toolchain-runtime';
 import { ensureDotnetToolchain, type DotnetToolchainResult } from './dotnet-toolchain-runtime';
+import { ensurePythonToolchain, findPythonToolchain, type PythonToolchainResult } from './python-toolchain-runtime';
+import { ensureRustToolchain, findRustToolchainRoot, rustToolchainRequest, type EnsureRustToolchainOptions, type RustToolchainResult } from './rust-toolchain-runtime';
 import { cargoCacheHasNoConfiguration, cargoRestoreCommandFor, hasCargoManifest, safeCargoCacheDirectory, trustedCargoLockfile } from './project-terminal-cargo';
 import { dotnetRestoreCommandFor, dotnetSdkRecoveryEligible, requestedDotnetSdkVersion, safeDotnetPackageCacheDirectory, trustedDotnetProject } from './project-terminal-dotnet';
 import { validateAuthorizedDirectory } from './project-typecheck';
@@ -22,6 +24,9 @@ type TerminalDependencies = {
   getDataDirectory?: () => string;
   ensureGoToolchain?: (options: Parameters<typeof ensureGoToolchain>[0]) => Promise<GoToolchainResult>;
   ensureDotnetToolchain?: (options: Parameters<typeof ensureDotnetToolchain>[0]) => Promise<DotnetToolchainResult>;
+  ensurePythonToolchain?: (options: Parameters<typeof ensurePythonToolchain>[0]) => Promise<PythonToolchainResult>;
+  ensureRustToolchain?: (options: EnsureRustToolchainOptions) => Promise<RustToolchainResult>;
+  findRustToolchainRoot?: (dataDirectory: string, platform?: NodeJS.Platform, arch?: NodeJS.Architecture) => Promise<string | undefined>;
 };
 
 const NPM_REGISTRY = 'registry.npmjs.org';
@@ -60,6 +65,41 @@ function regularProjectFile(directory: string, name: string, maxBytes = MAX_NPM_
   if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > maxBytes) return undefined;
   const canonical = realpathSync.native(file);
   return insideProject(canonical, directory) ? file : undefined;
+}
+
+type PythonInvocation = { commandName: string; launcher?: boolean; requestedMinor?: string };
+
+function pythonInvocationFor(command: string, platform: NodeJS.Platform): PythonInvocation | null {
+  const match = /^(?:"([^"]+)"|'([^']+)'|([^\s]+))(?:\s+(.*))?$/u.exec(command.trim());
+  const executable = match?.[1] || match?.[2] || match?.[3] || '';
+  const basename = path.basename(executable).toLowerCase();
+  const python = /^python(?:3(?:\.(\d{1,2}))?)?(?:\.exe)?$/u.exec(basename);
+  if (python) return { commandName: basename, ...(python[1] ? { requestedMinor: python[1] } : {}) };
+  if (platform !== 'win32' || !/^py(?:\.exe)?$/u.test(basename)) return null;
+  const args = (match?.[4] || '').trim();
+  if (/^-0(?:\s|$)/u.test(args)) return null;
+  const launcher = /^-3(?:\.(\d{1,2}))?(?:\s|$)/u.exec(args);
+  return { commandName: basename, launcher: true, ...(launcher?.[1] ? { requestedMinor: launcher[1] } : {}) };
+}
+
+function commandUsingPrivatePython(command: string, invocation: PythonInvocation) {
+  if (!invocation.launcher) return command;
+  const executable = /^(?:"[^"]+"|'[^']+'|[^\s]+)/u.exec(command.trim())?.[0] || '';
+  if (!executable) return command;
+  const remainder = command.trim().slice(executable.length).trimStart();
+  const launcherVersion = /^-3(?:\.\d{1,2})?(?:\s+|$)/iu.exec(remainder);
+  const pythonArguments = (launcherVersion ? remainder.slice(launcherVersion[0].length) : remainder).trimStart();
+  return pythonArguments ? `python ${pythonArguments}` : 'python';
+}
+
+function requestedPythonMinor(directory: string, invocation: PythonInvocation) {
+  if (invocation.requestedMinor) return invocation.requestedMinor;
+  try {
+    const versionFile = regularProjectFile(directory, '.python-version', 256);
+    if (!versionFile) return undefined;
+    const match = /^3\.(\d{1,2})(?:\.\d+)?$/u.exec(readFileSync(versionFile, 'utf8').trim());
+    return match?.[1];
+  } catch { return undefined; }
 }
 
 function safeGoCacheDirectory(directory: string, dataDirectory: string): string | undefined {
@@ -460,6 +500,9 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
   const getDataDirectory = dependencies.getDataDirectory || resolveLocalDataDir;
   const prepareGoToolchain = dependencies.ensureGoToolchain || ensureGoToolchain;
   const prepareDotnetToolchain = dependencies.ensureDotnetToolchain || ensureDotnetToolchain;
+  const preparePythonToolchain = dependencies.ensurePythonToolchain || ensurePythonToolchain;
+  const prepareRust = dependencies.ensureRustToolchain || ensureRustToolchain;
+  const findRustRoot = dependencies.findRustToolchainRoot || findRustToolchainRoot;
   const getAutomaticDependencyRestoreCommand = (directory: string, scriptName?: string, packageManager?: AgentProjectPackageManager) => {
     const checked = validateAuthorizedDirectory(directory, getAuthorizedRoots());
     if (!checked.ok || checked.directory !== directory || (scriptName !== undefined && !npmScriptExists(directory, scriptName))) return undefined;
@@ -499,6 +542,11 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
     return checked.ok && checked.directory === directory && command && trustedDotnetProject(directory)
       ? command : undefined;
   };
+  const getAutomaticRustToolchainRequest = (directory: string, failedCommand: string) => {
+    const checked = validateAuthorizedDirectory(directory, getAuthorizedRoots());
+    if (!checked.ok || checked.directory !== directory) return undefined;
+    return rustToolchainRequest(directory, failedCommand);
+  };
   return {
     observationCommand: PROJECT_OBSERVATION_COMMAND,
     automaticDependencyRestoreCommand: getAutomaticDependencyRestoreCommand,
@@ -506,6 +554,7 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
     automaticGoDependencyRestoreCommand: getAutomaticGoDependencyRestoreCommand,
     automaticCargoDependencyRestoreCommand: getAutomaticCargoDependencyRestoreCommand,
     automaticDotnetDependencyRestoreCommand: getAutomaticDotnetDependencyRestoreCommand,
+    automaticRustToolchainRequest: getAutomaticRustToolchainRequest,
     listAuthorizedRoots: getAuthorizedRoots,
     validateDirectory: (directory, roots) => validateAuthorizedDirectory(directory, roots),
     run: async (input, runOptions = {}) => {
@@ -518,6 +567,17 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
         return { command, directory: input.directory, exitCode: null, stdout: '', stderr: '', durationMs: 0, timedOut: false, cancelled: false, outputTruncated: false, error: checked.ok ? '项目目录在等待确认期间发生变化；命令没有启动。' : checked.reason };
       }
       const timeoutMs = Math.max(1_000, Math.min(runOptions.timeoutMs || DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS));
+      const pythonInvocation = pythonInvocationFor(command, process.platform);
+      const requestedMinor = pythonInvocation ? requestedPythonMinor(checked.directory, pythonInvocation) : undefined;
+      const pythonSignal = runOptions.signal || new AbortController().signal;
+      const rustRequest = rustToolchainRequest(checked.directory, command);
+      const rustSignal = runOptions.signal || new AbortController().signal;
+      const cachedPythonToolchain = pythonInvocation
+        ? await findPythonToolchain({ signal: pythonSignal, dataDir: getDataDirectory(), requestedMinor }).catch(() => null)
+        : null;
+      const cachedRustToolchainRoot = rustRequest
+        ? await findRustRoot(getDataDirectory()).catch(() => undefined)
+        : undefined;
       const npmRegistryRestore = command === getAutomaticDependencyRestoreCommand(checked.directory, undefined, 'npm');
       const pnpmRegistryRestore = command === getAutomaticDependencyRestoreCommand(checked.directory, undefined, 'pnpm');
       const yarnRegistryRestore = command === getAutomaticDependencyRestoreCommand(checked.directory, undefined, 'yarn');
@@ -556,12 +616,16 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
       const nugetOfficialRestore = command === PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND
         && Boolean(dotnetPackageCacheDirectory) && trustedDotnetProject(checked.directory);
       const report = (step: Parameters<typeof commandStepPreview>[0]) => runOptions.receipt?.onStep(commandStepPreview(step, true));
-      const sandboxRequest = (goToolchainRootDirectory?: string, dotnetToolchainRootDirectory?: string) => ({ command, directory: checked.directory,
+      const sandboxRequest = (goToolchainRootDirectory?: string, dotnetToolchainRootDirectory?: string, pythonToolchainRootDirectory?: string, rustRootDirectory?: string) => ({
+        command: pythonToolchainRootDirectory && pythonInvocation ? commandUsingPrivatePython(command, pythonInvocation) : command,
+        directory: checked.directory,
         ...(goModuleCacheDirectory ? { goModuleCacheDirectory } : {}),
         ...(cargoCacheDirectory ? { cargoCacheDirectory } : {}),
         ...(dotnetPackageCacheDirectory ? { dotnetPackageCacheDirectory } : {}),
         ...(goToolchainRootDirectory ? { goToolchainRootDirectory } : {}),
         ...(dotnetToolchainRootDirectory ? { dotnetToolchainRootDirectory } : {}),
+        ...(pythonToolchainRootDirectory ? { pythonToolchainRootDirectory } : {}),
+        ...(rustRootDirectory ? { rustToolchainRootDirectory: rustRootDirectory, rustToolchainChannel: rustRequest?.channel || 'stable' } : {}),
         ...(npmRegistryRestore ? { networkProfile: 'npm-registry' as const }
           : pnpmRegistryRestore ? { networkProfile: 'pnpm-registry' as const }
             : yarnRegistryRestore ? { networkProfile: 'yarn-registry' as const }
@@ -573,7 +637,58 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
         id: runOptions.receipt?.id || 'project-terminal', label: '沙箱终端命令', signal: runOptions.signal, timeoutMs, readOnly: runOptions.readOnly || command === PROJECT_OBSERVATION_COMMAND,
         ...(runOptions.receipt ? { onProgress: report } : {}),
       };
-      let step = await runSandboxedCommand(sandboxRequest(), runOptionsForCommand);
+      let step = await runSandboxedCommand(sandboxRequest(undefined, undefined, cachedPythonToolchain?.rootDirectory, cachedRustToolchainRoot), runOptionsForCommand);
+      const pythonDiagnostic = (step.stdout + '\n' + step.stderr).toLowerCase();
+      const pythonName = pythonInvocation?.commandName.replace(/\./gu, '\\.');
+      const missingPythonCommand = Boolean(pythonInvocation && pythonName && (
+        new RegExp('\\b' + pythonName + '\\s*:\\s*(?:command )?not found\\b', 'iu').test(pythonDiagnostic)
+          || new RegExp('\\b' + pythonName + '\\s*:\\s*the term .{0,100} is not recognized', 'iu').test(pythonDiagnostic)
+          || new RegExp('\\b' + pythonName + '.{0,100} is not recognized as (?:the name of )?(?:a cmdlet|an internal or external command)', 'iu').test(pythonDiagnostic)
+          || /commandnotfoundexception/iu.test(pythonDiagnostic)));
+      const missingWindowsPython = /\bpython(?:\.exe)?\s+was not found\b|\bno installed python(?:\s+found)?\b|\brequested python version\b.{0,120}\bnot installed\b|\bpython(?:\s+3\.\d+(?:\.\d+)?)?\s+(?:is\s+)?not installed\b/iu.test(pythonDiagnostic);
+      const blockedWindowsAlias = /\bresourceunavailable\b/iu.test(pythonDiagnostic)
+        && /(?:nativecommandfailed|applicationfailedexception)/iu.test(pythonDiagnostic)
+        && Boolean(pythonName && new RegExp('\\b' + pythonName + '(?:\\.exe)?\\b', 'iu').test(pythonDiagnostic));
+      const missingPythonToolchain = Boolean(pythonInvocation && (missingPythonCommand || missingWindowsPython || blockedWindowsAlias));
+      if (missingPythonToolchain && !runOptions.readOnly && !runOptions.signal?.aborted) {
+        report(step);
+        const setupStartedAt = performance.now();
+        const setupStepId = `${runOptions.receipt?.id || 'project-terminal'}:python-toolchain`;
+        const setupReport = (args: string[], state: 'running' | 'succeeded' | 'failed' | 'cancelled', error?: string) => {
+          const setupStep = { id: setupStepId, label: '自动准备 Python 运行时', executable: 'SANMAO Runtime Manager', args,
+            directory: checked.directory, state, exitCode: state === 'succeeded' ? 0 : state === 'failed' ? 1 : null,
+            durationMs: Math.round(performance.now() - setupStartedAt), stdout: '', stderr: '', outputTruncated: false,
+            ...(error ? { error } : {}) } as const;
+          runOptions.receipt?.onStep(commandStepPreview(setupStep, false));
+        };
+        try {
+          setupReport([requestedMinor ? `项目请求 Python 3.${requestedMinor}，检查稳定工具链` : 'Python 缺失，检查稳定工具链'], 'running');
+          const pythonToolchain = await preparePythonToolchain({
+            signal: pythonSignal,
+            dataDir: getDataDirectory(),
+            ...(requestedMinor ? { requestedMinor } : {}),
+            onProgress: (progress) => {
+              const stage = progress.stage === 'downloading' ? `下载并校验 Python ${progress.version}`
+                : progress.stage === 'extracting' ? `展开 Python ${progress.version}` : `核验 Python ${progress.version}`;
+              const size = progress.downloadedBytes !== undefined && progress.totalBytes !== undefined
+                ? `${progress.downloadedBytes}/${progress.totalBytes} bytes` : '';
+              setupReport([stage, ...(size ? [size] : [])], 'running');
+            },
+          });
+          setupReport([`Python ${pythonToolchain.version} 已就绪，正在重跑原命令`], 'succeeded');
+          step = await runSandboxedCommand(sandboxRequest(undefined, undefined, pythonToolchain.rootDirectory), {
+            ...runOptionsForCommand, id: `${runOptions.receipt?.id || 'project-terminal'}:python-retry`,
+          });
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : '未知错误';
+          const cancelled = runOptions.signal?.aborted === true;
+          setupReport([cancelled ? 'Python 运行时准备已取消' : 'Python 运行时准备失败'], cancelled ? 'cancelled' : 'failed', reason);
+          return { command, directory: checked.directory, exitCode: step.exitCode, stdout: step.stdout, stderr: step.stderr,
+            durationMs: step.durationMs + Math.round(performance.now() - setupStartedAt), timedOut: step.state === 'timed_out',
+            cancelled: step.state === 'cancelled' || cancelled, outputTruncated: step.outputTruncated,
+            error: cancelled ? 'Python 运行时自动准备已取消，原命令没有重跑。' : `Python 运行时自动准备失败，原命令未能完成重跑：${reason}` };
+        }
+      }
       const missingGoToolchain = goInvocation && /(?:\bgo(?:\.exe)?\s*:\s*(?:command )?not found\b|['"]?go(?:\.exe)?['"]? is not recognized as (?:the name of )?(?:a cmdlet|an internal or external command)|CommandNotFoundException)/iu
         .test(step.stdout + '\n' + step.stderr);
       if (missingGoToolchain && !runOptions.readOnly && !runOptions.signal?.aborted) {
@@ -660,6 +775,57 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
             durationMs: step.durationMs + Math.round(performance.now() - setupStartedAt), timedOut: step.state === 'timed_out',
             cancelled: step.state === 'cancelled' || cancelled, outputTruncated: step.outputTruncated,
             error: cancelled ? '.NET SDK 自动准备已取消，原命令没有重跑。' : `.NET SDK 自动准备失败，原命令未能完成重跑：${reason}` };
+        }
+      }
+      const rustDiagnostic = `${step.stdout}\n${step.stderr}`;
+      const missingRustToolchain = Boolean(rustRequest) && (
+        /(?:\b(?:cargo|rustc|rustfmt|clippy-driver)(?:\.exe)?\s*:\s*(?:command )?not found\b|['"]?(?:cargo|rustc|rustfmt|clippy-driver)(?:\.exe)?['"]? is not recognized as (?:the name of )?(?:a cmdlet|an internal or external command)|CommandNotFoundException)/iu.test(rustDiagnostic)
+        || /rustup could not choose a version of (?:cargo|rustc) to run because no default toolchain is configured/iu.test(rustDiagnostic)
+        || /toolchain ['"`][^'"`]{1,100}['"`] is not installed/iu.test(rustDiagnostic)
+        || (/rustfmt.{0,80}not installed for (?:the active )?toolchain|no such command: fmt/iu.test(rustDiagnostic)
+          && /^(?:cargo(?:\.exe)?\s+fmt|rustfmt(?:\.exe)?\s)/iu.test(command))
+        || (/clippy.{0,80}not installed for (?:the active )?toolchain|no such command: clippy/iu.test(rustDiagnostic)
+          && /^(?:cargo(?:\.exe)?\s+clippy|clippy-driver(?:\.exe)?\s)/iu.test(command))
+      );
+      if (missingRustToolchain && rustRequest && !runOptions.readOnly && !runOptions.signal?.aborted) {
+        report(step);
+        const setupStartedAt = performance.now();
+        const setupStepId = `${runOptions.receipt?.id || 'project-terminal'}:rust-toolchain`;
+        const setupReport = (args: string[], state: 'running' | 'succeeded' | 'failed' | 'cancelled', error?: string) => {
+          const setupStep = { id: setupStepId, label: '自动准备 Rust 工具链', executable: 'SANMAO Runtime Manager', args,
+            directory: checked.directory, state, exitCode: state === 'succeeded' ? 0 : state === 'failed' ? 1 : null,
+            durationMs: Math.round(performance.now() - setupStartedAt), stdout: '', stderr: '', outputTruncated: false,
+            ...(error ? { error } : {}) } as const;
+          runOptions.receipt?.onStep(commandStepPreview(setupStep, false));
+        };
+        try {
+          setupReport([`项目请求 Rust ${rustRequest.channel}，检查并准备锁定的工具链`], 'running');
+          const rustToolchain = await prepareRust({
+            signal: rustSignal,
+            dataDir: getDataDirectory(),
+            channel: rustRequest.channel,
+            components: rustRequest.components,
+            targets: rustRequest.targets,
+            onProgress: (progress) => {
+              const stage = progress.stage === 'downloading' ? `下载并校验 rustup-init（${progress.channel}）`
+                : progress.stage === 'installing' ? `安装 Rust ${progress.channel}` : `核验 Rust ${progress.channel}`;
+              const size = progress.downloadedBytes !== undefined && progress.totalBytes !== undefined
+                ? `${progress.downloadedBytes}/${progress.totalBytes} bytes` : '';
+              setupReport([stage, ...(size ? [size] : [])], 'running');
+            },
+          });
+          setupReport([`Rust ${rustToolchain.version} 已就绪，正在重跑原命令`], 'succeeded');
+          step = await runSandboxedCommand(sandboxRequest(undefined, undefined, cachedPythonToolchain?.rootDirectory, rustToolchain.rootDirectory), {
+            ...runOptionsForCommand, id: `${runOptions.receipt?.id || 'project-terminal'}:rust-retry`,
+          });
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : '未知错误';
+          const cancelled = runOptions.signal?.aborted === true;
+          setupReport([cancelled ? 'Rust 工具链准备已取消' : 'Rust 工具链准备失败'], cancelled ? 'cancelled' : 'failed', reason);
+          return { command, directory: checked.directory, exitCode: step.exitCode, stdout: step.stdout, stderr: step.stderr,
+            durationMs: step.durationMs + Math.round(performance.now() - setupStartedAt), timedOut: step.state === 'timed_out',
+            cancelled: step.state === 'cancelled' || cancelled, outputTruncated: step.outputTruncated,
+            error: cancelled ? 'Rust 工具链自动准备已取消，原命令没有重跑。' : `Rust 工具链自动准备失败，原命令未能完成重跑：${reason}` };
         }
       }
       const error = step.error || (step.state === 'timed_out' ? '命令超时并已由操作系统沙箱终止。'

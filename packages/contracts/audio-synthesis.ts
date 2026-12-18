@@ -46,6 +46,7 @@ export type SpeechAdvancedOptionKey =
   | 'effectIntensity'
   | 'effectPitch'
   | 'effectTimbre'
+  | 'effects'
   | 'latexRead'
   | 'pitch'
   | 'pronunciationTone'
@@ -55,6 +56,16 @@ export type SpeechAdvancedOptionKey =
   | 'volume';
 
 export const SPEECH_VOICE_PREVIEW_TEXT = '你好，这是一段音色试听。';
+
+export type MiniMaxSpeechEffects = {
+  auditoriumEcho?: boolean;
+  deepenLighten?: number;
+  lofiTelephone?: boolean;
+  nasalCrisp?: number;
+  robotic?: boolean;
+  spaciousEcho?: boolean;
+  strongerSofter?: number;
+};
 
 export type SpeechModelProfile = {
   providerKey: 'cangyuan';
@@ -126,8 +137,8 @@ const geminiSpeechProfile = (publicModel: string): SpeechModelProfile => Object.
   responseFormats: GEMINI_FORMATS, speedRange: Object.freeze({ min: 0.25, max: 4 }),
 });
 
-const museSpeechProfile: SpeechModelProfile = Object.freeze({
-  providerKey: 'cangyuan', publicModel: 'muse-tts', suggestedVoices: MUSE_VOICES,
+const museSpeechProfile = (publicModel: string): SpeechModelProfile => Object.freeze({
+  providerKey: 'cangyuan', publicModel, suggestedVoices: MUSE_VOICES,
   responseFormats: Object.freeze(['mp3', 'wav', 'opus', 'pcm'] as const),
 });
 
@@ -178,7 +189,8 @@ const legacyVoiceCloneProfile: SpeechModelProfile = Object.freeze({
 
 const SPEECH_MODEL_PROFILES: Readonly<Record<string, SpeechModelProfile>> = Object.freeze({
   'gemini-tts': geminiSpeechProfile('gemini-tts'),
-  'muse-tts': museSpeechProfile,
+  'muse-tts': museSpeechProfile('muse-tts'),
+  'mu1-muse-tts': museSpeechProfile('mu1-muse-tts'),
   'gemini-3.8-flash-tts': geminiSpeechProfile('gemini-3.8-flash-tts'),
   'gemini-3.8-flash-lite-tts': geminiSpeechProfile('gemini-3.8-flash-lite-tts'),
   'grok-voice-latest': geminiSpeechProfile('grok-voice-latest'),
@@ -270,6 +282,7 @@ export type AudioSynthesisRequest = {
   effectIntensity?: number;
   effectPitch?: number;
   effectTimbre?: number;
+  effects?: MiniMaxSpeechEffects;
   latexRead?: boolean;
   pitch?: number;
   pronunciationTone?: string;

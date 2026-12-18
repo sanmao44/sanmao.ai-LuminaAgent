@@ -1,4 +1,4 @@
-import { lstatSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -7,6 +7,7 @@ import type { AgentCommandStep, AgentCommandStepListener } from '@/packages/cont
 import { resolveLocalDataDir } from '@/lib/data-paths';
 import { isFixedCargoDependencyRestoreCommand, isFixedDotnetDependencyRestoreCommand, isFixedPnpmDependencyRestoreCommand, isFixedYarnDependencyRestoreCommand, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, type AgentProjectTerminalRequest } from '@/packages/contracts/project-terminal';
 import { trustedDotnetProject } from './project-terminal-dotnet';
+import { validateRustToolchainRoot } from './rust-toolchain-runtime';
 import { projectProcessEnvironment } from './project-command';
 
 const OUTPUT_LIMIT_BYTES = 64 * 1024;
@@ -33,6 +34,12 @@ export type ProjectTerminalSandboxRequest = AgentProjectTerminalRequest & {
   dotnetPackageCacheDirectory?: string;
   /** Verified SDK installed in SANMAO's private data directory; never model-controlled. */
   dotnetToolchainRootDirectory?: string;
+  /** Verified Python runtime installed in SANMAO's private data directory; never model-controlled. */
+  pythonToolchainRootDirectory?: string;
+  /** Verified Rustup/Cargo installation under SANMAO's private data directory; never model-controlled. */
+  rustToolchainRootDirectory?: string;
+  /** Rustup channel validated from the authorized project's toolchain manifest. */
+  rustToolchainChannel?: string;
 };
 export type ProjectTerminalSandboxOptions = {
   id: string;
@@ -107,6 +114,19 @@ function localNonSymlinkDirectory(candidate: string): string | undefined {
     if (!metadata.isDirectory() || metadata.isSymbolicLink()) return undefined;
     return localDirectory(candidate);
   } catch { return undefined; }
+}
+
+function pythonRuntimeExecutable(root: string, platform: NodeJS.Platform) {
+  const candidates = platform === 'win32'
+    ? [path.join(root, 'python.exe'), path.join(root, 'bin', 'python.exe')]
+    : [path.join(root, 'bin', 'python3'), path.join(root, 'bin', 'python')];
+  for (const candidate of candidates) {
+    try {
+      const metadata = lstatSync(candidate);
+      if (metadata.isFile() && !metadata.isSymbolicLink()) return candidate;
+    } catch { /* Continue with the remaining known layouts. */ }
+  }
+  return undefined;
 }
 
 function isInside(target: string, parent: string): boolean {
@@ -251,6 +271,10 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
     const cargoCacheDirectory = input.cargoCacheDirectory ? localDirectory(input.cargoCacheDirectory) : undefined;
     const dotnetPackageCacheDirectory = input.dotnetPackageCacheDirectory ? localDirectory(input.dotnetPackageCacheDirectory) : undefined;
     const dotnetToolchainRootDirectory = input.dotnetToolchainRootDirectory ? localNonSymlinkDirectory(input.dotnetToolchainRootDirectory) : undefined;
+    const pythonToolchainRootDirectory = input.pythonToolchainRootDirectory ? localNonSymlinkDirectory(input.pythonToolchainRootDirectory) : undefined;
+    const pythonRuntimePath = pythonToolchainRootDirectory ? pythonRuntimeExecutable(pythonToolchainRootDirectory, getPlatform()) : undefined;
+    const rustToolchainRootDirectory = input.rustToolchainRootDirectory
+      ? await validateRustToolchainRoot(input.rustToolchainRootDirectory, getDataDirectory(), getPlatform()) : undefined;
     if (input.goModuleCacheDirectory && (!dataDirectory || !goModuleCacheDirectory || !isInside(goModuleCacheDirectory, dataDirectory))) {
       return terminalStep(base, false, 'failed', {
         durationMs: Math.round(performance.now() - createdAt),
@@ -279,6 +303,20 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
       return terminalStep(base, false, 'failed', {
         durationMs: Math.round(performance.now() - createdAt),
         error: 'NuGet 包缓存必须位于 SANMAO.AI 私有数据目录；命令没有启动。',
+      });
+    }
+    if (input.pythonToolchainRootDirectory && (!dataDirectory || !pythonToolchainRootDirectory || !pythonRuntimePath
+      || !isInside(pythonToolchainRootDirectory, dataDirectory))) {
+      return terminalStep(base, false, 'failed', {
+        durationMs: Math.round(performance.now() - createdAt),
+        error: 'Python 运行时必须位于 SANMAO.AI 私有数据目录并包含有效解释器；命令没有启动。',
+      });
+    }
+    if (input.rustToolchainRootDirectory && (!dataDirectory || !rustToolchainRootDirectory
+      || !isInside(rustToolchainRootDirectory, dataDirectory))) {
+      return terminalStep(base, false, 'failed', {
+        durationMs: Math.round(performance.now() - createdAt),
+        error: 'Rust 工具链必须位于 SANMAO.AI 私有数据目录并通过入口校验；命令没有启动。',
       });
     }
     if (input.networkProfile === 'go-proxy'
@@ -362,6 +400,23 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
         if (!executableInfo.isFile() || executableInfo.isSymbolicLink()) throw new Error('SANMAO 私有 .NET SDK 可执行文件无效。');
         environment.DOTNET_ROOT = dotnetToolchainRootDirectory;
         environment.PATH = [dotnetToolchainRootDirectory, environment.PATH || ''].filter(Boolean).join(path.delimiter);
+      }
+      if (pythonToolchainRootDirectory && pythonRuntimePath) {
+        environment.PYTHONHOME = pythonToolchainRootDirectory;
+        environment.PATH = [path.dirname(pythonRuntimePath), environment.PATH || ''].filter(Boolean).join(path.delimiter);
+      }
+      if (rustToolchainRootDirectory) {
+        const cargoHome = path.join(rustToolchainRootDirectory, 'cargo');
+        const rustupHome = path.join(rustToolchainRootDirectory, 'rustup');
+        const rustBinDirectory = path.join(cargoHome, 'bin');
+        const commandCargoHome = cargoCacheDirectory || path.join(tempDirectory, 'cargo-home');
+        if (!cargoCacheDirectory) mkdirSync(commandCargoHome, { recursive: true });
+        environment.CARGO_HOME = commandCargoHome;
+        environment.RUSTUP_HOME = rustupHome;
+        environment.RUSTUP_TOOLCHAIN = input.rustToolchainChannel || 'stable';
+        environment.RUSTUP_DIST_SERVER = 'https://static.rust-lang.org';
+        environment.RUSTUP_UPDATE_ROOT = 'https://static.rust-lang.org/rustup';
+        environment.PATH = [rustBinDirectory, environment.PATH || ''].filter(Boolean).join(path.delimiter);
       }
       if (dotnetPackageCacheDirectory) {
         environment.NUGET_PACKAGES = dotnetPackageCacheDirectory;
@@ -484,8 +539,8 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
         process.platform === 'win32' ? { containerType: 'processcontainer' } : undefined,
       );
       const readonlyCandidates = options.readOnly
-        ? [...discovered.readonlyPaths, input.directory, ...(goModuleCacheDirectory ? [goModuleCacheDirectory] : []), ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(cargoCacheDirectory ? [cargoCacheDirectory] : []), ...(dotnetPackageCacheDirectory ? [dotnetPackageCacheDirectory] : []), ...(dotnetToolchainRootDirectory ? [dotnetToolchainRootDirectory] : [])]
-        : [...discovered.readonlyPaths, ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(dotnetToolchainRootDirectory ? [dotnetToolchainRootDirectory] : [])];
+        ? [...discovered.readonlyPaths, input.directory, ...(goModuleCacheDirectory ? [goModuleCacheDirectory] : []), ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(cargoCacheDirectory ? [cargoCacheDirectory] : []), ...(dotnetPackageCacheDirectory ? [dotnetPackageCacheDirectory] : []), ...(dotnetToolchainRootDirectory ? [dotnetToolchainRootDirectory] : []), ...(pythonToolchainRootDirectory ? [pythonToolchainRootDirectory] : []), ...(rustToolchainRootDirectory ? [rustToolchainRootDirectory] : [])]
+        : [...discovered.readonlyPaths, ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(dotnetToolchainRootDirectory ? [dotnetToolchainRootDirectory] : []), ...(pythonToolchainRootDirectory ? [pythonToolchainRootDirectory] : []), ...(rustToolchainRootDirectory ? [rustToolchainRootDirectory] : [])];
       const readonlyPaths = toolReadPaths(readonlyCandidates, writablePaths);
       const request: Parameters<MxcRuntime['spawn']>[0] = {
         containment: { type: 'process' },

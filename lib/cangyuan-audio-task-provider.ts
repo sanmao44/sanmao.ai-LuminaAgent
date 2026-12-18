@@ -14,6 +14,19 @@ export type CangyuanAudioTaskRequest = {
 type CangyuanAudioSpeechRequest = Omit<CangyuanAudioTaskRequest, 'operation'> & { operation: 'speech' };
 type CangyuanAudioTranscriptionRequest = Omit<CangyuanAudioTaskRequest, 'operation'> & { operation: 'transcription' };
 
+export class CangyuanAudioTaskError extends Error {
+  constructor(
+    readonly operation: 'speech' | 'transcription',
+    readonly status: number,
+    readonly payload: unknown,
+    readonly rawText: string,
+    readonly requestId: string | null,
+  ) {
+    super(audioTaskError(operation, status, payload, rawText));
+    this.name = 'CangyuanAudioTaskError';
+  }
+}
+
 const POLL_INTERVAL_MS = 5_000;
 const MAX_WAIT_MS = 15 * 60 * 1_000;
 const MAX_RETRY_AFTER_MS = 60 * 1_000;
@@ -45,7 +58,13 @@ export async function requestCangyuanAudioTask(
   }
 
   if (!response.ok) {
-    throw new Error(audioTaskError(input.operation, response.status, initial.payload, initial.text));
+    throw new CangyuanAudioTaskError(
+      input.operation,
+      response.status,
+      initial.payload,
+      initial.text,
+      response.headers.get('x-request-id') || response.headers.get('request-id'),
+    );
   }
 
   if (input.operation === 'speech') {
@@ -119,7 +138,13 @@ async function waitForCangyuanAudioTask(
     const result = await readResponse(response);
     const nextTask = asAudioTask(result.payload);
     if (!response.ok || !nextTask) {
-      throw new Error(audioTaskError(input.operation, response.status, result.payload, result.text));
+      throw new CangyuanAudioTaskError(
+        input.operation,
+        response.status,
+        result.payload,
+        result.text,
+        response.headers.get('x-request-id') || response.headers.get('request-id'),
+      );
     }
     task = nextTask.id ? nextTask : { ...nextTask, id: taskId };
     nextDelay = retryAfterMilliseconds(response.headers.get('retry-after')) ?? POLL_INTERVAL_MS;

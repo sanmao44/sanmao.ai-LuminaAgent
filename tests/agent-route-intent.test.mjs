@@ -831,6 +831,25 @@ test('successful searches return provider links as source records without copyin
   assert.equal(agent.runtimeLoads.length, 0);
 });
 
+test('auto mode sends explicit news feed requests to the configured search adapter', async () => {
+  const source = { title: '今日 AI 界新闻', url: 'https://example.test/ai-news', snippet: '今日 AI 界新闻测试结果。' };
+  const agent = harness({
+    searchWeb: async (query) => ({ provider: 'test-search', query, intent: { entities: [] }, resultCount: 1, status: 'SEARCH_SUCCESS', results: [source] }),
+    reply: (payload) => {
+      assert.ok(payload.messages.some((message) => message.content?.includes(source.url)));
+      return { content: `今日 AI 新闻：${source.snippet} 来源：${source.url}` };
+    },
+  });
+  const result = await agent.post([{ role: 'user', content: '推送今日AI界新闻。' }], { webMode: 'auto' });
+
+  assert.equal(agent.searchCalls.length, 1);
+  assert.equal(agent.searchCalls[0][0], '推送今日AI界新闻。');
+  assert.equal(agent.externalRouteClassifierCalls.length, 0);
+  assert.equal(result.webSearchDecision.status, 'searched');
+  assert.equal(result.webSearch.sourceLinks[0].url, source.url);
+  assert.doesNotMatch(result.message, /无法联网|无法连接实时互联网/u);
+});
+
 test('research and PPT delivery share one turn and use only successful sources', async () => {
   const request = [{ role: 'user', content: '查一下 2026 年国内 AI 视频模型有哪些，做成 PPT' }];
   const source = { title: 'QA 视频模型公告', url: 'https://example.test/video-models', snippet: 'QA 模型已发布，支持文生视频。' };

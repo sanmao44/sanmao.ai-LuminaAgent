@@ -42,7 +42,9 @@
     ".next-agent-execution-check-20261211/types/**/*.ts",
     ".next-agent-execution-check-20261211/dev/types/**/*.ts",
     ".next-agent-performance-20261213-qa/types/**/*.ts",
-    ".next-agent-performance-20261213-qa/dev/types/**/*.ts"
+    ".next-agent-performance-20261213-qa/dev/types/**/*.ts",
+    ".next-codex-sidebar-check-20261218/types/**/*.ts",
+    ".next-codex-sidebar-check-20261218/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules",

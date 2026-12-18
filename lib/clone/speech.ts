@@ -14,7 +14,7 @@ import { getRuntimeModelCandidates } from '../store';
 import { getSpeechModelAdvancedOptions, getSpeechModelProfile, getSpeechModelResponseFormats, getSpeechModelSpeedRange, type AudioSynthesisRequest, type SpeechAdvancedOptionKey, type SpeechAdvancedOptions, type SpeechOutputFormat } from '../../packages/contracts/audio-synthesis';
 import { resolveMiniMaxSystemVoiceId } from '../../packages/contracts/minimax-system-voices';
 import { parseCangyuanRoutedModelName } from '../../packages/contracts/cangyuan-model-routing';
-import { cangyuanAudioTaskOutput, requestCangyuanAudioTask } from '../cangyuan-audio-task-provider';
+import { CangyuanAudioTaskError, cangyuanAudioTaskOutput, requestCangyuanAudioTask, type CangyuanAudioTaskResponse } from '../cangyuan-audio-task-provider';
 
 export type SpeechRuntime = NonNullable<Awaited<ReturnType<typeof getRuntimeModelCandidates>>[number]>;
 
@@ -271,9 +271,18 @@ export async function synthesizeSpeech(runtime: SpeechRuntime, input: SpeechRequ
     const endpoint = speechEndpoint(runtime.provider, runtime.model.rawId);
     const headers = { ...authHeaders(runtime.provider), 'Content-Type': 'application/json' };
     if (isCangyuanProvider(runtime.provider)) {
-      const result = await requestCangyuanAudioTask({
-        endpoint, headers, body: JSON.stringify(body), signal: input.signal, operation: 'speech',
-      });
+      let result: CangyuanAudioTaskResponse;
+      try {
+        result = await requestCangyuanAudioTask({
+          endpoint, headers, body: JSON.stringify(body), signal: input.signal, operation: 'speech',
+        });
+      } catch (error) {
+        if (error instanceof CangyuanAudioTaskError) {
+          const detail = error.payload === undefined ? error.rawText : JSON.stringify(error.payload);
+          throw new Error(speechProviderError(detail || error.message, error.status, error.requestId));
+        }
+        throw error;
+      }
       if (result.kind === 'direct') {
         if (!result.data.byteLength) throw new Error('配音接口没有返回音频数据。');
         if (looksLikeTextPayload(result.data)) throw new Error(speechProviderError(result.data.toString('utf8')));

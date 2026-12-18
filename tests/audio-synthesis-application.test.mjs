@@ -4,7 +4,7 @@ import { buildLibModules } from './lib-build.mjs';
 import { createTsRequire } from './ts-require.mjs';
 
 const { main: application } = await buildLibModules(
-  ['apps/api/audio-synthesis-application', 'packages/contracts/audio-synthesis'],
+  ['apps/api/audio-synthesis-application', 'packages/contracts/audio-synthesis', 'packages/contracts/cangyuan-model-routing'],
   'audio-synthesis-application',
 );
 const speechContract = createTsRequire(process.cwd())('./packages/contracts/audio-synthesis');
@@ -52,7 +52,9 @@ test('speech profiles distinguish official model limits from the platform input 
   assert.equal(speechContract.getSpeechModelProfile('gemini-tts'), null);
   assert.equal(speechContract.getSpeechModelProfile('gemini-tts', 'other-provider'), null);
   assert.equal(speechContract.getSpeechModelProfile('gemini-tts', 'cangyuan').textMaxLength, undefined);
-  assert.equal(speechContract.getSpeechModelProfile('mu1-muse-tts', 'cangyuan').textMaxLength, undefined);
+  assert.equal(speechContract.getSpeechModelProfile('muse-tts', 'cangyuan').textMaxLength, undefined);
+  assert.equal(speechContract.getSpeechModelProfile('mu1-muse-tts', 'cangyuan').publicModel, 'mu1-muse-tts');
+  assert.deepEqual(speechContract.getSpeechModelResponseFormats('mu1-muse-tts', undefined, 'cangyuan'), ['mp3', 'wav', 'opus', 'pcm']);
   assert.deepEqual(speechContract.getSpeechModelResponseFormats('voice-clone-tts', undefined, 'cangyuan'), ['mp3', 'wav']);
   assert.deepEqual(speechContract.getSpeechModelResponseFormats('voice-clone-tts', 'minimax-speech-2.6-hd', 'cangyuan'), ['mp3', 'wav']);
   assert.deepEqual(speechContract.getSpeechModelResponseFormats('voice-clone-tts', 'elevenlabs-v4-turbo', 'cangyuan'), ['mp3', 'wav', 'opus', 'pcm']);

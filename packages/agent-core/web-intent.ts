@@ -43,8 +43,9 @@ function requestsLookup(text: string) {
 // A changing subject alone is not a request. Accept a real question, a request to
 // report facts, or a compact search phrase such as “上海天气” or “本周英超赛程”.
 const factRequest = /^(?:请(?:你)?|帮我|给我|麻烦你?)?\s*(?:推送|告诉我|播报|列出|看看|看一下|推荐|我想(?:知道|了解|看)|show me\b|tell me\b)/iu;
-const topicQuery = /^(?!我|你|他|她|它|这|那|看|听|不|别)[\p{L}\d. -]{0,30}(?:新闻|快讯|天气|空气质量|股价|汇率|报价|赛程|比分|更新日志|官方公告|票价|油价|推荐|民宿|酒店|景点|路线|weather|news|exchange rate|stock price)[。！!]*$/iu;
-const publicEvidence = /(?:新闻|快讯|天气|空气质量|股价|汇率|报价|赛程|比分|选举|发布会|更新日志|官方公告|票价|油价|\b(?:weather|news|exchange rate|stock price)\b)/iu;
+const publicFeedRequest = /^(?:(?:请(?:你)?|帮我|请帮我|麻烦你?)\s*)?(?:推送|播报)\s*[^。！？?？]{0,48}(?:新闻|快讯|资讯|讯息|消息|动态|热点)[。.!！?？]*$/iu;
+const topicQuery = /^(?!我|你|他|她|它|这|那|看|听|不|别)[\p{L}\d. -]{0,30}(?:新闻|快讯|资讯|讯息|消息|动态|热点|天气|空气质量|股价|汇率|报价|赛程|比分|更新日志|官方公告|票价|油价|推荐|民宿|酒店|景点|路线|weather|news|exchange rate|stock price)[。！!]*$/iu;
+const publicEvidence = /(?:新闻|快讯|资讯|讯息|消息|动态|热点|天气|空气质量|股价|汇率|报价|赛程|比分|选举|发布会|更新日志|官方公告|票价|油价|\b(?:weather|news|exchange rate|stock price)\b)/iu;
 const publicSubject = /(?:公司|机构|品牌|型号|政策|法规|国家|总统|总理|创始人|演员|导演|价格|上市|召回|发布|上映|地震|\b(?:ceo|api|release|pricing)\b)/iu;
 const freshness = /(?:今天|今日|实时|最新|近期|本周|本月|今年|最近|截至|\b(?:current|recent|latest|today)\b)/iu;
 const publicEvent = /(?:去世|逝世|病逝|失踪|辞职|离任|任职|当选|获奖|下架|宕机|谣言|辟谣|还活着|上市|召回)/u;
@@ -67,7 +68,8 @@ export function isLocalInformationRequest(text: string) {
 
 /** Positive public evidence is required. Time adverbs and punctuation alone are not evidence. */
 function publicReason(text: string, confirmingClaim = false): AgentWebDecisionReason | undefined {
-  if (requestsLookup(text) || /(?:请|并|并且|并附上|给我|提供|附上)(?:给出|提供)?(?:来源链接|出处|参考来源|官方来源)/u.test(text)) return 'explicit-search';
+  if (requestsLookup(text) || publicFeedRequest.test(text) || (factRequest.test(text) && freshness.test(text) && publicEvidence.test(text))
+    || /(?:请|并|并且|并附上|给我|提供|附上)(?:给出|提供)?(?:来源链接|出处|参考来源|官方来源)/u.test(text)) return 'explicit-search';
   if (creative.test(text) || isDirectAnswerTask(text) || stableConceptPattern.test(text) || conversationalPattern.test(text)) return;
   if (generalConceptPattern.test(text) && !freshness.test(text)) return;
   const asking = question.test(text) || factRequest.test(text) || topicQuery.test(text);
