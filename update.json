@@ -1,21 +1,21 @@
 {
   "schemaVersion": 1,
-  "latestVersion": "0.7.110",
-  "releaseUrl": "https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/tag/v0.7.110",
+  "latestVersion": "0.7.111",
+  "releaseUrl": "https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/tag/v0.7.111",
   "projectUrl": "https://github.com/sanmao44/sanmao.ai-LuminaAgent",
-  "packageUrl": "https://ghfast.top/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.110/SANMAO.AI-0.7.110.zip",
+  "packageUrl": "https://ghfast.top/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.111/SANMAO.AI-0.7.111.zip",
   "mirrorUrls": [
-    "https://ghfast.top/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.110/SANMAO.AI-0.7.110.zip",
-    "https://gh-proxy.com/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.110/SANMAO.AI-0.7.110.zip",
-    "https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.110/SANMAO.AI-0.7.110.zip"
+    "https://ghfast.top/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.111/SANMAO.AI-0.7.111.zip",
+    "https://gh-proxy.com/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.111/SANMAO.AI-0.7.111.zip",
+    "https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.111/SANMAO.AI-0.7.111.zip"
   ],
-  "sha256": "1fd23303032bc546831d0ba680dd2f9e1235c187710eeadb2562c6fa8baed79d",
+  "sha256": "0b900fc12990e52670b7d2257b9121a573a3caa0437084e147ca633dfb799722",
   "notes": [
-    "主界面 Agent 和超级画布提供 LLM／图像双入口，可分别选择对话模型和图像模型。",
-    "改进 Excel、Word、PPT 和 HTML 的附件交付、预览与项目保存，优化 Excel 下载后的列宽、换行和表头排版。",
-    "任务成功或失败时播放一次短提示音，减少重复提醒。技能面板在任务运行时也可关闭。",
-    "改进 Agent 的请求路由、受授权的项目终端命令和失败反馈，方便继续中断的工作。",
-    "改进超级画布的图片超分、扩图和视频任务恢复，刷新或断开后可从已有任务取回结果。",
-    "修复 Linux 和 macOS 启动脚本的换行格式和内置 Node.js 的启动路径，支持从对话中识别已授权的本地素材目录。"
+    "修复连接器请求解析的 TypeScript 类型错误，解决启动时生产构建失败。",
+    "改进 Agent 运行中追加指导、上下文压缩、请求路由及中断恢复。",
+    "增强 MCP 长任务结果回读、错误反馈和连接器工具调用。",
+    "改进 HTML、Excel 等文件交付、下载完整性和项目保存。",
+    "优化超级画布交互、参考素材和超分任务结果恢复。",
+    "加固备份恢复、存储维护与异常中断后的数据恢复，更新工作区界面与图标。"
   ]
 }

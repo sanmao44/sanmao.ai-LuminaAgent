@@ -14,9 +14,22 @@ const source = (await readFile(sourceUrl, 'utf8'))
   .replace(
     "import { classifyAudioModelPurpose } from './audio-model-classification';",
     'const { classifyAudioModelPurpose } = globalThis.__providerCompatAudioModelClassification;',
+  )
+  .replace(
+    "import { getSpeechModelProfile } from '../packages/contracts/audio-synthesis';",
+    'const { getSpeechModelProfile } = globalThis.__providerCompatSpeechModelProfile;',
+  )
+  .replace(
+    "import { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } from './65535-image-capabilities';",
+    'const { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } = globalThis.__providerCompat65535ImageCapabilities;',
   );
 const agnes = await readFile(new URL('../lib/agnes.ts', import.meta.url), 'utf8');
-const cangyuanCapabilities = await readFile(new URL('../lib/cangyuan-image-capabilities.ts', import.meta.url), 'utf8');
+const cangyuanCapabilities = (await readFile(new URL('../lib/cangyuan-image-capabilities.ts', import.meta.url), 'utf8'))
+  .replace("import { parseCangyuanRoutedModelName } from '../packages/contracts/cangyuan-model-routing';", '');
+const cangyuanRoutingSource = await readFile(new URL('../packages/contracts/cangyuan-model-routing.ts', import.meta.url), 'utf8');
+const cangyuanRoutingRuntime = ts.transpileModule(cangyuanRoutingSource, {
+  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+}).outputText.replace(/\bexport\s+/g, '');
 const cangyuanProvider = await readFile(new URL('../lib/cangyuan-provider.ts', import.meta.url), 'utf8');
 const modelKind = await readFile(new URL('../lib/model-kind.ts', import.meta.url), 'utf8');
 const svgImage = await readFile(new URL('../lib/svg-image.ts', import.meta.url), 'utf8');
@@ -26,7 +39,9 @@ globalThis.__providerImageReferenceReaderModule = createTsRequire(process.cwd())
 globalThis.__providerCompatSharp = sharp;
 globalThis.__providerCompatCangyuanVideoModelCatalog = createTsRequire(process.cwd())('./lib/cangyuan-video-model-catalog');
 globalThis.__providerCompatAudioModelClassification = createTsRequire(process.cwd())('./lib/audio-model-classification');
-const bundledSource = `${detection.replace('export function inferNativeSearch', 'function inferNativeSearch')}\n${modelKind}\n${svgImage.replace('export function isSvgImageBytes', 'function isSvgImageBytes')}\n${agnes.replace(/^import .+;\r?\n/gm, '')}\n${cangyuanCapabilities}\n${cangyuanProvider}\n${source.replace("import { inferNativeSearch } from './native-search-detection';", '').replace("import { inferModelKind } from './model-kind';", '').replace("import { agnesModelCatalog } from './agnes';", '').replace("import { inspectJimengCli } from './jimeng-cli';", "const inspectJimengCli = async () => ({ installed: false, version: '', loginHint: 'stub' });").replace("import { getCangyuanImageModelProfile } from './cangyuan-image-capabilities';", '').replace("import type { CangyuanImageModelProfile } from './cangyuan-image-capabilities';", '').replace("import { isCangyuanProvider } from './cangyuan-provider';", '').replace("import { isSvgImageBytes } from './svg-image';", '').replace("import { isPublicImageAddress, providerImageReferenceReader, PROVIDER_IMAGE_REFERENCE_MAX_BYTES } from './provider-image-reference-reader';", 'const { isPublicImageAddress, providerImageReferenceReader, PROVIDER_IMAGE_REFERENCE_MAX_BYTES } = globalThis.__providerImageReferenceReaderModule;').replace("import { MAX_IMAGE_REFERENCES } from '@/packages/contracts/creative';", 'const MAX_IMAGE_REFERENCES = 16;').replace("import sharp from 'sharp';", 'const sharp = globalThis.__providerCompatSharp;')}`;
+globalThis.__providerCompatSpeechModelProfile = createTsRequire(process.cwd())('./packages/contracts/audio-synthesis');
+globalThis.__providerCompat65535ImageCapabilities = createTsRequire(process.cwd())('./lib/65535-image-capabilities');
+const bundledSource = `${detection.replace('export function inferNativeSearch', 'function inferNativeSearch')}\n${modelKind}\n${svgImage.replace('export function isSvgImageBytes', 'function isSvgImageBytes')}\n${agnes.replace(/^import .+;\r?\n/gm, '')}\n${cangyuanRoutingRuntime}\n${cangyuanCapabilities}\n${cangyuanProvider}\n${source.replace("import { inferNativeSearch } from './native-search-detection';", '').replace("import { inferModelKind } from './model-kind';", '').replace("import { agnesModelCatalog } from './agnes';", '').replace("import { inspectJimengCli } from './jimeng-cli';", "const inspectJimengCli = async () => ({ installed: false, version: '', loginHint: 'stub' });").replace("import { getCangyuanImageModelProfile } from './cangyuan-image-capabilities';", '').replace("import type { CangyuanImageModelProfile } from './cangyuan-image-capabilities';", '').replace("import { isCangyuanProvider } from './cangyuan-provider';", '').replace("import { isSvgImageBytes } from './svg-image';", '').replace("import { isPublicImageAddress, providerImageReferenceReader, PROVIDER_IMAGE_REFERENCE_MAX_BYTES } from './provider-image-reference-reader';", 'const { isPublicImageAddress, providerImageReferenceReader, PROVIDER_IMAGE_REFERENCE_MAX_BYTES } = globalThis.__providerImageReferenceReaderModule;').replace("import { MAX_IMAGE_REFERENCES } from '@/packages/contracts/creative';", 'const MAX_IMAGE_REFERENCES = 16;').replace("import sharp from 'sharp';", 'const sharp = globalThis.__providerCompatSharp;')}`;
 const compiled = ts.transpileModule(bundledSource, {
   compilerOptions: {
     module: ts.ModuleKind.ESNext,
@@ -39,6 +54,8 @@ delete globalThis.__providerImageReferenceReaderModule;
 delete globalThis.__providerCompatSharp;
 delete globalThis.__providerCompatCangyuanVideoModelCatalog;
 delete globalThis.__providerCompatAudioModelClassification;
+delete globalThis.__providerCompatSpeechModelProfile;
+delete globalThis.__providerCompat65535ImageCapabilities;
 const presetSource = await readFile(new URL('../lib/provider-presets.ts', import.meta.url), 'utf8');
 const pageSource = await readFile(new URL('../app/page.tsx', import.meta.url), 'utf8');
 const providerPickerSource = await readFile(new URL('../components/ProviderPlatformPicker.tsx', import.meta.url), 'utf8');
@@ -1690,6 +1707,212 @@ test('does not override an explicitly versioned base URL', () => {
   assert.deepEqual(candidates, [{ url: 'https://example.com/v1/models' }]);
 });
 
+test('65535 Banana 3 native task payload uses model documented image and thinking controls', () => {
+  const raster = providers.build65535ImageTaskRequest('gemini-nano-banana-3', {
+    prompt: 'Layered product art',
+    imageTask: 'RASTER_LAYERING',
+    thinkingLevel: 'high',
+    aspectRatio: '16:9',
+    resolution: '2K',
+  });
+  assert.equal(raster.kind, 'image');
+  assert.equal(raster.input.size, '16:9');
+  assert.equal(raster.input.resolution, '2k');
+  assert.equal(raster.input.generationConfig.thinkingConfig.thinkingLevel, 'HIGH');
+  assert.equal(raster.input.generationConfig.thinkingConfig.includeThoughts, false);
+  assert.equal(raster.input.generationConfig.imageConfig.imageOutputOptions.mimeType, 'image/png');
+  assert.equal('task' in raster.input.generationConfig.imageConfig, false);
+  assert.match(raster.input.prompt, /PNG 图层/);
+  assert.equal('image' in raster.input, false);
+
+  const vector = providers.build65535ImageTaskRequest('gemini-nano-banana-3', {
+    prompt: 'A geometric logo',
+    imageTask: 'SVG_LAYERING',
+  });
+  assert.equal(vector.input.generationConfig.imageConfig.task, 'SVG_LAYERING');
+  assert.equal('resolution' in vector.input, false);
+  assert.throws(() => providers.build65535ImageTaskRequest('gemini-nano-banana-3', {
+    prompt: 'too large svg', imageTask: 'SVG_LAYERING', resolution: '4K',
+  }), /SVG 分层最高支持 2K/);
+  assert.throws(() => providers.build65535ImageTaskRequest('gemini-nano-banana-3', {
+    prompt: 'too many layers', imageTask: 'RASTER_LAYERING', count: 2,
+  }), /一次只能生成一组图层/);
+  assert.throws(() => providers.build65535ImageTaskRequest('gemini-nano-banana-3', {
+    prompt: 'oversized canvas', imageTask: 'SVG_LAYERING', sizeMode: 'custom', width: 4096, height: 2048,
+  }), /都不能超过 2048/);
+  const planned = providers.build65535ImageTaskRequest('gpt-image-2.6', {
+    prompt: 'A detailed magazine cover', complexity: 'high',
+  });
+  assert.equal(planned.input.complexity, 'high');
+  assert.throws(() => providers.build65535ImageTaskRequest('gpt-image-2', {
+    prompt: 'invalid complexity', complexity: 'high',
+  }), /仅支持 65535 GPT Image 2.6 系列/);
+  assert.throws(() => providers.build65535ImageTaskRequest('other-image-model', {
+    prompt: 'invalid layering request', imageTask: 'SVG_LAYERING',
+  }), /仅支持 gemini-nano-banana-3/);
+});
+
+test('65535 GPT Image 2-n omits unsupported quality and n controls and rejects native 4K', () => {
+  const request = providers.build65535ImageTaskRequest('gpt-image-2-n', {
+    prompt: 'Create a consistent product image set',
+    quality: 'high',
+    count: 1,
+    resolution: '2K',
+  });
+  assert.equal(request.input.resolution, '2k');
+  assert.equal('quality' in request.input, false);
+  assert.equal('n' in request.input, false);
+  assert.throws(() => providers.build65535ImageTaskRequest('gpt-image-2-n', {
+    prompt: 'too large', resolution: '4K',
+  }), /不支持原生 4K/);
+  assert.throws(() => providers.build65535ImageTaskRequest('gpt-image-2-n', {
+    prompt: 'unsupported count', count: 2,
+  }), /不支持数量参数/);
+});
+
+test('65535 GPT Image 2-n preserves all images returned by its long-running task', async () => {
+  const calls = [];
+  const previousFetch = globalThis.fetch;
+  const previousSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (callback, delay, ...args) => previousSetTimeout(callback, delay === 2000 ? 0 : delay, ...args);
+  globalThis.fetch = async (url, init = {}) => {
+    const method = String(init.method || 'GET').toUpperCase();
+    calls.push({ method, url: String(url), init });
+    const body = method === 'POST'
+      ? { id: 'multi-image-task', status: 'pending' }
+      : { id: 'multi-image-task', kind: 'image', status: 'done', result_urls: [
+          'https://cdn.example.test/set-1.png',
+          'https://cdn.example.test/set-2.png',
+          'https://cdn.example.test/set-3.png',
+        ], image_size_tier: '2K', size: '2048x2048', cost_usd: 0.12, expires_at: '2026-12-18T12:00:00Z' };
+    return new Response(JSON.stringify(body), {
+      status: method === 'POST' ? 202 : 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    const images = await providers.generateImage({
+      type: 'openai-compatible', platform: '65535', baseUrl: 'https://api2.65535.space/v1', apiKey: 'test-key',
+    }, 'gpt-image-2-n', { prompt: 'Create three independent product views', count: 1 });
+    assert.deepEqual(images, [
+      { url: 'https://cdn.example.test/set-1.png' },
+      { url: 'https://cdn.example.test/set-2.png' },
+      { url: 'https://cdn.example.test/set-3.png' },
+    ]);
+    assert.deepEqual(images[0].providerTaskMetadata, {
+      costUsd: 0.12,
+      imageSizeTier: '2K',
+      size: '2048x2048',
+      expiresAt: '2026-12-18T12:00:00Z',
+    });
+  } finally {
+    globalThis.fetch = previousFetch;
+    globalThis.setTimeout = previousSetTimeout;
+  }
+  assert.deepEqual(calls.map((call) => call.method), ['POST', 'GET']);
+  const submitted = JSON.parse(calls[0].init.body);
+  assert.equal(submitted.model, 'gpt-image-2-n');
+  assert.equal('n' in submitted.input, false);
+  assert.equal('quality' in submitted.input, false);
+});
+
+test('65535 image task polls its native task host and keeps every SVG layer result', async () => {
+  const calls = [];
+  const previousFetch = globalThis.fetch;
+  const previousSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (callback, delay, ...args) => previousSetTimeout(callback, delay === 2000 ? 0 : delay, ...args);
+  globalThis.fetch = async (url, init = {}) => {
+    const method = String(init.method || 'GET').toUpperCase();
+    calls.push({ url: String(url), method, init });
+    const body = method === 'POST'
+      ? { id: 'layer-task-1', kind: 'image', status: 'pending', status_url: '/v1/tasks/layer-task-1' }
+      : { id: 'layer-task-1', kind: 'image', status: 'done', result_urls: ['https://cdn.example.test/layer.svg', 'https://cdn.example.test/preview.png'] };
+    return new Response(JSON.stringify(body), {
+      status: method === 'POST' ? 202 : 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    const images = await providers.generateImage({
+      type: 'openai-compatible', platform: '65535', baseUrl: 'https://api2.65535.space/v1', apiKey: 'test-key',
+    }, 'gemini-nano-banana-3', {
+      prompt: 'A geometric logo', imageTask: 'SVG_LAYERING', thinkingLevel: 'medium', count: 1,
+    });
+    assert.deepEqual(images, [
+      { url: 'https://cdn.example.test/layer.svg' },
+      { url: 'https://cdn.example.test/preview.png' },
+    ]);
+  } finally {
+    globalThis.fetch = previousFetch;
+    globalThis.setTimeout = previousSetTimeout;
+  }
+  assert.deepEqual(calls.map((call) => [call.method, call.url]), [
+    ['POST', 'https://task-api-1-cn.65535.space/v1/tasks'],
+    ['GET', 'https://task-api-1-cn.65535.space/v1/tasks/layer-task-1'],
+  ]);
+  const submitted = JSON.parse(calls[0].init.body);
+  assert.equal(submitted.input.generationConfig.imageConfig.task, 'SVG_LAYERING');
+  assert.equal(submitted.input.generationConfig.thinkingConfig.thinkingLevel, 'MEDIUM');
+  assert.match(calls[0].init.headers['Idempotency-Key'], /^[0-9a-f-]{36}$/i);
+});
+
+test('65535 image task retries polling after a 429 rate limit response', async () => {
+  const calls = [];
+  const previousFetch = globalThis.fetch;
+  const previousSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (callback, _delay, ...args) => previousSetTimeout(callback, 0, ...args);
+  globalThis.fetch = async (url, init = {}) => {
+    const method = String(init.method || 'GET').toUpperCase();
+    calls.push({ method, url: String(url) });
+    if (method === 'POST') return new Response(JSON.stringify({ id: 'rate-limited-task', status: 'pending' }), {
+      status: 202, headers: { 'content-type': 'application/json' },
+    });
+    if (calls.filter((call) => call.method === 'GET').length === 1) return new Response(JSON.stringify({ error: { message: 'slow down' } }), {
+      status: 429, headers: { 'content-type': 'application/json', 'retry-after': '1' },
+    });
+    return new Response(JSON.stringify({ id: 'rate-limited-task', status: 'done', result_urls: ['https://cdn.example.test/recovered.png'] }), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    const images = await providers.generateImage({
+      type: 'openai-compatible', platform: '65535', baseUrl: 'https://api2.65535.space/v1', apiKey: 'test-key',
+    }, 'gpt-image-2', { prompt: 'A test image' });
+    assert.deepEqual(images, [{ url: 'https://cdn.example.test/recovered.png' }]);
+  } finally {
+    globalThis.fetch = previousFetch;
+    globalThis.setTimeout = previousSetTimeout;
+  }
+  assert.deepEqual(calls.map((call) => call.method), ['POST', 'GET', 'GET']);
+});
+
+test('65535 image task reports terminal task errors without resubmitting', async () => {
+  const calls = [];
+  const previousFetch = globalThis.fetch;
+  const previousSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (callback, delay, ...args) => previousSetTimeout(callback, delay === 2000 ? 0 : delay, ...args);
+  globalThis.fetch = async (url, init = {}) => {
+    const method = String(init.method || 'GET').toUpperCase();
+    calls.push(method);
+    const body = method === 'POST'
+      ? { id: 'failed-task', status: 'pending' }
+      : { id: 'failed-task', status: 'failed', error_code: 'reference_image_unfetchable', error_message: 'reference unavailable' };
+    return new Response(JSON.stringify(body), {
+      status: method === 'POST' ? 202 : 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    await assert.rejects(providers.generateImage({
+      type: 'openai-compatible', platform: '65535', baseUrl: 'https://api2.65535.space/v1', apiKey: 'test-key',
+    }, 'gpt-image-2', { prompt: 'A test image' }), /reference unavailable/);
+  } finally {
+    globalThis.fetch = previousFetch;
+    globalThis.setTimeout = previousSetTimeout;
+  }
+  assert.deepEqual(calls, ['POST', 'GET']);
+});
+
 test('normalizes image responses from common provider protocols', () => {
   const b64 = 'iVBORw0KGgoAAAAAAAAAAAAA';
   assert.deepEqual(providers.normalizeProviderImages({ data: [{ b64_json: b64, revised_prompt: 'updated' }] }), [
@@ -2249,8 +2472,8 @@ test('custom image dimensions take precedence over the resolution tier for gener
       height: 432,
       resolution: '4K',
     });
-    assert.equal(requestBody.size, '2432x432');
-    assert.equal('resolution' in requestBody, false);
+    assert.equal(requestBody.input.size, '2432x432');
+    assert.equal('resolution' in requestBody.input, false);
   } finally {
     globalThis.fetch = previousFetch;
   }
@@ -2379,10 +2602,10 @@ test('Cangyuan image generation and edits upload signed reference bytes and poll
     if (requestUrl.endsWith('/v1/images/edits')) {
       return new Response(JSON.stringify({ task_id: 'edit-task', status: 'queued' }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
-    if (requestUrl.endsWith('/v1/images/generations/generation-task')) {
+    if (requestUrl.endsWith('/v1/images/tasks/generation-task')) {
       return new Response(JSON.stringify({ status: 'completed', data: [{ url: 'https://cdn.example.test/generated.png' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
-    if (requestUrl.endsWith('/v1/images/edits/edit-task')) {
+    if (requestUrl.endsWith('/v1/images/tasks/edit-task')) {
       return new Response(JSON.stringify({ status: 'completed', data: [{ url: 'https://cdn.example.test/edited.png' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     throw new Error(`Unexpected Cangyuan test request: ${requestUrl}`);
@@ -2434,8 +2657,8 @@ test('Cangyuan image generation and edits upload signed reference bytes and poll
       size: '1K', quality: 'max', output_format: 'webp', background: 'auto',
       images: ['https://cdn.example.test/reference-2.png'], mask: 'https://cdn.example.test/reference-3.png',
     });
-    assert.ok(calls.some((call) => call.url.endsWith('/v1/images/generations/generation-task')));
-    assert.ok(calls.some((call) => call.url.endsWith('/v1/images/edits/edit-task')));
+    assert.ok(calls.some((call) => call.url.endsWith('/v1/images/tasks/generation-task')));
+    assert.ok(calls.some((call) => call.url.endsWith('/v1/images/tasks/edit-task')));
     assert.deepEqual(pollDelays, [5000, 5000]);
   } finally {
     globalThis.fetch = previousFetch;
@@ -2886,4 +3109,53 @@ test('chat completion stream forwards the caller deadline to provider header wai
     globalThis.fetch = previousFetch;
     globalThis.setTimeout = previousSetTimeout;
   }
+});
+
+test('65535 accepted image task recovery performs one authenticated GET and distinguishes pending, success and failure', async () => {
+  const previousFetch = globalThis.fetch;
+  const calls = [];
+  let responseBody = { task_id: 'accepted-task', status: 'processing' };
+  let responseStatus = 200;
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), method: String(init.method || 'GET').toUpperCase(), headers: new Headers(init.headers) });
+    return new Response(JSON.stringify(responseBody), {
+      status: responseStatus,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    const provider = {
+      type: 'openai-compatible', platform: '65535', baseUrl: 'https://api2.65535.space/v1', apiKey: 'fixture-key',
+    };
+    const pending = await providers.query65535ImageTask(provider, 'accepted-task');
+    assert.equal(pending.status, 'pending');
+
+    responseBody = { task_id: 'accepted-task', status: 'completed', result_urls: [
+      'https://cdn.example.test/recovered-1.png', 'https://cdn.example.test/recovered-2.png',
+    ], cost_usd: 0.08, image_size_tier: '2K', size: '2048x2048', expires_at: '2026-12-20T12:00:00Z' };
+    const success = await providers.query65535ImageTask(provider, 'accepted-task');
+    assert.equal(success.status, 'success');
+    assert.deepEqual(success.images.map((image) => image.url), [
+      'https://cdn.example.test/recovered-1.png', 'https://cdn.example.test/recovered-2.png',
+    ]);
+    assert.deepEqual(success.images[0].providerTaskMetadata, {
+      costUsd: 0.08, imageSizeTier: '2K', size: '2048x2048', expiresAt: '2026-12-20T12:00:00Z',
+    });
+
+    responseBody = { task_id: 'accepted-task', status: 'failed', error: { message: 'task rejected' } };
+    const failure = await providers.query65535ImageTask(provider, 'accepted-task');
+    assert.deepEqual(failure, { status: 'error', error: 'task rejected' });
+
+    responseBody = { error: { message: 'insufficient balance' } };
+    responseStatus = 402;
+    const balance = await providers.query65535ImageTask(provider, 'accepted-task');
+    assert.equal(balance.status, 'pending');
+    assert.match(balance.message, /balance|余额/i);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+  assert.equal(calls.length, 4);
+  assert.ok(calls.every((call) => call.method === 'GET'));
+  assert.ok(calls.every((call) => call.url === 'https://task-api-1-cn.65535.space/v1/tasks/accepted-task'));
+  assert.ok(calls.every((call) => call.headers.get('authorization') === 'Bearer fixture-key'));
 });

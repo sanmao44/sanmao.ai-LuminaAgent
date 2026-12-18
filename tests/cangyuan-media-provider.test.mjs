@@ -85,10 +85,41 @@ test('Suno v6 payload maps all documented creation fields without sending refere
   }), {
     model: 'suno-v6', prompt: 'Dream pop with soft synths', n: 1,
     instrumental: false,
-    title: 'Night Drive', style_text: 'dream pop', duration: 180, audioWeight: 0.4,
-    negativeTags: 'metal', personaId: 'persona-1', personaModel: 'future-compatible-model',
-    styleWeight: 0.7, version: 'v6-wild', vocalGender: 'f', weirdnessConstraint: 0.2,
+    title: 'Night Drive', style_text: 'dream pop', duration: 180, audio_weight: 0.4,
+    negative_tags: 'metal', personaId: 'persona-1', personaModel: 'future-compatible-model',
+    style_weight: 0.7, version: 'v6-wild', vocal_gender: 'f', weirdness_constraint: 0.2,
   });
+});
+
+test('Suno v6 preview options are validated and serialized to the provider request', () => {
+  assert.deepEqual(provider.buildCangyuanMusicPayload('suno-v6', {
+    prompt: 'A warm piano ballad',
+    taskType: 'lyrics_to_music',
+    lyrics: 'Stay with me through the night',
+    instrumental: false,
+    sunoPreview: true,
+    duration: 180,
+    styleWeight: 0.6,
+    weirdnessConstraint: 0.2,
+    variety: 'medium',
+    vocalGender: 'f',
+  }), {
+    model: 'suno-v6',
+    prompt: 'A warm piano ballad',
+    n: 1,
+    lyrics: 'Stay with me through the night',
+    instrumental: false,
+    duration: 180,
+    style_weight: 0.6,
+    weirdness_constraint: 0.2,
+    task_type: 'lyrics_to_music',
+    suno_preview: true,
+    variety: 'medium',
+    vocal_gender: 'f',
+  });
+  assert.throws(() => provider.buildCangyuanMusicPayload('suno-v6', {
+    prompt: 'A song', taskType: 'not-a-task',
+  }), /taskType 不受支持/);
 });
 
 test('ElevenLabs music sends its documented seed, target duration, instrumental, and format fields', () => {
@@ -173,7 +204,7 @@ test('music payload rejects unprofiled models, unsupported fields, and values ou
 test('Suno music suggestions remain open to server-supported values', () => {
   assert.deepEqual(provider.buildCangyuanMusicPayload('suno-v6', {
     prompt: 'Song', version: ' future-v7 ', vocalGender: ' future-voice ',
-  }), { model: 'suno-v6', prompt: 'Song', n: 1, version: 'future-v7', vocalGender: 'future-voice' });
+  }), { model: 'suno-v6', prompt: 'Song', n: 1, version: 'future-v7', vocal_gender: 'future-voice' });
   assert.deepEqual(provider.buildCangyuanMusicPayload('suno-stem', {
     audioUrl: 'https://cdn.example.test/track.wav', stemType: ' future-separation ',
   }), { model: 'suno-stem', n: 1, audio_url: 'https://cdn.example.test/track.wav', type: 'future-separation' });

@@ -26,6 +26,7 @@ test('execution context keeps a plain answer on the fast decision path', () => {
   assert.equal(context.executionTarget, 'conversation');
   assert.equal(context.authorization.shell, 'unavailable');
   assert.equal(context.authorization.modelMayExpandPermissions, false);
+  assert.equal(context.plan, undefined, 'routine answers do not carry a generic plan into the prompt');
 });
 
 test('execution context carries project goal, acceptance criteria, model limits and bounded access state', () => {

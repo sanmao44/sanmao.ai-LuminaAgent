@@ -1,5 +1,8 @@
 import type { AudioTranscriptionRequest } from '@/packages/contracts/audio-transcription';
 import { authHeaders, runtimeBaseUrl, type RuntimeProvider } from './providers';
+import { isCangyuanProvider } from './cangyuan-provider';
+import { parseCangyuanRoutedModelName } from '../packages/contracts/cangyuan-model-routing';
+import { requestCangyuanAudioTask } from './cangyuan-audio-task-provider';
 
 export type AudioTranscriptionRuntime = {
   model: { id: string; rawId: string; displayName: string };
@@ -27,6 +30,14 @@ function responseText(payload: unknown) {
   const value = payload as Record<string, unknown>;
   if (typeof value.text === 'string') return value.text;
   if (typeof value.transcript === 'string') return value.transcript;
+  if (Array.isArray(value.data)) {
+    const text = value.data.flatMap((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
+      const itemText = (item as Record<string, unknown>).text;
+      return typeof itemText === 'string' && itemText.trim() ? [itemText.trim()] : [];
+    });
+    if (text.length) return text.join(' ');
+  }
   if (Array.isArray(value.segments)) {
     return value.segments.map((segment) => segment && typeof segment === 'object' && typeof (segment as Record<string, unknown>).text === 'string'
       ? (segment as Record<string, string>).text : '').filter(Boolean).join(' ');
@@ -35,16 +46,44 @@ function responseText(payload: unknown) {
 }
 
 function responseSegments(payload: unknown) {
-  if (!payload || typeof payload !== 'object' || !Array.isArray((payload as Record<string, unknown>).segments)) return undefined;
-  const segments = (payload as { segments: unknown[] }).segments.flatMap((segment) => {
-    if (!segment || typeof segment !== 'object') return [];
-    const value = segment as Record<string, unknown>;
-    const start = Number(value.start);
-    const end = Number(value.end);
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start || typeof value.text !== 'string') return [];
-    return [{ start, end, text: value.text }];
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined;
+  const value = payload as Record<string, unknown>;
+  const metadata = value.metadata && typeof value.metadata === 'object' && !Array.isArray(value.metadata)
+    ? value.metadata as Record<string, unknown>
+    : {};
+  const data = Array.isArray(value.data) ? value.data : [];
+  const nestedMetadata = data.flatMap((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
+    const itemMetadata = (item as Record<string, unknown>).metadata;
+    return itemMetadata && typeof itemMetadata === 'object' && !Array.isArray(itemMetadata)
+      ? [itemMetadata as Record<string, unknown>] : [];
   });
-  return segments.length ? segments : undefined;
+  const candidates = [value.segments, metadata.segments, metadata.words, ...nestedMetadata.flatMap((item) => [item.segments, item.words])];
+  for (const candidate of candidates) {
+    if (!Array.isArray(candidate)) continue;
+    const segments = candidate.flatMap((segment) => {
+      if (!segment || typeof segment !== 'object' || Array.isArray(segment)) return [];
+      const item = segment as Record<string, unknown>;
+      const start = Number(item.start);
+      const end = Number(item.end);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end < start || typeof item.text !== 'string') return [];
+      return [{ start, end, text: item.text }];
+    });
+    if (segments.length) return segments;
+  }
+  return undefined;
+}
+
+function parseJson(value: string): unknown {
+  try { return value ? JSON.parse(value) as unknown : null; } catch { return null; }
+}
+
+function transcriptionMetadata(payload: unknown) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return {};
+  const value = payload as Record<string, unknown>;
+  const metadata = value.metadata && typeof value.metadata === 'object' && !Array.isArray(value.metadata)
+    ? value.metadata as Record<string, unknown> : {};
+  return { ...metadata, ...value };
 }
 
 export async function transcribeOpenAiCompatibleAudio(
@@ -52,36 +91,57 @@ export async function transcribeOpenAiCompatibleAudio(
   input: AudioTranscriptionRequest,
   signal?: AbortSignal,
 ) {
+  const cangyuan = isCangyuanProvider(runtime.provider);
+  const publicModel = parseCangyuanRoutedModelName(runtime.model.rawId.split(':').at(-1)?.split('/').at(-1) || '').publicModel.toLowerCase();
+  const isMuseAsr = cangyuan && publicModel === 'muse-asr';
+  const isGeminiStt = cangyuan && publicModel === 'gemini-stt';
   const form = new FormData();
   form.set('model', runtime.model.rawId);
   form.set('file', new Blob([Uint8Array.from(input.file.bytes)], { type: input.file.mimeType }), input.file.name);
   if (input.language) form.set('language', input.language);
-  if (input.prompt) form.set('prompt', input.prompt);
-  form.set('response_format', input.responseFormat || 'verbose_json');
-  form.set('temperature', String(input.temperature ?? 0));
+  if (input.prompt && !isGeminiStt) form.set('prompt', input.prompt);
+  form.set('response_format', input.responseFormat || (isGeminiStt ? 'json' : 'verbose_json'));
+  if (!isGeminiStt) form.set('temperature', String(input.temperature ?? 0));
 
-  const response = await fetch(transcriptionEndpoint(runtime.provider), {
-    method: 'POST',
-    headers: authHeaders(runtime.provider),
-    body: form,
-    ...(signal ? { signal } : {}),
-  });
-  const raw = await response.text();
-  let payload: unknown = null;
-  try { payload = JSON.parse(raw); } catch { payload = null; }
-  if (!response.ok) {
-    const detail = errorMessage(payload) || raw.trim().slice(0, 1000);
-    throw new Error(`语音转写服务请求失败（HTTP ${response.status}）${detail ? `：${detail}` : ''}`);
+  let payload: unknown;
+  let raw = '';
+  if (isMuseAsr) {
+    const result = await requestCangyuanAudioTask({
+      endpoint: transcriptionEndpoint(runtime.provider),
+      headers: authHeaders(runtime.provider),
+      body: form,
+      ...(signal ? { signal } : {}),
+      operation: 'transcription',
+    });
+    if (result.kind === 'task') payload = result.task;
+    else {
+      raw = result.data.toString('utf8');
+      payload = parseJson(raw);
+    }
+  } else {
+    const response = await fetch(transcriptionEndpoint(runtime.provider), {
+      method: 'POST',
+      headers: authHeaders(runtime.provider),
+      body: form,
+      ...(signal ? { signal } : {}),
+    });
+    raw = await response.text();
+    payload = parseJson(raw);
+    if (!response.ok) {
+      const detail = errorMessage(payload) || raw.trim().slice(0, 1000);
+      throw new Error(`语音转写服务请求失败（HTTP ${response.status}）${detail ? `：${detail}` : ''}`);
+    }
   }
-  const expectsJson = !input.responseFormat || input.responseFormat === 'json' || input.responseFormat === 'verbose_json';
+
+  const expectsJson = (input.responseFormat || (isGeminiStt ? 'json' : 'verbose_json')) !== 'text';
   const text = !expectsJson && payload === null ? raw : responseText(payload);
   if (payload === null && expectsJson) {
     throw new Error('语音转写服务返回格式无法解析，请切换为“纯文本”或重试。');
   }
-  const language = payload && typeof payload === 'object' && typeof (payload as Record<string, unknown>).language === 'string'
-    ? (payload as Record<string, string>).language
-    : input.language;
-  const segments = input.responseFormat === 'verbose_json' ? responseSegments(payload) : undefined;
+  const metadata = transcriptionMetadata(payload);
+  const language = typeof metadata.language === 'string' ? metadata.language : input.language;
+  const responseFormat = input.responseFormat || (isGeminiStt ? 'json' : 'verbose_json');
+  const segments = responseFormat === 'verbose_json' ? responseSegments(payload) : undefined;
   const normalizedText = text || segments?.map((segment) => segment.text).join(' ') || '';
   return {
     text: normalizedText,

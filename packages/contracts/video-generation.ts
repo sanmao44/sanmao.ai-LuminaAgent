@@ -35,6 +35,8 @@ export type CangyuanVideoParameterSpec = {
   maxLength?: number;
   maxItems?: number;
   enum?: string[] | string;
+  /** Optional localized labels aligned by index with enum values. */
+  enumLabels?: string[];
   suggestions?: string[] | string;
   suggestedDefault?: string | number | boolean;
   role?: string;

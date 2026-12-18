@@ -29,11 +29,23 @@ export async function buildLibModules(modules, entry) {
         compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
         fileName: `${target}.ts`,
       }).outputText;
-      const rewritten = compiled.replace(/(from\s+)(["'])(\.[^"']*)(["'])/g, (match, keyword, open, specifier, close) => (
-        specifier.endsWith('.mjs') ? match : `${keyword}${open}${specifier}.mjs${close}`
-      ));
       const relativeTarget = target.startsWith('lib/') ? target.slice('lib/'.length) : target;
-      const file = path.join(outDir, `${relativeTarget}.mjs`);
+      const targetRoot = target.startsWith('packages/') ? PROCESS_ROOT : outDir;
+      const file = path.join(targetRoot, `${relativeTarget}.mjs`);
+      const sourceFile = path.resolve(process.cwd(), `${target}.ts`);
+      const packagesRoot = path.resolve(process.cwd(), 'packages');
+      const rewritten = compiled.replace(/(from\s+)(["'])(\.[^"']*)(["'])/g, (match, keyword, open, specifier, close) => {
+        if (specifier.endsWith('.mjs')) return match;
+        const importedSource = path.resolve(path.dirname(sourceFile), specifier);
+        const packageRelative = path.relative(packagesRoot, importedSource);
+        if (packageRelative !== '..' && !packageRelative.startsWith(`..${path.sep}`) && !path.isAbsolute(packageRelative)) {
+          const packageTarget = path.join(PROCESS_ROOT, 'packages', `${packageRelative}.mjs`);
+          let relative = path.relative(path.dirname(file), packageTarget).split(path.sep).join('/');
+          if (!relative.startsWith('.')) relative = `./${relative}`;
+          return `${keyword}${open}${relative}${close}`;
+        }
+        return `${keyword}${open}${specifier}.mjs${close}`;
+      });
       await mkdir(path.dirname(file), { recursive: true });
       await writeFile(file, rewritten);
     }
@@ -47,8 +59,10 @@ export async function buildLibModules(modules, entry) {
     };
     const load = async (name) => {
       const nested = path.join(outDir, `${name}.mjs`);
+      const shared = path.join(PROCESS_ROOT, `${name}.mjs`);
       const direct = path.join(outDir, `${path.basename(name)}.mjs`);
-      const target = existsSync(nested) ? nested : existsSync(direct) ? direct : await findByBasename(outDir, path.basename(name));
+      const target = existsSync(nested) ? nested : existsSync(shared) ? shared : existsSync(direct) ? direct
+        : await findByBasename(outDir, path.basename(name)) || await findByBasename(PROCESS_ROOT, path.basename(name));
       if (!target) throw new Error(`test module not built: ${name}`);
       return import(pathToFileURL(target).href);
     };

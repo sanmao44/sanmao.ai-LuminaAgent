@@ -24,7 +24,7 @@ export async function handleAudioTranscriptionRequest(request: Request) {
       ...(form.has('responseFormat') ? { responseFormat: form.get('responseFormat') } : {}),
       ...(rawTemperature !== null ? { temperature: Number(rawTemperature) } : {}),
     };
-    const result = await transcribeAudio(input, AbortSignal.any([request.signal, AbortSignal.timeout(180_000)]));
+    const result = await transcribeAudio(input, AbortSignal.any([request.signal, AbortSignal.timeout(900_000)]));
     return Response.json({ result }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     if (error instanceof MalformedMultipartRequestError) return Response.json({ error: '上传请求格式无效，请重新选择音频文件。' }, { status: 400 });

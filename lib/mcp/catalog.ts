@@ -16,7 +16,7 @@
  * 按需下发、审批）。这样做的代价是凭据会落在那个文件里（0600），好处是不必再写一套
  * 只对官方条目生效的连接管理。
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { resolveLocalDataDir } from '@/lib/data-paths';
 import { listFilesystemRoots } from './filesystem-roots';
@@ -156,9 +156,21 @@ export type McpCatalogEntry = {
   readOnlyTools?: readonly string[];
   /** Python/uv 运行时的固定规格；仅 optional-uv 条目使用。 */
   runtime?: { kind: 'node' | 'uv'; python?: string; uv?: string };
-  /** 自包含的、按平台架构固定校验值的 ZIP；仅 optional-archive 条目使用。 */
+  /** 本机 MCP 的有界协议适配器；只改变公开工具契约，不改变上游进程身份。 */
+  stdioAdapter?: 'computer-use-desktop';
+  /** 由桌面应用包携带、跨应用内更新持久存在的本机运行时。 */
+  bundledRuntime?: {
+    platform: string;
+    directoryEnv: string;
+    architectures: Partial<Record<'x64' | 'arm64', {
+      directory: string;
+      executable: string;
+      requiredFiles?: readonly string[];
+    }>>;
+  };
+  /** 自包含的、按平台架构固定校验值的压缩包；仅 optional-archive 条目使用。 */
   archive?: {
-    assets: Partial<Record<'x64' | 'arm64', { url: string; size: number; sha256: string; executable: string }>>;
+    assets: Partial<Record<'x64' | 'arm64', { url: string; size: number; sha256: string; executable: string; format?: 'zip' | 'tar.gz' }>>;
   };
 };
 
@@ -172,9 +184,77 @@ export type McpStdioCatalogEntry = McpCatalogEntry & {
   args: (context: McpCatalogArgs) => string[];
 };
 
-export function catalogEntryAvailable(entry: McpCatalogEntry, platform: string = process.platform, architecture: string = process.arch) {
+type CatalogRuntimeLocation = { bundledRuntimeDir?: string; architecture?: string };
+type CatalogBundledRuntimeArtifact = { directory: string; executable: string; requiredFiles?: readonly string[] };
+
+function bundledRuntimeRoot(entry: McpCatalogEntry, platform: string, options: CatalogRuntimeLocation = {}) {
+  const runtime = entry.bundledRuntime;
+  if (!runtime || runtime.platform !== platform) return null;
+  const root = options.bundledRuntimeDir || process.env[runtime.directoryEnv] || '';
+  if (!root || !path.isAbsolute(root)) return null;
+  return path.resolve(root);
+}
+
+function bundledRuntimeArtifact(entry: McpCatalogEntry, platform: string, architecture: string = process.arch) {
+  if (entry.bundledRuntime?.platform !== platform) return null;
+  return entry.bundledRuntime.architectures[architecture as 'x64' | 'arm64'] || null;
+}
+
+function bundledRuntimePath(root: string, relativePath: string) {
+  if (!relativePath || path.isAbsolute(relativePath)) return null;
+  const target = path.resolve(root, relativePath);
+  const relative = path.relative(root, target);
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
+  return target;
+}
+
+function bundledRuntimeFileExists(root: string, relativePath: string) {
+  const target = bundledRuntimePath(root, relativePath);
+  if (!target) return false;
+  try {
+    return statSync(target).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function bundledRuntimeDirectoryExists(root: string, relativePath: string) {
+  const target = bundledRuntimePath(root, relativePath);
+  if (!target) return false;
+  try {
+    return statSync(target).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function bundledRuntimeIsAvailable(
+  entry: McpCatalogEntry,
+  platform: string,
+  architecture: string = process.arch,
+  options: CatalogRuntimeLocation = {},
+) {
+  const artifact = bundledRuntimeArtifact(entry, platform, architecture);
+  const root = bundledRuntimeRoot(entry, platform, options);
+  if (!artifact || !root || !bundledRuntimeDirectoryExists(root, artifact.directory)) return false;
+  const artifactRoot = path.resolve(root, artifact.directory);
+  return [artifact.executable, ...(artifact.requiredFiles || [])]
+    .every((relativePath) => bundledRuntimeFileExists(artifactRoot, relativePath));
+}
+
+export function catalogEntryAvailable(
+  entry: McpCatalogEntry,
+  platform: string = process.platform,
+  architecture: string = process.arch,
+  options: CatalogRuntimeLocation = {},
+) {
   if (entry.platforms?.length && !entry.platforms.includes(platform)) return false;
-  if (entry.installMode === 'optional-archive' && !entry.archive?.assets[architecture as 'x64' | 'arm64']) return false;
+  if (entry.installMode === 'optional-archive') {
+    if (entry.bundledRuntime?.platform === platform) {
+      return bundledRuntimeIsAvailable(entry, platform, architecture, options);
+    }
+    if (!entry.archive?.assets[architecture as 'x64' | 'arm64']) return false;
+  }
   return true;
 }
 
@@ -370,6 +450,67 @@ export const MCP_CATALOG_ENTRIES: readonly McpCatalogEntry[] = [
     readOnlyTools: FLAUI_MCP_READ_ONLY_TOOLS,
     allowedTools: FLAUI_MCP_TOOLS,
     args: () => [],
+  },
+  {
+    id: 'computer-use',
+    intentKeywords: ['桌面', '窗口', '点击', '输入', '截图', '屏幕', '打开应用', '应用', '滚动', 'desktop', 'window', 'click', 'type', 'screenshot', 'screen', 'launch app'],
+    examples: ['查看本机桌面窗口', '在桌面应用中填写并核对内容', '截取当前桌面画面'],
+    name: '桌面控制（Linux X11 / macOS）',
+    summary: '通过本机无障碍树和屏幕操作窗口；观察与改动使用分离工具，执行后可读取实际变化。',
+    publisher: 'Microsoft Research',
+    homepage: 'https://github.com/microsoft/Hybrid-Computer-Use',
+    transport: 'stdio',
+    installMode: 'optional-archive',
+    trust: 'trusted-official',
+    capabilities: ['本机窗口', '无障碍树', '截图', '鼠标键盘', '操作后观察'],
+    permissions: ['process', 'fs:read', 'fs:write', 'external:write'],
+    defaultReadOnly: true,
+    defaultEnabled: false,
+    setup: { requiresAuth: false, requiresLocalRuntime: true },
+    toolSelection: { mode: 'allowlist', lazy: true },
+    version: '1.0.1',
+    installNote: 'Linux x64 / X11 首次桌面操作会自动下载并校验运行包、检查 AT-SPI2 / Python GI / X11 依赖；Debian/Ubuntu、Fedora、Arch 缺少依赖时会自动修复，必要时显示系统授权。macOS 14+ 运行组件随应用包提供；首次使用需在系统设置授权辅助功能与屏幕录制。',
+    needsBrowser: false,
+    platforms: ['linux', 'darwin'],
+    stdioAdapter: 'computer-use-desktop',
+    bundledRuntime: {
+      platform: 'darwin',
+      directoryEnv: 'SANMAO_COMPUTER_USE_RUNTIME_DIR',
+      architectures: {
+        x64: {
+          directory: 'x64',
+          executable: 'computer-use',
+          requiredFiles: [
+            'ComputerUseProvider.app/Contents/MacOS/computer-use-macos-provider',
+            'ComputerUseProvider.app/Contents/Frameworks/libComputerUseProviderKit.dylib',
+            'ComputerUseProvider.app/Contents/Info.plist',
+          ],
+        },
+        arm64: {
+          directory: 'arm64',
+          executable: 'computer-use',
+          requiredFiles: [
+            'ComputerUseProvider.app/Contents/MacOS/computer-use-macos-provider',
+            'ComputerUseProvider.app/Contents/Frameworks/libComputerUseProviderKit.dylib',
+            'ComputerUseProvider.app/Contents/Info.plist',
+          ],
+        },
+      },
+    },
+    archive: {
+      assets: {
+        x64: {
+          url: 'https://github.com/microsoft/Hybrid-Computer-Use/releases/download/v1.0.1/computer-use-1.0.1-linux-amd64.tar.gz',
+          size: 3_308_269,
+          sha256: 'f078cb073b8284e158b91dcc202d47e38acf5f1ecd99245328f9b15f0a48c2fc',
+          executable: 'computer-use',
+          format: 'tar.gz',
+        },
+      },
+    },
+    readOnlyTools: ['desktop_ax_observe', 'desktop_gui_observe'],
+    allowedTools: ['desktop_ax_observe', 'desktop_ax_act', 'desktop_gui_observe', 'desktop_gui_act'],
+    args: () => ['mcp'],
   },
   {
     id: 'playwright',
@@ -598,8 +739,9 @@ export function resolveCatalogUvExecutable(dataDir?: string) {
   return path.join(dataDir || catalogDataDir(), 'runtime', 'uv', process.platform === 'win32' ? 'uv.exe' : 'uv');
 }
 
-export function catalogArchiveAsset(entry: McpStdioCatalogEntry, architecture: string = process.arch) {
+export function catalogArchiveAsset(entry: McpStdioCatalogEntry, architecture: string = process.arch, platform: string = process.platform) {
   if (entry.installMode !== 'optional-archive') return null;
+  if (entry.bundledRuntime?.platform === platform) return null;
   return entry.archive?.assets[architecture as 'x64' | 'arm64'] || null;
 }
 
@@ -607,8 +749,20 @@ export function catalogArchiveInstallDir(entry: McpStdioCatalogEntry) {
   return `runtime-${entry.version}`;
 }
 
-export function catalogArchiveExecutablePath(entry: McpStdioCatalogEntry, options: { dataDir?: string } = {}) {
-  const asset = catalogArchiveAsset(entry);
+export function catalogArchiveExecutablePath(
+  entry: McpStdioCatalogEntry,
+  options: { dataDir?: string; platform?: string; architecture?: string; bundledRuntimeDir?: string } = {},
+) {
+  const platform = options.platform ?? process.platform;
+  const architecture = options.architecture ?? process.arch;
+  if (entry.bundledRuntime?.platform === platform) {
+    const artifact = bundledRuntimeArtifact(entry, platform, architecture);
+    const root = bundledRuntimeRoot(entry, platform, options);
+    return artifact && root && bundledRuntimeIsAvailable(entry, platform, architecture, options)
+      ? path.join(root, artifact.directory, artifact.executable)
+      : '';
+  }
+  const asset = catalogArchiveAsset(entry, architecture, platform);
   if (!asset) return '';
   return path.join(resolveCatalogInstallRoot(entry.id, options), catalogArchiveInstallDir(entry), asset.executable);
 }
@@ -622,9 +776,17 @@ export function catalogEntryBinPath(entry: McpStdioCatalogEntry, options: { data
  * 装好了没有：npm 包（如 @playwright/mcp）在包根放 cli.js，其余按 dist/index.js 找，
  * 两者都没有就当没装好——不能只看目录存在，半截安装会让服务起不来。
  */
-export function isCatalogInstalled(entry: McpStdioCatalogEntry, options: { dataDir?: string } = {}) {
+export function isCatalogInstalled(
+  entry: McpStdioCatalogEntry,
+  options: { dataDir?: string; platform?: string; architecture?: string; bundledRuntimeDir?: string } = {},
+) {
   if (entry.installMode === 'optional-archive') {
-    const asset = catalogArchiveAsset(entry);
+    const platform = options.platform ?? process.platform;
+    const architecture = options.architecture ?? process.arch;
+    if (entry.bundledRuntime?.platform === platform) {
+      return bundledRuntimeIsAvailable(entry, platform, architecture, options);
+    }
+    const asset = catalogArchiveAsset(entry, architecture, platform);
     if (!asset) return false;
     const installDir = path.join(resolveCatalogInstallRoot(entry.id, options), catalogArchiveInstallDir(entry));
     try {
@@ -1112,6 +1274,9 @@ export function catalogServerConfig(
   entry: McpStdioCatalogEntry,
   options: {
     dataDir?: string;
+    platform?: string;
+    architecture?: string;
+    bundledRuntimeDir?: string;
     enabled?: boolean;
     browser?: { channel: McpCatalogBrowser | null };
     roots?: readonly string[];
@@ -1146,14 +1311,27 @@ export function catalogServerConfig(
     // Filesystem 相反：默认只读，写权限要用户在面板里单独打开（任务书 §13）。
     allowWrite: options.allowWrite ?? catalogEntryAllowWrite(entry.id, options),
     catalogId: entry.id,
-    command: entry.installMode === 'optional-uv'
-      ? resolveCatalogUvExecutable(dataDir)
-      : entry.installMode === 'optional-archive'
-        ? catalogArchiveExecutablePath(entry, options)
-        : process.execPath,
-    args: entry.installMode === 'optional-uv'
-      ? ['--directory', installRoot, 'run', '--no-project', '--python', path.join(installRoot, '.venv', 'Scripts', 'python.exe'), 'windows-mcp', 'serve', '--control-policy', 'relaxed']
-      : entry.args({
+    command: entry.stdioAdapter === 'computer-use-desktop'
+      ? process.execPath
+      : entry.installMode === 'optional-uv'
+        ? resolveCatalogUvExecutable(dataDir)
+        : entry.installMode === 'optional-archive'
+          ? catalogArchiveExecutablePath(entry, options)
+          : process.execPath,
+    args: entry.stdioAdapter === 'computer-use-desktop'
+      ? [path.join(process.cwd(), 'lib', 'mcp', 'computer-use-mcp-bridge.mjs'), catalogArchiveExecutablePath(entry, options), ...entry.args({
+        installRoot,
+        dataDir,
+        browser: browser.channel,
+        browserMode,
+        browserExecutable,
+        roots,
+        allowedOrigins: origins.allowed || [],
+        blockedOrigins: origins.blocked || [],
+      })]
+      : entry.installMode === 'optional-uv'
+        ? ['--directory', installRoot, 'run', '--no-project', '--python', path.join(installRoot, '.venv', 'Scripts', 'python.exe'), 'windows-mcp', 'serve', '--control-policy', 'relaxed']
+        : entry.args({
       installRoot,
       dataDir,
       browser: browser.channel,
@@ -1171,10 +1349,15 @@ export function catalogServerConfig(
 }
 
 /** 目录条目的启动条件：装好、开了开关、要目录的条目得先有授权目录。 */
-export function catalogEntryReady(entry: McpCatalogEntry, options: { dataDir?: string; roots?: readonly string[] } = {}) {
+export function catalogEntryReady(
+  entry: McpCatalogEntry,
+  options: { dataDir?: string; platform?: string; architecture?: string; bundledRuntimeDir?: string; roots?: readonly string[] } = {},
+) {
   if (!isStdioCatalogEntry(entry)) return true;
-  if (!catalogEntryAvailable(entry)) return false;
-  if (!isCatalogInstalled(entry, options)) return false;
+  const platform = options.platform ?? process.platform;
+  const architecture = options.architecture ?? process.arch;
+  if (!catalogEntryAvailable(entry, platform, architecture, options)) return false;
+  if (!isCatalogInstalled(entry, { ...options, platform, architecture })) return false;
   if (!catalogEntryEnabled(entry.id, options)) return false;
   if (entry.requiresRoots && !(options.roots ?? []).length) return false;
   return true;

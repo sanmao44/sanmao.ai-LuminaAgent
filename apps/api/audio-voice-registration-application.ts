@@ -53,7 +53,11 @@ function parseVoiceListInput(value: unknown): SpeechVoiceListInput {
   if (!isRecord(value)) throw new SpeechVoiceRegistrationInputError('音色列表请求格式无效。');
   const model = registrationModel(value.registrationModel);
   if (!model) throw new SpeechVoiceRegistrationInputError('声音克隆型号无效。');
-  return { modelId: modelId(value.modelId), registrationModel: model };
+  const catalogModel = value.catalogModel === undefined
+    ? undefined
+    : value.catalogModel === 'minimax-audio-speech-2.8-hd' ? value.catalogModel : null;
+  if (catalogModel === null || catalogModel && model !== 'minimax-voice-clone') throw new SpeechVoiceRegistrationInputError('音色目录型号无效。');
+  return { modelId: modelId(value.modelId), registrationModel: model, ...(catalogModel ? { catalogModel } : {}) };
 }
 
 function parsePreviewInput(value: unknown): SpeechVoicePreviewInput {
@@ -85,13 +89,35 @@ function parseRegistrationInput(value: unknown): SpeechVoiceRegistrationInput {
     throw new SpeechVoiceRegistrationInputError('音频地址必须是公开可访问的 HTTP 或 HTTPS 地址。');
   }
   if (value.consent !== true) throw new SpeechVoiceRegistrationInputError('登记前必须确认录音本人所有或已取得说话人明确授权。');
+  const previewText = optionalRegistrationText(value.preview_text, '试听句');
+  const languageTag = optionalRegistrationText(value.language_tag, '语言标签');
+  const needNoiseReduction = optionalRegistrationBoolean(value.need_noise_reduction, '降噪设置');
+  const hasAudioOptions = previewText !== undefined || languageTag !== undefined || needNoiseReduction !== undefined;
+  if (model !== 'minimax-voice-clone' && hasAudioOptions) {
+    throw new SpeechVoiceRegistrationInputError('试听句、语言标签和降噪设置仅适用于 MiniMax Audio 音色登记。');
+  }
   return {
     modelId: modelId(value.modelId),
     registrationModel: model,
     name,
     url: url.toString(),
     consent: true,
+    ...(previewText !== undefined ? { previewText } : {}),
+    ...(languageTag !== undefined ? { languageTag } : {}),
+    ...(needNoiseReduction !== undefined ? { needNoiseReduction } : {}),
   };
+}
+
+function optionalRegistrationText(value: unknown, label: string) {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') throw new SpeechVoiceRegistrationInputError(`${label}必须是文本。`);
+  return value.trim() || undefined;
+}
+
+function optionalRegistrationBoolean(value: unknown, label: string) {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'boolean') throw new SpeechVoiceRegistrationInputError(`${label}必须是开关值。`);
+  return value;
 }
 
 export async function registerSpeechVoice(value: unknown, port: SpeechVoiceRegistryPort, signal?: AbortSignal) {
@@ -100,7 +126,7 @@ export async function registerSpeechVoice(value: unknown, port: SpeechVoiceRegis
 
 export async function listSpeechVoices(value: unknown, port: SpeechVoiceRegistryPort, signal?: AbortSignal) {
   const input = parseVoiceListInput(value);
-  if (!input.registrationModel.startsWith('minimax-')) return port.list(input, signal);
+  if (!input.registrationModel.startsWith('minimax-speech-2.8-') || input.catalogModel) return port.list(input, signal);
 
   const counterpart = input.registrationModel === 'minimax-speech-2.8-hd-clone'
     ? 'minimax-speech-2.8-turbo-clone'

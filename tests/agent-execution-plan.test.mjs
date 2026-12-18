@@ -4,7 +4,7 @@ import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd());
 
-test('creative execution plans expose inspect, generate, review, repair and delivery steps', () => {
+test('image execution plans contain only inspection and generation steps with runtime receipts', () => {
   const { createAgentExecutionPlan } = load('./packages/agent-core/execution-plan');
   const plan = createAgentExecutionPlan({
     objective: '从素材目录挑选参考图并交付一张产品海报',
@@ -18,12 +18,55 @@ test('creative execution plans expose inspect, generate, review, repair and deli
   });
 
   assert.equal(plan.status, 'ready');
-  assert.deepEqual(plan.steps.map((step) => step.id), ['interpret', 'inspect', 'generate', 'review', 'repair', 'export']);
+  assert.deepEqual(plan.steps.map((step) => step.id), ['interpret', 'inspect', 'generate']);
   assert.equal(plan.steps[0].status, 'completed');
   assert.equal(plan.budget.estimatedGenerations, 1);
   assert.equal(plan.budget.estimatedCostUsd, null);
   assert.equal(plan.budget.costStatus, 'unknown');
   assert.deepEqual(plan.acceptanceCriteria, ['比例 4:5', '不得出现人物']);
+  const { applyAgentPlanToolEvent } = load('./packages/agent-core/execution-plan');
+  const completed = applyAgentPlanToolEvent(plan, { phase: 'completed', toolName: 'image_generate', ok: true });
+  assert.equal(completed.steps.find((step) => step.id === 'generate')?.status, 'completed');
+  assert.equal(completed.steps.some((step) => ['review', 'repair', 'export'].includes(step.id)), false);
+});
+
+test('clarification and ordinary conversation plans are never presented as execution plans', () => {
+  const { createAgentExecutionPlan } = load('./packages/agent-core/execution-plan');
+  const { readAgentExecutionPlanSummary } = load('./packages/contracts/agent-plan');
+  for (const [mode, deliverable] of [['ask', 'CLARIFY'], ['discuss', 'OTHER'], ['unknown', 'OTHER']]) {
+    const plan = createAgentExecutionPlan({ objective: '你好', acceptanceCriteria: ['不要猜测'], route: 'chat', deliverable, mode });
+    assert.equal(readAgentExecutionPlanSummary(plan), undefined, `${mode}/${deliverable}`);
+  }
+});
+
+test('one-step external actions do not publish a padded multi-step plan', () => {
+  const { createAgentExecutionPlan } = load('./packages/agent-core/execution-plan');
+  const { readAgentExecutionPlanSummary } = load('./packages/contracts/agent-plan');
+  for (const [input, expectedSteps] of [
+    [{ objective: '打开 D 盘', route: 'chat', deliverable: 'OTHER', mode: 'execute', routeCandidates: ['mcp'] }, 1],
+    [{ objective: '检查这个文件', route: 'filesystem', deliverable: 'TEXT', mode: 'execute', routeCandidates: ['filesystem'] }, 2],
+  ]) {
+    const plan = createAgentExecutionPlan(input);
+    assert.equal(plan.steps.filter((step) => !['interpret', 'answer', 'clarify'].includes(step.kind)).length, expectedSteps);
+    assert.equal(readAgentExecutionPlanSummary(plan), undefined);
+  }
+});
+
+test('a mistaken executable label cannot turn a clarification into a visible plan', () => {
+  const { createAgentExecutionPlan } = load('./packages/agent-core/execution-plan');
+  const { readAgentExecutionPlanSummary } = load('./packages/contracts/agent-plan');
+  const plan = createAgentExecutionPlan({
+    objective: '你好', acceptanceCriteria: ['不要猜测用户意图'], route: 'chat', deliverable: 'OTHER', mode: 'execute',
+  });
+  assert.equal(readAgentExecutionPlanSummary(plan), undefined);
+});
+
+test('text answers do not receive an artifact export step', () => {
+  const { createAgentExecutionPlan } = load('./packages/agent-core/execution-plan');
+  const plan = createAgentExecutionPlan({
+    objective: '联网搜索官方安装说明', route: 'web', deliverable: 'TEXT', mode: 'execute', routeCandidates: ['web-search'],
+  });
+  assert.equal(plan.steps.some((step) => step.kind === 'export'), false);
 });
 
 test('plan execution updates remain bounded and count generation attempts', () => {
@@ -77,4 +120,55 @@ test('semantic changes replan without discarding completed interpretation', () =
   assert.equal(replanned.steps.find((step) => step.id === 'interpret')?.status, 'completed');
   assert.equal(replanned.steps.some((step) => step.id === 'generate'), false);
   assert.equal(replanned.budget.spentToolCalls, 0);
+});
+
+test('public plan summaries retain task evidence and exclude private execution details', () => {
+  const { createAgentExecutionPlan } = load('./packages/agent-core/execution-plan');
+  const { readAgentExecutionPlanSummary } = load('./packages/contracts/agent-plan');
+  const plan = createAgentExecutionPlan({
+    objective: '修复项目并运行测试',
+    acceptanceCriteria: ['测试通过'],
+    route: 'filesystem',
+    deliverable: 'TEXT',
+    mode: 'execute',
+  });
+  const summary = readAgentExecutionPlanSummary({
+    ...plan,
+    objective: '修复 C:\\Users\\private\\project 并运行测试',
+    budget: { ...plan.budget, maxCostUsd: 99 },
+    steps: plan.steps.map((step) => ({
+      ...step,
+      lastToolName: 'internal_tool_name',
+      lastFailure: 'private error body',
+      expectedOutputs: ['C:\\Users\\private\\secret.txt'],
+    })),
+  });
+
+  assert.equal(summary.objective, '修复 [local path] 并运行测试');
+  assert.equal(summary.steps[0].label, plan.steps[0].label);
+  assert.equal('budget' in summary, false);
+  assert.equal('lastFailure' in summary.steps[0], false);
+  assert.doesNotMatch(JSON.stringify(summary), /private|internal_tool_name|secret\.txt/u);
+  assert.equal(readAgentExecutionPlanSummary({ ...plan, steps: [] }), undefined);
+});
+
+test('verification receipts validate revision-bound criterion evidence', () => {
+  const { readAgentVerificationSummary } = load('./packages/contracts/agent-plan');
+  const summary = {
+    planRevision: 3,
+    passed: ['test'],
+    pending: [],
+    verifiedReadbacks: 0,
+    pendingReadbacks: 0,
+    pendingRetests: 0,
+    unconfirmed: false,
+    criteriaEvidence: [
+      { criterionIndex: 0, status: 'passed', checks: ['test'] },
+      { criterionIndex: 1, status: 'unlinked', checks: [] },
+    ],
+  };
+  assert.deepEqual(readAgentVerificationSummary(summary).criteriaEvidence, summary.criteriaEvidence);
+  assert.equal(readAgentVerificationSummary({ ...summary, planRevision: undefined }), undefined);
+  assert.equal(readAgentVerificationSummary({ ...summary, criteriaEvidence: [summary.criteriaEvidence[0], summary.criteriaEvidence[0]] }), undefined);
+  assert.equal(readAgentVerificationSummary({ ...summary, criteriaEvidence: [{ criterionIndex: 12, status: 'passed', checks: ['test'] }] }), undefined);
 });

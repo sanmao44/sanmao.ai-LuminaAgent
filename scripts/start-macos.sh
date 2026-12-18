@@ -6,6 +6,10 @@ IFS=
 SCRIPT_DIR=`CDPATH= cd -- "$(dirname "$0")" && pwd`
 ROOT_DIR=`CDPATH= cd -- "$SCRIPT_DIR/.." && pwd`
 cd "$ROOT_DIR"
+if [ -z "${SANMAO_COMPUTER_USE_RUNTIME_DIR:-}" ] && [ -d "$ROOT_DIR/../ComputerUseRuntime" ]; then
+  SANMAO_COMPUTER_USE_RUNTIME_DIR="$ROOT_DIR/../ComputerUseRuntime"
+  export SANMAO_COMPUTER_USE_RUNTIME_DIR
+fi
 . "$SCRIPT_DIR/launcher-common.sh"
 if [ -z "${SANMAO_DATA_DIR:-}" ] && [ -z "${SANMAO_INSTALL_MODE:-}" ] && [ -z "${SANMAO_INSTALLED:-}" ] && [ ! -e "$ROOT_DIR/.git" ]; then
   SANMAO_INSTALL_MODE=installed

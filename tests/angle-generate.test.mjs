@@ -8,6 +8,8 @@ const angleSource = await readFile(new URL('../lib/angle-control.ts', import.met
 const modelSelectionSource = await readFile(new URL('../lib/model-selection.ts', import.meta.url), 'utf8');
 const routeSource = await readFile(new URL('../app/api/generate/route.ts', import.meta.url), 'utf8');
 const creativeContract = createTsRequire(process.cwd())('./packages/contracts/creative');
+const cangyuanImageCapabilities = createTsRequire(process.cwd())('./lib/cangyuan-image-capabilities');
+const image65535Capabilities = createTsRequire(process.cwd())('./lib/65535-image-capabilities');
 function load(source, dependencies = {}) {
   const compiled = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -34,6 +36,8 @@ function harness(options = {}) {
   const runtime = options.runtime || { provider: { id: 'test-provider', name: 'Test' }, model: { id: 'test-edit', rawId: 'gpt-image-2', displayName: 'Test Edit', capabilities: ['generate', 'edit', 'reference'] } };
   const route = load(routeSource, {
     '@/lib/angle-control': angle,
+    '@/lib/cangyuan-image-capabilities': cangyuanImageCapabilities,
+    '@/lib/65535-image-capabilities': image65535Capabilities,
     '@/apps/api/image-intent-composition': {
       resolveCanvasImageRequestIntent: async input => {
         calls.intentInputs.push(input);
@@ -218,7 +222,8 @@ test('invalid references, modes and out-of-range numbers fail before a model cal
 test('missing manual model is not silently replaced and plain prompt is kept without angleNote', async () => {
   const api = harness();
   assert.equal((await api.post({ camera: camera(), model: 'missing', references: [reference] })).status, 400);
-  assert.deepEqual(api.calls.modelLookups, ['missing']);
+  assert.deepEqual(api.calls.modelLookups, ['missing', 'missing']);
+  assert.deepEqual(api.calls.candidateLookups, []);
   const valid = harness();
   await valid.post({ camera: camera(), references: [reference], prompt: '保留窗户位置' });
   assert.match(valid.calls.edits[0].prompt, /USER REQUEST\n保留窗户位置/);
@@ -327,7 +332,7 @@ test('automatic image operation treats a Cangyuan transparent markup image as an
 test('image generation forwards parsed Cangyuan-only controls to the provider boundary', async () => {
   const cangyuanRuntime = {
     provider: { id: 'cangyuan', name: '沧元算力', platform: 'cangyuan' },
-    model: { id: 'cangyuan-image', rawId: 'mu1-muse-image', displayName: 'Muse Image', capabilities: ['generate', 'edit', 'reference'] },
+    model: { id: 'cangyuan-image', rawId: 'muse-image-2.0', displayName: 'Muse Image', capabilities: ['generate', 'edit', 'reference'] },
   };
   const api = harness({ runtime: cangyuanRuntime, generationImages: [{ url: '/generated.png' }] });
   const response = await api.post({
@@ -429,8 +434,56 @@ test('an explicitly selected model is not silently replaced when JEV chooses an 
   const body = await response.json();
   assert.equal(response.status, 400);
   assert.match(body.error, /当前选中的图片模型不支持改图/);
-  assert.deepEqual(api.calls.modelLookups, ['selected-model']);
+  assert.deepEqual(api.calls.modelLookups, ['selected-model', 'selected-model']);
+  assert.deepEqual(api.calls.candidateLookups, []);
   assert.equal(api.calls.edits.length + api.calls.generations.length, 0);
+});
+
+test('65535 Banana 3 layer settings reach the selected generation runtime without requiring a reference image', async () => {
+  const runtime = {
+    provider: { id: '65535', name: '65535', platform: '65535', baseUrl: 'https://api2.65535.space/v1' },
+    model: { id: 'banana3', rawId: 'gemini-nano-banana-3', displayName: 'Banana 3', capabilities: ['generate', 'reference'] },
+  };
+  const api = harness({ runtime, generationImages: [{ url: 'https://provider.example/layer.png' }] });
+  const response = await api.post({
+    model: 'banana3',
+    imageOperation: 'generate',
+    prompt: 'A layered scene',
+    imageTask: 'RASTER_LAYERING',
+    thinkingLevel: 'high',
+  });
+  assert.equal(response.status, 200);
+  assert.equal(api.calls.generations.length, 1);
+  assert.equal(api.calls.generations[0].imageTask, 'RASTER_LAYERING');
+  assert.equal(api.calls.generations[0].thinkingLevel, 'high');
+  assert.deepEqual(api.calls.generations[0].references, undefined);
+});
+
+test('65535 Banana 3 SVG layering rejects sizes above 2K before provider submission', async () => {
+  const runtime = {
+    provider: { id: '65535', name: '65535', platform: '65535', baseUrl: 'https://api2.65535.space/v1' },
+    model: { id: 'banana3', rawId: 'gemini-nano-banana-3', displayName: 'Banana 3', capabilities: ['generate', 'reference'] },
+  };
+  const api = harness({ runtime });
+  const response = await api.post({
+    model: 'banana3', imageOperation: 'generate', prompt: 'A layered scene',
+    imageTask: 'SVG_LAYERING', resolution: '4K',
+  });
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /最高支持 2K/);
+  assert.equal(api.calls.generations.length, 0);
+});
+
+test('65535 GPT Image 2.6 planning complexity reaches its selected provider runtime', async () => {
+  const runtime = {
+    provider: { id: '65535', name: '65535', platform: '65535', baseUrl: 'https://api2.65535.space/v1' },
+    model: { id: 'gpt26', rawId: 'gpt-image-2.6', displayName: 'GPT Image 2.6', capabilities: ['generate', 'edit', 'reference'] },
+  };
+  const api = harness({ runtime, generationImages: [{ url: 'https://provider.example/result.png' }] });
+  const response = await api.post({ model: 'gpt26', prompt: 'A detailed cover', complexity: 'high' });
+  assert.equal(response.status, 200);
+  assert.equal(api.calls.generations.length, 1);
+  assert.equal(api.calls.generations[0].complexity, 'high');
 });
 
 test('the generate route rejects excess image references instead of truncating their provenance', async () => {

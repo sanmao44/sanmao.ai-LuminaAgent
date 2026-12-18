@@ -1,5 +1,6 @@
 import type { PublicState, RegistryModel } from "../types";
 import type { ImageModelParameters, ImageOutputFormat } from "@/packages/contracts/creative";
+import { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } from "@/lib/65535-image-capabilities";
 import { parseVideoModelParameterValues, type VideoModelParameterValues } from "@/packages/contracts/video-generation";
 import { getLastModelCall } from "../model-preferences";
 import { selectAutomaticModel } from "../model-selection";
@@ -46,7 +47,7 @@ export type ImageCreationSettings = Omit<ImageModelParameters, "resolution"> & {
   width: number;
   height: number;
   count: number;
-  quality: "自动" | "auto" | "low" | "medium" | "high" | "xhigh" | "max" | "1" | "4" | "1k" | "2k" | "4k";
+  quality: "自动" | "auto" | "low" | "medium" | "high" | "xhigh" | "max" | "1" | "4" | "1k" | "2k" | "4k" | "8k";
   outputFormat: ImageOutputFormat;
   backgroundMode: ImageBackgroundMode;
   mask?: CanvasMaskAsset;
@@ -70,6 +71,12 @@ export function imageModelParametersFromSettings(settings: ImageCreationSettings
     layerDecomposition: settings.layerDecomposition,
     layerMaxImages: settings.layerMaxImages,
     layerTextRecognition: settings.layerTextRecognition,
+    layer: settings.layer,
+    layerMaxCount: settings.layerMaxCount,
+    imageTask: settings.imageTask,
+    thinkingLevel: settings.thinkingLevel,
+    task: settings.task,
+    upscaleFactor: settings.upscaleFactor,
     optimizePrompt: settings.optimizePrompt,
     watermark: settings.watermark,
     safetyIdentifier: settings.safetyIdentifier,
@@ -374,6 +381,10 @@ export function normalizeImageCreationSettings(
     : runtime?.models.find((candidate) => candidate.id === modelId && candidate.kind === "image");
   const provider = runtime?.providers?.find((candidate) => candidate.id === model?.providerId);
   const isCangyuan = isCangyuanProvider(provider);
+  const is65535 = provider?.platform === "65535" || /65535\.space/i.test(`${provider?.baseUrl || ""} ${provider?.videoBaseUrl || ""}`);
+  const banana3 = is65535 && is65535Banana3Model(model?.rawId || "");
+  const gptImage2N = is65535 && is65535GptImage2NModel(model?.rawId || "");
+  const supports65535Complexity = is65535 && is65535ImageComplexityModel(model?.rawId || "");
   const cangyuanProfile = isCangyuan && model
     ? getCangyuanImageModelProfile(model.rawId)
     : null;
@@ -385,12 +396,30 @@ export function normalizeImageCreationSettings(
   const resolutionCandidate = String(
     hasResolutionInput ? raw.resolution || raw.sizeTier : cangyuanProfile?.resolutionDefault || fallback.resolution,
   );
+  const imageTask = banana3 && (raw.imageTask === "RASTER_LAYERING" || raw.imageTask === "SVG_LAYERING")
+    ? raw.imageTask
+    : undefined;
   const cangyuanResolution = cangyuanProfile?.resolutionEnum?.find(
     (candidate) => candidate.toLowerCase() === resolutionCandidate.toLowerCase(),
   );
+  const requestedResolution = resolutionCandidate.toUpperCase();
+  const normalizedBanana3Resolution = BANANA3_IMAGE_RESOLUTIONS.includes(requestedResolution as (typeof BANANA3_IMAGE_RESOLUTIONS)[number])
+    ? requestedResolution
+    : fallback.resolution;
+  const normalizedGptImage2NResolution = GPT_IMAGE_2_N_RESOLUTIONS.includes(requestedResolution as (typeof GPT_IMAGE_2_N_RESOLUTIONS)[number])
+    ? requestedResolution
+    : "2K";
+  const banana3Resolution = imageTask === "SVG_LAYERING"
+    && !(["1K", "2K"] as const).includes(normalizedBanana3Resolution as "1K" | "2K")
+    ? "2K"
+    : normalizedBanana3Resolution;
   const resolution = cangyuanProfile?.resolutionEnum?.length
     ? cangyuanResolution || cangyuanProfile.resolutionDefault || cangyuanProfile.resolutionEnum[0]
-    : IMAGE_SIZE_TIERS.find((item) => item.value === resolutionCandidate.toUpperCase())?.value || fallback.resolution;
+    : gptImage2N
+      ? normalizedGptImage2NResolution
+    : banana3
+      ? banana3Resolution
+    : IMAGE_SIZE_TIERS.find((item) => item.value === requestedResolution)?.value || fallback.resolution;
   const tierCandidate = typeof raw.tier === "string" ? raw.tier.trim() : "";
   const tier = cangyuanProfile?.tierEnum?.find((candidate) => candidate.toLowerCase() === tierCandidate.toLowerCase());
   const seriesCandidate = typeof raw.series === "string" ? raw.series.trim() : "";
@@ -427,6 +456,26 @@ export function normalizeImageCreationSettings(
   const layerTextRecognition = layerDecomposition && typeof raw.layerTextRecognition === "boolean"
     ? raw.layerTextRecognition
     : undefined;
+  const layer = cangyuanProfile?.supportsLayerOutput && typeof raw.layer === "boolean"
+    ? raw.layer
+    : undefined;
+  const layerMaxCountCandidate = Number(raw.layerMaxCount);
+  const layerMaxCount = layer && Number.isInteger(layerMaxCountCandidate) && layerMaxCountCandidate >= 1 && layerMaxCountCandidate <= 6
+    ? layerMaxCountCandidate
+    : undefined;
+  const thinkingLevel = (cangyuanProfile?.supportsThinkingLevel || banana3)
+    && (raw.thinkingLevel === "minimal" || raw.thinkingLevel === "medium" || raw.thinkingLevel === "high")
+    ? raw.thinkingLevel
+    : undefined;
+  const task = cangyuanProfile?.supportsUpscaleTask && raw.task === "UPSCALE" ? "UPSCALE" : undefined;
+  const upscaleFactorCandidate = raw.upscaleFactor;
+  const upscaleFactor = cangyuanProfile?.cangyuanImageTask === "topaz-precision"
+    ? Number.isFinite(Number(upscaleFactorCandidate)) && Number(upscaleFactorCandidate) >= 1 && Number(upscaleFactorCandidate) <= 4
+      ? Number(upscaleFactorCandidate)
+      : undefined
+    : cangyuanProfile?.cangyuanImageTask === "topaz-generative"
+      ? upscaleFactorCandidate === "2" || upscaleFactorCandidate === "4" ? upscaleFactorCandidate : undefined
+      : undefined;
   const optimizePrompt = cangyuanProfile?.supportsPromptOptimization && typeof raw.optimizePrompt === "boolean"
     ? raw.optimizePrompt
     : undefined;
@@ -451,7 +500,7 @@ export function normalizeImageCreationSettings(
   const moderation = supportsAdvanced("moderation") && (raw.moderation === "auto" || raw.moderation === "low")
     ? raw.moderation
     : undefined;
-  const complexity = supportsAdvanced("complexity") && (raw.complexity === "low" || raw.complexity === "medium" || raw.complexity === "high")
+  const complexity = (supportsAdvanced("complexity") || supports65535Complexity) && (raw.complexity === "low" || raw.complexity === "medium" || raw.complexity === "high")
     ? raw.complexity
     : undefined;
   const frameCount = advancedNumber("frame_count", raw.frameCount, 2, 16);
@@ -471,7 +520,11 @@ export function normalizeImageCreationSettings(
   const styleWeight = advancedNumber("sw", raw.styleWeight, 0, 1000, 10);
   const weird = advancedNumber("weird", raw.weird, 0, 3000, 50);
   const sizeMode = raw.sizeMode === "custom" && cangyuanProfile?.supportsCustomDimensions !== false ? "custom" : "system";
-  const outputFormat = !layerDecomposition && (raw.outputFormat === "jpeg" || raw.outputFormat === "webp" || raw.outputFormat === "gif" || raw.outputFormat === "svg")
+  const outputFormat = imageTask === "SVG_LAYERING"
+    ? "svg"
+    : imageTask === "RASTER_LAYERING"
+      ? "png"
+      : !layerDecomposition && (raw.outputFormat === "jpeg" || raw.outputFormat === "webp" || raw.outputFormat === "gif" || raw.outputFormat === "svg")
     ? raw.outputFormat
     : "png";
   const backgroundMode =
@@ -480,8 +533,10 @@ export function normalizeImageCreationSettings(
     raw.backgroundMode === "opaque"
       ? raw.backgroundMode
       : "auto";
-  const qualityValues = ["auto", "low", "medium", "high", "xhigh", "max", "1", "4", "1k", "2k", "4k"] as const;
-  const quality = typeof raw.quality === "string" && qualityValues.includes(raw.quality as (typeof qualityValues)[number])
+  const qualityValues = ["auto", "low", "medium", "high", "xhigh", "max", "1", "4", "1k", "2k", "4k", "8k"] as const;
+  const quality = gptImage2N
+    ? "自动" as ImageCreationSettings["quality"]
+    : typeof raw.quality === "string" && qualityValues.includes(raw.quality as (typeof qualityValues)[number])
     ? cangyuanProfile?.qualityEnum.length && !cangyuanProfile.qualityEnum.includes(raw.quality)
       ? (cangyuanProfile.qualityDefault || "自动") as ImageCreationSettings["quality"]
       : raw.quality as ImageCreationSettings["quality"]
@@ -499,6 +554,7 @@ export function normalizeImageCreationSettings(
   const maskFeather = Number.isFinite(maskFeatherValue)
     ? clampInteger(maskFeatherValue, 0, 48, 0)
     : undefined;
+  const imageDimensionMaximum = imageTask === "SVG_LAYERING" ? BANANA3_SVG_MAX_DIMENSION : 16384;
   const mask =
     typeof maskRaw.url === "string" && maskRaw.url
       ? {
@@ -562,6 +618,12 @@ export function normalizeImageCreationSettings(
     ...(layerDecomposition !== undefined ? { layerDecomposition } : {}),
     ...(layerMaxImages !== undefined ? { layerMaxImages } : {}),
     ...(layerTextRecognition !== undefined ? { layerTextRecognition } : {}),
+    ...(layer !== undefined ? { layer } : {}),
+    ...(layerMaxCount !== undefined ? { layerMaxCount } : {}),
+    ...(imageTask ? { imageTask } : {}),
+    ...(thinkingLevel ? { thinkingLevel } : {}),
+    ...(task ? { task } : {}),
+    ...(upscaleFactor !== undefined ? { upscaleFactor } : {}),
     ...(optimizePrompt !== undefined ? { optimizePrompt } : {}),
     ...(watermark !== undefined ? { watermark } : {}),
     ...(safetyIdentifier ? { safetyIdentifier } : {}),
@@ -588,14 +650,14 @@ export function normalizeImageCreationSettings(
     ...(stylize !== undefined ? { stylize } : {}),
     ...(styleWeight !== undefined ? { styleWeight } : {}),
     ...(weird !== undefined ? { weird } : {}),
-    width: clampInteger(raw.width ?? raw.customWidth, 1, 16384, fallback.width),
+    width: clampInteger(raw.width ?? raw.customWidth, 1, imageDimensionMaximum, fallback.width),
     height: clampInteger(
       raw.height ?? raw.customHeight,
       1,
-      16384,
+      imageDimensionMaximum,
       fallback.height,
     ),
-    count: clampInteger(raw.count, 1, imageCountLimit, fallback.count),
+    count: imageTask || gptImage2N ? 1 : clampInteger(raw.count, 1, imageCountLimit, fallback.count),
     quality,
     outputFormat,
     backgroundMode: layerDecomposition && backgroundMode === "api-transparent" ? "auto" : backgroundMode,

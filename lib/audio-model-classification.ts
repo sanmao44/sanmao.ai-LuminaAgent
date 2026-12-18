@@ -182,7 +182,7 @@ function cangyuanCatalogPurposes(modelId: string): AudioModelPurpose[] {
   if (id === 'elevenlabs-voice-changer') return ['voice-conversion'];
   if (id === 'elevenlabs-audio-isolation') return ['audio-isolation'];
   if (getSpeechModelProfile(id, 'cangyuan')) return ['speech'];
-  if (id === 'mu1-muse-asr') return ['transcription'];
+  if (id === 'muse-asr' || id === 'gemini-stt') return ['transcription'];
   if (id === 'mu1-muse-audio') return ['conversation'];
   const musicProfile = getCangyuanMusicModelProfile(id);
   if (!musicProfile) return [];

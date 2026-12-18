@@ -77,7 +77,7 @@ test('migrates legacy web preference and accepts explicit modes', () => {
 });
 
 test('smart mode searches changing facts and explicit source checks only', () => {
-  for (const input of ['今天 AI 行业有什么新闻？', 'OpenAI 最新 API 版本是多少？', '帮我核验这个消息是否属实', '请搜索这个问题的来源', '推荐北京周末适合去的咖啡店', '帮我比较 ChatGPT 和 Claude 的当前版本']) {
+  for (const input of ['今天 AI 行业有什么新闻？', '推送今日娱乐讯息', '推送今日科技资讯', '推送今日AI界新闻。', '推送昨天娱乐圈新闻', '推送娱乐圈新闻', 'OpenAI 最新 API 版本是多少？', '帮我核验这个消息是否属实', '请搜索这个问题的来源', '推荐北京周末适合去的咖啡店', '帮我比较 ChatGPT 和 Claude 的当前版本']) {
     assert.equal(web.shouldUseAgentWebSearch('auto', input).shouldSearch, true, input);
   }
   for (const input of ['写一段国风海报提示词', '解释这段 TypeScript', '给我总结这段内容', '你好']) {
@@ -113,6 +113,31 @@ test('builds a minimal query for context follow-ups without sending the full tra
   assert.match(decision.query, /朱镕基/);
   assert.match(decision.query, /他现在怎么样/);
   assert.ok(decision.query.length <= 320);
+});
+
+test('routes named current updates and short latest-update follow-ups to web search', () => {
+  for (const input of ['特朗普最近有哪些消息？', 'OpenAI 最新动态', '特斯拉近期有什么进展？']) {
+    const decision = web.shouldUseAgentWebSearch('auto', input);
+    assert.equal(decision.shouldSearch, true, input);
+    assert.equal(decision.reason, 'time-sensitive', input);
+  }
+
+  const topic = '特朗普最近有哪些消息？';
+  const followUp = web.shouldUseAgentWebSearch('auto', '那最新动态呢？', [
+    { role: 'user', content: topic },
+    { role: 'assistant', content: '上一轮回答。' },
+  ]);
+  assert.equal(followUp.shouldSearch, true);
+  assert.equal(followUp.reason, 'context-follow-up');
+  assert.match(followUp.query, /特朗普/);
+  assert.match(followUp.query, /最新动态/);
+
+  for (const context of [
+    [{ role: 'user', content: '什么是 Transformer？' }],
+    [{ role: 'user', content: '请检查当前项目代码并修复测试' }],
+  ]) {
+    assert.equal(web.shouldUseAgentWebSearch('auto', '那最新动态呢？', context).shouldSearch, false);
+  }
 });
 
 test('keeps stable explanations, creative work and code out of smart search', () => {

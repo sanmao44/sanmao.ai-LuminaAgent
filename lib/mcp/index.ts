@@ -143,6 +143,7 @@ export {
   cancelCatalogInstall,
   catalogRuntimeStatus,
   installCatalogServer,
+  prepareAgentDesktopRuntime,
   resolveCatalogInstallLogFile,
   resolveNpmCliPath,
   sameArgs,
@@ -150,6 +151,7 @@ export {
   stopCatalogServer,
 } from './catalog-runtime';
 export type { McpCatalogRuntimeState, McpCatalogRuntimeStatus } from './catalog-runtime';
+export { ensureLinuxDesktopDependencies, linuxDesktopPackagePlan, parseOsRelease } from './linux-desktop-dependencies';
 export {
   MCP_LAZY_KEYWORD_LIMIT,
   MCP_FORBIDDEN_TOOLS,

@@ -29,7 +29,6 @@ export type ImageCardProps = {
   onReversePrompt?: () => void | Promise<void>;
   onFavorite?: () => void;
   onDownload?: () => void;
-  onDownloadShare?: () => void | Promise<void>;
   onDelete?: () => void;
   onOpenAngle?: () => void;
   onOpenOutpaint?: () => void;
@@ -56,7 +55,6 @@ export default function ImageCard({
   onReversePrompt,
   onFavorite,
   onDownload,
-  onDownloadShare,
   onDelete,
   onOpenAngle,
   onOpenOutpaint,
@@ -144,7 +142,6 @@ export default function ImageCard({
                 <button type="button" onClick={(event) => { stopMenu(event); onOpenOutpaint?.(); }}><Icon name="full" size={15} />图像编辑 / 扩图</button>
                 {comparisonSource && onCompare && <button type="button" onClick={(event) => { stopMenu(event); onCompare(); }}><Icon name="compare" size={15} />{comparisonSource.kind === "reference" ? "与参考图对比" : "前后对比"}</button>}
                 <button type="button" onClick={(event) => { stopMenu(event); onReuse?.(); }}><Icon name="reuse" size={15} />用此参数再生成</button>
-                <button type="button" onClick={(event) => { stopMenu(event); void onDownloadShare?.(); }} disabled={!references.length}><Icon name="download" size={15} />下载分享版</button>
                 <button type="button" onClick={(event) => { stopMenu(event); onFavorite?.(); }}><Icon name="star" size={15} />{item.favorite ? "取消收藏" : "收藏"}</button>
                 <button type="button" className="danger" onClick={(event) => { stopMenu(event); onDelete?.(); }}><Icon name="trash" size={15} />删除</button>
               </div>}

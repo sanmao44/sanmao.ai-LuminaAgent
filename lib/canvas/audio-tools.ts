@@ -30,7 +30,7 @@ export function canvasAudioMusicModels(models: RegistryModel[], providers: Provi
   return filterModelsByActiveProviders(models, taskProviders, { capability: 'music-generate' })
     .filter((model) => {
       const profile = getCangyuanMusicModelProfile(model.rawId);
-      return profile !== null && profile.family !== 'suno-sfx' && profile.family !== 'elevenlabs-sfx';
+      return profile !== null && profile.creatable !== false && profile.family !== 'suno-sfx' && profile.family !== 'elevenlabs-sfx';
     });
 }
 
@@ -39,7 +39,7 @@ export function canvasAudioSoundEffectModels(models: RegistryModel[], providers:
   return filterModelsByActiveProviders(models, taskProviders, { capability: 'sound-effect' })
     .filter((model) => {
       const profile = getCangyuanMusicModelProfile(model.rawId);
-      return profile?.family === 'suno-sfx' || profile?.family === 'elevenlabs-sfx';
+      return profile?.creatable !== false && (profile?.family === 'suno-sfx' || profile?.family === 'elevenlabs-sfx');
     });
 }
 

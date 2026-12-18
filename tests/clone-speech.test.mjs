@@ -132,7 +132,7 @@ test('registered ElevenLabs voice ids take precedence over preset voices in the 
       text: '使用自备音色', voice: 'Rachel', voiceId: 'registered-voice',
     });
     assert.deepEqual(stub.calls[0].body, {
-      model: 'elevenlabs-v4-tts', input: '使用自备音色', voice_id: 'registered-voice',
+      model: 'elevenlabs-v4-tts', input: '使用自备音色', engine: 'v4', voice_id: 'registered-voice',
     });
   } finally { stub.restore(); }
 });
@@ -291,7 +291,7 @@ test('clone speech rejects unsupported speed changes before submitting and keeps
 });
 
 test('clone speech does not retry a rejected parameter or replace the selected voice and engine', async () => {
-  const stub = stubFetch(() => ({ ok: false, status: 422, headers: new Headers(), text: async () => '{"error":{"message":"incompatible settings"}}' }));
+  const stub = stubFetch(() => new Response('{"error":{"message":"incompatible settings"}}', { status: 422 }));
   try {
     await assert.rejects(() => speech.synthesizeSpeech(cangyuanRuntime('voice-clone-tts'), {
       text: '保持指定音色', voiceId: 'registered-voice', speed: 1,
@@ -304,7 +304,7 @@ test('clone speech does not retry a rejected parameter or replace the selected v
 });
 
 test('clone speech explains ElevenLabs voice incompatibility in Chinese without switching engines', async () => {
-  const stub = stubFetch(() => ({ ok: false, status: 422, headers: new Headers(), text: async () => JSON.stringify({ error: { message: 'The ElevenLabs engines speak only ElevenLabs voices — create a voice with engine: elevenlabs.', code: 'bad_response_status_code' } }) }));
+  const stub = stubFetch(() => new Response(JSON.stringify({ error: { message: 'The ElevenLabs engines speak only ElevenLabs voices — create a voice with engine: elevenlabs.', code: 'bad_response_status_code' } }), { status: 422 }));
   try {
     await assert.rejects(() => speech.synthesizeSpeech(cangyuanRuntime('voice-clone-tts'), {
       text: '保持音色与引擎', voiceId: 'registered-voice', engine: 'elevenlabs-v4', speed: 1,

@@ -47,6 +47,31 @@ function renderEditor(runtime, settings) {
   }));
 }
 
+test('65535 Banana 3 settings preserve layering and thinking controls through request parameters', () => {
+  const runtime = createRuntime({
+    rawId: 'gemini-nano-banana-3',
+    provider: { id: '65535', name: '65535', platform: '65535', baseUrl: 'https://api2.65535.space/v1' },
+  });
+  const settings = normalizeImageCreationSettings({
+    ...defaultImageCreationSettings(runtime),
+    model: runtime.models[0].id,
+    imageTask: 'SVG_LAYERING',
+    thinkingLevel: 'high',
+    resolution: '8K',
+    sizeMode: 'custom',
+    width: 4096,
+    height: 4096,
+  }, runtime);
+  const parameters = imageModelParametersFromSettings(settings);
+  assert.equal(settings.imageTask, 'SVG_LAYERING');
+  assert.equal(settings.resolution, '2K');
+  assert.equal(settings.count, 1);
+  assert.equal(settings.width, 2048);
+  assert.equal(settings.height, 2048);
+  assert.equal(parameters.imageTask, 'SVG_LAYERING');
+  assert.equal(parameters.thinkingLevel, 'high');
+});
+
 test('Cangyuan image settings retain documented sizes and allow the model n maximum', () => {
   const runtime = createRuntime();
   const modelId = runtime.models[0].id;

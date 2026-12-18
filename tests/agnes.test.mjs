@@ -25,9 +25,13 @@ const providersUrl = new URL('../lib/providers.ts', import.meta.url);
 const providersSource = await readFile(providersUrl, 'utf8');
 globalThis.__agnesAudioModelClassification = createTsRequire(process.cwd())('./lib/audio-model-classification');
 globalThis.__agnesCangyuanVideoCatalog = createTsRequire(process.cwd())('./lib/cangyuan-video-model-catalog');
+globalThis.__agnes65535ImageCapabilities = createTsRequire(process.cwd())('./lib/65535-image-capabilities');
+globalThis.__agnesSpeechContract = createTsRequire(process.cwd())('./packages/contracts/audio-synthesis');
 const providersWithAudioClassifier = providersSource
   .replace("import { classifyAudioModelPurpose } from './audio-model-classification';", 'const { classifyAudioModelPurpose } = globalThis.__agnesAudioModelClassification;')
-  .replace("import { getCangyuanVideoModelCatalogEntry } from './cangyuan-video-model-catalog';", 'const { getCangyuanVideoModelCatalogEntry } = globalThis.__agnesCangyuanVideoCatalog;');
+  .replace("import { getSpeechModelProfile } from '../packages/contracts/audio-synthesis';", 'const { getSpeechModelProfile } = globalThis.__agnesSpeechContract;')
+  .replace("import { getCangyuanVideoModelCatalogEntry } from './cangyuan-video-model-catalog';", 'const { getCangyuanVideoModelCatalogEntry } = globalThis.__agnesCangyuanVideoCatalog;')
+  .replace("import { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } from './65535-image-capabilities';", 'const { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } = globalThis.__agnes65535ImageCapabilities;');
 const signedMediaImport = `import('./signed-media')`;
 const detectionSource = await readFile(new URL('../lib/native-search-detection.ts', import.meta.url), 'utf8');
 const modelKindSource = await readFile(new URL('../lib/model-kind.ts', import.meta.url), 'utf8');
@@ -60,6 +64,8 @@ delete globalThis.__providerImageReferenceReaderModule;
 delete globalThis.__agnesTestSharp;
 delete globalThis.__agnesAudioModelClassification;
 delete globalThis.__agnesCangyuanVideoCatalog;
+delete globalThis.__agnes65535ImageCapabilities;
+delete globalThis.__agnesSpeechContract;
 delete globalThis.__providerTestSharp;
 
 const videoUrl = new URL('../lib/video-providers.ts', import.meta.url);

@@ -7,7 +7,7 @@ import { finishGenerationLog, startGenerationLog } from '@/lib/generation-log';
 import { normalizeGenerationSource } from '@/lib/generation-source';
 
 export const runtime = 'nodejs';
-export const maxDuration = 180;
+export const maxDuration = 900;
 
 function encodeHeaderValue(value: string) {
   try {
@@ -58,7 +58,7 @@ export async function POST(request: Request) {
         nodeId: typeof raw.nodeId === 'string' ? raw.nodeId.trim().slice(0, 160) || undefined : undefined,
       });
     }
-    const timeout = AbortSignal.timeout(120_000);
+    const timeout = AbortSignal.timeout(900_000);
     const signal = AbortSignal.any([request.signal, timeout]);
     const result = preview
       ? await synthesizeSpeechPreview(body, signal)

@@ -7,6 +7,7 @@ import SelectMenu from "./SelectMenu";
 import EditableSuggestionField from "./EditableSuggestionField";
 import VideoDurationField from "./VideoDurationField";
 import CangyuanImageModelOptions from "@/components/cangyuan/CangyuanImageModelOptions";
+import ImageModel65535Options from "@/components/65535ImageModelOptions";
 import CangyuanVideoModelParameters from "@/components/cangyuan/CangyuanVideoModelParameters";
 import {
   IMAGE_QUALITY_OPTIONS,
@@ -23,6 +24,7 @@ import {
 } from "@/lib/creation/settings";
 import { normalizeImageCreationSettings, resolveAvailableCreationModel } from "@/lib/creation/settings";
 import { getCangyuanImageModelProfile } from "@/lib/cangyuan-image-capabilities";
+import { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } from "@/lib/65535-image-capabilities";
 import { isCangyuanProvider, usesCangyuanVideoProtocol } from "@/lib/cangyuan-provider";
 import { getCangyuanVideoModelProfile } from "@/lib/cangyuan-video-capabilities";
 import {
@@ -123,6 +125,10 @@ function ImageEditor({
   const selectedModel = resolveAvailableCreationModel(settings, runtime).model;
   const selectedProvider = runtime?.providers.find((item) => item.id === selectedModel?.providerId);
   const usesCangyuan = isCangyuanProvider(selectedProvider);
+  const uses65535 = selectedProvider?.platform === "65535" || /65535\.space/i.test(`${selectedProvider?.baseUrl || ""} ${selectedProvider?.videoBaseUrl || ""}`);
+  const is65535Banana3 = uses65535 && is65535Banana3Model(selectedModel?.rawId || "");
+  const is65535GptImage2N = uses65535 && is65535GptImage2NModel(selectedModel?.rawId || "");
+  const supports65535Complexity = uses65535 && is65535ImageComplexityModel(selectedModel?.rawId || "");
   const cangyuanProfile = usesCangyuan && selectedModel
     ? getCangyuanImageModelProfile(selectedModel.rawId)
     : null;
@@ -152,8 +158,19 @@ function ImageEditor({
   const imageRatioOptions = usesCangyuan
     ? ["自动", ...(cangyuanProfile?.supportsAspectRatio ? cangyuanProfile.aspectRatioRecommendations : [])]
     : [...IMAGE_RATIOS];
+  const banana3SvgLayering = is65535Banana3 && settings.imageTask === "SVG_LAYERING";
+  const banana3ImageDimensionLimit = banana3SvgLayering ? BANANA3_SVG_MAX_DIMENSION : 16384;
+  const imageDimensionLimit = banana3ImageDimensionLimit;
   const imageSizeOptions = usesCangyuan
     ? IMAGE_SIZE_TIERS.filter((item) => cangyuanProfile?.sizeRecommendations.includes(item.value))
+    : is65535Banana3
+      ? [
+          ...IMAGE_SIZE_TIERS.filter((item) => BANANA3_IMAGE_RESOLUTIONS.includes(item.value as (typeof BANANA3_IMAGE_RESOLUTIONS)[number])
+            && (!banana3SvgLayering || item.value === "1K" || item.value === "2K")),
+          ...(!banana3SvgLayering ? [{ value: "8K", label: "8K", longEdge: 8192 }] : []),
+        ]
+    : is65535GptImage2N
+      ? IMAGE_SIZE_TIERS.filter((item) => GPT_IMAGE_2_N_RESOLUTIONS.includes(item.value as (typeof GPT_IMAGE_2_N_RESOLUTIONS)[number]))
     : [...IMAGE_SIZE_TIERS];
   const imageQualityOptions = usesCangyuan
     ? (cangyuanProfile?.qualityEnum || []).map((value) => ({
@@ -161,7 +178,7 @@ function ImageEditor({
         label: value === "auto" ? "自动" : value.toUpperCase(),
         description: "沧元算力模型文档支持的质量参数",
       }))
-    : IMAGE_QUALITY_OPTIONS;
+    : is65535GptImage2N ? [] : IMAGE_QUALITY_OPTIONS;
   const imageFormatOptions = usesCangyuan
     ? (cangyuanProfile?.outputFormatEnum || []).map((value) => ({
         value: value as ImageCreationSettings["outputFormat"],
@@ -185,10 +202,12 @@ function ImageEditor({
         { value: "local-transparent" as const, label: "本地透明", description: "自动去白底并输出 PNG" },
         { value: "opaque" as const, label: "不透明" },
       ];
-  const imageCountLimit = usesCangyuan
+  const imageCountLimit = is65535GptImage2N ? 1 : usesCangyuan
     ? cangyuanProfile?.fixedOutputCount ?? Math.min(10, Math.max(1, cangyuanProfile?.nMax ?? 1))
     : 8;
-  const imageCountOptions = cangyuanProfile?.fixedOutputCount
+  const imageCountOptions = is65535GptImage2N
+    ? [1]
+    : cangyuanProfile?.fixedOutputCount
     ? [cangyuanProfile.fixedOutputCount]
     : Array.from({ length: imageCountLimit }, (_, index) => index + 1);
   const selectedImageCount = imageCountOptions.includes(settings.count) ? settings.count : imageCountOptions[0] || 1;
@@ -468,6 +487,18 @@ function ImageEditor({
           </span>
         </div>
       )}
+      {is65535Banana3 && <div className="creation-65535-featured-options">
+        <ImageModel65535Options
+          banana3
+          image2n={false}
+          complexity={false}
+          referenceCount={referenceCount}
+          portalZIndex={portalZIndex}
+          settings={settings}
+          onChange={onChange}
+          visibility="mode"
+        />
+      </div>}
       {dock ? (
         <div className="canvas-parameter-groups">
           {imageQualityOptions.length > 0 && <div className="canvas-parameter-group">
@@ -505,9 +536,9 @@ function ImageEditor({
             <div className="canvas-parameter-group">
               <span className="canvas-parameter-group-label">自定义尺寸</span>
               <div className="creation-pixel-fields canvas-parameter-pixels">
-                <label><small>宽度</small><input type="number" min={1} max={16384} value={settings.width} onChange={(event) => update("width", Math.max(1, Number(event.target.value) || 1))} /></label>
+                <label><small>宽度</small><input type="number" min={1} max={imageDimensionLimit} value={settings.width} onChange={(event) => update("width", Math.min(imageDimensionLimit, Math.max(1, Number(event.target.value) || 1)))} /></label>
                 <b>×</b>
-                <label><small>高度</small><input type="number" min={1} max={16384} value={settings.height} onChange={(event) => update("height", Math.max(1, Number(event.target.value) || 1))} /></label>
+                <label><small>高度</small><input type="number" min={1} max={imageDimensionLimit} value={settings.height} onChange={(event) => update("height", Math.min(imageDimensionLimit, Math.max(1, Number(event.target.value) || 1)))} /></label>
               </div>
             </div>
           )}
@@ -687,9 +718,9 @@ function ImageEditor({
                   <div className="canvas-parameter-group">
                     <span className="canvas-parameter-group-label">自定义尺寸</span>
                     <div className="creation-pixel-fields canvas-parameter-pixels">
-                      <label><small>宽度</small><input type="number" min={1} max={16384} value={settings.width} onChange={(event) => update("width", Math.max(1, Number(event.target.value) || 1))} /></label>
+                      <label><small>宽度</small><input type="number" min={1} max={imageDimensionLimit} value={settings.width} onChange={(event) => update("width", Math.min(imageDimensionLimit, Math.max(1, Number(event.target.value) || 1)))} /></label>
                       <b>×</b>
-                      <label><small>高度</small><input type="number" min={1} max={16384} value={settings.height} onChange={(event) => update("height", Math.max(1, Number(event.target.value) || 1))} /></label>
+                      <label><small>高度</small><input type="number" min={1} max={imageDimensionLimit} value={settings.height} onChange={(event) => update("height", Math.min(imageDimensionLimit, Math.max(1, Number(event.target.value) || 1)))} /></label>
                     </div>
                   </div>
                 ) : null}
@@ -754,6 +785,16 @@ function ImageEditor({
                       referenceCount={referenceCount}
                       portalZIndex={portalZIndex}
                       onChange={onChange}
+                    />}
+                    {(is65535Banana3 || is65535GptImage2N || supports65535Complexity) && <ImageModel65535Options
+                      banana3={is65535Banana3}
+                      image2n={is65535GptImage2N}
+                      complexity={supports65535Complexity}
+                      referenceCount={referenceCount}
+                      portalZIndex={portalZIndex}
+                      settings={settings}
+                      onChange={onChange}
+                      visibility="advanced"
                     />}
                     {imageFormatOptions.length > 0 && <label className="creation-field">
                       <small>输出格式</small>
@@ -864,10 +905,10 @@ function ImageEditor({
               <input
                 type="number"
                 min={1}
-                max={16384}
+                max={imageDimensionLimit}
                 value={settings.width}
                 onChange={(event) =>
-                  update("width", Math.max(1, Number(event.target.value) || 1))
+                  update("width", Math.min(imageDimensionLimit, Math.max(1, Number(event.target.value) || 1)))
                 }
               />
             </label>
@@ -877,10 +918,10 @@ function ImageEditor({
               <input
                 type="number"
                 min={1}
-                max={16384}
+                max={imageDimensionLimit}
                 value={settings.height}
                 onChange={(event) =>
-                  update("height", Math.max(1, Number(event.target.value) || 1))
+                  update("height", Math.min(imageDimensionLimit, Math.max(1, Number(event.target.value) || 1)))
                 }
               />
             </label>
@@ -975,6 +1016,16 @@ function ImageEditor({
             portalZIndex={portalZIndex}
             onChange={onChange}
           />}
+          {(is65535Banana3 || is65535GptImage2N || supports65535Complexity) && <ImageModel65535Options
+            banana3={is65535Banana3}
+            image2n={is65535GptImage2N}
+            complexity={supports65535Complexity}
+            referenceCount={referenceCount}
+            portalZIndex={portalZIndex}
+            settings={settings}
+            onChange={onChange}
+                      visibility="advanced"
+                    />}
           {!flat && imageQualityOptions.length > 0 && (
             <label className="creation-field">
               <small>质量</small>

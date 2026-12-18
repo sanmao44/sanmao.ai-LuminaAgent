@@ -40,6 +40,21 @@ test("image card renders history metadata, references, and page-owned actions", 
   assert.match(markup, /参考图/);
 });
 
+test("image card does not show share download even when given its callback", () => {
+  const markup = renderToStaticMarkup(createElement(ImageCard, {
+    item: {
+      ...item,
+      references: [{ id: "ref-1", name: "reference.png", url: "/api/storage/file?name=reference.png", kind: "image" }],
+    },
+    Icon,
+    sourceLabel: () => "直接生成",
+    onDownload: () => {},
+    onDownloadShare: () => {},
+  }));
+  assert.match(markup, /class="download-action"/);
+  assert.doesNotMatch(markup, /下载分享版|download-share-action/);
+});
+
 test("image card keeps selection presentation separate from preview", () => {
   const markup = renderToStaticMarkup(createElement(ImageCard, {
     item,

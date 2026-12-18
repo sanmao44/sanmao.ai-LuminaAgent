@@ -34,6 +34,11 @@ jobs:
         with:
           node-version: 26.15.0
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.0'
+          cache: false
+
       - name: Build self-contained macOS app image
         shell: bash
         env:
@@ -43,10 +48,19 @@ jobs:
           stage="$RUNNER_TEMP/sanmao-dmg-stage"
           app="$stage/SANMAO.AI.app"
           app_root="$app/Contents/Resources/AppRoot"
+          computer_use_stage="$RUNNER_TEMP/sanmao-computer-use-stage"
           output="$RUNNER_TEMP/SANMAO.AI-$RELEASE_VERSION.dmg"
 
-          rm -rf "$stage"
-          mkdir -p "$app_root"
+          rm -rf "$stage" "$computer_use_stage"
+          mkdir -p "$app_root" "$computer_use_stage/source"
+          git clone --quiet --depth 1 --branch v1.0.1 https://github.com/microsoft/Hybrid-Computer-Use.git "$computer_use_stage/source"
+          test "$(git -C "$computer_use_stage/source" rev-parse HEAD)" = "00eaeebe8ac0d275e46f875bdb5347e5f326faa1"
+          (cd "$computer_use_stage/source" && make build-macos)
+          mkdir -p "$app/Contents/Resources/ComputerUseRuntime/arm64" "$app/Contents/Resources/ComputerUseRuntime/x64"
+          ditto "$computer_use_stage/source/artifacts/macos" "$app/Contents/Resources/ComputerUseRuntime/arm64"
+          GOARCH=amd64 make -C "$computer_use_stage/source" build-macos
+          ditto "$computer_use_stage/source/artifacts/macos" "$app/Contents/Resources/ComputerUseRuntime/x64"
+          rm -rf "$computer_use_stage"
           cp -R SANMAO.AI.app/. "$app/"
           rsync -a \
             --exclude '.git' \
@@ -68,6 +82,15 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" = "$RELEASE_VERSION"
           test -f "$app/Contents/Resources/AppRoot/scripts/start-macos.sh"
           test -f "$app/Contents/Resources/AppRoot/package.json"
+          for architecture in arm64 x64; do
+            runtime="$app/Contents/Resources/ComputerUseRuntime/$architecture"
+            test -x "$runtime/computer-use"
+            test -x "$runtime/ComputerUseProvider.app/Contents/MacOS/computer-use-macos-provider"
+            test -f "$runtime/ComputerUseProvider.app/Contents/Frameworks/libComputerUseProviderKit.dylib"
+            test -f "$runtime/ComputerUseProvider.app/Contents/Info.plist"
+            "$runtime/computer-use" --version
+            codesign --verify --deep --strict "$runtime/ComputerUseProvider.app"
+          done
           sh -n "$app/Contents/MacOS/SANMAO.AI"
           sh -n "$app/Contents/Resources/AppRoot/scripts/start-macos.sh"
 

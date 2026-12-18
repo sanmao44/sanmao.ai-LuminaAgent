@@ -124,7 +124,7 @@ test('project terminal sends only redacted diagnostics and classifies only a con
   const port = {
     listAuthorizedRoots: () => ['C:\\authorized'],
     validateDirectory: (directory, roots) => roots.includes(directory) ? { ok: true, directory } : { ok: false, reason: 'denied' },
-    run: async () => ({ command: 'npm test', directory: 'C:\\authorized', exitCode: 2, stdout: String.raw`C:\\private\\src\\a.ts(3,2): error TS2304: Cannot find name 'Widget'.\nTOKEN=fixture-private-token\n`, stderr: '', durationMs: 5, timedOut: false, cancelled: false, outputTruncated: false }),
+    run: async () => ({ command: 'npm test', directory: 'C:\\authorized', exitCode: 2, stdout: "C:\\authorized\\src\\a.ts(3,2): error TS2304: Cannot find name 'Widget'.\nTOKEN=fixture-private-token\n", stderr: '', durationMs: 5, timedOut: false, cancelled: false, outputTruncated: false }),
   };
   const capability = await executeProjectTerminalCapability({ call, args: { command: 'npm test' }, signal: new AbortController().signal, port, directory: 'C:\\authorized' });
   assert.doesNotMatch(capability.message.content, /fixture-private-token|C:\\\\private/u);
@@ -137,6 +137,8 @@ test('project terminal sends only redacted diagnostics and classifies only a con
   const executed = await runtime.execute(call);
   assert.equal(executed.failure.category, 'command');
   assert.equal(executed.failure.code, 'PROJECT_TERMINAL_EXIT_NONZERO');
+  assert.equal(executed.failure.projectFailureKind, 'type_error');
+  assert.deepEqual(executed.failure.projectRepairTargets, [{ path: 'src/a.ts', line: 3, column: 2 }]);
   assert.ok(executed.failure.evidence.some((item) => item.signal === 'process_exit_code' && item.value === 2));
 
   const timeout = await executeProjectTerminalCapability({

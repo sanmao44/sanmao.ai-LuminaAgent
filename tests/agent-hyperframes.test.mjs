@@ -221,6 +221,43 @@ test('render failure preserves the verified HTML and a skipped browser check pre
   assert.doesNotMatch(JSON.stringify(receipts), /private (?:content|body)/);
 });
 
+test('a missing render browser is prepared automatically before HyperFrames starts', async (t) => {
+  const old = process.env.HYPERFRAMES_BROWSER_PATH;
+  process.env.HYPERFRAMES_BROWSER_PATH = path.join(tmpdir(), 'sanmao-browser-not-installed');
+  t.after(() => { if (old === undefined) delete process.env.HYPERFRAMES_BROWSER_PATH; else process.env.HYPERFRAMES_BROWSER_PATH = old; });
+  let prepared = 0;
+  const receipts = [];
+  const commands = [];
+  const { runHyperframes } = createTsRequire(process.cwd(), {
+    '@/lib/store': { getPublicState: () => ({ settings: { videoStoragePath: '' } }) },
+    '@/lib/video-storage': { persistVideoBuffer: async () => ({ bytes: 1, url: '/unused.mp4' }) },
+    '@/lib/artifacts/storage': { artifactStore: { save: async (input) => ({ id: '70ac6090-adfa-4a16-b142-cfe54433567b', name: input.name, size: input.data.length, downloadUrl: '/preview' }) } },
+    [path.resolve('lib/agent/hyperframes-browser')]: { ensureHyperframesBrowser: async ({ onProgress }) => { prepared += 1; onProgress?.(); return process.execPath; } },
+    [path.resolve('lib/agent/local-command-process')]: { runLocalCommand: async (options) => {
+      const command = options.display.args[0];
+      commands.push(command);
+      if (command === 'init') {
+        const directory = path.join(options.directory, options.display.args[1]);
+        await mkdir(directory, { recursive: true });
+        await writeFile(path.join(directory, 'index.html'), '<html><head></head><body><script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script></body></html>');
+      }
+      const stdout = command === 'lint' ? JSON.stringify({ ...lint, ok: true }) : command === 'check' ? JSON.stringify(check) : '';
+      return { id: options.id, label: options.label, directory: options.directory, stdout, stderr: '',
+        state: command === 'render' ? 'failed' : 'succeeded', exitCode: command === 'render' ? 1 : 0, durationMs: 1, outputTruncated: false };
+    } },
+  })('./lib/agent/hyperframes');
+  const result = await runHyperframes({ project: 'demo', output: 'qa.mp4' }, {
+    callId: 'auto-browser', onStep: (step) => receipts.push(step),
+  });
+  assert.equal(prepared, 1);
+  assert.deepEqual(commands, ['init', 'lint', 'check', 'render'], result.error);
+  assert.equal(receipts[0].id, 'auto-browser:browser-setup');
+  assert.equal(receipts[0].state, 'running');
+  assert.ok(receipts.some((step) => step.id === 'auto-browser:browser-setup' && step.state === 'succeeded'));
+  assert.equal(result.ok, false);
+  assert.equal(result.files?.[0].mimeType, 'text/html');
+});
+
 test('render invokes the requested CLI FPS and refuses an MP4 whose probe rate is wrong', async (t) => {
   await useTempData(t);
   const old = process.env.HYPERFRAMES_BROWSER_PATH;

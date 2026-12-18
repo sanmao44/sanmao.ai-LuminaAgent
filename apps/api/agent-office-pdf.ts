@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { applicationJson } from '@/apps/api/agent-application-contract';
 import { collectOfficePdfSources, selectOfficePdfSources } from '@/packages/agent-core/office-pdf';
-import { OFFICE_PDF_EXPORT_TOOL, OFFICE_PDF_SOURCE_LIMIT, type OfficePdfExportPort, type OfficePdfExportResult } from '@/packages/contracts/artifact';
+import { OFFICE_PDF_EXPORT_TOOL, OFFICE_PDF_SOURCE_LIMIT, type OfficePdfExportPort, type OfficePdfExportProgress, type OfficePdfExportResult } from '@/packages/contracts/artifact';
 import type { RuntimeObserver } from '@/packages/contracts/observability';
 import type { AgentGeneratedFile } from '@/packages/contracts/agent';
 import { generatedFileFromArtifact } from '@/packages/tool-runtime/artifact-capability';
@@ -17,7 +17,7 @@ export async function runAgentOfficePdfExport(input: {
   signal: AbortSignal;
   observer: RuntimeObserver;
   runId: string | null;
-  onProgress: () => void;
+  onProgress: (progress?: OfficePdfExportProgress) => void;
   deliverFile?: (file: AgentGeneratedFile) => Promise<AgentGeneratedFile>;
   checkpoint?: (completed: boolean, data: AgentAssistantCheckpointInput) => Promise<void>;
 }) {
@@ -47,7 +47,7 @@ export async function runAgentOfficePdfExport(input: {
     authorize: ({ args }) => args.artifactId === artifactId && Object.keys(args).length === 1
       ? 'allow' : { deny: '只能导出本轮选定的 Office 文件。' },
     execute: async ({ call }) => {
-      invocation.outcome = await input.exportPdf({ artifactId }, input.signal);
+      invocation.outcome = await input.exportPdf({ artifactId }, input.signal, input.onProgress);
       return { results: [{ role: 'tool', tool_call_id: call.id, content: JSON.stringify(invocation.outcome) }] };
     },
   });
@@ -59,7 +59,7 @@ export async function runAgentOfficePdfExport(input: {
   const result = invocation.outcome;
   await input.checkpoint?.(result?.ok === true, { ...activeTool, phase: 'after_tool', outcome: result?.ok ? 'completed' : 'failed' });
   if (result?.ok === false && result.errorCode === 'CAPABILITY_MISSING') {
-    const publicError = '运行 SANMAO.AI 的电脑未找到 LibreOffice。请在这台电脑安装 LibreOffice，或让管理员配置 SANMAO_LIBREOFFICE_PATH，然后重试。';
+    const publicError = 'SANMAO.AI 无法自动准备本机 PDF 转换组件。请检查网络连接和可用磁盘空间后重试；无需手动下载或配置。';
     return applicationJson({ error: publicError, errorCode: result.errorCode, files: [] }, { status: 503, publicError });
   }
   if (!result?.ok) {

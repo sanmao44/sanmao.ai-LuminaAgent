@@ -78,6 +78,15 @@ test('a successful final event carries bounded structured follow-ups', async () 
   assert.deepEqual(events.find((event) => event.type === 'final')?.followUps?.map((item) => item.prompt), ['比较两种方案']);
 });
 
+test('a completed image stream without content directions sends an explicit empty follow-up list', async () => {
+  const events = await eventsFrom(streamAgentResult(responseWith([
+    delta('图片已保存。视觉分析暂时失败。'),
+    `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`,
+  ]), { ...metadata, images: [{ url: '/image.png' }] }));
+
+  assert.deepEqual(events.find((event) => event.type === 'final')?.followUps, []);
+});
+
 
 test('a bounded interrupted text stream continues once without repeating an already emitted prefix', async () => {
   const prefix = 'A'.repeat(512);

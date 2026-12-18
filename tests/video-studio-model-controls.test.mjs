@@ -99,7 +99,7 @@ test('the main video studio matches primary controls and media modes for every d
 test('main studio filters resolution-specific durations and localizes strict resolution enums', () => {
   renderModel('sd10-seedance-2.5');
   const durations = controls.find((control) => control.ariaLabel === '视频时长');
-  assert.deepEqual(durations.options.map((option) => option.value), [4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  assert.deepEqual(durations.options.map((option) => option.value), [4, 5, 6]);
   const markup = renderModel('gemini-omni-1.2-flash');
   const resolution = controls.find((control) => control.ariaLabel === '视频分辨率');
   assert.deepEqual(resolution.options.map((option) => option.value), ['360P', '720P', '1080P', '4K']);

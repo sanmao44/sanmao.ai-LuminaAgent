@@ -88,14 +88,14 @@ test('speech voice registration validates consent, public URL, model and name be
 test('voice list requires a configured model and known registration family', async () => {
   const calls = [];
   const voices = [{ voiceId: 'voice-1', name: '我的配音', status: 'active' }];
-  const result = await application.listSpeechVoices({ modelId: 'registry-model-id', registrationModel: 'minimax-speech-2.8-hd-clone' }, {
+  const result = await application.listSpeechVoices({ modelId: 'registry-model-id', registrationModel: 'minimax-speech-2.8-hd' }, {
     register: async () => voices[0],
     list: async (input) => { calls.push(input); return voices; },
   });
   assert.deepEqual(result, voices);
   assert.deepEqual(calls, [
-    { modelId: 'registry-model-id', registrationModel: 'minimax-speech-2.8-hd-clone' },
-    { modelId: 'registry-model-id', registrationModel: 'minimax-speech-2.8-turbo-clone' },
+    { modelId: 'registry-model-id', registrationModel: 'minimax-speech-2.8-hd' },
+    { modelId: 'registry-model-id', registrationModel: 'minimax-speech-2.8-turbo' },
   ]);
   await assert.rejects(() => application.listSpeechVoices({ modelId: '', registrationModel: 'voice-clone-tts' }, { list: async () => [], register: async () => voices[0] }), /请选择有效的配音模型/);
 });
@@ -106,7 +106,7 @@ test('MiniMax lists combine HD and Turbo registrations by shared voice ID while 
     register: async () => ({ voiceId: 'unused', name: 'unused', status: 'active' }),
     list: async (input) => {
       calls.push(input.registrationModel);
-      return input.registrationModel === 'minimax-speech-2.8-hd-clone'
+      return input.registrationModel === 'minimax-speech-2.8-hd'
         ? [
           { voiceId: 'shared', name: 'HD 名称', status: 'active' },
           { voiceId: 'hd-only', name: 'HD 专用', status: 'active' },
@@ -117,8 +117,8 @@ test('MiniMax lists combine HD and Turbo registrations by shared voice ID while 
         ];
     },
   };
-  const minimaxVoices = await application.listSpeechVoices({ modelId: 'minimax-id', registrationModel: 'minimax-speech-2.8-hd-clone' }, port);
-  assert.deepEqual(calls, ['minimax-speech-2.8-hd-clone', 'minimax-speech-2.8-turbo-clone']);
+  const minimaxVoices = await application.listSpeechVoices({ modelId: 'minimax-id', registrationModel: 'minimax-speech-2.8-hd' }, port);
+  assert.deepEqual(calls, ['minimax-speech-2.8-hd', 'minimax-speech-2.8-turbo']);
   assert.deepEqual(minimaxVoices, [
     { voiceId: 'shared', name: 'HD 名称', status: 'active', previewUrl: 'https://preview.example.test/shared.mp3' },
     { voiceId: 'hd-only', name: 'HD 专用', status: 'active' },
@@ -131,7 +131,7 @@ test('MiniMax lists combine HD and Turbo registrations by shared voice ID while 
 });
 
 test('voice preview application validates configured-model input before calling its port', async () => {
-  const input = { modelId: 'registry-model-id', registrationModel: 'minimax-speech-2.8-hd-clone', previewUrl: 'https://ai.cangyuansuanli.cn/v1/audio/voices/task_123/preview' };
+  const input = { modelId: 'registry-model-id', registrationModel: 'minimax-speech-2.8-hd', previewUrl: 'https://ai.cangyuansuanli.cn/v1/audio/voices/task_123/preview' };
   let received;
   const port = {
     register: async () => ({ voiceId: 'unused', name: 'unused', status: 'active' }),
@@ -209,10 +209,10 @@ test('voice list adapter queries the selected registration model and does not ca
   };
   try {
     const result = await adapter.listCangyuanSpeechVoices({ provider: { baseUrl: 'https://ai.cangyuansuanli.cn', apiKey: 'private-test-key' }, model: { rawId: 'minimax-speech-2.8-hd-tts' } }, {
-      modelId: 'registry-model-id', registrationModel: 'minimax-speech-2.8-hd-clone',
+      modelId: 'registry-model-id', registrationModel: 'minimax-speech-2.8-hd',
     });
     assert.deepEqual(result, [{ voiceId: 'voice-123', name: '样音', status: 'active' }]);
-    assert.equal(calls[0].url, 'https://direct-api.cangyuansuanli.cn/v1/audio/voices?model=minimax-speech-2.8-hd-clone');
+    assert.equal(calls[0].url, 'https://direct-api.cangyuansuanli.cn/v1/audio/voices?model=minimax-speech-2.8-hd');
     assert.equal(calls[0].init.method, 'GET');
     assert.equal(calls[0].init.cache, 'no-store');
     assert.equal(calls[0].init.headers.Authorization, 'Bearer private-test-key');
@@ -276,7 +276,7 @@ test('composition allows only matching Cangyuan speech models and clone registra
       CangyuanSpeechVoiceError: class CangyuanSpeechVoiceError extends Error {},
     },
   })('./apps/api/audio-voice-registration-composition');
-  const request = { ...registrationInput, registrationModel: 'minimax-speech-2.8-hd-clone' };
+  const request = { ...registrationInput, registrationModel: 'minimax-speech-2.8-hd' };
   await module.registerConfiguredSpeechVoice(request);
   assert.equal(calls.length, 1);
   await assert.rejects(() => module.registerConfiguredSpeechVoice({ ...request, registrationModel: 'voice-clone-tts' }), /不匹配/);
@@ -345,7 +345,7 @@ test('preview route requires app authentication and returns proxied audio bytes 
   })('./app/api/audio/voices/preview/route');
   const url = new URL('http://localhost/api/audio/voices/preview');
   url.searchParams.set('modelId', 'registry-model-id');
-  url.searchParams.set('registrationModel', 'minimax-speech-2.8-hd-clone');
+  url.searchParams.set('registrationModel', 'minimax-speech-2.8-hd');
   url.searchParams.set('previewUrl', 'https://ai.cangyuansuanli.cn/v1/audio/voices/task_123/preview');
   const response = await route.GET(new Request(url));
   assert.equal(response.status, 200);

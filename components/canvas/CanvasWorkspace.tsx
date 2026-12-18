@@ -198,7 +198,6 @@ import {
 } from "@/lib/creation/image-presets";
 import { canvasNodeSupportsImagePresets } from "@/lib/canvas/image-presets";
 import { recordModelCall } from "@/lib/model-preferences";
-import { classifyAgentDeliverable } from "@/lib/agent-intent";
 import { getUpscaleCatalogModel } from "@/lib/upscale-catalog";
 import {
   inferCanvasInputRole,
@@ -6838,7 +6837,7 @@ export default function SuperCanvas() {
     const selectedReferences = imageReferenceRequest.references;
     const prompt = resolveImagePresetPrompt(imageReferenceRequest.prompt, presetId, customImagePresets);
     const generationPrompt = isOutpaintSource
-      ? `${prompt}\n\n只填充扩展画布的新增区域，严格沿用原图边缘的场景、透视和光线；原图区域必须保持原样。`
+      ? `${prompt}\n\n只填充扩展画布的新增区域，沿边界连续延展场景、纹理、结构、透视与光线；保持原图主体不变，边缘自然融合，不留硬边或接缝。`
       : prompt;
     if (source?.type === "upscale" && draft.operation === "edit" && (!paramsWithMask.mask || paramsWithMask.mask.url !== source.data.mask?.url)) {
       return notify("局部编辑范围已变化，请重新指定编辑范围。", "error");
@@ -7224,7 +7223,7 @@ export default function SuperCanvas() {
           mask: canvasHistoryMask(params.mask),
       }).then(() => setAssetRefresh((value) => value + 1)).catch(() => addLog("图片生成完成，但写入主界面历史失败"));
       notify(isOutpaintSource
-        ? `已填充 ${result.images.length} 张扩图，原图区域保持原像素`
+        ? `已填充 ${result.images.length} 张扩图，原图主体保持原像素，边缘已羽化融合`
         : source ? `已生成 ${result.images.length} 张新图片，原图已保留` : `已生成 ${result.images.length} 张图片`);
       addLog(`${source ? "图片续生成" : "恢复任务生成"}完成：${result.images.length} 张`);
     } catch (error) {
@@ -7645,11 +7644,6 @@ export default function SuperCanvas() {
         ...contextMessages,
         { role: "user" as const, content: prompt },
       ];
-      const intentDecision = classifyAgentDeliverable(prompt, {
-        messages: contextMessages,
-        hasReferences: referenceNodes.some((node) => node.data.kind === "image" || node.data.kind === "video"),
-        hasFiles: false,
-      });
       const effectiveSettings: AgentCreationSettings = {
         ...settings,
         // An explicit model chosen on the node is authoritative, including
@@ -7732,14 +7726,17 @@ export default function SuperCanvas() {
         const agentReferenceNodes = referenceNodes.filter((node) => node.type === "prompt" || node.data.kind !== "audio");
         const response = await generateCanvasAgent({
           messages: agentMessages,
+          executionMode: "canvas-node",
           model: effectiveSettings.model,
-          webMode: effectiveSettings.webMode,
+          webMode: "off",
           task: request?.agentTask || inferCanvasAgentTask(prompt, agentReferenceNodes.some((node) => node.data.kind === "image")),
           runId: agentRunId,
           signal: agentRequestController.signal,
           ...(request?.durationSeconds !== undefined ? { durationSeconds: request.durationSeconds } : {}),
-          deliverable: request?.agentTask === "one_take_video_prompt" ? "TEXT" : intentDecision.deliverable,
-          intentReason: request?.agentTask === "one_take_video_prompt" ? "一镜到底只需要返回可复制的视频 Prompt" : intentDecision.reason,
+          deliverable: "TEXT",
+          intentReason: request?.agentTask === "one_take_video_prompt"
+            ? "只返回一份可复制的视频提示词"
+            : "画布提示词与文案节点只返回一份文字结果",
           ...(projectBrief ? { projectBrief } : {}),
           references: agentReferenceNodes.map((node) => node.type === "prompt"
             ? { id: `node-ref:${node.id}`, nodeId: node.id, kind: "text" as const, name: String(node.data.name || node.data.role || "文本上下文"), text: String(node.data.text || node.data.agentResponse || "") }
@@ -7785,17 +7782,10 @@ export default function SuperCanvas() {
           resolved.model?.displayName ||
           effectiveSettings.model;
         const imageSettings = readSharedCreationSettings("image", runtime);
-        const expectedDeliverable = request?.agentTask === "one_take_video_prompt"
-          ? "TEXT"
-          : intentDecision.deliverable;
-        const localAllowsImages = expectedDeliverable === "IMAGE" || expectedDeliverable === "BOTH";
-        // 图片由服务端实际工具结果证明，不能被模型返回的 deliverable 文案丢弃。
-        // 仍保留本地任务类型限制，避免文字任务意外把图片接入画布。
-        const acceptedImages = localAllowsImages
-          ? (response.images || []).filter((image) => Boolean(String(image.url || "").trim()))
-          : [];
-        if (response.images?.length && !acceptedImages.length && localAllowsImages)
-          addLog("Agent 返回了图片结果，但图片地址为空，未加入画布");
+        // Agent 节点只交付文字；模型返回的意外图片不会被接入画布。
+        const acceptedImages: NonNullable<typeof response.images> = [];
+        if (response.images?.length)
+          addLog("Agent 节点只接受文字结果，意外返回的图片已忽略");
         const imageNodes = acceptedImages.map((image, index) =>
           createMedia(
             "image",
@@ -15493,3 +15483,4 @@ export default function SuperCanvas() {
 // node/edge/group collections. Keep node cards out of that render path; this
 // matters most when a canvas contains many image previews and rich text.
 export { MemoizedCanvasNodeCard } from "@/components/canvas/CanvasNodeCard";
+

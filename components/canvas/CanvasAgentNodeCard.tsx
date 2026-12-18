@@ -131,7 +131,7 @@ export default function CanvasAgentNodeCard({
           allowRichPaste={false}
           onPaste={onPaste}
           ariaLabel="Agent 任务"
-          placeholder="输入要交给 Agent 的任务…"
+          placeholder="输入画面描述、提示词或文案需求…"
           autoFocus
           onChange={onPromptChange}
           onBlur={(event: FocusEvent<HTMLDivElement>) => {
@@ -160,11 +160,11 @@ export default function CanvasAgentNodeCard({
           }}
         />
       ) : (
-        <div className="canvas-prompt-preview">{String(node.data.text || "双击输入 Agent 任务")}</div>
+        <div className="canvas-prompt-preview">{String(node.data.text || "双击输入提示词或文案需求")}</div>
       )}
       <small>
         {status === "running"
-          ? "Agent 正在思考…"
+          ? "正在整理文字结果…"
           : status === "failed"
             ? String(statusLabel || "Agent 请求失败，可在下方重试")
             : model

@@ -1,6 +1,6 @@
 {
   "name": "sanmao-ai-studio",
-  "version": "0.7.110",
+  "version": "0.7.111",
   "private": true,
   "engines": {
     "node": "^24.0.0 || ^26.0.0"
@@ -8,8 +8,8 @@
   "scripts": {
     "dev": "next dev --webpack -p 3210",
     "build": "next build --webpack",
-    "start": "next start -p 3210",
-    "test": "node --test tests/*.test.mjs",
+    "start": "node scripts/start-app.mjs",
+    "test": "node --test --test-concurrency=4 tests/*.test.mjs",
     "smoke:product": "node --test tests/smoke/product-smoke.test.mjs",
     "typecheck": "tsc --noEmit --incremental false",
     "validate:update": "node scripts/validate-update-manifest.mjs --strict",

@@ -61,4 +61,14 @@ export type OfficePdfExportResult =
       exitCode?: number;
     };
 
-export type OfficePdfExportPort = (input: OfficePdfExportInput, signal: AbortSignal) => Promise<OfficePdfExportResult>;
+export type OfficePdfExportProgress = {
+  stage: 'checking' | 'downloading' | 'installing' | 'converting';
+  downloadedBytes?: number;
+  totalBytes?: number;
+};
+
+export type OfficePdfExportPort = (
+  input: OfficePdfExportInput,
+  signal: AbortSignal,
+  onProgress?: (progress: OfficePdfExportProgress) => void,
+) => Promise<OfficePdfExportResult>;

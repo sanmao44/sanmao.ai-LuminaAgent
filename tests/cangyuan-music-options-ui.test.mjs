@@ -76,7 +76,7 @@ test('Suno stem UI makes type optional and only requires a track name for advanc
 });
 
 test('audio-node option layout renders every registered music and sound-effect model profile', () => {
-  assert.equal(CANGYUAN_MUSIC_MODEL_PROFILE_LIST.length, 24);
+  assert.equal(CANGYUAN_MUSIC_MODEL_PROFILE_LIST.length, 30);
 
   for (const profile of CANGYUAN_MUSIC_MODEL_PROFILE_LIST) {
     const markup = renderToStaticMarkup(createElement(CangyuanMusicOptionsFields, {
@@ -145,7 +145,7 @@ test('Lyria canvas options keep every parameter visible in a compact two-column 
 });
 
 test('music option controls take their limits from the selected model profile', () => {
-  const sunoV6 = renderSunoV6Options({ duration: 10, style_text: 'dream pop' });
+  const sunoV6 = renderSunoV6Options({ duration: 10, style_text: 'dream pop', sunoPreview: true, lyrics: 'stay with me' });
   assert.match(sunoV6, /maxLength="1000"[^>]*>dream pop</);
   assert.match(sunoV6, /type="number" min="10" max="360" step="1"[^>]*value="10"/);
   assert.match(sunoV6, /请求数量参数固定为 1；实际结果通常返回 2 首/);
@@ -176,7 +176,7 @@ test('Suno sound effect keys show Chinese names and keep accepted values unchang
 });
 
 test('music UI translates recommended versions and preserves custom server-supported choices', () => {
-  const markup = renderSunoV6Options({ version: 'future-v7', vocalGender: 'future-voice' });
+  const markup = renderSunoV6Options({ version: 'future-v7', vocalGender: 'future-voice', sunoPreview: true, lyrics: 'stay with me' });
   assert.match(markup, /data-value="v6">自然人声/);
   assert.match(markup, /data-value="v6-wild">大胆明亮/);
   assert.match(markup, /data-value="v6-mini">快速轻量/);

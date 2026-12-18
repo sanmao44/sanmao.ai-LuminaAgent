@@ -43,6 +43,7 @@ export function createCangyuanMediaTaskService(dependencies: CangyuanMediaTaskSe
     if (runtime.provider.type !== 'openai-compatible') throw new Error('请选择兼容接口的服务商模型');
     if (runtime.provider.creativeTaskProtocol !== 'cangyuan-creative-v1') throw new Error('请为服务商启用音乐与三维任务接口，再选择模型');
     const musicProfile = options.kind === 'music' ? getCangyuanMusicModelProfile(runtime.model.rawId) : null;
+    if (musicProfile?.creatable === false) throw new Error(`${musicProfile.modelId} 已停止新建任务`);
     const isSoundEffect = musicProfile?.family === 'suno-sfx' || musicProfile?.family === 'elevenlabs-sfx';
     const requiredCapability = options.kind === 'music' ? isSoundEffect ? 'sound-effect' : 'music-generate' : '3d-generate';
     if (!runtime.model.capabilities.includes(requiredCapability)) {
@@ -211,10 +212,9 @@ function validate3DInput(modelId: string, input: { prompt?: string } & Cangyuan3
 
 function withThreeDOutputFormats(task: CangyuanMediaTask, outputs: CangyuanMediaTask['outputs']) {
   if (task.kind !== '3d') return outputs;
-  const isQuad = task.input.quad === true;
   return outputs.map((output) => ({
     ...output,
-    artifactType: isQuad ? 'fbx' as const : output.artifactType || 'glb' as const,
+    artifactType: output.artifactType || (/\.fbx(?:[?#]|$)/i.test(output.url || '') ? 'fbx' as const : 'glb' as const),
   }));
 }
 

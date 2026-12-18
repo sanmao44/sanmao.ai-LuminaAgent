@@ -6,8 +6,10 @@ import { classifyAudioModelPurpose } from './audio-model-classification';
 import { MAX_IMAGE_REFERENCES } from '@/packages/contracts/creative';
 import type { ImageModelParameters, ImageOutputFormat } from '@/packages/contracts/creative';
 import type { ImageDownloadAuth } from './image-storage';
+import { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } from './65535-image-capabilities';
 import { inferNativeSearch } from './native-search-detection';
 import { inferModelKind } from './model-kind';
+import { getSpeechModelProfile } from '../packages/contracts/audio-synthesis';
 import { agnesModelCatalog } from './agnes';
 import { inspectJimengCli } from './jimeng-cli';
 import { getCangyuanImageModelProfile } from './cangyuan-image-capabilities';
@@ -19,7 +21,7 @@ import { isPublicImageAddress, providerImageReferenceReader, PROVIDER_IMAGE_REFE
 import { isIP } from 'node:net';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
@@ -217,7 +219,7 @@ function discoveredModelCapabilities(item: any, provider?: RuntimeProvider, id =
   if (/audio[-_ ]?transcri|\/audio\/transcriptions|speech[-_ ]?to[-_ ]?text|\basr\b|\bstt\b/i.test(text)) {
     capabilities.push('transcription');
   }
-  if (/text[-_ ]?to[-_ ]?speech|speech[-_ ]?(?:synthesis|generation)|\btts\b|\/audio\/speech(?:[/?"'\s]|$)/i.test(text)) {
+  if (/text[-_ ]?to[-_ ]?speech|speech[-_ ]?(?:synthesis|generation)|\btts\b|\/audio\/speech(?:[/?"'\s]|$)/i.test(text) || (isCangyuanProvider(provider) && Boolean(getSpeechModelProfile(id, 'cangyuan')))) {
     capabilities.push('speech');
   }
   if (/text[-_ ]?to[-_ ]?music|music[-_ ]?(?:generation|generate|creation)|\/music\/(?:generations|generate)(?:[/?"'\s]|$)/i.test(text)) {
@@ -362,7 +364,7 @@ function videoProviderEndpoint(provider: RuntimeProvider, path: string | undefin
   return `${base}${baseHasV1 && targetHasV1 ? normalizedTarget.slice(3) || '/' : normalizedTarget}`;
 }
 
-function is65535Provider(provider: RuntimeProvider) {
+export function is65535Provider(provider: Pick<RuntimeProvider, 'platform' | 'baseUrl' | 'videoBaseUrl'>) {
   return provider.platform === '65535' || /65535\.space/i.test(provider.baseUrl || '') || /65535\.space/i.test(provider.videoBaseUrl || '');
 }
 
@@ -1175,7 +1177,6 @@ async function mergeVideoDiscoveredModels(provider: RuntimeProvider, models: Dis
   }
   return [...byId.values()];
 }
-
 export async function testProviderConnection(provider: RuntimeProvider) {
   if (is65535ClaudeCodeProvider(provider)) {
     return {
@@ -1413,10 +1414,165 @@ export function normalizeProviderImages(data: any, options: { allowSvgOutput?: b
   return validImages;
 }
 
+export function build65535ImageTaskRequest(rawModelId: string, input: ImageModelParameters & {
+  prompt: string;
+  aspectRatio?: string;
+  count?: number;
+  width?: number;
+  height?: number;
+  sizeMode?: 'system' | 'custom';
+  resolution?: string;
+  quality?: string;
+  responseFormat?: 'url' | 'b64_json';
+  thinkingLevel?: 'minimal' | 'medium' | 'high';
+  mask?: string;
+  references?: string[];
+}) {
+  const task = input.imageTask;
+  const isBanana3 = is65535Banana3Model(rawModelId);
+  const isGptImage2N = is65535GptImage2NModel(rawModelId);
+  const resolution = String(input.resolution || '').toUpperCase();
+  if (task && task !== 'RASTER_LAYERING' && task !== 'SVG_LAYERING') throw new Error('65535 图片分层任务无效。');
+  if (task && !isBanana3) throw new Error('65535 图片分层任务仅支持 gemini-nano-banana-3。');
+  if (isBanana3 && resolution && !['自动', 'AUTO'].includes(resolution)
+    && !BANANA3_IMAGE_RESOLUTIONS.includes(resolution as (typeof BANANA3_IMAGE_RESOLUTIONS)[number])) {
+    throw new Error('Banana 3 只支持 1K、2K、4K 或 8K 分辨率。');
+  }
+  if (task === 'SVG_LAYERING' && resolution && !['自动', 'AUTO', '1K', '2K'].includes(resolution)) {
+    throw new Error('SVG 分层最高支持 2K，请降低分辨率后重试。');
+  }
+  if (task && Number(input.count || 1) !== 1) throw new Error('Banana 3 分层模式一次只能生成一组图层。');
+  if (task === 'SVG_LAYERING' && input.sizeMode === 'custom'
+    && Math.max(Number(input.width || 0), Number(input.height || 0)) > BANANA3_SVG_MAX_DIMENSION) {
+    throw new Error('SVG 分层自定义尺寸的宽和高都不能超过 2048。');
+  }
+  if (isGptImage2N && resolution && !['自动', 'AUTO'].includes(resolution)
+    && !GPT_IMAGE_2_N_RESOLUTIONS.includes(resolution as (typeof GPT_IMAGE_2_N_RESOLUTIONS)[number])) {
+    throw new Error('65535 gpt-image-2-n 不支持原生 4K，请选择 1K 或 2K。');
+  }
+  if (isGptImage2N && Number(input.count || 1) !== 1) {
+    throw new Error('65535 gpt-image-2-n 不支持数量参数；请在提示词中说明需要生成几张图片。');
+  }
+  if (input.thinkingLevel !== undefined
+    && (!isBanana3
+      || !['minimal', 'medium', 'high'].includes(input.thinkingLevel))) {
+    throw new Error('思考档位仅支持 65535 gemini-nano-banana-3 模型，允许 minimal、medium 或 high。');
+  }
+  if (input.complexity !== undefined
+    && (!is65535ImageComplexityModel(rawModelId)
+      || (input.complexity !== 'low' && input.complexity !== 'medium' && input.complexity !== 'high'))) {
+    throw new Error('规划复杂度仅支持 65535 GPT Image 2.6 系列，允许 low、medium 或 high。');
+  }
+  const references = input.references || [];
+  if (task && references.length > 1) throw new Error('Banana 3 分层模式最多接受一张参考图。');
+  const taskInstructions = task === 'RASTER_LAYERING'
+    ? '请将画面拆分为可独立编辑的 PNG 图层并分别输出。第一层为不含主体的完整背景，须补全被遮挡区域；后续每个主体、装饰、文字分别放在独立图层，并保留透明背景。所有图层使用相同画布尺寸和坐标，叠加后应还原完整画面。不要输出图层拼图。'
+    : task === 'SVG_LAYERING'
+      ? '将画面输出为可独立编辑的 SVG 图层。每层使用相同画布和 viewBox，并保持原始位置与比例，叠加后还原完整构图。'
+      : '';
+  const aspect = String(input.aspectRatio || '').trim();
+  const size = input.sizeMode === 'custom' && Number(input.width) > 0 && Number(input.height) > 0
+    ? mapRatioToSize(aspect || '自动', input.width, input.height)
+    : aspect && aspect !== '自动' && aspect !== 'auto' && aspect !== '自定义'
+      ? aspect
+      : undefined;
+  const generationConfig: Record<string, unknown> = {};
+  const thinkingLevel = input.thinkingLevel?.toUpperCase();
+  if (thinkingLevel) {
+    generationConfig.thinkingConfig = {
+      thinkingLevel,
+      includeThoughts: false,
+    };
+  }
+  if (task === 'SVG_LAYERING') {
+    generationConfig.imageConfig = { task: 'SVG_LAYERING' };
+  } else if (task === 'RASTER_LAYERING') {
+    generationConfig.imageConfig = { imageOutputOptions: { mimeType: 'image/png' } };
+  }
+  return {
+    kind: 'image',
+    model: rawModelId,
+    input: {
+      prompt: [input.prompt.trim(), taskInstructions].filter(Boolean).join('\n\n'),
+      ...(size ? { size } : {}),
+      ...(input.resolution && input.resolution !== '自动' && input.sizeMode !== 'custom' ? { resolution: input.resolution.toLowerCase() } : {}),
+      ...(input.quality && !['自动', 'auto'].includes(input.quality) && !isGptImage2N ? { quality: input.quality } : {}),
+      ...(input.count && input.count > 1 && !isGptImage2N ? { n: input.count } : {}),
+      ...(input.responseFormat ? { response_format: input.responseFormat } : {}),
+      ...(references.length === 1 ? { image: references[0] } : references.length ? { image_urls: references } : {}),
+      ...(input.mask ? { mask: input.mask } : {}),
+      ...(input.complexity ? { complexity: input.complexity } : {}),
+      ...(Object.keys(generationConfig).length ? { generationConfig } : {}),
+    },
+  };
+}
+
 function normalizeImages(data: any, allowSvgOutput = false): GeneratedImage[] {
   return normalizeProviderImages(data, { allowSvgOutput });
 }
 
+function normalize65535TaskImages(data: any, allowSvgOutput = false): GeneratedImage[] {
+  const images = normalizeImages(data, allowSvgOutput);
+  const candidates = [data?.task, data?.data, data].filter((value) => value && typeof value === 'object' && !Array.isArray(value));
+  const source = candidates.find((value) => value.cost_usd !== undefined
+    || value.image_size_tier !== undefined
+    || value.size !== undefined
+    || value.expires_at !== undefined);
+  if (!images.length || !source) return images;
+  const costUsd = Number(source.cost_usd ?? source.costUsd);
+  const metadata = {
+    ...(Number.isFinite(costUsd) ? { costUsd } : {}),
+    ...(typeof source.image_size_tier === 'string' ? { imageSizeTier: source.image_size_tier } : {}),
+    ...(typeof source.size === 'string' ? { size: source.size } : {}),
+    ...(typeof source.expires_at === 'string' ? { expiresAt: source.expires_at } : {}),
+  };
+  if (Object.keys(metadata).length) {
+    Object.defineProperty(images[0], 'providerTaskMetadata', { value: metadata, enumerable: false });
+  }
+  return images;
+}
+
+export type Accepted65535ImageTaskResult =
+  | { status: 'pending'; message?: string }
+  | { status: 'success'; images: GeneratedImage[] }
+  | { status: 'error'; error: string };
+
+/** Query an already accepted 65535 task once. This never submits or retries generation. */
+export async function query65535ImageTask(
+  provider: RuntimeProvider,
+  taskId: string,
+  options: { allowSvgOutput?: boolean; signal?: AbortSignal } = {},
+): Promise<Accepted65535ImageTaskResult> {
+  if (!is65535Provider(provider)) throw new Error('该任务不是 65535 图片任务。');
+  const normalizedTaskId = String(taskId || '').trim();
+  if (!normalizedTaskId || normalizedTaskId.length > 200) throw new Error('65535 图片任务编号无效。');
+  const url = videoProviderEndpoint(provider, undefined, '/v1/tasks/' + encodeURIComponent(normalizedTaskId));
+  let data: unknown;
+  try {
+    data = await fetchJson(url, { method: 'GET', headers: authHeaders(provider) }, 30000, options.signal, options.allowSvgOutput === true);
+  } catch (error) {
+    return { status: 'pending', message: error instanceof Error ? error.message : '查询 65535 图片任务失败，请稍后重试。' };
+  }
+
+  const images = extractImages(data, options.allowSvgOutput === true);
+  if (images.length) return { status: 'success', images: normalize65535TaskImages(data, options.allowSvgOutput === true) };
+
+  const status = taskStatusFrom(data);
+  if (/(fail|error|cancel|reject|expired)/.test(status)) {
+    const record = data as {
+      error?: { message?: unknown } | string;
+      error_message?: unknown;
+      error_code?: unknown;
+      message?: unknown;
+    };
+    const nestedMessage = typeof record.error === 'object' && record.error ? record.error.message : undefined;
+    return { status: 'error', error: String(nestedMessage || record.error_message || record.error_code || record.error || record.message || '65535 图片任务失败：' + status) };
+  }
+  if (/^(done|complete|completed|success|succeeded|finished)$/.test(status)) {
+    return { status: 'error', error: '65535 图片任务 ' + normalizedTaskId + ' 已完成，但没有返回可读取的图片结果。' };
+  }
+  return { status: 'pending', message: status ? '65535 图片任务仍在处理中（' + status + '）。' : '65535 尚未返回任务结果，请稍后再次查询。' };
+}
 export function buildAgnesImagePayload(rawModelId: string, input: { prompt: string; aspectRatio?: string; count?: number; width?: number; height?: number; quality?: string; resolution?: string; outputFormat?: 'png' | 'jpeg' | 'webp'; responseFormat?: 'url' | 'b64_json'; background?: 'transparent' | 'opaque' }, references: string[] = []) {
   const count = Math.max(1, Math.min(8, Number(input.count || 1)));
   const is21 = /agnes-image-2\.1/i.test(rawModelId);
@@ -1498,9 +1654,11 @@ function taskStatusEndpoint(provider: RuntimeProvider, taskId: string, initial: 
   ].find((value) => typeof value === 'string' && value.trim());
   if (explicit) {
     const path = String(explicit).trim().replaceAll('{taskId}', encodeURIComponent(taskId)).replaceAll('{task_id}', encodeURIComponent(taskId));
-    return providerEndpoint(provider, path, path);
+    return is65535Provider(provider)
+      ? videoProviderEndpoint(provider, path, path)
+      : providerEndpoint(provider, path, path);
   }
-  if (provider.platform === '65535') return providerEndpoint(provider, `/v1/tasks/${encodeURIComponent(taskId)}`, `/v1/tasks/${encodeURIComponent(taskId)}`);
+  if (is65535Provider(provider)) return videoProviderEndpoint(provider, `/v1/tasks/${encodeURIComponent(taskId)}`, `/v1/tasks/${encodeURIComponent(taskId)}`);
   if (isModelScopeProvider(provider)) return modelScopeTaskEndpoint(provider, taskId);
   return '';
 }
@@ -1530,7 +1688,7 @@ function isAcceptedProviderTask(error: unknown) {
   return Boolean(value?.providerAcceptedTask || value?.providerPossiblyAccepted);
 }
 
-async function waitForImageTask(provider: RuntimeProvider, initial: any, signal?: AbortSignal) {
+async function waitForImageTask(provider: RuntimeProvider, initial: any, signal?: AbortSignal, allowSvgOutput = false) {
   const taskId = taskIdFrom(initial);
   if (!taskId) return normalizeImages(initial);
   const statusUrl = taskStatusEndpoint(provider, taskId, initial);
@@ -1539,33 +1697,47 @@ async function waitForImageTask(provider: RuntimeProvider, initial: any, signal?
   }
   const deadline = Date.now() + IMAGE_REQUEST_TIMEOUT;
   let detachedFromCaller = false;
+  let intervalMs = 2000;
   while (Date.now() < deadline) {
     detachedFromCaller ||= Boolean(signal?.aborted);
     const pollSignal = detachedFromCaller ? undefined : signal;
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(resolve, 1800);
+      const timer = setTimeout(resolve, intervalMs);
       pollSignal?.addEventListener('abort', () => { clearTimeout(timer); reject(pollSignal.reason || new Error('GENERATION_CANCELLED')); }, { once: true });
     });
     let data: any;
     try {
-      data = await fetchJson(statusUrl, { method: 'GET', headers: { ...authHeaders(provider), ...modelScopeTaskHeaders(provider) } }, 30000, pollSignal);
+      data = await fetchJson(statusUrl, { method: 'GET', headers: { ...authHeaders(provider), ...modelScopeTaskHeaders(provider) } }, 30000, pollSignal, allowSvgOutput);
     } catch (error) {
+      const failure = error as ProviderFailure | null;
+      const status = Number(failure?.providerStatus || failure?.status || 0);
+      if (status === 429) {
+        const retryAfterMs = Number(failure?.providerRetryAfterMs || 0);
+        intervalMs = Math.min(30000, Math.max(5000, Math.ceil(intervalMs * 2), retryAfterMs));
+        continue;
+      }
       throw acceptedProviderTaskError(error, taskId);
     }
-    const images = extractImages(data);
-    if (images.length) return normalizeImages(data);
+    const images = extractImages(data, allowSvgOutput);
+    if (images.length) return is65535Provider(provider)
+      ? normalize65535TaskImages(data, allowSvgOutput)
+      : normalizeImages(data, allowSvgOutput);
     const status = taskStatusFrom(data);
     if (/(fail|error|cancel|reject|expired)/.test(status)) {
-      throw terminalProviderTaskError(String(data?.error?.message || data?.error_message || data?.error || data?.message || `图片任务失败：${status}`));
+      throw terminalProviderTaskError(String(data?.error?.message || data?.error_message || data?.error_code || data?.error || data?.message || `图片任务失败：${status}`));
     }
+    if (/^(done|complete|completed|success|succeeded|finished)$/.test(status)) {
+      throw terminalProviderTaskError(`图片任务 ${taskId} 已完成，但没有返回可读取的图片结果。`);
+    }
+    intervalMs = Math.min(5000, Math.ceil(intervalMs * 1.25));
   }
   throw acceptedProviderTaskError(new Error(`图片任务 ${taskId} 等待超时，请稍后到服务商控制台查看任务状态`), taskId);
 }
 
-async function waitForCangyuanImageTask(provider: RuntimeProvider, initial: any, endpoint: 'generations' | 'edits', signal?: AbortSignal, allowSvgOutput = false) {
+async function waitForCangyuanImageTask(provider: RuntimeProvider, initial: any, signal?: AbortSignal, allowSvgOutput = false) {
   const taskId = taskIdFrom(initial);
   if (!taskId) return normalizeImages(initial, allowSvgOutput);
-  const statusUrl = providerEndpoint(provider, `/images/${endpoint}/${encodeURIComponent(taskId)}`, `/images/${endpoint}/${encodeURIComponent(taskId)}`);
+  const statusUrl = providerEndpoint(provider, `/images/tasks/${encodeURIComponent(taskId)}`, `/images/tasks/${encodeURIComponent(taskId)}`);
   const deadline = Date.now() + IMAGE_REQUEST_TIMEOUT;
   let detachedFromCaller = false;
   while (Date.now() < deadline) {
@@ -1585,7 +1757,7 @@ async function waitForCangyuanImageTask(provider: RuntimeProvider, initial: any,
     if (images.length) return normalizeImages(data, allowSvgOutput);
     const status = taskStatusFrom(data);
     if (/(fail|error|cancel|reject|expired)/.test(status)) {
-      throw terminalProviderTaskError(String(data?.error?.message || data?.error_message || data?.error || data?.message || `沧元图片任务失败：${status}`));
+      throw terminalProviderTaskError(String(data?.error?.message || data?.error_message || data?.error_code || data?.error || data?.message || `沧元图片任务失败：${status}`));
     }
     if (/(complete|success|succeed|finished)/.test(status)) {
       throw terminalProviderTaskError(`沧元图片任务 ${taskId} 已完成，但响应中没有可用图片结果。`);
@@ -1608,11 +1780,14 @@ type CangyuanImageRequestInput = ImageModelParameters & {
   responseFormat?: 'url' | 'b64_json';
   background?: 'transparent' | 'opaque' | 'auto';
   fidelity?: 'high' | 'low';
+  task?: 'UPSCALE';
+  upscaleFactor?: number | '2' | '4';
 };
 
 function cangyuanParameterError(model: string, parameter: string, value: string) {
   const labels: Record<string, string> = {
     resolution: '输出清晰度', tier: '生成档位', series: '图片系列', variant: '生成模式', seed: '随机种子',
+    task: '图像任务', upscale_factor: '放大倍率',
     enable_prompt_expansion: '提示词扩写', quality: '图片质量', output_format: '输出格式',
     background: '背景方式', response_format: '响应格式', input_fidelity: '参考图保真度',
     size: '图片尺寸', aspect_ratio: '图片比例', style: '风格偏好', negative_prompt: '不希望出现的内容',
@@ -1646,8 +1821,11 @@ function buildCangyuanImageParameters(rawModelId: string, input: CangyuanImageRe
   if (!Number.isInteger(requestedCount) || requestedCount < 1) {
     throw new Error('沧元图片生成数量必须是正整数。');
   }
-  const count = requestedCount;
   const profile = getCangyuanImageModelProfile(rawModelId);
+  if (profile?.fixedOutputCount && requestedCount !== 1 && requestedCount !== profile.fixedOutputCount) {
+    throw new Error(`沧元模型 ${rawModelId} 每次固定返回 ${profile.fixedOutputCount} 张。`);
+  }
+  const count = profile?.fixedOutputCount ?? requestedCount;
   if (!profile) {
     if (input.references.length) throw new Error(`沧元图片模型 ${rawModelId} 未在公开模型文档中登记，无法确认参考图支持；请改用已登记模型。`);
     if (input.mask) throw new Error(`沧元图片模型 ${rawModelId} 未在公开模型文档中登记，无法确认蒙版支持；请改用已登记模型。`);
@@ -1685,7 +1863,23 @@ function buildCangyuanImageParameters(rawModelId: string, input: CangyuanImageRe
     throw new Error(`沧元模型 ${rawModelId} 的提示词最多 ${profile.promptMaxLength} 个字符。`);
   }
 
-  if (count > (profile.nMax ?? 1)) {
+  if (input.thinkingLevel !== undefined) {
+    if (!profile.supportsThinkingLevel || !['minimal', 'medium', 'high'].includes(input.thinkingLevel)) {
+      throw cangyuanParameterError(rawModelId, 'thinking_level', input.thinkingLevel);
+    }
+  }
+
+  const isBananaUpscale = profile.supportsUpscaleTask && input.task === 'UPSCALE';
+  const isTopaz = profile.cangyuanImageTask?.startsWith('topaz-') === true;
+  if (!input.prompt.trim() && !isBananaUpscale && !isTopaz) throw new Error(`沧元模型 ${rawModelId} 需要填写提示词。`);
+  if (input.task !== undefined && !isBananaUpscale) throw cangyuanParameterError(rawModelId, 'task', input.task);
+  if ((isBananaUpscale || isTopaz) && endpoint !== 'generations') throw new Error(`${rawModelId} 的图像处理任务仅支持生图接口。`);
+  if (isBananaUpscale && input.references.length !== 1) throw new Error('Banana 3 高清放大需要且只需要一张参考图。');
+  if (input.upscaleFactor !== undefined && profile.cangyuanImageTask !== 'topaz-precision' && profile.cangyuanImageTask !== 'topaz-generative') {
+    throw cangyuanParameterError(rawModelId, 'upscale_factor', String(input.upscaleFactor));
+  }
+
+  if (!profile.fixedOutputCount && count > (profile.nMax ?? 1)) {
     throw new Error(`沧元模型 ${rawModelId} 文档中的 n 最大值为 ${profile.nMax ?? 1}，请将生成数量调低。`);
   }
   if (input.outputFormat === 'svg') {
@@ -1717,6 +1911,16 @@ function buildCangyuanImageParameters(rawModelId: string, input: CangyuanImageRe
   }
 
   const parameters: Record<string, unknown> = {};
+  if (isBananaUpscale) parameters.task = 'UPSCALE';
+  if (profile.cangyuanImageTask === 'topaz-precision') {
+    const factor = input.upscaleFactor === undefined ? 2 : typeof input.upscaleFactor === 'number' ? input.upscaleFactor : Number(input.upscaleFactor);
+    if (!Number.isFinite(factor) || factor < 1 || factor > 4) throw cangyuanParameterError(rawModelId, 'upscale_factor', String(input.upscaleFactor));
+    parameters.upscale_factor = factor;
+  } else if (profile.cangyuanImageTask === 'topaz-generative') {
+    const factor = input.upscaleFactor === undefined ? '2' : input.upscaleFactor;
+    if (factor !== '2' && factor !== '4') throw cangyuanParameterError(rawModelId, 'upscale_factor', String(factor));
+    parameters.upscale_factor = factor;
+  }
   const resolutionOptions = profile.resolutionEnum || [];
   if (resolutionOptions.length) {
     const requestedResolution = input.resolution || profile.resolutionDefault;
@@ -1880,6 +2084,7 @@ function buildCangyuanImageParameters(rawModelId: string, input: CangyuanImageRe
   addAdvancedNumber('sw', 'sw', 'sw', input.styleWeight, 0, 1000, 10);
   addAdvancedNumber('weird', 'weird', 'weird', input.weird, 0, 3000, 50);
 
+  if (!isBananaUpscale && !isTopaz) {
   const requestedRatio = !input.aspectRatio
     ? '1:1'
     : ['auto', '自动'].includes(input.aspectRatio)
@@ -1946,6 +2151,8 @@ function buildCangyuanImageParameters(rawModelId: string, input: CangyuanImageRe
     if (input.resolution && !['1K', 'auto', '自动'].includes(input.resolution.toUpperCase())) throw cangyuanParameterError(rawModelId, 'resolution', input.resolution);
   }
 
+  }
+
   if (input.quality && input.quality !== '自动') {
     if (!profile.qualityEnum.includes(input.quality)) throw cangyuanParameterError(rawModelId, 'quality', input.quality);
     parameters.quality = input.quality;
@@ -1958,9 +2165,10 @@ function buildCangyuanImageParameters(rawModelId: string, input: CangyuanImageRe
     if (profile.backgroundEnum.includes(input.background)) parameters.background = input.background;
     else if (input.background !== 'auto') throw cangyuanParameterError(rawModelId, 'background', input.background);
   }
+  if (input.thinkingLevel) parameters.thinking_level = input.thinkingLevel;
   if (input.responseFormat && input.responseFormat !== 'url') throw cangyuanParameterError(rawModelId, 'response_format', input.responseFormat);
   if (input.fidelity && input.fidelity !== 'high') throw cangyuanParameterError(rawModelId, 'input_fidelity', input.fidelity);
-  if (count > 1) parameters.n = count;
+  if (!profile.fixedOutputCount && count > 1) parameters.n = count;
   return { count, parameters };
 }
 
@@ -1972,6 +2180,9 @@ async function generateCangyuanImage(
   signal?: AbortSignal,
 ) {
   const { count, parameters } = buildCangyuanImageParameters(rawModelId, input, endpoint);
+  const profile = getCangyuanImageModelProfile(rawModelId);
+  const isBananaUpscale = profile?.supportsUpscaleTask === true && input.task === 'UPSCALE';
+  const isTopaz = profile?.cangyuanImageTask?.startsWith('topaz-') === true;
   const allowSvgOutput = endpoint === 'generations' && input.outputFormat === 'svg';
   if (input.markupImage && endpoint !== 'edits') throw cangyuanParameterError(rawModelId, 'markup', '仅支持改图');
   if (input.markupImage && input.mask) throw cangyuanParameterError(rawModelId, 'markup', '不能与蒙版同时使用');
@@ -2010,6 +2221,17 @@ async function generateCangyuanImage(
         .then((prepared) => uploadCangyuanImage(provider, prepared, signal))),
     ];
     markupUpload = uploadCangyuanImage(provider, markup, signal);
+  } else if (isTopaz) {
+    const prepared = await prepareCangyuanImageUpload(provider, input.references[0], signal);
+    let metadata: sharp.Metadata;
+    try { metadata = await sharp(prepared.bytes).metadata(); }
+    catch { throw providerImageInputError('无法读取 Topaz 参考图的像素尺寸，请重新上传有效图片。'); }
+    if (!metadata.width || !metadata.height) throw providerImageInputError('Topaz 参考图缺少有效的像素尺寸。');
+    const sourceMegapixels = Number(((metadata.width * metadata.height) / 1_000_000).toFixed(4));
+    parameters.source_megapixels = sourceMegapixels;
+    const upscaleFactor = Number(parameters.upscale_factor);
+    if (Number.isFinite(upscaleFactor)) parameters.output_megapixels = Number((sourceMegapixels * upscaleFactor ** 2).toFixed(4));
+    referenceUploads = [uploadCangyuanImage(provider, prepared, signal)];
   } else {
     referenceUploads = input.references.map((reference) => prepareCangyuanImageUpload(provider, reference, signal)
       .then((prepared) => uploadCangyuanImage(provider, prepared, signal)));
@@ -2024,11 +2246,11 @@ async function generateCangyuanImage(
   if (markup) parameters.markup = markup;
   const body: Record<string, unknown> = {
     model: rawModelId,
-    prompt: input.prompt,
+    ...(!isBananaUpscale && !isTopaz ? { prompt: input.prompt } : {}),
     async: true,
-    ...(count > 1 ? { n: count } : {}),
+    ...(!profile?.fixedOutputCount && count > 1 ? { n: count } : {}),
     ...parameters,
-    ...(references.length ? { images: references } : {}),
+    ...(isTopaz && references.length ? { image_url: references[0] } : references.length ? { images: references } : {}),
     ...(mask ? { mask } : {}),
   };
   const data = await fetchJson(providerEndpoint(provider, `/images/${endpoint}`, `/images/${endpoint}`), {
@@ -2037,7 +2259,7 @@ async function generateCangyuanImage(
     body: JSON.stringify(body),
   }, IMAGE_REQUEST_TIMEOUT, signal, allowSvgOutput);
   if (extractImages(data, allowSvgOutput).length) return normalizeImages(data, allowSvgOutput);
-  if (taskIdFrom(data)) return waitForCangyuanImageTask(provider, data, endpoint, signal, allowSvgOutput);
+  if (taskIdFrom(data)) return waitForCangyuanImageTask(provider, data, signal, allowSvgOutput);
   return normalizeImages(data, allowSvgOutput);
 }
 
@@ -2063,7 +2285,7 @@ async function waitForApimartTask(provider: RuntimeProvider, initial: any, signa
     const images = extractImages(data);
     if (images.length) return normalizeImages(data);
     const status = taskStatusFrom(data);
-    if (/(fail|error|cancel|reject)/.test(status)) throw terminalProviderTaskError(String(data?.error?.message || data?.error_message || data?.error || data?.message || `APIMart 图片任务失败：${status}`));
+    if (/(fail|error|cancel|reject)/.test(status)) throw terminalProviderTaskError(String(data?.error?.message || data?.error_message || data?.error_code || data?.error || data?.message || `APIMart 图片任务失败：${status}`));
   }
   throw acceptedProviderTaskError(new Error('APIMart 图片任务等待超时，请稍后到服务商后台查看任务状态'), taskId);
 }
@@ -2140,7 +2362,7 @@ async function waitForUpscaleTask(provider: RuntimeProvider, initial: any, signa
   throw acceptedProviderTaskError(new Error('图片超分任务等待超时，请稍后到服务商控制台查看任务状态'), taskId);
 }
 
-export async function generateImage(provider: RuntimeProvider, rawModelId: string, input: ImageModelParameters & { prompt: string; aspectRatio?: string; count?: number; width?: number; height?: number; sizeMode?: 'system' | 'custom'; quality?: string; outputFormat?: ImageOutputFormat; responseFormat?: 'url' | 'b64_json'; background?: 'transparent' | 'opaque' | 'auto'; references?: string[] }, signal?: AbortSignal): Promise<GeneratedImage[]> {
+export async function generateImage(provider: RuntimeProvider, rawModelId: string, input: ImageModelParameters & { prompt: string; aspectRatio?: string; count?: number; width?: number; height?: number; sizeMode?: 'system' | 'custom'; quality?: string; outputFormat?: ImageOutputFormat; responseFormat?: 'url' | 'b64_json'; background?: 'transparent' | 'opaque' | 'auto'; mask?: string; references?: string[] }, signal?: AbortSignal): Promise<GeneratedImage[]> {
   const rawReferences = input.references || [];
   if (rawReferences.some((reference) => typeof reference !== 'string' || !reference.trim())) throw new Error('参考图数据格式无效，请重新添加参考图后再提交。');
   const references = rawReferences.map(normalizeReference);
@@ -2156,6 +2378,47 @@ export async function generateImage(provider: RuntimeProvider, rawModelId: strin
     if (outputFormat === 'gif' || outputFormat === 'svg') throw new Error(`Agnes 图片模型不支持 ${outputFormat} 输出格式。`);
     const background = input.background === 'auto' ? undefined : input.background;
     return generateAgnesImage(provider, rawModelId, { ...input, count, outputFormat, background }, references, signal);
+  }
+  if (is65535Provider(provider)) {
+    const task = input.imageTask;
+    const preserveAllModelResults = is65535GptImage2NModel(rawModelId);
+    if (task && references.length > 1) throw new Error('Banana 3 分层模式最多接受一张参考图。');
+    if (task && input.mask) throw new Error('Banana 3 分层模式不支持蒙版编辑。');
+    const providerReferences = references.length ? await prepareProviderImageInputs(provider, references, signal) : [];
+    const providerMask = input.mask ? await prepareProviderImageInput(provider, input.mask, signal) : undefined;
+    const payload = build65535ImageTaskRequest(rawModelId, {
+      ...input,
+      count,
+      references: providerReferences,
+      mask: providerMask,
+      resolution: input.resolution || '',
+    });
+    const endpoint = videoProviderEndpoint(provider, provider.videoTaskPath, '/v1/tasks');
+    let response: unknown;
+    try {
+      response = await fetchJson(endpoint, {
+        method: 'POST',
+        headers: { ...authHeaders(provider), 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
+        body: JSON.stringify(payload),
+      }, IMAGE_REQUEST_TIMEOUT, signal);
+    } catch (error) {
+      const failure = error as ProviderFailure | null;
+      if (failure?.providerFailureKind === 'timeout' || failure?.providerFailureKind === 'transport') {
+        throw uncertainProviderSubmissionError(error);
+      }
+      throw error;
+    }
+    const resultImages = extractImages(response, task === 'SVG_LAYERING');
+    if (resultImages.length) {
+      const images = normalize65535TaskImages(response, task === 'SVG_LAYERING');
+      return task || preserveAllModelResults ? images : images.slice(0, count);
+    }
+    if (taskIdFrom(response)) {
+      const images = await waitForImageTask(provider, response, signal, task === 'SVG_LAYERING');
+      return task || preserveAllModelResults ? images : images.slice(0, count);
+    }
+    const images = normalize65535TaskImages(response, task === 'SVG_LAYERING');
+    return task || preserveAllModelResults ? images : images.slice(0, count);
   }
   const providerReferences = references.length ? await prepareProviderImageInputs(provider, references, signal) : [];
   const body: Record<string, unknown> = {
@@ -2275,7 +2538,11 @@ async function editImageFromProvider(provider: RuntimeProvider, rawModelId: stri
   const references = (isAgnesProvider(provider) ? input.references : input.references.map(normalizeReference));
   if (references.length > MAX_IMAGE_REFERENCES) throw new Error(`图片参考最多 ${MAX_IMAGE_REFERENCES} 张，请移除多余参考后再提交。`);
   if (!references.length) throw new Error('修改图片至少需要一张参考图');
+  const count = Math.max(1, Math.min(8, Number(input.count || 1)));
   if (provider.videoTransport === 'jimeng-cli' || provider.platform === 'jimeng-cli') return (await import('./jimeng-image')).runJimengImage(provider, rawModelId, input, references, signal);
+  if (is65535Provider(provider)) {
+    return generateImage(provider, rawModelId, { ...input, references, count }, signal);
+  }
   if (isCangyuanProvider(provider)) return generateCangyuanImage(provider, rawModelId, {
     ...input,
     references,
@@ -2289,7 +2556,6 @@ async function editImageFromProvider(provider: RuntimeProvider, rawModelId: stri
   const providerReferences = await prepareProviderImageInputs(provider, references, signal);
   const providerMask = input.mask ? await prepareProviderImageInput(provider, input.mask, signal) : undefined;
   const providerInput = providerMask ? { ...input, mask: providerMask } : input;
-  const count = Math.max(1, Math.min(8, Number(input.count || 1)));
   // Gateways occasionally ignore `n` and return more images than requested.
   // Keep the application contract authoritative: one requested output must
   // never fan out into multiple Canvas nodes.

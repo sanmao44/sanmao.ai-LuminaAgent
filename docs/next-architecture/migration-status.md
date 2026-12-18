@@ -117,3 +117,32 @@ validates before commit.
 Complete. See `ARCHITECTURE.md` for the final layers, ownership matrix, domain
 call chains and machine-enforced rules. Non-blocking deferred work is recorded
 in `docs/next-architecture/post-lock-improvements.md`.
+
+### Packaged native desktop runtime discovery adapter
+
+The curated Computer Use catalog recognizes the `ComputerUseRuntime` bundle
+inside the installed macOS app and launches its fixed, packaged executable.
+This lookup is limited to the supported architecture directories and required
+provider files; an absent or partial bundle remains unavailable. The app
+launcher passes the sibling Resources path into the existing MCP adapter so
+runtime discovery continues to work after application updates replace
+`AppRoot`. Remove the bundled-runtime lookup only after macOS desktop control
+is no longer shipped in the app package or is replaced by another registered
+runtime source.
+
+### Linux desktop dependency repair adapter
+
+`lib/mcp/linux-desktop-dependencies.ts` owns Linux host prerequisite checks and
+the bounded Debian/Ubuntu, Fedora, and Arch package-manager adapters used
+by the Computer Use MCP. It runs only when starting the local desktop runtime,
+uses fixed package names and argument arrays without a
+shell, obtains system authorization through `pkexec` or reuses existing
+non-interactive `sudo` authorization,
+and verifies the dependencies again after installation. Keep this host
+integration in the MCP infrastructure adapter; do not move package-manager or
+filesystem probing into Agent Core, Application, or HTTP transport.
+
+
+### Private .NET SDK provisioning adapter
+
+The Project Terminal infrastructure adapter can provision only a Microsoft SDK archive recorded in the official release index and channel manifest. The host RID, exact SDK version (including an authorized project's stable global.json pin), HTTPS source and SHA-512 digest must all match before extraction. Installation is scoped to the SANMAO per-user data directory, protected by a cross-process lock, verified with dotnet --version and exposed read-only inside the existing command sandbox. It never mutates system PATH or requests elevation. The Agent Application remains the owner of the run and retry lifecycle; the terminal adapter owns SDK acquisition. NuGet package restoration remains a separate fixed-command policy with its existing lock-file, source and cache checks. Retire this provisioning path only if Project Terminal no longer supports automatic SDK recovery or another registered runtime source replaces it with equivalent provenance and behavior coverage.

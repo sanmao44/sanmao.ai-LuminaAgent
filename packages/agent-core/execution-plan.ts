@@ -84,8 +84,6 @@ function planStatus(steps: readonly AgentPlanStep[]): AgentExecutionPlan['status
 }
 
 function buildSteps(input: AgentExecutionPlanInput): AgentPlanStep[] {
-  const hasReferences = boundedCount(input.imageReferences) > 0 || boundedCount(input.videoReferences) > 0;
-  const hasFiles = boundedCount(input.files) > 0;
   const steps: AgentPlanStep[] = [
     step('interpret', 'interpret', '确认意图与边界', '确认本轮交付物、项目范围和授权边界。', ['结构化意图', '授权范围'], [], 'completed'),
   ];
@@ -99,20 +97,19 @@ function buildSteps(input: AgentExecutionPlanInput): AgentPlanStep[] {
     return steps;
   }
   const hasExternalRoute = input.route === 'filesystem' || input.route === 'browser' || input.route === 'web' || input.routeCandidates?.includes('mcp');
-  if (hasReferences || hasFiles || hasExternalRoute) {
+  if (input.route === 'filesystem' || input.routeCandidates?.includes('filesystem')) {
     steps.push(step('inspect', 'inspect', '检查输入素材', '读取可授权的参考素材、项目输入或外部页面，记录可用性与排除理由。', ['输入清单', '排除理由'], ['interpret']));
   }
   if (input.deliverable === 'IMAGE' || input.deliverable === 'BOTH') {
     const dependency = steps.some((item) => item.id === 'inspect') ? ['inspect'] : ['interpret'];
     steps.push(step('generate', 'generate', '生成候选产物', '使用已确认的素材和约束生成候选结果，不扩大权限或改变未授权范围。', ['候选产物'], dependency));
-    steps.push(step('review', 'review', '按验收标准评审', '对比例、内容约束、主体一致性和 brief 逐项检查，输出维度、阈值和实测值。', ['评审报告'], ['generate']));
-    steps.push(step('repair', 'repair', '定向修正', '只修复评审报告定位出的失败维度；同因连续失败时停止并交回。', ['修正后的候选产物'], ['review']));
   }
   if (hasExternalRoute) {
     const dependency = steps.at(-1)?.id || 'interpret';
     steps.push(step('execute', 'execute', '执行授权动作', '按工具能力、授权目录和审批策略执行外部动作，并保留输入输出。', ['工具结果'], [dependency]));
   }
-  if (input.deliverable !== 'OTHER') {
+  const producesArtifact = ['word', 'excel', 'ppt', 'archive', 'file'].includes(input.route);
+  if (producesArtifact) {
     const dependency = steps.at(-1)?.id || 'interpret';
     steps.push(step('export', 'export', '交付结果', '核对产物和验收结果后交付，不在工具成功前声称完成。', ['可验收交付物'], [dependency]));
   }

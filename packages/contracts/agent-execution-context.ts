@@ -37,7 +37,7 @@ export type AgentExecutionContext = {
     hasCanvasTarget: boolean;
   };
   routeCandidates: string[];
-  plan: AgentExecutionPlan;
+  plan?: AgentExecutionPlan;
   decision: {
     depth: AgentDecisionDepth;
     maxOutputTokens: number;

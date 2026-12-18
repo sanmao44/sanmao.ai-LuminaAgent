@@ -18,6 +18,7 @@ export async function GET() {
       buildId: identity.buildId,
       networkMode: process.env.SANMAO_NETWORK_MODE === 'lan' ? 'lan' : 'local',
       lifecycleEnabled: process.env.SANMAO_LIFECYCLE === '1',
+      automaticMediaRelayFailoverEnabled: process.env.SANMAO_RELAY_FAILOVER_ENABLED === '1',
       // 一个在线配音模型都没配时，客户端据此提示「本机离线配音」兜底是否可用。
       offlineSpeech: offlineSpeechSupported(),
       dataProfile: dataFoundation?.profile.mode,

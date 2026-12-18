@@ -22,7 +22,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -39,7 +39,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 21:9 / 4:3 / 3:4；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 21:9 / 4:3 / 3:4；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -120,12 +120,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -136,16 +141,10 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
             "prompt": "温暖的午后，阳光洒在窗台上。"
           },
           "response": {
-            "id": "task_42",
-            "model": "doubao-seedance-2-0-260128",
-            "object": "video",
-            "progress": 100,
-            "status": "completed",
             "usage": {
               "completion_tokens": 108900,
               "total_tokens": 108900
-            },
-            "video_url": "https://example.com/result.mp4"
+            }
           }
         }
       ],
@@ -185,7 +184,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -202,7 +201,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 21:9 / 4:3 / 3:4；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 21:9 / 4:3 / 3:4；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -286,12 +285,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -302,16 +306,10 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
             "prompt": "温暖的午后，阳光洒在窗台上。"
           },
           "response": {
-            "id": "task_42",
-            "model": "doubao-seedance-2-0-fast-260128",
-            "object": "video",
-            "progress": 100,
-            "status": "completed",
             "usage": {
               "completion_tokens": 108900,
               "total_tokens": 108900
-            },
-            "video_url": "https://example.com/result.mp4"
+            }
           }
         }
       ],
@@ -351,7 +349,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -368,7 +366,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 21:9 / 4:3 / 3:4；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 21:9 / 4:3 / 3:4；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -452,12 +450,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -468,16 +471,10 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
             "prompt": "温暖的午后，阳光洒在窗台上。"
           },
           "response": {
-            "id": "task_42",
-            "model": "doubao-seedance-2-0-mini-260615",
-            "object": "video",
-            "progress": 100,
-            "status": "completed",
             "usage": {
               "completion_tokens": 108900,
               "total_tokens": 108900
-            },
-            "video_url": "https://example.com/result.mp4"
+            }
           }
         }
       ],
@@ -517,7 +514,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -534,7 +531,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 21:9 / 4:3 / 3:4；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 21:9 / 4:3 / 3:4；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -615,12 +612,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -631,16 +633,10 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
             "prompt": "温暖的午后，阳光洒在窗台上。"
           },
           "response": {
-            "id": "task_42",
-            "model": "doubao-seedance-2-5-260628",
-            "object": "video",
-            "progress": 100,
-            "status": "completed",
             "usage": {
               "completion_tokens": 108900,
               "total_tokens": 108900
-            },
-            "video_url": "https://example.com/result.mp4"
+            }
           }
         }
       ],
@@ -682,7 +678,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -699,11 +695,15 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。支持值：16:9 / 9:16。不在列表中的值会被拒绝。",
+          "description": "aspect_ratio。支持值：横屏（16:9） / 竖屏（9:16）。不在列表中的值会被拒绝。",
           "type": "string",
           "enum": [
             "16:9",
             "9:16"
+          ],
+          "enumLabels": [
+            "横屏",
+            "竖屏"
           ],
           "suggestedDefault": "16:9"
         },
@@ -754,12 +754,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -806,7 +811,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -823,7 +828,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -871,12 +876,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -926,7 +936,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -943,7 +953,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / auto；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 自动（auto）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -1010,12 +1020,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -1065,7 +1080,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -1082,7 +1097,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -1102,7 +1117,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "name": "resolution",
           "role": "resolution",
-          "description": "resolution。推荐值：720P / 1080P / 4K；推荐值不代表完整允许集合。",
+          "description": "resolution。推荐值：720P / 1080P / 原生4K（4K）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "720P",
@@ -1130,12 +1145,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -1174,7 +1194,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -1191,12 +1211,14 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 3:2 / 2:3；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
             "9:16",
-            "1:1"
+            "1:1",
+            "3:2",
+            "2:3"
           ]
         },
         {
@@ -1210,11 +1232,12 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "name": "resolution",
           "role": "resolution",
-          "description": "resolution。推荐值：480p / 720p；推荐值不代表完整允许集合。",
+          "description": "resolution。推荐值：480p / 720p / 1080p；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "480p",
-            "720p"
+            "720p",
+            "1080p"
           ]
         },
         {
@@ -1223,18 +1246,30 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
           "description": "参考图 HTTPS URL 数组，最多 1 个。",
           "type": "array",
           "maxItems": 1
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 1 个。",
+          "type": "array",
+          "maxItems": 1
         }
       ],
       "endpoints": [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -1273,7 +1308,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -1290,12 +1325,14 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 3:2 / 2:3；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
             "9:16",
-            "1:1"
+            "1:1",
+            "3:2",
+            "2:3"
           ]
         },
         {
@@ -1329,12 +1366,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -1371,7 +1413,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -1388,7 +1430,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -1426,12 +1468,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -1468,7 +1515,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -1485,7 +1532,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -1523,12 +1570,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -1578,7 +1630,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -1595,7 +1647,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：1:1 / 16:9 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：方形（1:1） / 横屏（16:9） / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "1:1",
@@ -1634,12 +1686,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -1676,7 +1733,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -1693,7 +1750,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -1733,12 +1790,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -1775,7 +1837,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -1792,7 +1854,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -1843,12 +1905,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -1898,7 +1965,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -1915,7 +1982,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 3:2 / 2:3；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 3:2 / 2:3；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -1963,12 +2030,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -2008,7 +2080,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -2025,7 +2097,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 3:2 / 2:3；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 3:2 / 2:3；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -2057,21 +2129,26 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "name": "reference_image_urls",
           "role": "referenceImage",
-          "description": "参考图 HTTPS URL 数组，最多 1 个。",
+          "description": "参考图 HTTPS URL 数组，最多 7 个。",
           "type": "array",
-          "maxItems": 1
+          "maxItems": 7
         }
       ],
       "endpoints": [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -2108,7 +2185,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -2169,12 +2246,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -2189,6 +2271,437 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "status": "current",
       "source": "capabilities/video",
       "lastReviewed": "2026-09-15"
+    }
+  },
+  {
+    "id": "model-happywan-prime-TE",
+    "publicModel": "happywan-prime-TE",
+    "title": "happywan-prime-TE",
+    "summary": "happywan-prime-TE 的接口、请求参数与调用示例。",
+    "source": "models/happywan-prime-TE.json",
+    "lastReviewed": "2026-12-08",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "happywan-prime-TE",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按条（快速版）。¥3.9 / 条（480P / 720P / 1080P 同价，不传清晰度按 1080P）。时长 3–45 秒，不传按 5 秒。画幅支持 21:9、16:9、4:3、1:1、3:4、9:16，不传按 16:9。最多 50 张参考图、10 段参考视频、10 段参考音频，不支持首尾帧。",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 happywan-prime-TE。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。最多 25000 字符。",
+          "required": true,
+          "type": "string",
+          "maxLength": 25000
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "不传按 16:9。推荐值：21:9 / 横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 4:3 / 3:4；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "3–45 秒整数。不传按 5 秒。",
+          "required": true,
+          "type": "number",
+          "minimum": 3,
+          "maximum": 45,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "480P / 720P / 1080P 同价。不传按 1080P。推荐值：480P / 720P / 1080P；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "480P",
+            "720P",
+            "1080P"
+          ],
+          "suggestedDefault": "1080P"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 50 个。",
+          "type": "array",
+          "maxItems": 50
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 5,
+            "model": "happywan-prime-TE",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-12-08"
+    }
+  },
+  {
+    "id": "model-happywan-TE",
+    "publicModel": "happywan-TE",
+    "title": "happywan-TE",
+    "summary": "happywan-TE 的接口、请求参数与调用示例。",
+    "source": "models/happywan-TE.json",
+    "lastReviewed": "2026-12-08",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "happywan-TE",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按条。¥3.9 / 条（480P / 720P / 1080P 同价，不传清晰度按 1080P）。时长 3–45 秒，不传按 5 秒。画幅支持 21:9、16:9、4:3、1:1、3:4、9:16，不传按 16:9。支持多图、参考视频与参考音频，不支持首尾帧。",
+      "facePolicy": "480P，4-20s有货",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 happywan-TE。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。最多 25000 字符。",
+          "required": true,
+          "type": "string",
+          "maxLength": 25000
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "不传按 16:9。推荐值：21:9 / 横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 4:3 / 3:4；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "3–45 秒整数。不传按 5 秒。",
+          "required": true,
+          "type": "number",
+          "minimum": 3,
+          "maximum": 45,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "480P / 720P / 1080P 同价。不传按 1080P。推荐值：480P / 720P / 1080P；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "480P",
+            "720P",
+            "1080P"
+          ],
+          "suggestedDefault": "1080P"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 50 个。",
+          "type": "array",
+          "maxItems": 50
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 5,
+            "model": "happywan-TE",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-12-08"
+    }
+  },
+  {
+    "id": "model-happywan-TE-s",
+    "publicModel": "happywan-TE-s",
+    "title": "happywan-TE-s",
+    "summary": "happywan-TE-s 的接口、请求参数与调用示例。",
+    "source": "models/happywan-TE-s.json",
+    "lastReviewed": "2026-12-08",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "happywan-TE-s",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按秒计费，计费时长 = 生成视频时长 + 参考视频总时长。480P ¥0.165 / 秒，720P ¥0.33 / 秒，1080P ¥0.57 / 秒，不传清晰度按 1080P。生成时长 2–45 秒，不传按 5 秒。画幅含 adaptive、21:9、16:9、4:3、1:1、3:4、9:16，不传按 adaptive。最多 50 张参考图、10 段参考视频、10 段参考音频；可单首帧或成对首尾帧，首尾帧与参考素材互斥。",
+      "facePolicy": "open",
+      "nativePolicy": "3折",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 happywan-TE-s。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。最多 20000 字符。",
+          "required": true,
+          "type": "string",
+          "maxLength": 20000
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "不传按 adaptive。推荐值：adaptive / 21:9 / 横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 4:3 / 3:4；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "adaptive",
+            "21:9",
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4"
+          ],
+          "suggestedDefault": "adaptive"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "2–45 秒整数。不传按 5 秒。",
+          "required": true,
+          "type": "number",
+          "minimum": 2,
+          "maximum": 45,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "generate_audio",
+          "description": "不传默认出声。传 false 关闭。",
+          "type": "string"
+        },
+        {
+          "name": "prompt_extend",
+          "description": "是否开启提示词改写。不传默认开启。",
+          "type": "boolean",
+          "suggestedDefault": true
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "480P / 720P / 1080P。不传按 1080P。推荐值：480P / 720P / 1080P；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "480P",
+            "720P",
+            "1080P"
+          ],
+          "suggestedDefault": "1080P"
+        },
+        {
+          "name": "seed",
+          "description": "seed。",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        {
+          "name": "watermark",
+          "description": "是否添加水印。不传默认无水印。",
+          "type": "boolean",
+          "suggestedDefault": false
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 50 个。",
+          "type": "array",
+          "maxItems": 50
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "first_image_url",
+          "role": "firstFrame",
+          "description": "可以只给首帧，尾帧必须同时给首帧。首尾帧与参考图、参考视频、参考音频不能一起传。",
+          "type": "string"
+        },
+        {
+          "name": "last_image_url",
+          "role": "lastFrame",
+          "description": "可以只给首帧，尾帧必须同时给首帧。首尾帧与参考图、参考视频、参考音频不能一起传。",
+          "type": "string"
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 5,
+            "model": "happywan-TE-s",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "sections": [
+        {
+          "title": "参数组合与素材要求",
+          "variant": "list",
+          "items": [
+            "可以只提供首帧；提供尾帧时必须同时提供首帧。",
+            "首尾帧不能与参考图、参考视频或参考音频同时使用。"
+          ]
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-12-12"
     }
   },
   {
@@ -2213,7 +2726,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -2284,12 +2797,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -2336,7 +2854,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -2401,12 +2919,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -2602,6 +3125,270 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
     }
   },
   {
+    "id": "model-kl4-kling-4.0",
+    "publicModel": "kl4-kling-4.0",
+    "title": "kl4-kling-4.0",
+    "summary": "kl4-kling-4.0 的接口、请求参数与调用示例。",
+    "source": "models/kl4-kling-4.0.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "kl4-kling-4.0",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按次。只有 720p。时长只有 5 秒。参考图和首尾帧不能一起传。",
+      "facePolicy": "open",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 kl4-kling-4.0。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。最多 45000 字符。",
+          "required": true,
+          "type": "string",
+          "maxLength": 45000
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1）；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "16:9",
+            "9:16",
+            "1:1"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "duration。",
+          "required": true,
+          "type": "number",
+          "minimum": 5,
+          "maximum": 6
+        },
+        {
+          "name": "generate_audio",
+          "description": "generate_audio。",
+          "type": "string"
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。推荐值：720p；推荐值不代表完整允许集合。",
+          "required": true,
+          "type": "string",
+          "suggestions": [
+            "720p"
+          ]
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 10 个。图、视频、音频合计最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "first_image_url",
+          "role": "firstFrame",
+          "description": "参考图和首尾帧不能同时使用。尾帧必须连着首帧。",
+          "type": "string"
+        },
+        {
+          "name": "last_image_url",
+          "role": "lastFrame",
+          "description": "参考图和首尾帧不能同时使用。尾帧必须连着首帧。",
+          "type": "string"
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 5,
+            "model": "kl4-kling-4.0",
+            "prompt": "温暖的午后，阳光洒在窗台上。",
+            "resolution": "720p"
+          }
+        }
+      ],
+      "sections": [
+        {
+          "title": "参数组合与素材要求",
+          "variant": "list",
+          "items": [
+            "首尾帧须成对提供。",
+            "首尾帧不能与参考图、参考视频或参考音频同时使用。"
+          ]
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
+    }
+  },
+  {
+    "id": "model-kl4-kling-4.0-flash",
+    "publicModel": "kl4-kling-4.0-flash",
+    "title": "kl4-kling-4.0-flash",
+    "summary": "kl4-kling-4.0-flash 的接口、请求参数与调用示例。",
+    "source": "models/kl4-kling-4.0-flash.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "kl4-kling-4.0-flash",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按次。只有 720p。时长为 5 或 10 秒。不收尾帧。",
+      "facePolicy": "open",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 kl4-kling-4.0-flash。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。最多 45000 字符。",
+          "required": true,
+          "type": "string",
+          "maxLength": 45000
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1）；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "16:9",
+            "9:16",
+            "1:1"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "duration。",
+          "required": true,
+          "type": "number",
+          "minimum": 5,
+          "maximum": 11
+        },
+        {
+          "name": "generate_audio",
+          "description": "generate_audio。",
+          "type": "string"
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。推荐值：720p；推荐值不代表完整允许集合。",
+          "required": true,
+          "type": "string",
+          "suggestions": [
+            "720p"
+          ]
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 10 个。图、视频、音频合计最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "first_image_url",
+          "role": "firstFrame",
+          "description": "只收一张首帧。参考图和首帧不能同时使用。",
+          "type": "string"
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 5,
+            "model": "kl4-kling-4.0-flash",
+            "prompt": "温暖的午后，阳光洒在窗台上。",
+            "resolution": "720p"
+          }
+        }
+      ],
+      "sections": [
+        {
+          "title": "参数组合与素材要求",
+          "variant": "list",
+          "items": [
+            "只支持首帧，不要传尾帧。",
+            "首尾帧不能与参考图、参考视频或参考音频同时使用。"
+          ]
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
+    }
+  },
+  {
     "id": "model-kling-3.0",
     "publicModel": "kling-3.0",
     "title": "kling-3.0",
@@ -2621,7 +3408,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -2638,7 +3425,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 1:1 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 方形（1:1） / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -2671,12 +3458,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -2713,7 +3505,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -2730,7 +3522,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 1:1 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 方形（1:1） / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -2783,12 +3575,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -2835,7 +3632,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -2852,7 +3649,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 1:1 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 方形（1:1） / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -2885,12 +3682,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -2905,6 +3707,118 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "status": "current",
       "source": "capabilities/video",
       "lastReviewed": "2026-09-15"
+    }
+  },
+  {
+    "id": "model-kling-4.0-flash",
+    "publicModel": "kling-4.0-flash",
+    "title": "kling-4.0-flash",
+    "summary": "kling-4.0-flash 的接口、请求参数与调用示例。",
+    "source": "models/kling-4.0-flash.json",
+    "lastReviewed": "2026-11-27",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "kling-4.0-flash",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "facePolicy": "open",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 kling-4.0-flash。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "画面比例。可以不传。没有 21:9。推荐值：1:1 / 16:9 / 9:16 / 4:3 / 3:4；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "1:1",
+            "16:9",
+            "9:16",
+            "4:3",
+            "3:4"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–10 秒。可以不传。",
+          "type": "number",
+          "minimum": 4,
+          "maximum": 10
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "只有 720p。推荐值：720p；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "720p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "kling-4.0-flash",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-27"
     }
   },
   {
@@ -2927,7 +3841,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -2945,7 +3859,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -2983,12 +3897,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -3015,6 +3934,403 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
     }
   },
   {
+    "id": "model-MAGI-2",
+    "publicModel": "MAGI-2",
+    "title": "MAGI-2",
+    "summary": "MAGI-2 的接口、请求参数与调用示例。",
+    "source": "models/MAGI-2.json",
+    "lastReviewed": "2026-11-27",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "MAGI-2",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "facePolicy": "open",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 MAGI-2。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。最多 20000 字符。",
+          "required": true,
+          "type": "string",
+          "maxLength": 20000
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "5–30 秒，必填。",
+          "required": true,
+          "type": "number",
+          "minimum": 5,
+          "maximum": 30
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "只有 1080p。推荐值：1080p；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "1080p"
+          ],
+          "suggestedDefault": "1080p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 5,
+            "model": "MAGI-2",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-30"
+    }
+  },
+  {
+    "id": "model-MAGI-2-s",
+    "publicModel": "MAGI-2-s",
+    "title": "MAGI-2-s",
+    "summary": "MAGI-2-s 的接口、请求参数与调用示例。",
+    "source": "models/MAGI-2-s.json",
+    "lastReviewed": "2026-12-04",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "MAGI-2-s",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "facePolicy": "open",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 MAGI-2-s。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。最多 15000 字符。",
+          "required": true,
+          "type": "string",
+          "maxLength": 15000
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "不传按 1:1。推荐值：21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ],
+          "suggestedDefault": "1:1"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–30 秒。不传按 5 秒。",
+          "required": true,
+          "type": "number",
+          "minimum": 4,
+          "maximum": 30,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "generate_audio",
+          "description": "不传则成片带声音。传 false 关闭。",
+          "type": "string"
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "只有 1080p。不传按 1080p。推荐值：1080p；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "1080p"
+          ],
+          "suggestedDefault": "1080p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 5 个。",
+          "type": "array",
+          "maxItems": 5
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 5 个。",
+          "type": "array",
+          "maxItems": 5
+        },
+        {
+          "name": "first_image_url",
+          "role": "firstFrame",
+          "description": "可以首尾帧。尾帧必须连着首帧。首尾帧与参考图、参考视频、参考音频不能一起传。",
+          "type": "string"
+        },
+        {
+          "name": "last_image_url",
+          "role": "lastFrame",
+          "description": "可以首尾帧。尾帧必须连着首帧。首尾帧与参考图、参考视频、参考音频不能一起传。",
+          "type": "string"
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 5,
+            "model": "MAGI-2-s",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "sections": [
+        {
+          "title": "参数组合与素材要求",
+          "variant": "list",
+          "items": [
+            "首尾帧须成对提供。",
+            "首尾帧不能与参考图、参考视频或参考音频同时使用。"
+          ]
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-12-04"
+    }
+  },
+  {
+    "id": "model-MAGI-2-TE",
+    "publicModel": "MAGI-2-TE",
+    "title": "MAGI-2-TE",
+    "summary": "MAGI-2-TE 的接口、请求参数与调用示例。",
+    "source": "models/MAGI-2-TE.json",
+    "lastReviewed": "2026-12-04",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "MAGI-2-TE",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 MAGI-2-TE。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。最多 20000 字符。",
+          "required": true,
+          "type": "string",
+          "maxLength": 20000
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–12 秒，不传按 5。",
+          "type": "number",
+          "minimum": 4,
+          "maximum": 12,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "只有 1080p。推荐值：1080p；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "1080p"
+          ],
+          "suggestedDefault": "1080p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 10 个。上传文件最多 104857600 字节（100 MiB）。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 5 个。上传文件最多 104857600 字节（100 MiB）。",
+          "type": "array",
+          "maxItems": 5
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 5 个。上传文件最多 104857600 字节（100 MiB）。",
+          "type": "array",
+          "maxItems": 5
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "MAGI-2-TE",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-12-04"
+    }
+  },
+  {
     "id": "model-minimax-h3-2k",
     "publicModel": "minimax-h3-2k",
     "title": "minimax-h3-2k",
@@ -3034,7 +4350,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -3051,7 +4367,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 21:9 / 3:4 / 4:3；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 宽银幕（21:9） / 3:4 / 4:3；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -3114,12 +4430,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -3166,7 +4487,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -3183,7 +4504,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 21:9 / 3:4 / 4:3；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 宽银幕（21:9） / 3:4 / 4:3；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -3246,12 +4567,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -3300,7 +4626,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -3391,12 +4717,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -3444,7 +4775,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -3535,12 +4866,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -3587,7 +4923,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -3604,7 +4940,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：1:1 / 16:9 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：方形（1:1） / 横屏（16:9） / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "1:1",
@@ -3657,12 +4993,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -3696,10 +5037,11 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "supportedModes": [
         "async"
       ],
+      "facePolicy": "open",
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -3716,7 +5058,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "21:9",
@@ -3773,12 +5115,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -3817,7 +5164,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -3834,7 +5181,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：adaptive / 21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：自适应（adaptive） / 21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "adaptive",
@@ -3905,12 +5252,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -3960,7 +5312,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -4083,12 +5435,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -4132,10 +5489,11 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         "async"
       ],
       "intro": "根据提示词生成一期多人对话播客。时长用秒。音频地址在成片字段里。",
+      "facePolicy": "open",
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -4178,12 +5536,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -4223,7 +5586,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -4332,12 +5695,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -4386,7 +5754,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -4502,12 +5870,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -4556,7 +5929,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -4672,12 +6045,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -4726,7 +6104,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -4842,12 +6220,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -4896,7 +6279,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -5012,12 +6395,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -5066,7 +6454,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -5182,12 +6570,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -5233,7 +6626,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -5320,12 +6713,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -5374,7 +6772,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -5391,7 +6789,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -5430,12 +6828,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -5484,7 +6887,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -5501,7 +6904,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -5540,12 +6943,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -5594,7 +7002,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -5611,7 +7019,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -5645,12 +7053,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -5701,7 +7114,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -5718,7 +7131,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -5752,12 +7165,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -5792,7 +7210,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
     "title": "sd10-seedance-2.0",
     "summary": "sd10-seedance-2.0 的接口、请求参数与调用示例。",
     "source": "models/sd10-seedance-2.0.json",
-    "lastReviewed": "2026-09-03",
+    "lastReviewed": "2026-11-26",
     "status": "current",
     "spec": {
       "schemaVersion": 1,
@@ -5808,7 +7226,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -5819,23 +7237,24 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "prompt",
-          "description": "生成内容的描述。最多 10000 字符。",
+          "description": "生成内容的描述。最多 15000 字符。",
           "required": true,
           "type": "string",
-          "maxLength": 10000
+          "maxLength": 15000
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 4:3 / 3:4 / 1:1；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 4:3 / 3:4 / 方形（1:1） / 21:9；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
             "9:16",
             "4:3",
             "3:4",
-            "1:1"
+            "1:1",
+            "21:9"
           ],
-          "suggestedDefault": "9:16"
+          "suggestedDefault": "16:9"
         },
         {
           "name": "duration",
@@ -5844,7 +7263,25 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
           "type": "number",
           "minimum": 4,
           "maximum": 15,
-          "suggestedDefault": 10
+          "suggestedDefault": 5
+        },
+        {
+          "name": "face_processing",
+          "description": "要处理人脸时传 true。不传则不发，直传真人正脸会被拒。",
+          "type": "boolean"
+        },
+        {
+          "name": "face_processing_method",
+          "description": "人脸处理方式。只在 face_processing 为 true 时填写。grid 或 feature_split。支持值：宫格（grid） / 特征拆分（feature_split）。不在列表中的值会被拒绝。",
+          "type": "string",
+          "enum": [
+            "grid",
+            "feature_split"
+          ],
+          "enumLabels": [
+            "宫格",
+            "特征拆分"
+          ]
         },
         {
           "name": "resolution",
@@ -5883,12 +7320,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -5902,7 +7344,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       ],
       "status": "current",
       "source": "capabilities/video",
-      "lastReviewed": "2026-11-04"
+      "lastReviewed": "2026-11-26"
     }
   },
   {
@@ -5911,7 +7353,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
     "title": "sd10-seedance-2.0-fast",
     "summary": "sd10-seedance-2.0-fast 的接口、请求参数与调用示例。",
     "source": "models/sd10-seedance-2.0-fast.json",
-    "lastReviewed": "2026-09-03",
+    "lastReviewed": "2026-11-26",
     "status": "current",
     "spec": {
       "schemaVersion": 1,
@@ -5927,7 +7369,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -5945,16 +7387,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 4:3 / 3:4 / 1:1；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 4:3 / 3:4 / 方形（1:1） / 21:9；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
             "9:16",
             "4:3",
             "3:4",
-            "1:1"
+            "1:1",
+            "21:9"
           ],
-          "suggestedDefault": "9:16"
+          "suggestedDefault": "16:9"
         },
         {
           "name": "duration",
@@ -5963,7 +7406,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
           "type": "number",
           "minimum": 4,
           "maximum": 15,
-          "suggestedDefault": 10
+          "suggestedDefault": 5
         },
         {
           "name": "resolution",
@@ -6002,12 +7445,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -6021,7 +7469,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       ],
       "status": "current",
       "source": "capabilities/video",
-      "lastReviewed": "2026-09-15"
+      "lastReviewed": "2026-11-26"
     }
   },
   {
@@ -6042,10 +7490,11 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         "async"
       ],
       "facePolicy": "open",
+      "nativePolicy": "native",
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -6056,36 +7505,44 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "prompt",
-          "description": "生成内容的描述。",
+          "description": "生成内容的描述。最多 5000 字符。",
           "required": true,
-          "type": "string"
+          "type": "string",
+          "maxLength": 5000
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 4:3 / 3:4 / 方形（1:1） / 21:9；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
             "9:16",
-            "1:1"
-          ]
+            "4:3",
+            "3:4",
+            "1:1",
+            "21:9"
+          ],
+          "suggestedDefault": "16:9"
         },
         {
           "name": "duration",
           "role": "duration",
           "description": "duration。",
           "type": "number",
-          "minimum": 5,
-          "maximum": 10
+          "minimum": 4,
+          "maximum": 15,
+          "suggestedDefault": 5
         },
         {
           "name": "resolution",
           "role": "resolution",
-          "description": "resolution。推荐值：720p；推荐值不代表完整允许集合。",
+          "description": "resolution。支持值：480p / 720p。不在列表中的值会被拒绝。",
           "type": "string",
-          "suggestions": [
+          "enum": [
+            "480p",
             "720p"
-          ]
+          ],
+          "suggestedDefault": "720p"
         },
         {
           "name": "reference_image_urls",
@@ -6093,18 +7550,37 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
           "description": "参考图 HTTPS URL 数组，最多 9 个。",
           "type": "array",
           "maxItems": 9
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
         }
       ],
       "endpoints": [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -6127,7 +7603,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
     "title": "sd10-seedance-2.5",
     "summary": "sd10-seedance-2.5 的接口、请求参数与调用示例。",
     "source": "models/sd10-seedance-2.5.json",
-    "lastReviewed": "2026-10-14",
+    "lastReviewed": "2026-11-26",
     "status": "current",
     "spec": {
       "schemaVersion": 1,
@@ -6143,7 +7619,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -6161,16 +7637,18 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 4:3 / 3:4 / 1:1；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 4:3 / 3:4 / 方形（1:1） / 21:9 / 自适应（adaptive）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
             "9:16",
             "4:3",
             "3:4",
-            "1:1"
+            "1:1",
+            "21:9",
+            "adaptive"
           ],
-          "suggestedDefault": "9:16"
+          "suggestedDefault": "16:9"
         },
         {
           "name": "duration",
@@ -6178,8 +7656,8 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
           "description": "duration。",
           "type": "number",
           "minimum": 4,
-          "maximum": 28,
-          "suggestedDefault": 10
+          "maximum": 12,
+          "suggestedDefault": 5
         },
         {
           "name": "resolution",
@@ -6190,40 +7668,45 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
             "480p",
             "720p"
           ],
-          "suggestedDefault": "480p"
+          "suggestedDefault": "720p"
         },
         {
           "name": "reference_image_urls",
           "role": "referenceImage",
-          "description": "参考图 HTTPS URL 数组，最多 9 个。",
+          "description": "参考图 HTTPS URL 数组，最多 30 个。",
           "type": "array",
-          "maxItems": 9
+          "maxItems": 30
         },
         {
           "name": "reference_videos",
           "role": "referenceVideo",
-          "description": "参考视频 HTTPS URL 数组，最多 3 个。",
+          "description": "参考视频 HTTPS URL 数组，最多 10 个。",
           "type": "array",
-          "maxItems": 3
+          "maxItems": 10
         },
         {
           "name": "reference_audios",
           "role": "referenceAudio",
-          "description": "参考音频 HTTPS URL 数组，最多 3 个。",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。",
           "type": "array",
-          "maxItems": 3
+          "maxItems": 10
         }
       ],
       "endpoints": [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -6240,13 +7723,13 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
           "title": "参数组合与素材要求",
           "variant": "list",
           "items": [
-            "当 resolution=720p 时，duration 不支持 13 / 14 / 15 / 16 / 17 / 18 / 19 / 20 / 21 / 22 / 23 / 24 / 25 / 26 / 27 / 28。"
+            "当 resolution=720p 时，duration 不支持 7 / 8 / 9 / 10 / 11 / 12。"
           ]
         }
       ],
       "status": "current",
       "source": "capabilities/video",
-      "lastReviewed": "2026-11-04"
+      "lastReviewed": "2026-11-26"
     }
   },
   {
@@ -6271,7 +7754,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -6368,12 +7851,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -6422,7 +7910,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -6518,12 +8006,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -6571,7 +8064,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -6667,12 +8160,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -6720,7 +8218,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -6817,12 +8315,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -6869,7 +8372,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -6886,14 +8389,15 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：16:9 / 4:3 / 1:1 / 3:4 / 9:16 / 21:9；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
             "4:3",
             "1:1",
             "3:4",
-            "9:16"
+            "9:16",
+            "21:9"
           ]
         },
         {
@@ -6957,12 +8461,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -7009,7 +8518,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -7026,14 +8535,15 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：16:9 / 4:3 / 1:1 / 3:4 / 9:16 / 21:9；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
             "4:3",
             "1:1",
             "3:4",
-            "9:16"
+            "9:16",
+            "21:9"
           ]
         },
         {
@@ -7097,12 +8607,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -7149,7 +8664,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -7166,14 +8681,15 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：16:9 / 4:3 / 1:1 / 3:4 / 9:16 / 21:9；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
             "4:3",
             "1:1",
             "3:4",
-            "9:16"
+            "9:16",
+            "21:9"
           ]
         },
         {
@@ -7237,12 +8753,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -7289,7 +8810,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -7365,12 +8886,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -7408,7 +8934,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -7482,12 +9008,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -7525,7 +9056,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -7599,12 +9130,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -7642,7 +9178,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -7716,12 +9252,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -7760,7 +9301,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -7777,18 +9318,23 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：1:1 / 16:9 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
-            "1:1",
+            "21:9",
             "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
             "9:16"
-          ]
+          ],
+          "suggestedDefault": "16:9"
         },
         {
           "name": "duration",
           "role": "duration",
-          "description": "duration。",
+          "description": "4–15 秒，必填。",
+          "required": true,
           "type": "number",
           "minimum": 4,
           "maximum": 15
@@ -7796,9 +9342,10 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "name": "resolution",
           "role": "resolution",
-          "description": "resolution。推荐值：720p；推荐值不代表完整允许集合。",
+          "description": "resolution。支持值：480p / 720p。不在列表中的值会被拒绝。",
           "type": "string",
-          "suggestions": [
+          "enum": [
+            "480p",
             "720p"
           ],
           "suggestedDefault": "720p"
@@ -7841,18 +9388,24 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
         {
           "title": "最小请求",
           "request": {
+            "duration": 4,
             "model": "sd14-seedance-2.0",
             "prompt": "温暖的午后，阳光洒在窗台上。"
           }
@@ -7871,6 +9424,427 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "status": "current",
       "source": "capabilities/video",
       "lastReviewed": "2026-09-21"
+    }
+  },
+  {
+    "id": "model-sd14-seedance-2.0-fast",
+    "publicModel": "sd14-seedance-2.0-fast",
+    "title": "sd14-seedance-2.0-fast",
+    "summary": "sd14-seedance-2.0-fast 的接口、请求参数与调用示例。",
+    "source": "models/sd14-seedance-2.0-fast.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd14-seedance-2.0-fast",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按条。480p 或 720p，4–15 秒。不传清晰度按 720p。可以首尾帧。",
+      "facePolicy": "open",
+      "nativePolicy": "native",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd14-seedance-2.0-fast。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–15 秒，必填。",
+          "required": true,
+          "type": "number",
+          "minimum": 4,
+          "maximum": 15
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。支持值：480p / 720p。不在列表中的值会被拒绝。",
+          "type": "string",
+          "enum": [
+            "480p",
+            "720p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 9 个。",
+          "type": "array",
+          "maxItems": 9
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        },
+        {
+          "name": "first_image_url",
+          "role": "firstFrame",
+          "description": "可只给首帧。首尾帧与参考图、参考视频、参考音频互斥。",
+          "type": "string"
+        },
+        {
+          "name": "last_image_url",
+          "role": "lastFrame",
+          "description": "可只给首帧。首尾帧与参考图、参考视频、参考音频互斥。",
+          "type": "string"
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 4,
+            "model": "sd14-seedance-2.0-fast",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "sections": [
+        {
+          "title": "参数组合与素材要求",
+          "variant": "list",
+          "items": [
+            "可以只提供首帧；提供尾帧时必须同时提供首帧。",
+            "首尾帧不能与参考图、参考视频或参考音频同时使用。"
+          ]
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
+    }
+  },
+  {
+    "id": "model-sd14-seedance-2.0-mini",
+    "publicModel": "sd14-seedance-2.0-mini",
+    "title": "sd14-seedance-2.0-mini",
+    "summary": "sd14-seedance-2.0-mini 的接口、请求参数与调用示例。",
+    "source": "models/sd14-seedance-2.0-mini.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd14-seedance-2.0-mini",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按条。480p 或 720p，4–15 秒。不传清晰度按 720p。可以首尾帧。",
+      "facePolicy": "open",
+      "nativePolicy": "native",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd14-seedance-2.0-mini。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：方形（1:1） / 横屏（16:9） / 竖屏（9:16） / 21:9 / 4:3 / 3:4；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "1:1",
+            "16:9",
+            "9:16",
+            "21:9",
+            "4:3",
+            "3:4"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–15 秒，必填。",
+          "required": true,
+          "type": "number",
+          "minimum": 4,
+          "maximum": 15
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。支持值：480p / 720p。不在列表中的值会被拒绝。",
+          "type": "string",
+          "enum": [
+            "480p",
+            "720p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 9 个。",
+          "type": "array",
+          "maxItems": 9
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        },
+        {
+          "name": "first_image_url",
+          "role": "firstFrame",
+          "description": "可只给首帧。首尾帧与参考图、参考视频、参考音频互斥。",
+          "type": "string"
+        },
+        {
+          "name": "last_image_url",
+          "role": "lastFrame",
+          "description": "可只给首帧。首尾帧与参考图、参考视频、参考音频互斥。",
+          "type": "string"
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 4,
+            "model": "sd14-seedance-2.0-mini",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "sections": [
+        {
+          "title": "参数组合与素材要求",
+          "variant": "list",
+          "items": [
+            "可以只提供首帧；提供尾帧时必须同时提供首帧。",
+            "首尾帧不能与参考图、参考视频或参考音频同时使用。"
+          ]
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
+    }
+  },
+  {
+    "id": "model-sd14-seedance-2.5",
+    "publicModel": "sd14-seedance-2.5",
+    "title": "sd14-seedance-2.5",
+    "summary": "sd14-seedance-2.5 的接口、请求参数与调用示例。",
+    "source": "models/sd14-seedance-2.5.json",
+    "lastReviewed": "2026-11-26",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd14-seedance-2.5",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "facePolicy": "open",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd14-seedance-2.5。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：方形（1:1） / 横屏（16:9） / 竖屏（9:16） / 21:9 / 4:3 / 3:4；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "1:1",
+            "16:9",
+            "9:16",
+            "21:9",
+            "4:3",
+            "3:4"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "5–30 秒，必填。",
+          "required": true,
+          "type": "number",
+          "minimum": 5,
+          "maximum": 30
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。支持值：480p / 720p / 1080p。不在列表中的值会被拒绝。",
+          "type": "string",
+          "enum": [
+            "480p",
+            "720p",
+            "1080p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 30 个。",
+          "type": "array",
+          "maxItems": 30
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 5,
+            "model": "sd14-seedance-2.5",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-26"
     }
   },
   {
@@ -7894,7 +9868,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -7911,12 +9885,15 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：1:1 / 16:9 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：方形（1:1） / 横屏（16:9） / 竖屏（9:16） / 21:9 / 4:3 / 3:4；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "1:1",
             "16:9",
-            "9:16"
+            "9:16",
+            "21:9",
+            "4:3",
+            "3:4"
           ]
         },
         {
@@ -7965,12 +9942,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -8009,7 +9991,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -8026,12 +10008,15 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：1:1 / 16:9 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：方形（1:1） / 横屏（16:9） / 竖屏（9:16） / 21:9 / 4:3 / 3:4；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "1:1",
             "16:9",
-            "9:16"
+            "9:16",
+            "21:9",
+            "4:3",
+            "3:4"
           ]
         },
         {
@@ -8072,12 +10057,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -8101,7 +10091,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
     "title": "sd14-seedance-2.5-flash",
     "summary": "sd14-seedance-2.5-flash 的接口、请求参数与调用示例。",
     "source": "models/sd14-seedance-2.5-flash.json",
-    "lastReviewed": "2026-11-16",
+    "lastReviewed": "2026-11-26",
     "status": "current",
     "spec": {
       "schemaVersion": 1,
@@ -8116,7 +10106,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -8133,18 +10123,22 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：1:1 / 16:9 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：方形（1:1） / 横屏（16:9） / 竖屏（9:16） / 21:9 / 4:3 / 3:4；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "1:1",
             "16:9",
-            "9:16"
-          ]
+            "9:16",
+            "21:9",
+            "4:3",
+            "3:4"
+          ],
+          "suggestedDefault": "16:9"
         },
         {
           "name": "duration",
           "role": "duration",
-          "description": "duration。",
+          "description": "5–30 秒，必填。",
           "required": true,
           "type": "number",
           "minimum": 5,
@@ -8153,9 +10147,9 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "name": "resolution",
           "role": "resolution",
-          "description": "resolution。推荐值：480p / 720p；推荐值不代表完整允许集合。",
+          "description": "resolution。支持值：480p / 720p。不在列表中的值会被拒绝。",
           "type": "string",
-          "suggestions": [
+          "enum": [
             "480p",
             "720p"
           ],
@@ -8180,12 +10174,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -8200,7 +10199,249 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       ],
       "status": "current",
       "source": "capabilities/video",
-      "lastReviewed": "2026-11-16"
+      "lastReviewed": "2026-11-26"
+    }
+  },
+  {
+    "id": "model-sd14-seedance-2.5-flash-s",
+    "publicModel": "sd14-seedance-2.5-flash-s",
+    "title": "sd14-seedance-2.5-flash-s",
+    "summary": "sd14-seedance-2.5-flash-s 的接口、请求参数与调用示例。",
+    "source": "models/sd14-seedance-2.5-flash-s.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd14-seedance-2.5-flash-s",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按秒。只有 720p，5–30 秒。不收首尾帧。",
+      "facePolicy": "open",
+      "nativePolicy": "native",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd14-seedance-2.5-flash-s。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：方形（1:1） / 横屏（16:9） / 竖屏（9:16） / 21:9 / 4:3 / 3:4；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "1:1",
+            "16:9",
+            "9:16",
+            "21:9",
+            "4:3",
+            "3:4"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "5–30 秒，必填。",
+          "required": true,
+          "type": "number",
+          "minimum": 5,
+          "maximum": 30
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 5 个。",
+          "type": "array",
+          "maxItems": 5
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 5 个。",
+          "type": "array",
+          "maxItems": 5
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 5,
+            "model": "sd14-seedance-2.5-flash-s",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
+    }
+  },
+  {
+    "id": "model-sd14-seedance-2.5-s",
+    "publicModel": "sd14-seedance-2.5-s",
+    "title": "sd14-seedance-2.5-s",
+    "summary": "sd14-seedance-2.5-s 的接口、请求参数与调用示例。",
+    "source": "models/sd14-seedance-2.5-s.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd14-seedance-2.5-s",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按秒。480p / 720p / 1080p，5–30 秒。不传清晰度按 720p。不收首尾帧。",
+      "facePolicy": "open",
+      "nativePolicy": "native",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd14-seedance-2.5-s。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "21:9"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "5–30 秒，必填。",
+          "required": true,
+          "type": "number",
+          "minimum": 5,
+          "maximum": 30
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。支持值：480p / 720p / 1080p。不在列表中的值会被拒绝。",
+          "type": "string",
+          "enum": [
+            "480p",
+            "720p",
+            "1080p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 30 个。",
+          "type": "array",
+          "maxItems": 30
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 5,
+            "model": "sd14-seedance-2.5-s",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
     }
   },
   {
@@ -8224,7 +10465,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -8241,12 +10482,15 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：1:1 / 16:9 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：方形（1:1） / 横屏（16:9） / 竖屏（9:16） / 21:9 / 4:3 / 3:4；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "1:1",
             "16:9",
-            "9:16"
+            "9:16",
+            "21:9",
+            "4:3",
+            "3:4"
           ]
         },
         {
@@ -8295,12 +10539,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -8366,7 +10615,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -8383,12 +10632,15 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：1:1 / 16:9 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：方形（1:1） / 横屏（16:9） / 竖屏（9:16） / 21:9 / 4:3 / 3:4；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "1:1",
             "16:9",
-            "9:16"
+            "9:16",
+            "21:9",
+            "4:3",
+            "3:4"
           ],
           "suggestedDefault": "16:9"
         },
@@ -8437,12 +10689,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -8465,7 +10722,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
     "title": "sd16-seedance-2.0",
     "summary": "sd16-seedance-2.0 的接口、请求参数与调用示例。",
     "source": "models/sd16-seedance-2.0.json",
-    "lastReviewed": "2026-10-14",
+    "lastReviewed": "2026-11-28",
     "status": "current",
     "spec": {
       "schemaVersion": 1,
@@ -8476,11 +10733,11 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "supportedModes": [
         "async"
       ],
-      "facePolicy": "backend",
+      "facePolicy": "open",
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -8511,29 +10768,22 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "name": "duration",
           "role": "duration",
-          "description": "duration。",
+          "description": "4–15 秒，必填。",
+          "required": true,
           "type": "number",
           "minimum": 4,
           "maximum": 15,
           "suggestedDefault": 5
         },
         {
-          "name": "generate_audio",
-          "description": "generate_audio。",
-          "type": "string"
-        },
-        {
           "name": "resolution",
           "role": "resolution",
-          "description": "resolution。推荐值：480p / 720p / 1080p / 4k；推荐值不代表完整允许集合。",
+          "description": "只有 720p。推荐值：720p；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
-            "480p",
-            "720p",
-            "1080p",
-            "4k"
+            "720p"
           ],
-          "suggestedDefault": "480p"
+          "suggestedDefault": "720p"
         },
         {
           "name": "reference_image_urls",
@@ -8555,53 +10805,38 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
           "description": "参考音频 HTTPS URL 数组，最多 3 个。",
           "type": "array",
           "maxItems": 3
-        },
-        {
-          "name": "first_image_url",
-          "role": "firstFrame",
-          "description": "首尾帧要成对，可以和参考图、参考视频、参考音频一起传。",
-          "type": "string"
-        },
-        {
-          "name": "last_image_url",
-          "role": "lastFrame",
-          "description": "首尾帧要成对，可以和参考图、参考视频、参考音频一起传。",
-          "type": "string"
         }
       ],
       "endpoints": [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
         {
           "title": "最小请求",
           "request": {
+            "duration": 5,
             "model": "sd16-seedance-2.0",
             "prompt": "温暖的午后，阳光洒在窗台上。"
           }
         }
       ],
-      "sections": [
-        {
-          "title": "参数组合与素材要求",
-          "variant": "list",
-          "items": [
-            "首尾帧须成对提供。"
-          ]
-        }
-      ],
       "status": "current",
       "source": "capabilities/video",
-      "lastReviewed": "2026-10-13"
+      "lastReviewed": "2026-11-28"
     }
   },
   {
@@ -8610,7 +10845,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
     "title": "sd16-seedance-2.0-fast",
     "summary": "sd16-seedance-2.0-fast 的接口、请求参数与调用示例。",
     "source": "models/sd16-seedance-2.0-fast.json",
-    "lastReviewed": "2026-10-14",
+    "lastReviewed": "2026-11-29",
     "status": "current",
     "spec": {
       "schemaVersion": 1,
@@ -8621,11 +10856,12 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "supportedModes": [
         "async"
       ],
-      "facePolicy": "backend",
+      "intro": "按条。只有 720p，4–15 秒。不收首尾帧。",
+      "facePolicy": "open",
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -8656,27 +10892,22 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "name": "duration",
           "role": "duration",
-          "description": "duration。",
+          "description": "4–15 秒，必填。",
+          "required": true,
           "type": "number",
           "minimum": 4,
           "maximum": 15,
           "suggestedDefault": 5
         },
         {
-          "name": "generate_audio",
-          "description": "generate_audio。",
-          "type": "string"
-        },
-        {
           "name": "resolution",
           "role": "resolution",
-          "description": "resolution。推荐值：480p / 720p；推荐值不代表完整允许集合。",
+          "description": "只有 720p。推荐值：720p；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
-            "480p",
             "720p"
           ],
-          "suggestedDefault": "480p"
+          "suggestedDefault": "720p"
         },
         {
           "name": "reference_image_urls",
@@ -8698,82 +10929,67 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
           "description": "参考音频 HTTPS URL 数组，最多 3 个。",
           "type": "array",
           "maxItems": 3
-        },
-        {
-          "name": "first_image_url",
-          "role": "firstFrame",
-          "description": "首尾帧要成对，可以和参考图、参考视频、参考音频一起传。",
-          "type": "string"
-        },
-        {
-          "name": "last_image_url",
-          "role": "lastFrame",
-          "description": "首尾帧要成对，可以和参考图、参考视频、参考音频一起传。",
-          "type": "string"
         }
       ],
       "endpoints": [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
         {
           "title": "最小请求",
           "request": {
+            "duration": 5,
             "model": "sd16-seedance-2.0-fast",
             "prompt": "温暖的午后，阳光洒在窗台上。"
           }
         }
       ],
-      "sections": [
-        {
-          "title": "参数组合与素材要求",
-          "variant": "list",
-          "items": [
-            "首尾帧须成对提供。"
-          ]
-        }
-      ],
       "status": "current",
       "source": "capabilities/video",
-      "lastReviewed": "2026-10-13"
+      "lastReviewed": "2026-11-29"
     }
   },
   {
-    "id": "model-sd16-seedance-2.0-mini",
-    "publicModel": "sd16-seedance-2.0-mini",
-    "title": "sd16-seedance-2.0-mini",
-    "summary": "sd16-seedance-2.0-mini 的接口、请求参数与调用示例。",
-    "source": "models/sd16-seedance-2.0-mini.json",
-    "lastReviewed": "2026-10-14",
+    "id": "model-sd16-seedance-2.0-s",
+    "publicModel": "sd16-seedance-2.0-s",
+    "title": "sd16-seedance-2.0-s",
+    "summary": "sd16-seedance-2.0-s 的接口、请求参数与调用示例。",
+    "source": "models/sd16-seedance-2.0-s.json",
+    "lastReviewed": "2026-11-28",
     "status": "current",
     "spec": {
       "schemaVersion": 1,
-      "publicModel": "sd16-seedance-2.0-mini",
+      "publicModel": "sd16-seedance-2.0-s",
       "capabilityRefs": [
         "video"
       ],
       "supportedModes": [
         "async"
       ],
-      "facePolicy": "backend",
+      "facePolicy": "open",
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
           "name": "model",
-          "description": "固定传 sd16-seedance-2.0-mini。",
+          "description": "固定传 sd16-seedance-2.0-s。",
           "required": true,
           "type": "string"
         },
@@ -8799,27 +11015,23 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "name": "duration",
           "role": "duration",
-          "description": "duration。",
+          "description": "5–15 秒，必填。",
+          "required": true,
           "type": "number",
-          "minimum": 4,
+          "minimum": 5,
           "maximum": 15,
           "suggestedDefault": 5
         },
         {
-          "name": "generate_audio",
-          "description": "generate_audio。",
-          "type": "string"
-        },
-        {
           "name": "resolution",
           "role": "resolution",
-          "description": "resolution。推荐值：480p / 720p；推荐值不代表完整允许集合。",
+          "description": "480p 或 720p。推荐值：480p / 720p；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "480p",
             "720p"
           ],
-          "suggestedDefault": "480p"
+          "suggestedDefault": "720p"
         },
         {
           "name": "reference_image_urls",
@@ -8841,53 +11053,38 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
           "description": "参考音频 HTTPS URL 数组，最多 3 个。",
           "type": "array",
           "maxItems": 3
-        },
-        {
-          "name": "first_image_url",
-          "role": "firstFrame",
-          "description": "首尾帧要成对，可以和参考图、参考视频、参考音频一起传。",
-          "type": "string"
-        },
-        {
-          "name": "last_image_url",
-          "role": "lastFrame",
-          "description": "首尾帧要成对，可以和参考图、参考视频、参考音频一起传。",
-          "type": "string"
         }
       ],
       "endpoints": [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
         {
           "title": "最小请求",
           "request": {
-            "model": "sd16-seedance-2.0-mini",
+            "duration": 5,
+            "model": "sd16-seedance-2.0-s",
             "prompt": "温暖的午后，阳光洒在窗台上。"
           }
         }
       ],
-      "sections": [
-        {
-          "title": "参数组合与素材要求",
-          "variant": "list",
-          "items": [
-            "首尾帧须成对提供。"
-          ]
-        }
-      ],
       "status": "current",
       "source": "capabilities/video",
-      "lastReviewed": "2026-10-13"
+      "lastReviewed": "2026-11-28"
     }
   },
   {
@@ -8912,7 +11109,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -8929,10 +11126,15 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：9:16 / 21:9 / 16:9 / 4:3 / 1:1 / 3:4；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
-            "9:16"
+            "9:16",
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4"
           ]
         },
         {
@@ -8985,12 +11187,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -9005,6 +11212,129 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "status": "current",
       "source": "capabilities/video",
       "lastReviewed": "2026-11-03"
+    }
+  },
+  {
+    "id": "model-sd16-seedance-2.5",
+    "publicModel": "sd16-seedance-2.5",
+    "title": "sd16-seedance-2.5",
+    "summary": "sd16-seedance-2.5 的接口、请求参数与调用示例。",
+    "source": "models/sd16-seedance-2.5.json",
+    "lastReviewed": "2026-11-28",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd16-seedance-2.5",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "facePolicy": "open",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd16-seedance-2.5。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "21:9"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–30 秒，必填。",
+          "required": true,
+          "type": "number",
+          "minimum": 4,
+          "maximum": 30,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "只有 720p。推荐值：720p；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "720p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 30 个。",
+          "type": "array",
+          "maxItems": 30
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 5,
+            "model": "sd16-seedance-2.5",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-28"
     }
   },
   {
@@ -9055,7 +11385,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -9135,12 +11465,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -9178,7 +11513,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -9256,12 +11591,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -9276,6 +11616,260 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "status": "current",
       "source": "capabilities/video",
       "lastReviewed": "2026-11-03"
+    }
+  },
+  {
+    "id": "model-sd16-seedance-2.5-5",
+    "publicModel": "sd16-seedance-2.5-5",
+    "title": "sd16-seedance-2.5-5",
+    "summary": "sd16-seedance-2.5-5 的接口、请求参数与调用示例。",
+    "source": "models/sd16-seedance-2.5-5.json",
+    "lastReviewed": "2026-11-25",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd16-seedance-2.5-5",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "facePolicy": "open",
+      "nativePolicy": "native",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd16-seedance-2.5-5。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "21:9"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–30 秒，必填。",
+          "required": true,
+          "type": "number",
+          "minimum": 4,
+          "maximum": 30,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "generate_audio",
+          "description": "generate_audio。",
+          "type": "string"
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "只有 720p。推荐值：720p；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "720p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 30 个。",
+          "type": "array",
+          "maxItems": 30
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 5,
+            "model": "sd16-seedance-2.5-5",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-25"
+    }
+  },
+  {
+    "id": "model-sd16-seedance-2.5-s",
+    "publicModel": "sd16-seedance-2.5-s",
+    "title": "sd16-seedance-2.5-s",
+    "summary": "sd16-seedance-2.5-s 的接口、请求参数与调用示例。",
+    "source": "models/sd16-seedance-2.5-s.json",
+    "lastReviewed": "2026-11-28",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd16-seedance-2.5-s",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "facePolicy": "open",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd16-seedance-2.5-s。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "21:9"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–30 秒，必填。",
+          "required": true,
+          "type": "number",
+          "minimum": 4,
+          "maximum": 30,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "480p、720p 或 1080p。推荐值：480p / 720p / 1080p；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "480p",
+            "720p",
+            "1080p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 30 个。",
+          "type": "array",
+          "maxItems": 30
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 5,
+            "model": "sd16-seedance-2.5-s",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-28"
     }
   },
   {
@@ -9295,12 +11889,12 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "supportedModes": [
         "async"
       ],
-      "facePolicy": "changed",
+      "facePolicy": "open",
       "nativePolicy": "native",
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -9317,7 +11911,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "21:9",
@@ -9333,19 +11927,20 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
           "role": "duration",
           "description": "duration。",
           "type": "number",
-          "minimum": 5,
+          "minimum": 4,
           "maximum": 15,
           "suggestedDefault": 5
         },
         {
           "name": "resolution",
           "role": "resolution",
-          "description": "resolution。推荐值：480p；推荐值不代表完整允许集合。",
+          "description": "resolution。推荐值：480p / 720p；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
-            "480p"
+            "480p",
+            "720p"
           ],
-          "suggestedDefault": "720P"
+          "suggestedDefault": "720p"
         },
         {
           "name": "reference_image_urls",
@@ -9353,6 +11948,13 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
           "description": "参考图 HTTPS URL 数组，最多 9 个。",
           "type": "array",
           "maxItems": 9
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
         },
         {
           "name": "reference_audios",
@@ -9366,12 +11968,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -9409,7 +12016,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -9426,7 +12033,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "21:9",
@@ -9475,12 +12082,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -9488,108 +12100,6 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
           "title": "最小请求",
           "request": {
             "model": "sd17-seedance-2.0-2",
-            "prompt": "温暖的午后，阳光洒在窗台上。"
-          }
-        }
-      ],
-      "status": "current",
-      "source": "capabilities/video",
-      "lastReviewed": "2026-10-13"
-    }
-  },
-  {
-    "id": "model-sd17-seedance-2.0-3",
-    "publicModel": "sd17-seedance-2.0-3",
-    "title": "sd17-seedance-2.0-3",
-    "summary": "sd17-seedance-2.0-3 的接口、请求参数与调用示例。",
-    "source": "models/sd17-seedance-2.0-3.json",
-    "lastReviewed": "2026-10-14",
-    "status": "current",
-    "spec": {
-      "schemaVersion": 1,
-      "publicModel": "sd17-seedance-2.0-3",
-      "capabilityRefs": [
-        "video"
-      ],
-      "supportedModes": [
-        "async"
-      ],
-      "facePolicy": "blocked",
-      "warnings": [
-        "本页公共名就是请求里要传的名字。",
-        "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
-      ],
-      "params": [
-        {
-          "name": "model",
-          "description": "固定传 sd17-seedance-2.0-3。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "prompt",
-          "description": "生成内容的描述。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
-          "type": "string",
-          "suggestions": [
-            "21:9",
-            "16:9",
-            "4:3",
-            "1:1",
-            "3:4",
-            "9:16"
-          ]
-        },
-        {
-          "name": "duration",
-          "role": "duration",
-          "description": "duration。",
-          "type": "number",
-          "minimum": 5,
-          "maximum": 15,
-          "suggestedDefault": 5
-        },
-        {
-          "name": "resolution",
-          "role": "resolution",
-          "description": "resolution。推荐值：720P；推荐值不代表完整允许集合。",
-          "type": "string",
-          "suggestions": [
-            "720P"
-          ],
-          "suggestedDefault": "720P"
-        },
-        {
-          "name": "reference_image_urls",
-          "role": "referenceImage",
-          "description": "参考图 HTTPS URL 数组，最多 9 个。",
-          "type": "array",
-          "maxItems": 9
-        }
-      ],
-      "endpoints": [
-        {
-          "method": "POST",
-          "path": "/v1/videos",
-          "description": "创建视频任务。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
-        }
-      ],
-      "examples": [
-        {
-          "title": "最小请求",
-          "request": {
-            "model": "sd17-seedance-2.0-3",
             "prompt": "温暖的午后，阳光洒在窗台上。"
           }
         }
@@ -9620,7 +12130,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -9637,14 +12147,15 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 21:9；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 21:9 / 3:4；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
             "9:16",
             "1:1",
             "4:3",
-            "21:9"
+            "21:9",
+            "3:4"
           ],
           "suggestedDefault": "16:9"
         },
@@ -9694,12 +12205,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -9714,6 +12230,128 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "status": "current",
       "source": "capabilities/video",
       "lastReviewed": "2026-10-18"
+    }
+  },
+  {
+    "id": "model-sd17-seedance-2.0-s",
+    "publicModel": "sd17-seedance-2.0-s",
+    "title": "sd17-seedance-2.0-s",
+    "summary": "sd17-seedance-2.0-s 的接口、请求参数与调用示例。",
+    "source": "models/sd17-seedance-2.0-s.json",
+    "lastReviewed": "2026-11-28",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd17-seedance-2.0-s",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "facePolicy": "open",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd17-seedance-2.0-s。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 21:9 / 3:4；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "21:9",
+            "3:4"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "duration。",
+          "type": "number",
+          "minimum": 5,
+          "maximum": 15,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。推荐值：720p；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "720p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 9 个。",
+          "type": "array",
+          "maxItems": 9
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "sd17-seedance-2.0-s",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-28"
     }
   },
   {
@@ -9737,7 +12375,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -9754,7 +12392,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "21:9",
@@ -9797,18 +12435,30 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
           "description": "参考视频 HTTPS URL 数组，最多 10 个。",
           "type": "array",
           "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
         }
       ],
       "endpoints": [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -9846,7 +12496,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -9863,7 +12513,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "21:9",
@@ -9919,12 +12569,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -9932,108 +12587,6 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
           "title": "最小请求",
           "request": {
             "model": "sd17-seedance-2.5-2",
-            "prompt": "温暖的午后，阳光洒在窗台上。"
-          }
-        }
-      ],
-      "status": "current",
-      "source": "capabilities/video",
-      "lastReviewed": "2026-10-13"
-    }
-  },
-  {
-    "id": "model-sd17-seedance-2.5-3",
-    "publicModel": "sd17-seedance-2.5-3",
-    "title": "sd17-seedance-2.5-3",
-    "summary": "sd17-seedance-2.5-3 的接口、请求参数与调用示例。",
-    "source": "models/sd17-seedance-2.5-3.json",
-    "lastReviewed": "2026-10-14",
-    "status": "current",
-    "spec": {
-      "schemaVersion": 1,
-      "publicModel": "sd17-seedance-2.5-3",
-      "capabilityRefs": [
-        "video"
-      ],
-      "supportedModes": [
-        "async"
-      ],
-      "facePolicy": "blocked",
-      "warnings": [
-        "本页公共名就是请求里要传的名字。",
-        "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
-      ],
-      "params": [
-        {
-          "name": "model",
-          "description": "固定传 sd17-seedance-2.5-3。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "prompt",
-          "description": "生成内容的描述。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
-          "type": "string",
-          "suggestions": [
-            "21:9",
-            "16:9",
-            "4:3",
-            "1:1",
-            "3:4",
-            "9:16"
-          ]
-        },
-        {
-          "name": "duration",
-          "role": "duration",
-          "description": "duration。",
-          "type": "number",
-          "minimum": 5,
-          "maximum": 15,
-          "suggestedDefault": 30
-        },
-        {
-          "name": "resolution",
-          "role": "resolution",
-          "description": "resolution。推荐值：720P；推荐值不代表完整允许集合。",
-          "type": "string",
-          "suggestions": [
-            "720P"
-          ],
-          "suggestedDefault": "720P"
-        },
-        {
-          "name": "reference_image_urls",
-          "role": "referenceImage",
-          "description": "参考图 HTTPS URL 数组，最多 9 个。",
-          "type": "array",
-          "maxItems": 9
-        }
-      ],
-      "endpoints": [
-        {
-          "method": "POST",
-          "path": "/v1/videos",
-          "description": "创建视频任务。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
-        }
-      ],
-      "examples": [
-        {
-          "title": "最小请求",
-          "request": {
-            "model": "sd17-seedance-2.5-3",
             "prompt": "温暖的午后，阳光洒在窗台上。"
           }
         }
@@ -10064,7 +12617,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -10081,14 +12634,15 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 21:9；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 21:9 / 3:4；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
             "9:16",
             "1:1",
             "4:3",
-            "21:9"
+            "21:9",
+            "3:4"
           ],
           "suggestedDefault": "16:9"
         },
@@ -10139,12 +12693,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -10182,7 +12741,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -10199,7 +12758,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "21:9",
@@ -10241,12 +12800,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -10284,7 +12848,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -10301,7 +12865,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "21:9",
@@ -10357,12 +12921,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -10400,7 +12969,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -10417,7 +12986,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "21:9",
@@ -10473,12 +13042,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -10516,7 +13090,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -10533,7 +13107,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "21:9",
@@ -10589,12 +13163,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -10609,6 +13188,131 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "status": "current",
       "source": "capabilities/video",
       "lastReviewed": "2026-11-09"
+    }
+  },
+  {
+    "id": "model-sd17-seedance-2.5-s",
+    "publicModel": "sd17-seedance-2.5-s",
+    "title": "sd17-seedance-2.5-s",
+    "summary": "sd17-seedance-2.5-s 的接口、请求参数与调用示例。",
+    "source": "models/sd17-seedance-2.5-s.json",
+    "lastReviewed": "2026-11-28",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd17-seedance-2.5-s",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "facePolicy": "open",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd17-seedance-2.5-s。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 21:9 / 3:4；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "21:9",
+            "3:4"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "duration。",
+          "type": "number",
+          "minimum": 5,
+          "maximum": 30,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。推荐值：480p / 720p / 1080p / 4K；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "480p",
+            "720p",
+            "1080p",
+            "4K"
+          ],
+          "suggestedDefault": "480p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 30 个。",
+          "type": "array",
+          "maxItems": 30
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "sd17-seedance-2.5-s",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-28"
     }
   },
   {
@@ -10633,7 +13337,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -10740,12 +13444,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -10795,7 +13504,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -10871,12 +13580,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -10924,7 +13638,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -11001,12 +13715,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -11047,7 +13766,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -11124,12 +13843,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -11170,7 +13894,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -11188,294 +13912,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
-          "type": "string",
-          "suggestions": [
-            "16:9",
-            "9:16",
-            "1:1",
-            "4:3",
-            "3:4",
-            "21:9"
-          ]
-        },
-        {
-          "name": "duration",
-          "role": "duration",
-          "description": "duration。",
-          "required": true,
-          "type": "number",
-          "minimum": 4,
-          "maximum": 30
-        },
-        {
-          "name": "resolution",
-          "role": "resolution",
-          "description": "resolution。推荐值：480p / 720p；推荐值不代表完整允许集合。",
-          "required": true,
-          "type": "string",
-          "suggestions": [
-            "480p",
-            "720p"
-          ]
-        },
-        {
-          "name": "reference_image_urls",
-          "role": "referenceImage",
-          "description": "参考图 HTTPS URL 数组，最多 30 个。图、视频、音频合计最多 50 个。",
-          "type": "array",
-          "maxItems": 30
-        },
-        {
-          "name": "reference_videos",
-          "role": "referenceVideo",
-          "description": "参考视频 HTTPS URL 数组，最多 10 个。图、视频、音频合计最多 50 个。",
-          "type": "array",
-          "maxItems": 10
-        },
-        {
-          "name": "reference_audios",
-          "role": "referenceAudio",
-          "description": "参考音频 HTTPS URL 数组，最多 10 个。图、视频、音频合计最多 50 个。",
-          "type": "array",
-          "maxItems": 10
-        },
-        {
-          "name": "first_image_url",
-          "role": "firstFrame",
-          "description": "首尾帧与参考图、参考视频、参考音频不能同时使用。",
-          "type": "string"
-        },
-        {
-          "name": "last_image_url",
-          "role": "lastFrame",
-          "description": "首尾帧与参考图、参考视频、参考音频不能同时使用。",
-          "type": "string"
-        }
-      ],
-      "endpoints": [
-        {
-          "method": "POST",
-          "path": "/v1/videos",
-          "description": "创建视频任务。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
-        }
-      ],
-      "examples": [
-        {
-          "title": "最小请求",
-          "request": {
-            "duration": 4,
-            "model": "sd21-seedance-2.5",
-            "prompt": "温暖的午后，阳光洒在窗台上。",
-            "resolution": "480p"
-          }
-        }
-      ],
-      "sections": [
-        {
-          "title": "参数组合与素材要求",
-          "variant": "list",
-          "items": [
-            "首尾帧须成对提供。",
-            "首尾帧不能与参考图、参考视频或参考音频同时使用。"
-          ]
-        }
-      ],
-      "status": "current",
-      "source": "capabilities/video",
-      "lastReviewed": "2026-11-12"
-    }
-  },
-  {
-    "id": "model-sd21-seedance-2.5-2",
-    "publicModel": "sd21-seedance-2.5-2",
-    "title": "sd21-seedance-2.5-2",
-    "summary": "sd21-seedance-2.5-2 的接口、请求参数与调用示例。",
-    "source": "models/sd21-seedance-2.5-2.json",
-    "lastReviewed": "2026-11-12",
-    "status": "current",
-    "spec": {
-      "schemaVersion": 1,
-      "publicModel": "sd21-seedance-2.5-2",
-      "capabilityRefs": [
-        "video"
-      ],
-      "supportedModes": [
-        "async"
-      ],
-      "facePolicy": "open",
-      "nativePolicy": "native",
-      "warnings": [
-        "本页公共名就是请求里要传的名字。",
-        "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
-      ],
-      "params": [
-        {
-          "name": "model",
-          "description": "固定传 sd21-seedance-2.5-2。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "prompt",
-          "description": "生成内容的描述。最多 15000 字符。",
-          "required": true,
-          "type": "string",
-          "maxLength": 15000
-        },
-        {
-          "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
-          "type": "string",
-          "suggestions": [
-            "16:9",
-            "9:16",
-            "1:1",
-            "4:3",
-            "3:4",
-            "21:9"
-          ]
-        },
-        {
-          "name": "duration",
-          "role": "duration",
-          "description": "duration。",
-          "required": true,
-          "type": "number",
-          "minimum": 4,
-          "maximum": 30
-        },
-        {
-          "name": "resolution",
-          "role": "resolution",
-          "description": "resolution。推荐值：480p / 720p / 1080p；推荐值不代表完整允许集合。",
-          "required": true,
-          "type": "string",
-          "suggestions": [
-            "480p",
-            "720p",
-            "1080p"
-          ]
-        },
-        {
-          "name": "reference_image_urls",
-          "role": "referenceImage",
-          "description": "参考图 HTTPS URL 数组，最多 30 个。图、视频、音频合计最多 50 个。",
-          "type": "array",
-          "maxItems": 30
-        },
-        {
-          "name": "reference_videos",
-          "role": "referenceVideo",
-          "description": "参考视频 HTTPS URL 数组，最多 10 个。图、视频、音频合计最多 50 个。",
-          "type": "array",
-          "maxItems": 10
-        },
-        {
-          "name": "reference_audios",
-          "role": "referenceAudio",
-          "description": "参考音频 HTTPS URL 数组，最多 10 个。图、视频、音频合计最多 50 个。",
-          "type": "array",
-          "maxItems": 10
-        },
-        {
-          "name": "first_image_url",
-          "role": "firstFrame",
-          "description": "首尾帧与参考图、参考视频、参考音频不能同时使用。",
-          "type": "string"
-        },
-        {
-          "name": "last_image_url",
-          "role": "lastFrame",
-          "description": "首尾帧与参考图、参考视频、参考音频不能同时使用。",
-          "type": "string"
-        }
-      ],
-      "endpoints": [
-        {
-          "method": "POST",
-          "path": "/v1/videos",
-          "description": "创建视频任务。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
-        }
-      ],
-      "examples": [
-        {
-          "title": "最小请求",
-          "request": {
-            "duration": 4,
-            "model": "sd21-seedance-2.5-2",
-            "prompt": "温暖的午后，阳光洒在窗台上。",
-            "resolution": "480p"
-          }
-        }
-      ],
-      "sections": [
-        {
-          "title": "参数组合与素材要求",
-          "variant": "list",
-          "items": [
-            "首尾帧须成对提供。",
-            "首尾帧不能与参考图、参考视频或参考音频同时使用。"
-          ]
-        }
-      ],
-      "status": "current",
-      "source": "capabilities/video",
-      "lastReviewed": "2026-11-12"
-    }
-  },
-  {
-    "id": "model-sd21-seedance-2.5-3",
-    "publicModel": "sd21-seedance-2.5-3",
-    "title": "sd21-seedance-2.5-3",
-    "summary": "sd21-seedance-2.5-3 的接口、请求参数与调用示例。",
-    "source": "models/sd21-seedance-2.5-3.json",
-    "lastReviewed": "2026-11-14",
-    "status": "current",
-    "spec": {
-      "schemaVersion": 1,
-      "publicModel": "sd21-seedance-2.5-3",
-      "capabilityRefs": [
-        "video"
-      ],
-      "supportedModes": [
-        "async"
-      ],
-      "facePolicy": "open",
-      "nativePolicy": "native",
-      "warnings": [
-        "本页公共名就是请求里要传的名字。",
-        "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
-      ],
-      "params": [
-        {
-          "name": "model",
-          "description": "固定传 sd21-seedance-2.5-3。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "prompt",
-          "description": "生成内容的描述。最多 15000 字符。",
-          "required": true,
-          "type": "string",
-          "maxLength": 15000
-        },
-        {
-          "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -11544,12 +13981,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -11557,7 +13999,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
           "title": "最小请求",
           "request": {
             "duration": 5,
-            "model": "sd21-seedance-2.5-3",
+            "model": "sd21-seedance-2.5",
             "prompt": "温暖的午后，阳光洒在窗台上。",
             "resolution": "720p"
           }
@@ -11575,7 +14017,157 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       ],
       "status": "current",
       "source": "capabilities/video",
-      "lastReviewed": "2026-11-14"
+      "lastReviewed": "2026-11-12"
+    }
+  },
+  {
+    "id": "model-sd21-seedance-2.5-s",
+    "publicModel": "sd21-seedance-2.5-s",
+    "title": "sd21-seedance-2.5-s",
+    "summary": "sd21-seedance-2.5-s 的接口、请求参数与调用示例。",
+    "source": "models/sd21-seedance-2.5-s.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd21-seedance-2.5-s",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "facePolicy": "open",
+      "nativePolicy": "native",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd21-seedance-2.5-s。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。最多 15000 字符。",
+          "required": true,
+          "type": "string",
+          "maxLength": 15000
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "21:9"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "duration。",
+          "required": true,
+          "type": "number",
+          "minimum": 4,
+          "maximum": 30
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。推荐值：480p / 720p / 1080p / 4k；推荐值不代表完整允许集合。",
+          "required": true,
+          "type": "string",
+          "suggestions": [
+            "480p",
+            "720p",
+            "1080p",
+            "4k"
+          ]
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 30 个。图、视频、音频合计最多 50 个。",
+          "type": "array",
+          "maxItems": 30
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 10 个。图、视频、音频合计最多 50 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。图、视频、音频合计最多 50 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "first_image_url",
+          "role": "firstFrame",
+          "description": "首尾帧与参考图、参考视频、参考音频不能同时使用。",
+          "type": "string"
+        },
+        {
+          "name": "last_image_url",
+          "role": "lastFrame",
+          "description": "首尾帧与参考图、参考视频、参考音频不能同时使用。",
+          "type": "string"
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 4,
+            "model": "sd21-seedance-2.5-s",
+            "prompt": "温暖的午后，阳光洒在窗台上。",
+            "resolution": "480p"
+          }
+        }
+      ],
+      "sections": [
+        {
+          "title": "参数组合与素材要求",
+          "variant": "list",
+          "items": [
+            "首尾帧须成对提供。",
+            "首尾帧不能与参考图、参考视频或参考音频同时使用。"
+          ]
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
     }
   },
   {
@@ -11600,7 +14192,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -11617,14 +14209,15 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 21:9；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 21:9 / 3:4；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
             "9:16",
             "1:1",
             "4:3",
-            "21:9"
+            "21:9",
+            "3:4"
           ],
           "suggestedDefault": "16:9"
         },
@@ -11674,12 +14267,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -11719,7 +14317,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -11794,12 +14392,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -11839,7 +14442,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -11856,14 +14459,15 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 21:9；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 21:9 / 3:4；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
             "9:16",
             "1:1",
             "4:3",
-            "21:9"
+            "21:9",
+            "3:4"
           ],
           "suggestedDefault": "16:9"
         },
@@ -11913,12 +14517,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -11958,7 +14567,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -12033,12 +14642,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -12078,7 +14692,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -12095,14 +14709,15 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 21:9；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 21:9 / 3:4；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
             "9:16",
             "1:1",
             "4:3",
-            "21:9"
+            "21:9",
+            "3:4"
           ],
           "suggestedDefault": "16:9"
         },
@@ -12152,12 +14767,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -12173,6 +14793,633 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "status": "current",
       "source": "capabilities/video",
       "lastReviewed": "2026-11-14"
+    }
+  },
+  {
+    "id": "model-sd23-seedance-2.0",
+    "publicModel": "sd23-seedance-2.0",
+    "title": "sd23-seedance-2.0",
+    "summary": "sd23-seedance-2.0 的接口、请求参数与调用示例。",
+    "source": "models/sd23-seedance-2.0.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd23-seedance-2.0",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按条。480p 或 720p，4–15 秒。不传清晰度按 720p，不传时长按 5 秒。不收首尾帧。",
+      "facePolicy": "open",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd23-seedance-2.0。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "required": true,
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–15 秒，必填。",
+          "required": true,
+          "type": "number",
+          "minimum": 4,
+          "maximum": 15,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "480p / 720p。不传按 720p。推荐值：480p / 720p；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "480p",
+            "720p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 9 个。",
+          "type": "array",
+          "maxItems": 9
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "aspect_ratio": "21:9",
+            "duration": 5,
+            "model": "sd23-seedance-2.0",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
+    }
+  },
+  {
+    "id": "model-sd23-seedance-2.0-fast",
+    "publicModel": "sd23-seedance-2.0-fast",
+    "title": "sd23-seedance-2.0-fast",
+    "summary": "sd23-seedance-2.0-fast 的接口、请求参数与调用示例。",
+    "source": "models/sd23-seedance-2.0-fast.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd23-seedance-2.0-fast",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按条。只有 720p，4–15 秒。不传时长按 5 秒。不收首尾帧。",
+      "facePolicy": "open",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd23-seedance-2.0-fast。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "required": true,
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–15 秒，必填。",
+          "required": true,
+          "type": "number",
+          "minimum": 4,
+          "maximum": 15,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "只有 720p。推荐值：720p；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "720p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 9 个。",
+          "type": "array",
+          "maxItems": 9
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "aspect_ratio": "21:9",
+            "duration": 5,
+            "model": "sd23-seedance-2.0-fast",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
+    }
+  },
+  {
+    "id": "model-sd23-seedance-2.0-fast-s",
+    "publicModel": "sd23-seedance-2.0-fast-s",
+    "title": "sd23-seedance-2.0-fast-s",
+    "summary": "sd23-seedance-2.0-fast-s 的接口、请求参数与调用示例。",
+    "source": "models/sd23-seedance-2.0-fast-s.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd23-seedance-2.0-fast-s",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按秒。只有 720p，4–15 秒。不传时长按 5 秒。不收首尾帧。",
+      "facePolicy": "open",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd23-seedance-2.0-fast-s。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
+          "required": true,
+          "type": "string",
+          "suggestions": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "21:9"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–15 秒，必填。",
+          "required": true,
+          "type": "number",
+          "minimum": 4,
+          "maximum": 15,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "只有 720p。推荐值：720p；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "720p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 9 个。",
+          "type": "array",
+          "maxItems": 9
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "aspect_ratio": "16:9",
+            "duration": 5,
+            "model": "sd23-seedance-2.0-fast-s",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
+    }
+  },
+  {
+    "id": "model-sd23-seedance-2.0-mini-s",
+    "publicModel": "sd23-seedance-2.0-mini-s",
+    "title": "sd23-seedance-2.0-mini-s",
+    "summary": "sd23-seedance-2.0-mini-s 的接口、请求参数与调用示例。",
+    "source": "models/sd23-seedance-2.0-mini-s.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd23-seedance-2.0-mini-s",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按秒。480p 或 720p，4–15 秒。不传清晰度按 720p，不传时长按 5 秒。不要参考视频。不收首尾帧。",
+      "facePolicy": "open",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd23-seedance-2.0-mini-s。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 4:3 / 1:1 / 3:4 / 21:9；推荐值不代表完整允许集合。",
+          "required": true,
+          "type": "string",
+          "suggestions": [
+            "16:9",
+            "9:16",
+            "4:3",
+            "1:1",
+            "3:4",
+            "21:9"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–15 秒，必填。",
+          "required": true,
+          "type": "number",
+          "minimum": 4,
+          "maximum": 15,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "480p / 720p。不传按 720p。推荐值：480p / 720p；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "480p",
+            "720p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 9 个。",
+          "type": "array",
+          "maxItems": 9
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "aspect_ratio": "16:9",
+            "duration": 5,
+            "model": "sd23-seedance-2.0-mini-s",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
+    }
+  },
+  {
+    "id": "model-sd23-seedance-2.0-s",
+    "publicModel": "sd23-seedance-2.0-s",
+    "title": "sd23-seedance-2.0-s",
+    "summary": "sd23-seedance-2.0-s 的接口、请求参数与调用示例。",
+    "source": "models/sd23-seedance-2.0-s.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd23-seedance-2.0-s",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按秒。720p / 1080p / 4K，4–15 秒。不传清晰度按 720p，不传时长按 5 秒。不收首尾帧。",
+      "facePolicy": "open",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd23-seedance-2.0-s。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
+          "required": true,
+          "type": "string",
+          "suggestions": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "21:9"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–15 秒，必填。",
+          "required": true,
+          "type": "number",
+          "minimum": 4,
+          "maximum": 15,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "720p / 1080p / 4K。不传按 720p。推荐值：720p / 1080p / 4K；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "720p",
+            "1080p",
+            "4K"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 9 个。",
+          "type": "array",
+          "maxItems": 9
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "aspect_ratio": "16:9",
+            "duration": 5,
+            "model": "sd23-seedance-2.0-s",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
     }
   },
   {
@@ -12198,7 +15445,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -12215,18 +15462,22 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "画面比例，必填。只有 16:9 和 9:16。推荐值：16:9 / 9:16；推荐值不代表完整允许集合。",
+          "description": "不传按 16:9。推荐值：16:9 / 9:16 / 4:3 / 3:4 / 21:9 / 1:1；推荐值不代表完整允许集合。",
           "required": true,
           "type": "string",
           "suggestions": [
             "16:9",
-            "9:16"
+            "9:16",
+            "4:3",
+            "3:4",
+            "21:9",
+            "1:1"
           ]
         },
         {
           "name": "duration",
           "role": "duration",
-          "description": "只接受 5、10、15、30 秒。",
+          "description": "5–30 秒，必填。不传按 5 秒。",
           "required": true,
           "type": "number",
           "minimum": 5,
@@ -12236,7 +15487,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "name": "resolution",
           "role": "resolution",
-          "description": "固定 720p。推荐值：720p；推荐值不代表完整允许集合。",
+          "description": "只有 720p。推荐值：720p；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "720p"
@@ -12246,21 +15497,33 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "name": "reference_image_urls",
           "role": "referenceImage",
-          "description": "参考图 HTTPS URL 数组，最多 9 个。",
+          "description": "参考图 HTTPS URL 数组，最多 30 个。",
           "type": "array",
-          "maxItems": 9
+          "maxItems": 30
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
         }
       ],
       "endpoints": [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -12302,7 +15565,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -12378,12 +15641,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -12400,6 +15668,126 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "status": "current",
       "source": "capabilities/video",
       "lastReviewed": "2026-11-18"
+    }
+  },
+  {
+    "id": "model-sd23-seedance-2.5-flash",
+    "publicModel": "sd23-seedance-2.5-flash",
+    "title": "sd23-seedance-2.5-flash",
+    "summary": "sd23-seedance-2.5-flash 的接口、请求参数与调用示例。",
+    "source": "models/sd23-seedance-2.5-flash.json",
+    "lastReviewed": "2026-11-25",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd23-seedance-2.5-flash",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "Seedance 2.5 Flash 按条线路，固定 720p。可以不带参考，也可以带参考图和参考音频。",
+      "facePolicy": "open",
+      "nativePolicy": "native",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd23-seedance-2.5-flash。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "不传按 16:9。推荐值：16:9 / 9:16 / 4:3 / 3:4 / 21:9 / 1:1；推荐值不代表完整允许集合。",
+          "required": true,
+          "type": "string",
+          "suggestions": [
+            "16:9",
+            "9:16",
+            "4:3",
+            "3:4",
+            "21:9",
+            "1:1"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–30 秒，必填。不传按 5 秒。",
+          "required": true,
+          "type": "number",
+          "minimum": 4,
+          "maximum": 30,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "只有 720p。推荐值：720p；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "720p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 5 个。",
+          "type": "array",
+          "maxItems": 5
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "aspect_ratio": "16:9",
+            "duration": 5,
+            "model": "sd23-seedance-2.5-flash",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-25"
     }
   },
   {
@@ -12425,7 +15813,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -12493,12 +15881,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -12515,6 +15908,134 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "status": "current",
       "source": "capabilities/video",
       "lastReviewed": "2026-11-15"
+    }
+  },
+  {
+    "id": "model-sd23-seedance-2.5-s",
+    "publicModel": "sd23-seedance-2.5-s",
+    "title": "sd23-seedance-2.5-s",
+    "summary": "sd23-seedance-2.5-s 的接口、请求参数与调用示例。",
+    "source": "models/sd23-seedance-2.5-s.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd23-seedance-2.5-s",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按秒。720p / 1080p / 4K，4–30 秒。不传清晰度按 720p，不传时长按 5 秒。不收首尾帧。",
+      "facePolicy": "open",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd23-seedance-2.5-s。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
+          "required": true,
+          "type": "string",
+          "suggestions": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "21:9"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–30 秒，必填。",
+          "required": true,
+          "type": "number",
+          "minimum": 4,
+          "maximum": 30,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "720p / 1080p / 4K。不传按 720p。推荐值：720p / 1080p / 4K；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "720p",
+            "1080p",
+            "4K"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 30 个。",
+          "type": "array",
+          "maxItems": 30
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "aspect_ratio": "16:9",
+            "duration": 5,
+            "model": "sd23-seedance-2.5-s",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
     }
   },
   {
@@ -12540,7 +16061,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -12616,12 +16137,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -12663,7 +16189,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -12682,13 +16208,15 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 4:3 / 21:9 / 3:4；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
             "9:16",
             "1:1",
-            "4:3"
+            "4:3",
+            "21:9",
+            "3:4"
           ],
           "suggestedDefault": "16:9"
         },
@@ -12730,12 +16258,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -12775,7 +16308,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -12794,10 +16327,15 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：竖屏（9:16） / 21:9 / 16:9 / 4:3 / 1:1 / 3:4；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
-            "9:16"
+            "9:16",
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4"
           ],
           "suggestedDefault": "9:16"
         },
@@ -12846,12 +16384,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -12891,7 +16434,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -12909,11 +16452,15 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 21:9 / 4:3 / 1:1 / 3:4；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
-            "9:16"
+            "9:16",
+            "21:9",
+            "4:3",
+            "1:1",
+            "3:4"
           ],
           "suggestedDefault": "16:9"
         },
@@ -12955,12 +16502,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -13000,7 +16552,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -13019,7 +16571,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 21:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 超宽（21:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -13076,12 +16628,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -13121,7 +16678,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -13140,7 +16697,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 21:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 超宽（21:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -13198,12 +16755,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -13243,7 +16805,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -13332,12 +16894,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -13388,7 +16955,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -13477,12 +17044,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -13532,7 +17104,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -13605,12 +17177,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -13649,7 +17226,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -13666,11 +17243,15 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "不传按 16:9。推荐值：16:9 / 9:16；推荐值不代表完整允许集合。",
+          "description": "不传按 16:9。推荐值：16:9 / 9:16 / 21:9 / 4:3 / 1:1 / 3:4；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
-            "9:16"
+            "9:16",
+            "21:9",
+            "4:3",
+            "1:1",
+            "3:4"
           ]
         },
         {
@@ -13711,12 +17292,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -13755,7 +17341,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -13828,12 +17414,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -13872,7 +17463,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -13946,12 +17537,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -13966,6 +17562,974 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "status": "current",
       "source": "capabilities/video",
       "lastReviewed": "2026-11-16"
+    }
+  },
+  {
+    "id": "model-sd26-seedance-2.5-s",
+    "publicModel": "sd26-seedance-2.5-s",
+    "title": "sd26-seedance-2.5-s",
+    "summary": "sd26-seedance-2.5-s 的接口、请求参数与调用示例。",
+    "source": "models/sd26-seedance-2.5-s.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd26-seedance-2.5-s",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按秒。480p / 720p / 1080p，4–30 秒。不传时长按 4 秒，不传清晰度按 720p。可以首尾帧。",
+      "facePolicy": "open",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd26-seedance-2.5-s。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "不传按 16:9。有的线路只有 16:9 和 9:16。推荐值：21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–30 秒。不传按 4。",
+          "type": "number",
+          "minimum": 4,
+          "maximum": 30,
+          "suggestedDefault": 4
+        },
+        {
+          "name": "generate_audio",
+          "description": "不传则不指定。有的线路不接收。",
+          "type": "string"
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "480p / 720p / 1080p。不传按 720p。推荐值：480p / 720p / 1080p；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "480p",
+            "720p",
+            "1080p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 30 个。",
+          "type": "array",
+          "maxItems": 30
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "first_image_url",
+          "role": "firstFrame",
+          "description": "可以首尾帧。有的线路不收，会换下一条。",
+          "type": "string"
+        },
+        {
+          "name": "last_image_url",
+          "role": "lastFrame",
+          "description": "可以首尾帧。有的线路不收，会换下一条。",
+          "type": "string"
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "sd26-seedance-2.5-s",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "sections": [
+        {
+          "title": "参数组合与素材要求",
+          "variant": "list",
+          "items": [
+            "首尾帧须成对提供。",
+            "首尾帧不能与参考图、参考视频或参考音频同时使用。"
+          ]
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
+    }
+  },
+  {
+    "id": "model-sd27-seedance-2.0",
+    "publicModel": "sd27-seedance-2.0",
+    "title": "sd27-seedance-2.0",
+    "summary": "sd27-seedance-2.0 的接口、请求参数与调用示例。",
+    "source": "models/sd27-seedance-2.0.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd27-seedance-2.0",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按条。只有 720p，4–15 秒，时长必填。不收首尾帧。",
+      "facePolicy": "open",
+      "nativePolicy": "native",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd27-seedance-2.0。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–15 秒，必填。",
+          "required": true,
+          "type": "number",
+          "minimum": 4,
+          "maximum": 15
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。支持值：720p。不在列表中的值会被拒绝。",
+          "type": "string",
+          "enum": [
+            "720p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 9 个。",
+          "type": "array",
+          "maxItems": 9
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 4,
+            "model": "sd27-seedance-2.0",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
+    }
+  },
+  {
+    "id": "model-sd27-seedance-2.0-fast",
+    "publicModel": "sd27-seedance-2.0-fast",
+    "title": "sd27-seedance-2.0-fast",
+    "summary": "sd27-seedance-2.0-fast 的接口、请求参数与调用示例。",
+    "source": "models/sd27-seedance-2.0-fast.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd27-seedance-2.0-fast",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按条。只有 720p，4–15 秒，时长必填。不收首尾帧。",
+      "facePolicy": "open",
+      "nativePolicy": "native",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd27-seedance-2.0-fast。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–15 秒，必填。",
+          "required": true,
+          "type": "number",
+          "minimum": 4,
+          "maximum": 15
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。支持值：720p。不在列表中的值会被拒绝。",
+          "type": "string",
+          "enum": [
+            "720p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 9 个。",
+          "type": "array",
+          "maxItems": 9
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 3 个。",
+          "type": "array",
+          "maxItems": 3
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 4,
+            "model": "sd27-seedance-2.0-fast",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
+    }
+  },
+  {
+    "id": "model-sd27-seedance-2.5",
+    "publicModel": "sd27-seedance-2.5",
+    "title": "sd27-seedance-2.5",
+    "summary": "sd27-seedance-2.5 的接口、请求参数与调用示例。",
+    "source": "models/sd27-seedance-2.5.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd27-seedance-2.5",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按条。只有 720p，4–30 秒，时长必填。不收首尾帧。",
+      "facePolicy": "open",
+      "nativePolicy": "native",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd27-seedance-2.5。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–30 秒，必填。",
+          "required": true,
+          "type": "number",
+          "minimum": 4,
+          "maximum": 30
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。支持值：720p。不在列表中的值会被拒绝。",
+          "type": "string",
+          "enum": [
+            "720p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 30 个。",
+          "type": "array",
+          "maxItems": 30
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 4,
+            "model": "sd27-seedance-2.5",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
+    }
+  },
+  {
+    "id": "model-sd28-magi-2",
+    "publicModel": "sd28-magi-2",
+    "title": "sd28-magi-2",
+    "summary": "sd28-magi-2 的接口、请求参数与调用示例。",
+    "source": "models/sd28-magi-2.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd28-magi-2",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按次。只有 1080p，4–30 秒。音频要搭配图片或视频。不收首尾帧。",
+      "facePolicy": "open",
+      "nativePolicy": "native",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd28-magi-2。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。最多 45000 字符。",
+          "required": true,
+          "type": "string",
+          "maxLength": 45000
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "21:9"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "duration。",
+          "required": true,
+          "type": "number",
+          "minimum": 4,
+          "maximum": 30
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。推荐值：1080p；推荐值不代表完整允许集合。",
+          "required": true,
+          "type": "string",
+          "suggestions": [
+            "1080p"
+          ]
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 10 个。图、视频、音频合计最多 16 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 3 个。图、视频、音频合计最多 16 个。",
+          "type": "array",
+          "maxItems": 3
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 3 个。图、视频、音频合计最多 16 个。",
+          "type": "array",
+          "maxItems": 3
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 4,
+            "model": "sd28-magi-2",
+            "prompt": "温暖的午后，阳光洒在窗台上。",
+            "resolution": "1080p"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
+    }
+  },
+  {
+    "id": "model-sd28-seedance-2.0",
+    "publicModel": "sd28-seedance-2.0",
+    "title": "sd28-seedance-2.0",
+    "summary": "sd28-seedance-2.0 的接口、请求参数与调用示例。",
+    "source": "models/sd28-seedance-2.0.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd28-seedance-2.0",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [],
+      "intro": "按次。480p 或 720p，4–15 秒。不收首尾帧。",
+      "facePolicy": "open",
+      "warnings": [
+        "该模型的参数说明待补齐，请选择其他模型。"
+      ],
+      "params": [],
+      "endpoints": [],
+      "examples": [],
+      "status": "pending",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
+    }
+  },
+  {
+    "id": "model-sd28-seedance-2.0-s",
+    "publicModel": "sd28-seedance-2.0-s",
+    "title": "sd28-seedance-2.0-s",
+    "summary": "sd28-seedance-2.0-s 的接口、请求参数与调用示例。",
+    "source": "models/sd28-seedance-2.0-s.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd28-seedance-2.0-s",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [],
+      "intro": "按秒。4–15 秒，480p / 720p / 1080p / 4k。不收首尾帧。",
+      "facePolicy": "open",
+      "warnings": [
+        "该模型的参数说明待补齐，请选择其他模型。"
+      ],
+      "params": [],
+      "endpoints": [],
+      "examples": [],
+      "status": "pending",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
+    }
+  },
+  {
+    "id": "model-sd28-seedance-2.5",
+    "publicModel": "sd28-seedance-2.5",
+    "title": "sd28-seedance-2.5",
+    "summary": "sd28-seedance-2.5 的接口、请求参数与调用示例。",
+    "source": "models/sd28-seedance-2.5.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd28-seedance-2.5",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按次。只有 720p，4–30 秒。不收首尾帧。",
+      "facePolicy": "open",
+      "nativePolicy": "native",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd28-seedance-2.5。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。最多 45000 字符。",
+          "required": true,
+          "type": "string",
+          "maxLength": 45000
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "21:9"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "duration。",
+          "required": true,
+          "type": "number",
+          "minimum": 4,
+          "maximum": 30
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。推荐值：720p；推荐值不代表完整允许集合。",
+          "required": true,
+          "type": "string",
+          "suggestions": [
+            "720p"
+          ]
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 30 个。图、视频、音频合计最多 50 个。",
+          "type": "array",
+          "maxItems": 30
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 10 个。图、视频、音频合计最多 50 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。图、视频、音频合计最多 50 个。",
+          "type": "array",
+          "maxItems": 10
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 4,
+            "model": "sd28-seedance-2.5",
+            "prompt": "温暖的午后，阳光洒在窗台上。",
+            "resolution": "720p"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
+    }
+  },
+  {
+    "id": "model-sd28-seedance-2.5-s",
+    "publicModel": "sd28-seedance-2.5-s",
+    "title": "sd28-seedance-2.5-s",
+    "summary": "sd28-seedance-2.5-s 的接口、请求参数与调用示例。",
+    "source": "models/sd28-seedance-2.5-s.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd28-seedance-2.5-s",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按秒。4–30 秒，480p / 720p / 1080p / 4k。不收首尾帧。",
+      "facePolicy": "open",
+      "nativePolicy": "native",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd28-seedance-2.5-s。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。最多 45000 字符。",
+          "required": true,
+          "type": "string",
+          "maxLength": 45000
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "21:9"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "duration。",
+          "required": true,
+          "type": "number",
+          "minimum": 4,
+          "maximum": 30
+        },
+        {
+          "name": "generate_audio",
+          "description": "generate_audio。",
+          "type": "string"
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。推荐值：480p / 720p / 1080p / 4k；推荐值不代表完整允许集合。",
+          "required": true,
+          "type": "string",
+          "suggestions": [
+            "480p",
+            "720p",
+            "1080p",
+            "4k"
+          ]
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 30 个。图、视频、音频合计最多 50 个。",
+          "type": "array",
+          "maxItems": 30
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 10 个。图、视频、音频合计最多 50 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。图、视频、音频合计最多 50 个。",
+          "type": "array",
+          "maxItems": 10
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "duration": 4,
+            "model": "sd28-seedance-2.5-s",
+            "prompt": "温暖的午后，阳光洒在窗台上。",
+            "resolution": "480p"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
     }
   },
   {
@@ -13989,7 +18553,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -14006,7 +18570,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 21:9 / 3:4 / 4:3；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 宽银幕（21:9） / 3:4 / 4:3；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -14033,7 +18597,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "name": "resolution",
           "role": "resolution",
-          "description": "resolution。推荐值：480p / 720p；推荐值不代表完整允许集合。",
+          "description": "resolution。推荐值：标准 480p（480p） / HD 720p（720p）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "480p",
@@ -14078,12 +18642,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -14131,7 +18700,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -14148,7 +18717,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 21:9 / 3:4 / 4:3；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 宽银幕（21:9） / 3:4 / 4:3；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -14175,7 +18744,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "name": "resolution",
           "role": "resolution",
-          "description": "resolution。推荐值：480p / 720p；推荐值不代表完整允许集合。",
+          "description": "resolution。推荐值：标准 480p（480p） / HD 720p（720p）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "480p",
@@ -14220,12 +18789,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -14273,7 +18847,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -14290,7 +18864,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 21:9 / 3:4 / 4:3；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 宽银幕（21:9） / 3:4 / 4:3；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -14317,7 +18891,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "name": "resolution",
           "role": "resolution",
-          "description": "resolution。推荐值：480p / 720p；推荐值不代表完整允许集合。",
+          "description": "resolution。推荐值：标准 480p（480p） / HD 720p（720p）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "480p",
@@ -14362,12 +18936,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -14415,7 +18994,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -14432,7 +19011,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 21:9 / 3:4 / 4:3；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 宽银幕（21:9） / 3:4 / 4:3；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -14500,12 +19079,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -14553,7 +19137,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -14570,7 +19154,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 21:9 / 3:4 / 4:3；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 宽银幕（21:9） / 3:4 / 4:3；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -14638,12 +19222,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -14691,7 +19280,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -14708,7 +19297,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：超宽屏（21:9） / 横屏（16:9） / 横向 4:3（4:3） / 方形（1:1） / 竖向 3:4（3:4） / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "21:9",
@@ -14787,12 +19376,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -14840,7 +19434,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -14857,7 +19451,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：超宽屏（21:9） / 横屏（16:9） / 横向 4:3（4:3） / 方形（1:1） / 竖向 3:4（3:4） / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "21:9",
@@ -14936,12 +19530,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -14989,7 +19588,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -15006,14 +19605,15 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
             "9:16",
             "1:1",
             "4:3",
-            "3:4"
+            "3:4",
+            "21:9"
           ]
         },
         {
@@ -15062,12 +19662,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -15115,7 +19720,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -15132,14 +19737,15 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
             "9:16",
             "1:1",
             "4:3",
-            "3:4"
+            "3:4",
+            "21:9"
           ]
         },
         {
@@ -15188,12 +19794,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -15242,7 +19853,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -15259,7 +19870,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -15319,12 +19930,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -15363,7 +19979,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -15380,7 +19996,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -15440,12 +20056,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -15460,6 +20081,104 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "status": "current",
       "source": "capabilities/video",
       "lastReviewed": "2026-09-15"
+    }
+  },
+  {
+    "id": "model-sd8-seedance-2.0-fast",
+    "publicModel": "sd8-seedance-2.0-fast",
+    "title": "sd8-seedance-2.0-fast",
+    "summary": "sd8-seedance-2.0-fast 的接口、请求参数与调用示例。",
+    "source": "models/sd8-seedance-2.0-fast.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd8-seedance-2.0-fast",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "facePolicy": "blocked",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd8-seedance-2.0-fast。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "duration。",
+          "type": "number",
+          "minimum": 4,
+          "maximum": 15,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 9 个。",
+          "type": "array",
+          "maxItems": 9
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "sd8-seedance-2.0-fast",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
     }
   },
   {
@@ -15483,7 +20202,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -15500,7 +20219,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "21:9",
@@ -15550,12 +20269,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -15593,7 +20317,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -15610,7 +20334,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "21:9",
@@ -15629,37 +20353,26 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
           "type": "number",
           "minimum": 5,
           "maximum": 30,
-          "suggestedDefault": 5
-        },
-        {
-          "name": "resolution",
-          "role": "resolution",
-          "description": "resolution。推荐值：480p / 720p；推荐值不代表完整允许集合。",
-          "type": "string",
-          "suggestions": [
-            "480p",
-            "720p"
-          ],
-          "suggestedDefault": "480p"
+          "suggestedDefault": 30
         },
         {
           "name": "reference_image_urls",
           "role": "referenceImage",
-          "description": "参考图 HTTPS URL 数组，最多 30 个。图、视频、音频合计最多 50 个。",
+          "description": "参考图 HTTPS URL 数组，最多 30 个。",
           "type": "array",
           "maxItems": 30
         },
         {
           "name": "reference_videos",
           "role": "referenceVideo",
-          "description": "参考视频 HTTPS URL 数组，最多 10 个。图、视频、音频合计最多 50 个。",
+          "description": "参考视频 HTTPS URL 数组，最多 10 个。",
           "type": "array",
           "maxItems": 10
         },
         {
           "name": "reference_audios",
           "role": "referenceAudio",
-          "description": "参考音频 HTTPS URL 数组，最多 10 个。图、视频、音频合计最多 50 个。",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。",
           "type": "array",
           "maxItems": 10
         }
@@ -15668,12 +20381,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -15711,7 +20429,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -15728,7 +20446,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "21:9",
@@ -15787,12 +20505,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -15807,6 +20530,1520 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "status": "current",
       "source": "capabilities/video",
       "lastReviewed": "2026-10-26"
+    }
+  },
+  {
+    "id": "model-sd8-seedance-2.5-s",
+    "publicModel": "sd8-seedance-2.5-s",
+    "title": "sd8-seedance-2.5-s",
+    "summary": "sd8-seedance-2.5-s 的接口、请求参数与调用示例。",
+    "source": "models/sd8-seedance-2.5-s.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "sd8-seedance-2.5-s",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "facePolicy": "open",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 sd8-seedance-2.5-s。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "duration。",
+          "type": "number",
+          "minimum": 4,
+          "maximum": 30,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。支持值：480p / 720p / 1080p / 4K。不在列表中的值会被拒绝。",
+          "type": "string",
+          "enum": [
+            "480p",
+            "720p",
+            "1080p",
+            "4K"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 30 个。图、视频、音频合计最多 50 个。",
+          "type": "array",
+          "maxItems": 30
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 10 个。图、视频、音频合计最多 50 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。图、视频、音频合计最多 50 个。",
+          "type": "array",
+          "maxItems": 10
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "sd8-seedance-2.5-s",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
+    }
+  },
+  {
+    "id": "model-seedance-2.0",
+    "publicModel": "seedance-2.0",
+    "title": "seedance-2.0",
+    "summary": "seedance-2.0 的接口、请求参数与调用示例。",
+    "source": "models/seedance-2.0.json",
+    "lastReviewed": "2026-12-02",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "seedance-2.0",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "facePolicy": "open",
+      "nativePolicy": "native",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 seedance-2.0。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。最多 20000 字符。",
+          "required": true,
+          "type": "string",
+          "maxLength": 20000
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–15 秒，不传按 5。",
+          "type": "number",
+          "minimum": 4,
+          "maximum": 15,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。推荐值：480p / 720p；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "480p",
+            "720p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 9 个。上传文件最多 104857600 字节（100 MiB）。",
+          "type": "array",
+          "maxItems": 9
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 3 个。上传文件最多 104857600 字节（100 MiB）。",
+          "type": "array",
+          "maxItems": 3
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 3 个。上传文件最多 104857600 字节（100 MiB）。",
+          "type": "array",
+          "maxItems": 3
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "seedance-2.0",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-12-02"
+    }
+  },
+  {
+    "id": "model-seedance-2.0-fast",
+    "publicModel": "seedance-2.0-fast",
+    "title": "seedance-2.0-fast",
+    "summary": "seedance-2.0-fast 的接口、请求参数与调用示例。",
+    "source": "models/seedance-2.0-fast.json",
+    "lastReviewed": "2026-12-02",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "seedance-2.0-fast",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "facePolicy": "open",
+      "nativePolicy": "native",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 seedance-2.0-fast。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。最多 20000 字符。",
+          "required": true,
+          "type": "string",
+          "maxLength": 20000
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–15 秒，不传按 5。",
+          "type": "number",
+          "minimum": 4,
+          "maximum": 15,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。推荐值：480p / 720p；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "480p",
+            "720p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 9 个。上传文件最多 104857600 字节（100 MiB）。",
+          "type": "array",
+          "maxItems": 9
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 3 个。上传文件最多 104857600 字节（100 MiB）。",
+          "type": "array",
+          "maxItems": 3
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 3 个。上传文件最多 104857600 字节（100 MiB）。",
+          "type": "array",
+          "maxItems": 3
+        },
+        {
+          "name": "first_image_url",
+          "role": "firstFrame",
+          "description": "可以只传首帧。尾帧必须同时有首帧。首尾帧不能和参考图、参考视频、参考音频一起传。上传文件最多 104857600 字节（100 MiB）。",
+          "type": "string"
+        },
+        {
+          "name": "last_image_url",
+          "role": "lastFrame",
+          "description": "可以只传首帧。尾帧必须同时有首帧。首尾帧不能和参考图、参考视频、参考音频一起传。上传文件最多 104857600 字节（100 MiB）。",
+          "type": "string"
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "seedance-2.0-fast",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "sections": [
+        {
+          "title": "参数组合与素材要求",
+          "variant": "list",
+          "items": [
+            "可以只提供首帧；提供尾帧时必须同时提供首帧。",
+            "首尾帧不能与参考图、参考视频或参考音频同时使用。"
+          ]
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-12-02"
+    }
+  },
+  {
+    "id": "model-seedance-2.0-mini",
+    "publicModel": "seedance-2.0-mini",
+    "title": "seedance-2.0-mini",
+    "summary": "seedance-2.0-mini 的接口、请求参数与调用示例。",
+    "source": "models/seedance-2.0-mini.json",
+    "lastReviewed": "2026-12-02",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "seedance-2.0-mini",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "facePolicy": "open",
+      "nativePolicy": "native",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 seedance-2.0-mini。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。最多 20000 字符。",
+          "required": true,
+          "type": "string",
+          "maxLength": 20000
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–15 秒，不传按 5。",
+          "type": "number",
+          "minimum": 4,
+          "maximum": 15,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。推荐值：480p / 720p；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "480p",
+            "720p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 9 个。上传文件最多 104857600 字节（100 MiB）。",
+          "type": "array",
+          "maxItems": 9
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 3 个。上传文件最多 104857600 字节（100 MiB）。",
+          "type": "array",
+          "maxItems": 3
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 3 个。上传文件最多 104857600 字节（100 MiB）。",
+          "type": "array",
+          "maxItems": 3
+        },
+        {
+          "name": "first_image_url",
+          "role": "firstFrame",
+          "description": "可以只传首帧。尾帧必须同时有首帧。首尾帧不能和参考图、参考视频、参考音频一起传。上传文件最多 104857600 字节（100 MiB）。",
+          "type": "string"
+        },
+        {
+          "name": "last_image_url",
+          "role": "lastFrame",
+          "description": "可以只传首帧。尾帧必须同时有首帧。首尾帧不能和参考图、参考视频、参考音频一起传。上传文件最多 104857600 字节（100 MiB）。",
+          "type": "string"
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "seedance-2.0-mini",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "sections": [
+        {
+          "title": "参数组合与素材要求",
+          "variant": "list",
+          "items": [
+            "可以只提供首帧；提供尾帧时必须同时提供首帧。",
+            "首尾帧不能与参考图、参考视频或参考音频同时使用。"
+          ]
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-12-02"
+    }
+  },
+  {
+    "id": "model-seedance-2.0-t",
+    "publicModel": "seedance-2.0-t",
+    "title": "seedance-2.0-t",
+    "summary": "seedance-2.0-t 的接口、请求参数与调用示例。",
+    "source": "models/seedance-2.0-t.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "seedance-2.0-t",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "facePolicy": "blocked",
+      "nativePolicy": "dola",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 seedance-2.0-t。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "duration。",
+          "type": "number",
+          "minimum": 5,
+          "maximum": 15,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。推荐值：720P；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "720P"
+          ],
+          "suggestedDefault": "720P"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 9 个。",
+          "type": "array",
+          "maxItems": 9
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "seedance-2.0-t",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
+    }
+  },
+  {
+    "id": "model-seedance-2.5",
+    "publicModel": "seedance-2.5",
+    "title": "seedance-2.5",
+    "summary": "seedance-2.5 的接口、请求参数与调用示例。",
+    "source": "models/seedance-2.5.json",
+    "lastReviewed": "2026-12-02",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "seedance-2.5",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "facePolicy": "open",
+      "nativePolicy": "native",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 seedance-2.5。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。最多 20000 字符。",
+          "required": true,
+          "type": "string",
+          "maxLength": 20000
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–30 秒，不传按 5。",
+          "type": "number",
+          "minimum": 4,
+          "maximum": 30,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。推荐值：480p / 720p；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "480p",
+            "720p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 30 个。上传文件最多 104857600 字节（100 MiB）。",
+          "type": "array",
+          "maxItems": 30
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 10 个。上传文件最多 104857600 字节（100 MiB）。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。上传文件最多 104857600 字节（100 MiB）。",
+          "type": "array",
+          "maxItems": 10
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "seedance-2.5",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-12-02"
+    }
+  },
+  {
+    "id": "model-seedance-2.5-flash",
+    "publicModel": "seedance-2.5-flash",
+    "title": "seedance-2.5-flash",
+    "summary": "seedance-2.5-flash 的接口、请求参数与调用示例。",
+    "source": "models/seedance-2.5-flash.json",
+    "lastReviewed": "2026-11-27",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "seedance-2.5-flash",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "facePolicy": "open",
+      "nativePolicy": "native",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 seedance-2.5-flash。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "画面比例。可以不传。推荐值：1:1 / 16:9 / 9:16 / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "1:1",
+            "16:9",
+            "9:16",
+            "4:3",
+            "3:4",
+            "21:9"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–30 秒。可以不传。",
+          "type": "number",
+          "minimum": 4,
+          "maximum": 30
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "只有 720p。推荐值：720p；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "720p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 5 个。",
+          "type": "array",
+          "maxItems": 5
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 5 个。",
+          "type": "array",
+          "maxItems": 5
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "seedance-2.5-flash",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-27"
+    }
+  },
+  {
+    "id": "model-seedance-2.5-flash-s",
+    "publicModel": "seedance-2.5-flash-s",
+    "title": "seedance-2.5-flash-s",
+    "summary": "seedance-2.5-flash-s 的接口、请求参数与调用示例。",
+    "source": "models/seedance-2.5-flash-s.json",
+    "lastReviewed": "2026-11-27",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "seedance-2.5-flash-s",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "facePolicy": "open",
+      "nativePolicy": "native",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 seedance-2.5-flash-s。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "画面比例。可以不传。推荐值：1:1 / 16:9 / 9:16 / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "1:1",
+            "16:9",
+            "9:16",
+            "4:3",
+            "3:4",
+            "21:9"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–30 秒。可以不传。",
+          "type": "number",
+          "minimum": 4,
+          "maximum": 30
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "只有 720p。推荐值：720p；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "720p"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 5 个。",
+          "type": "array",
+          "maxItems": 5
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 5 个。",
+          "type": "array",
+          "maxItems": 5
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "seedance-2.5-flash-s",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-27"
+    }
+  },
+  {
+    "id": "model-seedance-2.5-t",
+    "publicModel": "seedance-2.5-t",
+    "title": "seedance-2.5-t",
+    "summary": "seedance-2.5-t 的接口、请求参数与调用示例。",
+    "source": "models/seedance-2.5-t.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "seedance-2.5-t",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "facePolicy": "blocked",
+      "nativePolicy": "dola",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 seedance-2.5-t。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16）；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "duration。",
+          "type": "number",
+          "minimum": 5,
+          "maximum": 15,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。推荐值：720P；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "720P"
+          ],
+          "suggestedDefault": "720P"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 9 个。",
+          "type": "array",
+          "maxItems": 9
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "seedance-2.5-t",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
+    }
+  },
+  {
+    "id": "model-seedance-2.5-TE",
+    "publicModel": "seedance-2.5-TE",
+    "title": "seedance-2.5-TE",
+    "summary": "seedance-2.5-TE 的接口、请求参数与调用示例。",
+    "source": "models/seedance-2.5-TE.json",
+    "lastReviewed": "2026-12-05",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "seedance-2.5-TE",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按条。不传清晰度按 720P，¥3.8。480P ¥3，1080P ¥14.8，4K ¥19.8。5–30 秒，不传按 5 秒。图最多 30，视频和音频各 10。不要首尾帧。480P、720P、1080P 画幅含 21:9、16:9、4:3、1:1、3:4、9:16、adaptive。4K 只接受 1:1、16:9、9:16。",
+      "facePolicy": "掺flash",
+      "nativePolicy": "推荐1080P/4K",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 seedance-2.5-TE。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16） / adaptive；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16",
+            "adaptive"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "duration。",
+          "type": "number",
+          "minimum": 5,
+          "maximum": 30,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。推荐值：480P / 720P / 1080P / 4K；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "480P",
+            "720P",
+            "1080P",
+            "4K"
+          ],
+          "suggestedDefault": "720P"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 30 个。",
+          "type": "array",
+          "maxItems": 30
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "seedance-2.5-TE",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "sections": [
+        {
+          "title": "参数组合与素材要求",
+          "variant": "list",
+          "items": [
+            "当 resolution=4K 时，aspect_ratio 不支持 21:9 / 4:3 / 3:4 / adaptive。"
+          ]
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-12-07"
+    }
+  },
+  {
+    "id": "model-seedance-2.5-TE-s",
+    "publicModel": "seedance-2.5-TE-s",
+    "title": "seedance-2.5-TE-s",
+    "summary": "seedance-2.5-TE-s 的接口、请求参数与调用示例。",
+    "source": "models/seedance-2.5-TE-s.json",
+    "lastReviewed": "2026-12-05",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "seedance-2.5-TE-s",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按秒。1080P ¥0.58，4K ¥0.7。清晰度要传 1080P 或 4K，调试台预填 1080P。不传时长按 5 秒。5–30 秒。图最多 30，视频和音频各 10。画幅 1:1、16:9、9:16。不要首尾帧。",
+      "facePolicy": "open",
+      "nativePolicy": "推荐1080P/4K",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 seedance-2.5-TE-s。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：方形（1:1） / 横屏（16:9） / 竖屏（9:16） / 21:9 / 4:3 / 3:4；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "1:1",
+            "16:9",
+            "9:16",
+            "21:9",
+            "4:3",
+            "3:4"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "duration。",
+          "type": "number",
+          "minimum": 5,
+          "maximum": 30,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。推荐值：1080P / 4K；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "1080P",
+            "4K"
+          ],
+          "suggestedDefault": "1080P"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 30 个。",
+          "type": "array",
+          "maxItems": 30
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "seedance-2.5-TE-s",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-12-05"
+    }
+  },
+  {
+    "id": "model-topaz-video-upscale",
+    "publicModel": "topaz-video-upscale",
+    "title": "topaz-video-upscale",
+    "summary": "放大已有短视频。按源片秒数和成片清晰度计费。",
+    "source": "models/topaz-video-upscale.json",
+    "lastReviewed": "2026-11-29",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "topaz-video-upscale",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "把已有视频放大，也可以把帧率补到 48、50 或 60。倍率和帧率都是字符串。不写提示词。",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 topaz-video-upscale。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "target_fps",
+          "description": "成片帧率。不传是 source，表示跟源片。其余也是字符串。推荐值：跟源片（source） / 24 / 25 / 30 / 48 / 50 / 60；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "source",
+            "24",
+            "25",
+            "30",
+            "48",
+            "50",
+            "60"
+          ],
+          "suggestedDefault": "source"
+        },
+        {
+          "name": "topaz_model",
+          "description": "放大模型。不传是 Proteus。推荐值：Proteus / Artemis HQ / Artemis MQ / Artemis LQ / Gaia HQ / Gaia CG / Nyx / Nyx Fast / Nyx XL / Nyx HF；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "Proteus",
+            "Artemis HQ",
+            "Artemis MQ",
+            "Artemis LQ",
+            "Gaia HQ",
+            "Gaia CG",
+            "Nyx",
+            "Nyx Fast",
+            "Nyx XL",
+            "Nyx HF"
+          ],
+          "suggestedDefault": "Proteus"
+        },
+        {
+          "name": "upscale_factor",
+          "description": "放大倍数。不传是 2。只能是字符串 1、2、3、4。推荐值：×1（1） / ×2（2） / ×3（3） / ×4（4）；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "1",
+            "2",
+            "3",
+            "4"
+          ],
+          "suggestedDefault": "2"
+        },
+        {
+          "name": "video_url",
+          "description": "要放大的公网视频地址。必填。",
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "topaz-video-upscale",
+            "prompt": "温暖的午后，阳光洒在窗台上。",
+            "video_url": "示例"
+          },
+          "response": {
+            "metadata": {
+              "measured_source_fps": 30,
+              "measured_source_height": 360,
+              "measured_source_width": 640
+            }
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-11-29"
     }
   },
   {
@@ -15832,7 +22069,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -15901,12 +22138,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -15957,7 +22199,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -16021,12 +22263,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -16073,7 +22320,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -16090,7 +22337,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -16149,12 +22396,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -16201,7 +22453,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -16218,7 +22470,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -16270,12 +22522,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -16322,7 +22579,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -16339,7 +22596,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 1:1 / 9:16 / 4:3 / 3:4；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 方形（1:1） / 竖屏（9:16） / 4:3 / 3:4；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
@@ -16394,12 +22651,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -16417,12 +22679,137 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
     }
   },
   {
+    "id": "model-wan3.0-TE",
+    "publicModel": "wan3.0-TE",
+    "title": "wan3.0-TE",
+    "summary": "wan3.0-TE 的接口、请求参数与调用示例。",
+    "source": "models/wan3.0-TE.json",
+    "lastReviewed": "2026-12-07",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "wan3.0-TE",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "按条。不传清晰度按 720P，¥5。1080P ¥6。2–30 秒，不传按 5 秒。图最多 10，视频和音频各 5。画幅含 21:9、16:9、4:3、1:1、3:4、9:16、adaptive，不传按 9:16。不要单独的首尾帧。",
+      "facePolicy": "open",
+      "nativePolicy": "推荐1080P/4K",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 wan3.0-TE。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "aspect_ratio。推荐值：21:9 / 横屏（16:9） / 4:3 / 方形（1:1） / 3:4 / 竖屏（9:16） / adaptive；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16",
+            "adaptive"
+          ]
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "duration。",
+          "type": "number",
+          "minimum": 2,
+          "maximum": 30,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "resolution。推荐值：720P / 1080P；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "720P",
+            "1080P"
+          ],
+          "suggestedDefault": "720P"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 10 个。",
+          "type": "array",
+          "maxItems": 10
+        },
+        {
+          "name": "reference_videos",
+          "role": "referenceVideo",
+          "description": "参考视频 HTTPS URL 数组，最多 5 个。",
+          "type": "array",
+          "maxItems": 5
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 5 个。",
+          "type": "array",
+          "maxItems": 5
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "wan3.0-TE",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-12-07"
+    }
+  },
+  {
     "id": "model-wan3.0-video",
     "publicModel": "wan3.0-video",
     "title": "wan3.0-video",
     "summary": "wan3.0-video 的接口、请求参数与调用示例。",
     "source": "models/wan3.0-video.json",
-    "lastReviewed": "2026-09-10",
+    "lastReviewed": "2026-11-24",
     "status": "current",
     "spec": {
       "schemaVersion": 1,
@@ -16433,10 +22820,12 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "supportedModes": [
         "async"
       ],
+      "facePolicy": "open",
+      "nativePolicy": "官key57折",
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -16453,34 +22842,75 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：adaptive / 21:9 / 横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 4:3 / 3:4；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
+            "adaptive",
+            "21:9",
             "16:9",
             "9:16",
             "1:1",
             "4:3",
             "3:4"
-          ]
+          ],
+          "suggestedDefault": "adaptive"
         },
         {
           "name": "duration",
           "role": "duration",
           "description": "duration。",
           "type": "number",
-          "minimum": 5,
-          "maximum": 30
+          "minimum": 2,
+          "maximum": 30,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "file_url",
+          "role": "file",
+          "description": "一个可公网读取的文件地址。与网页二选一，不能与首尾帧同传，可与参考图、参考视频、参考音频同传。使用时 prompt_extend 必须为 true。",
+          "type": "string"
+        },
+        {
+          "name": "generate_audio",
+          "description": "generate_audio。",
+          "type": "string"
+        },
+        {
+          "name": "link_url",
+          "role": "link",
+          "description": "一个网页地址。与文件二选一，不能与首尾帧同传，可与参考图、参考视频、参考音频同传。使用时 prompt_extend 必须为 true。",
+          "type": "string"
+        },
+        {
+          "name": "prompt_extend",
+          "description": "是否改写提示词。不传按开启。传入文件或网页时必须为 true。",
+          "type": "boolean",
+          "suggestedDefault": true
         },
         {
           "name": "resolution",
           "role": "resolution",
-          "description": "resolution。推荐值：480p / 720p / 1080p；推荐值不代表完整允许集合。",
+          "description": "resolution。推荐值：480P / 720P / 1080P；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
-            "480p",
-            "720p",
-            "1080p"
-          ]
+            "480P",
+            "720P",
+            "1080P"
+          ],
+          "suggestedDefault": "1080P"
+        },
+        {
+          "name": "seed",
+          "description": "seed。",
+          "type": "number",
+          "minimum": -1,
+          "maximum": 2147483647
+        },
+        {
+          "name": "watermark",
+          "description": "watermark。",
+          "type": "boolean",
+          "suggestedDefault": false
         },
         {
           "name": "reference_image_urls",
@@ -16506,13 +22936,13 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "name": "first_image_url",
           "role": "firstFrame",
-          "description": "首尾帧须成对提供，且与参考图、参考视频、参考音频互斥。",
+          "description": "可以只给首帧。尾帧必须同时给首帧。首尾帧与参考图、参考视频、参考音频、文件、网页互斥。",
           "type": "string"
         },
         {
           "name": "last_image_url",
           "role": "lastFrame",
-          "description": "首尾帧须成对提供，且与参考图、参考视频、参考音频互斥。",
+          "description": "可以只给首帧。尾帧必须同时给首帧。首尾帧与参考图、参考视频、参考音频、文件、网页互斥。",
           "type": "string"
         }
       ],
@@ -16520,12 +22950,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -16542,14 +22977,15 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
           "title": "参数组合与素材要求",
           "variant": "list",
           "items": [
-            "首尾帧须成对提供。",
-            "首尾帧不能与参考图、参考视频或参考音频同时使用。"
+            "可以只提供首帧；提供尾帧时必须同时提供首帧。",
+            "首尾帧不能与参考图、参考视频、参考音频、文件或网页同时使用。",
+            "文件与网页只能填写一个，不能与首尾帧同时使用，可以和参考图、参考视频、参考音频一起用，并且 prompt_extend 必须为 true。"
           ]
         }
       ],
       "status": "current",
       "source": "capabilities/video",
-      "lastReviewed": "2026-09-15"
+      "lastReviewed": "2026-11-24"
     }
   },
   {
@@ -16574,7 +23010,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -16670,12 +23106,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -16721,7 +23162,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -16771,12 +23212,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -16813,7 +23259,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -16909,12 +23355,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -16963,7 +23414,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -17037,12 +23488,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -17082,7 +23538,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -17157,12 +23613,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -17204,7 +23665,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -17279,12 +23740,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -17325,7 +23791,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -17409,12 +23875,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [
@@ -17465,7 +23936,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
-        "视频只走 POST /v1/videos，再轮询 GET /v1/videos/{task_id}。"
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
       ],
       "params": [
         {
@@ -17549,12 +24020,17 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "method": "POST",
           "path": "/v1/videos",
-          "description": "创建视频任务。"
+          "description": "创建视频任务（返回兼容 video 回执）。"
         },
         {
           "method": "GET",
           "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务。"
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
         }
       ],
       "examples": [

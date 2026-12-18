@@ -2,7 +2,7 @@ import { cleanupExpiredMedia, getMedia, MediaQuotaExceededError, storeMedia as w
 
 const MEDIA_PATH = "/api/relay/media";
 const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
-const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 50 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
 const MAX_REQUEST_BYTES = Math.max(MAX_IMAGE_BYTES, MAX_AUDIO_BYTES, MAX_VIDEO_BYTES) + 128 * 1024;
 const MAX_IMAGE_HEADER_BYTES = 256 * 1024;
@@ -458,14 +458,14 @@ async function handleUpload(request, env) {
   const rawAudioMime = normalizeAudioMime(mediaType);
   if (ALLOWED_AUDIO_MIME_TYPES.has(rawAudioMime)) {
     const contentLength = Number(request.headers.get("content-length") || 0);
-    if (Number.isFinite(contentLength) && contentLength > MAX_AUDIO_BYTES) return json({ error: "音频不能超过 25 MiB（本站上传限制）" }, 413);
+    if (Number.isFinite(contentLength) && contentLength > MAX_AUDIO_BYTES) return json({ error: "音频不能超过 50 MiB（本站上传限制）" }, 413);
     let bytes;
     try {
       bytes = await readBoundedBody(request.body, MAX_AUDIO_BYTES);
     } catch {
       return json({ error: "上传内容读取失败" }, 400);
     }
-    if (!bytes) return json({ error: "音频不能超过 25 MiB（本站上传限制）" }, 413);
+    if (!bytes) return json({ error: "音频不能超过 50 MiB（本站上传限制）" }, 413);
     if (!bytes.length || detectAudioMime(bytes) !== rawAudioMime) return json({ error: "音频内容与声明格式不一致或格式不受支持" }, 415);
     return storeMedia(env, request.url, bytes, rawAudioMime);
   }

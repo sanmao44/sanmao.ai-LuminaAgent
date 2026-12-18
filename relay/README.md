@@ -68,7 +68,7 @@ docker compose -f relay/docker-compose.yml --env-file relay/.env up -d --build
 
 ## 接口与兼容性
 
-- `POST /api/relay/media`：Worker 接受受限 MIME 的原始图片、音频或视频请求体；自托管服务支持 `multipart/form-data`（`file` 和 `kind=image|audio|video`）。本站限制图片 30 MiB、MP3/WAV/OGG/FLAC/AAC/M4A 音频 25 MiB、MP4/MOV/WebM 视频 25 MiB。
+- `POST /api/relay/media`：Worker 接受受限 MIME 的原始图片、音频或视频请求体；自托管服务支持 `multipart/form-data`（`file` 和 `kind=image|audio|video`）。本站限制图片 30 MiB、MP3/WAV/OGG/FLAC/AAC/M4A 音频 50 MiB、MP4/MOV/WebM 视频 25 MiB。
 - `GET /api/relay/media/<token>`：读取短期签名图片、音频或视频。
 - `GET /api/health`：健康检查。
 

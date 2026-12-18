@@ -135,3 +135,43 @@ test('image restore still delegates to the existing composer while unsupported l
   assert.equal(image.requests.length, 0);
   assert.equal(harness(undefined, { log: { id: 'llm', mode: 'llm' } }).render(), null);
 });
+
+test('accepted 65535 image logs expose an in-app poll button and refresh the history after a pending read', async () => {
+  const previousFetch = globalThis.fetch;
+  const requests = [];
+  let refreshed = 0;
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url, init });
+    return { ok: true, json: async () => ({ status: 'pending', message: '65535 still processing' }) };
+  };
+  try {
+    const ui = harness(undefined, {
+      log: {
+        id: 'accepted-image', mode: 'generate', status: 'error', errorCode: 'provider_result_unconfirmed',
+        providerPlatform: '65535', providerTaskId: 'native-task-1', modelId: 'banana-model',
+      },
+      canRestoreImage: false,
+      onAcceptedImageRecoveryComplete: () => { refreshed++; },
+    });
+    const button = find(ui.render(), (node) => node.type === 'button' && node.props.children === '查询已接受任务结果');
+    assert.ok(button);
+    button.props.onClick();
+    await nextTurn();
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url, '/api/generation-logs/recover');
+    assert.equal(requests[0].init.method, 'POST');
+    assert.deepEqual(JSON.parse(requests[0].init.body), { logId: 'accepted-image' });
+    assert.equal(refreshed, 1);
+    assert.equal(ui.alert().props.children, '65535 still processing');
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test('accepted-task recovery stays hidden for ordinary image failures and other providers', () => {
+  const ordinaryFailure = harness(undefined, {
+    log: { id: 'ordinary', mode: 'generate', status: 'error', errorCode: 'provider_result_unconfirmed', providerPlatform: 'custom', providerTaskId: 'task', modelId: 'model' },
+    canRestoreImage: false,
+  });
+  assert.equal(ordinaryFailure.render(), null);
+});

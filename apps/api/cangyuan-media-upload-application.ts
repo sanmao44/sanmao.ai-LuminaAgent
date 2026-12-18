@@ -1,7 +1,7 @@
 import type { CangyuanMediaUploadInput, CangyuanMediaUploadPort, CangyuanMediaUploadResult } from '@/packages/contracts/cangyuan-media-upload';
 
 export const CANGYUAN_IMAGE_UPLOAD_MAX_BYTES = 30 * 1024 * 1024;
-export const CANGYUAN_AUDIO_UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
+export const CANGYUAN_AUDIO_UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
 export const CANGYUAN_VIDEO_UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
 
 const IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);

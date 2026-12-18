@@ -22,6 +22,7 @@ const MODULES = [
   'lib/artifacts/powerpoint',
   'lib/artifacts/archive',
   'lib/artifacts/libreoffice-process',
+  'lib/artifacts/libreoffice-runtime',
   'lib/artifacts/office-pdf',
   'lib/artifacts/index',
   'lib/artifacts/download',

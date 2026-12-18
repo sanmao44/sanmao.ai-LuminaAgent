@@ -29,6 +29,7 @@ export async function GET(request: Request) {
     const voices = await listConfiguredSpeechVoices({
       modelId: url.searchParams.get('modelId'),
       registrationModel: url.searchParams.get('registrationModel'),
+      catalogModel: url.searchParams.get('catalogModel') ?? undefined,
     }, AbortSignal.any([request.signal, AbortSignal.timeout(35_000)]));
     return Response.json({ voices }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {

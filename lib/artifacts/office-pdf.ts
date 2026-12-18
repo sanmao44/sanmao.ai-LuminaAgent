@@ -14,6 +14,7 @@ import { isValidArtifactId, sanitizeArtifactFileName } from './sanitize';
 import { artifactStore, type ArtifactStore } from './storage';
 import { runLibreOfficeProcess, type LibreOfficeProcessRunner } from './libreoffice-process';
 import { ARTIFACT_MIME_TYPES } from './types';
+import { ensureLibreOfficeExecutable } from './libreoffice-runtime';
 
 const PDF_MIME_TYPE = 'application/pdf';
 const CONVERSION_TIMEOUT_MS = 120_000;
@@ -30,6 +31,8 @@ export type OfficePdfExportOptions = {
   tempRoot?: string;
   timeoutMs?: number;
   now?: () => number;
+  onProgress?: (progress: import('../../packages/contracts/artifact').OfficePdfExportProgress) => void;
+  ensureExecutable?: typeof ensureLibreOfficeExecutable;
 };
 
 type OfficePdfExportFailure = Extract<OfficePdfExportResult, { ok: false }>;
@@ -154,9 +157,17 @@ export async function exportOfficeArtifactToPdf(
   }
   signal.throwIfAborted();
 
-  const executable = await resolveLibreOffice(env);
+  options.onProgress?.({ stage: 'checking' });
+  let executable = await resolveLibreOffice(env);
   if (!executable) {
-    return failure('CAPABILITY_MISSING', '宿主机未找到 LibreOffice，无法导出 PDF。', startedAt, now);
+    try {
+      executable = await (options.ensureExecutable || ensureLibreOfficeExecutable)({
+        signal, env, onProgress: options.onProgress,
+      });
+    } catch {
+      signal.throwIfAborted();
+      return failure('CAPABILITY_MISSING', '本机没有 LibreOffice，SANMAO.AI 自动准备失败。检查网络连接后重试即可，无需手动下载或配置。', startedAt, now);
+    }
   }
 
   const tempRoot = path.resolve(options.tempRoot || os.tmpdir());
@@ -180,6 +191,7 @@ export async function exportOfficeArtifactToPdf(
       '--convert-to', 'pdf', '--outdir', outputDir, inputPath,
     ];
     const processEnv = childEnvironment(env, workDir);
+    options.onProgress?.({ stage: 'converting' });
     const conversion = await runner(executable, args, {
       cwd: workDir,
       env: processEnv,

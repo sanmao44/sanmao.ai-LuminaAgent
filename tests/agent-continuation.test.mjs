@@ -79,16 +79,18 @@ test('falls back to prose directions when structured metadata is empty', () => {
   assert.deepEqual(continuation.fallbackAgentFollowUps(message, 'chat').map((item) => item.prompt), ['工具选型', '方法论', '自动化']);
 });
 
-test('offers safe image defaults when a completed image has no direction text', () => {
-  const result = continuation.fallbackAgentFollowUps({ role: 'assistant', content: '已生成图片。', images: [{ url: '/image.png' }] }, 'image');
-  assert.equal(result.length, 3);
-  assert.ok(result.every((item) => item.kind === 'image-edit' && item.risk === 'confirm'));
+test('does not show generic image directions when no content-specific directions were generated', () => {
+  const result = continuation.fallbackAgentFollowUps({
+    role: 'assistant',
+    content: '图片已保存。当前没有可用的视觉模型，未生成基于图片内容的延展方向。',
+    images: [{ url: '/image.png' }],
+  }, 'image');
+  assert.deepEqual(result, []);
 });
 
-test('offers safe image defaults when the provider returns an empty message', () => {
+test('does not show generic image directions when the provider returns an empty message', () => {
   const result = continuation.fallbackAgentFollowUps({ role: 'assistant', content: '', images: [{ url: '/image.png' }] }, 'image');
-  assert.equal(result.length, 3);
-  assert.deepEqual(result.map((item) => item.label), ['优化光线和色彩', '强化细节质感', '尝试另一种风格']);
+  assert.deepEqual(result, []);
 });
 
 test('does not inject identical text defaults when an answer has no direction text', () => {
