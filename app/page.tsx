@@ -64,6 +64,8 @@ import { conversationImage, conversationMessageText } from '@/lib/agent-context'
 import { isImageResultRecoveryRequest, planImageResultRecovery, resolveImageResultRecovery } from '@/lib/conversation/image-result-recovery';
 import { agentGeneratedChatFiles, controlAssistantRun, pollAgentProgress, requestAgent, sendAssistantRunGuidance, shouldAcceptAssistantRunStatus, waitForAssistantRun } from '@/lib/agent-client';
 import AgentRunPauseButton from '@/components/AgentRunPauseButton';
+import AgentPlanProposalMessage from '@/components/AgentPlanProposalMessage';
+import AgentPlanModeMenuItem from '@/components/AgentPlanModeMenuItem';
 import { editConversationMemory, prepareConversationMemory, selectRelevantConversationMessages, validConversationMemory } from '@/lib/agent-memory';
 import AgentMemoryEditor from '@/components/AgentMemoryEditor';
 import AgentPersonaEditor from '@/components/AgentPersonaEditor';
@@ -2663,6 +2665,11 @@ export default function Page() {
     const activeAgentBusy = activeChatId ? busyChatIds.includes(activeChatId) : false;
     const [activeAssistantRunStatus, setActiveAssistantRunStatus] = useState(null);
     const waitingAssistantRunStatus = activeAssistantRunStatus?.state === 'waiting_for_input' ? activeAssistantRunStatus : null;
+    const planRequestForMessage = (message) => {
+        const runId = message.assistantRun?.runId;
+        const status = activeAssistantRunStatus?.runId === runId ? activeAssistantRunStatus : message.agentRunStatus;
+        return status?.inputRequest?.planProposal ? status.inputRequest : undefined;
+    };
     const agentMessageSelectionActive = agentMessageSelectionMode || shareSelectionMode;
     /* 助手光球相位：欢迎页主视觉、输入区状态条、消息头像共用同一份判断。 */
     const agentOrbStatus = useMemo(()=>{
@@ -9205,11 +9212,6 @@ export default function Page() {
                             startNewChat();
                             closeSidebarOnMobile();
                         },
-                        onStartPlan: ()=>{
-                            setAgentInteractionModePreference('plan');
-                            startNewChat();
-                            closeSidebarOnMobile();
-                        },
                         onStartWork: ()=>{
                             setAgentInteractionModePreference('work');
                             startNewChat();
@@ -9559,6 +9561,12 @@ export default function Page() {
                                                                     className: message.pending ? 'pending' : '',
                                                                     text: message.content
                                                                 }),
+                                                                 message.role === 'assistant' && message.pending && planRequestForMessage(message)?.planProposal && /*#__PURE__*/ _jsx(AgentPlanProposalMessage, {
+                                                                     runId: message.assistantRun?.runId,
+                                                                     request: planRequestForMessage(message),
+                                                                     onSubmitGuidance: submitActiveAssistantGuidance,
+                                                                     onConfirmed: ()=>setAgentInteractionModePreference('work')
+                                                                 }, String(message.assistantRun?.runId || '') + ':' + String(planRequestForMessage(message)?.questionId || '')),
                                                                  message.files?.length ? /*#__PURE__*/ _jsx(AgentChatFileList, {
                                                                      files: message.files,
                                                                      Icon,
@@ -9587,7 +9595,6 @@ export default function Page() {
                                                                     onCopy: ()=>void copyMessage(message.content),
                                                                     onFollowUp: ()=>followUpFromMessage(message),
                                                                     onRetry: message.remoteDelivery && !message.agentRunStatus?.mcpJobAvailable ? undefined : ()=>void retryAgentMessage(message),
-                                                                    onPushImage: ()=>pushTextToGenerate(message.content),
                                                                     onPushVideo: ()=>pushTextToVideo(message.content, true, message.durationSeconds),
                                                                     onDelete: ()=>beginAgentMessageSelection(message.id)
                                                                 })
@@ -9918,7 +9925,7 @@ export default function Page() {
                                                                         /*#__PURE__*/ _jsx(AgentComposerMoreMenu, {
                                                                             Icon: Icon,
                                                                             variant: "add",
-                                                                            active: Boolean(agentSkillId || agentSkillMenuOpen),
+                                                                            active: Boolean(agentInteractionMode === 'plan' || agentSkillId || agentSkillMenuOpen),
                                                                             children: /*#__PURE__*/ _jsxs("section", {
                                                                                 className: "agent-composer-add-section",
                                                                                 children: [
@@ -9942,6 +9949,12 @@ export default function Page() {
                                                                                             /*#__PURE__*/ _jsx(Icon, { name: "upload", size: 15 }),
                                                                                             /*#__PURE__*/ _jsx("span", { children: "图片 / 文件" })
                                                                                         ]
+                                                                                    }),
+                                                                                    /*#__PURE__*/ _jsx(AgentPlanModeMenuItem, {
+                                                                                        Icon: Icon,
+                                                                                        mode: agentInteractionMode,
+                                                                                        disabled: activeAgentBusy,
+                                                                                        onChange: setAgentInteractionModePreference
                                                                                     }),
                                                                                     /*#__PURE__*/ _jsxs("button", {
                                                                                         type: "button",

@@ -115,6 +115,7 @@ import { assessToolApproval, normalizeMcpApprovalPolicy, toolApprovalPolicy } fr
 import { projectTerminalTool } from '@/lib/tools/terminal';
 import { runProjectRetest } from './agent-project-retest';
 import type { AgentManagedExecutionControl } from './agent-assistant-runs';
+import type { ModelBilling } from '@/lib/types';
 import type { AgentProjectCommandPort } from '@/packages/contracts/project-command';
 import { createProjectCommandPort } from '@/lib/agent/project-command';
 import type { AgentProjectTerminalPort } from '@/packages/contracts/project-terminal';
@@ -140,6 +141,7 @@ export type AgentCompositionRuntime = ProviderRuntime & {
     contextWindow?: number;
     maxInputTokens?: number;
     maxOutputTokens?: number;
+    billing?: ModelBilling;
     capabilities: readonly string[];
   };
 };
@@ -482,6 +484,8 @@ export type AgentApplicationCompositionOptions<TRuntime extends AgentComposition
   signal: AbortSignal;
   operationIdPrefix: string;
   nextAttempt: () => number;
+  allowManualFailover?: boolean;
+  forceFailoverOnError?: (error: unknown) => boolean;
   reportFallback?: (from: TRuntime, to: TRuntime) => void;
   reportRetry?: (kind: 'reconnect' | 'rate') => void;
   isCancelled?: (error: unknown) => boolean;
@@ -544,6 +548,8 @@ export function createAgentApplicationComposition<TRuntime extends AgentComposit
     operationIdPrefix: options.operationIdPrefix,
     observer,
     nextAttempt: options.nextAttempt,
+    allowManualFailover: options.allowManualFailover,
+    forceFailoverOnError: options.forceFailoverOnError,
     reportFallback: options.reportFallback,
     reportRetry: options.reportRetry,
     isCancelled: options.isCancelled,

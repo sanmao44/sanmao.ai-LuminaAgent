@@ -120,7 +120,7 @@ export default function SidebarChatHistory({
       <div className="chat-history-head">
         <span>{historyTitle}</span>
         <div>
-          {personaChatCount > 0 && (
+          {(personaChatCount > 0 || personaOnly) && (
             <button
               type="button"
               className={`chat-history-persona-filter ${personaOnly ? 'active' : ''}`}

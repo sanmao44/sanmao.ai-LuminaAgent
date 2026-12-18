@@ -37,6 +37,7 @@ import { CANGYUAN_TRIPO3D_V31_PUBLIC_MODEL, getCangyuan3DModelProfile, getCangyu
 import type { SpeechOutputFormat } from '@/packages/contracts/audio-synthesis';
 import { getSpeechModelAdvancedOptions, getSpeechModelProfile, getSpeechModelResponseFormats, getSpeechModelSpeedRange, isMiniMaxAudioSpeechModel, isMiniMaxLegacySpeechTtsModel, isSeedAudioModel, SPEECH_PLATFORM_TEXT_LIMIT } from '@/packages/contracts/audio-synthesis';
 import { findMiniMaxSystemVoice } from '@/packages/contracts/minimax-system-voices';
+import { CANGYUAN_DEEPSEEK_TTS_MAX_BILLING_CHARACTERS, cangyuanDeepSeekTtsBillingCharacterCount, truncateCangyuanDeepSeekTtsText } from '@/packages/contracts/cangyuan-tools';
 import type { PublicState, RegistryModel } from '@/lib/types';
 import { listGenerationLogs } from '@/lib/generation-log-client';
 import type { GenerationLog } from '@/lib/generation-log';
@@ -225,6 +226,8 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
   const speechTextLimit = isSeedAudio
     ? speechAdvanced.scenario === 'omni-dubbing' ? 10_000 : 300
     : speechProfile?.textMaxLength ?? SPEECH_PLATFORM_TEXT_LIMIT;
+  const isDeepSeekToolsTts = speechProfile?.publicModel === 'deepseek-tools-tts';
+  const speechTextCount = isDeepSeekToolsTts ? cangyuanDeepSeekTtsBillingCharacterCount(speechText) : speechText.length;
   const dialogueDraftText = speechAdvanced.dialogueText ?? speechAdvanced.dialogue?.map((line) => `${line.voice} | ${line.text}`).join('\n') ?? '';
   const dialogueDraftError = speechDialogueDraftError(dialogueDraftText);
   const speechAdvancedError = speechAdvancedDraftError(speechProfile, speechAdvanced);
@@ -833,11 +836,11 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
                   </div>
                 )}
                 <label className="cangyuan-field-label" htmlFor="cangyuan-speech-text">配音文本</label>
-                <textarea id="cangyuan-speech-text" className="cangyuan-prompt" value={speechText} maxLength={speechTextLimit} onChange={(event) => setSpeechText(event.target.value)} placeholder={speechProfile?.supportsDialogue ? '填写对白说明，并在更多语音设置中逐行添加角色台词' : isSeedAudio ? speechAdvanced.scenario === 'omni-dubbing' ? '填写配音指令，可结合参考素材；最多 10000 字' : '输入要朗读的文本；最多 300 字' : '输入要朗读的文本'} rows={8} />
-                <div className="cangyuan-field-foot"><span>{speechProfile?.supportsDialogue ? '多人对白字段按逐句角色对象提交；官方目录的字段类型定义存在冲突' : isSeedAudio ? speechAdvanced.scenario === 'omni-dubbing' ? '多模态配音最多 10000 字' : '文本朗读最多 300 字' : speechProfile?.textMaxLength ? `当前型号正文上限 ${speechProfile.textMaxLength} 字符` : `平台输入上限 ${SPEECH_PLATFORM_TEXT_LIMIT} 字符；官方未列该型号专属上限`}</span><span>{speechText.length}/{speechTextLimit}</span></div>
+                <textarea id="cangyuan-speech-text" className="cangyuan-prompt" value={speechText} maxLength={isDeepSeekToolsTts ? undefined : speechTextLimit} onChange={(event) => setSpeechText(isDeepSeekToolsTts ? truncateCangyuanDeepSeekTtsText(event.target.value) : event.target.value)} placeholder={speechProfile?.supportsDialogue ? '填写对白说明，并在更多语音设置中逐行添加角色台词' : isSeedAudio ? speechAdvanced.scenario === 'omni-dubbing' ? '填写配音指令，可结合参考素材；最多 10000 字' : '输入要朗读的文本；最多 300 字' : '输入要朗读的文本'} rows={8} />
+                <div className="cangyuan-field-foot"><span>{isDeepSeekToolsTts ? 'ASCII 按 1 个计费字符，其他字符按 2 个；最多 10000 个计费字符' : speechProfile?.supportsDialogue ? '多人对白字段按逐句角色对象提交；官方目录的字段类型定义存在冲突' : isSeedAudio ? speechAdvanced.scenario === 'omni-dubbing' ? '多模态配音最多 10000 字' : '文本朗读最多 300 字' : speechProfile?.textMaxLength ? `当前型号正文上限 ${speechProfile.textMaxLength} 字符` : `平台输入上限 ${SPEECH_PLATFORM_TEXT_LIMIT} 字符；官方未列该型号专属上限`}</span><span>{speechTextCount}/{isDeepSeekToolsTts ? CANGYUAN_DEEPSEEK_TTS_MAX_BILLING_CHARACTERS : speechTextLimit}{isDeepSeekToolsTts ? ' 计费字符' : ''}</span></div>
                 <div className="cangyuan-submit-row">
                   <span>{speechModel?.displayName || '请选择模型'}</span>
-                  <button type="button" className="cangyuan-primary-button" disabled={busy || !speechText.trim() || !speechModel || Boolean(speechAdvancedError) || !usesRegisteredVoice && speechProfile && speechVoiceChoice === 'custom' && !speechCustomVoice.trim() || speechProfile?.requiresVoiceId && !speechAdvanced.voiceId?.trim() || speechProfile?.supportsDialogue && (!speechAdvanced.dialogue?.length || Boolean(dialogueDraftError))} onClick={() => void submitSpeech()}><WorkspaceIcon name="upRight" size={17} />{busy ? '正在生成…' : speechProfile?.supportsDialogue ? '生成对白' : '生成配音'}</button>
+                  <button type="button" className="cangyuan-primary-button" disabled={busy || !speechText.trim() || !speechModel || isDeepSeekToolsTts && speechTextCount > CANGYUAN_DEEPSEEK_TTS_MAX_BILLING_CHARACTERS || Boolean(speechAdvancedError) || !usesRegisteredVoice && speechProfile && speechVoiceChoice === 'custom' && !speechCustomVoice.trim() || speechProfile?.requiresVoiceId && !speechAdvanced.voiceId?.trim() || speechProfile?.supportsDialogue && (!speechAdvanced.dialogue?.length || Boolean(dialogueDraftError))} onClick={() => void submitSpeech()}><WorkspaceIcon name="upRight" size={17} />{busy ? '正在生成…' : speechProfile?.supportsDialogue ? '生成对白' : '生成配音'}</button>
                 </div>
               </>
             ) : isCreativeAudioMode ? (

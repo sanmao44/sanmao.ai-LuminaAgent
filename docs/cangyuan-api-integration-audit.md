@@ -23,6 +23,22 @@
 
 明确下架的四个公共名已从可用目录排除；Provider 模型同步会跳过这些名，旧记录归一化为不可用，避免被重新启用。相近但不同的规格名仍保留，例如带 `-2` 或 `-3` 后缀的在售型号不因基础名下架而一并删除。
 
+## DeepSeek Tools 与价格同步
+
+官方将以下五项定义为独立 HTTP 工具端点，不是对话模型；路径决定工具类型，请求体不带 `model`：
+
+| 模型标识 | 用途 / 官方端点 | 本地调用入口 |
+| --- | --- | --- |
+| `deepseek-tools-search` | 网页搜索；`POST /v1/tools/search`，JSON `query` / `count` 等 | Agent 选择支持沧元原生搜索的 DeepSeek 对话模型时，按联网意图调用 Search；用户直接给网页地址时调用 Fetch。搜索后最多再抓取 3 个缺少正文的结果。 |
+| `deepseek-tools-fetch` | 抓取公开网页正文；`POST /v1/tools/fetch`，JSON `url` | 复用 Agent 网页搜索与来源读取流程；不把 Fetch 当成聊天模型展示。 |
+| `deepseek-tools-ocr` | PDF、Office 文档和图片 OCR；`POST /v1/tools/ocr`，multipart `file` + `purpose` | 服务商设置中的“文档 OCR”入口。选择常规文本或保留版面模式，服务器端读取对应沧元连接的密钥；上传上限 100 MiB。按返回页数计费。 |
+| `deepseek-tools-tts` | 文本转语音；`POST /v1/tools/tts`，JSON `text` 等 | 音频工作台的配音入口。限制为 10,000 个计费字符，ASCII 计 1、其他字符计 2；输入计数器按此规则显示。默认 `stella` / WAV，允许 `tide` 与 PCM。 |
+| `deepseek-tools-asr` | 语音识别；`POST /v1/tools/asr`，multipart `file` | 音频转写的模型选择器。调用专用 ASR 端点而非通用 `/v1/audio/transcriptions`，只上传文件字段；模型不接受的语言、提示词、temperature 等通用参数不会发送。 |
+
+官方 `GET /api/pricing` 可公开读取模型基础计价方式、计价单位、计价公式、线路挂牌价、分组倍率与来源版本；接口没有推送/WebSocket 或价格变更通知合同。因此本地价格目录在打开时读取，并每分钟轮询本地 API；服务端快照也缓存 1 分钟。官方没有价格推送机制，前后端定时周期错位时，更新通常会在约 1–2 分钟内反映，不能保证秒级同步。来源临时失败时继续显示最近一次成功快照并标记过期。金额按接口提供的币种原样展示，不做汇率转换；接口没有币种字段的基础价会明确标为“币种未标注”。计价公式依赖时长、分辨率、数量或其他请求参数，目录展示公式而不假装能给出统一的最终扣费估算。
+
+以上只证明这些调用路径已经接入及序列化合同受到模拟测试保护；没有用真实沧元 Key 发起 OCR、ASR、TTS 或其他付费生成。
+
 ## 路由、发现与素材合同
 
 - 新版广场把公共模型名与线路分开。`model@IDxxxx` 是单次请求的严格单线路指定，不触发自动兜底；服务器回包继续使用公共模型名。普通公共名由全分组通用 Key 和服务端策略选路。
@@ -72,3 +88,5 @@
 - [Speech 与音色登记](https://ai.cangyuansuanli.cn/docs/api/speech)
 - [任务与轮询](https://ai.cangyuansuanli.cn/docs/tasks)
 - [账户与素材](https://ai.cangyuansuanli.cn/docs/assets)
+- [DeepSeek Tools（Search / Fetch / OCR / TTS / ASR）](https://ai.cangyuansuanli.cn/docs-static/getting-started/chapters/deepseek/deepseek-tools.md)
+- [官方实时价格目录 API](https://ai.cangyuansuanli.cn/api/pricing)

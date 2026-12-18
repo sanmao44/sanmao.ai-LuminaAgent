@@ -22,8 +22,8 @@ const stubRequire = (specifier) => specifier === '@/components/AgentOrb'
   : specifier === '@/components/AgentCreativeFlowIcon'
     ? ({ kind }) => createElement('span', { 'data-flow-icon': kind })
     : specifier === '@/components/AgentInteractionModeControl'
-      ? ({ mode, onChange }) => createElement('div', { 'data-mode-control': mode },
-        ...['auto', 'conversation', 'plan', 'work'].map((value) => createElement('button', {
+      ? ({ mode, onChange, compact }) => createElement('div', { 'data-mode-control': mode },
+        ...(compact ? ['conversation', 'work'] : ['auto', 'conversation', 'work']).map((value) => createElement('button', {
           key: value, 'aria-pressed': value === mode, onClick: () => onChange(value),
         }, value)))
       : require(specifier);new Function('require', 'module', 'exports', compiled)(stubRequire, module, module.exports);
@@ -32,7 +32,8 @@ const AgentWelcome = module.exports.default;
 test('AgentWelcome exposes the project planning mode with its read-only scope', () => {
   const markup = renderToStaticMarkup(createElement(AgentWelcome, { orbState: 'idle', examples: [], interactionMode: 'plan',
     onInteractionModeChange() {}, onSelectExample() {} }));
-  assert.match(markup, /读取已选项目/);
+  assert.match(markup, /先澄清需求并生成可确认计划，确认后再执行/);
+  assert.doesNotMatch(markup, />plan<\/button>/);
   assert.match(markup, /计划/);
 });
 

@@ -10,6 +10,13 @@ export const CANGYUAN_DEEPSEEK_TOOL_MODELS = Object.freeze({
 
 export type CangyuanDeepSeekTool = keyof typeof CANGYUAN_DEEPSEEK_TOOL_MODELS;
 export type CangyuanOcrPurpose = 'text_recognition' | 'rich_layout_recognition';
+export const CANGYUAN_DEEPSEEK_OCR_MAX_BYTES = 100 * 1024 * 1024;
+
+export type CangyuanOcrInput = {
+  providerId: string;
+  file: { name: string; mimeType: string; bytes: Uint8Array };
+  purpose: CangyuanOcrPurpose;
+};
 
 const toolByPublicModel = new Map<string, CangyuanDeepSeekTool>(
   Object.entries(CANGYUAN_DEEPSEEK_TOOL_MODELS).map(([tool, model]) => [model, tool as CangyuanDeepSeekTool]),
@@ -45,6 +52,19 @@ export const CANGYUAN_DEEPSEEK_TTS_MAX_BILLING_CHARACTERS = 10_000;
 /** Cangyuan counts ASCII as one billing character and every other code point as two. */
 export function cangyuanDeepSeekTtsBillingCharacterCount(value: string) {
   return Array.from(value).reduce((total, character) => total + (character.charCodeAt(0) <= 0x7f ? 1 : 2), 0);
+}
+
+/** Truncate user input without splitting Unicode code points or exceeding the provider's weighted limit. */
+export function truncateCangyuanDeepSeekTtsText(value: string, maxBillingCharacters = CANGYUAN_DEEPSEEK_TTS_MAX_BILLING_CHARACTERS) {
+  let total = 0;
+  let result = '';
+  for (const character of value) {
+    const cost = character.charCodeAt(0) <= 0x7f ? 1 : 2;
+    if (total + cost > maxBillingCharacters) break;
+    result += character;
+    total += cost;
+  }
+  return result;
 }
 
 export type CangyuanAsrResult = {

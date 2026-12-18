@@ -94,6 +94,21 @@ test('SidebarChatHistory is absent when the sidebar is closed', () => {
   assert.equal(renderToStaticMarkup(createElement(SidebarChatHistory, { ...props, visible: false })), '');
 });
 
+test('active persona filter can be cleared after its last matching session disappears', () => {
+  const markup = renderToStaticMarkup(createElement(SidebarChatHistory, {
+    ...baseProps,
+    sessions: [{ id: 'regular', title: '普通对话', updatedAt: 100, messages: [{ content: '历史' }] }],
+    filteredSessions: [],
+    personaChatCount: 0,
+    personaOnly: true,
+  }));
+
+  assert.match(markup, /class="chat-history-persona-filter active"/u);
+  assert.match(markup, /title="显示全部会话"/u);
+  assert.match(markup, /aria-pressed="true">角色 0/u);
+  assert.match(markup, /没有找到带角色设定的对话或工作会话/u);
+});
+
 
 test('sidebar history mode filtering follows the latest user turn and defaults legacy sessions to auto', () => {
   const sessions = [

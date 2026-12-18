@@ -4134,8 +4134,12 @@ async function prepareAgnesChatMessages(messages: ChatMessage[]) {
       return await preparePublicMediaUrl(value, kind, { automaticRecoveryWaitMs: AGNES_INLINE_IMAGE_RELAY_RECOVERY_WAIT_MS });
     } catch (error) {
       const code = String((error as { code?: unknown } | null)?.code || '');
-      if (!['AGNES_MEDIA_RELAY_REQUIRED', 'AGNES_MEDIA_RELAY_UNAVAILABLE', 'AGNES_PUBLIC_MEDIA_URL_REQUIRED'].includes(code)) throw error;
-      if (kind === 'image' && /^data:image\/(?:jpe?g|png|webp|gif);base64,/i.test(value)) return value;
+      if (!['AGNES_MEDIA_RELAY_REQUIRED', 'AGNES_MEDIA_RELAY_UNAVAILABLE', 'AGNES_MEDIA_RELAY_REJECTED', 'AGNES_PUBLIC_MEDIA_URL_REQUIRED'].includes(code)) throw error;
+      if (kind === 'image') {
+        const { getInlineImageFallbackDataUrl } = await import('./signed-media');
+        const inlineFallback = await getInlineImageFallbackDataUrl(value).catch(() => null);
+        if (inlineFallback) return inlineFallback;
+      }
       throw decorateProviderFailure(new Error('Public image relay is unavailable'), {
         providerFailureKind: 'input',
         providerResponse: false,

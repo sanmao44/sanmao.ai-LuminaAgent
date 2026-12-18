@@ -4,10 +4,17 @@ import { createTsRequire } from './ts-require.mjs';
 
 const previousFetch = globalThis.fetch;
 let calls;
+let deepSeekAsrCalls;
 const providerAdapter = createTsRequire(process.cwd(), {
   './providers': {
     authHeaders: () => ({ Authorization: 'Bearer test-key' }),
     runtimeBaseUrl: (provider) => provider.baseUrl,
+  },
+  './cangyuan-tools': {
+    transcribeCangyuanDeepSeekAsr: async (provider, input, signal) => {
+      deepSeekAsrCalls.push({ provider, file: input.file, signal });
+      return { text: 'DeepSeek 识别结果。', request_id: 'asr-request-1', duration_ms: 2400 };
+    },
   },
 })('./lib/audio-transcription-provider');
 
@@ -90,6 +97,29 @@ test('Gemini 3.5 transcription sends only model and file when the model page has
   }
   assert.equal(result.text, '识别到的内容。');
   assert.deepEqual(result.segments, [{ start: 0, end: 2, text: '识别到的内容。' }]);
+});
+
+test('DeepSeek Tools ASR routes through its dedicated endpoint adapter without unsupported transcription fields', async () => {
+  calls = [];
+  deepSeekAsrCalls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    throw new Error('DeepSeek Tools ASR must not use the generic transcription endpoint');
+  };
+  const cangyuanRuntime = {
+    ...runtime('https://ai.cangyuansuanli.cn/v1'),
+    model: { id: 'cangyuan-asr-model', rawId: 'deepseek-tools-asr@ID62557', displayName: 'DeepSeek Tools ASR' },
+    provider: { baseUrl: 'https://ai.cangyuansuanli.cn/v1', apiKey: 'test-key', platform: 'cangyuan' },
+  };
+  const signal = new AbortController().signal;
+  const result = await providerAdapter.transcribeOpenAiCompatibleAudio(cangyuanRuntime, request(), signal);
+
+  assert.equal(calls.length, 0);
+  assert.equal(deepSeekAsrCalls.length, 1);
+  assert.equal(deepSeekAsrCalls[0].provider, cangyuanRuntime.provider);
+  assert.deepEqual(deepSeekAsrCalls[0].file, request().file);
+  assert.equal(deepSeekAsrCalls[0].signal, signal);
+  assert.deepEqual(result, { text: 'DeepSeek 识别结果。', modelId: 'cangyuan-asr-model', modelName: 'DeepSeek Tools ASR' });
 });
 
 test('surfaces provider validation errors without starting a retry', async () => {

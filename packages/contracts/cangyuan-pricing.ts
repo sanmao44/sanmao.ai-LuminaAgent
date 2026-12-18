@@ -1,4 +1,4 @@
-export const CANGYUAN_PRICING_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+export const CANGYUAN_PRICING_REFRESH_INTERVAL_MS = 60 * 1000;
 
 export type CangyuanPricingTier = {
   label: string;

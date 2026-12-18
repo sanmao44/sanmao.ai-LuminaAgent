@@ -13,7 +13,6 @@ type AgentMessageToolsProps = {
   onCopy: () => void;
   onFollowUp: () => void;
   onRetry?: () => void;
-  onPushImage: () => void;
   onPushVideo: () => void;
   onDelete: () => void;
 };
@@ -32,7 +31,6 @@ export default function AgentMessageTools({
   onCopy,
   onFollowUp,
   onRetry,
-  onPushImage,
   onPushVideo,
   onDelete,
 }: AgentMessageToolsProps) {
@@ -57,10 +55,6 @@ export default function AgentMessageTools({
             <Icon name="retry" size={14} />
             {continueProjectTaskBusy ? '正在继续…' : '继续修复'}
           </button> : null}
-          <button type="button" onClick={onPushImage}>
-            <Icon name="image" size={14} />
-            整段推送生图
-          </button>
           {videoPushTitle ? (
             <button type="button" className="message-video-push" title={videoPushTitle} onClick={onPushVideo}>
               <Icon name="video" size={14} />

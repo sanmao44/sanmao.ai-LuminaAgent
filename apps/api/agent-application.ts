@@ -147,6 +147,7 @@ const AGENT_AUTO_FAILOVER_TIMEOUT_MS = 40_000;
 // Default manually selected models still fail visibly instead of holding the
 // composer in a pending state for the provider's longer transport timeout.
 const AGENT_MODEL_CALL_TIMEOUT_MS = 60_000;
+const AGENT_IMAGE_MODEL_CALL_TIMEOUT_MS = 180_000;
 // File generation needs a longer first completion because the model must
 // produce the complete file tool arguments before local execution can begin.
 const AGENT_FILE_GENERATION_TIMEOUT_MS = 180_000;
@@ -1236,6 +1237,9 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     let modelFallbackFrom = '';
     const hasImageInput = Boolean(latestMessage?.references?.some((reference) =>
       typeof reference !== 'string' && reference.kind === 'image'));
+    const selectedAgnesImageRequest = hasImageInput
+      && requestedChatModelId !== 'auto'
+      && agentRuntime?.provider.platform === 'agnes';
     const visualRequestIntent = latestMessage
       ? classifyAgentDeliverable(latestMessage.content, { hasReferences: hasImageInput, messages: messages.slice(0, -1) })
       : null;
@@ -1264,6 +1268,21 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     } else if (needsVisionContext && agentRuntime && requestedChatModelId === 'auto') {
       orderedRuntimeCandidates = orderedRuntimeCandidates.filter((candidate) => candidate.model.capabilities.includes('vision'));
     }
+    const canFailoverAfterImageTimeout = hasImageInput && agentRuntime?.model.billing === 'free';
+    if (canFailoverAfterImageTimeout && agentRuntime
+      && (requestedChatModelId === 'auto' || selectedAgnesImageRequest)) {
+      let availableFallbacks = orderedRuntimeCandidates;
+      if (selectedAgnesImageRequest && typeof getRuntimeModelCandidates === 'function') {
+        try { availableFallbacks = await getRuntimeModelCandidates('auto', 'chat'); } catch { /* Keep the explicitly selected model when fallback discovery is unavailable. */ }
+      }
+      const freeVisionFallbacks = availableFallbacks
+        .filter((candidate) => candidate.model.id !== agentRuntime.model.id
+          && !(candidate.provider.id === agentRuntime.provider.id && candidate.model.rawId === agentRuntime.model.rawId)
+          && candidate.model.billing === 'free'
+          && candidate.model.capabilities.includes('vision'))
+        .sort((left, right) => Number(right.provider.id === agentRuntime.provider.id) - Number(left.provider.id === agentRuntime.provider.id));
+      orderedRuntimeCandidates = [agentRuntime, ...freeVisionFallbacks];
+    }
     const mcpVision = createMcpVisionContext(() => agentRuntime.model.capabilities, requestController.signal);
     redactMcpPixels = mcpVision.redact;
     const redactModelImageError = (error: unknown): never => {
@@ -1285,6 +1304,14 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       signal: requestController.signal,
       operationIdPrefix: agentRunId || 'agent-request',
       nextAttempt: () => { llmCallCount += 1; return llmCallCount; },
+      allowManualFailover: selectedAgnesImageRequest,
+      forceFailoverOnError: (error) => {
+        const failure = error as { providerFailureKind?: unknown; providerAcceptedTask?: unknown; providerTaskId?: unknown } | null;
+        return canFailoverAfterImageTimeout
+          && failure?.providerFailureKind === 'timeout'
+          && !failure.providerAcceptedTask
+          && !failure.providerTaskId;
+      },
       reportRetry: kind => reportProgress({ stage: 'thinking', message: kind === 'rate'
         ? '模型服务暂时限流，按服务提示稍候重试…' : '尚未连上模型服务，正在重新连接…' }),
       reportFallback: (from, to) => {
@@ -1295,9 +1322,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       isCancelled: isAgentRequestCancelled,
       timeoutMs: AGENT_MODEL_CALL_TIMEOUT_MS,
       failoverTimeoutMs: AGENT_AUTO_FAILOVER_TIMEOUT_MS,
-      timeoutFor: (runtime, mode) => mode === 'failover'
-        ? AGENT_AUTO_FAILOVER_TIMEOUT_MS
-        : directHtmlFileGenerationRequested && textFileFallbackInProgress
+      timeoutFor: (runtime, mode) => directHtmlFileGenerationRequested && textFileFallbackInProgress
           ? AGENT_HTML_FILE_GENERATION_TIMEOUT_MS
         : textFileFallbackInProgress
           ? AGENT_FILE_GENERATION_TIMEOUT_MS
@@ -1305,6 +1330,10 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
           ? AGENT_CLAUDE_MODEL_CALL_TIMEOUT_MS
           : fileDeliveryDeadlineRequested
             ? AGENT_FILE_GENERATION_TIMEOUT_MS
+          : hasImageInput
+            ? AGENT_IMAGE_MODEL_CALL_TIMEOUT_MS
+          : mode === 'failover'
+            ? AGENT_AUTO_FAILOVER_TIMEOUT_MS
           : AGENT_MODEL_CALL_TIMEOUT_MS,
       // Let an established response stream finish regardless of pauses between chunks.
       idleTimeoutMs: null,

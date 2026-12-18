@@ -147,7 +147,7 @@ export default function CangyuanPricingCatalog() {
             <header className={styles.header}>
               <div>
                 <h2 id="cangyuan-pricing-title">沧元算力模型价格</h2>
-                <p>每五分钟自动同步；可按模型、计费单位和线路查看。</p>
+                <p>每分钟自动同步；可按模型、计费单位和线路查看。</p>
               </div>
               <button type="button" className={styles.close} onClick={() => setOpen(false)} aria-label="关闭价格目录">×</button>
             </header>

@@ -3,6 +3,8 @@ import { authHeaders, runtimeBaseUrl, type RuntimeProvider } from './providers';
 import { isCangyuanProvider } from './cangyuan-provider';
 import { parseCangyuanRoutedModelName } from '../packages/contracts/cangyuan-model-routing';
 import { isCangyuanFileOnlyTranscriptionModel } from '../packages/contracts/audio-transcription';
+import { cangyuanDeepSeekToolForModel } from '../packages/contracts/cangyuan-tools';
+import { transcribeCangyuanDeepSeekAsr } from './cangyuan-tools';
 import { requestCangyuanAudioTask } from './cangyuan-audio-task-provider';
 
 export type AudioTranscriptionRuntime = {
@@ -94,9 +96,18 @@ export async function transcribeOpenAiCompatibleAudio(
 ) {
   const cangyuan = isCangyuanProvider(runtime.provider);
   const publicModel = parseCangyuanRoutedModelName(runtime.model.rawId.split(':').at(-1)?.split('/').at(-1) || '').publicModel.toLowerCase();
+  const isDeepSeekToolsAsr = cangyuan && cangyuanDeepSeekToolForModel(publicModel) === 'asr';
   const isMuseAsr = cangyuan && publicModel === 'muse-asr';
   const isGeminiStt = cangyuan && (publicModel === 'gemini-stt' || isCangyuanFileOnlyTranscriptionModel(publicModel));
   const isFileOnlyGeminiTranscription = cangyuan && isCangyuanFileOnlyTranscriptionModel(publicModel);
+  if (isDeepSeekToolsAsr) {
+    const result = await transcribeCangyuanDeepSeekAsr(runtime.provider, { file: input.file }, signal);
+    return {
+      text: result.text,
+      modelId: runtime.model.id,
+      modelName: runtime.model.displayName,
+    };
+  }
   const form = new FormData();
   form.set('model', runtime.model.rawId);
   form.set('file', new Blob([Uint8Array.from(input.file.bytes)], { type: input.file.mimeType }), input.file.name);

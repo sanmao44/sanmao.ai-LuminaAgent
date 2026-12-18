@@ -26,7 +26,6 @@ test('message tools keep user actions compact and expose copy and delete', () =>
     onCopy: () => {},
     onFollowUp: () => {},
     onRetry: () => {},
-    onPushImage: () => {},
     onPushVideo: () => {},
     onDelete: () => {},
   }));
@@ -48,7 +47,6 @@ test('assistant message tools retain retry state and conditionally render video 
     onCopy: () => {},
     onFollowUp: () => {},
     onRetry: () => {},
-    onPushImage: () => {},
     onPushVideo: () => {},
     onDelete: () => {},
   };
@@ -58,6 +56,7 @@ test('assistant message tools retain retry state and conditionally render video 
   assert.match(markup, /disabled=""/);
   assert.match(markup, /正在等待模型/);
   assert.match(markup, /按 8 秒推送到视频面板/);
+  assert.doesNotMatch(markup, /整段推送生图/u);
 
   const withoutVideo = renderToStaticMarkup(createElement(AgentMessageTools, { ...props, videoPushTitle: undefined }));
   assert.doesNotMatch(withoutVideo, /推送到视频/);

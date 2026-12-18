@@ -4564,3 +4564,6 @@ html:not([data-theme="light"]) .canvas-group-label-layer>.canvas-group-world-lab
 .canvas-node-editor-popover[data-placement="left"]>.canvas-node-editor-surface{border-top-right-radius:inherit;border-bottom-right-radius:inherit}
 .canvas-node-editor-popover[data-placement="bottom"]>.canvas-node-editor-surface{border-top-left-radius:inherit;border-top-right-radius:inherit}
 .canvas-node-editor-popover[data-placement="top"]>.canvas-node-editor-surface{border-bottom-left-radius:inherit;border-bottom-right-radius:inherit}
+
+/* The editor is already positioned under its node; show it at that location without sliding. */
+.canvas-workspace .canvas-node-editor-popover{animation:none!important;transition:none!important}

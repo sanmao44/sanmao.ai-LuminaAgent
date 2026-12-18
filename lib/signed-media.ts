@@ -44,7 +44,9 @@ let manifestMutationChain: Promise<unknown> = Promise.resolve();
 const RELAY_CACHE_SKEW_MS = 15_000;
 const RELAY_UPLOAD_CACHE_MAX = 128;
 const RELAY_UPLOAD_TIMEOUT_MS = 30_000;
-const RELAY_PRIMARY_UPLOAD_TIMEOUT_MS = 10_000;
+const RELAY_PRIMARY_UPLOAD_TIMEOUT_MS = 30_000;
+const RELAY_IMAGE_MAX_BYTES = 30 * 1024 * 1024;
+const INLINE_IMAGE_FALLBACK_MAX_BYTES = 8 * 1024 * 1024;
 const RELAY_FAILURE_COOLDOWN_MS = 60_000;
 const RELAY_FAILURE_COOLDOWN_MAX = 128;
 const RELAY_STATUS_PROBE_TIMEOUT_MS = 4_000;
@@ -354,7 +356,7 @@ export function isSupportedRelayMime(value: string) {
   return SUPPORTED_RELAY_MIME_TYPES.has(cleanMime(value));
 }
 
-async function validateRelayImage(data: Buffer, maximumBytes = 4 * 1024 * 1024) {
+async function validateRelayImage(data: Buffer, maximumBytes = RELAY_IMAGE_MAX_BYTES) {
   if (!data.length || data.byteLength > maximumBytes) {
     throw new PublicMediaError(`图片不能超过 ${Math.round(maximumBytes / 1024 / 1024)} MiB（本站中转限制）。`, MEDIA_RELAY_REJECTED);
   }
@@ -416,6 +418,16 @@ async function loadLocalReference(value: string, kind: 'image' | 'video' | 'audi
       ? extension === '.webm' ? 'video/webm' : extension === '.mov' ? 'video/quicktime' : 'video/mp4'
       : extension === '.wav' ? 'audio/wav' : extension === '.ogg' ? 'audio/ogg' : 'audio/mpeg';
   return { data, mime };
+}
+
+export async function getInlineImageFallbackDataUrl(value: string) {
+  const input = String(value || '').trim();
+  if (!input) return null;
+  let loaded = parseDataUrl(input);
+  if (!loaded) loaded = await loadLocalReference(input, 'image');
+  if (!loaded || loaded.data.byteLength > INLINE_IMAGE_FALLBACK_MAX_BYTES) return null;
+  const mime = await validateRelayImage(loaded.data, INLINE_IMAGE_FALLBACK_MAX_BYTES);
+  return 'data:' + mime + ';base64,' + loaded.data.toString('base64');
 }
 
 export async function cleanupExpiredMedia(now = Date.now()) {
@@ -528,13 +540,10 @@ async function uploadToPublicMediaRelayUncached(data: Buffer, mime: string, kind
       if (!response.ok || typeof payload.url !== 'string') {
         const mediaLabel = kind === 'audio' ? '音频' : kind === 'video' ? '视频' : '图片';
         const message = typeof payload.error === 'string' ? payload.error : response.status === 429 ? '上传过于频繁，请稍后重试' : `${mediaLabel}不符合中转服务要求`;
-        const sharedCapacityExhausted = endpoint === defaultMediaRelayUrl()
+        const sharedRateLimited = endpoint === defaultMediaRelayUrl()
           && automaticRelayFailoverEnabled()
-          && response.status === 429
-          && (payload.code === 'MEDIA_QUOTA_EXCEEDED'
-            || (message === '共享免费中转容量暂时已用完，请稍后重试'
-              && Number(response.headers.get('retry-after')) >= 900));
-        if (sharedCapacityExhausted) {
+          && response.status === 429;
+        if (sharedRateLimited) {
           markRelayFailure(endpoint);
           continue;
         }

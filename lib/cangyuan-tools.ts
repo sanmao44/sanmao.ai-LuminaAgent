@@ -1,8 +1,8 @@
-import { CANGYUAN_DEEPSEEK_TTS_MAX_BILLING_CHARACTERS, cangyuanDeepSeekTtsBillingCharacterCount, type CangyuanAsrResult, type CangyuanDeepSeekTool, type CangyuanOcrPurpose, type CangyuanOcrResult } from '@/packages/contracts/cangyuan-tools';
+import { CANGYUAN_DEEPSEEK_OCR_MAX_BYTES, CANGYUAN_DEEPSEEK_TTS_MAX_BILLING_CHARACTERS, cangyuanDeepSeekTtsBillingCharacterCount, type CangyuanAsrResult, type CangyuanDeepSeekTool, type CangyuanOcrPurpose, type CangyuanOcrResult } from '@/packages/contracts/cangyuan-tools';
 import { authHeaders, runtimeBaseUrl, type RuntimeProvider } from './providers';
 import { isCangyuanProvider } from './cangyuan-provider';
 
-export const CANGYUAN_OCR_MAX_BYTES = 100 * 1024 * 1024;
+export const CANGYUAN_OCR_MAX_BYTES = CANGYUAN_DEEPSEEK_OCR_MAX_BYTES;
 
 export function cangyuanDeepSeekToolEndpoint(provider: RuntimeProvider, tool: CangyuanDeepSeekTool) {
   if (!isCangyuanProvider(provider)) throw new Error('DeepSeek Tools 需要沧元算力服务商配置。');

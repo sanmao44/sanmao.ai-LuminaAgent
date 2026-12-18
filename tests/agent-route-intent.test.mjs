@@ -1183,6 +1183,44 @@ test('image-based text answers switch from a selected non-vision model to an ava
   assert.equal(result.model, 'Vision Chat');
 });
 
+test('a manually selected free Agnes vision model falls back after an image timeout', async () => {
+  const agnesProvider = { id: 'agnes-provider', name: 'Agnes', platform: 'agnes', enabled: true };
+  const primary = {
+    provider: agnesProvider,
+    model: { id: 'agnes-3.0-flash', rawId: 'agnes-3.0-flash', displayName: 'Agnes 3.0 Flash', kind: 'chat', billing: 'free', capabilities: ['chat', 'vision'] },
+  };
+  const freeFallback = {
+    provider: agnesProvider,
+    model: { id: 'agnes-2.5-flash', rawId: 'agnes-2.5-flash', displayName: 'Agnes 2.5 Flash', kind: 'chat', billing: 'free', capabilities: ['chat', 'vision'] },
+  };
+  const paidFallback = {
+    provider: { id: 'paid-vision-provider', name: 'Paid vision', platform: 'openai', enabled: true },
+    model: { id: 'paid-vision', rawId: 'paid-vision', displayName: 'Paid Vision', kind: 'chat', billing: 'paid', capabilities: ['chat', 'vision'] },
+  };
+  const agent = harness({
+    chatRuntimeCandidates: [primary],
+    autoChatRuntimeCandidates: [primary, paidFallback, freeFallback],
+    reply: (_payload, _attempt, model) => {
+      if (model === 'agnes-3.0-flash') {
+        throw Object.assign(new Error('provider response timed out'), {
+          name: 'TimeoutError',
+          providerFailureKind: 'timeout',
+          providerPossiblyAccepted: true,
+        });
+      }
+      return { content: '图中有两个人物和一座城市街景。' };
+    },
+  });
+  const result = await agent.post([{ role: 'user', content: '描述这张图', references: [
+    { id: 'image-1', kind: 'image', name: '参考图', url: 'https://assets.test/reference.png' },
+  ] }], { model: 'agnes-3.0-flash' });
+
+  assert.deepEqual(agent.modelCalls.map((call) => call.model), ['agnes-3.0-flash', 'agnes-2.5-flash']);
+  assert.equal(agent.modelTimeouts[0].timeoutMs, 180_000);
+  assert.equal(result.model, 'Agnes 2.5 Flash');
+  assert.match(result.message, /城市街景/u);
+});
+
 test('image-based text answers stop without inventing image details when no vision model is available', async () => {
   const agent = harness({ reply: () => ({ content: '图片里是一头猪。' }) });
   const result = await agent.post([{ role: 'user', content: '图里的汽车是什么品牌？', references: [

@@ -24,31 +24,43 @@ function AssistantGuidanceForm({ runId, request, onSubmitGuidance }: {
   const [submission, setSubmission] = useState<"idle" | "sending" | "accepted">("idle");
   const questionId = request?.questionId;
 
+  const submitText = async (text: string) => {
+    if (!questionId || submitted.current || submission !== "idle") return;
+    const value = text.trim();
+    if (!value) return;
+    submitted.current = true;
+    setError("");
+    setSubmission("sending");
+    try {
+      await onSubmitGuidance(runId, questionId, value);
+      setSubmission("accepted");
+    } catch (error: unknown) {
+      submitted.current = false;
+      setSubmission("idle");
+      setError(error instanceof Error ? error.message : "补充信息提交失败，请重试。");
+    }
+  };
+
   return (
     <form
       className={styles.guidance}
       onSubmit={async (event) => {
         event.preventDefault();
-        if (!questionId || submitted.current) return;
         const text = guidance.trim();
         if (!text) {
           setError("请先补充信息。");
           return;
         }
-        submitted.current = true;
-        setError("");
-        setSubmission("sending");
-        try {
-          await onSubmitGuidance(runId, questionId, text);
-          setSubmission("accepted");
-        } catch (error: unknown) {
-          submitted.current = false;
-          setSubmission("idle");
-          setError(error instanceof Error ? error.message : "补充信息提交失败，请重试。");
-        }
+        await submitText(text);
       }}
     >
-      <label htmlFor={inputId} className={styles.guidancePrompt}>{request?.prompt || "请补充必要信息后继续。"}</label>
+      <label htmlFor={inputId} className={styles.guidancePrompt}>
+        {request?.planProposal
+          ? request.planProposal.state === "ready"
+            ? "也可以补充或修改计划；确认后才会开始执行。"
+            : "也可以直接补充你的想法。"
+          : request?.prompt || "请补充必要信息后继续。"}
+      </label>
       <div className={styles.guidanceRow}>
         <input
           id={inputId}
@@ -62,7 +74,7 @@ function AssistantGuidanceForm({ runId, request, onSubmitGuidance }: {
           }}
         />
         <button type="submit" className={styles.guidanceSubmit} disabled={!questionId || submission !== "idle"}>
-          {submission === "sending" ? "提交中…" : submission === "accepted" ? "已提交" : "补充并继续"}
+          {submission === "sending" ? "提交中…" : submission === "accepted" ? "已提交" : request?.planProposal?.state === "ready" ? "调整计划" : "补充并继续"}
         </button>
       </div>
       {error ? <span className={styles.guidanceError} role="alert">{error}</span> : null}
