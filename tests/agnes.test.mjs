@@ -58,7 +58,7 @@ const providers = await importTypeScript(providersUrl, [
     .replace("import { inspectJimengCli } from './jimeng-cli';", "const inspectJimengCli = async () => ({ installed: false, version: '', loginHint: 'stub' });")
     .replace("import { MAX_IMAGE_REFERENCES } from '@/packages/contracts/creative';", 'const MAX_IMAGE_REFERENCES = 16;')
     .replace("import sharp from 'sharp';", 'const sharp = globalThis.__agnesTestSharp;'),
-].join('\n').replace(signedMediaImport, `Promise.resolve({ preparePublicMediaUrl: async (value, kind, ttlMs, options) => {
+].join('\n').replaceAll(signedMediaImport, `Promise.resolve({ preparePublicMediaUrl: async (value, kind, ttlMs, options) => {
   const signed = await globalThis.__providerTestSignedMedia.preparePublicMediaUrl(value, kind, ttlMs, options);
   return signed;
 }, getInlineImageFallbackDataUrl: async (value) => {
@@ -317,6 +317,30 @@ test('retries an Agnes image with inline bytes after the relay URL is explicitly
       assert.equal(providerCalls[1].body.messages[0].content[0].image_url.url, relayTestPng);
     }
 
+    const responsesProtocolCalls = [];
+    globalThis.fetch = async (url, init) => {
+      const request = { url: String(url), body: JSON.parse(String(init.body)) };
+      responsesProtocolCalls.push(request);
+      if (responsesProtocolCalls.length === 1) {
+        return new Response(JSON.stringify({ error: { message: 'image URL rejected' } }), {
+          status: 422,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({
+        status: 'completed',
+        output: [{ type: 'message', content: [{ type: 'output_text', text: 'Responses 协议图片已读取' }] }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const responsesProtocolResult = await providers.chatCompletion(
+      agnesProvider({ textProtocol: 'responses' }),
+      'agnes-3.0-flash',
+      { messages },
+    );
+    assert.equal(responsesProtocolResult.choices[0].message.content, 'Responses 协议图片已读取');
+    assert.equal(responsesProtocolCalls.length, 2);
+    assert.equal(responsesProtocolCalls[0].body.input[0].content[0].image_url.url, 'https://relay.example/api/relay/media/signed-image');
+    assert.equal(responsesProtocolCalls[1].body.input[0].content[0].image_url.url, relayTestPng);
     let ambiguousCalls = 0;
     globalThis.fetch = async () => {
       ambiguousCalls += 1;

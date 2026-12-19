@@ -4190,10 +4190,11 @@ function isAgnesImageInputRejection(error: unknown) {
 
 function markAgnesImageInputRejection(error: unknown) {
   const failure = error instanceof Error ? error : new Error('Agnes rejected the image input');
+  const details = error as ProviderFailure | null;
   return decorateProviderFailure(failure, {
-    providerFailureKind: 'input',
-    providerInputErrorCode: 'image_url_rejected',
-    providerFailureCode: 'AGNES_IMAGE_URL_REJECTED',
+    providerFailureKind: 'http',
+    providerResponse: true,
+    providerStatus: Number(details?.providerStatus || details?.status || 0),
   });
 }
 
@@ -4216,7 +4217,7 @@ async function requestAgnesChatWithImageFallback<T>(
     } catch {
       throw markAgnesImageInputRejection(error);
     }
-    if (JSON.stringify(relayRequest.body.messages) === JSON.stringify(inlineRequest.body.messages)) {
+    if (JSON.stringify(relayRequest.body) === JSON.stringify(inlineRequest.body)) {
       throw markAgnesImageInputRejection(error);
     }
 

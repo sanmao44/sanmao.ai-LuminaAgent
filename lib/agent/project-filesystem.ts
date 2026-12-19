@@ -204,7 +204,7 @@ function validateTreeFiles(files: Array<{ path: string; content: string }>) {
     totalBytes += bytes;
     if (totalBytes > AGENT_PROJECT_TREE_MAX_TOTAL_BYTES) throw new Error('项目目录树总大小超过 8 MB。');
     const normalized = displayRelative(relative);
-    const key = process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+    const key = process.platform === 'win32' || process.platform === 'darwin' ? normalized.toLowerCase() : normalized;
     if (selected.some((item) => item.key === key || item.key.startsWith(`${key}/`) || key.startsWith(`${item.key}/`))) {
       throw new Error(`项目目录树存在重复路径或文件/目录冲突：${normalized}。`);
     }

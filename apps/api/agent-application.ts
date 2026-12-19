@@ -3642,7 +3642,7 @@ const auditMcpCall = (
       if (filesystemActionRequest || projectCodeExecutionRequest) {
         system += projectTerminalFirstRequest
           ? callableProjectFilesRead
-            ? `\n\n代码任务：用 project_files_read 在已授权项目内列目录、读取和搜索源码${callableProjectFilesWrite ? '；用户要求修改现有项目时用 project_files_write 精确编辑并确认读回校验。用户要求新建可运行工具、应用、网站或多文件项目时，必须用 project_files_write 的 create_tree 一次写入完整目录、入口、说明和启动配置，不要只在回复中贴代码，也不要把文件散落在项目根目录；按工具返回的实际 path 在 project_terminal 中运行启动、构建或测试命令，依据真实报错修复后复测，并交付项目相对路径与一条启动命令' : '；当前项目只读，不得声称修改'}。不依赖 Filesystem MCP，沙箱失败不得转到宿主 Shell。`
+            ? `\n\n代码任务：用 project_files_read 在已授权项目内列目录、读取和搜索源码${callableProjectFilesWrite ? '；用户要求修改现有项目时用 project_files_write 精确编辑并确认读回校验。用户要求新建可运行脚本、工具、应用、网站或多文件项目时，必须把产物写入项目：单文件用 create，多文件用 create_tree 一次写入完整目录、入口、说明和启动配置；不要只在回复中贴代码，也不要把文件散落在项目根目录。按工具返回的实际 path 在 project_terminal 中运行启动、构建或测试命令，依据真实报错修复后复测，并交付项目相对路径与一条启动命令' : '；当前项目只读，不得声称修改'}。不依赖 Filesystem MCP，沙箱失败不得转到宿主 Shell。`
             : callableFilesystemEdit
               ? '\n\n代码任务：用本地 Filesystem MCP 在当前授权项目读取、搜索和编辑源码；遵守该目录读写授权、敏感文件审批与差异确认。用 project_terminal 沙箱运行命令，等待真实回执；修改后复核差异并重跑验收。沙箱失败不得转到宿主 Shell。'
             : callableFilesystemToolAvailable

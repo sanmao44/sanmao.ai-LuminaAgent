@@ -7789,6 +7789,7 @@ test('software build without Filesystem MCP reads, writes and verifies the selec
     filesystemRoots: [root],
     filesystemWriteRoots: [root],
     publicSettings: { mcpApprovalPolicy: 'full' },
+    describeProviderFailure: (error) => error instanceof Error ? error.stack || error.message : String(error),
     runProjectTerminal: async (request, runOptions) => {
       commands.push(request.command);
       runOptions.receipt?.onStep?.({ id: 'native-files-test', label: '沙箱终端命令', executable: 'npm', args: ['test'],
@@ -10164,6 +10165,11 @@ test('创建软件任务会把 create_tree 写入真实项目，再把返回路�
       }),
     },
   };
+  const inspectCall = {
+    id: 'inspect-project-root', type: 'function', function: {
+      name: 'project_files_read', arguments: JSON.stringify({ operation: 'list', path: '.' }),
+    },
+  };
   const terminalCall = {
     id: 'verify-project-tree', type: 'function', function: {
       name: 'project_terminal', arguments: JSON.stringify({ command }),
@@ -10184,7 +10190,11 @@ test('创建软件任务会把 create_tree 写入真实项目，再把返回路�
       if (!lastTool) {
         assert.ok(offered.includes('project_files_write'));
         assert.ok(offered.includes('project_terminal'));
-        assert.match(system, /create_tree 一次写入完整目录和文件/u);
+        assert.match(system, /create_tree 一次写入完整目录/u);
+        return { content: null, tool_calls: [inspectCall] };
+      }
+      if (lastTool.tool_call_id === inspectCall.id) {
+        assert.match(lastTool.content, /空目录/u);
         return { content: null, tool_calls: [fileCall] };
       }
       if (lastTool.tool_call_id === fileCall.id) {
