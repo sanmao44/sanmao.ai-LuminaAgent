@@ -1344,7 +1344,7 @@ if ($freeRelayRequested) {
   }
   Stop-SanmaoFreeRelayTunnel -Root $root
   if ($script:SharedMediaRelayConfigured -and $script:MediaRelayRequired -and -not $script:ExplicitMediaRelayConfigured) {
-    Write-SanmaoLauncherLog '已配置固定媒体中转地址；本机免费通道作为故障备用。' 'INFO'
+    Write-SanmaoLauncherLog '已配置固定共享媒体中转；跳过不稳定的本机临时通道。' 'INFO'
   }
 }
 

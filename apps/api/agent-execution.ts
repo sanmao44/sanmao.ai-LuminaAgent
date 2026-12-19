@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { AGENT_COMMAND_MAX_TIMEOUT_MS } from '@/packages/contracts/local-command';
 import { jobReadObservation, verifyMcpJob } from './agent-mcp-job';
 import type { AgentRemoteDelivery } from '@/packages/contracts/agent';
 import type { McpJobReadback } from '@/packages/contracts/mcp';
@@ -482,7 +483,7 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
   let mediaPrompted = false;
   let mediaBatchRejected = false;
   let jobResult: Awaited<ReturnType<typeof verifyMcpJob>>;
-  const deadline = (options.now ?? Date.now)() + (options.deadlineMs ?? 600_000);
+  const deadline = (options.now ?? Date.now)() + (options.deadlineMs ?? AGENT_COMMAND_MAX_TIMEOUT_MS);
   const checkJobs = async (calls: readonly ToolRuntimeCall[], batch: ToolRuntimeBatchExecution) => {
     if (!options.failureRecovery || !options.verification || batch.deferredCalls.length || !calls.some(call => deliveryCheck.isWrite(call.function.name))) return;
     let lastId = calls.at(-1)?.id;

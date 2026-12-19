@@ -62,6 +62,8 @@ export type AgentAssistantRunExecutionRecord = {
   instanceId: string;
   /** Monotonic fencing token; every recovery claim invalidates older writers. */
   executionGeneration?: number;
+  /** Cross-instance liveness lease; prevents a status poll from stealing a healthy run. */
+  leaseExpiresAt?: string;
   state: AgentAssistantRunReply['run']['state'];
   /** Last visible answer prefix saved only if the user stops. */
   partialText?: string;
@@ -131,6 +133,8 @@ type LiveRun = {
   execute?: (input: AgentHttpInput) => Promise<void>;
   writeChain: Promise<unknown>;
   cancelSettlementTimer?: ReturnType<typeof setTimeout>;
+  commandOutputCheckpointTimer?: ReturnType<typeof setTimeout>;
+  heartbeatTimer?: ReturnType<typeof setInterval>;
 };
 
 const INSTANCE_ID = randomUUID();
@@ -143,6 +147,9 @@ const liveRuns = new Map<string, LiveRun>();
 const interruptedResumeInFlight = new Set<string>();
 
 const CANCEL_SETTLEMENT_GRACE_MS = 1_500;
+const COMMAND_OUTPUT_CHECKPOINT_INTERVAL_MS = 1_000;
+const RUN_LEASE_TTL_MS = 60_000;
+const RUN_HEARTBEAT_INTERVAL_MS = 15_000;
 const MAX_PARTIAL_ANSWER_CHARS = 20_000;
 const SNAPSHOT_MAX_MESSAGE_CHARS = 20_000;
 const SNAPSHOT_MAX_TOTAL_CHARS = 60_000;
@@ -173,6 +180,18 @@ function nowIso() {
 
 function isActive(state: AgentAssistantRunExecutionRecord['state']) {
   return state === 'running' || state === 'pausing' || state === 'paused' || state === 'waiting_for_input' || state === 'cancelling';
+}
+
+function canOwnRunLease(state: AgentAssistantRunExecutionRecord['state']) {
+  return state === 'running' || state === 'pausing' || state === 'paused' || state === 'waiting_for_input' || state === 'cancelling';
+}
+
+function hasLiveExecutionLease(record: AgentAssistantRunExecutionRecord, now = Date.now()) {
+  if (!canOwnRunLease(record.state)) return false;
+  const explicitExpiry = Date.parse(record.leaseExpiresAt || '');
+  if (Number.isFinite(explicitExpiry)) return explicitExpiry > now;
+  const lastUpdate = Date.parse(record.updatedAt);
+  return Number.isFinite(lastUpdate) && lastUpdate + RUN_LEASE_TTL_MS > now;
 }
 
 function replyOf(record: AgentAssistantRunExecutionRecord, live?: Pick<LiveRun, 'commandSteps' | 'partialText'>): AgentAssistantRunReply & { run: AgentAssistantRunImageDeliveryStatus } {
@@ -290,7 +309,11 @@ async function writeRun(
           ? { savedMcpJob: carry ? { ...saved, sequence: probe.sequence, retryableRead: jobRead === 'retryable' } : undefined } : {}),
         ...(patch.checkpoint || (patch.state && !isActive(patch.state)) ? { projectRetest: undefined } : {}),
         ...patch,
+        ...(run.commandSteps.size ? { commandSteps: readCommandSteps([...run.commandSteps.values()], true) } : {}),
         ...replayBarrier(current, patch),
+        leaseExpiresAt: canOwnRunLease(patch.state ?? current.state)
+          ? new Date(Date.now() + RUN_LEASE_TTL_MS).toISOString()
+          : undefined,
         executionGeneration: run.executionGeneration,
         updatedAt: nowIso(),
         id: run.storageId,
@@ -308,6 +331,61 @@ async function writeRun(
   });
   run.writeChain = operation.then(() => undefined, () => undefined);
   return operation;
+}
+
+function persistCommandSteps(run: LiveRun) {
+  if (liveRuns.get(run.storageId) !== run || !run.commandSteps.size) return;
+  void writeRun(run, { commandSteps: readCommandSteps([...run.commandSteps.values()], true) }).catch(() => undefined);
+}
+
+function scheduleCommandOutputCheckpoint(run: LiveRun) {
+  if (run.commandOutputCheckpointTimer) return;
+  run.commandOutputCheckpointTimer = setTimeout(() => {
+    run.commandOutputCheckpointTimer = undefined;
+    if (liveRuns.get(run.storageId) !== run || !isActive(run.record.state)) return;
+    persistCommandSteps(run);
+  }, COMMAND_OUTPUT_CHECKPOINT_INTERVAL_MS);
+  run.commandOutputCheckpointTimer.unref?.();
+}
+
+function clearCommandOutputCheckpoint(run: LiveRun) {
+  if (run.commandOutputCheckpointTimer) clearTimeout(run.commandOutputCheckpointTimer);
+  run.commandOutputCheckpointTimer = undefined;
+}
+
+function startRunHeartbeat(run: LiveRun) {
+  if (run.heartbeatTimer || !canOwnRunLease(run.record.state)) return;
+  run.heartbeatTimer = setInterval(() => {
+    if (liveRuns.get(run.storageId) !== run || !canOwnRunLease(run.record.state)) {
+      clearRunHeartbeat(run);
+      return;
+    }
+    void renewRunLease(run).catch(() => undefined);
+  }, RUN_HEARTBEAT_INTERVAL_MS);
+  run.heartbeatTimer.unref?.();
+}
+
+function clearRunHeartbeat(run: LiveRun) {
+  if (run.heartbeatTimer) clearInterval(run.heartbeatTimer);
+  run.heartbeatTimer = undefined;
+}
+
+async function renewRunLease(run: LiveRun) {
+  if (liveRuns.get(run.storageId) !== run || !canOwnRunLease(run.record.state)) return;
+  const updated = await store.updateIf(run.storageId, (current) => {
+    const generation = Number.isInteger(current.executionGeneration) ? current.executionGeneration : 0;
+    if (!canOwnRunLease(current.state) || current.ownerHash !== run.record.ownerHash || current.runId !== run.record.runId
+      || current.instanceId !== run.instanceId || generation !== run.executionGeneration) return null;
+    return { ...current, leaseExpiresAt: new Date(Date.now() + RUN_LEASE_TTL_MS).toISOString() };
+  });
+  if (updated) {
+    run.record = updated;
+    return;
+  }
+  if (liveRuns.get(run.storageId) === run) {
+    run.controller.abort(new Error('AGENT_STALE_EXECUTION'));
+    liveRuns.delete(run.storageId);
+  }
 }
 
 function scheduleCancellationSettlement(run: LiveRun) {
@@ -745,6 +823,7 @@ function launchLiveRun(
     writeChain: Promise.resolve(),
   };
   liveRuns.set(record.id, live);
+  startRunHeartbeat(live);
 
   let waitingConnectorId = record.waitingConnectorId;
   const execution: AgentManagedExecutionControl = {
@@ -766,9 +845,9 @@ function launchLiveRun(
       const previous = live.commandSteps.get(step.id);
       live.commandSteps.set(step.id, step);
       if (!previous || step.state !== 'running') {
-        // Retain a bounded start/finish receipt across restart; live output is not written on every chunk.
-        void writeRun(live, { commandSteps: readCommandSteps([...live.commandSteps.values()], true) }).catch(() => undefined);
-      }
+        clearCommandOutputCheckpoint(live);
+        persistCommandSteps(live);
+      } else scheduleCommandOutputCheckpoint(live);
     },
     readWorkspaceBaseline() {
       return readAgentProjectWorkspaceSnapshot(live.record.workspaceBaseline);
@@ -1023,6 +1102,9 @@ function launchLiveRun(
     } finally {
       live.pauseWaiter?.resolve();
       if (live.cancelSettlementTimer) clearTimeout(live.cancelSettlementTimer);
+      clearCommandOutputCheckpoint(live);
+      if (canOwnRunLease(live.record.state)) startRunHeartbeat(live);
+      else clearRunHeartbeat(live);
     }
   };
 
@@ -1067,7 +1149,8 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
     const recordGeneration = Number.isInteger(record.executionGeneration) ? record.executionGeneration as number : 0;
     // A newer writer already claimed or completed the run. Preserve that
     // durable state instead of turning a finished task back to interrupted.
-    if (!isActive(current.state) || current.instanceId !== record.instanceId || currentGeneration !== recordGeneration) return null;
+    if (!isActive(current.state) || current.instanceId !== record.instanceId || currentGeneration !== recordGeneration
+      || hasLiveExecutionLease(current)) return null;
     // Classify the checkpoint from the same durable revision that is being
     // transitioned; an earlier read may miss a just-completed tool call.
     const recovery = classifyRecovery(current);
@@ -1085,6 +1168,7 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
         ? current.inputRequest || current.recoveryInputRequest
         : undefined,
       recovery,
+      leaseExpiresAt: undefined,
       executionGeneration: currentGeneration + 1,
       updatedAt: nowIso(),
       id: record.id,
@@ -1167,6 +1251,7 @@ export async function startAgentAssistantRun(
     runId,
     instanceId: INSTANCE_ID,
     state: 'running',
+    leaseExpiresAt: new Date(Date.now() + RUN_LEASE_TTL_MS).toISOString(),
     completedToolCalls: 0,
     requestReplaySafe: true,
     updatedAt: createdAt,
@@ -1315,6 +1400,7 @@ export async function resumeInterruptedAgentAssistantRun(
         ...current,
         state: 'running' as const,
         instanceId: INSTANCE_ID,
+        leaseExpiresAt: new Date(Date.now() + RUN_LEASE_TTL_MS).toISOString(),
         executionGeneration: (Number.isInteger(current.executionGeneration) ? current.executionGeneration as number : 0) + 1,
         recovery: undefined,
         error: undefined,
@@ -1448,6 +1534,7 @@ export async function submitAgentAssistantRunGuidance(
           ...current,
           state: 'running' as const,
           instanceId: INSTANCE_ID,
+          leaseExpiresAt: new Date(Date.now() + RUN_LEASE_TTL_MS).toISOString(),
           executionGeneration: (Number.isInteger(current.executionGeneration) ? current.executionGeneration as number : 0) + 1,
           inputSnapshot: nextSnapshot.snapshot,
           recovery: undefined,
@@ -1535,6 +1622,7 @@ export async function submitAgentAssistantRunGuidance(
     }
     live.input = nextInput;
     live.guidanceTexts = nextGuidanceTexts;
+    startRunHeartbeat(live);
     void live.execute(nextInput);
     return { ok: true, reply: replyOf(live.record) };
   } finally {

@@ -21,7 +21,7 @@ import { prepareImageStoragePath } from './image-storage';
 import { prepareMediaLibraryRoot } from './media-storage-settings';
 import { resolveMediaStoragePaths, usesLegacyMediaStoragePaths } from './media-paths';
 import { defaultResponsesPath, normalizeResponsesPath } from './provider-presets';
-import { chatReasoningEfforts } from './providers';
+import { chatReasoningEfforts, is65535Provider } from './providers';
 import type { ProviderTransferBundle } from '@/packages/contracts/provider-transfer';
 import type { ManualModelAudioTask, ManualProviderModelInput } from '@/packages/contracts/model-library';
 import { classifyAudioModelPurpose } from './audio-model-classification';
@@ -436,8 +436,14 @@ export async function getPublicState(): Promise<PublicState> {
     providers,
     models: state.models.map((model) => {
       const provider = providers.find((item) => item.id === model.providerId);
+      const modelWithProviderPlatform = provider
+        ? { ...model, providerPlatform: provider.platform || 'custom' }
+        : model;
+      const platformModel = provider && (provider.platform === '65535-claude-code' || is65535Provider(provider))
+        ? { ...modelWithProviderPlatform, providerPlatform: '65535' as const }
+        : modelWithProviderPlatform;
       const agentReasoningEfforts = model.kind === 'chat' && provider ? chatReasoningEfforts(provider, model.rawId) : [];
-      return agentReasoningEfforts.length ? { ...model, agentReasoningEfforts } : model;
+      return agentReasoningEfforts.length ? { ...platformModel, agentReasoningEfforts } : platformModel;
     }),
     upscaleConnections,
     upscaleModels: buildPublicUpscaleModels(connectedProviders),

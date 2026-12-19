@@ -63,6 +63,9 @@ function parseQuote(value: unknown): CangyuanPricingQuote | null {
     billingUnit: stringValue(item.billing_unit),
     billingExpression: stringValue(item.billing_expr),
     amount: numberValue(item.input_price),
+    inputPrice: numberValue(item.input_price),
+    outputPrice: numberValue(item.output_price),
+    cachedPrice: numberValue(item.cached_price),
     currency: stringValue(item.currency),
     tiers,
   };
@@ -77,6 +80,7 @@ function parseListing(value: unknown): CangyuanPricingListing | null {
     sourceType: stringValue(item.source_type),
     description: stringValue(item.desc),
     groupRatio: numberValue(item.group_ratio),
+    minimumPrice: numberValue(item.min_price),
     quote: parseQuote(item.price),
   };
 }
@@ -100,6 +104,9 @@ function parseModel(value: unknown, vendors: Map<string, string>): CangyuanPrici
     billingUnit: stringValue(item.billing_unit),
     billingExpression: stringValue(item.billing_expr),
     modelPrice: numberValue(item.model_price),
+    inputPrice: numberValue(item.input_price),
+    outputPrice: numberValue(item.output_price),
+    cachedPrice: numberValue(item.cached_price),
     enableGroups,
     listings,
   };

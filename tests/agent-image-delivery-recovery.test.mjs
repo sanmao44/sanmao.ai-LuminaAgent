@@ -7,6 +7,7 @@ import sharp from 'sharp';
 import { setTimeout as wait } from 'node:timers/promises';
 import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
+import { expireAgentRunLease } from './agent-run-restart-fixture.mjs';
 
 const dataDir = await mkdtemp(path.join(os.tmpdir(), 'sanmao-image-recovery-'));
 process.env.SANMAO_DATA_DIR = dataDir;
@@ -85,6 +86,7 @@ async function withSavedInterruptedRun(runId, verify) {
   });
   try {
     await until(primary.readAgentAssistantRun, runId, (state) => state?.run.checkpoint?.phase === 'after_tool');
+    await expireAgentRunLease(dataDir, runId);
     const restarted = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
     const interrupted = await restarted.readAgentAssistantRun(owner, runId);
     assert.equal(interrupted.run.state, 'interrupted');
@@ -165,6 +167,7 @@ test('uncertain submission and safe-looking image checkpoint with no receipt bot
     });
     try {
       await until(primary.readAgentAssistantRun, runId, (state) => state?.run.checkpoint?.phase === phase);
+      await expireAgentRunLease(dataDir, runId);
       const runs = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
       const interrupted = await runs.readAgentAssistantRun(owner, runId);
       assert.equal(interrupted.run.recovery, 'needs_review');

@@ -54,7 +54,7 @@ test('interrupted Agent guidance explains whether replay is safe', () => {
     runId: 'recovery-safe', state: 'interrupted', completedToolCalls: 1,
     updatedAt: new Date().toISOString(), recovery: 'safe_to_continue',
   });
-  assert.match(safe.detail, /不会自动重放/);
+  assert.match(safe.detail, /自动续跑/);
   const review = client.assistantRunGuidance({
     runId: 'recovery-review', state: 'interrupted', completedToolCalls: 0,
     updatedAt: new Date().toISOString(), recovery: 'needs_review',
@@ -368,7 +368,9 @@ test('pending approval is delivered once, without further polling or an executio
 });
 
 test('the waiting page automatically reads only a confirmed original job once across transient HTTP failures', async () => {
-  const run = { runId: 'job-ui', state: 'interrupted', updatedAt: '2026-12-12', completedToolCalls: 1, recovery: 'safe_to_continue', mcpJobAvailable: true, mcpJobAutoResumeAvailable: true };
+  const run = { runId: 'job-ui', state: 'interrupted', updatedAt: '2026-12-12', completedToolCalls: 1, recovery: 'safe_to_continue',
+    checkpoint: { sequence: 1, phase: 'after_tool', outcome: 'completed', replay: 'manual' },
+    mcpJobAvailable: true, mcpJobAutoResumeAvailable: true };
   for (const scenario of ['success', 'race', 'lost', 'still_pending']) {
     const calls = [], seen = [];
     await withFetch(async (url, options) => {
@@ -392,13 +394,17 @@ test('the waiting page automatically reads only a confirmed original job once ac
   }
 });
 
-test('automatic job queries never resume text, project, image, unsafe or already consumed checkpoints', async () => {
-  for (const extra of [{ resumeCapability: 'text_only' }, { projectRetestAvailable: true }, { savedImageDeliveryAvailable: true },
-    { mcpJobAvailable: true }, { mcpJobAutoResumeAvailable: true }, { mcpJobAvailable: true, mcpJobAutoResumeAvailable: true, recovery: 'needs_review' }]) {
-    const run = { runId: 'no-auto', state: 'interrupted', updatedAt: '2026-12-12', completedToolCalls: 1, recovery: 'safe_to_continue', ...extra };
-    let requests = 0;
-    await withFetch(async (_url, options) => { requests++; assert.equal(options.body, undefined); return Response.json({ run }); },
-      () => assert.rejects(client.waitForAssistantRun(run.runId, { signal: AbortSignal.timeout(3000) }, 1), { name: 'AgentInterruptedError' }));
-    assert.equal(requests, 1);
+test('automatic recovery requires a complete durable checkpoint and current capability', () => {
+  for (const extra of [
+    { resumeCapability: 'text_only' },
+    { projectRetestAvailable: true },
+    { savedImageDeliveryAvailable: true },
+    { mcpJobAvailable: true, checkpoint: { sequence: 1, phase: 'after_tool', outcome: 'completed', replay: 'manual' } },
+    { mcpJobAutoResumeAvailable: true },
+    { mcpJobAvailable: true, mcpJobAutoResumeAvailable: true, recovery: 'needs_review' },
+  ]) {
+    const run = { runId: 'no-auto', state: 'interrupted', updatedAt: '2026-12-12', completedToolCalls: 1,
+      recovery: 'safe_to_continue', ...extra };
+    assert.equal(client.canAutomaticallyResumeAssistantRun(run), false);
   }
 });

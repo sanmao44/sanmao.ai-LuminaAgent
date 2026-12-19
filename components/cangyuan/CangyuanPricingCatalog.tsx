@@ -2,6 +2,7 @@
 
 import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import SelectMenu from '@/components/SelectMenu';
 import { useBodyScrollLock } from '@/lib/use-body-scroll-lock';
 import { CANGYUAN_PRICING_REFRESH_INTERVAL_MS, type CangyuanPricingModel, type CangyuanPricingSnapshot } from '@/packages/contracts/cangyuan-pricing';
 import styles from './CangyuanPricingCatalog.module.css';
@@ -118,6 +119,7 @@ export default function CangyuanPricingCatalog() {
     const interval = window.setInterval(() => void refresh(), PRICE_REFRESH_INTERVAL_MS);
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (document.querySelector('.select-menu.open')) return;
         setOpen(false);
         triggerRef.current?.focus();
       }
@@ -163,12 +165,17 @@ export default function CangyuanPricingCatalog() {
                 <span className={styles.srOnly}>搜索模型</span>
                 <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索模型、线路或计费组" />
               </label>
-              <label>
-                <span className={styles.srOnly}>计费方式</span>
-                <select value={unit} onChange={(event) => setUnit(event.target.value)}>
-                  {UNIT_FILTERS.map((filter) => <option key={filter.value} value={filter.value}>{filter.label}</option>)}
-                </select>
-              </label>
+              <div>
+                <SelectMenu
+                  value={unit}
+                  options={UNIT_FILTERS.map((filter) => ({ value: filter.value, label: filter.label }))}
+                  onChange={setUnit}
+                  ariaLabel="计费方式"
+                  className={styles.unitFilter}
+                  menuClassName={styles.unitFilterMenu}
+                  portalZIndex={10001}
+                />
+              </div>
             </div>
             {loading && !snapshot ? <div className={styles.empty}>正在读取价格数据…</div>
               : !visibleModels.length ? <div className={styles.empty}>{snapshot ? '没有符合条件的模型。' : '价格目录暂时不可用。'}</div>

@@ -9,6 +9,7 @@ const load = createTsRequire(process.cwd());
 const { isValidAgentProjectTerminalCommand } = load('./packages/contracts/project-terminal');
 const { PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND, PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS } = load('./packages/contracts/project-terminal');
 const { projectTerminalDiagnostics } = load('./packages/tool-runtime/project-terminal-diagnostics');
+const { AGENT_COMMAND_DEFAULT_TIMEOUT_MS, AGENT_COMMAND_MAX_TIMEOUT_MS } = load('./packages/contracts/local-command');
 const { isExecutableProjectCodeRequest, shouldPreferProjectTerminalForCodeWork } = load('./lib/agent/project-terminal-fallback');
 
  test('project terminal accepts bounded shell text but rejects malformed commands and obvious literal credentials', () => {
@@ -71,10 +72,12 @@ test('project terminal executes in the authorized project, streams a step, and r
   const { createProjectTerminalPort } = load('./lib/agent/project-terminal');
   const steps = [];
   const executions = [];
+  const timeouts = [];
   const port = createProjectTerminalPort({
     listAuthorizedRoots: () => [project],
     runSandboxedCommand: async (request, runOptions) => {
       executions.push(request);
+      timeouts.push(runOptions.timeoutMs);
       runOptions.onProgress?.({
         id: runOptions.id, label: runOptions.label, executable: 'OS sandbox', args: [request.command],
         directory: request.directory, state: 'running', exitCode: null, durationMs: 0,
@@ -102,11 +105,15 @@ test('project terminal executes in the authorized project, streams a step, and r
   assert.equal(steps.length, 2, 'the live receipt and final result are each reported once');
   assert.equal(steps.at(-1).state, 'succeeded');
   assert.equal(steps.at(-1).directory, project);
+  assert.equal(timeouts[0], AGENT_COMMAND_DEFAULT_TIMEOUT_MS);
 
   const denied = await port.run({ directory: sibling, command: 'node --version' });
   assert.equal(denied.exitCode, null);
   assert.match(denied.error, /授权/);
   assert.equal(executions.length, 1, 'an unauthorized directory never reaches the sandbox runner');
+
+  await port.run({ directory: project, command: 'node --version' }, { timeoutMs: AGENT_COMMAND_MAX_TIMEOUT_MS * 2 });
+  assert.equal(timeouts[1], AGENT_COMMAND_MAX_TIMEOUT_MS, 'the shared command budget caps an explicit timeout at seven days');
 });
 
 test('only an unambiguous npm project with a public lockfile receives the fixed dependency network profile', async (t) => {

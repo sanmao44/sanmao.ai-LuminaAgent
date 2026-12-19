@@ -1,8 +1,9 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { AgentTerminalSession, AgentTerminalSessionSnapshot } from '@/packages/contracts/agent-terminal';
 import { AGENT_TERMINAL_MAX_INPUT_LENGTH } from '@/packages/contracts/agent-terminal';
+import { classifyAgentTerminalPollFailure } from './agent-terminal-polling';
 import styles from './AgentTerminalPanel.module.css';
 import '@xterm/xterm/css/xterm.css';
 
@@ -31,12 +32,20 @@ async function post(body: Record<string, unknown>) {
   return value;
 }
 
-export default function AgentTerminalPanel({ directory, projectReady }: { directory: string | null; projectReady: boolean }) {
+export type AgentTerminalPanelHandle = { open(): void };
+
+type AgentTerminalPanelProps = { directory: string | null; projectReady: boolean; showLauncher?: boolean; onSessionActiveChange?: (active: boolean) => void };
+
+const AgentTerminalPanel = forwardRef<AgentTerminalPanelHandle, AgentTerminalPanelProps>(function AgentTerminalPanel(
+  { directory, projectReady, showLauncher = true, onSessionActiveChange }, ref,
+) {
   const [open, setOpen] = useState(false);
   const [starting, setStarting] = useState(false);
   const [session, setSession] = useState<AgentTerminalSession | null>(null);
   const [error, setError] = useState('');
+  const [pollError, setPollError] = useState('');
   const [terminalReady, setTerminalReady] = useState(false);
+  const sessionIdRef = useRef<string | null>(null);
   const terminalHost = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<import('@xterm/xterm').Terminal | null>(null);
   const fitRef = useRef<import('@xterm/addon-fit').FitAddon | null>(null);
@@ -156,6 +165,7 @@ export default function AgentTerminalPanel({ directory, projectReady }: { direct
   const startSession = useCallback(async (targetDirectory: string) => {
     setStarting(true);
     setError('');
+    setPollError('');
     try {
       const storedId = window.sessionStorage.getItem(sessionStorageKey(targetDirectory));
       if (storedId) {
@@ -163,6 +173,7 @@ export default function AgentTerminalPanel({ directory, projectReady }: { direct
         if (response?.ok) {
           const saved = await response.json() as AgentTerminalSessionSnapshot;
           if (saved.session.state === 'running' || saved.session.state === 'stopping' || saved.session.state === 'unknown') {
+            sessionIdRef.current = saved.session.id;
             setSession(saved.session);
             setOpen(true);
             return;
@@ -174,6 +185,7 @@ export default function AgentTerminalPanel({ directory, projectReady }: { direct
       const rows = Math.max(8, Math.min(240, terminalRef.current?.rows || 24));
       const columns = Math.max(20, Math.min(400, terminalRef.current?.cols || 80));
       const snapshot = await post({ action: 'start', directory: targetDirectory, rows, columns }) as unknown as AgentTerminalSessionSnapshot;
+      sessionIdRef.current = snapshot.session.id;
       setSession(snapshot.session);
       window.sessionStorage.setItem(sessionStorageKey(targetDirectory), snapshot.session.id);
       outputCursor.current.set(snapshot.session.id, 0);
@@ -191,12 +203,14 @@ export default function AgentTerminalPanel({ directory, projectReady }: { direct
     void startSession(directory);
   }, [directory, projectReady, startSession]);
 
+  useImperativeHandle(ref, () => ({ open: openTerminal }), [openTerminal]);
+
   const stopSession = useCallback(async () => {
     if (!session) return;
     setError('');
     try {
       const snapshot = await post({ action: 'stop', sessionId: session.id }) as unknown as AgentTerminalSessionSnapshot;
-      setSession(snapshot.session);
+      if (sessionIdRef.current === session.id) setSession(snapshot.session);
       if (snapshot.session.state === 'exited' || snapshot.session.state === 'failed') {
         window.sessionStorage.removeItem(sessionStorageKey(snapshot.session.directory));
       }
@@ -207,21 +221,42 @@ export default function AgentTerminalPanel({ directory, projectReady }: { direct
     if (!open || !session) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let retryDelay = 500;
     const poll = async () => {
       try {
         const after = outputCursor.current.get(session.id) ?? 0;
         const response = await fetch(`${endpoint}?sessionId=${encodeURIComponent(session.id)}&after=${after}`, { cache: 'no-store' });
+        if (cancelled || sessionIdRef.current !== session.id) return;
         const snapshot = await response.json().catch(() => null) as AgentTerminalSessionSnapshot | { error?: string } | null;
+        if (cancelled || sessionIdRef.current !== session.id) return;
         if (!response.ok || !snapshot || !('session' in snapshot)) {
-          throw new Error(snapshot && 'error' in snapshot && snapshot.error ? snapshot.error : '无法读取终端状态。');
+          const message = snapshot && 'error' in snapshot && snapshot.error ? snapshot.error : '无法读取终端状态。';
+          const action = classifyAgentTerminalPollFailure(response.status);
+          if (action === 'session-expired') {
+            const key = sessionStorageKey(session.directory);
+            if (window.sessionStorage.getItem(key) === session.id) window.sessionStorage.removeItem(key);
+            outputCursor.current.delete(session.id);
+            truncationNotice.current.delete(session.id);
+            sessionIdRef.current = null;
+            setSession((current) => current?.id === session.id ? null : current);
+            setPollError('终端会话已失效，可能是服务重启导致。旧命令不会自动重放；可以重新启动终端。');
+            return;
+          }
+          if (action === 'stop') {
+            setPollError(message);
+            return;
+          }
+          throw new Error(message);
         }
+        retryDelay = 500;
+        setPollError('');
         if (snapshot.outputTruncated && !truncationNotice.current.has(session.id)) {
           terminalRef.current?.write('\r\n[较早的终端输出已超出保留上限]\r\n');
           truncationNotice.current.add(session.id);
         }
         for (const chunk of snapshot.output) terminalRef.current?.write(chunk.data);
         outputCursor.current.set(session.id, Math.max(after, snapshot.nextSequence - 1));
-        setSession(snapshot.session);
+        setSession((current) => current?.id === session.id ? snapshot.session : current);
         if (snapshot.error) setError(snapshot.error);
         if (!cancelled && (snapshot.session.state === 'running' || snapshot.session.state === 'stopping' || snapshot.session.state === 'unknown')) {
           timer = setTimeout(poll, 300);
@@ -229,7 +264,12 @@ export default function AgentTerminalPanel({ directory, projectReady }: { direct
           window.sessionStorage.removeItem(sessionStorageKey(snapshot.session.directory));
         }
       } catch (failure) {
-        if (!cancelled) setError(failure instanceof Error ? failure.message : '无法读取终端输出。');
+        if (!cancelled && sessionIdRef.current === session.id) {
+          const detail = failure instanceof Error ? `：${failure.message}` : '';
+          setPollError(`终端连接中断，正在重试${detail}`);
+          timer = setTimeout(poll, retryDelay);
+          retryDelay = Math.min(retryDelay * 2, 5_000);
+        }
       }
     };
     void poll();
@@ -239,16 +279,20 @@ export default function AgentTerminalPanel({ directory, projectReady }: { direct
   const displayDirectory = session?.directory || directory;
   const sessionIsActive = session?.state === 'running' || session?.state === 'stopping' || session?.state === 'unknown';
 
+  useEffect(() => {
+    onSessionActiveChange?.(sessionIsActive);
+  }, [onSessionActiveChange, sessionIsActive]);
+
   return (<>
-    <button type="button" className={styles.launcher} onClick={openTerminal}
+    {showLauncher && <button type="button" className={styles.launcher} onClick={openTerminal}
       disabled={!directory || !projectReady || starting}
       title={!directory ? '先选择一个本机项目' : !projectReady ? '本机终端仅在本机启动模式可用' : '打开当前项目的交互式终端'}
       aria-label={`打开终端${sessionIsActive ? '，会话运行中' : ''}`} aria-expanded={open} aria-haspopup="dialog">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M4 5h16v14H4z"/><path d="m7 9 3 3-3 3m5 0h5"/></svg>
       <span>终端</span>
       {sessionIsActive && <i aria-hidden="true" />}
-    </button>
-    <section className={`${styles.panel} ${open ? styles.open : styles.hidden}`} role="dialog" aria-modal="false" aria-label="项目终端">
+    </button>}
+    <section className={`${styles.panel} ${open ? styles.open : styles.hidden}`} role="dialog" aria-modal="false" aria-label="交互式项目终端">
       <header className={styles.header}>
         <div className={styles.title}>
           <strong>项目终端</strong>
@@ -261,12 +305,14 @@ export default function AgentTerminalPanel({ directory, projectReady }: { direct
           <button type="button" className={styles.close} onClick={() => setOpen(false)} aria-label="收起终端">收起</button>
         </div>
       </header>
-      <div className={styles.notice}>项目目录内可读写；网络开放 DNS/HTTPS；收起面板不会停止命令。</div>
-      {error && <div className={styles.error} role="status">{error}</div>}
+      <div className={styles.notice}>这是手动输入命令的交互会话。Agent 任务命令由工作模式和审批策略独立控制并回传执行结果；两个会话不共享输入输出。收起不会停止当前会话。</div>
+      {(error || pollError) && <div className={styles.error} role="status">{error || pollError}</div>}
       <div className={`${styles.terminal} ${terminalReady ? '' : styles.loading}`} ref={terminalHost}
         data-session-id={session?.id || ''} aria-label="终端输入与输出">
         {!terminalReady && <span>正在加载终端…</span>}
       </div>
     </section>
   </>);
-}
+});
+
+export default AgentTerminalPanel;

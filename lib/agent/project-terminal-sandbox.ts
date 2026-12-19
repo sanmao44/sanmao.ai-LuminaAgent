@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { writeFileSync } from 'node:fs';
-import type { AgentCommandStep, AgentCommandStepListener } from '@/packages/contracts/local-command';
+import { agentCommandTimeoutMs, type AgentCommandStep, type AgentCommandStepListener } from '@/packages/contracts/local-command';
 import { resolveLocalDataDir } from '@/lib/data-paths';
 import { isFixedCargoDependencyRestoreCommand, isFixedDotnetDependencyRestoreCommand, isFixedPnpmDependencyRestoreCommand, isFixedYarnDependencyRestoreCommand, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, type AgentProjectTerminalRequest } from '@/packages/contracts/project-terminal';
 import { trustedDotnetProject } from './project-terminal-dotnet';
@@ -12,8 +12,6 @@ import { projectProcessEnvironment } from './project-command';
 import { canonicalProjectTerminalDirectory as localDirectory, nonSymlinkProjectTerminalDirectory as localNonSymlinkDirectory, projectTerminalEnvironment as safeEnvironment, projectTerminalPathInside as isInside, projectTerminalPathsOverlap as overlaps, projectTerminalReadonlyPaths as toolReadPaths } from './project-terminal-sandbox-policy';
 
 const OUTPUT_LIMIT_BYTES = 64 * 1024;
-const DEFAULT_TIMEOUT_MS = 120_000;
-const MAX_TIMEOUT_MS = 300_000;
 type MxcSdk = typeof import('@microsoft/mxc-sdk/v1');
 type MxcRuntime = Pick<MxcSdk, 'probe' | 'spawn' | 'policy'>;
 export type ProjectTerminalSandboxStep = AgentCommandStep & { started: boolean };
@@ -167,7 +165,7 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
 
   return async (input, options) => {
     const createdAt = performance.now();
-    const timeoutMs = Math.max(1_000, Math.min(options.timeoutMs || DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS));
+    const timeoutMs = agentCommandTimeoutMs(options.timeoutMs);
     const displayExecutable = process.platform === 'win32' ? 'PowerShell（MXC 操作系统沙箱）' : 'POSIX Shell（MXC 操作系统沙箱）';
     const base: AgentCommandStep = {
       id: options.id,

@@ -70,9 +70,9 @@
 模型目录覆盖与参数序列化测试验证本地名称、字段过滤、任务处理和模型选择行为，不验证线路在线状态、真实生成成功率、实际费用或所有路由策略。没有使用用户 Key 进行端到端验收，没有产生付费任务。
 
 - 定向回归：`node --test` 运行转写 UI / Provider、模型选择、图片目录、视频目录 / 参数矩阵、视频发现与路由存储测试，共 **231 项通过，0 项失败**。
-- npm run check：初次运行时，TypeScript 进程在约 900 MB 堆占用处因内存不足退出。设置 NODE_OPTIONS=--max-old-space-size=4096 后，TypeScript 与更新清单校验通过；全量测试 5,127 项通过、66 项失败、13 项跳过，命令因此返回失败。失败包含仍使用已下架别名/旧参数预期的 Cangyuan 媒体测试，以及备份/MCP 和其他现有回归项；价格目录与 DeepSeek Tools 的定向用例通过。由于测试失败，check 链未自动进入 build。
-- npm run build：单独以 SANMAO_QA_DIST_DIR=.next-cangyuan-integration-check 完成，Next.js 编译、构建时 TypeScript 和静态路由生成通过。
-- git diff --check：本次最终记录前通过.
+- `npm run check`：初次运行时，TypeScript 进程在约 900 MB 堆占用处因内存不足退出。设置 `NODE_OPTIONS=--max-old-space-size=4096` 后，TypeScript 与更新清单校验通过；全量测试 5,127 项通过、66 项失败、13 项跳过，命令因此返回失败。失败包含仍使用已下架别名/旧参数预期的 Cangyuan 媒体测试，以及备份/MCP 和其他现有回归项；价格目录与 DeepSeek Tools 的定向用例通过。由于测试失败，check 链未自动进入 build。
+- 单独 `npm run build`：设置 `SANMAO_QA_DIST_DIR=.next-cangyuan-integration-check` 后完成，Next.js 编译、构建时 TypeScript 和静态路由生成通过。
+- `git diff --check`：本次最终记录前通过。
 
 以上验证不包含实时线路、真实生成和计费验收。实际自动化检查范围以以上命令结果为准。
 

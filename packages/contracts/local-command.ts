@@ -1,5 +1,15 @@
 import type { VideoComposition, VideoFrameRate, VideoResolution } from './video-composition';
 
+export const AGENT_COMMAND_DEFAULT_TIMEOUT_MS = 24 * 60 * 60_000;
+export const AGENT_COMMAND_MAX_TIMEOUT_MS = 7 * 24 * 60 * 60_000;
+
+export function agentCommandTimeoutMs(timeoutMs?: number) {
+  const requested = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs)
+    ? timeoutMs
+    : AGENT_COMMAND_DEFAULT_TIMEOUT_MS;
+  return Math.max(1_000, Math.min(requested, AGENT_COMMAND_MAX_TIMEOUT_MS));
+}
+
 export const HYPERFRAMES_TOOL = 'hyperframes_render';
 export const HYPERFRAMES_VERSION = '0.9.107';
 

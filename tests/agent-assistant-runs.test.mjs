@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { access, copyFile, mkdtemp, rm } from 'node:fs/promises';
+import { access, copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -9,7 +9,7 @@ const dataDir = await mkdtemp(path.join(os.tmpdir(), 'sanmao-agent-assistant-run
 const previousDataDir = process.env.SANMAO_DATA_DIR;
 process.env.SANMAO_DATA_DIR = dataDir;
 const requireTs = createTsRequire(process.cwd());
-const { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun, submitAgentAssistantRunGuidance, steerAgentAssistantRun } = requireTs('./apps/api/agent-assistant-runs');
+const { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun, submitAgentAssistantRunGuidance, steerAgentAssistantRun, resumeInterruptedAgentAssistantRun } = requireTs('./apps/api/agent-assistant-runs');
 const { runAgentOfficePdfExport } = requireTs('./apps/api/agent-office-pdf');
 const { applicationJson, publicModelInputError } = requireTs('./apps/api/agent-application-contract');
 const { createAgentStream } = requireTs('./apps/api/agent-stream');
@@ -34,10 +34,21 @@ function deferred() {
   return { promise, resolve };
 }
 
-async function createRestartedRunStore() {
+async function createRestartedRunStore({ expireLease = true } = {}) {
   const restartDataDir = await mkdtemp(path.join(os.tmpdir(), 'sanmao-agent-assistant-restart-'));
   try {
-    await copyFile(path.join(dataDir, 'agent-assistant-runs.json'), path.join(restartDataDir, 'agent-assistant-runs.json'));
+    const restartedStorePath = path.join(restartDataDir, 'agent-assistant-runs.json');
+    await copyFile(path.join(dataDir, 'agent-assistant-runs.json'), restartedStorePath);
+    if (expireLease) {
+      const records = JSON.parse(await readFile(restartedStorePath, 'utf8'));
+      const expiredAt = new Date(Date.now() - 60_000).toISOString();
+      for (const record of records) {
+        if (['running', 'pausing', 'paused', 'waiting_for_input', 'cancelling'].includes(record.state)) {
+          record.leaseExpiresAt = expiredAt;
+        }
+      }
+      await writeFile(restartedStorePath, `${JSON.stringify(records, null, 2)}\n`);
+    }
     const previous = process.env.SANMAO_DATA_DIR;
     process.env.SANMAO_DATA_DIR = restartDataDir;
     let isolated;
@@ -52,6 +63,16 @@ async function createRestartedRunStore() {
     throw error;
   }
 }
+
+async function expirePersistedRunLease(runId) {
+  const storePath = path.join(dataDir, 'agent-assistant-runs.json');
+  const records = JSON.parse(await readFile(storePath, 'utf8'));
+  const record = records.find((item) => item.runId === runId);
+  assert.ok(record, `expected persisted run ${runId}`);
+  record.leaseExpiresAt = new Date(Date.now() - 60_000).toISOString();
+  await writeFile(storePath, `${JSON.stringify(records, null, 2)}\n`);
+}
+
 async function removeTestDataDirAfterLateWrites() {
   let quietAbsenceChecks = 0;
   for (let attempt = 0; attempt < 20 && quietAbsenceChecks < 4; attempt += 1) {
@@ -424,6 +445,7 @@ test('managed assistant run persists a redacted tool checkpoint and exposes reco
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   assert.equal(checkpointed, true, 'after_tool checkpoint was not durably observed before restart simulation');
+  await expirePersistedRunLease(runId);
   const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
   const interrupted = await isolatedRuns.readAgentAssistantRun(owner, runId);
   assert.equal(interrupted.run.state, 'interrupted');
@@ -688,10 +710,12 @@ test('a non-live process marks active runs interrupted and removes pending quest
   );
   const waiting = await waitForRun(runId, 'waiting_for_input');
   assert.equal(typeof waiting.run.inputRequest?.questionId, 'string');
-  const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
-  const interrupted = await isolatedRuns.readAgentAssistantRun(owner, runId);
-  assert.equal(interrupted.run.state, 'interrupted');
-  assert.equal('inputRequest' in interrupted.run, false);
+  const { isolated, cleanup } = await createRestartedRunStore();
+  try {
+    const interrupted = await isolated.readAgentAssistantRun(owner, runId);
+    assert.equal(interrupted.run.state, 'interrupted');
+    assert.equal('inputRequest' in interrupted.run, false);
+  } finally { await cleanup(); }
 });
 
 test('a waiting text-only run accepts its answer after a process restart without replaying a tool', async () => {
@@ -713,49 +737,51 @@ test('a waiting text-only run accepts its answer after a process restart without
 
   const waiting = await waitForRun(runId, 'waiting_for_input');
   const questionId = waiting.run.inputRequest.questionId;
-  const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
-  const interrupted = await isolatedRuns.readAgentAssistantRun(owner, runId);
-  assert.equal(interrupted.run.state, 'interrupted');
-  assert.equal(interrupted.run.recovery, 'safe_to_continue');
-  assert.equal(interrupted.run.resumeCapability, 'text_only');
-  assert.equal('contextCompaction' in interrupted, false, 'private summary is not exposed in the public run reply');
-  assert.equal(interrupted.run.checkpoint?.phase, 'waiting');
-  assert.equal(interrupted.run.checkpoint?.outcome, 'deferred');
-  assert.equal(interrupted.run.checkpoint?.replay, 'safe');
-  assert.equal('inputRequest' in interrupted.run, false);
+  const { isolated: isolatedRuns, cleanup } = await createRestartedRunStore();
+  try {
+    const interrupted = await isolatedRuns.readAgentAssistantRun(owner, runId);
+    assert.equal(interrupted.run.state, 'interrupted');
+    assert.equal(interrupted.run.recovery, 'safe_to_continue');
+    assert.equal(interrupted.run.resumeCapability, 'text_only');
+    assert.equal('contextCompaction' in interrupted, false, 'private summary is not exposed in the public run reply');
+    assert.equal(interrupted.run.checkpoint?.phase, 'waiting');
+    assert.equal(interrupted.run.checkpoint?.outcome, 'deferred');
+    assert.equal(interrupted.run.checkpoint?.replay, 'safe');
+    assert.equal('inputRequest' in interrupted.run, false);
 
-  const auto = await isolatedRuns.resumeInterruptedAgentAssistantRun(owner, runId, () => assert.fail('automatic text replay'),
-    undefined, undefined, () => assert.fail('no job'), 'auto_job_only');
-  assert.equal(auto.status, 409);
-  const accepted = await isolatedRuns.submitAgentAssistantRunGuidance(
-    owner,
-    runId,
-    questionId,
-    '目录是 C:/projects/sanmao',
-    async (input, execution) => {
-      invocations += 1;
-      resumedInput = input.body;
-      return { kind: 'json', body: { ok: true, message: '已检查目录。' } };
-    },
-  );
-  assert.equal(accepted.ok, true, JSON.stringify(accepted));
-  assert.equal(accepted.reply.run.state, 'running');
+    const auto = await isolatedRuns.resumeInterruptedAgentAssistantRun(owner, runId, () => assert.fail('automatic text replay'),
+      undefined, undefined, () => assert.fail('no job'), 'auto_job_only');
+    assert.equal(auto.status, 409);
+    const accepted = await isolatedRuns.submitAgentAssistantRunGuidance(
+      owner,
+      runId,
+      questionId,
+      '目录是 C:/projects/sanmao',
+      async (input) => {
+        invocations += 1;
+        resumedInput = input.body;
+        return { kind: 'json', body: { ok: true, message: '已检查目录。' } };
+      },
+    );
+    assert.equal(accepted.ok, true, JSON.stringify(accepted));
+    assert.equal(accepted.reply.run.state, 'running');
 
-  const deadline = Date.now() + 3_000;
-  let completed = await isolatedRuns.readAgentAssistantRun(owner, runId);
-  while (completed?.run?.state !== 'succeeded' && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    completed = await isolatedRuns.readAgentAssistantRun(owner, runId);
-  }
-  assert.equal(completed?.run?.state, 'succeeded', JSON.stringify(completed));
-  assert.equal(invocations, 2);
-  assert.deepEqual(resumedInput.messages.slice(-2), [
-    { role: 'assistant', content: '请补充要检查的目录。' },
-    { role: 'user', content: '目录是 C:/projects/sanmao' },
-  ]);
-  assert.equal(resumedInput.agentRecovery.resumed, true);
-  assert.equal(resumedInput.agentRecovery.checkpoint.phase, 'waiting');
-  assert.match(resumedInput.agentRecovery.instruction, /最后一条用户消息/);
+    let completed;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      completed = await isolatedRuns.readAgentAssistantRun(owner, runId);
+      if (completed?.run?.state === 'succeeded') break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(completed?.run?.state, 'succeeded', JSON.stringify(completed));
+    assert.equal(invocations, 2);
+    assert.deepEqual(resumedInput.messages.slice(-2), [
+      { role: 'assistant', content: '请补充要检查的目录。' },
+      { role: 'user', content: '目录是 C:/projects/sanmao' },
+    ]);
+    assert.equal(resumedInput.agentRecovery.resumed, true);
+    assert.equal(resumedInput.agentRecovery.checkpoint.phase, 'waiting');
+    assert.match(resumedInput.agentRecovery.instruction, /最后一条用户消息/);
+  } finally { await cleanup(); }
 });
 
 test('a text-only interrupted run can be explicitly resumed once from its redacted snapshot', async () => {
@@ -787,6 +813,7 @@ test('a text-only interrupted run can be explicitly resumed once from its redact
   );
   await checkpointed.promise;
 
+  await expirePersistedRunLease(runId);
   const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
   const interrupted = await isolatedRuns.readAgentAssistantRun(owner, runId);
   assert.equal(interrupted.run.state, 'interrupted');
@@ -842,6 +869,7 @@ test('a text-only interrupted run can be explicitly resumed once from its redact
 });
 
 test('an interrupted run with attachments is classified as non-resumable', async () => {
+  const checkpointed = deferred();
   const hold = deferred();
   const runId = 'assistant-interrupted-attachment-17';
   await startAgentAssistantRun(
@@ -853,10 +881,13 @@ test('an interrupted run with attachments is classified as non-resumable', async
         phase: 'after_tool', toolCallId: 'image-1', toolName: 'image_edit',
         outcome: 'completed', replay: 'safe',
       }, completedToolCall: true });
+      checkpointed.resolve();
       await hold.promise;
       return { kind: 'json', body: { ok: true } };
     },
   );
+  await checkpointed.promise;
+  await expirePersistedRunLease(runId);
   const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
   const interrupted = await isolatedRuns.readAgentAssistantRun(owner, runId);
   assert.equal(interrupted.run.recovery, 'cannot_resume');
@@ -886,6 +917,7 @@ test('an interrupted checkpoint with an unknown replay outcome requires review',
     },
   );
   await checkpointed.promise;
+  await expirePersistedRunLease(runId);
   const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
   const interrupted = await isolatedRuns.readAgentAssistantRun(owner, runId);
   assert.equal(interrupted.run.recovery, 'needs_review');
@@ -1071,6 +1103,120 @@ test('managed command receipts show the running process and preserve a real fail
   assert.deepEqual(failed.commandSteps, [failedStep]);
   const reloaded = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
   assert.deepEqual((await reloaded.readAgentAssistantRun(owner, runId)).commandSteps, [failedStep]);
+});
+
+test('managed command output is durably checkpointed while a process is still running', async () => {
+  const runId = 'assistant-command-live-output-checkpoint';
+  const started = deferred();
+  const finish = deferred();
+  const initial = { id: runId + ':script', label: 'Project test', executable: 'npm', args: ['run', 'test'],
+    directory: '/fixture', state: 'running', stdout: '', stderr: '', exitCode: null, durationMs: 0, outputTruncated: false };
+  let cleanupRestart;
+  let recordCommandStep;
+  await startAgentAssistantRun({ body: {}, signal: new AbortController().signal }, runId, owner, async (_input, execution) => {
+    recordCommandStep = execution.recordCommandStep;
+    recordCommandStep(initial);
+    started.resolve();
+    await finish.promise;
+    recordCommandStep({ ...initial, state: 'failed', stdout: 'test failed after restart', exitCode: 7, durationMs: 1_500 });
+    return { kind: 'json', body: { ok: false, message: 'Exit code 7' } };
+  });
+  await started.promise;
+  try {
+    await new Promise(resolve => setTimeout(resolve, 25));
+    const output = { ...initial, stdout: 'partial stdout captured before restart\n', stderr: 'warning captured before restart\n', durationMs: 1_000 };
+    recordCommandStep(output);
+    await new Promise(resolve => setTimeout(resolve, 1_250));
+    const { isolated, cleanup } = await createRestartedRunStore();
+    cleanupRestart = cleanup;
+    const recovered = await isolated.readAgentAssistantRun(owner, runId);
+    assert.equal(recovered.run.state, 'interrupted');
+    assert.equal(recovered.commandSteps[0].stdout, output.stdout);
+    assert.equal(recovered.commandSteps[0].stderr, output.stderr);
+  } finally {
+    finish.resolve();
+    if (cleanupRestart) await cleanupRestart();
+  }
+  const failed = await waitForRun(runId, 'failed');
+  assert.equal(failed.commandSteps[0].stdout, 'test failed after restart');
+});
+
+test('a fresh run lease prevents another service instance from interrupting or replaying a live run', async () => {
+  const runId = 'assistant-cross-instance-live-lease';
+  const started = deferred();
+  const finish = deferred();
+  await startAgentAssistantRun({ body: {}, signal: new AbortController().signal }, runId, owner, async () => {
+    started.resolve();
+    await finish.promise;
+    return applicationJson({ ok: true, message: 'completed' });
+  });
+  await started.promise;
+
+  const { isolated, cleanup } = await createRestartedRunStore({ expireLease: false });
+  try {
+    const active = await isolated.readAgentAssistantRun(owner, runId);
+    assert.equal(active.run.state, 'running');
+    assert.equal(active.run.recovery, undefined);
+    const resume = await isolated.resumeInterruptedAgentAssistantRun(owner, runId, () => {
+      assert.fail('a second service must not replay a task that still has a live lease');
+    });
+    assert.equal(resume.ok, false);
+    assert.equal(resume.status, 409);
+  } finally {
+    finish.resolve();
+    await cleanup();
+  }
+  await waitForRun(runId, 'succeeded');
+});
+
+test('a clarification wait renews its owner lease until that process resumes it', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'] });
+  const runId = 'assistant-clarification-live-lease';
+  let invocations = 0;
+  await startAgentAssistantRun({ body: { messages: [{ role: 'user', content: '请处理项目' }] }, signal: new AbortController().signal },
+    runId, owner, async () => {
+      invocations += 1;
+      return invocations === 1
+        ? { kind: 'json', body: { needsInput: true, message: '请补充项目目录。' } }
+        : applicationJson({ ok: true, message: '已完成。' });
+    });
+
+  let waiting;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    waiting = await readAgentAssistantRun(owner, runId);
+    if (waiting?.run?.state === 'waiting_for_input') break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(waiting?.run?.state, 'waiting_for_input');
+  const questionId = waiting.run.inputRequest.questionId;
+  await new Promise((resolve) => setImmediate(resolve));
+
+  t.mock.timers.tick(75_000);
+  let savedRecord;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const records = JSON.parse(await readFile(path.join(dataDir, 'agent-assistant-runs.json'), 'utf8'));
+    savedRecord = records.find((record) => record.runId === runId);
+    if (Date.parse(savedRecord?.leaseExpiresAt || '') > Date.now()) break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.ok(Date.parse(savedRecord?.leaseExpiresAt || '') > Date.now(), 'heartbeat should renew a waiting task beyond its original lease');
+
+  const { isolated, cleanup } = await createRestartedRunStore({ expireLease: false });
+  try {
+    const observed = await isolated.readAgentAssistantRun(owner, runId);
+    assert.equal(observed.run.state, 'waiting_for_input');
+  } finally { await cleanup(); }
+
+  const accepted = await submitAgentAssistantRunGuidance(owner, runId, questionId, '目录是 C:/projects/sanmao');
+  assert.equal(accepted.ok, true);
+  let completed;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    completed = await readAgentAssistantRun(owner, runId);
+    if (completed?.run?.state === 'succeeded') break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(completed?.run?.state, 'succeeded', JSON.stringify(completed));
+  assert.equal(invocations, 2);
 });
 
 test('managed file write receipts preserve relative paths and reject absolute paths', async () => {

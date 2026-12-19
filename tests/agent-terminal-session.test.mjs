@@ -20,7 +20,7 @@ function makeProject(t) {
   return { root, project, tools };
 }
 
-function fakeRuntime({ warnings = [], outputText = '' } = {}) {
+function fakeRuntime({ warnings = [], outputText = '', gracefulStop = false } = {}) {
   let rootPath = '';
   let projectPath = '';
   let toolsPath = '';
@@ -28,8 +28,18 @@ function fakeRuntime({ warnings = [], outputText = '' } = {}) {
   let resolveWait;
   const output = new PassThrough();
   const input = new PassThrough();
+  input.on('error', () => {});
+  let inputTaken = false;
+  let inputAutoClosedAtWait = false;
   const inputs = [];
-  input.on('data', (data) => inputs.push(data.toString()));
+  input.on('data', (data) => {
+    const text = data.toString();
+    inputs.push(text);
+    if (gracefulStop && text === 'exit\r') {
+      if (!output.writableEnded) output.end();
+      resolveWait({ exitCode: 0, timedOut: false });
+    }
+  });
   const wait = new Promise((resolve) => { resolveWait = resolve; });
   let lastRequest;
   let lastSize;
@@ -37,7 +47,7 @@ function fakeRuntime({ warnings = [], outputText = '' } = {}) {
   let disposed = false;
   const handle = {
     output,
-    input,
+    get input() { inputTaken = true; return input; },
     warnings,
     resize: (size) => { lastSize = size; },
     kill: () => {
@@ -45,7 +55,13 @@ function fakeRuntime({ warnings = [], outputText = '' } = {}) {
       if (!output.writableEnded) output.end();
       resolveWait({ exitCode: 130, timedOut: false });
     },
-    wait: () => wait,
+    wait: () => {
+      if (!inputTaken && !input.writableEnded) {
+        inputAutoClosedAtWait = true;
+        input.end();
+      }
+      return wait;
+    },
     dispose: () => { disposed = true; },
   };
   return {
@@ -65,6 +81,7 @@ function fakeRuntime({ warnings = [], outputText = '' } = {}) {
     getRequest: () => lastRequest,
     getSize: () => lastSize,
     getSpawnCount: () => spawnCount,
+    inputAutoClosedAtWait: () => inputAutoClosedAtWait,
     wasKilled: () => killed,
     wasDisposed: () => disposed,
     finish: (exitCode = 0) => {
@@ -75,7 +92,7 @@ function fakeRuntime({ warnings = [], outputText = '' } = {}) {
   };
 }
 
-function createSessionPort(paths, fake) {
+function createSessionPort(paths, fake, platform = 'linux') {
   fake.setPaths(paths);
   return createProjectTerminalSessionPort({
     listAuthorizedRoots: () => [paths.project],
@@ -85,7 +102,7 @@ function createSessionPort(paths, fake) {
     loadRuntime: async () => fake.runtime,
     getEnvironment: () => ({ PATH: paths.tools, USERPROFILE: paths.root, SESSION_SECRET: 'not inherited' }),
     getNodeVersion: () => 'v26.13.0',
-    getPlatform: () => 'linux',
+    getPlatform: () => platform,
     getTempDirectory: () => paths.root,
   });
 }
@@ -97,6 +114,7 @@ test('a project terminal starts a PTY inside the validated sandbox, streams outp
   const started = await sessions.start({ owner: 'browser-a', directory: paths.project, rows: 24, columns: 80 });
 
   assert.equal(started.session.state, 'running');
+  assert.equal(fake.inputAutoClosedAtWait(), false, 'the PTY must retain writable stdin after wait() is registered');
   assert.equal(fake.getRequest().containment.type, 'process');
   assert.equal(fake.getRequest().workingDirectory, paths.project);
   assert.equal(fake.getRequest().command, '/bin/sh -i');
@@ -123,6 +141,32 @@ test('a project terminal starts a PTY inside the validated sandbox, streams outp
   assert.equal(stopped.session.exitCode, 130);
   assert.equal(fake.wasKilled(), true);
   assert.equal(fake.wasDisposed(), true);
+});
+
+test('a project terminal cancels the foreground command and exits the shell before forced stop', async (t) => {
+  const paths = makeProject(t);
+  const fake = fakeRuntime({ gracefulStop: true });
+  const sessions = createSessionPort(paths, fake);
+  const started = await sessions.start({ owner: 'browser-a', directory: paths.project, rows: 24, columns: 80 });
+
+  const stopped = await sessions.stop({ owner: 'browser-a', sessionId: started.session.id });
+  assert.equal(stopped.session.state, 'exited');
+  assert.equal(stopped.session.exitCode, 0);
+  assert.equal(fake.inputs.join(''), 'exit\r');
+  assert.equal(fake.wasKilled(), false);
+});
+
+test('Windows interactive PTY enables Win32k for ConPTY while keeping clipboard and input injection denied', async (t) => {
+  const paths = makeProject(t);
+  const fake = fakeRuntime();
+  const sessions = createSessionPort(paths, fake, 'win32');
+  const started = await sessions.start({ owner: 'browser-a', directory: paths.project, rows: 24, columns: 80 });
+
+  assert.equal(fake.getRequest().containment.type, 'processcontainer');
+  assert.deepEqual(fake.getRequest().ui, { disable: false, clipboard: 'none', allowInputInjection: false });
+  assert.equal(fake.getRequest().environment.APPDATA,
+    path.join(fake.getRequest().filesystem.readwritePaths[1], 'AppData', 'Roaming'));
+  await sessions.stop({ owner: 'browser-a', sessionId: started.session.id });
 });
 
 test('the terminal rejects unselected projects and never starts when sandbox preflight warns', async (t) => {
@@ -200,8 +244,8 @@ test('MXC integration opens a real interactive shell inside the selected project
   const started = await sessions.start({ owner, directory: paths.project, rows: 24, columns: 80 });
   t.after(() => sessions.stop({ owner, sessionId: started.session.id }));
   const command = process.platform === 'win32'
-    ? "Write-Output 'SANMAO_TERMINAL_PTY_OK'\r"
-    : "printf 'SANMAO_TERMINAL_PTY_OK\\n'\r";
+    ? "Write-Output ('SANMAO_'+'TERMINAL_PTY_OK')\r"
+    : "printf 'SANMAO_%s\\n' 'TERMINAL_PTY_OK'\r";
   assert.equal(sessions.write({ owner, sessionId: started.session.id, data: command }), true);
 
   let output = '';
@@ -210,7 +254,8 @@ test('MXC integration opens a real interactive shell inside the selected project
     const snapshot = sessions.read({ owner, sessionId: started.session.id, after: 0 });
     output = snapshot?.output.map((chunk) => chunk.data).join('') || '';
   }
-  assert.match(output, /SANMAO_TERMINAL_PTY_OK/u);
+  assert.ok(output.includes('SANMAO_TERMINAL_PTY_OK'), 'the shell must print the sentinel; the command input only contains its separate parts');
+  assert.equal(output.includes('ConsoleHost_history.txt'), false, 'the interactive PowerShell must not try writing its history outside the project sandbox');
   const stopped = await sessions.stop({ owner, sessionId: started.session.id });
   assert.equal(stopped.session.state, 'exited');
 });

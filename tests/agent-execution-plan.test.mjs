@@ -25,7 +25,9 @@ test('image execution plans contain only inspection and generation steps with ru
   assert.equal(plan.budget.costStatus, 'unknown');
   assert.deepEqual(plan.acceptanceCriteria, ['比例 4:5', '不得出现人物']);
   const { applyAgentPlanToolEvent } = load('./packages/agent-core/execution-plan');
-  const completed = applyAgentPlanToolEvent(plan, { phase: 'completed', toolName: 'image_generate', ok: true });
+  const inspected = applyAgentPlanToolEvent(plan, { phase: 'completed', toolName: 'read_text_file', ok: true });
+  assert.equal(inspected.steps.find((step) => step.id === 'inspect')?.status, 'completed');
+  const completed = applyAgentPlanToolEvent(inspected, { phase: 'completed', toolName: 'image_generate', ok: true });
   assert.equal(completed.steps.find((step) => step.id === 'generate')?.status, 'completed');
   assert.equal(completed.steps.some((step) => ['review', 'repair', 'export'].includes(step.id)), false);
 });

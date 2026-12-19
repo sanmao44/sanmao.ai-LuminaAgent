@@ -31,12 +31,30 @@ export function AgentProgressStepList({ steps = [], live = true }: Props) {
   );
 }
 
+function currentExecutionActivity(steps: readonly AgentProgressStep[], commandSteps: readonly AgentExecutionStep[], live: boolean) {
+  const waitingStep = [...steps].reverse().find((step) => step.status === 'waiting');
+  if (waitingStep) return { state: 'waiting' as const, label: waitingStep.message };
+
+  const activeStep = [...steps].reverse().find((step) => step.status === 'active');
+  const runningExecutionStep = [...commandSteps].reverse().find((step) => step.state === 'running');
+  if (live && runningExecutionStep) {
+    const label = runningExecutionStep.kind === 'tool'
+      ? runningExecutionStep.actionLabel || runningExecutionStep.label
+      : runningExecutionStep.label;
+    return { state: 'running' as const, label };
+  }
+  if (live && activeStep) return { state: 'running' as const, label: activeStep.message };
+  if (live) return { state: 'running' as const, label: '本轮任务仍在运行' };
+  if (runningExecutionStep) return { state: 'uncertain' as const, label: runningExecutionStep.label };
+  return null;
+}
 /** The reply keeps the observed stages without exposing model reasoning or draft output. */
 export default function AgentProgressSummary({ steps = [], commandSteps = [], executionPlan, verificationSummary, live = false, collapsible = false }: Props) {
   // Keep the fixed composer compact while the run is active. The completed
   // plan remains attached to this reply as a collapsed, inspectable receipt.
   const planCard = executionPlan && !live ? <AgentExecutionPlanCard plan={executionPlan} verificationSummary={verificationSummary} /> : null;
   if (commandSteps.length || steps.some((step) => step.stage === 'workspace_tool')) {
+    const activity = currentExecutionActivity(steps, commandSteps, live);
     const commandCount = commandSteps.filter(isAgentCommandStep).filter((step) => step.kind !== 'file').length;
     const fileCount = commandSteps.filter((step) => isAgentCommandStep(step) && step.kind === 'file').length;
     const toolCount = commandSteps.filter((step) => step.kind === 'tool').length;
@@ -60,8 +78,11 @@ export default function AgentProgressSummary({ steps = [], commandSteps = [], ex
       omittedCount ? `另有 ${omittedCount} 条省略记录` : '',
       workspaceStepCount ? `${workspaceStepCount} 个工作区步骤` : '',
     ].filter(Boolean);
-    return <>{planCard}<details className="agent-progress-summary" open={commandCount > 0 || undefined}>
-      <summary>执行过程 · {counts.join(' · ')}</summary>
+    const activityLabel = activity
+      ? `${activity.state === 'waiting' ? '等待中' : activity.state === 'uncertain' ? '结果待核对' : '执行中'} · ${activity.label} · `
+      : '';
+    return <>{planCard}<details className="agent-progress-summary">
+      <summary>{activityLabel}执行过程{counts.length ? ` · ${counts.join(' · ')}` : ''}</summary>
       <AgentCommandSteps steps={commandSteps} live={live} />
       {commandCount && steps.length && !workspaceStepCount ? (
         <details className="agent-command-stages">

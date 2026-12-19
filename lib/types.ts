@@ -133,6 +133,8 @@ export type RegistryModel = {
   id: string;
   providerId: string;
   providerName: string;
+  /** Public model projection metadata; ProviderConnection remains the authority. */
+  providerPlatform?: ProviderPlatform;
   rawId: string;
   source?: 'discovered' | 'manual';
   displayName: string;

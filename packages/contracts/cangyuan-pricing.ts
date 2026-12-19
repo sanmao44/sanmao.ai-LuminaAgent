@@ -12,6 +12,9 @@ export type CangyuanPricingQuote = {
   billingUnit: string | null;
   billingExpression: string | null;
   amount: number | null;
+  inputPrice: number | null;
+  outputPrice: number | null;
+  cachedPrice: number | null;
   currency: string | null;
   tiers: CangyuanPricingTier[];
 };
@@ -22,6 +25,7 @@ export type CangyuanPricingListing = {
   sourceType: string | null;
   description: string | null;
   groupRatio: number | null;
+  minimumPrice: number | null;
   quote: CangyuanPricingQuote | null;
 };
 
@@ -33,6 +37,9 @@ export type CangyuanPricingModel = {
   billingUnit: string | null;
   billingExpression: string | null;
   modelPrice: number | null;
+  inputPrice: number | null;
+  outputPrice: number | null;
+  cachedPrice: number | null;
   enableGroups: string[];
   listings: CangyuanPricingListing[];
 };

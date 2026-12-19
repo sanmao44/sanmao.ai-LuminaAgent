@@ -108,9 +108,9 @@ function advanceSteps(record: AgentProgressRecord, patch: AgentProgressPatch) {
   record.steps = [...steps, { stage: patch.stage, message: patch.message, status: "active" as const }].slice(-MAX_STEPS);
 }
 
-/** 先按 TTL 清掉没人再看的，再按更新时间只留最近 MAX_RUNS 条。 */
+/** 清理过期的已完成快照；在途快照保留到任务结束或被数量上限淘汰。 */
 function prune(records: AgentProgressRecord[], now: number) {
-  const alive = records.filter((record) => now - record.updatedAt <= PROGRESS_TTL_MS);
+  const alive = records.filter((record) => !record.done || now - record.updatedAt <= PROGRESS_TTL_MS);
   if (alive.length <= MAX_RUNS) return alive;
   return [...alive].sort((left, right) => right.updatedAt - left.updatedAt).slice(0, MAX_RUNS);
 }
@@ -177,7 +177,7 @@ export async function readAgentProgress(runId: unknown, now = Date.now()): Promi
   if (!id) return null;
   const record = await safeCall(() => store.find(id), null);
   if (!record) return null;
-  if (now - record.updatedAt > PROGRESS_TTL_MS) {
+  if (record.done && now - record.updatedAt > PROGRESS_TTL_MS) {
     await safeCall(() => store.remove(id), null);
     return null;
   }

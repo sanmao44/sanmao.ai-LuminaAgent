@@ -819,6 +819,14 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
 .agent-composer-add-action > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-composer-add-action > small { margin-left: auto; color: var(--text-2); font-size: 10px; white-space: nowrap; }
 .agent-composer-add-action.agent-composer-skill-button.active { background: var(--modern-accent-soft); color: var(--accent-text); }
+.agent-composer-permission-section { padding-top: 6px; border-top: 1px solid var(--modern-line); }
+.agent-composer-permission-section > small:first-child { display: flex; justify-content: space-between; gap: 8px; }
+.agent-composer-permission-section > small:first-child span { color: var(--modern-muted); font-size: 9px; font-weight: 500; }
+.agent-composer-permission-options { display: grid; gap: 2px; }
+.agent-composer-permission-action.is-selected { background: var(--modern-accent-soft); color: var(--accent-text); }
+.agent-composer-permission-check { display: inline-flex; flex: 0 0 14px; align-items: center; justify-content: center; width: 14px; }
+.agent-composer-permission-note { padding: 1px 5px 2px; color: var(--text-2); font-size: 10px !important; font-weight: 500 !important; line-height: 1.4; }
+.agent-composer-permission-note.is-warning { color: #a5532a; }
 @media (max-width: 780px) {
   .agent-composer-more-settings-trigger { width: 38px; min-width: 38px; height: 38px; }
   .agent-composer-settings-panel { width: min(340px, calc(100vw - 24px)); }

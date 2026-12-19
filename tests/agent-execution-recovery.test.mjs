@@ -37,6 +37,41 @@ function invalidArgumentFailure(call) {
   };
 }
 
+test('项目命令超过旧十分钟预算后仍能继续读取结果并回复', async () => {
+  let now = 0;
+  let modelCalls = 0;
+  const outcome = await runMcpCapabilityFollowup({
+    messages: [],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async (calls) => {
+        now += 11 * 60_000;
+        return {
+          results: calls.map((call) => toolReceipt(call, true, { exitCode: 0 })),
+          deferredCalls: [],
+          stalled: false,
+          failures: [],
+        };
+      },
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [{ function: { name: 'project_terminal' } }],
+    maxSteps: 3,
+    maxCalls: 3,
+    now: () => now,
+    shouldContinue: () => true,
+    callModel: async () => {
+      modelCalls += 1;
+      return modelCalls === 1
+        ? { content: null, tool_calls: [toolCall('long-command', 'project_terminal', { command: 'npm test' })] }
+        : { content: '命令结果已读取，复测完成。', tool_calls: [] };
+    },
+  });
+  assert.equal(outcome.stopReason, 'no_tool_calls');
+  assert.equal(outcome.text, '命令结果已读取，复测完成。');
+  assert.equal(modelCalls, 2);
+});
+
 test('批量调用里多个参数失败时保留成功结果并逐个恢复', async () => {
   const firstFailed = toolCall('bad-1', 'filesystem_read', { path: '' });
   const secondFailed = toolCall('bad-2', 'filesystem_read', { path: null });

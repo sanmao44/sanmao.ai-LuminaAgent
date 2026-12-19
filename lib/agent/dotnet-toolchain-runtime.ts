@@ -12,7 +12,9 @@ import { projectProcessEnvironment } from './project-command';
 const RELEASE_INDEX_URL = 'https://dotnetcli.blob.core.windows.net/dotnet/release-metadata/releases-index.json';
 const MAX_METADATA_BYTES = 16 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES = 700 * 1024 * 1024;
-const INSTALL_TIMEOUT_MS = 20 * 60_000;
+const INSTALL_TIMEOUT_MS = 2 * 60 * 60_000;
+const DOWNLOAD_TIMEOUT_MS = 60 * 60_000;
+const METADATA_TIMEOUT_MS = 2 * 60_000;
 const LOCK_STALE_MS = 60 * 60_000;
 const LOCK_POLL_MS = 250;
 const TRUSTED_DOWNLOAD_HOSTS = new Set([
@@ -193,7 +195,8 @@ async function acquireInstallLock(root: string, signal: AbortSignal) {
 }
 
 async function readJson(fetchImpl: typeof fetch, url: string, signal: AbortSignal) {
-  const response = await fetchImpl(url, { signal, redirect: 'follow', headers: { accept: 'application/json', 'user-agent': 'SANMAO.AI .NET runtime setup' } });
+  const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(METADATA_TIMEOUT_MS)]);
+  const response = await fetchImpl(url, { signal: requestSignal, redirect: 'follow', headers: { accept: 'application/json', 'user-agent': 'SANMAO.AI .NET runtime setup' } });
   if (!response.ok) throw new Error(`读取 Microsoft 官方 .NET 版本清单失败（HTTP ${response.status}）。`);
   if (response.url && !trustedMetadataUrl(response.url)) throw new Error('Microsoft 官方 .NET 元数据重定向目标无效。');
   const size = Number(response.headers.get('content-length') || 0);
@@ -215,8 +218,8 @@ async function extractArchive(archivePath: string, destination: string, platform
     const archive = Buffer.from(archivePath, 'utf8').toString('base64');
     const target = Buffer.from(destination, 'utf8').toString('base64');
     const script = `$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $a=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${archive}')); $d=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${target}')); [System.IO.Compression.ZipFile]::ExtractToDirectory($a,$d)`;
-    result = await run('powershell.exe', powershellArgument(script), signal);
-  } else result = await run('tar', ['-xzf', archivePath, '-C', destination], signal);
+    result = await run('powershell.exe', powershellArgument(script), signal, INSTALL_TIMEOUT_MS);
+  } else result = await run('tar', ['-xzf', archivePath, '-C', destination], signal, INSTALL_TIMEOUT_MS);
   if (result.code !== 0) throw new Error(`Microsoft 官方 .NET SDK 归档展开失败（退出码 ${String(result.code)}）。`);
 }
 
@@ -235,7 +238,8 @@ async function verifiedToolchain(directory: string, version: string, platform: N
 }
 
 async function downloadVerifiedAsset(asset: DotnetToolchainAsset, target: string, options: EnsureDotnetToolchainOptions, fetchImpl: typeof fetch) {
-  const response = await fetchImpl(asset.url, { signal: options.signal, redirect: 'follow', headers: { 'user-agent': 'SANMAO.AI .NET runtime setup' } });
+  const downloadSignal = AbortSignal.any([options.signal, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]);
+  const response = await fetchImpl(asset.url, { signal: downloadSignal, redirect: 'follow', headers: { 'user-agent': 'SANMAO.AI .NET runtime setup' } });
   if (!response.ok || !response.body) throw new Error(`下载 Microsoft 官方 .NET SDK 失败（HTTP ${response.status}）。`);
   if (response.url && !trustedDownloadUrl(response.url)) throw new Error('Microsoft 官方 .NET 下载重定向目标无效。');
   const contentLength = Number(response.headers.get('content-length') || 0);
@@ -259,7 +263,7 @@ async function downloadVerifiedAsset(asset: DotnetToolchainAsset, target: string
     try { while (true) { const item = await reader.read(); if (item.done) return; yield item.value; } }
     finally { reader.releaseLock(); }
   })());
-  await pipeline(source, meter, createWriteStream(target, { flags: 'wx' }), { signal: options.signal });
+  await pipeline(source, meter, createWriteStream(target, { flags: 'wx' }), { signal: downloadSignal });
   if ((contentLength > 0 && downloadedBytes !== contentLength) || hash.digest('hex') !== asset.sha512) {
     throw new Error('Microsoft 官方 .NET SDK 归档的大小或 SHA-512 校验失败。');
   }

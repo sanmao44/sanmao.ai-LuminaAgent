@@ -60,7 +60,9 @@ test('Python runtime installation verifies archive size and digest, exposes alia
       ? new Response(JSON.stringify(manifest), { headers: { 'content-length': String(JSON.stringify(manifest).length) } })
       : new Response(bytes, { headers: { 'content-length': String(bytes.length) } });
   };
-  const runProcess = async (command, args) => {
+  const runCalls = [];
+  const runProcess = async (command, args, _signal, timeoutMs) => {
+    runCalls.push({ command, timeoutMs });
     if (command === 'tar') {
       const destination = args[args.indexOf('-C') + 1];
       await mkdir(path.join(destination, 'python'), { recursive: true });
@@ -73,6 +75,7 @@ test('Python runtime installation verifies archive size and digest, exposes alia
 
   const installed = await ensurePythonToolchain(options);
   assert.equal(installed.version, '3.15.3');
+  assert.equal(runCalls.find((call) => call.command === 'tar')?.timeoutMs, 2 * 60 * 60_000, 'Python archive extraction gets a two-hour stage budget');
   assert.equal(installed.rootDirectory, pythonRuntimeRoot(dataDirectory, '3.15.3', 'win32', 'x64'));
   assert.ok(fetchCalls.length === 2, 'one manifest request and one verified archive request');
   assert.ok(await findPythonToolchain({ ...options, fetchImpl: undefined }) instanceof Object);
@@ -89,7 +92,9 @@ test('an installed host Python is copied into the private runtime before network
   await mkdir(hostRoot, { recursive: true });
   await writeFile(hostExecutable, 'host interpreter');
   t.after(() => rm(temp, { recursive: true, force: true }));
-  const runProcess = async (command, args) => {
+  const runCalls = [];
+  const runProcess = async (command, args, _signal, timeoutMs) => {
+    runCalls.push({ command, timeoutMs });
     if ((command === 'py' || command === 'python') && args[0] === '-c') return { code: 0, stdout: hostExecutable + '\n3.15.2\n', stderr: '' };
     if (args[0] === '--version') return { code: 0, stdout: 'Python 3.15.2\n', stderr: '' };
     throw new Error('unexpected host probe: ' + command);

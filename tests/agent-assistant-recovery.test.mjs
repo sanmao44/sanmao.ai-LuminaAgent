@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test as nodeTest } from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
+import { expireAgentRunLease } from './agent-run-restart-fixture.mjs';
 
 const tempRoot = await realpath(os.tmpdir());
 const dataDir = await mkdtemp(path.join(tempRoot, 'sanmao-agent-recovery-'));
@@ -25,6 +26,11 @@ const test = (name, optionsOrFn, maybeFn) => typeof optionsOrFn === 'function'
   ? nodeTest(name, { concurrency: 1 }, optionsOrFn)
   : nodeTest(name, { ...optionsOrFn, concurrency: 1 }, maybeFn);
 test.after = nodeTest.after;
+
+async function restartRunModule(runId) {
+  await expireAgentRunLease(dataDir, runId);
+  return createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+}
 
 function deferred() {
   let resolve;
@@ -104,7 +110,7 @@ test('text-only interrupted runs can be explicitly reconstructed from the redact
     runId,
     (snapshot) => snapshot?.run?.checkpoint?.phase === 'after_tool',
   );
-  const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  const isolatedRuns = await restartRunModule(runId);
   const interrupted = await waitForSnapshot(
     isolatedRuns.readAgentAssistantRun,
     owner,
@@ -154,7 +160,7 @@ test('interrupted text run reconstructs an explicit reasoning effort with the se
   });
   assert.equal(started.run.resumeCapability, 'text_only');
   await waitForSnapshot(readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.checkpoint?.phase === 'after_tool');
-  const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  const isolatedRuns = await restartRunModule(runId);
   await waitForSnapshot(isolatedRuns.readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.state === 'interrupted');
   let resumedBody;
   const resumed = await isolatedRuns.resumeInterruptedAgentAssistantRun(owner, runId, async (input) => {
@@ -245,7 +251,7 @@ test('restart recovery preserves bounded project scope, acceptance criteria, and
     runId,
     (snapshot) => snapshot?.run?.checkpoint?.phase === 'after_tool',
   );
-  const restartedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  const restartedRuns = await restartRunModule(runId);
   const interrupted = await waitForSnapshot(
     restartedRuns.readAgentAssistantRun,
     owner,
@@ -320,7 +326,7 @@ test('transport controls do not disable recovery and bounded text context surviv
   assert.equal(started.run.resumeCapability, 'text_only');
 
   await waitForSnapshot(readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.checkpoint?.phase === 'after_tool');
-  const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  const isolatedRuns = await restartRunModule(runId);
   const interrupted = await waitForSnapshot(isolatedRuns.readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.state === 'interrupted');
   assert.equal(interrupted.run.recovery, 'safe_to_continue', JSON.stringify(interrupted));
   const resumed = await isolatedRuns.resumeInterruptedAgentAssistantRun(owner, runId, async (input) => {
@@ -372,7 +378,7 @@ test('guidance updates the durable recovery snapshot before the resumed run cont
   await waitForSnapshot(readAgentAssistantRun, owner, runId, () => Boolean(guidanceInput));
   await waitForSnapshot(readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.checkpoint?.phase === 'after_tool');
 
-  const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  const isolatedRuns = await restartRunModule(runId);
   const resumedStatus = await waitForSnapshot(isolatedRuns.readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.state === 'interrupted');
   assert.equal(resumedStatus.run.resumeCapability, 'text_only');
   const resumed = await isolatedRuns.resumeInterruptedAgentAssistantRun(owner, runId, async (input) => {
@@ -422,7 +428,7 @@ test('attachments disable automatic interrupted recovery even after a completed 
     runId,
     (snapshot) => snapshot?.run?.checkpoint?.phase === 'after_tool',
   );
-  const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  const isolatedRuns = await restartRunModule(runId);
   const interrupted = await waitForSnapshot(
     isolatedRuns.readAgentAssistantRun,
     owner,
@@ -475,7 +481,7 @@ test('an interrupted run with an unconfirmed tool effect requires review and can
     runId,
     (snapshot) => snapshot?.run?.checkpoint?.phase === 'before_tool',
   );
-  const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  const isolatedRuns = await restartRunModule(runId);
   const interrupted = await waitForSnapshot(
     isolatedRuns.readAgentAssistantRun,
     owner,
@@ -517,7 +523,7 @@ test('a clarification interrupted by restart keeps its question and accepts an a
     (snapshot) => snapshot?.run?.state === 'waiting_for_input',
   );
   const questionId = waiting.run.inputRequest.questionId;
-  const restartedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  const restartedRuns = await restartRunModule(runId);
   const interrupted = await restartedRuns.readAgentAssistantRun(owner, runId);
   assert.equal(interrupted.run.state, 'interrupted');
   assert.equal(interrupted.run.recovery, 'safe_to_continue');
@@ -587,7 +593,7 @@ test('a clarification cannot hide a tool checkpoint with an unconfirmed side eff
   assert.equal(waiting.run.checkpoint.phase, 'waiting');
   assert.equal(waiting.run.checkpoint.replay, 'manual');
 
-  const restartedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+  const restartedRuns = await restartRunModule(runId);
   const interrupted = await restartedRuns.readAgentAssistantRun(owner, runId);
   assert.equal(interrupted.run.recovery, 'needs_review');
   assert.equal(interrupted.run.inputRequest, undefined);
@@ -619,7 +625,7 @@ test('interrupted parallel review checkpoints cannot submit a second paid group'
       });
       assert.equal(initial.run.resumeCapability, 'text_only');
       await waitForSnapshot(readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.checkpoint?.phase === phase);
-      const isolated = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
+      const isolated = await restartRunModule(runId);
       const interrupted = await waitForSnapshot(isolated.readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run.state === 'interrupted');
       assert.equal(interrupted.run.recovery, 'needs_review');
       let duplicates = 0;

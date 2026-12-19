@@ -9,6 +9,7 @@ import { createTsRequire } from './ts-require.mjs';
 const load = createTsRequire(process.cwd());
 const { createProjectTerminalSandboxRunner, isFixedPythonDependencyRestoreCommand } = load('./lib/agent/project-terminal-sandbox');
 const { PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND, PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, isFixedCargoDependencyRestoreCommand, isFixedDotnetDependencyRestoreCommand, isFixedPnpmDependencyRestoreCommand, isFixedYarnDependencyRestoreCommand, projectPnpmDependencyRestoreCommand, projectYarnDependencyRestoreCommand } = load('./packages/contracts/project-terminal');
+const { AGENT_COMMAND_DEFAULT_TIMEOUT_MS, AGENT_COMMAND_MAX_TIMEOUT_MS } = load('./packages/contracts/local-command');
 
 function sandboxProcess({ stdout = '', stderr = '', wait = { exitCode: 0, timedOut: false }, onKill } = {}) {
   const standardOutput = new PassThrough();
@@ -629,6 +630,26 @@ test('sandbox cancellation kills the contained process and waits for settlement'
   assert.equal(result.state, 'cancelled');
   assert.equal(result.exitCode, null);
   assert.match(result.error, /已由操作系统沙箱终止/u);
+});
+
+test('sandbox command budget defaults to one day and caps at seven days', async (t) => {
+  const { project } = testDirectories(t);
+  const timeouts = [];
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+    probe: async () => ({ tier: 'base-container', warnings: [] }),
+    spawn: async (request) => { timeouts.push(request.timeoutMs); return sandboxProcess(); },
+  };
+  const runner = createProjectTerminalSandboxRunner({
+    loadRuntime: async () => runtime, getEnvironment: () => ({}), getNodeVersion: () => 'v24.21.0', getPlatform: () => 'win32',
+  });
+
+  await runner({ directory: project, command: 'node --version' }, { id: 'default-budget', label: 'default budget' });
+  await runner({ directory: project, command: 'node --version' }, {
+    id: 'maximum-budget', label: 'maximum budget', timeoutMs: AGENT_COMMAND_MAX_TIMEOUT_MS * 2,
+  });
+
+  assert.deepEqual(timeouts, [AGENT_COMMAND_DEFAULT_TIMEOUT_MS, AGENT_COMMAND_MAX_TIMEOUT_MS]);
 });
 
 test('sandbox timeout is reported as a terminated task, not a successful -1 exit', async (t) => {

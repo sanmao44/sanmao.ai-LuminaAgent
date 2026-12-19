@@ -40,7 +40,7 @@ function assertDetails(markup, commandCount, open = []) {
 test('command headers and exit codes stay visible with completed output collapsed', () => {
   const markup = render({ commandSteps: [command, failedCommand, file] });
 
-  assertDetails(markup, 3, [0]);
+  assertDetails(markup, 3);
   assert.match(markup, /成功 · 退出码 0 · 1.3s/);
   assert.match(markup, /失败 · 退出码 1/);
   assert.match(markup, /<summary>执行过程 · 2 条命令 · 1 次文件操作<\/summary>/);
@@ -53,20 +53,40 @@ test('command headers and exit codes stay visible with completed output collapse
   assert.ok(markup.endsWith('</div></details>'), 'receipt disclosures are nested inside execution history');
 });
 
-test('live commands show their output by default and recovered history keeps headers visible', () => {
+test('live command details stay expanded on request and recovered history keeps headers visible', () => {
   for (const live of [true, false]) {
     const markup = render({
       live, collapsible: true,
       commandSteps: [{ ...command, state: 'running', exitCode: null, stdout: '', durationMs: 0 }],
       steps: [{ stage: 'workspace_tool', status: 'active', message: '检查工作区' }],
     });
-    assertDetails(markup, 1, live ? [0, 1] : [0]);
-    assert.match(markup, /执行过程 · 1 条命令 · 1 个工作区步骤/);
+    assertDetails(markup, 1, live ? [1] : []);
+    assert.match(markup, live ? /执行中 · 检查项目 · 执行过程 · 1 条命令 · 1 个工作区步骤/ : /结果待核对 · 检查项目 · 执行过程 · 1 条命令 · 1 个工作区步骤/);
     assert.match(markup, /等待进程输出/);
     assert.ok(markup.includes(live ? '（进行中）' : '（结果未确认）'));
   }
 });
 
+test('live summaries name the current operation and approval waits without expanding the history', () => {
+  const runningMarkup = render({
+    live: true,
+    commandSteps: [{ ...command, state: 'running', exitCode: null, stdout: '', durationMs: 0 }],
+  });
+  assert.match(runningMarkup, /执行中 · 检查项目 · 执行过程 · 1 条命令/u);
+  assert.match(runningMarkup, /<details class="agent-progress-summary">/u);
+
+  const waitingMarkup = render({
+    live: true,
+    steps: [{ stage: 'workspace_tool', status: 'waiting', message: '等待批准运行 npm test' }],
+  });
+  assert.match(waitingMarkup, /等待中 · 等待批准运行 npm test · 执行过程 · 1 个工作区步骤/u);
+  assert.doesNotMatch(waitingMarkup, /<details class="agent-progress-summary"[^>]*open=/u);
+
+  const recoveredMarkup = render({
+    commandSteps: [{ ...command, state: 'running', exitCode: null, stdout: '', durationMs: 0 }],
+  });
+  assert.match(recoveredMarkup, /结果待核对 · 检查项目/u);
+});
 test('file-only and workspace-only histories stay collapsed without inventing commands', () => {
   const fileMarkup = render({ commandSteps: [file] });
   assertDetails(fileMarkup, 1);
@@ -159,7 +179,7 @@ test('tool, screenshot, and Ultra delegation receipts survive sanitization and r
   ]);
   const markup = render({ commandSteps: steps });
 
-  assert.match(markup, /执行过程 · 1 条命令 · 1 次工具调用 · 1 次图像观察 · 1 个子智能体/);
+  assert.match(markup, /执行过程 · 1 条命令 · 其他工具 1 次 · 1 次图像观察 · 1 个子智能体/);
   assert.match(markup, /desktop__screenshot/);
   assert.match(markup, /智能体查看的图像 1/);
   assert.match(markup, /CLI 回执显示入口文件为 src\/index\.ts/);
@@ -169,9 +189,10 @@ test('tool, screenshot, and Ultra delegation receipts survive sanitization and r
   assert.match(markup, /CLI 执行步骤 · 1/);
   assert.equal((markup.match(/class="agent-command-step"/g) || []).length, 4);
   assert.equal((markup.match(/class="agent-command-step"[^>]*\bopen=""/g) || []).length, 0);
-  assert.match(markup, /<details class="agent-progress-summary" open/);
+  assert.match(markup, /<details class="agent-progress-summary">/);
+  assert.doesNotMatch(markup, /<details class="agent-progress-summary"[^>]*open/u);
   const running = steps.map(step => step.agentRunId ? { ...step, state: 'running', exitCode: null } : step);
-  assertDetails(render({ commandSteps: running, live: true }), 4, [0, 3, 4]);
+  assertDetails(render({ commandSteps: running, live: true }), 4, [3, 4]);
   assert.match(renderToStaticMarkup(createElement(AgentCommandSteps, { steps })), /图像已随视觉模型请求发送；Provider 已返回响应/);
 });
 

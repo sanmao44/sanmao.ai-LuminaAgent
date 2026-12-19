@@ -4,7 +4,7 @@
  */
 export const TOOL_LOOP_DEFAULT_MAX_STEPS = 40;
 export const TOOL_LOOP_DEFAULT_MAX_CALLS = 60;
-export const TOOL_LOOP_DEFAULT_DEADLINE_MS = 600_000;
+export const TOOL_LOOP_DEFAULT_DEADLINE_MS = 7 * 24 * 60 * 60_000;
 export const TOOL_LOOP_MCP_REPEAT_LIMIT = 3;
 
 export function mcpCallSignature(serverId: unknown, toolName: unknown, args: unknown) {

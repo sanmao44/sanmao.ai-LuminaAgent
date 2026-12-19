@@ -9,8 +9,10 @@ import AngleConsole from '@/components/AngleConsole';
 import ModelPicker from '@/components/ModelPicker';
 import AgentReasoningControl from '@/components/AgentReasoningControl';
 import AgentProjectAccessControl from '@/components/AgentProjectAccessControl';
-import AgentTerminalPanel from '@/components/AgentTerminalPanel';
+import AgentTerminalPanel, { type AgentTerminalPanelHandle } from '@/components/AgentTerminalPanel';
 import AgentComposerMoreMenu from '@/components/AgentComposerMoreMenu';
+import AgentApprovalPolicyControl from '@/components/AgentApprovalPolicyControl';
+import { confirmAgentFullAccess, type AgentApprovalPolicy } from '@/components/agent-approval-policy';
 import AgentComposerModelPicker from '@/components/AgentComposerModelPicker';
 import { useAgentProjectAccess } from '@/components/useAgentProjectAccess';
 import { selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
@@ -249,7 +251,8 @@ const emptyState = {
         agentModelId: null,
         defaultImageModelId: null,
         defaultVideoModelId: null,
-        defaultProviderId: null
+        defaultProviderId: null,
+        mcpApprovalPolicy: 'trusted'
     }
 };
 const examples = [
@@ -2065,6 +2068,9 @@ export default function Page() {
     const [agentImageModelId, setAgentImageModelId] = useState('auto');
     const [agentWebMode, setAgentWebMode] = useState('auto');
     const [agentInteractionMode, setAgentInteractionMode] = useState<'auto' | 'conversation' | 'work'>('auto');
+    const [agentApprovalPolicyBusy, setAgentApprovalPolicyBusy] = useState(false);
+    const agentTerminalPanelRef = useRef<AgentTerminalPanelHandle>(null);
+    const [agentTerminalSessionActive, setAgentTerminalSessionActive] = useState(false);
     const [webSearchApiProvider, setWebSearchApiProvider] = useState('baidu-qianfan');
     const [webSearchProviderMenuOpen, setWebSearchProviderMenuOpen] = useState(false);
     const [webSearchApiKey, setWebSearchApiKey] = useState('');
@@ -2409,6 +2415,7 @@ export default function Page() {
     const savedAgentProject = activeChatSession ? activeChatSession.projectDirectory : draftAgentProject;
     const pendingAgentProject = pendingAgentProjects.get(activeChatId);
     const agentProjectDirectory = pendingAgentProject ? pendingAgentProject.directory : isAgentProjectDirectory(savedAgentProject) ? savedAgentProject : null;
+    const agentTerminalProjectReady = Boolean(projectAccess.access?.available && agentProjectDirectory && projectAccess.access.projects.includes(agentProjectDirectory));
     const pendingAgentModel = pendingAgentModelChanges.get(activeChatId);
     const agentModelId = normalizeAgentModelId(pendingAgentModel?.modelId ?? (activeChatSession ? activeChatSession.agentModelId : draftAgentModelId));
     const activeAgentModelId = agentModelId !== 'auto' && availableChatModels.some((model)=>model.id === agentModelId) ? agentModelId : 'auto';
@@ -3807,6 +3814,31 @@ export default function Page() {
         const nextMode = mode === 'conversation' || mode === 'plan' || mode === 'work' ? mode : 'auto';
         setAgentInteractionMode(nextMode);
         try { localStorage.setItem('sanmao-agent-interaction-mode', nextMode); } catch {}
+    }
+    async function setAgentApprovalPolicyPreference(nextPolicy: AgentApprovalPolicy) {
+        const currentPolicy = state.settings.mcpApprovalPolicy || 'trusted';
+        if (agentApprovalPolicyBusy || currentPolicy === nextPolicy) return;
+        if (nextPolicy === 'full' && !confirmAgentFullAccess()) return;
+        setAgentApprovalPolicyBusy(true);
+        try {
+            const response = await fetch('/api/settings', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ mcpApprovalPolicy: nextPolicy })
+            });
+            const data = await applyReturnedState(response);
+            const savedPolicy = data.state?.settings?.mcpApprovalPolicy;
+            if (savedPolicy !== nextPolicy) throw new Error('执行权限保存失败，请检查当前设置后重试。');
+            notify(nextPolicy === 'full'
+                ? '已启用「完全访问」：新任务可在授权项目沙箱中自动执行命令，已连接工具不再逐次询问。'
+                : nextPolicy === 'always'
+                    ? '已切换为「每次确认」。'
+                    : '已切换为「必要时确认」。');
+        } catch (error) {
+            notify(error instanceof Error ? error.message : '保存执行权限失败，请重试。');
+        } finally {
+            setAgentApprovalPolicyBusy(false);
+        }
     }
     function setAgentWebModePreference(mode) {
         const nextMode = mode === 'always' || mode === 'off' ? mode : 'auto';
@@ -9921,15 +9953,15 @@ export default function Page() {
                                                                     className: "composer-utility-group",
                                                                     children: [
                                                                         /*#__PURE__*/ _jsx(AgentProjectAccessControl, { ...projectAccess, directory: agentProjectDirectory, onSelectDirectory: (directory)=>handleAgentProjectChange(directory, activeChatId, projectSelectionDraftScope) }, activeChatId),
-                                                                        /*#__PURE__*/ _jsx(AgentTerminalPanel, { directory: agentProjectDirectory, projectReady: Boolean(projectAccess.access?.available && agentProjectDirectory && projectAccess.access.projects.includes(agentProjectDirectory)) }),
+                                                                        /*#__PURE__*/ _jsx(AgentTerminalPanel, { ref: agentTerminalPanelRef, directory: agentProjectDirectory, projectReady: agentTerminalProjectReady, showLauncher: false, onSessionActiveChange: setAgentTerminalSessionActive }),
                                                                         /*#__PURE__*/ _jsx(AgentComposerMoreMenu, {
                                                                             Icon: Icon,
                                                                             variant: "add",
-                                                                            active: Boolean(agentInteractionMode === 'plan' || agentSkillId || agentSkillMenuOpen),
+                                                                            active: Boolean(agentInteractionMode === 'plan' || agentSkillId || agentSkillMenuOpen || (state.settings.mcpApprovalPolicy || 'trusted') !== 'trusted'),
                                                                             children: /*#__PURE__*/ _jsxs("section", {
                                                                                 className: "agent-composer-add-section",
                                                                                 children: [
-                                                                                    /*#__PURE__*/ _jsx("small", { children: "添加到本轮" }),
+                                                                                    /*#__PURE__*/ _jsx("small", { children: "添加与执行" }),
                                                                                     /*#__PURE__*/ _jsxs("label", {
                                                                                         className: "agent-composer-add-action",
                                                                                         "aria-label": "添加图片或文件",
@@ -9948,6 +9980,22 @@ export default function Page() {
                                                                                             }),
                                                                                             /*#__PURE__*/ _jsx(Icon, { name: "upload", size: 15 }),
                                                                                             /*#__PURE__*/ _jsx("span", { children: "图片 / 文件" })
+                                                                                        ]
+                                                                                    }),
+                                                                                    /*#__PURE__*/ _jsxs("button", {
+                                                                                        type: "button",
+                                                                                        className: "agent-composer-add-action",
+                                                                                        "data-agent-settings-dismiss": "true",
+                                                                                        disabled: !agentTerminalProjectReady,
+                                                                                        title: agentTerminalProjectReady
+                                                                                            ? "打开手动交互式终端；任务中的命令由 Agent 按当前模式与审批策略独立执行"
+                                                                                            : "先选择并授权一个本机项目",
+                                                                                        "aria-label": agentTerminalSessionActive ? "打开项目终端，会话运行中" : "打开项目终端",
+                                                                                        onClick: ()=>agentTerminalPanelRef.current?.open(),
+                                                                                        children: [
+                                                                                            /*#__PURE__*/ _jsx(Icon, { name: "terminal", size: 15 }),
+                                                                                            /*#__PURE__*/ _jsx("span", { children: "项目终端" }),
+                                                                                            /*#__PURE__*/ _jsx("small", { children: agentTerminalSessionActive ? "运行中" : agentTerminalProjectReady ? "交互会话" : "需选项目" })
                                                                                         ]
                                                                                     }),
                                                                                     /*#__PURE__*/ _jsx(AgentPlanModeMenuItem, {
@@ -9969,6 +10017,11 @@ export default function Page() {
                                                                                             /*#__PURE__*/ _jsx("span", { children: "选择技能" }),
                                                                                             /*#__PURE__*/ _jsx("small", { children: agentSkillId ? "已指定" : "自动" })
                                                                                         ]
+                                                                                    }),
+                                                                                    /*#__PURE__*/ _jsx(AgentApprovalPolicyControl, {
+                                                                                        policy: state.settings.mcpApprovalPolicy || 'trusted',
+                                                                                        disabled: agentApprovalPolicyBusy,
+                                                                                        onChange: setAgentApprovalPolicyPreference
                                                                                     })
                                                                                 ]
                                                                             })

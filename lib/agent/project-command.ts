@@ -2,6 +2,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { runLocalCommand } from './local-command-process';
 import { commandStepPreview } from './command-step-preview';
+import { agentCommandTimeoutMs } from '@/packages/contracts/local-command';
 import {
   isAgentProjectCommandId,
   type AgentProjectCommandId,
@@ -13,7 +14,6 @@ import {
 import { listFilesystemRoots } from '@/lib/mcp/filesystem-roots';
 import { validateAuthorizedDirectory, requestedProjectDirectory } from '@/lib/agent/project-typecheck';
 
-const DEFAULT_TIMEOUT_MS = 120_000;
 const COMMAND_HINT = '请提供一个已授权项目目录的绝对路径，路径含空格时请加引号。';
 const LOCKFILES: ReadonlyArray<readonly [string, string]> = [
   ['package-lock.json', 'npm'],
@@ -191,7 +191,7 @@ export function createProjectCommandPort(options: CommandDependencies = {}): Age
         { ...input, directory: checked.directory },
         processInvocation(manager.executable, args),
         options,
-        Math.max(1_000, Math.min(options.timeoutMs || DEFAULT_TIMEOUT_MS, 300_000)),
+        agentCommandTimeoutMs(options.timeoutMs),
       );
     },
   };

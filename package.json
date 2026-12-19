@@ -50,5 +50,8 @@
     "@types/react-dom": "^19.0.0",
     "@types/three": "0.179.0",
     "typescript": "^5.9.0"
+  },
+  "optionalDependencies": {
+    "@microsoft/mxc-sdk-nvx-runtime-win32-x64": "1.2.0"
   }
 }

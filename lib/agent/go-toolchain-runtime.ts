@@ -13,7 +13,9 @@ const GO_RELEASES_URL = 'https://go.dev/dl/?mode=json';
 const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
 const MIN_ARCHIVE_BYTES = 16 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
-const INSTALL_TIMEOUT_MS = 10 * 60_000;
+const INSTALL_TIMEOUT_MS = 2 * 60 * 60_000;
+const DOWNLOAD_TIMEOUT_MS = 60 * 60_000;
+const METADATA_TIMEOUT_MS = 2 * 60_000;
 const LOCK_STALE_MS = 60 * 60_000;
 const LOCK_POLL_MS = 250;
 const GO_OS: Partial<Record<NodeJS.Platform, string>> = { win32: 'windows', darwin: 'darwin', linux: 'linux' };
@@ -172,7 +174,8 @@ async function acquireInstallLock(root: string, signal: AbortSignal) {
 }
 
 async function fetchManifest(fetchImpl: typeof fetch, signal: AbortSignal) {
-  const response = await fetchImpl(GO_RELEASES_URL, { signal, redirect: 'follow', headers: { accept: 'application/json', 'user-agent': 'SANMAO.AI Go runtime setup' } });
+  const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(METADATA_TIMEOUT_MS)]);
+  const response = await fetchImpl(GO_RELEASES_URL, { signal: requestSignal, redirect: 'follow', headers: { accept: 'application/json', 'user-agent': 'SANMAO.AI Go runtime setup' } });
   if (!response.ok) throw new Error(`读取 Go 官方版本清单失败（HTTP ${response.status}）。`);
   const contentLength = Number(response.headers.get('content-length') || 0);
   if (contentLength > MAX_MANIFEST_BYTES) throw new Error('Go 官方版本清单超过大小限制。');
@@ -194,9 +197,9 @@ async function extractArchive(archivePath: string, destination: string, platform
     const archive = Buffer.from(archivePath, 'utf8').toString('base64');
     const target = Buffer.from(destination, 'utf8').toString('base64');
     const script = `$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $a=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${archive}')); $d=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${target}')); [System.IO.Compression.ZipFile]::ExtractToDirectory($a,$d)`;
-    result = await run('powershell.exe', powershellArgument(script), signal);
+    result = await run('powershell.exe', powershellArgument(script), signal, INSTALL_TIMEOUT_MS);
   } else {
-    result = await run('tar', ['-xzf', archivePath, '-C', destination], signal);
+    result = await run('tar', ['-xzf', archivePath, '-C', destination], signal, INSTALL_TIMEOUT_MS);
   }
   if (result.code !== 0) throw new Error(`Go 官方归档展开失败（${safeFailureCode({ code: result.code === null ? 'ARCHIVE_EXTRACT_FAILED' : `EXIT_${result.code}` })}）。`);
 }
@@ -230,7 +233,8 @@ async function verifiedGoToolchain(directory: string, version: string, platform:
 }
 
 async function downloadVerifiedAsset(asset: GoToolchainAsset, target: string, options: EnsureGoToolchainOptions, fetchImpl: typeof fetch) {
-  const response = await fetchImpl(asset.url, { signal: options.signal, redirect: 'follow', headers: { 'user-agent': 'SANMAO.AI Go runtime setup' } });
+  const downloadSignal = AbortSignal.any([options.signal, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]);
+  const response = await fetchImpl(asset.url, { signal: downloadSignal, redirect: 'follow', headers: { 'user-agent': 'SANMAO.AI Go runtime setup' } });
   if (!response.ok || !response.body) throw new Error(`下载 Go 官方工具链失败（HTTP ${response.status}）。`);
   if (response.url) {
     const finalUrl = new URL(response.url);
@@ -263,7 +267,7 @@ async function downloadVerifiedAsset(asset: GoToolchainAsset, target: string, op
       }
     } finally { reader.releaseLock(); }
   })());
-  await pipeline(source, meter, createWriteStream(target, { flags: 'wx' }), { signal: options.signal });
+  await pipeline(source, meter, createWriteStream(target, { flags: 'wx' }), { signal: downloadSignal });
   if (downloadedBytes !== asset.size || hash.digest('hex') !== asset.sha256) throw new Error('Go 工具链归档的大小或 SHA-256 校验失败。');
 }
 

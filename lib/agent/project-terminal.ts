@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
+import { agentCommandTimeoutMs } from '@/packages/contracts/local-command';
 import { isFixedPythonDependencyRestoreCommand, runProjectTerminalCommandInSandbox, type ProjectTerminalSandboxRunner } from './project-terminal-sandbox';
 import { PROJECT_OBSERVATION_COMMAND } from './project-observation-command';
 import { commandStepPreview } from './command-step-preview';
@@ -15,9 +16,6 @@ import { validateAuthorizedDirectory } from './project-typecheck';
 import { listFilesystemRoots } from '@/lib/mcp/filesystem-roots';
 import { resolveLocalDataDir } from '@/lib/data-paths';
 import { AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_ENTRIES, AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_FILE_BYTES, AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_FILES, AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_TOTAL_BYTES, readAgentProjectWorkspaceSnapshot, isFixedCargoDependencyRestoreCommand, isValidAgentProjectTerminalCommand, PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND, PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, projectPnpmDependencyRestoreCommand, projectYarnDependencyRestoreCommand, type AgentProjectPackageManager, type AgentProjectTerminalPort, type AgentProjectWorkspaceSnapshot } from '@/packages/contracts/project-terminal';
-
-const DEFAULT_TIMEOUT_MS = 120_000;
-const MAX_TIMEOUT_MS = 300_000;
 
 type TerminalDependencies = {
   listAuthorizedRoots?: () => readonly string[];
@@ -598,7 +596,7 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
       if (!checked.ok || checked.directory !== input.directory) {
         return { command, directory: input.directory, exitCode: null, stdout: '', stderr: '', durationMs: 0, timedOut: false, cancelled: false, outputTruncated: false, error: checked.ok ? '项目目录在等待确认期间发生变化；命令没有启动。' : checked.reason };
       }
-      const timeoutMs = Math.max(1_000, Math.min(runOptions.timeoutMs || DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS));
+      const timeoutMs = agentCommandTimeoutMs(runOptions.timeoutMs);
       const pythonInvocation = pythonInvocationFor(command, process.platform);
       const requestedMinor = pythonInvocation ? requestedPythonMinor(checked.directory, pythonInvocation) : undefined;
       const pythonSignal = runOptions.signal || new AbortController().signal;

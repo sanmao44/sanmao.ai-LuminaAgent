@@ -29,8 +29,14 @@ test('pricing snapshot preserves billing modes, formulas, currencies and source 
         billing_mode: 'tiered_expr', billing_unit: 'per_second', billing_expr: 'tier("480p", vs * 0.22)',
         model_price: 0.22, enable_groups: ['VIDEO'],
         listings: [{
-          code: 'ID1', name: 'Official relay', source_type: 'provider', desc: 'official', group_ratio: 0.45,
-          price: { billing_mode: 'per_second', billing_unit: 'per_second', billing_expr: 'tier("480p", vs * 0.099)', input_price: 0.099, currency: 'USD', tiers: [] },
+          code: 'ID1', name: 'Official relay', source_type: 'provider', desc: 'official', group_ratio: 0.45, min_price: 0.099,
+          price: { billing_mode: 'per_second', billing_unit: 'per_second', billing_expr: 'tier("480p", vs * 0.099)', input_price: 0.099, cached_price: 0.0099, currency: 'USD', tiers: [] },
+        }],
+      }, {
+        model_name: 'gemini-4-argon', billing_unit: 'per_token', model_price: 0,
+        listings: [{
+          code: 'ID2', name: 'Token relay', min_price: 3.36,
+          price: { billing_mode: 'ratio', billing_unit: 'per_token', input_price: 3.36, output_price: 16.8, cached_price: 0.168, currency: 'USD' },
         }],
       }],
     });
@@ -48,8 +54,15 @@ test('pricing snapshot preserves billing modes, formulas, currencies and source 
   assert.equal(first.models[0].billingUnit, 'per_second');
   assert.equal(first.models[0].billingExpression, 'tier("480p", vs * 0.22)');
   assert.equal(first.models[0].listings[0].quote.amount, 0.099);
+  assert.equal(first.models[0].listings[0].quote.inputPrice, 0.099);
+  assert.equal(first.models[0].listings[0].quote.outputPrice, null);
+  assert.equal(first.models[0].listings[0].quote.cachedPrice, 0.0099);
   assert.equal(first.models[0].listings[0].quote.currency, 'USD');
   assert.equal(first.models[0].listings[0].groupRatio, 0.45);
+  assert.equal(first.models[0].listings[0].minimumPrice, 0.099);
+  assert.equal(first.models[1].listings[0].quote.inputPrice, 3.36);
+  assert.equal(first.models[1].listings[0].quote.outputPrice, 16.8);
+  assert.equal(first.models[1].listings[0].quote.cachedPrice, 0.168);
   assert.equal(second.fetchedAt, first.fetchedAt);
 
   mockedNow += CANGYUAN_PRICING_REFRESH_INTERVAL_MS + 1;

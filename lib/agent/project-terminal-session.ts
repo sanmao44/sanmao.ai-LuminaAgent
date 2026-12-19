@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import type { Writable } from 'node:stream';
 import type { MxcPtyProcess } from '@microsoft/mxc-sdk/v1';
 import type { AgentTerminalOutputChunk, AgentTerminalSession, AgentTerminalSessionPort, AgentTerminalSessionSnapshot } from '@/packages/contracts/agent-terminal';
 import { isAgentTerminalInput, isAgentTerminalSize } from '@/packages/contracts/agent-terminal';
@@ -33,6 +34,7 @@ type LiveTerminalSession = {
   owner: string;
   session: AgentTerminalSession;
   process: MxcPtyProcess;
+  input: Writable;
   tempDirectory: string;
   decoder: StringDecoder;
   output: AgentTerminalOutputChunk[];
@@ -91,7 +93,9 @@ function appendOutput(record: LiveTerminalSession, data: Buffer | string) {
 }
 
 function terminalCommand(platform: NodeJS.Platform) {
-  return platform === 'win32' ? 'powershell.exe -NoLogo -NoProfile' : '/bin/sh -i';
+  return platform === 'win32'
+    ? 'powershell.exe -NoLogo -NoProfile -NoExit -Command "try { Set-PSReadLineOption -HistorySaveStyle SaveNothing } catch { }"'
+    : '/bin/sh -i';
 }
 
 export function createProjectTerminalSessionPort(dependencies: TerminalSessionDependencies = {}): AgentTerminalSessionPort {
@@ -123,16 +127,39 @@ export function createProjectTerminalSessionPort(dependencies: TerminalSessionDe
     return record?.owner === owner ? record : undefined;
   }
 
+  async function waitForExit(record: LiveTerminalSession, timeoutMs: number) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      record.done,
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); }),
+    ]);
+    if (timer) clearTimeout(timer);
+  }
+
   async function stopRecord(record: LiveTerminalSession) {
     if (record.session.state === 'running' || record.session.state === 'unknown') {
       record.session.state = 'stopping';
       record.session.updatedAt = Date.now();
-      try { record.process.kill(); }
-      catch { record.error = '无法向系统沙箱发送停止信号。'; }
-      await Promise.race([
-        record.done,
-        new Promise<void>((resolve) => setTimeout(resolve, STOP_WAIT_MS)),
-      ]);
+      try {
+        // Ask an idle shell to exit cleanly first. If a foreground command is
+        // still running, interrupt it and then close the shell before falling
+        // back to a process-tree kill.
+        record.input.write('exit\r');
+        await waitForExit(record, 500);
+        if (record.session.state === 'stopping') {
+          record.input.write('\x03');
+          await waitForExit(record, 250);
+        }
+        if (record.session.state === 'stopping') {
+          record.input.write('exit\r');
+          await waitForExit(record, 1_000);
+        }
+      } catch { /* A closed or broken input stream falls through to forced stop. */ }
+      if (record.session.state === 'stopping') {
+        try { record.process.kill(); }
+        catch { record.error = '无法向系统沙箱发送停止信号。'; }
+        await waitForExit(record, STOP_WAIT_MS);
+      }
       if (record.session.state === 'stopping') {
         record.session.state = 'unknown';
         record.session.updatedAt = Date.now();
@@ -178,6 +205,14 @@ export function createProjectTerminalSessionPort(dependencies: TerminalSessionDe
         const environment = projectTerminalEnvironment(getEnvironment(), tempDirectory);
         environment.TERM = 'xterm-256color';
         environment.PS1 = '$ ';
+        if (platform === 'win32') {
+          const appData = path.join(tempDirectory, 'AppData', 'Roaming');
+          const localAppData = path.join(tempDirectory, 'AppData', 'Local');
+          mkdirSync(path.join(appData, 'Microsoft', 'Windows', 'PowerShell', 'PSReadLine'), { recursive: true });
+          mkdirSync(localAppData, { recursive: true });
+          environment.APPDATA = appData;
+          environment.LOCALAPPDATA = localAppData;
+        }
         environment.NPM_CONFIG_CACHE = path.join(tempDirectory, 'npm-cache');
         environment.PIP_CACHE_DIR = path.join(tempDirectory, 'pip-cache');
         const writablePaths = [input.directory, tempDirectory];
@@ -186,7 +221,8 @@ export function createProjectTerminalSessionPort(dependencies: TerminalSessionDe
           platform === 'win32' ? { containerType: 'processcontainer' } : undefined);
         const readonlyPaths = projectTerminalReadonlyPaths(discovered.readonlyPaths, writablePaths);
         const request: Parameters<MxcRuntime['spawnWithPty']>[0] = {
-          containment: { type: 'process' },
+          // Windows PTY needs the ProcessContainer executor; other platforms use the native process sandbox.
+          containment: { type: platform === 'win32' ? 'processcontainer' : 'process' },
           command: terminalCommand(platform),
           workingDirectory: input.directory,
           environment,
@@ -200,7 +236,8 @@ export function createProjectTerminalSessionPort(dependencies: TerminalSessionDe
             ] }] },
             ingress: { default: 'deny', hostLoopback: 'allow' },
           },
-          ui: { disable: true, clipboard: 'none', allowInputInjection: false },
+          // Windows ConPTY needs Win32k; clipboard and UI input injection remain denied.
+        ui: { disable: platform !== 'win32', clipboard: 'none', allowInputInjection: false },
         };
         const preflight = await runtime.probe(request);
         if (!preflight.tier || preflight.error || (preflight.warnings?.length ?? 0) > 0) {
@@ -217,11 +254,14 @@ export function createProjectTerminalSessionPort(dependencies: TerminalSessionDe
           throw Object.assign(new Error('终端启动时系统沙箱报告策略警告；终端已终止。'), { code: 'POLICY_WARNING' });
         }
 
+        const terminalInput = processHandle.input;
+        const terminalOutput = processHandle.output;
         const now = Date.now();
         const record: LiveTerminalSession = {
           owner: input.owner,
           session: { id: randomUUID(), directory: input.directory, state: 'running', createdAt: now, updatedAt: now, exitCode: null },
           process: processHandle,
+          input: terminalInput,
           tempDirectory,
           decoder: new StringDecoder('utf8'),
           output: [],
@@ -230,8 +270,8 @@ export function createProjectTerminalSessionPort(dependencies: TerminalSessionDe
           nextSequence: 1,
           done: Promise.resolve(),
         };
-        processHandle.output.on('data', (chunk: Buffer | string) => appendOutput(record, chunk));
-        processHandle.output.on('error', () => {
+        terminalOutput.on('data', (chunk: Buffer | string) => appendOutput(record, chunk));
+        terminalOutput.on('error', () => {
           if (record.session.state === 'running') {
             record.session.state = 'unknown';
             record.session.updatedAt = Date.now();
@@ -274,7 +314,7 @@ export function createProjectTerminalSessionPort(dependencies: TerminalSessionDe
     write(input) {
       const record = owned(input.owner, input.sessionId);
       if (!record || record.session.state !== 'running' || !isAgentTerminalInput(input.data)) return false;
-      try { record.process.input.write(input.data); return true; }
+      try { record.input.write(input.data); return true; }
       catch { return false; }
     },
     resize(input) {
