@@ -3065,7 +3065,7 @@ test('a local MCP continuation compresses oversized receipts and answers from th
   }
 });
 
-test('MCP continuation recovers one transient model failure without replaying completed tools for JSON and SSE', async () => {
+test('MCP continuation recovers repeated transient model failures without replaying completed tools for JSON and SSE', async () => {
   for (const stream of [false, true]) {
     const agent = harness({
       mcpToolMaxCallsPerTurn: 18,
@@ -3079,7 +3079,7 @@ test('MCP continuation recovers one transient model failure without replaying co
       callMcpTool: async (_server, _toolName, args) => ({ isError: false, text: JSON.stringify({ ok: true, query: args.query, repositories: ['one'] }) }),
       reply: (_payload, count) => {
         if (count === 1) return { content: null, tool_calls: [{ id: 'github-call', type: 'function', function: { name: 'github__search_repositories', arguments: JSON.stringify({ query: 'sanmao-ai' }) } }] };
-        if (count === 2) throw new Error('temporary provider outage');
+        if (count <= 5) throw Object.assign(new Error('temporary provider outage'), { providerFailureKind: 'transport', providerPossiblyAccepted: false });
         return { content: '已根据 GitHub 返回结果整理出仓库列表。' };
       },
     });
@@ -3100,17 +3100,21 @@ test('MCP continuation recovers one transient model failure without replaying co
 
     assert.match(response.message, /已根据 GitHub 返回结果整理出仓库列表/);
     assert.deepEqual(agent.mcpCalls, [{ server: 'github', toolName: 'search_repositories', args: { query: 'sanmao-ai' } }]);
-    assert.equal(agent.modelCalls.length, 3, 'one initial call, one failed continuation and one recovery call');
-    assert.ok(agent.modelCalls[1].payload.messages.some((entry) => entry.role === 'tool'));
-    assert.ok(agent.modelCalls[2].payload.messages.some((entry) => entry.role === 'tool'));
+    assert.equal(agent.modelCalls.length, 6, 'two continuation retries, including the provider reconnect, reuse the completed tool receipt');
+    for (const call of agent.modelCalls.slice(1)) assert.ok(call.payload.messages.some((entry) => entry.role === 'tool'));
     assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'none').length, 0);
     assert.equal(agent.generationLogFinishes.length, 1);
     assert.equal(agent.generationLogFinishes[0].status, 'success');
   }
 });
 
-test('MCP continuation stays incomplete when its bounded recovery also fails for JSON and SSE', async () => {
-  for (const stream of [false, true]) {
+test('MCP continuation retries transient failures twice, stops on permanent failures, and preserves completed tool results', async () => {
+  for (const failureCase of [
+    { expectedModelCalls: 7, error: () => Object.assign(new Error('provider unavailable in continuation'), { providerFailureKind: 'transport', providerPossiblyAccepted: false }) },
+    { expectedModelCalls: 2, error: () => Object.assign(new Error('invalid tool schema'), { providerFailureKind: 'http', providerStatus: 400 }) },
+    { expectedModelCalls: 2, error: () => Object.assign(new Error('request may have been accepted'), { providerFailureKind: 'transport', providerPossiblyAccepted: true }) },
+    { expectedModelCalls: 2, error: () => new Error('unclassified continuation failure') },
+  ]) for (const stream of [false, true]) {
     const agent = harness({
       mcpToolMaxCallsPerTurn: 18,
       mcpServers: [{ id: 'github', name: 'GitHub', enabled: true, allowWrite: false, catalogId: 'github' }],
@@ -3123,7 +3127,7 @@ test('MCP continuation stays incomplete when its bounded recovery also fails for
       callMcpTool: async (_server, _toolName, args) => ({ isError: false, text: JSON.stringify({ ok: true, query: args.query, repositories: ['one'] }) }),
       reply: (_payload, count) => {
         if (count === 1) return { content: null, tool_calls: [{ id: 'github-call', type: 'function', function: { name: 'github__search_repositories', arguments: JSON.stringify({ query: 'sanmao-ai' }) } }] };
-        throw new Error('provider unavailable in continuation');
+        throw failureCase.error();
       },
     });
     const request = new Request('http://localhost/api/agent', {
@@ -3144,9 +3148,8 @@ test('MCP continuation stays incomplete when its bounded recovery also fails for
     assert.equal(response.resultState, 'partial');
     assert.equal(response.verificationGap, 'tool_incomplete');
     assert.deepEqual(agent.mcpCalls, [{ server: 'github', toolName: 'search_repositories', args: { query: 'sanmao-ai' } }]);
-    assert.equal(agent.modelCalls.length, 3, 'recovery is bounded to one additional model call');
-    assert.ok(agent.modelCalls[1].payload.messages.some((entry) => entry.role === 'tool'));
-    assert.ok(agent.modelCalls[2].payload.messages.some((entry) => entry.role === 'tool'));
+    assert.equal(agent.modelCalls.length, failureCase.expectedModelCalls, 'only confirmed transient failures retry; permanent, unconfirmed, and unknown failures stop');
+    for (const call of agent.modelCalls.slice(1)) assert.ok(call.payload.messages.some((entry) => entry.role === 'tool'));
     assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'none').length, 0, 'provider failures must not trigger a fallback summary');
     assert.match(response.message, /^任务未完成：模型续轮请求失败/);
     assert.match(response.message, /尚未得到最终答案/);

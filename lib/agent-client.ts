@@ -603,6 +603,9 @@ export function assistantRunGuidance(status: AgentAssistantRunImageDeliveryStatu
   if (status.state === 'interrupted' && status.savedImageDeliveryAvailable && canControlAssistantRun(status, 'resume_interrupted')) return {
     kind: 'terminal', label: '图片已保存，交付中断', detail: '继续时会核对原图并交付，不会重新生成或再次计费。',
   };
+  if (status.state === 'interrupted' && status.automaticRecoveryPending) return {
+    kind: 'working', label: '正在自动恢复', detail: '安全检查点和已完成步骤已保存，系统会自动续跑；你可以随时停止。',
+  };
   if (status.state === 'failed' && status.verificationGap) return {
     kind: 'terminal', label: '验收未通过', detail: status.error || '尚未取得完成任务所需的证据。',
   };
@@ -645,17 +648,19 @@ function isAssistantRunStatus(value: AgentAssistantRunStatus | undefined, runId:
 }
 
 export function canControlAssistantRun(status: AgentAssistantRunImageDeliveryStatus, action: AgentAssistantRunAction) {
+  if (action === "cancel") return status.automaticRecoveryPending === true
+    || status.state === "running" || status.state === "pausing" || status.state === "paused";
   if (action === "pause") return status.state === "running";
   if (action === "resume") return status.state === "paused";
   if (action === "resume_mcp_job") return status.state === "interrupted" && status.recovery === "safe_to_continue"
     && status.mcpJobAvailable === true && status.mcpJobAutoResumeAvailable === true;
-  if (action === "resume_interrupted") return status.state === "interrupted"
+  if (action === "resume_interrupted") return status.state === "interrupted" && status.automaticRecoveryPending !== true
     && status.recovery === "safe_to_continue"
     && status.checkpoint?.phase !== "waiting" && !status.recoveryInputRequest
     && status.executionPlan?.status !== "ready"
     && (status.resumeCapability === "text_only" || status.savedImageDeliveryAvailable === true
       || status.mcpJobAvailable === true || status.projectRetestAvailable === true);
-  return status.state === "running" || status.state === "pausing" || status.state === "paused";
+  return false;
 }
 
 /**
@@ -828,6 +833,10 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
       && reply.result?.resultState === 'partial' && reply.result.verificationGap === reply.run.verificationGap
       && typeof reply.result.message === 'string' && reply.result.message.trim()) {
       return { ...(reply.result as AgentResponse), ...managedRunEvidence(reply.run), ...(steps.length ? { commandSteps: steps } : {}) };
+    }
+    if (reply.run.state === "interrupted" && reply.run.automaticRecoveryPending) {
+      await waitForAssistantPoll(intervalMs, options.signal);
+      continue;
     }
     if (reply.run.state === "failed" || reply.run.state === "interrupted") {
       const error = new Error(reply.run.error || String(reply.result?.error || "助手任务未完成。")) as AgentInterruptedRunError;

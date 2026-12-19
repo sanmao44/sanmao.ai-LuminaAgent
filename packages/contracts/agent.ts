@@ -138,6 +138,8 @@ export type AgentAssistantRunStatus = {
   mcpJobAutoResumeAvailable?: true;
   /** The interrupted run came from an explicit pause or user-input gate; never resume it automatically. */
   automaticResumeBlocked?: true;
+  /** The server has queued a safe model continuation; users may stop the queued retry. */
+  automaticRecoveryPending?: true;
   /** Current live clarification; absent after the run is interrupted. */
   inputRequest?: AgentAssistantRunInputRequest;
   /** Safe-to-resume clarification retained after a service restart. */

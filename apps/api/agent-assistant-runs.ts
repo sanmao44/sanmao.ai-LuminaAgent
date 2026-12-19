@@ -70,6 +70,14 @@ export type AgentAssistantRunExecutionRecord = {
   backgroundResumeEligible?: boolean;
   /** One model continuation per distinct safe checkpoint; prevents restart loops at the same position. */
   automaticResumeCheckpointSequence?: number;
+  /** Bounded retries consumed for the checkpoint in automaticResumeCheckpointSequence. */
+  automaticResumeAttempts?: number;
+  /** A confirmed, non-submitted transient model failure queued against a safe checkpoint. */
+  continuationRecovery?: {
+    reason: 'transient_model_continuation';
+    checkpointSequence: number;
+    nextAttemptAt: string;
+  };
   state: AgentAssistantRunReply['run']['state'];
   /** Last visible answer prefix saved only if the user stops. */
   partialText?: string;
@@ -162,6 +170,9 @@ const CANCEL_SETTLEMENT_GRACE_MS = 1_500;
 const COMMAND_OUTPUT_CHECKPOINT_INTERVAL_MS = 1_000;
 const RUN_LEASE_TTL_MS = 60_000;
 const RUN_HEARTBEAT_INTERVAL_MS = 15_000;
+const CONTINUATION_RECOVERY_BASE_DELAY_MS = 1_000;
+const CONTINUATION_RECOVERY_MAX_DELAY_MS = 30_000;
+const MAX_CONTINUATION_RECOVERY_ATTEMPTS = 3;
 const MAX_PARTIAL_ANSWER_CHARS = 20_000;
 const SNAPSHOT_MAX_MESSAGE_CHARS = 20_000;
 const SNAPSHOT_MAX_TOTAL_CHARS = 60_000;
@@ -248,6 +259,9 @@ function replyOf(record: AgentAssistantRunExecutionRecord, live?: Pick<LiveRun, 
         } : {}),
       ...(record.state === 'interrupted' && record.backgroundResumeEligible === false
         ? { automaticResumeBlocked: true as const } : {}),
+      ...(record.state === 'interrupted' && record.backgroundResumeEligible === true
+        && record.continuationRecovery?.checkpointSequence === record.checkpoint?.sequence
+        ? { automaticRecoveryPending: true as const, automaticResumeBlocked: true as const } : {}),
       ...(record.recovery ? { recovery: record.recovery } : {}),
       ...(record.resumeCapability ? { resumeCapability: record.resumeCapability } : {}),
       ...(record.error ? { error: record.error } : {}),
@@ -330,6 +344,8 @@ async function writeRun(
               : probe.outcome === 'completed' && jobRead?.kind === saved.kind && jobRead.id === saved.id && jobRead.state !== 'failed'));
       const next = {
         ...current,
+        ...(patch.checkpoint && current.continuationRecovery?.checkpointSequence !== patch.checkpoint.sequence
+          ? { continuationRecovery: undefined } : {}),
         ...(probe || (patch.state && !isActive(patch.state) && patch.state !== 'interrupted')
           ? { savedMcpJob: carry ? { ...saved, sequence: probe.sequence, retryableRead: jobRead === 'retryable' } : undefined } : {}),
         ...(patch.checkpoint || (patch.state && !isActive(patch.state)) ? { projectRetest: undefined } : {}),
@@ -923,6 +939,25 @@ function launchLiveRun(
         unconfirmed: false, checkpointSequence: checkpoint.sequence,
       } }, () => !controller.signal.aborted && !live.steering.size && live.record.checkpoint?.sequence === checkpoint.sequence);
     },
+    async requestSafeContinuationRecovery(reason) {
+      controller.signal.throwIfAborted();
+      if (reason !== 'transient_model_continuation' || live.steering.size || live.record.state !== 'running') return;
+      const checkpoint = live.record.checkpoint;
+      if (checkpoint?.phase !== 'after_tool' || checkpoint.outcome !== 'completed') return;
+      const consumed = live.record.automaticResumeCheckpointSequence === checkpoint.sequence
+        ? live.record.automaticResumeAttempts ?? 1
+        : 0;
+      const delayMs = Math.min(CONTINUATION_RECOVERY_MAX_DELAY_MS,
+        CONTINUATION_RECOVERY_BASE_DELAY_MS * (2 ** consumed));
+      const recovery = {
+        reason,
+        checkpointSequence: checkpoint.sequence,
+        nextAttemptAt: new Date(Date.now() + delayMs).toISOString(),
+      } as const;
+      const persisted = await writeRun(live, { continuationRecovery: recovery }, () =>
+        !controller.signal.aborted && live.record.checkpoint?.sequence === checkpoint.sequence);
+      if (!persisted) throw controller.signal.reason || new Error('AGENT_RUN_CHECKPOINT_UNAVAILABLE');
+    },
     async saveVerificationSummary(summary, lastCallId, retest) {
       if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
       const safe = readAgentVerificationSummary(summary);
@@ -1113,8 +1148,14 @@ function launchLiveRun(
       const finalResultUnconfirmed = status === 202 || result.pending === true || providerResultUnconfirmed;
       const approval = pendingApproval(result);
       const pendingJob = isPendingJobResult(status, result) && mcpJobAtCheckpoint(live.record);
+      const transientContinuation = hasSafeTransientContinuation(live.record);
+      const continuationAttempts = live.record.automaticResumeCheckpointSequence === live.record.checkpoint?.sequence
+        ? live.record.automaticResumeAttempts ?? 1
+        : 0;
+      const continuationAutoRetryAvailable = transientContinuation && continuationAttempts < MAX_CONTINUATION_RECOVERY_ATTEMPTS;
       const terminal = controller.signal.aborted ? 'cancelled'
         : pendingJob ? 'interrupted'
+        : transientContinuation ? 'interrupted'
         : explicitFailure || finalResultUnconfirmed || (result.needsApproval && !approval) ? 'failed'
         : approval ? 'waiting_for_approval' : 'succeeded';
       if (terminal !== 'waiting_for_approval' && terminal !== 'interrupted') await settleWorkspaceReview();
@@ -1137,6 +1178,14 @@ function launchLiveRun(
               : live.record.savedImageDelivery && result.errorCode === SAVED_IMAGE_UNVERIFIABLE && typeof result.message === 'string'
                 ? result.message
                 : verificationFailure ?? publicError ?? safeFailureMessage(),
+        } : terminal === 'interrupted' && transientContinuation ? {
+          recovery: 'safe_to_continue' as const,
+          backgroundResumeEligible: continuationAutoRetryAvailable,
+          continuationRecovery: continuationAutoRetryAvailable ? live.record.continuationRecovery : undefined,
+          automaticResumeAttempts: continuationAttempts,
+          error: continuationAutoRetryAvailable
+            ? '模型续轮遇到临时连接故障；已保存安全检查点和工具回执，系统会自动继续。你可以停止自动续跑。'
+            : '模型续轮连续恢复失败；已保存安全检查点和工具回执。自动重试次数已用完，你可以核对后手动从检查点继续。',
         } : terminal === 'interrupted' && pendingJob ? { recovery: 'safe_to_continue' as const, error: pendingJobMessage(pendingJob) }
           : { error: undefined }),
         inputRequest: undefined,
@@ -1207,7 +1256,8 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
           && (candidate.checkpoint.outcome === 'completed' || candidate.checkpoint.outcome === 'failed')
           && ((canReplayRequest(candidate) && candidate.checkpoint.outcome === 'completed' && candidate.checkpoint.replay === 'safe')
             || canContinueProjectRecovery(candidate)))
-        || (candidate.checkpoint.phase === 'waiting' && candidate.checkpoint.outcome === 'deferred'))
+        || (candidate.checkpoint.phase === 'waiting' && candidate.checkpoint.outcome === 'deferred'
+          && candidate.checkpoint.replay === 'safe' && canReplayRequest(candidate)))
         ? 'safe_to_continue'
         : 'needs_review';
     return candidate.resumeCapability !== 'text_only' ? 'cannot_resume' : checkpointRecovery;
@@ -1364,6 +1414,26 @@ export async function controlAgentAssistantRun(
   if (!found) return null;
   const live = liveRuns.get(found.id);
   let record = live?.record || found.record;
+    if (action === 'cancel' && record.state === 'interrupted' && record.automaticRecoveryPending) {
+      const cancelled = await store.updateIf(found.id, (current) => {
+        if (current.state !== 'interrupted' || current.ownerHash !== record.ownerHash || current.runId !== record.runId
+          || current.checkpoint?.sequence !== record.checkpoint?.sequence
+          || current.continuationRecovery?.checkpointSequence !== current.checkpoint?.sequence) return null;
+        return {
+          ...current,
+          state: 'cancelled',
+          recovery: undefined,
+          backgroundResumeEligible: false,
+          continuationRecovery: undefined,
+          error: '已停止自动续跑；此前已完成的工具操作不会重复执行。',
+          executionGeneration: (Number.isInteger(current.executionGeneration) ? current.executionGeneration as number : 0) + 1,
+          updatedAt: nowIso(),
+        };
+      });
+      if (cancelled) return replyOf(cancelled);
+      const latest = await store.find(found.id);
+      return latest && latest.ownerHash === record.ownerHash && latest.runId === record.runId ? replyOf(latest) : null;
+    }
   if (isActive(record.state) && (!live || record.instanceId !== INSTANCE_ID)) {
     return replyOf(await markInterrupted(record));
   }
@@ -1502,8 +1572,12 @@ async function resumeInterruptedAgentAssistantRunByOwnerHash(
         projectRetest: undefined, // Consume the proof in the same atomic claim.
         // A manual read also supersedes any automatic attempt from another tab.
         ...(job ? { mcpJobAutoResumeUsed: true as const } : {}),
-        ...(mode === 'auto_safe_request' && record.checkpoint
-          ? { automaticResumeCheckpointSequence: record.checkpoint.sequence } : {}),
+        ...(mode === 'auto_safe_request' && record.checkpoint ? {
+          automaticResumeCheckpointSequence: record.checkpoint.sequence,
+          automaticResumeAttempts: (record.automaticResumeCheckpointSequence === record.checkpoint.sequence
+            ? record.automaticResumeAttempts ?? 1 : 0) + 1,
+          continuationRecovery: undefined,
+        } : {}),
         result: undefined,
         updatedAt: nowIso(),
       };
@@ -1541,17 +1615,25 @@ export type AgentAssistantRunReconciliationResult = {
 
 const MAX_AGENT_RUN_RECOVERY_CANDIDATES = 24;
 
-/**
- * A model continuation is safe only when every completed step is still known
- * to be replay-safe, the latest receipt proves a successful read, and the
- * request can be rebuilt from the bounded text-only snapshot. A checkpoint
- * is consumed once so a provider outage cannot create an automatic restart
- * loop at the same position.
- */
-function canAutomaticallyResumeSafeRequest(record: AgentAssistantRunExecutionRecord) {
+/** Durable proof needed before the model may continue from a managed checkpoint. */
+function hasSafeAutomaticResumeCheckpoint(record: AgentAssistantRunExecutionRecord) {
   const checkpoint = record.checkpoint;
-  return record.backgroundResumeEligible === true
-    && record.recovery === 'safe_to_continue'
+  return record.resumeCapability === 'text_only'
+    && Boolean(record.inputSnapshot)
+    && (canReplayRequest(record) || canContinueProjectRecovery(record))
+    && (record.completedToolCalls > 0 || canContinueProjectRecovery(record))
+    && checkpoint?.phase === 'after_tool'
+    && ((checkpoint.outcome === 'completed' && checkpoint.replay === 'safe') || canContinueProjectRecovery(record))
+    && !isAgentImageToolCheckpoint(checkpoint)
+    && !mcpJobAtCheckpoint(record)
+    && !projectRetestAtCheckpoint(record)
+    && !record.recoveryInputRequest;
+}
+
+function hasSafeTransientContinuation(record: AgentAssistantRunExecutionRecord) {
+  const checkpoint = record.checkpoint;
+  return record.continuationRecovery?.reason === 'transient_model_continuation'
+    && record.continuationRecovery.checkpointSequence === checkpoint?.sequence
     && record.resumeCapability === 'text_only'
     && Boolean(record.inputSnapshot)
     && (canReplayRequest(record) || canContinueProjectRecovery(record))
@@ -1561,8 +1643,30 @@ function canAutomaticallyResumeSafeRequest(record: AgentAssistantRunExecutionRec
     && !isAgentImageToolCheckpoint(checkpoint)
     && !mcpJobAtCheckpoint(record)
     && !projectRetestAtCheckpoint(record)
-    && !record.recoveryInputRequest
-    && checkpoint.sequence > (record.automaticResumeCheckpointSequence ?? 0);
+    && !record.recoveryInputRequest;
+}
+
+/**
+ * Resume a normal safe crash once per checkpoint. A confirmed transient
+ * continuation failure may retry three times with persisted backoff, using
+ * the same completed tool receipts and never re-running their effects.
+ */
+function canAutomaticallyResumeSafeRequest(record: AgentAssistantRunExecutionRecord) {
+  if (record.backgroundResumeEligible !== true || record.recovery !== 'safe_to_continue'
+    || !hasSafeAutomaticResumeCheckpoint(record)) return false;
+  const checkpoint = record.checkpoint!;
+  if (hasSafeTransientContinuation(record)) {
+    const attempts = record.automaticResumeCheckpointSequence === checkpoint.sequence
+      ? record.automaticResumeAttempts ?? 1
+      : 0;
+    const nextAttemptAt = Date.parse(record.continuationRecovery!.nextAttemptAt);
+    return attempts < MAX_CONTINUATION_RECOVERY_ATTEMPTS
+      && Number.isFinite(nextAttemptAt) && nextAttemptAt <= Date.now();
+  }
+  const attempts = record.automaticResumeCheckpointSequence === checkpoint.sequence
+    ? record.automaticResumeAttempts ?? 1
+    : 0;
+  return attempts < 1 && checkpoint.sequence > (record.automaticResumeCheckpointSequence ?? 0);
 }
 
 /**

@@ -14,6 +14,8 @@ const requireTs = createTsRequire(process.cwd());
 const {
   startAgentAssistantRun,
   readAgentAssistantRun,
+  controlAgentAssistantRun,
+  reconcileInterruptedAgentAssistantRuns,
   resumeInterruptedAgentAssistantRun,
   submitAgentAssistantRunGuidance,
 } = requireTs('./apps/api/agent-assistant-runs');
@@ -76,6 +78,18 @@ test('project recovery receipt classification binds an exact readback and blocks
   assert.equal(recoveryCore.agentRecoveryReadbackMatches(target, { ...exactRead, sequence: 1 }), false, 'a stale read does not prove post-interruption state');
   assert.equal(recoveryCore.agentRecoveryReadbackMatches(target, { ...exactRead, sequence: 2, projectResult: { ...exactRead.projectResult, path: 'tools/other' } }), false);
   assert.equal(recoveryCore.agentRecoveryReadbackMatches(target, { ...exactRead, sequence: 2, projectResult: { ...exactRead.projectResult, operation: 'search' } }), false);
+  const wrongReadback = recoveryCore.agentRecoveryToolBlockReason({
+    toolName: 'project_files_read', inputDigest: 'd'.repeat(64), projectFilesReadToolName: 'project_files_read',
+    readbackRequired: true, readbackConfirmed: false, readbackTarget: target,
+    readbackPath: 'tools/other', readbackOperation: 'list', mutationFingerprints: [],
+  });
+  assert.match(wrongReadback || '', /必须准确匹配路径/);
+  const normalizedReadback = recoveryCore.agentRecoveryToolBlockReason({
+    toolName: 'project_files_read', inputDigest: 'd'.repeat(64), projectFilesReadToolName: 'project_files_read',
+    readbackRequired: true, readbackConfirmed: false, readbackTarget: target,
+    readbackPath: ['tools', 'demo-2'].join(String.fromCharCode(92)), readbackOperation: 'list', mutationFingerprints: [],
+  });
+  assert.equal(normalizedReadback, undefined, 'Windows separators match the persisted project relative path');
   assert.equal(recoveryCore.agentRecoveryToolBlockReason({
     toolName: 'project_files_write', inputDigest: mutationDigest, projectFilesReadToolName: 'project_files_read',
     readbackRequired: false, readbackConfirmed: false, mutationFingerprints: [recoveryCore.agentRecoveryMutationFingerprint(write)],
@@ -136,6 +150,93 @@ test('managed project receipts survive restart as private continuation context',
 
   hold.resolve();
   await new Promise((resolve) => setTimeout(resolve, 100));
+});
+
+test('confirmed transient model continuation failures resume from the saved read receipt and can be cancelled', async () => {
+  const runId = 'recovery-transient-continuation-01';
+  let firstToolCalls = 0;
+  const receipt = makeRecoveryReceipt({
+    callId: 'continuation-read-01', toolName: 'project_files_read', inputDigest: 'a'.repeat(64),
+    outputDigest: 'b'.repeat(64), outcome: 'completed', replay: 'safe',
+    projectResult: { kind: 'filesystem', ok: true, operation: 'read', path: 'src/main.ts' },
+  });
+  assert.ok(receipt);
+
+  await startAgentAssistantRun({
+    body: { interactionMode: 'work', projectDirectory: '/workspace/recovery-fixture', messages: [{ role: 'user', content: '修复并验证项目。' }] },
+    signal: new AbortController().signal,
+  }, runId, owner, async (_input, execution) => {
+    firstToolCalls += 1;
+    await execution.checkpoint({ completedToolCall: true, checkpoint: {
+      phase: 'after_tool', toolCallId: receipt.callId, toolName: receipt.toolName,
+      inputDigest: receipt.inputDigest, outputDigest: receipt.outputDigest, outcome: 'completed', replay: 'safe',
+    }, toolReceipt: receipt });
+    await execution.requestSafeContinuationRecovery?.('transient_model_continuation');
+    return { kind: 'json', body: {
+      ok: false, resultState: 'partial', verificationGap: 'tool_incomplete',
+      message: '模型续轮请求暂时失败，尚未得到最终答案。',
+    } };
+  });
+
+  const queued = await waitForSnapshot(readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.state === 'interrupted' && snapshot.run.automaticRecoveryPending === true);
+  assert.equal(queued.run.recovery, 'safe_to_continue');
+  assert.equal(queued.run.automaticResumeBlocked, true, 'the client must not bypass persisted retry timing');
+
+  const restartedRuns = await restartRunModule(runId);
+  const stopped = await restartedRuns.controlAgentAssistantRun(owner, runId, 'cancel');
+  assert.equal(stopped.run.state, 'cancelled');
+  assert.equal(stopped.run.automaticRecoveryPending, undefined);
+
+  const reconciled = await restartedRuns.reconcileInterruptedAgentAssistantRuns(undefined, async () => {
+    throw new Error('cancelled continuation must never be invoked');
+  });
+  assert.equal(reconciled.resumed, 0);
+  assert.equal(firstToolCalls, 1, 'completed work is never replayed to stop an automatic continuation');
+});
+
+test('a queued transient continuation survives restart and resumes once the persisted backoff expires', async (t) => {
+  const runId = 'recovery-transient-continuation-02';
+  let resumedInput;
+  let calls = 0;
+  const receipt = makeRecoveryReceipt({
+    callId: 'continuation-read-02', toolName: 'project_files_read', inputDigest: 'c'.repeat(64),
+    outputDigest: 'd'.repeat(64), outcome: 'completed', replay: 'safe',
+    projectResult: { kind: 'filesystem', ok: true, operation: 'read', path: 'src/app.ts' },
+  });
+  assert.ok(receipt);
+
+  await startAgentAssistantRun({
+    body: { interactionMode: 'work', projectDirectory: '/workspace/recovery-fixture', messages: [{ role: 'user', content: '完成代码修复并验证。' }] },
+    signal: new AbortController().signal,
+  }, runId, owner, async (_input, execution) => {
+    calls += 1;
+    await execution.checkpoint({ completedToolCall: true, checkpoint: {
+      phase: 'after_tool', toolCallId: receipt.callId, toolName: receipt.toolName,
+      inputDigest: receipt.inputDigest, outputDigest: receipt.outputDigest, outcome: 'completed', replay: 'safe',
+    }, toolReceipt: receipt });
+    await execution.requestSafeContinuationRecovery?.('transient_model_continuation');
+    return { kind: 'json', body: { ok: false, resultState: 'partial', verificationGap: 'tool_incomplete', message: '续轮暂时失败。' } };
+  });
+
+  await waitForSnapshot(readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.state === 'interrupted' && snapshot.run.automaticRecoveryPending === true);
+  const restartedRuns = await restartRunModule(runId);
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
+  const reconciled = await restartedRuns.reconcileInterruptedAgentAssistantRuns(undefined, async (input) => {
+    calls += 1;
+    resumedInput = input.body;
+    return { kind: 'json', body: { ok: true, message: '已从检查点继续并完成验证。' } };
+  });
+  assert.equal(reconciled.resumed, 1);
+  const completed = await waitForSnapshot(restartedRuns.readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.state === 'succeeded');
+  assert.equal(calls, 2);
+  assert.equal(resumedInput.agentRecovery.resumed, true);
+  assert.equal(resumedInput.agentRecovery.checkpoint.toolCallId, receipt.callId);
+  assert.equal(resumedInput.agentRecovery.toolReceipts.length, 1);
+  assert.equal(completed.result.message, '已从检查点继续并完成验证。');
+  t.after(() => undefined);
 });
 
 test.after(async () => {

@@ -129,13 +129,18 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
   }
   if (status.state === "interrupted") {
     const resumable = canControlAssistantRun(status, "resume_interrupted");
+    const automaticRecoveryPending = status.automaticRecoveryPending === true;
     const guidance = assistantRunGuidance(status);
     return (
       <>{executionPlan}<div className={styles.terminal} role="status" aria-live="polite">
         {connectionNotice}
         <strong>{guidance.label}</strong>
         <span>{guidance.detail}</span>
-        {resumable ? (
+        {automaticRecoveryPending ? (
+          <button type="button" className={styles.button} disabled={busy} onClick={() => onAction("cancel")}>
+            停止自动续跑
+          </button>
+        ) : resumable ? (
           <button
             type="button"
             className={styles.button}

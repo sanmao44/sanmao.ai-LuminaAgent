@@ -117,7 +117,7 @@ import { shouldPresentAgentExecutionPlan } from '@/packages/contracts/agent-plan
 import { AGENT_PLAN_UPDATE_TOOL_NAME, type AgentPlanUpdatePort } from '@/packages/contracts/agent-plan-update';
 import { verificationReasons } from '@/packages/agent-core/delivery-verification';
 import { applyAgentPlanToolEvent, createAgentExecutionPlan, replanAgentExecutionPlan, updateRemainingAgentExecutionPlan } from '@/packages/agent-core/execution-plan';
-import { submissionUnconfirmed } from '@/packages/model-runtime/provider-recovery';
+import { submissionUnconfirmed, waitForProvider } from '@/packages/model-runtime/provider-recovery';
 import { connectorBlocker, connectorDirective, connectorInstruction, resolveConnectorSelection } from '@/packages/agent-core/connector-request';
 import { planAgentRequest } from '@/packages/agent-core/request-planning';
 import { isExecutableImageIntent, isImageDeliverable, resolveImageTurnIntent } from '@/packages/tool-runtime/image-turn-policy';
@@ -149,6 +149,9 @@ const AGENT_AUTO_FAILOVER_TIMEOUT_MS = 40_000;
 // Default manually selected models still fail visibly instead of holding the
 // composer in a pending state for the provider's longer transport timeout.
 const AGENT_MODEL_CALL_TIMEOUT_MS = 60_000;
+const AGENT_MODEL_CONTINUATION_RECOVERY_MAX_ATTEMPTS = 2;
+const AGENT_MODEL_CONTINUATION_RECOVERY_BASE_DELAY_MS = 250;
+const AGENT_MODEL_CONTINUATION_RECOVERY_MAX_DELAY_MS = 5_000;
 const AGENT_IMAGE_MODEL_CALL_TIMEOUT_MS = 180_000;
 // File generation needs a longer first completion because the model must
 // produce the complete file tool arguments before local execution can begin.
@@ -4819,7 +4822,10 @@ const auditMcpCall = (
           const reason = agentRecoveryToolBlockReason({
             toolName: String(call.function.name), inputDigest: digestCanonicalCheckpointValue(args),
             projectFilesReadToolName: projectFilesReadTool.name, readbackRequired: recoveryReadbackRequired,
-            readbackConfirmed: recoveryReadbackConfirmed, readbackTarget: recoveryReadbackTarget, mutationFingerprints: recoveryMutationFingerprints,
+            readbackConfirmed: recoveryReadbackConfirmed, readbackTarget: recoveryReadbackTarget,
+            readbackPath: typeof args.path === 'string' ? args.path : undefined,
+            readbackOperation: typeof args.operation === 'string' ? args.operation : undefined,
+            mutationFingerprints: recoveryMutationFingerprints,
           });
           if (reason) return { deny: reason };
         }
@@ -5703,46 +5709,72 @@ const auditMcpCall = (
           }, requestController.signal);
           let reply: Awaited<ReturnType<typeof trackedChatCompletion>> | null = null;
           let continuationRecoveryAttempts = 0;
+          let compactedToolResults = false;
+          const assessContinuationFailure = (failureValue: unknown) => {
+            if (failureValue instanceof AgentContextBudgetExceededError) {
+              let compacted = false;
+              if (!compactedToolResults) {
+                for (const message of messages) {
+                  if (message.role !== 'tool' || typeof message.content !== 'string' || message.content.length <= 2_000) continue;
+                  message.content = boundToolResult(message.content, 2_000);
+                  compacted = true;
+                }
+              }
+              compactedToolResults ||= compacted;
+              if (!compacted) mcpFollowupFailure = 'context_budget';
+              return {
+                retryable: compacted,
+                delayMs: 0,
+                message: compacted
+                  ? '工具结果超出模型上下文预算，已压缩回执并重试续轮…'
+                  : '模型上下文超出预算，正在尝试恢复…',
+              };
+            }
+            const failure = failureValue as {
+              name?: string; code?: string; providerFailureKind?: string; providerStatus?: number;
+              providerRetryAfterMs?: number; providerPossiblyAccepted?: boolean; status?: number;
+            } | null;
+            const status = Number(failure?.providerStatus ?? failure?.status);
+            const retryableHttpFailure = failure?.providerFailureKind === 'http'
+              && ([408, 425, 429].includes(status)
+                || (Number.isFinite(status) && status >= 500 && failure.providerPossiblyAccepted === false));
+            const safelyRejectedTransportFailure = ['timeout', 'transport'].includes(failure?.providerFailureKind || '')
+              && failure?.providerPossiblyAccepted === false;
+            const retryable = !submissionUnconfirmed(failureValue)
+              && (retryableHttpFailure || safelyRejectedTransportFailure)
+              && failure?.providerFailureKind !== 'input' && failure?.name !== 'AbortError'
+              && failure?.code !== 'AGENT_RUN_CHECKPOINT_UNAVAILABLE' && status !== 499;
+            const retryAfterMs = Number(failure?.providerRetryAfterMs);
+            const delayMs = status === 429 && Number.isFinite(retryAfterMs)
+              ? Math.min(AGENT_MODEL_CONTINUATION_RECOVERY_MAX_DELAY_MS, Math.max(100, retryAfterMs))
+              : Math.min(AGENT_MODEL_CONTINUATION_RECOVERY_MAX_DELAY_MS,
+                AGENT_MODEL_CONTINUATION_RECOVERY_BASE_DELAY_MS * (2 ** continuationRecoveryAttempts));
+            return { retryable, delayMs, message: '模型续轮暂时失败，正在尝试恢复…' };
+          };
           try {
             reply = await callContinuation();
           } catch (error) {
             if (requestController.signal.aborted) throw requestController.signal.reason || error;
-            let retryable = false;
-            let recoveryMessage = '模型续轮暂时失败，正在尝试恢复…';
-            if (error instanceof AgentContextBudgetExceededError) {
-              let compacted = false;
-              for (const message of messages) {
-                if (message.role !== 'tool' || typeof message.content !== 'string' || message.content.length <= 2_000) continue;
-                message.content = boundToolResult(message.content, 2_000);
-                compacted = true;
-              }
-              retryable = compacted;
-              recoveryMessage = compacted
-                ? '工具结果超出模型上下文预算，已压缩回执并重试续轮…'
-                : '模型上下文超出预算，正在尝试恢复…';
-              if (!compacted) mcpFollowupFailure = 'context_budget';
-            } else {
-              const failure = error as { name?: string; code?: string; providerFailureKind?: string; providerStatus?: number; status?: number } | null;
-              const status = Number(failure?.providerStatus ?? failure?.status);
-              const permanentHttpFailure = failure?.providerFailureKind === 'http'
-                && Number.isFinite(status) && status >= 400 && status < 500 && ![408, 425, 429].includes(status);
-              retryable = !permanentHttpFailure && failure?.name !== 'AbortError'
-                && failure?.code !== 'AGENT_RUN_CHECKPOINT_UNAVAILABLE' && status !== 499;
-            }
-            if (retryable && continuationRecoveryAttempts < 1) {
+            let recovery = assessContinuationFailure(error);
+            while (recovery.retryable && continuationRecoveryAttempts < AGENT_MODEL_CONTINUATION_RECOVERY_MAX_ATTEMPTS && !reply) {
               continuationRecoveryAttempts += 1;
-              reportProgress({ stage: 'thinking', message: recoveryMessage });
+              reportProgress({ stage: 'thinking', message: `${recovery.message}（第 ${continuationRecoveryAttempts}/${AGENT_MODEL_CONTINUATION_RECOVERY_MAX_ATTEMPTS} 次）` });
               try {
+                if (recovery.delayMs > 0) await waitForProvider(recovery.delayMs, requestController.signal);
                 // Retry model inference only; the loop dispatches returned tools separately.
                 reply = await callContinuation();
               } catch (retryError) {
                 if (requestController.signal.aborted) throw requestController.signal.reason || retryError;
                 error = retryError;
+                recovery = assessContinuationFailure(error);
               }
             }
             if (!reply) {
               if (desktopAutomationRequest) mcpFollowupFailure = '桌面操作的模型续轮请求失败';
               else if (!browserAutomationRequest) mcpFollowupFailure = error instanceof AgentContextBudgetExceededError ? 'context_budget' : 'provider_error';
+              if (recovery.retryable && !(error instanceof AgentContextBudgetExceededError)) {
+                await execution?.requestSafeContinuationRecovery?.('transient_model_continuation');
+              }
             }
           }
           const rawReply = reply?.choices?.[0]?.message || null;

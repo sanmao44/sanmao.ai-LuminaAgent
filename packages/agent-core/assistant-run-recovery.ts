@@ -240,12 +240,20 @@ export function agentRecoveryToolBlockReason(input: {
   readbackRequired: boolean;
   readbackConfirmed: boolean;
   readbackTarget?: AgentAssistantProjectReadbackTarget;
+  readbackPath?: string;
+  readbackOperation?: string;
   mutationFingerprints: readonly AgentAssistantProjectMutationFingerprint[];
 }) {
   if (input.readbackRequired && !input.readbackConfirmed && input.toolName !== input.projectFilesReadToolName) {
     const target = input.readbackTarget;
     const instruction = target ? `请先对项目路径 ${target.path} 执行 ${target.operation} 读取` : '请先读取当前已授权项目';
     return `恢复检查点要求核验中断前的项目状态；${instruction}并取得真实回执前，不能执行写入、命令或外部操作。`;
+  }
+  if (input.readbackRequired && !input.readbackConfirmed && input.toolName === input.projectFilesReadToolName && input.readbackTarget) {
+    const path = (input.readbackPath || '.').replaceAll(String.fromCharCode(92), '/');
+    if (path !== input.readbackTarget.path || input.readbackOperation !== input.readbackTarget.operation) {
+      return `恢复读回必须准确匹配路径 ${input.readbackTarget.path} 和操作 ${input.readbackTarget.operation}；请按该目标重新发起只读检查。`;
+    }
   }
   if (input.readbackRequired && input.readbackConfirmed && input.toolName === input.projectFilesReadToolName) {
     return '当前恢复检查已完成；请依据保存的结果继续原任务，不要重复读取同一项目来重建历史。';
