@@ -476,6 +476,20 @@ test('65535 Banana 3 SVG layering rejects sizes above 2K before provider submiss
   assert.equal(api.calls.generations.length, 0);
 });
 
+test('65535 Banana 3 ordinary generation rejects more than four outputs before provider submission', async () => {
+  const runtime = {
+    provider: { id: '65535', name: '65535', platform: '65535', baseUrl: 'https://api2.65535.space/v1' },
+    model: { id: 'banana3', rawId: 'gemini-nano-banana-3', displayName: 'Banana 3', capabilities: ['generate', 'reference'] },
+  };
+  const api = harness({ runtime });
+  const response = await api.post({
+    model: 'banana3', imageOperation: 'generate', prompt: 'A scene', count: 5,
+  });
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /最多生成 4 张/);
+  assert.equal(api.calls.generations.length, 0);
+});
+
 test('65535 GPT Image 2.6 planning complexity reaches its selected provider runtime', async () => {
   const runtime = {
     provider: { id: '65535', name: '65535', platform: '65535', baseUrl: 'https://api2.65535.space/v1' },

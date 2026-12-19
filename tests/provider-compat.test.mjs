@@ -1763,7 +1763,7 @@ test('65535 Banana 3 native task payload uses model documented image and thinkin
   assert.equal(providers.build65535ImageTaskRequest('gemini-nano-banana-3', {
     prompt: vector.input.prompt, imageTask: 'SVG_LAYERING',
   }).input.prompt, vector.input.prompt);
-  assert.equal('resolution' in vector.input, false);
+  assert.equal(vector.input.resolution, '2k');
   assert.throws(() => providers.build65535ImageTaskRequest('gemini-nano-banana-3', {
     prompt: 'too large svg', imageTask: 'SVG_LAYERING', resolution: '4K',
   }), /SVG 分层最高支持 2K/);

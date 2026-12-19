@@ -2,6 +2,7 @@ import type { ModelProviderFailure, ModelProviderInputErrorCode } from '../../pa
 import type { AgentContextCompactionSnapshot } from '../../packages/contracts/agent-context-compaction';
 import type { AgentProjectWorkspaceSnapshot } from '../../packages/contracts/project-terminal';
 import type { AgentWorkspaceChangeStep } from '../../packages/contracts/agent-execution-step';
+import type { AgentAssistantToolRecoveryReceipt } from '../../packages/contracts/agent-recovery';
 
 export type AgentAssistantCheckpointInput = {
   phase: 'before_tool' | 'after_tool' | 'waiting' | 'terminal';

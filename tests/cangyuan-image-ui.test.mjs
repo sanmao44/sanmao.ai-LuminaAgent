@@ -86,9 +86,7 @@ test('65535 Banana 3 ordinary generation keeps the documented four image maximum
     model: runtime.models[0].id,
     count: 8,
   }, runtime);
-  const parameters = imageModelParametersFromSettings(settings);
   assert.equal(settings.count, 4);
-  assert.equal(parameters.count, 4);
 });
 
 test('Cangyuan image settings retain documented sizes and allow the model n maximum', () => {

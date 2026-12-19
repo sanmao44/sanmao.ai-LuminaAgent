@@ -1,0 +1,44 @@
+import type { AgentProjectFailureKind, AgentProjectRepairTarget, ProjectTerminalObservation } from './project-terminal';
+
+export type AgentAssistantToolRecoveryOutcome = 'completed' | 'failed' | 'deferred' | 'unknown';
+export type AgentAssistantToolRecoveryReplay = 'safe' | 'unsafe' | 'manual';
+
+/** Private bounded evidence for continuing a managed AgentRun after restart. */
+export type AgentAssistantToolRecoveryReceipt = {
+  sequence: number;
+  callId: string;
+  toolName: string;
+  inputDigest: string;
+  outputDigest: string;
+  outcome: AgentAssistantToolRecoveryOutcome;
+  replay: AgentAssistantToolRecoveryReplay;
+  projectResult?:
+    | {
+        kind: 'terminal';
+        ok: boolean;
+        exitCode: number | null;
+        errorCode?: string;
+        failureKind?: AgentProjectFailureKind;
+        failureDetails?: string[];
+        recoveryHint?: string;
+        repairTargets?: AgentProjectRepairTarget[];
+        observation?: ProjectTerminalObservation;
+      }
+    | {
+        kind: 'filesystem';
+        ok: boolean;
+        operation: 'list' | 'read' | 'search' | 'create' | 'create_tree' | 'edit';
+        path?: string;
+        verified?: boolean;
+        createdFiles?: string[];
+      };
+};
+
+/** Only this small identity set is retained for duplicate-mutation prevention. */
+export type AgentAssistantProjectMutationFingerprint = {
+  toolName: string;
+  inputDigest: string;
+};
+
+export const AGENT_ASSISTANT_RECOVERY_RECEIPT_LIMIT = 16;
+export const AGENT_ASSISTANT_PROJECT_MUTATION_FINGERPRINT_LIMIT = 128;
