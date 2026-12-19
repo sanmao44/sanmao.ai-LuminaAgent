@@ -1500,7 +1500,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       && isAgentPlanModeProjectRequest(latestInstruction)
       && typeof projectDirectory === 'string'
       && isSelectedProjectDirectory(projectDirectory, listFilesystemRoots());
-    const softwareBuildRequest = isSoftwareProjectBuildRequest(latestInstruction);
+    const softwareBuildRequest = planning.softwareBuildRequest || isSoftwareProjectBuildRequest(latestInstruction);
     let requestRoute = planning.requestRoute;
     directHtmlFileGenerationRequested = !planMode && !connector && !projectWritable && isHtmlFileGenerationRequested(latestInstruction);
     let requestModeAllowsExecution = planning.requestModeAllowsExecution;
@@ -2397,7 +2397,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       projectSelected: Boolean(projectDirectory),
       projectWritable,
       interactionMode,
-      requestText: latestInstruction,
+      requestText: planning.softwareBuildInstruction || latestInstruction,
     });
     const projectFilesystemAuthorized = !conversationMode && !isCanvasNodeExecution
       && (requestModeAllowsExecution || planModeProjectInspection)
@@ -3596,7 +3596,7 @@ const auditMcpCall = (
       executionAllowed: requestModeAllowsExecution && !isCanvasNodeExecution,
       projectSelected: Boolean(projectDirectory),
       terminalAvailable: selectedCallableTools.some((tool) => tool.function.name === projectTerminalTool.name),
-      requestText: latestInstruction,
+      requestText: planning.softwareBuildInstruction || latestInstruction,
     });
     const initialCallableTools = isCanvasNodeExecution ? [] : projectTerminalFirstRequest
       ? selectedCallableTools.filter((schema) => schema.function.name === projectTerminalTool.name
@@ -3665,7 +3665,7 @@ const auditMcpCall = (
       if (filesystemActionRequest || projectCodeExecutionRequest) {
         system += projectTerminalFirstRequest
           ? callableProjectFilesRead
-            ? `\n\n代码任务：用 project_files_read 在已授权项目内列目录、读取和搜索源码${callableProjectFilesWrite ? '；用户要求修改现有项目时用 project_files_write 精确编辑并确认读回校验。用户要求新建可运行脚本、工具、应用、网站或多文件项目时，必须把产物写入项目：单文件用 create，多文件用 create_tree 一次写入完整目录、入口、说明和启动配置；不要只在回复中贴代码，也不要把文件散落在项目根目录。按工具返回的实际 path 在 project_terminal 中运行启动、构建或测试命令，依据真实报错修复后复测，并交付项目相对路径与一条启动命令' : '；当前项目只读，不得声称修改'}。不依赖 Filesystem MCP，沙箱失败不得转到宿主 Shell。`
+            ? `\n\n代码任务：先用 project_terminal 执行平台固定的只读项目探测，读取 FFmpeg、ffprobe、Pandoc、LibreOffice 和项目脚本的实际状态；绝不询问用户是否已安装。已有则直接调用；缺失时按平台受控运行时准备、可信依赖恢复与当前审批策略继续处理，准备后必须实际运行验证。只有确认没有安全安装或运行路径后才使用替代方案并说明具体限制。随后用 project_files_read 在已授权项目内列目录、读取和搜索源码${callableProjectFilesWrite ? '；用户要求修改现有项目时用 project_files_write 精确编辑并确认读回校验。用户要求新建可运行脚本、工具、应用、网站或多文件项目时，必须把产物写入项目：单文件用 create，多文件用 create_tree 一次写入完整目录、入口、说明和启动配置；不要只在回复中贴代码，也不要把文件散落在项目根目录。按工具返回的实际 path 在 project_terminal 中运行启动、构建或测试命令，依据真实报错修复后复测，并交付项目相对路径与一条启动命令' : '；当前项目只读，不得声称修改'}。不依赖 Filesystem MCP，沙箱失败不得转到宿主 Shell。`
             : callableFilesystemEdit
               ? '\n\n代码任务：用本地 Filesystem MCP 在当前授权项目读取、搜索和编辑源码；遵守该目录读写授权、敏感文件审批与差异确认。用 project_terminal 沙箱运行命令，等待真实回执；修改后复核差异并重跑验收。沙箱失败不得转到宿主 Shell。'
             : callableFilesystemToolAvailable
@@ -4258,8 +4258,8 @@ const auditMcpCall = (
       toolCalls = [];
     }
     // Obtain one bounded receipt instead of asking the model to guess project capabilities again.
-    if (projectTerminalFirstRequest && projectCodeExecutionRequest && projectTerminal.observationCommand && !textDelivery && !toolCalls.length && useTools
-      && /修复|修好|解决|排查|定位|诊断|重构|修改|编写|实现|复测|\b(?:fix|debug|refactor|implement|repair|retest)\b/iu.test(latestInstruction)
+    if (projectTerminalFirstRequest && projectCodeExecutionRequest && projectTerminal.observationCommand && !textDelivery && (softwareBuildRequest || !toolCalls.length) && useTools
+      && (softwareBuildRequest || /修复|修好|解决|排查|定位|诊断|重构|修改|编写|实现|复测|\b(?:fix|debug|refactor|implement|repair|retest)\b/iu.test(latestInstruction))
       && !explicitDelegation && !isCinematicDirectorTask && !desktopAutomationRequest && !browserAutomationRequest
       && !assetDiscoveryRequest && !videoDownloadRequest && !artifactGenerationRequest && projectDirectory
       && requiredToolNames.has(projectTerminalTool.name) && isSelectedProjectDirectory(projectDirectory, projectCommand.listAuthorizedRoots())
@@ -5844,7 +5844,7 @@ const auditMcpCall = (
         else if (mcpToolCallCount >= mcpToolCallLimit) mcpStop = 'max_calls';
       }
       const safeBudgetContinuation = ordinaryMcp && !deferredCalls.length && !mcpFollowupFailure
-        && !stalledMcpReason && ['max_steps', 'max_calls'].includes(mcpStop);
+        && !stalledMcpReason && ['max_steps', 'max_calls', 'deadline'].includes(mcpStop);
       const budgetContinuationQueued = safeBudgetContinuation
         ? (await execution?.requestSafeContinuationRecovery?.('tool_budget_continuation')) === true
         : false;

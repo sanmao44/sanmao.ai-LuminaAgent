@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd());
-const { defaultWritableProjectForAgentWork, isSoftwareProjectBuildRequest } = load('./packages/agent-core/software-project-request');
+const { defaultWritableProjectForAgentWork, isSoftwareProjectBuildRequest, priorSoftwareProjectBuildRequest } = load('./packages/agent-core/software-project-request');
 const projectExecution = load('./lib/agent/project-terminal-fallback');
 const { htmlFileRequirementIssues, isTextFileFallbackRequested, isHtmlFileGenerationRequested, makeTextFileFallbackCall } = load('./lib/agent/text-file-fallback');
 
@@ -11,6 +11,7 @@ test('software creation is distinct from video creation when media words describ
   const request = '帮我做一个支持音频、视频、文本及文件一键转码的小工具。';
   assert.equal(isSoftwareProjectBuildRequest(request), true);
   assert.equal(isSoftwareProjectBuildRequest('写个能一键转码音频、视频、文档的转换工具'), true);
+  assert.equal(isSoftwareProjectBuildRequest('写个能一键转码音频、视频、文档的转换工具，我要让 Windows 电脑一键启动。'), true);
   assert.equal(isSoftwareProjectBuildRequest('写一个能批量转换图片和视频格式的软件'), true);
   assert.equal(isSoftwareProjectBuildRequest('写一篇文档介绍这个转码工具'), false);
   assert.equal(isSoftwareProjectBuildRequest('帮我开发一个视频转码软件。'), true);
@@ -26,6 +27,31 @@ test('software creation is distinct from video creation when media words describ
   assert.equal(isSoftwareProjectBuildRequest('帮我做一个软件介绍文档。'), false);
   assert.equal(isSoftwareProjectBuildRequest('如何开发一个视频转码工具？'), false);
   assert.equal(isSoftwareProjectBuildRequest('这个工具支持哪些视频格式？'), false);
+});
+
+test('software build corrections retain the original project task and do not ask about installed tools', () => {
+  const build = '写个能一键转码音频、视频、文档的转换工具，我要让 Windows 电脑一键启动。';
+  const correction = '你给我文档干嘛？';
+  const clarification = '都要，我装没装FFmpeg？你不知道吗？还要问我？';
+  const firstFollowUp = [
+    { role: 'user', content: build },
+    { role: 'assistant', content: '已生成文档。' },
+    { role: 'user', content: correction },
+  ];
+  assert.equal(priorSoftwareProjectBuildRequest({ requestText: correction, messages: firstFollowUp }), build);
+  const secondFollowUp = [
+    ...firstFollowUp,
+    { role: 'assistant', content: '请问你是否安装 FFmpeg？' },
+    { role: 'user', content: clarification },
+  ];
+  assert.equal(priorSoftwareProjectBuildRequest({ requestText: clarification, messages: secondFollowUp }), build);
+  assert.equal(priorSoftwareProjectBuildRequest({ requestText: '都要，继续做。', messages: [
+    { role: 'user', content: build },
+    { role: 'assistant', content: '已生成文档。' },
+    { role: 'user', content: '换个话题，介绍一下 TypeScript。' },
+    { role: 'assistant', content: 'TypeScript 是……' },
+    { role: 'user', content: '都要，继续做。' },
+  ] }), null, 'an unrelated intervening request must not revive stale project work');
 });
 
 test('software creation without a workspace enters the actual HTML artifact and verification lane', () => {

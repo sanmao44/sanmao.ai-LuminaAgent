@@ -666,6 +666,8 @@ test('only recognized observations enter the model, with no free-form names, scr
   const manifest = JSON.stringify({ scripts: { test: 'private value', 'private-name': 'bad', lint: 42, build: 'sensitive' } });
   assert.deepEqual(read('cat package.json', manifest), { scripts: ['test', 'build'] });
   assert.deepEqual(read(probe, JSON.stringify({ scripts: ['test', 'private'], markers: ['src', '.env', 'secret.key'] })), { markers: ['src'], scripts: ['test'] });
+  assert.deepEqual(read(probe, JSON.stringify({ scripts: ['test', 'private'], markers: ['src', '.env'], tools: { ffmpeg: true, ffprobe: false, pandoc: true, soffice: false, privateExecutable: '/secret' } })), { markers: ['src'], scripts: ['test'], tools: { ffmpeg: true, ffprobe: false, pandoc: true, soffice: false } });
+  assert.deepEqual(read(probe, JSON.stringify({ scripts: [], markers: [], tools: { ffmpeg: 'yes', privateExecutable: '/secret' } })), { markers: [], scripts: [] }, 'untrusted values and unknown tools do not enter the observation');
   assert.deepEqual(read('Get-ChildItem -Name', 'other\r\npackage-lock.json\r\n.env\r\n'), { markers: ['package-lock.json'] });
   assert.deepEqual(read('node --version', 'v26.13.0\n'), { version: '26.13.0' });
   assert.deepEqual(read('npm test', '# tests 3\n# pass 2\n# fail 0\n'), { tests: { total: 3, passed: 2, failed: 0 } });

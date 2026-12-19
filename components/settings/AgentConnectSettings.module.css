@@ -61,33 +61,6 @@
   font-size: 12px;
 }
 
-.selectorLabel {
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.selector {
-  width: min(100%, 440px);
-  min-height: 40px;
-  padding: 8px 11px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--panel-2);
-  color: var(--text);
-  font: inherit;
-}
-
-.steps {
-  display: grid;
-  gap: 7px;
-  margin: 0;
-  padding-left: 21px;
-  color: var(--text-2);
-  font-size: 13px;
-  line-height: 1.6;
-}
-
 .config {
   max-width: 100%;
   margin: 0;
@@ -107,56 +80,74 @@
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
 }
 
+.instructionPreview {
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.instructionPreview summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.instructionPreview .config {
+  margin-top: 10px;
+}
+
 .configActions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
   color: var(--text-2);
   font-size: 12px;
 }
 
 .configActions small {
   flex-basis: 100%;
+  line-height: 1.5;
 }
 
-.primaryButton,
-.downloadButton {
+.primaryButton {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 37px;
-  padding: 8px 12px;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+  min-height: 42px;
+  padding: 0 16px;
+  border: 1px solid var(--accent);
   border-radius: 9px;
-  background: var(--accent-soft);
-  color: var(--accent-text);
+  background: var(--accent);
+  color: var(--panel);
   font: inherit;
-  font-size: 12px;
-  font-weight: 700;
-  text-decoration: none;
-  cursor: pointer;
-}
-
-.primaryButton:hover,
-.downloadButton:hover {
-  filter: brightness(1.05);
-}
-
-.limitation {
-  display: grid;
-  gap: 6px;
-  padding: 13px;
-  border: 1px solid color-mix(in srgb, #d89c38 35%, var(--line));
-  border-radius: 10px;
-  background: color-mix(in srgb, #d89c38 8%, var(--panel));
-  color: var(--text-2);
   font-size: 13px;
-  line-height: 1.6;
+  font-weight: 750;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
 }
 
-.limitation strong {
-  color: var(--text);
+.primaryButton:hover {
+  border-color: var(--accent-2);
+  background: var(--accent-2);
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--accent) 25%, transparent);
+  transform: translateY(-1px);
+}
+
+.primaryButton:focus-visible {
+  outline: 2px solid var(--modern-focus, var(--accent-2));
+  outline-offset: 3px;
+}
+
+.primaryButton:active {
+  transform: translateY(0);
+}
+
+.primaryButton:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
 }
 
 .error {

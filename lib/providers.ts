@@ -2432,7 +2432,7 @@ async function waitForUpscaleTask(provider: RuntimeProvider, initial: any, signa
   throw acceptedProviderTaskError(new Error('图片超分任务等待超时，请稍后到服务商控制台查看任务状态'), taskId);
 }
 
-export async function generateImage(provider: RuntimeProvider, rawModelId: string, input: ImageModelParameters & { prompt: string; aspectRatio?: string; count?: number; width?: number; height?: number; sizeMode?: 'system' | 'custom'; quality?: string; outputFormat?: ImageOutputFormat; responseFormat?: 'url' | 'b64_json'; background?: 'transparent' | 'opaque' | 'auto'; mask?: string; references?: string[] }, signal?: AbortSignal): Promise<GeneratedImage[]> {
+export async function generateImage(provider: RuntimeProvider, rawModelId: string, input: ImageModelParameters & { prompt: string; aspectRatio?: string; count?: number; width?: number; height?: number; sizeMode?: 'system' | 'custom'; quality?: string; outputFormat?: ImageOutputFormat; responseFormat?: 'url' | 'b64_json'; background?: 'transparent' | 'opaque' | 'auto'; mask?: string; references?: string[] }, signal?: AbortSignal, submission?: { idempotencyKey?: string }): Promise<GeneratedImage[]> {
   const rawReferences = input.references || [];
   if (rawReferences.some((reference) => typeof reference !== 'string' || !reference.trim())) throw new Error('参考图数据格式无效，请重新添加参考图后再提交。');
   const references = rawReferences.map(normalizeReference);
@@ -2472,7 +2472,7 @@ export async function generateImage(provider: RuntimeProvider, rawModelId: strin
     try {
       response = await fetchJson(endpoint, {
         method: 'POST',
-        headers: { ...authHeaders(provider), 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
+        headers: { ...authHeaders(provider), 'Content-Type': 'application/json', 'Idempotency-Key': submission?.idempotencyKey?.trim() || randomUUID() },
         body: JSON.stringify(payload),
       }, IMAGE_REQUEST_TIMEOUT, signal);
     } catch (error) {

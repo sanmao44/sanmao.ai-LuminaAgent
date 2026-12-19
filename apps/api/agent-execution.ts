@@ -402,9 +402,16 @@ function projectTerminalObservation(content: unknown): ProjectTerminalObservatio
       || Array.isArray(value.observation)) return;
     const observation = value.observation as Record<string, unknown>;
     if (!Array.isArray(observation.markers) || !Array.isArray(observation.scripts)) return;
+    const reported = observation.tools && typeof observation.tools === 'object' && !Array.isArray(observation.tools)
+      ? observation.tools as Record<string, unknown> : undefined;
+    const tools: NonNullable<ProjectTerminalObservation['tools']> = {};
+    for (const name of ['ffmpeg', 'ffprobe', 'pandoc', 'soffice'] as const) {
+      if (typeof reported?.[name] === 'boolean') tools[name] = reported[name];
+    }
     return {
       markers: observation.markers.filter((item): item is string => typeof item === 'string').slice(0, 32),
       scripts: observation.scripts.filter((item): item is string => typeof item === 'string').slice(0, 32),
+      ...(Object.keys(tools).length ? { tools } : {}),
     };
   } catch { return; }
 }

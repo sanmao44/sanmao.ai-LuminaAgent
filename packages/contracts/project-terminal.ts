@@ -83,11 +83,14 @@ export type AgentRustToolchainRequest = { channel: string; components: string[];
 export type AgentProjectRepairTarget = { path: string; line: number; column: number };
 
 /** A narrow projection of successful reads. Never include raw shell output, script bodies or arbitrary names. */
+export type ProjectToolAvailability = Partial<Record<'ffmpeg' | 'ffprobe' | 'pandoc' | 'soffice', boolean>>;
+
 export type ProjectTerminalObservation = {
   markers?: string[];
   scripts?: string[];
   version?: string;
   tests?: { total: number; passed: number; failed: number };
+  tools?: ProjectToolAvailability;
 };
 
 /** Explicit shell text is subject to the selected project policy. */

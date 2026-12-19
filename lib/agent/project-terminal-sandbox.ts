@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { accessSync, constants as fsConstants, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -64,6 +64,33 @@ function isSupportedRuntime(version: string, platform: NodeJS.Platform): boolean
   if (major === 24) return platform !== 'win32' || minor >= 21;
   if (major === 26) return platform !== 'win32' || minor >= 8;
   return false;
+}
+
+/** Make the application's already-installed media CLIs available to project commands. */
+function bundledMediaToolDirectories(appRoot: string): string[] {
+  try {
+    const root = realpathSync.native(appRoot);
+    const moduleApi = process.getBuiltinModule('node:module');
+    if (!moduleApi) return [];
+    const appRequire = moduleApi.createRequire(path.join(root, 'package.json'));
+    const executableSuffix = process.platform === 'win32' ? '.exe' : '';
+    const directories = new Set<string>();
+    const candidates = [
+      path.join(path.dirname(appRequire.resolve('ffmpeg-static')), `ffmpeg${executableSuffix}`),
+      path.join(path.dirname(appRequire.resolve('ffprobe-static')), 'bin', process.platform, process.arch, `ffprobe${executableSuffix}`),
+    ];
+    for (const candidate of candidates) {
+      try {
+        const executable = realpathSync.native(candidate);
+        const relative = path.relative(root, executable);
+        if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue;
+        if (!statSync(executable).isFile()) continue;
+        accessSync(executable, process.platform === 'win32' ? fsConstants.F_OK : fsConstants.X_OK);
+        directories.add(path.dirname(executable));
+      } catch { /* An unavailable or unsupported packaged binary is not exposed. */ }
+    }
+    return [...directories];
+  } catch { return []; }
 }
 
 function cargoHomeHasNoConfiguration(directory: string) {
@@ -162,6 +189,7 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
   const getNodeVersion = dependencies.getNodeVersion || (() => process.version);
   const getPlatform = dependencies.getPlatform || (() => process.platform);
   const getDataDirectory = dependencies.getDataDirectory || resolveLocalDataDir;
+  const mediaToolDirectories = bundledMediaToolDirectories(process.cwd());
 
   return async (input, options) => {
     const createdAt = performance.now();
@@ -336,6 +364,9 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
     try {
       tempDirectory = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'sanmao-agent-sandbox-')));
       const environment = safeEnvironment(getEnvironment(), tempDirectory);
+      if (mediaToolDirectories.length) {
+        environment.PATH = [...mediaToolDirectories, environment.PATH || ''].filter(Boolean).join(path.delimiter);
+      }
       if (dotnetToolchainRootDirectory) {
         const executable = path.join(dotnetToolchainRootDirectory, process.platform === 'win32' ? 'dotnet.exe' : 'dotnet');
         const executableInfo = lstatSync(executable);
@@ -481,8 +512,8 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
         process.platform === 'win32' ? { containerType: 'processcontainer' } : undefined,
       );
       const readonlyCandidates = options.readOnly
-        ? [...discovered.readonlyPaths, input.directory, ...(goModuleCacheDirectory ? [goModuleCacheDirectory] : []), ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(cargoCacheDirectory ? [cargoCacheDirectory] : []), ...(dotnetPackageCacheDirectory ? [dotnetPackageCacheDirectory] : []), ...(dotnetToolchainRootDirectory ? [dotnetToolchainRootDirectory] : []), ...(pythonToolchainRootDirectory ? [pythonToolchainRootDirectory] : []), ...(rustToolchainRootDirectory ? [rustToolchainRootDirectory] : [])]
-        : [...discovered.readonlyPaths, ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(dotnetToolchainRootDirectory ? [dotnetToolchainRootDirectory] : []), ...(pythonToolchainRootDirectory ? [pythonToolchainRootDirectory] : []), ...(rustToolchainRootDirectory ? [rustToolchainRootDirectory] : [])];
+        ? [...discovered.readonlyPaths, ...mediaToolDirectories, input.directory, ...(goModuleCacheDirectory ? [goModuleCacheDirectory] : []), ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(cargoCacheDirectory ? [cargoCacheDirectory] : []), ...(dotnetPackageCacheDirectory ? [dotnetPackageCacheDirectory] : []), ...(dotnetToolchainRootDirectory ? [dotnetToolchainRootDirectory] : []), ...(pythonToolchainRootDirectory ? [pythonToolchainRootDirectory] : []), ...(rustToolchainRootDirectory ? [rustToolchainRootDirectory] : [])]
+        : [...discovered.readonlyPaths, ...mediaToolDirectories, ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(dotnetToolchainRootDirectory ? [dotnetToolchainRootDirectory] : []), ...(pythonToolchainRootDirectory ? [pythonToolchainRootDirectory] : []), ...(rustToolchainRootDirectory ? [rustToolchainRootDirectory] : [])];
       const readonlyPaths = toolReadPaths(readonlyCandidates, writablePaths);
       const request: Parameters<MxcRuntime['spawn']>[0] = {
         containment: { type: 'process' },

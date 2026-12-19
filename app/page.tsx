@@ -4142,7 +4142,7 @@ export default function Page() {
         const scope = days ? `清理 90 天前的${deleteImages ? '日志和图片' : '日志'}` : `清空全部${deleteImages ? '日志和图片' : '日志'}`;
         setConfirmState({
             title: `${scope}？`,
-             text: deleteImages ? '将清理符合条件的服务端日志记录，并把日志中关联的本地图片文件移入回收站；回收站会保留 7 天。' : '只会清理服务端日志记录，生成图片会保留。此操作不可恢复。',
+             text: deleteImages ? '将清理符合条件的服务端日志记录；仍被画布、图库、聊天或保留日志引用的图片会保留，其余本地图片移入回收站并保留 7 天。' : '只会清理服务端日志记录，生成图片会保留。此操作不可恢复。',
             danger: true,
             confirmText: '确认清理',
             action: async ()=>{
@@ -4150,7 +4150,7 @@ export default function Page() {
                 try {
                     const data = await cleanupGenerationLogs(days, deleteImages);
                     await refreshGenerationLogs();
-                     notify(`已清理 ${data.removedLogs || 0} 条日志${deleteImages ? `，${data.deletedImages || 0} 个图片文件已移入回收站` : ''}`);
+                     notify(`已清理 ${data.removedLogs || 0} 条日志${deleteImages ? `，${data.deletedImages || 0} 个图片文件已移入回收站${data.preservedImages ? `，${data.preservedImages} 个仍被引用的图片已保留` : ''}` : ''}`);
                 } catch (error) {
                     notify(error instanceof Error ? error.message : '清理日志失败');
                 } finally{
@@ -4163,7 +4163,7 @@ export default function Page() {
         setCleanupBusy(true);
         try {
             const data = await previewGenerationLogCleanup(days, deleteImages);
-            notify(`预计清理 ${data.removedLogs || 0} 条日志${deleteImages ? `，${data.deletedImages || 0} 个图片文件将移入回收站` : ''}`);
+            notify(`预计清理 ${data.removedLogs || 0} 条日志${deleteImages ? `，${data.deletedImages || 0} 个图片文件将移入回收站${data.preservedImages ? `，${data.preservedImages} 个仍被引用的图片会保留` : ''}` : ''}`);
         } catch (error) { notify(error instanceof Error ? error.message : '预览清理失败'); }
         finally { setCleanupBusy(false); }
     }

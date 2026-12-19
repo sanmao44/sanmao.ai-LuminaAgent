@@ -2949,6 +2949,37 @@ test('a managed MCP tool-budget stop queues safe continuation before the incompl
   assert.match(output.body.message, /安全检查点自动继续/);
   assert.equal(output.body.verificationGap, 'tool_incomplete');
 });
+test('a managed MCP tool-loop deadline queues safe continuation from the last completed read', async () => {
+  const queuedReasons = [];
+  const checkpoints = [];
+  let clock = 0;
+  const execution = {
+    signal: new AbortController().signal,
+    checkpoint: async (options) => { checkpoints.push(options); },
+    now: () => clock,
+    requestSafeContinuationRecovery: async (reason) => { queuedReasons.push(reason); return true; },
+  };
+  const agent = harness({
+    mcpServers: [filesystemReadTestServer],
+    mcpTools: filesystemReadTestTools,
+    callMcpTool: async () => ({ isError: false, text: 'export const value = 1;' }),
+    reply: (_payload, count) => {
+      if (count === 1) return filesystemReadTestReply('deadline-read-1', 'read_text_file', 'first.ts');
+      clock = 8 * 24 * 60 * 60_000;
+      return { content: '还需要继续核对。' };
+    },
+  });
+  const output = await agent.postRaw(new Request('http://localhost/api/agent', {
+    method: 'POST',
+    body: JSON.stringify({ messages: [filesystemReadTestMessage], webMode: 'off' }),
+  }), execution);
+
+  assert.equal(output.kind, 'json');
+  assert.deepEqual(queuedReasons, ['tool_budget_continuation']);
+  assert.ok(checkpoints.some((checkpoint) => checkpoint?.completedToolCall === true));
+  assert.equal(agent.mcpCalls.length, 1);
+  assert.match(output.body.message, /安全检查点自动继续/);
+});
 test('MCP call limit gets one tool-free summary and settles as incomplete for JSON and SSE', async () => {
   for (const stream of [false, true]) {
     const agent = harness({
@@ -7830,9 +7861,11 @@ test('software build without Filesystem MCP reads, writes and verifies the selec
     describeProviderFailure: (error) => error instanceof Error ? error.stack || error.message : String(error),
     runProjectTerminal: async (request, runOptions) => {
       commands.push(request.command);
+      const observation = request.command === PROJECT_OBSERVATION_COMMAND;
+      const stdout = observation ? JSON.stringify({ markers: ['package.json'], scripts: ['test'], tools: { ffmpeg: true, ffprobe: true, pandoc: false, soffice: false } }) : '# tests 1\\n# pass 1\\n';
       runOptions.receipt?.onStep?.({ id: 'native-files-test', label: '沙箱终端命令', executable: 'npm', args: ['test'],
-        directory: root, state: 'succeeded', exitCode: 0, durationMs: 1, stdout: '# tests 1\\n# pass 1\\n', stderr: '', outputTruncated: false, started: true });
-      return { command: request.command, directory: root, exitCode: 0, stdout: '# tests 1\\n# pass 1\\n', stderr: '', durationMs: 1,
+        directory: root, state: 'succeeded', exitCode: 0, durationMs: 1, stdout, stderr: '', outputTruncated: false, started: true });
+      return { command: request.command, directory: root, exitCode: 0, stdout, stderr: '', durationMs: 1,
         timedOut: false, cancelled: false, outputTruncated: false };
     },
     reply: (payload, count) => {
@@ -7850,6 +7883,13 @@ test('software build without Filesystem MCP reads, writes and verifies the selec
         } }] };
       }
       if (count === 2) {
+        const observation = payload.messages.find((message) => message.role === 'tool' && message.content?.includes('\"observation\"'));
+        assert.match(observation?.content || '', /"ffmpeg":true/u, 'the read-only probe returns actual installed tool status');
+        return { content: null, tool_calls: [{ id: 'native-source-read', type: 'function', function: {
+          name: 'project_files_read', arguments: JSON.stringify({ operation: 'read', path: 'src/main.js' }),
+        } }] };
+      }
+      if (count === 3) {
         assert.match(payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'native-source-read')?.content || '', /export const value = 1/u);
         return { content: null, tool_calls: [{ id: 'native-source-edit', type: 'function', function: {
           name: 'project_files_write', arguments: JSON.stringify({ operation: 'edit', path: 'src/main.js', edits: [
@@ -7857,14 +7897,14 @@ test('software build without Filesystem MCP reads, writes and verifies the selec
           ] }),
         } }] };
       }
-      if (count === 3) {
+      if (count === 4) {
         assert.match(payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'native-source-edit')?.content || '', /"verified":true/u);
         assert.equal(readFileSync(target, 'utf8'), 'export const value = 2;\n');
         return { content: null, tool_calls: [{ id: 'native-project-test', type: 'function', function: {
           name: 'project_terminal', arguments: JSON.stringify({ command: 'npm test' }),
         } }] };
       }
-      if (count === 4) {
+      if (count === 5) {
         assert.match(payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'native-project-test')?.content || '', /"exitCode":0/u);
         return { content: '已在当前授权项目中读取并编辑源码，随后通过项目沙箱运行测试。' };
       }
@@ -7872,11 +7912,11 @@ test('software build without Filesystem MCP reads, writes and verifies the selec
     },
   });
 
-  const result = await agent.post([{ role: 'user', content: '写个能一键转码音频、视频、文档的转换工具' }], { projectDirectory: root });
+  const result = await agent.post([{ role: 'user', content: '写个能一键转码音频、视频、文档的转换工具，我要让 Windows 电脑一键启动。' }], { projectDirectory: root });
 
   assert.equal(result.message, '已在当前授权项目中读取并编辑源码，随后通过项目沙箱运行测试。');
   assert.equal(readFileSync(target, 'utf8'), 'export const value = 2;\n');
-  assert.deepEqual(commands, ['npm test']);
+  assert.deepEqual(commands, [PROJECT_OBSERVATION_COMMAND, 'npm test']);
   assert.equal(agent.mcpCalls.length, 0, 'project file access must not depend on a Filesystem MCP server');
   assert.equal(agent.discoveryCalls.length, 0, 'project file access must not trigger generic MCP discovery');
   assert.ok(content.includes('createObjectURL'));
@@ -10218,13 +10258,19 @@ test('创建软件任务会把 create_tree 写入真实项目，再把返回路�
     filesystemWriteRoots: [root],
     publicSettings: { mcpApprovalPolicy: 'full' },
     runProjectTerminal: async (request) => ({
-      ...request, exitCode: 0, stdout: 'tool started\n', stderr: '', durationMs: 1,
+      ...request, exitCode: 0, stdout: request.command === PROJECT_OBSERVATION_COMMAND
+        ? JSON.stringify({ markers: [], scripts: [], tools: { ffmpeg: true, ffprobe: true, pandoc: false, soffice: false } })
+        : 'tool started\n', stderr: '', durationMs: 1,
       timedOut: false, cancelled: false, outputTruncated: false,
     }),
     reply: (payload) => {
       const offered = (payload.tools || []).map((tool) => tool.function.name);
       const system = String(payload.messages.find((message) => message.role === 'system')?.content || '');
       const lastTool = payload.messages.findLast((message) => message.role === 'tool');
+      if (lastTool?.content?.includes('\"observation\"')) {
+        assert.ok(lastTool.content.includes('"ffmpeg":true'));
+        return { content: null, tool_calls: [inspectCall] };
+      }
       if (!lastTool) {
         assert.ok(offered.includes('project_files_write'));
         assert.ok(offered.includes('project_terminal'));
@@ -10254,6 +10300,6 @@ test('创建软件任务会把 create_tree 写入真实项目，再把返回路�
   });
 
   assert.equal(result.message, '工具已写入项目目录并通过启动检查。');
-  assert.deepEqual(agent.projectTerminalCalls.map((call) => call.command), [command]);
+  assert.deepEqual(agent.projectTerminalCalls.map((call) => call.command), [PROJECT_OBSERVATION_COMMAND, command]);
   assert.equal(readFileSync(path.join(root, 'tools/tiny-tool/src/main.js'), 'utf8'), 'console.log("tool started");\n');
 });

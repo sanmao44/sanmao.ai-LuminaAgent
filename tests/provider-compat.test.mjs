@@ -1896,7 +1896,7 @@ test('65535 image task polls its native task host and keeps every SVG layer resu
       type: 'openai-compatible', platform: '65535', baseUrl: 'https://api2.65535.space/v1', apiKey: 'test-key',
     }, 'gemini-nano-banana-3', {
       prompt: 'A geometric logo', imageTask: 'SVG_LAYERING', thinkingLevel: 'medium', count: 1,
-    });
+    }, undefined, { idempotencyKey: 'sanmao-image-canvas-task-stable-01' });
     assert.deepEqual(images, [
       { url: 'https://cdn.example.test/layer.svg' },
       { url: 'https://cdn.example.test/preview.png' },
@@ -1912,7 +1912,7 @@ test('65535 image task polls its native task host and keeps every SVG layer resu
   const submitted = JSON.parse(calls[0].init.body);
   assert.equal(submitted.input.generationConfig.imageConfig.task, 'SVG_LAYERING');
   assert.equal(submitted.input.generationConfig.thinkingConfig.thinkingLevel, 'MEDIUM');
-  assert.match(calls[0].init.headers['Idempotency-Key'], /^[0-9a-f-]{36}$/i);
+  assert.equal(calls[0].init.headers['Idempotency-Key'], 'sanmao-image-canvas-task-stable-01');
 });
 
 test('65535 image task retries polling after a 429 rate limit response', async () => {

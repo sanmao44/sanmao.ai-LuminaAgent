@@ -7,7 +7,7 @@ import { renderAngleOutput } from '@/lib/angle-image';
 import type { GeneratedImage } from '@/lib/types';
 import { isTrustedAppRequest } from '@/lib/auth';
 import { referenceRecordsForLog } from '@/lib/reference-images';
-import { MAX_IMAGE_REFERENCES, parseImageModelParameters, type CanvasImageIntentPreview, type ImageEditMaskPayload, type ImageOutputFormat, type ImageRequestMode, type ImageRequestOperation } from '@/packages/contracts/creative';
+import { MAX_IMAGE_REFERENCES, parseImageModelParameters, type CanvasImageIntentPreview, type ImageEditMaskPayload, type ImageOutputFormat, type ImageRequestMode, type ImageRequestOperation, type ImageTask } from '@/packages/contracts/creative';
 import { resolveCanvasImageRequestIntent } from '@/apps/api/image-intent-composition';
 import { normalizeGenerationSource, type GenerationSource } from '@/lib/generation-source';
 import { enforceLocalEditMask } from '@/lib/local-edit-composite';
@@ -135,7 +135,12 @@ export async function POST(request: Request) {
   let runtimeProviderId = '';
   let storagePath = '';
   let providerImages: GeneratedImage[] = [];
+  let deliverableImages: GeneratedImage[] | undefined;
+  let requestedImageTask: ImageTask | undefined;
+  let requiresLayeredComposite = false;
+  let layerCompositionAttempted = false;
   let providerImageTaskMetadata: GeneratedImage['providerTaskMetadata'];
+  let providerIdempotencyKey: string | undefined;
   let providerFinishedAt = 0;
   let localMaskSubmitted = false;
   let usedGenerationFallback = false;
@@ -189,10 +194,11 @@ export async function POST(request: Request) {
     const selectedCangyuanImageProfile = selectedGenerationRuntime?.provider.platform === 'cangyuan'
       ? getCangyuanImageModelProfile(selectedGenerationRuntime.model.rawId)
       : null;
-    const requestedImageTask = parsedImageParameters.value.imageTask;
+    requestedImageTask = parsedImageParameters.value.imageTask;
     const selectedIs65535 = selectedGenerationRuntime?.provider.platform === '65535'
       || /65535\.space/i.test(`${selectedGenerationRuntime?.provider.baseUrl || ''} ${selectedGenerationRuntime?.provider.videoBaseUrl || ''}`);
     const selectedBanana3 = Boolean(selectedIs65535 && is65535Banana3Model(selectedGenerationRuntime?.model.rawId || ''));
+    requiresLayeredComposite = Boolean(requestedImageTask && selectedBanana3);
     if (requestedImageTask && (requestedModelId === 'auto' || !selectedBanana3)) {
       return Response.json({ error: 'Banana 3 分层模式需要显式选择 65535 的 gemini-nano-banana-3 模型。' }, { status: 400 });
     }
@@ -459,6 +465,10 @@ export async function POST(request: Request) {
       angle: cameraPayload,
       references: referenceRecords.length ? referenceRecords : undefined,
     }, String(body.taskId || ''));
+    if (runtimeIs65535) {
+      providerIdempotencyKey = `sanmao-image-${logId}`;
+      await finishGenerationLog(logId, { idempotencyKey: providerIdempotencyKey }).catch(() => undefined);
+    }
     storagePath = (await getPublicState()).settings.imageStoragePath || '';
     downloadAuthForResult = imageDownloadAuth(runtime.provider);
     providerImages = await runImageModelCandidates(
@@ -470,7 +480,10 @@ export async function POST(request: Request) {
         runtime = candidate;
         runtimeProviderId = candidate.provider.id;
         downloadAuthForResult = imageDownloadAuth(candidate.provider);
-        if (imageOperation !== 'edit') return generateImage(candidate.provider, candidate.model.rawId, input, requestController.signal);
+        requiresLayeredComposite = Boolean(requestedImageTask
+          && candidate.provider.platform === '65535'
+          && is65535Banana3Model(candidate.model.rawId));
+        if (imageOperation !== 'edit') return generateImage(candidate.provider, candidate.model.rawId, input, requestController.signal, { idempotencyKey: providerIdempotencyKey });
         try {
           return await editImage(candidate.provider, candidate.model.rawId, { ...input, references: providerReferences, mask, fidelity: camera?.viewpoint ? 'high' : camera ? 'low' : body.fidelity === 'low' ? 'low' : 'high' }, requestController.signal);
         } catch (error) {
@@ -478,7 +491,7 @@ export async function POST(request: Request) {
           usedGenerationFallback = true;
           operationForLog = 'generate';
           modeForLog = 'generate';
-          return generateImage(candidate.provider, candidate.model.rawId, input, requestController.signal);
+          return generateImage(candidate.provider, candidate.model.rawId, input, requestController.signal, { idempotencyKey: providerIdempotencyKey });
         }
       },
       { allowFallbackBeforeProviderSubmission: requestedModelId === 'auto' },
@@ -503,11 +516,15 @@ export async function POST(request: Request) {
       : orientationSafeImages;
     if (requestController.signal.aborted && !normalizedImages.length) throw requestController.signal.reason || new Error('GENERATION_CANCELLED');
     providerFinishedAt = Date.now();
-    const generatedImages = requestedImageTask
-      && runtime.provider.platform === '65535'
-      && is65535Banana3Model(runtime.model.rawId)
-      ? [await compose65535LayeredImage(normalizedImages, requestedImageTask, downloadAuthForResult)]
-      : normalizedImages;
+    let generatedImages = normalizedImages;
+    if (requestedImageTask) {
+      requiresLayeredComposite = runtime.provider.platform === '65535'
+        && is65535Banana3Model(runtime.model.rawId);
+      if (!requiresLayeredComposite) throw new Error('当前服务商没有返回 Banana 3 分层结果，已停止散开发图层。');
+      layerCompositionAttempted = true;
+      generatedImages = [await compose65535LayeredImage(normalizedImages, requestedImageTask, downloadAuthForResult)];
+    }
+    deliverableImages = generatedImages;
     const stored = await persistGenerationResult({ images: generatedImages, storagePath, startedAt, providerFinishedAt, logId, downloadAuth: downloadAuthForResult });
     await saveProviderImageTaskMetadata(logId, providerImageTaskMetadata);
     return Response.json({ ok: true, images: stored.images, mode: usedGenerationFallback ? 'generate-fallback' : imageOperation === 'edit' ? 'reference' : 'generate', operation: usedGenerationFallback ? 'generate' : imageOperation, ...(usedGenerationFallback ? { warning: '当前服务商不支持图片修改接口，已按普通生图生成新图。' } : {}), model: { id: runtime.model.id, name: runtime.model.displayName, provider: runtime.provider.name }, camera: cameraPayload, storagePath: stored.path });
@@ -518,29 +535,61 @@ export async function POST(request: Request) {
     const upstreamStatus = Number((error as Error & { providerStatus?: number; status?: number }).providerStatus || (error as Error & { status?: number }).status || 0);
     if (runtimeProviderId && (upstreamStatus === 401 || upstreamStatus === 403)) await markProviderCredentialFailure(runtimeProviderId).catch(() => undefined);
     if (!localMaskSubmitted && providerImages.some((image) => Boolean(String(image.url || '').trim()))) {
-      const postProcessError = error instanceof Error ? error.message : '图片后处理失败';
-      const providerResult = await persistGenerationResult({
-        images: providerImages,
-        storagePath,
-        startedAt,
-        providerFinishedAt: providerFinishedAt || Date.now(),
-        logId,
-        downloadAuth: downloadAuthForResult,
-      }).catch(() => ({ images: providerImages, path: storagePath, remoteFallbacks: [] }));
-      await saveProviderImageTaskMetadata(logId, providerImageTaskMetadata);
-      return Response.json({
-        ok: true,
-        images: providerResult.images,
-        storagePath: providerResult.path,
-        mode: usedGenerationFallback ? 'generate-fallback' : operationForLog === 'edit' ? 'reference' : 'generate',
-        operation: operationForLog,
-        ...(usedGenerationFallback ? { warning: `图片已生成，但本地后处理未完成：${postProcessError}；当前服务商不支持图片修改接口，已按普通生图生成新图。` } : { warning: `图片已生成，但本地后处理未完成：${postProcessError}` }),
-      });
+      if (requestedImageTask) {
+        if (requiresLayeredComposite) {
+          if (!deliverableImages && !layerCompositionAttempted) {
+            layerCompositionAttempted = true;
+            try {
+              deliverableImages = [await compose65535LayeredImage(providerImages, requestedImageTask, downloadAuthForResult)];
+            } catch (compositionError) {
+              error = compositionError;
+            }
+          }
+          if (deliverableImages?.length) {
+            const providerResult = await persistGenerationResult({
+              images: deliverableImages,
+              storagePath,
+              startedAt,
+              providerFinishedAt: providerFinishedAt || Date.now(),
+              logId,
+              downloadAuth: downloadAuthForResult,
+            }).catch(() => ({ images: deliverableImages!, path: storagePath, remoteFallbacks: [] }));
+            await saveProviderImageTaskMetadata(logId, providerImageTaskMetadata);
+            return Response.json({
+              ok: true,
+              images: providerResult.images,
+              storagePath: providerResult.path,
+              mode: usedGenerationFallback ? 'generate-fallback' : operationForLog === 'edit' ? 'reference' : 'generate',
+              operation: operationForLog,
+              ...(usedGenerationFallback ? { warning: '分层图片已合并为单个预览节点。' } : {}),
+            });
+          }
+        }
+      } else {
+        const postProcessError = error instanceof Error ? error.message : '图片后处理失败';
+        const providerResult = await persistGenerationResult({
+          images: providerImages,
+          storagePath,
+          startedAt,
+          providerFinishedAt: providerFinishedAt || Date.now(),
+          logId,
+          downloadAuth: downloadAuthForResult,
+        }).catch(() => ({ images: providerImages, path: storagePath, remoteFallbacks: [] }));
+        await saveProviderImageTaskMetadata(logId, providerImageTaskMetadata);
+        return Response.json({
+          ok: true,
+          images: providerResult.images,
+          storagePath: providerResult.path,
+          mode: usedGenerationFallback ? 'generate-fallback' : operationForLog === 'edit' ? 'reference' : 'generate',
+          operation: operationForLog,
+          ...(usedGenerationFallback ? { warning: `图片已生成，但本地后处理未完成：${postProcessError}；当前服务商不支持图片修改接口，已按普通生图生成新图。` } : { warning: `图片已生成，但本地后处理未完成：${postProcessError}` }),
+        });
+      }
     }
     const cancelled = requestController.signal.aborted || (error instanceof Error && error.message === 'GENERATION_CANCELLED');
     const providerPossiblyAccepted = !cancelled && Boolean((error as { providerPossiblyAccepted?: boolean; providerAcceptedTask?: boolean } | null)?.providerPossiblyAccepted || (error as { providerAcceptedTask?: boolean } | null)?.providerAcceptedTask);
     const providerTaskId = String((error as { providerTaskId?: unknown } | null)?.providerTaskId || '').trim() || undefined;
-    const errorMessage = error instanceof Error ? error.message : '生图失败';
+    const errorMessage = error instanceof Error ? error.message : requestedImageTask ? '分层结果合成失败，已阻止图层散落到画布。' : '生图失败';
     const localEditFailure = localMaskSubmitted && providerImages.some((image) => Boolean(String(image.url || '').trim()));
     const pendingMessage = upstreamStatus === 402 && providerTaskId
       ? `服务商任务已接收，但查询返回余额不足（HTTP 402）。补足余额后请用任务编号 ${providerTaskId} 查询结果，不要重新提交。`

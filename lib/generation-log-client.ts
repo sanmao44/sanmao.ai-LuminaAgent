@@ -8,7 +8,7 @@ export type GenerationLogListResult = {
   hasMore?: boolean;
 };
 export type GenerationLogResult = { log: GenerationLog | null };
-export type GenerationLogCleanupResult = { removedLogs?: number; deletedImages?: number; dryRun?: boolean };
+export type GenerationLogCleanupResult = { removedLogs?: number; deletedImages?: number; preservedImages?: number; dryRun?: boolean };
 
 async function readJson<T>(response: Response): Promise<T> {
   const data = await response.json().catch(() => ({}));

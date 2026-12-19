@@ -202,12 +202,22 @@ test("does not create a new canvas node projection when a video task snapshot is
   );
 });
 
-test("projects image variant provenance and duration without owning node creation", () => {
+test("projects image variant provenance, duration, and editable layer set without owning node creation", () => {
   const params = { kind: "image", model: "image-model", count: 1 };
+  const layerSet = {
+    task: "RASTER_LAYERING",
+    width: 1530,
+    height: 2720,
+    layers: [
+      { id: "background", name: "背景", url: "/background.png", mimeType: "image/png" },
+      { id: "foreground", name: "前景 1", url: "/foreground.png", mimeType: "image/png" },
+    ],
+  };
   const data = batch.canvasVariantImageNodeData({
     taskId: "image-task-1",
     prompt: "portrait",
     params,
+    layerSet,
     operation: "reference-generate",
     linkedIds: ["prompt-1", "image-1"],
     sourceGeneratorId: "generator-1",
@@ -222,6 +232,7 @@ test("projects image variant provenance and duration without owning node creatio
   assert.deepEqual(data, {
     role: "变体结果",
     model: "provider-image-model",
+    layerSet,
     generation: {
       kind: "image",
       prompt: "portrait",

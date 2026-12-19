@@ -6269,6 +6269,7 @@ export default function SuperCanvas() {
                     taskId,
                     prompt,
                     params: clone(imageParams),
+                    ...(image.layerSet ? { layerSet: image.layerSet } : {}),
                     operation: result.operation ?? (
                       result.mode === "generate-fallback"
                         ? "generate"
@@ -7056,10 +7057,12 @@ export default function SuperCanvas() {
       position: Point,
       status: "running" | "completed" | "failed",
       durationMs?: number,
+      layerSet?: CanvasNode["data"]["layerSet"],
     ) => ({
       ...createMedia("image", url, name, position, {
         role: source ? "图片续生成结果" : "恢复任务生成结果",
         model: params.model,
+        ...(layerSet ? { layerSet } : {}),
         ...((params.mask || outpaintMaskUrl) && source ? { maskApplied: true, maskSourceNodeId: source.id } : {}),
         ...(isOutpaintSource && source?.data.imageOperation
           ? {
@@ -7193,6 +7196,7 @@ export default function SuperCanvas() {
           },
           "completed",
           generationDurationMs,
+          image.layerSet,
         );
         outputs.push({
           ...output,
@@ -7203,7 +7207,7 @@ export default function SuperCanvas() {
           ),
         });
       });
-      const firstData = createOutput(result.images[0].url, "继续生成图片 1", pendingPositioned, "completed", generationDurationMs).data;
+      const firstData = createOutput(result.images[0].url, "继续生成图片 1", pendingPositioned, "completed", generationDurationMs, result.images[0].layerSet).data;
       const extraEdges = outputs.flatMap((output) => [
         ...(source ? [{
           id: uid("edge"),

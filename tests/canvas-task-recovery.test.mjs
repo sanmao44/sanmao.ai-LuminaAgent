@@ -255,6 +255,27 @@ test('recovery retains every image, the placeholder identity, and its placement'
   assert.equal(document.edges.length, 2);
 });
 
+test('a layered image task restores one composite node with its editable source layers', () => {
+  const layerSet = {
+    task: 'RASTER_LAYERING',
+    width: 1530,
+    height: 2720,
+    layers: [
+      { id: 'background', name: '背景', url: '/background.png', mimeType: 'image/png' },
+      { id: 'foreground', name: '前景 1', url: '/foreground.png', mimeType: 'image/png' },
+    ],
+  };
+  const document = recoverCanvasTask(fixture(), {
+    ...input,
+    urls: ['/composite.png'],
+    imageLayerSets: [layerSet],
+  });
+  const results = document.nodes.filter((node) => node.data.role === '生成结果');
+  assert.equal(results.length, 1);
+  assert.equal(results[0].data.url, '/composite.png');
+  assert.deepEqual(results[0].data.layerSet, layerSet);
+});
+
 test('recovered outpaint batches retain original-pixel protection metadata on every image', () => {
   const document = fixture();
   const operation = {
@@ -576,6 +597,37 @@ test('image variant recovery restores only its own output and is idempotent afte
   });
   assert.equal(repeated.nodes.filter((node) => node.data.url === '/variant-a.png').length, 1);
   assert.equal(repeated.edges.filter((edge) => edge.target === output.id).length, 1);
+});
+
+test('image variant recovery attaches late layer metadata to its existing composite node', () => {
+  const generator = load('./canvas/model').createGenerator('image', { x: 40, y: 60 });
+  generator.id = 'variant-generator';
+  generator.data.status = 'running';
+  generator.data.variantBatchId = 'batch-a';
+  generator.data.params = params;
+  generator.data.variantStates = [
+    { id: 'variant-1', instruction: 'first', status: 'running', resultIds: [], taskIds: ['task-a'], updatedAt: 100 },
+  ];
+  const existing = createMedia('image', '/variant-a.png', '图片变体 1-1', { x: 500, y: 60 }, {
+    role: '变体结果',
+    generation: { kind: 'image', prompt: 'first', params, taskId: 'task-a', createdAt: 100 },
+  });
+  existing.id = 'existing-composite';
+  const document = normalizeDocument({ nodes: [generator, existing], edges: [], groups: [] });
+  const layerSet = {
+    task: 'RASTER_LAYERING', width: 1530, height: 2720,
+    layers: [{ id: 'background', name: '背景', url: '/background.png', mimeType: 'image/png' }],
+  };
+
+  const recovered = recoverCanvasTask(document, {
+    nodeId: 'variant-generator', taskId: 'task-a', status: 'success',
+    urls: ['/variant-a.png'], imageLayerSets: [layerSet], imageParams: params,
+  });
+  const output = recovered.nodes.find((node) => node.id === 'existing-composite');
+
+  assert.deepEqual(output.data.layerSet, layerSet);
+  assert.equal(recovered.nodes.filter((node) => node.data.url === '/variant-a.png').length, 1);
+  assert.equal(recovered.edges.filter((edge) => edge.target === 'existing-composite').length, 1);
 });
 
 test('late task from a previous variant retry cannot complete the latest attempt', () => {

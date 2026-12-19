@@ -8,13 +8,37 @@ const SOFTWARE_ASK_SHAPE = /^(?:如何|怎么|怎样|为什么|请问|能否|能
 const CONTENT_ABOUT_SOFTWARE = /(?:宣传|介绍|演示|教学|教程|讲解|说明|科普|广告|\bpromo(?:tional)?\b|\btutorial\b|\bexplainer\b).{0,30}(?:工具|软件|应用|程序|平台|系统|tool|software|app|program|platform|system)|(?:工具|软件|应用|程序|平台|系统|tool|software|app|program|platform|system).{0,30}(?:宣传视频|介绍视频|演示视频|教学视频|教程|讲解|说明文档|\bpromo(?:tional)? video\b|\btutorial\b)/iu;
 const SOFTWARE_TARGET_AT_END = /(?:小工具|工具|软件|应用|程序|网站|平台|系统|转换器|转码器|\btool\b|\bsoftware\b|\bapp\b|\bprogram\b|\bwebsite\b|\bconverter\b|\btranscoder\b)\s*(?:吧|呢)?[。.!！?？]*$/iu;
 const SOFTWARE_FEATURE_AFTER_TARGET = /(?:小工具|工具|软件|应用|程序|网站|平台|系统|转换器|转码器|\btool\b|\bsoftware\b|\bapp\b|\bprogram\b|\bwebsite\b|\bconverter\b|\btranscoder\b).{0,80}(?:能够|可以|支持|包含|具有|带有|用于|用来|处理|转换|管理|生成|导出|导入|读取|写入|部署|运行|连接|\bthat\b|\bwhich\b|\bto\b|\bwith\b)/iu;
+const SOFTWARE_PURPOSE_AFTER_TARGET = /(?:[，,。；;]\s*)?(?:我(?:要|想|需要)(?:让|要|在|用)?|让|希望|方便|便于|可在|用于).{0,80}(?:启动|运行|使用|打开|部署|安装|Windows|电脑|桌面|本机|本地|一键|\bwindows\b|\bdesktop\b|\blocal\b)/iu;
+const SOFTWARE_PROJECT_FOLLOW_UP = /^(?:(?:都要|全部|全都|继续|好|好的|可以|对|是|行)(?:[，,。；;！!？?\s]|$)|(?:你给我|为什么给我|给我).{0,20}(?:文档|word|方案|代码).{0,12}(?:干嘛|做什么|有什么用)|(?:我装没装|我有没有装|你不知道|还要问我|不是我要|我说的是|这不是|无关|不相关|偏题|别再问|不要再问|应该直接|我需要的是))/iu;
 
 export function isSoftwareProjectBuildRequest(input: string) {
   const text = String(input || '').replace(/\s+/gu, ' ').trim();
   return Boolean(text) && !SOFTWARE_ASK_SHAPE.test(text)
     && !CONTENT_ABOUT_SOFTWARE.test(text)
     && SOFTWARE_ACTION.test(text) && SOFTWARE_TARGET.test(text)
-    && (SOFTWARE_TARGET_AT_END.test(text) || SOFTWARE_FEATURE_AFTER_TARGET.test(text));
+    && (SOFTWARE_TARGET_AT_END.test(text) || SOFTWARE_FEATURE_AFTER_TARGET.test(text) || SOFTWARE_PURPOSE_AFTER_TARGET.test(text));
+}
+
+/** Recover a concrete software task when the latest turn corrects its failed delivery. */
+export function priorSoftwareProjectBuildRequest(input: {
+  requestText: string;
+  messages: readonly { role: string; content: string }[];
+}): string | null {
+  const requestText = String(input.requestText || '').replace(/\s+/gu, ' ').trim();
+  if (!SOFTWARE_PROJECT_FOLLOW_UP.test(requestText)) return null;
+  const messages = Array.isArray(input.messages) ? input.messages : [];
+  const userTurns = messages.flatMap((message, index) => message.role === 'user'
+    ? [{ index, content: String(message.content || '') }] : []);
+  const currentUser = userTurns.at(-1);
+  if (!currentUser) return null;
+  for (let userIndex = userTurns.length - 2; userIndex >= 0; userIndex -= 1) {
+    const candidate = userTurns[userIndex];
+    if (!isSoftwareProjectBuildRequest(candidate.content)) continue;
+    if (userTurns.slice(userIndex + 1, -1).some((message) => !SOFTWARE_PROJECT_FOLLOW_UP.test(message.content))) return null;
+    if (!messages.slice(candidate.index + 1, currentUser.index).some((message) => message.role === 'assistant')) return null;
+    return candidate.content.trim();
+  }
+  return null;
 }
 
 /** Auto-select one previously authorized writable root when this turn is concrete project work. */

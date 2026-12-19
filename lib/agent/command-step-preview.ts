@@ -57,9 +57,13 @@ export function commandStepPreview(step: AgentCommandStep, project = false): Age
     const observation = projectObservation({ ...step, command: step.executable.includes('MXC 操作系统沙箱')
       ? step.args.join(' ') : [step.executable, ...step.args].join(' ') }, PROJECT_OBSERVATION_COMMAND);
     if (observation?.version) output.stdout = `版本：${observation.version}`;
-    if (observation?.scripts || observation?.markers) {
+    if (observation?.scripts || observation?.markers || observation?.tools) {
+      const toolLabels = { ffmpeg: 'FFmpeg', ffprobe: 'ffprobe', pandoc: 'Pandoc', soffice: 'LibreOffice' } as const;
+      const tools = observation.tools ? Object.entries(observation.tools).map(([name, available]) =>
+        (toolLabels[name as keyof typeof toolLabels] || name) + '：' + (available ? '可用' : '未发现')) : [];
       output.stdout = [observation.markers && `项目标记：${observation.markers.join('、') || '未发现'}`,
-        observation.scripts && `常用脚本：${observation.scripts.join('、') || '未发现'}`].filter(Boolean).join('\n');
+        observation.scripts && `常用脚本：${observation.scripts.join('、') || '未发现'}`,
+        tools.length ? '本机媒体工具：' + tools.join('，') : ''].filter(Boolean).join('\n');
     }
   }
   return {

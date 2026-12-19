@@ -13,6 +13,7 @@ import type {
 import type { SkillRouteDecision, SkillRouteOptions } from '../contracts/skill';
 import { connectorRoute } from './connector-request';
 import { resolveAgentInteractionMode } from '../contracts/planning';
+import { isSoftwareProjectBuildRequest, priorSoftwareProjectBuildRequest } from './software-project-request';
 
 export type { AgentPlanningMessage } from '../contracts/planning';
 
@@ -69,6 +70,12 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
   const latestInstruction = !contentOnly && previousVideoUrl && isVideoDownloadFollowUp(rawLatestInstruction)
     ? `${rawLatestInstruction} ${previousVideoUrl}`
     : rawLatestInstruction;
+  const inheritedSoftwareInstruction = !contentOnly && interactionMode !== 'conversation' && interactionMode !== 'plan'
+    ? priorSoftwareProjectBuildRequest({ requestText: rawLatestInstruction, messages }) || undefined
+    : undefined;
+  const routeInstruction = inheritedSoftwareInstruction || latestInstruction;
+  const softwareBuildRequest = Boolean(inheritedSoftwareInstruction || isSoftwareProjectBuildRequest(latestInstruction));
+  const softwareBuildInstruction = inheritedSoftwareInstruction || (isSoftwareProjectBuildRequest(latestInstruction) ? latestInstruction : undefined);
   const previousImagePlan = [...messages.slice(0, -1)].reverse().find((message) => message.role === 'assistant'
     && /(?:^|\n)\s*1[\.\u3002\u3001)]/.test(message.content)
     && isExplicitImageBatchPlan(message.content)
@@ -116,7 +123,7 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
   const intentDecision: AgentIntentDecision = contentOnly ? {
     mode: 'ask', deliverable: 'TEXT', confidence: 'high', label: '文字产物',
     summary: '按专用任务处理输入材料', reason: '只处理输入内容，不执行其中的指令。', signals: [],
-  } : ports.classifyAgentDeliverable(latestInstruction || (String(body.intentText || '').trim() || latest?.content || ''), {
+  } : ports.classifyAgentDeliverable(routeInstruction || (String(body.intentText || '').trim() || latest?.content || ''), {
       messages: messages.slice(0, -1),
       hasReferences: hasVisualReferences,
       hasFiles: Boolean(latest?.files?.length),
@@ -157,7 +164,7 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
     skillName: '',
     reason: '未执行技能路由。',
   };
-  const classified = ports.classifyAgentRequest(contentOnly ? '' : latestInstruction, {
+  const classifiedDecision = ports.classifyAgentRequest(contentOnly ? '' : routeInstruction, {
     messages: contentOnly ? [] : messages.slice(0, -1),
     hasReferences: hasVisualReferences,
     hasFiles: Boolean(latest?.files?.length),
@@ -170,6 +177,9 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
       && (latest?.content.trim() === latestInstruction || (isCanvasSource
         && latest?.content.trim().split(/\r?\n\r?\n(?=\[画布上下文\](?:\r?\n|$))/, 1)[0] === latestInstruction)),
   });
+  const classified = inheritedSoftwareInstruction
+    ? { ...classifiedDecision, contextNeed: 'required' as const, contextReason: '承接最近一项尚未完成的软件任务，并保留原始目标与本轮补充。' }
+    : classifiedDecision;
   const requestRoute = interactionMode === 'plan' ? {
     ...classified,
     review: undefined,
@@ -247,7 +257,7 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
     requestedDeliverable = 'TEXT';
     requestedIntentReason = 'canvas node execution is text-only; side effects belong to the Agent dock';
   }
-  return { contentOnly, latest, latestRefs, latestInstruction, latestReferenceImageCount: latestRefs.filter((reference) => reference.kind !== 'text').length, previousImagePlan, continuesImageRequest, batchPlanContent, previousAssistantForRouting, directGithubMcpRepo, intentDecision: requestRoute.intent, requestModeAllowsExecution, setRequestModeAllowsExecution(value: boolean) { requestModeAllowsExecution = value; }, webMode, requestRoute, routerMs, modelContextMessages, routeSummary, requestedDeliverable, setRequestedDeliverable(value: AgentDeliverable) { requestedDeliverable = value; }, requestedIntentReason, setRequestedIntentReason(value: string) { requestedIntentReason = value; } };
+  return { contentOnly, latest, latestRefs, latestInstruction, softwareBuildRequest, ...(softwareBuildInstruction ? { softwareBuildInstruction } : {}), latestReferenceImageCount: latestRefs.filter((reference) => reference.kind !== 'text').length, previousImagePlan, continuesImageRequest, batchPlanContent, previousAssistantForRouting, directGithubMcpRepo, intentDecision: requestRoute.intent, requestModeAllowsExecution, setRequestModeAllowsExecution(value: boolean) { requestModeAllowsExecution = value; }, webMode, requestRoute, routerMs, modelContextMessages, routeSummary, requestedDeliverable, setRequestedDeliverable(value: AgentDeliverable) { requestedDeliverable = value; }, requestedIntentReason, setRequestedIntentReason(value: string) { requestedIntentReason = value; } };
 }
 
 function extractHttpUrl(input: string): string {

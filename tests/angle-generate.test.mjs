@@ -32,12 +32,13 @@ test('model capability matching requires every capability and rejects incomplete
 });
 
 function harness(options = {}) {
-  const calls = { edits: [], generations: [], composites: [], logs: [], finishes: [], persisted: [], releases: 0, modelLookups: [], generationLookups: [], capabilityLookups: [], candidateLookups: [], intentInputs: [] };
+  const calls = { edits: [], generations: [], generationSubmissions: [], composites: [], logs: [], finishes: [], persisted: [], releases: 0, modelLookups: [], generationLookups: [], capabilityLookups: [], candidateLookups: [], intentInputs: [] };
   const runtime = options.runtime || { provider: { id: 'test-provider', name: 'Test' }, model: { id: 'test-edit', rawId: 'gpt-image-2', displayName: 'Test Edit', capabilities: ['generate', 'edit', 'reference'] } };
   const route = load(routeSource, {
     '@/lib/angle-control': angle,
     '@/lib/cangyuan-image-capabilities': cangyuanImageCapabilities,
     '@/lib/65535-image-capabilities': image65535Capabilities,
+    '@/lib/65535-image-layer-results': { compose65535LayeredImage: async images => images[0] },
     '@/apps/api/image-intent-composition': {
       resolveCanvasImageRequestIntent: async input => {
         calls.intentInputs.push(input);
@@ -55,7 +56,7 @@ function harness(options = {}) {
         if (options.editError) throw options.editError;
         return options.editImages || [];
       },
-      generateImage: async (_provider, _model, input) => { calls.generations.push(input); return options.generationImages || []; },
+      generateImage: async (_provider, _model, input, _signal, submission) => { calls.generations.push(input); calls.generationSubmissions.push(submission); return options.generationImages || []; },
       imageDownloadAuth: () => undefined,
       isProviderEndpointNotFound: error => error?.providerFailureKind === 'http' && error?.providerStatus === 404,
     },
@@ -79,7 +80,7 @@ function harness(options = {}) {
       markProviderCredentialFailure: async () => {},
     },
     '@/lib/generation-log': {
-      startGenerationLog: async input => { calls.logs.push(input); return 'test-log'; },
+      startGenerationLog: async (input, requestedId) => { calls.logs.push(input); return requestedId || 'test-log'; },
       finishGenerationLog: async (_id, patch) => { calls.finishes.push(patch); },
       appendGenerationLog: async () => {},
     },
@@ -459,6 +460,35 @@ test('65535 Banana 3 layer settings reach the selected generation runtime withou
   assert.equal(api.calls.generations[0].thinkingLevel, 'high');
   assert.equal(api.calls.generations[0].includeThoughts, true);
   assert.deepEqual(api.calls.generations[0].references, undefined);
+});
+
+test('65535 image submissions reuse the generation log id as their persisted idempotency key', async () => {
+  const runtime = {
+    provider: { id: '65535', name: '65535', platform: '65535', baseUrl: 'https://api2.65535.space/v1' },
+    model: { id: 'banana3', rawId: 'gemini-nano-banana-3', displayName: 'Banana 3', capabilities: ['generate', 'reference'] },
+  };
+  const api = harness({ runtime, generationImages: [{ url: 'https://provider.example/layer.png' }] });
+  const response = await api.post({
+    taskId: 'canvas-task-stable-01',
+    model: 'banana3',
+    imageOperation: 'generate',
+    prompt: 'A layered scene',
+    imageTask: 'RASTER_LAYERING',
+  });
+  assert.equal(response.status, 200);
+  const retriedResponse = await api.post({
+    taskId: 'canvas-task-stable-01',
+    model: 'banana3',
+    imageOperation: 'generate',
+    prompt: 'A layered scene',
+    imageTask: 'RASTER_LAYERING',
+  });
+  assert.equal(retriedResponse.status, 200);
+  assert.deepEqual(api.calls.generationSubmissions.map(item => item.idempotencyKey), [
+    'sanmao-image-canvas-task-stable-01',
+    'sanmao-image-canvas-task-stable-01',
+  ]);
+  assert.ok(api.calls.finishes.some(patch => patch.idempotencyKey === 'sanmao-image-canvas-task-stable-01'));
 });
 
 test('65535 Banana 3 SVG layering rejects sizes above 2K before provider submission', async () => {

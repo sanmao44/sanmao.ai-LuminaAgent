@@ -130,6 +130,48 @@ test('Agent planning passes trusted project write context into the software deli
   assert.equal(project.requestRoute.tools.useFilesystemMcp, true);
 });
 
+test('Agent planning carries a corrected software build through clarification turns', () => {
+  const { planAgentRequest } = load('./packages/agent-core/request-planning');
+  const planningPorts = {
+    ...load('./lib/agent-web'), ...load('./lib/agent-intent'), ...load('./lib/agent-context'),
+    ...load('./lib/agent-routing'), ...load('./lib/creative-references'),
+  };
+  const build = '写个能一键转码音频、视频、文档的转换工具，我要让 Windows 电脑一键启动。';
+  const corrected = [
+    { role: 'user', content: build },
+    { role: 'assistant', content: '已生成无关文档。' },
+    { role: 'user', content: '你给我文档干嘛？' },
+  ];
+  const plan = planAgentRequest({
+    body: { webMode: 'off', interactionMode: 'work' }, messages: corrected,
+    isCanvasSource: false, isCanvasNodeExecution: false, canvasTargetNodeIds: [], canvasTargetKind: 'none',
+    canvasTargetOperation: 'generate', projectWritable: true, ports: planningPorts,
+  });
+  assert.equal(plan.softwareBuildRequest, true);
+  assert.equal(plan.softwareBuildInstruction, build);
+  assert.equal(plan.intentDecision.mode, 'execute');
+  assert.equal(plan.requestModeAllowsExecution, true);
+  assert.equal(plan.requestRoute.filesystem, true);
+  assert.equal(plan.requestRoute.contextNeed, 'required');
+  assert.ok(plan.modelContextMessages.some((message) => message.role === 'user' && message.content === build));
+  assert.ok(plan.modelContextMessages.some((message) => message.role === 'user' && message.content === '你给我文档干嘛？'));
+
+  const completeHistory = [
+    ...corrected,
+    { role: 'assistant', content: '请问你装了 FFmpeg 吗？' },
+    { role: 'user', content: '都要，我装没装FFmpeg？你不知道吗？还要问我？' },
+  ];
+  const followup = planAgentRequest({
+    body: { webMode: 'off', interactionMode: 'work' }, messages: completeHistory,
+    isCanvasSource: false, isCanvasNodeExecution: false, canvasTargetNodeIds: [], canvasTargetKind: 'none',
+    canvasTargetOperation: 'generate', projectWritable: true, ports: planningPorts,
+  });
+  assert.equal(followup.softwareBuildRequest, true);
+  assert.equal(followup.requestModeAllowsExecution, true);
+  assert.equal(followup.requestRoute.filesystem, true);
+  assert.ok(followup.modelContextMessages.some((message) => message.role === 'user' && message.content === build));
+});
+
 test('Agent planning carries a public video URL into a short download follow-up', () => {
   const { planAgentRequest } = load('./packages/agent-core/request-planning');
   const planningPorts = {
