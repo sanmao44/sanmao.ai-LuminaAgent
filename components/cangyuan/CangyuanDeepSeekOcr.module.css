@@ -4,3 +4,161 @@
 .controls{display:grid;grid-template-columns:minmax(0,1fr) 220px;gap:10px}.upload,.purpose{display:grid;align-content:start;gap:6px;min-width:0;color:var(--text-2);font-size:12px;font-weight:650}.upload input{box-sizing:border-box;width:100%;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--panel-2);color:var(--text);font:inherit}.upload small{color:var(--muted);font-size:10px;font-weight:400;line-height:1.5;overflow-wrap:anywhere}.purpose select{box-sizing:border-box;width:100%;height:38px;padding:0 9px;border:1px solid var(--line);border-radius:8px;background:var(--panel-2);color:var(--text);font:inherit;font-size:12px}.note,.error{margin:0;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--accent) 8%,var(--panel));color:var(--text-2);font-size:11px;line-height:1.5}.error{background:color-mix(in srgb,#d95050 12%,var(--panel));color:var(--text)}
 .empty{display:grid;place-items:center;min-height:150px;border:1px dashed var(--line);border-radius:10px;color:var(--muted);font-size:12px}.result{display:grid;align-content:start;gap:8px;overflow:auto;overscroll-behavior:contain;padding-right:3px}.resultHead{position:sticky;top:0;z-index:1;display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0;background:var(--panel);color:var(--text-2);font-size:12px;font-weight:700}.resultHead button{padding:6px 10px;border:1px solid var(--line);border-radius:7px;background:var(--panel-2);color:var(--text-2);font:inherit;cursor:pointer}.page{padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2)}.page h3{margin:0 0 7px;font-size:12px}.page pre{margin:0;color:var(--text-2);font:inherit;font-size:12px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}.footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:8px;border-top:1px solid var(--line);color:var(--muted);font-size:10px}.submit{min-height:34px;padding:0 14px;border:1px solid var(--accent);border-radius:8px;background:var(--accent);color:var(--accent-contrast,var(--panel));font:inherit;font-size:12px;font-weight:700;cursor:pointer}.submit:disabled{opacity:.55;cursor:not-allowed}
 @media(max-width:600px){.backdrop{padding:8px}.dialog{gap:9px;padding:14px;max-height:94vh;border-radius:13px}.controls{grid-template-columns:1fr}.footer{align-items:flex-start;flex-direction:column}.footer .submit{width:100%}}
+
+.upload input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 40px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+}
+
+.upload input::file-selector-button {
+  min-height: 30px;
+  margin-right: 10px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel-3);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.upload input::file-selector-button:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.upload input:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: 2px;
+}
+
+.upload input:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.purposeSelect {
+  width: 100%;
+  min-width: 0;
+}
+
+.purposeSelect :global(.select-menu-trigger) {
+  box-sizing: border-box;
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  min-height: 38px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.purposeSelect :global(.select-menu-trigger:hover),
+.purposeSelect:global(.open) :global(.select-menu-trigger) {
+  border-color: var(--accent);
+  background: var(--panel-2);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.purposeSelect :global(.select-menu-trigger:focus-visible) {
+  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: 2px;
+}
+
+.purposeSelect :global(.select-menu-trigger-copy) {
+  font-size: 12px;
+}
+
+.purposeSelect :global(.select-menu-chevron) {
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--muted);
+  transition: color 0.16s, transform 0.16s;
+}
+
+.purposeSelect:global(.open) :global(.select-menu-chevron) {
+  color: var(--accent-text);
+  transform: rotate(180deg);
+}
+
+.purposeMenu:global(.select-menu-popover) {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 4px;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--panel) 98%, transparent);
+  color: var(--text);
+  box-shadow: 0 12px 28px color-mix(in srgb, var(--shadow-color, #111827) 22%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.purposeMenu :global(.select-menu-option) {
+  box-sizing: border-box;
+  display: flex;
+  width: 100%;
+  min-height: 34px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.purposeMenu :global(.select-menu-option:hover),
+.purposeMenu :global(.select-menu-option.highlighted) {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
+  background: var(--accent-soft);
+}
+
+.purposeMenu :global(.select-menu-option.selected) {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.purposeMenu :global(.select-menu-option:focus-visible) {
+  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: -2px;
+}
+
+.purposeMenu :global(.select-menu-option-copy strong) {
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.purposeMenu :global(.select-menu-check) {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--accent-text);
+}

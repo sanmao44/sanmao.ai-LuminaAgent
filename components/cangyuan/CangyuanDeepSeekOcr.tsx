@@ -2,6 +2,7 @@
 
 import { createPortal } from 'react-dom';
 import { useEffect, useRef, useState } from 'react';
+import SelectMenu from '@/components/SelectMenu';
 import { CANGYUAN_DEEPSEEK_OCR_MAX_BYTES, type CangyuanOcrPurpose, type CangyuanOcrResult } from '@/packages/contracts/cangyuan-tools';
 import { useBodyScrollLock } from '@/lib/use-body-scroll-lock';
 import styles from './CangyuanDeepSeekOcr.module.css';
@@ -27,6 +28,7 @@ export default function CangyuanDeepSeekOcr({ providerId }: Props) {
     if (!open) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !busy) {
+        if (document.querySelector('.select-menu.open')) return;
         setOpen(false);
         triggerRef.current?.focus();
       }
@@ -102,13 +104,22 @@ export default function CangyuanDeepSeekOcr({ providerId }: Props) {
                 <input type="file" accept={ACCEPTED_FILES} disabled={busy} onChange={(event) => chooseFile(event.target.files?.[0] || null)} />
                 <small>{file ? `${file.name} · ${(file.size / (1024 * 1024)).toFixed(2)} MiB` : 'PDF、Word、PowerPoint、PNG、JPEG、WebP、GIF、BMP、TIFF；单文件最多 100 MiB'}</small>
               </label>
-              <label className={styles.purpose}>
+              <div className={styles.purpose}>
                 <span>识别模式</span>
-                <select value={purpose} disabled={busy} onChange={(event) => setPurpose(event.target.value as CangyuanOcrPurpose)}>
-                  <option value="text_recognition">常规文本提取</option>
-                  <option value="rich_layout_recognition">保留版面结构</option>
-                </select>
-              </label>
+                <SelectMenu
+                  value={purpose}
+                  disabled={busy}
+                  options={[
+                    { value: 'text_recognition', label: '常规文本提取' },
+                    { value: 'rich_layout_recognition', label: '保留版面结构' },
+                  ]}
+                  onChange={setPurpose}
+                  ariaLabel="识别模式"
+                  className={styles.purposeSelect}
+                  menuClassName={styles.purposeMenu}
+                  portalZIndex={10002}
+                />
+              </div>
             </div>
             <p className={styles.note}>按实际识别页数计费。提交前可在沧元算力价格目录查看当前费率；本操作会产生上游费用。</p>
             {error && <p className={styles.error} role="alert">{error}</p>}

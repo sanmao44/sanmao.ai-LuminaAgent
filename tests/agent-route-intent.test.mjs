@@ -1252,6 +1252,42 @@ test('a manually selected free Agnes vision model falls back when image relay in
   assert.match(result.message, /备用视觉模型/u);
 });
 
+test('a manually selected free Agnes vision model fails over after the provider rejects the image URL', async () => {
+  const primary = {
+    provider: { id: 'agnes-provider', name: 'Agnes', platform: 'agnes', enabled: true },
+    model: { id: 'agnes-3.0-flash', rawId: 'agnes-3.0-flash', displayName: 'Agnes 3.0 Flash', kind: 'chat', billing: 'free', capabilities: ['chat', 'vision'] },
+  };
+  const freeFallback = {
+    provider: { id: 'fallback-provider', name: 'Free vision', platform: 'openai', enabled: true },
+    model: { id: 'free-vision', rawId: 'free-vision', displayName: 'Free Vision', kind: 'chat', billing: 'free', capabilities: ['chat', 'vision'] },
+  };
+  const paidFallback = {
+    provider: { id: 'paid-vision-provider', name: 'Paid vision', platform: 'openai', enabled: true },
+    model: { id: 'paid-vision', rawId: 'paid-vision', displayName: 'Paid Vision', kind: 'chat', billing: 'paid', capabilities: ['chat', 'vision'] },
+  };
+  const agent = harness({
+    chatRuntimeCandidates: [primary],
+    autoChatRuntimeCandidates: [primary, paidFallback, freeFallback],
+    reply: (_payload, _attempt, model) => {
+      if (model === 'agnes-3.0-flash') {
+        throw Object.assign(new Error('Agnes rejected the relayed image URL'), {
+          providerFailureKind: 'http',
+          providerResponse: true,
+          providerStatus: 422,
+        });
+      }
+      return { content: '备用视觉模型已识别图片内容。' };
+    },
+  });
+  const result = await agent.post([{ role: 'user', content: '描述这张图', references: [
+    { id: 'image-1', kind: 'image', name: '参考图', url: 'https://assets.test/reference.png' },
+  ] }], { model: 'agnes-3.0-flash' });
+
+  assert.deepEqual(agent.modelCalls.map((call) => call.model), ['agnes-3.0-flash', 'free-vision']);
+  assert.equal(result.model, 'Free Vision');
+  assert.match(result.message, /备用视觉模型/u);
+});
+
 test('image-based text answers stop without inventing image details when no vision model is available', async () => {
   const agent = harness({ reply: () => ({ content: '图片里是一头猪。' }) });
   const result = await agent.post([{ role: 'user', content: '图里的汽车是什么品牌？', references: [
@@ -10111,4 +10147,65 @@ test('项目文件能力拒绝越界、敏感文件读取和无写授权操作',
   const write = await readOnly.execute({ directory: root, request: { operation: 'create', path: 'new.txt', content: 'blocked' } });
   assert.equal(write.ok, false);
   assert.equal(readFileSync(path.join(outside, 'private.txt'), 'utf8'), 'outside');
+});
+
+test('创建软件任务会把 create_tree 写入真实项目，再把返回路径交给终端验收', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-tree-agent-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const command = "Set-Location 'tools/tiny-tool'; npm start";
+  const fileCall = {
+    id: 'write-project-tree', type: 'function', function: {
+      name: 'project_files_write', arguments: JSON.stringify({
+        operation: 'create_tree', path: 'tools/tiny-tool', files: [
+          { path: 'package.json', content: '{"scripts":{"start":"node src/main.js"}}\n' },
+          { path: 'src/main.js', content: 'console.log("tool started");\n' },
+          { path: 'README.md', content: '# Tiny Tool\n\nRun `npm start`.\n' },
+        ],
+      }),
+    },
+  };
+  const terminalCall = {
+    id: 'verify-project-tree', type: 'function', function: {
+      name: 'project_terminal', arguments: JSON.stringify({ command }),
+    },
+  };
+  const agent = harness({
+    filesystemRoots: [root],
+    filesystemWriteRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    runProjectTerminal: async (request) => ({
+      ...request, exitCode: 0, stdout: 'tool started\n', stderr: '', durationMs: 1,
+      timedOut: false, cancelled: false, outputTruncated: false,
+    }),
+    reply: (payload) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      const system = String(payload.messages.find((message) => message.role === 'system')?.content || '');
+      const lastTool = payload.messages.findLast((message) => message.role === 'tool');
+      if (!lastTool) {
+        assert.ok(offered.includes('project_files_write'));
+        assert.ok(offered.includes('project_terminal'));
+        assert.match(system, /create_tree 一次写入完整目录和文件/u);
+        return { content: null, tool_calls: [fileCall] };
+      }
+      if (lastTool.tool_call_id === fileCall.id) {
+        const receipt = JSON.parse(lastTool.content);
+        assert.equal(receipt.ok, true);
+        assert.equal(receipt.path, 'tools/tiny-tool');
+        assert.deepEqual(receipt.createdFiles, ['package.json', 'src/main.js', 'README.md']);
+        assert.ok(offered.includes('project_terminal'));
+        return { content: null, tool_calls: [terminalCall] };
+      }
+      assert.equal(lastTool.tool_call_id, terminalCall.id);
+      assert.match(lastTool.content, /"exitCode":0/u);
+      return { content: '工具已写入项目目录并通过启动检查。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '在当前项目创建一个 Node 命令行小工具，生成启动文件和说明并运行验收。' }], {
+    projectDirectory: root,
+  });
+
+  assert.equal(result.message, '工具已写入项目目录并通过启动检查。');
+  assert.deepEqual(agent.projectTerminalCalls.map((call) => call.command), [command]);
+  assert.equal(readFileSync(path.join(root, 'tools/tiny-tool/src/main.js'), 'utf8'), 'console.log("tool started");\n');
 });

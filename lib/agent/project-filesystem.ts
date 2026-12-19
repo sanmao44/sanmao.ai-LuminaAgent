@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, open, readdir, realpath, stat, link, unlink } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, realpath, stat, link, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type {
   AgentProjectFilesystemPort,
   AgentProjectFilesystemRequest,
   AgentProjectFilesystemResult,
 } from '@/packages/contracts/project-filesystem';
+import { AGENT_PROJECT_FILE_MAX_BYTES, AGENT_PROJECT_TREE_MAX_FILES, AGENT_PROJECT_TREE_MAX_TOTAL_BYTES } from '@/packages/contracts/project-filesystem';
 import { filesystemApprovalReason, filesystemPathProblem, guardFilesystemCall } from '@/lib/mcp/filesystem-policy';
 import { isPathInside } from '@/lib/mcp/filesystem-roots';
 import { callFilesystemEdit } from '@/lib/mcp/filesystem-edit';
@@ -40,7 +41,7 @@ function relativePath(value: unknown, optional = false) {
   if (segments.some((segment) => segment === '..' || segment === '.')) {
     throw new Error('项目路径不能包含 . 或 .. 路径跳转。');
   }
-  return raw;
+  return segments.join(path.sep);
 }
 
 function withinProject(directory: string, value: unknown, optional = false) {
@@ -151,6 +152,132 @@ async function createFile(target: string, relative: string, content: string, sco
   return { text: `已创建并读回校验 ${relative}（${bytes.length} 字节，SHA-256 ${sha256(bytes)}）。`, verified: true as const };
 }
 
+function missingPath(error: unknown) {
+  return Boolean(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT');
+}
+
+function existingPath(error: unknown) {
+  return Boolean(error && typeof error === 'object' && 'code' in error && error.code === 'EEXIST');
+}
+
+function displayRelative(value: string) {
+  return value.split(path.sep).join('/');
+}
+
+async function ensureProjectDirectory(root: string, target: string, scope: ReturnType<typeof scopeFor>) {
+  const relative = path.relative(root, target);
+  if (!relative || relative === '.') return;
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    throw new Error('项目目录路径越界；本次没有继续写入。');
+  }
+  let current = root;
+  for (const segment of relative.split(path.sep)) {
+    current = path.join(current, segment);
+    await checkedTarget(current, scope, true);
+    let info;
+    try { info = await lstat(current); }
+    catch (error) {
+      if (!missingPath(error)) throw error;
+      try { await mkdir(current, { mode: 0o700 }); }
+      catch (createError) { if (!existingPath(createError)) throw createError; }
+      info = await lstat(current);
+    }
+    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('项目目录树中只允许普通文件夹，不跟随符号链接。');
+  }
+}
+
+function validateTreeFiles(files: Array<{ path: string; content: string }>) {
+  if (!files.length || files.length > AGENT_PROJECT_TREE_MAX_FILES) {
+    throw new Error(`完整项目目录树需要 1 到 ${AGENT_PROJECT_TREE_MAX_FILES} 个文件。`);
+  }
+  const selected: Array<{ path: string; key: string; content: string; bytes: number }> = [];
+  let totalBytes = 0;
+  for (const file of files) {
+    const relative = relativePath(file.path);
+    const segments = relative.split(path.sep);
+    if (segments.slice(0, -1).some((segment) => SKIPPED_DIRECTORIES.has(segment.toLowerCase()))) {
+      throw new Error('项目目录树不能写入依赖缓存、构建产物或版本控制目录。');
+    }
+    if (file.content.includes('\0')) throw new Error(`文本文件 ${displayRelative(relative)} 不能包含 NUL 字符。`);
+    const bytes = Buffer.byteLength(file.content, 'utf8');
+    if (bytes > AGENT_PROJECT_FILE_MAX_BYTES) throw new Error(`文件 ${displayRelative(relative)} 超过 2 MB。`);
+    totalBytes += bytes;
+    if (totalBytes > AGENT_PROJECT_TREE_MAX_TOTAL_BYTES) throw new Error('项目目录树总大小超过 8 MB。');
+    const normalized = displayRelative(relative);
+    const key = process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+    if (selected.some((item) => item.key === key || item.key.startsWith(`${key}/`) || key.startsWith(`${item.key}/`))) {
+      throw new Error(`项目目录树存在重复路径或文件/目录冲突：${normalized}。`);
+    }
+    selected.push({ path: relative, key, content: file.content, bytes });
+  }
+  return { files: selected, totalBytes };
+}
+
+async function createProjectTree(input: {
+  root: string;
+  relative: string;
+  target: string;
+  files: Array<{ path: string; content: string }>;
+  scope: ReturnType<typeof scopeFor>;
+  signal?: AbortSignal;
+}) {
+  const tree = validateTreeFiles(input.files);
+  if (displayRelative(input.relative).split('/').some((segment) => SKIPPED_DIRECTORIES.has(segment.toLowerCase()))) {
+    throw new Error('项目目录树不能创建在依赖缓存、构建产物或版本控制目录中。');
+  }
+  for (const file of tree.files) {
+    const target = path.resolve(input.target, file.path);
+    if (!isPathInside(target, input.target)) throw new Error('项目目录树中的文件路径越界。');
+    await checkedTarget(target, input.scope, true);
+  }
+
+  const parent = path.dirname(input.target);
+  await ensureProjectDirectory(input.root, parent, input.scope);
+  const requestedName = path.basename(input.target);
+  let target: string | undefined;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    input.signal?.throwIfAborted();
+    const name = attempt === 0 ? requestedName : `${requestedName}-${attempt + 1}`;
+    const candidate = path.join(parent, name);
+    await checkedTarget(candidate, input.scope, true);
+    try { await mkdir(candidate, { mode: 0o700 }); target = candidate; break; }
+    catch (error) { if (!existingPath(error)) throw error; }
+  }
+  if (!target) throw new Error('无法在 100 次尝试内找到未占用的项目目录名。');
+
+  const actualPath = displayRelative(path.relative(input.root, target));
+  const createdFiles: string[] = [];
+  try {
+    for (const file of tree.files) {
+      input.signal?.throwIfAborted();
+      const fileTarget = path.resolve(target, file.path);
+      const fileParent = path.dirname(fileTarget);
+      await ensureProjectDirectory(input.root, fileParent, input.scope);
+      const relative = displayRelative(path.relative(input.root, fileTarget));
+      await createFile(fileTarget, relative, file.content, input.scope, input.signal);
+      createdFiles.push(displayRelative(file.path));
+    }
+  } catch (error) {
+    if (input.signal?.aborted) throw error;
+    const message = error instanceof Error ? error.message : '未知写入错误';
+    return {
+      ok: false as const,
+      operation: 'create_tree' as const,
+      path: actualPath,
+      createdFiles,
+      text: `项目目录已创建，但文件写入未完成：${message}。已创建并逐个读回校验 ${createdFiles.length}/${tree.files.length} 个文件；请从该目录继续，不要覆盖已有文件。`,
+    };
+  }
+  return {
+    ok: true as const,
+    operation: 'create_tree' as const,
+    path: actualPath,
+    createdFiles,
+    verified: true,
+    text: `已创建项目目录 ${actualPath}，共 ${createdFiles.length} 个文件、${tree.totalBytes} 字节；每个文件均已读回校验。`,
+  };
+}
+
 export function createAgentProjectFilesystemPort(options: AgentProjectFilesystemOptions): AgentProjectFilesystemPort {
   return {
     async execute(input) {
@@ -160,6 +287,18 @@ export function createAgentProjectFilesystemPort(options: AgentProjectFilesystem
         const roots = options.listAuthorizedRoots();
         const directory = await validateProjectRoot(input.directory, roots);
         const scope = scopeFor(directory, roots, options.listAuthorizedWriteRoots(), options.dataDir);
+        if (operation === 'create_tree') {
+          const relative = relativePath(input.request.path);
+          const { target } = withinProject(directory, relative);
+          return await createProjectTree({
+            root: directory,
+            relative,
+            target,
+            files: input.request.files,
+            scope,
+            signal: input.signal,
+          });
+        }
         const { relative, target } = withinProject(directory, 'path' in input.request ? input.request.path : undefined, operation === 'list' || operation === 'search');
         if (operation === 'list') {
           const maxEntries = Math.max(1, Math.min(200, Math.floor(input.request.maxEntries || 100)));

@@ -22,7 +22,7 @@ import type { AgentExecutionStep, AgentExecutionStepListener } from '@/packages/
 import type { AgentWorkspaceChangeStep } from '@/packages/contracts/agent-execution-step';
 import type { AgentProjectWorkspaceSnapshot } from '@/packages/contracts/project-terminal';
 import { readAgentProjectWorkspaceSnapshot } from '@/packages/contracts/project-terminal';
-import { publicModelInputErrorForCode, type AgentApplicationOutput, type AgentAssistantExecutionControl } from './agent-application-contract';
+import { applicationJson, publicModelInputErrorForCode, type AgentApplicationOutput, type AgentAssistantExecutionControl } from './agent-application-contract';
 import type { AgentHttpInput } from './agent-http-contract';
 
 type ManagedRunCheckpointOptions = NonNullable<Parameters<AgentAssistantExecutionControl['checkpoint']>[0]> & {
@@ -1238,7 +1238,7 @@ export async function startAgentAssistantRun(
   runIdValue: string,
   owner: string,
   invoke: AgentAssistantRunInvoker,
-  readJob?: JobReader,
+  readJob?: AgentAssistantRunJobReader,
 ): Promise<AgentAssistantRunActionOutcome> {
   const runId = normalizedRunId(runIdValue);
   if (!runId || !owner.trim()) return null;
@@ -1563,7 +1563,7 @@ export async function submitAgentAssistantRunGuidance(
   questionIdValue: string,
   textValue: string,
   invoke?: AgentAssistantRunInvoker,
-  readJob?: JobReader,
+  readJob?: AgentAssistantRunJobReader,
 ): Promise<AgentAssistantRunGuidanceOutcome> {
   const runId = normalizedRunId(runIdValue);
   const questionId = String(questionIdValue || '').trim();

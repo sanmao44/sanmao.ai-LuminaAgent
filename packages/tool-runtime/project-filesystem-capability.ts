@@ -20,6 +20,16 @@ function parseRequest(args: Record<string, unknown>): AgentProjectFilesystemRequ
     ...(typeof args.maxLines === 'number' ? { maxLines: args.maxLines } : {}) };
   if (operation === 'search' && typeof args.query === 'string') return { operation, ...(path !== undefined ? { path } : {}), query: args.query };
   if (operation === 'create' && path && typeof args.content === 'string') return { operation, path, content: args.content };
+  if (operation === 'create_tree' && path && Array.isArray(args.files)) {
+    const files = args.files.flatMap((entry) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
+      const item = entry as Record<string, unknown>;
+      return typeof item.path === 'string' && typeof item.content === 'string'
+        ? [{ path: item.path, content: item.content }]
+        : [];
+    });
+    if (files.length === args.files.length) return { operation, path, files };
+  }
   if (operation === 'edit' && path && Array.isArray(args.edits)) {
     const edits = args.edits.flatMap((entry) => {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];

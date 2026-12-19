@@ -61,6 +61,9 @@ const providers = await importTypeScript(providersUrl, [
 ].join('\n').replace(signedMediaImport, `Promise.resolve({ preparePublicMediaUrl: async (value, kind, ttlMs, options) => {
   const signed = await globalThis.__providerTestSignedMedia.preparePublicMediaUrl(value, kind, ttlMs, options);
   return signed;
+}, getInlineImageFallbackDataUrl: async (value) => {
+  const fallback = globalThis.__providerTestSignedMedia?.getInlineImageFallbackDataUrl;
+  return typeof fallback === 'function' ? fallback(value) : null;
 } })`));
 delete globalThis.__providerImageReferenceReaderModule;
 delete globalThis.__agnesTestSharp;
@@ -223,6 +226,7 @@ test('uses inline image data for Agnes when the public media relay is unavailabl
       mediaPreparations.push({ value, kind, options });
       throw Object.assign(new Error('private relay diagnostic'), { code: 'AGNES_MEDIA_RELAY_UNAVAILABLE' });
     },
+    getInlineImageFallbackDataUrl: async (value) => value,
   };
   const providerCalls = [];
   globalThis.fetch = async (url, init) => {
@@ -257,6 +261,69 @@ test('uses inline image data for Agnes when the public media relay is unavailabl
       assert.equal(preparation.kind, 'image');
       assert.equal(preparation.options.automaticRecoveryWaitMs, 2_000);
     }
+  } finally {
+    if (originalSignedMedia === undefined) delete globalThis.__providerTestSignedMedia;
+    else globalThis.__providerTestSignedMedia = originalSignedMedia;
+  }
+});
+
+test('retries an Agnes image with inline bytes after the relay URL is explicitly rejected', async () => {
+  const originalSignedMedia = globalThis.__providerTestSignedMedia;
+  globalThis.__providerTestSignedMedia = {
+    preparePublicMediaUrl: async (value, kind) => {
+      assert.equal(value, relayTestPng);
+      assert.equal(kind, 'image');
+      return 'https://relay.example/api/relay/media/signed-image';
+    },
+    getInlineImageFallbackDataUrl: async (value) => {
+      assert.equal(value, relayTestPng);
+      return relayTestPng;
+    },
+  };
+  const messages = [{ role: 'user', content: [{ type: 'image_url', image_url: { url: relayTestPng } }] }];
+  try {
+    for (const stream of [false, true]) {
+      const providerCalls = [];
+      globalThis.fetch = async (url, init) => {
+        const request = { url: String(url), body: JSON.parse(String(init.body)), init };
+        providerCalls.push(request);
+        if (providerCalls.length === 1) {
+          return new Response(JSON.stringify({ error: { message: 'image URL rejected' } }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return stream
+          ? new Response('data: {"choices":[{"delta":{"content":"图像已读取"}}]}\n\ndata: [DONE]\n\n', {
+            status: 200,
+            headers: { 'content-type': 'text/event-stream' },
+          })
+          : new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '图像已读取' } }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+      };
+
+      if (stream) {
+        const response = await providers.chatCompletionStream(agnesProvider(), 'agnes-3.0-flash', { messages });
+        assert.equal(response.status, 200);
+        await response.body?.cancel();
+      } else {
+        const response = await providers.chatCompletion(agnesProvider(), 'agnes-3.0-flash', { messages });
+        assert.equal(response.choices[0].message.content, '图像已读取');
+      }
+      assert.equal(providerCalls.length, 2);
+      assert.equal(providerCalls[0].body.messages[0].content[0].image_url.url, 'https://relay.example/api/relay/media/signed-image');
+      assert.equal(providerCalls[1].body.messages[0].content[0].image_url.url, relayTestPng);
+    }
+
+    let ambiguousCalls = 0;
+    globalThis.fetch = async () => {
+      ambiguousCalls += 1;
+      return new Response(JSON.stringify({ error: { message: 'busy' } }), { status: 503, headers: { 'content-type': 'application/json' } });
+    };
+    await assert.rejects(() => providers.chatCompletion(agnesProvider(), 'agnes-3.0-flash', { messages }));
+    assert.equal(ambiguousCalls, 1, 'ambiguous server failures must not retry the same request with duplicate input');
   } finally {
     if (originalSignedMedia === undefined) delete globalThis.__providerTestSignedMedia;
     else globalThis.__providerTestSignedMedia = originalSignedMedia;

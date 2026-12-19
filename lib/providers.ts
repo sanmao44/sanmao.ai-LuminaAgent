@@ -4128,16 +4128,26 @@ function agnesTextEndpoint(provider: RuntimeProvider, protocol: ProviderTextProt
 
 const AGNES_INLINE_IMAGE_RELAY_RECOVERY_WAIT_MS = 2_000;
 
-async function prepareAgnesChatMessages(messages: ChatMessage[]) {
+type AgnesChatRequestOptions = { stream?: boolean; inlineImages?: boolean };
+
+async function inlineAgnesImage(value: string) {
+  const { getInlineImageFallbackDataUrl } = await import('./signed-media');
+  return getInlineImageFallbackDataUrl(value).catch(() => null);
+}
+
+async function prepareAgnesChatMessages(messages: ChatMessage[], options: AgnesChatRequestOptions = {}) {
   return prepareProviderChatMessages(messages, async (value, kind) => {
+    if (kind === 'image' && options.inlineImages) {
+      const inlineFallback = await inlineAgnesImage(value);
+      if (inlineFallback) return inlineFallback;
+    }
     try {
       return await preparePublicMediaUrl(value, kind, { automaticRecoveryWaitMs: AGNES_INLINE_IMAGE_RELAY_RECOVERY_WAIT_MS });
     } catch (error) {
       const code = String((error as { code?: unknown } | null)?.code || '');
       if (!['AGNES_MEDIA_RELAY_REQUIRED', 'AGNES_MEDIA_RELAY_UNAVAILABLE', 'AGNES_MEDIA_RELAY_REJECTED', 'AGNES_PUBLIC_MEDIA_URL_REQUIRED'].includes(code)) throw error;
       if (kind === 'image') {
-        const { getInlineImageFallbackDataUrl } = await import('./signed-media');
-        const inlineFallback = await getInlineImageFallbackDataUrl(value).catch(() => null);
+        const inlineFallback = await inlineAgnesImage(value);
         if (inlineFallback) return inlineFallback;
       }
       throw decorateProviderFailure(new Error('Public image relay is unavailable'), {
@@ -4149,10 +4159,10 @@ async function prepareAgnesChatMessages(messages: ChatMessage[]) {
   }, { prepareDataUrls: true });
 }
 
-async function agnesChatRequest(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none'; reasoningEffort?: ChatCompletionReasoningEffort }, options: { stream?: boolean } = {}) {
+async function agnesChatRequest(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none'; reasoningEffort?: ChatCompletionReasoningEffort }, options: AgnesChatRequestOptions = {}) {
   const protocol = agnesTextProtocol(provider);
   // Prefer public media URLs, but preserve an inline image data URL when relay recovery fails.
-  const messages = await prepareAgnesChatMessages(payload.messages);
+  const messages = await prepareAgnesChatMessages(payload.messages, options);
   const body: Record<string, unknown> = protocol === 'responses'
       ? { model: rawModelId, input: messages, max_output_tokens: 65536, ...(payload.tools?.length ? { tools: payload.tools } : {}), ...(options.stream ? { stream: true } : {}) }
       : protocol === 'messages'
@@ -4163,6 +4173,60 @@ async function agnesChatRequest(provider: RuntimeProvider, rawModelId: string, p
     if (protocol === 'chat-completions') body.chat_template_kwargs = { enable_thinking: true };
   }
   return { protocol, body, endpoint: agnesTextEndpoint(provider, protocol) };
+}
+
+function containsAgnesImageInput(messages: readonly ChatMessage[]) {
+  return messages.some((message) => Array.isArray(message.content)
+    && message.content.some((part) => part.type === 'image_url'));
+}
+
+function isAgnesImageInputRejection(error: unknown) {
+  const failure = error as ProviderFailure | null;
+  const status = Number(failure?.providerStatus || failure?.status || 0);
+  return failure?.providerFailureKind === 'http'
+    && failure.providerResponse === true
+    && [400, 413, 415, 422].includes(status);
+}
+
+function markAgnesImageInputRejection(error: unknown) {
+  const failure = error instanceof Error ? error : new Error('Agnes rejected the image input');
+  return decorateProviderFailure(failure, {
+    providerFailureKind: 'input',
+    providerInputErrorCode: 'image_url_rejected',
+    providerFailureCode: 'AGNES_IMAGE_URL_REJECTED',
+  });
+}
+
+async function requestAgnesChatWithImageFallback<T>(
+  provider: RuntimeProvider,
+  rawModelId: string,
+  payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none'; reasoningEffort?: ChatCompletionReasoningEffort },
+  options: AgnesChatRequestOptions,
+  send: (request: Awaited<ReturnType<typeof agnesChatRequest>>) => Promise<T>,
+) {
+  const relayRequest = await agnesChatRequest(provider, rawModelId, payload, options);
+  try {
+    return await send(relayRequest);
+  } catch (error) {
+    if (!containsAgnesImageInput(payload.messages) || !isAgnesImageInputRejection(error)) throw error;
+
+    let inlineRequest: Awaited<ReturnType<typeof agnesChatRequest>>;
+    try {
+      inlineRequest = await agnesChatRequest(provider, rawModelId, payload, { ...options, inlineImages: true });
+    } catch {
+      throw markAgnesImageInputRejection(error);
+    }
+    if (JSON.stringify(relayRequest.body.messages) === JSON.stringify(inlineRequest.body.messages)) {
+      throw markAgnesImageInputRejection(error);
+    }
+
+    try {
+      return await send(inlineRequest);
+    } catch (inlineError) {
+      if (isAgnesImageInputRejection(inlineError)) throw markAgnesImageInputRejection(inlineError);
+      throw inlineError;
+    }
+  }
 }
 
 function supportsDeepSeekResponsesInput(provider: Pick<RuntimeProvider, 'platform'>, rawModelId: string, messages: readonly ChatMessage[]) {
@@ -4258,9 +4322,13 @@ export async function chatCompletion(provider: RuntimeProvider, rawModelId: stri
     return invokeClaudeCodeProvider(provider, rawModelId, { ...payload, messages }, signal);
   }
   if (isAgnesProvider(provider)) {
-    const request = await agnesChatRequest(provider, rawModelId, payload);
-    const data = await fetchJson(request.endpoint, { method: 'POST', headers: { ...agnesTextHeaders(provider, request.protocol), 'Content-Type': 'application/json' }, body: JSON.stringify(request.body) }, requestTimeoutMs, signal);
-    return normalizeAgnesResponse(data, request.protocol);
+    const data = await requestAgnesChatWithImageFallback(provider, rawModelId, payload, {}, (request) => fetchJson(
+      request.endpoint,
+      { method: 'POST', headers: { ...agnesTextHeaders(provider, request.protocol), 'Content-Type': 'application/json' }, body: JSON.stringify(request.body) },
+      requestTimeoutMs,
+      signal,
+    ));
+    return normalizeAgnesResponse(data, agnesTextProtocol(provider));
   }
   if (provider.platform === 'deepseek' && deepSeekResponsesModel(rawModelId) === 'deepseek-v4-pro' && deepSeekMessagesContainImage(payload.messages)) {
     throw unsupportedImageInputError('DeepSeek deepseek-v4-pro 不支持图像输入；图生文请切换到 deepseek-flash');
@@ -4308,9 +4376,22 @@ export async function responsesCompletion(
 ) {
   if (isAgnesProvider(provider)) {
     const messages: ChatMessage[] = typeof input === 'string' ? [{ role: 'user', content: input }] : Array.from(input as readonly ChatMessage[]);
-    const request = await agnesChatRequest(provider, rawModelId, { messages, tools: options.tools ? [...options.tools] : undefined }, { stream: options.stream });
-    if (options.stream) return fetchStreamingResponse(request.endpoint, { method: 'POST', headers: { ...agnesTextHeaders(provider, request.protocol), 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' }, body: JSON.stringify(request.body) }, 180000, options.signal);
-    return normalizeAgnesResponse(await fetchJson(request.endpoint, { method: 'POST', headers: { ...agnesTextHeaders(provider, request.protocol), 'Content-Type': 'application/json' }, body: JSON.stringify(request.body) }, 180000, options.signal), request.protocol);
+    const payload = { messages, tools: options.tools ? [...options.tools] : undefined };
+    if (options.stream) {
+      return requestAgnesChatWithImageFallback(provider, rawModelId, payload, { stream: true }, (request) => fetchStreamingResponse(
+        request.endpoint,
+        { method: 'POST', headers: { ...agnesTextHeaders(provider, request.protocol), 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' }, body: JSON.stringify(request.body) },
+        180_000,
+        options.signal,
+      ));
+    }
+    const data = await requestAgnesChatWithImageFallback(provider, rawModelId, payload, {}, (request) => fetchJson(
+      request.endpoint,
+      { method: 'POST', headers: { ...agnesTextHeaders(provider, request.protocol), 'Content-Type': 'application/json' }, body: JSON.stringify(request.body) },
+      180_000,
+      options.signal,
+    ));
+    return normalizeAgnesResponse(data, agnesTextProtocol(provider));
   }
   const preparedInput = provider.platform === 'deepseek'
     ? await prepareDeepSeekResponsesInput(input)
@@ -4441,8 +4522,12 @@ export async function chatCompletionStream(provider: RuntimeProvider, rawModelId
     return new Response(new ReadableStream({ start(controller) { controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`)); controller.close(); } }), { headers: { 'Content-Type': 'text/event-stream' } });
   }
   if (isAgnesProvider(provider)) {
-    const request = await agnesChatRequest(provider, rawModelId, payload, { stream: true });
-    return fetchStreamingResponse(request.endpoint, { method: 'POST', headers: { ...agnesTextHeaders(provider, request.protocol), 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' }, body: JSON.stringify(request.body) }, requestTimeoutMs, signal);
+    return requestAgnesChatWithImageFallback(provider, rawModelId, payload, { stream: true }, (request) => fetchStreamingResponse(
+      request.endpoint,
+      { method: 'POST', headers: { ...agnesTextHeaders(provider, request.protocol), 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' }, body: JSON.stringify(request.body) },
+      requestTimeoutMs,
+      signal,
+    ));
   }
   const messages = await prepareProviderChatMessages(payload.messages, preparePublicMediaUrl, { prepareDataUrls: false });
   return fetchStreamingResponse(providerEndpoint(provider, provider.chatPath, '/chat/completions'), {

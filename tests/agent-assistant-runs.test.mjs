@@ -1803,7 +1803,6 @@ test('host restart reconciler resumes only a safe original-job lookup without a 
     inputDigest: 'f'.repeat(64), kind: 'task', id: 'restart-job-1' };
   const ready = deferred();
   const hold = deferred();
-  let modelCalls = 0;
   await startAgentAssistantRun({ body: { messages: [{ role: 'user', content: '完成并核验远端任务' }] } }, runId, owner, async (_input, execution) => {
     await execution.checkpoint({ completedToolCall: true, checkpoint: {
       phase: 'after_tool', toolCallId: 'submit-original', toolName: 'remote__submit', replay: 'manual', outcome: 'completed',
@@ -1832,8 +1831,8 @@ test('host restart reconciler resumes only a safe original-job lookup without a 
     }
     assert.equal(completed.run.state, 'succeeded');
     assert.equal(completed.result.message, '原任务已核验完成');
+    assert.equal(completed.result.model, undefined);
     assert.equal(reads, 1);
-    assert.equal(modelCalls, 0);
 
     const secondPass = await isolated.reconcileInterruptedAgentAssistantRuns(async () => {
       reads += 1;
