@@ -664,7 +664,8 @@ export function canControlAssistantRun(status: AgentAssistantRunImageDeliverySta
  */
 export function canAutomaticallyResumeAssistantRun(status: AgentAssistantRunImageDeliveryStatus) {
   const checkpoint = status.checkpoint;
-  if (status.state !== "interrupted" || status.recovery !== "safe_to_continue" || !checkpoint
+  if (status.state !== "interrupted" || status.automaticResumeBlocked === true
+    || status.recovery !== "safe_to_continue" || !checkpoint
     || checkpoint.phase === "waiting" || status.recoveryInputRequest
     || status.executionPlan?.status === "ready") return false;
   // The job adapter deliberately grants a single automatic read. Never

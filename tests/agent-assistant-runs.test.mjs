@@ -9,7 +9,8 @@ const dataDir = await mkdtemp(path.join(os.tmpdir(), 'sanmao-agent-assistant-run
 const previousDataDir = process.env.SANMAO_DATA_DIR;
 process.env.SANMAO_DATA_DIR = dataDir;
 const requireTs = createTsRequire(process.cwd());
-const { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun, submitAgentAssistantRunGuidance, steerAgentAssistantRun, resumeInterruptedAgentAssistantRun } = requireTs('./apps/api/agent-assistant-runs');
+const { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun, submitAgentAssistantRunGuidance, steerAgentAssistantRun,
+  resumeInterruptedAgentAssistantRun, reconcileInterruptedAgentAssistantRuns } = requireTs('./apps/api/agent-assistant-runs');
 const { runAgentOfficePdfExport } = requireTs('./apps/api/agent-office-pdf');
 const { applicationJson, publicModelInputError } = requireTs('./apps/api/agent-application-contract');
 const { createAgentStream } = requireTs('./apps/api/agent-stream');
@@ -34,11 +35,18 @@ function deferred() {
   return { promise, resolve };
 }
 
-async function createRestartedRunStore({ expireLease = true } = {}) {
+async function createRestartedRunStore({ expireLease = true, runIds } = {}) {
   const restartDataDir = await mkdtemp(path.join(os.tmpdir(), 'sanmao-agent-assistant-restart-'));
   try {
     const restartedStorePath = path.join(restartDataDir, 'agent-assistant-runs.json');
-    await copyFile(path.join(dataDir, 'agent-assistant-runs.json'), restartedStorePath);
+    if (runIds) {
+      const sourceRecords = JSON.parse(await readFile(path.join(dataDir, 'agent-assistant-runs.json'), 'utf8'));
+      const selectedRecords = sourceRecords.filter((record) => runIds.includes(record.runId));
+      assert.equal(selectedRecords.length, runIds.length, 'expected every requested run to exist in the source store');
+      await writeFile(restartedStorePath, `${JSON.stringify(selectedRecords, null, 2)}\n`);
+    } else {
+      await copyFile(path.join(dataDir, 'agent-assistant-runs.json'), restartedStorePath);
+    }
     if (expireLease) {
       const records = JSON.parse(await readFile(restartedStorePath, 'utf8'));
       const expiredAt = new Date(Date.now() - 60_000).toISOString();
@@ -1786,6 +1794,80 @@ test('external job proof survives interruption before settlement, invalidates on
       await waitForRun(id, 'succeeded');
       await cleanup();
     }
+  }
+});
+
+test('host restart reconciler resumes only a safe original-job lookup without a browser reattachment', async () => {
+  const runId = 'assistant-background-reconcile-safe-job';
+  const proof = { serverId: 'remote', reader: 'remote__get_task_status', serverConfigDigest: 'e'.repeat(64),
+    inputDigest: 'f'.repeat(64), kind: 'task', id: 'restart-job-1' };
+  const ready = deferred();
+  const hold = deferred();
+  let modelCalls = 0;
+  await startAgentAssistantRun({ body: { messages: [{ role: 'user', content: '完成并核验远端任务' }] } }, runId, owner, async (_input, execution) => {
+    await execution.checkpoint({ completedToolCall: true, checkpoint: {
+      phase: 'after_tool', toolCallId: 'submit-original', toolName: 'remote__submit', replay: 'manual', outcome: 'completed',
+    } });
+    await execution.saveMcpJob(proof, 'submit-original');
+    ready.resolve();
+    await hold.promise;
+    return applicationJson({ ok: true, message: '原任务已提交' });
+  });
+  await ready.promise;
+  const { isolated, cleanup } = await createRestartedRunStore({ runIds: [runId] });
+  let reads = 0;
+  try {
+    const result = await isolated.reconcileInterruptedAgentAssistantRuns(async (saved) => {
+      reads += 1;
+      assert.deepEqual(saved, proof);
+      return applicationJson({ ok: true, message: '原任务已核验完成' });
+    });
+    assert.deepEqual(result, { considered: 1, interrupted: 1, resumed: 1, skipped: 0, failed: 0 });
+
+    let completed;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      completed = await isolated.readAgentAssistantRun(owner, runId);
+      if (completed?.run?.state === 'succeeded') break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(completed.run.state, 'succeeded');
+    assert.equal(completed.result.message, '原任务已核验完成');
+    assert.equal(reads, 1);
+    assert.equal(modelCalls, 0);
+
+    const secondPass = await isolated.reconcileInterruptedAgentAssistantRuns(async () => {
+      reads += 1;
+      return applicationJson({ ok: true });
+    });
+    assert.equal(secondPass.resumed, 0);
+    assert.equal(reads, 1);
+  } finally {
+    hold.resolve();
+    await waitForRun(runId, 'succeeded');
+    await cleanup();
+  }
+});
+
+test('host restart marks waiting-for-user runs but never auto-resumes them', async () => {
+  const runId = 'assistant-background-reconcile-waiting';
+  await startAgentAssistantRun({ body: { messages: [{ role: 'user', content: '请继续执行' }] } }, runId, owner, async () =>
+    applicationJson({ ok: true, needsInput: true, prompt: '请先选择要处理的项目目录。' }));
+  await waitForRun(runId, 'waiting_for_input');
+  const { isolated, cleanup } = await createRestartedRunStore({ runIds: [runId] });
+  try {
+    let reads = 0;
+    const result = await isolated.reconcileInterruptedAgentAssistantRuns(async () => {
+      reads += 1;
+      return applicationJson({ ok: true });
+    });
+    assert.deepEqual(result, { considered: 1, interrupted: 1, resumed: 0, skipped: 1, failed: 0 });
+    const interrupted = await isolated.readAgentAssistantRun(owner, runId);
+    assert.equal(interrupted.run.state, 'interrupted');
+    assert.equal(interrupted.run.automaticResumeBlocked, true);
+    assert.ok(interrupted.run.recoveryInputRequest);
+    assert.equal(reads, 0);
+  } finally {
+    await cleanup();
   }
 });
 

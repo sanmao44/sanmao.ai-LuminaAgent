@@ -51,7 +51,7 @@ export type AgentAssistantRunInvoker = (
 
 export type AgentAssistantRunGuidanceKind = 'answer' | 'confirm_plan';
 
-type JobReader = (proof: McpJobReadback, execution: AgentManagedExecutionControl) => Promise<AgentApplicationOutput>;
+export type AgentAssistantRunJobReader = (proof: McpJobReadback, execution: AgentManagedExecutionControl) => Promise<AgentApplicationOutput>;
 
 export type AgentAssistantRunExecutionRecord = {
   id: string;
@@ -64,6 +64,8 @@ export type AgentAssistantRunExecutionRecord = {
   executionGeneration?: number;
   /** Cross-instance liveness lease; prevents a status poll from stealing a healthy run. */
   leaseExpiresAt?: string;
+  /** Automatic recovery is allowed only after an interrupted run that was actively running, never a user pause. */
+  backgroundResumeEligible?: boolean;
   state: AgentAssistantRunReply['run']['state'];
   /** Last visible answer prefix saved only if the user stops. */
   partialText?: string;
@@ -231,8 +233,11 @@ function replyOf(record: AgentAssistantRunExecutionRecord, live?: Pick<LiveRun, 
       ...(record.state === 'interrupted' && record.recovery === 'safe_to_continue'
         && mcpJobAtCheckpoint(record) ? {
           mcpJobAvailable: true as const,
-          ...(!record.mcpJobAutoResumeUsed ? { mcpJobAutoResumeAvailable: true as const } : {}),
+          ...(!record.mcpJobAutoResumeUsed && record.backgroundResumeEligible !== false
+            ? { mcpJobAutoResumeAvailable: true as const } : {}),
         } : {}),
+      ...(record.state === 'interrupted' && record.backgroundResumeEligible === false
+        ? { automaticResumeBlocked: true as const } : {}),
       ...(record.recovery ? { recovery: record.recovery } : {}),
       ...(record.resumeCapability ? { resumeCapability: record.resumeCapability } : {}),
       ...(record.error ? { error: record.error } : {}),
@@ -796,7 +801,7 @@ function launchLiveRun(
   record: AgentAssistantRunExecutionRecord,
   input: AgentHttpInput,
   invoke: AgentAssistantRunInvoker,
-  readJob?: JobReader,
+  readJob?: AgentAssistantRunJobReader,
 ): LiveRun {
   const controller = new AbortController();
   const initialBody = input.body && typeof input.body === 'object' && !Array.isArray(input.body) ? input.body : {};
@@ -1167,6 +1172,7 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
       recoveryInputRequest: recovery === 'safe_to_continue'
         ? current.inputRequest || current.recoveryInputRequest
         : undefined,
+      backgroundResumeEligible: current.state === 'running',
       recovery,
       leaseExpiresAt: undefined,
       executionGeneration: currentGeneration + 1,
@@ -1182,7 +1188,10 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
 }
 
 async function findOwnedRecord(owner: string, runId: string) {
-  const digest = ownerHash(owner);
+  return findOwnedRecordByHash(ownerHash(owner), runId);
+}
+
+async function findOwnedRecordByHash(digest: string, runId: string) {
   const id = storageId(digest, runId);
   const record = await store.find(id);
   if (!record || record.ownerHash !== digest || record.runId !== runId) return null;
@@ -1344,12 +1353,24 @@ export async function resumeInterruptedAgentAssistantRun(
   invoke: AgentAssistantRunInvoker,
   deliverImage?: (receipt: AgentSavedImageDelivery, signal: AbortSignal) => Promise<AgentApplicationOutput>,
   retestProject?: (proof: ProjectRetest, execution: AgentManagedExecutionControl) => Promise<AgentApplicationOutput>,
-  readJob?: JobReader,
+  readJob?: AgentAssistantRunJobReader,
   mode: 'manual' | 'auto_job_only' = 'manual',
 ): Promise<AgentAssistantRunResumeOutcome> {
   const runId = normalizedRunId(runIdValue);
   if (!runId || !owner.trim()) return { ok: false, status: 404, error: '找不到这个任务。' };
-  const found = await findOwnedRecord(owner, runId);
+  return resumeInterruptedAgentAssistantRunByOwnerHash(ownerHash(owner), runId, invoke, deliverImage, retestProject, readJob, mode);
+}
+
+async function resumeInterruptedAgentAssistantRunByOwnerHash(
+  digest: string,
+  runId: string,
+  invoke: AgentAssistantRunInvoker,
+  deliverImage?: (receipt: AgentSavedImageDelivery, signal: AbortSignal) => Promise<AgentApplicationOutput>,
+  retestProject?: (proof: ProjectRetest, execution: AgentManagedExecutionControl) => Promise<AgentApplicationOutput>,
+  readJob?: AgentAssistantRunJobReader,
+  mode: 'manual' | 'auto_job_only' = 'manual',
+): Promise<AgentAssistantRunResumeOutcome> {
+  const found = await findOwnedRecordByHash(digest, runId);
   if (!found) return { ok: false, status: 404, error: '找不到这个任务。' };
   if (interruptedResumeInFlight.has(found.id)) {
     return { ok: false, status: 409, error: '任务正在恢复，请勿重复提交。' };
@@ -1378,7 +1399,7 @@ export async function resumeInterruptedAgentAssistantRun(
     const inputSnapshot = record.inputSnapshot;
     const retest = projectRetestAtCheckpoint(record);
     const job = mcpJobAtCheckpoint(record);
-    if (mode === 'auto_job_only' && (!job || !readJob || record.mcpJobAutoResumeUsed)) {
+    if (mode === 'auto_job_only' && (record.backgroundResumeEligible === false || !job || !readJob || record.mcpJobAutoResumeUsed)) {
       return { ok: false, status: 409, error: '原任务没有可用的自动查询机会，请刷新任务状态。' };
     }
     if (record.savedMcpJob ? !job || !readJob || imageCheckpoint || record.projectRetest
@@ -1403,6 +1424,7 @@ export async function resumeInterruptedAgentAssistantRun(
         leaseExpiresAt: new Date(Date.now() + RUN_LEASE_TTL_MS).toISOString(),
         executionGeneration: (Number.isInteger(current.executionGeneration) ? current.executionGeneration as number : 0) + 1,
         recovery: undefined,
+        backgroundResumeEligible: false,
         error: undefined,
         inputRequest: undefined,
         recoveryInputRequest: undefined,
@@ -1435,6 +1457,74 @@ export async function resumeInterruptedAgentAssistantRun(
   } finally {
     interruptedResumeInFlight.delete(found.id);
   }
+}
+
+export type AgentAssistantRunReconciliationResult = {
+  considered: number;
+  interrupted: number;
+  resumed: number;
+  skipped: number;
+  failed: number;
+};
+
+const MAX_AGENT_RUN_RECOVERY_CANDIDATES = 24;
+
+/**
+ * Recover stale managed runs after a host restart. This may mark stale runs
+ * interrupted for accurate status, but it automatically resumes only a
+ * previously running task whose durable checkpoint proves that a single
+ * read-only lookup of its original external job is safe.
+ */
+export async function reconcileInterruptedAgentAssistantRuns(
+  readJob?: AgentAssistantRunJobReader,
+): Promise<AgentAssistantRunReconciliationResult> {
+  const now = Date.now();
+  const { tasks } = await store.page({
+    page: 1,
+    pageSize: MAX_AGENT_RUN_RECOVERY_CANDIDATES,
+    maxPageSize: MAX_AGENT_RUN_RECOVERY_CANDIDATES,
+    matches: (record) => (isActive(record.state) && !hasLiveExecutionLease(record, now))
+      || (record.state === 'interrupted' && record.backgroundResumeEligible === true),
+  });
+  const result: AgentAssistantRunReconciliationResult = {
+    considered: tasks.length,
+    interrupted: 0,
+    resumed: 0,
+    skipped: 0,
+    failed: 0,
+  };
+
+  for (const candidate of tasks) {
+    try {
+      const record = isActive(candidate.state) ? await markInterrupted(candidate) : candidate;
+      if (record.state === 'interrupted') result.interrupted += 1;
+
+      const waitingForUser = Boolean(record.recoveryInputRequest)
+        || record.checkpoint?.phase === 'waiting'
+        || readAgentExecutionPlanSummary(record.executionContext?.plan)?.status === 'ready';
+      const job = mcpJobAtCheckpoint(record);
+      if (!readJob || record.state !== 'interrupted' || record.backgroundResumeEligible !== true
+        || record.recovery !== 'safe_to_continue' || waitingForUser || !job || record.mcpJobAutoResumeUsed) {
+        result.skipped += 1;
+        continue;
+      }
+
+      const resumed = await resumeInterruptedAgentAssistantRunByOwnerHash(
+        record.ownerHash,
+        record.runId,
+        async () => applicationJson({ error: '后台任务恢复不能重新调用模型。' }, { status: 409 }),
+        undefined,
+        undefined,
+        readJob,
+        'auto_job_only',
+      );
+      if (resumed.ok) result.resumed += 1;
+      else result.skipped += 1;
+    } catch {
+      result.failed += 1;
+    }
+  }
+  return result;
 }
 
 export type AgentAssistantRunGuidanceOutcome =

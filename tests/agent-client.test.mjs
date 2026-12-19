@@ -402,6 +402,8 @@ test('automatic recovery requires a complete durable checkpoint and current capa
     { mcpJobAvailable: true, checkpoint: { sequence: 1, phase: 'after_tool', outcome: 'completed', replay: 'manual' } },
     { mcpJobAutoResumeAvailable: true },
     { mcpJobAvailable: true, mcpJobAutoResumeAvailable: true, recovery: 'needs_review' },
+    { resumeCapability: 'text_only', checkpoint: { sequence: 1, phase: 'after_tool', outcome: 'completed', replay: 'safe' },
+      automaticResumeBlocked: true },
   ]) {
     const run = { runId: 'no-auto', state: 'interrupted', updatedAt: '2026-12-12', completedToolCalls: 1,
       recovery: 'safe_to_continue', ...extra };
