@@ -32,13 +32,26 @@ test('model capability matching requires every capability and rejects incomplete
 });
 
 function harness(options = {}) {
-  const calls = { edits: [], generations: [], generationSubmissions: [], composites: [], logs: [], finishes: [], persisted: [], releases: 0, modelLookups: [], generationLookups: [], capabilityLookups: [], candidateLookups: [], intentInputs: [] };
+  const calls = { edits: [], generations: [], generationSubmissions: [], composites: [], layerCompositions: [], logs: [], finishes: [], persisted: [], releases: 0, modelLookups: [], generationLookups: [], capabilityLookups: [], candidateLookups: [], intentInputs: [] };
   const runtime = options.runtime || { provider: { id: 'test-provider', name: 'Test' }, model: { id: 'test-edit', rawId: 'gpt-image-2', displayName: 'Test Edit', capabilities: ['generate', 'edit', 'reference'] } };
   const route = load(routeSource, {
     '@/lib/angle-control': angle,
     '@/lib/cangyuan-image-capabilities': cangyuanImageCapabilities,
     '@/lib/65535-image-capabilities': image65535Capabilities,
-    '@/lib/65535-image-layer-results': { compose65535LayeredImage: async images => images[0] },
+    '@/lib/65535-image-layer-results': {
+      compose65535LayeredImage: async (images, task) => {
+        calls.layerCompositions.push({ images, task });
+        if (options.layerCompositionError) throw options.layerCompositionError;
+        return options.layeredOutput
+          ? options.layeredOutput(images, task)
+          : {
+              url: 'data:image/png;base64,Y29tcG9zaXRl',
+              layerSet: { task, width: 2, height: 2, layers: images.map((image, index) => ({
+                id: `layer-${index + 1}`, name: `图层 ${index + 1}`, url: image.url, mimeType: 'image/png',
+              })) },
+            };
+      },
+    },
     '@/apps/api/image-intent-composition': {
       resolveCanvasImageRequestIntent: async input => {
         calls.intentInputs.push(input);
@@ -460,6 +473,54 @@ test('65535 Banana 3 layer settings reach the selected generation runtime withou
   assert.equal(api.calls.generations[0].thinkingLevel, 'high');
   assert.equal(api.calls.generations[0].includeThoughts, true);
   assert.deepEqual(api.calls.generations[0].references, undefined);
+  const result = await response.json();
+  assert.equal(result.images.length, 1);
+  assert.equal(result.images[0].layerSet.task, 'RASTER_LAYERING');
+  assert.equal(result.images[0].layerSet.layers.length, 1);
+  assert.equal(api.calls.persisted[0].length, 1);
+});
+
+test('layered image post-processing fallback still returns one composite with editable layers', async () => {
+  const runtime = {
+    provider: { id: '65535', name: '65535', platform: '65535', baseUrl: 'https://api2.65535.space/v1' },
+    model: { id: 'banana3', rawId: 'gemini-nano-banana-3', displayName: 'Banana 3', capabilities: ['generate', 'reference'] },
+  };
+  const api = harness({
+    runtime,
+    generationImages: [{ url: 'https://provider.example/background.png' }, { url: 'https://provider.example/foreground.png' }],
+    normalizeError: new Error('ordinary image normalization failed'),
+  });
+  const response = await api.post({
+    model: 'banana3', imageOperation: 'generate', prompt: 'Layered scene', imageTask: 'RASTER_LAYERING',
+  });
+
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(api.calls.layerCompositions.length, 1);
+  assert.equal(api.calls.layerCompositions[0].images.length, 2);
+  assert.equal(result.images.length, 1);
+  assert.equal(result.images[0].layerSet.layers.length, 2);
+  assert.equal(api.calls.persisted.at(-1).length, 1);
+});
+
+test('a failed layer composition never returns raw provider layers as scattered images', async () => {
+  const runtime = {
+    provider: { id: '65535', name: '65535', platform: '65535', baseUrl: 'https://api2.65535.space/v1' },
+    model: { id: 'banana3', rawId: 'gemini-nano-banana-3', displayName: 'Banana 3', capabilities: ['generate', 'reference'] },
+  };
+  const api = harness({
+    runtime,
+    generationImages: [{ url: 'https://provider.example/background.png' }, { url: 'https://provider.example/foreground.png' }],
+    layerCompositionError: new Error('layer merge failed'),
+  });
+  const response = await api.post({
+    model: 'banana3', imageOperation: 'generate', prompt: 'Layered scene', imageTask: 'RASTER_LAYERING',
+  });
+
+  assert.equal(response.status, 502);
+  assert.match((await response.json()).error, /layer merge failed/);
+  assert.equal(api.calls.layerCompositions.length, 1);
+  assert.equal(api.calls.persisted.length, 0);
 });
 
 test('65535 image submissions reuse the generation log id as their persisted idempotency key', async () => {
