@@ -3111,6 +3111,8 @@ test('MCP continuation recovers repeated transient model failures without replay
 test('MCP continuation retries transient failures twice, stops on permanent failures, and preserves completed tool results', async () => {
   for (const failureCase of [
     { expectedModelCalls: 7, error: () => Object.assign(new Error('provider unavailable in continuation'), { providerFailureKind: 'transport', providerPossiblyAccepted: false }) },
+    { expectedModelCalls: 2, error: () => Object.assign(new Error('insufficient account quota'), { providerFailureKind: 'http', providerStatus: 429, providerErrorCode: 'insufficient_quota', providerPossiblyAccepted: false }) },
+    { expectedModelCalls: 2, error: () => Object.assign(new Error('provider rate limit'), { providerFailureKind: 'http', providerStatus: 429, providerRetryAfterMs: 6_000, providerPossiblyAccepted: false }) },
     { expectedModelCalls: 2, error: () => Object.assign(new Error('invalid tool schema'), { providerFailureKind: 'http', providerStatus: 400 }) },
     { expectedModelCalls: 2, error: () => Object.assign(new Error('request may have been accepted'), { providerFailureKind: 'transport', providerPossiblyAccepted: true }) },
     { expectedModelCalls: 2, error: () => new Error('unclassified continuation failure') },
@@ -3148,7 +3150,7 @@ test('MCP continuation retries transient failures twice, stops on permanent fail
     assert.equal(response.resultState, 'partial');
     assert.equal(response.verificationGap, 'tool_incomplete');
     assert.deepEqual(agent.mcpCalls, [{ server: 'github', toolName: 'search_repositories', args: { query: 'sanmao-ai' } }]);
-    assert.equal(agent.modelCalls.length, failureCase.expectedModelCalls, 'only confirmed transient failures retry; permanent, unconfirmed, and unknown failures stop');
+    assert.equal(agent.modelCalls.length, failureCase.expectedModelCalls, 'quota, permanent, unconfirmed, and unknown failures stop; long Retry-After waits are deferred');
     for (const call of agent.modelCalls.slice(1)) assert.ok(call.payload.messages.some((entry) => entry.role === 'tool'));
     assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'none').length, 0, 'provider failures must not trigger a fallback summary');
     assert.match(response.message, /^任务未完成：模型续轮请求失败/);

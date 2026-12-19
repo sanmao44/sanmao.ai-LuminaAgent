@@ -786,7 +786,12 @@ async function materializeProviderImageInput(provider: RuntimeProvider, value: s
   throw providerImageInputError('无法识别图片引用，请重新上传图片。');
 }
 
-async function prepareProviderImageInput(provider: RuntimeProvider, value: string, signal?: AbortSignal) {
+async function prepareProviderImageInput(
+  provider: RuntimeProvider,
+  value: string,
+  signal?: AbortSignal,
+  options: { allowInlineData?: boolean } = {},
+) {
   const raw = normalizeReference(String(value || '').trim());
   if (requiresPublicImageInput(provider)
     && /^https:\/\//i.test(raw)
@@ -794,6 +799,10 @@ async function prepareProviderImageInput(provider: RuntimeProvider, value: strin
     && !isStoredImageReference(raw)) return raw;
   const dataUrl = await materializeProviderImageInput(provider, value, signal);
   if (!requiresPublicImageInput(provider)) return dataUrl;
+  // 65535's native task contract accepts MIME-qualified data URIs in
+  // image_urls. Banana 3 layering permits one reference image, so keep that
+  // image inline and avoid making the task depend on a public relay URL.
+  if (options.allowInlineData && /^data:image\//i.test(dataUrl)) return dataUrl;
   const signedMedia = await import('./signed-media');
   try {
     return await signedMedia.preparePublicMediaUrl(dataUrl, 'image');
@@ -809,8 +818,13 @@ async function prepareProviderImageInput(provider: RuntimeProvider, value: strin
   }
 }
 
-async function prepareProviderImageInputs(provider: RuntimeProvider, values: string[], signal?: AbortSignal) {
-  return Promise.all(values.map((value) => prepareProviderImageInput(provider, value, signal)));
+async function prepareProviderImageInputs(
+  provider: RuntimeProvider,
+  values: string[],
+  signal?: AbortSignal,
+  options: { allowInlineData?: boolean } = {},
+) {
+  return Promise.all(values.map((value) => prepareProviderImageInput(provider, value, signal, options)));
 }
 
 const CANGYUAN_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
@@ -2440,7 +2454,11 @@ export async function generateImage(provider: RuntimeProvider, rawModelId: strin
     const preserveAllModelResults = is65535GptImage2NModel(rawModelId);
     if (task && references.length > 1) throw new Error('Banana 3 分层模式最多接受一张参考图。');
     if (task && input.mask) throw new Error('Banana 3 分层模式不支持蒙版编辑。');
-    const providerReferences = references.length ? await prepareProviderImageInputs(provider, references, signal) : [];
+    const providerReferences = references.length
+      ? await prepareProviderImageInputs(provider, references, signal, {
+        allowInlineData: is65535Banana3Model(rawModelId) && Boolean(task),
+      })
+      : [];
     const providerMask = input.mask ? await prepareProviderImageInput(provider, input.mask, signal) : undefined;
     const payload = build65535ImageTaskRequest(rawModelId, {
       ...input,
