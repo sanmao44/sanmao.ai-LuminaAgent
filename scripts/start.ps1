@@ -1260,6 +1260,13 @@ Write-Step '检查构建产物是否最新'
 $nextCmd = Join-Path $root 'node_modules\.bin\next.cmd'
 $buildIdPath = Join-Path $root '.next\BUILD_ID'
 
+function Invoke-SanmaoBuildTypecheck([string]$ExpectedSourceFingerprint) {
+  Write-Step '快速检查 TypeScript'
+  & npm run typecheck
+  if ($LASTEXITCODE -ne 0) { return $false }
+  return (Get-SanmaoSourceFingerprint) -eq $ExpectedSourceFingerprint
+}
+
 $needBuild = (-not $SkipBuild.IsPresent) -and (($ForceBuild.IsPresent) -or ($env:SANMAO_FORCE_BUILD -eq '1') -or (-not (Test-SanmaoBuildArtifacts)))
 if (-not $needBuild -and -not $SkipBuild.IsPresent) {
   $needBuild = Test-SanmaoBuildStale
@@ -1284,10 +1291,36 @@ if ($SkipBuild.IsPresent) {
   } else {
   Write-Host '需要重新构建（首次运行或代码有更新）。只需等这一次，之后启动会直接跳过构建。' -ForegroundColor Yellow
   Write-Host '使用 webpack 构建，避免 Turbopack 在中文内容中的字符边界崩溃。' -ForegroundColor Yellow
+  if (-not (Invoke-SanmaoBuildTypecheck -ExpectedSourceFingerprint $buildSourceFingerprint)) {
+    $checkedSourceFingerprint = Get-SanmaoSourceFingerprint
+    if ($checkedSourceFingerprint -eq $buildSourceFingerprint) {
+      Fail 'TypeScript 类型检查失败。已在生产构建前停止，请修复上方错误后再启动。'
+    }
+    Write-Host 'TypeScript 检查期间源码有更新，正在针对最新源码重新检查…' -ForegroundColor Yellow
+    $buildSourceFingerprint = $checkedSourceFingerprint
+    if (-not (Invoke-SanmaoBuildTypecheck -ExpectedSourceFingerprint $buildSourceFingerprint)) {
+      Fail 'TypeScript 检查期间源码再次变化或检查失败，已停止构建。请等编辑完成后重试启动。'
+    }
+  }
   Remove-Item -LiteralPath $serverStdoutPath, $serverStderrPath -Force -ErrorAction SilentlyContinue
   Clear-SanmaoBuildArtifactMarkers
   & $nextCmd build --webpack
-  if ($LASTEXITCODE -ne 0) {
+  $buildExitCode = $LASTEXITCODE
+  $sourceFingerprintAfterBuild = Get-SanmaoSourceFingerprint
+  if ($sourceFingerprintAfterBuild -ne $buildSourceFingerprint) {
+    Write-Host '构建期间源码有更新，正在检查并自动重建一次以包含最新代码…' -ForegroundColor Yellow
+    $buildSourceFingerprint = $sourceFingerprintAfterBuild
+    if (-not (Invoke-SanmaoBuildTypecheck -ExpectedSourceFingerprint $buildSourceFingerprint)) {
+      Fail '构建期间源码发生变化，最新代码未通过类型检查；已停止启动。'
+    }
+    Clear-SanmaoBuildArtifactMarkers
+    & $nextCmd build --webpack
+    $buildExitCode = $LASTEXITCODE
+    if ((Get-SanmaoSourceFingerprint) -ne $buildSourceFingerprint) {
+      Fail '源码在自动重建期间再次变化。为避免启动与代码不一致的版本，请等编辑完成后重试。'
+    }
+  }
+  if ($buildExitCode -ne 0) {
     Fail '网页构建失败。请把本窗口中“构建失败”上方的报错截图发给我。'
   }
   if (-not (Wait-SanmaoBuildArtifacts)) {

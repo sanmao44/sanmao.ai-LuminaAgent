@@ -1,5 +1,6 @@
 import type {
   AgentAssistantProjectMutationFingerprint,
+  AgentAssistantProjectReadbackTarget,
   AgentAssistantToolRecoveryReceipt,
 } from '../contracts/agent-recovery';
 import {
@@ -58,6 +59,10 @@ function readObservation(value: unknown): ProjectTerminalObservation | undefined
   return Object.keys(observation).length ? observation : undefined;
 }
 
+export function createAgentAssistantToolRecoveryReceipt(input: Omit<AgentAssistantToolRecoveryReceipt, 'sequence'>): AgentAssistantToolRecoveryReceipt | undefined {
+  return readAgentAssistantToolRecoveryReceipt({ ...input, sequence: 1 });
+}
+
 export function readAgentAssistantToolRecoveryReceipt(value: unknown): AgentAssistantToolRecoveryReceipt | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
@@ -65,6 +70,7 @@ export function readAgentAssistantToolRecoveryReceipt(value: unknown): AgentAssi
     || typeof raw.callId !== 'string' || !/^[A-Za-z0-9_.:-]{1,180}$/u.test(raw.callId)
     || typeof raw.toolName !== 'string' || !TOOL_NAME.test(raw.toolName)
     || typeof raw.inputDigest !== 'string' || !DIGEST.test(raw.inputDigest)
+    || (raw.mutationDigest !== undefined && (typeof raw.mutationDigest !== 'string' || !DIGEST.test(raw.mutationDigest)))
     || typeof raw.outputDigest !== 'string' || !DIGEST.test(raw.outputDigest)
     || !['completed', 'failed', 'deferred', 'unknown'].includes(String(raw.outcome))
     || !['safe', 'unsafe', 'manual'].includes(String(raw.replay))) return undefined;
@@ -120,6 +126,7 @@ export function readAgentAssistantToolRecoveryReceipt(value: unknown): AgentAssi
   return {
     sequence: Number(raw.sequence), callId: raw.callId, toolName: raw.toolName,
     inputDigest: raw.inputDigest, outputDigest: raw.outputDigest,
+    ...(typeof raw.mutationDigest === 'string' ? { mutationDigest: raw.mutationDigest } : {}),
     outcome: raw.outcome as AgentAssistantToolRecoveryReceipt['outcome'],
     replay: raw.replay as AgentAssistantToolRecoveryReceipt['replay'],
     ...(projectResult ? { projectResult } : {}),
@@ -151,11 +158,12 @@ export function appendAgentAssistantToolRecoveryReceipt(
 }
 
 export function isAgentLocalRecoveryReceipt(receipt: AgentAssistantToolRecoveryReceipt) {
-  if (receipt.replay === 'safe') return true;
+  if (receipt.replay === 'safe') return receipt.toolName === 'project_files_read';
   if (receipt.replay !== 'manual' || !receipt.projectResult) return false;
   const result = receipt.projectResult;
   if (result.kind === 'filesystem') {
-    return MUTATIONS.has(result.operation) && result.ok && result.verified === true;
+    return MUTATIONS.has(result.operation) && (result.ok && result.verified === true
+      || result.operation === 'create_tree' && !result.ok && Boolean(result.path && result.createdFiles?.length));
   }
   if (result.kind === 'terminal') {
     return (result.ok && result.exitCode === 0)
@@ -183,35 +191,46 @@ export function agentRecoveryHistoryCanContinue(
 
 export function agentRecoveryMutationFingerprint(receipt: AgentAssistantToolRecoveryReceipt): AgentAssistantProjectMutationFingerprint | undefined {
   const result = receipt.projectResult;
-  const filesystemWrite = result?.kind === 'filesystem' && MUTATIONS.has(result.operation) && result.ok;
+  const filesystemWrite = result?.kind === 'filesystem' && MUTATIONS.has(result.operation)
+    && (result.ok || result.operation === 'create_tree' && Boolean(result.path && result.createdFiles?.length));
   const confirmedTerminal = result?.kind === 'terminal'
     && ((result.ok && result.exitCode === 0)
       || (!result.ok && result.exitCode !== null && result.exitCode !== 0 && result.errorCode === AGENT_PROJECT_TERMINAL_EXIT_NONZERO));
   if (!filesystemWrite && !confirmedTerminal) return undefined;
-  return { toolName: receipt.toolName, inputDigest: receipt.inputDigest };
+  return { toolName: receipt.toolName, inputDigest: receipt.mutationDigest || receipt.inputDigest };
 }
-
-export type AgentAssistantProjectReadbackTarget = { kind: 'terminal' | 'filesystem'; path?: string; sequence: number };
 
 export function agentRecoveryReadbackTarget(receipt: AgentAssistantToolRecoveryReceipt): AgentAssistantProjectReadbackTarget | undefined {
   const result = receipt.projectResult;
-  const filesystemWrite = result?.kind === 'filesystem' && MUTATIONS.has(result.operation) && result.ok && result.verified === true;
+  const filesystemWrite = result?.kind === 'filesystem' && MUTATIONS.has(result.operation)
+    && (result.ok && result.verified === true
+      || result.operation === 'create_tree' && !result.ok && Boolean(result.path && result.createdFiles?.length));
   const confirmedTerminal = result?.kind === 'terminal'
     && ((result.ok && result.exitCode === 0)
       || (!result.ok && result.exitCode !== null && result.exitCode !== 0 && result.errorCode === AGENT_PROJECT_TERMINAL_EXIT_NONZERO));
-  if (filesystemWrite && result?.kind === 'filesystem') return { kind: 'filesystem', ...(result.path ? { path: result.path } : {}), sequence: receipt.sequence };
-  if (confirmedTerminal) return { kind: 'terminal', sequence: receipt.sequence };
+  if (filesystemWrite && result?.kind === 'filesystem' && result.path) {
+    return { kind: 'filesystem', path: result.path, operation: result.operation === 'create_tree' ? 'list' : 'read', sequence: receipt.sequence };
+  }
+  if (confirmedTerminal) return { kind: 'terminal', path: '.', operation: 'list', sequence: receipt.sequence };
   return undefined;
+}
+
+export function readAgentAssistantProjectReadbackTarget(value: unknown): AgentAssistantProjectReadbackTarget | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  if ((raw.kind !== 'terminal' && raw.kind !== 'filesystem')
+    || (raw.operation !== 'read' && raw.operation !== 'list')
+    || !Number.isSafeInteger(raw.sequence) || Number(raw.sequence) < 1) return undefined;
+  const path = raw.kind === 'terminal' && raw.path === '.' ? '.' : safeRelativePath(raw.path);
+  if (!path || raw.kind === 'terminal' && (path !== '.' || raw.operation !== 'list')) return undefined;
+  return { kind: raw.kind, path, operation: raw.operation, sequence: Number(raw.sequence) };
 }
 
 export function agentRecoveryReadbackMatches(target: AgentAssistantProjectReadbackTarget, receipt: AgentAssistantToolRecoveryReceipt) {
   const result = receipt.projectResult;
   if (receipt.sequence <= target.sequence || receipt.replay !== 'safe' || receipt.outcome !== 'completed'
-    || result?.kind !== 'filesystem' || !result.ok || !['list', 'read', 'search'].includes(result.operation)) return false;
-  if (target.kind === 'terminal') return true;
-  if (!target.path || !result.path) return false;
-  return target.path === result.path
-    && (result.operation === 'read' || result.operation === 'list' || result.operation === 'search');
+    || result?.kind !== 'filesystem' || !result.ok || !result.path || result.operation !== target.operation) return false;
+  return target.path === result.path;
 }
 
 export function agentRecoveryToolBlockReason(input: {
@@ -220,10 +239,16 @@ export function agentRecoveryToolBlockReason(input: {
   projectFilesReadToolName: string;
   readbackRequired: boolean;
   readbackConfirmed: boolean;
+  readbackTarget?: AgentAssistantProjectReadbackTarget;
   mutationFingerprints: readonly AgentAssistantProjectMutationFingerprint[];
 }) {
   if (input.readbackRequired && !input.readbackConfirmed && input.toolName !== input.projectFilesReadToolName) {
-    return '恢复检查点要求先读取当前已授权项目，完成真实只读检查前不能执行写入、命令或外部操作。';
+    const target = input.readbackTarget;
+    const instruction = target ? `请先对项目路径 ${target.path} 执行 ${target.operation} 读取` : '请先读取当前已授权项目';
+    return `恢复检查点要求核验中断前的项目状态；${instruction}并取得真实回执前，不能执行写入、命令或外部操作。`;
+  }
+  if (input.readbackRequired && input.readbackConfirmed && input.toolName === input.projectFilesReadToolName) {
+    return '当前恢复检查已完成；请依据保存的结果继续原任务，不要重复读取同一项目来重建历史。';
   }
   if (input.mutationFingerprints.some((item) => item.toolName === input.toolName && item.inputDigest === input.inputDigest)) {
     return '这个项目操作已在中断前执行过；请依据保存的回执和当前文件状态继续，不要重复执行相同写入或命令。';

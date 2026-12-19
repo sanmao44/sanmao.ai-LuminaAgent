@@ -50,6 +50,94 @@ async function waitForSnapshot(reader, ownerId, runId, predicate, timeoutMs = 3_
   return latest;
 }
 
+const recoveryCore = requireTs('./packages/agent-core/assistant-run-recovery');
+const makeRecoveryReceipt = recoveryCore.createAgentAssistantToolRecoveryReceipt;
+
+test('project recovery receipt classification binds an exact readback and blocks duplicate mutations', () => {
+  const mutationDigest = 'b'.repeat(64);
+  const write = makeRecoveryReceipt({
+    callId: 'write-1', toolName: 'project_files_write', inputDigest: 'a'.repeat(64),
+    mutationDigest, outputDigest: 'c'.repeat(64), outcome: 'failed', replay: 'manual',
+    projectResult: { kind: 'filesystem', ok: false, operation: 'create_tree', path: 'tools/demo-2', createdFiles: ['package.json', 'src/main.ts'] },
+  });
+  assert.ok(write);
+  assert.equal(recoveryCore.isAgentLocalRecoveryReceipt(write), true, 'partial tree creation is recoverable from the files already created');
+  assert.deepEqual(recoveryCore.agentRecoveryMutationFingerprint(write), { toolName: 'project_files_write', inputDigest: mutationDigest });
+  const target = recoveryCore.agentRecoveryReadbackTarget(write);
+  assert.deepEqual(target, { kind: 'filesystem', path: 'tools/demo-2', operation: 'list', sequence: 1 });
+
+  const exactRead = makeRecoveryReceipt({
+    callId: 'read-1', toolName: 'project_files_read', inputDigest: 'd'.repeat(64), outputDigest: 'e'.repeat(64),
+    outcome: 'completed', replay: 'safe',
+    projectResult: { kind: 'filesystem', ok: true, operation: 'list', path: 'tools/demo-2' },
+  });
+  assert.ok(exactRead);
+  assert.equal(recoveryCore.agentRecoveryReadbackMatches(target, { ...exactRead, sequence: 2 }), true);
+  assert.equal(recoveryCore.agentRecoveryReadbackMatches(target, { ...exactRead, sequence: 1 }), false, 'a stale read does not prove post-interruption state');
+  assert.equal(recoveryCore.agentRecoveryReadbackMatches(target, { ...exactRead, sequence: 2, projectResult: { ...exactRead.projectResult, path: 'tools/other' } }), false);
+  assert.equal(recoveryCore.agentRecoveryReadbackMatches(target, { ...exactRead, sequence: 2, projectResult: { ...exactRead.projectResult, operation: 'search' } }), false);
+  assert.equal(recoveryCore.agentRecoveryToolBlockReason({
+    toolName: 'project_files_write', inputDigest: mutationDigest, projectFilesReadToolName: 'project_files_read',
+    readbackRequired: false, readbackConfirmed: false, mutationFingerprints: [recoveryCore.agentRecoveryMutationFingerprint(write)],
+  })?.includes('不要重复执行'), true);
+
+  const unknown = makeRecoveryReceipt({
+    callId: 'terminal-unknown', toolName: 'project_terminal', inputDigest: 'f'.repeat(64), outputDigest: '1'.repeat(64),
+    outcome: 'unknown', replay: 'manual', projectResult: { kind: 'terminal', ok: false, exitCode: null },
+  });
+  assert.ok(unknown);
+  assert.equal(recoveryCore.isAgentLocalRecoveryReceipt(unknown), false, 'unknown command effects cannot be auto-resumed');
+  assert.equal(recoveryCore.agentRecoveryReadbackTarget(unknown), undefined);
+  assert.equal(recoveryCore.readAgentAssistantProjectReadbackTarget({ kind: 'filesystem', path: '../outside', operation: 'read', sequence: 2 }), undefined);
+});
+
+test('managed project receipts survive restart as private continuation context', async (t) => {
+  const runId = 'recovery-project-receipt-private-04';
+  const hold = deferred();
+  t.after(() => hold.resolve());
+  const receipt = {
+    callId: 'write-private-1', toolName: 'project_files_write', inputDigest: '2'.repeat(64),
+    mutationDigest: '3'.repeat(64), outputDigest: '4'.repeat(64), outcome: 'completed', replay: 'manual',
+    projectResult: { kind: 'filesystem', ok: true, operation: 'create_tree', path: 'tools/recovery-demo', verified: true, createdFiles: ['package.json', 'src/main.ts'] },
+  };
+  await startAgentAssistantRun({ body: {
+    managedRun: true, runId, interactionMode: 'work', projectDirectory: '/workspace/sanmao-project',
+    messages: [{ role: 'user', content: '创建一个可运行的小工具项目。' }],
+  }, signal: new AbortController().signal }, runId, owner, async (_input, execution) => {
+    await execution.checkpoint({ completedToolCall: true, checkpoint: {
+      phase: 'after_tool', toolCallId: receipt.callId, toolName: receipt.toolName,
+      inputDigest: receipt.inputDigest, outputDigest: receipt.outputDigest, outcome: 'completed', replay: 'manual',
+    }, toolReceipt: receipt });
+    await hold.promise;
+    return { kind: 'json', body: { ok: true, message: '完成。' } };
+  });
+
+  await waitForSnapshot(readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.checkpoint?.phase === 'after_tool');
+  const publicStatus = await readAgentAssistantRun(owner, runId);
+  assert.equal(JSON.stringify(publicStatus).includes('toolReceipts'), false);
+  assert.equal(JSON.stringify(publicStatus).includes('mutationDigest'), false);
+
+  const restartedRuns = await restartRunModule(runId);
+  const interrupted = await waitForSnapshot(restartedRuns.readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.state === 'interrupted');
+  assert.equal(interrupted.run.recovery, 'safe_to_continue');
+  let recoveredBody;
+  const resumed = await restartedRuns.resumeInterruptedAgentAssistantRun(owner, runId, async (input) => {
+    recoveredBody = input.body;
+    return { kind: 'json', body: { ok: true, message: '已续接。' } };
+  });
+  assert.equal(resumed.ok, true, JSON.stringify(resumed));
+  await waitForSnapshot(restartedRuns.readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.state === 'succeeded');
+  assert.equal(recoveredBody.agentRecovery.projectReadbackRequired, true);
+  assert.deepEqual(recoveredBody.agentRecovery.projectReadbackTarget, {
+    kind: 'filesystem', path: 'tools/recovery-demo', operation: 'list', sequence: 1,
+  });
+  assert.equal(recoveredBody.agentRecovery.toolReceipts.length, 1);
+  assert.deepEqual(recoveredBody.agentRecovery.projectMutationFingerprints, [{ toolName: 'project_files_write', inputDigest: receipt.mutationDigest }]);
+
+  hold.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+});
+
 test.after(async () => {
   try {
     const resolved = await realpath(dataDir);

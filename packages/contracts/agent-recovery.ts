@@ -9,6 +9,8 @@ export type AgentAssistantToolRecoveryReceipt = {
   callId: string;
   toolName: string;
   inputDigest: string;
+  /** Canonicalized arguments used only to prevent semantically identical project mutations after restart. */
+  mutationDigest?: string;
   outputDigest: string;
   outcome: AgentAssistantToolRecoveryOutcome;
   replay: AgentAssistantToolRecoveryReplay;
@@ -38,6 +40,14 @@ export type AgentAssistantToolRecoveryReceipt = {
 export type AgentAssistantProjectMutationFingerprint = {
   toolName: string;
   inputDigest: string;
+};
+
+/** Identifies the same project mutation that must be observed before recovery continues. */
+export type AgentAssistantProjectReadbackTarget = {
+  kind: 'terminal' | 'filesystem';
+  path: string;
+  operation: 'read' | 'list';
+  sequence: number;
 };
 
 export const AGENT_ASSISTANT_RECOVERY_RECEIPT_LIMIT = 16;

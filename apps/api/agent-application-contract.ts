@@ -29,6 +29,8 @@ export type AgentAssistantExecutionControl = {
   checkpoint(options?: {
     completedToolCall?: boolean;
     checkpoint?: AgentAssistantCheckpointInput;
+    /** Private bounded evidence for safe interrupted-run continuation. */
+    toolReceipt?: Omit<AgentAssistantToolRecoveryReceipt, 'sequence'>;
     /** Opaque bounded context; the Agent Application owns its schema. */
     executionContext?: unknown;
     beforePause?: () => Promise<void>;

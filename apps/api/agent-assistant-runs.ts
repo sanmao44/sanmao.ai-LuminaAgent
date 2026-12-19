@@ -10,6 +10,8 @@ import type { AgentAssistantRunAction, AgentAssistantRunCheckpoint, AgentAssista
 import type { AgentExecutionContext } from '@/packages/contracts/agent-execution-context';
 import { isAgentContextCompactionSnapshot, type AgentContextCompactionSnapshot } from '@/packages/contracts/agent-context-compaction';
 import { isAgentImageToolCheckpoint, SAVED_IMAGE_UNVERIFIABLE, type AgentSavedImageDelivery, type AgentAssistantRunImageDeliveryStatus } from '@/packages/contracts/agent-image-delivery';
+import type { AgentAssistantProjectMutationFingerprint, AgentAssistantProjectReadbackTarget, AgentAssistantToolRecoveryReceipt } from '@/packages/contracts/agent-recovery';
+import { agentRecoveryHistoryCanContinue, agentRecoveryMutationFingerprint, agentRecoveryReadbackMatches, agentRecoveryReadbackTarget, readAgentAssistantProjectReadbackTarget, appendAgentAssistantProjectMutationFingerprint, appendAgentAssistantToolRecoveryReceipt, isAgentLocalRecoveryReceipt, readAgentAssistantToolRecoveryReceipt, readAgentAssistantToolRecoveryReceipts } from '@/packages/agent-core/assistant-run-recovery';
 import { savedAgentImageAtCheckpoint } from '@/packages/tool-runtime/image-delivery-capability';
 import { isAgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
 import { isAgentInteractionMode, isAgentInteractionModeProvenance, resolveAgentInteractionMode } from '@/packages/contracts/planning';
@@ -74,6 +76,12 @@ export type AgentAssistantRunExecutionRecord = {
   completedToolCalls: number;
   /** Private, cumulative replay permission, persisted with each tool checkpoint. */
   requestReplaySafe?: boolean;
+  /** Private, bounded tool receipts; never projected into the public run reply. */
+  toolReceipts?: AgentAssistantToolRecoveryReceipt[];
+  projectMutationFingerprints?: AgentAssistantProjectMutationFingerprint[];
+  projectReadbackRequired?: boolean;
+  projectReadbackTarget?: AgentAssistantProjectReadbackTarget;
+  projectRecoveryHistorySafe?: boolean;
   updatedAt: string;
   checkpoint?: AgentAssistantRunCheckpoint;
   verificationSummary?: AgentAssistantRunReply['run']['verificationSummary'];
@@ -262,6 +270,16 @@ function canReplayRequest(record: AgentAssistantRunExecutionRecord) {
   if (record.resumeCapability === 'text_only' && record.inputSnapshot?.interactionMode === 'plan') return true;
   // A legacy multi-step run only retained the latest receipt; its history cannot be proven read-only.
   return record.requestReplaySafe ?? (record.completedToolCalls <= 1 && record.checkpoint?.replay === 'safe');
+}
+
+function canContinueProjectRecovery(record: AgentAssistantRunExecutionRecord) {
+  const receipts = readAgentAssistantToolRecoveryReceipts(record.toolReceipts);
+  return record.resumeCapability === 'text_only'
+    && record.inputSnapshot?.interactionMode === 'work'
+    && typeof record.inputSnapshot.projectDirectory === 'string'
+    && record.projectRecoveryHistorySafe === true
+    && agentRecoveryHistoryCanContinue(receipts || [], record.checkpoint, true, true)
+    && receipts?.some((receipt) => receipt.projectResult?.kind === 'terminal' || receipt.projectResult?.kind === 'filesystem') === true;
 }
 
 function replayBarrier(current: AgentAssistantRunExecutionRecord, patch: Partial<AgentAssistantRunExecutionRecord>) {
@@ -676,11 +694,16 @@ function buildInputSnapshot(body: Record<string, unknown>): SnapshotBuildResult 
   return { capability: 'text_only', snapshot };
 }
 
-function inputFromSnapshot(snapshot: AgentAssistantRunReviewSnapshot, checkpoint: AgentAssistantRunCheckpoint, completedToolCalls: number, runId: string, signal: AbortSignal, executionContext?: AgentExecutionContext): AgentHttpInput {
+function inputFromSnapshot(snapshot: AgentAssistantRunReviewSnapshot, checkpoint: AgentAssistantRunCheckpoint, completedToolCalls: number, runId: string, signal: AbortSignal, executionContext?: AgentExecutionContext, recoveryReceipts?: unknown, mutationFingerprints?: readonly AgentAssistantProjectMutationFingerprint[], projectReadbackRequired?: boolean, projectReadbackTarget?: AgentAssistantProjectReadbackTarget): AgentHttpInput {
   const { version: _version, ...body } = snapshot;
+  const receipts = readAgentAssistantToolRecoveryReceipts(recoveryReceipts) || [];
+  const projectRecovery = body.interactionMode === 'work' && typeof body.projectDirectory === 'string' && receipts.some((receipt) => receipt.projectResult?.kind === 'terminal' || receipt.projectResult?.kind === 'filesystem');
   const instruction = checkpoint.phase === 'waiting'
     ? '这是一次进程重启后的续跑。任务在执行任何新工具前等待用户补充信息，先重新确认仍缺少什么；不要把原问题当成用户回答，也不要重复执行可能已计费的操作。'
-    : '这是一次进程重启后的续跑。检查点只保留工具摘要，没有完整工具正文；先核验已有产物和上一步结果。必要时可重复安全的只读检查来重建上下文，但不得重放写入、命令、外部提交或可能计费的操作；无法核验时停下并报告。';
+    : projectRecovery
+      ? '这是对原 AgentRun 的项目任务续接。下面的工具回执是已发生操作的真实、脱敏结果，可直接作为下一步依据。先用 project_files_read 读取当前授权项目并核验已有写入或运行结果；期间不要再执行已经做过的相同写入或命令。读取完成后依照用户原目标继续修改或验证，任何新副作用仍遵守当前 Tool Runtime 授权与审批策略。对已确认退出码的失败命令，使用结构化 failureDetails 和 recoveryHint 定位并修复；不重复运行原失败命令，直到完成用户要求的交付和验证。'
+      : '这是一次进程重启后的续跑。检查点只保留工具摘要，没有完整工具正文；先核验已有产物和上一步结果。必要时可重复安全的只读检查来重建上下文，但不得重放写入、命令、外部提交或可能计费的操作；无法核验时停下并报告。';
+  const toolReceipts = receipts;
   const recovery: AgentAssistantRunRecoveryContext = {
     resumed: true,
     checkpoint,
@@ -690,6 +713,10 @@ function inputFromSnapshot(snapshot: AgentAssistantRunReviewSnapshot, checkpoint
     ...(checkpoint.idempotencyKey ? { idempotencyKey: checkpoint.idempotencyKey } : {}),
     ...(checkpoint.outputDigest ? { outputDigest: checkpoint.outputDigest } : {}),
     ...(executionContext ? { executionContext } : {}),
+    ...(toolReceipts?.length ? { toolReceipts } : {}),
+    ...(mutationFingerprints?.length ? { projectMutationFingerprints: [...mutationFingerprints].slice(-128) } : {}),
+    ...(projectReadbackRequired ? { projectReadbackRequired: true } : {}),
+    ...(projectReadbackRequired && projectReadbackTarget ? { projectReadbackTarget } : {}),
   };
   return { body: {
     ...body,
@@ -936,14 +963,45 @@ function launchLiveRun(
             recordedAt: nowIso(),
           }
         : undefined;
+      const toolReceipt = checkpoint && options.toolReceipt
+        ? readAgentAssistantToolRecoveryReceipt({ ...options.toolReceipt, sequence: checkpoint.sequence })
+        : undefined;
+      const toolReceipts = toolReceipt
+        ? appendAgentAssistantToolRecoveryReceipt(live.record.toolReceipts, toolReceipt)
+        : undefined;
+      const mutation = toolReceipt ? agentRecoveryMutationFingerprint(toolReceipt) : undefined;
+      const projectMutationFingerprints = mutation
+        ? appendAgentAssistantProjectMutationFingerprint(live.record.projectMutationFingerprints || [], mutation)
+        : undefined;
+      let projectReadbackTarget = readAgentAssistantProjectReadbackTarget(live.record.projectReadbackTarget);
+      let projectReadbackRequired = live.record.projectReadbackRequired === true;
+      if (toolReceipt) {
+        const target = agentRecoveryReadbackTarget(toolReceipt);
+        if (target) { projectReadbackTarget = target; projectReadbackRequired = true; }
+        else if (projectReadbackTarget && agentRecoveryReadbackMatches(projectReadbackTarget, toolReceipt)) {
+          projectReadbackTarget = undefined;
+          projectReadbackRequired = false;
+        }
+      }
+      const projectRecoveryHistorySafe = live.record.projectRecoveryHistorySafe !== false
+        && (!options.completedToolCall || Boolean(toolReceipt && isAgentLocalRecoveryReceipt(toolReceipt)))
+        && !(mutation && (live.record.projectMutationFingerprints?.length || 0) >= 128
+          && !live.record.projectMutationFingerprints?.some((item) => item.toolName === mutation.toolName && item.inputDigest === mutation.inputDigest));
+      const recoveryPatch = {
+        ...(toolReceipts ? { toolReceipts } : {}),
+        ...(projectMutationFingerprints ? { projectMutationFingerprints } : {}),
+        ...(toolReceipt ? { projectReadbackRequired, projectReadbackTarget } : {}),
+        projectRecoveryHistorySafe,
+      };
       if (options.completedToolCall) {
         await writeRun(live, {
           completedToolCalls: live.record.completedToolCalls + 1,
           ...(checkpoint ? { checkpoint, savedImageDelivery: savedAgentImageAtCheckpoint(checkpoint, options.savedImageDelivery) } : {}),
           ...(executionContext ? { executionContext } : {}),
+          ...recoveryPatch,
         }, undefined, options.jobRead);
       } else if (checkpoint) {
-        await writeRun(live, { checkpoint, savedImageDelivery: undefined, ...(executionContext ? { executionContext } : {}) }, undefined, options.jobRead);
+        await writeRun(live, { checkpoint, savedImageDelivery: undefined, ...(executionContext ? { executionContext } : {}), ...recoveryPatch }, undefined, options.jobRead);
       } else if (executionContext) {
         await writeRun(live, { executionContext });
       }
@@ -1144,9 +1202,12 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
     if (candidate.state !== 'cancelling' && projectRetestAtCheckpoint(candidate)) return 'safe_to_continue';
     const checkpointRecovery: AgentAssistantRunRecovery = !candidate.checkpoint
       ? 'cannot_resume'
-      : ((candidate.checkpoint.phase === 'after_tool' && candidate.checkpoint.outcome === 'completed')
+      : candidate.state !== 'cancelling' && (
+        (candidate.checkpoint.phase === 'after_tool'
+          && (candidate.checkpoint.outcome === 'completed' || candidate.checkpoint.outcome === 'failed')
+          && ((canReplayRequest(candidate) && candidate.checkpoint.outcome === 'completed' && candidate.checkpoint.replay === 'safe')
+            || canContinueProjectRecovery(candidate)))
         || (candidate.checkpoint.phase === 'waiting' && candidate.checkpoint.outcome === 'deferred'))
-        && candidate.state !== 'cancelling' && canReplayRequest(candidate) && candidate.checkpoint.replay === 'safe'
         ? 'safe_to_continue'
         : 'needs_review';
     return candidate.resumeCapability !== 'text_only' ? 'cannot_resume' : checkpointRecovery;
@@ -1265,6 +1326,8 @@ export async function startAgentAssistantRun(
     leaseExpiresAt: new Date(Date.now() + RUN_LEASE_TTL_MS).toISOString(),
     completedToolCalls: 0,
     requestReplaySafe: true,
+    projectRecoveryHistorySafe: true,
+    projectMutationFingerprints: [],
     updatedAt: createdAt,
     resumeCapability: snapshot.capability,
     ...(snapshot.snapshot ? { inputSnapshot: snapshot.snapshot } : {}),
@@ -1409,7 +1472,7 @@ async function resumeInterruptedAgentAssistantRunByOwnerHash(
     }
     if (record.savedMcpJob ? !job || !readJob || imageCheckpoint || record.projectRetest
       : imageCheckpoint ? !imageReceipt || !deliverImage : record.projectRetest ? !retest || !retestProject
-      : !canReplayRequest(record) || record.resumeCapability !== 'text_only' || !inputSnapshot) {
+      : (!canReplayRequest(record) && !canContinueProjectRecovery(record)) || record.resumeCapability !== 'text_only' || !inputSnapshot) {
       return { ok: false, status: 409, error: '当前缺少安全续跑所需的已保存回执或文本上下文；请先核对原任务记录。' };
     }
 
@@ -1419,6 +1482,7 @@ async function resumeInterruptedAgentAssistantRunByOwnerHash(
       if (current.state !== 'interrupted' || current.executionGeneration !== record.executionGeneration
         || current.instanceId !== record.instanceId || current.ownerHash !== record.ownerHash || current.runId !== record.runId
         || current.recovery !== 'safe_to_continue' || current.checkpoint?.sequence !== record.checkpoint?.sequence
+        || (mode === 'auto_safe_request' && !canAutomaticallyResumeSafeRequest(current))
         || (mode === 'auto_job_only' && current.mcpJobAutoResumeUsed)
         || (mode === 'auto_safe_request' && !canAutomaticallyResumeSafeRequest(current))
         || !sameMcpJob(mcpJobAtCheckpoint(current), job)
@@ -1460,7 +1524,7 @@ async function resumeInterruptedAgentAssistantRunByOwnerHash(
     }
     const liveRun = imageReceipt && deliverImage
       ? launchLiveRun(claimed, { body: { managedRun: true, runId }, signal }, (_input, execution) => deliverImage(imageReceipt, execution.signal))
-      : launchLiveRun(claimed, inputFromSnapshot(inputSnapshot!, record.checkpoint!, claimed.completedToolCalls, claimed.runId, signal, record.executionContext), invoke, readJob);
+      : launchLiveRun(claimed, inputFromSnapshot(inputSnapshot!, record.checkpoint!, claimed.completedToolCalls, claimed.runId, signal, record.executionContext, record.toolReceipts, record.projectMutationFingerprints, record.projectReadbackRequired, record.projectReadbackTarget), invoke, readJob);
     return { ok: true, reply: replyOf(liveRun.record) };
   } finally {
     interruptedResumeInFlight.delete(found.id);
@@ -1490,11 +1554,10 @@ function canAutomaticallyResumeSafeRequest(record: AgentAssistantRunExecutionRec
     && record.recovery === 'safe_to_continue'
     && record.resumeCapability === 'text_only'
     && Boolean(record.inputSnapshot)
-    && canReplayRequest(record)
-    && record.completedToolCalls > 0
+    && (canReplayRequest(record) || canContinueProjectRecovery(record))
+    && (record.completedToolCalls > 0 || canContinueProjectRecovery(record))
     && checkpoint?.phase === 'after_tool'
-    && checkpoint.outcome === 'completed'
-    && checkpoint.replay === 'safe'
+    && ((checkpoint.outcome === 'completed' && checkpoint.replay === 'safe') || canContinueProjectRecovery(record))
     && !isAgentImageToolCheckpoint(checkpoint)
     && !mcpJobAtCheckpoint(record)
     && !projectRetestAtCheckpoint(record)

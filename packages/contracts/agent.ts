@@ -107,6 +107,11 @@ export type AgentAssistantRunRecoveryContext = {
   outputDigest?: string;
   /** Previous bounded decision context; current Tool Runtime authorization still wins. */
   executionContext?: AgentExecutionContext;
+  /** Private, bounded receipts from completed tools; never returned from the public run status API. */
+  toolReceipts?: AgentAssistantToolRecoveryReceipt[];
+  projectMutationFingerprints?: AgentAssistantProjectMutationFingerprint[];
+  projectReadbackRequired?: boolean;
+  projectReadbackTarget?: AgentAssistantProjectReadbackTarget;
 };
 
 /** Lifecycle of a user-facing assistant task, separate from tool approval. */
