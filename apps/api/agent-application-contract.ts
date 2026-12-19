@@ -37,7 +37,7 @@ export type AgentAssistantExecutionControl = {
     afterResume?: () => Promise<void>;
   }): Promise<void>;
   /** Queue a managed run for safe continuation after a confirmed transient model transport failure. */
-  requestSafeContinuationRecovery?(reason: 'transient_model_continuation', retryAfterMs?: number): Promise<void>;
+  requestSafeContinuationRecovery?(reason: 'transient_model_continuation' | 'tool_budget_continuation', retryAfterMs?: number): Promise<boolean>;
   now(): number;
 };
 

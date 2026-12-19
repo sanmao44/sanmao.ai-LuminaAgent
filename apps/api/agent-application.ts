@@ -5838,6 +5838,16 @@ const auditMcpCall = (
         return wantsStream ? streamResult(null, { ...delivery, fallback: message })
           : applicationJson({ ok: true, message, ...delivery, deliverable: requestedDeliverable });
       }
+      let mcpStop = mcpFollowupFailure === 'context_budget' ? 'context_budget' : mcpLoop.stopReason;
+      if (mcpStop === 'stopped' && !desktopAutomationRequest && !browserAutomationRequest && !deferredCalls.length && !stalledMcpReason) {
+        if (mcpTurnBudget <= 0) mcpStop = 'deadline';
+        else if (mcpToolCallCount >= mcpToolCallLimit) mcpStop = 'max_calls';
+      }
+      const safeBudgetContinuation = ordinaryMcp && !deferredCalls.length && !mcpFollowupFailure
+        && !stalledMcpReason && ['max_steps', 'max_calls'].includes(mcpStop);
+      const budgetContinuationQueued = safeBudgetContinuation
+        ? (await execution?.requestSafeContinuationRecovery?.('tool_budget_continuation')) === true
+        : false;
       if (mcpLoop.verificationGap && !deferredCalls.length) {
         requestController.signal.throwIfAborted();
         const pending = retestTracker && mcpLoop.verificationGap === 'retest' && mcpLoop.stopReason === 'verification_gap'
@@ -5849,18 +5859,15 @@ const auditMcpCall = (
           return applicationJson({ ...retested.body, model: actualModel || agentRuntime.model.displayName, toolTrace });
         }
         const reason = verificationReasons[mcpLoop.verificationGap];
-        const message = `任务未完成：${reason}。保留已执行的步骤和回执，未将结果标为已验收。`;
+        const message = budgetContinuationQueued
+          ? `本轮工具预算已用完，系统正在从安全检查点自动继续。${reason}。当前结果尚未验收。`
+          : `任务未完成：${reason}。保留已执行的步骤和回执，未将结果标为已验收。`;
         failVerification(mcpLoop.verificationGap, message);
         reportProgress({ stage: 'tool', message: `验收未通过：${reason}` });
         const delivery = { images: generated, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName,
           mcpTools: usedMcpTools, toolTrace };
         if (wantsStream) return streamResult(null, { ...delivery, fallback: message });
         return applicationJson({ ok: true, message, ...delivery, deliverable: requestedDeliverable });
-      }
-      let mcpStop = mcpFollowupFailure === 'context_budget' ? 'context_budget' : mcpLoop.stopReason;
-      if (mcpStop === 'stopped' && !desktopAutomationRequest && !browserAutomationRequest && !deferredCalls.length && !stalledMcpReason) {
-        if (mcpTurnBudget <= 0) mcpStop = 'deadline';
-        else if (mcpToolCallCount >= mcpToolCallLimit) mcpStop = 'max_calls';
       }
       const mcpLoopHitResponseLimit = ['max_steps', 'max_calls', 'context_budget', 'deadline', 'tool_failure'].includes(mcpStop);
       if (!mcpFollowupText && !deferredCalls.length && !desktopAutomationRequest && !browserAutomationRequest && mcpFollowupFailure !== 'provider_error' && mcpLoopHitResponseLimit) {
@@ -5886,6 +5893,9 @@ const auditMcpCall = (
       }
       if (!mcpFollowupText && !deferredCalls.length && !desktopAutomationRequest && !browserAutomationRequest) {
         mcpFollowupText = mcpFollowupIncompleteMessage(mcpStop, mcpLoop.trace.length, usedMcpTools.length, mcpFollowupFailure === 'provider_error');
+      }
+      if (budgetContinuationQueued && mcpFollowupText) {
+        mcpFollowupText = '本轮工具预算已用完，系统正在从安全检查点自动继续。任务仍未完成。' + '\n\n' + mcpFollowupText;
       }
       if (!mcpLoop.text && !deferredCalls.length && !desktopAutomationRequest && !browserAutomationRequest && mcpFollowupText && !filesystemEditPreviewRecoveryText(toolOutcomes)) {
         const stopReason = mcpFollowupFailure === 'provider_error' ? '模型续轮请求失败' : mcpFollowupStopMessage(mcpStop, mcpLoop.trace.length);

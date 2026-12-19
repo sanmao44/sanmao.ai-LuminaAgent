@@ -1,0 +1,26 @@
+import { isTrustedAppRequest } from '@/lib/auth';
+import path from 'node:path';
+
+export const runtime = 'nodejs';
+
+export async function GET(request: Request) {
+  if (!isTrustedAppRequest(request)) {
+    return Response.json({ error: '只允许本机配置智能体接入。' }, { status: 403 });
+  }
+
+  const requestUrl = new URL(request.url);
+  const hostHeader = request.headers.get('x-forwarded-host') || request.headers.get('host') || '';
+  const hostPort = hostHeader.match(/:(\d+)$/)?.[1];
+  const port = Number(requestUrl.port || hostPort || 3210);
+
+  return Response.json({
+    command: process.execPath,
+    args: [path.resolve(process.cwd(), 'scripts', 'sanmao-agent-mcp-server.mjs')],
+    port: Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : 3210,
+    appVersion: process.env.npm_package_version || 'unknown',
+    transport: 'stdio',
+    defaultPorts: { start: 3210, end: 3220 },
+  }, {
+    headers: { 'Cache-Control': 'no-store' },
+  });
+}

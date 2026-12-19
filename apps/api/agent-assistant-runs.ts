@@ -73,12 +73,14 @@ export type AgentAssistantRunExecutionRecord = {
   automaticResumeCheckpointSequence?: number;
   /** Automatic continuation attempts consumed for this checkpoint; saturates at MAX_SAFE_INTEGER. */
   automaticResumeAttempts?: number;
-  /** A confirmed, non-submitted transient model failure queued against a safe checkpoint. */
+  /** A confirmed safe continuation queued against a durable checkpoint. */
   continuationRecovery?: {
-    reason: 'transient_model_continuation';
+    reason: 'transient_model_continuation' | 'tool_budget_continuation';
     checkpointSequence: number;
     nextAttemptAt: string;
   };
+  /** Recent bounded progress fingerprints prevent safe budget continuations from looping. */
+  toolBudgetContinuation?: { progressDigests: string[] };
   state: AgentAssistantRunReply['run']['state'];
   /** Last visible answer prefix saved only if the user stops. */
   partialText?: string;
@@ -174,6 +176,7 @@ const RUN_HEARTBEAT_INTERVAL_MS = 15_000;
 const CONTINUATION_RECOVERY_BASE_DELAY_MS = 1_000;
 const CONTINUATION_RECOVERY_MAX_DELAY_MS = 5 * 60_000;
 const CONTINUATION_RECOVERY_MAX_RETRY_AFTER_MS = 7 * 24 * 60 * 60_000;
+const TOOL_BUDGET_PROGRESS_HISTORY_LIMIT = 64;
 const MAX_PARTIAL_ANSWER_CHARS = 20_000;
 const SNAPSHOT_MAX_MESSAGE_CHARS = 20_000;
 const SNAPSHOT_MAX_TOTAL_CHARS = 60_000;
@@ -943,11 +946,21 @@ function launchLiveRun(
     },
     async requestSafeContinuationRecovery(reason, retryAfterMs) {
       controller.signal.throwIfAborted();
-      if (reason !== 'transient_model_continuation' || live.steering.size || live.record.state !== 'running') return;
+      if ((reason !== 'transient_model_continuation' && reason !== 'tool_budget_continuation') || live.steering.size || live.record.state !== 'running') return false;
       const checkpoint = live.record.checkpoint;
       if (checkpoint
         ? checkpoint.phase !== 'after_tool' || checkpoint.outcome !== 'completed'
-        : !hasSafeAutomaticResumeBoundary(live.record)) return;
+        : !hasSafeAutomaticResumeBoundary(live.record)) return false;
+      let toolBudgetContinuation: AgentAssistantRunExecutionRecord['toolBudgetContinuation'];
+      if (reason === 'tool_budget_continuation') {
+        if (!checkpoint || live.record.completedToolCalls <= 0 || !hasSafeAutomaticResumeBoundary(live.record)) return false;
+        const progressDigest = safeToolBudgetProgressDigest(live.record);
+        const progressHistory = Array.isArray(live.record.toolBudgetContinuation?.progressDigests)
+          ? live.record.toolBudgetContinuation.progressDigests.filter((digest) => /^[a-f0-9]{64}$/u.test(digest)).slice(-TOOL_BUDGET_PROGRESS_HISTORY_LIMIT)
+          : [];
+        if (!progressDigest || progressHistory.includes(progressDigest)) return false;
+        toolBudgetContinuation = { progressDigests: [...progressHistory, progressDigest].slice(-TOOL_BUDGET_PROGRESS_HISTORY_LIMIT) };
+      }
       const checkpointSequence = checkpoint?.sequence ?? 0;
       const consumed = live.record.automaticResumeCheckpointSequence === checkpointSequence
         && Number.isSafeInteger(live.record.automaticResumeAttempts) && (live.record.automaticResumeAttempts ?? 0) >= 0
@@ -964,9 +977,10 @@ function launchLiveRun(
         checkpointSequence,
         nextAttemptAt: new Date(Date.now() + delayMs).toISOString(),
       } as const;
-      const persisted = await writeRun(live, { continuationRecovery: recovery }, () =>
+      const persisted = await writeRun(live, { continuationRecovery: recovery, ...(toolBudgetContinuation ? { toolBudgetContinuation } : {}) }, () =>
         !controller.signal.aborted && (live.record.checkpoint?.sequence ?? 0) === checkpointSequence);
       if (!persisted) throw controller.signal.reason || new Error('AGENT_RUN_CHECKPOINT_UNAVAILABLE');
+      return true;
     },
     async saveVerificationSummary(summary, lastCallId, retest) {
       if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
@@ -1158,11 +1172,11 @@ function launchLiveRun(
       const finalResultUnconfirmed = status === 202 || result.pending === true || providerResultUnconfirmed;
       const approval = pendingApproval(result);
       const pendingJob = isPendingJobResult(status, result) && mcpJobAtCheckpoint(live.record);
-      const transientContinuation = hasSafeTransientContinuation(live.record);
-            const continuationAutoRetryAvailable = transientContinuation;
+      const automaticContinuation = hasSafeAutomaticContinuation(live.record);
+            const continuationAutoRetryAvailable = automaticContinuation;
       const terminal = controller.signal.aborted ? 'cancelled'
         : pendingJob ? 'interrupted'
-        : transientContinuation ? 'interrupted'
+        : automaticContinuation ? 'interrupted'
         : explicitFailure || finalResultUnconfirmed || (result.needsApproval && !approval) ? 'failed'
         : approval ? 'waiting_for_approval' : 'succeeded';
       if (terminal !== 'waiting_for_approval' && terminal !== 'interrupted') await settleWorkspaceReview();
@@ -1185,13 +1199,15 @@ function launchLiveRun(
               : live.record.savedImageDelivery && result.errorCode === SAVED_IMAGE_UNVERIFIABLE && typeof result.message === 'string'
                 ? result.message
                 : verificationFailure ?? publicError ?? safeFailureMessage(),
-        } : terminal === 'interrupted' && transientContinuation ? {
+        } : terminal === 'interrupted' && automaticContinuation ? {
           recovery: 'safe_to_continue' as const,
           backgroundResumeEligible: continuationAutoRetryAvailable,
           continuationRecovery: continuationAutoRetryAvailable ? live.record.continuationRecovery : undefined,
           automaticResumeAttempts: live.record.automaticResumeAttempts ?? 0,
           error: continuationAutoRetryAvailable
-            ? '模型续轮遇到临时连接故障；已保存安全检查点和工具回执，系统会自动继续。你可以停止自动续跑。'
+            ? live.record.continuationRecovery?.reason === 'tool_budget_continuation'
+              ? '单次工具预算已到上限；已保存安全检查点，系统会自动继续。你可以停止自动续跑。'
+              : '模型续轮遇到临时连接故障；已保存安全检查点和工具回执，系统会自动继续。你可以停止自动续跑。'
             : '模型续轮遇到临时故障；检查点和工具回执已保存，可手动从检查点继续。',
         } : terminal === 'interrupted' && pendingJob ? { recovery: 'safe_to_continue' as const, error: pendingJobMessage(pendingJob) }
           : { error: undefined }),
@@ -1214,35 +1230,39 @@ function launchLiveRun(
         }
       }
       const cancelled = controller.signal.aborted;
-      const transientContinuation = !cancelled && hasSafeTransientContinuation(live.record);
-            const continuationAutoRetryAvailable = transientContinuation;
-      if (!transientContinuation) await settleWorkspaceReview();
+      const automaticContinuation = !cancelled && hasSafeAutomaticContinuation(live.record);
+            const continuationAutoRetryAvailable = automaticContinuation;
+      if (!automaticContinuation) await settleWorkspaceReview();
       const failureMessage = safeFailureMessage();
       const progress = managedInput.body.source === 'canvas' ? undefined
-        : await finishAgentRun(record.runId, { outcome: cancelled ? 'cancelled' : transientContinuation ? 'waiting' : 'failed' });
+        : await finishAgentRun(record.runId, { outcome: cancelled ? 'cancelled' : automaticContinuation ? 'waiting' : 'failed' });
       const persisted = await writeRun(live, {
-        state: cancelled ? 'cancelled' : transientContinuation ? 'interrupted' : 'failed',
+        state: cancelled ? 'cancelled' : automaticContinuation ? 'interrupted' : 'failed',
         ...(live.partialText ? { partialText: live.partialText } : {}),
-        ...(cancelled ? { error: undefined } : transientContinuation ? {
+        ...(cancelled ? { error: undefined } : automaticContinuation ? {
           recovery: 'safe_to_continue' as const,
           backgroundResumeEligible: continuationAutoRetryAvailable,
           continuationRecovery: continuationAutoRetryAvailable ? live.record.continuationRecovery : undefined,
           automaticResumeAttempts: live.record.automaticResumeAttempts ?? 0,
           error: continuationAutoRetryAvailable
-            ? '模型请求遇到已确认的临时故障；已保存检查点和工具回执，系统会自动继续。你可以停止自动续跑。'
+            ? live.record.continuationRecovery?.reason === 'tool_budget_continuation'
+              ? '单次工具预算已到上限；已保存安全检查点，系统会自动继续。你可以停止自动续跑。'
+              : '模型请求遇到已确认的临时故障；已保存检查点和工具回执，系统会自动继续。你可以停止自动续跑。'
             : '模型请求遇到临时故障；检查点和工具回执已保存，可手动从检查点继续。',
         } : { error: failureMessage }),
         inputRequest: undefined,
         savedImageDelivery: undefined,
         contextCompaction: undefined,
-        workspaceBaseline: transientContinuation ? live.record.workspaceBaseline : undefined,
-        ...(transientContinuation
+        workspaceBaseline: automaticContinuation ? live.record.workspaceBaseline : undefined,
+        ...(automaticContinuation
           ? { result: {
               ok: false,
               resultState: 'partial',
               verificationGap: 'tool_incomplete',
               message: continuationAutoRetryAvailable
-                ? '工具步骤已保留，模型续轮正在自动恢复。'
+                ? live.record.continuationRecovery?.reason === 'tool_budget_continuation'
+                  ? '工具预算已用完，系统正在从安全检查点继续。'
+                  : '工具步骤已保留，模型续轮正在自动恢复。'
                 : '工具步骤已保留，模型续轮未完成；可从已保存检查点继续。',
               ...(progress?.steps?.length ? { progressSteps: progress.steps } : {}),
             } }
@@ -1686,10 +1706,37 @@ function hasSafeAutomaticResumeBoundary(record: AgentAssistantRunExecutionRecord
     && !isAgentImageToolCheckpoint(checkpoint);
 }
 
-function hasSafeTransientContinuation(record: AgentAssistantRunExecutionRecord) {
+function safeToolBudgetProgressDigest(record: AgentAssistantRunExecutionRecord) {
   const checkpoint = record.checkpoint;
-  return record.continuationRecovery?.reason === 'transient_model_continuation'
-    && record.continuationRecovery.checkpointSequence === (checkpoint?.sequence ?? 0)
+  if (checkpoint?.phase !== 'after_tool' || checkpoint.outcome !== 'completed'
+    || typeof checkpoint.toolName !== 'string' || typeof checkpoint.inputDigest !== 'string'
+    || typeof checkpoint.outputDigest !== 'string') return undefined;
+  const receipts = readAgentAssistantToolRecoveryReceipts(record.toolReceipts) || [];
+  const checkpointReceipt = receipts.find((receipt) => receipt.sequence === checkpoint.sequence
+    && receipt.callId === checkpoint.toolCallId);
+  if (checkpoint.replay !== 'safe' && (!checkpointReceipt || !isAgentLocalRecoveryReceipt(checkpointReceipt))) return undefined;
+  const evidence: string[] = [];
+  const seen = new Set<string>();
+  const add = (values: readonly string[]) => {
+    const item = JSON.stringify(values);
+    if (seen.has(item)) return;
+    seen.add(item);
+    evidence.push(item);
+  };
+  for (const receipt of receipts) {
+    if (receipt.outcome !== 'completed' || (receipt.replay !== 'safe' && !isAgentLocalRecoveryReceipt(receipt))) continue;
+    add([receipt.toolName, receipt.inputDigest, receipt.outputDigest, receipt.outcome, receipt.replay]);
+  }
+  add([checkpoint.toolName, checkpoint.inputDigest, checkpoint.outputDigest, checkpoint.outcome, checkpoint.replay]);
+  return createHash('sha256').update(evidence.slice(-12).join('\n')).digest('hex');
+}
+function hasSafeAutomaticContinuation(record: AgentAssistantRunExecutionRecord) {
+  const checkpoint = record.checkpoint;
+  const recovery = record.continuationRecovery;
+  if (recovery === undefined) return false;
+  const reason = recovery.reason;
+  return (reason === 'transient_model_continuation' || reason === 'tool_budget_continuation')
+    && recovery.checkpointSequence === (checkpoint?.sequence ?? 0)
     && hasSafeAutomaticResumeBoundary(record)
     && !record.recoveryInputRequest;
 }
@@ -1702,7 +1749,7 @@ function hasAutomaticRecoveryBudget(record: AgentAssistantRunExecutionRecord) {
   const attempts = record.automaticResumeCheckpointSequence === checkpointSequence
     ? record.automaticResumeAttempts ?? 1
     : 0;
-  if (hasSafeTransientContinuation(record)) {
+  if (hasSafeAutomaticContinuation(record)) {
     return Number.isFinite(Date.parse(record.continuationRecovery!.nextAttemptAt));
   }
   return attempts < 1 && (record.checkpoint
@@ -1716,7 +1763,7 @@ function hasAutomaticRecoveryBudget(record: AgentAssistantRunExecutionRecord) {
  */
 function canAutomaticallyResumeSafeRequest(record: AgentAssistantRunExecutionRecord) {
   if (!hasAutomaticRecoveryBudget(record)) return false;
-  if (hasSafeTransientContinuation(record)) {
+  if (hasSafeAutomaticContinuation(record)) {
     const nextAttemptAt = Date.parse(record.continuationRecovery!.nextAttemptAt);
     return nextAttemptAt <= Date.now();
   }
@@ -1740,7 +1787,9 @@ export async function reconcileInterruptedAgentAssistantRuns(
     pageSize: MAX_AGENT_RUN_RECOVERY_CANDIDATES,
     maxPageSize: MAX_AGENT_RUN_RECOVERY_CANDIDATES,
     matches: (record) => (isActive(record.state) && !hasLiveExecutionLease(record, now))
-      || (record.state === 'interrupted' && record.backgroundResumeEligible === true),
+      || (record.state === 'interrupted' && record.backgroundResumeEligible === true
+        && (!hasSafeAutomaticContinuation(record)
+          || Date.parse(record.continuationRecovery!.nextAttemptAt) <= now)),
   });
   const result: AgentAssistantRunReconciliationResult = {
     considered: tasks.length,

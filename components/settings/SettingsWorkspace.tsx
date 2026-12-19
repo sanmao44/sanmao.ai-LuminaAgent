@@ -1,6 +1,7 @@
 'use client';
 
 import WorkspaceIcon, { type WorkspaceIconName } from '@/components/WorkspaceIcon';
+import AgentConnectSettings from '@/components/settings/AgentConnectSettings';
 import { useId, useState, type ReactNode } from 'react';
 import styles from './SettingsWorkspace.module.css';
 
@@ -12,7 +13,7 @@ export type SettingsWorkspaceProps = {
   maintenance: ReactNode;
 };
 
-type SettingsCategory = keyof SettingsWorkspaceProps;
+type SettingsCategory = keyof SettingsWorkspaceProps | 'agentConnect';
 
 type CategoryDescription = {
   id: SettingsCategory;
@@ -70,6 +71,15 @@ const categories: readonly CategoryDescription[] = [
     description: '检查后台服务、载入最新代码，并管理生成日志。',
     saveHint: '重启期间页面会暂时断开',
   },
+  {
+    id: 'agentConnect',
+    icon: 'plugin',
+    label: '智能体接入',
+    summary: 'Codex、Claude 等',
+    title: '智能体接入',
+    description: '配置一次后，通过稳定的 MCP 工具调用平台当前可用的图片、视频和音频生成能力。',
+    saveHint: '模型随平台自动更新',
+  },
 ];
 
 export default function SettingsWorkspace(props: SettingsWorkspaceProps) {
@@ -97,7 +107,11 @@ export default function SettingsWorkspace(props: SettingsWorkspaceProps) {
         ))}
       </nav>
       <div className={styles.contentArea}>
-        {categories.map((category) => (
+        {categories.map((category) => {
+          const content = category.id === 'agentConnect'
+            ? <AgentConnectSettings />
+            : props[category.id as keyof SettingsWorkspaceProps];
+          return (
           <section
             key={category.id}
             id={`${workspaceId}-${category.id}`}
@@ -113,10 +127,11 @@ export default function SettingsWorkspace(props: SettingsWorkspaceProps) {
               <span className={styles.saveHint}>{category.saveHint}</span>
             </header>
             <div className={`${styles.contents} ${category.id === 'preferences' ? styles.preferences : ''}`}>
-              {props[category.id]}
+              {content}
             </div>
           </section>
-        ))}
+          );
+        })}
       </div>
     </div>
     </>

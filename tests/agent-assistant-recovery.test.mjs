@@ -266,6 +266,158 @@ test('a queued transient continuation survives restart and resumes once the pers
   t.after(() => undefined);
 });
 
+test('safe tool-budget exhaustion resumes across a persisted AgentRun checkpoint', async () => {
+  const runId = 'recovery-tool-budget-continue-01';
+  const receipt = makeRecoveryReceipt({
+    callId: 'budget-read-01', toolName: 'github__search_repositories', inputDigest: 'a'.repeat(64),
+    outputDigest: 'b'.repeat(64), outcome: 'completed', replay: 'safe',
+  });
+  assert.ok(receipt);
+  let invocations = 0;
+  let resumedBody;
+
+  await startAgentAssistantRun({
+    body: { messages: [{ role: 'user', content: '完成代码核对并给出结果。' }] },
+    signal: new AbortController().signal,
+  }, runId, owner, async (_input, execution) => {
+    invocations += 1;
+    await execution.checkpoint({ completedToolCall: true, checkpoint: {
+      phase: 'after_tool', toolCallId: receipt.callId, toolName: receipt.toolName,
+      inputDigest: receipt.inputDigest, outputDigest: receipt.outputDigest, outcome: 'completed', replay: 'safe',
+    }, toolReceipt: receipt });
+    assert.equal(await execution.requestSafeContinuationRecovery?.('tool_budget_continuation'), true);
+    return { kind: 'json', body: { ok: false, resultState: 'partial', verificationGap: 'tool_incomplete', message: '工具预算已到上限。' } };
+  });
+
+  const queued = await waitForSnapshot(readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.state === 'interrupted' && snapshot.run.automaticRecoveryPending === true);
+  assert.match(queued.run.error, /工具预算已到上限.*自动继续/);
+  const restartedRuns = await restartRunModule(runId);
+  const reconciled = await reconcileAtVirtualTime(Date.now() + 2_000, async (input) => {
+    invocations += 1;
+    resumedBody = input.body;
+    return { kind: 'json', body: { ok: true, message: '已完成后续核对。' } };
+  });
+
+  assert.equal(reconciled.resumed, 1);
+  const completed = await waitForSnapshot(restartedRuns.readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.state === 'succeeded');
+  assert.equal(invocations, 2);
+  assert.equal(resumedBody.agentRecovery.resumed, true);
+  assert.equal(resumedBody.agentRecovery.toolReceipts.length, 1);
+  assert.equal(completed.result.message, '已完成后续核对。');
+});
+
+test('safe tool-budget continuation has no fixed cycle cap while new read progress continues', async () => {
+  const runId = 'recovery-tool-budget-long-01';
+  const makeReceipt = (index) => makeRecoveryReceipt({
+    callId: `budget-long-read-${index}`,
+    toolName: 'github__search_repositories',
+    inputDigest: index.toString(16).padStart(64, '0'),
+    outputDigest: (index + 100).toString(16).padStart(64, '0'),
+    outcome: 'completed',
+    replay: 'safe',
+  });
+  let invocations = 0;
+  const runBudgetSegment = async (execution, index) => {
+    const receipt = makeReceipt(index);
+    assert.ok(receipt);
+    await execution.checkpoint({ completedToolCall: true, checkpoint: {
+      phase: 'after_tool', toolCallId: receipt.callId, toolName: receipt.toolName,
+      inputDigest: receipt.inputDigest, outputDigest: receipt.outputDigest, outcome: 'completed', replay: 'safe',
+    }, toolReceipt: receipt });
+    assert.equal(await execution.requestSafeContinuationRecovery?.('tool_budget_continuation'), true);
+    invocations += 1;
+    return { kind: 'json', body: {
+      ok: false, resultState: 'partial', verificationGap: 'tool_incomplete', message: `预算段 ${index} 已保留。`,
+    } };
+  };
+
+  await startAgentAssistantRun({
+    body: { messages: [{ role: 'user', content: '持续检查并完成项目。' }] },
+    signal: new AbortController().signal,
+  }, runId, owner, (_input, execution) => runBudgetSegment(execution, 1));
+  await waitForSnapshot(readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.automaticRecoveryPending === true);
+  const restartedRuns = await restartRunModule(runId);
+
+  for (let index = 2; index <= 10; index += 1) {
+    const reconciled = await reconcileAtVirtualTime(Date.now() + index * 60_000,
+      (_input, execution) => runBudgetSegment(execution, index));
+    assert.equal(reconciled.resumed, 1, `new verified progress at segment ${index} remains eligible`);
+    await waitForSnapshot(restartedRuns.readAgentAssistantRun, owner, runId,
+      (snapshot) => snapshot?.run?.state === 'interrupted' && snapshot.run.automaticRecoveryPending === true);
+  }
+
+  assert.equal(invocations, 10);
+  const cancelled = await restartedRuns.controlAgentAssistantRun(owner, runId, 'cancel');
+  assert.equal(cancelled.run.state, 'cancelled');
+});
+test('tool-budget continuation stops when the same checkpoint evidence repeats', async () => {
+  const runId = 'recovery-tool-budget-no-progress-01';
+  const receipt = makeRecoveryReceipt({
+    callId: 'budget-read-repeat', toolName: 'github__search_repositories', inputDigest: 'c'.repeat(64),
+    outputDigest: 'd'.repeat(64), outcome: 'completed', replay: 'safe',
+  });
+  assert.ok(receipt);
+  let invocation = 0;
+
+  await startAgentAssistantRun({
+    body: { messages: [{ role: 'user', content: '继续核对代码。' }] },
+    signal: new AbortController().signal,
+  }, runId, owner, async (_input, execution) => {
+    invocation += 1;
+    await execution.checkpoint({ completedToolCall: true, checkpoint: {
+      phase: 'after_tool', toolCallId: receipt.callId, toolName: receipt.toolName,
+      inputDigest: receipt.inputDigest, outputDigest: receipt.outputDigest, outcome: 'completed', replay: 'safe',
+    }, toolReceipt: receipt });
+    const queued = await execution.requestSafeContinuationRecovery?.('tool_budget_continuation');
+    assert.equal(queued, invocation === 1, 'identical read evidence cannot queue the next budget cycle');
+    return { kind: 'json', body: { ok: false, resultState: 'partial', verificationGap: 'tool_incomplete', message: '仍未完成。' } };
+  });
+
+  await waitForSnapshot(readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.automaticRecoveryPending === true);
+  const restartedRuns = await restartRunModule(runId);
+  const reconciled = await reconcileAtVirtualTime(Date.now() + 2_000, async (_input, execution) => {
+    invocation += 1;
+    await execution.checkpoint({ completedToolCall: true, checkpoint: {
+      phase: 'after_tool', toolCallId: receipt.callId, toolName: receipt.toolName,
+      inputDigest: receipt.inputDigest, outputDigest: receipt.outputDigest, outcome: 'completed', replay: 'safe',
+    }, toolReceipt: receipt });
+    const queued = await execution.requestSafeContinuationRecovery?.('tool_budget_continuation');
+    assert.equal(queued, false);
+    return { kind: 'json', body: { ok: false, resultState: 'partial', verificationGap: 'tool_incomplete', message: '没有新增进展。' } };
+  });
+
+  assert.equal(reconciled.resumed, 1);
+  const stopped = await waitForSnapshot(restartedRuns.readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.state === 'failed');
+  assert.equal(invocation, 2);
+  assert.equal(stopped.run.automaticRecoveryPending, undefined);
+});
+
+test('tool-budget continuation refuses a checkpoint with an unsafe side effect', async () => {
+  const runId = 'recovery-tool-budget-unsafe-01';
+  let queued = null;
+
+  await startAgentAssistantRun({
+    body: { messages: [{ role: 'user', content: '执行外部写入并完成核对。' }] },
+    signal: new AbortController().signal,
+  }, runId, owner, async (_input, execution) => {
+    await execution.checkpoint({ completedToolCall: true, checkpoint: {
+      phase: 'after_tool', toolCallId: 'external-write-01', toolName: 'github__create_issue',
+      inputDigest: 'e'.repeat(64), outputDigest: 'f'.repeat(64), outcome: 'completed', replay: 'manual',
+    } });
+    queued = await execution.requestSafeContinuationRecovery?.('tool_budget_continuation');
+    return { kind: 'json', body: { ok: false, resultState: 'partial', verificationGap: 'tool_incomplete', message: '尚未完成。' } };
+  });
+
+  const failed = await waitForSnapshot(readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.state === 'failed');
+  assert.equal(queued, false);
+  assert.equal(failed.run.automaticRecoveryPending, undefined);
+});
 test('a thrown confirmed transient model failure after a safe tool checkpoint queues a durable continuation', async () => {
   const runId = 'recovery-thrown-transient-01';
   let invocationCount = 0;
@@ -372,6 +524,40 @@ test('429 Retry-After is persisted and the reconciler does not resume before it 
   const completed = await waitForSnapshot(readAgentAssistantRun, owner, runId,
     (snapshot) => snapshot?.run?.state === 'succeeded');
   assert.equal(completed.result.message, '已在限流窗口后恢复。');
+});
+
+test('future retry windows do not occupy the reconciler page ahead of ready work', async () => {
+  const readyRunId = 'recovery-ready-after-backoff-01';
+  const delayedFailure = Object.assign(new Error('provider is rate limiting this request'), {
+    providerFailureKind: 'http', providerStatus: 429, providerPossiblyAccepted: false,
+    providerRetryAfterMs: 120_000,
+  });
+  const createQueuedRun = async (runId, failure) => {
+    await startAgentAssistantRun({
+      body: { messages: [{ role: 'user', content: `完成并验证任务 ${runId}。` }] },
+      signal: new AbortController().signal,
+    }, runId, owner, async () => { throw failure; });
+    await waitForSnapshot(readAgentAssistantRun, owner, runId,
+      (snapshot) => snapshot?.run?.state === 'interrupted' && snapshot.run.automaticRecoveryPending === true);
+  };
+
+  await createQueuedRun(readyRunId, Object.assign(new Error('connection reset before submission'), {
+    providerFailureKind: 'transport', providerPossiblyAccepted: false,
+  }));
+  for (let index = 0; index < 24; index += 1) {
+    await createQueuedRun(`recovery-delayed-page-${index}`, delayedFailure);
+  }
+
+  let readyRunInvoked = 0;
+  const reconciled = await reconcileAtVirtualTime(Date.now() + 10_000, async (input) => {
+    if (input.body.messages?.some((message) => String(message.content).includes(readyRunId))) readyRunInvoked += 1;
+    return { kind: 'json', body: { ok: true, message: '后台恢复已继续。' } };
+  });
+  assert.equal(readyRunInvoked, 1, 'a due run after 24 later delayed runs is selected');
+  assert.ok(reconciled.resumed >= 1);
+  const completed = await waitForSnapshot(readAgentAssistantRun, owner, readyRunId,
+    (snapshot) => snapshot?.run?.state === 'succeeded');
+  assert.equal(completed.result.message, '后台恢复已继续。');
 });
 
 test('quota exhaustion is terminal and does not schedule an automatic retry', async () => {

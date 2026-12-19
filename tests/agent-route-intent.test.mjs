@@ -2916,6 +2916,39 @@ test('recoverable Filesystem read errors do not hide why a continuation stopped'
   }
 });
 
+test('a managed MCP tool-budget stop queues safe continuation before the incomplete response', async () => {
+  const queuedReasons = [];
+  const checkpoints = [];
+  const execution = {
+    signal: new AbortController().signal,
+    checkpoint: async (options) => { checkpoints.push(options); },
+    now: () => Date.now(),
+    requestSafeContinuationRecovery: async (reason) => { queuedReasons.push(reason); return true; },
+  };
+  const agent = harness({
+    mcpToolMaxCallsPerTurn: 1,
+    mcpServers: [filesystemReadTestServer],
+    mcpTools: filesystemReadTestTools,
+    callMcpTool: async () => ({ isError: false, text: 'export const value = 1;' }),
+    reply: (payload, count) => {
+      if (count === 1) return filesystemReadTestReply('budget-read-1', 'read_text_file', 'first.ts');
+      if (count === 2) return filesystemReadTestReply('budget-read-2', 'read_text_file', 'second.ts');
+      if (payload.tool_choice === 'none') return { content: '只读取到部分文件，还需要继续核对。' };
+      return { content: '还需要继续核对。' };
+    },
+  });
+  const output = await agent.postRaw(new Request('http://localhost/api/agent', {
+    method: 'POST',
+    body: JSON.stringify({ messages: [filesystemReadTestMessage], webMode: 'off' }),
+  }), execution);
+
+  assert.equal(output.kind, 'json');
+  assert.deepEqual(queuedReasons, ['tool_budget_continuation']);
+  assert.ok(checkpoints.some((checkpoint) => checkpoint?.completedToolCall === true));
+  assert.equal(agent.mcpCalls.length, 1, 'the over-budget second call must not be dispatched');
+  assert.match(output.body.message, /安全检查点自动继续/);
+  assert.equal(output.body.verificationGap, 'tool_incomplete');
+});
 test('MCP call limit gets one tool-free summary and settles as incomplete for JSON and SSE', async () => {
   for (const stream of [false, true]) {
     const agent = harness({
