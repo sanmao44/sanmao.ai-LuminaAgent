@@ -34,11 +34,24 @@ function createHarness(overrides = {}) {
       return { images: options.images, path: '/images', remoteFallbacks: [] };
     },
   };
+  const fakeLayerResultsModule = {
+    compose65535LayeredImage: async (images, task) => ({
+      ...images[0],
+      url: 'data:image/png;base64,composite-preview',
+      layerSet: {
+        task,
+        width: 2048,
+        height: 2048,
+        layers: images.map((layer, index) => ({ id: `layer-${index + 1}`, name: index ? `前景 ${index}` : '背景', url: layer.url, mimeType: 'image/png' })),
+      },
+    }),
+  };
   const load = createTsRequire(root, {
     '@/lib/providers': fakeProviderModule,
     '@/lib/store': fakeStoreModule,
     '@/lib/generation-log': fakeLogModule,
     '@/lib/generation-persistence': fakePersistenceModule,
+    '@/lib/65535-image-layer-results': fakeLayerResultsModule,
   });
   const application = load('./apps/api/accepted-65535-image-task-recovery-composition');
   return { application, calls, writes, readLog: () => log };
@@ -66,12 +79,14 @@ test('completed accepted task persists every result and writes provider metadata
   assert.equal(harness.calls.query[0][2].allowSvgOutput, false);
   assert.equal(harness.calls.persist.length, 1);
   assert.equal(harness.calls.persist[0].logId, 'local-log');
-  assert.equal(harness.calls.persist[0].images.length, 2);
+  assert.equal(harness.calls.persist[0].images.length, 1);
+  assert.equal(harness.calls.persist[0].images[0].layerSet.layers.length, 2);
   assert.deepEqual(harness.writes.at(-1).patch, {
     costUsd: 0.08, imageSizeTier: '2K', resolution: '2K', outputSize: '2048x2048', imageExpiresAt: '2026-12-20T12:00:00Z',
   });
   assert.equal(result.log.status, 'success');
-  assert.equal(result.log.imageUrls.length, 2);
+  assert.equal(result.log.imageUrls.length, 1);
+  assert.equal(result.log.imageLayerSets[0].layers.length, 2);
 });
 
 test('invalid, unrelated and stale-unconfirmed logs are gated to prevent blind task lookups', async () => {

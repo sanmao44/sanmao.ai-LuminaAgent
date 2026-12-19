@@ -27,6 +27,7 @@ export type CanvasNodeCardProps = {
   onSelect: (event: ReactPointerEvent) => void;
   onRemoveFromGroup: () => void;
   onPreview: () => void;
+  onOpenLayers: () => void;
   onOpenVideoClip: () => void;
   onOpenVideoEditor: () => void;
   onOpenAngle: () => void;
@@ -95,6 +96,7 @@ export function areCanvasNodeCardPropsEqual(
     previous.onSelect === next.onSelect &&
     previous.onRemoveFromGroup === next.onRemoveFromGroup &&
     previous.onPreview === next.onPreview &&
+    previous.onOpenLayers === next.onOpenLayers &&
     previous.onOpenVideoClip === next.onOpenVideoClip &&
     previous.onOpenVideoEditor === next.onOpenVideoEditor &&
     previous.onOpenAngle === next.onOpenAngle &&

@@ -38,6 +38,7 @@ import './canvas-viewport-overlay.css';
 import './canvas-selection.css';
 import './canvas-connection.css';
 import './canvas-compose.css';
+import './image-layer-workbench.css';
 import './runtime-service.css';
 import './shadow-tuning.css';
 import './cursor.css';

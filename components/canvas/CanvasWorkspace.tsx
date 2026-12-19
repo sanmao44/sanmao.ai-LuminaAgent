@@ -115,6 +115,7 @@ import {
   canvasInlineImageUrls,
   canvasMediaUrlsToArchive,
   replaceCanvasMediaUrls,
+  canvasImageTaskOutputImages,
   canvasImageTaskOutputUrls,
   canvasVideoTaskOutputUrl,
   getCanvasAgentGeneration,
@@ -326,6 +327,7 @@ import CanvasGroupLayer from "@/components/canvas/CanvasGroupLayer";
 import CanvasGroupColorPopover from "@/components/canvas/CanvasGroupColorPopover";
 import CanvasGroupLabelLayer from "@/components/canvas/CanvasGroupLabelLayer";
 import MediaViewer from "@/components/MediaViewer";
+import ImageLayerWorkbench from "@/components/ImageLayerWorkbench";
 import LocalEditEditor from "@/components/MaskEditor";
 import CanvasImageEditorWorkbench, {
   type CanvasImageEditorSaveRequest,
@@ -1059,6 +1061,7 @@ export default function SuperCanvas() {
     compare: boolean;
   } | null>(null);
   const [lightboxReturnPanel, setLightboxReturnPanel] = useState<"activity" | null>(null);
+  const [layerWorkbenchNodeId, setLayerWorkbenchNodeId] = useState<string | null>(null);
   const activityPanelScrollTopRef = useRef<number | null>(null);
   /* Agent 面板里还没落画布的图也要能看大图：复用同一个媒体预览器。 */
   const [agentDockPreview, setAgentDockPreview] = useState<{
@@ -1193,6 +1196,12 @@ export default function SuperCanvas() {
     },
     [closeCanvasOverlayConflicts],
   );
+  const openCanvasLayerWorkbench = useCallback((nodeId: string) => {
+    const node = nodeById(canvasCoreRef.current.document(), nodeId);
+    if (!node?.data.layerSet?.layers.length) return;
+    setLightbox(null);
+    setLayerWorkbenchNodeId(nodeId);
+  }, []);
   const openCanvasTextViewer = useCallback(
     (nodeId: string) => {
       closeCanvasOverlayConflicts();
@@ -2445,7 +2454,8 @@ export default function SuperCanvas() {
           }
           continue;
         }
-        let urls = canvasImageTaskOutputUrls(log);
+        const outputImages = canvasImageTaskOutputImages(log);
+        let urls = outputImages.map((image) => image.url);
         try {
           urls = await finalizeOutpaintUrls(readDocument(), currentNode, urls);
         } catch (error) {
@@ -2467,6 +2477,7 @@ export default function SuperCanvas() {
         const status = urls.length ? "success" : stale ? "stalled" : canvasGenerationLogRecoveryStatus(log);
         updateDoc((value) => recoverCanvasTask(value, {
           nodeId: node.id, taskId, status, urls,
+          imageLayerSets: outputImages.map((image) => image.layerSet || null),
           error: String(stale ? "超过 15 分钟未收到完成回执；服务商可能仍在处理" : log.error || "图片生成失败"),
           imageParams: readSharedCreationSettings("image", runtime),
         }));
@@ -6855,7 +6866,7 @@ export default function SuperCanvas() {
     const selectedReferences = imageReferenceRequest.references;
     const prompt = resolveImagePresetPrompt(imageReferenceRequest.prompt, presetId, customImagePresets);
     const generationPrompt = isOutpaintSource
-      ? `${prompt}\n\n只补全透明蒙版对应的扩展区域，并利用紧邻边界的过渡带延续原图内容、纹理、结构、透视、景深和光线。原图主体内部保持原样；不要留下白色占位、硬切线、重复物体或突兀的色调变化。`
+      ? `${prompt}\n\n这是同一张连续画面的扩展，不是拼贴：沿原图四周延续同一场景、视角、地平线、消失点、景深、光线方向、色调和材质尺度。交界处要在宽过渡带内自然重绘衔接；不要在左右两侧各造一张独立场景、重复主体、加画框或保留白色占位。原图中央主体区域保持不变。`
       : prompt;
     if (source?.type === "upscale" && draft.operation === "edit" && (!paramsWithMask.mask || paramsWithMask.mask.url !== source.data.mask?.url)) {
       return notify("局部编辑范围已变化，请重新指定编辑范围。", "error");
@@ -8300,6 +8311,7 @@ export default function SuperCanvas() {
             {
               role: "生成结果",
               model: result.model?.name || imageParams.model,
+              ...(image.layerSet ? { layerSet: image.layerSet } : {}),
               ...(imageParams.mask
                 ? { maskApplied: true, maskSourceNodeId: maskOwner?.id }
                 : {}),
@@ -14601,6 +14613,7 @@ export default function SuperCanvas() {
               onSelect={(event, node) => selectNode(node, event.shiftKey)}
               onRemoveFromGroup={(node) => removeNodeFromGroup(node.id)}
               onPreview={(node) => openCanvasMediaViewer(node.id)}
+              onOpenLayers={(node) => openCanvasLayerWorkbench(node.id)}
               onOpenVideoClip={(node) => openCanvasVideoClipEditor(node.id)}
               onOpenAngle={(node) => openCanvasAngleConsole(node.id)}
               onCancelAngle={(node) => cancelAngleGeneration(node.id)}
@@ -15322,6 +15335,23 @@ export default function SuperCanvas() {
             downloadCanvasNode(viewerNode);
           }}
         />;
+      })()}
+      {layerWorkbenchNodeId && (() => {
+        const layerNode = nodeById(document, layerWorkbenchNodeId);
+        if (!layerNode?.data.layerSet?.layers.length || !layerNode.data.url) return null;
+        return (
+          <ImageLayerWorkbench
+            key={layerNode.id}
+            item={{
+              id: layerNode.id,
+              name: String(layerNode.data.name || "Banana 3 分层结果"),
+              url: String(layerNode.data.url),
+              layerSet: layerNode.data.layerSet,
+            }}
+            onClose={() => setLayerWorkbenchNodeId(null)}
+            onNotify={notify}
+          />
+        );
       })()}
       {agentDockPreview && (() => {
         const image = agentDockPreview.images[agentDockPreview.index];

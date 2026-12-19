@@ -20,6 +20,7 @@ import type { AgentAssistantRunReviewSnapshot } from '@/packages/contracts/agent
 import { createTaskRepository } from '@/lib/repositories/task-repository';
 import { finishAgentRun } from '@/lib/agent/progress';
 import { mergeCommandSteps, readCommandSteps } from '@/lib/agent/command-step-history';
+import { isSafeTransientModelFailure, safeProviderRetryAfterMs } from '@/packages/model-runtime/provider-recovery';
 import type { AgentExecutionStep, AgentExecutionStepListener } from '@/packages/contracts/agent-execution-step';
 import type { AgentWorkspaceChangeStep } from '@/packages/contracts/agent-execution-step';
 import type { AgentProjectWorkspaceSnapshot } from '@/packages/contracts/project-terminal';
@@ -68,9 +69,9 @@ export type AgentAssistantRunExecutionRecord = {
   leaseExpiresAt?: string;
   /** Automatic recovery is allowed only after an interrupted run that was actively running, never a user pause. */
   backgroundResumeEligible?: boolean;
-  /** One model continuation per distinct safe checkpoint; prevents restart loops at the same position. */
+  /** One automatic continuation per distinct safe boundary; zero means no tool had started. */
   automaticResumeCheckpointSequence?: number;
-  /** Bounded retries consumed for the checkpoint in automaticResumeCheckpointSequence. */
+  /** Automatic continuation attempts consumed for this checkpoint; saturates at MAX_SAFE_INTEGER. */
   automaticResumeAttempts?: number;
   /** A confirmed, non-submitted transient model failure queued against a safe checkpoint. */
   continuationRecovery?: {
@@ -171,8 +172,8 @@ const COMMAND_OUTPUT_CHECKPOINT_INTERVAL_MS = 1_000;
 const RUN_LEASE_TTL_MS = 60_000;
 const RUN_HEARTBEAT_INTERVAL_MS = 15_000;
 const CONTINUATION_RECOVERY_BASE_DELAY_MS = 1_000;
-const CONTINUATION_RECOVERY_MAX_DELAY_MS = 30_000;
-const MAX_CONTINUATION_RECOVERY_ATTEMPTS = 3;
+const CONTINUATION_RECOVERY_MAX_DELAY_MS = 5 * 60_000;
+const CONTINUATION_RECOVERY_MAX_RETRY_AFTER_MS = 7 * 24 * 60 * 60_000;
 const MAX_PARTIAL_ANSWER_CHARS = 20_000;
 const SNAPSHOT_MAX_MESSAGE_CHARS = 20_000;
 const SNAPSHOT_MAX_TOTAL_CHARS = 60_000;
@@ -234,7 +235,7 @@ function replyOf(record: AgentAssistantRunExecutionRecord, live?: Pick<LiveRun, 
     : undefined;
   const commandSteps = readCommandSteps(live?.commandSteps.size ? [...live.commandSteps.values()] : record.commandSteps, isActive(record.state));
   const partialText = isActive(record.state) ? live?.partialText
-    : ['cancelled', 'failed'].includes(record.state) ? record.partialText : undefined;
+    : ['cancelled', 'failed', 'interrupted'].includes(record.state) ? record.partialText : undefined;
   return {
     run: {
       runId: record.runId,
@@ -259,8 +260,7 @@ function replyOf(record: AgentAssistantRunExecutionRecord, live?: Pick<LiveRun, 
         } : {}),
       ...(record.state === 'interrupted' && record.backgroundResumeEligible === false
         ? { automaticResumeBlocked: true as const } : {}),
-      ...(record.state === 'interrupted' && record.backgroundResumeEligible === true
-        && record.continuationRecovery?.checkpointSequence === record.checkpoint?.sequence
+      ...(record.state === 'interrupted' && hasAutomaticRecoveryBudget(record)
         ? { automaticRecoveryPending: true as const, automaticResumeBlocked: true as const } : {}),
       ...(record.recovery ? { recovery: record.recovery } : {}),
       ...(record.resumeCapability ? { resumeCapability: record.resumeCapability } : {}),
@@ -710,11 +710,13 @@ function buildInputSnapshot(body: Record<string, unknown>): SnapshotBuildResult 
   return { capability: 'text_only', snapshot };
 }
 
-function inputFromSnapshot(snapshot: AgentAssistantRunReviewSnapshot, checkpoint: AgentAssistantRunCheckpoint, completedToolCalls: number, runId: string, signal: AbortSignal, executionContext?: AgentExecutionContext, recoveryReceipts?: unknown, mutationFingerprints?: readonly AgentAssistantProjectMutationFingerprint[], projectReadbackRequired?: boolean, projectReadbackTarget?: AgentAssistantProjectReadbackTarget): AgentHttpInput {
+function inputFromSnapshot(snapshot: AgentAssistantRunReviewSnapshot, checkpoint: AgentAssistantRunCheckpoint | undefined, completedToolCalls: number, runId: string, signal: AbortSignal, executionContext?: AgentExecutionContext, recoveryReceipts?: unknown, mutationFingerprints?: readonly AgentAssistantProjectMutationFingerprint[], projectReadbackRequired?: boolean, projectReadbackTarget?: AgentAssistantProjectReadbackTarget): AgentHttpInput {
   const { version: _version, ...body } = snapshot;
   const receipts = readAgentAssistantToolRecoveryReceipts(recoveryReceipts) || [];
   const projectRecovery = body.interactionMode === 'work' && typeof body.projectDirectory === 'string' && receipts.some((receipt) => receipt.projectResult?.kind === 'terminal' || receipt.projectResult?.kind === 'filesystem');
-  const instruction = checkpoint.phase === 'waiting'
+  const instruction = !checkpoint
+    ? '这是原 AgentRun 的安全续跑：此前尚未启动任何工具，也没有已提交的外部操作。直接根据原始用户输入继续；所有工具仍须遵守当前授权和审批策略。'
+    : checkpoint.phase === 'waiting'
     ? '这是一次进程重启后的续跑。任务在执行任何新工具前等待用户补充信息，先重新确认仍缺少什么；不要把原问题当成用户回答，也不要重复执行可能已计费的操作。'
     : projectRecovery
       ? '这是对原 AgentRun 的项目任务续接。下面的工具回执是已发生操作的真实、脱敏结果，可直接作为下一步依据。先用 project_files_read 读取当前授权项目并核验已有写入或运行结果；期间不要再执行已经做过的相同写入或命令。读取完成后依照用户原目标继续修改或验证，任何新副作用仍遵守当前 Tool Runtime 授权与审批策略。对已确认退出码的失败命令，使用结构化 failureDetails 和 recoveryHint 定位并修复；不重复运行原失败命令，直到完成用户要求的交付和验证。'
@@ -722,12 +724,12 @@ function inputFromSnapshot(snapshot: AgentAssistantRunReviewSnapshot, checkpoint
   const toolReceipts = receipts;
   const recovery: AgentAssistantRunRecoveryContext = {
     resumed: true,
-    checkpoint,
+    ...(checkpoint ? { checkpoint } : {}),
     instruction,
     completedToolCalls,
-    ...(checkpoint.toolName ? { toolName: checkpoint.toolName } : {}),
-    ...(checkpoint.idempotencyKey ? { idempotencyKey: checkpoint.idempotencyKey } : {}),
-    ...(checkpoint.outputDigest ? { outputDigest: checkpoint.outputDigest } : {}),
+    ...(checkpoint?.toolName ? { toolName: checkpoint.toolName } : {}),
+    ...(checkpoint?.idempotencyKey ? { idempotencyKey: checkpoint.idempotencyKey } : {}),
+    ...(checkpoint?.outputDigest ? { outputDigest: checkpoint.outputDigest } : {}),
     ...(executionContext ? { executionContext } : {}),
     ...(toolReceipts?.length ? { toolReceipts } : {}),
     ...(mutationFingerprints?.length ? { projectMutationFingerprints: [...mutationFingerprints].slice(-128) } : {}),
@@ -939,23 +941,31 @@ function launchLiveRun(
         unconfirmed: false, checkpointSequence: checkpoint.sequence,
       } }, () => !controller.signal.aborted && !live.steering.size && live.record.checkpoint?.sequence === checkpoint.sequence);
     },
-    async requestSafeContinuationRecovery(reason) {
+    async requestSafeContinuationRecovery(reason, retryAfterMs) {
       controller.signal.throwIfAborted();
       if (reason !== 'transient_model_continuation' || live.steering.size || live.record.state !== 'running') return;
       const checkpoint = live.record.checkpoint;
-      if (checkpoint?.phase !== 'after_tool' || checkpoint.outcome !== 'completed') return;
-      const consumed = live.record.automaticResumeCheckpointSequence === checkpoint.sequence
-        ? live.record.automaticResumeAttempts ?? 1
+      if (checkpoint
+        ? checkpoint.phase !== 'after_tool' || checkpoint.outcome !== 'completed'
+        : !hasSafeAutomaticResumeBoundary(live.record)) return;
+      const checkpointSequence = checkpoint?.sequence ?? 0;
+      const consumed = live.record.automaticResumeCheckpointSequence === checkpointSequence
+        && Number.isSafeInteger(live.record.automaticResumeAttempts) && (live.record.automaticResumeAttempts ?? 0) >= 0
+        ? live.record.automaticResumeAttempts ?? 0
         : 0;
-      const delayMs = Math.min(CONTINUATION_RECOVERY_MAX_DELAY_MS,
-        CONTINUATION_RECOVERY_BASE_DELAY_MS * (2 ** consumed));
+      const backoffMs = Math.min(CONTINUATION_RECOVERY_MAX_DELAY_MS,
+        CONTINUATION_RECOVERY_BASE_DELAY_MS * (2 ** Math.min(consumed, 9)));
+      const safeRetryAfterMs = typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs >= 0
+        ? Math.min(CONTINUATION_RECOVERY_MAX_RETRY_AFTER_MS, retryAfterMs)
+        : 0;
+      const delayMs = Math.max(backoffMs, safeRetryAfterMs);
       const recovery = {
         reason,
-        checkpointSequence: checkpoint.sequence,
+        checkpointSequence,
         nextAttemptAt: new Date(Date.now() + delayMs).toISOString(),
       } as const;
       const persisted = await writeRun(live, { continuationRecovery: recovery }, () =>
-        !controller.signal.aborted && live.record.checkpoint?.sequence === checkpoint.sequence);
+        !controller.signal.aborted && (live.record.checkpoint?.sequence ?? 0) === checkpointSequence);
       if (!persisted) throw controller.signal.reason || new Error('AGENT_RUN_CHECKPOINT_UNAVAILABLE');
     },
     async saveVerificationSummary(summary, lastCallId, retest) {
@@ -1149,10 +1159,7 @@ function launchLiveRun(
       const approval = pendingApproval(result);
       const pendingJob = isPendingJobResult(status, result) && mcpJobAtCheckpoint(live.record);
       const transientContinuation = hasSafeTransientContinuation(live.record);
-      const continuationAttempts = live.record.automaticResumeCheckpointSequence === live.record.checkpoint?.sequence
-        ? live.record.automaticResumeAttempts ?? 1
-        : 0;
-      const continuationAutoRetryAvailable = transientContinuation && continuationAttempts < MAX_CONTINUATION_RECOVERY_ATTEMPTS;
+            const continuationAutoRetryAvailable = transientContinuation;
       const terminal = controller.signal.aborted ? 'cancelled'
         : pendingJob ? 'interrupted'
         : transientContinuation ? 'interrupted'
@@ -1182,10 +1189,10 @@ function launchLiveRun(
           recovery: 'safe_to_continue' as const,
           backgroundResumeEligible: continuationAutoRetryAvailable,
           continuationRecovery: continuationAutoRetryAvailable ? live.record.continuationRecovery : undefined,
-          automaticResumeAttempts: continuationAttempts,
+          automaticResumeAttempts: live.record.automaticResumeAttempts ?? 0,
           error: continuationAutoRetryAvailable
             ? '模型续轮遇到临时连接故障；已保存安全检查点和工具回执，系统会自动继续。你可以停止自动续跑。'
-            : '模型续轮连续恢复失败；已保存安全检查点和工具回执。自动重试次数已用完，你可以核对后手动从检查点继续。',
+            : '模型续轮遇到临时故障；检查点和工具回执已保存，可手动从检查点继续。',
         } : terminal === 'interrupted' && pendingJob ? { recovery: 'safe_to_continue' as const, error: pendingJobMessage(pendingJob) }
           : { error: undefined }),
         inputRequest: undefined,
@@ -1197,20 +1204,49 @@ function launchLiveRun(
       if (persisted && liveRuns.get(record.id) === live) liveRuns.delete(record.id);
     } catch (error: unknown) {
       live.settling = true;
+      if (!controller.signal.aborted && isSafeTransientModelFailure(error)
+        && hasSafeAutomaticResumeBoundary(live.record)) {
+        try {
+          await execution.requestSafeContinuationRecovery?.('transient_model_continuation', safeProviderRetryAfterMs(error));
+        } catch {
+          // A recovery request is useful only after its checkpoint was committed.
+          // The normal terminal path below reports failure if persistence lost the race.
+        }
+      }
       const cancelled = controller.signal.aborted;
-      await settleWorkspaceReview();
+      const transientContinuation = !cancelled && hasSafeTransientContinuation(live.record);
+            const continuationAutoRetryAvailable = transientContinuation;
+      if (!transientContinuation) await settleWorkspaceReview();
       const failureMessage = safeFailureMessage();
       const progress = managedInput.body.source === 'canvas' ? undefined
-        : await finishAgentRun(record.runId, { outcome: cancelled ? 'cancelled' : 'failed' });
+        : await finishAgentRun(record.runId, { outcome: cancelled ? 'cancelled' : transientContinuation ? 'waiting' : 'failed' });
       const persisted = await writeRun(live, {
-        state: cancelled ? 'cancelled' : 'failed',
+        state: cancelled ? 'cancelled' : transientContinuation ? 'interrupted' : 'failed',
         ...(live.partialText ? { partialText: live.partialText } : {}),
-        ...(cancelled ? { error: undefined } : { error: failureMessage }),
+        ...(cancelled ? { error: undefined } : transientContinuation ? {
+          recovery: 'safe_to_continue' as const,
+          backgroundResumeEligible: continuationAutoRetryAvailable,
+          continuationRecovery: continuationAutoRetryAvailable ? live.record.continuationRecovery : undefined,
+          automaticResumeAttempts: live.record.automaticResumeAttempts ?? 0,
+          error: continuationAutoRetryAvailable
+            ? '模型请求遇到已确认的临时故障；已保存检查点和工具回执，系统会自动继续。你可以停止自动续跑。'
+            : '模型请求遇到临时故障；检查点和工具回执已保存，可手动从检查点继续。',
+        } : { error: failureMessage }),
         inputRequest: undefined,
         savedImageDelivery: undefined,
         contextCompaction: undefined,
-        workspaceBaseline: undefined,
-        ...(progress?.steps?.length ? { result: { progressSteps: progress.steps } } : {}),
+        workspaceBaseline: transientContinuation ? live.record.workspaceBaseline : undefined,
+        ...(transientContinuation
+          ? { result: {
+              ok: false,
+              resultState: 'partial',
+              verificationGap: 'tool_incomplete',
+              message: continuationAutoRetryAvailable
+                ? '工具步骤已保留，模型续轮正在自动恢复。'
+                : '工具步骤已保留，模型续轮未完成；可从已保存检查点继续。',
+              ...(progress?.steps?.length ? { progressSteps: progress.steps } : {}),
+            } }
+          : progress?.steps?.length ? { result: { progressSteps: progress.steps } } : {}),
       }, () => liveRuns.get(record.id) === live);
       if (persisted && liveRuns.get(record.id) === live) liveRuns.delete(record.id);
     } finally {
@@ -1250,7 +1286,7 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
     if (candidate.savedMcpJob) return candidate.state !== 'cancelling' && mcpJobAtCheckpoint(candidate) ? 'safe_to_continue' : 'needs_review';
     if (candidate.state !== 'cancelling' && projectRetestAtCheckpoint(candidate)) return 'safe_to_continue';
     const checkpointRecovery: AgentAssistantRunRecovery = !candidate.checkpoint
-      ? 'cannot_resume'
+      ? candidate.state !== 'cancelling' && hasSafeAutomaticResumeBoundary(candidate) ? 'safe_to_continue' : 'cannot_resume'
       : candidate.state !== 'cancelling' && (
         (candidate.checkpoint.phase === 'after_tool'
           && (candidate.checkpoint.outcome === 'completed' || candidate.checkpoint.outcome === 'failed')
@@ -1277,7 +1313,9 @@ async function markInterrupted(record: AgentAssistantRunExecutionRecord) {
       ...current,
       state: 'interrupted' as const,
       error: job ? pendingJobMessage(job) : recovery === 'safe_to_continue'
-        ? '服务进程已重启；上一个已完成步骤不会自动重放，请显式确认后从检查点继续。'
+        ? current.checkpoint
+          ? '服务进程已重启；上一个已完成步骤不会自动重放，请显式确认后从检查点继续。'
+          : '服务进程已重启；尚无工具操作需要恢复，系统会自动从原始文本请求继续。'
         : recovery === 'needs_review'
           ? '服务进程已重启；任务可能已经产生外部副作用，请先检查已有产物。'
           : '服务进程已重启，当前任务缺少可安全重建的文本上下文，请检查已有产物后再决定是否重新提交。',
@@ -1414,26 +1452,26 @@ export async function controlAgentAssistantRun(
   if (!found) return null;
   const live = liveRuns.get(found.id);
   let record = live?.record || found.record;
-    if (action === 'cancel' && record.state === 'interrupted' && record.automaticRecoveryPending) {
-      const cancelled = await store.updateIf(found.id, (current) => {
-        if (current.state !== 'interrupted' || current.ownerHash !== record.ownerHash || current.runId !== record.runId
-          || current.checkpoint?.sequence !== record.checkpoint?.sequence
-          || current.continuationRecovery?.checkpointSequence !== current.checkpoint?.sequence) return null;
-        return {
-          ...current,
-          state: 'cancelled',
-          recovery: undefined,
-          backgroundResumeEligible: false,
-          continuationRecovery: undefined,
-          error: '已停止自动续跑；此前已完成的工具操作不会重复执行。',
-          executionGeneration: (Number.isInteger(current.executionGeneration) ? current.executionGeneration as number : 0) + 1,
-          updatedAt: nowIso(),
-        };
-      });
-      if (cancelled) return replyOf(cancelled);
-      const latest = await store.find(found.id);
-      return latest && latest.ownerHash === record.ownerHash && latest.runId === record.runId ? replyOf(latest) : null;
-    }
+  if (action === 'cancel' && record.state === 'interrupted' && hasAutomaticRecoveryBudget(record)) {
+    const cancelled = await store.updateIf(found.id, (current) => {
+      if (current.state !== 'interrupted' || current.ownerHash !== record.ownerHash || current.runId !== record.runId
+        || current.checkpoint?.sequence !== record.checkpoint?.sequence
+        || !hasAutomaticRecoveryBudget(current)) return null;
+      return {
+        ...current,
+        state: 'cancelled',
+        recovery: undefined,
+        backgroundResumeEligible: false,
+        continuationRecovery: undefined,
+        error: '已停止自动续跑；此前已完成的工具操作不会重复执行。',
+        executionGeneration: (Number.isInteger(current.executionGeneration) ? current.executionGeneration as number : 0) + 1,
+        updatedAt: nowIso(),
+      };
+    });
+    if (cancelled) return replyOf(cancelled);
+    const latest = await store.find(found.id);
+    return latest && latest.ownerHash === record.ownerHash && latest.runId === record.runId ? replyOf(latest) : null;
+  }
   if (isActive(record.state) && (!live || record.instanceId !== INSTANCE_ID)) {
     return replyOf(await markInterrupted(record));
   }
@@ -1572,10 +1610,9 @@ async function resumeInterruptedAgentAssistantRunByOwnerHash(
         projectRetest: undefined, // Consume the proof in the same atomic claim.
         // A manual read also supersedes any automatic attempt from another tab.
         ...(job ? { mcpJobAutoResumeUsed: true as const } : {}),
-        ...(mode === 'auto_safe_request' && record.checkpoint ? {
-          automaticResumeCheckpointSequence: record.checkpoint.sequence,
-          automaticResumeAttempts: (record.automaticResumeCheckpointSequence === record.checkpoint.sequence
-            ? record.automaticResumeAttempts ?? 1 : 0) + 1,
+        ...(mode === 'auto_safe_request' ? {
+          automaticResumeCheckpointSequence: record.checkpoint?.sequence ?? 0,
+          automaticResumeAttempts: incrementAutomaticResumeAttempts(record, record.checkpoint?.sequence ?? 0),
           continuationRecovery: undefined,
         } : {}),
         result: undefined,
@@ -1598,7 +1635,7 @@ async function resumeInterruptedAgentAssistantRunByOwnerHash(
     }
     const liveRun = imageReceipt && deliverImage
       ? launchLiveRun(claimed, { body: { managedRun: true, runId }, signal }, (_input, execution) => deliverImage(imageReceipt, execution.signal))
-      : launchLiveRun(claimed, inputFromSnapshot(inputSnapshot!, record.checkpoint!, claimed.completedToolCalls, claimed.runId, signal, record.executionContext, record.toolReceipts, record.projectMutationFingerprints, record.projectReadbackRequired, record.projectReadbackTarget), invoke, readJob);
+      : launchLiveRun(claimed, inputFromSnapshot(inputSnapshot!, record.checkpoint, claimed.completedToolCalls, claimed.runId, signal, record.executionContext, record.toolReceipts, record.projectMutationFingerprints, record.projectReadbackRequired, record.projectReadbackTarget), invoke, readJob);
     return { ok: true, reply: replyOf(liveRun.record) };
   } finally {
     interruptedResumeInFlight.delete(found.id);
@@ -1615,58 +1652,75 @@ export type AgentAssistantRunReconciliationResult = {
 
 const MAX_AGENT_RUN_RECOVERY_CANDIDATES = 24;
 
+function incrementAutomaticResumeAttempts(record: AgentAssistantRunExecutionRecord, checkpointSequence: number) {
+  const previous = record.automaticResumeCheckpointSequence === checkpointSequence
+    ? Number.isSafeInteger(record.automaticResumeAttempts) && (record.automaticResumeAttempts ?? 0) >= 0
+      ? record.automaticResumeAttempts ?? 0
+      : 1
+    : 0;
+  return Math.min(Number.MAX_SAFE_INTEGER, previous + 1);
+}
+
 /** Durable proof needed before the model may continue from a managed checkpoint. */
-function hasSafeAutomaticResumeCheckpoint(record: AgentAssistantRunExecutionRecord) {
+function hasSafeAutomaticResumeBoundary(record: AgentAssistantRunExecutionRecord) {
   const checkpoint = record.checkpoint;
-  return record.resumeCapability === 'text_only'
+  const commonSafeContext = record.resumeCapability === 'text_only'
     && Boolean(record.inputSnapshot)
     && (canReplayRequest(record) || canContinueProjectRecovery(record))
-    && (record.completedToolCalls > 0 || canContinueProjectRecovery(record))
-    && checkpoint?.phase === 'after_tool'
-    && ((checkpoint.outcome === 'completed' && checkpoint.replay === 'safe') || canContinueProjectRecovery(record))
-    && !isAgentImageToolCheckpoint(checkpoint)
     && !mcpJobAtCheckpoint(record)
     && !projectRetestAtCheckpoint(record)
+    && !record.savedImageDelivery
     && !record.recoveryInputRequest;
+  if (!commonSafeContext) return false;
+  if (!checkpoint) {
+    // No before_tool checkpoint means Tool Runtime never dispatched a call.
+    // Only a zero-receipt text request can be replayed from this boundary.
+    return record.completedToolCalls === 0
+      && record.requestReplaySafe !== false
+      && canReplayRequest(record)
+      && !(record.toolReceipts?.length);
+  }
+  return (record.completedToolCalls > 0 || canContinueProjectRecovery(record))
+    && checkpoint.phase === 'after_tool'
+    && ((checkpoint.outcome === 'completed' && checkpoint.replay === 'safe') || canContinueProjectRecovery(record))
+    && !isAgentImageToolCheckpoint(checkpoint);
 }
 
 function hasSafeTransientContinuation(record: AgentAssistantRunExecutionRecord) {
   const checkpoint = record.checkpoint;
   return record.continuationRecovery?.reason === 'transient_model_continuation'
-    && record.continuationRecovery.checkpointSequence === checkpoint?.sequence
-    && record.resumeCapability === 'text_only'
-    && Boolean(record.inputSnapshot)
-    && (canReplayRequest(record) || canContinueProjectRecovery(record))
-    && (record.completedToolCalls > 0 || canContinueProjectRecovery(record))
-    && checkpoint?.phase === 'after_tool'
-    && ((checkpoint.outcome === 'completed' && checkpoint.replay === 'safe') || canContinueProjectRecovery(record))
-    && !isAgentImageToolCheckpoint(checkpoint)
-    && !mcpJobAtCheckpoint(record)
-    && !projectRetestAtCheckpoint(record)
+    && record.continuationRecovery.checkpointSequence === (checkpoint?.sequence ?? 0)
+    && hasSafeAutomaticResumeBoundary(record)
     && !record.recoveryInputRequest;
+}
+
+/** Durable pending state shared by the client stop control and server reconciler. */
+function hasAutomaticRecoveryBudget(record: AgentAssistantRunExecutionRecord) {
+  if (record.backgroundResumeEligible !== true || record.recovery !== 'safe_to_continue'
+    || !hasSafeAutomaticResumeBoundary(record)) return false;
+  const checkpointSequence = record.checkpoint?.sequence ?? 0;
+  const attempts = record.automaticResumeCheckpointSequence === checkpointSequence
+    ? record.automaticResumeAttempts ?? 1
+    : 0;
+  if (hasSafeTransientContinuation(record)) {
+    return Number.isFinite(Date.parse(record.continuationRecovery!.nextAttemptAt));
+  }
+  return attempts < 1 && (record.checkpoint
+    ? checkpointSequence > (record.automaticResumeCheckpointSequence ?? 0)
+    : record.automaticResumeCheckpointSequence !== 0);
 }
 
 /**
  * Resume a normal safe crash once per checkpoint. A confirmed transient
- * continuation failure may retry three times with persisted backoff, using
- * the same completed tool receipts and never re-running their effects.
+ * continuation failure retries with persisted backoff until success, a quota or credit error, or explicit cancellation. Completed tool receipts are reused, so their effects never replay.
  */
 function canAutomaticallyResumeSafeRequest(record: AgentAssistantRunExecutionRecord) {
-  if (record.backgroundResumeEligible !== true || record.recovery !== 'safe_to_continue'
-    || !hasSafeAutomaticResumeCheckpoint(record)) return false;
-  const checkpoint = record.checkpoint!;
+  if (!hasAutomaticRecoveryBudget(record)) return false;
   if (hasSafeTransientContinuation(record)) {
-    const attempts = record.automaticResumeCheckpointSequence === checkpoint.sequence
-      ? record.automaticResumeAttempts ?? 1
-      : 0;
     const nextAttemptAt = Date.parse(record.continuationRecovery!.nextAttemptAt);
-    return attempts < MAX_CONTINUATION_RECOVERY_ATTEMPTS
-      && Number.isFinite(nextAttemptAt) && nextAttemptAt <= Date.now();
+    return nextAttemptAt <= Date.now();
   }
-  const attempts = record.automaticResumeCheckpointSequence === checkpoint.sequence
-    ? record.automaticResumeAttempts ?? 1
-    : 0;
-  return attempts < 1 && checkpoint.sequence > (record.automaticResumeCheckpointSequence ?? 0);
+  return true;
 }
 
 /**

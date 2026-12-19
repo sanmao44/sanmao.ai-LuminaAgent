@@ -1735,7 +1735,8 @@ test('65535 Banana 3 native task payload uses model documented image and thinkin
   assert.equal(raster.input.generationConfig.thinkingConfig.thinkingLevel, 'HIGH');
   assert.equal(raster.input.generationConfig.thinkingConfig.includeThoughts, false);
   assert.deepEqual(raster.input.generationConfig.responseModalities, ['TEXT', 'IMAGE']);
-  assert.equal(raster.input.generationConfig.imageConfig.imageOutputOptions.mimeType, 'image/png');
+  assert.equal(raster.input.generationConfig.imageConfig, undefined,
+    '65535 raster layering is selected through its prompt and should not receive an undocumented imageConfig');
   assert.equal(raster.input.prompt, update65535ImageTaskPrompt('Layered product art', undefined, 'RASTER_LAYERING'));
   assert.equal('image' in raster.input, false);
 

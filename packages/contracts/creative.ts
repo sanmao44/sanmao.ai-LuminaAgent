@@ -89,6 +89,22 @@ export type ImageOutputFormat = 'png' | 'jpeg' | 'webp' | 'gif' | 'svg';
 export type ImageSvgReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type ImageTask = 'RASTER_LAYERING' | 'SVG_LAYERING';
 
+/** One independently editable layer returned by a layered image generation task. */
+export type ImageLayerAsset = {
+  id: string;
+  name: string;
+  url: string;
+  mimeType: string;
+};
+
+/** A single image deliverable that retains its source layers for editing/export. */
+export type ImageLayerSet = {
+  task: ImageTask;
+  width?: number;
+  height?: number;
+  layers: ImageLayerAsset[];
+};
+
 /** Optional image model controls forwarded only when the selected model documents them. */
 export type ImageModelParameters = {
   resolution?: string;

@@ -99,7 +99,8 @@ export type AgentAssistantRunResumeCapability = 'text_only' | 'none';
 /** System-owned context passed only to an explicit interrupted-run resume. */
 export type AgentAssistantRunRecoveryContext = {
   resumed: true;
-  checkpoint: AgentAssistantRunCheckpoint;
+  /** Absent only when a text-only run failed before any tool was started. */
+  checkpoint?: AgentAssistantRunCheckpoint;
   instruction: string;
   completedToolCalls?: number;
   toolName?: string;

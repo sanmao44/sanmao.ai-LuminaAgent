@@ -52,8 +52,35 @@ async function waitForSnapshot(reader, ownerId, runId, predicate, timeoutMs = 3_
   return latest;
 }
 
+async function reconcileAtVirtualTime(timestamp, invoker) {
+  const originalNow = Date.now;
+  Date.now = () => timestamp;
+  try {
+    return await reconcileInterruptedAgentAssistantRuns(undefined, invoker);
+  } finally {
+    Date.now = originalNow;
+  }
+}
+
 const recoveryCore = requireTs('./packages/agent-core/assistant-run-recovery');
 const makeRecoveryReceipt = recoveryCore.createAgentAssistantToolRecoveryReceipt;
+const providerRecoveryCore = requireTs('./packages/model-runtime/provider-recovery');
+
+test('provider continuation recovery rejects quota errors and bounds Retry-After hints', () => {
+  assert.equal(providerRecoveryCore.isSafeTransientModelFailure({
+    providerFailureKind: 'http', providerStatus: 429, providerErrorCode: 'insufficient_quota',
+    providerPossiblyAccepted: false,
+  }), false);
+  assert.equal(providerRecoveryCore.safeProviderRetryAfterMs({
+    providerFailureKind: 'http', providerStatus: 429, providerRetryAfterMs: 120_000,
+  }), 120_000);
+  assert.equal(providerRecoveryCore.safeProviderRetryAfterMs({
+    providerFailureKind: 'http', providerStatus: 429, providerRetryAfterMs: 8 * 24 * 60 * 60 * 1000,
+  }), undefined);
+  assert.equal(providerRecoveryCore.isSafeTransientModelFailure({
+    providerFailureKind: 'transport', providerPossiblyAccepted: true,
+  }), false);
+});
 
 test('project recovery receipt classification binds an exact readback and blocks duplicate mutations', () => {
   const mutationDigest = 'b'.repeat(64);
@@ -237,6 +264,344 @@ test('a queued transient continuation survives restart and resumes once the pers
   assert.equal(resumedInput.agentRecovery.toolReceipts.length, 1);
   assert.equal(completed.result.message, '已从检查点继续并完成验证。');
   t.after(() => undefined);
+});
+
+test('a thrown confirmed transient model failure after a safe tool checkpoint queues a durable continuation', async () => {
+  const runId = 'recovery-thrown-transient-01';
+  let invocationCount = 0;
+  let resumedBody;
+  const receipt = makeRecoveryReceipt({
+    callId: 'thrown-continuation-read-01', toolName: 'project_files_read', inputDigest: 'e'.repeat(64),
+    outputDigest: 'f'.repeat(64), outcome: 'completed', replay: 'safe',
+    projectResult: { kind: 'filesystem', ok: true, operation: 'read', path: 'src/agent.ts' },
+  });
+  assert.ok(receipt);
+
+  await startAgentAssistantRun({
+    body: { interactionMode: 'work', projectDirectory: '/workspace/recovery-fixture', messages: [{ role: 'user', content: '修复并交付项目。' }] },
+    signal: new AbortController().signal,
+  }, runId, owner, async (_input, execution) => {
+    invocationCount += 1;
+    await execution.checkpoint({ completedToolCall: true, checkpoint: {
+      phase: 'after_tool', toolCallId: receipt.callId, toolName: receipt.toolName,
+      inputDigest: receipt.inputDigest, outputDigest: receipt.outputDigest, outcome: 'completed', replay: 'safe',
+    }, toolReceipt: receipt });
+    throw Object.assign(new Error('provider connection reset before submission'), {
+      providerFailureKind: 'transport', providerPossiblyAccepted: false,
+    });
+  });
+
+  const queued = await waitForSnapshot(readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.state === 'interrupted' && snapshot.run.automaticRecoveryPending === true);
+  assert.equal(queued.run.recovery, 'safe_to_continue');
+  assert.match(queued.run.error, /系统会自动继续/);
+
+  const restartedRuns = await restartRunModule(runId);
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
+  const reconciled = await restartedRuns.reconcileInterruptedAgentAssistantRuns(undefined, async (input) => {
+    invocationCount += 1;
+    resumedBody = input.body;
+    return { kind: 'json', body: { ok: true, message: '检查点续接完成。' } };
+  });
+  assert.equal(reconciled.resumed, 1);
+  const completed = await waitForSnapshot(restartedRuns.readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.state === 'succeeded');
+  assert.equal(invocationCount, 2, 'the completed tool is not replayed as a second tool operation');
+  assert.equal(resumedBody.agentRecovery.resumed, true);
+  assert.equal(resumedBody.agentRecovery.toolReceipts.length, 1);
+  assert.equal(completed.result.message, '检查点续接完成。');
+});
+
+test('safe transient failures keep resuming beyond the former three-attempt limit', async () => {
+  const runId = 'recovery-transient-unbounded-01';
+  let automaticResumeCalls = 0;
+  const transientFailure = () => Object.assign(new Error('connection reset before submission'), {
+    providerFailureKind: 'transport', providerPossiblyAccepted: false,
+  });
+
+  await startAgentAssistantRun({
+    body: { messages: [{ role: 'user', content: '完成并验证这个小任务。' }] },
+    signal: new AbortController().signal,
+  }, runId, owner, async () => { throw transientFailure(); });
+  await waitForSnapshot(readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.automaticRecoveryPending === true);
+
+  for (let attempt = 1; attempt <= 4; attempt += 1) {
+    const reconciled = await reconcileAtVirtualTime(Date.now() + attempt * 24 * 60 * 60 * 1000, async () => {
+      automaticResumeCalls += 1;
+      throw transientFailure();
+    });
+    assert.equal(reconciled.resumed, 1, `automatic attempt ${attempt} remains eligible`);
+    const queued = await waitForSnapshot(readAgentAssistantRun, owner, runId,
+      (snapshot) => snapshot?.run?.state === 'interrupted' && snapshot.run.automaticRecoveryPending === true);
+    assert.equal(queued.run.recovery, 'safe_to_continue');
+  }
+
+  assert.equal(automaticResumeCalls, 4);
+});
+
+test('429 Retry-After is persisted and the reconciler does not resume before it expires', async () => {
+  const runId = 'recovery-retry-after-01';
+  const startedAt = Date.now();
+  const retryAfterFailure = Object.assign(new Error('provider is rate limiting this request'), {
+    providerFailureKind: 'http', providerStatus: 429, providerPossiblyAccepted: false,
+    providerRetryAfterMs: 120_000,
+  });
+
+  await startAgentAssistantRun({
+    body: { messages: [{ role: 'user', content: '继续完成任务。' }] },
+    signal: new AbortController().signal,
+  }, runId, owner, async () => { throw retryAfterFailure; });
+  await waitForSnapshot(readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.automaticRecoveryPending === true);
+
+  let resumeCalls = 0;
+  const early = await reconcileAtVirtualTime(startedAt + 60_000, async () => {
+    resumeCalls += 1;
+    return { kind: 'json', body: { ok: true, message: '服务恢复。' } };
+  });
+  assert.equal(early.resumed, 0);
+  assert.equal(resumeCalls, 0);
+
+  const due = await reconcileAtVirtualTime(startedAt + 121_000, async () => {
+    resumeCalls += 1;
+    return { kind: 'json', body: { ok: true, message: '已在限流窗口后恢复。' } };
+  });
+  assert.equal(due.resumed, 1);
+  assert.equal(resumeCalls, 1);
+  const completed = await waitForSnapshot(readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.state === 'succeeded');
+  assert.equal(completed.result.message, '已在限流窗口后恢复。');
+});
+
+test('quota exhaustion is terminal and does not schedule an automatic retry', async () => {
+  const runId = 'recovery-quota-terminal-01';
+  await startAgentAssistantRun({
+    body: { messages: [{ role: 'user', content: '完成任务。' }] },
+    signal: new AbortController().signal,
+  }, runId, owner, async () => {
+    throw Object.assign(new Error('Insufficient quota for this account'), {
+      providerFailureKind: 'http', providerStatus: 429,
+      providerErrorCode: 'insufficient_quota', providerPossiblyAccepted: false,
+    });
+  });
+
+  const failed = await waitForSnapshot(readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.state === 'failed');
+  assert.equal(failed.run.automaticRecoveryPending, undefined);
+  let resumeCalls = 0;
+  const reconciled = await reconcileInterruptedAgentAssistantRuns(undefined, async () => {
+    resumeCalls += 1;
+    return { kind: 'json', body: { ok: true } };
+  });
+  assert.equal(reconciled.resumed, 0);
+  assert.equal(resumeCalls, 0);
+});
+
+test('an ambiguous provider acceptance is never converted into an automatic continuation', async () => {
+  const runId = 'recovery-ambiguous-provider-01';
+  let resumeCalls = 0;
+  const receipt = makeRecoveryReceipt({
+    callId: 'ambiguous-provider-read-01', toolName: 'project_files_read', inputDigest: '9'.repeat(64),
+    outputDigest: '8'.repeat(64), outcome: 'completed', replay: 'safe',
+    projectResult: { kind: 'filesystem', ok: true, operation: 'read', path: 'src/index.ts' },
+  });
+  assert.ok(receipt);
+
+  await startAgentAssistantRun({
+    body: { interactionMode: 'work', projectDirectory: '/workspace/recovery-fixture', messages: [{ role: 'user', content: '修复项目。' }] },
+    signal: new AbortController().signal,
+  }, runId, owner, async (_input, execution) => {
+    await execution.checkpoint({ completedToolCall: true, checkpoint: {
+      phase: 'after_tool', toolCallId: receipt.callId, toolName: receipt.toolName,
+      inputDigest: receipt.inputDigest, outputDigest: receipt.outputDigest, outcome: 'completed', replay: 'safe',
+    }, toolReceipt: receipt });
+    throw Object.assign(new Error('provider may have accepted the request'), {
+      providerFailureKind: 'transport', providerPossiblyAccepted: true,
+    });
+  });
+
+  const failed = await waitForSnapshot(readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.state === 'failed');
+  assert.equal(failed.run.automaticRecoveryPending, undefined);
+  const reconciled = await reconcileInterruptedAgentAssistantRuns(undefined, async () => {
+    resumeCalls += 1;
+    return { kind: 'json', body: { ok: true } };
+  });
+  assert.equal(reconciled.resumed, 0);
+  assert.equal(resumeCalls, 0);
+});
+
+test('a confirmed transient model rejection before the first tool call resumes from the original text-only request', async () => {
+  const runId = 'recovery-no-tool-boundary-01';
+  let invocationCount = 0;
+  let resumedBody;
+
+  await startAgentAssistantRun({
+    body: { messages: [{ role: 'user', content: '解释这个函数的作用。' }] },
+    signal: new AbortController().signal,
+  }, runId, owner, async () => {
+    invocationCount += 1;
+    throw Object.assign(new Error('connection refused before request submission'), {
+      providerFailureKind: 'transport', providerPossiblyAccepted: false,
+    });
+  });
+
+  const queued = await waitForSnapshot(readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.state === 'interrupted' && snapshot.run.automaticRecoveryPending === true);
+  assert.equal(queued.run.checkpoint, undefined, 'the recovery boundary records that no tool call had started');
+  assert.equal(queued.run.recovery, 'safe_to_continue');
+
+  const restartedRuns = await restartRunModule(runId);
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
+  const reconciled = await restartedRuns.reconcileInterruptedAgentAssistantRuns(undefined, async (input) => {
+    invocationCount += 1;
+    resumedBody = input.body;
+    return { kind: 'json', body: { ok: true, message: '已基于原始请求恢复并回答。' } };
+  });
+  assert.equal(reconciled.resumed, 1);
+  const completed = await waitForSnapshot(restartedRuns.readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.state === 'succeeded');
+  assert.equal(invocationCount, 2);
+  assert.equal(resumedBody.agentRecovery.resumed, true);
+  assert.equal(resumedBody.agentRecovery.checkpoint, undefined);
+  assert.match(resumedBody.agentRecovery.instruction, /尚未启动任何工具/);
+  assert.equal(completed.result.message, '已基于原始请求恢复并回答。');
+});
+
+test('a process restart before the first tool call automatically resumes one safe text-only run', async (t) => {
+  const runId = 'recovery-no-tool-crash-01';
+  const hold = deferred();
+  t.after(() => hold.resolve());
+  let originalInvocations = 0;
+  let resumedBody;
+
+  await startAgentAssistantRun({
+    body: { messages: [{ role: 'user', content: '用一句话介绍这个项目。' }] },
+    signal: new AbortController().signal,
+  }, runId, owner, async () => {
+    originalInvocations += 1;
+    await hold.promise;
+    return { kind: 'json', body: { ok: true, message: '旧进程结果。' } };
+  });
+
+  const restartedRuns = await restartRunModule(runId);
+  const interrupted = await waitForSnapshot(restartedRuns.readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.state === 'interrupted');
+  assert.equal(interrupted.run.recovery, 'safe_to_continue');
+  assert.equal(interrupted.run.automaticRecoveryPending, true,
+    'the client remains attached while the server reconciler is scheduled to continue the run');
+
+  const reconciled = await restartedRuns.reconcileInterruptedAgentAssistantRuns(undefined, async (input) => {
+    resumedBody = input.body;
+    return { kind: 'json', body: { ok: true, message: '服务重启后已恢复。' } };
+  });
+  assert.equal(reconciled.resumed, 1);
+  const completed = await waitForSnapshot(restartedRuns.readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.state === 'succeeded');
+  assert.equal(originalInvocations, 1);
+  assert.equal(resumedBody.agentRecovery.resumed, true);
+  assert.equal(resumedBody.agentRecovery.checkpoint, undefined);
+  assert.equal(completed.result.message, '服务重启后已恢复。');
+  hold.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+});
+
+test('a queued no-tool continuation can be cancelled before it is reconciled', async () => {
+  const runId = 'recovery-no-tool-cancel-01';
+  let invocationCount = 0;
+  await startAgentAssistantRun({
+    body: { messages: [{ role: 'user', content: '概括当前对话。' }] },
+    signal: new AbortController().signal,
+  }, runId, owner, async () => {
+    invocationCount += 1;
+    throw Object.assign(new Error('connection refused before request submission'), {
+      providerFailureKind: 'transport', providerPossiblyAccepted: false,
+    });
+  });
+
+  await waitForSnapshot(readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.automaticRecoveryPending === true);
+  const cancelled = await controlAgentAssistantRun(owner, runId, 'cancel');
+  assert.equal(cancelled.run.state, 'cancelled');
+  assert.equal(cancelled.run.automaticRecoveryPending, undefined);
+  const reconciled = await reconcileInterruptedAgentAssistantRuns(undefined, async () => {
+    invocationCount += 1;
+    return { kind: 'json', body: { ok: true } };
+  });
+  assert.equal(reconciled.resumed, 0);
+  assert.equal(invocationCount, 1);
+});
+
+test('a process-restart continuation with no tool checkpoint can be stopped through the shared recovery control', async (t) => {
+  const runId = 'recovery-no-tool-crash-cancel-01';
+  const hold = deferred();
+  t.after(() => hold.resolve());
+  let originalInvocations = 0;
+  await startAgentAssistantRun({
+    body: { messages: [{ role: 'user', content: '读取并概括项目说明。' }] },
+    signal: new AbortController().signal,
+  }, runId, owner, async () => {
+    originalInvocations += 1;
+    await hold.promise;
+    return { kind: 'json', body: { ok: true, message: '旧进程结果。' } };
+  });
+
+  const restartedRuns = await restartRunModule(runId);
+  const interrupted = await waitForSnapshot(restartedRuns.readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.state === 'interrupted' && snapshot.run.automaticRecoveryPending === true);
+  assert.equal(interrupted.run.checkpoint, undefined);
+  const cancelled = await restartedRuns.controlAgentAssistantRun(owner, runId, 'cancel');
+  assert.equal(cancelled.run.state, 'cancelled');
+  assert.equal(cancelled.run.automaticRecoveryPending, undefined);
+
+  const reconciled = await restartedRuns.reconcileInterruptedAgentAssistantRuns(undefined, async () => {
+    throw new Error('cancelled zero-checkpoint recovery must not invoke the Agent');
+  });
+  assert.equal(reconciled.resumed, 0);
+  assert.equal(originalInvocations, 1);
+  hold.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+});
+
+test('automatic continuation exposes the saved partial answer while it waits for the server reconciler', async () => {
+  const runId = 'recovery-partial-visible-01';
+  const partial = '已经检查了项目入口，正在整理修复方案。';
+  const encoder = new TextEncoder();
+  const receipt = makeRecoveryReceipt({
+    callId: 'partial-visible-read-01', toolName: 'project_files_read', inputDigest: '7'.repeat(64),
+    outputDigest: '6'.repeat(64), outcome: 'completed', replay: 'safe',
+    projectResult: { kind: 'filesystem', ok: true, operation: 'read', path: 'README.md' },
+  });
+  assert.ok(receipt);
+
+  await startAgentAssistantRun({
+    body: { interactionMode: 'work', projectDirectory: '/workspace/recovery-fixture', messages: [{ role: 'user', content: '检查并修复这个项目。' }] },
+    signal: new AbortController().signal,
+  }, runId, owner, async (_input, execution) => {
+    await execution.checkpoint({ completedToolCall: true, checkpoint: {
+      phase: 'after_tool', toolCallId: receipt.callId, toolName: receipt.toolName,
+      inputDigest: receipt.inputDigest, outputDigest: receipt.outputDigest, outcome: 'completed', replay: 'safe',
+    }, toolReceipt: receipt });
+    let sentPartial = false;
+    return { kind: 'stream', body: new ReadableStream({
+      pull(controller) {
+        if (!sentPartial) {
+          sentPartial = true;
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'delta', text: partial })}\n\n`));
+          return;
+        }
+        controller.error(Object.assign(new Error('connection reset before final response'), {
+          providerFailureKind: 'transport', providerPossiblyAccepted: false,
+        }));
+      },
+    }) };
+  });
+
+  const queued = await waitForSnapshot(readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.automaticRecoveryPending === true);
+  assert.equal(queued.partialText, partial);
+  assert.equal(queued.run.state, 'interrupted');
 });
 
 test.after(async () => {

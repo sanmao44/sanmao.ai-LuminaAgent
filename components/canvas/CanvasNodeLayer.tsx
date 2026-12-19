@@ -36,6 +36,7 @@ export type CanvasNodeLayerProps = {
   onSelect: (event: ReactPointerEvent, node: CanvasNode) => void;
   onRemoveFromGroup: (node: CanvasNode) => void;
   onPreview: (node: CanvasNode) => void;
+  onOpenLayers: (node: CanvasNode) => void;
   onOpenVideoClip: (node: CanvasNode) => void;
   onOpenVideoEditor: (node: CanvasNode) => void;
   onOpenAngle: (node: CanvasNode) => void;
@@ -134,6 +135,7 @@ function CanvasNodeLayerItem({ node, ...props }: MemoizedCanvasNodeLayerItemProp
       onSelect={(event) => props.callbacksRef.current.onSelect(event, node)}
       onRemoveFromGroup={() => props.callbacksRef.current.onRemoveFromGroup(node)}
       onPreview={() => props.callbacksRef.current.onPreview(node)}
+      onOpenLayers={() => props.callbacksRef.current.onOpenLayers(node)}
       onOpenVideoClip={() => props.callbacksRef.current.onOpenVideoClip(node)}
       onOpenAngle={() => props.callbacksRef.current.onOpenAngle(node)}
       onCancelAngle={() => props.callbacksRef.current.onCancelAngle(node)}
@@ -205,6 +207,7 @@ export default function CanvasNodeLayer({
   onSelect,
   onRemoveFromGroup,
   onPreview,
+  onOpenLayers,
   onOpenVideoClip,
   onOpenVideoEditor,
   onOpenAngle,
@@ -240,6 +243,7 @@ export default function CanvasNodeLayer({
     onSelect,
     onRemoveFromGroup,
     onPreview,
+    onOpenLayers,
     onOpenVideoClip,
     onOpenVideoEditor,
     onOpenAngle,
@@ -274,6 +278,7 @@ export default function CanvasNodeLayer({
     onSelect,
     onRemoveFromGroup,
     onPreview,
+    onOpenLayers,
     onOpenVideoClip,
     onOpenVideoEditor,
     onOpenAngle,

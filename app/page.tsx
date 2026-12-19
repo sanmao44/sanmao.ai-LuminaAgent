@@ -196,6 +196,7 @@ import AssistantMarkdown from '@/components/AssistantMarkdown';
 import AgentImageLoadingCard from '@/components/AgentImageLoadingCard';
 import CreativeReferenceStrip from '@/components/CreativeReferenceStrip';
 import ImageCard from '@/components/ImageCard';
+import ImageLayerWorkbench from '@/components/ImageLayerWorkbench';
 import { centeredOutpaintLayout, defaultOutpaintLayout, fitOutpaintLayoutToRule, outpaintRuleForModel, validateOutpaintLayout } from '@/lib/image-editor/outpaint-layout';
 import { renderOutpaintWhiteCanvas } from '@/lib/image-editor/outpaint-renderer';
 import { cloudUpscaleFormatOptions, isCloudUpscaleModel, qualityOptions, upscaleScales } from '@/lib/image-editor/editor-options';
@@ -2302,6 +2303,7 @@ export default function Page() {
     const [selectionMode, setSelectionMode] = useState(false);
     const [selectedHistory, setSelectedHistory] = useState(new Set());
     const [viewerId, setViewerId] = useState(null);
+    const [imageLayerWorkbenchItem, setImageLayerWorkbenchItem] = useState(null);
     const [viewerExpanded, setViewerExpanded] = useState(false);
     const [viewerZoom, setViewerZoom] = useState(1);
     const [viewerPan, setViewerPan] = useState({
@@ -3976,6 +3978,11 @@ export default function Page() {
         markHistoryImageViewed(item);
         setViewerId(item.id);
     }
+    function openImageLayerWorkbench(item) {
+        if (!item?.layerSet?.layers?.length) return;
+        setViewerId(null);
+        setImageLayerWorkbenchItem(item);
+    }
     function openCompare(item) {
         const source = getComparisonSource(item);
         if (!source) return;
@@ -5274,7 +5281,8 @@ export default function Page() {
                 localFileName: image.localFileName,
                 creativeReview: image.creativeReview,
                 revisedPrompt: image.revisedPrompt,
-                thoughtSummary: image.thoughtSummary
+                thoughtSummary: image.thoughtSummary,
+                layerSet: image.layerSet
             })),
             {
                 ...meta,
@@ -5433,7 +5441,7 @@ export default function Page() {
                 if (result.status !== 'success') continue;
                 try {
                     const log = result.log;
-                    const items = await recordImages(result.imageUrls.map((url)=>({ url })), {
+                    const items = await recordImages(result.imageUrls.map((url, index)=>({ url, layerSet: result.log.imageLayerSets?.[index] || undefined })), {
                         prompt: log.prompt || task.prompt,
                         modelId: log.modelId,
                         modelName: log.modelName,
@@ -7696,7 +7704,7 @@ export default function Page() {
                     recoveryMessage = '已把当前对话上一条回复中已有的图片重新显示；没有重新调用图片模型。';
                 } else if (recovery.kind === 'recovered' && recovery.source === 'task') {
                     try {
-                        recoveredImages = await recordImages(recovery.urls.map((url) => ({ url })), {
+                        recoveredImages = await recordImages(recovery.urls.map((url, index) => ({ url, layerSet: recovery.log.imageLayerSets?.[index] || undefined })), {
                             prompt: recovery.log.prompt || requestContent,
                             modelId: recovery.log.modelId,
                             modelName: recovery.log.modelName,
@@ -9529,6 +9537,7 @@ export default function Page() {
                                                                             onOpenOutpaint: ()=>openOutpaintEditor(item),
                                                                             previousItem: getGalleryParent(item),
                                                                             onPreview: ()=>openViewer(item),
+                                                                            onLayers: ()=>openImageLayerWorkbench(item),
                                                                             onEdit: ()=>openEdit(item),
                                                                             onUpscale: ()=>openUpscale(item),
                                                                             onReuse: ()=>reuseItem(item),
@@ -11254,6 +11263,7 @@ export default function Page() {
                                                                             onOpenOutpaint: ()=>openOutpaintEditor(item),
                                                                             previousItem: getGalleryParent(item),
                                                                             onPreview: ()=>openViewer(item),
+                                                                            onLayers: ()=>openImageLayerWorkbench(item),
                                                                             onEdit: ()=>openEdit(item),
                                                                             onUpscale: ()=>openUpscale(item),
                                                                             onReuse: ()=>reuseItem(item),
@@ -11347,6 +11357,7 @@ export default function Page() {
                                                         onOpenOutpaint: ()=>openOutpaintEditor(item),
                                                         previousItem: getGalleryParent(item),
                                                         onPreview: ()=>openViewer(item),
+                                                        onLayers: ()=>openImageLayerWorkbench(item),
                                                         onEdit: ()=>openEdit(item),
                                                         onUpscale: ()=>openUpscale(item),
                                                         onReuse: ()=>reuseItem(item),
@@ -11614,6 +11625,7 @@ export default function Page() {
                                                                 return next;
                                                             }),
                                                         onPreview: ()=>openViewer(item),
+                                                        onLayers: ()=>openImageLayerWorkbench(item),
                                                         onEdit: ()=>openEdit(item),
                                                         onUpscale: ()=>openUpscale(item),
                                                         onReuse: ()=>reuseItem(item),
@@ -14130,6 +14142,12 @@ export default function Page() {
                                                 "下载原图"
                                             ]
                                         }),
+                                        viewerItem.layerSet?.layers?.length ? /*#__PURE__*/ _jsx("button", {
+                                            type: "button",
+                                            className: "image-layer-card-action",
+                                            onClick: ()=>openImageLayerWorkbench(viewerItem),
+                                            children: `查看 ${viewerItem.layerSet.layers.length} 个图层`
+                                        }) : null,
                                         /*#__PURE__*/ _jsxs("button", {
                                             type: "button",
                                             className: "download-share-primary",
@@ -14337,6 +14355,12 @@ export default function Page() {
                         children: "\xd7"
                     })
                 ]
+            }),
+            imageLayerWorkbenchItem && /*#__PURE__*/ _jsx(ImageLayerWorkbench, {
+                key: imageLayerWorkbenchItem.id,
+                item: imageLayerWorkbenchItem,
+                onClose: ()=>setImageLayerWorkbenchItem(null),
+                onNotify: notify
             }),
             toast && /*#__PURE__*/ _jsx("div", {
                 className: "toast",

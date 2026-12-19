@@ -1,5 +1,5 @@
 import { addEdge, createMedia, nodeById, nodeSize } from './model';
-import type { CanvasDocument, CanvasNode, CanvasNodeParams, CanvasTaskTracking } from './types';
+import type { CanvasDocument, CanvasNode, CanvasNodeData, CanvasNodeParams, CanvasTaskTracking } from './types';
 import type { GenerationLog } from '@/lib/generation-log';
 import { CANVAS_TASK_STALE_AFTER_MS } from './activity-log';
 import { canvasVariantBatchStatus } from './variant-status';
@@ -392,6 +392,7 @@ export function recoverCanvasTask(document: CanvasDocument, input: {
   taskId: string;
   status: string | undefined;
   urls: string[];
+  imageLayerSets?: Array<CanvasNodeData['layerSet'] | null>;
   error?: string;
   imageParams: CanvasNodeParams;
 }) {
@@ -446,7 +447,7 @@ export function recoverCanvasTask(document: CanvasDocument, input: {
     const outputs = urls.map((url, index) => existingByUrl.get(url) || createMedia(
       'image', url, `图片变体 ${variantIndex + 1}-${index + 1}`,
       { x: baseX + (index % 2) * 400, y: current.y + Math.floor(index / 2) * 300 },
-      { role: '变体结果', generation: {
+      { role: '变体结果', ...(input.imageLayerSets?.[index] ? { layerSet: input.imageLayerSets[index]! } : {}), generation: {
         kind: 'image', prompt: String(current.data.generation?.prompt || state.instruction),
         params: current.data.params || input.imageParams, referenceIds: [], sourceGeneratorId: current.id,
         variantBatchId: String(current.data.variantBatchId || ''), variantIndex,
@@ -529,6 +530,7 @@ export function recoverCanvasTask(document: CanvasDocument, input: {
     y: node.y + Math.floor(index / 2) * 300,
   }, {
     role: node.type === 'prompt' ? 'Agent 生成结果' : '生成结果',
+    ...(input.imageLayerSets?.[index] ? { layerSet: input.imageLayerSets[index]! } : {}),
     ...(node.data.imageOperation?.operation === 'outpaint' ? {
       imageOperation: node.data.imageOperation,
       nativeWidth: node.data.imageOperation.outputWidth,

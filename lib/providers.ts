@@ -787,6 +787,11 @@ async function materializeProviderImageInput(provider: RuntimeProvider, value: s
 }
 
 async function prepareProviderImageInput(provider: RuntimeProvider, value: string, signal?: AbortSignal) {
+  const raw = normalizeReference(String(value || '').trim());
+  if (requiresPublicImageInput(provider)
+    && /^https:\/\//i.test(raw)
+    && !isPrivateImageReferenceUrl(raw)
+    && !isStoredImageReference(raw)) return raw;
   const dataUrl = await materializeProviderImageInput(provider, value, signal);
   if (!requiresPublicImageInput(provider)) return dataUrl;
   const signedMedia = await import('./signed-media');
@@ -1507,9 +1512,9 @@ export function build65535ImageTaskRequest(rawModelId: string, input: ImageModel
     };
   }
   if (isBanana3 && task) {
-    generationConfig.imageConfig = task === 'SVG_LAYERING'
-      ? { task: 'SVG_LAYERING' }
-      : { imageOutputOptions: { mimeType: 'image/png' } };
+    // 65535 documents raster layering as prompt-only; SVG layering is the
+    // mode that requires the explicit Gemini imageConfig.task parameter.
+    if (task === 'SVG_LAYERING') generationConfig.imageConfig = { task: 'SVG_LAYERING' };
   }
   return {
     kind: 'image',
@@ -1521,7 +1526,7 @@ export function build65535ImageTaskRequest(rawModelId: string, input: ImageModel
       ...(input.quality && !['自动', 'auto'].includes(input.quality) && !isGptImage2N && !task ? { quality: input.quality } : {}),
       ...(input.count && input.count > 1 && !isGptImage2N ? { n: input.count } : {}),
       ...(input.responseFormat ? { response_format: input.responseFormat } : {}),
-      ...(references.length === 1 ? { image: references[0] } : references.length ? { image_urls: references } : {}),
+      ...(references.length ? { image_urls: references } : {}),
       ...(input.mask ? { mask: input.mask } : {}),
       ...(input.complexity ? { complexity: input.complexity } : {}),
       ...(Object.keys(generationConfig).length ? { generationConfig } : {}),

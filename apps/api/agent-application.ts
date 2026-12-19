@@ -117,7 +117,7 @@ import { shouldPresentAgentExecutionPlan } from '@/packages/contracts/agent-plan
 import { AGENT_PLAN_UPDATE_TOOL_NAME, type AgentPlanUpdatePort } from '@/packages/contracts/agent-plan-update';
 import { verificationReasons } from '@/packages/agent-core/delivery-verification';
 import { applyAgentPlanToolEvent, createAgentExecutionPlan, replanAgentExecutionPlan, updateRemainingAgentExecutionPlan } from '@/packages/agent-core/execution-plan';
-import { submissionUnconfirmed, waitForProvider } from '@/packages/model-runtime/provider-recovery';
+import { isSafeTransientModelFailure, safeProviderRetryAfterMs, submissionUnconfirmed, waitForProvider } from '@/packages/model-runtime/provider-recovery';
 import { connectorBlocker, connectorDirective, connectorInstruction, resolveConnectorSelection } from '@/packages/agent-core/connector-request';
 import { planAgentRequest } from '@/packages/agent-core/request-planning';
 import { isExecutableImageIntent, isImageDeliverable, resolveImageTurnIntent } from '@/packages/tool-runtime/image-turn-policy';
@@ -5725,38 +5725,30 @@ const auditMcpCall = (
               return {
                 retryable: compacted,
                 delayMs: 0,
+                deferToDurableRecovery: false,
                 message: compacted
                   ? '工具结果超出模型上下文预算，已压缩回执并重试续轮…'
                   : '模型上下文超出预算，正在尝试恢复…',
               };
             }
-            const failure = failureValue as {
-              name?: string; code?: string; providerFailureKind?: string; providerStatus?: number;
-              providerRetryAfterMs?: number; providerPossiblyAccepted?: boolean; status?: number;
-            } | null;
-            const status = Number(failure?.providerStatus ?? failure?.status);
-            const retryableHttpFailure = failure?.providerFailureKind === 'http'
-              && ([408, 425, 429].includes(status)
-                || (Number.isFinite(status) && status >= 500 && failure.providerPossiblyAccepted === false));
-            const safelyRejectedTransportFailure = ['timeout', 'transport'].includes(failure?.providerFailureKind || '')
-              && failure?.providerPossiblyAccepted === false;
-            const retryable = !submissionUnconfirmed(failureValue)
-              && (retryableHttpFailure || safelyRejectedTransportFailure)
-              && failure?.providerFailureKind !== 'input' && failure?.name !== 'AbortError'
-              && failure?.code !== 'AGENT_RUN_CHECKPOINT_UNAVAILABLE' && status !== 499;
-            const retryAfterMs = Number(failure?.providerRetryAfterMs);
-            const delayMs = status === 429 && Number.isFinite(retryAfterMs)
-              ? Math.min(AGENT_MODEL_CONTINUATION_RECOVERY_MAX_DELAY_MS, Math.max(100, retryAfterMs))
-              : Math.min(AGENT_MODEL_CONTINUATION_RECOVERY_MAX_DELAY_MS,
-                AGENT_MODEL_CONTINUATION_RECOVERY_BASE_DELAY_MS * (2 ** continuationRecoveryAttempts));
-            return { retryable, delayMs, message: '模型续轮暂时失败，正在尝试恢复…' };
+            const retryable = isSafeTransientModelFailure(failureValue);
+            const retryAfterMs = safeProviderRetryAfterMs(failureValue);
+            const delayMs = retryAfterMs ?? Math.min(AGENT_MODEL_CONTINUATION_RECOVERY_MAX_DELAY_MS,
+              AGENT_MODEL_CONTINUATION_RECOVERY_BASE_DELAY_MS * (2 ** continuationRecoveryAttempts));
+            return {
+              retryable,
+              delayMs,
+              deferToDurableRecovery: retryAfterMs !== undefined && retryAfterMs > AGENT_MODEL_CONTINUATION_RECOVERY_MAX_DELAY_MS,
+              message: '模型续轮暂时失败，正在尝试恢复…',
+            };
           };
           try {
             reply = await callContinuation();
           } catch (error) {
             if (requestController.signal.aborted) throw requestController.signal.reason || error;
             let recovery = assessContinuationFailure(error);
-            while (recovery.retryable && continuationRecoveryAttempts < AGENT_MODEL_CONTINUATION_RECOVERY_MAX_ATTEMPTS && !reply) {
+            while (recovery.retryable && !recovery.deferToDurableRecovery
+              && continuationRecoveryAttempts < AGENT_MODEL_CONTINUATION_RECOVERY_MAX_ATTEMPTS && !reply) {
               continuationRecoveryAttempts += 1;
               reportProgress({ stage: 'thinking', message: `${recovery.message}（第 ${continuationRecoveryAttempts}/${AGENT_MODEL_CONTINUATION_RECOVERY_MAX_ATTEMPTS} 次）` });
               try {
@@ -5773,7 +5765,9 @@ const auditMcpCall = (
               if (desktopAutomationRequest) mcpFollowupFailure = '桌面操作的模型续轮请求失败';
               else if (!browserAutomationRequest) mcpFollowupFailure = error instanceof AgentContextBudgetExceededError ? 'context_budget' : 'provider_error';
               if (recovery.retryable && !(error instanceof AgentContextBudgetExceededError)) {
-                await execution?.requestSafeContinuationRecovery?.('transient_model_continuation');
+                await execution?.requestSafeContinuationRecovery?.(
+                  'transient_model_continuation', safeProviderRetryAfterMs(error),
+                );
               }
             }
           }

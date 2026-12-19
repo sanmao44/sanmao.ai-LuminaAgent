@@ -3,6 +3,7 @@ import { imageDownloadAuth, is65535Provider, query65535ImageTask } from '@/lib/p
 import { getRuntimeImageModelForCapability } from '@/lib/store';
 import { findGenerationLog, finishGenerationLog } from '@/lib/generation-log';
 import { persistGenerationResult } from '@/lib/generation-persistence';
+import { compose65535LayeredImage } from '@/lib/65535-image-layer-results';
 
 const recoverAccepted65535ImageTaskApplication = createAccepted65535ImageTaskRecoveryApplication({
   findLog: findGenerationLog,
@@ -29,10 +30,13 @@ const recoverAccepted65535ImageTaskApplication = createAccepted65535ImageTaskRec
     }
     if (result.status !== 'success') return result;
 
+    const recoveredImages = input.imageTask
+      ? [await compose65535LayeredImage(result.images, input.imageTask, imageDownloadAuth(runtime.provider))]
+      : result.images;
     let stored;
     try {
       stored = await persistGenerationResult({
-        images: result.images,
+        images: recoveredImages,
         storagePath: runtime.provider.imageStoragePath,
         startedAt: Date.parse(input.createdAt) || Date.now(),
         providerFinishedAt: Date.now(),
@@ -53,6 +57,9 @@ const recoverAccepted65535ImageTaskApplication = createAccepted65535ImageTaskRec
       status: 'success',
       imageCount: stored.images.length,
       imageUrls: stored.images.map((image) => image.url),
+      ...(stored.images.some((image) => image.layerSet)
+        ? { imageLayerSets: stored.images.map((image) => image.layerSet || null) }
+        : {}),
       storagePath: stored.path,
       ...(Object.keys(metadataPatch).length ? { metadataPatch } : {}),
     };

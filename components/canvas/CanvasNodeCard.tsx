@@ -52,6 +52,7 @@ function CanvasNodeCard({
   onSelect,
   onRemoveFromGroup,
   onPreview,
+  onOpenLayers,
   onOpenVideoClip,
   onOpenVideoEditor,
   onOpenAngle,
@@ -357,6 +358,7 @@ function CanvasNodeCard({
           maskState={maskState}
           onNaturalSize={onNaturalSize}
           onLocalEdit={onLocalEdit}
+          onOpenLayers={onOpenLayers}
           onReplaceMedia={onReplaceMedia}
           onRename={onRename}
           renaming={renaming}

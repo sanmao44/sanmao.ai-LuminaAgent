@@ -4,6 +4,7 @@ import type { AgentDeliverable } from "../agent-intent";
 import type { CanvasAgentTarget } from "./run-context";
 import type { CreativeReference } from "../creative-references";
 import { MAX_IMAGE_REFERENCES, parseImageModelParameters, type CanvasImageIntentPreview, type CanvasImageIntentPreviewRequest, type CreativeProjectBrief, type CreativeRoute, type ImageEditMaskPayload, type ImageModelParameters, type ImageOutputFormat, type ImageRequestMode, type ImageRequestOperation } from "@/packages/contracts/creative";
+import type { ImageLayerSet } from "@/packages/contracts/creative";
 import { parseVideoModelParameterValues, type VideoModelParameterValues, type VideoTaskSnapshot } from "@/packages/contracts/video-generation";
 import type { WorkspaceContext } from "../workspace-context";
 import type { CanvasDocument, CanvasNode } from "./types";
@@ -536,7 +537,10 @@ async function cachedCanvasAgentReference(url: string) {
 export function canvasMediaUrlsToArchive(nodes: readonly CanvasNode[]) {
   const remoteUrls = nodes
     .filter((node) => node.data.kind !== "video" && node.data.kind !== "audio")
-    .map((node) => String(node.data.url || "").trim())
+    .flatMap((node) => [
+      String(node.data.url || "").trim(),
+      ...(node.data.layerSet?.layers.map((layer) => String(layer.url || "").trim()) || []),
+    ])
     .filter((url) => /^https?:\/\//i.test(url) && !/\/api\/(?:storage|media)\//i.test(url));
   return Array.from(new Set([...remoteUrls, ...canvasInlineImageUrls(nodes)]));
 }
@@ -549,7 +553,7 @@ export function canvasMediaUrlsToArchive(nodes: readonly CanvasNode[]) {
 export async function archiveCanvasImages(urls: readonly string[]) {
   const archived = new Map<string, string>();
   for (const url of Array.from(new Set(urls))) {
-    if (!/^https?:\/\//i.test(url) && !/^data:image\/(?:png|jpeg|webp|gif|bmp);base64,/i.test(url)) continue;
+    if (!/^https?:\/\//i.test(url) && !/^data:image\/(?:png|jpeg|webp|gif|bmp|svg\+xml);base64,/i.test(url)) continue;
     try {
       const response = await fetch("/api/storage/images", {
         cache: "no-store",
@@ -841,7 +845,7 @@ export async function generateCanvasImage(input: {
     }),
   );
   type CanvasImageResult = {
-    images: Array<{ url: string; revisedPrompt?: string }>;
+    images: Array<{ url: string; revisedPrompt?: string; layerSet?: ImageLayerSet }>;
     pending?: boolean;
     taskId?: string;
     message?: string;
@@ -854,10 +858,10 @@ export async function generateCanvasImage(input: {
     const taskId = String(input.taskId || "").trim();
     if (!taskId) return null;
     const log = await getCanvasAgentGeneration(taskId).catch(() => null);
-    const images = canvasImageTaskOutputUrls(log);
+    const images = canvasImageTaskOutputImages(log);
     if (images.length) {
       return {
-        images: images.map((url) => ({ url })),
+        images,
         pending: false,
         taskId,
         ...(log?.operation ? { operation: log.operation } : {}),
@@ -925,9 +929,9 @@ export async function generateCanvasImage(input: {
   while (Date.now() < deadline) {
     if (input.signal?.aborted) throw input.signal.reason || new Error('GENERATION_CANCELLED');
     await waitForCanvasImagePoll(2000, input.signal);
-    let status: { log?: { status?: string; imageUrls?: string[]; error?: string; operation?: ImageRequestOperation } | null };
+    let status: { log?: { status?: string; imageUrls?: string[]; imageLayerSets?: Array<ImageLayerSet | null>; error?: string; operation?: ImageRequestOperation } | null };
     try {
-      status = await request<{ log?: { status?: string; imageUrls?: string[]; error?: string; operation?: ImageRequestOperation } | null }>(`/api/generation-logs?taskId=${encodeURIComponent(taskId)}`, { signal: input.signal });
+      status = await request<{ log?: { status?: string; imageUrls?: string[]; imageLayerSets?: Array<ImageLayerSet | null>; error?: string; operation?: ImageRequestOperation } | null }>(`/api/generation-logs?taskId=${encodeURIComponent(taskId)}`, { signal: input.signal });
     } catch (error) {
       if (input.signal?.aborted) throw input.signal.reason || error;
       const recovered = await recoverAcceptedImageTask(error);
@@ -935,8 +939,8 @@ export async function generateCanvasImage(input: {
       throw error;
     }
     const log = status.log;
-    const images = canvasImageTaskOutputUrls(log);
-    if (images.length) return { ...result, pending: false, images: images.map((url) => ({ url })), ...(log?.operation ? { operation: log.operation } : {}) };
+    const images = canvasImageTaskOutputImages(log);
+    if (images.length) return { ...result, pending: false, images, ...(log?.operation ? { operation: log.operation } : {}) };
     if (log?.status === 'error') throw new Error(log.error || '生图失败');
   }
   const pendingError = new Error(result.message || '服务商仍在生成，任务已保留，请勿重复提交。') as Error & { generationPending?: boolean; taskId?: string };
@@ -1212,14 +1216,28 @@ export const CANVAS_AGENT_MAX_WAIT_MS = 5 * 60 * 1000;
 export async function getCanvasAgentGeneration(taskId: string, signal?: AbortSignal) {
   const response = await fetch(`/api/generation-logs?taskId=${encodeURIComponent(taskId)}`, { cache: "no-store", signal });
   if (!response.ok) return null;
-  const body = await response.json().catch(() => null) as { log?: { status?: string; mode?: string; taskKind?: string; createdAt?: string; imageUrls?: string[]; error?: string; errorCode?: string; providerTaskId?: string; retryDisposition?: UpscaleRetryDisposition; modelId?: string; modelName?: string; providerName?: string; operation?: ImageRequestOperation } | null } | null;
+  const body = await response.json().catch(() => null) as { log?: { status?: string; mode?: string; taskKind?: string; createdAt?: string; imageUrls?: string[]; imageLayerSets?: Array<ImageLayerSet | null>; error?: string; errorCode?: string; providerTaskId?: string; retryDisposition?: UpscaleRetryDisposition; modelId?: string; modelName?: string; providerName?: string; operation?: ImageRequestOperation } | null } | null;
   return body?.log || null;
 }
 
+export function canvasImageTaskOutputImages(log: {
+  imageUrls?: readonly unknown[];
+  imageLayerSets?: readonly (ImageLayerSet | null | undefined)[];
+} | null | undefined) {
+  const output: Array<{ url: string; layerSet?: ImageLayerSet }> = [];
+  const seen = new Set<string>();
+  for (const [index, rawUrl] of (log?.imageUrls || []).entries()) {
+    const url = String(rawUrl || '').trim();
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    const layerSet = log?.imageLayerSets?.[index];
+    output.push({ url, ...(layerSet ? { layerSet } : {}) });
+  }
+  return output;
+}
+
 export function canvasImageTaskOutputUrls(log: { imageUrls?: readonly unknown[] } | null | undefined) {
-  return (log?.imageUrls || [])
-    .map((url) => String(url || '').trim())
-    .filter((url, index, urls) => Boolean(url) && urls.indexOf(url) === index);
+  return canvasImageTaskOutputImages(log).map((image) => image.url);
 }
 
 export async function waitForCanvasAgentGeneration(taskId: string, maxWaitMs = 30_000, signal?: AbortSignal) {

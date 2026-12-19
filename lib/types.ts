@@ -224,6 +224,7 @@ export type GeneratedImage = {
   url: string;
   revisedPrompt?: string;
   thoughtSummary?: string;
+  layerSet?: import('@/packages/contracts/creative').ImageLayerSet;
   /** Non-enumerable metadata retained for generation-log observability. */
   providerTaskMetadata?: {
     costUsd?: number;

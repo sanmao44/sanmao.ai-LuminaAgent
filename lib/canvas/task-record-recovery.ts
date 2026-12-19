@@ -7,6 +7,7 @@ export type CanvasTaskRecordSnapshot = {
   errorCode?: string;
   error?: string;
   imageUrls?: readonly unknown[];
+  imageLayerSets?: readonly (CanvasDocument['nodes'][number]['data']['layerSet'] | null | undefined)[];
 };
 
 export type CanvasTaskRecordRecoveryResult =
@@ -64,6 +65,7 @@ export async function applyCanvasTaskRecordRecovery(input: {
       taskId: input.taskId,
       status,
       urls,
+      imageLayerSets: input.record.imageLayerSets ? [...input.record.imageLayerSets] : undefined,
       error: input.record.error,
       imageParams: input.imageParams,
     });

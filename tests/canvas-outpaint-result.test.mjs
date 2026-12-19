@@ -150,7 +150,7 @@ test("outpaint separates the provider edit area from the local source-preservati
   assert.equal(providerCanvas.canvas.height, 1000);
   assert.deepEqual(providerCanvas.calls[0], {
     kind: "fill",
-    args: [228, 128, 944, 644],
+    args: [326, 226, 748, 448],
     color: "#000000",
     composite: "source-over",
   });
@@ -169,8 +169,14 @@ test("outpaint separates the provider edit area from the local source-preservati
   assert.deepEqual(preservationCalls[1].gradient.coordinates, [200, 0, 1200, 0]);
   assert.deepEqual(preservationCalls[1].gradient.stops, [
     { offset: 0, color: "rgba(255,255,255,0)" },
-    { offset: 0.028, color: "rgba(255,255,255,1)" },
-    { offset: 0.972, color: "rgba(255,255,255,1)" },
+    { offset: 0.0315, color: "rgba(255,255,255,0.15625)" },
+    { offset: 0.063, color: "rgba(255,255,255,0.5)" },
+    { offset: 0.0945, color: "rgba(255,255,255,0.84375)" },
+    { offset: 0.126, color: "rgba(255,255,255,1)" },
+    { offset: 0.874, color: "rgba(255,255,255,1)" },
+    { offset: 0.9055, color: "rgba(255,255,255,0.84375)" },
+    { offset: 0.937, color: "rgba(255,255,255,0.5)" },
+    { offset: 0.9685, color: "rgba(255,255,255,0.15625)" },
     { offset: 1, color: "rgba(255,255,255,0)" },
   ]);
   assert.deepEqual(preservationCalls[3].gradient.coordinates, [0, 100, 0, 800]);

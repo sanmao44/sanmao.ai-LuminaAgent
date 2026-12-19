@@ -10,8 +10,8 @@ export type CanvasOutpaintSourceRect = {
 
 const OUTPAINT_FEATHER_RATIO = 0.02;
 const OUTPAINT_FEATHER_MAX_PIXELS = 32;
-const OUTPAINT_MASK_BLEND_RATIO = 0.04;
-const OUTPAINT_MASK_BLEND_MAX_PIXELS = 64;
+const OUTPAINT_MASK_BLEND_RATIO = 0.18;
+const OUTPAINT_MASK_BLEND_MAX_PIXELS = 320;
 
 /** Keep the image interior pixel-exact while softening only a narrow boundary band. */
 export function canvasOutpaintFeatherWidth(sourceRect: CanvasOutpaintSourceRect) {
@@ -25,9 +25,11 @@ export function canvasOutpaintFeatherWidth(sourceRect: CanvasOutpaintSourceRect)
 
 export function canvasOutpaintMaskBlendWidth(sourceRect: CanvasOutpaintSourceRect) {
   const shortestSide = Math.min(sourceRect.width, sourceRect.height);
+  const maximumWithoutErasingSourceCore = Math.floor((shortestSide - 1) / 2);
+  if (maximumWithoutErasingSourceCore <= 0) return 0;
   return Math.min(
     OUTPAINT_MASK_BLEND_MAX_PIXELS,
-    Math.floor(shortestSide / 8),
+    maximumWithoutErasingSourceCore,
     Math.max(1, Math.round(shortestSide * OUTPAINT_MASK_BLEND_RATIO)),
   );
 }
@@ -102,7 +104,26 @@ function createOutpaintMaskCanvas(operation: CanvasImageOperationMeta) {
   return { canvas, context, sourceRect };
 }
 
-/** Provider mask leaves a narrow source overlap editable so the model can bridge the join. */
+function addOutpaintPreservationFadeStops(gradient: CanvasGradient, size: number, blend: number) {
+  const edgeFraction = blend / size;
+  const ramp = [
+    { position: 0, opacity: 0 },
+    { position: 0.25, opacity: 0.15625 },
+    { position: 0.5, opacity: 0.5 },
+    { position: 0.75, opacity: 0.84375 },
+    { position: 1, opacity: 1 },
+  ];
+  for (const stop of ramp) {
+    gradient.addColorStop(stop.position * edgeFraction, `rgba(255,255,255,${stop.opacity})`);
+  }
+  gradient.addColorStop(1 - edgeFraction, "rgba(255,255,255,1)");
+  for (const stop of ramp.slice(1, -1).reverse()) {
+    gradient.addColorStop(1 - stop.position * edgeFraction, `rgba(255,255,255,${stop.opacity})`);
+  }
+  gradient.addColorStop(1, "rgba(255,255,255,0)");
+}
+
+/** Provider mask leaves a wide source overlap editable so the model can bridge the join. */
 export function canvasOutpaintProviderMaskDataUrl(operation: CanvasImageOperationMeta) {
   const { canvas, context, sourceRect } = createOutpaintMaskCanvas(operation);
   const blend = canvasOutpaintMaskBlendWidth(sourceRect);
@@ -116,7 +137,7 @@ export function canvasOutpaintProviderMaskDataUrl(operation: CanvasImageOperatio
   return canvas.toDataURL("image/png");
 }
 
-/** Local protection mask blends the regenerated overlap back into the original pixels. */
+/** Local protection mask smoothly blends the wide regenerated overlap into the source core. */
 export function canvasOutpaintPreservationMaskDataUrl(operation: CanvasImageOperationMeta) {
   const { canvas, context, sourceRect } = createOutpaintMaskCanvas(operation);
   const blend = canvasOutpaintMaskBlendWidth(sourceRect);
@@ -125,18 +146,12 @@ export function canvasOutpaintPreservationMaskDataUrl(operation: CanvasImageOper
   if (blend > 0) {
     context.globalCompositeOperation = "destination-in";
     const horizontal = context.createLinearGradient(sourceRect.x, 0, sourceRect.x + sourceRect.width, 0);
-    horizontal.addColorStop(0, "rgba(255,255,255,0)");
-    horizontal.addColorStop(blend / sourceRect.width, "rgba(255,255,255,1)");
-    horizontal.addColorStop(1 - blend / sourceRect.width, "rgba(255,255,255,1)");
-    horizontal.addColorStop(1, "rgba(255,255,255,0)");
+    addOutpaintPreservationFadeStops(horizontal, sourceRect.width, blend);
     context.fillStyle = horizontal;
     context.fillRect(sourceRect.x, sourceRect.y, sourceRect.width, sourceRect.height);
 
     const vertical = context.createLinearGradient(0, sourceRect.y, 0, sourceRect.y + sourceRect.height);
-    vertical.addColorStop(0, "rgba(255,255,255,0)");
-    vertical.addColorStop(blend / sourceRect.height, "rgba(255,255,255,1)");
-    vertical.addColorStop(1 - blend / sourceRect.height, "rgba(255,255,255,1)");
-    vertical.addColorStop(1, "rgba(255,255,255,0)");
+    addOutpaintPreservationFadeStops(vertical, sourceRect.height, blend);
     context.fillStyle = vertical;
     context.fillRect(sourceRect.x, sourceRect.y, sourceRect.width, sourceRect.height);
     context.globalCompositeOperation = "source-over";

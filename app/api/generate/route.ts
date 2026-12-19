@@ -16,6 +16,7 @@ import { normalizeStarApiLandscapeImages, normalizeStarApiLandscapePrompt } from
 import { invokeMediaModelCandidates } from '@/packages/model-runtime/media';
 import { getCangyuanImageModelProfile } from '@/lib/cangyuan-image-capabilities';
 import { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } from '@/lib/65535-image-capabilities';
+import { compose65535LayeredImage } from '@/lib/65535-image-layer-results';
 
 export const runtime = 'nodejs';
 export const maxDuration = 1800;
@@ -502,7 +503,11 @@ export async function POST(request: Request) {
       : orientationSafeImages;
     if (requestController.signal.aborted && !normalizedImages.length) throw requestController.signal.reason || new Error('GENERATION_CANCELLED');
     providerFinishedAt = Date.now();
-    const generatedImages = normalizedImages;
+    const generatedImages = requestedImageTask
+      && runtime.provider.platform === '65535'
+      && is65535Banana3Model(runtime.model.rawId)
+      ? [await compose65535LayeredImage(normalizedImages, requestedImageTask, downloadAuthForResult)]
+      : normalizedImages;
     const stored = await persistGenerationResult({ images: generatedImages, storagePath, startedAt, providerFinishedAt, logId, downloadAuth: downloadAuthForResult });
     await saveProviderImageTaskMetadata(logId, providerImageTaskMetadata);
     return Response.json({ ok: true, images: stored.images, mode: usedGenerationFallback ? 'generate-fallback' : imageOperation === 'edit' ? 'reference' : 'generate', operation: usedGenerationFallback ? 'generate' : imageOperation, ...(usedGenerationFallback ? { warning: '当前服务商不支持图片修改接口，已按普通生图生成新图。' } : {}), model: { id: runtime.model.id, name: runtime.model.displayName, provider: runtime.provider.name }, camera: cameraPayload, storagePath: stored.path });

@@ -9,6 +9,7 @@ import type {
   ViewMode,
 } from '../angle-control';
 import type { ProvenanceEdge } from '../provenance/types';
+import type { ImageLayerSet } from '../../packages/contracts/creative';
 import type { AudioTranscriptionResult } from '../../packages/contracts/audio-transcription';
 import type { SpeechAdvancedOptions } from '../../packages/contracts/audio-synthesis';
 import type { Cangyuan3DOptions, Cangyuan3DView, CangyuanMediaOutput, CangyuanMediaTaskStatus, CangyuanMusicOptions } from '../../packages/contracts/cangyuan-media';
@@ -523,6 +524,8 @@ export type CanvasNodeData = {
   storageKey?: string;
   /** MIME type of an imported media asset, kept for reliable audio handling. */
   mimeType?: string;
+  /** Source layers for a 65535 Banana 3 layered image result. */
+  layerSet?: ImageLayerSet;
   autoFit?: boolean;
   nativeWidth?: number;
   nativeHeight?: number;

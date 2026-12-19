@@ -316,24 +316,46 @@ async function readImageBuffer(url: string, downloadAuth?: ImageDownloadAuth, de
   return { buffer, mime, ext: imageExtension(mime) };
 }
 
+/** Read and validate a provider image using the same trusted-host rules as local archival. */
+export async function loadGeneratedImageBuffer(url: string, downloadAuth?: ImageDownloadAuth) {
+  return readImageBuffer(url, downloadAuth);
+}
+
 export async function persistGeneratedImages(images: GeneratedImage[], configuredPath?: string, downloadAuth?: ImageDownloadAuth, options: PersistGeneratedImagesOptions = {}) {
   const root = await ensureImageStorageDirectory(configuredPath);
   const writtenFiles: string[] = [];
   const failures: string[] = [];
   const remoteFallbacks: RemoteImageFallback[] = [];
-  const saved = await Promise.all(images.map(async (image, index) => {
+  const saveUrl = async (url: string, index: number, label: string) => {
     try {
-      const loaded = await readImageBuffer(image.url, downloadAuth);
+      const loaded = await readImageBuffer(url, downloadAuth);
       const name = `${Date.now()}-${randomUUID()}.${loaded.ext}`;
       const file = path.join(root, name);
       writtenFiles.push(file);
       await writeFile(file, loaded.buffer, { flag: 'wx' });
-      return { ...image, url: `/api/storage/file?name=${encodeURIComponent(name)}` };
+      return { url: `/api/storage/file?name=${encodeURIComponent(name)}` };
     } catch (error) {
-      failures.push(`第 ${index + 1} 张：${error instanceof Error ? error.message : '未知错误'}`);
-      if (options.preserveRemoteImages && String(image.url || '').trim()) remoteFallbacks.push({ index, url: image.url, error: error instanceof Error ? error.message : '鏈煡閿欒' });
+      const message = error instanceof Error ? error.message : '未知错误';
+      failures.push(`${label}：${message}`);
+      if (options.preserveRemoteImages && String(url || '').trim()) {
+        remoteFallbacks.push({ index, url, error: message });
+        return { url };
+      }
       return null;
     }
+  };
+  const saved = await Promise.all(images.map(async (image, index) => {
+    let layerSet = image.layerSet;
+    if (layerSet?.layers.length) {
+      const layers = await Promise.all(layerSet.layers.map(async (layer, layerIndex) => {
+        const savedLayer = await saveUrl(layer.url, index, `第 ${index + 1} 张作品的图层「${layer.name || layerIndex + 1}」`);
+        return savedLayer ? { ...layer, url: savedLayer.url } : null;
+      }));
+      if (layers.some((layer) => !layer)) return null;
+      layerSet = { ...layerSet, layers: layers as NonNullable<typeof layerSet>['layers'] };
+    }
+    const savedImage = await saveUrl(image.url, index, `第 ${index + 1} 张`);
+    return savedImage ? { ...image, url: savedImage.url, ...(layerSet ? { layerSet } : {}) } : null;
   }));
   const unrecoverableFailures = failures.length - remoteFallbacks.length;
   if (failures.length && (!options.preserveRemoteImages || unrecoverableFailures > 0)) {

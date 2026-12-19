@@ -6,7 +6,7 @@ import type { GeneratedImage } from '@/lib/types';
 export const runtime = 'nodejs';
 
 function isAllowedImageReference(value: string) {
-  if (value.startsWith('data:image/')) return /^data:image\/(png|jpeg|webp|gif|bmp);base64,[a-z0-9+/=\s]+$/i.test(value) && value.length <= 140 * 1024 * 1024;
+  if (value.startsWith('data:image/')) return /^data:image\/(png|jpeg|webp|gif|bmp|svg\+xml);base64,[a-z0-9+/=\s]+$/i.test(value) && value.length <= 140 * 1024 * 1024;
   try {
     const url = new URL(value);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return false;
@@ -16,12 +16,36 @@ function isAllowedImageReference(value: string) {
   } catch { return false; }
 }
 
+function isAllowedImageLayerSet(value: unknown): value is NonNullable<GeneratedImage['layerSet']> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const layerSet = value as Record<string, unknown>;
+  if (layerSet.task !== 'RASTER_LAYERING' && layerSet.task !== 'SVG_LAYERING') return false;
+  if (!Array.isArray(layerSet.layers) || layerSet.layers.length < 1 || layerSet.layers.length > 32) return false;
+  return layerSet.layers.every((value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const layer = value as Record<string, unknown>;
+    return typeof layer.id === 'string' && layer.id.length <= 200
+      && typeof layer.name === 'string' && layer.name.length <= 200
+      && typeof layer.url === 'string' && isAllowedImageReference(layer.url)
+      && typeof layer.mimeType === 'string'
+      && /^image\/(?:png|jpeg|webp|gif|bmp|svg\+xml)$/i.test(layer.mimeType);
+  });
+}
+
+function isAllowedGeneratedImage(value: unknown): value is GeneratedImage {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const image = value as Record<string, unknown>;
+  return typeof image.url === 'string'
+    && isAllowedImageReference(image.url)
+    && (image.layerSet === undefined || isAllowedImageLayerSet(image.layerSet));
+}
+
 export async function POST(request: Request) {
   if (!isTrustedAppRequest(request)) return Response.json({ error: '需要管理员登录。' }, { status: 401 });
   try {
     const body = await request.json();
     const images = Array.isArray(body.images)
-      ? body.images.filter((item: unknown): item is GeneratedImage => Boolean(item && typeof item === 'object' && typeof (item as GeneratedImage).url === 'string' && isAllowedImageReference((item as GeneratedImage).url))).slice(0, 16)
+      ? body.images.filter(isAllowedGeneratedImage).slice(0, 16)
       : [];
     if (!images.length) return Response.json({ error: '请提供 images 数组' }, { status: 400 });
     const state = await getPublicState();

@@ -1029,7 +1029,7 @@ function CanvasNodeEditorPopover({
                     <b>{isOutpaintSource ? "扩图底图已固定" : "当前图片作参考"}</b>
                     <small>
                       {isOutpaintSource
-                        ? "原图主体像素受保护，窄幅边界带用于自然接续"
+                        ? "原图中央主体受保护，宽幅边界带用于连续补全"
                         : useCurrentImageAsReference
                         ? "本次会把当前图片作为参考图"
                         : maskState

@@ -39,17 +39,24 @@ test('interrupted restore is recovered before worker startup; the build phase do
     }],
   }));
   let started = 0;
+  let agentRunsStarted = 0;
   const load = createTsRequire(process.cwd(), {
+    './apps/api/agent-assistant-run-reconciler': { startAgentAssistantRunReconciler() {
+      agentRunsStarted += 1;
+      assert.deepEqual(readFileSync(current), original);
+    } },
     './apps/worker/task-reconciler': { startTaskReconciler() { started += 1; assert.deepEqual(readFileSync(current), original); } },
   });
   const { register } = load('./instrumentation.node');
   process.env.NEXT_PHASE = 'phase-production-build';
   await register();
   assert.equal(started, 0);
+  assert.equal(agentRunsStarted, 0);
   assert.equal(readFileSync(current, 'utf8'), 'incomplete install fixture');
   delete process.env.NEXT_PHASE;
   await register();
   assert.equal(started, 1);
+  assert.equal(agentRunsStarted, 1);
   await assert.rejects(stat(pending), { code: 'ENOENT' });
 });
 

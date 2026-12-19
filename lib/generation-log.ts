@@ -10,6 +10,7 @@ import { videoTaskOutputUrls, videoTaskWait } from './video-task-output';
 import { findVideoTasksByIds, type VideoTask } from './video-task-store';
 import type { UpscaleRetryDisposition } from './upscale-task-retry-policy';
 import type { CreativeReviewReport } from '@/packages/contracts/creative-review';
+import type { ImageLayerSet } from '@/packages/contracts/creative';
 import type { VideoTaskWait } from '@/packages/contracts/video-generation';
 
 export type GenerationLog = {
@@ -50,6 +51,8 @@ export type GenerationLog = {
   imageSizeTier?: string;
   imageExpiresAt?: string;
   imageUrls?: string[];
+  /** Layer assets parallel to imageUrls; absent entries are ordinary images. */
+  imageLayerSets?: Array<ImageLayerSet | null>;
   /** Internal artifact evidence; chat responses should expose only actionable failures. */
   creativeReview?: CreativeReviewReport[];
   audioUrl?: string;

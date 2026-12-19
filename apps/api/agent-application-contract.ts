@@ -33,11 +33,11 @@ export type AgentAssistantExecutionControl = {
     toolReceipt?: Omit<AgentAssistantToolRecoveryReceipt, 'sequence'>;
     /** Opaque bounded context; the Agent Application owns its schema. */
     executionContext?: unknown;
-    /** Queue a managed run for safe continuation after a confirmed transient model transport failure. */
-    requestSafeContinuationRecovery?(reason: 'transient_model_continuation'): Promise<void>;
     beforePause?: () => Promise<void>;
     afterResume?: () => Promise<void>;
   }): Promise<void>;
+  /** Queue a managed run for safe continuation after a confirmed transient model transport failure. */
+  requestSafeContinuationRecovery?(reason: 'transient_model_continuation', retryAfterMs?: number): Promise<void>;
   now(): number;
 };
 

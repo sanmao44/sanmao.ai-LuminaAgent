@@ -1,3 +1,5 @@
+import type { ImageLayerSet, ImageTask } from '@/packages/contracts/creative';
+
 type Accepted65535RecoveryLog = {
   id: string;
   createdAt: string;
@@ -13,6 +15,7 @@ type Accepted65535RecoveryLog = {
   durationMs?: number;
   imageCount?: number;
   imageUrls?: string[];
+  imageLayerSets?: Array<ImageLayerSet | null>;
   storagePath?: string;
   costUsd?: number;
   imageSizeTier?: string;
@@ -22,13 +25,14 @@ type Accepted65535RecoveryLog = {
 };
 
 type Accepted65535RecoveryLogPatch = Partial<Pick<Accepted65535RecoveryLog,
-  'status' | 'errorCode' | 'error' | 'durationMs' | 'imageCount' | 'imageUrls' | 'storagePath'
+  'status' | 'errorCode' | 'error' | 'durationMs' | 'imageCount' | 'imageUrls' | 'imageLayerSets' | 'storagePath'
   | 'costUsd' | 'imageSizeTier' | 'resolution' | 'outputSize' | 'imageExpiresAt'
 >>;
 
 type Accepted65535RecoveryMedia = {
   imageCount: number;
   imageUrls: string[];
+  imageLayerSets?: Array<ImageLayerSet | null>;
   storagePath: string;
   metadataPatch?: Pick<Accepted65535RecoveryLogPatch, 'costUsd' | 'imageSizeTier' | 'resolution' | 'outputSize' | 'imageExpiresAt'>;
 };
@@ -49,6 +53,7 @@ type Dependencies = {
     mode: 'generate' | 'edit';
     modelId: string;
     taskId: string;
+    imageTask?: ImageTask;
     allowSvgOutput: boolean;
     signal?: AbortSignal;
   }) => Promise<Accepted65535TaskRecoveryOutcome>;
@@ -87,6 +92,7 @@ export function createAccepted65535ImageTaskRecoveryApplication(dependencies: De
         mode: log.mode as 'generate' | 'edit',
         modelId: log.modelId!,
         taskId: log.providerTaskId!,
+        imageTask: log.imageTask,
         allowSvgOutput: log.imageTask === 'SVG_LAYERING',
         signal: input.signal,
       });
@@ -122,6 +128,7 @@ export function createAccepted65535ImageTaskRecoveryApplication(dependencies: De
       status: 'success',
       imageCount: outcome.imageCount,
       imageUrls: outcome.imageUrls,
+      imageLayerSets: outcome.imageLayerSets,
       storagePath: outcome.storagePath,
       error: undefined,
       errorCode: undefined,

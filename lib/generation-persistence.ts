@@ -45,6 +45,9 @@ export async function persistGenerationResult(options: BackgroundPersistenceOpti
       storageDurationMs: Date.now() - storageStartedAt,
       imageCount: stored.images.length,
       imageUrls: stored.images.map((image) => image.url),
+      ...(stored.images.some((image) => image.layerSet)
+        ? { imageLayerSets: stored.images.map((image) => image.layerSet || null) }
+        : {}),
       storagePath: stored.path,
       ...(stored.remoteFallbacks?.length ? {
         storageError: `本地归档失败，已保留服务商图片地址：${stored.remoteFallbacks.map((item) => `第 ${item.index + 1} 张（${item.error}）`).join('；')}`,
@@ -66,6 +69,9 @@ export async function persistGenerationResult(options: BackgroundPersistenceOpti
         storageDurationMs: Date.now() - storageStartedAt,
         imageCount: remoteImages.length,
         imageUrls: remoteImages.map((image) => image.url),
+        ...(remoteImages.some((image) => image.layerSet)
+          ? { imageLayerSets: remoteImages.map((image) => image.layerSet || null) }
+          : {}),
         storagePath: options.storagePath,
         storageError,
       };

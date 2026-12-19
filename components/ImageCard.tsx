@@ -20,6 +20,7 @@ export type ImageCardProps = {
   sourceLabel: (source: GalleryItem["source"]) => string;
   onSelect?: () => void;
   onPreview?: () => void;
+  onLayers?: () => void;
   onEdit?: () => void;
   onUpscale?: () => void;
   onReuse?: () => void;
@@ -46,6 +47,7 @@ export default function ImageCard({
   sourceLabel,
   onSelect,
   onPreview,
+  onLayers,
   onEdit,
   onUpscale,
   onReuse,
@@ -107,6 +109,7 @@ export default function ImageCard({
         {imageState === "error" && <span className="image-load-error">图片加载失败 · 点击重试</span>}
         {selectionMode && <span className={`select-mark ${selected ? "checked" : ""}`}>{selected && <Icon name="check" size={14} />}</span>}
         {typeof item.generationMs === "number" && <span className="image-duration"><Icon name="waiting" size={13} /> {Math.max(0, item.generationMs / 1000).toFixed(1)}s</span>}
+        {item.layerSet && <span className="image-layer-badge">{item.layerSet.layers.length} 个图层</span>}
         <span className="image-source">{item.localFileName ? "本地图片" : sourceLabel(sourceOverride || item.source)}</span>
       </button>
       <div className="image-card-body">
@@ -130,6 +133,7 @@ export default function ImageCard({
             <button type="button" className="reuse-action" onClick={onReuse}><Icon name="reuse" size={15} />复用参数</button>
             {onPushVideo && <button type="button" className="push-video-action" onClick={onPushVideo}><Icon name="video" size={15} />生视频</button>}
             <button type="button" className="reference-action" onClick={onReference}><Icon name="image" size={15} />参考图</button>
+            {item.layerSet && onLayers && <button type="button" className="image-layer-card-action" onClick={onLayers}>图层</button>}
           </div>
           <div className="image-actions-secondary">
             <button type="button" className="download-action" onClick={onDownload}><Icon name="download" size={15} />下载</button>
