@@ -5,6 +5,8 @@ import ts from 'typescript';
 import sharp from 'sharp';
 import { createTsRequire } from './ts-require.mjs';
 
+const { update65535ImageTaskPrompt } = createTsRequire(process.cwd())('./lib/65535-image-task-prompt');
+
 const sourceUrl = new URL('../lib/providers.ts', import.meta.url);
 const source = (await readFile(sourceUrl, 'utf8'))
   .replace(
@@ -27,6 +29,9 @@ const source = (await readFile(sourceUrl, 'utf8'))
     "import { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } from './65535-image-capabilities';",
     'const { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } = globalThis.__providerCompat65535ImageCapabilities;',
   );
+const helperImport = "import { update65535ImageTaskPrompt } from './65535-image-task-prompt';";
+if (!source.includes(helperImport)) throw new Error('provider prompt helper import missing');
+const bundledProviderSource = source.replace(helperImport, 'const { update65535ImageTaskPrompt } = globalThis.__providerCompat65535ImageTaskPrompt;');
 const agnes = await readFile(new URL('../lib/agnes.ts', import.meta.url), 'utf8');
 const cangyuanCapabilities = (await readFile(new URL('../lib/cangyuan-image-capabilities.ts', import.meta.url), 'utf8'))
   .replace("import { parseCangyuanRoutedModelName } from '../packages/contracts/cangyuan-model-routing';", '');
@@ -46,7 +51,8 @@ globalThis.__providerCompatAudioModelClassification = createTsRequire(process.cw
 globalThis.__providerCompatSpeechModelProfile = createTsRequire(process.cwd())('./packages/contracts/audio-synthesis');
 globalThis.__providerCompatCangyuanMusicModelProfile = createTsRequire(process.cwd())('./packages/contracts/cangyuan-media');
 globalThis.__providerCompat65535ImageCapabilities = createTsRequire(process.cwd())('./lib/65535-image-capabilities');
-const bundledSource = `${detection.replace('export function inferNativeSearch', 'function inferNativeSearch')}\n${modelKind}\n${svgImage.replace('export function isSvgImageBytes', 'function isSvgImageBytes')}\n${agnes.replace(/^import .+;\r?\n/gm, '')}\n${cangyuanRoutingRuntime}\n${cangyuanCapabilities}\n${cangyuanProvider}\n${source.replace("import { inferNativeSearch } from './native-search-detection';", '').replace("import { inferModelKind } from './model-kind';", '').replace("import { agnesModelCatalog } from './agnes';", '').replace("import { inspectJimengCli } from './jimeng-cli';", "const inspectJimengCli = async () => ({ installed: false, version: '', loginHint: 'stub' });").replace("import { getCangyuanImageModelProfile } from './cangyuan-image-capabilities';", '').replace("import type { CangyuanImageModelProfile } from './cangyuan-image-capabilities';", '').replace("import { isCangyuanProvider } from './cangyuan-provider';", '').replace("import { isSvgImageBytes } from './svg-image';", '').replace("import { isPublicImageAddress, providerImageReferenceReader, PROVIDER_IMAGE_REFERENCE_MAX_BYTES } from './provider-image-reference-reader';", 'const { isPublicImageAddress, providerImageReferenceReader, PROVIDER_IMAGE_REFERENCE_MAX_BYTES } = globalThis.__providerImageReferenceReaderModule;').replace("import { MAX_IMAGE_REFERENCES } from '@/packages/contracts/creative';", 'const MAX_IMAGE_REFERENCES = 16;').replace("import sharp from 'sharp';", 'const sharp = globalThis.__providerCompatSharp;')}`;
+globalThis.__providerCompat65535ImageTaskPrompt = createTsRequire(process.cwd())('./lib/65535-image-task-prompt');
+const bundledSource = `${detection.replace('export function inferNativeSearch', 'function inferNativeSearch')}\n${modelKind}\n${svgImage.replace('export function isSvgImageBytes', 'function isSvgImageBytes')}\n${agnes.replace(/^import .+;\r?\n/gm, '')}\n${cangyuanRoutingRuntime}\n${cangyuanCapabilities}\n${cangyuanProvider}\n${bundledProviderSource.replace("import { inferNativeSearch } from './native-search-detection';", '').replace("import { inferModelKind } from './model-kind';", '').replace("import { agnesModelCatalog } from './agnes';", '').replace("import { inspectJimengCli } from './jimeng-cli';", "const inspectJimengCli = async () => ({ installed: false, version: '', loginHint: 'stub' });").replace("import { getCangyuanImageModelProfile } from './cangyuan-image-capabilities';", '').replace("import type { CangyuanImageModelProfile } from './cangyuan-image-capabilities';", '').replace("import { isCangyuanProvider } from './cangyuan-provider';", '').replace("import { isSvgImageBytes } from './svg-image';", '').replace("import { isPublicImageAddress, providerImageReferenceReader, PROVIDER_IMAGE_REFERENCE_MAX_BYTES } from './provider-image-reference-reader';", 'const { isPublicImageAddress, providerImageReferenceReader, PROVIDER_IMAGE_REFERENCE_MAX_BYTES } = globalThis.__providerImageReferenceReaderModule;').replace("import { MAX_IMAGE_REFERENCES } from '@/packages/contracts/creative';", 'const MAX_IMAGE_REFERENCES = 16;').replace("import sharp from 'sharp';", 'const sharp = globalThis.__providerCompatSharp;')}`;
 const compiled = ts.transpileModule(bundledSource, {
   compilerOptions: {
     module: ts.ModuleKind.ESNext,
@@ -62,6 +68,7 @@ delete globalThis.__providerCompatAudioModelClassification;
 delete globalThis.__providerCompatSpeechModelProfile;
 delete globalThis.__providerCompatCangyuanMusicModelProfile;
 delete globalThis.__providerCompat65535ImageCapabilities;
+delete globalThis.__providerCompat65535ImageTaskPrompt;
 const presetSource = await readFile(new URL('../lib/provider-presets.ts', import.meta.url), 'utf8');
 const pageSource = await readFile(new URL('../app/page.tsx', import.meta.url), 'utf8');
 const providerPickerSource = await readFile(new URL('../components/ProviderPlatformPicker.tsx', import.meta.url), 'utf8');
@@ -1727,9 +1734,8 @@ test('65535 Banana 3 native task payload uses model documented image and thinkin
   assert.equal(raster.input.resolution, '2k');
   assert.equal(raster.input.generationConfig.thinkingConfig.thinkingLevel, 'HIGH');
   assert.equal(raster.input.generationConfig.thinkingConfig.includeThoughts, false);
-  assert.equal(raster.input.generationConfig.imageConfig.imageOutputOptions.mimeType, 'image/png');
-  assert.equal('task' in raster.input.generationConfig.imageConfig, false);
-  assert.match(raster.input.prompt, /PNG 图层/);
+  assert.equal('imageConfig' in raster.input.generationConfig, false);
+  assert.equal(raster.input.prompt, update65535ImageTaskPrompt('Layered product art', undefined, 'RASTER_LAYERING'));
   assert.equal('image' in raster.input, false);
 
   const vector = providers.build65535ImageTaskRequest('gemini-nano-banana-3', {
@@ -1737,6 +1743,10 @@ test('65535 Banana 3 native task payload uses model documented image and thinkin
     imageTask: 'SVG_LAYERING',
   });
   assert.equal(vector.input.generationConfig.imageConfig.task, 'SVG_LAYERING');
+  assert.equal(vector.input.prompt, update65535ImageTaskPrompt('A geometric logo', undefined, 'SVG_LAYERING'));
+  assert.equal(providers.build65535ImageTaskRequest('gemini-nano-banana-3', {
+    prompt: vector.input.prompt, imageTask: 'SVG_LAYERING',
+  }).input.prompt, vector.input.prompt);
   assert.equal('resolution' in vector.input, false);
   assert.throws(() => providers.build65535ImageTaskRequest('gemini-nano-banana-3', {
     prompt: 'too large svg', imageTask: 'SVG_LAYERING', resolution: '4K',

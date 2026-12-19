@@ -7,6 +7,7 @@ import { MAX_IMAGE_REFERENCES } from '@/packages/contracts/creative';
 import type { ImageModelParameters, ImageOutputFormat } from '@/packages/contracts/creative';
 import type { ImageDownloadAuth } from './image-storage';
 import { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } from './65535-image-capabilities';
+import { update65535ImageTaskPrompt } from './65535-image-task-prompt';
 import { inferNativeSearch } from './native-search-detection';
 import { inferModelKind } from './model-kind';
 import { getSpeechModelProfile } from '../packages/contracts/audio-synthesis';
@@ -1482,11 +1483,6 @@ export function build65535ImageTaskRequest(rawModelId: string, input: ImageModel
   }
   const references = input.references || [];
   if (task && references.length > 1) throw new Error('Banana 3 分层模式最多接受一张参考图。');
-  const taskInstructions = task === 'RASTER_LAYERING'
-    ? '请将画面拆分为可独立编辑的 PNG 图层并分别输出。第一层为不含主体的完整背景，须补全被遮挡区域；后续每个主体、装饰、文字分别放在独立图层，并保留透明背景。所有图层使用相同画布尺寸和坐标，叠加后应还原完整画面。不要输出图层拼图。'
-    : task === 'SVG_LAYERING'
-      ? '将画面输出为可独立编辑的 SVG 图层。每层使用相同画布和 viewBox，并保持原始位置与比例，叠加后还原完整构图。'
-      : '';
   const aspect = String(input.aspectRatio || '').trim();
   const size = input.sizeMode === 'custom' && Number(input.width) > 0 && Number(input.height) > 0
     ? mapRatioToSize(aspect || '自动', input.width, input.height)
@@ -1503,14 +1499,12 @@ export function build65535ImageTaskRequest(rawModelId: string, input: ImageModel
   }
   if (task === 'SVG_LAYERING') {
     generationConfig.imageConfig = { task: 'SVG_LAYERING' };
-  } else if (task === 'RASTER_LAYERING') {
-    generationConfig.imageConfig = { imageOutputOptions: { mimeType: 'image/png' } };
   }
   return {
     kind: 'image',
     model: rawModelId,
     input: {
-      prompt: [input.prompt.trim(), taskInstructions].filter(Boolean).join('\n\n'),
+      prompt: update65535ImageTaskPrompt(input.prompt, undefined, task),
       ...(size ? { size } : {}),
       ...(input.resolution && input.resolution !== '自动' && input.sizeMode !== 'custom' ? { resolution: input.resolution.toLowerCase() } : {}),
       ...(input.quality && !['自动', 'auto'].includes(input.quality) && !isGptImage2N ? { quality: input.quality } : {}),

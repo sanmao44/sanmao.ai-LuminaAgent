@@ -11,7 +11,8 @@ free_relay_ensure_upload_token() {
 }
 
 free_relay_should_start() {
-  [ "${1:-0}" -eq 1 ] && [ -z "${2:-}" ] && [ "${3:-0}" -ne 1 ]
+  # The shared relay remains first; this tunnel is only a standby unless a custom relay is configured.
+  [ "${1:-0}" -eq 1 ] && [ -z "${2:-}" ]
 }
 
 free_relay_state_root() {  printf '%s/free-relay' "$(sanmao_data_dir "$1")"

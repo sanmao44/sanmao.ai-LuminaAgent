@@ -1193,6 +1193,8 @@ function CanvasNodeEditorPopover({
                       <CreationParameterEditor
                         key={node.id}
                         settings={editorParams}
+                        prompt={editorPrompt}
+                        onPromptChange={(value) => onEditorPromptChange(node, value)}
                         runtime={runtime}
                         modelCapabilities={imageRequiredCapabilities}
                         referenceCount={branchDraft ? branchReferences.length : editorReferences.length}
@@ -1325,6 +1327,8 @@ function CanvasNodeEditorPopover({
               <CreationParameterEditor
                 key={node.id}
                 settings={editorParams}
+                prompt={editorPrompt}
+                onPromptChange={(value) => onEditorPromptChange(node, value)}
                 runtime={runtime}
                 modelCapabilities={imageRequiredCapabilities}
                 referenceCount={branchDraft ? branchReferences.length : editorReferences.length}

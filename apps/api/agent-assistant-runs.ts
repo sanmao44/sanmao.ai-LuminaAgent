@@ -66,6 +66,8 @@ export type AgentAssistantRunExecutionRecord = {
   leaseExpiresAt?: string;
   /** Automatic recovery is allowed only after an interrupted run that was actively running, never a user pause. */
   backgroundResumeEligible?: boolean;
+  /** One model continuation per distinct safe checkpoint; prevents restart loops at the same position. */
+  automaticResumeCheckpointSequence?: number;
   state: AgentAssistantRunReply['run']['state'];
   /** Last visible answer prefix saved only if the user stops. */
   partialText?: string;
@@ -677,8 +679,8 @@ function buildInputSnapshot(body: Record<string, unknown>): SnapshotBuildResult 
 function inputFromSnapshot(snapshot: AgentAssistantRunReviewSnapshot, checkpoint: AgentAssistantRunCheckpoint, completedToolCalls: number, runId: string, signal: AbortSignal, executionContext?: AgentExecutionContext): AgentHttpInput {
   const { version: _version, ...body } = snapshot;
   const instruction = checkpoint.phase === 'waiting'
-    ? '这是一次显式的进程重启续跑。任务在执行任何新工具前等待用户补充信息，先重新确认仍缺少什么；不要把原问题当成用户回答，也不要重复执行可能已计费的操作。'
-    : '这是一次显式的进程重启续跑。先核验已有产物和上一步结果，不要重复执行已完成工具或重新生成可能已计费的产物；无法核验时停下并报告。';
+    ? '这是一次进程重启后的续跑。任务在执行任何新工具前等待用户补充信息，先重新确认仍缺少什么；不要把原问题当成用户回答，也不要重复执行可能已计费的操作。'
+    : '这是一次进程重启后的续跑。检查点只保留工具摘要，没有完整工具正文；先核验已有产物和上一步结果。必要时可重复安全的只读检查来重建上下文，但不得重放写入、命令、外部提交或可能计费的操作；无法核验时停下并报告。';
   const recovery: AgentAssistantRunRecoveryContext = {
     resumed: true,
     checkpoint,
@@ -1354,7 +1356,7 @@ export async function resumeInterruptedAgentAssistantRun(
   deliverImage?: (receipt: AgentSavedImageDelivery, signal: AbortSignal) => Promise<AgentApplicationOutput>,
   retestProject?: (proof: ProjectRetest, execution: AgentManagedExecutionControl) => Promise<AgentApplicationOutput>,
   readJob?: AgentAssistantRunJobReader,
-  mode: 'manual' | 'auto_job_only' = 'manual',
+  mode: 'manual' | 'auto_job_only' | 'auto_safe_request' = 'manual',
 ): Promise<AgentAssistantRunResumeOutcome> {
   const runId = normalizedRunId(runIdValue);
   if (!runId || !owner.trim()) return { ok: false, status: 404, error: '找不到这个任务。' };
@@ -1368,7 +1370,7 @@ async function resumeInterruptedAgentAssistantRunByOwnerHash(
   deliverImage?: (receipt: AgentSavedImageDelivery, signal: AbortSignal) => Promise<AgentApplicationOutput>,
   retestProject?: (proof: ProjectRetest, execution: AgentManagedExecutionControl) => Promise<AgentApplicationOutput>,
   readJob?: AgentAssistantRunJobReader,
-  mode: 'manual' | 'auto_job_only' = 'manual',
+  mode: 'manual' | 'auto_job_only' | 'auto_safe_request' = 'manual',
 ): Promise<AgentAssistantRunResumeOutcome> {
   const found = await findOwnedRecordByHash(digest, runId);
   if (!found) return { ok: false, status: 404, error: '找不到这个任务。' };
@@ -1402,6 +1404,9 @@ async function resumeInterruptedAgentAssistantRunByOwnerHash(
     if (mode === 'auto_job_only' && (record.backgroundResumeEligible === false || !job || !readJob || record.mcpJobAutoResumeUsed)) {
       return { ok: false, status: 409, error: '原任务没有可用的自动查询机会，请刷新任务状态。' };
     }
+    if (mode === 'auto_safe_request' && !canAutomaticallyResumeSafeRequest(record)) {
+      return { ok: false, status: 409, error: '当前检查点不满足自动续跑条件。' };
+    }
     if (record.savedMcpJob ? !job || !readJob || imageCheckpoint || record.projectRetest
       : imageCheckpoint ? !imageReceipt || !deliverImage : record.projectRetest ? !retest || !retestProject
       : !canReplayRequest(record) || record.resumeCapability !== 'text_only' || !inputSnapshot) {
@@ -1415,6 +1420,7 @@ async function resumeInterruptedAgentAssistantRunByOwnerHash(
         || current.instanceId !== record.instanceId || current.ownerHash !== record.ownerHash || current.runId !== record.runId
         || current.recovery !== 'safe_to_continue' || current.checkpoint?.sequence !== record.checkpoint?.sequence
         || (mode === 'auto_job_only' && current.mcpJobAutoResumeUsed)
+        || (mode === 'auto_safe_request' && !canAutomaticallyResumeSafeRequest(current))
         || !sameMcpJob(mcpJobAtCheckpoint(current), job)
         || JSON.stringify(projectRetestAtCheckpoint(current)) !== JSON.stringify(retest)) return null;
       const next = {
@@ -1432,6 +1438,8 @@ async function resumeInterruptedAgentAssistantRunByOwnerHash(
         projectRetest: undefined, // Consume the proof in the same atomic claim.
         // A manual read also supersedes any automatic attempt from another tab.
         ...(job ? { mcpJobAutoResumeUsed: true as const } : {}),
+        ...(mode === 'auto_safe_request' && record.checkpoint
+          ? { automaticResumeCheckpointSequence: record.checkpoint.sequence } : {}),
         result: undefined,
         updatedAt: nowIso(),
       };
@@ -1470,13 +1478,40 @@ export type AgentAssistantRunReconciliationResult = {
 const MAX_AGENT_RUN_RECOVERY_CANDIDATES = 24;
 
 /**
+ * A model continuation is safe only when every completed step is still known
+ * to be replay-safe, the latest receipt proves a successful read, and the
+ * request can be rebuilt from the bounded text-only snapshot. A checkpoint
+ * is consumed once so a provider outage cannot create an automatic restart
+ * loop at the same position.
+ */
+function canAutomaticallyResumeSafeRequest(record: AgentAssistantRunExecutionRecord) {
+  const checkpoint = record.checkpoint;
+  return record.backgroundResumeEligible === true
+    && record.recovery === 'safe_to_continue'
+    && record.resumeCapability === 'text_only'
+    && Boolean(record.inputSnapshot)
+    && canReplayRequest(record)
+    && record.completedToolCalls > 0
+    && checkpoint?.phase === 'after_tool'
+    && checkpoint.outcome === 'completed'
+    && checkpoint.replay === 'safe'
+    && !isAgentImageToolCheckpoint(checkpoint)
+    && !mcpJobAtCheckpoint(record)
+    && !projectRetestAtCheckpoint(record)
+    && !record.recoveryInputRequest
+    && checkpoint.sequence > (record.automaticResumeCheckpointSequence ?? 0);
+}
+
+/**
  * Recover stale managed runs after a host restart. This may mark stale runs
  * interrupted for accurate status, but it automatically resumes only a
- * previously running task whose durable checkpoint proves that a single
- * read-only lookup of its original external job is safe.
+ * previously running task whose durable checkpoint proves either a single
+ * read-only lookup of its original external job or a text-only continuation
+ * after successful replay-safe reads.
  */
 export async function reconcileInterruptedAgentAssistantRuns(
   readJob?: AgentAssistantRunJobReader,
+  resumeSafeRequest?: AgentAssistantRunInvoker,
 ): Promise<AgentAssistantRunReconciliationResult> {
   const now = Date.now();
   const { tasks } = await store.page({
@@ -1503,8 +1538,18 @@ export async function reconcileInterruptedAgentAssistantRuns(
         || record.checkpoint?.phase === 'waiting'
         || readAgentExecutionPlanSummary(record.executionContext?.plan)?.status === 'ready';
       const job = mcpJobAtCheckpoint(record);
-      if (!readJob || record.state !== 'interrupted' || record.backgroundResumeEligible !== true
-        || record.recovery !== 'safe_to_continue' || waitingForUser || !job || record.mcpJobAutoResumeUsed) {
+      if (record.state !== 'interrupted' || record.backgroundResumeEligible !== true
+        || record.recovery !== 'safe_to_continue' || waitingForUser) {
+        result.skipped += 1;
+        continue;
+      }
+
+      const autoMode = job && readJob && !record.mcpJobAutoResumeUsed
+        ? 'auto_job_only' as const
+        : !job && resumeSafeRequest && canAutomaticallyResumeSafeRequest(record)
+          ? 'auto_safe_request' as const
+          : undefined;
+      if (!autoMode) {
         result.skipped += 1;
         continue;
       }
@@ -1512,11 +1557,11 @@ export async function reconcileInterruptedAgentAssistantRuns(
       const resumed = await resumeInterruptedAgentAssistantRunByOwnerHash(
         record.ownerHash,
         record.runId,
-        async () => applicationJson({ error: '后台任务恢复不能重新调用模型。' }, { status: 409 }),
+        autoMode === 'auto_safe_request' ? resumeSafeRequest! : async () => applicationJson({ error: '后台外部任务恢复不能重新调用模型。' }, { status: 409 }),
         undefined,
         undefined,
         readJob,
-        'auto_job_only',
+        autoMode,
       );
       if (resumed.ok) result.resumed += 1;
       else result.skipped += 1;

@@ -4,6 +4,7 @@ import SelectMenu from "@/components/SelectMenu";
 import type { ImageCreationSettings } from "@/lib/creation/settings";
 import type { ImageTask } from "@/packages/contracts/creative";
 import { BANANA3_SVG_MAX_DIMENSION } from "@/lib/65535-image-capabilities";
+import { update65535ImageTaskPrompt } from "@/lib/65535-image-task-prompt";
 
 type Props = {
   banana3: boolean;
@@ -12,6 +13,8 @@ type Props = {
   referenceCount: number;
   portalZIndex: number;
   settings: ImageCreationSettings;
+  prompt?: string;
+  onPromptChange?: (prompt: string) => void;
   onChange: (settings: ImageCreationSettings) => void;
   visibility?: 'all' | 'mode' | 'advanced';
 };
@@ -29,6 +32,8 @@ export default function ImageModel65535Options({
   referenceCount,
   portalZIndex,
   settings,
+  prompt = "",
+  onPromptChange,
   onChange,
   visibility = 'all',
 }: Props) {
@@ -57,13 +62,17 @@ export default function ImageModel65535Options({
                   aria-pressed={selected}
                   disabled={disabled}
                   title={disabled ? "分层模式最多接受一张参考图" : undefined}
-                  onClick={() => onChange({
-                    ...settings,
-                    imageTask: task.value === "ordinary" ? undefined : task.value,
-                    outputFormat: task.value === "SVG_LAYERING" ? "svg" : "png",
-                    ...(task.value === "SVG_LAYERING" ? { sizeMode: "system", resolution: "2K" } : {}),
-                    ...(task.value !== "ordinary" ? { count: 1 } : {}),
-                  })}
+                  onClick={() => {
+                    const imageTask = task.value === "ordinary" ? undefined : task.value;
+                    onChange({
+                      ...settings,
+                      imageTask,
+                      outputFormat: task.value === "SVG_LAYERING" ? "svg" : "png",
+                      ...(task.value === "SVG_LAYERING" ? { sizeMode: "system", resolution: "2K" } : {}),
+                      ...(task.value !== "ordinary" ? { count: 1 } : {}),
+                    });
+                    onPromptChange?.(update65535ImageTaskPrompt(prompt, settings.imageTask, imageTask));
+                  }}
                 >
                   {task.label}
                 </button>

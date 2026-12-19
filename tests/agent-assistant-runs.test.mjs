@@ -1797,6 +1797,123 @@ test('external job proof survives interruption before settlement, invalidates on
   }
 });
 
+test('host restart automatically continues one bounded text task after a confirmed safe read', async () => {
+  const runId = 'assistant-background-reconcile-safe-read';
+  const ready = deferred();
+  const hold = deferred();
+  await startAgentAssistantRun({
+    body: {
+      interactionMode: 'work',
+      messages: [{ role: 'user', content: '检查项目并修复问题' }],
+    },
+  }, runId, owner, async (_input, execution) => {
+    await execution.checkpoint({ completedToolCall: true, checkpoint: {
+      phase: 'after_tool',
+      toolCallId: 'read-project',
+      toolName: 'project_files_read',
+      outcome: 'completed',
+      replay: 'safe',
+      outputDigest: 'a'.repeat(64),
+    } });
+    ready.resolve();
+    await hold.promise;
+    return applicationJson({ ok: true, message: '原进程继续完成' });
+  });
+  await ready.promise;
+
+  const { isolated, cleanup } = await createRestartedRunStore({ runIds: [runId] });
+  let resumedInvocations = 0;
+  try {
+    const reconciled = await isolated.reconcileInterruptedAgentAssistantRuns(undefined, async (input, execution) => {
+      resumedInvocations += 1;
+      assert.equal(input.body.agentRecovery?.resumed, true);
+      assert.equal(input.body.agentRecovery?.completedToolCalls, 1);
+      assert.equal(input.body.interactionMode, 'work');
+      await execution.checkpoint({ completedToolCall: true, checkpoint: {
+        phase: 'after_tool',
+        toolCallId: 'read-project-again',
+        toolName: 'project_files_read',
+        outcome: 'completed',
+        replay: 'safe',
+      } });
+      return applicationJson({ ok: true, message: '已自动续跑并完成核验' });
+    });
+
+    assert.deepEqual(reconciled, { considered: 1, interrupted: 1, resumed: 1, skipped: 0, failed: 0 });
+    let completed;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      completed = await isolated.readAgentAssistantRun(owner, runId);
+      if (completed?.run?.state === 'succeeded') break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(completed.run.state, 'succeeded');
+    assert.equal(completed.result.message, '已自动续跑并完成核验');
+    assert.equal(resumedInvocations, 1);
+
+    const secondPass = await isolated.reconcileInterruptedAgentAssistantRuns(undefined, async () => {
+      resumedInvocations += 1;
+      return applicationJson({ ok: true });
+    });
+    assert.equal(secondPass.resumed, 0);
+    assert.equal(resumedInvocations, 1);
+  } finally {
+    hold.resolve();
+    await waitForRun(runId, 'succeeded');
+    await cleanup();
+  }
+});
+
+test('automatic model continuation refuses write and unknown tool checkpoints', async () => {
+  for (const phase of ['write', 'unknown']) {
+    const runId = 'assistant-background-reconcile-refuse-' + phase;
+    const ready = deferred();
+    const hold = deferred();
+    await startAgentAssistantRun({
+      body: { interactionMode: 'work', messages: [{ role: 'user', content: '完成代码任务' }] },
+    }, runId, owner, async (_input, execution) => {
+      if (phase === 'write') {
+        await execution.checkpoint({ completedToolCall: true, checkpoint: {
+          phase: 'after_tool',
+          toolCallId: 'write-project',
+          toolName: 'project_files_write',
+          outcome: 'completed',
+          replay: 'manual',
+        } });
+      } else {
+        await execution.checkpoint({ checkpoint: {
+          phase: 'before_tool',
+          toolCallId: 'run-command',
+          toolName: 'project_terminal',
+          outcome: 'unknown',
+          replay: 'manual',
+        } });
+      }
+      ready.resolve();
+      await hold.promise;
+      return applicationJson({ ok: true, message: '原进程继续完成' });
+    });
+    await ready.promise;
+
+    const { isolated, cleanup } = await createRestartedRunStore({ runIds: [runId] });
+    let resumedInvocations = 0;
+    try {
+      const reconciled = await isolated.reconcileInterruptedAgentAssistantRuns(undefined, async () => {
+        resumedInvocations += 1;
+        return applicationJson({ ok: true });
+      });
+      assert.deepEqual(reconciled, { considered: 1, interrupted: 1, resumed: 0, skipped: 1, failed: 0 }, phase);
+      const interrupted = await isolated.readAgentAssistantRun(owner, runId);
+      assert.equal(interrupted.run.state, 'interrupted');
+      assert.equal(interrupted.run.recovery, 'needs_review');
+      assert.equal(resumedInvocations, 0);
+    } finally {
+      hold.resolve();
+      await waitForRun(runId, 'succeeded');
+      await cleanup();
+    }
+  }
+});
+
 test('host restart reconciler resumes only a safe original-job lookup without a browser reattachment', async () => {
   const runId = 'assistant-background-reconcile-safe-job';
   const proof = { serverId: 'remote', reader: 'remote__get_task_status', serverConfigDigest: 'e'.repeat(64),

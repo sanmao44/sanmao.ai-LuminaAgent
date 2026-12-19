@@ -26,6 +26,7 @@ import { normalizeImageCreationSettings, resolveAvailableCreationModel } from "@
 import { getCangyuanImageModelProfile } from "@/lib/cangyuan-image-capabilities";
 import { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } from "@/lib/65535-image-capabilities";
 import { isCangyuanProvider, usesCangyuanVideoProtocol } from "@/lib/cangyuan-provider";
+import { update65535ImageTaskPrompt } from "@/lib/65535-image-task-prompt";
 import { getCangyuanVideoModelProfile } from "@/lib/cangyuan-video-capabilities";
 import {
   cangyuanVideoParameterValueLabel,
@@ -40,6 +41,8 @@ import { CANVAS_Z_INDEX } from "@/lib/canvas/layers";
 
 type Props = {
   settings: CreationSettings;
+  prompt?: string;
+  onPromptChange?: (prompt: string) => void;
   runtime: PublicState | null;
   unavailableModelId?: string;
   referenceCount?: number;
@@ -74,6 +77,8 @@ const ratioDescriptions: Record<string, string> = {
 
 function ImageEditor({
   settings,
+  prompt,
+  onPromptChange,
   runtime,
   unavailableModelId,
   referenceCount = 0,
@@ -84,6 +89,8 @@ function ImageEditor({
   onChange,
 }: {
   settings: ImageCreationSettings;
+  prompt?: string;
+  onPromptChange?: (prompt: string) => void;
   runtime: PublicState | null;
   unavailableModelId?: string;
   referenceCount?: number;
@@ -253,6 +260,8 @@ function ImageEditor({
     const nextSettings = { ...settings, model: modelId };
     const nextModel = resolveAvailableCreationModel(nextSettings, runtime).model;
     const nextProvider = runtime?.providers.find((item) => item.id === nextModel?.providerId);
+    const nextIs65535Banana3 = (nextProvider?.platform === "65535" || /65535\.space/i.test(`${nextProvider?.baseUrl || ""} ${nextProvider?.videoBaseUrl || ""}`)) && is65535Banana3Model(nextModel?.rawId || "");
+    if (settings.imageTask && !nextIs65535Banana3) onPromptChange?.(update65535ImageTaskPrompt(prompt || "", settings.imageTask));
     if (isCangyuanProvider(nextProvider)) {
       const profile = nextModel ? getCangyuanImageModelProfile(nextModel.rawId) : null;
       const options = profile?.sizeRecommendations.filter((value) =>
@@ -495,6 +504,8 @@ function ImageEditor({
           referenceCount={referenceCount}
           portalZIndex={portalZIndex}
           settings={settings}
+          prompt={prompt}
+          onPromptChange={onPromptChange}
           onChange={onChange}
           visibility="mode"
         />
@@ -1738,6 +1749,8 @@ function AgentEditor({
 
 export default function CreationParameterEditor({
   settings,
+  prompt,
+  onPromptChange,
   runtime,
   unavailableModelId,
   referenceCount,
@@ -1773,6 +1786,8 @@ export default function CreationParameterEditor({
   ) : (
     <ImageEditor
       settings={settings}
+      prompt={prompt}
+      onPromptChange={onPromptChange}
       runtime={runtime}
       unavailableModelId={unavailableModelId}
       referenceCount={referenceCount}

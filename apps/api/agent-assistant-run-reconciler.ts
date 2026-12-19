@@ -1,7 +1,9 @@
 import { RuntimeDrainingError, withRuntimeRequest } from '@/lib/runtime-operation';
+import { runComposedAgentApplication } from './agent-entrypoint';
 import {
   reconcileInterruptedAgentAssistantRuns,
   type AgentAssistantRunJobReader,
+  type AgentAssistantRunInvoker,
   type AgentAssistantRunReconciliationResult,
 } from './agent-assistant-runs';
 
@@ -36,7 +38,7 @@ export function createAgentAssistantRunReconciler(
     inFlight = reconcile()
       .then((result) => {
         if (result.resumed > 0) {
-          console.info('[agent-assistant-run-reconciler] started safe read-only task recovery', result.resumed);
+          console.info('[agent-assistant-run-reconciler] resumed safe interrupted Agent work', result.resumed);
         }
         if (result.failed > 0) {
           console.error('[agent-assistant-run-reconciler] recovery scan had errors', result.failed);
@@ -80,10 +82,13 @@ const readOriginalMcpJob: AgentAssistantRunJobReader = async (proof, execution) 
   return runComposedMcpJobReadback(proof, execution);
 };
 
+const resumeSafeRequest: AgentAssistantRunInvoker = (input, execution) =>
+  runComposedAgentApplication({ ...input, signal: execution.signal, execution });
+
 export function startAgentAssistantRunReconciler() {
   if (processState.__SANMAO_AGENT_ASSISTANT_RUN_RECONCILER__) return;
   const reconciler = createAgentAssistantRunReconciler({
-    reconcile: () => reconcileInterruptedAgentAssistantRuns(readOriginalMcpJob),
+    reconcile: () => reconcileInterruptedAgentAssistantRuns(readOriginalMcpJob, resumeSafeRequest),
   });
   processState.__SANMAO_AGENT_ASSISTANT_RUN_RECONCILER__ = reconciler;
   reconciler.start();
