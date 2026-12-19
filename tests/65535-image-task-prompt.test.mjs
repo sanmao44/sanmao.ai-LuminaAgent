@@ -47,6 +47,8 @@ test('Banana 3 mode buttons write, replace and remove the visible prompt instruc
   });
   buttonFor(render(), '光栅分层').props.onClick();
   assert.equal(settings.imageTask, 'RASTER_LAYERING');
+  assert.equal(settings.thinkingLevel, 'high');
+  assert.equal(settings.resolution, '2K');
   assert.ok(prompt.endsWith(banana3LayeringInstruction('RASTER_LAYERING')));
   buttonFor(render(), '分层 SVG').props.onClick();
   assert.equal(settings.imageTask, 'SVG_LAYERING');

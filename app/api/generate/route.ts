@@ -7,7 +7,7 @@ import { renderAngleOutput } from '@/lib/angle-image';
 import type { GeneratedImage } from '@/lib/types';
 import { isTrustedAppRequest } from '@/lib/auth';
 import { referenceRecordsForLog } from '@/lib/reference-images';
-import { MAX_IMAGE_REFERENCES, parseImageModelParameters, type CanvasImageIntentPreview, type ImageOutputFormat, type ImageRequestMode, type ImageRequestOperation } from '@/packages/contracts/creative';
+import { MAX_IMAGE_REFERENCES, parseImageModelParameters, type CanvasImageIntentPreview, type ImageEditMaskPayload, type ImageOutputFormat, type ImageRequestMode, type ImageRequestOperation } from '@/packages/contracts/creative';
 import { resolveCanvasImageRequestIntent } from '@/apps/api/image-intent-composition';
 import { normalizeGenerationSource, type GenerationSource } from '@/lib/generation-source';
 import { enforceLocalEditMask } from '@/lib/local-edit-composite';
@@ -198,6 +198,9 @@ export async function POST(request: Request) {
     if (requestedImageTask && Number(body.count || 1) !== 1) {
       return Response.json({ error: 'Banana 3 分层模式一次只能生成一组图层。' }, { status: 400 });
     }
+    if (selectedBanana3 && !requestedImageTask && Number(body.count || 1) > 4) {
+      return Response.json({ error: 'Banana 3 单次最多生成 4 张图片。' }, { status: 400 });
+    }
     if (selectedBanana3) {
       const resolution = String(parsedImageParameters.value.resolution || body.resolution || '').trim().toUpperCase();
       if (resolution && !['自动', 'AUTO'].includes(resolution)
@@ -236,8 +239,13 @@ export async function POST(request: Request) {
       return Response.json({ error: 'Banana 3 分层模式最多接受一张参考图。' }, { status: 400 });
     }
     if (camera?.viewpoint && references.length !== (hasAngleGuide ? 2 : 1)) return Response.json({ error: hasAngleGuide ? '请提交原始参考图和一张构图导引，原图必须排在第一张。' : '请提交一张原始参考图。' }, { status: 400 });
-    const rawMask = typeof body.mask === 'string' ? body.mask.trim() : '';
+    const rawEditMasks: ImageEditMaskPayload = {
+      ...(typeof body.mask === 'string' ? { mask: body.mask.trim() } : {}),
+      ...(typeof body.preservationMask === 'string' ? { preservationMask: body.preservationMask.trim() } : {}),
+    };
+    const rawMask = rawEditMasks.mask || '';
     localMaskSubmitted = rawMask.startsWith('data:image/png');
+    const rawPreservationMask = rawEditMasks.preservationMask || '';
     const rawMoveGuide = typeof body.moveGuide === 'string' ? body.moveGuide.trim() : '';
     const rawMoveSourceMask = typeof body.moveSourceMask === 'string' ? body.moveSourceMask.trim() : '';
     const requestedImageOperation = body.imageOperation;
@@ -251,20 +259,23 @@ export async function POST(request: Request) {
       ? 'generate'
       : promptlessImageRequest
       ? 'generate'
-      : requestedImageOperation || (camera || rawMask || rawMoveGuide || rawMarkupImage ? 'edit' : 'auto');
-    if (requestedMode === 'generate' && (rawMask || rawMoveGuide || rawMarkupImage)) {
+      : requestedImageOperation || (camera || rawMask || rawPreservationMask || rawMoveGuide || rawMarkupImage ? 'edit' : 'auto');
+    if (requestedMode === 'generate' && (rawMask || rawPreservationMask || rawMoveGuide || rawMarkupImage)) {
       return Response.json({ error: '蒙版、移动引导和透明标记图只能用于改图操作。' }, { status: 400 });
     }
     const mask = rawMask.startsWith('data:image/png') ? rawMask : undefined;
+    const preservationMask = rawPreservationMask.startsWith('data:image/png') ? rawPreservationMask : undefined;
     const moveGuide = rawMoveGuide.startsWith('data:image/') ? rawMoveGuide : undefined;
     const moveSourceMask = rawMoveSourceMask.startsWith('data:image/png') ? rawMoveSourceMask : undefined;
     if (rawMask && !mask) return Response.json({ error: '局部编辑范围必须是 PNG 格式。' }, { status: 400 });
+    if (rawPreservationMask && !preservationMask) return Response.json({ error: '原图保护蒙版必须是 PNG 格式。' }, { status: 400 });
+    if (preservationMask && !mask) return Response.json({ error: '原图保护蒙版必须与服务商编辑蒙版同时提交。' }, { status: 400 });
     if (mask && !references.length) return Response.json({ error: '使用局部编辑前请先添加一张参考图。' }, { status: 400 });
     if (rawMoveGuide && !moveGuide) return Response.json({ error: '移动引导图必须是图片数据。' }, { status: 400 });
     if (rawMoveSourceMask && !moveSourceMask) return Response.json({ error: '移动原位置范围必须是 PNG 图片。' }, { status: 400 });
     if (moveGuide && (!mask || !references.length)) return Response.json({ error: '移动引导图需要同时提交原图和局部编辑范围。' }, { status: 400 });
     if (moveSourceMask && !mask) return Response.json({ error: '移动原位置范围需要同时提交局部编辑范围。' }, { status: 400 });
-    if (requestedMode === 'reference-generate' && (mask || moveGuide || camera || rawMarkupImage)) {
+    if (requestedMode === 'reference-generate' && (mask || preservationMask || moveGuide || camera || rawMarkupImage)) {
       return Response.json({ error: '参考图生成不能同时提供局部编辑、透明标记图或角度控制。' }, { status: 400 });
     }
     const submittedIntentPreview = isCanvasImageIntentPreview(body.imageIntentPreview)
@@ -402,6 +413,8 @@ export async function POST(request: Request) {
       ...(runtimeIs65535 && selectedBanana3 && requestedImageTask ? { imageTask: requestedImageTask } : {}),
       ...(runtimeIs65535 && is65535Banana3Model(runtime.model.rawId) && parsedImageParameters.value.thinkingLevel
         ? { thinkingLevel: parsedImageParameters.value.thinkingLevel } : {}),
+      ...(runtimeIs65535 && is65535Banana3Model(runtime.model.rawId) && parsedImageParameters.value.includeThoughts !== undefined
+        ? { includeThoughts: parsedImageParameters.value.includeThoughts } : {}),
       ...(runtimeIs65535 && is65535ImageComplexityModel(runtime.model.rawId)
         && parsedImageParameters.value.complexity ? { complexity: parsedImageParameters.value.complexity } : {}),
       quality: String(body.quality || '自动'),
@@ -474,7 +487,7 @@ export async function POST(request: Request) {
       await finishGenerationLog(logId, { mode: modeForLog, operation: operationForLog }).catch(() => undefined);
     }
     const maskSafeImages = mask
-      ? await enforceLocalEditMask(providerImages, moveGuide || references[0], mask, {
+      ? await enforceLocalEditMask(providerImages, moveGuide || references[0], preservationMask || mask, {
         storagePath,
         signal: requestController.signal,
         ...(moveSourceMask ? {

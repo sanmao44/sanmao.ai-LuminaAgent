@@ -9,6 +9,7 @@ export type GalleryImageInput = {
   url: string;
   localFileName?: string;
   revisedPrompt?: string;
+  thoughtSummary?: string;
   modelId?: string;
   modelName?: string;
   providerName?: string;
@@ -88,6 +89,7 @@ export function buildGalleryItems(
       presetId: meta.presetId,
       presetName: meta.presetName,
       revisedPrompt: image.revisedPrompt,
+      thoughtSummary: image.thoughtSummary,
       modelId: image.modelId || meta.modelId,
       modelName: image.modelName || meta.modelName,
       providerName: image.providerName || meta.providerName,

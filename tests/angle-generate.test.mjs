@@ -451,11 +451,13 @@ test('65535 Banana 3 layer settings reach the selected generation runtime withou
     prompt: 'A layered scene',
     imageTask: 'RASTER_LAYERING',
     thinkingLevel: 'high',
+    includeThoughts: true,
   });
   assert.equal(response.status, 200);
   assert.equal(api.calls.generations.length, 1);
   assert.equal(api.calls.generations[0].imageTask, 'RASTER_LAYERING');
   assert.equal(api.calls.generations[0].thinkingLevel, 'high');
+  assert.equal(api.calls.generations[0].includeThoughts, true);
   assert.deepEqual(api.calls.generations[0].references, undefined);
 });
 

@@ -1734,9 +1734,25 @@ test('65535 Banana 3 native task payload uses model documented image and thinkin
   assert.equal(raster.input.resolution, '2k');
   assert.equal(raster.input.generationConfig.thinkingConfig.thinkingLevel, 'HIGH');
   assert.equal(raster.input.generationConfig.thinkingConfig.includeThoughts, false);
-  assert.equal('imageConfig' in raster.input.generationConfig, false);
+  assert.deepEqual(raster.input.generationConfig.responseModalities, ['TEXT', 'IMAGE']);
+  assert.equal(raster.input.generationConfig.imageConfig.imageOutputOptions.mimeType, 'image/png');
   assert.equal(raster.input.prompt, update65535ImageTaskPrompt('Layered product art', undefined, 'RASTER_LAYERING'));
   assert.equal('image' in raster.input, false);
+
+  const defaultLayer = providers.build65535ImageTaskRequest('gemini-nano-banana-3', {
+    prompt: 'Layered product art', imageTask: 'RASTER_LAYERING',
+  });
+  assert.equal(defaultLayer.input.resolution, '2k');
+  assert.equal(defaultLayer.input.generationConfig.thinkingConfig.thinkingLevel, 'HIGH');
+  assert.throws(() => providers.build65535ImageTaskRequest('gemini-nano-banana-3', {
+    prompt: 'Too many images', count: 5,
+  }), /单次最多生成 4 张/);
+
+  const thoughts = providers.build65535ImageTaskRequest('gemini-nano-banana-3', {
+    prompt: 'A geometric logo', includeThoughts: true,
+  });
+  assert.equal(thoughts.input.generationConfig.responseModalities[1], 'IMAGE');
+  assert.equal(thoughts.input.generationConfig.thinkingConfig.includeThoughts, true);
 
   const vector = providers.build65535ImageTaskRequest('gemini-nano-banana-3', {
     prompt: 'A geometric logo',
@@ -1767,6 +1783,31 @@ test('65535 Banana 3 native task payload uses model documented image and thinkin
   assert.throws(() => providers.build65535ImageTaskRequest('other-image-model', {
     prompt: 'invalid layering request', imageTask: 'SVG_LAYERING',
   }), /仅支持 gemini-nano-banana-3/);
+});
+
+test('65535 Banana 3 preserves an opted-in thought summary from the completed image task', async () => {
+  const previousFetch = globalThis.fetch;
+  let submitted;
+  globalThis.fetch = async (_url, init = {}) => {
+    submitted = JSON.parse(init.body);
+    return new Response(JSON.stringify({
+      id: 'banana3-thought-summary',
+      status: 'done',
+      result_urls: ['https://cdn.example.test/layer.png'],
+      candidates: [{ content: { parts: [{ thought: true, text: 'Separate background and foreground.' }] } }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const images = await providers.generateImage({
+      type: 'openai-compatible', platform: '65535', baseUrl: 'https://api2.65535.space/v1', apiKey: 'test-key',
+    }, 'gemini-nano-banana-3', {
+      prompt: 'A layered scene', imageTask: 'RASTER_LAYERING', includeThoughts: true,
+    });
+    assert.equal(images[0].thoughtSummary, 'Separate background and foreground.');
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+  assert.equal(submitted.input.generationConfig.thinkingConfig.includeThoughts, true);
 });
 
 test('65535 GPT Image 2-n omits unsupported quality and n controls and rejects native 4K', () => {

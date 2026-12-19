@@ -65,6 +65,11 @@ export type CreativeLane = 'prompt' | 'image' | 'chat' | 'clarify';
 export type CreativeOperation = 'none' | 'generate' | 'edit' | 'reference-generate';
 export type ImageRequestOperation = Extract<CreativeOperation, 'generate' | 'edit' | 'reference-generate'>;
 export type ImageRequestMode = ImageRequestOperation | 'auto';
+/** Image edit masks share the generation transport; preservationMask is never sent to a Provider. */
+export type ImageEditMaskPayload = {
+  mask?: string;
+  preservationMask?: string;
+};
 export type ImageIntentClassifierStatus = 'used' | 'fallback' | 'unavailable';
 export type CanvasImageIntentPreviewRequest = {
   prompt: string;
@@ -101,6 +106,7 @@ export type ImageModelParameters = {
   layerMaxCount?: number;
   imageTask?: ImageTask;
   thinkingLevel?: 'minimal' | 'medium' | 'high';
+  includeThoughts?: boolean;
   task?: 'UPSCALE';
   upscaleFactor?: number | '2' | '4';
   optimizePrompt?: boolean;
@@ -170,6 +176,7 @@ export function parseImageModelParameters(value: unknown): ImageModelParametersP
 
   const booleans: ReadonlyArray<[keyof ImageModelParameters, string]> = [
     ['enablePromptExpansion', '提示词扩写'], ['layerDecomposition', '分层输出'], ['layerTextRecognition', '文字识别'], ['layer', '图层拆分'],
+    ['includeThoughts', '思考摘要回传'],
     ['optimizePrompt', '提示词优化'], ['watermark', '水印'], ['hd', '原生高清档'], ['rawStyle', '原始风格'],
   ];
   for (const [key, label] of booleans) {
@@ -180,6 +187,7 @@ export function parseImageModelParameters(value: unknown): ImageModelParametersP
     else if (key === 'layerDecomposition') result.layerDecomposition = current;
     else if (key === 'layerTextRecognition') result.layerTextRecognition = current;
     else if (key === 'layer') result.layer = current;
+    else if (key === 'includeThoughts') result.includeThoughts = current;
     else if (key === 'optimizePrompt') result.optimizePrompt = current;
     else if (key === 'watermark') result.watermark = current;
     else if (key === 'hd') result.hd = current;

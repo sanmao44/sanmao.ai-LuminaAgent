@@ -90,6 +90,10 @@ function harness(t, imageSizes = {}) {
           width: 0,
           height: 0,
           getContext(kind) { assert.equal(kind, "2d"); return context; },
+          toDataURL(type) {
+            calls.push({ kind: "data-url", type });
+            return `data:${type};base64,canvas-${nextCanvasId - 1}`;
+          },
           toBlob(callback, type) {
             calls.push({ kind: "export", type });
             callback(new Blob(["protected-result"], { type }));
@@ -135,6 +139,44 @@ test("outpaint rejects missing, fractional, overflowing, or inconsistent origina
   for (const patch of invalid) {
     assert.throws(() => operations.canvasOutpaintSourceRect(outpaintOperation(patch)), /原图区域信息无效/);
   }
+});
+
+test("outpaint separates the provider edit area from the local source-preservation fade", (t) => {
+  const providerFixture = harness(t);
+  const providerMask = providerFixture.operations.canvasOutpaintProviderMaskDataUrl(outpaintOperation());
+  assert.equal(providerMask, "data:image/png;base64,canvas-0");
+  const providerCanvas = providerFixture.canvases[0];
+  assert.equal(providerCanvas.canvas.width, 1500);
+  assert.equal(providerCanvas.canvas.height, 1000);
+  assert.deepEqual(providerCanvas.calls[0], {
+    kind: "fill",
+    args: [228, 128, 944, 644],
+    color: "#000000",
+    composite: "source-over",
+  });
+  assert.deepEqual(providerCanvas.calls[1], { kind: "data-url", type: "image/png" });
+
+  const preservationFixture = harness(t);
+  const preservationMask = preservationFixture.operations.canvasOutpaintPreservationMaskDataUrl(outpaintOperation());
+  assert.equal(preservationMask, "data:image/png;base64,canvas-0");
+  const preservationCalls = preservationFixture.canvases[0].calls;
+  assert.deepEqual(preservationCalls[0], {
+    kind: "fill",
+    args: [200, 100, 1000, 700],
+    color: "#000000",
+    composite: "source-over",
+  });
+  assert.deepEqual(preservationCalls[1].gradient.coordinates, [200, 0, 1200, 0]);
+  assert.deepEqual(preservationCalls[1].gradient.stops, [
+    { offset: 0, color: "rgba(255,255,255,0)" },
+    { offset: 0.028, color: "rgba(255,255,255,1)" },
+    { offset: 0.972, color: "rgba(255,255,255,1)" },
+    { offset: 1, color: "rgba(255,255,255,0)" },
+  ]);
+  assert.deepEqual(preservationCalls[3].gradient.coordinates, [0, 100, 0, 800]);
+  assert.equal(preservationCalls[2].composite, "destination-in");
+  assert.equal(preservationCalls[4].composite, "destination-in");
+  assert.deepEqual(preservationCalls.at(-1), { kind: "data-url", type: "image/png" });
 });
 
 test("outpaint aspect is reduced or bounded without materially changing the canvas ratio", (t) => {

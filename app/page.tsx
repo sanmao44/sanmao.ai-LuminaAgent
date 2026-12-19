@@ -5273,7 +5273,8 @@ export default function Page() {
                 url: image.url,
                 localFileName: image.localFileName,
                 creativeReview: image.creativeReview,
-                revisedPrompt: image.revisedPrompt
+                revisedPrompt: image.revisedPrompt,
+                thoughtSummary: image.thoughtSummary
             })),
             {
                 ...meta,
@@ -13962,6 +13963,16 @@ export default function Page() {
                                         }),
                                         /*#__PURE__*/ _jsx("p", {
                                             children: viewerItem.revisedPrompt
+                                        })
+                                    ]
+                                }),
+                                viewerItem.thoughtSummary && /*#__PURE__*/ _jsxs("details", {
+                                    children: [
+                                        /*#__PURE__*/ _jsx("summary", {
+                                            children: "查看思考摘要"
+                                        }),
+                                        /*#__PURE__*/ _jsx("p", {
+                                            children: viewerItem.thoughtSummary
                                         })
                                     ]
                                 }),

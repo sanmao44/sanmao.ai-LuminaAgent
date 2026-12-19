@@ -419,7 +419,13 @@ import {
   type CanvasImageGridCompositeOptions,
   type ImageSize,
 } from "@/lib/canvas/image-operations";
-import { canvasOutpaintAspect, canvasOutpaintSourceRect, createCanvasOutpaintFinalizer } from "@/lib/canvas/outpaint-result";
+import {
+  canvasOutpaintAspect,
+  canvasOutpaintPreservationMaskDataUrl,
+  canvasOutpaintProviderMaskDataUrl,
+  canvasOutpaintSourceRect,
+  createCanvasOutpaintFinalizer,
+} from "@/lib/canvas/outpaint-result";
 import {
   canvasMaskStateFromParams,
   normalizeCanvasMaskState,
@@ -6792,11 +6798,19 @@ export default function SuperCanvas() {
     }
     const isOutpaintSource = source?.data.imageOperation?.operation === "outpaint" && !source.data.mask?.url;
     let outpaintSourceRect: ReturnType<typeof canvasOutpaintSourceRect> = null;
+    let outpaintMaskUrl: string | undefined;
+    let outpaintPreservationMaskUrl: string | undefined;
     if (isOutpaintSource) {
+      const imageOperation = source?.data.imageOperation;
+      if (!imageOperation || imageOperation.operation !== "outpaint") {
+        return notify("扩图源操作信息缺失，已停止生成以保护原图。", "error");
+      }
       try {
-        outpaintSourceRect = canvasOutpaintSourceRect(source.data.imageOperation);
+        outpaintSourceRect = canvasOutpaintSourceRect(imageOperation);
+        outpaintMaskUrl = canvasOutpaintProviderMaskDataUrl(imageOperation);
+        outpaintPreservationMaskUrl = canvasOutpaintPreservationMaskDataUrl(imageOperation);
       } catch (error) {
-        return notify(error instanceof Error ? error.message : "扩图原图区域信息无效，已停止生成。", "error");
+        return notify(error instanceof Error ? error.message : "扩图蒙版创建失败，已停止生成。", "error");
       }
       if (!outpaintSourceRect) return notify("扩图原图区域信息缺失，已停止生成以保护原图。", "error");
     }
@@ -6834,14 +6848,14 @@ export default function SuperCanvas() {
       references: draft.references,
       params: outpaintParams,
       imageOperation: isOutpaintSource
-        ? "reference-generate"
+        ? "edit"
         : canvasImageRequestOperation(paramsWithMask, { useCurrentImageAsReference }),
     });
     if (!imageReferenceRequest.ok) return notify(imageReferenceRequest.message, "error");
     const selectedReferences = imageReferenceRequest.references;
     const prompt = resolveImagePresetPrompt(imageReferenceRequest.prompt, presetId, customImagePresets);
     const generationPrompt = isOutpaintSource
-      ? `${prompt}\n\n只填充扩展画布的新增区域，沿边界连续延展场景、纹理、结构、透视与光线；保持原图主体不变，边缘自然融合，不留硬边或接缝。`
+      ? `${prompt}\n\n只补全透明蒙版对应的扩展区域，并利用紧邻边界的过渡带延续原图内容、纹理、结构、透视、景深和光线。原图主体内部保持原样；不要留下白色占位、硬切线、重复物体或突兀的色调变化。`
       : prompt;
     if (source?.type === "upscale" && draft.operation === "edit" && (!paramsWithMask.mask || paramsWithMask.mask.url !== source.data.mask?.url)) {
       return notify("局部编辑范围已变化，请重新指定编辑范围。", "error");
@@ -7014,7 +7028,7 @@ export default function SuperCanvas() {
         requestMode: imageReferenceRequest.imageOperation,
         prompt: generationPrompt,
         imageReferenceCount: apiReferences.length,
-        hasMask: Boolean(params.mask),
+        hasMask: Boolean(params.mask || outpaintMaskUrl),
         modelId: params.model,
         models: runtime?.models,
         preview: previewCanvasImageIntent,
@@ -7035,10 +7049,16 @@ export default function SuperCanvas() {
       ...createMedia("image", url, name, position, {
         role: source ? "图片续生成结果" : "恢复任务生成结果",
         model: params.model,
-        ...(params.mask && source ? { maskApplied: true, maskSourceNodeId: source.id } : {}),
+        ...((params.mask || outpaintMaskUrl) && source ? { maskApplied: true, maskSourceNodeId: source.id } : {}),
         ...(isOutpaintSource && source?.data.imageOperation
           ? {
-              imageOperation: { ...source.data.imageOperation, sourceCanvasUrl: String(source.data.url) },
+              imageOperation: {
+                ...source.data.imageOperation,
+                sourceCanvasUrl: String(source.data.url),
+                ...(outpaintMaskUrl ? {
+                  params: { ...source.data.imageOperation.params, maskedOutpaint: true },
+                } : {}),
+              },
               nativeWidth: source.data.imageOperation.outputWidth,
               nativeHeight: source.data.imageOperation.outputHeight,
             }
@@ -7129,7 +7149,8 @@ export default function SuperCanvas() {
           : params.backgroundMode === "opaque"
             ? "opaque"
             : undefined,
-        ...(params.mask ? { maskUrl: params.mask.url } : {}),
+        ...(params.mask || outpaintMaskUrl ? { maskUrl: params.mask?.url || outpaintMaskUrl } : {}),
+        ...(outpaintPreservationMaskUrl ? { preservationMaskUrl: outpaintPreservationMaskUrl } : {}),
         ...(params.mask?.sourceUrl ? { moveGuideUrl: params.mask.sourceUrl } : {}),
         ...(params.mask?.moveSourceMaskUrl ? { moveSourceMaskUrl: params.mask.moveSourceMaskUrl } : {}),
         references: apiReferences,
@@ -7227,7 +7248,7 @@ export default function SuperCanvas() {
           mask: canvasHistoryMask(params.mask),
       }).then(() => setAssetRefresh((value) => value + 1)).catch(() => addLog("图片生成完成，但写入主界面历史失败"));
       notify(isOutpaintSource
-        ? `已填充 ${result.images.length} 张扩图，原图主体保持原像素，边缘已羽化融合`
+        ? `已填充 ${result.images.length} 张扩图，原图主体已保护，边界过渡带由蒙版补全`
         : source ? `已生成 ${result.images.length} 张新图片，原图已保留` : `已生成 ${result.images.length} 张图片`);
       addLog(`${source ? "图片续生成" : "恢复任务生成"}完成：${result.images.length} 张`);
     } catch (error) {

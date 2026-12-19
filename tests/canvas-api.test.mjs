@@ -132,6 +132,31 @@ test('canvas image generation follows SANMAO response protocol', async () => {
   });
 });
 
+test('canvas masked outpaint sends a provider mask and a separate local preservation mask', async () => {
+  let request;
+  const source = 'data:image/png;base64,SOURCE';
+  const providerMask = 'data:image/png;base64,EDIT';
+  const preservationMask = 'data:image/png;base64,PROTECT';
+  await withFetch(async (input, options) => {
+    request = { input, options };
+    return jsonResponse({ images: [] });
+  }, () => api.generateCanvasImage({
+    imageOperation: 'edit',
+    prompt: '补全扩展区域',
+    model: 'gpt-image-2.6-sunburst',
+    maskUrl: providerMask,
+    preservationMaskUrl: preservationMask,
+    references: [{ url: source, name: '扩图底图' }],
+  }));
+
+  const body = JSON.parse(request.options.body);
+  assert.equal(request.input, '/api/generate');
+  assert.equal(body.imageOperation, 'edit');
+  assert.equal(body.mask, providerMask);
+  assert.equal(body.preservationMask, preservationMask);
+  assert.deepEqual(body.references, [source]);
+});
+
 test('canvas image generation preserves Cangyuan counts up to ten', async () => {
   let request;
   await withFetch(async (input, options) => {

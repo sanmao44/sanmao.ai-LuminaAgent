@@ -3,7 +3,7 @@ import type { AngleCameraState } from "../angle-control";
 import type { AgentDeliverable } from "../agent-intent";
 import type { CanvasAgentTarget } from "./run-context";
 import type { CreativeReference } from "../creative-references";
-import { MAX_IMAGE_REFERENCES, parseImageModelParameters, type CanvasImageIntentPreview, type CanvasImageIntentPreviewRequest, type CreativeProjectBrief, type CreativeRoute, type ImageModelParameters, type ImageOutputFormat, type ImageRequestMode, type ImageRequestOperation } from "@/packages/contracts/creative";
+import { MAX_IMAGE_REFERENCES, parseImageModelParameters, type CanvasImageIntentPreview, type CanvasImageIntentPreviewRequest, type CreativeProjectBrief, type CreativeRoute, type ImageEditMaskPayload, type ImageModelParameters, type ImageOutputFormat, type ImageRequestMode, type ImageRequestOperation } from "@/packages/contracts/creative";
 import { parseVideoModelParameterValues, type VideoModelParameterValues, type VideoTaskSnapshot } from "@/packages/contracts/video-generation";
 import type { WorkspaceContext } from "../workspace-context";
 import type { CanvasDocument, CanvasNode } from "./types";
@@ -805,6 +805,8 @@ export async function generateCanvasImage(input: {
   signal?: AbortSignal;
   intentPreview?: CanvasImageIntentPreview;
   maskUrl?: string;
+  /** Local-only source protection mask; providers receive only `maskUrl`. */
+  preservationMaskUrl?: string;
   moveGuideUrl?: string;
   moveSourceMaskUrl?: string;
   references?: Array<{ url: string; name?: string }>;
@@ -822,6 +824,11 @@ export async function generateCanvasImage(input: {
     throw new Error("有图片参考无法读取，请重新导入该图片后再提交。");
   }
   const mask = input.maskUrl ? await asDataUrl(input.maskUrl) : undefined;
+  const preservationMask = input.preservationMaskUrl ? await asDataUrl(input.preservationMaskUrl) : undefined;
+  const editMasks: ImageEditMaskPayload = {
+    ...(mask ? { mask } : {}),
+    ...(preservationMask ? { preservationMask } : {}),
+  };
   const moveGuide = input.moveGuideUrl ? await asDataUrl(input.moveGuideUrl) : undefined;
   const moveSourceMask = input.moveSourceMaskUrl ? await asDataUrl(input.moveSourceMaskUrl) : undefined;
   const references = await Promise.all(
@@ -894,7 +901,7 @@ export async function generateCanvasImage(input: {
       ...(input.cameraStart !== undefined ? { cameraStart: input.cameraStart } : {}),
       ...(input.angleNote !== undefined ? { angleNote: input.angleNote } : {}),
       ...(input.angleGuide !== undefined ? { angleGuide: input.angleGuide } : {}),
-      ...(mask ? { mask } : {}),
+      ...editMasks,
       ...(moveGuide ? { moveGuide } : {}),
       ...(moveSourceMask ? { moveSourceMask } : {}),
       ...(input.fallbackToGenerationOnEdit404 ? { fallbackToGenerationOnEdit404: true } : {}),

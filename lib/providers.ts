@@ -1441,15 +1441,17 @@ export function build65535ImageTaskRequest(rawModelId: string, input: ImageModel
   sizeMode?: 'system' | 'custom';
   resolution?: string;
   quality?: string;
+  outputFormat?: ImageOutputFormat;
   responseFormat?: 'url' | 'b64_json';
   thinkingLevel?: 'minimal' | 'medium' | 'high';
+  includeThoughts?: boolean;
   mask?: string;
   references?: string[];
 }) {
   const task = input.imageTask;
   const isBanana3 = is65535Banana3Model(rawModelId);
   const isGptImage2N = is65535GptImage2NModel(rawModelId);
-  const resolution = String(input.resolution || '').toUpperCase();
+  const resolution = String(input.resolution || (task ? '2K' : '')).toUpperCase();
   if (task && task !== 'RASTER_LAYERING' && task !== 'SVG_LAYERING') throw new Error('65535 图片分层任务无效。');
   if (task && !isBanana3) throw new Error('65535 图片分层任务仅支持 gemini-nano-banana-3。');
   if (isBanana3 && resolution && !['自动', 'AUTO'].includes(resolution)
@@ -1459,6 +1461,7 @@ export function build65535ImageTaskRequest(rawModelId: string, input: ImageModel
   if (task === 'SVG_LAYERING' && resolution && !['自动', 'AUTO', '1K', '2K'].includes(resolution)) {
     throw new Error('SVG 分层最高支持 2K，请降低分辨率后重试。');
   }
+  if (isBanana3 && !task && Number(input.count || 1) > 4) throw new Error('Banana 3 单次最多生成 4 张图片。');
   if (task && Number(input.count || 1) !== 1) throw new Error('Banana 3 分层模式一次只能生成一组图层。');
   if (task === 'SVG_LAYERING' && input.sizeMode === 'custom'
     && Math.max(Number(input.width || 0), Number(input.height || 0)) > BANANA3_SVG_MAX_DIMENSION) {
@@ -1476,6 +1479,9 @@ export function build65535ImageTaskRequest(rawModelId: string, input: ImageModel
       || !['minimal', 'medium', 'high'].includes(input.thinkingLevel))) {
     throw new Error('思考档位仅支持 65535 gemini-nano-banana-3 模型，允许 minimal、medium 或 high。');
   }
+  if (input.includeThoughts !== undefined && (!isBanana3 || typeof input.includeThoughts !== 'boolean')) {
+    throw new Error('思考摘要回传仅支持 65535 gemini-nano-banana-3 模型。');
+  }
   if (input.complexity !== undefined
     && (!is65535ImageComplexityModel(rawModelId)
       || (input.complexity !== 'low' && input.complexity !== 'medium' && input.complexity !== 'high'))) {
@@ -1489,16 +1495,21 @@ export function build65535ImageTaskRequest(rawModelId: string, input: ImageModel
     : aspect && aspect !== '自动' && aspect !== 'auto' && aspect !== '自定义'
       ? aspect
       : undefined;
-  const generationConfig: Record<string, unknown> = {};
-  const thinkingLevel = input.thinkingLevel?.toUpperCase();
-  if (thinkingLevel) {
+  const generationConfig: Record<string, unknown> = isBanana3
+    ? { responseModalities: ['TEXT', 'IMAGE'] }
+    : {};
+  const effectiveThinkingLevel = input.thinkingLevel || (task ? 'high' : undefined);
+  const thinkingLevel = effectiveThinkingLevel?.toUpperCase();
+  if (thinkingLevel || input.includeThoughts === true) {
     generationConfig.thinkingConfig = {
-      thinkingLevel,
-      includeThoughts: false,
+      ...(thinkingLevel ? { thinkingLevel } : {}),
+      includeThoughts: input.includeThoughts === true,
     };
   }
-  if (task === 'SVG_LAYERING') {
-    generationConfig.imageConfig = { task: 'SVG_LAYERING' };
+  if (isBanana3 && task) {
+    generationConfig.imageConfig = task === 'SVG_LAYERING'
+      ? { task: 'SVG_LAYERING' }
+      : { imageOutputOptions: { mimeType: 'image/png' } };
   }
   return {
     kind: 'image',
@@ -1506,8 +1517,8 @@ export function build65535ImageTaskRequest(rawModelId: string, input: ImageModel
     input: {
       prompt: update65535ImageTaskPrompt(input.prompt, undefined, task),
       ...(size ? { size } : {}),
-      ...(input.resolution && input.resolution !== '自动' && input.sizeMode !== 'custom' ? { resolution: input.resolution.toLowerCase() } : {}),
-      ...(input.quality && !['自动', 'auto'].includes(input.quality) && !isGptImage2N ? { quality: input.quality } : {}),
+      ...(resolution && !['自动', 'AUTO'].includes(resolution) && input.sizeMode !== 'custom' ? { resolution: resolution.toLowerCase() } : {}),
+      ...(input.quality && !['自动', 'auto'].includes(input.quality) && !isGptImage2N && !task ? { quality: input.quality } : {}),
       ...(input.count && input.count > 1 && !isGptImage2N ? { n: input.count } : {}),
       ...(input.responseFormat ? { response_format: input.responseFormat } : {}),
       ...(references.length === 1 ? { image: references[0] } : references.length ? { image_urls: references } : {}),
@@ -1522,14 +1533,43 @@ function normalizeImages(data: any, allowSvgOutput = false): GeneratedImage[] {
   return normalizeProviderImages(data, { allowSvgOutput });
 }
 
+function extract65535ThoughtSummary(data: unknown): string {
+  const summaries: string[] = [];
+  const visited = new Set<object>();
+  const summaryKeys = new Set(['thoughtSummary', 'thought_summary', 'thinkingSummary', 'thinking_summary']);
+  const visit = (value: unknown, depth: number) => {
+    if (!value || typeof value !== 'object' || depth > 8 || visited.has(value)) return;
+    visited.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, depth + 1);
+      return;
+    }
+    const record = value as Record<string, unknown>;
+    for (const [key, child] of Object.entries(record)) {
+      if (summaryKeys.has(key) && typeof child === 'string' && child.trim()) summaries.push(child.trim());
+    }
+    if (record.thought === true && typeof record.text === 'string' && record.text.trim()) summaries.push(record.text.trim());
+    for (const [key, child] of Object.entries(record)) {
+      if (/^(?:data|b64_json|image|inline_data)$/i.test(key)) continue;
+      visit(child, depth + 1);
+    }
+  };
+  visit(data, 0);
+  return [...new Set(summaries)].join('\n').slice(0, 8000);
+}
+
 function normalize65535TaskImages(data: any, allowSvgOutput = false): GeneratedImage[] {
   const images = normalizeImages(data, allowSvgOutput);
+  const thoughtSummary = extract65535ThoughtSummary(data);
+  const summarizedImages = thoughtSummary
+    ? images.map((image) => ({ ...image, thoughtSummary }))
+    : images;
   const candidates = [data?.task, data?.data, data].filter((value) => value && typeof value === 'object' && !Array.isArray(value));
   const source = candidates.find((value) => value.cost_usd !== undefined
     || value.image_size_tier !== undefined
     || value.size !== undefined
     || value.expires_at !== undefined);
-  if (!images.length || !source) return images;
+  if (!summarizedImages.length || !source) return summarizedImages;
   const costUsd = Number(source.cost_usd ?? source.costUsd);
   const metadata = {
     ...(Number.isFinite(costUsd) ? { costUsd } : {}),
@@ -1538,9 +1578,9 @@ function normalize65535TaskImages(data: any, allowSvgOutput = false): GeneratedI
     ...(typeof source.expires_at === 'string' ? { expiresAt: source.expires_at } : {}),
   };
   if (Object.keys(metadata).length) {
-    Object.defineProperty(images[0], 'providerTaskMetadata', { value: metadata, enumerable: false });
+    Object.defineProperty(summarizedImages[0], 'providerTaskMetadata', { value: metadata, enumerable: false });
   }
-  return images;
+  return summarizedImages;
 }
 
 export type Accepted65535ImageTaskResult =

@@ -165,6 +165,7 @@ function ImageEditor({
   const imageRatioOptions = usesCangyuan
     ? ["自动", ...(cangyuanProfile?.supportsAspectRatio ? cangyuanProfile.aspectRatioRecommendations : [])]
     : [...IMAGE_RATIOS];
+  const banana3Layering = is65535Banana3 && Boolean(settings.imageTask);
   const banana3SvgLayering = is65535Banana3 && settings.imageTask === "SVG_LAYERING";
   const banana3ImageDimensionLimit = banana3SvgLayering ? BANANA3_SVG_MAX_DIMENSION : 16384;
   const imageDimensionLimit = banana3ImageDimensionLimit;
@@ -179,14 +180,14 @@ function ImageEditor({
     : is65535GptImage2N
       ? IMAGE_SIZE_TIERS.filter((item) => GPT_IMAGE_2_N_RESOLUTIONS.includes(item.value as (typeof GPT_IMAGE_2_N_RESOLUTIONS)[number]))
     : [...IMAGE_SIZE_TIERS];
-  const imageQualityOptions = usesCangyuan
+  const imageQualityOptions = banana3Layering ? [] : usesCangyuan
     ? (cangyuanProfile?.qualityEnum || []).map((value) => ({
         value: (value === "auto" ? "自动" : value) as ImageCreationSettings["quality"],
         label: value === "auto" ? "自动" : value.toUpperCase(),
         description: "沧元算力模型文档支持的质量参数",
       }))
     : is65535GptImage2N ? [] : IMAGE_QUALITY_OPTIONS;
-  const imageFormatOptions = usesCangyuan
+  const imageFormatOptions = banana3Layering ? [] : usesCangyuan
     ? (cangyuanProfile?.outputFormatEnum || []).map((value) => ({
         value: value as ImageCreationSettings["outputFormat"],
         label: value.toUpperCase(),
@@ -209,10 +210,10 @@ function ImageEditor({
         { value: "local-transparent" as const, label: "本地透明", description: "自动去白底并输出 PNG" },
         { value: "opaque" as const, label: "不透明" },
       ];
-  const imageCountLimit = is65535GptImage2N ? 1 : usesCangyuan
+  const imageCountLimit = is65535GptImage2N ? 1 : is65535Banana3 ? 4 : usesCangyuan
     ? cangyuanProfile?.fixedOutputCount ?? Math.min(10, Math.max(1, cangyuanProfile?.nMax ?? 1))
     : 8;
-  const imageCountOptions = is65535GptImage2N
+  const imageCountOptions = banana3Layering || is65535GptImage2N
     ? [1]
     : cangyuanProfile?.fixedOutputCount
     ? [cangyuanProfile.fixedOutputCount]
@@ -313,7 +314,7 @@ function ImageEditor({
     }
     onChange(normalizeImageCreationSettings({
       ...nextSettings,
-      count: Math.min(settings.count, 8),
+      count: Math.min(settings.count, nextIs65535Banana3 ? 4 : 8),
       quality: IMAGE_QUALITY_OPTIONS.some((option) => option.value === settings.quality) ? settings.quality : "自动",
       outputFormat: ["png", "jpeg", "webp"].includes(settings.outputFormat) ? settings.outputFormat : "png",
       backgroundMode: settings.backgroundMode === "api-transparent" ? "auto" : settings.backgroundMode,
@@ -507,7 +508,7 @@ function ImageEditor({
           prompt={prompt}
           onPromptChange={onPromptChange}
           onChange={onChange}
-          visibility="mode"
+
         />
       </div>}
       {dock ? (
@@ -798,7 +799,7 @@ function ImageEditor({
                       onChange={onChange}
                     />}
                     {(is65535Banana3 || is65535GptImage2N || supports65535Complexity) && <ImageModel65535Options
-                      banana3={is65535Banana3}
+                      banana3={false}
                       image2n={is65535GptImage2N}
                       complexity={supports65535Complexity}
                       referenceCount={referenceCount}
@@ -1028,7 +1029,7 @@ function ImageEditor({
             onChange={onChange}
           />}
           {(is65535Banana3 || is65535GptImage2N || supports65535Complexity) && <ImageModel65535Options
-            banana3={is65535Banana3}
+            banana3={false}
             image2n={is65535GptImage2N}
             complexity={supports65535Complexity}
             referenceCount={referenceCount}

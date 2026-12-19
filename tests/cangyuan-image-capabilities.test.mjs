@@ -46,6 +46,12 @@ test('GPT Image AX profile exposes its documented tiers, enums, and media limits
   assert.equal(profile.sizeRecommendations.includes('16:9'), false);
 });
 
+test('GPT Image 2.6 Sunburst exposes mask editing for outpaint continuation', () => {
+  const profile = getCangyuanImageModelProfile('gpt-image-2.6-sunburst');
+  assert.ok(profile);
+  assert.equal(profile.supportsMask, true);
+});
+
 test('gateway variants retain their documented count and format differences', () => {
   const native = getCangyuanImageModelProfile('gpt-image-2');
   const gateway = getCangyuanImageModelProfile('gpt-image-2-az');

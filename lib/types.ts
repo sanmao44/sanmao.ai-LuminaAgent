@@ -223,6 +223,7 @@ export type PublicState = {
 export type GeneratedImage = {
   url: string;
   revisedPrompt?: string;
+  thoughtSummary?: string;
   /** Non-enumerable metadata retained for generation-log observability. */
   providerTaskMetadata?: {
     costUsd?: number;

@@ -13,7 +13,7 @@ const gallery = await import(`data:text/javascript;base64,${Buffer.from(compiled
 
 test("gallery projection preserves generation metadata and reference fallback", () => {
   const items = gallery.buildGalleryItems(
-    [{ url: "https://example.test/output.png", localFileName: "local.png", revisedPrompt: "revised" }],
+    [{ url: "https://example.test/output.png", localFileName: "local.png", revisedPrompt: "revised", thoughtSummary: "The image uses three aligned layers." }],
     {
       prompt: "original prompt",
       modelId: "model-1",
@@ -30,6 +30,7 @@ test("gallery projection preserves generation metadata and reference fallback", 
   assert.equal(items[0].id, "gallery-1");
   assert.equal(items[0].prompt, "local.png");
   assert.equal(items[0].revisedPrompt, "revised");
+  assert.equal(items[0].thoughtSummary, "The image uses three aligned layers.");
   assert.equal(items[0].source, "edit");
   assert.equal(items[0].createdAt, 100);
   assert.deepEqual(items[0].references, [{ id: "ref-1", name: "Reference", url: "https://example.test/ref.png" }]);

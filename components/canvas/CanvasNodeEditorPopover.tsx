@@ -405,7 +405,7 @@ function CanvasNodeEditorPopover({
         : isVideoNode
           ? "右侧生成新视频"
           : isOutpaintSource
-            ? "扩图填充 · 主体已保护，边缘羽化融合"
+            ? "扩图填充 · 蒙版补全，主体受保护"
           : (node.type === "media" && data.kind === "image" && data.url) || isUpscaleResultDraft
             ? "当前图片作参考 · 右侧生成新图"
             : node.type === "generator"
@@ -613,7 +613,7 @@ function CanvasNodeEditorPopover({
           : isUpscaleNode && !isUpscaleResultDraft
             ? (upscaleMissingInput ? "超分节点 · 请连接一张已完成的图片" : "超分节点 · 已连接图片")
             : isOutpaintSource
-              ? "扩图填充 · 主体已保护，边缘羽化融合"
+              ? "扩图填充 · 蒙版补全，主体受保护"
             : (node.type === "media" && data.kind === "image" && data.url) || isUpscaleResultDraft
               ? "当前图片作参考 · 右侧生成新图"
               : "图片节点";
@@ -1029,7 +1029,7 @@ function CanvasNodeEditorPopover({
                     <b>{isOutpaintSource ? "扩图底图已固定" : "当前图片作参考"}</b>
                     <small>
                       {isOutpaintSource
-                        ? "原图主体按原像素保留，边缘自动羽化融合"
+                        ? "原图主体像素受保护，窄幅边界带用于自然接续"
                         : useCurrentImageAsReference
                         ? "本次会把当前图片作为参考图"
                         : maskState

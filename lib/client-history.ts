@@ -32,6 +32,7 @@ export type GalleryItem = {
   presetId?: string;
   presetName?: string;
   revisedPrompt?: string;
+  thoughtSummary?: string;
   modelId?: string;
   modelName?: string;
   providerName?: string;
