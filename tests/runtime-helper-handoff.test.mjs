@@ -19,7 +19,7 @@ test('runtime helper claim survives lock cleanup after a matching progress updat
     token: 'token-a',
     processId: 100,
     lock: null,
-    status: { operationId: 'operation-a', state: 'building' },
+    status: { operationId: 'operation-a', state: 'building', helperPid: 101 },
   }), true);
 });
 
@@ -37,4 +37,24 @@ test('runtime helper claim ignores the original lock owner and unrelated status'
     processId: 100,
     status: { operationId: 'operation-a', state: 'failed' },
   }), false);
+});
+
+test('a failed helper proves handoff only when its process identity is recorded', () => {
+  const base = { operationId: 'operation-a', token: 'token-a', processId: 100 };
+  assert.equal(main.hasRuntimeHelperClaim({
+    ...base,
+    status: { operationId: 'operation-a', state: 'failed', helperPid: 101 },
+  }), true);
+  assert.equal(main.hasRuntimeHelperClaim({
+    ...base,
+    status: { operationId: 'operation-a', state: 'failed', helperPid: 100 },
+  }), false);
+  assert.equal(main.hasRuntimeHelperClaim({
+    ...base,
+    status: { operationId: 'operation-a', state: 'failed-rolled-back' },
+  }), false);
+  assert.equal(main.hasRuntimeHelperClaim({
+    ...base,
+    status: { operationId: 'operation-a', state: 'failed-rolled-back', helperPid: 101 },
+  }), true);
 });

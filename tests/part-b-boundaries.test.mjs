@@ -193,6 +193,43 @@ test('work mode preserves execution for concrete software delivery when intent w
   assert.equal(plan.intentDecision.mode, 'execute');
   assert.equal(plan.requestModeAllowsExecution, true);
 });
+test('work mode preserves explicit project implementation work when intent wording looks conversational', () => {
+  const { planAgentRequest } = load('./packages/agent-core/request-planning');
+  const planningPorts = {
+    ...load('./lib/agent-web'), ...load('./lib/agent-intent'), ...load('./lib/agent-context'),
+    ...load('./lib/agent-routing'), ...load('./lib/creative-references'),
+  };
+  const discussionOnly = (text, context) => ({
+    ...planningPorts.classifyAgentDeliverable(text, context), mode: 'discuss', confidence: 'high',
+    reason: '模拟上游将明确实施任务误判为讨论。',
+  });
+  const plan = (requestText, interactionMode = 'auto') => planAgentRequest({
+    body: { webMode: 'off', interactionMode },
+    messages: [{ role: 'user', content: requestText }],
+    isCanvasSource: false, isCanvasNodeExecution: false, canvasTargetNodeIds: [], canvasTargetKind: 'none',
+    canvasTargetOperation: 'generate', projectWritable: true,
+    ports: { ...planningPorts, classifyAgentDeliverable: discussionOnly },
+  });
+
+  const software = plan('请把当前 Agent 平台改造成能实际执行并交付项目成品的编程智能体。', 'work');
+  assert.equal(software.softwareBuildRequest, true);
+  assert.equal(software.intentDecision.mode, 'execute');
+  assert.equal(software.requestModeAllowsExecution, true);
+
+  for (const requestText of [
+    '请修复当前项目的 Bug。',
+    '请读取当前项目代码，找出明显 Bug 并修复，然后运行相关测试。',
+  ]) {
+    const repair = plan(requestText, 'work');
+    assert.equal(repair.intentDecision.mode, 'execute', requestText);
+    assert.equal(repair.requestModeAllowsExecution, true, requestText);
+    assert.equal(repair.requestRoute.filesystem, true, requestText);
+  }
+
+  assert.equal(plan('请读取当前项目代码，找出明显 Bug 并修复，然后运行相关测试。', 'auto').requestModeAllowsExecution, false);
+  assert.equal(plan('请读取当前项目代码，找出明显 Bug 并修复，然后运行相关测试。', 'conversation').requestModeAllowsExecution, false);
+  assert.equal(plan('请读取当前项目代码，找出明显 Bug 并修复，然后运行相关测试。', 'plan').requestModeAllowsExecution, false);
+});
 test('Agent planning carries a public video URL into a short download follow-up', () => {
   const { planAgentRequest } = load('./packages/agent-core/request-planning');
   const planningPorts = {

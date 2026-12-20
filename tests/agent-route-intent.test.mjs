@@ -7956,7 +7956,7 @@ test('local file requests read the authorized project natively when Filesystem M
   assert.equal(agent.modelCalls.length, 2, 'the file receipt is returned to the model for its requested summary');
 });
 
-test('project repair requests get a command-line fallback when Filesystem MCP is unavailable', async (t) => {
+test('project build diagnostics get a command-line fallback when Filesystem MCP is unavailable', async (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-project-repair-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const agent = harness({
@@ -7973,7 +7973,7 @@ test('project repair requests get a command-line fallback when Filesystem MCP is
     },
   });
 
-  const result = await agent.post([{ role: 'user', content: '帮我修复当前项目的构建错误' }], { projectDirectory: root });
+  const result = await agent.post([{ role: 'user', content: '请帮我查看当前项目的构建报错' }], { projectDirectory: root, interactionMode: 'auto' });
 
   assert.equal(result.needsApproval, true, JSON.stringify(result));
   assert.equal(result.approval.calls[0].operation.command, 'Get-Command npm -All');
@@ -9654,6 +9654,66 @@ test('work mode activates a terse project-failure diagnosis only for a server-au
   });
   assert.match(readOnlyResult.message, /解释常见原因/);
   assert.equal(readOnlyAgent.projectTerminalCalls.length, 0);
+});
+
+test('work mode reads, edits and verifies an explicit project code repair request', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-work-mode-repair-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, 'src'));
+  const target = path.join(root, 'src', 'bug.js');
+  writeFileSync(target, 'export const value = 1;\n');
+  const commands = [];
+  const call = (id, name, args) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+  const agent = harness({
+    filesystemRoots: [root],
+    filesystemWriteRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    runProjectTerminal: async (request) => {
+      commands.push(request.command);
+      const observation = request.command === PROJECT_OBSERVATION_COMMAND;
+      return { ...request, exitCode: 0,
+        stdout: observation ? JSON.stringify({ markers: ['package.json'], scripts: ['test'], tools: { ffmpeg: true, ffprobe: true, pandoc: false, soffice: false } }) : '# tests 1\n# pass 1\n',
+        stderr: '', durationMs: 1, timedOut: false, cancelled: false, outputTruncated: false };
+    },
+    reply: (payload, count) => {
+      const tools = (payload.tools || []).map((tool) => tool.function.name);
+      const lastTool = payload.messages.findLast((message) => message.role === 'tool');
+      if (count === 1) {
+        assert.ok(tools.includes('project_files_read'));
+        assert.ok(tools.includes('project_files_write'));
+        assert.ok(tools.includes('project_terminal'));
+        return { content: null, tool_calls: [call('work-observe-project', 'project_terminal', { command: PROJECT_OBSERVATION_COMMAND })] };
+      }
+      if (count === 2) {
+        assert.match(lastTool?.content || '', /"observation"/u);
+        return { content: null, tool_calls: [call('work-read-source', 'project_files_read', { operation: 'read', path: 'src/bug.js' })] };
+      }
+      if (count === 3) {
+        assert.match(lastTool?.content || '', /export const value = 1/u);
+        return { content: null, tool_calls: [call('work-edit-source', 'project_files_write', { operation: 'edit', path: 'src/bug.js', edits: [
+          { oldText: 'export const value = 1;', newText: 'export const value = 2;' },
+        ] })] };
+      }
+      if (count === 4) {
+        assert.match(lastTool?.content || '', /"verified":true/u);
+        assert.equal(readFileSync(target, 'utf8'), 'export const value = 2;\n');
+        return { content: null, tool_calls: [call('work-run-tests', 'project_terminal', { command: 'npm test' })] };
+      }
+      if (count === 5) {
+        assert.match(lastTool?.content || '', /"exitCode":0/u);
+        return { content: '已读取并修复当前项目源码，项目测试真实退出码为 0。' };
+      }
+      throw new Error('unexpected model turn ' + count);
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '请读取当前项目代码，找出明显 Bug 并修复，然后运行相关测试。' }], {
+    interactionMode: 'work', projectDirectory: root,
+  });
+
+  assert.equal(result.message, '已读取并修复当前项目源码，项目测试真实退出码为 0。');
+  assert.equal(readFileSync(target, 'utf8'), 'export const value = 2;\n');
+  assert.deepEqual(commands, [PROJECT_OBSERVATION_COMMAND, 'npm test']);
 });
 
 test('real browser review and ZIP packaging deliver only the retested HTML after a script error', {

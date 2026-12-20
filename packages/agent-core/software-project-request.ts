@@ -1,5 +1,5 @@
 import type { AgentInteractionMode } from '../contracts/planning';
-import { isWorkModeProjectIncident } from './interaction-mode';
+import { isAgentExplicitProjectCodeWorkRequest, isWorkModeProjectIncident } from './interaction-mode';
 
 /** Explicit requests to build a software deliverable, not to render a video about that topic. */
 const SOFTWARE_ACTION = /^(?:(?:我想(?:要)?|我希望|我需要|请|麻烦|直接|帮我|替我|为我|给我|我要|需要你)\s*)*(?:(?:在|到)(?:当前|这个|该|本地)?(?:项目|仓库|代码库|工作区)(?:中|里)?\s*)*(?:开发|编写|撰写|写代码|写(?=\s*(?:一个|个|一款|款|一套|套))|实现|搭建|构建|创建|做|制作|build|develop|implement|create|make|code)\s*(?:(?:一个|一款|个|a|an)\s*)?/iu;
@@ -59,8 +59,9 @@ export function defaultWritableProjectForAgentWork(input: {
     ? priorSoftwareProjectBuildRequest({ requestText, messages: [...input.messages, { role: 'user', content: requestText }] })
     : null;
   const softwareBuild = isSoftwareProjectBuildRequest(requestText) || Boolean(inheritedBuild);
+  const projectCodeWorkRequest = input.interactionMode === 'work' && isAgentExplicitProjectCodeWorkRequest(input.requestText);
   const workModeIncident = input.interactionMode === 'work' && isWorkModeProjectIncident(input.requestText);
-  if (!softwareBuild && !workModeIncident) return null;
+  if (!softwareBuild && !projectCodeWorkRequest && !workModeIncident) return null;
   const unique = [...new Set(input.writableProjects.map((value) => value.trim()).filter(Boolean))];
   if (input.grantedProject && unique.includes(input.grantedProject)) return input.grantedProject;
   return unique.length === 1 ? unique[0] : null;

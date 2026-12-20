@@ -4,6 +4,7 @@ import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd());
 const { defaultWritableProjectForAgentWork, isSoftwareProjectBuildRequest, priorSoftwareProjectBuildRequest } = load('./packages/agent-core/software-project-request');
+const { isAgentExplicitProjectCodeWorkRequest } = load('./packages/agent-core/interaction-mode');
 const projectExecution = load('./lib/agent/project-terminal-fallback');
 const { htmlFileRequirementIssues, isTextFileFallbackRequested, isHtmlFileGenerationRequested, makeTextFileFallbackCall } = load('./lib/agent/text-file-fallback');
 
@@ -95,6 +96,21 @@ test('software creation without a workspace enters the actual HTML artifact and 
   }), true);
 });
 
+test('explicit project code work selects the sole writable project in work mode', () => {
+  const request = '请读取当前项目代码，找出明显 Bug 并修复，然后运行相关测试。';
+  assert.equal(isAgentExplicitProjectCodeWorkRequest(request), true);
+  assert.equal(isAgentExplicitProjectCodeWorkRequest('请修复当前项目的 Bug。'), true);
+  assert.equal(isAgentExplicitProjectCodeWorkRequest('如何修复当前项目的 Bug？'), false);
+  assert.equal(isAgentExplicitProjectCodeWorkRequest('请解释如何修复当前项目的 Bug。'), false);
+  assert.equal(isAgentExplicitProjectCodeWorkRequest('当前项目构建失败'), false, 'a status report is not an execution command');
+  assert.equal(isAgentExplicitProjectCodeWorkRequest('不要修改当前项目代码'), false);
+  assert.equal(isAgentExplicitProjectCodeWorkRequest('请你不要修改当前项目代码'), false);
+  assert.equal(isAgentExplicitProjectCodeWorkRequest('请安装一个软件'), false, 'host software installation is not a project code task');
+  assert.equal(defaultWritableProjectForAgentWork({ requestText: request, interactionMode: 'work', writableProjects: ['/work'] }), '/work');
+  assert.equal(defaultWritableProjectForAgentWork({ requestText: request, interactionMode: 'work', writableProjects: ['/one', '/two'] }), null);
+  assert.equal(defaultWritableProjectForAgentWork({ requestText: request, interactionMode: 'auto', writableProjects: ['/work'] }), null);
+  assert.equal(defaultWritableProjectForAgentWork({ requestText: request, interactionMode: 'conversation', writableProjects: ['/work'] }), null);
+});
 test('work requests auto-select only one previously writable project root', () => {
   const requestText = '帮我做一个支持音频、视频一键转码的小工具。';
   assert.equal(defaultWritableProjectForAgentWork({ requestText, interactionMode: 'auto', writableProjects: ['/work'] }), '/work');

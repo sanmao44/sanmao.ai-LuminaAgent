@@ -124,7 +124,6 @@ import {
   isCanvasImageWaitStopped,
   generateCanvasAgent,
   generateCanvasImage,
-  previewCanvasImageIntent,
   stopCanvasVideoTaskTracking,
   retryCanvasVideoTask,
   retryFailedCanvasVideoTask,
@@ -562,7 +561,6 @@ import {
   canvasImageRequestOperation,
   prepareCanvasImageReferenceRequest,
   resolveCanvasImageIntentForSubmit,
-  type CanvasImageIntentSubmission,
 } from "@/lib/canvas/image-reference-request";
 import ReferenceMentionEditor from "@/components/ReferenceMentionEditor";
 import { readWorkspaceContext, updateWorkspaceContext, type WorkspaceContext } from "@/lib/workspace-context";
@@ -799,26 +797,6 @@ function isCanvasBackgroundTaskError(error: unknown) {
     && (responseBody as { providerPossiblyAccepted?: unknown }).providerPossiblyAccepted === true) return true;
   const message = error instanceof Error ? error.message : String(error || "");
   return /Agent 请求超时|Agent 流式响应不完整|请求已中断|请求已取消|连接中断|后台处理中|fetch failed|failed to fetch|network(?: error)?|timeout|timed out/i.test(message);
-}
-
-function canvasImageIntentSummary(
-  decision: CanvasImageIntentSubmission,
-  references: readonly { name: string }[],
-) {
-  const operationLabel = decision.operation === "edit"
-    ? "改图"
-    : decision.operation === "reference-generate"
-      ? "参考图生成"
-      : "生图";
-  const decisionLabel = decision.intentPreview?.classifierStatus === "used"
-    ? `JEV 判定为${operationLabel}`
-    : `自动判断不确定，按${operationLabel}处理`;
-  const names = references.slice(0, 3).map((reference) => reference.name || "未命名参考图");
-  const remaining = references.length - names.length;
-  const referenceSummary = names.length
-    ? `：${names.join("、")}${remaining > 0 ? ` 等 ${references.length} 张` : ""}`
-    : "";
-  return `${decisionLabel}，将使用 ${references.length} 张图片参考${referenceSummary}。`;
 }
 
 export default function SuperCanvas() {
@@ -6245,7 +6223,6 @@ export default function SuperCanvas() {
                 hasMask: Boolean(imageParams.mask),
                 modelId: imageParams.model,
                 models: runtime?.models,
-                preview: previewCanvasImageIntent,
               });
               const taskId = uid("image-task");
               updateDoc((value) => {
@@ -6268,7 +6245,6 @@ export default function SuperCanvas() {
               const result = await runTrackedCanvasImageRequest({
                 ...imageRequestPayload,
                 imageOperation: intent.operation,
-                ...(intent.intentPreview ? { intentPreview: intent.intentPreview } : {}),
               });
               if (!result.images?.length)
                 throw new Error("服务端没有返回图片结果。");
@@ -7052,18 +7028,15 @@ export default function SuperCanvas() {
     try {
       imageIntent = await resolveCanvasImageIntentForSubmit({
         requestMode: imageReferenceRequest.imageOperation,
-        prompt: generationPrompt,
+        prompt: imageReferenceRequest.prompt,
         imageReferenceCount: apiReferences.length,
         hasMask: Boolean(params.mask || outpaintMaskUrl),
         modelId: params.model,
         models: runtime?.models,
-        preview: previewCanvasImageIntent,
       });
     } catch (error) {
       return notify(error instanceof Error ? error.message : "图片操作预检失败，请检查模型和参考素材。", "error");
     }
-    if (imageIntent.intentPreview) notify(canvasImageIntentSummary(imageIntent, apiReferences));
-
     let actualImageOperation = imageIntent.operation;
     const createOutput = (
       url: string,
@@ -7153,7 +7126,6 @@ export default function SuperCanvas() {
       let result = await runTrackedCanvasImageRequest({
         taskId,
         imageOperation: imageIntent.operation,
-        ...(imageIntent.intentPreview ? { intentPreview: imageIntent.intentPreview } : {}),
         prompt: generationPrompt,
         ...(presetId ? { presetId } : {}),
         ...(presetName ? { presetName } : {}),
@@ -8128,12 +8100,11 @@ export default function SuperCanvas() {
       try {
         imageIntent = await resolveCanvasImageIntentForSubmit({
           requestMode: preparedImageRequest.imageOperation,
-          prompt,
+          prompt: preparedImageRequest.prompt,
           imageReferenceCount: refs.length,
           hasMask: Boolean(preparedImageRequest.params.mask),
           modelId: preparedImageRequest.params.model,
           models: runtime?.models,
-          preview: previewCanvasImageIntent,
         });
       } catch (error) {
         return notify(error instanceof Error ? error.message : "图片操作预检失败，请检查模型和参考素材。", "error");
@@ -8154,19 +8125,17 @@ export default function SuperCanvas() {
         try {
           const validatedIntent = await resolveCanvasImageIntentForSubmit({
             requestMode: operation,
-            prompt,
+            prompt: preparedImageRequest.prompt,
             imageReferenceCount: refs.length,
             hasMask: false,
             modelId: preparedImageRequest.params.model,
             models: runtime?.models,
-            preview: previewCanvasImageIntent,
           });
-          imageIntent = { ...validatedIntent, ...(imageIntent.intentPreview ? { intentPreview: imageIntent.intentPreview } : {}) };
+          imageIntent = validatedIntent;
         } catch (error) {
           return notify(error instanceof Error ? error.message : "项目参考与当前图片模型不兼容，请调整参考或模型。", "error");
         }
       }
-      if (imageIntent.intentPreview) notify(canvasImageIntentSummary(imageIntent, refs));
     }
     const projectReferenceIdsUsed = refs.flatMap((reference) => "projectAssetId" in reference && reference.projectAssetId ? [reference.projectAssetId] : []);
     const sourceNode = source.node;
@@ -8271,7 +8240,6 @@ export default function SuperCanvas() {
         const result = await runTrackedCanvasImageRequest({
           taskId,
           imageOperation: imageIntent?.operation ?? canvasImageRequestOperation(imageParams),
-          ...(imageIntent?.intentPreview ? { intentPreview: imageIntent.intentPreview } : {}),
           prompt,
           ...(presetId ? { presetId } : {}),
           ...(presetName ? { presetName } : {}),

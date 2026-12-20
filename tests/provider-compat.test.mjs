@@ -1786,6 +1786,40 @@ test('65535 Banana 3 native task payload uses model documented image and thinkin
   }), /仅支持 gemini-nano-banana-3/);
 });
 
+test('65535 GPT Image submits a local data-URL reference through the native task API without a media relay', async () => {
+  const previousFetch = globalThis.fetch;
+  const calls = [];
+  const reference = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/rE8AAAAASUVORK5CYII=';
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    return new Response(JSON.stringify({
+      id: 'gpt-image-reference-task',
+      status: 'done',
+      result_urls: ['https://cdn.example.test/result.png'],
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+
+  try {
+    const images = await providers.generateImage({
+      type: 'openai-compatible',
+      platform: '65535',
+      baseUrl: 'https://api2.65535.space/v1',
+      apiKey: 'test-key',
+    }, 'gpt-image-2.6-sunburst', {
+      prompt: '保留原图人物和构图，只转成插画风格',
+      references: [reference],
+    });
+
+    assert.deepEqual(images, [{ url: 'https://cdn.example.test/result.png' }]);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://task-api-1-cn.65535.space/v1/tasks');
+    const submitted = JSON.parse(calls[0].init.body);
+    assert.deepEqual(submitted.input.image_urls, [reference]);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
 test('65535 Banana 3 preserves an opted-in thought summary from the completed image task', async () => {
   const previousFetch = globalThis.fetch;
   let submitted;

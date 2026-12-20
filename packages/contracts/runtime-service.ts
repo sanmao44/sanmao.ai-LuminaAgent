@@ -18,6 +18,7 @@ export type RuntimeRestartStatus = {
   progressPercent?: number;
   progressMessage?: string;
   activeRequests?: number;
+  helperPid?: number;
   error?: string;
   rolledBack?: boolean;
 };

@@ -13,6 +13,7 @@ import type {
 import type { SkillRouteDecision, SkillRouteOptions } from '../contracts/skill';
 import { connectorRoute } from './connector-request';
 import { resolveAgentInteractionMode } from '../contracts/planning';
+import { isAgentExplicitProjectCodeWorkRequest } from './interaction-mode';
 import { isSoftwareProjectBuildRequest, priorSoftwareProjectBuildRequest } from './software-project-request';
 
 export type { AgentPlanningMessage } from '../contracts/planning';
@@ -76,6 +77,8 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
   const routeInstruction = inheritedSoftwareInstruction || latestInstruction;
   const softwareBuildRequest = Boolean(inheritedSoftwareInstruction || isSoftwareProjectBuildRequest(latestInstruction));
   const softwareBuildInstruction = inheritedSoftwareInstruction || (isSoftwareProjectBuildRequest(latestInstruction) ? latestInstruction : undefined);
+  const explicitProjectCodeWorkRequest = !contentOnly && interactionMode === 'work'
+    && isAgentExplicitProjectCodeWorkRequest(routeInstruction);
   const previousImagePlan = [...messages.slice(0, -1)].reverse().find((message) => message.role === 'assistant'
     && /(?:^|\n)\s*1[\.\u3002\u3001)]/.test(message.content)
     && isExplicitImageBatchPlan(message.content)
@@ -130,15 +133,17 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
       interactionMode,
       projectWritable: input.projectWritable === true,
   });
-  const intentDecision: AgentIntentDecision = !contentOnly && interactionMode === 'work' && softwareBuildRequest
+  const intentDecision: AgentIntentDecision = !contentOnly
+    && interactionMode === 'work'
+    && (softwareBuildRequest || explicitProjectCodeWorkRequest)
     ? {
       ...classifiedIntent,
       mode: 'execute',
       confidence: 'high',
-      label: '软件实施',
-      summary: '工作模式识别到明确的软件交付任务，进入已授权项目执行流程。',
-      reason: '明确的软件实施请求不能被问答式措辞降级为纯聊天；执行仍受项目授权、工具策略和审批控制。',
-      signals: [...new Set([...classifiedIntent.signals, '工作模式软件实施'])],
+      label: softwareBuildRequest ? '软件实施' : '项目代码操作',
+      summary: '工作模式识别到明确的软件交付或项目代码任务，进入授权执行流程。',
+      reason: '明确的项目实施指令不能被意图分类器降级为纯聊天；执行仍受项目授权、工具策略和审批控制。',
+      signals: [...new Set([...classifiedIntent.signals, softwareBuildRequest ? '明确软件项目交付' : '明确项目代码操作'])],
     }
     : classifiedIntent;
   const previousAssistantForRouting = [...messages].reverse().find((message) => message.role === 'assistant')?.content || '';

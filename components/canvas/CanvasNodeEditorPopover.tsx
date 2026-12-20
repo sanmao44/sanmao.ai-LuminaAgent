@@ -830,9 +830,11 @@ function CanvasNodeEditorPopover({
       { width: popoverRef.current?.offsetWidth || popoverWidth },
       14,
     );
+    const pixelRatio = window.devicePixelRatio || 1;
+    const snapToDevicePixel = (value: number) => Math.round(value * pixelRatio) / pixelRatio;
     const nextPosition = {
-      left: editorPosition.left + stageRect.left - workspaceRect.left,
-      top: editorPosition.top + stageRect.top - workspaceRect.top,
+      left: snapToDevicePixel(editorPosition.left + stageRect.left - workspaceRect.left),
+      top: snapToDevicePixel(editorPosition.top + stageRect.top - workspaceRect.top),
       placement: "bottom" as const,
     };
     setPosition((current) =>

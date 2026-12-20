@@ -18,7 +18,7 @@ function loadRoute(options = {}) {
       return {
         resolveCanvasImageRequestIntent: async input => {
           calls.push(input);
-          return options.resolution || { operation: 'reference-generate', classifierStatus: 'used', classifierModelId: 'jev-runtime', classifierMs: 18 };
+          return options.resolution || { operation: 'reference-generate' };
         },
       };
     }
@@ -37,21 +37,18 @@ function request(body, trusted = true) {
   });
 }
 
-test('Canvas image intent preview validates input and returns classifier metadata without caching', async () => {
+test('Canvas image intent preview validates input and returns the node operation without caching', async () => {
   const { route, calls } = loadRoute();
   const response = await route.POST(request({ prompt: 'Use the linked image', imageReferenceCount: 2, hasMask: false }));
   const body = await response.json();
 
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(body, {
-    operation: 'reference-generate', classifierStatus: 'used', classifierModelId: 'jev-runtime', classifierMs: 18,
-  });
+  assert.deepEqual(body, { operation: 'reference-generate' });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].requestedMode, 'auto');
-  assert.equal(calls[0].isCanvasRequest, true);
-  assert.equal(calls[0].prompt, 'Use the linked image');
   assert.equal(calls[0].imageReferenceCount, 2);
+  assert.equal(calls[0].hasMask, false);
 });
 
 test('Canvas image intent preview rejects invalid input and unauthenticated calls', async () => {

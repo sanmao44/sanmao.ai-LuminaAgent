@@ -285,18 +285,16 @@ export async function POST(request: Request) {
     if (requestedMode === 'reference-generate' && (mask || preservationMask || moveGuide || camera || rawMarkupImage)) {
       return Response.json({ error: '参考图生成不能同时提供局部编辑、透明标记图或角度控制。' }, { status: 400 });
     }
-    const submittedIntentPreview = isCanvasImageIntentPreview(body.imageIntentPreview)
+    const submittedIntentPreview = sourceForLog !== 'canvas'
+      && isCanvasImageIntentPreview(body.imageIntentPreview)
       && body.imageIntentPreview.operation === requestedMode
       ? body.imageIntentPreview
       : undefined;
-    const intentResolution = requestedMode === 'auto'
+    const intentResolution: CanvasImageIntentPreview = requestedMode === 'auto'
       ? await resolveCanvasImageRequestIntent({
           requestedMode: 'auto',
-          isCanvasRequest: sourceForLog === 'canvas',
-          prompt: baseGenerationPrompt,
           imageReferenceCount: references.length,
           hasMask: Boolean(mask || moveGuide || camera || rawMarkupImage),
-          signal: requestController.signal,
         })
       : {
           operation: requestedMode,

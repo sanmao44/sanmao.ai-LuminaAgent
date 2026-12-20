@@ -55,12 +55,9 @@ function harness(options = {}) {
     '@/apps/api/image-intent-composition': {
       resolveCanvasImageRequestIntent: async input => {
         calls.intentInputs.push(input);
-        if (options.intentResolution) return options.intentResolution;
         return input.hasMask
-          ? { operation: 'edit', classifierStatus: 'used' }
-          : input.isCanvasRequest
-          ? { operation: 'reference-generate', classifierStatus: 'used', classifierModelId: 'jev-runtime', classifierMs: 12 }
-          : { operation: input.imageReferenceCount ? 'reference-generate' : 'generate', ...(input.imageReferenceCount ? { classifierStatus: 'unavailable' } : {}) };
+          ? { operation: 'edit' }
+          : { operation: input.imageReferenceCount ? 'reference-generate' : 'generate' };
       },
     },
     '@/lib/providers': {
@@ -253,7 +250,7 @@ test('legacy camera and ordinary generation keep their existing paths', async ()
   assert.equal(ordinary.calls.edits.length, 0);
 });
 
-test('Canvas auto intent keeps linked references on the reference-capable generation path', async () => {
+test('Canvas auto operation routes linked references to generation without JEV metadata', async () => {
   const api = harness({ generationImages: [{ url: '/generated-shandong.png' }] });
   const response = await api.post({
     source: 'canvas',
@@ -275,11 +272,11 @@ test('Canvas auto intent keeps linked references on the reference-capable genera
   assert.deepEqual(api.calls.modelLookups, []);
   assert.equal(api.calls.logs[0].mode, 'generate');
   assert.equal(api.calls.logs[0].operation, 'reference-generate');
-  assert.equal(api.calls.logs[0].intentClassifierStatus, 'used');
-  assert.equal(api.calls.logs[0].intentClassifierModelId, 'jev-runtime');
+  assert.equal(api.calls.logs[0].intentClassifierStatus, undefined);
+  assert.equal(api.calls.logs[0].intentClassifierModelId, undefined);
 });
 
-test('Canvas generation reuses a preflight JEV decision without classifying twice', async () => {
+test('Canvas generation ignores stale preflight JEV metadata', async () => {
   const api = harness({ generationImages: [{ url: '/generated-from-reference.png' }] });
   const response = await api.post({
     source: 'canvas',
@@ -300,13 +297,13 @@ test('Canvas generation reuses a preflight JEV decision without classifying twic
   assert.equal(api.calls.intentInputs.length, 0);
   assert.equal(api.calls.generations.length, 1);
   assert.deepEqual(api.calls.generations[0].references, [reference]);
-  assert.equal(api.calls.logs[0].intentClassifierStatus, 'used');
-  assert.equal(api.calls.logs[0].intentClassifierModelId, 'jev-runtime');
-  assert.equal(api.calls.logs[0].intentClassifierMs, 21);
+  assert.equal(api.calls.logs[0].intentClassifierStatus, undefined);
+  assert.equal(api.calls.logs[0].intentClassifierModelId, undefined);
+  assert.equal(api.calls.logs[0].intentClassifierMs, undefined);
 });
 
-test('Canvas JEV edit decision routes linked image to edit capability and endpoint', async () => {
-  const api = harness({ editImages: [{ url: '/edited.png' }], intentResolution: { operation: 'edit', classifierStatus: 'used' } });
+test('Canvas node prompt uses reference generation even when its wording sounds like an edit', async () => {
+  const api = harness({ generationImages: [{ url: '/generated-from-reference.png' }] });
   const response = await api.post({
     source: 'canvas',
     imageOperation: 'auto',
@@ -315,12 +312,12 @@ test('Canvas JEV edit decision routes linked image to edit capability and endpoi
   });
   const body = await response.json();
   assert.equal(response.status, 200, JSON.stringify(body));
-  assert.equal(body.operation, 'edit');
-  assert.equal(api.calls.generations.length, 0);
-  assert.equal(api.calls.edits.length, 1);
-  assert.deepEqual(api.calls.modelLookups, ['auto']);
-  assert.equal(api.calls.capabilityLookups.length, 0);
-  assert.equal(api.calls.logs[0].operation, 'edit');
+  assert.equal(body.operation, 'reference-generate');
+  assert.equal(api.calls.generations.length, 1);
+  assert.equal(api.calls.edits.length, 0);
+  assert.deepEqual(api.calls.capabilityLookups, [{ id: 'auto', capabilities: ['generate', 'reference'] }]);
+  assert.equal(api.calls.logs[0].operation, 'reference-generate');
+  assert.equal(api.calls.logs[0].intentClassifierStatus, undefined);
 });
 
 test('automatic image operation treats a Cangyuan transparent markup image as an edit input', async () => {
@@ -362,18 +359,15 @@ test('image generation forwards parsed Cangyuan-only controls to the provider bo
   }, { seed: '42', style: '柔和电影光', negativePrompt: '文字、水印' });
 });
 
-test('uncertain JEV decisions conservatively use connected references for a new image', async () => {
-  const api = harness({
-    generationImages: [{ url: '/fallback-reference.png' }],
-    intentResolution: { operation: 'reference-generate', classifierStatus: 'fallback', classifierMs: 2000 },
-  });
+test('Canvas auto operation uses references without an uncertainty fallback', async () => {
+  const api = harness({ generationImages: [{ url: '/fallback-reference.png' }] });
   const response = await api.post({ source: 'canvas', imageOperation: 'auto', prompt: 'Create a new scene', references: [reference] });
   const body = await response.json();
   assert.equal(response.status, 200, JSON.stringify(body));
   assert.equal(body.operation, 'reference-generate');
   assert.equal(api.calls.generations.length, 1);
   assert.deepEqual(api.calls.generations[0].references, [reference]);
-  assert.equal(api.calls.logs[0].intentClassifierStatus, 'fallback');
+  assert.equal(api.calls.logs[0].intentClassifierStatus, undefined);
 });
 
 test('reference-generation rejects a selected model that lacks the required capabilities', async () => {
@@ -432,12 +426,8 @@ test('references without an explicit operation use the reference-generation capa
   assert.deepEqual(api.calls.logs[0].references, [{ id: 'reference-1', name: '原图', url: '/source.png', kind: 'image' }]);
 });
 
-test('an explicitly selected model is not silently replaced when JEV chooses an unsupported operation', async () => {
-  const api = harness({
-    intentResolution: { operation: 'edit', classifierStatus: 'used' },
-    incompatibleModelId: 'selected-model',
-    incompatibleCapability: 'edit',
-  });
+test('an explicitly selected model must support the node reference-generation operation', async () => {
+  const api = harness({ noReferenceModel: true });
   const response = await api.post({
     source: 'canvas',
     imageOperation: 'auto',
@@ -447,8 +437,9 @@ test('an explicitly selected model is not silently replaced when JEV chooses an 
   });
   const body = await response.json();
   assert.equal(response.status, 400);
-  assert.match(body.error, /当前选中的图片模型不支持改图/);
-  assert.deepEqual(api.calls.modelLookups, ['selected-model', 'selected-model']);
+  assert.match(body.error, /当前选中的图片模型不支持参考图生成/);
+  assert.deepEqual(api.calls.capabilityLookups, [{ id: 'selected-model', capabilities: ['generate', 'reference'] }]);
+  assert.deepEqual(api.calls.modelLookups, ['selected-model']);
   assert.deepEqual(api.calls.candidateLookups, []);
   assert.equal(api.calls.edits.length + api.calls.generations.length, 0);
 });
@@ -807,7 +798,7 @@ test('canvas single-source continuation falls back to generation when the edit r
   assert.match(body.warning, /普通生图/);
 });
 
-test('post-processing recovery returns the JEV-selected operation with the preserved image', async () => {
+test('post-processing recovery returns the node-selected operation with the preserved image', async () => {
   const api = harness({
     generationImages: [{ url: 'https://provider.example/result.png' }],
     normalizeError: new Error('本地方向处理失败'),

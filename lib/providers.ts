@@ -799,9 +799,8 @@ async function prepareProviderImageInput(
     && !isStoredImageReference(raw)) return raw;
   const dataUrl = await materializeProviderImageInput(provider, value, signal);
   if (!requiresPublicImageInput(provider)) return dataUrl;
-  // 65535's native task contract accepts MIME-qualified data URIs in
-  // image_urls. Banana 3 layering permits one reference image, so keep that
-  // image inline and avoid making the task depend on a public relay URL.
+  // 65535's native /v1/tasks contract accepts MIME-qualified data URIs for
+  // image_urls and mask. Keep local media inline instead of requiring a relay.
   if (options.allowInlineData && /^data:image\//i.test(dataUrl)) return dataUrl;
   const signedMedia = await import('./signed-media');
   try {
@@ -2455,11 +2454,11 @@ export async function generateImage(provider: RuntimeProvider, rawModelId: strin
     if (task && references.length > 1) throw new Error('Banana 3 分层模式最多接受一张参考图。');
     if (task && input.mask) throw new Error('Banana 3 分层模式不支持蒙版编辑。');
     const providerReferences = references.length
-      ? await prepareProviderImageInputs(provider, references, signal, {
-        allowInlineData: is65535Banana3Model(rawModelId) && Boolean(task),
-      })
+      ? await prepareProviderImageInputs(provider, references, signal, { allowInlineData: true })
       : [];
-    const providerMask = input.mask ? await prepareProviderImageInput(provider, input.mask, signal) : undefined;
+    const providerMask = input.mask
+      ? await prepareProviderImageInput(provider, input.mask, signal, { allowInlineData: true })
+      : undefined;
     const payload = build65535ImageTaskRequest(rawModelId, {
       ...input,
       count,

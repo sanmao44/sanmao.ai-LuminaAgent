@@ -7,8 +7,6 @@ import {
 import type { ImageCreationSettings } from "../creation/settings";
 import {
   MAX_IMAGE_REFERENCES,
-  type CanvasImageIntentPreview,
-  type CanvasImageIntentPreviewRequest,
   type ImageRequestMode,
   type ImageRequestOperation,
 } from "@/packages/contracts/creative";
@@ -26,8 +24,17 @@ export function canvasImageRequestCapabilities(
 
 export type CanvasImageIntentSubmission = {
   operation: ImageRequestOperation;
-  intentPreview?: CanvasImageIntentPreview;
 };
+
+function requestsPreservingStyleConversion(prompt: string) {
+  const text = prompt.trim();
+  if (!text) return false;
+  const asksForNewComposition = /(?:重新(?:设计|构图|创作)|新(?:的)?(?:人物|角色|场景|构图|画面)|换成(?:另一个|不同的)|生成(?:一张|一个)?新的)/iu.test(text);
+  if (asksForNewComposition) return false;
+  const requestsConversion = /(?:变成|变为|改成|改为|转成|转为|转换(?:成|为)?|转化(?:成|为)?|画成|重绘(?:成|为)|渲染成|turn\s+(?:it|this)\s+into|convert\s+(?:it|this)\s+to)/iu.test(text);
+  const namesStyle = /(?:插画|动画|动漫|漫画|卡通|水彩|油画|素描|线稿|水墨|版画|像素(?:画|风)?|手绘|厚涂|黏土|粘土|三维|二次元|赛博朋克|胶片|illustration|anime|comic|watercolor|oil\s+painting|sketch|3d\s+render|photorealistic)(?:风格|画风|风)?/iu.test(text);
+  return requestsConversion && namesStyle;
+}
 
 export async function resolveCanvasImageIntentForSubmit(input: {
   requestMode: ImageRequestMode;
@@ -36,28 +43,17 @@ export async function resolveCanvasImageIntentForSubmit(input: {
   hasMask: boolean;
   modelId: string;
   models?: readonly RegistryModel[];
-  preview: (
-    request: CanvasImageIntentPreviewRequest,
-    signal?: AbortSignal,
-  ) => Promise<CanvasImageIntentPreview>;
-  signal?: AbortSignal;
 }): Promise<CanvasImageIntentSubmission> {
   let operation: ImageRequestOperation;
-  let intentPreview: CanvasImageIntentPreview | undefined;
 
   if (input.requestMode !== "auto") {
     operation = input.requestMode;
   } else if (input.hasMask) {
     operation = "edit";
-  } else if (!input.imageReferenceCount) {
-    operation = "generate";
+  } else if (input.imageReferenceCount === 1 && requestsPreservingStyleConversion(input.prompt)) {
+    operation = "edit";
   } else {
-    intentPreview = await input.preview({
-      prompt: input.prompt,
-      imageReferenceCount: input.imageReferenceCount,
-      hasMask: false,
-    }, input.signal);
-    operation = intentPreview.operation;
+    operation = input.imageReferenceCount ? "reference-generate" : "generate";
   }
 
   const selectedModelId = input.modelId.trim();
@@ -77,15 +73,12 @@ export async function resolveCanvasImageIntentForSubmit(input: {
         capability === "generate" ? "生图" : capability === "edit" ? "改图" : "参考图",
       );
       throw new Error(
-        `JEV 判定本次为${operationLabel}，但所选模型「${selectedModel.displayName}」缺少${capabilityLabels.join("、")}能力。请切换到自动或支持该操作的模型。`,
+        `当前节点操作为${operationLabel}，但所选模型「${selectedModel.displayName}」缺少${capabilityLabels.join("、")}能力。请切换到自动或支持该操作的模型。`,
       );
     }
   }
 
-  return {
-    operation,
-    ...(intentPreview ? { intentPreview } : {}),
-  };
+  return { operation };
 }
 
 export type CanvasImageReferenceRequest =

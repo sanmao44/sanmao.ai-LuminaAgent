@@ -24,6 +24,7 @@ function Write-NetworkModeStatus([string]$State, [int]$ProgressPercent, [string]
     $startedAt = if ($previous -and [string]$previous.operationId -eq $OperationId -and $previous.startedAt) { [string]$previous.startedAt } else { (Get-Date).ToUniversalTime().ToString('o') }
     $payload = [ordered]@{
       operationId = $OperationId
+      helperPid = $PID
       state = $State
       targetMode = $TargetMode
       startedAt = $startedAt

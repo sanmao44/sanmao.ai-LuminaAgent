@@ -52,6 +52,9 @@ const CLAIMED_RUNTIME_RESTART_STATES = new Set<RuntimeRestartStatus['state']>([
   'building',
   'rolling-back',
   'completed',
+  // A helper can fail and exit before the route's first status poll. Its
+  // terminal status still proves that it handled the operation.
+  'failed',
   'failed-rolled-back',
 ]);
 
@@ -68,8 +71,12 @@ export function hasRuntimeHelperClaim(input: {
     && Number.isSafeInteger(lockPid)
     && lockPid > 0
     && lockPid !== input.processId;
+  const statusHelperPid = Number(input.status?.helperPid);
+  const statusNeedsHelperIdentity = input.status?.state === 'failed' || input.status?.state === 'failed-rolled-back';
   const statusClaimed = input.status?.operationId === input.operationId
-    && CLAIMED_RUNTIME_RESTART_STATES.has(input.status.state);
+    && CLAIMED_RUNTIME_RESTART_STATES.has(input.status.state)
+    && (!statusNeedsHelperIdentity
+      || (Number.isSafeInteger(statusHelperPid) && statusHelperPid > 0 && statusHelperPid !== input.processId));
   return lockClaimed || statusClaimed;
 }
 

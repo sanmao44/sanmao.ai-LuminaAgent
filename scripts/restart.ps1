@@ -23,6 +23,7 @@ function Write-RestartStatus([string]$State, [string]$Error = '', [bool]$RolledB
     New-Item -ItemType Directory -Force -Path $parent | Out-Null
     $payload = [ordered]@{
       operationId = $OperationId
+      helperPid = $PID
       state = $State
       updatedAt = (Get-Date).ToUniversalTime().ToString('o')
       rolledBack = $RolledBack
