@@ -26,6 +26,7 @@ type RuntimeHelperHandle = {
   child: ChildProcess;
   stdout: string;
   stderr: string;
+  launcherExitsAfterSpawn: boolean;
 };
 
 function appendRuntimeHelperOutput(current: string, chunk: unknown) {
@@ -99,22 +100,23 @@ async function spawnRuntimeHelper(script: string, operationId: string, token: st
   const root = process.cwd();
   const scriptPath = path.join(root, 'scripts', process.platform === 'win32' ? `${script}.ps1` : `${script}.sh`);
   if (process.platform === 'win32') {
-    const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, '-Port', String(port), '-OperationId', operationId, '-OperationToken', token];
+    const launcherPath = path.join(root, 'scripts', 'runtime-helper-launcher.ps1');
+    const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', launcherPath, '-Helper', script, '-Port', String(port), '-OperationId', operationId, '-OperationToken', token];
     if (targetMode) args.push('-TargetMode', targetMode);
     const env = targetMode
       ? { ...process.env, SANMAO_ADMIN_PASSWORD: targetMode === 'lan' ? lanPassword : '' }
       : process.env;
-    const child = spawn('powershell.exe', args, { cwd: root, detached: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env });
+    const child = spawn('powershell.exe', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env });
     const output = captureRuntimeHelperOutput(child);
     await waitForSpawn(child);
     child.unref();
-    return { child, ...output };
+    return { child, ...output, launcherExitsAfterSpawn: true };
   }
   const child = spawn('sh', [scriptPath, String(port), operationId, token], { cwd: root, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const output = captureRuntimeHelperOutput(child);
   await waitForSpawn(child);
   child.unref();
-  return { child, ...output };
+  return { child, ...output, launcherExitsAfterSpawn: false };
 }
 
 async function waitForRuntimeHelperClaim(helper: RuntimeHelperHandle, token: string, operationId: string) {
@@ -134,7 +136,7 @@ async function waitForRuntimeHelperClaim(helper: RuntimeHelperHandle, token: str
     // after claiming it. A missing lock read can be a short Windows rename gap;
     // keep polling while the child is alive instead of treating it as lost.
     if (lock && lock.token !== token) return { claimed: false, reason: '重启任务锁已被其他操作替换。' };
-    if (child.exitCode !== null) return { claimed: false, reason: `启动辅助进程提前退出（退出码 ${child.exitCode}）。` };
+    if (child.exitCode !== null && !(helper.launcherExitsAfterSpawn && child.exitCode === 0)) return { claimed: false, reason: `启动辅助进程提前退出（退出码 ${child.exitCode}）。` };
     if (child.signalCode !== null) return { claimed: false, reason: `启动辅助进程被信号 ${child.signalCode} 终止。` };
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
