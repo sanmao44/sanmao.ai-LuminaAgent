@@ -61,7 +61,7 @@ import {
   canvasImageRequestOperation,
 } from "@/lib/canvas/image-reference-request";
 import { modelSupportsCapabilityRequirements } from "@/lib/model-picker";
-import { MAX_IMAGE_REFERENCES } from "@/packages/contracts/creative";
+import { MAX_IMAGE_REFERENCES, type ImageRequestMode } from "@/packages/contracts/creative";
 import { getVideoModelLimits, type VideoModelInputContext } from "@/lib/video-model-limits";
 import type { ModelCapability } from "@/lib/types";
 import { canvasMentionOption } from "@/components/canvas/mention-options";
@@ -369,9 +369,11 @@ function CanvasNodeEditorPopover({
   const imageRequestOperation = imageParams
     ? isOutpaintSource
       ? "reference-generate"
-      : canUseCurrentImageAsReference
-      ? canvasImageRequestOperation(imageParams, { useCurrentImageAsReference })
-      : canvasImageRequestOperation(imageParams)
+      : canvasImageRequestOperation(imageParams, {
+          useCurrentImageAsReference: canUseCurrentImageAsReference ? useCurrentImageAsReference : undefined,
+          imageReferenceCount: imageReferenceIds.size,
+          models: runtime?.models,
+        })
     : "auto";
   const imageRequiredCapabilities: ModelCapability[] = imageParams
     ? canvasImageRequestCapabilities(imageRequestOperation, imageReferenceIds.size)
@@ -1039,6 +1041,23 @@ function CanvasNodeEditorPopover({
                           : "已关闭，本次不提交当前图片"}
                     </small>
                   </span>
+                </label>
+              )}
+              {imageParams && imageReferenceIds.size > 0 && !imageParams.mask && !isOutpaintSource && (
+                <label className="canvas-image-reference-mode">
+                  <span>参考图用途</span>
+                  <select
+                    aria-label="参考图用途"
+                    value={imageParams.imageRequestMode || "auto"}
+                    onChange={(event) => onEditorParamsChange(node, {
+                      ...imageParams,
+                      imageRequestMode: event.currentTarget.value as ImageRequestMode,
+                    })}
+                  >
+                    <option value="auto">自动（单图优先改图）</option>
+                    <option value="edit">改图（保留原图主体）</option>
+                    <option value="reference-generate">参考生成（允许重构）</option>
+                  </select>
                 </label>
               )}
               {node.type === "generator" && (

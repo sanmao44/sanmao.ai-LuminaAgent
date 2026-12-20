@@ -6218,7 +6218,6 @@ export default function SuperCanvas() {
                 requestMode: imageRequest?.ok
                   ? imageRequest.imageOperation
                   : canvasImageRequestOperation(imageParams),
-                prompt,
                 imageReferenceCount: imageReferences.length,
                 hasMask: Boolean(imageParams.mask),
                 modelId: imageParams.model,
@@ -7028,7 +7027,6 @@ export default function SuperCanvas() {
     try {
       imageIntent = await resolveCanvasImageIntentForSubmit({
         requestMode: imageReferenceRequest.imageOperation,
-        prompt: imageReferenceRequest.prompt,
         imageReferenceCount: apiReferences.length,
         hasMask: Boolean(params.mask || outpaintMaskUrl),
         modelId: params.model,
@@ -8100,7 +8098,6 @@ export default function SuperCanvas() {
       try {
         imageIntent = await resolveCanvasImageIntentForSubmit({
           requestMode: preparedImageRequest.imageOperation,
-          prompt: preparedImageRequest.prompt,
           imageReferenceCount: refs.length,
           hasMask: Boolean(preparedImageRequest.params.mask),
           modelId: preparedImageRequest.params.model,
@@ -8125,7 +8122,6 @@ export default function SuperCanvas() {
         try {
           const validatedIntent = await resolveCanvasImageIntentForSubmit({
             requestMode: operation,
-            prompt: preparedImageRequest.prompt,
             imageReferenceCount: refs.length,
             hasMask: false,
             modelId: preparedImageRequest.params.model,

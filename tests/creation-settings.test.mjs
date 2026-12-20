@@ -313,6 +313,17 @@ test('image settings retain local-edit annotations in the persisted mask', () =>
   assert.equal(result.mask?.moveSourceMaskUrl, '/legacy-source-mask.png');
 });
 
+test('image settings persist the explicit reference operation without leaking it to provider parameters', () => {
+  const result = settings.normalizeImageCreationSettings({
+    kind: 'image',
+    model: 'gpt-image-2-n',
+    imageRequestMode: 'reference-generate',
+  }, runtime);
+
+  assert.equal(result.imageRequestMode, 'reference-generate');
+  assert.equal(settings.imageModelParametersFromSettings(result).imageRequestMode, undefined);
+});
+
 test('image settings preserve documented Cangyuan quality and output format values', () => {
   const result = settings.normalizeImageCreationSettings({
     kind: 'image',

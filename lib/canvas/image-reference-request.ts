@@ -26,42 +26,54 @@ export type CanvasImageIntentSubmission = {
   operation: ImageRequestOperation;
 };
 
-function requestsPreservingStyleConversion(prompt: string) {
-  const text = prompt.trim();
-  if (!text) return false;
-  const asksForNewComposition = /(?:重新(?:设计|构图|创作)|新(?:的)?(?:人物|角色|场景|构图|画面)|换成(?:另一个|不同的)|生成(?:一张|一个)?新的)/iu.test(text);
-  if (asksForNewComposition) return false;
-  const requestsConversion = /(?:变成|变为|改成|改为|转成|转为|转换(?:成|为)?|转化(?:成|为)?|画成|重绘(?:成|为)|渲染成|turn\s+(?:it|this)\s+into|convert\s+(?:it|this)\s+to)/iu.test(text);
-  const namesStyle = /(?:插画|动画|动漫|漫画|卡通|水彩|油画|素描|线稿|水墨|版画|像素(?:画|风)?|手绘|厚涂|黏土|粘土|三维|二次元|赛博朋克|胶片|illustration|anime|comic|watercolor|oil\s+painting|sketch|3d\s+render|photorealistic)(?:风格|画风|风)?/iu.test(text);
-  return requestsConversion && namesStyle;
+function availableImageModels(models?: readonly RegistryModel[]) {
+  return (models || []).filter((model) => model.enabled !== false && model.published !== false);
+}
+
+export function resolveCanvasImageRequestOperation(input: {
+  requestMode: ImageRequestMode;
+  imageReferenceCount: number;
+  hasMask: boolean;
+  modelId?: string;
+  models?: readonly RegistryModel[];
+}): ImageRequestOperation {
+  if (input.hasMask) return "edit";
+  if (input.requestMode !== "auto") return input.requestMode;
+  if (input.imageReferenceCount < 1) return "generate";
+  if (input.imageReferenceCount > 1) return "reference-generate";
+
+  const selectedModelId = String(input.modelId || "").trim();
+  const selectedModel = selectedModelId && selectedModelId !== "auto"
+    ? input.models?.find((model) => model.id === selectedModelId)
+    : undefined;
+  if (selectedModel) {
+    return modelSupportsCapabilityRequirements(selectedModel, ["edit"])
+      ? "edit"
+      : "reference-generate";
+  }
+
+  return availableImageModels(input.models).some((model) =>
+    modelSupportsCapabilityRequirements(model, ["edit"]),
+  ) ? "edit" : "reference-generate";
 }
 
 export async function resolveCanvasImageIntentForSubmit(input: {
   requestMode: ImageRequestMode;
-  prompt: string;
   imageReferenceCount: number;
   hasMask: boolean;
   modelId: string;
   models?: readonly RegistryModel[];
 }): Promise<CanvasImageIntentSubmission> {
-  let operation: ImageRequestOperation;
-
-  if (input.requestMode !== "auto") {
-    operation = input.requestMode;
-  } else if (input.hasMask) {
-    operation = "edit";
-  } else if (input.imageReferenceCount === 1 && requestsPreservingStyleConversion(input.prompt)) {
-    operation = "edit";
-  } else {
-    operation = input.imageReferenceCount ? "reference-generate" : "generate";
+  const selectedModelId = input.modelId.trim();
+  const selectedModel = selectedModelId && selectedModelId !== "auto"
+    ? input.models?.find((model) => model.id === selectedModelId)
+    : undefined;
+  if (selectedModelId && selectedModelId !== "auto" && input.models && !selectedModel) {
+    throw new Error("当前选择的图片模型已不可用，请切换到自动或重新选择模型。");
   }
 
-  const selectedModelId = input.modelId.trim();
-  if (selectedModelId && selectedModelId !== "auto" && input.models) {
-    const selectedModel = input.models.find((model) => model.id === selectedModelId);
-    if (!selectedModel) {
-      throw new Error("当前选择的图片模型已不可用，请切换到自动或重新选择模型。");
-    }
+  const operation = resolveCanvasImageRequestOperation(input);
+  if (selectedModel) {
     const requiredCapabilities = canvasImageRequestCapabilities(operation, input.imageReferenceCount);
     if (!modelSupportsCapabilityRequirements(selectedModel, requiredCapabilities)) {
       const operationLabel = operation === "edit"
@@ -203,10 +215,25 @@ export function prepareCanvasImageReferenceRequest(input: {
 }
 
 export function canvasImageRequestOperation(
-  params: Pick<ImageCreationSettings, "mask">,
-  options: { useCurrentImageAsReference?: boolean } = {},
+  params: Partial<Pick<ImageCreationSettings, "mask" | "imageRequestMode" | "model">>,
+  options: {
+    useCurrentImageAsReference?: boolean;
+    imageReferenceCount?: number;
+    models?: readonly RegistryModel[];
+  } = {},
 ): ImageRequestMode {
-  return params.mask && options.useCurrentImageAsReference !== false ? "edit" : "auto";
+  const requestMode = params.imageRequestMode || "auto";
+  const hasMask = Boolean(params.mask && options.useCurrentImageAsReference !== false);
+  if (hasMask) return "edit";
+  if (requestMode !== "auto") return requestMode;
+  if (options.imageReferenceCount === undefined) return "auto";
+  return resolveCanvasImageRequestOperation({
+    requestMode,
+    imageReferenceCount: options.imageReferenceCount,
+    hasMask,
+    modelId: params.model,
+    models: options.models,
+  });
 }
 
 export function canvasCurrentImageReferenceDefault(

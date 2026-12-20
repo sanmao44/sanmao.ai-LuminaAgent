@@ -29,7 +29,7 @@ export default function AdminAccessGate({ children, initialRequired = true }: Ad
   useEffect(() => {
     let active = true;
     const cached = readCachedAdminSession();
-    if (cached) {
+    if (cached && !initialRequired) {
       setRequired(cached.required);
       setAuthenticated(cached.authenticated);
       setLoading(false);
@@ -117,8 +117,8 @@ export default function AdminAccessGate({ children, initialRequired = true }: Ad
       <section className="canvas-access-card">
         <span className="canvas-access-mark"><WorkspaceIcon name="user" size={24} /></span>
         <span className="canvas-access-eyebrow">LAN WORKSPACE</span>
-        <h1>进入超级画板</h1>
-        <p>这是同一台电脑上的局域网共享画布，请输入管理员密码继续。</p>
+        <h1>进入 SANMAO.AI</h1>
+        <p>此服务已开启局域网访问。请输入运行主机设置的管理员密码，以使用共享应用。</p>
         <form onSubmit={login}>
           <label>
             <span>管理员密码</span>

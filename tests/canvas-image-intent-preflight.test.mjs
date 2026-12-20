@@ -35,63 +35,59 @@ const imageRequest = await loadTypeScript('../lib/canvas/image-reference-request
 });
 const taskRecovery = createTsRequire(fileURLToPath(new URL('../lib/', import.meta.url)))('./canvas/task-recovery.ts');
 
-test('Canvas image preflight picks reference generation locally without calling JEV', async () => {
+test('Canvas auto mode uses model capability for one connected image, independent of prompt wording', async () => {
+  const editModel = {
+    id: 'edit-model', displayName: 'Edit model', kind: 'image',
+    capabilities: ['generate', 'edit', 'reference'],
+  };
+  const edit = await imageRequest.resolveCanvasImageIntentForSubmit({
+    requestMode: 'auto', imageReferenceCount: 1, hasMask: false,
+    modelId: 'edit-model', models: [editModel],
+  });
+  const differentlyWordedRequest = await imageRequest.resolveCanvasImageIntentForSubmit({
+    requestMode: 'auto', imageReferenceCount: 1, hasMask: false,
+    modelId: 'edit-model', models: [editModel],
+  });
+
+  assert.equal(edit.operation, 'edit');
+  assert.equal(differentlyWordedRequest.operation, 'edit');
+});
+
+test('Canvas auto mode uses reference generation when the selected model has no edit capability', async () => {
+  const referenceModel = {
+    id: 'reference-model', displayName: 'Reference model', kind: 'image',
+    capabilities: ['generate', 'reference'],
+  };
   const result = await imageRequest.resolveCanvasImageIntentForSubmit({
-    requestMode: 'auto',
-    prompt: 'Use the connected image as a visual reference',
-    imageReferenceCount: 1,
-    hasMask: false,
-    modelId: 'auto',
+    requestMode: 'auto', imageReferenceCount: 1, hasMask: false,
+    modelId: 'reference-model', models: [referenceModel],
   });
 
   assert.equal(result.operation, 'reference-generate');
 });
 
-test('Canvas preserves the source image for explicit style conversions while keeping new compositions in reference mode', async () => {
-  const illustration = await imageRequest.resolveCanvasImageIntentForSubmit({
-    requestMode: 'auto',
-    prompt: '变成插画风',
-    imageReferenceCount: 1,
-    hasMask: false,
-    modelId: 'auto',
-  });
-  const render = await imageRequest.resolveCanvasImageIntentForSubmit({
-    requestMode: 'auto',
-    prompt: '变成三维写实渲染风格',
-    imageReferenceCount: 1,
-    hasMask: false,
-    modelId: 'auto',
-  });
-  const newComposition = await imageRequest.resolveCanvasImageIntentForSubmit({
-    requestMode: 'auto',
-    prompt: '以参考图为灵感，生成一张新的夏日海报',
-    imageReferenceCount: 1,
-    hasMask: false,
-    modelId: 'auto',
-  });
-
-  assert.equal(illustration.operation, 'edit');
-  assert.equal(render.operation, 'edit');
-  assert.equal(newComposition.operation, 'reference-generate');
-});
-
 test('Canvas image preflight resolves explicit operations, masks, references, and text-only generation locally', async () => {
   const explicit = await imageRequest.resolveCanvasImageIntentForSubmit({
-    requestMode: 'reference-generate', prompt: 'new image', imageReferenceCount: 1,
+    requestMode: 'reference-generate', imageReferenceCount: 1,
     hasMask: false, modelId: 'auto',
   });
   const masked = await imageRequest.resolveCanvasImageIntentForSubmit({
-    requestMode: 'auto', prompt: 'edit', imageReferenceCount: 1,
+    requestMode: 'auto', imageReferenceCount: 1,
     hasMask: true, modelId: 'auto',
   });
   const textOnly = await imageRequest.resolveCanvasImageIntentForSubmit({
-    requestMode: 'auto', prompt: 'new image', imageReferenceCount: 0,
+    requestMode: 'auto', imageReferenceCount: 0,
     hasMask: false, modelId: 'auto',
+  });
+  const multipleReferences = await imageRequest.resolveCanvasImageIntentForSubmit({
+    requestMode: 'auto', imageReferenceCount: 2, hasMask: false,
+    modelId: 'auto',
   });
 
   assert.equal(explicit.operation, 'reference-generate');
   assert.equal(masked.operation, 'edit');
   assert.equal(textOnly.operation, 'generate');
+  assert.equal(multipleReferences.operation, 'reference-generate');
 });
 
 test('a saved local-edit mask enables the current source image unless the user chose otherwise', () => {
@@ -105,7 +101,7 @@ test('a saved local-edit mask enables the current source image unless the user c
 
 test('Canvas image preflight validates an explicitly selected node operation', async () => {
   await assert.rejects(imageRequest.resolveCanvasImageIntentForSubmit({
-    requestMode: 'edit', prompt: 'Modify this reference', imageReferenceCount: 1,
+    requestMode: 'edit', imageReferenceCount: 1,
     hasMask: false,
     modelId: 'reference-only',
     models: [{ id: 'reference-only', displayName: 'Reference only', kind: 'image', capabilities: ['generate', 'reference'] }],

@@ -1,5 +1,5 @@
 import type { PublicState, RegistryModel } from "../types";
-import type { ImageModelParameters, ImageOutputFormat } from "@/packages/contracts/creative";
+import type { ImageModelParameters, ImageOutputFormat, ImageRequestMode } from "@/packages/contracts/creative";
 import { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } from "@/lib/65535-image-capabilities";
 import { parseVideoModelParameterValues, type VideoModelParameterValues } from "@/packages/contracts/video-generation";
 import { getLastModelCall } from "../model-preferences";
@@ -39,6 +39,8 @@ export type CanvasMaskAsset = {
 export type ImageCreationSettings = Omit<ImageModelParameters, "resolution"> & {
   kind: "image";
   model: string;
+  /** Select how attached images participate in this image request. */
+  imageRequestMode?: ImageRequestMode;
   aspect: string;
   customAspectWidth: number;
   customAspectHeight: number;
@@ -537,6 +539,10 @@ export function normalizeImageCreationSettings(
     raw.backgroundMode === "opaque"
       ? raw.backgroundMode
       : "auto";
+  const imageRequestMode: ImageRequestMode =
+    raw.imageRequestMode === "edit" || raw.imageRequestMode === "reference-generate"
+      ? raw.imageRequestMode
+      : "auto";
   const qualityValues = ["auto", "low", "medium", "high", "xhigh", "max", "1", "4", "1k", "2k", "4k", "8k"] as const;
   const quality = gptImage2N
     ? "自动" as ImageCreationSettings["quality"]
@@ -593,6 +599,7 @@ export function normalizeImageCreationSettings(
   return {
     kind: "image",
     model: modelId,
+    ...(imageRequestMode !== "auto" ? { imageRequestMode } : {}),
     aspect: IMAGE_RATIOS.includes(
       aspectCandidate as (typeof IMAGE_RATIOS)[number],
     ) || (isCangyuan && cangyuanSizeValues.has(aspectCandidate.toLowerCase()))

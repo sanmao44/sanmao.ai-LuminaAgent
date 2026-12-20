@@ -117,7 +117,7 @@ test('network mode can be changed from both settings surfaces on the host comput
   // 否则页面里的重启/切换请求会被当成跨站而全部 403。
   assert.match(route, /request\.headers\.get\('x-forwarded-host'\) \|\| request\.headers\.get\('host'\)/);
   assert.match(read('app/api/update/apply/route.ts'), /request\.headers\.get\('x-forwarded-host'\) \|\| request\.headers\.get\('host'\)/);
-  assert.match(switcher, /'-NonInteractive', '-FreeRelay', '-OperationToken'/);
+  assert.match(switcher, /'-NonInteractive', '-FreeRelay', '-SkipBuild', '-OperationToken'/);
   assert.match(switcher, /failed-rolled-back/);
   assert.match(component, /action: mode === 'lan' \? 'switch-lan' : 'switch-local'/);
   assert.match(component, /局域网共享/);

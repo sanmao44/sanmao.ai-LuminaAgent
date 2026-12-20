@@ -48,6 +48,8 @@ import './workspace-icons.css';
 import './desktop-workspaces.css';
 import LocalLifecycle from '@/components/LocalLifecycle';
 import MotionPreference from '@/components/MotionPreference';
+import AdminAccessGate from '@/components/AdminAccessGate';
+import LanPresenceTracker from '@/components/LanPresenceTracker';
 
 export const viewport: Viewport = {
   colorScheme: 'light dark',
@@ -100,7 +102,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         <script dangerouslySetInnerHTML={{ __html: themeBootScript }} />
         <script dangerouslySetInnerHTML={{ __html: reloadCleanupScript }} />
       </head>
-      <body><MotionPreference /><LocalLifecycle />{children}</body>
+      <body><MotionPreference /><LocalLifecycle /><AdminAccessGate initialRequired={true}><LanPresenceTracker />{children}</AdminAccessGate></body>
     </html>
   );
 }

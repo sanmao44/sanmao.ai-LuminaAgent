@@ -1814,10 +1814,57 @@ test('65535 GPT Image submits a local data-URL reference through the native task
     assert.equal(calls.length, 1);
     assert.equal(calls[0].url, 'https://task-api-1-cn.65535.space/v1/tasks');
     const submitted = JSON.parse(calls[0].init.body);
-    assert.deepEqual(submitted.input.image_urls, [reference]);
+    assert.equal(submitted.input.image, reference);
+    assert.equal('image_urls' in submitted.input, false);
   } finally {
     globalThis.fetch = previousFetch;
   }
+});
+
+test('65535 image edit submits the single reference and mask through the native task contract', async () => {
+  const previousFetch = globalThis.fetch;
+  const calls = [];
+  const reference = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/rE8AAAAASUVORK5CYII=';
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    return new Response(JSON.stringify({
+      id: 'gpt-image-edit-task',
+      status: 'done',
+      result_urls: ['https://cdn.example.test/edited.png'],
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+
+  try {
+    const images = await providers.editImage({
+      type: 'openai-compatible',
+      platform: '65535',
+      baseUrl: 'https://api2.65535.space/v1',
+      apiKey: 'test-key',
+    }, 'gpt-image-2.6-sunburst', {
+      prompt: '保留原图主体，按要求编辑',
+      references: [reference],
+      mask: reference,
+    });
+
+    assert.deepEqual(images, [{ url: 'https://cdn.example.test/edited.png' }]);
+    assert.equal(calls.length, 1);
+    const submitted = JSON.parse(calls[0].init.body);
+    assert.equal(submitted.input.image, reference);
+    assert.equal(submitted.input.mask, reference);
+    assert.equal('image_urls' in submitted.input, false);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test('65535 native image tasks use image_urls only for multiple references', () => {
+  const references = ['data:image/png;base64,a', 'data:image/jpeg;base64,b'];
+  const request = providers.build65535ImageTaskRequest('gpt-image-2.6', {
+    prompt: 'combine the images', references,
+  });
+
+  assert.deepEqual(request.input.image_urls, references);
+  assert.equal('image' in request.input, false);
 });
 
 test('65535 Banana 3 preserves an opted-in thought summary from the completed image task', async () => {

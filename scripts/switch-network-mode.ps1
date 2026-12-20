@@ -89,19 +89,19 @@ try {
   Claim-NetworkModeLock
   Write-NetworkModeStatus 'stopping' 8 '正在停止当前服务。'
   $startScript = Join-Path $PSScriptRoot 'start.ps1'
-  $arguments = @('-Port', [string]$Port, '-NonInteractive', '-FreeRelay', '-OperationToken', $OperationToken, '-RuntimeOperationId', $OperationId)
+  $arguments = @('-Port', [string]$Port, '-NonInteractive', '-FreeRelay', '-SkipBuild', '-OperationToken', $OperationToken, '-RuntimeOperationId', $OperationId)
   if ($TargetMode -eq 'lan') {
     if ([string]::IsNullOrWhiteSpace($env:SANMAO_ADMIN_PASSWORD) -or $env:SANMAO_ADMIN_PASSWORD.Trim().Length -lt 8) { throw '局域网管理员密码无效。' }
     $arguments += @('-Lan', '-PersistLanPassword')
   } else {
     $arguments += '-LocalMode'
   }
-  Write-NetworkModeStatus 'building' 14 '正在检查运行环境和依赖。'
+  Write-NetworkModeStatus 'building' 14 '正在检查现有网页构建和运行环境。'
   if ((Invoke-SanmaoModeScript $startScript $arguments) -ne 0) {
     $failure = '服务切换失败，请查看启动日志。'
     Write-NetworkModeStatus 'rolling-back' 88 '切换没有完成，正在恢复原有网络模式。' $failure
     $previousMode = if ($TargetMode -eq 'lan') { 'local' } else { 'lan' }
-    $rollbackArguments = @('-Port', [string]$Port, '-NonInteractive', '-FreeRelay', '-OperationToken', $OperationToken, '-RuntimeOperationId', $OperationId)
+    $rollbackArguments = @('-Port', [string]$Port, '-NonInteractive', '-FreeRelay', '-SkipBuild', '-OperationToken', $OperationToken, '-RuntimeOperationId', $OperationId)
     if ($previousMode -eq 'lan') {
       $rollbackArguments += @('-Lan', '-PersistLanPassword')
     } else {

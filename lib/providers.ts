@@ -1539,7 +1539,11 @@ export function build65535ImageTaskRequest(rawModelId: string, input: ImageModel
       ...(input.quality && !['自动', 'auto'].includes(input.quality) && !isGptImage2N && !task ? { quality: input.quality } : {}),
       ...(input.count && input.count > 1 && !isGptImage2N ? { n: input.count } : {}),
       ...(input.responseFormat ? { response_format: input.responseFormat } : {}),
-      ...(references.length ? { image_urls: references } : {}),
+      ...(references.length === 1
+        ? { image: references[0] }
+        : references.length > 1
+          ? { image_urls: references }
+          : {}),
       ...(input.mask ? { mask: input.mask } : {}),
       ...(input.complexity ? { complexity: input.complexity } : {}),
       ...(Object.keys(generationConfig).length ? { generationConfig } : {}),
@@ -2593,7 +2597,10 @@ export function buildImageEditRequestBody(provider: RuntimeProvider, rawModelId:
     n: count,
     size,
   };
-  if (is65535Provider(provider) || isApimartProvider(provider)) jsonBody.image_urls = references;
+  if (is65535Provider(provider)) {
+    if (references.length === 1) jsonBody.image = references[0];
+    else jsonBody.image_urls = references;
+  } else if (isApimartProvider(provider)) jsonBody.image_urls = references;
   else jsonBody.images = references.map((image_url) => ({ image_url }));
   if (input.quality && input.quality !== '自动') jsonBody.quality = input.quality;
   if (input.resolution && input.aspectRatio === '自动' && input.sizeMode !== 'custom') jsonBody.resolution = input.resolution;

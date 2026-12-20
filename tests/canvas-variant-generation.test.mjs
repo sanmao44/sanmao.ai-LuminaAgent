@@ -247,7 +247,7 @@ test("keeps masked image variants on the edit operation", () => {
   assert.equal(request.moveGuideUrl, base.params.mask.sourceUrl);
 });
 
-test("unmasked canvas images defer semantic operation choice while masks remain explicit edits", () => {
+test("canvas image operation follows the saved request mode and model capabilities", () => {
   assert.equal(
     imageReferenceRequest.canvasImageRequestOperation({}, { useCurrentImageAsReference: true }),
     "auto",
@@ -263,5 +263,29 @@ test("unmasked canvas images defer semantic operation choice while masks remain 
       mask: { url: "data:image/png;base64,mask", sourceUrl: "data:image/png;base64,source" },
     }),
     "edit",
+  );
+  assert.equal(
+    imageReferenceRequest.canvasImageRequestOperation({ imageRequestMode: "reference-generate" }),
+    "reference-generate",
+  );
+  assert.equal(
+    imageReferenceRequest.canvasImageRequestOperation(
+      { model: "edit-model" },
+      {
+        imageReferenceCount: 1,
+        models: [{ id: "edit-model", displayName: "Edit", kind: "image", capabilities: ["edit"] }],
+      },
+    ),
+    "edit",
+  );
+  assert.equal(
+    imageReferenceRequest.canvasImageRequestOperation(
+      { model: "reference-model" },
+      {
+        imageReferenceCount: 1,
+        models: [{ id: "reference-model", displayName: "Reference", kind: "image", capabilities: ["generate", "reference"] }],
+      },
+    ),
+    "reference-generate",
   );
 });
