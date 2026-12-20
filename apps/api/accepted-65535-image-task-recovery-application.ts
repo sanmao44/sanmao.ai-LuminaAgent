@@ -55,6 +55,8 @@ type Dependencies = {
     taskId: string;
     imageTask?: ImageTask;
     providerResultUrls?: string[];
+    storagePath?: string;
+    deferLogPersistence: boolean;
     allowSvgOutput: boolean;
     signal?: AbortSignal;
   }) => Promise<Accepted65535TaskRecoveryOutcome>;
@@ -85,18 +87,42 @@ function isKnown65535RasterResultBundle(taskId: string, urls: string[]): boolean
   });
 }
 
+function canManuallyRecoverLayerLog(log: Accepted65535RecoveryLog | null | undefined, override: string): boolean {
+  return Boolean(log
+    && override
+    && !log.providerTaskId
+    && (log.status === 'pending' || log.status === 'error')
+    && log.imageTask
+    && !log.imageUrls?.some((url) => String(url || '').trim()));
+}
+
+function hasUsableLayerSet(log: Accepted65535RecoveryLog): boolean {
+  return Boolean(log.imageLayerSets?.some((layerSet) => layerSet?.layers?.length));
+}
+
+function canRepairSuccessfulRasterLayerLog(
+  log: Accepted65535RecoveryLog,
+  providerTaskId: string,
+  providerResultUrls: string[] | undefined,
+): boolean {
+  const existingProviderUrls = (log.imageUrls || []).filter((url) => /^https:\/\//i.test(String(url || '').trim()));
+  const taskMatches = log.providerTaskId === providerTaskId
+    || (!log.providerTaskId && existingProviderUrls.length > 0 && existingProviderUrls.every((url) => providerResultUrls?.includes(url)));
+  return Boolean(providerResultUrls
+    && log.status === 'success'
+    && log.imageTask === 'RASTER_LAYERING'
+    && taskMatches
+    && log.imageUrls?.length
+    && !hasUsableLayerSet(log));
+}
+
 /** A bounded check for an already accepted provider task; never resubmits generation. */
 export function canRecoverAccepted65535ImageLog(
   log: Accepted65535RecoveryLog | null | undefined,
   providerTaskIdOverride = '',
 ) {
   const override = String(providerTaskIdOverride || '').trim();
-  const manualLayerRecovery = Boolean(log
-    && override
-    && !log.providerTaskId
-    && log.status === 'error'
-    && log.imageTask
-    && !log.imageUrls?.some((url) => String(url || '').trim()));
+  const manualLayerRecovery = canManuallyRecoverLayerLog(log, override);
   return Boolean(log
     && (log.mode === 'generate' || log.mode === 'edit')
     && (log.providerTaskId || manualLayerRecovery)
@@ -128,7 +154,16 @@ export function createAccepted65535ImageTaskRecoveryApplication(dependencies: De
     if (log.providerTaskId && requestedProviderTaskId && log.providerTaskId !== requestedProviderTaskId) {
       return { status: 'error', message: '服务商任务编号与原任务记录不匹配。', log };
     }
-    if (!canRecoverAccepted65535ImageLog(log, requestedProviderTaskId)) {
+    if (log.status === 'success' && hasUsableLayerSet(log)) {
+      return { status: 'success', message: '这条记录已经保存了可编辑图层。', log };
+    }
+    const manualLayerRecovery = canManuallyRecoverLayerLog(log, requestedProviderTaskId);
+    const repairExistingSuccess = canRepairSuccessfulRasterLayerLog(log, requestedProviderTaskId, providerResultUrls);
+    const deferLogPersistence = repairExistingSuccess || Boolean(manualLayerRecovery && providerResultUrls);
+    if (!repairExistingSuccess && log.status === 'success' && log.imageTask === 'RASTER_LAYERING' && log.imageUrls?.length) {
+      return { status: 'error', message: '修复已成功的分层结果需要提供与原任务匹配的 65535 结果地址。', log };
+    }
+    if (!repairExistingSuccess && !canRecoverAccepted65535ImageLog(log, requestedProviderTaskId)) {
       return { status: 'error', message: '这条记录没有可恢复的 65535 图片任务。', log };
     }
     const providerTaskId = log.providerTaskId || requestedProviderTaskId;
@@ -143,6 +178,8 @@ export function createAccepted65535ImageTaskRecoveryApplication(dependencies: De
         taskId: providerTaskId,
         imageTask: log.imageTask,
         ...(providerResultUrls ? { providerResultUrls } : {}),
+        storagePath: log.storagePath,
+        deferLogPersistence,
         allowSvgOutput: log.imageTask === 'SVG_LAYERING',
         signal: input.signal,
       });
@@ -155,12 +192,16 @@ export function createAccepted65535ImageTaskRecoveryApplication(dependencies: De
       const message = outcome.status === 'persistence_pending'
         ? outcome.message
         : outcome.message || '65535 图片任务仍在处理中，请稍后再次查询。';
+      if (deferLogPersistence) return repairExistingSuccess
+        ? { status: 'error', message, log }
+        : { status: 'pending', message, log };
       await dependencies.finishLog(log.id, {
         status: 'pending', providerTaskId, errorCode: 'provider_result_pending', error: message,
       });
       return { status: 'pending', message, log: { ...log, status: 'pending', providerTaskId, errorCode: 'provider_result_pending', error: message } };
     }
     if (outcome.status === 'error') {
+      if (deferLogPersistence) return { status: 'error', message: outcome.error, log };
       await dependencies.finishLog(log.id, {
         status: 'error', errorCode: 'provider_task_failed', error: outcome.error,
         durationMs: Date.now() - Date.parse(log.createdAt),
@@ -175,6 +216,13 @@ export function createAccepted65535ImageTaskRecoveryApplication(dependencies: De
       ...(requestedProviderTaskId && !log.providerTaskId
         ? { providerTaskId }
         : {}),
+      ...(deferLogPersistence ? {
+        status: 'success' as const,
+        imageCount: outcome.imageCount,
+        imageUrls: outcome.imageUrls,
+        imageLayerSets: outcome.imageLayerSets,
+        storagePath: outcome.storagePath,
+      } : {}),
       error: '',
       errorCode: '',
       ...outcome.metadataPatch,

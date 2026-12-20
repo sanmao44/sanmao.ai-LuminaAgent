@@ -9,6 +9,11 @@ import { createTsRequire } from './ts-require.mjs';
 const limit = 300 * 1024;
 async function fixture(t) {
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'sanmao-snapshot-retention-'));
+  const originalCwd = process.cwd();
+  process.chdir(tmp);
+  const homeDir = path.join(tmp, 'home');
+  const originalHomedir = os.homedir;
+  os.homedir = () => homeDir;
   const data = path.join(tmp, 'data');
   const media = path.join(tmp, 'media');
   const images = path.join(media, 'images');
@@ -21,13 +26,15 @@ async function fixture(t) {
   const previous = new Map(Object.keys(env).map((key) => [key, process.env[key]]));
   Object.assign(process.env, env);
   t.after(async () => {
+    process.chdir(originalCwd);
+    os.homedir = originalHomedir;
     for (const [key, value] of previous) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
     await rm(tmp, { recursive: true, force: true });
   });
-  const load = createTsRequire(process.cwd());
+  const load = createTsRequire(new URL('..', import.meta.url).pathname);
   const snapshots = load('./lib/local-snapshots');
   const mediaStore = load('./lib/local-snapshot-media-store');
   const archive = load('./lib/backup-archive');

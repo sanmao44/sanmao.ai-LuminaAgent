@@ -11,22 +11,27 @@ const recoverAccepted65535ImageTaskApplication = createAccepted65535ImageTaskRec
   finishLog: finishGenerationLog,
   async recoverTask(input): Promise<Accepted65535TaskRecoveryOutcome> {
     let runtime;
-    try {
-      runtime = await getRuntimeImageModelForCapability(input.modelId, input.mode === 'edit' ? 'edit' : 'generate');
-    } catch (error) {
-      return { status: 'unavailable', message: '读取原 65535 接口配置失败：' + (error instanceof Error ? error.message : '未知错误') };
+    if (!input.deferLogPersistence) {
+      try {
+        runtime = await getRuntimeImageModelForCapability(input.modelId, input.mode === 'edit' ? 'edit' : 'generate');
+      } catch (error) {
+        return { status: 'unavailable', message: '读取原 65535 接口配置失败：' + (error instanceof Error ? error.message : '未知错误') };
+      }
+      if (!runtime || !is65535Provider(runtime.provider)) {
+        return { status: 'unavailable', message: '找不到原 65535 接口配置或凭据。请检查接口和模型配置后再查询。' };
+      }
     }
-    if (!runtime || !is65535Provider(runtime.provider)) {
-      return { status: 'unavailable', message: '找不到原 65535 接口配置或凭据。请检查接口和模型配置后再查询。' };
-    }
+    const provider = runtime?.provider;
+    const downloadAuth = provider ? imageDownloadAuth(provider) : undefined;
 
     let providerImages: GeneratedImage[];
     if (input.providerResultUrls) {
       providerImages = input.providerResultUrls.map((url) => ({ url }));
     } else {
+      if (!provider) return { status: 'unavailable', message: '找不到原 65535 接口配置或凭据。请检查接口和模型配置后再查询。' };
       let result;
       try {
-        result = await query65535ImageTask(runtime.provider, input.taskId, {
+        result = await query65535ImageTask(provider, input.taskId, {
           allowSvgOutput: input.allowSvgOutput,
           signal: input.signal,
         });
@@ -38,17 +43,17 @@ const recoverAccepted65535ImageTaskApplication = createAccepted65535ImageTaskRec
     }
 
     const recoveredImages = input.imageTask
-      ? [await compose65535LayeredImage(providerImages, input.imageTask, imageDownloadAuth(runtime.provider))]
+      ? [await compose65535LayeredImage(providerImages, input.imageTask, downloadAuth)]
       : providerImages;
     let stored;
     try {
       stored = await persistGenerationResult({
         images: recoveredImages,
-        storagePath: runtime.provider.imageStoragePath,
+        storagePath: provider?.imageStoragePath || input.storagePath,
         startedAt: Date.parse(input.createdAt) || Date.now(),
         providerFinishedAt: Date.now(),
-        logId: input.logId,
-        downloadAuth: imageDownloadAuth(runtime.provider),
+        ...(input.deferLogPersistence ? {} : { logId: input.logId }),
+        downloadAuth,
       });
     } catch (error) {
       return { status: 'persistence_pending', message: '服务商已返回结果，但本地保存失败，可再次查询原任务恢复：' + (error instanceof Error ? error.message : '未知错误') };

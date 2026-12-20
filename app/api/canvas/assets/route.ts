@@ -8,6 +8,7 @@ import { getDefaultAudioStoragePath } from '@/lib/audio-storage';
 import { writeDurableMediaFile } from '@/lib/media-file-storage';
 import { isTrustedAppRequest } from '@/lib/auth';
 import { beginRuntimeRequest, RuntimeDrainingError } from '@/lib/runtime-operation';
+import { rememberMediaRoots } from '@/lib/media-paths';
 
 export const runtime = 'nodejs';
 
@@ -61,6 +62,10 @@ export async function POST(request: Request) {
     for (const candidate of roots) {
       try {
         await mkdir(candidate, { recursive: true });
+        if (path.resolve(candidate) !== path.resolve(defaultRoot)
+          && !rememberMediaRoots(kind, [candidate])) {
+          throw new Error('无法登记画布素材保存目录');
+        }
         await writeDurableMediaFile(path.join(candidate, filename), body);
         root = candidate;
         break;

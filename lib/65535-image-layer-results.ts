@@ -25,7 +25,9 @@ export async function compose65535LayeredImage(
   }));
   const width = layers[0].width;
   const height = layers[0].height;
-  const hasProviderCompositePreview = layers.length > 1
+  // 65535 returns a background JPG plus four PNGs for a five-layer result.
+  // A six-file bundle has a flattened JPG preview followed by five PNG layers.
+  const hasProviderCompositePreview = layers.length === 6
     && imageMimeFromBytes(layers[0].buffer) === 'image/jpeg'
     && layers.slice(1).every((layer) => imageMimeFromBytes(layer.buffer) === 'image/png')
     && layers.every((layer) => layer.width === width && layer.height === height);
@@ -61,9 +63,7 @@ export async function compose65535LayeredImage(
       name: task === 'SVG_LAYERING'
         ? `SVG 图层 ${index + 1}`
         : index === 0 ? '背景' : `前景 ${index}`,
-      url: hasProviderCompositePreview
-        ? `data:${layer.mime};base64,${layer.buffer.toString('base64')}`
-        : layer.image.url,
+      url: 'data:' + layer.mime + ';base64,' + layer.buffer.toString('base64'),
       mimeType: imageMimeFromBytes(layer.buffer) || layer.mime,
     })),
   };

@@ -6,6 +6,11 @@ import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
 const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-snapshot-key-stability-'));
+const originalCwd = process.cwd();
+process.chdir(root);
+const homeDir = path.join(root, 'home');
+const originalHomedir = os.homedir;
+os.homedir = () => homeDir;
 const dataDir = path.join(root, 'data');
 const providerDir = path.join(root, 'provider');
 const mediaDir = path.join(root, 'media');
@@ -28,6 +33,8 @@ const snapshots = load('./local-snapshots');
 const archive = load('./backup-archive');
 const crypto = load('./backup-crypto');
 test.after(async () => {
+  process.chdir(originalCwd);
+  os.homedir = originalHomedir;
   await rm(root, { recursive: true, force: true });
   for (const [key, value] of previousEnv) {
     if (value === undefined) delete process.env[key];

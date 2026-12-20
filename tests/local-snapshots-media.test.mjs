@@ -7,6 +7,11 @@ import { createTsRequire } from './ts-require.mjs';
 
 // 媒体目录在模块加载时读取环境变量，必须先准备好临时目录再实例化模块。
 const tmp = await mkdtemp(path.join(os.tmpdir(), 'sanmao-snapshot-media-'));
+const originalCwd = process.cwd();
+process.chdir(tmp);
+const homeDir = path.join(tmp, 'home');
+const originalHomedir = os.homedir;
+os.homedir = () => homeDir;
 const dataDir = path.join(tmp, 'data');
 const mediaRoot = path.join(tmp, 'media');
 process.env.SANMAO_DATA_DIR = dataDir;
@@ -17,6 +22,12 @@ const requireTs = createTsRequire(new URL('../lib', import.meta.url).pathname);
 const snapshots = requireTs('./local-snapshots');
 const archive = requireTs('./backup-archive');
 const crypto = requireTs('./backup-crypto');
+
+test.after(async () => {
+  process.chdir(originalCwd);
+  os.homedir = originalHomedir;
+  await rm(tmp, { recursive: true, force: true });
+});
 
 const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==', 'base64');
 const video = Buffer.alloc(4096, 3);
