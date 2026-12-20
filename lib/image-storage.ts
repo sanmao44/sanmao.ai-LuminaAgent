@@ -4,13 +4,11 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import type { GeneratedImage } from './types';
-import { dataProfileMediaDirectory, knownMediaRoots, legacyDefaultMediaDirectory, mediaDirectory, rememberMediaRoots } from './media-paths';
+import { dataProfileMediaDirectory, knownMediaRoots, legacyCheckoutMediaDirectories, legacyDefaultMediaDirectory, mediaDirectory, rememberMediaRoots } from './media-paths';
 import { resolveLocalDataDir } from './data-paths';
 import { writeDurableMediaFile } from './media-file-storage';
 import { isSvgImageBytes } from './svg-image';
 
-const dataDir = resolveLocalDataDir();
-const legacyStoragePath = path.join(process.cwd(), '..', 'image_generation_records');
 const MAX_STORED_IMAGE_BYTES = 100 * 1024 * 1024;
 
 export type ImageDownloadAuth = {
@@ -19,16 +17,16 @@ export type ImageDownloadAuth = {
   trustedHostSuffixes?: string[];
 };
 
-function configuredRoot() {
+function configuredRoot(cwd = process.cwd()) {
   // 默认采用跨版本稳定的用户级媒体库；SANMAO_IMAGE_STORAGE_PATH 仍可显式覆盖。
-  return path.resolve(process.env.SANMAO_IMAGE_STORAGE_PATH || mediaDirectory('image'));
+  return path.resolve(cwd, process.env.SANMAO_IMAGE_STORAGE_PATH || mediaDirectory('image', cwd));
 }
 
-export function getDefaultStoragePath() { return configuredRoot(); }
-export function getLegacyStoragePath() { return path.resolve(legacyStoragePath); }
+export function getDefaultStoragePath(cwd = process.cwd()) { return configuredRoot(cwd); }
+export function getLegacyStoragePath(cwd = process.cwd()) { return path.resolve(cwd, '..', 'image_generation_records'); }
 
-export function resolveImageStoragePath(configuredPath?: string) {
-  return path.resolve(configuredPath?.trim() || configuredRoot());
+export function resolveImageStoragePath(configuredPath?: string, cwd = process.cwd()) {
+  return path.resolve(cwd, configuredPath?.trim() || configuredRoot(cwd));
 }
 
 /** 保存图片和打开目录使用同一绝对目标；仅准备目录，不迁移或删除已有素材。 */
@@ -63,13 +61,21 @@ export async function prepareImageStoragePath(nextPath: string, previousPath?: s
   return value ? root : '';
 }
 
-export function getStorageRoots(configuredPath?: string) {
-  // 主目录永远排第一；其余是历史目录（旧运行目录、image_generation_records、
-  // 媒体库注册表），用于继续读取迁移前生成的图片，避免画布节点断链。
-  const primary = resolveImageStoragePath(configuredPath);
+export function getStorageRoots(configuredPath?: string, cwd = process.cwd()) {
+  // Keep old checkout data-profile folders as read-only candidates across launch modes.
+  const primary = resolveImageStoragePath(configuredPath, cwd);
   const roots = [primary];
-  const legacySharedRoot = process.env.SANMAO_MEDIA_ROOT?.trim() ? [] : [legacyDefaultMediaDirectory('image')];
-  const candidates = [getDefaultStoragePath(), ...legacySharedRoot, dataProfileMediaDirectory('image'), getLegacyStoragePath(), path.join(dataDir, 'images'), ...knownMediaRoots('image')];
+  const legacySharedRoot = process.env.SANMAO_MEDIA_ROOT?.trim() ? [] : [legacyDefaultMediaDirectory('image', cwd)];
+  const localData = resolveLocalDataDir(cwd);
+  const candidates = [
+    getDefaultStoragePath(cwd),
+    ...legacySharedRoot,
+    ...legacyCheckoutMediaDirectories('image', cwd),
+    dataProfileMediaDirectory('image', cwd),
+    getLegacyStoragePath(cwd),
+    path.join(localData, 'images'),
+    ...knownMediaRoots('image', cwd),
+  ];
   for (const candidate of candidates) {
     const resolved = path.resolve(candidate);
     if (!roots.includes(resolved)) roots.push(resolved);
@@ -139,13 +145,13 @@ function canUseDownloadAuth(url: string, auth?: ImageDownloadAuth) {
   }
 }
 
-async function fetchImageResponse(url: string, downloadAuth?: ImageDownloadAuth) {
+async function fetchImageResponse(url: string, downloadAuth?: ImageDownloadAuth, timeoutMs = 30_000) {
   let currentUrl = url;
   for (let redirectCount = 0; redirectCount <= 3; redirectCount++) {
     const headers = canUseDownloadAuth(currentUrl, downloadAuth) ? downloadAuth!.headers : undefined;
     const request = async () => fetch(currentUrl, {
       ...(headers ? { headers } : {}),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(timeoutMs),
       cache: 'no-store',
       redirect: 'manual',
     });
@@ -173,7 +179,7 @@ async function fetchImageResponse(url: string, downloadAuth?: ImageDownloadAuth)
     if (!response) throw lastError instanceof Error ? lastError : new Error('下载服务商图片失败：未收到响应');
     if ((response.status === 401 || response.status === 403) && headers) {
       const unauthenticated = await fetch(currentUrl, {
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(timeoutMs),
         cache: 'no-store',
         redirect: 'manual',
       });
@@ -202,20 +208,20 @@ function unwrappedRelayImageUrl(url: string) {
   return '';
 }
 
-async function fetchReadableImageResponse(url: string, downloadAuth?: ImageDownloadAuth) {
+async function fetchReadableImageResponse(url: string, downloadAuth?: ImageDownloadAuth, timeoutMs = 30_000) {
   const relayed = () => unwrappedRelayImageUrl(url);
   let response: Response;
   try {
-    response = await fetchImageResponse(url, downloadAuth);
+    response = await fetchImageResponse(url, downloadAuth, timeoutMs);
   } catch (error) {
     const inner = relayed();
     if (!inner) throw error;
-    return fetchImageResponse(inner, downloadAuth);
+    return fetchImageResponse(inner, downloadAuth, timeoutMs);
   }
   if (response.ok) return response;
   const inner = relayed();
   if (!inner) return response;
-  const retried = await fetchImageResponse(inner, downloadAuth);
+  const retried = await fetchImageResponse(inner, downloadAuth, timeoutMs);
   return retried.ok ? retried : response;
 }
 
@@ -252,7 +258,7 @@ function imageReferenceFromPayload(value: unknown, key = '', depth = 0): { url?:
   return null;
 }
 
-async function readImagePayload(value: unknown, sourceUrl: string, downloadAuth: ImageDownloadAuth | undefined, depth: number): Promise<{ buffer: Buffer; mime: string; ext: string }> {
+async function readImagePayload(value: unknown, sourceUrl: string, downloadAuth: ImageDownloadAuth | undefined, depth: number, timeoutMs = 30_000): Promise<{ buffer: Buffer; mime: string; ext: string }> {
   if (typeof value !== 'string') throw invalidImageError();
   const reference = value.trim();
   if (reference.startsWith('data:image/')) {
@@ -274,12 +280,12 @@ async function readImagePayload(value: unknown, sourceUrl: string, downloadAuth:
   try { parsed = JSON.parse(reference); } catch { throw invalidImageError(); }
   const nested = imageReferenceFromPayload(parsed);
   if (!nested || depth >= 2) throw invalidImageError();
-  if (nested.data) return readImagePayload(nested.data, sourceUrl, downloadAuth, depth + 1);
-  if (nested.url && nested.url !== sourceUrl) return readImageBuffer(nested.url, downloadAuth, depth + 1);
+  if (nested.data) return readImagePayload(nested.data, sourceUrl, downloadAuth, depth + 1, timeoutMs);
+  if (nested.url && nested.url !== sourceUrl) return readImageBuffer(nested.url, downloadAuth, depth + 1, timeoutMs);
   throw invalidImageError();
 }
 
-async function readImageBuffer(url: string, downloadAuth?: ImageDownloadAuth, depth = 0): Promise<{ buffer: Buffer; mime: string; ext: string }> {
+async function readImageBuffer(url: string, downloadAuth?: ImageDownloadAuth, depth = 0, timeoutMs = 30_000): Promise<{ buffer: Buffer; mime: string; ext: string }> {
   if (url.startsWith('data:image/')) {
     const match = url.match(/^data:([^;,]+)(;base64)?,([\s\S]*)$/i);
     if (!match) throw invalidImageError();
@@ -294,7 +300,7 @@ async function readImageBuffer(url: string, downloadAuth?: ImageDownloadAuth, de
     return { buffer, mime, ext: imageExtension(mime) };
   }
   if (!/^https?:\/\//i.test(url)) throw new Error('图片结果不是可读取的 data URL 或 HTTP 地址，无法保存到本地');
-  const response = await fetchReadableImageResponse(url, downloadAuth);
+  const response = await fetchReadableImageResponse(url, downloadAuth, timeoutMs);
   if (!response.ok) throw new Error(`下载服务商图片失败：HTTP ${response.status}`);
   const contentLength = Number(response.headers.get('content-length') || 0);
   if (contentLength > MAX_STORED_IMAGE_BYTES) throw new Error('图片超过 100MB，无法保存');
@@ -306,7 +312,7 @@ async function readImageBuffer(url: string, downloadAuth?: ImageDownloadAuth, de
   } catch {
     if (depth < 2) {
       try {
-        return await readImagePayload(buffer.toString('utf8'), url, downloadAuth, depth + 1);
+        return await readImagePayload(buffer.toString('utf8'), url, downloadAuth, depth + 1, timeoutMs);
       } catch { /* Preserve the safe metadata error below. */ }
     }
     const contentType = response.headers.get('content-type')?.split(';', 1)[0].trim() || 'unknown';
@@ -317,8 +323,8 @@ async function readImageBuffer(url: string, downloadAuth?: ImageDownloadAuth, de
 }
 
 /** Read and validate a provider image using the same trusted-host rules as local archival. */
-export async function loadGeneratedImageBuffer(url: string, downloadAuth?: ImageDownloadAuth) {
-  return readImageBuffer(url, downloadAuth);
+export async function loadGeneratedImageBuffer(url: string, downloadAuth?: ImageDownloadAuth, timeoutMs = 30_000) {
+  return readImageBuffer(url, downloadAuth, 0, timeoutMs);
 }
 
 export async function persistGeneratedImages(images: GeneratedImage[], configuredPath?: string, downloadAuth?: ImageDownloadAuth) {
@@ -377,8 +383,8 @@ export function resolveStoredFile(root: string, name: string) {
   return target;
 }
 
-export function resolveStoredFileWithFallback(root: string, name: string) {
-  const candidates = getStorageRoots(root).map((candidate) => resolveStoredFile(candidate, name)).filter(Boolean) as string[];
+export function resolveStoredFileWithFallback(root: string, name: string, cwd = process.cwd()) {
+  const candidates = getStorageRoots(root, cwd).map((candidate) => resolveStoredFile(candidate, name)).filter(Boolean) as string[];
   for (const candidate of candidates) if (existsSync(candidate)) return candidate;
   return candidates[0] || null;
 }

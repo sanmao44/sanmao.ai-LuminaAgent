@@ -572,12 +572,19 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
       return;
     }
     for (const failure of failures) if (failure.toolName) failedToolNames.add(failure.toolName);
-    const category = failures[0].category;
+    const terminalFailures = failures.filter(isTerminalCommandFailure);
+    const terminalFailure = terminalFailures.length === 1 ? terminalFailures[0] : undefined;
+    // A read-only MCP failure can share a batch with a confirmed nonzero
+    // project command. Preserve the terminal recovery path for that safe mix;
+    // any other write, policy or unknown side effect still stops recovery.
+    const terminalCommandFailure = Boolean(terminalFailure && failures.every((failure) =>
+      failure === terminalFailure || failure.readOnly === true || failure.category === 'capability_missing'));
+    const primaryFailure = terminalCommandFailure ? terminalFailure! : failures[0];
+    const category = primaryFailure.category;
     const categoryAttempts = recoveryAttempts.get(category) ?? 0;
     const queuedCategoryAttempts = pendingRecoveries.filter((entry) => entry.plan.category === category).length;
     const readOnlyCandidates = [...readOnlyToolNames].filter((name) => allowedNames.has(name)
       && !failedToolNames.has(name) && !attemptedReflectionToolNames.has(name));
-    const terminalCommandFailure = failures.length === 1 && isTerminalCommandFailure(failures[0]);
     terminalCommandRecoveryActive ||= terminalCommandFailure;
     const terminalFallbackCandidates = failures.every((failure) => failure.readOnly === true || failure.category === 'capability_missing') || terminalCommandFailure
       ? [...fallbackToolNames].filter((name) => allowedNames.has(name)
@@ -597,8 +604,8 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
       recovery.state = 'stopped';
       return;
     }
-    const base = planAgentToolFailureRecovery(failures);
-    const failed = failures[0].callId ? callsById.get(failures[0].callId) : undefined;
+    const base = planAgentToolFailureRecovery(terminalCommandFailure ? [primaryFailure] : failures);
+    const failed = primaryFailure.callId ? callsById.get(primaryFailure.callId) : undefined;
     if (!base || !failed) {
       recovery.state = 'stopped';
       return;
@@ -608,9 +615,9 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
       MAX_MCP_RECOVERIES_PER_CATEGORY - categoryAttempts - queuedCategoryAttempts,
     );
     const automaticRecovery = terminalCommandFailure
-      && (failures[0].projectFailureKind === 'missing_dependency' || failures[0].projectFailureKind === 'missing_executable')
+      && (primaryFailure.projectFailureKind === 'missing_dependency' || primaryFailure.projectFailureKind === 'missing_executable')
       ? options.automaticProjectRecovery?.({
-        failure: failures[0],
+        failure: primaryFailure,
         failedCall: failed,
         callId: `project-recovery-${randomUUID()}`,
       }) || undefined
@@ -627,7 +634,7 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         category,
         toolNames: candidates,
         instruction: terminalCommandFailure
-          ? '刚才的 project_terminal 命令已在当前项目 OS 沙箱中明确以非零退出码结束。' + projectFailureRecoveryHint(failures[0]) + ' 依据工具消息中的筛选诊断，先选择一个不同的、最小必要的项目内命令来修复或定位问题；成功后重新运行原失败的验证命令，依据新输出继续“修复—验证”。不得原样重放失败命令（除非期间已有成功的修复命令）、仅改空白/大小写或扩大目录范围。npm、pnpm、Yarn、Python、Go 与 Rust 依赖只有在 Project Terminal 已验证可信锁文件并生成固定恢复调用时才会联网取回；普通终端命令仍断网。不得自行改用其他联网命令。每次明确非零退出都最多触发一次新的不同修复命令，恢复次数受本轮剩余预算约束，不得把未核验结果说成成功。超时、取消、沙箱错误或未知退出状态不得走此恢复路径。 剩余恢复尝试 ' + remaining + ' 次。'
+          ? '刚才的 project_terminal 命令已在当前项目 OS 沙箱中明确以非零退出码结束。' + projectFailureRecoveryHint(primaryFailure) + ' 依据工具消息中的筛选诊断，先选择一个不同的、最小必要的项目内命令来修复或定位问题；成功后重新运行原失败的验证命令，依据新输出继续“修复—验证”。不得原样重放失败命令（除非期间已有成功的修复命令）、仅改空白/大小写或扩大目录范围。npm、pnpm、Yarn、Python、Go 与 Rust 依赖只有在 Project Terminal 已验证可信锁文件并生成固定恢复调用时才会联网取回；普通终端命令仍断网。不得自行改用其他联网命令。每次明确非零退出都最多触发一次新的不同修复命令，恢复次数受本轮剩余预算约束，不得把未核验结果说成成功。超时、取消、沙箱错误或未知退出状态不得走此恢复路径。 剩余恢复尝试 ' + remaining + ' 次。'
           : terminalFallbackCandidates.length
             ? base.instruction + ' 本轮也提供了本地 project_terminal 兜底：优先选择能直接完成原目标的只读工具；若没有匹配的只读工具，再检查当前授权项目的脚本、依赖或已安装 CLI，并只提出最小必要命令。不得把本机命令冒充远端服务结果或扩大项目范围；终端命令按当前授权策略执行，完全访问只在 OS 沙箱内自动运行。剩余恢复尝试 ' + remaining + ' 次。'
             : base.instruction + ' 剩余恢复尝试 ' + remaining + ' 次。',

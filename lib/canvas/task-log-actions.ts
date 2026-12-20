@@ -7,8 +7,11 @@ export function shouldOfferCanvasTaskRecordCheck(input: {
   needsAttention: boolean;
   hasExactTaskNode: boolean;
   hasActiveOwner: boolean;
+  hasSavedResult: boolean;
 }) {
-  return input.kind === 'image' && input.status === 'pending' && (
+  if (input.kind !== 'image') return false;
+  if (input.status === 'error') return input.hasSavedResult && !input.hasActiveOwner;
+  return input.status === 'pending' && (
     input.errorCode === 'provider_result_unconfirmed'
     || input.needsAttention
     || (!input.hasExactTaskNode && !input.hasActiveOwner)

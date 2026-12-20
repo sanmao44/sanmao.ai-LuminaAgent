@@ -108,6 +108,8 @@ Initialize-SanmaoLauncher -Root $root -PortStart $portStart -PortEnd $portEnd -L
 $operationLockPath = Join-Path $dataDir 'update-staging\update.lock'
 $runtimeRestartStatusPath = Join-Path $dataDir 'runtime-restart\status.json'
 function Write-SanmaoRuntimeProgress([int]$Percent, [string]$Message) {
+  $boundedPercent = [Math]::Max(0, [Math]::Min(100, $Percent))
+  Write-Host ("SANMAO_PROGRESS|{0}|{1}" -f $boundedPercent, $Message)
   if ([string]::IsNullOrWhiteSpace($RuntimeOperationId)) { return }
   try {
     $current = Get-Content -LiteralPath $runtimeRestartStatusPath -Raw -ErrorAction Stop | ConvertFrom-Json

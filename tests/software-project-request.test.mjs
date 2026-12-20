@@ -99,6 +99,8 @@ test('work requests auto-select only one previously writable project root', () =
   const requestText = '帮我做一个支持音频、视频一键转码的小工具。';
   assert.equal(defaultWritableProjectForAgentWork({ requestText, interactionMode: 'auto', writableProjects: ['/work'] }), '/work');
   assert.equal(defaultWritableProjectForAgentWork({ requestText, interactionMode: 'auto', writableProjects: ['/one', '/two'] }), null);
+  assert.equal(defaultWritableProjectForAgentWork({ requestText, interactionMode: 'auto', grantedProject: '/two', writableProjects: ['/one', '/two'] }), '/two');
+  assert.equal(defaultWritableProjectForAgentWork({ requestText, interactionMode: 'auto', grantedProject: '/readonly', writableProjects: ['/one', '/two'] }), null);
   assert.equal(defaultWritableProjectForAgentWork({ requestText, interactionMode: 'auto', writableProjects: [] }), null);
   assert.equal(defaultWritableProjectForAgentWork({ requestText: '如何创建一个转码工具？', interactionMode: 'work', writableProjects: ['/work'] }), null);
   assert.equal(defaultWritableProjectForAgentWork({ requestText, interactionMode: 'conversation', selectedProject: '/selected', writableProjects: ['/work'] }), null);

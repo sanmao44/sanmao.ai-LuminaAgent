@@ -35,6 +35,7 @@ try {
     { ensurePythonToolchain },
     { ensureGoToolchain },
     { ensureDotnetToolchain },
+    { ensureJavaToolchain },
     { ensureRustToolchain },
   ] = await Promise.all([
     import('../lib/agent/project-terminal-supervisor.ts'),
@@ -42,6 +43,7 @@ try {
     import('../lib/agent/python-toolchain-runtime.ts'),
     import('../lib/agent/go-toolchain-runtime.ts'),
     import('../lib/agent/dotnet-toolchain-runtime.ts'),
+    import('../lib/agent/java-toolchain-runtime.ts'),
     import('../lib/agent/rust-toolchain-runtime.ts'),
   ]);
   const service = createProjectTerminalSupervisorServer({
@@ -73,6 +75,15 @@ try {
           signal: options.signal,
           dataDir: dataDirectory,
           ...(setup.sdkVersion ? { sdkVersion: setup.sdkVersion } : {}),
+          onProgress: report,
+        });
+        return { rootDirectory: result.rootDirectory };
+      }
+      if (setup.kind === 'java') {
+        const result = await ensureJavaToolchain({
+          signal: options.signal,
+          dataDir: dataDirectory,
+          ...(setup.featureVersion ? { requestedFeatureVersion: setup.featureVersion } : {}),
           onProgress: report,
         });
         return { rootDirectory: result.rootDirectory };

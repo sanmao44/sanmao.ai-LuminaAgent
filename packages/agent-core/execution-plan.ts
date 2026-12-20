@@ -296,3 +296,39 @@ export function applyAgentPlanToolEvent(plan: AgentExecutionPlan, event: AgentPl
     : plan.budget;
   return { ...plan, status: planStatus(steps), steps, ...(currentStepId ? { currentStepId } : {}), budget };
 }
+
+/** Record that the tool calls settled but the requested outcome could not be verified. */
+export function markAgentExecutionPlanNeedsReview(plan: AgentExecutionPlan, reason: string): AgentExecutionPlan {
+  if (plan.status === 'blocked' || plan.status === 'needs_review') return plan;
+  const failure = boundedText(reason, 500) || '最终结果尚未通过核验。';
+  const activeReviewIndex = plan.steps.findIndex((item) => item.kind === 'review'
+    && (item.status === 'pending' || item.status === 'running' || item.status === 'completed'));
+  if (activeReviewIndex >= 0) {
+    const review = plan.steps[activeReviewIndex];
+    const steps = withStep(plan, activeReviewIndex, {
+      status: 'failed', attempts: Math.max(1, review.attempts), lastFailure: failure,
+    });
+    return { ...plan, status: 'needs_review', steps, currentStepId: review.id };
+  }
+  if (plan.steps.length >= AGENT_PLAN_UPDATE_MAX_STEPS) {
+    return { ...plan, status: 'needs_review' };
+  }
+  const priorStep = [...plan.steps].reverse().find((item) => item.status !== 'skipped');
+  let id = 'verify-result';
+  let suffix = 2;
+  while (plan.steps.some((item) => item.id === id)) id = 'verify-result-' + suffix++;
+  const verificationStep = {
+    ...step(
+      id,
+      'review',
+      '核验最终结果',
+      '对照用户目标确认实际产物、项目改动或外部操作结果。',
+      ['可复核的验收结果'],
+      priorStep ? [priorStep.id] : [],
+      'failed',
+    ),
+    attempts: 1,
+    lastFailure: failure,
+  };
+  return { ...plan, status: 'needs_review', steps: [...plan.steps, verificationStep], currentStepId: id };
+}

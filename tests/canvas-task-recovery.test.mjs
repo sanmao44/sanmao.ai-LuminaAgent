@@ -95,6 +95,36 @@ test('a recovered result is checkpointed only after the canvas update succeeds',
   assert.deepEqual(events, ['saved', 'checkpoint']);
 });
 
+test('a saved layered image restores as one composite media node with its editable layers attached', async () => {
+  const layerSet = {
+    task: 'RASTER_LAYERING',
+    width: 1024,
+    height: 1024,
+    layers: [
+      { id: 'background', name: '背景', url: '/background.png', mimeType: 'image/png' },
+      { id: 'foreground', name: '前景', url: '/foreground.png', mimeType: 'image/png' },
+    ],
+  };
+  let document = fixture();
+  const result = await applyCanvasTaskRecordRecovery({
+    record: { status: 'error', imageUrls: ['/composite.png'], imageLayerSets: [layerSet] },
+    nodeId: 'pending',
+    taskId: 'task-a',
+    imageParams: params,
+    updateDocument: (updater) => {
+      document = updater(document);
+      return true;
+    },
+    queueCheckpoint: () => undefined,
+  });
+
+  const outputNodes = document.nodes.filter((node) => node.data.generation?.taskId === 'task-a');
+  assert.deepEqual(result, { kind: 'recovered', imageCount: 1 });
+  assert.equal(outputNodes.length, 1);
+  assert.equal(outputNodes[0].data.url, '/composite.png');
+  assert.deepEqual(outputNodes[0].data.layerSet, layerSet);
+});
+
 for (const saved of [true, false]) {
   test(`task recovery waits for asynchronous persistence ${saved ? 'commit' : 'failure'} before reporting its result`, async () => {
     let finishSave;

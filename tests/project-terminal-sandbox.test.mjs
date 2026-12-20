@@ -617,6 +617,41 @@ test('a managed Rust toolchain is exposed read-only with its validated channel a
   assert.match(environments[0].CARGO_HOME, /cargo-home/u, 'project build cache is isolated from rustup installation state');
 });
 
+test('a managed Java JDK is exposed through JAVA_HOME and a read-only OS sandbox mount', async (t) => {
+  const { project, root } = testDirectories(t);
+  const dataDirectory = path.join(root, 'sanmao-data');
+  const javaRoot = path.join(dataDirectory, 'agent', 'toolchains', 'java', 'linux-x64', '21-21.0.10');
+  const bin = path.join(javaRoot, 'bin');
+  mkdirSync(bin, { recursive: true });
+  const executable = path.join(bin, process.platform === 'win32' ? 'java.exe' : 'java');
+  writeFileSync(executable, 'fixture executable', { mode: 0o700 });
+  let request;
+  let spawnCount = 0;
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+    probe: async (value) => { request = value; return { tier: 'base-container', warnings: [] }; },
+    spawn: async (value) => { spawnCount += 1; request = value; return sandboxProcess(); },
+  };
+  const runner = createProjectTerminalSandboxRunner({
+    loadRuntime: async () => runtime,
+    getDataDirectory: () => dataDirectory,
+    getEnvironment: () => ({ PATH: 'safe-path', JAVA_HOME: 'attacker-root' }),
+  });
+  const result = await runner({ directory: project, command: 'java -version', javaToolchainRootDirectory: javaRoot }, {
+    id: 'java-managed-toolchain', label: 'Java managed toolchain',
+  });
+  assert.equal(result.state, 'succeeded', result.error);
+  assert.equal(request.environment.JAVA_HOME, javaRoot);
+  assert.equal(request.environment.PATH.split(path.delimiter)[0], bin);
+  assert.ok(request.filesystem.readonlyPaths.includes(javaRoot), 'the installed JDK is mounted read-only');
+
+  const invalid = await runner({ directory: project, command: 'java -version', javaToolchainRootDirectory: project }, {
+    id: 'java-untrusted-toolchain', label: 'Java untrusted toolchain',
+  });
+  assert.equal(invalid.started, false);
+  assert.equal(spawnCount, 1, 'a JDK outside the private data directory never starts');
+});
+
 test('Windows PowerShell command is encoded without changing the approved shell text', async (t) => {
   const { project } = testDirectories(t);
   let request;

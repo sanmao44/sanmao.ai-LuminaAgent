@@ -529,6 +529,68 @@ test('full-access missing executables trigger a bounded project observation befo
   assert.deepEqual(executions.map(({ command }) => command), [observation, 'node prepare-cli.cjs', 'npm run check']);
 });
 
+test('a read-only filesystem failure does not suppress recovery for a confirmed terminal exit in the same batch', async () => {
+  const failedRead = toolCall('mixed-read-failure', 'list_directory', { path: '.' });
+  const failedCommand = toolCall('mixed-terminal-failure', 'project_terminal', { command: 'npm test' });
+  const repair = toolCall('mixed-terminal-repair', 'project_terminal', { command: 'node --version' });
+  const retest = toolCall('mixed-terminal-retest', 'project_terminal', { command: 'npm test' });
+  const executed = [];
+  const offered = [];
+  let modelCalls = 0;
+  const readFailure = {
+    callId: failedRead.id, toolName: 'list_directory', category: 'unclassified', code: 'FILESYSTEM_PATH_INVALID',
+    message: '路径参数无效', retryable: false, recovery: 'stop', readOnly: true,
+    evidence: [{ kind: 'result', detail: 'invalid project-relative path', signal: 'validation_code', value: 'FILESYSTEM_PATH_INVALID' }],
+  };
+  const outcome = await runMcpCapabilityFollowup({
+    messages: [{ role: 'assistant', tool_calls: [failedRead, failedCommand] },
+      toolReceipt(failedRead, false, { errorCode: 'FILESYSTEM_PATH_INVALID' }),
+      toolReceipt(failedCommand, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 1 })],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async (calls) => {
+        executed.push(...calls.map((call) => ({ name: call.function.name, ...JSON.parse(call.function.arguments) })));
+        return { results: calls.map((call) => toolReceipt(call, true, { exitCode: 0 })), deferredCalls: [], stalled: false, failures: [] };
+      },
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [{ function: { name: 'list_directory' } }],
+    recoveryFallbackTools: [{ function: { name: 'project_terminal' } }],
+    fallbackToolNames: ['project_terminal'],
+    readOnlyToolNames: ['list_directory'],
+    terminalCommandRecovery: { toolName: 'project_terminal', failureCode: 'PROJECT_TERMINAL_EXIT_NONZERO' },
+    maxSteps: 5,
+    maxCalls: 5,
+    failureRecovery: true,
+    verification: { projectWork: true, plan: { objective: '运行 npm test', acceptanceCriteria: [] }, terminalName: 'project_terminal', tools: [] },
+    priorBatch: {
+      calls: [failedRead, failedCommand],
+      execution: {
+        results: [toolReceipt(failedRead, false, { errorCode: 'FILESYSTEM_PATH_INVALID' }),
+          toolReceipt(failedCommand, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 1 })],
+        deferredCalls: [], stalled: false, failures: [readFailure, terminalExitFailure(failedCommand, 1)],
+      },
+    },
+    shouldContinue: () => true,
+    callModel: async (_messages, toolOptions) => {
+      modelCalls += 1;
+      offered.push(toolOptions?.toolNames || null);
+      if (modelCalls === 1) return { content: null, tool_calls: [repair] };
+      if (modelCalls === 2) return { content: null, tool_calls: [retest] };
+      return { content: '已根据真实命令回执完成复测。', tool_calls: [] };
+    },
+  });
+
+  assert.equal(outcome.stopReason, 'no_tool_calls');
+  assert.equal(outcome.text, '已根据真实命令回执完成复测。');
+  assert.equal(modelCalls, 3);
+  assert.deepEqual(offered[0], ['project_terminal']);
+  assert.deepEqual(executed, [
+    { name: 'project_terminal', command: 'node --version' },
+    { name: 'project_terminal', command: 'npm test' },
+  ]);
+});
+
 test('full-access terminal recovery requires evidence before classifying a dependency failure and rejects unverified success prose', async () => {
   const failed = toolCall('terminal-first', 'project_terminal', { command: 'npm test' });
   const recovery = toolCall('terminal-recovery', 'project_terminal', { command: 'npm run check' });

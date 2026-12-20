@@ -172,6 +172,27 @@ test('Agent planning carries a corrected software build through clarification tu
   assert.ok(followup.modelContextMessages.some((message) => message.role === 'user' && message.content === build));
 });
 
+test('work mode preserves execution for concrete software delivery when intent wording looks conversational', () => {
+  const { planAgentRequest } = load('./packages/agent-core/request-planning');
+  const planningPorts = {
+    ...load('./lib/agent-web'), ...load('./lib/agent-intent'), ...load('./lib/agent-context'),
+    ...load('./lib/agent-routing'), ...load('./lib/creative-references'),
+  };
+  const requestText = '我希望我的 Agent 平台具备更强的执行能力。请把我的平台打造为像 Codex 一样强大的智能体平台。';
+  const plan = planAgentRequest({
+    body: { webMode: 'off', interactionMode: 'work' },
+    messages: [{ role: 'user', content: requestText }],
+    isCanvasSource: false, isCanvasNodeExecution: false, canvasTargetNodeIds: [], canvasTargetKind: 'none',
+    canvasTargetOperation: 'generate', projectWritable: true,
+    ports: { ...planningPorts, classifyAgentDeliverable: (text, context) => ({
+      ...planningPorts.classifyAgentDeliverable(text, context), mode: 'discuss', confidence: 'high',
+      reason: '模拟上游将实施请求误判为讨论。',
+    }) },
+  });
+  assert.equal(plan.softwareBuildRequest, true);
+  assert.equal(plan.intentDecision.mode, 'execute');
+  assert.equal(plan.requestModeAllowsExecution, true);
+});
 test('Agent planning carries a public video URL into a short download follow-up', () => {
   const { planAgentRequest } = load('./packages/agent-core/request-planning');
   const planningPorts = {

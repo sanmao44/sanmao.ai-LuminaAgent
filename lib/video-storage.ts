@@ -3,12 +3,10 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { GeneratedVideo } from './types';
-import { dataProfileMediaDirectory, knownMediaRoots, legacyDefaultMediaDirectory, mediaDirectory } from './media-paths';
+import { dataProfileMediaDirectory, knownMediaRoots, legacyCheckoutMediaDirectories, legacyDefaultMediaDirectory, mediaDirectory } from './media-paths';
 import { resolveLocalDataDir } from './data-paths';
 import { writeDurableMediaFile } from './media-file-storage';
 import { normalizeVideoAspect } from './video-aspect-normalizer';
-
-const dataDir = resolveLocalDataDir();
 const MAX_VIDEO_BYTES = 1024 * 1024 * 1024;
 const MAX_DATA_URI_BYTES = 64 * 1024 * 1024;
 const VIDEO_DOWNLOAD_MAX_ATTEMPTS = 3;
@@ -25,9 +23,9 @@ class VideoDownloadHttpError extends Error {
   }
 }
 
-function configuredRoot() {
+function configuredRoot(cwd = process.cwd()) {
   // 默认采用跨版本稳定的用户级媒体库；SANMAO_VIDEO_STORAGE_PATH 仍可显式覆盖。
-  return path.resolve(process.env.SANMAO_VIDEO_STORAGE_PATH || mediaDirectory('video'));
+  return path.resolve(cwd, process.env.SANMAO_VIDEO_STORAGE_PATH || mediaDirectory('video', cwd));
 }
 
 export function getDefaultVideoStoragePath() { return configuredRoot(); }
@@ -192,16 +190,24 @@ export async function persistVideoBuffer(buffer: Buffer, contentType = 'video/mp
   throw new Error('本地视频保存失败：' + (lastError instanceof Error ? lastError.message : '未知错误'), { cause: lastError });
 }
 
-export function getLegacyVideoStoragePath() {
-  return path.resolve(path.join(process.cwd(), '..', 'video_generation_records'));
+export function getLegacyVideoStoragePath(cwd = process.cwd()) {
+  return path.resolve(cwd, '..', 'video_generation_records');
 }
 
 /** 主目录优先，其后是历史运行目录与注册表目录，用于继续读取迁移前生成的视频。 */
-export function getVideoStorageRoots(configuredPath?: string) {
-  const primary = path.resolve(configuredPath?.trim() || configuredRoot());
+export function getVideoStorageRoots(configuredPath?: string, cwd = process.cwd()) {
+  const primary = path.resolve(cwd, configuredPath?.trim() || configuredRoot(cwd));
   const roots = [primary];
-  const legacySharedRoot = process.env.SANMAO_MEDIA_ROOT?.trim() ? [] : [legacyDefaultMediaDirectory('video')];
-  const candidates = [...legacySharedRoot, dataProfileMediaDirectory('video'), getLegacyVideoStoragePath(), path.join(dataDir, 'videos'), ...knownMediaRoots('video')];
+  const legacySharedRoot = process.env.SANMAO_MEDIA_ROOT?.trim() ? [] : [legacyDefaultMediaDirectory('video', cwd)];
+  const localData = resolveLocalDataDir(cwd);
+  const candidates = [
+    ...legacySharedRoot,
+    ...legacyCheckoutMediaDirectories('video', cwd),
+    dataProfileMediaDirectory('video', cwd),
+    getLegacyVideoStoragePath(cwd),
+    path.join(localData, 'videos'),
+    ...knownMediaRoots('video', cwd),
+  ];
   for (const candidate of candidates) {
     const resolved = path.resolve(candidate);
     if (!roots.includes(resolved)) roots.push(resolved);
@@ -217,8 +223,8 @@ export function resolveStoredVideoFile(root: string, name: string) {
 }
 
 /** 主目录找不到时回退到历史目录，命中即返回真实文件；都没有则返回主目录候选。 */
-export function resolveStoredVideoFileWithFallback(root: string, name: string) {
-  const candidates = getVideoStorageRoots(root)
+export function resolveStoredVideoFileWithFallback(root: string, name: string, cwd = process.cwd()) {
+  const candidates = getVideoStorageRoots(root, cwd)
     .map((candidate) => resolveStoredVideoFile(candidate, name))
     .filter(Boolean) as string[];
   for (const candidate of candidates) if (existsSync(candidate)) return candidate;

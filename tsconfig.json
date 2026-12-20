@@ -45,7 +45,9 @@
     ".next-agent-performance-20261213-qa/types/**/*.ts",
     ".next-agent-performance-20261213-qa/dev/types/**/*.ts",
     ".next-codex-sidebar-check-20261218/types/**/*.ts",
-    ".next-codex-sidebar-check-20261218/dev/types/**/*.ts"
+    ".next-codex-sidebar-check-20261218/dev/types/**/*.ts",
+    ".next-banana3-recovery-20261220-01/types/**/*.ts",
+    ".next-banana3-recovery-20261220-01/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules",

@@ -92,7 +92,10 @@ test('runtime status reports the running build and flags a replaced on-disk buil
     await writeFile(path.join(nc, '.sanmao-source-fingerprint'), fingerprint);
     await writeFile(path.join(nc, 'BUILD_ID'), 'pinned-build');
     process.chdir(root);
-    const service = createTsRequire(project, { './runtime-operation': { getRuntimeDrainStatus: async () => ({}) },
+    const service = createTsRequire(project, { './runtime-operation': {
+      getRuntimeDrainStatus: async () => ({}),
+      recoverUnclaimedRuntimeRestart: async () => null,
+    },
       './data-paths': { resolveLocalDataDir: () => root } })('./lib/runtime-service');
     const current = await service.getRuntimeStatus();
     assert.equal(current.sourceFingerprint, fingerprint);

@@ -9,6 +9,8 @@ import { commandStepPreview } from './command-step-preview';
 import { ensureGoToolchain, type GoToolchainResult } from './go-toolchain-runtime';
 import { ensureDotnetToolchain, type DotnetToolchainResult } from './dotnet-toolchain-runtime';
 import { ensurePythonToolchain, findPythonToolchain, type PythonToolchainResult } from './python-toolchain-runtime';
+import { ensureJavaToolchain, findJavaToolchain, type JavaToolchainResult } from './java-toolchain-runtime';
+import { javaInvocationFor, javaToolchainMissing, javaToolchainRequest } from './project-terminal-java';
 import { ensureRustToolchain, findRustToolchainRoot, rustToolchainRequest, type EnsureRustToolchainOptions, type RustToolchainResult } from './rust-toolchain-runtime';
 import { cargoCacheHasNoConfiguration, cargoRestoreCommandFor, hasCargoManifest, safeCargoCacheDirectory, trustedCargoLockfile } from './project-terminal-cargo';
 import { dotnetRestoreCommandFor, dotnetSdkRecoveryEligible, requestedDotnetSdkVersion, safeDotnetPackageCacheDirectory, trustedDotnetProject } from './project-terminal-dotnet';
@@ -42,6 +44,8 @@ type TerminalDependencies = {
   ensureGoToolchain?: (options: Parameters<typeof ensureGoToolchain>[0]) => Promise<GoToolchainResult>;
   ensureDotnetToolchain?: (options: Parameters<typeof ensureDotnetToolchain>[0]) => Promise<DotnetToolchainResult>;
   ensurePythonToolchain?: (options: Parameters<typeof ensurePythonToolchain>[0]) => Promise<PythonToolchainResult>;
+  ensureJavaToolchain?: (options: Parameters<typeof ensureJavaToolchain>[0]) => Promise<JavaToolchainResult>;
+  findJavaToolchain?: typeof findJavaToolchain;
   ensureRustToolchain?: (options: EnsureRustToolchainOptions) => Promise<RustToolchainResult>;
   findRustToolchainRoot?: (dataDirectory: string, platform?: NodeJS.Platform, arch?: NodeJS.Architecture) => Promise<string | undefined>;
 };
@@ -577,6 +581,8 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
   const prepareGoToolchain = dependencies.ensureGoToolchain || ensureGoToolchain;
   const prepareDotnetToolchain = dependencies.ensureDotnetToolchain || ensureDotnetToolchain;
   const preparePythonToolchain = dependencies.ensurePythonToolchain || ensurePythonToolchain;
+  const prepareJavaToolchain = dependencies.ensureJavaToolchain || ensureJavaToolchain;
+  const findJavaRuntime = dependencies.findJavaToolchain || findJavaToolchain;
   const prepareRust = dependencies.ensureRustToolchain || ensureRustToolchain;
   const findRustRoot = dependencies.findRustToolchainRoot || findRustToolchainRoot;
   const getAutomaticDependencyRestoreCommand = (directory: string, scriptName?: string, packageManager?: AgentProjectPackageManager) => {
@@ -671,6 +677,9 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
       const pythonInvocation = pythonInvocationFor(command, process.platform);
       const requestedMinor = pythonInvocation ? requestedPythonMinor(checked.directory, pythonInvocation) : undefined;
       const pythonSignal = runOptions.signal || new AbortController().signal;
+      const javaInvocation = javaInvocationFor(command);
+      const javaRequest = javaInvocation ? javaToolchainRequest(checked.directory, command) : null;
+      const javaSignal = runOptions.signal || new AbortController().signal;
       const rustRequest = rustToolchainRequest(checked.directory, command);
       const rustSignal = runOptions.signal || new AbortController().signal;
       const cachedPythonToolchain = pythonInvocation
@@ -679,6 +688,9 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
       const cachedRustToolchainRoot = rustRequest
         ? await findRustRoot(getDataDirectory()).catch(() => undefined)
         : undefined;
+      const cachedJavaToolchain = javaRequest && runOptions.preparedToolchain?.kind !== 'java'
+        ? await findJavaRuntime({ signal: javaSignal, dataDir: getDataDirectory(), ...(javaRequest.featureVersion ? { requestedFeatureVersion: javaRequest.featureVersion } : {}) }).catch(() => null)
+        : null;
       const npmRegistryRestore = command === getAutomaticDependencyRestoreCommand(checked.directory, undefined, 'npm');
       const pnpmRegistryRestore = command === getAutomaticDependencyRestoreCommand(checked.directory, undefined, 'pnpm');
       const yarnRegistryRestore = command === getAutomaticDependencyRestoreCommand(checked.directory, undefined, 'yarn');
@@ -717,7 +729,7 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
       const nugetOfficialRestore = command === PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND
         && Boolean(dotnetPackageCacheDirectory) && trustedDotnetProject(checked.directory);
       const report = (step: Parameters<typeof commandStepPreview>[0]) => runOptions.receipt?.onStep(commandStepPreview(step, true));
-      const sandboxRequest = (goToolchainRootDirectory?: string, dotnetToolchainRootDirectory?: string, pythonToolchainRootDirectory?: string, rustRootDirectory?: string) => ({
+      const sandboxRequest = (goToolchainRootDirectory?: string, dotnetToolchainRootDirectory?: string, pythonToolchainRootDirectory?: string, rustRootDirectory?: string, javaRootDirectory?: string) => ({
         command: pythonToolchainRootDirectory && pythonInvocation ? commandUsingPrivatePython(command, pythonInvocation) : command,
         directory: checked.directory,
         ...(goModuleCacheDirectory ? { goModuleCacheDirectory } : {}),
@@ -727,6 +739,7 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
         ...(dotnetToolchainRootDirectory ? { dotnetToolchainRootDirectory } : {}),
         ...(pythonToolchainRootDirectory ? { pythonToolchainRootDirectory } : {}),
         ...(rustRootDirectory ? { rustToolchainRootDirectory: rustRootDirectory, rustToolchainChannel: rustRequest?.channel || 'stable' } : {}),
+        ...(javaRootDirectory ? { javaToolchainRootDirectory: javaRootDirectory } : {}),
         ...(npmRegistryRestore ? { networkProfile: 'npm-registry' as const }
           : pnpmRegistryRestore ? { networkProfile: 'pnpm-registry' as const }
             : yarnRegistryRestore ? { networkProfile: 'yarn-registry' as const }
@@ -769,14 +782,17 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
         ? runOptions.preparedToolchain.rootDirectory : cachedPythonToolchain?.rootDirectory;
       const preparedRustRoot = runOptions.preparedToolchain?.kind === 'rust'
         ? runOptions.preparedToolchain.rootDirectory : cachedRustToolchainRoot;
+      const preparedJavaRoot = runOptions.preparedToolchain?.kind === 'java'
+        ? runOptions.preparedToolchain.rootDirectory : cachedJavaToolchain?.rootDirectory;
       let step = runOptions.preparedToolchain
         ? await runSandboxCommand(sandboxRequest(
           runOptions.preparedToolchain.kind === 'go' ? runOptions.preparedToolchain.rootDirectory : undefined,
           runOptions.preparedToolchain.kind === 'dotnet' ? runOptions.preparedToolchain.rootDirectory : undefined,
           preparedPythonRoot,
           preparedRustRoot,
+          preparedJavaRoot,
         ), runOptionsForCommand, runOptions.preparedToolchain)
-        : await runSandboxCommand(sandboxRequest(undefined, undefined, preparedPythonRoot, preparedRustRoot), runOptionsForCommand);
+        : await runSandboxCommand(sandboxRequest(undefined, undefined, preparedPythonRoot, preparedRustRoot, preparedJavaRoot), runOptionsForCommand);
       const pythonDiagnostic = (step.stdout + '\n' + step.stderr).toLowerCase();
       const pythonName = pythonInvocation?.commandName.replace(/\./gu, '\\.');
       const missingPythonCommand = Boolean(pythonInvocation && pythonName && (
@@ -837,6 +853,57 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
             durationMs: step.durationMs + Math.round(performance.now() - setupStartedAt), timedOut: step.state === 'timed_out',
             cancelled: step.state === 'cancelled' || cancelled, outputTruncated: step.outputTruncated,
             error: cancelled ? 'Python 运行时自动准备已取消，原命令没有重跑。' : `Python 运行时自动准备失败，原命令未能完成重跑：${reason}` };
+        }
+      }
+      const missingJavaToolchain = Boolean(javaInvocation && javaRequest && javaToolchainMissing(command, step.stdout + '\n' + step.stderr));
+      if (missingJavaToolchain && javaRequest && runOptions.preparedToolchain?.kind !== 'java' && !runOptions.readOnly && !runOptions.signal?.aborted) {
+        report(step);
+        const setupStartedAt = performance.now();
+        const setupStepId = runOptionsForCommand.id + ':java-toolchain';
+        const setupReport = (args: string[], state: 'running' | 'succeeded' | 'failed' | 'cancelled', error?: string) => {
+          const setupStep = { id: setupStepId, label: '自动准备 Java JDK', executable: 'SANMAO Runtime Manager', args,
+            directory: checked.directory, state, exitCode: state === 'succeeded' ? 0 : state === 'failed' ? 1 : null,
+            durationMs: Math.round(performance.now() - setupStartedAt), stdout: '', stderr: '', outputTruncated: false,
+            ...(error ? { error } : {}) } as const;
+          runOptions.receipt?.onStep(commandStepPreview(setupStep, false));
+        };
+        try {
+          setupReport([javaRequest.featureVersion ? '项目请求 Java ' + javaRequest.featureVersion + '，检查并准备锁定的 JDK' : 'Java 缺失，检查 Eclipse Adoptium 最新 LTS JDK'], 'running');
+          const setup: AgentProjectTerminalSupervisorToolchainSetup = {
+            kind: 'java',
+            ...(javaRequest.featureVersion ? { featureVersion: javaRequest.featureVersion } : {}),
+          };
+          const onProgress = (progress: ToolchainSetupProgress) => {
+            const stage = progress.stage === 'downloading' ? '下载并校验 JDK ' + progress.version
+              : progress.stage === 'extracting' ? '展开 JDK ' + progress.version : '核验 JDK ' + progress.version;
+            const size = progress.downloadedBytes !== undefined && progress.totalBytes !== undefined
+              ? progress.downloadedBytes + '/' + progress.totalBytes + ' bytes' : '';
+            setupReport([stage, ...(size ? [size] : [])], 'running');
+          };
+          const javaToolchain = await prepareToolchainForRun(
+            setup,
+            setupStepId,
+            javaSignal,
+            onProgress,
+            () => prepareJavaToolchain({
+              signal: javaSignal,
+              dataDir: getDataDirectory(),
+              ...(javaRequest.featureVersion ? { requestedFeatureVersion: javaRequest.featureVersion } : {}),
+              onProgress,
+            }),
+          );
+          setupReport(['Java JDK 已就绪，正在重跑原命令'], 'succeeded');
+          step = await runSandboxCommand(sandboxRequest(undefined, undefined, undefined, undefined, javaToolchain.rootDirectory), {
+            ...runOptionsForCommand, id: runOptionsForCommand.id + ':java-retry',
+          }, { kind: 'java', rootDirectory: javaToolchain.rootDirectory });
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : '未知错误';
+          const cancelled = runOptions.signal?.aborted === true;
+          setupReport([cancelled ? 'Java JDK 准备已取消' : 'Java JDK 准备失败'], cancelled ? 'cancelled' : 'failed', reason);
+          return { command, directory: checked.directory, exitCode: step.exitCode, stdout: step.stdout, stderr: step.stderr,
+            durationMs: step.durationMs + Math.round(performance.now() - setupStartedAt), timedOut: step.state === 'timed_out',
+            cancelled: step.state === 'cancelled' || cancelled, outputTruncated: step.outputTruncated,
+            error: cancelled ? 'Java JDK 自动准备已取消，原命令没有重跑。' : 'Java JDK 自动准备失败，原命令未能完成重跑：' + reason };
         }
       }
       const missingGoToolchain = goInvocation && /(?:\bgo(?:\.exe)?\s*:\s*(?:command )?not found\b|['"]?go(?:\.exe)?['"]? is not recognized as (?:the name of )?(?:a cmdlet|an internal or external command)|CommandNotFoundException)/iu

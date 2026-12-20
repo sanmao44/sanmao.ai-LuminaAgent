@@ -18,11 +18,17 @@ async function withStorageFixture(run, overrides = {}) {
     SANMAO_IMAGE_STORAGE_PATH: '',
     SANMAO_NETWORK_MODE: 'local',
     SANMAO_ADMIN_PASSWORD: '',
+    LOCALAPPDATA: path.join(root, 'local-app-data'),
+    XDG_DATA_HOME: path.join(root, 'xdg-data-home'),
   };
   const previous = Object.fromEntries(Object.keys(environment).map((key) => [key, process.env[key]]));
   Object.assign(process.env, environment);
   try {
-    const load = createTsRequire(process.cwd(), overrides);
+    const isolatedOverrides = {
+      ...overrides,
+      'node:os': { ...os, homedir: () => root, ...(overrides['node:os'] || {}) },
+    };
+    const load = createTsRequire(process.cwd(), isolatedOverrides);
     await run({ root, load, storage: load('./lib/image-storage'), media: load('./lib/media-paths'), store: load('./lib/store') });
   } finally {
     for (const [key, value] of Object.entries(previous)) {
@@ -172,7 +178,7 @@ test('registry persistence failure refuses a switch and preserves the existing r
   await withStorageFixture(async ({ root, store, media }) => {
     const customA = path.join(root, 'custom-a');
     await store.patchSettings({ imageStoragePath: customA });
-    const registry = path.join(root, 'media', 'media-roots.json');
+    const registry = path.join(root, '.sanmao-ai', 'media', 'media-roots.json');
     const original = await fsPromises.readFile(registry, 'utf8');
 
     refuseRename = true;
@@ -203,7 +209,7 @@ test('a full historical-root registry retains both directories involved in the c
     await storage.prepareImageStoragePath(next, oldRoots[0]);
     assert.ok(media.knownMediaRoots('image').includes(oldRoots[0]));
     assert.ok(media.knownMediaRoots('image').includes(next));
-    assert.equal(media.knownMediaRoots('image').length, 24);
+    assert.ok(media.knownMediaRoots('image').length > 24);
     assert.ok(storage.getStorageRoots(next).includes(storage.getDefaultStoragePath()));
     assert.equal(storage.resolveStoredFile(next, '../outside.png'), null);
   });
@@ -214,7 +220,7 @@ test('existing root registries without lookup-only metadata remain readable and 
     const oldRoot = path.join(root, 'historical-images');
     await fsPromises.mkdir(oldRoot);
     await fsPromises.writeFile(path.join(oldRoot, 'historic.png'), png);
-    const registry = path.join(root, 'media', 'media-roots.json');
+    const registry = path.join(root, '.sanmao-ai', 'media', 'media-roots.json');
     await fsPromises.mkdir(path.dirname(registry), { recursive: true });
     await fsPromises.writeFile(registry, JSON.stringify({ version: 1, updatedAt: '', roots: { image: [oldRoot] } }));
     const media = load('./lib/media-paths');
@@ -225,6 +231,30 @@ test('existing root registries without lookup-only metadata remain readable and 
     await library.runMediaLibraryMerge();
     assert.deepEqual(await fsPromises.readFile(path.join(storage.getDefaultStoragePath(), 'historic.png')), png);
     assert.deepEqual(await fsPromises.readFile(path.join(oldRoot, 'historic.png')), png);
+  });
+});
+
+test('reads installed-profile media roots after switching to a different launch profile', async () => {
+  await withStorageFixture(async ({ root, load }) => {
+    const installedDataDir = process.platform === 'win32'
+      ? path.join(root, 'local-app-data', 'SANMAO.AI')
+      : path.join(root, 'xdg-data-home', 'SANMAO.AI');
+    const historicalImages = path.join(root, 'previous-installed-images');
+    const filename = 'installed-profile-media.png';
+    await fsPromises.mkdir(historicalImages, { recursive: true });
+    await fsPromises.writeFile(path.join(historicalImages, filename), png);
+    const registry = path.join(installedDataDir, 'media', 'media-roots.json');
+    await fsPromises.mkdir(path.dirname(registry), { recursive: true });
+    await fsPromises.writeFile(registry, JSON.stringify({
+      version: 1,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      roots: { image: [historicalImages] },
+    }));
+
+    const media = load('./lib/media-paths');
+    const storage = load('./lib/image-storage');
+    assert.ok(media.knownMediaRoots('image').includes(historicalImages));
+    assert.equal(storage.resolveStoredFileWithFallback('', filename), path.join(historicalImages, filename));
   });
 });
 
@@ -246,6 +276,10 @@ test('custom settings roots remain lookup-only during startup merge while defaul
     await fsPromises.writeFile(path.join(legacyRoot, 'legacy.png'), png);
 
     const library = load('./lib/media-library');
+    assert.ok(media.lookupOnlyMediaRoots('image').includes(customA));
+    assert.ok(media.lookupOnlyMediaRoots('image').includes(customB));
+    assert.equal(library.mediaSourceRoots('image').includes(customA), false);
+    assert.equal(library.mediaSourceRoots('image').includes(customB), false);
     await library.runMediaLibraryMerge();
     assert.equal(fs.existsSync(path.join(defaultRoot, imageA.name)), false);
     assert.equal(fs.existsSync(path.join(defaultRoot, imageB.name)), false);
@@ -255,7 +289,7 @@ test('custom settings roots remain lookup-only during startup merge while defaul
     assert.deepEqual(await fsPromises.readFile(path.join(defaultRoot, 'legacy.png')), png);
     assert.deepEqual(await fsPromises.readFile(path.join(legacyRoot, 'legacy.png')), png);
 
-    const restarted = createTsRequire(process.cwd());
+    const restarted = createTsRequire(process.cwd(), { 'node:os': { ...os, homedir: () => root } });
     const restartedStorage = restarted('./lib/image-storage');
     const restartedLibrary = restarted('./lib/media-library');
     await restartedLibrary.runMediaLibraryMerge();

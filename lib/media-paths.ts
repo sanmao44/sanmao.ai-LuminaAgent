@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveLocalDataDir } from './data-paths';
+import { resolveDataProfile, resolveLocalDataDir } from './data-paths';
 
 /** 画布与生成记录用到的三类媒体。 */
 export type MediaKind = 'image' | 'video' | 'audio';
@@ -26,7 +26,6 @@ export type MediaStorageSettings = {
 export type MediaStoragePaths = Record<MediaKind, string>;
 
 const REGISTRY_FILE = 'media-roots.json';
-const MAX_REGISTERED_ROOTS = 24;
 
 /**
  * All run modes share the user-level library by default, independent of the
@@ -53,6 +52,18 @@ export function legacyDefaultMediaDirectory(kind: MediaKind, cwd = process.cwd()
 /** Media directory used by the earlier per-data-profile default. */
 export function dataProfileMediaDirectory(kind: MediaKind, cwd = process.cwd()) {
   return path.join(resolveLocalDataDir(cwd), 'media', MEDIA_DIRECTORY_NAMES[kind]);
+}
+
+/** Previous checkouts stored media under their own data profile. Keep these roots read-only. */
+export function legacyCheckoutMediaDirectories(kind: MediaKind, cwd = process.cwd()) {
+  const root = path.resolve(cwd);
+  const directory = MEDIA_DIRECTORY_NAMES[kind];
+  return [
+    path.join(root, '.data', 'media', directory),
+    path.join(root, '.data', directory),
+    path.join(root, 'data', 'media', directory),
+    path.join(root, 'data', directory),
+  ];
 }
 
 /** 某一类媒体的默认目录，例如 <mediaRoot>/images。 */
@@ -100,8 +111,9 @@ export function resolveMediaStorageRoot(settings: MediaStorageSettings = {}, cwd
   return image;
 }
 
-function registryPath(cwd = process.cwd(), root = resolveMediaRootDir(cwd)) {
-  return path.join(root, REGISTRY_FILE);
+function registryPath(cwd = process.cwd()) {
+  // Keep the lookup index outside version checkouts and configured media roots.
+  return path.join(path.dirname(legacyDefaultMediaDirectory('image', cwd)), REGISTRY_FILE);
 }
 
 type MediaRootRegistry = {
@@ -117,8 +129,7 @@ function emptyRegistry(): MediaRootRegistry {
   return { version: 1, updatedAt: new Date(0).toISOString(), roots: {}, lookupOnlyRoots: {} };
 }
 
-function readRegistry(cwd = process.cwd(), root = resolveMediaRootDir(cwd)): MediaRootRegistry {
-  const file = registryPath(cwd, root);
+function readRegistryFile(file: string): MediaRootRegistry {
   const cached = registryCache.get(file);
   if (cached) return cached;
   let value = emptyRegistry();
@@ -146,9 +157,43 @@ function readRegistry(cwd = process.cwd(), root = resolveMediaRootDir(cwd)): Med
   return value;
 }
 
+function registryRootsForRead(cwd = process.cwd()) {
+  const installedDataDir = resolveDataProfile(cwd, {
+    ...process.env,
+    SANMAO_DATA_DIR: undefined,
+    SANMAO_DATA_MODE: undefined,
+    SANMAO_INSTALL_MODE: 'installed',
+    SANMAO_INSTALLED: undefined,
+    SANMAO_PORTABLE: undefined,
+  }).dataDir;
+  return [...new Set([
+    path.dirname(legacyDefaultMediaDirectory('image', cwd)),
+    resolveMediaRootDir(cwd),
+    path.dirname(dataProfileMediaDirectory('image', cwd)),
+    path.join(installedDataDir, 'media'),
+    path.join(path.resolve(cwd), '.data', 'media'),
+    path.join(path.resolve(cwd), 'data', 'media'),
+  ])];
+}
+
+function readRegistry(cwd = process.cwd()): MediaRootRegistry {
+  const merged = emptyRegistry();
+  for (const root of registryRootsForRead(cwd)) {
+    const stored = readRegistryFile(path.join(root, REGISTRY_FILE));
+    for (const kind of MEDIA_KINDS) {
+      const roots = [...new Set([...(merged.roots[kind] || []), ...(stored.roots[kind] || [])])];
+      const lookupOnly = [...new Set([...(merged.lookupOnlyRoots[kind] || []), ...(stored.lookupOnlyRoots[kind] || [])])]
+        .filter((item) => roots.includes(item));
+      merged.roots[kind] = roots;
+      merged.lookupOnlyRoots[kind] = lookupOnly;
+    }
+    if (stored.updatedAt > merged.updatedAt) merged.updatedAt = stored.updatedAt;
+  }
+  return merged;
+}
+
 function writeRegistry(value: MediaRootRegistry, cwd = process.cwd()) {
-  const root = resolveMediaRootDir(cwd);
-  const file = registryPath(cwd, root);
+  const file = registryPath(cwd);
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     mkdirSync(path.dirname(file), { recursive: true });
@@ -165,24 +210,12 @@ function writeRegistry(value: MediaRootRegistry, cwd = process.cwd()) {
 
 /** 历史上出现过的媒体目录，用于在固定媒体库之外继续找回旧素材。 */
 export function knownMediaRoots(kind: MediaKind, cwd = process.cwd()) {
-  const roots = [
-    resolveMediaRootDir(cwd),
-    path.dirname(dataProfileMediaDirectory(kind, cwd)),
-  ];
-  if (!String(process.env.SANMAO_DATA_DIR || '').trim()) roots.push(path.dirname(legacyDefaultMediaDirectory(kind, cwd)));
-  const values = [...new Set(roots)].flatMap((root) => readRegistry(cwd, root).roots[kind] || []);
-  return [...new Set(values)];
+  return readRegistry(cwd).roots[kind] || [];
 }
 
 /** 用户选择的自定义目录只作读取回退，不能被历史素材迁移顺带复制。 */
 export function lookupOnlyMediaRoots(kind: MediaKind, cwd = process.cwd()) {
-  const roots = [
-    resolveMediaRootDir(cwd),
-    path.dirname(dataProfileMediaDirectory(kind, cwd)),
-  ];
-  if (!String(process.env.SANMAO_MEDIA_ROOT || '').trim()) roots.push(path.dirname(legacyDefaultMediaDirectory(kind, cwd)));
-  const values = [...new Set(roots)].flatMap((root) => readRegistry(cwd, root).lookupOnlyRoots[kind] || []);
-  return [...new Set(values)];
+  return readRegistry(cwd).lookupOnlyRoots[kind] || [];
 }
 
 /** 批量保留历史读取目录；lookupOnly 标记不改变已有媒体文件。 */
@@ -191,8 +224,9 @@ export function rememberMediaRoots(kind: MediaKind, roots: readonly (string | un
   if (!targets.length) return true;
   const registry = readRegistry(cwd);
   const current = registry.roots[kind] || [];
-  // 本次切换涉及的旧/新目录放到最近位置，不能在达到上限时把刚保留的旧目录挤掉。
-  const next = [...current.filter((root) => !targets.includes(root)), ...targets].slice(-MAX_REGISTERED_ROOTS);
+  // A registered directory may still contain files referenced by older projects;
+  // never evict it just because the user has installed more versions.
+  const next = [...current.filter((root) => !targets.includes(root)), ...targets];
   const currentLookupOnly = registry.lookupOnlyRoots[kind] || [];
   const lookupOnly = [...new Set([...currentLookupOnly, ...(options.lookupOnly ? targets : [])])].filter((root) => next.includes(root));
   if (next.length === current.length && next.every((root, index) => root === current[index])

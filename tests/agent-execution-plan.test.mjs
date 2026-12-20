@@ -71,6 +71,21 @@ test('text answers do not receive an artifact export step', () => {
   assert.equal(plan.steps.some((step) => step.kind === 'export'), false);
 });
 
+test('verification gaps reopen completed plans as needs review and retain the evidence', () => {
+  const { applyAgentPlanToolEvent, createAgentExecutionPlan, markAgentExecutionPlanNeedsReview } = load('./packages/agent-core/execution-plan');
+  const initial = createAgentExecutionPlan({
+    objective: '修复并交付当前项目', route: 'filesystem', deliverable: 'TEXT', mode: 'execute', routeCandidates: ['project-command'],
+  });
+  const inspected = applyAgentPlanToolEvent(applyAgentPlanToolEvent(initial, { phase: 'started', toolName: 'read_text_file' }), { phase: 'completed', toolName: 'read_text_file', ok: true });
+  const executed = applyAgentPlanToolEvent(applyAgentPlanToolEvent(inspected, { phase: 'started', toolName: 'project_terminal' }), { phase: 'completed', toolName: 'project_terminal', ok: true });
+  const reviewed = applyAgentPlanToolEvent(applyAgentPlanToolEvent(executed, { phase: 'started', toolName: 'project_terminal' }), { phase: 'completed', toolName: 'project_terminal', ok: true });
+  assert.equal(reviewed.status, 'completed');
+  const needsReview = markAgentExecutionPlanNeedsReview(reviewed, '生成物缺少用户要求的启动脚本');
+  assert.equal(needsReview.status, 'needs_review');
+  assert.equal(needsReview.steps.find((step) => step.kind === 'review')?.status, 'failed');
+  assert.equal(needsReview.steps.find((step) => step.kind === 'review')?.lastFailure, '生成物缺少用户要求的启动脚本');
+  assert.equal(needsReview.budget.spentToolCalls, reviewed.budget.spentToolCalls);
+});
 test('plan execution updates remain bounded and count generation attempts', () => {
   const { applyAgentPlanToolEvent, createAgentExecutionPlan } = load('./packages/agent-core/execution-plan');
   const initial = createAgentExecutionPlan({

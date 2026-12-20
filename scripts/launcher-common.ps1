@@ -107,6 +107,155 @@ function Test-SanmaoOperationLockStale {
   }
 }
 
+function Read-SanmaoLauncherTextFile {
+  param(
+    [Parameter(Mandatory = $true)][string]$Path,
+    [long]$MaxBytes = 1048576
+  )
+
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return '' }
+  $stream = $null
+  try {
+    $stream = [System.IO.File]::Open(
+      $Path,
+      [System.IO.FileMode]::Open,
+      [System.IO.FileAccess]::Read,
+      [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+    )
+    if ($stream.Length -le 0) { return '' }
+
+    $offset = [Math]::Max(0L, $stream.Length - [Math]::Max(4096L, $MaxBytes))
+    $length = [int]($stream.Length - $offset)
+    $bytes = New-Object 'System.Byte[]' $length
+    $stream.Seek($offset, [System.IO.SeekOrigin]::Begin) | Out-Null
+    $readTotal = 0
+    while ($readTotal -lt $length) {
+      $read = $stream.Read($bytes, $readTotal, $length - $readTotal)
+      if ($read -le 0) { break }
+      $readTotal += $read
+    }
+    if ($readTotal -le 0) { return '' }
+    if ($readTotal -lt $length) { $bytes = $bytes[0..($readTotal - 1)] }
+
+    if ($offset -gt 0) {
+      $lineBreak = [Array]::IndexOf($bytes, [byte]10)
+      if ($lineBreak -lt 0) { return '' }
+      if ($lineBreak + 1 -lt $bytes.Length) {
+        $tail = New-Object 'System.Byte[]' ($bytes.Length - $lineBreak - 1)
+        [Array]::Copy($bytes, $lineBreak + 1, $tail, 0, $tail.Length)
+        $bytes = $tail
+      }
+    }
+
+    $encoding = $null
+    $skip = 0
+    if ($offset -eq 0 -and $bytes.Length -ge 3 -and $bytes[0] -eq 239 -and $bytes[1] -eq 187 -and $bytes[2] -eq 191) {
+      $encoding = New-Object System.Text.UTF8Encoding($false, $true)
+      $skip = 3
+    } elseif ($offset -eq 0 -and $bytes.Length -ge 2 -and $bytes[0] -eq 255 -and $bytes[1] -eq 254) {
+      $encoding = [System.Text.Encoding]::Unicode
+      $skip = 2
+    } elseif ($offset -eq 0 -and $bytes.Length -ge 2 -and $bytes[0] -eq 254 -and $bytes[1] -eq 255) {
+      $encoding = [System.Text.Encoding]::BigEndianUnicode
+      $skip = 2
+    }
+
+    if ($encoding) {
+      return $encoding.GetString($bytes, $skip, $bytes.Length - $skip)
+    }
+
+    $utf8 = New-Object System.Text.UTF8Encoding($false, $true)
+    try {
+      return $utf8.GetString($bytes)
+    } catch {
+      try { $legacyEncoding = [System.Text.Encoding]::GetEncoding(936) }
+      catch { $legacyEncoding = [System.Text.Encoding]::Default }
+      return $legacyEncoding.GetString($bytes)
+    }
+  } finally {
+    if ($stream) { $stream.Dispose() }
+  }
+}
+
+function Get-SanmaoLauncherFailureReason([string]$Text) {
+  if ([string]::IsNullOrWhiteSpace($Text)) { return '' }
+  $lines = @($Text -split '\r?\n')
+  for ($index = $lines.Count - 1; $index -ge 0; $index--) {
+    if ([string]$lines[$index] -match '^\s*启动失败[：:]\s*(.+?)\s*$') {
+      return $matches[1].Trim()
+    }
+  }
+  return ''
+}
+function Get-SanmaoRuntimeOperationSnapshot {
+  param(
+    [Parameter(Mandatory = $true)][string]$LockPath,
+    [Parameter(Mandatory = $true)][string]$RestartStatusPath,
+    [int]$StaleAfterMs = 600000
+  )
+
+  if (-not (Test-Path -LiteralPath $LockPath -PathType Leaf)) { return $null }
+  try {
+    $lock = Get-Content -LiteralPath $LockPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+    $lockItem = Get-Item -LiteralPath $LockPath -ErrorAction Stop
+    $ageMs = [Math]::Max(0, ([DateTimeOffset]::UtcNow - $lockItem.LastWriteTimeUtc).TotalMilliseconds)
+    $ownerPid = 0
+    try { $ownerPid = [int]$lock.pid } catch {}
+    $owner = if ($ownerPid -gt 0) { Get-Process -Id $ownerPid -ErrorAction SilentlyContinue } else { $null }
+
+    $status = $null
+    try {
+      if (Test-Path -LiteralPath $RestartStatusPath -PathType Leaf) {
+        $status = Get-Content -LiteralPath $RestartStatusPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+      }
+    } catch {}
+    $statusMatches = $status -and $lock.operationId -and [string]$status.operationId -eq [string]$lock.operationId
+    $state = if ($statusMatches) { [string]$status.state } else { '' }
+    $progressPercent = 0
+    if ($statusMatches) { try { $progressPercent = [Math]::Max(0, [Math]::Min(100, [int]$status.progressPercent)) } catch {} }
+    $progressMessage = if ($statusMatches) { [string]$status.progressMessage } else { '' }
+    $targetMode = if ($statusMatches) { [string]$status.targetMode } else { '' }
+
+    $abandonedStartingRestart = $false
+    if ($statusMatches -and [string]$lock.kind -eq 'restart' -and $state -eq 'starting' -and $owner -and $owner.ProcessName -eq 'node') {
+      try {
+        $startedAt = [DateTimeOffset]::Parse([string]$status.startedAt).ToUniversalTime()
+        if (([DateTimeOffset]::UtcNow - $startedAt).TotalMilliseconds -ge $StaleAfterMs) {
+          $dataDir = Split-Path -Parent (Split-Path -Parent $LockPath)
+          $drainPath = Join-Path $dataDir 'runtime-draining.json'
+          $drain = Get-Content -LiteralPath $drainPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+          $drainMatches = [string]$drain.operationId -eq [string]$lock.operationId -and [int]$drain.pid -eq $ownerPid
+          if ($drainMatches) {
+            $requestDir = Join-Path $dataDir 'runtime-requests'
+            $hasActiveRequest = $false
+            foreach ($requestFile in @(Get-ChildItem -LiteralPath $requestDir -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
+              $request = $null
+              try { $request = Get-Content -LiteralPath $requestFile.FullName -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } catch {}
+              $requestPid = 0
+              try { $requestPid = [int]$request.pid } catch {}
+              if ($requestPid -gt 0 -and (Get-Process -Id $requestPid -ErrorAction SilentlyContinue)) {
+                $hasActiveRequest = $true
+                break
+              }
+            }
+            $abandonedStartingRestart = -not $hasActiveRequest
+          }
+        }
+      } catch {}
+    }
+    $active = (-not $abandonedStartingRestart) -and ($owner -or $ageMs -lt $StaleAfterMs)
+    return [pscustomobject]@{
+      Active = [bool]$active
+      Kind = [string]$lock.kind
+      State = $state
+      TargetMode = $targetMode
+      ProgressPercent = $progressPercent
+      ProgressMessage = $progressMessage
+    }
+  } catch {
+    return $null
+  }
+}
 function Write-SanmaoLauncherLog {
   param(
     [Parameter(Mandatory = $true)][string]$Message,

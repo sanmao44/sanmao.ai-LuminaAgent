@@ -14,6 +14,13 @@ $startScript = Join-Path $PSScriptRoot 'start.ps1'
 $launcherLogPath = Join-Path $dataDir 'logs\launcher.log'
 $startStdoutPath = Join-Path $env:TEMP 'sanmao-ai-studio-launcher-start.out.log'
 $startStderrPath = Join-Path $env:TEMP 'sanmao-ai-studio-launcher-start.err.log'
+$operationLockPath = Join-Path $dataDir 'update-staging\update.lock'
+$runtimeRestartStatusPath = Join-Path $dataDir 'runtime-restart\status.json'
+$script:StartingProgressStartedAt = $null
+$script:StartingBuildStartedAt = $null
+$script:StartingBuildStartPercent = 0
+$script:StartingPercentLabel = $null
+$script:StartingTimeLabel = $null
 $script:FormsReady = $false
 $script:StartingForm = $null
 $script:StartingStatus = $null
@@ -63,7 +70,7 @@ $ui = @{
   StartingPasswordDone = Get-SanmaoText '5a+G56CB5bey6K6+572u5oiQ5Yqf77yM5q2j5Zyo5ZCv5Yqo5bGA5Z+f572R5pyN5Yqh4oCm4oCm'
   StartingService = Get-SanmaoText '5q2j5Zyo5ZCv5YqoIFNBTk1BTy5BSSDmnI3liqHvvIzor7fnqI3lgJnigKbigKY='
   StartingReady = Get-SanmaoText '5pyN5Yqh5bey5bCx57uq77yM5q2j5Zyo5omT5byAIFNBTk1BTy5BSeKApuKApg=='
-  StartingNote = Get-SanmaoText '6aaW5qyh5p6E5bu65Y+v6IO96ZyA6KaB5Yeg5YiG6ZKf77yM56qX5Y+j5Lya5pi+56S65b2T5YmN6Zi25q6177yM6K+35LiN6KaB6YeN5aSN54K55Ye75ZCv5Yqo5Zmo44CC'
+  StartingNote = '进度条按启动阶段更新，构建阶段进度为估算；预计剩余时间仅供参考。首次构建可能需要几分钟，请勿重复点击启动器。'
 }
 
 function Write-SanmaoDesktopLauncherLog([string]$message) {
@@ -507,7 +514,7 @@ function Show-SanmaoStartupForm([string]$message) {
 
   $form = New-Object System.Windows.Forms.Form
   $form.Text = $ui.WindowTitle
-  Set-SanmaoLanFormStyle $form 560 260
+  Set-SanmaoLanFormStyle $form 560 300
   $form.MaximizeBox = $false
   $form.MinimizeBox = $false
   $form.ControlBox = $false
@@ -532,20 +539,36 @@ function Show-SanmaoStartupForm([string]$message) {
   $status = New-Object System.Windows.Forms.Label
   $status.Text = $message
   $status.ForeColor = $script:LanColors.Muted
-  $status.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 10)
+  $status.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
   $status.AutoSize = $false
-  $status.Size = New-Object System.Drawing.Size(500, 28)
-  $status.Location = New-Object System.Drawing.Point(30, 148)
+  $status.Size = New-Object System.Drawing.Size(500, 25)
+  $status.Location = New-Object System.Drawing.Point(30, 149)
+
+  $percent = New-Object System.Windows.Forms.Label
+  $percent.Text = '0%'
+  $percent.ForeColor = $script:LanColors.Ink
+  $percent.Font = New-Object System.Drawing.Font('Segoe UI', 25, [System.Drawing.FontStyle]::Bold)
+  $percent.AutoSize = $false
+  $percent.Size = New-Object System.Drawing.Size(105, 45)
+  $percent.Location = New-Object System.Drawing.Point(30, 177)
+
+  $time = New-Object System.Windows.Forms.Label
+  $time.Text = '已用 0 秒  ·  剩余时间估算中'
+  $time.ForeColor = $script:LanColors.Muted
+  $time.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
+  $time.AutoSize = $false
+  $time.Size = New-Object System.Drawing.Size(390, 32)
+  $time.Location = New-Object System.Drawing.Point(140, 185)
 
   $progressTrack = New-Object System.Windows.Forms.Panel
   $progressTrack.BackColor = $script:LanColors.Track
-  $progressTrack.Size = New-Object System.Drawing.Size(500, 10)
-  $progressTrack.Location = New-Object System.Drawing.Point(30, 185)
+  $progressTrack.Size = New-Object System.Drawing.Size(500, 14)
+  $progressTrack.Location = New-Object System.Drawing.Point(30, 226)
 
   $progressFill = New-Object System.Windows.Forms.Panel
   $progressFill.BackColor = $script:LanColors.Accent
-  $progressFill.Size = New-Object System.Drawing.Size(150, 10)
-  $progressFill.Location = New-Object System.Drawing.Point(-150, 0)
+  $progressFill.Size = New-Object System.Drawing.Size(0, 14)
+  $progressFill.Location = New-Object System.Drawing.Point(0, 0)
   $progressTrack.Controls.Add($progressFill)
 
   $note = New-Object System.Windows.Forms.Label
@@ -553,24 +576,17 @@ function Show-SanmaoStartupForm([string]$message) {
   $note.ForeColor = $script:LanColors.Muted
   $note.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
   $note.AutoSize = $false
-  $note.Size = New-Object System.Drawing.Size(500, 24)
-  $note.Location = New-Object System.Drawing.Point(30, 211)
+  $note.Size = New-Object System.Drawing.Size(500, 34)
+  $note.Location = New-Object System.Drawing.Point(30, 255)
 
-  $form.Controls.AddRange(@($header, $eyebrow, $title, $status, $progressTrack, $note))
+  $form.Controls.AddRange(@($header, $eyebrow, $title, $status, $percent, $time, $progressTrack, $note))
   $script:StartingProgressTrack = $progressTrack
   $script:StartingProgressFill = $progressFill
-  $script:StartingProgressOffset = -150
-  $script:StartingProgressTimer = New-Object System.Windows.Forms.Timer
-  $script:StartingProgressTimer.Interval = 18
-  $script:StartingProgressTimer.Add_Tick({
-    if (-not $script:StartingProgressFill -or -not $script:StartingProgressTrack) { return }
-    $script:StartingProgressOffset += 7
-    if ($script:StartingProgressOffset -gt $script:StartingProgressTrack.Width) {
-      $script:StartingProgressOffset = -$script:StartingProgressFill.Width
-    }
-    $script:StartingProgressFill.Left = $script:StartingProgressOffset
-  })
-  $script:StartingProgressTimer.Start()
+  $script:StartingPercentLabel = $percent
+  $script:StartingTimeLabel = $time
+  $script:StartingProgressStartedAt = [DateTime]::UtcNow
+  $script:StartingBuildStartedAt = $null
+  $script:StartingBuildStartPercent = 0
   $script:StartingForm = $form
   $script:StartingStatus = $status
   $form.Show()
@@ -579,8 +595,8 @@ function Show-SanmaoStartupForm([string]$message) {
 
 function Get-SanmaoStartupProgress([string]$fallback) {
   try {
-    $lines = @(Get-Content -LiteralPath $startStdoutPath -Tail 60 -Encoding UTF8 -ErrorAction Stop |
-      Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $text = Read-SanmaoLauncherTextFile -Path $startStdoutPath
+    $lines = @($text -split '\r?\n' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     for ($index = $lines.Count - 1; $index -ge 0; $index--) {
       $line = ([string]$lines[$index]).Trim()
       if ($line -match '^\s*==>\s*(.+)$') {
@@ -610,25 +626,68 @@ function Get-SanmaoStartupProgress([string]$fallback) {
   return $fallback
 }
 
-function Update-SanmaoStartupForm([string]$message) {
-  if ($script:StartingStatus) { $script:StartingStatus.Text = $message }
-  if ($message -eq $ui.StartingReady -and $script:StartingProgressTimer) {
-    $script:StartingProgressTimer.Stop()
-    if ($script:StartingProgressFill -and $script:StartingProgressTrack) {
-      $script:StartingProgressFill.Left = 0
-      $script:StartingProgressFill.Width = $script:StartingProgressTrack.Width
-      $script:StartingProgressFill.BackColor = $script:LanColors.Success
+function Get-SanmaoStartupProgressPercent {
+  try {
+    $text = Read-SanmaoLauncherTextFile -Path $startStdoutPath
+    $lines = @($text -split '\r?\n' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    for ($index = $lines.Count - 1; $index -ge 0; $index--) {
+      if ([string]$lines[$index] -match '^\s*SANMAO_PROGRESS\|(\d{1,3})\|') {
+        return [Math]::Max(0, [Math]::Min(100, [int]$matches[1]))
+      }
     }
+  } catch {}
+  return 0
+}
+
+function Format-SanmaoStartupDuration([TimeSpan]$duration) {
+  $seconds = [Math]::Max(0, [int][Math]::Ceiling($duration.TotalSeconds))
+  $hours = [int][Math]::Floor($seconds / 3600)
+  $minutes = [int][Math]::Floor(($seconds % 3600) / 60)
+  $remainingSeconds = $seconds % 60
+  if ($hours -gt 0) { return ('{0}小时{1:00}分' -f $hours, $minutes) }
+  if ($minutes -gt 0) { return ('{0}分{1:00}秒' -f $minutes, $remainingSeconds) }
+  return ('{0}秒' -f $remainingSeconds)
+}
+
+function Update-SanmaoStartupForm([string]$message, [int]$percent = 0) {
+  $percent = [Math]::Max(0, [Math]::Min(100, $percent))
+  if ($script:StartingStatus) { $script:StartingStatus.Text = $message }
+  if ($script:StartingPercentLabel) { $script:StartingPercentLabel.Text = "$percent%" }
+  if ($script:StartingProgressFill -and $script:StartingProgressTrack) {
+    $script:StartingProgressFill.Width = [int][Math]::Round($script:StartingProgressTrack.Width * $percent / 100)
+  }
+  if ($script:StartingTimeLabel -and $script:StartingProgressStartedAt) {
+    $now = [DateTime]::UtcNow
+    $elapsed = $now - $script:StartingProgressStartedAt
+    $elapsedText = Format-SanmaoStartupDuration $elapsed
+    $remainingText = '剩余时间估算中'
+    if ($percent -ge 56 -and $percent -lt 100) {
+      if (-not $script:StartingBuildStartedAt) {
+        $script:StartingBuildStartedAt = $now
+        $script:StartingBuildStartPercent = $percent
+      }
+      $progressDelta = $percent - $script:StartingBuildStartPercent
+      $buildElapsedSeconds = ($now - $script:StartingBuildStartedAt).TotalSeconds
+      if ($progressDelta -gt 0 -and $buildElapsedSeconds -gt 0) {
+        $percentPerSecond = $progressDelta / $buildElapsedSeconds
+        $estimatedSeconds = [Math]::Min(7200, [Math]::Max(0, (100 - $percent) / $percentPerSecond))
+        $remainingText = '预计剩余约 ' + (Format-SanmaoStartupDuration ([TimeSpan]::FromSeconds($estimatedSeconds))) + '（阶段估算）'
+      } else {
+        $remainingText = '构建阶段进行中，正在估算剩余时间'
+      }
+    } elseif ($percent -ge 92 -and $percent -lt 100) {
+      $remainingText = '服务启动阶段，预计还需几十秒'
+    }
+    if ($percent -ge 100) { $remainingText = '启动完成' }
+    $script:StartingTimeLabel.Text = "已用 $elapsedText  ·  $remainingText"
+  }
+  if ($percent -ge 100 -and $script:StartingProgressFill) {
+    $script:StartingProgressFill.BackColor = $script:LanColors.Success
   }
   if ($script:StartingForm) { [System.Windows.Forms.Application]::DoEvents() }
 }
 
 function Close-SanmaoStartupForm {
-  if ($script:StartingProgressTimer) {
-    try { $script:StartingProgressTimer.Stop() } catch {}
-    try { $script:StartingProgressTimer.Dispose() } catch {}
-    $script:StartingProgressTimer = $null
-  }
   if ($script:StartingForm) {
     try { $script:StartingForm.Close() } catch {}
     try { $script:StartingForm.Dispose() } catch {}
@@ -637,6 +696,8 @@ function Close-SanmaoStartupForm {
   }
   $script:StartingProgressTrack = $null
   $script:StartingProgressFill = $null
+  $script:StartingPercentLabel = $null
+  $script:StartingTimeLabel = $null
 }
 
 function Show-SanmaoLanError([string]$message) {
@@ -653,23 +714,48 @@ function Show-SanmaoLanError([string]$message) {
   }
 }
 
-function Get-SanmaoStartFailureMessage([int]$exitCode) {
-  $message = $ui.StartFailed -f $exitCode
-  $details = @()
-  foreach ($path in @($startStderrPath, $startStdoutPath)) {
-    if (-not (Test-Path -LiteralPath $path)) { continue }
+function Get-SanmaoStartProcessOutput {
+  $parts = @()
+  foreach ($logPath in @($startStderrPath, $startStdoutPath)) {
     try {
-      $lines = @(Get-Content -LiteralPath $path -Tail 12 -ErrorAction Stop |
+      $text = Read-SanmaoLauncherTextFile -Path $logPath
+      if (-not [string]::IsNullOrWhiteSpace($text)) { $parts += $text }
+    } catch {}
+  }
+  return ($parts -join [Environment]::NewLine)
+}
+
+function Protect-SanmaoStartLogLine([string]$line) {
+  $line = [regex]::Replace($line, '(?i)\b(Bearer\s+)[^\s,;]+', '$1[已隐藏]')
+  $line = [regex]::Replace($line, '(?i)\b(api[_-]?key|token|password|secret|authorization|cookie)(\s*[:=]\s*)[^\s,;]+', '$1$2[已隐藏]')
+  if ($line.Length -gt 500) { $line = $line.Substring(0, 500) + '…' }
+  return $line
+}
+
+function Get-SanmaoStartFailureMessage([int]$exitCode, [string]$processOutput = '') {
+  if ([string]::IsNullOrWhiteSpace($processOutput)) { $processOutput = Get-SanmaoStartProcessOutput }
+  $failureReason = Get-SanmaoLauncherFailureReason $processOutput
+  if ($failureReason) { $failureReason = Protect-SanmaoStartLogLine $failureReason }
+
+  if ($failureReason) {
+    $message = '启动失败：' + $failureReason
+  } elseif ($exitCode -eq 0) {
+    $message = $ui.ServerNotFound
+  } else {
+    $message = $ui.StartFailed -f $exitCode
+  }
+
+  $details = @()
+  foreach ($logPath in @($startStderrPath, $startStdoutPath)) {
+    if (-not (Test-Path -LiteralPath $logPath)) { continue }
+    try {
+      $decoded = Read-SanmaoLauncherTextFile -Path $logPath
+      $lines = @($decoded -split '\r?\n' |
         Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
-        ForEach-Object {
-          $line = [string]$_
-          $line = [regex]::Replace($line, '(?i)\b(Bearer\s+)[^\s,;]+', '$1[已隐藏]')
-          $line = [regex]::Replace($line, '(?i)\b(api[_-]?key|token|password|secret|authorization|cookie)(\s*[:=]\s*)[^\s,;]+', '$1$2[已隐藏]')
-          if ($line.Length -gt 500) { $line = $line.Substring(0, 500) + '…' }
-          $line
-        } | Select-Object -Last 8)
+        ForEach-Object { Protect-SanmaoStartLogLine ([string]$_) } |
+        Select-Object -Last 8)
       if ($lines.Count -gt 0) {
-        $details += ("{0}:{1}" -f (Split-Path -Leaf $path), ([Environment]::NewLine + ($lines -join [Environment]::NewLine)))
+        $details += ("{0}:{1}" -f (Split-Path -Leaf $logPath), ([Environment]::NewLine + ($lines -join [Environment]::NewLine)))
       }
     } catch {}
   }
@@ -677,6 +763,53 @@ function Get-SanmaoStartFailureMessage([int]$exitCode) {
     return $message + [Environment]::NewLine + [Environment]::NewLine + ($details -join ([Environment]::NewLine + [Environment]::NewLine))
   }
   return $message
+}
+
+function Sync-SanmaoNetworkModePreference {
+  try {
+    $saved = Get-Content -LiteralPath $networkModePath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+    if ([string]$saved.mode -in @('local', 'lan')) { $script:NetworkMode = [string]$saved.mode }
+  } catch {}
+}
+function Wait-SanmaoRuntimeOperation([datetime]$deadline) {
+  $inactivePolls = 0
+  while ([DateTime]::UtcNow -lt $deadline) {
+    $snapshot = Get-SanmaoRuntimeOperationSnapshot -LockPath $operationLockPath -RestartStatusPath $runtimeRestartStatusPath
+    if ($snapshot -and [string]$snapshot.TargetMode -in @('local', 'lan')) {
+      $script:NetworkMode = [string]$snapshot.TargetMode
+    } else {
+      Sync-SanmaoNetworkModePreference
+    }
+    $server = Get-SanmaoServerInfo $script:NetworkMode
+    if ($server) { return [pscustomobject]@{ Server = $server; ShouldRetry = $false; TimedOut = $false } }
+
+    if ($snapshot -and $snapshot.Active) {
+      $inactivePolls = 0
+      $message = [string]$snapshot.ProgressMessage
+      if (-not [string]::IsNullOrWhiteSpace($message)) {
+        $message = [regex]::Replace($message, '[\r\n\t]+', ' ').Trim()
+        if ($message.Length -gt 180) { $message = $message.Substring(0, 180) + '…' }
+      } else {
+        switch ([string]$snapshot.State) {
+          'starting' { $message = '正在接手已有的启动任务，请稍候……' }
+          'stopping' { $message = '正在停止旧服务，随后会继续启动……' }
+          'building' { $message = '已有构建任务正在运行，启动器正在等待……' }
+          'rolling-back' { $message = '正在恢复上一版服务，启动器正在等待……' }
+          default { $message = '已有更新或重启任务正在运行，启动器正在等待……' }
+        }
+      }
+      $percent = [Math]::Min(99, [Math]::Max(0, [int]$snapshot.ProgressPercent))
+      Update-SanmaoStartupForm -Message $message -Percent $percent
+    } else {
+      $inactivePolls++
+      if ($inactivePolls -ge 3) {
+        return [pscustomobject]@{ Server = $null; ShouldRetry = $true; TimedOut = $false }
+      }
+      Update-SanmaoStartupForm -Message '正在接续启动，检查服务状态……' -Percent (Get-SanmaoStartupProgressPercent)
+    }
+    Start-Sleep -Milliseconds 500
+  }
+  return [pscustomobject]@{ Server = $null; ShouldRetry = $false; TimedOut = $true }
 }
 
 try {
@@ -706,36 +839,72 @@ try {
   if ($script:NetworkMode -eq 'lan') { $startArguments += '-PersistLanPassword' }
   if ($passwordResetRequested) { $startArguments += '-ForceRestart' }
   Write-SanmaoDesktopLauncherLog $ui.LogStarting
-  Remove-Item -LiteralPath $startStdoutPath, $startStderrPath -Force -ErrorAction SilentlyContinue
-  $startProcess = Start-Process -FilePath 'powershell.exe' -ArgumentList $startArguments -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput $startStdoutPath -RedirectStandardError $startStderrPath -PassThru
-
-  # start.ps1 launches the long-running Next process and may stay alive briefly.
-  # Poll health independently so the progress window closes as soon as the app is usable.
   $startDeadline = [DateTime]::UtcNow.AddMinutes(45)
   $server = $null
+  $startProcess = $null
+  $startAttempt = 0
   while (-not $server -and [DateTime]::UtcNow -lt $startDeadline) {
+    $server = Get-SanmaoServerInfo $script:NetworkMode
+    if ($server) { break }
+
+    if (-not $startProcess) {
+      $operationSnapshot = Get-SanmaoRuntimeOperationSnapshot -LockPath $operationLockPath -RestartStatusPath $runtimeRestartStatusPath
+      if ($operationSnapshot -and $operationSnapshot.Active) {
+        Write-SanmaoDesktopLauncherLog '发现已有更新或重启任务，等待它完成后继续启动。'
+        $waitResult = Wait-SanmaoRuntimeOperation -Deadline $startDeadline
+        if ($waitResult.Server) { $server = $waitResult.Server; break }
+        if ($waitResult.TimedOut) { throw '已有更新或重启任务运行超时，启动器仍在等待。' }
+        continue
+      }
+      if ($startAttempt -ge 3) { throw $ui.ServerNotFound }
+      $startAttempt++
+      Remove-Item -LiteralPath $startStdoutPath, $startStderrPath -Force -ErrorAction SilentlyContinue
+      $startProcess = Start-Process -FilePath 'powershell.exe' -ArgumentList $startArguments -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput $startStdoutPath -RedirectStandardError $startStderrPath -PassThru
+    }
+
     Start-Sleep -Milliseconds 250
     $server = Get-SanmaoServerInfo $script:NetworkMode
     if ($server) { break }
     $startProcess.Refresh()
     if ($startProcess.HasExited) {
-      if ($startProcess.ExitCode -ne 0) {
-        throw (Get-SanmaoStartFailureMessage $startProcess.ExitCode)
+      try { $startProcess.WaitForExit() } catch {}
+      $startProcess.Refresh()
+      $exitCode = 0
+      try { $exitCode = [int]$startProcess.ExitCode } catch {}
+      $startOutput = Get-SanmaoStartProcessOutput
+      $failureMessage = Get-SanmaoStartFailureMessage -ExitCode $exitCode -ProcessOutput $startOutput
+      if ($startOutput -match '已有更新或重启任务正在进行') {
+        Write-SanmaoDesktopLauncherLog '启动进程遇到已有操作锁，切换为等待并接续启动。'
+        $waitResult = Wait-SanmaoRuntimeOperation -Deadline $startDeadline
+        if ($waitResult.Server) { $server = $waitResult.Server; break }
+        if ($waitResult.TimedOut) {
+          throw ('已有更新或重启任务运行超时。' + [Environment]::NewLine + $failureMessage)
+        }
+        $startProcess = $null
+        continue
       }
-      break
+      throw $failureMessage
     }
-    Update-SanmaoStartupForm (Get-SanmaoStartupProgress $ui.StartingService)
+
+    $startupMessage = Get-SanmaoStartupProgress $ui.StartingService
+    $startupPercent = Get-SanmaoStartupProgressPercent
+    Update-SanmaoStartupForm -Message $startupMessage -Percent $startupPercent
   }
 
   if (-not $server) {
-    $startProcess.Refresh()
-    if ($startProcess.HasExited -and $startProcess.ExitCode -ne 0) {
-      throw (Get-SanmaoStartFailureMessage $startProcess.ExitCode)
+    if ($startProcess) {
+      $startProcess.Refresh()
+      if ($startProcess.HasExited) {
+        try { $startProcess.WaitForExit() } catch {}
+        $startProcess.Refresh()
+        $exitCode = 0
+        try { $exitCode = [int]$startProcess.ExitCode } catch {}
+        throw (Get-SanmaoStartFailureMessage -ExitCode $exitCode)
+      }
     }
     throw $ui.ServerNotFound
   }
-
-  Update-SanmaoStartupForm $ui.StartingReady
+  Update-SanmaoStartupForm -Message $ui.StartingReady -Percent 100
   if ($script:NetworkMode -eq 'lan') {
     $openUrl = "http://127.0.0.1:$($server.Port)/canvas"
     Write-SanmaoDesktopLauncherLog "Opened LAN canvas: $openUrl."

@@ -7566,6 +7566,8 @@ export default function Page() {
             requestText: content,
             interactionMode: requestInteractionMode,
             selectedProject: agentProjectDirectory,
+            grantedProject: projectAccess.access?.grant?.directory,
+            messages: currentSessionMessages,
             writableProjects: !localCommand && !requestTask && !explicitSkillId && !refs.length && !files.length
                 && !projectAccess.busy ? projectAccess.access?.writeProjects || [] : [],
         });
@@ -9967,7 +9969,7 @@ export default function Page() {
                                                                         /*#__PURE__*/ _jsx(AgentComposerMoreMenu, {
                                                                             Icon: Icon,
                                                                             variant: "add",
-                                                                            active: Boolean(agentInteractionMode === 'plan' || agentSkillId || agentSkillMenuOpen || (state.settings.mcpApprovalPolicy || 'trusted') !== 'trusted'),
+                                                                            active: Boolean(agentInteractionMode === 'plan' || agentSkillId || agentSkillMenuOpen),
                                                                             children: /*#__PURE__*/ _jsxs("section", {
                                                                                 className: "agent-composer-add-section",
                                                                                 children: [
@@ -10028,17 +10030,12 @@ export default function Page() {
                                                                                             /*#__PURE__*/ _jsx("small", { children: agentSkillId ? "已指定" : "自动" })
                                                                                         ]
                                                                                     }),
-                                                                                    /*#__PURE__*/ _jsx(AgentApprovalPolicyControl, {
-                                                                                        policy: state.settings.mcpApprovalPolicy || 'trusted',
-                                                                                        disabled: agentApprovalPolicyBusy,
-                                                                                        onChange: setAgentApprovalPolicyPreference
-                                                                                    })
                                                                                 ]
                                                                             })
                                                                         }),
                                                                         /*#__PURE__*/ _jsx(AgentComposerMoreMenu, {
                                                                             Icon: Icon,
-                                                                            active: Boolean(agentWebMode !== 'auto' || agentInteractionMode !== 'auto' || activeAgentImageModelId !== 'auto' || agentReasoningEffort !== 'auto'),
+                                                                            active: Boolean(agentWebMode !== 'auto' || agentInteractionMode !== 'auto' || activeAgentImageModelId !== 'auto' || agentReasoningEffort !== 'auto' || (state.settings.mcpApprovalPolicy || 'trusted') !== 'trusted'),
                                                                             children: /*#__PURE__*/ _jsxs(_Fragment, {
                                                                                 children: [
                                                                                     /*#__PURE__*/ _jsxs("section", {
@@ -10047,6 +10044,11 @@ export default function Page() {
                                                                                             /*#__PURE__*/ _jsx("small", { children: "工作方式" }),
                                                                                             /*#__PURE__*/ _jsx(AgentInteractionModeControl, { mode: agentInteractionMode, onChange: setAgentInteractionModePreference })
                                                                                         ]
+                                                                                    }),
+                                                                                    /*#__PURE__*/ _jsx(AgentApprovalPolicyControl, {
+                                                                                        policy: state.settings.mcpApprovalPolicy || 'trusted',
+                                                                                        disabled: agentApprovalPolicyBusy,
+                                                                                        onChange: setAgentApprovalPolicyPreference
                                                                                     }),
                                                                                     /*#__PURE__*/ _jsxs("section", {
                                                                                         className: "agent-composer-settings-section",

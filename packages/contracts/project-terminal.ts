@@ -293,6 +293,7 @@ export type AgentProjectTerminalSupervisorToolchainSetup =
   | { kind: 'python'; requestedMinor?: string }
   | { kind: 'go' }
   | { kind: 'dotnet'; sdkVersion?: string }
+  | { kind: 'java'; featureVersion?: string }
   | { kind: 'rust'; channel: string; components: string[]; targets: string[] };
 
 export type AgentProjectTerminalSupervisorJobRequest =

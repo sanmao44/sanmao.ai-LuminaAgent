@@ -10,6 +10,8 @@ const DOWNLOADABLE_ARTIFACT = /(?:生成|制作|创建|编写|导出|给我|做�
 const PROJECT_OUTPUT = /(?:生成|制作|创建|编写|导出|写入|保存|新建|修改|编辑|修复|删除|重命名|移动|运行|执行|测试|构建|编译|安装|create|generate|edit|fix|delete|write|run|execute|test|build|install)/iu;
 const FAILURE_EVIDENCE = /(?:失败|报错|错误|异常|崩溃|闪退|没通过|未通过|无法启动|不能启动|打不开|打不开了|跑不起来|不起作用|没反应|failed|error|crash|not working)/iu;
 const NEGATED_FAILURE = /(?:没有|并未|并没有|不再|没有再|未发生|不是).{0,8}(?:报错|错误|失败|崩溃|异常)|(?:不要|别|禁止|不要去|不要帮我).{0,8}(?:检查|修复|运行|修改|排查)/iu;
+const EXPLICIT_WORK_EXECUTION = /(?:我(?:不只|不想|不要只).{0,20}(?:建议|方案|答复|说明|解释|文档)|(?:我)?(?:要|希望|需要)(?:你|你来|帮我|直接)?[^。！？!?]{0,20}(?:执行|落地|实施|修复|实现|下载|安装|运行|测试|创建|编写|完成|交付)|(?:请|直接|帮我|你来).{0,12}(?:执行|落地|实施|修复|实现|下载|安装|运行|测试|创建|编写|完成|交付))/iu;
+const NEGATED_WORK_EXECUTION = /(?:不要|别|禁止|暂不|先不)\s*(?:(?:直接|去|帮我)\s*)?(?:执行|落地|实施|修复|实现|下载|安装|运行|测试|创建|编写|完成|交付)/iu;
 
 /** A writable project grant plus concrete failure evidence turns terse Work-mode reports into diagnosis tasks. */
 export function applyAgentInteractionMode(input: {
@@ -41,6 +43,15 @@ export function applyAgentInteractionMode(input: {
       };
     }
     return intent;
+  }
+  if (mode === 'work' && EXPLICIT_WORK_EXECUTION.test(instruction) && !NEGATED_WORK_EXECUTION.test(instruction)) {
+    return {
+      ...intent,
+      mode: 'execute',
+      confidence: 'high',
+      reason: '工作模式收到明确的执行或落地委托，进入已授权工具路由。',
+      signals: [...new Set([...intent.signals, '工作模式明确执行委托'])],
+    };
   }
   if (mode !== 'work' || !projectWritable || !PROJECT_REFERENCE.test(instruction)
     || !FAILURE_EVIDENCE.test(instruction) || NEGATED_FAILURE.test(instruction)

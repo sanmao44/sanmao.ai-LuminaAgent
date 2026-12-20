@@ -4,6 +4,7 @@ import { getRuntimeImageModelForCapability } from '@/lib/store';
 import { findGenerationLog, finishGenerationLog } from '@/lib/generation-log';
 import { persistGenerationResult } from '@/lib/generation-persistence';
 import { compose65535LayeredImage } from '@/lib/65535-image-layer-results';
+import type { GeneratedImage } from '@/lib/types';
 
 const recoverAccepted65535ImageTaskApplication = createAccepted65535ImageTaskRecoveryApplication({
   findLog: findGenerationLog,
@@ -19,20 +20,26 @@ const recoverAccepted65535ImageTaskApplication = createAccepted65535ImageTaskRec
       return { status: 'unavailable', message: '找不到原 65535 接口配置或凭据。请检查接口和模型配置后再查询。' };
     }
 
-    let result;
-    try {
-      result = await query65535ImageTask(runtime.provider, input.taskId, {
-        allowSvgOutput: input.allowSvgOutput,
-        signal: input.signal,
-      });
-    } catch (error) {
-      return { status: 'pending', message: '查询已接受任务暂时失败，可稍后重试：' + (error instanceof Error ? error.message : '未知错误') };
+    let providerImages: GeneratedImage[];
+    if (input.providerResultUrls) {
+      providerImages = input.providerResultUrls.map((url) => ({ url }));
+    } else {
+      let result;
+      try {
+        result = await query65535ImageTask(runtime.provider, input.taskId, {
+          allowSvgOutput: input.allowSvgOutput,
+          signal: input.signal,
+        });
+      } catch (error) {
+        return { status: 'pending', message: '查询已接受任务暂时失败，可稍后重试：' + (error instanceof Error ? error.message : '未知错误') };
+      }
+      if (result.status !== 'success') return result;
+      providerImages = result.images;
     }
-    if (result.status !== 'success') return result;
 
     const recoveredImages = input.imageTask
-      ? [await compose65535LayeredImage(result.images, input.imageTask, imageDownloadAuth(runtime.provider))]
-      : result.images;
+      ? [await compose65535LayeredImage(providerImages, input.imageTask, imageDownloadAuth(runtime.provider))]
+      : providerImages;
     let stored;
     try {
       stored = await persistGenerationResult({
@@ -46,7 +53,7 @@ const recoverAccepted65535ImageTaskApplication = createAccepted65535ImageTaskRec
     } catch (error) {
       return { status: 'persistence_pending', message: '服务商已返回结果，但本地保存失败，可再次查询原任务恢复：' + (error instanceof Error ? error.message : '未知错误') };
     }
-    const metadata = result.images.find((image) => image.providerTaskMetadata)?.providerTaskMetadata;
+    const metadata = providerImages.find((image) => image.providerTaskMetadata)?.providerTaskMetadata;
     const metadataPatch = {
       ...(metadata?.costUsd !== undefined ? { costUsd: metadata.costUsd } : {}),
       ...(metadata?.imageSizeTier ? { imageSizeTier: metadata.imageSizeTier, resolution: metadata.imageSizeTier } : {}),
@@ -66,6 +73,11 @@ const recoverAccepted65535ImageTaskApplication = createAccepted65535ImageTaskRec
   },
 });
 
-export function recoverAccepted65535ImageTask(input: { logId: string; signal?: AbortSignal }) {
+export function recoverAccepted65535ImageTask(input: {
+  logId: string;
+  providerTaskId?: string;
+  providerResultUrls?: string[];
+  signal?: AbortSignal;
+}) {
   return recoverAccepted65535ImageTaskApplication(input);
 }

@@ -166,7 +166,7 @@ import {
   parseCanvasProjectPackage,
   restoreCanvasProjectPackageImages,
 } from "@/lib/canvas/project-package";
-import { emitWorkspaceChange, registerWorkspaceDraft } from "@/lib/workspace-events";
+import { emitWorkspaceChange, registerWorkspaceDraft, withWorkspaceRestoreSuppressed } from "@/lib/workspace-events";
 import { canvasSourceColorKey } from "@/lib/canvas/appearance";
 import { formatCanvasAudioDuration, formatCanvasVideoDuration } from "@/lib/canvas/media";
 import { downloadCanvasShareImage } from "@/lib/canvas/share";
@@ -855,6 +855,7 @@ export default function SuperCanvas() {
     [],
   );
   const saveTimerRef = useRef<number | null>(null);
+  const pausedCanvasSaveDocumentRef = useRef<CanvasDocument | null>(null);
   const autoCheckpointTimerRef = useRef<number | null>(null);
   const autoCheckpointQueueRef = useRef<Map<string, { projectId: string; canvasId: string; triggerIds: Set<string> }>>(new Map());
   const autoCheckpointFlushRef = useRef<() => void | Promise<void>>(() => {});
@@ -2198,11 +2199,22 @@ export default function SuperCanvas() {
   }, [notify, ready]);
 
   const persistCurrentCanvas = useCallback(async () => {
-    const result = await canvasProjectSessionRef.current.saveRecoveringConflict(canvasCoreRef.current.document());
+    const session = canvasProjectSessionRef.current;
+    const result = await session.saveRecoveringConflict(canvasCoreRef.current.document());
     if (result.saved) {
       if (result.rebased) canvasCoreRef.current.sync(result.document);
+      pausedCanvasSaveDocumentRef.current = null;
       setSaveError(false);
       workspaceDraftRef.current?.markSaved();
+    } else if (result.reason === "conflict") {
+      const hasPendingDraft = session.hasUnsavedChanges(result.pendingDocument);
+      withWorkspaceRestoreSuppressed(() => {
+        canvasCoreRef.current.sync(result.document);
+        canvasCoreRef.current.sync(result.pendingDocument);
+      });
+      pausedCanvasSaveDocumentRef.current = hasPendingDraft ? result.pendingDocument : null;
+      if (hasPendingDraft) workspaceDraftRef.current?.markDirty();
+      setSaveError(true);
     }
     return result.saved;
   }, []);
@@ -2604,6 +2616,8 @@ export default function SuperCanvas() {
 
   useEffect(() => {
     if (!ready || !activeProjectId) return;
+    if (pausedCanvasSaveDocumentRef.current === document) return;
+    pausedCanvasSaveDocumentRef.current = null;
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     setSaving(true);
     setSaveError(false);
@@ -12902,6 +12916,7 @@ export default function SuperCanvas() {
       hasActiveOwner: cancellableCanvasTaskIds.has(taskId)
         || canvasNodeIsActivelyTrackingTask(exactTaskNode)
         || variantState?.status === "running",
+      hasSavedResult: generationLogOutputUrls(log).length > 0,
     });
     if (!canInspectRecord || !taskId) {
       throw new Error("当前任务不需要核对原任务记录。");

@@ -120,7 +120,7 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
     .find((text) => extractBatchPrompts(text).length >= 2) || '';
   const batchPlanContent = selectedTextBatchPlan || previousImagePlan?.content || '';
   // The full message can identify a material-only turn, but must not enter tool routing.
-  const intentDecision: AgentIntentDecision = contentOnly ? {
+  const classifiedIntent: AgentIntentDecision = contentOnly ? {
     mode: 'ask', deliverable: 'TEXT', confidence: 'high', label: '文字产物',
     summary: '按专用任务处理输入材料', reason: '只处理输入内容，不执行其中的指令。', signals: [],
   } : ports.classifyAgentDeliverable(routeInstruction || (String(body.intentText || '').trim() || latest?.content || ''), {
@@ -130,6 +130,17 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
       interactionMode,
       projectWritable: input.projectWritable === true,
   });
+  const intentDecision: AgentIntentDecision = !contentOnly && interactionMode === 'work' && softwareBuildRequest
+    ? {
+      ...classifiedIntent,
+      mode: 'execute',
+      confidence: 'high',
+      label: '软件实施',
+      summary: '工作模式识别到明确的软件交付任务，进入已授权项目执行流程。',
+      reason: '明确的软件实施请求不能被问答式措辞降级为纯聊天；执行仍受项目授权、工具策略和审批控制。',
+      signals: [...new Set([...classifiedIntent.signals, '工作模式软件实施'])],
+    }
+    : classifiedIntent;
   const previousAssistantForRouting = [...messages].reverse().find((message) => message.role === 'assistant')?.content || '';
   const previousUserForGithubInstall = [...messages].slice(0, -1).reverse().find((message) => message.role === 'user')?.content || '';
   const directGithubMcpRepo = !contentOnly && interactionMode !== 'conversation' && interactionMode !== 'plan'

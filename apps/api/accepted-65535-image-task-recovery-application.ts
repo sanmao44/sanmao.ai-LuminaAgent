@@ -26,7 +26,7 @@ type Accepted65535RecoveryLog = {
 
 type Accepted65535RecoveryLogPatch = Partial<Pick<Accepted65535RecoveryLog,
   'status' | 'errorCode' | 'error' | 'durationMs' | 'imageCount' | 'imageUrls' | 'imageLayerSets' | 'storagePath'
-  | 'costUsd' | 'imageSizeTier' | 'resolution' | 'outputSize' | 'imageExpiresAt'
+  | 'providerTaskId' | 'costUsd' | 'imageSizeTier' | 'resolution' | 'outputSize' | 'imageExpiresAt'
 >>;
 
 type Accepted65535RecoveryMedia = {
@@ -54,6 +54,7 @@ type Dependencies = {
     modelId: string;
     taskId: string;
     imageTask?: ImageTask;
+    providerResultUrls?: string[];
     allowSvgOutput: boolean;
     signal?: AbortSignal;
   }) => Promise<Accepted65535TaskRecoveryOutcome>;
@@ -64,25 +65,73 @@ export type Accepted65535ImageRecoveryResult =
   | { status: 'success'; message: string; log: Accepted65535RecoveryLog }
   | { status: 'error'; message: string; log?: Accepted65535RecoveryLog };
 
-/** A bounded check for a provider task that was already accepted; never resubmits generation. */
-export function canRecoverAccepted65535ImageLog(log: Accepted65535RecoveryLog | null | undefined) {
+function isKnown65535RasterResultBundle(taskId: string, urls: string[]): boolean {
+  if (urls.length < 2 || urls.length > 32) return false;
+  return urls.every((value, index) => {
+    try {
+      const url = new URL(value);
+      const filename = index === 0 ? '0.jpg' : `${index}.png`;
+      return url.protocol === 'https:'
+        && url.hostname === 'result-2-cn.65536.space'
+        && !url.port
+        && !url.username
+        && !url.password
+        && !url.search
+        && !url.hash
+        && url.pathname === `/jobs/${encodeURIComponent(taskId)}/${filename}`;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** A bounded check for an already accepted provider task; never resubmits generation. */
+export function canRecoverAccepted65535ImageLog(
+  log: Accepted65535RecoveryLog | null | undefined,
+  providerTaskIdOverride = '',
+) {
+  const override = String(providerTaskIdOverride || '').trim();
+  const manualLayerRecovery = Boolean(log
+    && override
+    && !log.providerTaskId
+    && log.status === 'error'
+    && log.imageTask
+    && !log.imageUrls?.some((url) => String(url || '').trim()));
   return Boolean(log
     && (log.mode === 'generate' || log.mode === 'edit')
-    && log.providerTaskId
+    && (log.providerTaskId || manualLayerRecovery)
     && log.modelId
     && (log.providerPlatform === '65535' || log.providerName?.trim() === '65535')
-    && (log.status === 'pending' || log.errorCode === 'provider_result_unconfirmed'));
+    && (log.status === 'pending' || log.errorCode === 'provider_result_unconfirmed' || manualLayerRecovery));
 }
 
 export function createAccepted65535ImageTaskRecoveryApplication(dependencies: Dependencies) {
-  return async function recoverAccepted65535ImageTask(input: { logId: string; signal?: AbortSignal }): Promise<Accepted65535ImageRecoveryResult> {
+  return async function recoverAccepted65535ImageTask(input: {
+    logId: string;
+    providerTaskId?: string;
+    providerResultUrls?: string[];
+    signal?: AbortSignal;
+  }): Promise<Accepted65535ImageRecoveryResult> {
     const id = String(input.logId || '').trim();
     if (!/^[a-zA-Z0-9_-]{1,100}$/.test(id)) return { status: 'error', message: '任务记录编号无效。' };
+    const requestedProviderTaskId = String(input.providerTaskId || '').trim();
+    if (requestedProviderTaskId && !/^[a-zA-Z0-9_-]{1,100}$/.test(requestedProviderTaskId)) {
+      return { status: 'error', message: '服务商任务编号无效。' };
+    }
+    const providerResultUrls = input.providerResultUrls;
+    if (providerResultUrls && (!requestedProviderTaskId
+      || !isKnown65535RasterResultBundle(requestedProviderTaskId, providerResultUrls))) {
+      return { status: 'error', message: '65535 光栅分层结果地址与服务商任务编号不匹配。' };
+    }
     const log = await dependencies.findLog(id);
     if (!log) return { status: 'error', message: '没有找到这条生成记录。' };
-    if (!canRecoverAccepted65535ImageLog(log)) {
+    if (log.providerTaskId && requestedProviderTaskId && log.providerTaskId !== requestedProviderTaskId) {
+      return { status: 'error', message: '服务商任务编号与原任务记录不匹配。', log };
+    }
+    if (!canRecoverAccepted65535ImageLog(log, requestedProviderTaskId)) {
       return { status: 'error', message: '这条记录没有可恢复的 65535 图片任务。', log };
     }
+    const providerTaskId = log.providerTaskId || requestedProviderTaskId;
 
     let outcome: Accepted65535TaskRecoveryOutcome;
     try {
@@ -91,8 +140,9 @@ export function createAccepted65535ImageTaskRecoveryApplication(dependencies: De
         createdAt: log.createdAt,
         mode: log.mode as 'generate' | 'edit',
         modelId: log.modelId!,
-        taskId: log.providerTaskId!,
+        taskId: providerTaskId,
         imageTask: log.imageTask,
+        ...(providerResultUrls ? { providerResultUrls } : {}),
         allowSvgOutput: log.imageTask === 'SVG_LAYERING',
         signal: input.signal,
       });
@@ -105,8 +155,10 @@ export function createAccepted65535ImageTaskRecoveryApplication(dependencies: De
       const message = outcome.status === 'persistence_pending'
         ? outcome.message
         : outcome.message || '65535 图片任务仍在处理中，请稍后再次查询。';
-      await dependencies.finishLog(log.id, { status: 'pending', errorCode: 'provider_result_pending', error: message });
-      return { status: 'pending', message, log: { ...log, status: 'pending', errorCode: 'provider_result_pending', error: message } };
+      await dependencies.finishLog(log.id, {
+        status: 'pending', providerTaskId, errorCode: 'provider_result_pending', error: message,
+      });
+      return { status: 'pending', message, log: { ...log, status: 'pending', providerTaskId, errorCode: 'provider_result_pending', error: message } };
     }
     if (outcome.status === 'error') {
       await dependencies.finishLog(log.id, {
@@ -119,11 +171,18 @@ export function createAccepted65535ImageTaskRecoveryApplication(dependencies: De
       };
     }
 
-    if (outcome.metadataPatch && Object.keys(outcome.metadataPatch).length) {
-      await dependencies.finishLog(log.id, outcome.metadataPatch);
-    }
+    const finalPatch = {
+      ...(requestedProviderTaskId && !log.providerTaskId
+        ? { providerTaskId }
+        : {}),
+      error: '',
+      errorCode: '',
+      ...outcome.metadataPatch,
+    };
+    if (Object.keys(finalPatch).length) await dependencies.finishLog(log.id, finalPatch);
     const updatedLog: Accepted65535RecoveryLog = {
       ...log,
+      providerTaskId,
       ...outcome.metadataPatch,
       status: 'success',
       imageCount: outcome.imageCount,

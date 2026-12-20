@@ -5,9 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { buildLibModules } from './lib-build.mjs';
+import { createTsRequire } from './ts-require.mjs';
 
 const dataDir = await mkdtemp(path.join(os.tmpdir(), 'sanmao-media-data-'));
 const mediaRoot = await mkdtemp(path.join(os.tmpdir(), 'sanmao-media-root-'));
+const registryHome = await mkdtemp(path.join(os.tmpdir(), 'sanmao-media-home-'));
+const originalHomedir = os.homedir;
+os.homedir = () => registryHome;
 // storage 模块在导入时读取 SANMAO_DATA_DIR，因此必须在加载前设定。
 process.env.SANMAO_DATA_DIR = dataDir;
 process.env.SANMAO_MEDIA_ROOT = mediaRoot;
@@ -29,12 +33,15 @@ const { main: mediaLibrary, load } = await buildLibModules(
 const mediaPaths = await load('media-paths');
 const imageStorage = await load('image-storage');
 const videoStorage = await load('video-storage');
+const audioStorage = await load('audio-storage');
 
 test.after(async () => {
   delete process.env.SANMAO_MEDIA_ROOT;
   delete process.env.SANMAO_DATA_DIR;
+  os.homedir = originalHomedir;
   await rm(dataDir, { recursive: true, force: true });
   await rm(mediaRoot, { recursive: true, force: true });
+  await rm(registryHome, { recursive: true, force: true });
 });
 
 async function writeMedia(folder, name, contents) {
@@ -69,6 +76,70 @@ test('keeps historical run directories reachable for every media kind', async ()
 
   assert.equal(path.resolve(imageStorage.resolveStoredFileWithFallback('', 'legacy.png')), path.resolve(path.join(dataDir, 'images', 'legacy.png')));
   assert.equal(path.resolve(videoStorage.resolveStoredVideoFileWithFallback('', 'legacy.mp4')), path.resolve(path.join(dataDir, 'videos', 'legacy.mp4')));
+});
+
+test('reads prior checkout media after a data-profile change without bulk copying it', async () => {
+  const previousCheckout = path.join(dataDir, 'previous-checkout');
+  const folders = {
+    image: path.join(previousCheckout, '.data', 'media', 'images'),
+    video: path.join(previousCheckout, '.data', 'media', 'videos'),
+    audio: path.join(previousCheckout, '.data', 'media', 'audio'),
+  };
+  await Promise.all(Object.values(folders).map((folder) => mkdir(folder, { recursive: true })));
+  await writeFile(path.join(folders.image, 'previous.png'), 'image-bytes');
+  await writeFile(path.join(folders.video, 'previous.mp4'), 'video-bytes');
+  await writeFile(path.join(folders.audio, 'previous.mp3'), 'audio-bytes');
+
+  assert.equal(imageStorage.resolveStoredFileWithFallback('', 'previous.png', previousCheckout), path.join(folders.image, 'previous.png'));
+  assert.equal(videoStorage.resolveStoredVideoFileWithFallback('', 'previous.mp4', previousCheckout), path.join(folders.video, 'previous.mp4'));
+  assert.equal(audioStorage.resolveStoredAudioFileWithFallback('', 'previous.mp3', previousCheckout), path.join(folders.audio, 'previous.mp3'));
+
+  for (const kind of ['image', 'video', 'audio']) {
+    assert.ok(mediaPaths.legacyCheckoutMediaDirectories(kind, previousCheckout).includes(folders[kind]));
+    assert.equal(mediaLibrary.mediaSourceRoots(kind, previousCheckout).includes(folders[kind]), false);
+  }
+});
+
+test('keeps lookup-only roots reachable after checkout and media root change', async () => {
+  const previousCheckout = path.join(dataDir, 'previous-checkout');
+  const nextCheckout = path.join(dataDir, 'next-checkout');
+  await mkdir(nextCheckout, { recursive: true });
+  const previousMediaRoot = path.join(dataDir, 'previous-media-root');
+  const nextMediaRoot = path.join(dataDir, 'next-media-root');
+  const filename = 'retained-after-restart.png';
+  const previousImages = path.join(previousCheckout, '.data', 'media', 'images');
+  const previousFile = path.join(previousImages, filename);
+  await mkdir(previousImages, { recursive: true });
+  await writeFile(previousFile, 'image-bytes');
+
+  const originalCwd = process.cwd();
+  const originalMediaRoot = process.env.SANMAO_MEDIA_ROOT;
+  const originalDataDir = process.env.SANMAO_DATA_DIR;
+  try {
+    delete process.env.SANMAO_DATA_DIR;
+    process.env.SANMAO_MEDIA_ROOT = previousMediaRoot;
+    process.chdir(previousCheckout);
+    await mediaLibrary.runMediaLibraryMerge();
+    assert.equal(existsSync(path.join(previousMediaRoot, 'images', filename)), false);
+
+    process.env.SANMAO_MEDIA_ROOT = nextMediaRoot;
+    process.env.SANMAO_DATA_DIR = path.join(nextCheckout, 'changed-data-profile');
+    process.chdir(nextCheckout);
+    await mediaLibrary.runMediaLibraryMerge();
+
+    const restarted = createTsRequire(originalCwd, { 'node:os': { ...os, homedir: () => registryHome } });
+    const restartedStorage = restarted('./lib/image-storage');
+    const restartedMediaPaths = restarted('./lib/media-paths');
+    assert.equal(restartedStorage.resolveStoredFileWithFallback('', filename, nextCheckout), previousFile);
+    assert.ok(restartedMediaPaths.knownMediaRoots('image', nextCheckout).includes(previousImages));
+    assert.equal(existsSync(path.join(nextMediaRoot, 'images', filename)), false);
+  } finally {
+    process.chdir(originalCwd);
+    if (originalMediaRoot === undefined) delete process.env.SANMAO_MEDIA_ROOT;
+    else process.env.SANMAO_MEDIA_ROOT = originalMediaRoot;
+    if (originalDataDir === undefined) delete process.env.SANMAO_DATA_DIR;
+    else process.env.SANMAO_DATA_DIR = originalDataDir;
+  }
 });
 
 test('merges legacy media into the fixed library without deleting sources', async () => {

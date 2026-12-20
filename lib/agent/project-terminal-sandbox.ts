@@ -35,6 +35,8 @@ export type ProjectTerminalSandboxRequest = AgentProjectTerminalRequest & {
   pythonToolchainRootDirectory?: string;
   /** Verified Rustup/Cargo installation under SANMAO's private data directory; never model-controlled. */
   rustToolchainRootDirectory?: string;
+  /** Verified JDK installation under SANMAO's private data directory; never model-controlled. */
+  javaToolchainRootDirectory?: string;
   /** Rustup channel validated from the authorized project's toolchain manifest. */
   rustToolchainChannel?: string;
 };
@@ -109,6 +111,18 @@ function cargoHomeHasNoConfiguration(directory: string) {
     }
   }
   return true;
+}
+
+function javaRuntimeBin(root: string, platform: NodeJS.Platform) {
+  const bin = localNonSymlinkDirectory(path.join(root, 'bin'));
+  if (!bin) return undefined;
+  const executable = path.join(bin, platform === 'win32' ? 'java.exe' : 'java');
+  try {
+    const metadata = lstatSync(executable);
+    if (!metadata.isFile() || metadata.isSymbolicLink()) return undefined;
+    accessSync(executable, platform === 'win32' ? fsConstants.F_OK : fsConstants.X_OK);
+    return { bin, executable };
+  } catch { return undefined; }
 }
 
 function pythonRuntimeExecutable(root: string, platform: NodeJS.Platform) {
@@ -250,6 +264,8 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
     const dotnetToolchainRootDirectory = input.dotnetToolchainRootDirectory ? localNonSymlinkDirectory(input.dotnetToolchainRootDirectory) : undefined;
     const pythonToolchainRootDirectory = input.pythonToolchainRootDirectory ? localNonSymlinkDirectory(input.pythonToolchainRootDirectory) : undefined;
     const pythonRuntimePath = pythonToolchainRootDirectory ? pythonRuntimeExecutable(pythonToolchainRootDirectory, getPlatform()) : undefined;
+    const javaToolchainRootDirectory = input.javaToolchainRootDirectory ? localNonSymlinkDirectory(input.javaToolchainRootDirectory) : undefined;
+    const javaRuntime = javaToolchainRootDirectory ? javaRuntimeBin(javaToolchainRootDirectory, getPlatform()) : undefined;
     const rustToolchainRootDirectory = input.rustToolchainRootDirectory
       ? await validateRustToolchainRoot(input.rustToolchainRootDirectory, getDataDirectory(), getPlatform()) : undefined;
     if (input.goModuleCacheDirectory && (!dataDirectory || !goModuleCacheDirectory || !isInside(goModuleCacheDirectory, dataDirectory))) {
@@ -287,6 +303,13 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
       return terminalStep(base, false, 'failed', {
         durationMs: Math.round(performance.now() - createdAt),
         error: 'Python 运行时必须位于 SANMAO.AI 私有数据目录并包含有效解释器；命令没有启动。',
+      });
+    }
+    if (input.javaToolchainRootDirectory && (!dataDirectory || !javaToolchainRootDirectory || !javaRuntime
+      || !isInside(javaToolchainRootDirectory, dataDirectory))) {
+      return terminalStep(base, false, 'failed', {
+        durationMs: Math.round(performance.now() - createdAt),
+        error: 'Java JDK 必须位于 SANMAO.AI 私有数据目录并包含有效 java 可执行文件；命令没有启动。',
       });
     }
     if (input.rustToolchainRootDirectory && (!dataDirectory || !rustToolchainRootDirectory
@@ -390,6 +413,10 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
       if (pythonToolchainRootDirectory && pythonRuntimePath) {
         environment.PYTHONHOME = pythonToolchainRootDirectory;
         environment.PATH = [path.dirname(pythonRuntimePath), environment.PATH || ''].filter(Boolean).join(path.delimiter);
+      }
+      if (javaToolchainRootDirectory && javaRuntime) {
+        environment.JAVA_HOME = javaToolchainRootDirectory;
+        environment.PATH = [javaRuntime.bin, environment.PATH || ''].filter(Boolean).join(path.delimiter);
       }
       if (rustToolchainRootDirectory) {
         const cargoHome = path.join(rustToolchainRootDirectory, 'cargo');
@@ -525,8 +552,8 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
         process.platform === 'win32' ? { containerType: 'processcontainer' } : undefined,
       );
       const readonlyCandidates = options.readOnly
-        ? [...discovered.readonlyPaths, ...mediaToolDirectories, input.directory, ...(goModuleCacheDirectory ? [goModuleCacheDirectory] : []), ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(cargoCacheDirectory ? [cargoCacheDirectory] : []), ...(dotnetPackageCacheDirectory ? [dotnetPackageCacheDirectory] : []), ...(dotnetToolchainRootDirectory ? [dotnetToolchainRootDirectory] : []), ...(pythonToolchainRootDirectory ? [pythonToolchainRootDirectory] : []), ...(rustToolchainRootDirectory ? [rustToolchainRootDirectory] : [])]
-        : [...discovered.readonlyPaths, ...mediaToolDirectories, ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(dotnetToolchainRootDirectory ? [dotnetToolchainRootDirectory] : []), ...(pythonToolchainRootDirectory ? [pythonToolchainRootDirectory] : []), ...(rustToolchainRootDirectory ? [rustToolchainRootDirectory] : [])];
+        ? [...discovered.readonlyPaths, ...mediaToolDirectories, input.directory, ...(goModuleCacheDirectory ? [goModuleCacheDirectory] : []), ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(cargoCacheDirectory ? [cargoCacheDirectory] : []), ...(dotnetPackageCacheDirectory ? [dotnetPackageCacheDirectory] : []), ...(dotnetToolchainRootDirectory ? [dotnetToolchainRootDirectory] : []), ...(pythonToolchainRootDirectory ? [pythonToolchainRootDirectory] : []), ...(rustToolchainRootDirectory ? [rustToolchainRootDirectory] : []), ...(javaToolchainRootDirectory ? [javaToolchainRootDirectory] : [])]
+        : [...discovered.readonlyPaths, ...mediaToolDirectories, ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(dotnetToolchainRootDirectory ? [dotnetToolchainRootDirectory] : []), ...(pythonToolchainRootDirectory ? [pythonToolchainRootDirectory] : []), ...(rustToolchainRootDirectory ? [rustToolchainRootDirectory] : []), ...(javaToolchainRootDirectory ? [javaToolchainRootDirectory] : [])];
       const readonlyPaths = toolReadPaths(readonlyCandidates, writablePaths);
       const request: Parameters<MxcRuntime['spawn']>[0] = {
         containment: { type: 'process' },

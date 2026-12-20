@@ -47,6 +47,32 @@ export type RuntimeOperationLock = {
   jobId?: string;
 };
 
+const CLAIMED_RUNTIME_RESTART_STATES = new Set<RuntimeRestartStatus['state']>([
+  'stopping',
+  'building',
+  'rolling-back',
+  'completed',
+  'failed-rolled-back',
+]);
+
+export function hasRuntimeHelperClaim(input: {
+  operationId: string;
+  token: string;
+  processId: number;
+  lock?: Partial<RuntimeOperationLock> | null;
+  status?: RuntimeRestartStatus | null;
+}) {
+  const lockPid = Number(input.lock?.pid);
+  const lockClaimed = input.lock?.token === input.token
+    && input.lock.operationId === input.operationId
+    && Number.isSafeInteger(lockPid)
+    && lockPid > 0
+    && lockPid !== input.processId;
+  const statusClaimed = input.status?.operationId === input.operationId
+    && CLAIMED_RUNTIME_RESTART_STATES.has(input.status.state);
+  return lockClaimed || statusClaimed;
+}
+
 export type RuntimeDrainStatus = {
   draining: boolean;
   activeRequests: number;

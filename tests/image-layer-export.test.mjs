@@ -69,3 +69,21 @@ test('65535 ordered source files become one aligned preview and retain every sou
   assert.ok(data[0] > 100 && data[2] > 100, 'the foreground should be alpha-composited over the opaque background');
 });
 
+test('65535 merged JPEG preview plus five PNG exports becomes one preview with five editable layers', async () => {
+  const preview = await sharp({ create: { width: 4, height: 3, channels: 3, background: { r: 24, g: 48, b: 72 } } }).jpeg().toBuffer();
+  const layerBuffers = await Promise.all(Array.from({ length: 5 }, (_, index) => sharp({
+    create: { width: 4, height: 3, channels: 4, background: { r: 20 * index, g: 40, b: 200, alpha: 0.5 } },
+  }).png().toBuffer()));
+  const inputs = [preview, ...layerBuffers].map((buffer) => ({
+    url: `data:image/${buffer === preview ? 'jpeg' : 'png'};base64,${buffer.toString('base64')}`,
+  }));
+
+  const result = await compose65535LayeredImage(inputs, 'RASTER_LAYERING');
+
+  assert.equal(result.url.startsWith('data:image/jpeg;base64,'), true);
+  assert.deepEqual(Buffer.from(result.url.split(',')[1], 'base64'), preview);
+  assert.equal(result.layerSet?.layers.length, 5);
+  assert.deepEqual(result.layerSet?.layers.map((layer) => layer.name), ['背景', '前景 1', '前景 2', '前景 3', '前景 4']);
+  assert.ok(result.layerSet?.layers.every((layer) => layer.mimeType === 'image/png'));
+});
+

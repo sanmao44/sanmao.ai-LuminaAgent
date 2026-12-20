@@ -520,6 +520,7 @@ export default function CanvasActivityDrawer({
                 needsAttention: stale,
                 hasExactTaskNode: taskIsCurrent,
                 hasActiveOwner: activeOnCanvas,
+                hasSavedResult: urls.length > 0,
               });
               const canPreserveAudio = canPreserveCanvasAudioDraft(log);
               const activityTask = activityTaskFromGenerationLog(log);

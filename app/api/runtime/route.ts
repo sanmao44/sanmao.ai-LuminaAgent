@@ -8,6 +8,7 @@ import {
   acquireRuntimeOperationLock,
   beginRuntimeDrain,
   cancelRuntimeDrain,
+  hasRuntimeHelperClaim,
   operationLockMatches,
   removeOwnedRuntimeOperationLock,
 } from '@/lib/runtime-operation';
@@ -93,14 +94,22 @@ async function spawnRuntimeHelper(script: string, operationId: string, token: st
   return child;
 }
 
-async function waitForRuntimeHelperClaim(child: ChildProcess, token: string) {
+async function waitForRuntimeHelperClaim(child: ChildProcess, token: string, operationId: string) {
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
-    const lock = await readFile(runtimeOperationLockPath(), 'utf8')
-      .then((content) => JSON.parse(content.replace(/^\uFEFF/, '')) as { token?: string; pid?: number })
-      .catch(() => null);
-    if (!lock || lock.token !== token) return false;
-    if (Number(lock.pid) !== process.pid) return true;
+    const [lock, status] = await Promise.all([
+      readFile(runtimeOperationLockPath(), 'utf8')
+        .then((content) => JSON.parse(content.replace(/^\uFEFF/, '')) as { token?: string; operationId?: string; pid?: number })
+        .catch(() => null),
+      readFile(runtimeRestartStatusPath(), 'utf8')
+        .then((content) => JSON.parse(content.replace(/^\uFEFF/, '')) as RuntimeRestartStatus)
+        .catch(() => null),
+    ]);
+    if (hasRuntimeHelperClaim({ operationId, token, processId: process.pid, lock, status })) return true;
+    // The helper replaces the lock atomically and updates status immediately
+    // after claiming it. A missing lock read can be a short Windows rename gap;
+    // keep polling while the child is alive instead of treating it as lost.
+    if (lock && lock.token !== token) return false;
     if (child.exitCode !== null || child.signalCode !== null) return false;
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
@@ -183,7 +192,7 @@ export async function POST(request: Request) {
   await writeRestartStatus({ operationId, state: 'starting', ...(targetMode ? { targetMode } : {}), version: runtimeStatus.version, startedAt, updatedAt: startedAt, progressPercent: 0, progressMessage: '已创建启动任务，正在等待启动进程接手。', activeRequests: drain.activeRequests });
   try {
     const helper = await spawnRuntimeHelper(switchingNetworkMode ? 'switch-network-mode' : 'restart', operationId, token, requestPort(request), targetMode, lanPassword);
-    if (!(await waitForRuntimeHelperClaim(helper, token))) throw new Error('启动进程未能接管任务，请重新尝试。');
+    if (!(await waitForRuntimeHelperClaim(helper, token, operationId))) throw new Error('启动进程未能接管任务，请重新尝试。');
     const headers = new Headers(noStoreHeaders);
     if (switchingToLan) headers.append('Set-Cookie', adminCookieForPassword(request, lanPassword));
     if (switchingToLocal) headers.append('Set-Cookie', clearAdminCookie(request));

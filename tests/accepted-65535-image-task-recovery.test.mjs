@@ -12,6 +12,7 @@ function createHarness(overrides = {}) {
     id: 'local-log', createdAt: new Date(Date.now() - 1000).toISOString(),
     status: 'pending', mode: 'generate', providerPlatform: '65535', providerTaskId: 'provider-task',
     modelId: model.id, imageTask: 'RASTER_LAYERING', prompt: 'fixture',
+    ...(overrides.log || {}),
   };
   const writes = [];
   const calls = { query: [], persist: [] };
@@ -82,11 +83,35 @@ test('completed accepted task persists every result and writes provider metadata
   assert.equal(harness.calls.persist[0].images.length, 1);
   assert.equal(harness.calls.persist[0].images[0].layerSet.layers.length, 2);
   assert.deepEqual(harness.writes.at(-1).patch, {
+    error: '', errorCode: '',
     costUsd: 0.08, imageSizeTier: '2K', resolution: '2K', outputSize: '2048x2048', imageExpiresAt: '2026-12-20T12:00:00Z',
   });
   assert.equal(result.log.status, 'success');
   assert.equal(result.log.imageUrls.length, 1);
   assert.equal(result.log.imageLayerSets[0].layers.length, 2);
+});
+
+test('a provider task ID copied from a confirmed 65535 result recovers a failed layering log into one composite result', async () => {
+  const providerTaskId = 'img_46ecde537502e9d0bb6f71c421fb1e65';
+  const layers = Array.from({ length: 6 }, (_, index) => ({ url: 'https://cdn.example.test/layer-' + index + '.png' }));
+  const harness = createHarness({
+    log: { status: 'error', providerTaskId: undefined, imageUrls: [] },
+    queryResult: { status: 'success', images: layers },
+  });
+  const result = await harness.application.recoverAccepted65535ImageTask({ logId: 'local-log', providerTaskId });
+
+  assert.equal(result.status, 'success');
+  assert.equal(harness.calls.query.length, 1);
+  assert.equal(harness.calls.query[0][1], providerTaskId);
+  assert.equal(harness.calls.persist.length, 1);
+  assert.equal(harness.calls.persist[0].images.length, 1);
+  assert.equal(harness.calls.persist[0].images[0].layerSet.layers.length, 6);
+  assert.equal(result.log.imageCount, 1);
+  assert.equal(result.log.imageUrls.length, 1);
+  assert.equal(result.log.imageLayerSets[0].layers.length, 6);
+  assert.deepEqual(harness.writes.at(-1).patch, {
+    providerTaskId, error: '', errorCode: '',
+  });
 });
 
 test('invalid, unrelated and stale-unconfirmed logs are gated to prevent blind task lookups', async () => {

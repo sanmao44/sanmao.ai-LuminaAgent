@@ -7,10 +7,12 @@ import {
   MEDIA_DIRECTORY_NAMES,
   MEDIA_KINDS,
   knownMediaRoots,
+  legacyCheckoutMediaDirectories,
   lookupOnlyMediaRoots,
   legacyDefaultMediaDirectory,
   mediaDirectory,
   rememberMediaRoot,
+  rememberMediaRoots,
   resolveMediaRootDir,
   type MediaKind,
 } from './media-paths';
@@ -141,10 +143,11 @@ function uniquePaths(values: Array<string | undefined>) {
 export function mediaSourceRoots(kind: MediaKind, cwd = process.cwd()) {
   const localData = resolveLocalDataDir(cwd);
   const directory = MEDIA_DIRECTORY_NAMES[kind];
-  const lookupOnlyRoots = new Set(lookupOnlyMediaRoots(kind, cwd).map((root) => path.resolve(root)));
+  const lookupOnlyRoots = new Set([...lookupOnlyMediaRoots(kind, cwd), ...legacyCheckoutMediaDirectories(kind, cwd)].map((root) => path.resolve(root)));
   return uniquePaths([
     String(process.env.SANMAO_MEDIA_ROOT || '').trim() ? undefined : legacyDefaultMediaDirectory(kind, cwd),
     kind === 'image' ? path.join(cwd, '..', 'image_generation_records') : '',
+    ...legacyCheckoutMediaDirectories(kind, cwd),
     process.env[ENV_STORAGE_KEYS[kind]],
     path.join(localData, directory),
     path.join(localData, 'media', directory),
@@ -221,7 +224,13 @@ export async function runMediaLibraryMerge(): Promise<MediaLibrarySummary> {
     sources: { image: [], video: [], audio: [] } as Record<MediaKind, string[]>,
     enabled: copyEnabled,
   };
+  const cwd = process.cwd();
   for (const kind of MEDIA_KINDS) {
+    const lookupOnlyCheckoutRoots = legacyCheckoutMediaDirectories(kind, cwd).filter(existsSync);
+    if (lookupOnlyCheckoutRoots.length
+      && !rememberMediaRoots(kind, lookupOnlyCheckoutRoots, cwd, { lookupOnly: true })) {
+      throw new Error(`无法持久记录 ${kind} 历史素材目录`);
+    }
     const target = mediaDirectory(kind);
     // 用户显式配置过存储路径时尊重其选择，只登记目录用于回退。
     const explicit = String(process.env[ENV_STORAGE_KEYS[kind]] || '').trim();

@@ -85,6 +85,8 @@ function validToolchainSetup(value: unknown): value is AgentProjectTerminalSuper
   if (value.kind === 'go') return true;
   if (value.kind === 'dotnet') return value.sdkVersion === undefined
     || (typeof value.sdkVersion === 'string' && /^\d{1,3}\.\d{1,3}\.\d{1,4}$/u.test(value.sdkVersion));
+  if (value.kind === 'java') return value.featureVersion === undefined
+    || (typeof value.featureVersion === 'string' && /^\d{1,3}$/u.test(value.featureVersion));
   if (value.kind !== 'rust' || typeof value.channel !== 'string' || value.channel.length > 32
     || !/^(?:stable|beta|nightly|\d{1,3}\.\d{1,3}(?:\.\d{1,3})?|(?:stable|beta|nightly)-\d{4}-\d{2}-\d{2})$/u.test(value.channel)
     || !Array.isArray(value.components) || value.components.length > 16
