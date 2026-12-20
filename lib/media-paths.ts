@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
+import { resolveLocalDataDir } from './data-paths';
 
 /** 画布与生成记录用到的三类媒体。 */
 export type MediaKind = 'image' | 'video' | 'audio';
@@ -28,18 +29,30 @@ const REGISTRY_FILE = 'media-roots.json';
 const MAX_REGISTERED_ROOTS = 24;
 
 /**
- * 媒体库根目录。默认固定在用户目录下，与“当前运行目录”解耦：
- * 换版本文件夹（例如解压到 SANMAO.AI-0.7.50）时不会再换掉一整套素材，
- * 画布节点里的 `/api/storage/...?name=` 因而不会断链。
- * 可用 SANMAO_MEDIA_ROOT 覆盖（相对路径按 cwd 解析）。
+ * All run modes share the user-level library by default, independent of the
+ * checkout, version directory or data profile. SANMAO_MEDIA_ROOT explicitly
+ * selects a different root for portable or custom layouts.
  */
 export function resolveMediaRootDir(cwd = process.cwd(), configured: string | undefined = process.env.SANMAO_MEDIA_ROOT) {
   const value = String(configured || '').trim();
   if (value) return path.resolve(cwd, value);
   let home = '';
   try { home = os.homedir(); } catch { home = ''; }
-  if (home) return path.join(home, '.sanmao-ai', 'media');
-  return path.join(cwd, '.data', 'media');
+  // This root must survive checkout, data-profile and installation-directory changes.
+  return home ? path.join(home, '.sanmao-ai', 'media') : path.join(cwd, '.data', 'media');
+}
+
+/** Previous default retained as a read/copy source; files are never removed. */
+export function legacyDefaultMediaDirectory(kind: MediaKind, cwd = process.cwd()) {
+  let home = '';
+  try { home = os.homedir(); } catch { home = ''; }
+  const root = home ? path.join(home, '.sanmao-ai', 'media') : path.join(cwd, '.data', 'media');
+  return path.join(root, MEDIA_DIRECTORY_NAMES[kind]);
+}
+
+/** Media directory used by the earlier per-data-profile default. */
+export function dataProfileMediaDirectory(kind: MediaKind, cwd = process.cwd()) {
+  return path.join(resolveLocalDataDir(cwd), 'media', MEDIA_DIRECTORY_NAMES[kind]);
 }
 
 /** 某一类媒体的默认目录，例如 <mediaRoot>/images。 */
@@ -87,8 +100,8 @@ export function resolveMediaStorageRoot(settings: MediaStorageSettings = {}, cwd
   return image;
 }
 
-function registryPath(cwd = process.cwd()) {
-  return path.join(resolveMediaRootDir(cwd), REGISTRY_FILE);
+function registryPath(cwd = process.cwd(), root = resolveMediaRootDir(cwd)) {
+  return path.join(root, REGISTRY_FILE);
 }
 
 type MediaRootRegistry = {
@@ -98,15 +111,16 @@ type MediaRootRegistry = {
   lookupOnlyRoots: Record<string, string[]>;
 };
 
-let registryCache: { file: string; value: MediaRootRegistry } | null = null;
+const registryCache = new Map<string, MediaRootRegistry>();
 
 function emptyRegistry(): MediaRootRegistry {
   return { version: 1, updatedAt: new Date(0).toISOString(), roots: {}, lookupOnlyRoots: {} };
 }
 
-function readRegistry(cwd = process.cwd()): MediaRootRegistry {
-  const file = registryPath(cwd);
-  if (registryCache?.file === file) return registryCache.value;
+function readRegistry(cwd = process.cwd(), root = resolveMediaRootDir(cwd)): MediaRootRegistry {
+  const file = registryPath(cwd, root);
+  const cached = registryCache.get(file);
+  if (cached) return cached;
   let value = emptyRegistry();
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<MediaRootRegistry>;
@@ -128,18 +142,19 @@ function readRegistry(cwd = process.cwd()): MediaRootRegistry {
       value = { version: 1, updatedAt: String(parsed.updatedAt || ''), roots, lookupOnlyRoots };
     }
   } catch { /* 注册表缺失或损坏时按空表处理，不影响默认目录。 */ }
-  registryCache = { file, value };
+  registryCache.set(file, value);
   return value;
 }
 
 function writeRegistry(value: MediaRootRegistry, cwd = process.cwd()) {
-  const file = registryPath(cwd);
+  const root = resolveMediaRootDir(cwd);
+  const file = registryPath(cwd, root);
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
     renameSync(temporary, file);
-    registryCache = { file, value };
+    registryCache.set(file, value);
     return true;
   } catch {
     return false;
@@ -150,12 +165,24 @@ function writeRegistry(value: MediaRootRegistry, cwd = process.cwd()) {
 
 /** 历史上出现过的媒体目录，用于在固定媒体库之外继续找回旧素材。 */
 export function knownMediaRoots(kind: MediaKind, cwd = process.cwd()) {
-  return readRegistry(cwd).roots[kind] || [];
+  const roots = [
+    resolveMediaRootDir(cwd),
+    path.dirname(dataProfileMediaDirectory(kind, cwd)),
+  ];
+  if (!String(process.env.SANMAO_DATA_DIR || '').trim()) roots.push(path.dirname(legacyDefaultMediaDirectory(kind, cwd)));
+  const values = [...new Set(roots)].flatMap((root) => readRegistry(cwd, root).roots[kind] || []);
+  return [...new Set(values)];
 }
 
 /** 用户选择的自定义目录只作读取回退，不能被历史素材迁移顺带复制。 */
 export function lookupOnlyMediaRoots(kind: MediaKind, cwd = process.cwd()) {
-  return readRegistry(cwd).lookupOnlyRoots[kind] || [];
+  const roots = [
+    resolveMediaRootDir(cwd),
+    path.dirname(dataProfileMediaDirectory(kind, cwd)),
+  ];
+  if (!String(process.env.SANMAO_MEDIA_ROOT || '').trim()) roots.push(path.dirname(legacyDefaultMediaDirectory(kind, cwd)));
+  const values = [...new Set(roots)].flatMap((root) => readRegistry(cwd, root).lookupOnlyRoots[kind] || []);
+  return [...new Set(values)];
 }
 
 /** 批量保留历史读取目录；lookupOnly 标记不改变已有媒体文件。 */

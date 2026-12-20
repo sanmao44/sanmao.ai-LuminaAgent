@@ -1,5 +1,6 @@
 import { constants, existsSync } from 'node:fs';
-import { copyFile, mkdir, readdir, stat } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { copyFile, lstat, link, mkdir, open, readdir, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { resolveLocalDataDir } from './data-paths';
 import {
@@ -7,6 +8,7 @@ import {
   MEDIA_KINDS,
   knownMediaRoots,
   lookupOnlyMediaRoots,
+  legacyDefaultMediaDirectory,
   mediaDirectory,
   rememberMediaRoot,
   resolveMediaRootDir,
@@ -17,7 +19,7 @@ import {
 const MEDIA_EXTENSIONS: Record<MediaKind, RegExp> = {
   image: /\.(png|jpe?g|webp|gif|bmp)$/i,
   video: /\.(mp4|webm|mov|m4v|ogv)$/i,
-  audio: /\.(mp3|wav|ogg|oga|m4a|aac|flac|opus|weba)$/i,
+  audio: /\.(mp3|wav|ogg|oga|m4a|aac|flac|opus|weba|webm|pcm|bin)$/i,
 };
 
 const ENV_STORAGE_KEYS: Record<MediaKind, string> = {
@@ -26,12 +28,12 @@ const ENV_STORAGE_KEYS: Record<MediaKind, string> = {
   audio: 'SANMAO_AUDIO_STORAGE_PATH',
 };
 
-/** 单次复制上限保护：超过 1GB 的单个文件仍会复制，但避免异常文件拖垮启动。 */
-const MAX_MEDIA_FILE_BYTES = 2 * 1024 * 1024 * 1024;
+const COPY_CHUNK_BYTES = 256 * 1024;
 
 export type MediaLibrarySummary = {
   root: string;
   copied: Record<MediaKind, number>;
+  repaired: Record<MediaKind, number>;
   present: Record<MediaKind, number>;
   sources: Record<MediaKind, string[]>;
   enabled: boolean;
@@ -39,6 +41,89 @@ export type MediaLibrarySummary = {
 
 function emptyCounters() {
   return { image: 0, video: 0, audio: 0 } as Record<MediaKind, number>;
+}
+
+async function isExactPrefix(source: string, destination: string, prefixSize: number) {
+  let sourceHandle: Awaited<ReturnType<typeof open>> | undefined;
+  let destinationHandle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    sourceHandle = await open(source, 'r');
+    destinationHandle = await open(destination, 'r');
+    let offset = 0;
+    while (offset < prefixSize) {
+      const length = Math.min(COPY_CHUNK_BYTES, prefixSize - offset);
+      const sourceChunk = Buffer.allocUnsafe(length);
+      const destinationChunk = Buffer.allocUnsafe(length);
+      const [sourceRead, destinationRead] = await Promise.all([
+        sourceHandle.read(sourceChunk, 0, length, offset),
+        destinationHandle.read(destinationChunk, 0, length, offset),
+      ]);
+      if (sourceRead.bytesRead !== length || destinationRead.bytesRead !== length
+        || !sourceChunk.equals(destinationChunk)) return false;
+      offset += length;
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await sourceHandle?.close().catch(() => undefined);
+    await destinationHandle?.close().catch(() => undefined);
+  }
+}
+
+/** Stage and flush each file before atomically making it visible in the library. */
+async function copyMediaFile(source: string, destination: string) {
+  const sourceBefore = await stat(source);
+  const destinationBefore = await lstat(destination).catch(() => null);
+  let shouldRepair = Boolean(destinationBefore?.isFile()
+    && destinationBefore.size > 0
+    && destinationBefore.size < sourceBefore.size
+    && await isExactPrefix(source, destination, destinationBefore.size));
+  if (destinationBefore && !shouldRepair) return 'present' as const;
+
+  const temporary = destination + '.' + process.pid + '.' + randomUUID() + '.tmp';
+  try {
+    await copyFile(source, temporary, constants.COPYFILE_EXCL);
+    const [temporaryStats, sourceAfter] = await Promise.all([stat(temporary), stat(source)]);
+    if (temporaryStats.size !== sourceBefore.size || sourceAfter.size !== sourceBefore.size
+      || sourceAfter.mtimeMs !== sourceBefore.mtimeMs) {
+      throw new Error('媒体文件在迁移期间发生变化');
+    }
+    const handle = await open(temporary, 'r+');
+    try { await handle.sync(); } finally { await handle.close(); }
+
+    if (shouldRepair) {
+      const current = await lstat(destination).catch(() => null);
+      if (!current) {
+        await link(temporary, destination);
+        return 'copied' as const;
+      }
+      shouldRepair = Boolean(current.isFile()
+        && current.size > 0
+        && current.size < sourceBefore.size
+        && await isExactPrefix(source, destination, current.size));
+      if (!shouldRepair) return 'present' as const;
+      await rename(temporary, destination);
+      return 'repaired' as const;
+    }
+
+    try {
+      await link(temporary, destination);
+      return 'copied' as const;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      const current = await lstat(destination).catch(() => null);
+      const isRepairable = Boolean(current?.isFile()
+        && current.size > 0
+        && current.size < sourceBefore.size
+        && await isExactPrefix(source, destination, current.size));
+      if (!isRepairable) return 'present' as const;
+      await rename(temporary, destination);
+      return 'repaired' as const;
+    }
+  } finally {
+    await rm(temporary, { force: true }).catch(() => undefined);
+  }
 }
 
 function uniquePaths(values: Array<string | undefined>) {
@@ -58,6 +143,7 @@ export function mediaSourceRoots(kind: MediaKind, cwd = process.cwd()) {
   const directory = MEDIA_DIRECTORY_NAMES[kind];
   const lookupOnlyRoots = new Set(lookupOnlyMediaRoots(kind, cwd).map((root) => path.resolve(root)));
   return uniquePaths([
+    String(process.env.SANMAO_MEDIA_ROOT || '').trim() ? undefined : legacyDefaultMediaDirectory(kind, cwd),
     kind === 'image' ? path.join(cwd, '..', 'image_generation_records') : '',
     process.env[ENV_STORAGE_KEYS[kind]],
     path.join(localData, directory),
@@ -66,20 +152,23 @@ export function mediaSourceRoots(kind: MediaKind, cwd = process.cwd()) {
   ]).filter((root) => !lookupOnlyRoots.has(root));
 }
 
-async function listMediaFiles(root: string, depth = 0): Promise<string[]> {
-  if (depth > 3) return [];
-  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+async function listMediaFiles(root: string): Promise<string[]> {
+  const directories = [root];
   const files: string[] = [];
-  for (const entry of entries) {
-    const target = path.join(root, entry.name);
-    if (entry.isDirectory()) files.push(...await listMediaFiles(target, depth + 1));
-    else if (entry.isFile()) files.push(target);
+  while (directories.length) {
+    const directory = directories.pop()!;
+    const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      const target = path.join(directory, entry.name);
+      if (entry.isDirectory()) directories.push(target);
+      else if (entry.isFile()) files.push(target);
+    }
   }
   return files;
 }
 
 async function mergeKind(kind: MediaKind, target: string, copyEnabled: boolean) {
-  const summary = { copied: 0, present: 0, sources: [] as string[] };
+  const summary = { copied: 0, repaired: 0, present: 0, sources: [] as string[] };
   const pattern = MEDIA_EXTENSIONS[kind];
   for (const source of mediaSourceRoots(kind)) {
     if (path.resolve(source) === path.resolve(target) || !existsSync(source)) continue;
@@ -90,15 +179,9 @@ async function mergeKind(kind: MediaKind, target: string, copyEnabled: boolean) 
       const name = path.basename(file);
       if (!pattern.test(name)) continue;
       const destination = path.join(target, name);
-      if (existsSync(destination)) {
-        summary.present += 1;
-        continue;
-      }
       try {
-        const { size } = await stat(file);
-        if (size > MAX_MEDIA_FILE_BYTES) continue;
-        await copyFile(file, destination, constants.COPYFILE_EXCL);
-        summary.copied += 1;
+        const result = await copyMediaFile(file, destination);
+        summary[result] += 1;
       } catch { /* 单个文件复制失败（占用/权限）不应影响其余素材。 */ }
     }
   }
@@ -117,6 +200,7 @@ export async function ensureMediaLibrary(): Promise<MediaLibrarySummary> {
   const promise = runMediaLibraryMerge().catch(() => ({
     root: resolveMediaRootDir(),
     copied: emptyCounters(),
+    repaired: emptyCounters(),
     present: emptyCounters(),
     sources: { image: [], video: [], audio: [] } as Record<MediaKind, string[]>,
     enabled: false,
@@ -132,6 +216,7 @@ export async function runMediaLibraryMerge(): Promise<MediaLibrarySummary> {
   const summary: MediaLibrarySummary = {
     root,
     copied: emptyCounters(),
+    repaired: emptyCounters(),
     present: emptyCounters(),
     sources: { image: [], video: [], audio: [] } as Record<MediaKind, string[]>,
     enabled: copyEnabled,
@@ -145,6 +230,7 @@ export async function runMediaLibraryMerge(): Promise<MediaLibrarySummary> {
     }
     const result = await mergeKind(kind, target, copyEnabled && !explicit);
     summary.copied[kind] = result.copied;
+    summary.repaired[kind] = result.repaired;
     summary.present[kind] = result.present;
     summary.sources[kind] = result.sources;
   }

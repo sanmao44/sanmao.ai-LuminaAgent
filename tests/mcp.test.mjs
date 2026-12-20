@@ -670,10 +670,10 @@ test('运行时快照一次拿回服务表和工具表，两边对得上', async
   assert.deepEqual(await mcp.loadMcpToolRuntime({ servers: [] }), { servers: [], tools: [] });
 });
 
-test('MCP 接入没有新增依赖', async () => {
+test('MCP 协议 SDK is declared as a direct runtime dependency', async () => {
   const manifest = JSON.parse(await read('package.json'));
   const names = [...Object.keys(manifest.dependencies || {}), ...Object.keys(manifest.devDependencies || {})];
-  assert.equal(names.some((name) => name.includes('modelcontextprotocol')), false);
+  assert.ok(names.includes('@modelcontextprotocol/sdk'));
 });
 
 test('链路本地与云厂商元数据地址不允许接成 MCP 服务', () => {

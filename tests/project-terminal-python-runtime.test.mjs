@@ -287,3 +287,57 @@ test('sandbox exposes only a validated private Python runtime as read-only', asy
   assert.equal(rejected.started, false);
   assert.equal(spawnCount, 1);
 });
+
+
+test('background Python recovery prepares through the supervisor before one sandbox retry', async (t) => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'sanmao-terminal-python-supervised-'));
+  const project = path.join(temp, 'project');
+  const dataDirectory = path.join(temp, 'data');
+  const runtimeRoot = pythonRuntimeRoot(dataDirectory, '3.12.12');
+  await mkdir(project);
+  await writeFile(path.join(project, '.python-version'), '3.12.8\\n');
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const { createProjectTerminalPort } = load('./lib/agent/project-terminal');
+  const calls = [];
+  const events = [];
+  let directInstalls = 0;
+  let supervisedInstalls = 0;
+  const port = createProjectTerminalPort({
+    listAuthorizedRoots: () => [project],
+    getDataDirectory: () => dataDirectory,
+    ensurePythonToolchain: async () => {
+      directInstalls += 1;
+      throw new Error('background toolchain setup must use the supervisor');
+    },
+    prepareToolchainUnderSupervisor: async (input) => {
+      supervisedInstalls += 1;
+      assert.deepEqual(input.setup, { kind: 'python', requestedMinor: '12' });
+      await input.onStarted?.(input.id, input.setup);
+      input.onProgress?.({ stage: 'verifying', version: '3.12.12' });
+      return { rootDirectory: runtimeRoot };
+    },
+    runSandboxedCommand: async (request, options) => {
+      calls.push(request);
+      events.push('sandbox:' + options.id);
+      const missing = calls.length === 1;
+      return { id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: project,
+        state: missing ? 'failed' : 'succeeded', exitCode: missing ? 1 : 0, durationMs: 1,
+        stdout: '', stderr: missing ? 'python3.12: command not found' : 'ok',
+        outputTruncated: false, started: true };
+    },
+  });
+  const result = await port.run({ directory: project, command: 'python3.12 app.py' }, {
+    backgroundJob: true,
+    receipt: { id: 'python-supervised-recovery', onStep: () => undefined },
+    onBackgroundCommand: async (id) => { events.push('persist-command:' + id); },
+    onBackgroundToolchainSetup: async (id, setup) => { events.push('persist-setup:' + id + ':' + setup.kind); },
+  });
+  assert.equal(result.exitCode, 0);
+  assert.equal(directInstalls, 0);
+  assert.equal(supervisedInstalls, 1);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].pythonToolchainRootDirectory, undefined);
+  assert.equal(calls[1].pythonToolchainRootDirectory, runtimeRoot);
+  assert.ok(events.indexOf('persist-setup:python-supervised-recovery:python-toolchain:python')
+    < events.indexOf('persist-command:python-supervised-recovery:python-retry'));
+});

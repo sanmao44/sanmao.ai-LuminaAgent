@@ -91,6 +91,24 @@ test('rejects an upstream response whose bytes are not an image and leaves no pa
   }
 });
 
+test('falls back to the stable media root when a configured image directory is unavailable', async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'sanmao-image-storage-'));
+  const previousFetch = globalThis.fetch;
+  const storage = loadImageStorage(dataDir);
+  const blockedRoot = path.join(dataDir, 'not-a-directory');
+  await import('node:fs/promises').then(({ writeFile }) => writeFile(blockedRoot, 'blocker'));
+  globalThis.fetch = async () => new Response(png, { status: 200, headers: { 'content-type': 'image/png' } });
+  try {
+    const result = await storage.persistGeneratedImages([{ url: 'https://provider.example/result.png' }], blockedRoot);
+    assert.equal(result.path, path.join(dataDir, 'images'));
+    const name = new URL('http://sanmao.local' + result.images[0].url).searchParams.get('name');
+    assert.deepEqual(await readFile(path.join(result.path, name)), png);
+  } finally {
+    globalThis.fetch = previousFetch;
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('stores valid image bytes under a local storage URL', async () => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'sanmao-image-storage-'));
   const previousFetch = globalThis.fetch;
@@ -296,17 +314,17 @@ test('retries transient provider download failures before saving the image', asy
   }
 });
 
-test('preserves a provider image URL when local archival cannot download it', async () => {
+test('does not return an unarchived provider URL when local archival cannot download it', async () => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'sanmao-image-storage-'));
   const previousFetch = globalThis.fetch;
   const storage = loadImageStorage(dataDir);
   const providerUrl = 'https://provider.example/result.png?signature=temporary';
   globalThis.fetch = async () => { throw new Error('fetch failed'); };
   try {
-    const result = await storage.persistGeneratedImages([{ url: providerUrl }], undefined, undefined, { preserveRemoteImages: true });
-    assert.deepEqual(result.images, [{ url: providerUrl }]);
-    assert.equal(result.remoteFallbacks.length, 1);
-    assert.equal(result.remoteFallbacks[0].index, 0);
+    await assert.rejects(
+      storage.persistGeneratedImages([{ url: providerUrl }]),
+      /本地图片保存失败/,
+    );
   } finally {
     globalThis.fetch = previousFetch;
     await rm(dataDir, { recursive: true, force: true });

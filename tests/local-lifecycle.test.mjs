@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { fileURLToPath } from 'node:url';
 
-const [component, layout, page, lifecycle, health, windowsLauncher, macLauncher, linuxLauncher, lanLauncher, freeRelayPs, freeRelayWatchPs, freeRelaySh, readme, videoStudio, relayPolicySource] = await Promise.all([
+const [component, layout, page, lifecycle, health, windowsLauncher, macLauncher, linuxLauncher, desktopLauncher, freeRelayPs, freeRelayWatchPs, freeRelaySh, readme, videoStudio, relayPolicySource] = await Promise.all([
   readFile(new URL("../components/LocalLifecycle.tsx", import.meta.url), "utf8"),
   readFile(new URL("../app/layout.tsx", import.meta.url), "utf8"),
   readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
@@ -13,7 +13,7 @@ const [component, layout, page, lifecycle, health, windowsLauncher, macLauncher,
   readFile(new URL("../scripts/start.ps1", import.meta.url), "utf8"),
   readFile(new URL("../scripts/start-macos.sh", import.meta.url), "utf8"),
   readFile(new URL("../start-linux.sh", import.meta.url), "utf8"),
-  readFile(new URL("../scripts/lan-launcher.ps1", import.meta.url), "utf8"),
+  readFile(new URL("../scripts/desktop-launcher.ps1", import.meta.url), "utf8"),
   readFile(new URL("../scripts/free-relay-common.ps1", import.meta.url), "utf8"),
   readFile(new URL("../scripts/free-relay-watch.ps1", import.meta.url), "utf8"),
   readFile(new URL("../scripts/free-relay-common.sh", import.meta.url), "utf8"),
@@ -68,7 +68,7 @@ test("official launchers keep one browser origin and reject build identity drift
   assert.match(macLauncher, /固定端口 \$PORT 已被占用/);
   assert.match(macLauncher, /SANMAO_BUILD_ID=/);
   assert.match(linuxLauncher, /SANMAO_BUILD_ID=/);
-  assert.match(lanLauncher, /\$data\.buildId -eq \$expectedBuildId/);
+  assert.match(desktopLauncher, /\$data\.buildId -eq \$expectedBuildId/);
 });
 
 test("Windows launcher waits for fresh production-build artifacts", () => {
@@ -88,7 +88,7 @@ test("Windows launcher opens the IPv4 loopback address used by the local service
 test("every existing launcher prepares the optional public media relay", () => {
   assert.equal(freeRelayPs.charCodeAt(0), 0xfeff, "Windows PowerShell relay helper must keep a UTF-8 BOM");
   assert.match(windowsLauncher, /FreeRelay/);
-  assert.match(lanLauncher, /FreeRelay/);
+  assert.match(desktopLauncher, /FreeRelay/);
   assert.match(macLauncher, /free-relay-common\.sh/);
   assert.match(linuxLauncher, /free-relay-common\.sh/);
   assert.match(freeRelayPs, /cloudflared/);

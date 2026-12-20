@@ -8,8 +8,22 @@ const load = createTsRequire(process.cwd(), {
   '@/lib/skills': { SKILL_TOOL_MAX_CALLS: 24, stripToolCallMarkup: (text) => text },
   '@/lib/agent/inline-tool-calls': { parseInlineToolCalls: () => [] },
 });
-const { runMcpCapabilityFollowup } = load('./apps/api/agent-execution');
+const { pendingProjectTerminalCompletionPrompt, runMcpCapabilityFollowup } = load('./apps/api/agent-execution');
 const { runToolLoop } = load('./packages/tool-runtime/tool-loop');
+
+test('only active, non-detached terminal jobs block an AgentRun final answer', () => {
+  const prompt = pendingProjectTerminalCompletionPrompt([
+    { id: 'finite-running', state: 'running', detached: false },
+    { id: 'service-detached', state: 'running', detached: true },
+    { id: 'already-done', state: 'succeeded', detached: false },
+  ]);
+  assert.match(prompt, /finite-running/u);
+  assert.doesNotMatch(prompt, /service-detached|already-done/u);
+  assert.equal(pendingProjectTerminalCompletionPrompt([
+    { id: 'service-detached', state: 'running', detached: true },
+    { id: 'already-done', state: 'succeeded' },
+  ]), false);
+});
 
 function toolCall(id, name, args) {
   return { id, function: { name, arguments: JSON.stringify(args) } };

@@ -22,3 +22,20 @@ test('audio persistence preserves Opus and PCM extensions and can read the saved
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('audio persistence falls back to the stable media root when the configured directory is unavailable', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-audio-'));
+  const previousRoot = process.env.SANMAO_MEDIA_ROOT;
+  process.env.SANMAO_MEDIA_ROOT = root;
+  const blockedRoot = path.join(root, 'not-a-directory');
+  try {
+    await import('node:fs/promises').then(({ writeFile }) => writeFile(blockedRoot, 'blocker'));
+    const saved = await storage.persistAudioBuffer(Buffer.from([7, 8, 9]), 'audio/wav', blockedRoot);
+    assert.equal(saved.path, path.join(root, 'audio'));
+    assert.deepEqual(await readFile(path.join(saved.path, saved.name)), Buffer.from([7, 8, 9]));
+  } finally {
+    if (previousRoot === undefined) delete process.env.SANMAO_MEDIA_ROOT;
+    else process.env.SANMAO_MEDIA_ROOT = previousRoot;
+    await rm(root, { recursive: true, force: true });
+  }
+});

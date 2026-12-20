@@ -1,4 +1,4 @@
-import type { AgentCommandReceipt } from './local-command';
+import type { AgentCommandReceipt, AgentCommandStep, AgentCommandStepListener } from './local-command';
 import type { AgentProjectCommandSelection } from './project-command';
 
 export const AGENT_PROJECT_TERMINAL_COMMAND_MAX_LENGTH = 2_048;
@@ -108,6 +108,84 @@ export type AgentProjectTerminalResult = {
   error?: string;
 };
 
+export type AgentProjectTerminalJobOutputChannel = 'stdout' | 'stderr';
+export type AgentProjectTerminalJobOutputAppendOptions = {
+  channel?: AgentProjectTerminalJobOutputChannel;
+  gapBefore?: true;
+};
+export type AgentProjectTerminalJobOutputChunk = {
+  at: number;
+  text: string;
+} & AgentProjectTerminalJobOutputAppendOptions;
+export type AgentProjectTerminalJobOutputRead = {
+  chunks: AgentProjectTerminalJobOutputChunk[];
+  next: number;
+  lossy: boolean;
+};
+export type AgentProjectTerminalOutputListener = (
+  channel: AgentProjectTerminalJobOutputChannel,
+  text: string,
+) => void;
+
+export type AgentProjectTerminalJobState = 'starting' | 'running' | 'cancelling' | 'succeeded' | 'failed' | 'timed_out' | 'cancelled' | 'unknown';
+export type AgentProjectTerminalJobSnapshot = {
+  id: string;
+  command: string;
+  directory: string;
+  state: AgentProjectTerminalJobState;
+  version: number;
+  createdAt: number;
+  updatedAt: number;
+  /** Whether the job record and its bounded output have reached the durable TaskRepository. */
+  durable?: boolean;
+  /** The AgentRun has detached after checking a concrete readiness marker in this job's output. */
+  detached?: boolean;
+  step?: AgentCommandStep;
+  /** Private in-process receipt. Tool capabilities must sanitize it before returning it to a model. */
+  result?: AgentProjectTerminalResult;
+  error?: string;
+};
+
+/** Owner-scoped background jobs that continue while the model waits on other work. */
+export interface AgentProjectTerminalJobsPort {
+  /** Hydrate persisted task history and reconcile process handles lost on restart. */
+  ready(): Promise<void>;
+  start(input: {
+    owner: string;
+    command: string;
+    directory: string;
+    terminal: AgentProjectTerminalPort;
+    readOnly?: boolean;
+    stopSignal?: AbortSignal;
+    onStep?: AgentCommandStepListener;
+  }): Promise<AgentProjectTerminalJobSnapshot>;
+  list(input: { owner: string; directory: string; terminal?: AgentProjectTerminalPort }): Promise<AgentProjectTerminalJobSnapshot[]>;
+  read(input: { owner: string; jobId: string; directory: string; terminal?: AgentProjectTerminalPort }): Promise<AgentProjectTerminalJobSnapshot | null>;
+  wait(input: {
+    owner: string;
+    jobId: string;
+    directory: string;
+    afterVersion: number;
+    timeoutMs: number;
+    signal?: AbortSignal;
+    terminal?: AgentProjectTerminalPort;
+  }): Promise<AgentProjectTerminalJobSnapshot | null>;
+  /** Detach only a running service after its readiness evidence is found in the retained output. */
+  detach(input: {
+    owner: string;
+    jobId: string;
+    directory: string;
+    readinessEvidence: string;
+  }): Promise<AgentProjectTerminalJobSnapshot | null>;
+  readOutput(input: {
+    owner: string;
+    jobId: string;
+    directory: string;
+    from: number;
+  }): Promise<AgentProjectTerminalJobOutputRead | null>;
+  cancel(input: { owner: string; jobId: string; directory: string }): Promise<AgentProjectTerminalJobSnapshot | null>;
+}
+
 /** Private, bounded file fingerprints for comparing one authorized project across an AgentRun. */
 export type AgentProjectWorkspaceSnapshot = {
   version: 1;
@@ -169,8 +247,93 @@ export interface AgentProjectTerminalPort {
   validateDirectory(directory: string, authorizedRoots: readonly string[]): AgentProjectCommandSelection;
   /** Read-only snapshot; file contents and fingerprints must never be returned to the user or model. */
   snapshotWorkspace?(directory: string): Promise<AgentProjectWorkspaceSnapshot | null>;
-  run(input: AgentProjectTerminalRequest, options?: { signal?: AbortSignal; timeoutMs?: number; readOnly?: boolean; receipt?: AgentCommandReceipt }): Promise<AgentProjectTerminalResult>;
+  run(input: AgentProjectTerminalRequest, options?: {
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    readOnly?: boolean;
+    receipt?: AgentCommandReceipt;
+    onOutput?: AgentProjectTerminalOutputListener;
+    preparedToolchain?: {
+      kind: AgentProjectTerminalSupervisorToolchainSetup['kind'];
+      rootDirectory: string;
+      supervisorJobId?: string;
+    };
+    /** Keep the native sandbox handle in the external supervisor until this task record is acknowledged. */
+    backgroundJob?: boolean;
+    /** Persist the supervisor attempt ID before its process starts, so service restart recovery can reattach safely. */
+    onBackgroundCommand?: (supervisorJobId: string, preparedToolchain?: {
+      kind: AgentProjectTerminalSupervisorToolchainSetup['kind'];
+      rootDirectory: string;
+    }) => Promise<void>;
+    /** Persist setup intent before the independent supervisor starts installing a missing toolchain. */
+    onBackgroundToolchainSetup?: (
+      supervisorJobId: string,
+      setup: AgentProjectTerminalSupervisorToolchainSetup,
+    ) => Promise<void>;
+  }): Promise<AgentProjectTerminalResult>;
 }
+
+/** JSON-safe request copied into the independent terminal supervisor process. */
+export type AgentProjectTerminalSupervisorSpawnRequest = {
+  command: string;
+  workingDirectory: string;
+  timeoutMs: number;
+  environment: Record<string, string | undefined>;
+  inheritDefaultEnvironment: boolean;
+  containment: { type: 'process' };
+  filesystem: { readwritePaths: string[]; readonlyPaths: string[] };
+  network: {
+    egress: { default: 'deny'; allow?: Array<{ ports: Array<{ protocol: 'tcp' | 'udp'; port: number }> }> };
+    ingress: { default: 'deny'; hostLoopback: 'deny' };
+  };
+  ui: { disable: boolean; clipboard: 'none'; allowInputInjection: false };
+};
+
+export type AgentProjectTerminalSupervisorToolchainSetup =
+  | { kind: 'python'; requestedMinor?: string }
+  | { kind: 'go' }
+  | { kind: 'dotnet'; sdkVersion?: string }
+  | { kind: 'rust'; channel: string; components: string[]; targets: string[] };
+
+export type AgentProjectTerminalSupervisorJobRequest =
+  | { kind: 'sandbox'; request: AgentProjectTerminalSupervisorSpawnRequest }
+  | { kind: 'toolchain_setup'; setup: AgentProjectTerminalSupervisorToolchainSetup };
+
+export type AgentProjectTerminalSupervisorState =
+  | 'starting' | 'running' | 'succeeded' | 'failed' | 'timed_out' | 'cancelled' | 'unknown';
+
+export type AgentProjectTerminalSupervisorSnapshot = {
+  id: string;
+  state: AgentProjectTerminalSupervisorState;
+  version: number;
+  createdAt: number;
+  updatedAt: number;
+  processId?: number;
+  warnings: boolean;
+  output: AgentProjectTerminalJobOutputRead;
+  result?: {
+    exitCode: number | null;
+    timedOut: boolean;
+    cancelled: boolean;
+    durationMs: number;
+    /** Internal local IPC result used to continue one persisted command after setup. */
+    toolchainRootDirectory?: string;
+  };
+  error?: string;
+};
+
+export type AgentProjectTerminalSupervisorRpcRequest =
+  | { version: 1; token: string; action: 'probe'; request: AgentProjectTerminalSupervisorSpawnRequest }
+  | { version: 1; token: string; action: 'start'; id: string; request: AgentProjectTerminalSupervisorJobRequest; retainUntilAck: boolean }
+  | { version: 1; token: string; action: 'snapshot'; id: string; outputOffset: number }
+  | { version: 1; token: string; action: 'wait'; id: string; outputOffset: number; afterVersion: number; timeoutMs: number }
+  | { version: 1; token: string; action: 'cancel'; id: string }
+  | { version: 1; token: string; action: 'ack'; id: string }
+  | { version: 1; token: string; action: 'list_unacked' };
+
+export type AgentProjectTerminalSupervisorRpcResponse =
+  | { ok: true; probe?: { ready: boolean; warningCount: number; error: boolean }; job?: AgentProjectTerminalSupervisorSnapshot; jobs?: string[] }
+  | { ok: false; errorCode: string; error: string };
 
 /** Reject malformed shell text and obvious literal credentials before it reaches approval storage. */
 export function isValidAgentProjectTerminalCommand(value: unknown): value is string {

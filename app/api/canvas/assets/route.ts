@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { getPublicState } from '@/lib/store';
 import { getDefaultStoragePath } from '@/lib/image-storage';
 import { getDefaultVideoStoragePath } from '@/lib/video-storage';
 import { getDefaultAudioStoragePath } from '@/lib/audio-storage';
+import { writeDurableMediaFile } from '@/lib/media-file-storage';
 import { isTrustedAppRequest } from '@/lib/auth';
 import { beginRuntimeRequest, RuntimeDrainingError } from '@/lib/runtime-operation';
 
@@ -46,14 +47,26 @@ export async function POST(request: Request) {
     const body = Buffer.from(await request.arrayBuffer());
     if (body.byteLength > limit) return Response.json({ error: `素材超过 ${Math.round(limit / 1024 / 1024)}MB 限制。` }, { status: 413 });
     const state = await getPublicState();
-    const root = kind === 'video'
+    const requestedRoot = kind === 'video'
       ? path.resolve(state.settings.videoStoragePath?.trim() || getDefaultVideoStoragePath())
       : kind === 'audio'
-        ? path.resolve(getDefaultAudioStoragePath())
+        ? path.resolve(state.settings.audioStoragePath?.trim() || getDefaultAudioStoragePath())
         : path.resolve(state.settings.imageStoragePath?.trim() || getDefaultStoragePath());
-    await mkdir(root, { recursive: true });
+    const defaultRoot = kind === 'video' ? getDefaultVideoStoragePath()
+      : kind === 'audio' ? getDefaultAudioStoragePath() : getDefaultStoragePath();
+    const roots = [...new Set([requestedRoot, path.resolve(defaultRoot)])];
     const filename = `canvas-${Date.now()}-${randomUUID()}${extension(name, mime)}`;
-    await writeFile(path.join(root, filename), body, { flag: 'wx' });
+    let root: string | undefined;
+    let storageError: unknown;
+    for (const candidate of roots) {
+      try {
+        await mkdir(candidate, { recursive: true });
+        await writeDurableMediaFile(path.join(candidate, filename), body);
+        root = candidate;
+        break;
+      } catch (error) { storageError = error; }
+    }
+    if (!root) throw new Error('画布素材无法保存到本地媒体库：' + (storageError instanceof Error ? storageError.message : '未知错误'), { cause: storageError });
     return Response.json({
       id: randomUUID(),
       kind,

@@ -115,7 +115,14 @@ export default function AudioIsolationStudio({ state, onOpenModels }: Props) {
         durationSeconds !== undefined ? `成片 ${durationSeconds} 秒` : '',
         billingMinutes !== undefined ? `计费 ${billingMinutes} 分钟` : '',
       ].filter(Boolean).join(' · ');
-      setNotice(detail ? `人声提取完成 · ${detail}` : '人声提取完成。');
+      let storageError = response.headers.get('X-Audio-Storage-Error') || '';
+      try { storageError = decodeURIComponent(storageError); } catch { /* Keep the returned message. */ }
+      if (storageError) {
+        setError(storageError);
+        setNotice('结果尚未存入媒体库，请先下载音频留存。');
+      } else {
+        setNotice(detail ? `人声提取完成 · ${detail}` : '人声提取完成。');
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '人声提取失败。');
       setNotice('');

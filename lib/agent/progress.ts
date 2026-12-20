@@ -202,6 +202,8 @@ export function mcpProgressToolLabel(name: unknown): string {
 export function agentToolProgress(kind: unknown, name: unknown, mcp?: { serverName: string; toolName: string }): AgentProgressPatch | null {
   if (kind === "web") return { stage: "web_search", message: "正在联网搜索…" };
   if (kind === "command" && name === "project_terminal") return { stage: "tool", message: "正在运行项目命令…" };
+  if (kind === "command" && name === "project_terminal_jobs") return { stage: "tool", message: "正在检查后台终端任务…" };
+  if (kind === "command" && name === "project_terminal_job_cancel") return { stage: "tool", message: "正在停止后台终端任务…" };
   if (kind === "file") return { stage: "tool", message: "正在准备文件内容…" };
   if (kind === "artifact") return { stage: "artifact", message: `正在生成${ARTIFACT_TOOL_LABELS[String(name || "")] || "文件"}…` };
   if (kind === "skill") return { stage: "skill", message: "正在准备技能…" };

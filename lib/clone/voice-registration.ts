@@ -137,7 +137,8 @@ export async function listCangyuanSpeechVoices(
   signal?: AbortSignal,
 ): Promise<readonly SpeechVoiceRecord[]> {
   const url = new URL(speechVoicesEndpoint(runtime.provider, runtime.model.rawId));
-  url.searchParams.set('model', input.catalogModel || input.registrationModel);
+  const registrationCatalogModel = input.registrationModel.replace(/^(minimax-speech-2\.8-(?:hd|turbo))-clone$/u, '$1');
+  url.searchParams.set('model', input.catalogModel || registrationCatalogModel);
   let response: Response;
   try {
     response = await fetch(url.toString(), {

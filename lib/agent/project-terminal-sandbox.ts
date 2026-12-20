@@ -5,15 +5,18 @@ import { StringDecoder } from 'node:string_decoder';
 import { writeFileSync } from 'node:fs';
 import { agentCommandTimeoutMs, type AgentCommandStep, type AgentCommandStepListener } from '@/packages/contracts/local-command';
 import { resolveLocalDataDir } from '@/lib/data-paths';
-import { isFixedCargoDependencyRestoreCommand, isFixedDotnetDependencyRestoreCommand, isFixedPnpmDependencyRestoreCommand, isFixedYarnDependencyRestoreCommand, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, type AgentProjectTerminalRequest } from '@/packages/contracts/project-terminal';
+import { isFixedCargoDependencyRestoreCommand, isFixedDotnetDependencyRestoreCommand, isFixedPnpmDependencyRestoreCommand, isFixedYarnDependencyRestoreCommand, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, type AgentProjectTerminalSupervisorSpawnRequest, type AgentProjectTerminalJobOutputChannel, type AgentProjectTerminalOutputListener, type AgentProjectTerminalRequest } from '@/packages/contracts/project-terminal';
 import { trustedDotnetProject } from './project-terminal-dotnet';
 import { validateRustToolchainRoot } from './rust-toolchain-runtime';
 import { projectProcessEnvironment } from './project-command';
+import { spawnProjectTerminalSupervisorProcess } from './project-terminal-supervisor-client';
 import { canonicalProjectTerminalDirectory as localDirectory, nonSymlinkProjectTerminalDirectory as localNonSymlinkDirectory, projectTerminalEnvironment as safeEnvironment, projectTerminalPathInside as isInside, projectTerminalPathsOverlap as overlaps, projectTerminalReadonlyPaths as toolReadPaths } from './project-terminal-sandbox-policy';
 
 const OUTPUT_LIMIT_BYTES = 64 * 1024;
 type MxcSdk = typeof import('@microsoft/mxc-sdk/v1');
 type MxcRuntime = Pick<MxcSdk, 'probe' | 'spawn' | 'policy'>;
+type MxcProcess = Awaited<ReturnType<MxcRuntime['spawn']>>;
+type SandboxProcessHandle = Pick<MxcProcess, 'standardOutput' | 'standardError' | 'warnings' | 'wait' | 'kill' | 'dispose'>;
 export type ProjectTerminalSandboxStep = AgentCommandStep & { started: boolean };
 export type ProjectTerminalSandboxRequest = AgentProjectTerminalRequest & {
   /** Set only by the infrastructure adapter after validating an ecosystem-specific locked restore. */
@@ -42,6 +45,8 @@ export type ProjectTerminalSandboxOptions = {
   readOnly?: boolean;
   signal?: AbortSignal;
   onProgress?: AgentCommandStepListener;
+  onOutput?: AgentProjectTerminalOutputListener;
+  backgroundJobId?: string;
 };
 export type ProjectTerminalSandboxRunner = (
   input: ProjectTerminalSandboxRequest,
@@ -50,6 +55,7 @@ export type ProjectTerminalSandboxRunner = (
 
 type SandboxDependencies = {
   loadRuntime?: () => Promise<MxcRuntime>;
+  spawnSupervised?: typeof spawnProjectTerminalSupervisorProcess;
   getEnvironment?: () => NodeJS.ProcessEnv;
   getNodeVersion?: () => string;
   getPlatform?: () => NodeJS.Platform;
@@ -185,6 +191,7 @@ export function isFixedPythonDependencyRestoreCommand(command: string) {
 
 export function createProjectTerminalSandboxRunner(dependencies: SandboxDependencies = {}): ProjectTerminalSandboxRunner {
   const loadRuntime = dependencies.loadRuntime || (() => import('@microsoft/mxc-sdk/v1'));
+  const spawnSupervised = dependencies.spawnSupervised || spawnProjectTerminalSupervisorProcess;
   const getEnvironment = dependencies.getEnvironment || projectProcessEnvironment;
   const getNodeVersion = dependencies.getNodeVersion || (() => process.version);
   const getPlatform = dependencies.getPlatform || (() => process.platform);
@@ -329,13 +336,19 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
     }
 
     let tempDirectory: string | undefined;
-    let processHandle: Awaited<ReturnType<MxcRuntime['spawn']>> | undefined;
+    let processHandle: SandboxProcessHandle | undefined;
     let settled = false;
     let cancelled = false;
     let progressTimer: ReturnType<typeof setTimeout> | undefined;
     let previousOutput = '';
     const stdout = commandCapture();
     const stderr = commandCapture();
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
+    const publishStreamOutput = (channel: AgentProjectTerminalJobOutputChannel, text: string) => {
+      if (!text || !options.onOutput) return;
+      try { options.onOutput(channel, text); } catch { /* Output observation must not change command execution. */ }
+    };
     const publishOutput = () => {
       progressTimer = undefined;
       if (!processHandle || cancelled || !options.onProgress) return;
@@ -541,10 +554,10 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
         },
         ui: { disable: process.platform !== 'win32', clipboard: 'none', allowInputInjection: false },
       };
-      const preflight = await runtime.probe(request);
-      if (!preflight.tier || preflight.error || (preflight.warnings?.length ?? 0) > 0) {
+      const preflight = options.backgroundJobId ? undefined : await runtime.probe(request);
+      if (preflight && (!preflight.tier || preflight.error || (preflight.warnings?.length ?? 0) > 0)) {
         const reason = preflight.warnings?.length ? 'POLICY_WARNING' : 'SANDBOX_UNAVAILABLE';
-        const error = `操作系统沙箱未能验证（${reason}）；命令没有启动，也不会退回普通 Shell。`;
+        const error = '操作系统沙箱未能验证（' + reason + '）；命令没有启动，也不会退回普通 Shell。';
         const result = terminalStep(base, false, 'failed', { error, durationMs: Math.round(performance.now() - createdAt) });
         return result;
       }
@@ -552,9 +565,27 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
 
       options.signal?.addEventListener('abort', abort, { once: true });
       if (options.signal?.aborted) abort();
-      processHandle = await runtime.spawn(request);
-      processHandle.standardOutput?.on('data', (chunk: Buffer | string) => { stdout.append(chunk); scheduleOutput(); });
-      processHandle.standardError?.on('data', (chunk: Buffer | string) => { stderr.append(chunk); scheduleOutput(); });
+      processHandle = options.backgroundJobId
+        ? await spawnSupervised({
+          id: options.backgroundJobId,
+          request: { kind: 'sandbox', request: request as AgentProjectTerminalSupervisorSpawnRequest },
+          retainUntilAck: true,
+          dataDirectory: getDataDirectory(),
+          root: process.cwd(),
+        })
+        : await runtime.spawn(request);
+      processHandle.standardOutput?.on('data', (chunk: Buffer | string) => {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        publishStreamOutput('stdout', stdoutDecoder.write(buffer));
+        stdout.append(buffer);
+        scheduleOutput();
+      });
+      processHandle.standardError?.on('data', (chunk: Buffer | string) => {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        publishStreamOutput('stderr', stderrDecoder.write(buffer));
+        stderr.append(buffer);
+        scheduleOutput();
+      });
       if (cancelled) abort();
       options.onProgress?.({ ...base, started: true });
 
@@ -614,6 +645,8 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
       });
       return result;
     } finally {
+      publishStreamOutput('stdout', stdoutDecoder.end());
+      publishStreamOutput('stderr', stderrDecoder.end());
       options.signal?.removeEventListener('abort', abort);
       clearTimeout(progressTimer);
       try { processHandle?.dispose(); } catch { /* Preserve the command result. */ }

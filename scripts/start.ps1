@@ -2,6 +2,8 @@
   [int]$Port = 0,
   [switch]$NonInteractive = $false,
   [switch]$Lan = $false,
+  [switch]$LocalMode = $false,
+  [switch]$PersistLanPassword = $false,
   [switch]$ForceRestart = $false,
   [switch]$FreeRelay = $false,
   [switch]$ForceBuild = $false,
@@ -39,6 +41,24 @@ if ([string]::IsNullOrWhiteSpace($env:SANMAO_DATA_DIR) -and
   $env:SANMAO_INSTALL_MODE = 'installed'
 }
 $dataDir = Resolve-SanmaoDataDir -Root $root
+$networkModePreferencePath = Join-Path $dataDir 'network-mode.json'
+function Get-SanmaoNetworkModePreference {
+  try {
+    $saved = Get-Content -LiteralPath $networkModePreferencePath -Raw -ErrorAction Stop | ConvertFrom-Json
+    if ($saved.mode -eq 'lan') { return 'lan' }
+  } catch {}
+  return 'local'
+}
+function Save-SanmaoNetworkModePreference([string]$Mode) {
+  if ($Mode -notin @('local', 'lan')) { throw '网络模式无效。' }
+  $directory = Split-Path -Parent $networkModePreferencePath
+  New-Item -ItemType Directory -Force -Path $directory | Out-Null
+  $temporaryPath = "$networkModePreferencePath.$PID.tmp"
+  $json = [ordered]@{ mode = $Mode; updatedAt = (Get-Date).ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  [System.IO.File]::WriteAllText($temporaryPath, $json, $utf8NoBom)
+  Move-Item -LiteralPath $temporaryPath -Destination $networkModePreferencePath -Force
+}
 
 # Prefer a supported system Node.js 24/26, but bootstrap an app-owned runtime when a
 # newly installed computer has no Node.js/PATH yet. The runtime lives under
@@ -69,8 +89,9 @@ if ($portStart -ge 3210 -and $portStart -le 3220) { $portStart = 3210 }
 $portEnd = $portStart + 10
 $portRange = $portStart..$portEnd
 $legacyPortRange = 3000..3010
-$networkMode = if ($Lan.IsPresent) { 'lan' } else { 'local' }
-$bindHost = if ($Lan.IsPresent) { '0.0.0.0' } else { '127.0.0.1' }
+if ($Lan.IsPresent -and $LocalMode.IsPresent) { throw '不能同时指定本机模式和局域网模式。' }
+$networkMode = if ($Lan.IsPresent) { 'lan' } elseif ($LocalMode.IsPresent) { 'local' } else { Get-SanmaoNetworkModePreference }
+$bindHost = if ($networkMode -eq 'lan') { '0.0.0.0' } else { '127.0.0.1' }
 $lanPasswordPath = Join-Path $dataDir 'lan-password'
 $legacyMarkerPath = Join-Path $env:TEMP 'sanmao-ai-studio-instance.lock'
 $script:serverProcess = $null
@@ -424,6 +445,8 @@ try {
   $parentProcess = if ($parentId -gt 0) { Get-CimInstance Win32_Process -Filter ('ProcessId=' + $parentId) -ErrorAction SilentlyContinue } else { $null }
   $switchList = @()
   if ($Lan.IsPresent) { $switchList += '-Lan' }
+  if ($LocalMode.IsPresent) { $switchList += '-LocalMode' }
+  if ($PersistLanPassword.IsPresent) { $switchList += '-PersistLanPassword' }
   if ($FreeRelay.IsPresent) { $switchList += '-FreeRelay' }
   if ($NonInteractive.IsPresent) { $switchList += '-NonInteractive' }
   if ($ForceBuild.IsPresent) { $switchList += '-ForceBuild' }
@@ -990,13 +1013,14 @@ function Ensure-SanmaoLanPassword {
   $configured = $env:SANMAO_ADMIN_PASSWORD
   if ($configured -and $configured.Trim().Length -ge 8) {
     $env:SANMAO_ADMIN_PASSWORD = $configured.Trim()
+    if ($PersistLanPassword.IsPresent) { Save-SanmaoLanPassword $env:SANMAO_ADMIN_PASSWORD }
     return
   }
   if ($configured) {
     Fail '局域网模式要求 SANMAO_ADMIN_PASSWORD 至少 8 位。'
   }
   if ($script:NonInteractive) {
-    Fail '局域网模式需要管理员密码。请设置 SANMAO_ADMIN_PASSWORD 后重试，或直接双击局域网启动器。'
+    Fail '局域网模式需要管理员密码。请在应用设置中开启局域网访问，或使用桌面启动界面完成设置。'
   }
   Write-Host '局域网模式需要设置管理员密码（至少 8 位，仅用于本次服务，不会写入项目文件）。' -ForegroundColor Yellow
   Write-Host '请输入管理员密码：' -ForegroundColor Yellow
@@ -1036,10 +1060,10 @@ $existing = Find-ExistingServer
 if ($existing) {
   $existingPort = [int]$existing.Port
   $modeMismatch = $existing.NetworkMode -ne $networkMode
-  $lifecycleMismatch = $existing.LifecycleEnabled -ne (-not $Lan.IsPresent)
+  $lifecycleMismatch = $existing.LifecycleEnabled -ne ($networkMode -eq 'local')
   $identityStale = Test-SanmaoServerIdentityStale -ServerInfo $existing
   $buildStale = $identityStale -or (Test-SanmaoServedBuildStale) -or (Test-SanmaoBuildStale)
-  if (($modeMismatch -or $lifecycleMismatch -or $buildStale -or $ForceRestart.IsPresent) -and $Lan.IsPresent) { Ensure-SanmaoLanPassword }
+  if (($modeMismatch -or $lifecycleMismatch -or $buildStale -or $ForceRestart.IsPresent) -and $networkMode -eq 'lan') { Ensure-SanmaoLanPassword }
   $freeRelayMismatch =
     ($script:FreeRelayRequested -ne $existing.MediaRelayFailoverEnabled) -or
     (-not $script:FreeRelayRequested -and (Test-SanmaoFreeRelayTunnel -Root $root))
@@ -1051,6 +1075,7 @@ if ($existing) {
       Fail "旧服务仍占用端口 $existingPort，已停止启动以避免继续使用旧页面。请运行停止 SANMAO.AI - Windows.cmd 后重试。"
     }
   } else {
+    Save-SanmaoNetworkModePreference $networkMode
     if ($existing.NetworkMode -eq 'lan') {
       Write-Host "SANMAO.AI 局域网共享已在运行（本机：http://127.0.0.1:$existingPort）" -ForegroundColor Green
       Show-SanmaoLanAccess $existingPort
@@ -1071,7 +1096,7 @@ if ($existing) {
 }
 Remove-Item -LiteralPath $legacyMarkerPath -Force -ErrorAction SilentlyContinue
 
-if ($Lan.IsPresent) { Ensure-SanmaoLanPassword }
+if ($networkMode -eq 'lan') { Ensure-SanmaoLanPassword }
 
 # Clean stale project-owned Next services before dependency install and again
 # before choosing a port. This reclaims hung/legacy/relative-path servers that
@@ -1260,13 +1285,6 @@ Write-Step '检查构建产物是否最新'
 $nextCmd = Join-Path $root 'node_modules\.bin\next.cmd'
 $buildIdPath = Join-Path $root '.next\BUILD_ID'
 
-function Invoke-SanmaoBuildTypecheck([string]$ExpectedSourceFingerprint) {
-  Write-Step '快速检查 TypeScript'
-  & npm run typecheck
-  if ($LASTEXITCODE -ne 0) { return $false }
-  return (Get-SanmaoSourceFingerprint) -eq $ExpectedSourceFingerprint
-}
-
 $needBuild = (-not $SkipBuild.IsPresent) -and (($ForceBuild.IsPresent) -or ($env:SANMAO_FORCE_BUILD -eq '1') -or (-not (Test-SanmaoBuildArtifacts)))
 if (-not $needBuild -and -not $SkipBuild.IsPresent) {
   $needBuild = Test-SanmaoBuildStale
@@ -1291,35 +1309,17 @@ if ($SkipBuild.IsPresent) {
   } else {
   Write-Host '需要重新构建（首次运行或代码有更新）。只需等这一次，之后启动会直接跳过构建。' -ForegroundColor Yellow
   Write-Host '使用 webpack 构建，避免 Turbopack 在中文内容中的字符边界崩溃。' -ForegroundColor Yellow
-  if (-not (Invoke-SanmaoBuildTypecheck -ExpectedSourceFingerprint $buildSourceFingerprint)) {
-    $checkedSourceFingerprint = Get-SanmaoSourceFingerprint
-    if ($checkedSourceFingerprint -eq $buildSourceFingerprint) {
-      Fail 'TypeScript 类型检查失败。已在生产构建前停止，请修复上方错误后再启动。'
-    }
-    Write-Host 'TypeScript 检查期间源码有更新，正在针对最新源码重新检查…' -ForegroundColor Yellow
-    $buildSourceFingerprint = $checkedSourceFingerprint
-    if (-not (Invoke-SanmaoBuildTypecheck -ExpectedSourceFingerprint $buildSourceFingerprint)) {
-      Fail 'TypeScript 检查期间源码再次变化或检查失败，已停止构建。请等编辑完成后重试启动。'
-    }
-  }
+  Write-Step '快速检查 TypeScript'
+  & npm run typecheck
+  if ($LASTEXITCODE -ne 0) { Fail 'TypeScript 类型检查失败。已在生产构建前停止，请修复上方错误后再启动。' }
+  # Capture the version this single webpack build is intended to include. If
+  # source edits continue during webpack, the saved fingerprint stays behind;
+  # the next launcher run will build those edits once.
+  $buildSourceFingerprint = Get-SanmaoSourceFingerprint
   Remove-Item -LiteralPath $serverStdoutPath, $serverStderrPath -Force -ErrorAction SilentlyContinue
   Clear-SanmaoBuildArtifactMarkers
   & $nextCmd build --webpack
   $buildExitCode = $LASTEXITCODE
-  $sourceFingerprintAfterBuild = Get-SanmaoSourceFingerprint
-  if ($sourceFingerprintAfterBuild -ne $buildSourceFingerprint) {
-    Write-Host '构建期间源码有更新，正在检查并自动重建一次以包含最新代码…' -ForegroundColor Yellow
-    $buildSourceFingerprint = $sourceFingerprintAfterBuild
-    if (-not (Invoke-SanmaoBuildTypecheck -ExpectedSourceFingerprint $buildSourceFingerprint)) {
-      Fail '构建期间源码发生变化，最新代码未通过类型检查；已停止启动。'
-    }
-    Clear-SanmaoBuildArtifactMarkers
-    & $nextCmd build --webpack
-    $buildExitCode = $LASTEXITCODE
-    if ((Get-SanmaoSourceFingerprint) -ne $buildSourceFingerprint) {
-      Fail '源码在自动重建期间再次变化。为避免启动与代码不一致的版本，请等编辑完成后重试。'
-    }
-  }
   if ($buildExitCode -ne 0) {
     Fail '网页构建失败。请把本窗口中“构建失败”上方的报错截图发给我。'
   }
@@ -1381,7 +1381,7 @@ if ($freeRelayRequested) {
   }
 }
 
-if ($Lan.IsPresent) {
+if ($networkMode -eq 'lan') {
   Remove-Item Env:SANMAO_LIFECYCLE -ErrorAction SilentlyContinue
 } else {
   $env:SANMAO_LIFECYCLE = '1'
@@ -1437,7 +1437,8 @@ if ($freeRelayRequested) {
 }
 
 $url = Get-SanmaoLocalUrl -Port $port
-if ($Lan.IsPresent) {
+Save-SanmaoNetworkModePreference $networkMode
+if ($networkMode -eq 'lan') {
   Write-Host "SANMAO.AI 局域网共享已启动（本机：$url）" -ForegroundColor Green
   Show-SanmaoLanAccess $port
   $openUrl = "$url/canvas"

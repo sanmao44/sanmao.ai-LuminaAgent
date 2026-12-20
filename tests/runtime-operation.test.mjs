@@ -103,23 +103,24 @@ test('Windows restart status is written in a Node-readable UTF-8 format', () => 
   assert.match(service, /content\.replace\(\/\^\\uFEFF\//);
 });
 
-test('lan mode can be switched back to local from the settings card', () => {
+test('network mode can be changed from both settings surfaces on the host computer', () => {
   const route = read('app/api/runtime/route.ts');
-  const component = read('components/RuntimeServiceControl.tsx');
-  const switcher = read('scripts/switch-local.ps1');
-  // 局域网模式下应用内重启仍被拒绝，但允许本机请求明确切回本地模式。
+  const component = read('components/RuntimeNetworkModeControl.tsx');
+  const switcher = read('scripts/switch-network-mode.ps1');
+  // 网络模式只在运行服务的 Windows 主机上切换，并由统一 helper 重启服务。
   assert.match(route, /const switchingToLocal = body\.action === 'switch-local'/);
-  assert.match(route, /局域网模式请使用启动器重启/);
+  assert.match(route, /const switchingToLan = body\.action === 'switch-lan'/);
+  assert.match(route, /canSwitchNetworkMode/);
   assert.match(route, /process\.platform !== 'win32'/);
-  assert.match(route, /spawnRuntimeHelper\(switchingToLocal \? 'switch-local' : 'restart'/);
+  assert.match(route, /spawnRuntimeHelper\(switchingNetworkMode \? 'switch-network-mode' : 'restart'/);
   // Next 在局域网模式下给出的 request.url 是监听地址 0.0.0.0，同源判断必须看 Host 头，
   // 否则页面里的重启/切换请求会被当成跨站而全部 403。
   assert.match(route, /request\.headers\.get\('x-forwarded-host'\) \|\| request\.headers\.get\('host'\)/);
   assert.match(read('app/api/update/apply/route.ts'), /request\.headers\.get\('x-forwarded-host'\) \|\| request\.headers\.get\('host'\)/);
-  // 切模式必须由启动器不带 -Lan 重新拉起服务，否则模式不会变。
   assert.match(switcher, /'-NonInteractive', '-FreeRelay', '-OperationToken'/);
-  assert.doesNotMatch(switcher, /'-Lan'/);
-  // 前端在局域网模式下提供入口，并在完成后回到本机地址。
-  assert.match(component, /postAction\('switch-local', false\)/);
-  assert.match(component, /includes\(url\.hostname\)/);
+  assert.match(switcher, /failed-rolled-back/);
+  assert.match(component, /action: mode === 'lan' \? 'switch-lan' : 'switch-local'/);
+  assert.match(component, /局域网共享/);
+  assert.match(read('components/canvas/CanvasPanels.tsx'), /RuntimeNetworkModeControl compact/);
+  assert.match(read('components/RuntimeServiceControl.tsx'), /RuntimeNetworkModeControl/);
 });

@@ -438,6 +438,22 @@ test('默认上限支持长链路并保留小于硬上限的退出', () => {
   assert.equal(loop.TOOL_LOOP_DEFAULT_DEADLINE_MS, 7 * 24 * 60 * 60_000);
 });
 
+test('异步完成守卫会在有待处理任务时追加续轮，再允许最终答复', async () => {
+  const messages = [];
+  let modelCalls = 0;
+  const outcome = await loop.runToolLoop({
+    messages,
+    callModel: async () => ({ content: modelCalls++ === 0 ? '似乎完成了' : '已核验完成', tool_calls: [] }),
+    runCalls: recorder().runCalls,
+    continueOnText: async () => modelCalls === 1 ? '后台任务仍在运行，请继续等待。' : false,
+    maxSteps: 3,
+  });
+  assert.equal(outcome.text, '已核验完成');
+  assert.equal(modelCalls, 2);
+  assert.equal(messages[0].content, '后台任务仍在运行，请继续等待。');
+  assert.equal(outcome.trace[0].continued, true);
+});
+
 test('调用指纹：同 server + 同工具 + 同参数才算同一个，参数键序不影响', () => {
   const a = loop.mcpCallSignature('playwright', 'browser_click', { element: '提交', index: 1 });
   assert.equal(a, loop.mcpCallSignature('playwright', 'browser_click', { index: 1, element: '提交' }), '键序不同是同一个调用');

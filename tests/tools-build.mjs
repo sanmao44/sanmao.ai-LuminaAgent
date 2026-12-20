@@ -53,6 +53,7 @@ const MODULES = [
   'lib/tools/artifacts',
   'lib/tools/file',
   'lib/tools/terminal',
+  'lib/tools/terminal-jobs',
   'lib/tools/project-filesystem',
   'lib/tools/plan',
   'lib/tools/image',

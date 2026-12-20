@@ -7,10 +7,11 @@ import { createTsRequire } from './ts-require.mjs';
 const css = { __esModule: true, default: new Proxy({}, { get: (_, key) => String(key) }) };
 const load = (overrides = {}) => createTsRequire(process.cwd(), {
   './SettingsWorkspace.module.css': css,
+  './AgentConnectSettings.module.css': css,
   ...overrides,
 })('./components/settings/SettingsWorkspace').default;
 const SettingsWorkspace = load();
-const labels = ['偏好', '联网', '存储', '备份', '维护'];
+const labels = ['偏好', '联网', '存储', '备份', '维护', '智能体接入'];
 
 function elements(tree, predicate) {
   if (Array.isArray(tree)) return tree.flatMap(child => elements(child, predicate));
@@ -48,7 +49,7 @@ test('settings initially shows preferences and links every category to its retai
   const markup = renderToStaticMarkup(React.createElement(SettingsWorkspace, fixtureSlots()));
   assert.match(markup, /<nav[^>]*aria-label="设置分类"/);
   assert.equal([...markup.matchAll(/aria-pressed="true"/g)].length, 1);
-  assert.equal([...markup.matchAll(/<section[^>]*hidden=""/g)].length, 4);
+  assert.equal([...markup.matchAll(/<section[^>]*hidden=""/g)].length, labels.length - 1);
   assert.equal([...markup.matchAll(/<textarea\b/g)].length, 5);
   assert.match(markup, />界面与通知<\/h2>/);
   assert.match(markup, /更改后即时生效/);
@@ -56,7 +57,7 @@ test('settings initially shows preferences and links every category to its retai
   const controlledIds = [...markup.matchAll(/aria-controls="([^"]+)"/g)].map(match => match[1]);
   const sectionIds = [...markup.matchAll(/<section[^>]*id="([^"]+)"/g)].map(match => match[1]);
   assert.deepEqual(controlledIds, sectionIds);
-  assert.equal(new Set(sectionIds).size, 5);
+  assert.equal(new Set(sectionIds).size, labels.length);
   for (const id of sectionIds) {
     assert.ok(markup.includes(`aria-labelledby="${id}-title"`));
     assert.ok(markup.includes(`<h2 id="${id}-title">`));
@@ -69,8 +70,8 @@ test('settings instances have independent section identifiers', () => {
     React.createElement(SettingsWorkspace, fixtureSlots()),
   ));
   const controlledIds = [...markup.matchAll(/aria-controls="([^"]+)"/g)].map(match => match[1]);
-  assert.equal(controlledIds.length, 10);
-  assert.equal(new Set(controlledIds).size, 10);
+  assert.equal(controlledIds.length, labels.length * 2);
+  assert.equal(new Set(controlledIds).size, labels.length * 2);
 });
 
 test('each navigation click updates the pressed control and reveals only its associated section', () => {
@@ -91,7 +92,7 @@ test('each navigation click updates the pressed control and reveals only its ass
     assert.equal(visible.length, 1);
     assert.equal(pressed[0].props.children[0].props.children, label);
     assert.equal(visible[0].props.id, pressed[0].props['aria-controls']);
-    assert.equal(sections.length, 5);
+    assert.equal(sections.length, labels.length);
   }
 });
 

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
@@ -15,11 +15,29 @@ import { dotnetRestoreCommandFor, dotnetSdkRecoveryEligible, requestedDotnetSdkV
 import { validateAuthorizedDirectory } from './project-typecheck';
 import { listFilesystemRoots } from '@/lib/mcp/filesystem-roots';
 import { resolveLocalDataDir } from '@/lib/data-paths';
+import { readProjectTerminalSupervisorSnapshot, spawnProjectTerminalSupervisorProcess } from './project-terminal-supervisor-client';
+import type { AgentProjectTerminalSupervisorToolchainSetup } from '@/packages/contracts/project-terminal';
 import { AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_ENTRIES, AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_FILE_BYTES, AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_FILES, AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_TOTAL_BYTES, readAgentProjectWorkspaceSnapshot, isFixedCargoDependencyRestoreCommand, isValidAgentProjectTerminalCommand, PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND, PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, projectPnpmDependencyRestoreCommand, projectYarnDependencyRestoreCommand, type AgentProjectPackageManager, type AgentProjectTerminalPort, type AgentProjectWorkspaceSnapshot } from '@/packages/contracts/project-terminal';
+
+type PreparedToolchain = {
+  kind: AgentProjectTerminalSupervisorToolchainSetup['kind'];
+  rootDirectory: string;
+  supervisorJobId?: string;
+};
+type ToolchainSetupProgress = { stage: string; version: string; downloadedBytes?: number; totalBytes?: number };
+type PrepareToolchainUnderSupervisor = (input: {
+  id: string;
+  setup: AgentProjectTerminalSupervisorToolchainSetup;
+  signal: AbortSignal;
+  dataDirectory: string;
+  onStarted?: (id: string, setup: AgentProjectTerminalSupervisorToolchainSetup) => Promise<void>;
+  onProgress?: (progress: ToolchainSetupProgress) => void;
+}) => Promise<{ rootDirectory: string }>;
 
 type TerminalDependencies = {
   listAuthorizedRoots?: () => readonly string[];
   runSandboxedCommand?: ProjectTerminalSandboxRunner;
+  prepareToolchainUnderSupervisor?: PrepareToolchainUnderSupervisor;
   getDataDirectory?: () => string;
   ensureGoToolchain?: (options: Parameters<typeof ensureGoToolchain>[0]) => Promise<GoToolchainResult>;
   ensureDotnetToolchain?: (options: Parameters<typeof ensureDotnetToolchain>[0]) => Promise<DotnetToolchainResult>;
@@ -27,6 +45,58 @@ type TerminalDependencies = {
   ensureRustToolchain?: (options: EnsureRustToolchainOptions) => Promise<RustToolchainResult>;
   findRustToolchainRoot?: (dataDirectory: string, platform?: NodeJS.Platform, arch?: NodeJS.Architecture) => Promise<string | undefined>;
 };
+
+async function prepareToolchainUnderSupervisor(input: Parameters<PrepareToolchainUnderSupervisor>[0]) {
+  await input.onStarted?.(input.id, input.setup);
+  const processHandle = await spawnProjectTerminalSupervisorProcess({
+    id: input.id,
+    request: { kind: 'toolchain_setup', setup: input.setup },
+    retainUntilAck: true,
+    dataDirectory: input.dataDirectory,
+    root: process.cwd(),
+  });
+  let pending = '';
+  const receive = (chunk: Buffer | string) => {
+    pending += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : chunk;
+    while (true) {
+      const newline = pending.indexOf('\n');
+      if (newline < 0) break;
+      const line = pending.slice(0, newline);
+      pending = pending.slice(newline + 1);
+      try {
+        const event = JSON.parse(line) as Record<string, unknown>;
+        if (event.event !== 'toolchain_progress' || typeof event.stage !== 'string' || typeof event.version !== 'string') continue;
+        input.onProgress?.({
+          stage: event.stage,
+          version: event.version,
+          ...(Number.isSafeInteger(event.downloadedBytes) ? { downloadedBytes: event.downloadedBytes as number } : {}),
+          ...(Number.isSafeInteger(event.totalBytes) ? { totalBytes: event.totalBytes as number } : {}),
+        });
+      } catch { /* Ignore malformed progress; the supervisor's terminal result remains authoritative. */ }
+    }
+  };
+  processHandle.standardOutput?.on('data', receive);
+  const abort = () => processHandle.kill();
+  input.signal.addEventListener('abort', abort, { once: true });
+  if (input.signal.aborted) abort();
+  try {
+    await processHandle.wait();
+    if (input.signal.aborted) throw new Error('工具链自动准备已取消。');
+    const snapshot = await readProjectTerminalSupervisorSnapshot({
+      id: input.id,
+      dataDirectory: input.dataDirectory,
+      root: process.cwd(),
+    });
+    if (!snapshot) throw new Error('终端监督进程没有返回工具链准备结果。');
+    if (snapshot.state !== 'succeeded') throw new Error(snapshot.error || '工具链自动准备没有完成。');
+    const rootDirectory = snapshot.result?.toolchainRootDirectory;
+    if (!rootDirectory) throw new Error('工具链准备成功，但没有返回可验证的安装目录。');
+    return { rootDirectory };
+  } finally {
+    input.signal.removeEventListener('abort', abort);
+    try { processHandle.dispose(); } catch { /* Preserve the confirmed supervisor result. */ }
+  }
+}
 
 const NPM_REGISTRY = 'registry.npmjs.org';
 const YARN_REGISTRY = 'registry.yarnpkg.com';
@@ -502,6 +572,7 @@ function npmScriptExists(directory: string, scriptName: string) {
 export function createProjectTerminalPort(dependencies: TerminalDependencies = {}): AgentProjectTerminalPort {
   const getAuthorizedRoots = dependencies.listAuthorizedRoots || (() => listFilesystemRoots());
   const runSandboxedCommand = dependencies.runSandboxedCommand || runProjectTerminalCommandInSandbox;
+  const prepareToolchainInSupervisor = dependencies.prepareToolchainUnderSupervisor || prepareToolchainUnderSupervisor;
   const getDataDirectory = dependencies.getDataDirectory || resolveLocalDataDir;
   const prepareGoToolchain = dependencies.ensureGoToolchain || ensureGoToolchain;
   const prepareDotnetToolchain = dependencies.ensureDotnetToolchain || ensureDotnetToolchain;
@@ -664,10 +735,48 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
                 : cargoCratesRestore ? { networkProfile: 'cargo-crates' as const }
                   : nugetOfficialRestore ? { networkProfile: 'nuget-official' as const } : {}) });
       const runOptionsForCommand = {
-        id: runOptions.receipt?.id || 'project-terminal', label: '沙箱终端命令', signal: runOptions.signal, timeoutMs, readOnly: runOptions.readOnly || command === PROJECT_OBSERVATION_COMMAND,
+        id: runOptions.preparedToolchain?.supervisorJobId || runOptions.receipt?.id || (runOptions.backgroundJob ? randomUUID() : 'project-terminal'), label: '沙箱终端命令', signal: runOptions.signal, timeoutMs, readOnly: runOptions.readOnly || command === PROJECT_OBSERVATION_COMMAND,
         ...(runOptions.receipt ? { onProgress: report } : {}),
+        ...(runOptions.onOutput ? { onOutput: runOptions.onOutput } : {}),
       };
-      let step = await runSandboxedCommand(sandboxRequest(undefined, undefined, cachedPythonToolchain?.rootDirectory, cachedRustToolchainRoot), runOptionsForCommand);
+      const runSandboxCommand = async (
+        request: Parameters<ProjectTerminalSandboxRunner>[0],
+        commandOptions: Parameters<ProjectTerminalSandboxRunner>[1],
+        preparedToolchain?: PreparedToolchain,
+      ) => {
+        if (!runOptions.backgroundJob) return await runSandboxedCommand(request, commandOptions);
+        const backgroundJobId = preparedToolchain?.supervisorJobId || commandOptions.id;
+        await runOptions.onBackgroundCommand?.(backgroundJobId, preparedToolchain);
+        return await runSandboxedCommand(request, { ...commandOptions, id: backgroundJobId, backgroundJobId });
+      };
+      const prepareToolchainForRun = (
+        setup: AgentProjectTerminalSupervisorToolchainSetup,
+        setupId: string,
+        signal: AbortSignal,
+        onProgress: (progress: ToolchainSetupProgress) => void,
+        directPrepare: () => Promise<{ rootDirectory: string }>,
+      ) => runOptions.backgroundJob
+        ? prepareToolchainInSupervisor({
+          id: setupId,
+          setup,
+          signal,
+          dataDirectory: getDataDirectory(),
+          onStarted: runOptions.onBackgroundToolchainSetup,
+          onProgress,
+        })
+        : directPrepare();
+      const preparedPythonRoot = runOptions.preparedToolchain?.kind === 'python'
+        ? runOptions.preparedToolchain.rootDirectory : cachedPythonToolchain?.rootDirectory;
+      const preparedRustRoot = runOptions.preparedToolchain?.kind === 'rust'
+        ? runOptions.preparedToolchain.rootDirectory : cachedRustToolchainRoot;
+      let step = runOptions.preparedToolchain
+        ? await runSandboxCommand(sandboxRequest(
+          runOptions.preparedToolchain.kind === 'go' ? runOptions.preparedToolchain.rootDirectory : undefined,
+          runOptions.preparedToolchain.kind === 'dotnet' ? runOptions.preparedToolchain.rootDirectory : undefined,
+          preparedPythonRoot,
+          preparedRustRoot,
+        ), runOptionsForCommand, runOptions.preparedToolchain)
+        : await runSandboxCommand(sandboxRequest(undefined, undefined, preparedPythonRoot, preparedRustRoot), runOptionsForCommand);
       const pythonDiagnostic = (step.stdout + '\n' + step.stderr).toLowerCase();
       const pythonName = pythonInvocation?.commandName.replace(/\./gu, '\\.');
       const missingPythonCommand = Boolean(pythonInvocation && pythonName && (
@@ -683,7 +792,7 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
       if (missingPythonToolchain && !runOptions.readOnly && !runOptions.signal?.aborted) {
         report(step);
         const setupStartedAt = performance.now();
-        const setupStepId = `${runOptions.receipt?.id || 'project-terminal'}:python-toolchain`;
+        const setupStepId = `${runOptionsForCommand.id}:python-toolchain`;
         const setupReport = (args: string[], state: 'running' | 'succeeded' | 'failed' | 'cancelled', error?: string) => {
           const setupStep = { id: setupStepId, label: '自动准备 Python 运行时', executable: 'SANMAO Runtime Manager', args,
             directory: checked.directory, state, exitCode: state === 'succeeded' ? 0 : state === 'failed' ? 1 : null,
@@ -693,22 +802,33 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
         };
         try {
           setupReport([requestedMinor ? `项目请求 Python 3.${requestedMinor}，检查稳定工具链` : 'Python 缺失，检查稳定工具链'], 'running');
-          const pythonToolchain = await preparePythonToolchain({
-            signal: pythonSignal,
-            dataDir: getDataDirectory(),
+          const setup: AgentProjectTerminalSupervisorToolchainSetup = {
+            kind: 'python',
             ...(requestedMinor ? { requestedMinor } : {}),
-            onProgress: (progress) => {
-              const stage = progress.stage === 'downloading' ? `下载并校验 Python ${progress.version}`
-                : progress.stage === 'extracting' ? `展开 Python ${progress.version}` : `核验 Python ${progress.version}`;
-              const size = progress.downloadedBytes !== undefined && progress.totalBytes !== undefined
-                ? `${progress.downloadedBytes}/${progress.totalBytes} bytes` : '';
-              setupReport([stage, ...(size ? [size] : [])], 'running');
-            },
-          });
-          setupReport([`Python ${pythonToolchain.version} 已就绪，正在重跑原命令`], 'succeeded');
-          step = await runSandboxedCommand(sandboxRequest(undefined, undefined, pythonToolchain.rootDirectory), {
-            ...runOptionsForCommand, id: `${runOptions.receipt?.id || 'project-terminal'}:python-retry`,
-          });
+          };
+          const onProgress = (progress: ToolchainSetupProgress) => {
+            const stage = progress.stage === 'downloading' ? '下载并校验 Python ' + progress.version
+              : progress.stage === 'extracting' ? '展开 Python ' + progress.version : '核验 Python ' + progress.version;
+            const size = progress.downloadedBytes !== undefined && progress.totalBytes !== undefined
+              ? progress.downloadedBytes + '/' + progress.totalBytes + ' bytes' : '';
+            setupReport([stage, ...(size ? [size] : [])], 'running');
+          };
+          const pythonToolchain = await prepareToolchainForRun(
+            setup,
+            setupStepId,
+            pythonSignal,
+            onProgress,
+            () => preparePythonToolchain({
+              signal: pythonSignal,
+              dataDir: getDataDirectory(),
+              ...(requestedMinor ? { requestedMinor } : {}),
+              onProgress,
+            }),
+          );
+          setupReport(['Python 运行时已就绪，正在重跑原命令'], 'succeeded');
+          step = await runSandboxCommand(sandboxRequest(undefined, undefined, pythonToolchain.rootDirectory), {
+            ...runOptionsForCommand, id: runOptionsForCommand.id + ':python-retry',
+          }, { kind: 'python', rootDirectory: pythonToolchain.rootDirectory });
         } catch (error) {
           const reason = error instanceof Error ? error.message : '未知错误';
           const cancelled = runOptions.signal?.aborted === true;
@@ -724,7 +844,7 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
       if (missingGoToolchain && !runOptions.readOnly && !runOptions.signal?.aborted) {
         report(step);
         const setupStartedAt = performance.now();
-        const setupStepId = `${runOptions.receipt?.id || 'project-terminal'}:go-toolchain`;
+        const setupStepId = `${runOptionsForCommand.id}:go-toolchain`;
         const setupReport = (args: string[], state: 'running' | 'succeeded' | 'failed' | 'cancelled', error?: string) => {
           const setupStep = {
             id: setupStepId, label: '自动准备 Go 工具链', executable: 'SANMAO Runtime Manager', args,
@@ -737,22 +857,29 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
         let goToolchain: GoToolchainResult;
         try {
           setupReport(['Go 缺失，检查官方稳定版本'], 'running');
-          goToolchain = await prepareGoToolchain({
-            signal: runOptions.signal || new AbortController().signal,
-            dataDir: getDataDirectory(),
-            onProgress: (progress) => {
-              const stage = progress.stage === 'downloading' ? `下载并校验 ${progress.version}`
-                : progress.stage === 'extracting' ? `展开 ${progress.version}` : `核验 ${progress.version}`;
-              const size = progress.downloadedBytes !== undefined && progress.totalBytes !== undefined
-                ? `${progress.downloadedBytes}/${progress.totalBytes} bytes` : '';
-              setupReport([stage, ...(size ? [size] : [])], 'running');
-            },
-          });
-          setupReport([`Go ${goToolchain.version} 已就绪，正在重跑原命令`], 'succeeded');
-          step = await runSandboxedCommand(sandboxRequest(goToolchain.rootDirectory), {
+          const onProgress = (progress: ToolchainSetupProgress) => {
+            const stage = progress.stage === 'downloading' ? '下载并校验 ' + progress.version
+              : progress.stage === 'extracting' ? '展开 ' + progress.version : '核验 ' + progress.version;
+            const size = progress.downloadedBytes !== undefined && progress.totalBytes !== undefined
+              ? progress.downloadedBytes + '/' + progress.totalBytes + ' bytes' : '';
+            setupReport([stage, ...(size ? [size] : [])], 'running');
+          };
+          const goToolchain = await prepareToolchainForRun(
+            { kind: 'go' },
+            setupStepId,
+            runOptions.signal || new AbortController().signal,
+            onProgress,
+            () => prepareGoToolchain({
+              signal: runOptions.signal || new AbortController().signal,
+              dataDir: getDataDirectory(),
+              onProgress,
+            }),
+          );
+          setupReport(['Go 工具链已就绪，正在重跑原命令'], 'succeeded');
+          step = await runSandboxCommand(sandboxRequest(goToolchain.rootDirectory), {
             ...runOptionsForCommand,
-            id: `${runOptions.receipt?.id || 'project-terminal'}:go-retry`,
-          });
+            id: runOptionsForCommand.id + ':go-retry',
+          }, { kind: 'go', rootDirectory: goToolchain.rootDirectory });
         } catch (error) {
           const reason = error instanceof Error ? error.message : '未知错误';
           const cancelled = runOptions.signal?.aborted === true;
@@ -771,7 +898,7 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
       if (missingDotnetToolchain && dotnetSdkProject && dotnetSdkVersion !== null && !runOptions.readOnly && !runOptions.signal?.aborted) {
         report(step);
         const setupStartedAt = performance.now();
-        const setupStepId = `${runOptions.receipt?.id || 'project-terminal'}:dotnet-toolchain`;
+        const setupStepId = `${runOptionsForCommand.id}:dotnet-toolchain`;
         const setupReport = (args: string[], state: 'running' | 'succeeded' | 'failed' | 'cancelled', error?: string) => {
           const setupStep = { id: setupStepId, label: '自动准备 .NET SDK', executable: 'SANMAO Runtime Manager', args,
             directory: checked.directory, state, exitCode: state === 'succeeded' ? 0 : state === 'failed' ? 1 : null,
@@ -782,21 +909,33 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
         let dotnetToolchain: DotnetToolchainResult;
         try {
           setupReport([dotnetSdkVersion ? `global.json 固定版本 ${dotnetSdkVersion}` : 'global.json 未固定版本，检查官方受支持渠道'], 'running');
-          dotnetToolchain = await prepareDotnetToolchain({
-            signal: runOptions.signal || new AbortController().signal,
-            dataDir: getDataDirectory(),
+          const setup: AgentProjectTerminalSupervisorToolchainSetup = {
+            kind: 'dotnet',
             ...(dotnetSdkVersion ? { sdkVersion: dotnetSdkVersion } : {}),
-            onProgress: (progress) => {
-              const stage = progress.stage === 'downloading' ? `下载并校验 .NET SDK ${progress.version}`
-                : progress.stage === 'extracting' ? `展开 .NET SDK ${progress.version}` : `核验 .NET SDK ${progress.version}`;
-              const size = progress.downloadedBytes !== undefined && progress.totalBytes !== undefined ? `${progress.downloadedBytes}/${progress.totalBytes} bytes` : '';
-              setupReport([stage, ...(size ? [size] : [])], 'running');
-            },
-          });
-          setupReport([`.NET SDK ${dotnetToolchain.version} 已就绪，正在重跑原命令`], 'succeeded');
-          step = await runSandboxedCommand(sandboxRequest(undefined, dotnetToolchain.rootDirectory), {
-            ...runOptionsForCommand, id: `${runOptions.receipt?.id || 'project-terminal'}:dotnet-retry`,
-          });
+          };
+          const onProgress = (progress: ToolchainSetupProgress) => {
+            const stage = progress.stage === 'downloading' ? '下载并校验 .NET SDK ' + progress.version
+              : progress.stage === 'extracting' ? '展开 .NET SDK ' + progress.version : '核验 .NET SDK ' + progress.version;
+            const size = progress.downloadedBytes !== undefined && progress.totalBytes !== undefined
+              ? progress.downloadedBytes + '/' + progress.totalBytes + ' bytes' : '';
+            setupReport([stage, ...(size ? [size] : [])], 'running');
+          };
+          const dotnetToolchain = await prepareToolchainForRun(
+            setup,
+            setupStepId,
+            runOptions.signal || new AbortController().signal,
+            onProgress,
+            () => prepareDotnetToolchain({
+              signal: runOptions.signal || new AbortController().signal,
+              dataDir: getDataDirectory(),
+              ...(dotnetSdkVersion ? { sdkVersion: dotnetSdkVersion } : {}),
+              onProgress,
+            }),
+          );
+          setupReport(['.NET SDK 已就绪，正在重跑原命令'], 'succeeded');
+          step = await runSandboxCommand(sandboxRequest(undefined, dotnetToolchain.rootDirectory), {
+            ...runOptionsForCommand, id: runOptionsForCommand.id + ':dotnet-retry',
+          }, { kind: 'dotnet', rootDirectory: dotnetToolchain.rootDirectory });
         } catch (error) {
           const reason = error instanceof Error ? error.message : '未知错误';
           const cancelled = runOptions.signal?.aborted === true;
@@ -820,7 +959,7 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
       if (missingRustToolchain && rustRequest && !runOptions.readOnly && !runOptions.signal?.aborted) {
         report(step);
         const setupStartedAt = performance.now();
-        const setupStepId = `${runOptions.receipt?.id || 'project-terminal'}:rust-toolchain`;
+        const setupStepId = `${runOptionsForCommand.id}:rust-toolchain`;
         const setupReport = (args: string[], state: 'running' | 'succeeded' | 'failed' | 'cancelled', error?: string) => {
           const setupStep = { id: setupStepId, label: '自动准备 Rust 工具链', executable: 'SANMAO Runtime Manager', args,
             directory: checked.directory, state, exitCode: state === 'succeeded' ? 0 : state === 'failed' ? 1 : null,
@@ -830,24 +969,42 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
         };
         try {
           setupReport([`项目请求 Rust ${rustRequest.channel}，检查并准备锁定的工具链`], 'running');
-          const rustToolchain = await prepareRust({
-            signal: rustSignal,
-            dataDir: getDataDirectory(),
+          const setup: AgentProjectTerminalSupervisorToolchainSetup = {
+            kind: 'rust',
             channel: rustRequest.channel,
-            components: rustRequest.components,
-            targets: rustRequest.targets,
-            onProgress: (progress) => {
-              const stage = progress.stage === 'downloading' ? `下载并校验 rustup-init（${progress.channel}）`
-                : progress.stage === 'installing' ? `安装 Rust ${progress.channel}` : `核验 Rust ${progress.channel}`;
-              const size = progress.downloadedBytes !== undefined && progress.totalBytes !== undefined
-                ? `${progress.downloadedBytes}/${progress.totalBytes} bytes` : '';
-              setupReport([stage, ...(size ? [size] : [])], 'running');
-            },
-          });
-          setupReport([`Rust ${rustToolchain.version} 已就绪，正在重跑原命令`], 'succeeded');
-          step = await runSandboxedCommand(sandboxRequest(undefined, undefined, cachedPythonToolchain?.rootDirectory, rustToolchain.rootDirectory), {
-            ...runOptionsForCommand, id: `${runOptions.receipt?.id || 'project-terminal'}:rust-retry`,
-          });
+            components: [...rustRequest.components],
+            targets: [...rustRequest.targets],
+          };
+          const onProgress = (progress: ToolchainSetupProgress) => {
+            const stage = progress.stage === 'downloading' ? '下载并校验 rustup-init（' + progress.version + '）'
+              : progress.stage === 'installing' ? '安装 Rust ' + progress.version : '核验 Rust ' + progress.version;
+            const size = progress.downloadedBytes !== undefined && progress.totalBytes !== undefined
+              ? progress.downloadedBytes + '/' + progress.totalBytes + ' bytes' : '';
+            setupReport([stage, ...(size ? [size] : [])], 'running');
+          };
+          const rustToolchain = await prepareToolchainForRun(
+            setup,
+            setupStepId,
+            rustSignal,
+            onProgress,
+            () => prepareRust({
+              signal: rustSignal,
+              dataDir: getDataDirectory(),
+              channel: rustRequest.channel,
+              components: rustRequest.components,
+              targets: rustRequest.targets,
+              onProgress: (progress) => onProgress({
+                stage: progress.stage,
+                version: progress.channel,
+                ...(progress.downloadedBytes !== undefined ? { downloadedBytes: progress.downloadedBytes } : {}),
+                ...(progress.totalBytes !== undefined ? { totalBytes: progress.totalBytes } : {}),
+              }),
+            }),
+          );
+          setupReport(['Rust 工具链已就绪，正在重跑原命令'], 'succeeded');
+          step = await runSandboxCommand(sandboxRequest(undefined, undefined, preparedPythonRoot, rustToolchain.rootDirectory), {
+            ...runOptionsForCommand, id: runOptionsForCommand.id + ':rust-retry',
+          }, { kind: 'rust', rootDirectory: rustToolchain.rootDirectory });
         } catch (error) {
           const reason = error instanceof Error ? error.message : '未知错误';
           const cancelled = runOptions.signal?.aborted === true;

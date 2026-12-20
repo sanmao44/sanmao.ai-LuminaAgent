@@ -1,0 +1,36 @@
+.card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 18px;
+  border: 1px solid var(--line, rgba(125, 145, 165, .24));
+  border-radius: 14px;
+  background: var(--panel, rgba(255, 255, 255, .72));
+  color: var(--text, #15243a);
+}
+
+.compact { padding: 14px; gap: 10px; }
+.heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.heading h3 { margin: 3px 0 0; font-size: 16px; font-weight: 720; line-height: 1.35; }
+.eyebrow { color: var(--text-2, #63748a); font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.badge { flex: none; padding: 4px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+.local { background: color-mix(in srgb, var(--text-2, #63748a) 12%, transparent); color: var(--text-2, #63748a); }
+.enabled { background: color-mix(in srgb, #18a66b 14%, transparent); color: #128052; }
+.description, .addressHint, .message { margin: 0; color: var(--text-2, #63748a); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.addresses { display: grid; gap: 5px; padding: 10px 12px; border-radius: 9px; background: color-mix(in srgb, var(--accent, #0ea5b7) 7%, transparent); }
+.addresses a { color: var(--accent-text, #087d89); font-size: 12px; font-weight: 650; overflow-wrap: anywhere; text-decoration: none; }
+.addresses a:hover { text-decoration: underline; }
+.passwordForm { display: grid; gap: 8px; padding-top: 3px; }
+.passwordForm label { font-size: 12px; font-weight: 650; }
+.passwordForm input { width: 100%; min-height: 38px; padding: 8px 10px; border: 1px solid var(--line, #cbd5e1); border-radius: 8px; background: var(--panel, #fff); color: var(--text, #15243a); font: inherit; }
+.passwordForm input:focus-visible { outline: 2px solid var(--accent, #0ea5b7); outline-offset: 2px; }
+.passwordForm small { color: var(--text-2, #63748a); font-size: 11px; line-height: 1.55; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.actions button { min-height: 35px; padding: 7px 12px; border: 1px solid transparent; border-radius: 8px; background: var(--accent, #0ea5b7); color: #fff; cursor: pointer; font-size: 12px; font-weight: 700; }
+.actions button:hover:not(:disabled) { filter: brightness(.95); }
+.actions button:disabled { cursor: not-allowed; opacity: .58; }
+.actions .secondary { border-color: var(--line, #cbd5e1); background: transparent; color: var(--text, #15243a); }
+.error { color: #b42318; }
+.progress { position: relative; height: 4px; overflow: hidden; border-radius: 999px; background: color-mix(in srgb, var(--accent, #0ea5b7) 14%, transparent); }
+.progress span { position: absolute; inset: 0 auto 0 -35%; width: 35%; border-radius: inherit; background: var(--accent, #0ea5b7); animation: progress 1.2s ease-in-out infinite; }
+@keyframes progress { to { transform: translateX(390%); } }

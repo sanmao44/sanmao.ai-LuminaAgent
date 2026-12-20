@@ -2,6 +2,7 @@ import type { ChatMessage } from '../contracts/chat';
 import {
   AGENT_PROJECT_TERMINAL_EXIT_NONZERO,
   isValidAgentProjectTerminalCommand,
+  type AgentProjectTerminalJobsPort,
   type AgentProjectTerminalPort,
 } from '../contracts/project-terminal';
 import type { AgentCommandReceipt } from '../contracts/local-command';
@@ -24,6 +25,9 @@ export async function executeProjectTerminalCapability(input: {
   directory?: string;
   receipt?: AgentCommandReceipt;
   readOnly?: boolean;
+  background?: boolean;
+  owner?: string | null;
+  jobs?: AgentProjectTerminalJobsPort;
 }) {
   const command = typeof input.args.command === 'string' ? input.args.command.trim() : '';
   if (!isValidAgentProjectTerminalCommand(command)) {
@@ -38,6 +42,31 @@ export async function executeProjectTerminalCapability(input: {
   if (!selection.ok || selection.directory !== input.directory) {
     const result = { ok: false, error: '当前项目授权已失效；命令没有执行。', errorCode: 'PROJECT_PATH_REJECTED' };
     return { message: toolMessage(input.call.id, result), result };
+  }
+
+  if (input.background) {
+    if (!input.owner || !input.jobs) {
+      const result = { ok: false, error: '后台任务需要一个受管 AgentRun；命令没有启动。', errorCode: 'PROJECT_JOB_UNAVAILABLE' };
+      return { message: toolMessage(input.call.id, result), result };
+    }
+    try {
+      const job = await input.jobs.start({
+        owner: input.owner,
+        command,
+        directory: input.directory,
+        terminal: input.port,
+        ...(input.readOnly || readOnlyProjectObservation(command, input.port.observationCommand) ? { readOnly: true } : {}),
+        stopSignal: input.signal,
+        ...(input.receipt ? { onStep: input.receipt.onStep } : {}),
+      });
+      const result = { ok: true, background: true, jobId: job.id, state: job.state, version: job.version,
+        durable: job.durable === true,
+        message: '后台任务已提交到当前项目沙箱。请使用 project_terminal_jobs 等待完成并读取真实退出结果。' };
+      return { message: toolMessage(input.call.id, result), result };
+    } catch {
+      const result = { ok: false, error: '后台终端任务没有启动；请检查项目授权和任务上限。', errorCode: 'PROJECT_JOB_START_FAILED' };
+      return { message: toolMessage(input.call.id, result), result };
+    }
   }
 
   let execution;

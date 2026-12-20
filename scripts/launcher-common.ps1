@@ -1,4 +1,4 @@
-# Shared Windows launcher helpers for SANMAO.AI start.ps1 / stop.ps1.
+﻿# Shared Windows launcher helpers for SANMAO.AI start.ps1 / stop.ps1.
 # This file is dot-sourced. Call Initialize-SanmaoLauncher before using the
 # functions below.
 

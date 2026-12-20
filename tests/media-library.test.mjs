@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -16,6 +16,7 @@ const { main: mediaLibrary, load } = await buildLibModules(
   [
     'lib/data-paths',
     'lib/media-paths',
+    'lib/media-file-storage',
     'lib/image-storage',
     'lib/video-aspect-normalizer',
     'lib/video-trim-service',
@@ -53,6 +54,11 @@ test('defaults the media root to the user-level library', () => {
   }
 });
 
+test('an explicit media root does not import files from the default user library', () => {
+  const defaultImages = path.join(os.homedir(), '.sanmao-ai', 'media', 'images');
+  assert.equal(mediaLibrary.mediaSourceRoots('image').map((item) => path.resolve(item)).includes(path.resolve(defaultImages)), false);
+});
+
 test('keeps historical run directories reachable for every media kind', async () => {
   await writeMedia('images', 'legacy.png', 'image-bytes');
   await writeMedia('videos', 'legacy.mp4', 'video-bytes');
@@ -69,6 +75,7 @@ test('merges legacy media into the fixed library without deleting sources', asyn
   await writeMedia('images', 'keep.png', 'image-bytes');
   await writeMedia('videos', 'keep.mp4', 'video-bytes');
   await writeMedia('audio', 'keep.mp3', 'audio-bytes');
+  await writeMedia('audio', 'keep.pcm', 'pcm-bytes');
 
   const summary = await mediaLibrary.runMediaLibraryMerge();
   assert.equal(summary.root, path.resolve(mediaRoot));
@@ -78,7 +85,37 @@ test('merges legacy media into the fixed library without deleting sources', asyn
   assert.ok(existsSync(path.join(mediaRoot, 'images', 'keep.png')));
   assert.ok(existsSync(path.join(mediaRoot, 'videos', 'keep.mp4')));
   assert.ok(existsSync(path.join(mediaRoot, 'audio', 'keep.mp3')));
+  assert.ok(existsSync(path.join(mediaRoot, 'audio', 'keep.pcm')));
   assert.equal(await readFile(path.join(dataDir, 'videos', 'keep.mp4'), 'utf8'), 'video-bytes');
+});
+
+test('awaits migration and atomically repairs an interrupted prefix copy', async () => {
+  const name = 'recovery-' + Date.now() + '.png';
+  const complete = Buffer.from('complete-media-file-content');
+  await writeMedia('images', name, complete);
+  await mkdir(path.join(mediaRoot, 'images'), { recursive: true });
+  await writeFile(path.join(mediaRoot, 'images', name), complete.subarray(0, 9));
+
+  const summary = await mediaLibrary.ensureMediaLibrary();
+
+  assert.equal(summary.repaired.image, 1);
+  assert.deepEqual(await readFile(path.join(mediaRoot, 'images', name)), complete);
+  assert.equal(existsSync(path.join(dataDir, 'images', name)), true);
+  assert.equal((await readdir(path.join(mediaRoot, 'images'))).some((entry) => entry.endsWith('.tmp')), false);
+});
+
+test('does not replace an empty destination whose origin cannot be verified', async () => {
+  const name = 'empty-target-' + Date.now() + '.mp4';
+  await writeMedia('videos', name, Buffer.from('source-video-content'));
+  await mkdir(path.join(mediaRoot, 'videos'), { recursive: true });
+  await writeFile(path.join(mediaRoot, 'videos', name), Buffer.alloc(0));
+
+  const summary = await mediaLibrary.runMediaLibraryMerge();
+
+  assert.equal(summary.repaired.video, 0);
+  assert.ok(summary.present.video >= 1);
+  assert.equal((await readFile(path.join(mediaRoot, 'videos', name))).byteLength, 0);
+  assert.deepEqual(await readFile(path.join(dataDir, 'videos', name)), Buffer.from('source-video-content'));
 });
 
 test('never overwrites an existing library file and reports it as present', async () => {

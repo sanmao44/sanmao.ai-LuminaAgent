@@ -120,6 +120,8 @@ import type { AgentProjectCommandPort } from '@/packages/contracts/project-comma
 import { createProjectCommandPort } from '@/lib/agent/project-command';
 import type { AgentProjectTerminalPort } from '@/packages/contracts/project-terminal';
 import { createProjectTerminalPort } from '@/lib/agent/project-terminal';
+import type { AgentProjectTerminalJobsPort } from '@/packages/contracts/project-terminal';
+import { projectTerminalJobsPort } from '@/lib/agent/project-terminal-jobs';
 import type { AgentProjectFilesystemPort } from '@/packages/contracts/project-filesystem';
 import { createAgentProjectFilesystemPort } from '@/lib/agent/project-filesystem';
 import { createAgentImageReviewer, verifySavedAgentImage } from '@/lib/creative-review/image';
@@ -174,6 +176,7 @@ export type AgentApplicationInfrastructure = {
   projectTypecheck: AgentProjectTypecheckPort;
   projectCommand: AgentProjectCommandPort;
   projectTerminal: AgentProjectTerminalPort;
+  projectTerminalJobs?: AgentProjectTerminalJobsPort;
   projectRetest?: ProjectRetestPort;
   device?: LocalDevicePort;
   assetDiscovery: AgentAssetDiscoveryPort;
@@ -365,6 +368,7 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
     projectTypecheck: createProjectTypecheckPort({ listAuthorizedRoots: listFilesystemRoots }),
     projectCommand: createProjectCommandPort({ listAuthorizedRoots: listFilesystemRoots }),
     projectTerminal: createProjectTerminalPort({ listAuthorizedRoots: listFilesystemRoots }),
+    projectTerminalJobs: projectTerminalJobsPort,
     projectRetest,
     device: localDevicePort,
     assetDiscovery: createAssetDiscoveryPort({

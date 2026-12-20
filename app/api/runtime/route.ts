@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { isTrustedAppRequest, networkMode } from '@/lib/auth';
+import { adminCookieForPassword, clearAdminCookie, isLoopbackRequest, isTrustedAppRequest, networkMode, verifyAdminPassword } from '@/lib/auth';
 import {
   acquireRuntimeOperationLock,
   beginRuntimeDrain,
@@ -13,6 +13,7 @@ import {
 import { getActiveUpdateProgress } from '@/lib/local-update';
 import { getRuntimeStatus, runtimeOperationLockPath, runtimeRestartStatusPath } from '@/lib/runtime-service';
 import { normalizeRuntimeOperationPort } from '@/lib/runtime-port';
+import { getLanAccessAddresses } from '@/lib/network-access';
 
 export const runtime = 'nodejs';
 
@@ -47,10 +48,6 @@ function requestPort(request: Request) {
   }
 }
 
-function powershellLiteral(value: string) {
-  return `'${value.replace(/'/g, "''")}'`;
-}
-
 function waitForSpawn(child: ChildProcess) {
   return new Promise<void>((resolve, reject) => {
     const onSpawn = () => { cleanup(); resolve(); };
@@ -75,15 +72,18 @@ async function writeRestartStatus(status: Record<string, unknown>) {
   await rename(temporary, file);
 }
 
-async function spawnRuntimeHelper(script: string, operationId: string, token: string, port: number) {
+async function spawnRuntimeHelper(script: string, operationId: string, token: string, port: number, targetMode?: 'local' | 'lan', lanPassword = '') {
   const root = process.cwd();
   const scriptPath = path.join(root, 'scripts', process.platform === 'win32' ? `${script}.ps1` : `${script}.sh`);
   if (process.platform === 'win32') {
-    const scriptArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, '-Port', String(port), '-OperationId', operationId, '-OperationToken', token]
-      .map(powershellLiteral).join(', ');
-    const command = `Start-Process -FilePath 'powershell.exe' -ArgumentList @(${scriptArgs}) -WorkingDirectory ${powershellLiteral(root)} -WindowStyle Hidden`;
-    const child = spawn('powershell.exe', ['-NoProfile', '-Command', command], { stdio: 'ignore', windowsHide: true });
+    const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, '-Port', String(port), '-OperationId', operationId, '-OperationToken', token];
+    if (targetMode) args.push('-TargetMode', targetMode);
+    const env = targetMode
+      ? { ...process.env, SANMAO_ADMIN_PASSWORD: targetMode === 'lan' ? lanPassword : '' }
+      : process.env;
+    const child = spawn('powershell.exe', args, { cwd: root, detached: true, stdio: 'ignore', windowsHide: true, env });
     await waitForSpawn(child);
+    child.unref();
     return;
   }
   const child = spawn('sh', [scriptPath, String(port), operationId, token], { cwd: root, detached: true, stdio: 'ignore' });
@@ -92,7 +92,11 @@ async function spawnRuntimeHelper(script: string, operationId: string, token: st
 }
 
 export async function GET(request: Request) {
-  return Response.json({ ...(await getRuntimeStatus()), port: requestPort(request) }, { headers: noStoreHeaders });
+  const port = requestPort(request);
+  const status = await getRuntimeStatus();
+  const lanUrls = status.networkMode === 'lan' ? getLanAccessAddresses().map((address) => `http://${address}:${port}/canvas`) : [];
+  const canSwitchNetworkMode = process.platform === 'win32' && isLoopbackRequest(request);
+  return Response.json({ ...status, port, lanUrls, canSwitchNetworkMode }, { headers: noStoreHeaders });
 }
 
 export async function POST(request: Request) {
@@ -101,16 +105,27 @@ export async function POST(request: Request) {
   }
 
   const parsedBody = await request.json().catch(() => ({}));
-  const body = parsedBody && typeof parsedBody === 'object' ? parsedBody as { action?: unknown; force?: unknown } : {};
+  const body = parsedBody && typeof parsedBody === 'object' ? parsedBody as { action?: unknown; force?: unknown; lanPassword?: unknown } : {};
   const switchingToLocal = body.action === 'switch-local';
-  if (body.action !== 'restart' && !switchingToLocal) return Response.json({ error: '不支持的服务操作' }, { status: 400, headers: noStoreHeaders });
+  const switchingToLan = body.action === 'switch-lan';
+  const switchingNetworkMode = switchingToLocal || switchingToLan;
+  const targetMode = switchingToLan ? 'lan' : switchingToLocal ? 'local' : undefined;
+  if (body.action !== 'restart' && !switchingNetworkMode) return Response.json({ error: '不支持的服务操作' }, { status: 400, headers: noStoreHeaders });
 
-  if (switchingToLocal) {
-    // 网络模式来自启动参数，应用内无法直接改写，只能让启动器按本地模式重新拉起服务。
-    if (networkMode() === 'local') return Response.json({ error: '当前已经是本地模式' }, { status: 409, headers: noStoreHeaders });
-    if (process.platform !== 'win32') return Response.json({ error: '请使用桌面启动器切回本地模式' }, { status: 409, headers: noStoreHeaders });
+  if (switchingNetworkMode) {
+    if (!isLoopbackRequest(request)) return Response.json({ error: '请在运行 SANMAO.AI 的电脑上切换网络模式。' }, { status: 403, headers: noStoreHeaders });
+    if (networkMode() === targetMode) return Response.json({ error: targetMode === 'lan' ? '当前已经是局域网模式' : '当前已经是本地模式' }, { status: 409, headers: noStoreHeaders });
+    if (process.platform !== 'win32') return Response.json({ error: '应用内切换网络模式目前支持 Windows 版' }, { status: 409, headers: noStoreHeaders });
   } else if (networkMode() !== 'local') {
-    return Response.json({ error: '局域网模式请使用启动器重启，避免影响其他设备' }, { status: 409, headers: noStoreHeaders });
+    return Response.json({ error: '请先切回本机模式再重启服务' }, { status: 409, headers: noStoreHeaders });
+  }
+
+  const lanPassword = typeof body.lanPassword === 'string' ? body.lanPassword.trim() : '';
+  if (switchingToLan && (lanPassword.length < 8 || lanPassword.length > 256)) {
+    return Response.json({ error: '局域网管理员密码至少 8 位，最多 256 位。' }, { status: 400, headers: noStoreHeaders });
+  }
+  if (switchingToLan && process.env.SANMAO_ADMIN_PASSWORD?.trim() && !verifyAdminPassword(lanPassword)) {
+    return Response.json({ error: '管理员密码不正确。' }, { status: 401, headers: noStoreHeaders });
   }
 
   const operationId = randomUUID();
@@ -136,10 +151,10 @@ export async function POST(request: Request) {
     return Response.json({ error: '更新任务正在进行，请更新完成后再重启' }, { status: 409, headers: noStoreHeaders });
   }
   const runtimeStatus = await getRuntimeStatus();
-  if (!switchingToLocal && runtimeStatus.dependenciesChanged) {
+  if (!switchingNetworkMode && runtimeStatus.dependenciesChanged) {
     await cancelRuntimeDrain(operationId);
     await removeOwnedRuntimeOperationLock(token);
-    return Response.json({ error: '检测到 package.json 或 package-lock.json 已变化，请使用正式更新流程，以便安全处理依赖', requiresFormalUpdate: true }, { status: 409, headers: noStoreHeaders });
+    return Response.json({ error: '检测到依赖文件发生变化，请使用正式更新流程，以便安全处理依赖', requiresFormalUpdate: true }, { status: 409, headers: noStoreHeaders });
   }
   if (!(await operationLockMatches(token))) {
     await cancelRuntimeDrain(operationId);
@@ -147,14 +162,17 @@ export async function POST(request: Request) {
     return Response.json({ error: '重启任务锁定失败，请稍候重试' }, { status: 409, headers: noStoreHeaders });
   }
 
-  await writeRestartStatus({ operationId, state: 'starting', targetMode: switchingToLocal ? 'local' : undefined, version: runtimeStatus.version, startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), activeRequests: drain.activeRequests });
+  await writeRestartStatus({ operationId, state: 'starting', ...(targetMode ? { targetMode } : {}), version: runtimeStatus.version, startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), activeRequests: drain.activeRequests });
   try {
-    await spawnRuntimeHelper(switchingToLocal ? 'switch-local' : 'restart', operationId, token, requestPort(request));
-    return Response.json({ started: true, operationId, activeRequests: drain.activeRequests }, { status: 202, headers: noStoreHeaders });
+    await spawnRuntimeHelper(switchingNetworkMode ? 'switch-network-mode' : 'restart', operationId, token, requestPort(request), targetMode, lanPassword);
+    const headers = new Headers(noStoreHeaders);
+    if (switchingToLan) headers.append('Set-Cookie', adminCookieForPassword(request, lanPassword));
+    if (switchingToLocal) headers.append('Set-Cookie', clearAdminCookie(request));
+    return Response.json({ started: true, operationId, activeRequests: drain.activeRequests }, { status: 202, headers });
   } catch (error) {
     await cancelRuntimeDrain(operationId);
     await removeOwnedRuntimeOperationLock(token);
-    await writeRestartStatus({ operationId, state: 'failed', error: error instanceof Error ? error.message : '重启程序启动失败', updatedAt: new Date().toISOString() });
-    return Response.json({ error: switchingToLocal ? '切换本地模式失败，请使用桌面启动器重试' : '重启程序启动失败，请使用桌面启动器重试' }, { status: 500, headers: noStoreHeaders });
+    await writeRestartStatus({ operationId, state: 'failed', ...(targetMode ? { targetMode } : {}), error: error instanceof Error ? error.message : '重启程序启动失败', updatedAt: new Date().toISOString() });
+    return Response.json({ error: switchingToLan ? '开启局域网模式失败，请查看启动日志' : switchingToLocal ? '切换本机模式失败，请查看启动日志' : '重启程序启动失败，请查看启动日志' }, { status: 500, headers: noStoreHeaders });
   }
 }

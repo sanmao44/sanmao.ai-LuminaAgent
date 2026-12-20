@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -24,6 +24,20 @@ function loadVideoStorage(dataDir) {
 }
 
 const video = Buffer.from('not-a-real-video-but-a-persistable-provider-payload');
+
+test('local video persistence falls back to the stable media root when the configured directory is unavailable', async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'sanmao-video-storage-'));
+  const storage = loadVideoStorage(dataDir);
+  const blockedRoot = path.join(dataDir, 'not-a-directory');
+  await writeFile(blockedRoot, 'blocker');
+  try {
+    const result = await storage.persistVideoBuffer(video, 'video/mp4', blockedRoot);
+    assert.equal(result.path, path.join(dataDir, 'videos'));
+    assert.deepEqual(await readFile(path.join(result.path, result.name)), video);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
 
 test('stores provider video bytes under a local storage URL', async () => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'sanmao-video-storage-'));

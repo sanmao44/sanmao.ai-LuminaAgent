@@ -546,44 +546,54 @@ export async function POST(request: Request) {
             }
           }
           if (deliverableImages?.length) {
-            const providerResult = await persistGenerationResult({
-              images: deliverableImages,
-              storagePath,
-              startedAt,
-              providerFinishedAt: providerFinishedAt || Date.now(),
-              logId,
-              downloadAuth: downloadAuthForResult,
-            }).catch(() => ({ images: deliverableImages!, path: storagePath, remoteFallbacks: [] }));
-            await saveProviderImageTaskMetadata(logId, providerImageTaskMetadata);
-            return Response.json({
-              ok: true,
-              images: providerResult.images,
-              storagePath: providerResult.path,
-              mode: usedGenerationFallback ? 'generate-fallback' : operationForLog === 'edit' ? 'reference' : 'generate',
-              operation: operationForLog,
-              ...(usedGenerationFallback ? { warning: '分层图片已合并为单个预览节点。' } : {}),
-            });
+            let providerResult: Awaited<ReturnType<typeof persistGenerationResult>> | undefined;
+            try {
+              providerResult = await persistGenerationResult({
+                images: deliverableImages,
+                storagePath,
+                startedAt,
+                providerFinishedAt: providerFinishedAt || Date.now(),
+                logId,
+                downloadAuth: downloadAuthForResult,
+              });
+            } catch (persistenceError) { error = persistenceError; }
+            if (providerResult) {
+              await saveProviderImageTaskMetadata(logId, providerImageTaskMetadata);
+              return Response.json({
+                ok: true,
+                images: providerResult.images,
+                storagePath: providerResult.path,
+                mode: usedGenerationFallback ? 'generate-fallback' : operationForLog === 'edit' ? 'reference' : 'generate',
+                operation: operationForLog,
+                ...(usedGenerationFallback ? { warning: '分层图片已合并为单个预览节点。' } : {}),
+              });
           }
+        }
         }
       } else {
         const postProcessError = error instanceof Error ? error.message : '图片后处理失败';
-        const providerResult = await persistGenerationResult({
-          images: providerImages,
-          storagePath,
-          startedAt,
-          providerFinishedAt: providerFinishedAt || Date.now(),
-          logId,
-          downloadAuth: downloadAuthForResult,
-        }).catch(() => ({ images: providerImages, path: storagePath, remoteFallbacks: [] }));
-        await saveProviderImageTaskMetadata(logId, providerImageTaskMetadata);
-        return Response.json({
-          ok: true,
-          images: providerResult.images,
-          storagePath: providerResult.path,
-          mode: usedGenerationFallback ? 'generate-fallback' : operationForLog === 'edit' ? 'reference' : 'generate',
-          operation: operationForLog,
-          ...(usedGenerationFallback ? { warning: `图片已生成，但本地后处理未完成：${postProcessError}；当前服务商不支持图片修改接口，已按普通生图生成新图。` } : { warning: `图片已生成，但本地后处理未完成：${postProcessError}` }),
-        });
+        let providerResult: Awaited<ReturnType<typeof persistGenerationResult>> | undefined;
+        try {
+          providerResult = await persistGenerationResult({
+            images: providerImages,
+            storagePath,
+            startedAt,
+            providerFinishedAt: providerFinishedAt || Date.now(),
+            logId,
+            downloadAuth: downloadAuthForResult,
+          });
+        } catch (persistenceError) { error = persistenceError; }
+        if (providerResult) {
+          await saveProviderImageTaskMetadata(logId, providerImageTaskMetadata);
+          return Response.json({
+            ok: true,
+            images: providerResult.images,
+            storagePath: providerResult.path,
+            mode: usedGenerationFallback ? 'generate-fallback' : operationForLog === 'edit' ? 'reference' : 'generate',
+            operation: operationForLog,
+            ...(usedGenerationFallback ? { warning: '分层图片已合并为单个预览节点。' } : { warning: '图片已生成，但本地后处理未完成：' + postProcessError }),
+          });
+        }
       }
     }
     const cancelled = requestController.signal.aborted || (error instanceof Error && error.message === 'GENERATION_CANCELLED');
