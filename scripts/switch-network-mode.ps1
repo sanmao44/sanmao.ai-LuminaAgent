@@ -15,15 +15,21 @@ $statusPath = Join-Path $dataDir 'runtime-restart\status.json'
 $drainPath = Join-Path $dataDir 'runtime-draining.json'
 $script:claimed = $false
 
-function Write-NetworkModeStatus([string]$State, [string]$Error = '') {
+function Write-NetworkModeStatus([string]$State, [int]$ProgressPercent, [string]$ProgressMessage, [string]$Error = '') {
   try {
     $parent = Split-Path -Parent $statusPath
     New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    $previous = $null
+    try { $previous = Get-Content -LiteralPath $statusPath -Raw | ConvertFrom-Json } catch {}
+    $startedAt = if ($previous -and [string]$previous.operationId -eq $OperationId -and $previous.startedAt) { [string]$previous.startedAt } else { (Get-Date).ToUniversalTime().ToString('o') }
     $payload = [ordered]@{
       operationId = $OperationId
       state = $State
       targetMode = $TargetMode
+      startedAt = $startedAt
       updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+      progressPercent = [Math]::Max(0, [Math]::Min(100, $ProgressPercent))
+      progressMessage = $ProgressMessage
     }
     if ($Error) { $payload.error = $Error }
     $temporary = "$statusPath.$OperationId.tmp"
@@ -80,35 +86,36 @@ function Invoke-SanmaoModeScript([string]$Script, [string[]]$Arguments) {
 
 try {
   Claim-NetworkModeLock
-  Write-NetworkModeStatus 'stopping'
+  Write-NetworkModeStatus 'stopping' 8 '正在停止当前服务。'
   $startScript = Join-Path $PSScriptRoot 'start.ps1'
-  $arguments = @('-Port', [string]$Port, '-NonInteractive', '-FreeRelay', '-OperationToken', $OperationToken)
+  $arguments = @('-Port', [string]$Port, '-NonInteractive', '-FreeRelay', '-OperationToken', $OperationToken, '-RuntimeOperationId', $OperationId)
   if ($TargetMode -eq 'lan') {
     if ([string]::IsNullOrWhiteSpace($env:SANMAO_ADMIN_PASSWORD) -or $env:SANMAO_ADMIN_PASSWORD.Trim().Length -lt 8) { throw '局域网管理员密码无效。' }
     $arguments += @('-Lan', '-PersistLanPassword')
   } else {
     $arguments += '-LocalMode'
   }
+  Write-NetworkModeStatus 'building' 14 '正在检查运行环境和依赖。'
   if ((Invoke-SanmaoModeScript $startScript $arguments) -ne 0) {
     $failure = '服务切换失败，请查看启动日志。'
-    Write-NetworkModeStatus 'rolling-back' $failure
+    Write-NetworkModeStatus 'rolling-back' 88 '切换没有完成，正在恢复原有网络模式。' $failure
     $previousMode = if ($TargetMode -eq 'lan') { 'local' } else { 'lan' }
-    $rollbackArguments = @('-Port', [string]$Port, '-NonInteractive', '-FreeRelay', '-OperationToken', $OperationToken)
+    $rollbackArguments = @('-Port', [string]$Port, '-NonInteractive', '-FreeRelay', '-OperationToken', $OperationToken, '-RuntimeOperationId', $OperationId)
     if ($previousMode -eq 'lan') {
       $rollbackArguments += @('-Lan', '-PersistLanPassword')
     } else {
       $rollbackArguments += '-LocalMode'
     }
     if ((Invoke-SanmaoModeScript $startScript $rollbackArguments) -eq 0) {
-      Write-NetworkModeStatus 'failed-rolled-back' $failure
+      Write-NetworkModeStatus 'failed-rolled-back' 100 '切换失败，服务已恢复原模式。' $failure
       exit 1
     }
     throw '网络模式切换失败，且服务未能自动恢复。请查看启动日志。'
   }
-  Write-NetworkModeStatus 'completed'
+  Write-NetworkModeStatus 'completed' 100 '服务已启动，网络模式切换完成。'
   exit 0
 } catch {
-  Write-NetworkModeStatus 'failed' $_.Exception.Message
+  Write-NetworkModeStatus 'failed' 100 '启动失败，可以查看错误后重新尝试。' $_.Exception.Message
   exit 1
 } finally {
   if ($script:claimed) { Remove-OwnedNetworkModeMarkers }

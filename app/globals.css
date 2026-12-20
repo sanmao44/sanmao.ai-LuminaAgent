@@ -854,7 +854,7 @@ button,input,textarea{font:inherit;color:inherit} button{cursor:pointer;-webkit-
 /* Centralized preferences page. */
 html:has(.settings-page){scrollbar-gutter:stable}
 body:has(.settings-page){overflow:visible}
-.settings-page{min-height:calc(100vh - 64px);padding:28px 24px 42px;max-width:1120px;margin:0 auto}
+.settings-page{height:calc(100dvh - var(--shell-header-height,64px));min-height:0;display:flex;flex-direction:column;padding:28px 24px 42px;max-width:1120px;margin:0 auto}
 .settings-intro{display:flex;align-items:center;gap:13px;margin-bottom:18px}
 .settings-intro-icon{width:44px;height:44px;display:grid;place-items:center;border-radius:14px;color:var(--accent-text);background:var(--accent-soft);border:1px solid color-mix(in srgb,var(--accent) 30%,var(--line))}
 .settings-intro h1{font-size:22px;margin:0 0 4px}
@@ -1680,7 +1680,7 @@ html:has(.app-shell){scrollbar-gutter:stable}
   .agent-composer-wrap{left:0;right:0;bottom:0;padding:12px}
   .agent-memory-dock{left:12px;top:calc(var(--shell-header-height) + 10px)}
   .message-list{padding-top:22px;padding-bottom:190px}
-  .settings-page{min-height:calc(100vh - var(--shell-header-height))}
+  .settings-page{min-height:0}
   .mobile-nav{display:none!important}
   .toast{top:116px;bottom:auto}
   .angle-result-toast{top:116px;bottom:auto}

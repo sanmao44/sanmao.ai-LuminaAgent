@@ -1,21 +1,30 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { RuntimeNetworkMode, RuntimeRestartState, RuntimeRestartStatus, RuntimeServiceStatus } from '@/packages/contracts/runtime-service';
 import styles from './RuntimeNetworkModeControl.module.css';
 
-type NetworkMode = 'local' | 'lan';
-type RestartState = 'starting' | 'stopping' | 'building' | 'rolling-back' | 'completed' | 'failed' | 'failed-rolled-back';
-type RuntimeStatus = {
-  networkMode?: NetworkMode;
-  port?: number;
-  activeRequests?: number;
-  lanUrls?: string[];
-  canSwitchNetworkMode?: boolean;
-  restartStatus?: { operationId?: string; targetMode?: NetworkMode; state?: RestartState; error?: string } | null;
-};
+type NetworkMode = RuntimeNetworkMode;
+type RestartState = RuntimeRestartState;
+type RuntimeStatus = RuntimeServiceStatus;
 
 const activeStates = new Set<RestartState>(['starting', 'stopping', 'building', 'rolling-back']);
 const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+function formatDuration(seconds: number) {
+  const safe = Math.max(0, Math.round(seconds));
+  if (safe >= 3600) return `${Math.floor(safe / 3600)} 小时 ${Math.floor((safe % 3600) / 60)} 分`;
+  if (safe >= 60) return `${Math.floor(safe / 60)} 分 ${safe % 60} 秒`;
+  return `${safe} 秒`;
+}
+
+function estimateRemaining(progressPercent: number, elapsedSeconds: number) {
+  if (progressPercent <= 0 || progressPercent >= 100 || elapsedSeconds <= 0) return '正在计算';
+  const midpoint = Math.min(30 * 60, Math.max(10, elapsedSeconds * (100 - progressPercent) / progressPercent));
+  const lower = Math.max(5, Math.round(midpoint * 0.65));
+  const upper = Math.max(lower, Math.round(midpoint * 1.5));
+  return `${formatDuration(lower)}–${formatDuration(upper)}（估算）`;
+}
 
 export default function RuntimeNetworkModeControl({ compact = false }: { compact?: boolean }) {
   const [status, setStatus] = useState<RuntimeStatus | null>(null);
@@ -24,6 +33,8 @@ export default function RuntimeNetworkModeControl({ compact = false }: { compact
   const [password, setPassword] = useState('');
   const [passwordFormOpen, setPasswordFormOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [localStartedAt, setLocalStartedAt] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const [message, setMessage] = useState('');
   const handledOperation = useRef('');
 
@@ -65,12 +76,21 @@ export default function RuntimeNetworkModeControl({ compact = false }: { compact
     return () => window.clearInterval(timer);
   }, [refresh]);
 
+  useEffect(() => {
+    if (!busy && !activeStates.has(status?.restartStatus?.state || 'failed')) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [busy, status?.restartStatus?.state]);
+
   const startSwitch = async (mode: NetworkMode, force = false) => {
     if (mode === 'lan' && password.trim().length < 8) {
       setMessage('管理员密码至少需要 8 位。');
       return;
     }
     setBusy(true);
+    setLocalStartedAt(Date.now());
+    setOperationId('');
+    setTargetMode(mode);
     setMessage(mode === 'lan' ? '正在开启局域网访问并重启服务…' : '正在关闭局域网访问并重启服务…');
     try {
       const response = await fetch('/api/runtime', {
@@ -84,11 +104,15 @@ export default function RuntimeNetworkModeControl({ compact = false }: { compact
         const confirmed = window.confirm(`${result.error || '当前有任务正在执行'}。\n\n切换网络模式会中断这些任务，是否继续？`);
         if (confirmed) return void startSwitch(mode, true);
         setBusy(false);
+        setLocalStartedAt(null);
+        setTargetMode(null);
         setMessage('已取消切换，当前任务会继续运行。');
         return;
       }
       if (!response.ok) {
         setBusy(false);
+        setLocalStartedAt(null);
+        setTargetMode(null);
         setMessage(result.error || '网络模式切换请求失败。');
         return;
       }
@@ -98,6 +122,8 @@ export default function RuntimeNetworkModeControl({ compact = false }: { compact
       setMessage(mode === 'lan' ? '正在准备局域网服务…' : '正在切回本机访问…');
     } catch (error) {
       setBusy(false);
+      setLocalStartedAt(null);
+      setTargetMode(null);
       setMessage(error instanceof Error ? error.message : '网络模式切换请求失败。');
     }
   };
@@ -107,6 +133,20 @@ export default function RuntimeNetworkModeControl({ compact = false }: { compact
   const switching = busy || Boolean(restartState && activeStates.has(restartState));
   const lanUrls = status?.lanUrls || [];
   const canSwitch = status?.canSwitchNetworkMode === true;
+  const restartStatus = status?.restartStatus;
+  const parsedStartedAt = restartStatus?.startedAt ? Date.parse(restartStatus.startedAt) : NaN;
+  const restartMatchesCurrent = Boolean(restartStatus && (
+    (operationId && restartStatus.operationId === operationId)
+    || (!busy && activeStates.has(restartStatus.state || 'failed'))
+    || (!operationId && busy && localStartedAt && restartStatus.targetMode === targetMode && parsedStartedAt >= localStartedAt - 2_000)
+  ));
+  const currentRestartStatus = restartMatchesCurrent ? restartStatus : null;
+  const activeTargetMode = currentRestartStatus?.targetMode || targetMode || (switching ? restartStatus?.targetMode : null) || null;
+  const startedAt = Number.isFinite(parsedStartedAt) && restartMatchesCurrent ? parsedStartedAt : localStartedAt;
+  const elapsedSeconds = startedAt ? Math.max(0, (now - startedAt) / 1_000) : 0;
+  const progressPercent = Math.max(0, Math.min(100, Math.round(currentRestartStatus?.progressPercent ?? (switching ? 0 : 100))));
+  const showProgress = Boolean(activeTargetMode && (switching || (operationId && restartStatus?.operationId === operationId && !activeStates.has(restartState || 'failed'))));
+  const progressMessage = currentRestartStatus?.progressMessage || (switching ? '正在启动进程并准备服务。' : '网络模式切换已结束。');
 
   return (
     <section className={`${styles.card} ${compact ? styles.compact : ''}`} aria-live="polite">
@@ -159,14 +199,35 @@ export default function RuntimeNetworkModeControl({ compact = false }: { compact
               {switching ? '正在切换…' : '关闭局域网共享'}
             </button>
           ) : (
-            <button type="button" disabled={switching || !canSwitch} onClick={() => { setPasswordFormOpen(true); setMessage(''); }}>
+      <button type="button" disabled={switching || !canSwitch} onClick={() => { setPasswordFormOpen(true); setMessage(''); setOperationId(''); setTargetMode(null); setLocalStartedAt(null); }}>
               {switching ? '正在切换…' : '开启局域网共享'}
             </button>
           )}
         </div>
       )}
       {message ? <p className={`${styles.message} ${restartState === 'failed' || restartState === 'failed-rolled-back' ? styles.error : ''}`} role="status">{message}</p> : null}
-      {targetMode && switching ? <div className={styles.progress} role="progressbar" aria-label="正在切换网络模式"><span /></div> : null}
+      {showProgress ? (
+        <div className={styles.progressPanel} aria-live="polite">
+          <div className={styles.progressHeading}>
+            <span>{progressMessage}</span>
+            <strong>{progressPercent}%</strong>
+          </div>
+          <div
+            className={styles.progressTrack}
+            role="progressbar"
+            aria-label="网络模式切换进度"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={progressPercent}
+          >
+            <span style={{ width: `${progressPercent}%` }} />
+          </div>
+          <div className={styles.progressMeta}>
+            <span>已用 {formatDuration(elapsedSeconds)}</span>
+            {switching ? <span>预计剩余 {estimateRemaining(progressPercent, elapsedSeconds)}</span> : null}
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }

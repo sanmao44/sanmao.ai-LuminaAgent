@@ -1,11 +1,13 @@
 .connect {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   min-width: 0;
 }
 
 .card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   min-width: 0;
   padding: 20px;
@@ -62,6 +64,7 @@
 }
 
 .config {
+  min-width: 0;
   max-width: 100%;
   margin: 0;
   padding: 14px;
@@ -72,8 +75,8 @@
   color: var(--text);
   font-size: 12px;
   line-height: 1.6;
-  white-space: pre;
-  overflow-wrap: normal;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .config code {
@@ -81,6 +84,8 @@
 }
 
 .instructionPreview {
+  min-width: 0;
+  max-width: 100%;
   color: var(--text-2);
   font-size: 12px;
 }

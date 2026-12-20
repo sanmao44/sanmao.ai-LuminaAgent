@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, rename, rm } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
+import type { RuntimeRestartStatus } from '@/packages/contracts/runtime-service';
 import { adminCookieForPassword, clearAdminCookie, isLoopbackRequest, isTrustedAppRequest, networkMode, verifyAdminPassword } from '@/lib/auth';
 import {
   acquireRuntimeOperationLock,
@@ -11,7 +12,7 @@ import {
   removeOwnedRuntimeOperationLock,
 } from '@/lib/runtime-operation';
 import { getActiveUpdateProgress } from '@/lib/local-update';
-import { getRuntimeStatus, runtimeOperationLockPath, runtimeRestartStatusPath } from '@/lib/runtime-service';
+import { getRuntimeStatus, recoverStaleRuntimeRestart, runtimeOperationLockPath, runtimeRestartStatusPath } from '@/lib/runtime-service';
 import { normalizeRuntimeOperationPort } from '@/lib/runtime-port';
 import { getLanAccessAddresses } from '@/lib/network-access';
 
@@ -61,7 +62,7 @@ function waitForSpawn(child: ChildProcess) {
   });
 }
 
-async function writeRestartStatus(status: Record<string, unknown>) {
+async function writeRestartStatus(status: RuntimeRestartStatus & { version?: string }) {
   const file = runtimeRestartStatusPath();
   await mkdir(path.dirname(file), { recursive: true });
   const temporary = `${file}.${String(status.operationId || randomUUID())}.tmp`;
@@ -72,7 +73,7 @@ async function writeRestartStatus(status: Record<string, unknown>) {
   await rename(temporary, file);
 }
 
-async function spawnRuntimeHelper(script: string, operationId: string, token: string, port: number, targetMode?: 'local' | 'lan', lanPassword = '') {
+async function spawnRuntimeHelper(script: string, operationId: string, token: string, port: number, targetMode?: 'local' | 'lan', lanPassword = ''): Promise<ChildProcess> {
   const root = process.cwd();
   const scriptPath = path.join(root, 'scripts', process.platform === 'win32' ? `${script}.ps1` : `${script}.sh`);
   if (process.platform === 'win32') {
@@ -84,11 +85,26 @@ async function spawnRuntimeHelper(script: string, operationId: string, token: st
     const child = spawn('powershell.exe', args, { cwd: root, detached: true, stdio: 'ignore', windowsHide: true, env });
     await waitForSpawn(child);
     child.unref();
-    return;
+    return child;
   }
   const child = spawn('sh', [scriptPath, String(port), operationId, token], { cwd: root, detached: true, stdio: 'ignore' });
   await waitForSpawn(child);
   child.unref();
+  return child;
+}
+
+async function waitForRuntimeHelperClaim(child: ChildProcess, token: string) {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    const lock = await readFile(runtimeOperationLockPath(), 'utf8')
+      .then((content) => JSON.parse(content.replace(/^\uFEFF/, '')) as { token?: string; pid?: number })
+      .catch(() => null);
+    if (!lock || lock.token !== token) return false;
+    if (Number(lock.pid) !== process.pid) return true;
+    if (child.exitCode !== null || child.signalCode !== null) return false;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  return false;
 }
 
 export async function GET(request: Request) {
@@ -128,6 +144,7 @@ export async function POST(request: Request) {
     return Response.json({ error: '管理员密码不正确。' }, { status: 401, headers: noStoreHeaders });
   }
 
+  await recoverStaleRuntimeRestart();
   const operationId = randomUUID();
   const operation = await acquireRuntimeOperationLock('restart', operationId);
   if (!operation) {
@@ -162,9 +179,11 @@ export async function POST(request: Request) {
     return Response.json({ error: '重启任务锁定失败，请稍候重试' }, { status: 409, headers: noStoreHeaders });
   }
 
-  await writeRestartStatus({ operationId, state: 'starting', ...(targetMode ? { targetMode } : {}), version: runtimeStatus.version, startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), activeRequests: drain.activeRequests });
+  const startedAt = new Date().toISOString();
+  await writeRestartStatus({ operationId, state: 'starting', ...(targetMode ? { targetMode } : {}), version: runtimeStatus.version, startedAt, updatedAt: startedAt, progressPercent: 0, progressMessage: '已创建启动任务，正在等待启动进程接手。', activeRequests: drain.activeRequests });
   try {
-    await spawnRuntimeHelper(switchingNetworkMode ? 'switch-network-mode' : 'restart', operationId, token, requestPort(request), targetMode, lanPassword);
+    const helper = await spawnRuntimeHelper(switchingNetworkMode ? 'switch-network-mode' : 'restart', operationId, token, requestPort(request), targetMode, lanPassword);
+    if (!(await waitForRuntimeHelperClaim(helper, token))) throw new Error('启动进程未能接管任务，请重新尝试。');
     const headers = new Headers(noStoreHeaders);
     if (switchingToLan) headers.append('Set-Cookie', adminCookieForPassword(request, lanPassword));
     if (switchingToLocal) headers.append('Set-Cookie', clearAdminCookie(request));
@@ -172,7 +191,7 @@ export async function POST(request: Request) {
   } catch (error) {
     await cancelRuntimeDrain(operationId);
     await removeOwnedRuntimeOperationLock(token);
-    await writeRestartStatus({ operationId, state: 'failed', ...(targetMode ? { targetMode } : {}), error: error instanceof Error ? error.message : '重启程序启动失败', updatedAt: new Date().toISOString() });
+    await writeRestartStatus({ operationId, state: 'failed', ...(targetMode ? { targetMode } : {}), startedAt, updatedAt: new Date().toISOString(), progressPercent: 100, progressMessage: '启动失败，可以重新尝试。', error: error instanceof Error ? error.message : '重启程序启动失败' });
     return Response.json({ error: switchingToLan ? '开启局域网模式失败，请查看启动日志' : switchingToLocal ? '切换本机模式失败，请查看启动日志' : '重启程序启动失败，请查看启动日志' }, { status: 500, headers: noStoreHeaders });
   }
 }
