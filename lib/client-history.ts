@@ -8,8 +8,6 @@ import type { AgentQueuedTurn } from '@/packages/contracts/agent-queue';
 import type { AgentProjectContext } from '@/packages/contracts/project-command';
 import type { AgentReasoningOptions } from '@/packages/contracts/agent-reasoning';
 import type { AgentExecutionStep } from '@/packages/contracts/agent-execution-step';
-import type { AgentInteractionMode, AgentInteractionModeProvenance } from '@/packages/contracts/planning';
-import type { AgentExecutionPlanSummary, AgentVerificationSummary } from '@/packages/contracts/agent-plan';
 import type { UpscaleOutputFormat } from './types';
 import type { LocalEditAnnotation } from './local-edit';
 import type { ConversationMemory } from './agent-memory';
@@ -90,8 +88,6 @@ export type ChatMessageVersion = {
   files?: ChatFile[];
   progressSteps?: AgentProgressStep[];
   commandSteps?: AgentExecutionStep[];
-  executionPlan?: AgentExecutionPlanSummary;
-  verificationSummary?: AgentVerificationSummary;
   interrupted?: boolean;
   /** The assistant is waiting for a user clarification before execution. */
   needsInput?: boolean;
@@ -119,8 +115,6 @@ export type ChatHistoryMessage = AgentProjectContext & {
   files?: ChatFile[];
   progressSteps?: AgentProgressStep[];
   commandSteps?: AgentExecutionStep[];
-  executionPlan?: AgentExecutionPlanSummary;
-  verificationSummary?: AgentVerificationSummary;
   references?: ClientReferenceImage[];
   interrupted?: boolean;
   versions?: ChatMessageVersion[];
@@ -144,9 +138,6 @@ export type ChatHistoryMessage = AgentProjectContext & {
   queuedAt?: number;
   /** Explains that a run could not be reattached, rather than claiming the user stopped it. */
   agentRunRecoveryIssue?: string;
-  /** Captured per-turn routing preference used to preserve behavior on retry. */
-  interactionMode?: AgentInteractionMode;
-  interactionModeProvenance?: AgentInteractionModeProvenance;
   /** Transient per-task ASR preference retained so retry can repeat the same subtitle engine. */
   audioTranscriptionModelId?: string;
 };

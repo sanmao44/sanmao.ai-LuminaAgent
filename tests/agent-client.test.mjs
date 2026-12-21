@@ -283,19 +283,14 @@ test('managed reply polling delivers only new text and delivers the last prefix 
 
 test('reattaching a managed run reports each observed command receipt and returns the final receipt', async () => {
   const runId = 'reattach-command-receipts';
-  const executionPlan = {
-    revision: 2, status: 'running', objective: '修复并复验', acceptanceCriteria: ['测试通过'],
-    steps: [{ id: 'test', kind: 'execute', label: '运行测试', purpose: '验证修改', status: 'completed' }],
-  };
-  const verificationSummary = { passed: ['test'], pending: [], verifiedReadbacks: 0, pendingReadbacks: 0, pendingRetests: 0, unconfirmed: false, checkpointSequence: 2 };
   const runningStep = {
     id: 'compile', label: 'compile', executable: 'npm', args: ['run', 'check'], directory: '/fixture',
     state: 'running', exitCode: null, durationMs: 0, stdout: '', stderr: '', outputTruncated: false,
   };
   const completedStep = { ...runningStep, state: 'succeeded', exitCode: 0, durationMs: 120, stdout: 'check passed' };
   const snapshots = [
-    { run: { runId, state: 'running', completedToolCalls: 1, updatedAt: new Date().toISOString(), executionPlan }, commandSteps: [runningStep] },
-    { run: { runId, state: 'succeeded', completedToolCalls: 1, updatedAt: new Date().toISOString(), executionPlan, verificationSummary }, commandSteps: [completedStep], result: { ok: true, message: 'done' } },
+    { run: { runId, state: 'running', completedToolCalls: 1, updatedAt: new Date().toISOString() }, commandSteps: [runningStep] },
+    { run: { runId, state: 'succeeded', completedToolCalls: 1, updatedAt: new Date().toISOString() }, commandSteps: [completedStep], result: { ok: true, message: 'done' } },
   ];
   const observed = [];
   let statusReads = 0;
@@ -310,8 +305,6 @@ test('reattaching a managed run reports each observed command receipt and return
   assert.equal(statusReads, 2);
   assert.deepEqual(observed, [[runningStep], [completedStep]]);
   assert.deepEqual(result.commandSteps, [completedStep]);
-  assert.deepEqual(result.executionPlan, executionPlan);
-  assert.deepEqual(result.verificationSummary, verificationSummary);
 });
 
 test('managed cancellation returns its partial file delivery when the server has verified it', async () => {

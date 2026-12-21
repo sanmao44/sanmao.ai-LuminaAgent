@@ -7,7 +7,7 @@ const { createDeliveryVerification } = load('./packages/agent-core/delivery-veri
 const { reviewApprovedTerminal } = load('./packages/agent-core/approved-terminal-review');
 const { projectObservation } = load('./packages/tool-runtime/project-observation');
 const { selectLocalProjectCommand } = load('./lib/agent-routing');
-const { checkIdentity, directProjectChecks, explicitProjectCheck, nextProjectCheck } = load('./packages/agent-core/project-verification');
+const { directProjectChecks, nextProjectCheck } = load('./packages/agent-core/project-verification');
 const { executeProjectTerminalCapability } = load('./packages/tool-runtime/project-terminal-capability');
 
 function fixture(objective, acceptanceCriteria = []) {
@@ -29,19 +29,12 @@ test('a fixed command shortcut cannot truncate a named script or mistake a test 
 test('only complete explicit lists authorize a fixed sequence, with each missing step eligible once', () => {
   const commands = ['npm run test:unit', 'npm run test:e2e', 'npm run build'];
   assert.deepEqual(directProjectChecks('请在当前项目依次运行 `npm run test:unit`、npm run test:e2e，然后执行 npm run build。'), commands);
-  assert.deepEqual(directProjectChecks('在当前项目按顺序运行 python app.py 和 npm test。'), ['python app.py', 'npm test']);
   assert.deepEqual(directProjectChecks('Please run node --test tests/a.test.mjs and node --test tests/b.test.mjs'),
     ['node --test tests/a.test.mjs', 'node --test tests/b.test.mjs']);
-  assert.deepEqual(directProjectChecks('运行 python app.py'), ['python app.py']);
-  assert.deepEqual(directProjectChecks('在当前项目运行 `python .\\scripts\\app.py`；缺依赖时按项目哈希锁安装后复测。'),
-    ['python ./scripts/app.py']);
-  assert.deepEqual(directProjectChecks('运行 python app.py 和 npm test'), ['python app.py', 'npm test']);
   for (const text of ['跳过 npm run build', '怎么运行 npm test 和 npm run build？', '例如运行 npm test 和 npm run build',
     '运行 npm test 和 npm run build --if-present', '运行 npm test 和 npm run publish', '运行 npm test 和 npm run test',
     '运行 npm test && npm run build', '运行 npm test 和 npm run test:unknown', '运行 npm test 和 npm run build，失败就部署',
-    '运行 npm test 和 node --test ../a.js', '运行 npm test 和 node --test --require.js', '运行 npm test\n和 npm run build',
-    '怎么运行 python app.py？', '例如运行 python app.py', '不要运行 python app.py', '运行 python ../app.py',
-    '运行 python app.py --help', '运行 python app.py && npm test', '运行 python app.py；失败就部署']) {
+    '运行 npm test 和 node --test ../a.js', '运行 npm test 和 node --test --require.js', '运行 npm test\n和 npm run build']) {
     assert.equal(directProjectChecks(text), undefined, text);
   }
   const first = { command: commands[0], exitCode: 0 };
@@ -50,55 +43,6 @@ test('only complete explicit lists authorize a fixed sequence, with each missing
     [{ ...first, command: commands[1] }], [{ ...first, tests: { total: 2, passed: 0, failed: 0 } }]]) {
     assert.equal(nextProjectCheck(commands, receipts), undefined);
   }
-});
-
-test('one current-turn imperative command becomes an exact, bounded verification target', () => {
-  assert.equal(explicitProjectCheck('在当前项目里用命令行运行 node check.cjs；若失败，依据报错修复并重新验证。'), 'node check.cjs');
-  assert.equal(explicitProjectCheck('运行 `node scripts/check.mjs`，失败后修复。'), 'node scripts/check.mjs');
-  assert.equal(explicitProjectCheck('运行 node .\\scripts\\check.cjs；若失败先修复再验证。'), 'node ./scripts/check.cjs');
-  assert.equal(explicitProjectCheck('运行 python app.py；缺依赖时按项目哈希锁安装后复测。'), 'python app.py');
-  assert.equal(explicitProjectCheck('运行 python3 .\\scripts\\App.PY；失败后修复并复测。'), 'python3 ./scripts/App.PY');
-  assert.equal(checkIdentity('node .\\scripts\\check.cjs'), 'node ./scripts/check.cjs');
-  assert.equal(checkIdentity('python.exe .\\scripts\\app.py'), 'python ./scripts/app.py');
-  for (const input of [
-    '怎么运行 node check.cjs？',
-    '请解释 node check.cjs 的用途',
-    '运行 node ../check.cjs',
-    '运行 node /tmp/check.cjs',
-    '运行 node check.cjs && npm test',
-    '运行 node check.cjs，顺便部署',
-    '怎么运行 python app.py？',
-    '请解释 python app.py 的用途',
-    '运行 python ../app.py',
-    '运行 python /tmp/app.py',
-    '运行 python app.py --help',
-    '运行 python app.py && npm test',
-  ]) assert.equal(explicitProjectCheck(input), undefined, input);
-});
-
-test('only the exact user-command target discharges a generic project verification requirement', () => {
-  const objective = '在当前项目里用命令行运行 node check.cjs；若失败，依据报错修复并重新验证。';
-  const scope = { projectWork: true, plan: { objective, acceptanceCriteria: [] }, terminalName: 'project_terminal', tools: [] };
-  const check = createDeliveryVerification(scope, () => assert.fail());
-  assert.equal(check.gap(false), 'project_check');
-  assert.equal(check.canCheck(JSON.stringify({ command: 'node other.cjs' }), false), false);
-  assert.equal(check.canCheck(JSON.stringify({ command: 'node check.cjs' }), false), true,
-    'the exact command the user asked to run is eligible for the initial verification');
-  check.observe('project_terminal', JSON.stringify({ command: 'node check.cjs' }), JSON.stringify({ ok: false, exitCode: 1 }));
-  assert.equal(check.gap(true), 'retest');
-  assert.equal(check.canCheck(JSON.stringify({ command: 'node check.cjs' }), true), true);
-  check.observe('project_terminal', JSON.stringify({ command: 'node check.cjs' }), JSON.stringify({ ok: true, exitCode: 0 }));
-  assert.equal(check.gap(false), undefined);
-  check.observe('project_terminal', JSON.stringify({ command: 'node check.cjs' }), JSON.stringify({ ok: false, exitCode: 1 }));
-  assert.equal(check.gap(true), 'retest', 'a later failure invalidates the previously passing exact check');
-
-  const windowsScope = { ...scope, plan: { objective: '运行 node .\\scripts\\check.cjs；失败后修复。', acceptanceCriteria: [] } };
-  const windowsCheck = createDeliveryVerification(windowsScope, () => assert.fail());
-  assert.equal(windowsCheck.canCheck(JSON.stringify({ command: 'node .\\scripts\\check.cjs' }), false), true);
-  windowsCheck.observe('project_terminal', JSON.stringify({ command: 'node .\\scripts\\check.cjs' }), JSON.stringify({ ok: false, exitCode: 1 }));
-  assert.equal(windowsCheck.canCheck(JSON.stringify({ command: 'node .\\scripts\\check.cjs' }), true), true);
-  windowsCheck.observe('project_terminal', JSON.stringify({ command: 'node .\\scripts\\check.cjs' }), JSON.stringify({ ok: true, exitCode: 0 }));
-  assert.equal(windowsCheck.gap(false), undefined);
 });
 
 test('a terminal receipt from a different project or a different command cannot discharge a check', async () => {

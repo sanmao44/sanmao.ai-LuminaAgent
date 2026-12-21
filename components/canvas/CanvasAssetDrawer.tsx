@@ -754,7 +754,7 @@ export default function CanvasAssetDrawer({
                       aria-pressed={isProjectReference}
                       aria-label={`${isProjectReference ? "移除" : "设为"}${asset.name}的项目默认参考`}
                       onClick={() => onSetProjectReference(asset)}
-                    ><WorkspaceIcon name="link" size={14} /></button>}
+                    ><WorkspaceIcon name="star" size={14} /> 项目</button>}
                     <button
                       type="button"
                       title="在画布中定位此资产"

@@ -32,7 +32,7 @@ import { readStoredApproval, readStoredMcpTools } from "@/lib/agent/stored-appro
 import { resolvedApprovalPresentation } from "@/lib/agent/approval-session";
 import type { AgentApproval, AgentFilesystemUndo, AgentGeneratedFile, AgentMcpToolUse, AgentResponse } from "@/lib/agent-client";
 import { workspaceExecutionSteps, type AgentAssistantRunAction, type AgentAssistantRunStatus, type AgentProgressStep } from "@/packages/contracts/agent";
-import { isAgentVerificationGap, readAgentExecutionPlanSummary, readAgentVerificationSummary, type AgentExecutionPlanSummary, type AgentVerificationSummary } from "@/packages/contracts/agent-plan";
+import { isAgentVerificationGap } from "@/packages/contracts/agent-plan";
 import AgentProgressSummary from "@/components/AgentProgressSummary";
 import { parseHyperframesRequest } from "@/packages/agent-core/hyperframes-request";
 import { mergeCommandSteps, readCommandSteps } from "@/lib/agent/command-step-history";
@@ -157,8 +157,6 @@ export type CanvasAgentDockMessage = AgentParallelReviewResult & {
   /** 用户处理过确认之后的结果文案：刷新后继续显示结果，而不是又冒出按钮。 */
   approvalResult?: string;
   verificationGap?: AgentAssistantRunStatus['verificationGap'];
-  executionPlan?: AgentExecutionPlanSummary;
-  verificationSummary?: AgentVerificationSummary;
   commandSteps?: AgentExecutionStep[];
   progressSteps?: AgentProgressStep[];
   filesystemUndos?: AgentFilesystemUndo[];
@@ -532,8 +530,6 @@ function readStoredMessageExtras(message: unknown): Partial<CanvasAgentDockMessa
   const mcpTools = readStoredMcpTools(source.mcpTools);
   const parallelReviews = readAgentReviewReceipts(source.parallelReviews);
   const files = readStoredFiles(source.files);
-  const executionPlan = readAgentExecutionPlanSummary(source.executionPlan);
-  const verificationSummary = readAgentVerificationSummary(source.verificationSummary);
   const canvasPatch = readStoredCanvasPatch(source.canvasPatch);
   const filesystemUndos = (Array.isArray(source.filesystemUndos) ? source.filesystemUndos : [])
     .filter((undo): undo is AgentFilesystemUndo => Boolean(undo) && typeof undo.id === "string"
@@ -541,8 +537,6 @@ function readStoredMessageExtras(message: unknown): Partial<CanvasAgentDockMessa
   return {
     ...(approval ? { approval } : {}),
     ...(isAgentVerificationGap(source.verificationGap) ? { verificationGap: source.verificationGap } : {}),
-    ...(executionPlan ? { executionPlan } : {}),
-    ...(verificationSummary ? { verificationSummary } : {}),
     ...(commandSteps.length ? { commandSteps } : {}),
     ...(progressSteps.length ? { progressSteps } : {}),
     ...(filesystemUndos.length ? { filesystemUndos } : {}),
@@ -1431,8 +1425,6 @@ export default function CanvasAgentDock({
       ...(response.parallelReviews?.length ? { parallelReviews: readAgentReviewReceipts(response.parallelReviews) } : {}),
       ...(response.files?.length ? { files: readStoredFiles(response.files) } : {}),
       verificationGap: response.verificationGap,
-      ...(response.executionPlan ? { executionPlan: response.executionPlan } : {}),
-      ...(response.verificationSummary ? { verificationSummary: response.verificationSummary } : {}),
       progressSteps: workspaceExecutionSteps(response.progressSteps),
       ...(response.commandSteps?.length ? { commandSteps: response.commandSteps } : {}),
       ...(canvasPatch ? { canvasPatch, ...(canvasPatchApplied ? { canvasPatchApplied: true } : {}), ...(canvasPatchError ? { canvasPatchError } : {}) } : {}),
@@ -2161,8 +2153,6 @@ export default function CanvasAgentDock({
             ...(parallelReviews.length ? { parallelReviews } : {}),
             ...(files.length ? { files } : {}),
             verificationGap: response.verificationGap,
-            ...(response.executionPlan ? { executionPlan: response.executionPlan } : {}),
-            ...(response.verificationSummary ? { verificationSummary: response.verificationSummary } : {}),
             ...(response.commandSteps?.length ? { commandSteps: response.commandSteps } : {}),
             progressSteps: workspaceExecutionSteps(response.progressSteps),
             ...(canvasPatch ? { canvasPatch } : {}),

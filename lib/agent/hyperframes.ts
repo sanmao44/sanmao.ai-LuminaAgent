@@ -1,5 +1,4 @@
 import { browserExecutable } from './browser-executable';
-import { ensureHyperframesBrowser } from './hyperframes-browser';
 import { existsSync, readFileSync } from 'node:fs';
 import { copyFile, lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -82,27 +81,8 @@ export const runHyperframes: HyperframesPort = async (input, options) => {
   let programs;
   try { programs = localPrograms(); } catch { programs = null; }
   if (!programs) return { ok: false, error: '本机 HyperFrames 或 FFmpeg / FFprobe 依赖不完整。请用 SANMAO 启动器修复依赖后重试。' };
-  let browser = browserExecutable();
-  if (!browser) {
-    const setupStartedAt = Date.now();
-    const setupStep = {
-      id: `${options.callId}:browser-setup`, label: '自动准备本地渲染浏览器',
-      executable: 'HyperFrames Browser Setup', args: [], directory: process.cwd(),
-      state: 'running' as const, exitCode: null, durationMs: 0, stdout: '', stderr: '', outputTruncated: false,
-    };
-    options.onStep(setupStep);
-    try {
-      browser = await ensureHyperframesBrowser({
-        signal: options.signal,
-        onProgress: () => options.onStep({ ...setupStep, durationMs: Date.now() - setupStartedAt }),
-      });
-      options.onStep({ ...setupStep, state: 'succeeded', exitCode: 0, durationMs: Date.now() - setupStartedAt });
-    } catch {
-      const error = '本地渲染浏览器自动准备失败。请检查网络或可用磁盘空间后重试；无需手动下载浏览器。';
-      options.onStep({ ...setupStep, state: options.signal?.aborted ? 'cancelled' : 'failed', durationMs: Date.now() - setupStartedAt, error });
-      return { ok: false, error };
-    }
-  }
+  const browser = browserExecutable();
+  if (!browser) return { ok: false, error: '未找到可用的渲染浏览器。请在平台目录运行 npx --no-install hyperframes browser ensure，或检查 HYPERFRAMES_BROWSER_PATH 后重试。' };
   let work: string | undefined;
   let cleanupConfirmed = true;
   const files: AgentCommandFile[] = [];
@@ -228,7 +208,7 @@ export const runHyperframes: HyperframesPort = async (input, options) => {
 
     const render = await step('render', '渲染 MP4', 'hyperframes', ['render', '--output', input.output, '--fps', String(input.fps ?? 30), '--workers', '1', '--refuse-outside-files'], projectDir, 150_000);
     if (render.state === 'timed_out' && process.platform === 'win32' && path.basename(browser) !== 'chrome-headless-shell.exe') {
-      return incomplete('渲染超时，已终止进程。SANMAO.AI 会自动准备渲染浏览器；请缩短本次视频或稍后重试。');
+      return incomplete('渲染超时，已终止进程。请在平台目录运行 npx --no-install hyperframes browser ensure，安装兼容的渲染浏览器后重试。');
     }
     if (render.state !== 'succeeded') return failure('渲染 MP4', render.state);
     options.signal?.throwIfAborted();

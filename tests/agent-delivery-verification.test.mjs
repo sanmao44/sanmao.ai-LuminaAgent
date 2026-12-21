@@ -5,7 +5,6 @@ import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd());
 const { createDeliveryVerification } = load('./packages/agent-core/delivery-verification');
-const { discoveredProjectCheckCommands } = load('./packages/agent-core/project-verification');
 const { executeMcpTool } = load('./packages/tool-runtime/mcp-executor');
 const hash = (text) => createHash('sha256').update(text).digest('hex');
 const scope = {
@@ -20,30 +19,6 @@ function fixture(objective = '') {
   const observe = (name, args, receipt) => check.observe(name, JSON.stringify(args), JSON.stringify({ ok: true, ...receipt }));
   return { check, observe, gap: () => check.gap(false) };
 }
-
-test('discovered project checks use only existing, filtered scripts and the detected lockfile runner', () => {
-  const scope = (objective) => ({
-    projectWork: true, terminalName: 'project_terminal', tools: [], plan: { objective, acceptanceCriteria: [] },
-  });
-  assert.deepEqual(discoveredProjectCheckCommands(scope('修复项目代码'), {
-    markers: ['package.json', 'package-lock.json'], scripts: ['test', 'check', 'deploy'],
-  }), ['npm run check']);
-  assert.deepEqual(discoveredProjectCheckCommands(scope('修复项目并运行测试'), {
-    markers: ['package.json', 'pnpm-lock.yaml'], scripts: ['test', 'test:unit'],
-  }), ['pnpm run test']);
-  assert.deepEqual(discoveredProjectCheckCommands(scope('修复项目并运行测试'), {
-    markers: ['package.json', 'pnpm-lock.yaml'], scripts: ['test:unit'],
-  }), ['pnpm run test:unit']);
-  assert.deepEqual(discoveredProjectCheckCommands(scope('修复项目并运行测试'), {
-    markers: ['package.json', 'package-lock.json', 'pnpm-lock.yaml'], scripts: ['test'],
-  }), [], 'conflicting lockfiles do not select a package manager');
-  assert.deepEqual(discoveredProjectCheckCommands(scope('修复项目，但跳过测试'), {
-    markers: ['package.json', 'package-lock.json'], scripts: ['test', 'check'],
-  }), [], 'a current explicit skip suppresses automatic checks');
-  assert.deepEqual(discoveredProjectCheckCommands({ ...scope('修复项目代码'), projectWork: false }, {
-    markers: ['package.json', 'package-lock.json'], scripts: ['test', 'check'],
-  }), []);
-});
 
 test('a full read requires adapter evidence for the exact bytes even if a preview appears identical', () => {
   const { observe, gap } = fixture();
@@ -135,47 +110,4 @@ test('a superseded or failed check cannot be reported as passing after another c
   assert.deepEqual(check.summary([]).pending, ['test']);
   assert.equal(check.summary([]).pendingReadbacks, 1);
   assert.deepEqual(fixture('修复项目并运行测试').check.summary([]).passed, []);
-});
-
-test('acceptance criteria link only to unique checks with current successful receipts', () => {
-  const plan = {
-    revision: 4,
-    objective: '修复项目并运行验证',
-    acceptanceCriteria: [
-      'npm run test:unit 通过',
-      'npm run test:e2e 通过',
-      'npm run typecheck 通过',
-      '浏览器中的登录流程符合产品要求',
-    ],
-  };
-  const check = createDeliveryVerification({ ...scope, projectWork: true, plan }, hash);
-  const observe = (command, receipt) => check.observe('project_terminal', JSON.stringify({ command }), JSON.stringify({ ok: true, ...receipt }));
-  const initial = check.summary([]);
-  assert.equal(initial.planRevision, 4);
-  assert.deepEqual(initial.criteriaEvidence, [
-    { criterionIndex: 0, status: 'pending', checks: ['test'] },
-    { criterionIndex: 1, status: 'pending', checks: ['test'] },
-    { criterionIndex: 2, status: 'pending', checks: ['typecheck'] },
-    { criterionIndex: 3, status: 'unlinked', checks: [] },
-  ]);
-
-  observe('npm run test:unit', { exitCode: 0, observation: { tests: { passed: 6, failed: 0, total: 6 } } });
-  assert.deepEqual(check.summary([]).criteriaEvidence.map(({ status }) => status), ['passed', 'pending', 'pending', 'unlinked']);
-  observe('npm run typecheck', { exitCode: 0 });
-  assert.deepEqual(check.summary([]).criteriaEvidence.map(({ status }) => status), ['passed', 'pending', 'passed', 'unlinked']);
-
-  observe('npm run typecheck', { exitCode: 1 });
-  assert.deepEqual(check.summary([]).criteriaEvidence.map(({ status }) => status), ['passed', 'pending', 'pending', 'unlinked']);
-  check.observe('write_file', JSON.stringify({ path: 'src/login.ts', content: 'changed' }), JSON.stringify({ ok: true }));
-  assert.deepEqual(check.summary([]).criteriaEvidence.map(({ status }) => status), ['pending', 'pending', 'pending', 'unlinked']);
-});
-
-test('criteria sharing an indistinguishable check stay unlinked rather than inheriting one pass', () => {
-  const plan = { revision: 2, objective: '修复项目', acceptanceCriteria: ['单元测试通过', '集成测试通过'] };
-  const check = createDeliveryVerification({ ...scope, projectWork: true, plan }, hash);
-  check.observe('project_terminal', JSON.stringify({ command: 'npm test' }), JSON.stringify({ ok: true, exitCode: 0 }));
-  assert.deepEqual(check.summary([]).criteriaEvidence, [
-    { criterionIndex: 0, status: 'unlinked', checks: [] },
-    { criterionIndex: 1, status: 'unlinked', checks: [] },
-  ]);
 });

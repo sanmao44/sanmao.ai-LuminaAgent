@@ -393,7 +393,7 @@ test("connection picker uses the same vector node icons and preserves the select
   }));
   const expected = [
     ["图片节点", "image-node"], ["视频节点", "video-node"], ["音频节点", "audio-node"],
-    ["三维模型节点", "three-d"], ["提示词 / 文案节点", "text-node"], ["超分节点", "upscale"],
+    ["三维模型节点", "three-d"], ["Agent 节点", "text-node"], ["超分节点", "upscale"],
     ["图片变体生成器", "workflow-image"], ["视频变体生成器", "workflow-video"], ["视频编辑节点", "video-editor"],
   ];
   for (const [label, icon] of expected) {

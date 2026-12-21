@@ -528,55 +528,6 @@ test('reuses a supplied intent and keeps the newest prior turn for web follow-up
   assert.match(decision.web.query, /OpenAI/);
 });
 
-test('contextual latest-update requests keep their topic in the web route plan', () => {
-  const messages = [
-    { role: 'user', content: '特朗普最近有哪些消息？' },
-    { role: 'assistant', content: '上一轮回答。' },
-  ];
-  const decision = routing.classifyAgentRequest('那最新动态呢？', { messages }, { webMode: 'auto' });
-  assert.equal(decision.route, 'web');
-  assert.equal(decision.review, 'web');
-  assert.equal(decision.tools.useNativeWeb, true);
-  assert.match(decision.web.query, /特朗普/);
-});
-
-test('explicit corrections resume the requested search while feedback alone stays in chat', () => {
-  const correction = '刚才为什么搜错了？重新查一下特朗普最近的消息';
-  const decision = routing.classifyAgentRequest(correction, {}, { webMode: 'auto' });
-  assert.equal(intentApi.isAgentFeedback(correction), false);
-  assert.equal(intentApi.inferAgentRequestMode(correction), 'execute');
-  assert.equal(decision.route, 'web');
-  assert.equal(decision.tools.useNativeWeb, true);
-  assert.match(decision.web.query, /特朗普/);
-
-  const feedback = '刚才为什么搜错了？';
-  const feedbackDecision = routing.classifyAgentRequest(feedback, {}, { webMode: 'auto' });
-  assert.equal(intentApi.isAgentFeedback(feedback), true);
-  assert.equal(feedbackDecision.intent.mode, 'ask');
-  assert.equal(feedbackDecision.route, 'chat');
-  assert.equal(feedbackDecision.needsTools, false);
-
-  const contextual = routing.classifyAgentRequest('你的回答不对，请按最新资料重新核实', {
-    messages: [
-      { role: 'user', content: '特朗普最近有哪些消息？' },
-      { role: 'assistant', content: '上一轮回答。' },
-    ],
-  }, { webMode: 'auto' });
-  assert.equal(contextual.route, 'web');
-  assert.equal(contextual.tools.useNativeWeb, true);
-  assert.match(contextual.web.query, /特朗普最近有哪些消息/);
-});
-
-test('a correction that asks for project repair and retesting resumes the filesystem route', () => {
-  const instruction = '你前面代码修错了，按测试报错修好并复跑';
-  const decision = routing.classifyAgentRequest(instruction, {}, { webMode: 'off' });
-  assert.equal(intentApi.isAgentFeedback(instruction), false);
-  assert.equal(intentApi.inferAgentRequestMode(instruction), 'execute');
-  assert.equal(decision.route, 'filesystem');
-  assert.equal(decision.filesystem, true);
-  assert.equal(decision.tools.useFilesystemMcp, true);
-});
-
 test('gates MCP, skills and native web by the bounded route plan', () => {
   const chat = routing.classifyAgentRequest('什么是 Fast Browser Use？');
   assert.equal(chat.tools.useMcp, false);
@@ -594,28 +545,6 @@ test('gates MCP, skills and native web by the bounded route plan', () => {
 
   const skill = routing.classifyAgentRequest('按项目规范排查这个部署报错', {}, { skillRoute: { enabled: true, matched: true, explicit: false, confidence: 'high', skillId: 'project-debug', skillName: '项目调试', reason: 'test' } });
   assert.equal(skill.tools.useSkills, true);
-});
-
-test('exposes an explicit, bounded tool plan for common user intents', () => {
-  const news = routing.classifyAgentRequest('今天 AI 行业有什么新闻？');
-  assert.equal(news.tools.operation, 'search');
-  assert.equal(news.tools.primaryTool, 'native-web');
-  assert.deepEqual(news.tools.orderedTools, ['native-web']);
-  assert.deepEqual(news.tools.requiredCapabilities, ['web-search']);
-
-  const edit = routing.classifyAgentRequest('把这张图换成电影海报风格', { hasReferences: true });
-  assert.equal(edit.tools.operation, 'edit');
-  assert.equal(edit.tools.primaryTool, 'image-edit');
-
-  const prompt = routing.classifyAgentRequest('只给我提示词，不要生图');
-  assert.equal(prompt.tools.primaryTool, 'chat');
-  assert.equal(prompt.tools.sideEffect, false);
-
-  const project = routing.classifyAgentRequest('读取当前项目并修复测试');
-  assert.equal(project.filesystem, true);
-  assert.equal(project.tools.primaryTool, 'project-command');
-  assert.ok(project.tools.orderedTools.includes('filesystem'));
-  assert.ok(project.tools.requiredCapabilities.includes('project-command'));
 });
 
 test('new GitHub-to-Skill requests expose Skill installation without MCP or archive tools', () => {
@@ -741,7 +670,7 @@ test('未知站点的多步搜索和排序任务进入浏览器 MCP 路由', () 
 });
 
 test('routes current-information questions to native web without MCP', () => {
-  for (const input of ['今天 AI 界有什么新闻？', '推送今日 AI 界新闻', '推送今日娱乐圈新闻', '推送今日娱乐讯息', '推送今日科技资讯', '推送今日AI界新闻。', '推送昨天娱乐圈新闻', '推送娱乐圈新闻']) {
+  for (const input of ['今天 AI 界有什么新闻？', '推送今日 AI 界新闻', '推送今日娱乐圈新闻']) {
     const decision = routing.classifyAgentRequest(input, {}, { webMode: 'auto' });
     assert.equal(decision.route, 'web', input);
     assert.equal(decision.tools.useNativeWeb, true, input);
@@ -750,10 +679,6 @@ test('routes current-information questions to native web without MCP', () => {
     assert.deepEqual(decision.policy, { lane: 'search', web: 'require', discoverMcp: false, allowMcp: false });
     assert.equal(routing.routeNeedsSemanticReview(decision), false);
   }
-  const feed = routing.classifyAgentRequest('推送娱乐圈新闻', {}, { webMode: 'auto' });
-  assert.equal(feed.web.reason, 'explicit-search');
-  assert.equal(feed.web.query, '推送娱乐圈新闻');
-  assert.equal(feed.review, undefined);
 });
 
 test('research before file delivery keeps both capabilities in a single route', () => {
@@ -864,22 +789,6 @@ test('long pasted material never enters tool or web routing without an outer req
   assert.equal(explicit.tools.useNativeArtifact, true);
 });
 
-test('software builds route to an authorized writable workspace or a downloadable artifact', () => {
-  const request = '帮我做一个支持音频、视频、文本及文件一键转码的小工具。';
-  const withoutWritableProject = routing.classifyAgentRequest(request, {}, { webMode: 'off', projectWritable: false });
-  assert.equal(withoutWritableProject.intent.mode, 'execute');
-  assert.equal(withoutWritableProject.route, 'file');
-  assert.equal(withoutWritableProject.artifactKind, 'file');
-  assert.equal(withoutWritableProject.tools.useNativeArtifact, true);
-  assert.equal(withoutWritableProject.filesystem, false);
-
-  const withWritableProject = routing.classifyAgentRequest(request, {}, { webMode: 'off', projectWritable: true });
-  assert.equal(withWritableProject.intent.mode, 'execute');
-  assert.equal(withWritableProject.filesystem, true);
-  assert.equal(withWritableProject.tools.useFilesystemMcp, true);
-  assert.notEqual(withWritableProject.route, 'file');
-});
-
 test('editing or discussing private data is not a request to access records', () => {
   for (const input of ['改写这段话：查一下我的订单', '把「帮我查库存」这句话润色一下', '帮我写一个查库存的程序',
     '不要搜索我的订单', '帮我查我的聊天记录', '查询当前对话记录', '改写这句话：查询我的 GitHub 仓库']) {
@@ -938,73 +847,4 @@ test('the final search gate requires a resolved, consistent public route and nev
     assert.equal(plan.tools.useNativeWeb, false, text);
     assert.equal(plan.web.query, '', text);
   }
-});
-
-test('conversation mode blocks local execution but keeps read-only MCP lookups', () => {
-  const projectRepair = routing.classifyAgentRequest('请修复当前项目的构建错误', {}, {
-    interactionMode: 'conversation',
-    projectWritable: true,
-    webMode: 'off',
-  });
-  assert.equal(projectRepair.intent.mode, 'discuss');
-  assert.equal(projectRepair.filesystem, false);
-  assert.equal(projectRepair.desktopAutomation, false);
-  assert.equal(projectRepair.browserAutomation, false);
-  assert.equal(projectRepair.tools.useMcp, false);
-
-  const githubRead = routing.classifyAgentRequest('帮我查询 GitHub 仓库 openai/codex 的 issue 列表', {}, {
-    interactionMode: 'conversation',
-    webMode: 'off',
-  });
-  assert.equal(githubRead.readOnlyMcpQuery, true);
-  assert.equal(githubRead.tools.useMcp, true);
-  assert.equal(githubRead.policy.allowMcp, true);
-
-  const githubWrite = routing.classifyAgentRequest('请在 GitHub 仓库创建 issue', {}, {
-    interactionMode: 'conversation',
-    webMode: 'off',
-  });
-  assert.equal(githubWrite.readOnlyMcpQuery, false);
-  assert.equal(githubWrite.tools.useMcp, false);
-});
-
-test('work mode upgrades project failure reports only with server-confirmed write access', () => {
-  const writable = routing.classifyAgentRequest('当前项目构建失败', {}, {
-    interactionMode: 'work',
-    projectWritable: true,
-    webMode: 'off',
-  });
-  assert.equal(writable.intent.mode, 'execute');
-  assert.equal(writable.filesystem, true);
-
-  const softwareFailure = routing.classifyAgentRequest('这个软件打不开了', {}, {
-    interactionMode: 'work',
-    projectWritable: true,
-    webMode: 'off',
-  });
-  assert.equal(softwareFailure.intent.mode, 'execute');
-  assert.equal(softwareFailure.filesystem, true);
-
-  const readOnly = routing.classifyAgentRequest('当前项目构建失败', {}, {
-    interactionMode: 'work',
-    projectWritable: false,
-    webMode: 'off',
-  });
-  assert.notEqual(readOnly.intent.mode, 'execute');
-  assert.equal(readOnly.filesystem, false);
-
-  const readOnlySoftwareFailure = routing.classifyAgentRequest('这个软件打不开了', {}, {
-    interactionMode: 'work',
-    projectWritable: false,
-    webMode: 'off',
-  });
-  assert.notEqual(readOnlySoftwareFailure.intent.mode, 'execute');
-  assert.equal(readOnlySoftwareFailure.filesystem, false);
-
-  const explicitCommand = routing.classifyAgentRequest('请运行 npm test', {}, {
-    interactionMode: 'work',
-    projectWritable: false,
-    webMode: 'off',
-  });
-  assert.equal(explicitCommand.intent.mode, 'execute');
 });

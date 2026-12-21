@@ -22,9 +22,8 @@ $startupDeadline = (Get-Date).AddSeconds(45)
 $retryFailures = 0
 $nextRetryAt = Get-Date
 if (-not (Test-SanmaoFreeRelayTunnel -Root $Root)) {
-  # FailureCount 0 schedules the initial attempt immediately; later failures
-  # use bounded backoff in the same watch loop.
-  $nextRetryAt = (Get-Date).AddSeconds((Get-SanmaoFreeRelayRetryDelaySeconds -FailureCount 0))
+  $retryFailures = 1
+  $nextRetryAt = (Get-Date).AddSeconds((Get-SanmaoFreeRelayRetryDelaySeconds -FailureCount $retryFailures))
 }
 while ($true) {
   $target = Get-Process -Id $TargetProcessId -ErrorAction SilentlyContinue
