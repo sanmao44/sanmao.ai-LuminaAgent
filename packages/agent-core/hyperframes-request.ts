@@ -45,6 +45,8 @@ const SKILL_PREFIX = /^\s*(?:请)?(?:用|使用)\s*(?:「([^」\n]{1,80})」|\[(
 const ENGINE = /\bhyperframes(?:-cli)?\b/iu;
 const VIDEO_FORMAT = /(?:视频|短片|成片|竖轴|竖屏|横屏|\bmp4\b|\breel\b|\bvideo\b)/iu;
 const VIDEO_ACTION = /(?:制作|创作|做(?:一个|一段|一支|一条|个|段)|生成|合成|渲染|导出|出片|交付|给我|\brender\b|\bcreate\b|\bmake\b)/iu;
+const SOFTWARE_BUILD_REQUEST = /(?:开发|编写|搭建|构建|实现|做|写|创建)\s*(?:一个|个|一款|款)?[^。！？\n]{0,28}(?:小工具|工具|软件|应用|程序)|\b(?:develop|build|implement|write|create)\b[^.!?\n]{0,48}\b(?:tool|software|app|application|program)\b/iu;
+const TOOL_PROMOTION_VIDEO = /(?:工具|软件|应用|程序)[^。！？\n]{0,8}(?:宣传|推广|介绍|广告)(?:视频|短片|片)|(?:宣传|推广|介绍|广告)(?:视频|短片|片)[^。！？\n]{0,8}(?:工具|软件|应用|程序)/iu;
 const TIME = /(?:^|[^.\d])(\d{1,3}(?:\.\d+)?)\s*(?:秒|seconds?\b|s\b)/iu;
 const FOLLOWUP = /^(?:有工具[，,。！!\s]+)?(?:请\s*)?(?:你\s*)?(?:自己|直接|实际|现在)?\s*(?:(?:调用|使用)(?:工具)?|继续(?:执行|渲染|做|生成)?|执行|开始|照做|按刚才(?:的要求)?做)(?:吧|它|上一条|上面的任务)?[。.!！\s]*$/u;
 const PLAN_ONLY = /(?:只|仅)(?:给我)?(?:写|提供|整理|输出|需要)?[^。！？\n]{0,30}(?:分镜|方案|脚本|提示词|教程)/u;
@@ -67,8 +69,10 @@ function creativeTurn(text: string, skillId?: string): HyperframesCreativeTurn |
   // Pasted scripts often mention short films and scene directions without requesting a video render.
   const hasVideoRequest = instruction.split(/[\n。！？!?；;]+/u)
     .some((clause) => VIDEO_ACTION.test(clause) && VIDEO_FORMAT.test(clause));
+  const isSoftwareBuildRequest = SOFTWARE_BUILD_REQUEST.test(instruction) && !TOOL_PROMOTION_VIDEO.test(instruction);
   const secondsMatch = TIME.exec(instruction);
   if (QUESTION.test(instruction) || PLAN_ONLY.test(instruction)
+    || (isSoftwareBuildRequest && !(skillName && secondsMatch && VIDEO_FORMAT.test(instruction)))
     || (!hasVideoRequest && !(skillName && secondsMatch && VIDEO_FORMAT.test(instruction)))) return null;
   const aspect = /9\s*[:：]\s*16|竖(?:轴|屏|版)|\bvertical\b|\bportrait\b/iu.test(instruction) ? '9:16'
     : /16\s*[:：]\s*9|横(?:屏|版)|\blandscape\b/iu.test(instruction) ? '16:9'

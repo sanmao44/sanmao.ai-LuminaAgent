@@ -1295,7 +1295,7 @@ export default function McpManager({ disabled, icon }: { disabled: boolean; icon
                     <input type="text" aria-label="授权文件夹路径" value={rootDraft} disabled={rowBusy} placeholder="或手填绝对路径，例如 D:\文档（只能填文件夹）" onChange={(event) => setRootDraft(event.target.value)} />
                     <button type="button" disabled={busy || picking || !rootDraft.trim()} onClick={() => void addRoot()}>添加授权文件夹</button>
                   </div>
-                  <p className={styles.hint}>「选择文件夹…」由本机弹出系统选择框，选完直接加入授权；远程访问时弹不出来，手填绝对路径即可。</p>
+                  <p className={styles.hint}>「选择文件夹…」会在运行 SANMAO.AI 的主机上弹出系统选择框；远程操作时请确认主机有人可以完成选择，也可以直接填写主机绝对路径。</p>
                   {rootSuggestions.length > 0 && <div className={styles.inline}>
                     <span className={styles.meta}>常用位置：</span>
                     {rootSuggestions.map((suggestion) => <button key={suggestion} type="button" disabled={rowBusy} title={`授权 ${suggestion}`} onClick={() => void addRootPath(suggestion)}>+ {suggestion}</button>)}

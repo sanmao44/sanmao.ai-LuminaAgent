@@ -28,7 +28,7 @@ function errorResponse(error: unknown) {
 
 export async function handleAgentTerminalRequest(request: Request) {
   const binding = browserBinding(request);
-  if (!binding) return Response.json({ error: '终端只允许从本机 SANMAO.AI 同源页面访问。' }, { status: 403, headers: noStore });
+  if (!binding) return Response.json({ error: '终端仅供主机本机或已登录的局域网管理员使用。' }, { status: 403, headers: noStore });
 
   if (request.method === 'GET') {
     const url = new URL(request.url);

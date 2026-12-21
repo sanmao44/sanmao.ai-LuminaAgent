@@ -56,6 +56,24 @@ test('lan mode accepts only the configured admin cookie remotely', () => {
   assert.equal(auth.isTrustedAppRequest(request(remote.url, 'sanmao_admin=invalid')), false);
 });
 
+test('host capabilities accept authenticated LAN admins and remain unavailable to remote local-mode requests', () => {
+  process.env.SANMAO_NETWORK_MODE = 'lan';
+  process.env.SANMAO_ADMIN_PASSWORD = 'lan-test-password';
+  const remote = request('http://192.168.1.20:3210/api/agent');
+  const cookie = auth.adminCookie(remote).split(';', 1)[0];
+  assert.equal(auth.isAuthorizedHostRequest(request(remote.url, cookie)), true);
+  assert.equal(auth.isAuthorizedHostRequest(remote), false);
+  assert.equal(auth.isAuthorizedHostRequest(new Request(remote.url, {
+    headers: { cookie, origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' },
+  })), false);
+
+  process.env.SANMAO_NETWORK_MODE = 'local';
+  assert.equal(auth.isAuthorizedHostRequest(request(remote.url, cookie)), false);
+  const local = request('http://127.0.0.1:3210/api/agent');
+  const localCookie = auth.adminCookie(local).split(';', 1)[0];
+  assert.equal(auth.isAuthorizedHostRequest(request(local.url, localCookie)), true);
+});
+
 test('same-origin LAN requests use Host when Next is bound to a wildcard address', () => {
   process.env.SANMAO_NETWORK_MODE = 'lan';
   process.env.SANMAO_ADMIN_PASSWORD = 'lan-test-password';

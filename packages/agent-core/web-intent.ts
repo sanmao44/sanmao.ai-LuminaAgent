@@ -42,7 +42,7 @@ function requestsLookup(text: string) {
 // report facts, or a compact search phrase such as “上海天气” or “本周英超赛程”.
 const factRequest = /^(?:请(?:你)?|帮我|给我|麻烦你?)?\s*(?:推送|告诉我|播报|列出|看看|看一下|推荐|我想(?:知道|了解|看)|show me\b|tell me\b)/iu;
 const topicQuery = /^(?!我|你|他|她|它|这|那|看|听|不|别)[\p{L}\d. -]{0,30}(?:新闻|快讯|天气|空气质量|股价|汇率|报价|赛程|比分|更新日志|官方公告|票价|油价|推荐|民宿|酒店|景点|路线|weather|news|exchange rate|stock price)[。！!]*$/iu;
-const publicEvidence = /(?:新闻|快讯|天气|空气质量|股价|汇率|报价|赛程|比分|选举|发布会|更新日志|官方公告|票价|油价|\b(?:weather|news|exchange rate|stock price)\b)/iu;
+const publicEvidence = /(?:新闻|消息|报道|动态|快讯|天气|空气质量|股价|汇率|报价|赛程|比分|选举|发布会|更新日志|官方公告|票价|油价|\b(?:weather|news|exchange rate|stock price)\b)/iu;
 const publicSubject = /(?:公司|机构|品牌|型号|政策|法规|国家|总统|总理|创始人|演员|导演|价格|上市|召回|发布|上映|地震|\b(?:ceo|api|release|pricing)\b)/iu;
 const freshness = /(?:今天|今日|实时|最新|近期|本周|本月|今年|最近|截至|\b(?:current|recent|latest|today)\b)/iu;
 const publicEvent = /(?:去世|逝世|病逝|失踪|辞职|离任|任职|当选|获奖|下架|宕机|谣言|辟谣|还活着|上市|召回)/u;
@@ -51,6 +51,7 @@ const comparison = /(?:对比|比较|优缺点|哪个更好|哪个好|\b(?:vs|ve
 const recommendation = /(?:值得买|帮我选购|推荐.{1,20}(?:店|酒店|电脑|手机|机票|路线|景点|餐厅)|性价比|排行榜|\b(?:worth buying|recommend a hotel)\b)/iu;
 const creative = /(?:生图|画图|绘图|改图|修图|海报|插画|提示词|prompt|代码|编程|脚本|文件|附件|总结|概括|改写|润色|翻译|摘要|整理成|数学题|公式|推导|证明|教程|步骤|怎么做|如何制作|设计方案|写一|帮我写|仿写|\b(?:summarize|rewrite|translate|write)\b)/iu;
 const followUp = /^(?:那|那么)?(?:(?:他|她|它|这个人|那个人|该人物|该事件|这件事|这个消息|该消息)(?:现在|目前|后来|之后|最近)?(?:怎么样|如何|还在吗|还好吗|是否还在|的情况|的进展|是真的吗|属实吗|呢)|(?:后来|之后|现在|目前|最近)(?:怎么样|如何|呢)|结果呢|进展呢|真的吗|真的假的)[。！？?!]*$/u;
+const factualCorrection = /(?:你(?:的|刚才的|之前的)?(?:回答|回复).{0,16}(?:不对|错误|有误|不准确)|(?:按|根据)(?:最新|当前).{0,12}(?:资料|消息|信息|来源).{0,10}(?:核实|查证|确认)|(?:重新|再)(?:核实|查证|检索|搜索)(?:最新资料|当前信息)?)/u;
 const normalize = (value: string) => value.replace(/\s+/gu, ' ').trim();
 
 export function agentResearchBeforeDelivery(input: string) {
@@ -90,10 +91,11 @@ export type WebIntentChecks = {
 export function decideWebAccess(mode: AgentWebMode, input: string, context: readonly AgentWebContextMessage[], checks: WebIntentChecks): AgentWebDecision {
   const text = normalize(input);
   const skip: AgentWebDecision = { shouldSearch: false, reason: mode === 'off' ? 'off' : 'ordinary-chat', query: '' };
-  const excluded = (value: string) => !value || declinesExternalLookup(value) || checks.isDiscussion(value)
-    || isLocalInformationRequest(value) || serviceRecord.test(value) || personalContext.test(value) || checks.isPageAction(value);
-  if (mode === 'off' || excluded(text)) return skip;
-  if (followUp.test(text)) {
+  const excluded = (value: string, allowFollowUpContext = false) => !value || declinesExternalLookup(value) || checks.isDiscussion(value)
+    || isLocalInformationRequest(value) || serviceRecord.test(value) || (!allowFollowUpContext && personalContext.test(value)) || checks.isPageAction(value);
+  const isContextFollowUp = followUp.test(text) || factualCorrection.test(text);
+  if (mode === 'off' || excluded(text, isContextFollowUp)) return skip;
+  if (isContextFollowUp) {
     // Only the nearest user turn can establish a public topic. Never include
     // assistant diagnoses, file content or a stale topic from an older turn.
     const prior = context.findLast(message => message.role === 'user');

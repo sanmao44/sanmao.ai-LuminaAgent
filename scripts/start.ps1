@@ -1153,7 +1153,10 @@ if ($existing) {
   $modeMismatch = $existing.NetworkMode -ne $networkMode
   $lifecycleMismatch = $existing.LifecycleEnabled -ne ($networkMode -eq 'local')
   $identityStale = Test-SanmaoServerIdentityStale -ServerInfo $existing
-  $buildStale = $identityStale -or (Test-SanmaoServedBuildStale) -or (Test-SanmaoBuildStale)
+  $buildStale = $identityStale -or (Test-SanmaoServedBuildStale)
+  if (-not $SkipBuild.IsPresent -and -not $buildStale) {
+    $buildStale = Test-SanmaoBuildStale
+  }
   if (($modeMismatch -or $lifecycleMismatch -or $buildStale -or $ForceRestart.IsPresent) -and $networkMode -eq 'lan') { Ensure-SanmaoLanPassword }
   $freeRelayMismatch =
     ($script:FreeRelayRequested -ne $existing.MediaRelayFailoverEnabled) -or

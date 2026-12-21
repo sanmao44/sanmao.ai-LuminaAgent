@@ -2,3 +2,4 @@
 *.command text eol=lf
 SANMAO.AI.app/Contents/MacOS/SANMAO.AI text eol=lf
 public/local-models/** -text
+/Userswc103DesktopSANMAO.AI-0.7.105/** export-ignore

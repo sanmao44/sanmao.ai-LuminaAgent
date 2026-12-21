@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RuntimeNetworkMode, RuntimePresenceStatus, RuntimeRestartState, RuntimeRestartStatus, RuntimeServiceStatus } from '@/packages/contracts/runtime-service';
+import { getRuntimeStatusPollIntervalMs } from './runtime-network-mode-polling';
 import styles from './RuntimeNetworkModeControl.module.css';
 
 type NetworkMode = RuntimeNetworkMode;
@@ -38,6 +39,8 @@ export default function RuntimeNetworkModeControl({ compact = false }: { compact
   const [now, setNow] = useState(() => Date.now());
   const [message, setMessage] = useState('');
   const handledOperation = useRef('');
+  const restartState = status?.restartStatus?.state;
+  const switching = busy || Boolean(restartState && activeStates.has(restartState));
 
   const refresh = useCallback(async () => {
     try {
@@ -73,9 +76,9 @@ export default function RuntimeNetworkModeControl({ compact = false }: { compact
 
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 1_500);
+    const timer = window.setInterval(() => void refresh(), getRuntimeStatusPollIntervalMs(switching));
     return () => window.clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, switching]);
 
   useEffect(() => {
     if (status?.networkMode !== 'lan') {
@@ -152,8 +155,6 @@ export default function RuntimeNetworkModeControl({ compact = false }: { compact
   };
 
   const lan = status?.networkMode === 'lan';
-  const restartState = status?.restartStatus?.state;
-  const switching = busy || Boolean(restartState && activeStates.has(restartState));
   const lanUrls = status?.lanUrls || [];
   const canSwitch = status?.canSwitchNetworkMode === true;
   const restartStatus = status?.restartStatus;
@@ -198,7 +199,7 @@ export default function RuntimeNetworkModeControl({ compact = false }: { compact
         <small title="同一浏览器设备的多个标签页只计 1 台">按已登录浏览器设备统计</small>
       </p> : null}
       {status?.canSwitchNetworkMode === false ? (
-        <p className={styles.addressHint}>网络模式只能在运行 SANMAO.AI 的 Windows 电脑本机切换。</p>
+        <p className={styles.addressHint}>请在运行 SANMAO.AI 的 Windows 主机本机或已登录的局域网页面切换网络模式。</p>
       ) : passwordFormOpen ? (
         <form className={styles.passwordForm} onSubmit={(event) => { event.preventDefault(); void startSwitch('lan'); }}>
           <label htmlFor="runtime-lan-password">管理员密码（至少 8 位）</label>

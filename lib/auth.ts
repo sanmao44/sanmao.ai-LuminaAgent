@@ -92,6 +92,12 @@ export function isTrustedAppRequest(request: Request) {
   return isLoopbackRequest(request) || isAdminRequest(request);
 }
 
+/** Host-operated capabilities are available locally, or to authenticated admins in LAN mode. */
+export function isAuthorizedHostRequest(request: Request) {
+  if (networkMode() === 'lan') return isAdminRequest(request);
+  return isLoopbackRequest(request) && isAdminRequest(request);
+}
+
 export function verifyAdminPassword(value: string) {
   const configured = configuredPassword();
   if (!configured) return false;

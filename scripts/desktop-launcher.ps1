@@ -1,6 +1,7 @@
 ﻿$ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
+$script:LanBrandMarkPath = Join-Path $root 'public\brand-mark.png'
 . (Join-Path $PSScriptRoot 'launcher-common.ps1')
 $dataDir = Resolve-SanmaoDataDir -Root $root
 $networkModePath = Join-Path $dataDir 'network-mode.json'
@@ -103,17 +104,17 @@ function Initialize-SanmaoLanForms {
 }
 
 $script:LanColors = @{
-  Window = [System.Drawing.Color]::FromArgb(246, 249, 252)
-  Header = [System.Drawing.Color]::FromArgb(11, 28, 50)
-  HeaderMuted = [System.Drawing.Color]::FromArgb(164, 190, 211)
-  Accent = [System.Drawing.Color]::FromArgb(14, 165, 183)
-  AccentHover = [System.Drawing.Color]::FromArgb(9, 133, 151)
-  Success = [System.Drawing.Color]::FromArgb(24, 166, 105)
-  SuccessHover = [System.Drawing.Color]::FromArgb(18, 135, 84)
-  Ink = [System.Drawing.Color]::FromArgb(19, 37, 61)
-  Muted = [System.Drawing.Color]::FromArgb(91, 111, 133)
-  Border = [System.Drawing.Color]::FromArgb(210, 221, 232)
-  Track = [System.Drawing.Color]::FromArgb(225, 235, 242)
+  Window = [System.Drawing.Color]::FromArgb(244, 245, 248)
+  Header = [System.Drawing.Color]::FromArgb(255, 255, 255)
+  HeaderMuted = [System.Drawing.Color]::FromArgb(85, 91, 105)
+  Accent = [System.Drawing.Color]::FromArgb(99, 87, 232)
+  AccentHover = [System.Drawing.Color]::FromArgb(78, 67, 199)
+  Success = [System.Drawing.Color]::FromArgb(28, 122, 88)
+  SuccessHover = [System.Drawing.Color]::FromArgb(23, 106, 77)
+  Ink = [System.Drawing.Color]::FromArgb(23, 24, 33)
+  Muted = [System.Drawing.Color]::FromArgb(139, 146, 162)
+  Border = [System.Drawing.Color]::FromArgb(227, 229, 236)
+  Track = [System.Drawing.Color]::FromArgb(238, 239, 245)
 }
 
 function Set-SanmaoLanFormStyle([System.Windows.Forms.Form]$form, [int]$width, [int]$height) {
@@ -139,19 +140,42 @@ function New-SanmaoLanHeader([int]$width, [string]$section, [string]$state, [Sys
   $accentLine.Height = 3
   $accentLine.BackColor = $script:LanColors.Accent
 
+  $brandMark = New-Object System.Windows.Forms.PictureBox
+  $brandMark.BackColor = [System.Drawing.Color]::FromArgb(5, 5, 5)
+  $brandMark.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::Zoom
+  $brandMark.Size = New-Object System.Drawing.Size(34, 34)
+  $brandMark.Location = New-Object System.Drawing.Point(28, 21)
+  $brandX = 28
+  $subtitleX = 30
+  if (Test-Path -LiteralPath $script:LanBrandMarkPath -PathType Leaf) {
+    $sourceImage = $null
+    try {
+      $sourceImage = [System.Drawing.Image]::FromFile($script:LanBrandMarkPath)
+      $brandMark.Image = New-Object System.Drawing.Bitmap($sourceImage)
+      $brandX = 74
+      $subtitleX = 76
+    } catch {
+      $brandMark.Visible = $false
+    } finally {
+      if ($sourceImage) { $sourceImage.Dispose() }
+    }
+  } else {
+    $brandMark.Visible = $false
+  }
+
   $brand = New-Object System.Windows.Forms.Label
   $brand.Text = 'SANMAO.AI'
-  $brand.ForeColor = [System.Drawing.Color]::White
+  $brand.ForeColor = $script:LanColors.Ink
   $brand.Font = New-Object System.Drawing.Font('Segoe UI', 17, [System.Drawing.FontStyle]::Bold)
   $brand.AutoSize = $true
-  $brand.Location = New-Object System.Drawing.Point(28, 12)
+  $brand.Location = New-Object System.Drawing.Point($brandX, 9)
 
   $subtitle = New-Object System.Windows.Forms.Label
   $subtitle.Text = "LOCAL AI CREATIVE STUDIO  /  $section"
   $subtitle.ForeColor = $script:LanColors.HeaderMuted
   $subtitle.Font = New-Object System.Drawing.Font('Segoe UI', 8.5)
   $subtitle.AutoSize = $true
-  $subtitle.Location = New-Object System.Drawing.Point(30, 48)
+  $subtitle.Location = New-Object System.Drawing.Point($subtitleX, 48)
 
   $badge = New-Object System.Windows.Forms.Label
   $badge.Text = $state
@@ -162,7 +186,7 @@ function New-SanmaoLanHeader([int]$width, [string]$section, [string]$state, [Sys
   $badge.Size = New-Object System.Drawing.Size(88, 25)
   $badge.Location = New-Object System.Drawing.Point(($width - 116), 25)
 
-  $header.Controls.AddRange(@($accentLine, $brand, $subtitle, $badge))
+  $header.Controls.AddRange(@($accentLine, $brandMark, $brand, $subtitle, $badge))
   return $header
 }
 

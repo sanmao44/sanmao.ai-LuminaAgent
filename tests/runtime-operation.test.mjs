@@ -103,14 +103,15 @@ test('Windows restart status is written in a Node-readable UTF-8 format', () => 
   assert.match(service, /content\.replace\(\/\^\\uFEFF\//);
 });
 
-test('network mode can be changed from both settings surfaces on the host computer', () => {
+test('network mode can be changed from both settings surfaces by a host or authenticated LAN admin', () => {
   const route = read('app/api/runtime/route.ts');
   const component = read('components/RuntimeNetworkModeControl.tsx');
   const switcher = read('scripts/switch-network-mode.ps1');
-  // 网络模式只在运行服务的 Windows 主机上切换，并由统一 helper 重启服务。
+  // 网络模式由主机本机或已登录的局域网管理员操作，并由统一 helper 重启服务。
   assert.match(route, /const switchingToLocal = body\.action === 'switch-local'/);
   assert.match(route, /const switchingToLan = body\.action === 'switch-lan'/);
-  assert.match(route, /canSwitchNetworkMode/);
+  assert.match(route, /const canSwitchNetworkMode = process\.platform === 'win32' && isAuthorizedHostRequest\(request\)/);
+  assert.match(route, /if \(!isAuthorizedHostRequest\(request\)\)/);
   assert.match(route, /process\.platform !== 'win32'/);
   assert.match(route, /spawnRuntimeHelper\(switchingNetworkMode \? 'switch-network-mode' : 'restart'/);
   // Next 在局域网模式下给出的 request.url 是监听地址 0.0.0.0，同源判断必须看 Host 头，

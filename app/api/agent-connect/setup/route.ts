@@ -1,11 +1,11 @@
-import { isTrustedAppRequest } from '@/lib/auth';
+import { isAuthorizedHostRequest } from '@/lib/auth';
 import path from 'node:path';
 
 export const runtime = 'nodejs';
 
 export async function GET(request: Request) {
-  if (!isTrustedAppRequest(request)) {
-    return Response.json({ error: '只允许本机配置智能体接入。' }, { status: 403 });
+  if (!isAuthorizedHostRequest(request)) {
+    return Response.json({ error: '请在主机本机或已登录的局域网页面配置智能体接入。' }, { status: 403 });
   }
 
   const requestUrl = new URL(request.url);

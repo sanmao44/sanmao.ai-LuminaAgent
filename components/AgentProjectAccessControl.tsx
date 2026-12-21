@@ -97,7 +97,7 @@ export default function AgentProjectAccessControl({ directory, approvalPolicy = 
     ...projects.map((path) => ({ value: path, label: folderName(path), icon: folderIcon, description: path })),
     ...(missing && directory ? [{ value: directory, label: `${folderName(directory)}（目录失效）`, description: directory, icon: folderIcon, disabled: true }] : []),
     ...(available ? [{ value: pickFolder, label: '选择本机文件夹…', icon: folderIcon, description: '只读加入项目；不自动授权命令或写入。' }]
-      : access ? [{ value: refreshProjects, label: '本机启动模式下可选择项目', disabled: true }]
+      : access ? [{ value: refreshProjects, label: '请在主机本机或登录后的局域网模式选择项目', disabled: true }]
       : [{ value: refreshProjects, label: '重新读取项目列表' }]),
   ];
   if (directory && !available) options.push({ value: directory, label: `${folderName(directory)}（未连接）`, icon: folderIcon, disabled: true });

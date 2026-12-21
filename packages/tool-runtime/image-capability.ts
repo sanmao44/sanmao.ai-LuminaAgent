@@ -186,18 +186,6 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
         results.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, error: '图片模型不能接收视频引用；请改用视频生成输入或移除视频引用。' }) });
         return { results };
       }
-      if (!preparedCaption && !skipCaption && !includeGenerationPrompt) {
-          preparedCaption = trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, {
-          messages: [
-            { role: 'system', content: '只根据用户意图和已确认的图片提示词，写一段简短中文创作说明。末尾必须添加“下一版可尝试方向”小标题，并使用 1.、2.、3. 的有序列表列出 2—3 个可直接用于基于当前图片继续修改的方向，每项一句话。不要假装逐像素看到了图片，不要重复已完成生成。使用自然、精炼的 Markdown。' },
-            { role: 'user', content: `用户意图：${String(latest?.content || '').slice(0, 1200)}\n已确认的图片提示词：${prompt.slice(0, 4000)}` },
-          ],
-          tool_choice: 'none',
-        }, requestController.signal).then((result: { choices?: Array<{ message?: { content?: unknown } }> } | null) => String(result?.choices?.[0]?.message?.content || '').trim()).catch((error: unknown) => {
-          if (requestController.signal.aborted) throw requestController.signal.reason || error;
-          return '本版已按你确认的创作方向生成。下一版可以继续调整构图、光线或风格细节。';
-          });
-      }
       // Model selection is controlled by the client/system settings. Never let
       // the language model override the configured default through tool args.
       const requestedImageModelId = requestedAgentImageModelId;
@@ -427,6 +415,31 @@ export async function executeImageCapability(input: ImageCapabilityInput): Promi
             } : {}),
           };
         });
+        if (!preparedCaption && !skipCaption && !includeGenerationPrompt) {
+          const captionFailure = '图片已生成，但视觉分析暂时失败；没有生成未经确认的画面说明或改图建议。';
+          const imageParts = generatedImageOutputs.flatMap((image) =>
+            typeof image.url === 'string' && image.url.trim()
+              ? [{ type: 'image_url' as const, image_url: { url: image.url } }]
+              : []);
+          preparedCaption = imageParts.length
+            ? trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, {
+              messages: [
+                { role: 'system', content: '请实际观察用户提供的生成结果图片，再写一段简短中文创作说明。只描述图中可见内容，不要只复述提示词；末尾必须添加“下一版可尝试方向”小标题，并用 1.、2.、3. 的有序列表给出 2—3 个贴合画面、可直接用于修改的方向。图片无法判断或内容不清楚时，明确说明不确定，不要补造细节。使用自然、精炼的 Markdown。' },
+                { role: 'user', content: [
+                  { type: 'text', text: `用户意图：${String(latest?.content || '').slice(0, 1200)}\n已确认的图片提示词：${prompt.slice(0, 4000)}\n请以附图为准进行观察。` },
+                  ...imageParts,
+                ] },
+              ],
+              tool_choice: 'none',
+            }, requestController.signal)
+              .then((result: { choices?: Array<{ message?: { content?: unknown } }> } | null) =>
+                String(result?.choices?.[0]?.message?.content || '').trim() || captionFailure)
+              .catch((error: unknown) => {
+                if (requestController.signal.aborted) throw requestController.signal.reason || error;
+                return captionFailure;
+              })
+            : Promise.resolve(captionFailure);
+        }
         generated.push(...generatedImageOutputs);
         generations.push({ prompt, aspectRatio, modelId: selectedImageRuntime.model.id, modelName: selectedImageRuntime.model.displayName, providerName: String((selectedImageRuntime.provider as { name?: unknown }).name || ''), mode });
         // The original saved image remains untouched; an accepted local ratio correction is a separate derived artifact.

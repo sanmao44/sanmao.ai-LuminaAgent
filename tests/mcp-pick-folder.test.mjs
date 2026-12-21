@@ -8,12 +8,17 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { buildMcpModule } from './tools-build.mjs';
+import { buildLibModules } from './lib-build.mjs';
+import { createTsRequire } from './ts-require.mjs';
 
-const mcp = await buildMcpModule();
-const route = await readFile(new URL('../app/api/mcp/pick-folder/route.ts', import.meta.url), 'utf8');
+const { main: mcp } = await buildLibModules(['lib/mcp/pick-folder'], 'pick-folder');
 const toolsRoute = await readFile(new URL('../app/api/tools/route.ts', import.meta.url), 'utf8');
 const panel = await readFile(new URL('../components/McpManager.tsx', import.meta.url), 'utf8');
+let folderPickerCalls = 0;
+const route = createTsRequire(process.cwd(), {
+  '@/lib/auth': { isAuthorizedHostRequest: (request) => request.headers.get('x-host-authorized') === '1' },
+  '@/lib/mcp/pick-folder': { pickFolder: async () => { folderPickerCalls++; return { path: 'D:/共享/项目' }; } },
+})('./app/api/mcp/pick-folder/route');
 
 /** 假的 spawn：只记下「打算用什么命令、什么参数」，不会真的弹窗。 */
 function fakeSpawn(result = {}) {
@@ -121,9 +126,19 @@ test('选择框只能回本机绝对路径，别的都拒绝', async () => {
   await assert.rejects(() => mcp.pickFolder({ platform: 'win32', spawnImpl: relative.spawnImpl }), /绝对路径/);
 });
 
-test('弹窗只在本机开：路由挡住远程访问，也不给助手留入口', () => {
-  assert.match(route, /if \(!isTrustedAppRequest\(request\) \|\| !isLoopbackRequest\(request\)\)/);
-  assert.match(route, /export const runtime = 'nodejs';/);
+test('已授权的远程管理员可以调用主机文件夹选择器，未授权请求不能触发它', async () => {
+  folderPickerCalls = 0;
+  const remoteOrigin = 'http://192.168.1.20:3210';
+  const denied = await route.POST(new Request(remoteOrigin + '/api/mcp/pick-folder', { method: 'POST' }));
+  assert.equal(denied.status, 401);
+  assert.equal(folderPickerCalls, 0);
+
+  const allowed = await route.POST(new Request(remoteOrigin + '/api/mcp/pick-folder', {
+    method: 'POST', headers: { 'x-host-authorized': '1', origin: remoteOrigin, 'sec-fetch-site': 'same-origin' },
+  }));
+  assert.equal(allowed.status, 200);
+  assert.deepEqual(await allowed.json(), { path: 'D:/共享/项目' });
+  assert.equal(folderPickerCalls, 1);
   // 助手的 MCP 管理工具走 /api/tools 的白名单动作，弹窗不在里面：模型叫不出系统对话框。
   assert.doesNotMatch(toolsRoute, /pick-folder|pickFolder/);
   assert.doesNotMatch(panel, /action: 'pick-folder'/);
@@ -132,7 +147,7 @@ test('弹窗只在本机开：路由挡住远程访问，也不给助手留入�
 test('面板把「选择文件夹…」接在本机选择框上，并保留手填路径这条路', () => {
   assert.match(panel, /await requestJson\('\/api\/mcp\/pick-folder', \{ method: 'POST' \}\)/);
   assert.match(panel, /onClick=\{\(\) => void pickRootFolder\(\)\}/);
-  assert.match(panel, /选完直接加入授权/);
+  assert.match(panel, /选完直接进授权清单/);
   // 选完直接进授权清单，复用同一个 roots-add 动作，服务端照旧做完整校验。
   assert.match(panel, /await addRootPath\(picked\)/);
   assert.match(panel, /onClick=\{\(\) => void addRootPath\(suggestion\)\}/, '常用位置仍然是一键授权');

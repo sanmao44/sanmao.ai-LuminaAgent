@@ -286,7 +286,7 @@ const AgentTerminalPanel = forwardRef<AgentTerminalPanelHandle, AgentTerminalPan
   return (<>
     {showLauncher && <button type="button" className={styles.launcher} onClick={openTerminal}
       disabled={!directory || !projectReady || starting}
-      title={!directory ? '先选择一个本机项目' : !projectReady ? '本机终端仅在本机启动模式可用' : '打开当前项目的交互式终端'}
+      title={!directory ? '先选择一个主机项目' : !projectReady ? '请在主机本机或登录后的局域网模式使用终端' : '打开当前项目的交互式终端'}
       aria-label={`打开终端${sessionIsActive ? '，会话运行中' : ''}`} aria-expanded={open} aria-haspopup="dialog">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M4 5h16v14H4z"/><path d="m7 9 3 3-3 3m5 0h5"/></svg>
       <span>终端</span>

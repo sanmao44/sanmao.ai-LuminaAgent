@@ -3,7 +3,7 @@ import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import type { RuntimeRestartStatus } from '@/packages/contracts/runtime-service';
-import { adminCookieForPassword, clearAdminCookie, isLoopbackRequest, isTrustedAppRequest, networkMode, verifyAdminPassword } from '@/lib/auth';
+import { adminCookieForPassword, clearAdminCookie, isAuthorizedHostRequest, isTrustedAppRequest, networkMode, verifyAdminPassword } from '@/lib/auth';
 import {
   acquireRuntimeOperationLock,
   beginRuntimeDrain,
@@ -157,7 +157,7 @@ export async function GET(request: Request) {
   const port = requestPort(request);
   const status = await getRuntimeStatus();
   const lanUrls = status.networkMode === 'lan' ? getLanAccessAddresses().map((address) => `http://${address}:${port}/canvas`) : [];
-  const canSwitchNetworkMode = process.platform === 'win32' && isLoopbackRequest(request);
+  const canSwitchNetworkMode = process.platform === 'win32' && isAuthorizedHostRequest(request);
   return Response.json({ ...status, port, lanUrls, canSwitchNetworkMode }, { headers: noStoreHeaders });
 }
 
@@ -175,7 +175,7 @@ export async function POST(request: Request) {
   if (body.action !== 'restart' && !switchingNetworkMode) return Response.json({ error: '不支持的服务操作' }, { status: 400, headers: noStoreHeaders });
 
   if (switchingNetworkMode) {
-    if (!isLoopbackRequest(request)) return Response.json({ error: '请在运行 SANMAO.AI 的电脑上切换网络模式。' }, { status: 403, headers: noStoreHeaders });
+    if (!isAuthorizedHostRequest(request)) return Response.json({ error: '请在主机本机或已登录的局域网页面切换网络模式。' }, { status: 403, headers: noStoreHeaders });
     if (networkMode() === targetMode) return Response.json({ error: targetMode === 'lan' ? '当前已经是局域网模式' : '当前已经是本地模式' }, { status: 409, headers: noStoreHeaders });
     if (process.platform !== 'win32') return Response.json({ error: '应用内切换网络模式目前支持 Windows 版' }, { status: 409, headers: noStoreHeaders });
   } else if (networkMode() !== 'local') {
