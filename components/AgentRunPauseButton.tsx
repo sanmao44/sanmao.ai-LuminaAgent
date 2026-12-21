@@ -104,8 +104,16 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
   const executionPlan = showExecutionPlan && status.executionPlan
     ? <AgentExecutionPlanCard plan={status.executionPlan} verificationSummary={status.verificationSummary} verificationHistorical={status.verificationSummaryHistorical} live={active} />
     : null;
+  const activeStatusLabel = ["running", "pausing", "paused", "cancelling"].includes(status.state)
+    ? assistantRunStatusLabel(status)
+    : "";
+  const activeStatus = activeStatusLabel ? (
+    <div className={styles.activeStatus} role="status" aria-live="polite">
+      <strong className={styles.activeStatusLabel}>{activeStatusLabel}</strong>
+    </div>
+  ) : null;
 
-  if (status.state === "cancelling") return <>{executionPlan}{connectionNotice}</>;
+  if (status.state === "cancelling") return <>{executionPlan}{activeStatus}{connectionNotice}</>;
   if (status.state === "waiting_for_input") {
     return (
       <div className={onSubmitGuidance || executionPlan ? styles.waitingPanel : styles.waiting}>
@@ -132,7 +140,7 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
     const automaticRecoveryPending = status.automaticRecoveryPending === true;
     const guidance = assistantRunGuidance(status);
     return (
-      <>{executionPlan}<div className={styles.terminal} role="status" aria-live="polite">
+      <>{executionPlan}{activeStatus}<div className={styles.terminal} role="status" aria-live="polite">
         {connectionNotice}
         <strong>{guidance.label}</strong>
         <span>{guidance.detail}</span>
@@ -158,7 +166,7 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
   if (["failed", "cancelled", "waiting_for_approval", "executing_approval"].includes(status.state)) {
     const guidance = assistantRunGuidance(status);
     return (
-      <>{executionPlan}<div className={styles.terminal} role="status" aria-live="polite">
+      <>{executionPlan}{activeStatus}<div className={styles.terminal} role="status" aria-live="polite">
         {connectionNotice}
         <strong>{guidance.label}</strong>
         <span>{guidance.detail}</span>
@@ -184,5 +192,5 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
   const controls = stopButton || (connectionNotice && pauseButton)
     ? <div className={styles.controls}>{connectionNotice}{pauseButton}{stopButton}</div>
     : pauseButton || connectionNotice;
-  return <>{executionPlan}{controls}</>;
+  return <>{executionPlan}{activeStatus}{controls}</>;
 }

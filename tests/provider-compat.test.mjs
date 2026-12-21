@@ -1821,6 +1821,40 @@ test('65535 GPT Image submits a local data-URL reference through the native task
   }
 });
 
+test('65535 unmasked image edit sends the reference without a provider mask', async () => {
+  const previousFetch = globalThis.fetch;
+  const calls = [];
+  const reference = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/rE8AAAAASUVORK5CYII=';
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    return new Response(JSON.stringify({
+      id: 'gpt-image-unmasked-edit-task',
+      status: 'done',
+      result_urls: ['https://cdn.example.test/edited.png'],
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+
+  try {
+    const images = await providers.editImage({
+      type: 'openai-compatible',
+      platform: '65535',
+      baseUrl: 'https://api2.65535.space/v1',
+      apiKey: 'test-key',
+    }, 'gpt-image-2.6-sunburst', {
+      prompt: '将参考图自然延伸成连续场景',
+      references: [reference],
+    });
+
+    assert.deepEqual(images, [{ url: 'https://cdn.example.test/edited.png' }]);
+    assert.equal(calls.length, 1);
+    const submitted = JSON.parse(calls[0].init.body);
+    assert.equal(submitted.input.image, reference);
+    assert.equal('mask' in submitted.input, false);
+    assert.equal('image_urls' in submitted.input, false);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
 test('65535 image edit submits the single reference and mask through the native task contract', async () => {
   const previousFetch = globalThis.fetch;
   const calls = [];

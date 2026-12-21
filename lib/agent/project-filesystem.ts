@@ -62,10 +62,21 @@ async function validateProjectRoot(directory: string, roots: readonly string[]) 
   return resolved;
 }
 
-function scopeFor(directory: string, roots: readonly string[], writeRoots: readonly string[], dataDir: string) {
+function scopeFor(directory: string, roots: readonly string[], writeRoots: readonly string[], dataDir: string, fullAccessWrite = false) {
   const authorized = roots.filter((root) => isPathInside(directory, root));
   const writable = writeRoots.filter((root) => isPathInside(directory, root));
-  return { roots: authorized.length ? [directory] : [], writeRoots: writable.length ? [directory] : [], dataDir };
+  return { roots: authorized.length ? [directory] : [], writeRoots: writable.length || fullAccessWrite ? [directory] : [], dataDir };
+}
+
+async function isExactAuthorizedProjectRoot(directory: string, roots: readonly string[]) {
+  for (const root of roots) {
+    try {
+      if (await realpath(root) === directory) return true;
+    } catch {
+      // Stale roots cannot authorize a write.
+    }
+  }
+  return false;
 }
 
 async function checkedTarget(target: string, scope: ReturnType<typeof scopeFor>, write = false) {
@@ -286,7 +297,9 @@ export function createAgentProjectFilesystemPort(options: AgentProjectFilesystem
         input.signal?.throwIfAborted();
         const roots = options.listAuthorizedRoots();
         const directory = await validateProjectRoot(input.directory, roots);
-        const scope = scopeFor(directory, roots, options.listAuthorizedWriteRoots(), options.dataDir);
+        const fullAccessWrite = input.writeAuthorization === 'full-access-selected-project'
+          && await isExactAuthorizedProjectRoot(directory, roots);
+        const scope = scopeFor(directory, roots, options.listAuthorizedWriteRoots(), options.dataDir, fullAccessWrite);
         if (operation === 'create_tree') {
           const relative = relativePath(input.request.path);
           const { target } = withinProject(directory, relative);

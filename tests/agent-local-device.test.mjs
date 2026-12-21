@@ -82,6 +82,107 @@ test('local intent routes installed application inventory and explicit desktop d
   assert.deepEqual(select('下载 Google Chrome 安装包到我的桌面'), {
     kind: 'package', packageId: 'Google.Chrome', action: 'download', destination: 'desktop',
   });
+  assert.deepEqual(select('请帮我安装 Obsidian'), { kind: 'package', packageQuery: 'Obsidian', action: 'install' });
+  assert.deepEqual(select('安装 Obsidian.Obsidian'), { kind: 'package', packageQuery: 'Obsidian.Obsidian', action: 'install' });
+  assert.deepEqual(select('只下载 Blender 安装包，不要安装'), { kind: 'package', packageQuery: 'Blender', action: 'download' });
+  assert.deepEqual(select('download DaVinci Resolve installer to my desktop'), {
+    kind: 'package', packageQuery: 'DaVinci Resolve', action: 'download', destination: 'desktop',
+  });
+  for (const prompt of ['安装微信和QQ', '安装 Telegram 和 Signal', '下载 GitHub 技能', '安装软件', 'install git --custom xyz']) {
+    assert.equal(select(prompt), undefined, prompt);
+  }
+});
+
+test('unknown Windows software names resolve only to one exact official-source match before installation', async () => {
+  const request = select('请帮我安装 Obsidian');
+  const actions = [];
+  let installed = false;
+  const response = await app.runDeviceTurn(request, {
+    runId: 'dynamic-package-install', signal, binding: local, approvalPolicy: 'full',
+    port: {
+      async resolvePackage(query) {
+        actions.push(['resolve', query]);
+        return { matches: [{ packageId: 'Obsidian.Obsidian', name: 'Obsidian' }], complete: true };
+      },
+      async inspect(id, _signal, purpose) {
+        assert.equal(id, 'Obsidian.Obsidian');
+        actions.push(['inspect', purpose]);
+        return { installed: installed ? '1.8.10' : null, available: '1.8.10' };
+      },
+      async install(id, version) {
+        actions.push(['install', id, version]);
+        installed = true;
+        return 'completed';
+      },
+    },
+  });
+  assert.equal(response.ok, true);
+  assert.match(response.message, /已从本机重新读取并核实 Obsidian 1\.8\.10/u);
+  assert.deepEqual(actions.map(action => action[0]), ['resolve', 'inspect', 'inspect', 'install', 'inspect']);
+});
+
+test('dynamic software lookup stops on ambiguity or an incomplete WinGet result set', async () => {
+  const request = select('安装 Obsidian');
+  for (const [lookup, expected] of [
+    [{ matches: [{ packageId: 'Obsidian.Obsidian', name: 'Obsidian' }, { packageId: 'Vendor.Obsidian', name: 'Obsidian' }], complete: true }, /找到多个同名/u],
+    [{ matches: [{ packageId: 'Obsidian.Obsidian', name: 'Obsidian' }], complete: false }, /达到安全上限/u],
+  ]) {
+    let installed = false;
+    const response = await app.runDeviceTurn(request, {
+      runId: 'dynamic-package-ambiguous', signal, binding: local, approvalPolicy: 'full',
+      port: {
+        resolvePackage: async () => lookup,
+        inspect: async () => assert.fail('Ambiguous lookups must not inspect or install a package'),
+        install: async () => { installed = true; return 'completed'; },
+      },
+    });
+    assert.equal(response.verificationGap, 'tool_incomplete');
+    assert.match(response.message, expected);
+    assert.equal(installed, false);
+  }
+  let installs = 0;
+  const selected = select('安装 Obsidian.Obsidian');
+  const resolvedById = await app.runDeviceTurn(selected, {
+    runId: 'dynamic-package-id-follow-up', signal, binding: local, approvalPolicy: 'full',
+    port: {
+      resolvePackage: async query => {
+        assert.equal(query, 'Obsidian.Obsidian');
+        return { matches: [{ packageId: 'Obsidian.Obsidian', name: 'Obsidian' }], complete: true };
+      },
+      inspect: async () => ({ installed: installs ? '1.8.10' : null, available: '1.8.10' }),
+      install: async () => { installs += 1; return 'completed'; },
+    },
+  });
+  assert.equal(resolvedById.ok, true);
+  assert.equal(installs, 1, 'a precise ID from the ambiguity result must complete the original request');
+});
+
+test('WinGet name lookup is source-pinned, exact-name filtered, and rejects unknown output formats', async () => {
+  const { createLocalDevicePort, readWingetPackageNameMatches, readWingetPackageIdMatches } = make(process.cwd())('./lib/agent/local-device');
+  const source = JSON.stringify({ Name: 'winget', Arg: 'https://cdn.winget.microsoft.com/cache',
+    Type: 'Microsoft.PreIndexed.Package', Identifier: 'Microsoft.Winget.Source_8wekyb3d8bbwe' });
+  const header = `${'Name'.padEnd(24)}${'Id'.padEnd(30)}${'Version'.padEnd(12)}Match Source`;
+  const row = (name, id, version) => `${name.padEnd(24)}${id.padEnd(30)}${version.padEnd(12)}Tag: name winget`;
+  const output = `${header}\n${'-'.repeat(header.length)}\n${row('Obsidian', 'Obsidian.Obsidian', '1.8.10')}\n${row('Obsidian', 'Vendor.Obsidian', '2.0.0')}`;
+  const calls = [];
+  const port = createLocalDevicePort({ platform: 'win32', runWinget: async args => {
+    calls.push(args);
+    if (args[0] === 'source') return { code: 0, output: source };
+    if (args[0] === 'search') return { code: 0, output };
+    assert.fail('Unexpected WinGet command: ' + args.join(' '));
+  } });
+  const lookup = await port.resolvePackage('Obsidian', signal);
+  assert.deepEqual(lookup, { matches: [
+    { packageId: 'Obsidian.Obsidian', name: 'Obsidian' }, { packageId: 'Vendor.Obsidian', name: 'Obsidian' },
+  ], complete: true });
+  assert.deepEqual(calls[1], ['search', '--name', 'Obsidian', '--source', 'winget', '--count', '50', '--disable-interactivity', '--output-locale', 'en-US']);
+  const byId = await port.resolvePackage('Obsidian.Obsidian', signal);
+  assert.deepEqual(byId, { matches: [{ packageId: 'Obsidian.Obsidian', name: 'Obsidian' }], complete: true });
+  assert.deepEqual(calls[3], ['search', '--id', 'Obsidian.Obsidian', '--exact', '--source', 'winget', '--count', '50', '--disable-interactivity', '--output-locale', 'en-US']);
+  assert.deepEqual(readWingetPackageNameMatches('obsidian', { code: 0, output }), { matches: lookup.matches, complete: true });
+  assert.deepEqual(readWingetPackageIdMatches('Obsidian.Obsidian', { code: 0, output }), { matches: [lookup.matches[0]], complete: true });
+  assert.throws(() => readWingetPackageNameMatches('Obsidian', { code: 0, output: 'unexpected localized table' }), /WINGET_SEARCH_UNCONFIRMED/u);
+  assert.throws(() => readWingetPackageNameMatches('Obsidian', { code: 1, output: "Unknown argument: --output-locale" }), /WINGET_OUTPUT_LOCALE_UNSUPPORTED/u);
 });
 
 test('installed application inventory is read-only, bounded, and reported from the native receipt', async () => {
@@ -217,7 +318,84 @@ test('exact package receipts reject unknown, mislabeled, truncated and ambiguous
   assert.throws(() => app.setToolApprovalPolicy('native:device_install', 'always_allow'));
 });
 
-for (const scenario of ['success', 'reject', 'changed', 'already', 'concurrent', 'revoked', 'unknown', 'mismatch', 'failure', 'cancel', 'no-readback']) {
+test('full access does not override an explicit device-install block', async () => {
+  const actions = [];
+  app.setToolApprovalPolicy('native:device_install', 'block');
+  try {
+    const response = await app.runDeviceTurn(install, {
+      runId: 'device-install-explicit-block',
+      signal,
+      binding: local,
+      approvalPolicy: 'full',
+      port: {
+        inspect: async () => { actions.push('inspect'); return { installed: null, available: '1.0' }; },
+        install: async () => { actions.push('install'); return 'completed'; },
+      },
+    });
+    assert.equal(response.ok, true);
+    assert.equal(response.verificationGap, 'tool_incomplete');
+    assert.deepEqual(actions, []);
+  } finally {
+    app.setToolApprovalPolicy('native:device_install', 'ask');
+  }
+});
+
+test('full access repairs a missing WinGet client once, revalidates the source, then installs the exact package', async () => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  const commands = [];
+  let packageManagerAvailable = false;
+  let repairCalls = 0;
+  let installed = false;
+  const source = JSON.stringify({ Name: 'winget', Arg: 'https://cdn.winget.microsoft.com/cache',
+    Type: 'Microsoft.PreIndexed.Package', Identifier: 'Microsoft.Winget.Source_8wekyb3d8bbwe' });
+  const port = createLocalDevicePort({
+    platform: 'win32',
+    repairWingetPackageManager: async receivedSignal => {
+      assert.equal(receivedSignal, signal);
+      repairCalls += 1;
+      packageManagerAvailable = true;
+    },
+    runWinget: async args => {
+      commands.push(args[0]);
+      if (!packageManagerAvailable) throw new Error('WINGET_UNAVAILABLE');
+      if (args[0] === 'source') return { code: 0, output: source };
+      if (args[0] === 'list') return installed
+        ? { code: 0, output: 'Bilibili.Bilibili 1.0' }
+        : { code: 0x8a150014, output: '' };
+      if (args[0] === 'search') return { code: 0, output: '哔哩哔哩 Bilibili.Bilibili 1.0' };
+      if (args[0] === 'install') { installed = true; return { code: 0, output: '' }; }
+      assert.fail('Unexpected WinGet command: ' + args.join(' '));
+    },
+  });
+  const response = await app.runDeviceTurn(install, {
+    runId: 'device-repair-winget',
+    signal,
+    binding: local,
+    approvalPolicy: 'full',
+    port,
+  });
+  assert.equal(repairCalls, 1);
+  assert.equal(installed, true);
+  assert.equal(response.ok, true);
+  assert.match(response.message, /已从本机重新读取并核实 哔哩哔哩 1\.0/u);
+  assert.equal(commands[0], 'source');
+  assert.equal(commands[1], 'source', 'the source must be verified immediately after repair');
+  assert.equal(commands.includes('install'), true);
+});
+
+test('a changed WinGet source is rejected without running the package-manager repair', async () => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  let repairCalls = 0;
+  const port = createLocalDevicePort({
+    platform: 'win32',
+    runWinget: async () => ({ code: 0, output: JSON.stringify({ Name: 'winget', Arg: 'https://untrusted.example/cache' }) }),
+    repairWingetPackageManager: async () => { repairCalls += 1; },
+  });
+  await assert.rejects(port.preparePackageManager(signal), /WINGET_SOURCE_CHANGED/u);
+  assert.equal(repairCalls, 0);
+});
+
+for (const scenario of ['success', 'reject', 'changed', 'already', 'concurrent', 'revoked', 'unknown', 'failed-but-installed', 'mismatch', 'failure', 'cancel', 'no-readback']) {
   test(`managed software request: ${scenario}`, async () => {
     const runId = 'device-install-' + scenario;
     const events = [];
@@ -229,7 +407,7 @@ for (const scenario of ['success', 'reject', 'changed', 'already', 'concurrent',
         events.push('read');
         reads++;
         if (reads === 3 && scenario === 'no-readback') throw new Error('private-install-detail');
-        const installed = scenario === 'already' || reads === 3 && scenario !== 'failure';
+        const installed = scenario === 'already' || reads === 3 && !['failure', 'mismatch'].includes(scenario);
         return { available: reads === 2 && scenario === 'changed' ? '2.0' : '1.0', installed: installed ? (scenario === 'mismatch' ? '2.0' : '1.0') : null };
       },
       async install(id, version) {
@@ -238,7 +416,7 @@ for (const scenario of ['success', 'reject', 'changed', 'already', 'concurrent',
         events.push('install');
         assert.equal((await app.readAgentAssistantRun(owner, runId)).run.state, 'executing_approval');
         if (scenario === 'cancel') controller.abort();
-        return scenario === 'unknown' ? 'unknown' : scenario === 'failure' ? 'failed' : 'completed';
+        return scenario === 'unknown' ? 'unknown' : ['failure', 'failed-but-installed'].includes(scenario) ? 'failed' : 'completed';
       },
     };
     await app.startAgentAssistantRun({ body: {}, signal }, runId, owner, async (_, execution) => result(await app.runDeviceTurn(install,
@@ -263,7 +441,8 @@ for (const scenario of ['success', 'reject', 'changed', 'already', 'concurrent',
       assert.equal(attempts.filter(v => v.status === 200).length, 1);
       assert.equal((await decide(request)).status, 404);
       const done = await restarted.readAgentAssistantRun(owner, runId);
-      assert.equal(done.run.state, scenario === 'reject' ? 'cancelled' : ['success', 'concurrent'].includes(scenario) ? 'succeeded' : 'failed');
+      assert.equal(done.run.state, scenario === 'reject' ? 'cancelled'
+        : ['success', 'concurrent', 'unknown', 'failed-but-installed'].includes(scenario) ? 'succeeded' : 'failed');
       assert.equal(done.result.approval, undefined);
       assert.doesNotMatch(JSON.stringify(done), /private-install-detail/);
       assert.equal(events.filter(v => v === 'install').length, ['reject', 'changed', 'revoked'].includes(scenario) ? 0 : 1);

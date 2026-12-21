@@ -422,8 +422,6 @@ import {
 } from "@/lib/canvas/image-operations";
 import {
   canvasOutpaintAspect,
-  canvasOutpaintPreservationMaskDataUrl,
-  canvasOutpaintProviderMaskDataUrl,
   canvasOutpaintSourceRect,
   createCanvasOutpaintFinalizer,
 } from "@/lib/canvas/outpaint-result";
@@ -6799,8 +6797,6 @@ export default function SuperCanvas() {
     }
     const isOutpaintSource = source?.data.imageOperation?.operation === "outpaint" && !source.data.mask?.url;
     let outpaintSourceRect: ReturnType<typeof canvasOutpaintSourceRect> = null;
-    let outpaintMaskUrl: string | undefined;
-    let outpaintPreservationMaskUrl: string | undefined;
     if (isOutpaintSource) {
       const imageOperation = source?.data.imageOperation;
       if (!imageOperation || imageOperation.operation !== "outpaint") {
@@ -6808,10 +6804,8 @@ export default function SuperCanvas() {
       }
       try {
         outpaintSourceRect = canvasOutpaintSourceRect(imageOperation);
-        outpaintMaskUrl = canvasOutpaintProviderMaskDataUrl(imageOperation);
-        outpaintPreservationMaskUrl = canvasOutpaintPreservationMaskDataUrl(imageOperation);
       } catch (error) {
-        return notify(error instanceof Error ? error.message : "扩图蒙版创建失败，已停止生成。", "error");
+        return notify(error instanceof Error ? error.message : "扩图原图区域校验失败，已停止生成。", "error");
       }
       if (!outpaintSourceRect) return notify("扩图原图区域信息缺失，已停止生成以保护原图。", "error");
     }
@@ -6849,7 +6843,7 @@ export default function SuperCanvas() {
       references: draft.references,
       params: outpaintParams,
       imageOperation: isOutpaintSource
-        ? "edit"
+        ? "auto"
         : canvasImageRequestOperation(paramsWithMask, { useCurrentImageAsReference }),
     });
     if (!imageReferenceRequest.ok) return notify(imageReferenceRequest.message, "error");
@@ -7026,9 +7020,9 @@ export default function SuperCanvas() {
     let imageIntent: Awaited<ReturnType<typeof resolveCanvasImageIntentForSubmit>>;
     try {
       imageIntent = await resolveCanvasImageIntentForSubmit({
-        requestMode: imageReferenceRequest.imageOperation,
+        requestMode: isOutpaintSource ? "auto" : imageReferenceRequest.imageOperation,
         imageReferenceCount: apiReferences.length,
-        hasMask: Boolean(params.mask || outpaintMaskUrl),
+        hasMask: Boolean(params.mask),
         modelId: params.model,
         models: runtime?.models,
       });
@@ -7048,15 +7042,13 @@ export default function SuperCanvas() {
         role: source ? "图片续生成结果" : "恢复任务生成结果",
         model: params.model,
         ...(layerSet ? { layerSet } : {}),
-        ...((params.mask || outpaintMaskUrl) && source ? { maskApplied: true, maskSourceNodeId: source.id } : {}),
+        ...(params.mask && source ? { maskApplied: true, maskSourceNodeId: source.id } : {}),
         ...(isOutpaintSource && source?.data.imageOperation
           ? {
               imageOperation: {
                 ...source.data.imageOperation,
                 sourceCanvasUrl: String(source.data.url),
-                ...(outpaintMaskUrl ? {
-                  params: { ...source.data.imageOperation.params, maskedOutpaint: true },
-                } : {}),
+                params: { ...source.data.imageOperation.params, maskedOutpaint: false },
               },
               nativeWidth: source.data.imageOperation.outputWidth,
               nativeHeight: source.data.imageOperation.outputHeight,
@@ -7147,8 +7139,7 @@ export default function SuperCanvas() {
           : params.backgroundMode === "opaque"
             ? "opaque"
             : undefined,
-        ...(params.mask || outpaintMaskUrl ? { maskUrl: params.mask?.url || outpaintMaskUrl } : {}),
-        ...(outpaintPreservationMaskUrl ? { preservationMaskUrl: outpaintPreservationMaskUrl } : {}),
+        ...(params.mask ? { maskUrl: params.mask.url } : {}),
         ...(params.mask?.sourceUrl ? { moveGuideUrl: params.mask.sourceUrl } : {}),
         ...(params.mask?.moveSourceMaskUrl ? { moveSourceMaskUrl: params.mask.moveSourceMaskUrl } : {}),
         references: apiReferences,
@@ -12869,6 +12860,9 @@ export default function SuperCanvas() {
     const variantState = exactTaskNode?.type === "generator"
       ? exactTaskNode.data.variantStates?.find((state) => String(state.taskIds?.at(-1) || "").trim() === taskId)
       : undefined;
+    const hasFailedCanvasNode = exactTaskNode?.type === "generator"
+      ? variantState?.status === "failed"
+      : exactTaskNode?.data.status === "failed" && !exactTaskNode.data.url;
     const localTracking = variantState?.taskTracking || exactTaskNode?.data.taskTracking;
     const displayStatus = generationLogDisplayStatus(log, localTracking);
     const canInspectRecord = shouldOfferCanvasTaskRecordCheck({
@@ -12877,6 +12871,7 @@ export default function SuperCanvas() {
       errorCode: log.errorCode,
       needsAttention: generationLogNeedsAttention(log, Date.now(), localTracking),
       hasExactTaskNode: Boolean(exactTaskNode),
+      hasFailedCanvasNode,
       hasActiveOwner: cancellableCanvasTaskIds.has(taskId)
         || canvasNodeIsActivelyTrackingTask(exactTaskNode)
         || variantState?.status === "running",

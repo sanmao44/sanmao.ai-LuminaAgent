@@ -141,50 +141,6 @@ test("outpaint rejects missing, fractional, overflowing, or inconsistent origina
   }
 });
 
-test("outpaint separates the provider edit area from the local source-preservation fade", (t) => {
-  const providerFixture = harness(t);
-  const providerMask = providerFixture.operations.canvasOutpaintProviderMaskDataUrl(outpaintOperation());
-  assert.equal(providerMask, "data:image/png;base64,canvas-0");
-  const providerCanvas = providerFixture.canvases[0];
-  assert.equal(providerCanvas.canvas.width, 1500);
-  assert.equal(providerCanvas.canvas.height, 1000);
-  assert.deepEqual(providerCanvas.calls[0], {
-    kind: "fill",
-    args: [326, 226, 748, 448],
-    color: "#000000",
-    composite: "source-over",
-  });
-  assert.deepEqual(providerCanvas.calls[1], { kind: "data-url", type: "image/png" });
-
-  const preservationFixture = harness(t);
-  const preservationMask = preservationFixture.operations.canvasOutpaintPreservationMaskDataUrl(outpaintOperation());
-  assert.equal(preservationMask, "data:image/png;base64,canvas-0");
-  const preservationCalls = preservationFixture.canvases[0].calls;
-  assert.deepEqual(preservationCalls[0], {
-    kind: "fill",
-    args: [200, 100, 1000, 700],
-    color: "#000000",
-    composite: "source-over",
-  });
-  assert.deepEqual(preservationCalls[1].gradient.coordinates, [200, 0, 1200, 0]);
-  assert.deepEqual(preservationCalls[1].gradient.stops, [
-    { offset: 0, color: "rgba(255,255,255,0)" },
-    { offset: 0.0315, color: "rgba(255,255,255,0.15625)" },
-    { offset: 0.063, color: "rgba(255,255,255,0.5)" },
-    { offset: 0.0945, color: "rgba(255,255,255,0.84375)" },
-    { offset: 0.126, color: "rgba(255,255,255,1)" },
-    { offset: 0.874, color: "rgba(255,255,255,1)" },
-    { offset: 0.9055, color: "rgba(255,255,255,0.84375)" },
-    { offset: 0.937, color: "rgba(255,255,255,0.5)" },
-    { offset: 0.9685, color: "rgba(255,255,255,0.15625)" },
-    { offset: 1, color: "rgba(255,255,255,0)" },
-  ]);
-  assert.deepEqual(preservationCalls[3].gradient.coordinates, [0, 100, 0, 800]);
-  assert.equal(preservationCalls[2].composite, "destination-in");
-  assert.equal(preservationCalls[4].composite, "destination-in");
-  assert.deepEqual(preservationCalls.at(-1), { kind: "data-url", type: "image/png" });
-});
-
 test("outpaint aspect is reduced or bounded without materially changing the canvas ratio", (t) => {
   const { operations } = harness(t);
   assert.deepEqual(operations.canvasOutpaintAspect(1920, 1080), { width: 16, height: 9 });
@@ -297,7 +253,7 @@ test("outpaint finalization shares one saved image across concurrent HTTP and re
     await saved;
     return "/protected.png";
   });
-  const node = resultNode();
+  const node = resultNode(outpaintOperation({ params: { left: 200, top: 100, right: 300, bottom: 200, maskedOutpaint: false } }));
   const first = finalize(documentWithSource(), node, ["/generated.png"]);
   const second = finalize(documentWithSource(), node, ["/generated.png"]);
   await started;
@@ -310,7 +266,22 @@ test("outpaint finalization shares one saved image across concurrent HTTP and re
   assert.deepEqual(fixture.loaded, ["/padded.png", "/generated.png"]);
 });
 
-test("outpaint recovery uses its immutable padded canvas URL after source nodes are removed", async (t) => {
+
+test("legacy masked outpaint results are not composited a second time", async (t) => {
+  const fixture = harness(t);
+  let saves = 0;
+  const finalize = fixture.operations.createCanvasOutpaintFinalizer(async () => {
+    saves += 1;
+    return "/unexpected.png";
+  });
+  const node = resultNode(outpaintOperation({
+    params: { left: 200, top: 100, right: 300, bottom: 200, maskedOutpaint: true },
+  }));
+
+  assert.deepEqual(await finalize(documentWithSource(), node, ["/generated.png"]), ["/generated.png"]);
+  assert.deepEqual(fixture.loaded, []);
+  assert.equal(saves, 0);
+});test("outpaint recovery uses its immutable padded canvas URL after source nodes are removed", async (t) => {
   const fixture = harness(t, { "/immutable.png": { naturalWidth: 1500, naturalHeight: 1000 } });
   let saves = 0;
   const finalize = fixture.operations.createCanvasOutpaintFinalizer(async () => {

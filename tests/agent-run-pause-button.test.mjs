@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd(), {
-  './AgentRunPauseButton.module.css': { default: {} },
+  './AgentRunPauseButton.module.css': { __esModule: true, default: { activeStatus: 'active-status', activeStatusLabel: 'active-status-label' } },
   './AgentExecutionPlanCard.module.css': { __esModule: true, default: { card: 'execution-plan-card' } },
 });
 const RunPauseButton = load('./components/AgentRunPauseButton').default;
@@ -119,4 +119,27 @@ test('interrupted job offers status-only recovery, including non-replayable requ
   const status = { runId: 'remote', state: 'interrupted', recovery: 'safe_to_continue', resumeCapability: 'none', mcpJobAvailable: true };
   assert.match(render('interrupted', { status }), /只查询原任务进度.*<button.*继续查询进度/u);
   assert.doesNotMatch(render('interrupted', { status: { ...status, recovery: 'needs_review' } }), /<button/u);
+});
+
+test('active AgentRun states expose a compact live lifecycle status', () => {
+  for (const state of ['running', 'pausing', 'paused']) {
+    const html = render(state, { showLifecycleControls: false });
+    assert.match(html, /class="active-status" role="status" aria-live="polite"/u);
+    assert.doesNotMatch(html, /execution-plan-card|<details/u);
+  }
+});
+
+test('approval lifecycle states expose status while the composer stays compact', () => {
+  for (const state of ['waiting_for_approval', 'executing_approval']) {
+    const html = render(state, { showLifecycleControls: false });
+    assert.equal((html.match(/role="status" aria-live="polite"/gu) || []).length, 1);
+    assert.doesNotMatch(html, /execution-plan-card|<details/u);
+  }
+});
+
+test('settled AgentRun states do not retain the active lifecycle status line', () => {
+  for (const state of ['succeeded', 'failed', 'cancelled']) {
+    const html = render(state, { showLifecycleControls: false });
+    assert.doesNotMatch(html, /class="active-status"/u);
+  }
 });

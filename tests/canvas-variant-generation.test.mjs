@@ -247,7 +247,7 @@ test("keeps masked image variants on the edit operation", () => {
   assert.equal(request.moveGuideUrl, base.params.mask.sourceUrl);
 });
 
-test("canvas image operation follows the saved request mode and model capabilities", () => {
+test("canvas image operation follows explicit mode and model capabilities", () => {
   assert.equal(
     imageReferenceRequest.canvasImageRequestOperation({}, { useCurrentImageAsReference: true }),
     "auto",
@@ -265,7 +265,7 @@ test("canvas image operation follows the saved request mode and model capabiliti
     "edit",
   );
   assert.equal(
-    imageReferenceRequest.canvasImageRequestOperation({ imageRequestMode: "reference-generate" }),
+    imageReferenceRequest.canvasImageRequestOperation({}, { requestMode: "reference-generate" }),
     "reference-generate",
   );
   assert.equal(

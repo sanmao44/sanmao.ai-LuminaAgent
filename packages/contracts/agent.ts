@@ -404,7 +404,7 @@ export type AgentApprovalCall = {
   operation?:
     | { type: 'project-typecheck' | 'project-command'; directory: string; commandId?: AgentProjectCommandRequest['commandId'] }
     | { type: 'project-terminal'; directory: string; command: string }
-    | { type: 'install-package'; packageId: string; version: string }
+    | { type: 'install-package'; packageId: string; version: string; displayName?: string }
     | { type: 'hyperframes-render'; project: string; output: string };
 };
 

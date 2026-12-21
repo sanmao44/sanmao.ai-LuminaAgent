@@ -1,5 +1,8 @@
 export type RuntimeNetworkMode = 'local' | 'lan';
 
+export type RuntimePresenceRequest = { clientId: string };
+export type RuntimePresenceStatus = { connectedDevices: number };
+
 export type RuntimeRestartState =
   | 'starting'
   | 'stopping'

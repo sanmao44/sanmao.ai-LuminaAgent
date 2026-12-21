@@ -14,7 +14,7 @@ import type { SkillRouteDecision, SkillRouteOptions } from '../contracts/skill';
 import { connectorRoute } from './connector-request';
 import { resolveAgentInteractionMode } from '../contracts/planning';
 import { isAgentExplicitProjectCodeWorkRequest } from './interaction-mode';
-import { isSoftwareProjectBuildRequest, priorSoftwareProjectBuildRequest } from './software-project-request';
+import { isSoftwareProjectBuildRequest, priorAgentProjectWorkRequest } from './software-project-request';
 
 export type { AgentPlanningMessage } from '../contracts/planning';
 
@@ -71,10 +71,12 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
   const latestInstruction = !contentOnly && previousVideoUrl && isVideoDownloadFollowUp(rawLatestInstruction)
     ? `${rawLatestInstruction} ${previousVideoUrl}`
     : rawLatestInstruction;
-  const inheritedSoftwareInstruction = !contentOnly && interactionMode !== 'conversation' && interactionMode !== 'plan'
-    ? priorSoftwareProjectBuildRequest({ requestText: rawLatestInstruction, messages }) || undefined
+  const inheritedProjectInstruction = !contentOnly && interactionMode !== 'conversation' && interactionMode !== 'plan'
+    ? priorAgentProjectWorkRequest({ requestText: rawLatestInstruction, messages }) || undefined
     : undefined;
-  const routeInstruction = inheritedSoftwareInstruction || latestInstruction;
+  const inheritedSoftwareInstruction = inheritedProjectInstruction && isSoftwareProjectBuildRequest(inheritedProjectInstruction)
+    ? inheritedProjectInstruction : undefined;
+  const routeInstruction = inheritedProjectInstruction || latestInstruction;
   const softwareBuildRequest = Boolean(inheritedSoftwareInstruction || isSoftwareProjectBuildRequest(latestInstruction));
   const softwareBuildInstruction = inheritedSoftwareInstruction || (isSoftwareProjectBuildRequest(latestInstruction) ? latestInstruction : undefined);
   const explicitProjectCodeWorkRequest = !contentOnly && interactionMode === 'work'
@@ -193,8 +195,8 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
       && (latest?.content.trim() === latestInstruction || (isCanvasSource
         && latest?.content.trim().split(/\r?\n\r?\n(?=\[画布上下文\](?:\r?\n|$))/, 1)[0] === latestInstruction)),
   });
-  const classified = inheritedSoftwareInstruction
-    ? { ...classifiedDecision, contextNeed: 'required' as const, contextReason: '承接最近一项尚未完成的软件任务，并保留原始目标与本轮补充。' }
+  const classified = inheritedProjectInstruction
+    ? { ...classifiedDecision, contextNeed: 'required' as const, contextReason: '承接最近一项尚未完成的项目任务，并保留原始目标与本轮补充。' }
     : classifiedDecision;
   const requestRoute = interactionMode === 'plan' ? {
     ...classified,

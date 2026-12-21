@@ -40,17 +40,14 @@ test('Canvas auto mode uses model capability for one connected image, independen
     id: 'edit-model', displayName: 'Edit model', kind: 'image',
     capabilities: ['generate', 'edit', 'reference'],
   };
-  const edit = await imageRequest.resolveCanvasImageIntentForSubmit({
+  const prompts = ['变成插画风', '把光线改得更柔和', 'Turn this into a detailed 3D render'];
+  const results = await Promise.all(prompts.map((prompt) => imageRequest.resolveCanvasImageIntentForSubmit({
+    prompt,
     requestMode: 'auto', imageReferenceCount: 1, hasMask: false,
     modelId: 'edit-model', models: [editModel],
-  });
-  const differentlyWordedRequest = await imageRequest.resolveCanvasImageIntentForSubmit({
-    requestMode: 'auto', imageReferenceCount: 1, hasMask: false,
-    modelId: 'edit-model', models: [editModel],
-  });
+  })));
 
-  assert.equal(edit.operation, 'edit');
-  assert.equal(differentlyWordedRequest.operation, 'edit');
+  assert.deepEqual(results.map((result) => result.operation), ['edit', 'edit', 'edit']);
 });
 
 test('Canvas auto mode uses reference generation when the selected model has no edit capability', async () => {
@@ -75,6 +72,10 @@ test('Canvas image preflight resolves explicit operations, masks, references, an
     requestMode: 'auto', imageReferenceCount: 1,
     hasMask: true, modelId: 'auto',
   });
+  const explicitlySelectedReferenceOperation = await imageRequest.resolveCanvasImageIntentForSubmit({
+    requestMode: 'reference-generate', imageReferenceCount: 1,
+    hasMask: true, modelId: 'auto',
+  });
   const textOnly = await imageRequest.resolveCanvasImageIntentForSubmit({
     requestMode: 'auto', imageReferenceCount: 0,
     hasMask: false, modelId: 'auto',
@@ -86,17 +87,19 @@ test('Canvas image preflight resolves explicit operations, masks, references, an
 
   assert.equal(explicit.operation, 'reference-generate');
   assert.equal(masked.operation, 'edit');
+  assert.equal(explicitlySelectedReferenceOperation.operation, 'reference-generate');
   assert.equal(textOnly.operation, 'generate');
   assert.equal(multipleReferences.operation, 'reference-generate');
 });
 
-test('a saved local-edit mask enables the current source image unless the user chose otherwise', () => {
+test('current image and local-edit mask enable reference by default unless the user chose otherwise', () => {
   const preference = imageRequest.canvasCurrentImageReferenceDefault;
 
-  assert.equal(preference(undefined, true), true);
-  assert.equal(preference(undefined, false), false);
-  assert.equal(preference(false, true), false);
-  assert.equal(preference(true, false), true);
+  assert.equal(preference(undefined, true, false), true);
+  assert.equal(preference(undefined, false, false), false);
+  assert.equal(preference(undefined, false, true), true);
+  assert.equal(preference(false, true, true), false);
+  assert.equal(preference(true, false, false), true);
 });
 
 test('Canvas image preflight validates an explicitly selected node operation', async () => {

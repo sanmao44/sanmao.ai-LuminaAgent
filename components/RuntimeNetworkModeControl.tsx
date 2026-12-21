@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { RuntimeNetworkMode, RuntimeRestartState, RuntimeRestartStatus, RuntimeServiceStatus } from '@/packages/contracts/runtime-service';
+import type { RuntimeNetworkMode, RuntimePresenceStatus, RuntimeRestartState, RuntimeRestartStatus, RuntimeServiceStatus } from '@/packages/contracts/runtime-service';
 import styles from './RuntimeNetworkModeControl.module.css';
 
 type NetworkMode = RuntimeNetworkMode;
@@ -28,6 +28,7 @@ function estimateRemaining(progressPercent: number, elapsedSeconds: number) {
 
 export default function RuntimeNetworkModeControl({ compact = false }: { compact?: boolean }) {
   const [status, setStatus] = useState<RuntimeStatus | null>(null);
+  const [connectedDevices, setConnectedDevices] = useState<number | null>(null);
   const [operationId, setOperationId] = useState('');
   const [targetMode, setTargetMode] = useState<NetworkMode | null>(null);
   const [password, setPassword] = useState('');
@@ -75,6 +76,28 @@ export default function RuntimeNetworkModeControl({ compact = false }: { compact
     const timer = window.setInterval(() => void refresh(), 1_500);
     return () => window.clearInterval(timer);
   }, [refresh]);
+
+  useEffect(() => {
+    if (status?.networkMode !== 'lan') {
+      setConnectedDevices(null);
+      return;
+    }
+    let active = true;
+    const refreshPresence = async () => {
+      try {
+        const response = await fetch('/api/runtime/presence', { cache: 'no-store' });
+        if (!response.ok) return;
+        const data = await response.json() as RuntimePresenceStatus;
+        if (active && Number.isSafeInteger(data.connectedDevices) && data.connectedDevices >= 0) setConnectedDevices(data.connectedDevices);
+      } catch {}
+    };
+    void refreshPresence();
+    const timer = window.setInterval(() => void refreshPresence(), 20_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [status?.networkMode]);
 
   useEffect(() => {
     if (!busy && !activeStates.has(status?.restartStatus?.state || 'failed')) return;
@@ -170,6 +193,10 @@ export default function RuntimeNetworkModeControl({ compact = false }: { compact
         </div>
       ) : null}
       {lan && lanUrls.length === 0 ? <p className={styles.addressHint}>未检测到私有局域网地址，请确认电脑已连接 Wi‑Fi 或网线。</p> : null}
+      {lan ? <p className={styles.addressHint} aria-live="polite">
+        当前在线设备：{connectedDevices === null ? '统计中…' : `${connectedDevices} 台`}
+        <small title="同一浏览器设备的多个标签页只计 1 台">按已登录浏览器设备统计</small>
+      </p> : null}
       {status?.canSwitchNetworkMode === false ? (
         <p className={styles.addressHint}>网络模式只能在运行 SANMAO.AI 的 Windows 电脑本机切换。</p>
       ) : passwordFormOpen ? (

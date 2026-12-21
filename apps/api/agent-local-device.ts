@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { localPackageName, validPackageVersion } from '@/packages/agent-core/local-device-request';
+import { localPackageName, validLocalPackageDisplayName, validLocalPackageId, validPackageVersion } from '@/packages/agent-core/local-device-request';
 import { LOCAL_PACKAGE_DOWNLOAD_MAX_BYTES, LOCAL_PACKAGE_DOWNLOAD_MAX_FILES } from '@/packages/contracts/local-device';
 import type { LocalDeviceBinding, LocalDevicePort, LocalDeviceRequest, LocalPackageApproval, LocalPackageDownload, LocalPackageState } from '@/packages/contracts/local-device';
 import type { AgentExecutionStepListener, AgentToolStep } from '@/packages/contracts/agent-execution-step';
 import type { RuntimeObserver } from '@/packages/contracts/observability';
 import type { ToolDefinition, ToolGatingContext } from '@/packages/contracts/tool';
 import { ToolRuntime } from '@/packages/tool-runtime/runtime';
-import { createApproval, describePendingCall, toolApprovalPolicy, type PendingToolCall } from '@/lib/agent/approval';
+import { createApproval, describePendingCall, toolApprovalPolicy, type McpApprovalPolicy, type PendingToolCall } from '@/lib/agent/approval';
 import type { AgentAssistantCheckpointInput } from './agent-application-contract';
 
 const context: ToolGatingContext = { fileGeneration: false, deliveryRequest: false, skillsEnabled: false,
@@ -22,6 +22,8 @@ const installTool = capability('device_install', '安装指定版本的应用', 
 const downloadTool = { ...capability('device_download', '下载并核对本机安装包', true), risk: 'write' as const };
 const inspect = capability('device_package', '核对本机安装状态与软件包版本');
 const localVersion: ToolDefinition = { ...inspect, description: '读取本机登记的软件版本', permissions: ['process'] };
+const packageSearch: ToolDefinition = { ...inspect, id: 'native:device_package_search', name: 'device_package_search',
+  description: '在已核验的 WinGet 官方源中按名称查找软件包', permissions: ['process', 'network'] };
 const facts = capability('device_facts', '读取本机设备信息');
 const applicationInventory: ToolDefinition = { ...capability('device_applications', '读取本机已登记的桌面软件清单'), permissions: ['process'] as const };
 const gib = (bytes: number) => `${(bytes / 2 ** 30).toFixed(2)} GiB`;
@@ -30,6 +32,7 @@ type Options = {
   port: LocalDevicePort;
   binding: LocalDeviceBinding;
   signal: AbortSignal;
+  approvalPolicy?: McpApprovalPolicy;
   observer?: RuntimeObserver;
   onStep?: AgentExecutionStepListener;
   checkpoint?: (completed: boolean, checkpoint: AgentAssistantCheckpointInput) => Promise<void>;
@@ -151,13 +154,42 @@ export async function runDeviceTurn(request: LocalDeviceRequest, options: Option
       const omitted = names.length > visible.length ? '\n另有 ' + (names.length - visible.length) + ' 项未展开。' : '';
       return { ok: true, message: summary + '。' + scope + '\n' + visible.join('\n') + omitted };
     }
-    const { packageId, action } = request;
-    const name = localPackageName(packageId);
-    if (!name || action === 'install' && toolApprovalPolicy(installTool.id) === 'block'
+    const { action } = request;
+    let packageId: string;
+    let name: string | undefined;
+    if ('packageQuery' in request) {
+      if (toolApprovalPolicy(packageSearch.id) === 'block' || !options.port.resolvePackage) {
+        return incomplete('软件包发现能力不可用或已停用，未继续安装或下载。');
+      }
+      const lookup = await step(options, packageSearch, '在已核验的 WinGet 源中查找“' + request.packageQuery + '”',
+        () => options.port.resolvePackage!(request.packageQuery, options.signal));
+      if (!lookup || typeof lookup.complete !== 'boolean' || !Array.isArray(lookup.matches) || lookup.matches.length > 50
+        || lookup.matches.some(candidate => !validLocalPackageId(candidate?.packageId) || !validLocalPackageDisplayName(candidate?.name))) {
+        return incomplete('WinGet 返回的软件包身份信息不完整，无法安全核对；未执行安装或下载。');
+      }
+      if (!lookup.complete) return incomplete('WinGet 搜索结果达到安全上限，无法确认唯一软件包；未执行安装或下载。请补充更完整的软件名称。');
+      const candidates = lookup.matches;
+      if (candidates.length !== 1) {
+        const detail = candidates.length
+          ? '找到多个同名软件包，请回复其中一个精确包 ID 后继续：\n' + candidates.slice(0, 5).map(candidate => '- ' + candidate.name + ' (' + candidate.packageId + ')').join('\n')
+          : '官方 WinGet 源中没有找到名称完全匹配的软件包。';
+        return incomplete(detail + ' 未执行安装或下载。');
+      }
+      packageId = candidates[0].packageId;
+      name = candidates[0].name;
+    } else {
+      packageId = request.packageId;
+      name = localPackageName(packageId);
+    }
+    if (!validLocalPackageId(packageId) || !name || action === 'install' && toolApprovalPolicy(installTool.id) === 'block'
       || action === 'download' && toolApprovalPolicy(downloadTool.id) === 'block') {
       return incomplete(action === 'download' ? '本机下载策略不允许此次操作，未下载。' : '本机安装策略不允许此次操作，未执行安装。');
     }
     if (toolApprovalPolicy(inspect.id) === 'block') return incomplete('本机软件版本检查已停用，未执行操作。');
+    if (options.approvalPolicy === 'full' && options.port.preparePackageManager) {
+      const tool = action === 'install' ? installTool : downloadTool;
+      await step(options, tool, '检查并准备本机 WinGet 包管理器', () => options.port.preparePackageManager!(options.signal));
+    }
     const { installed, available } = await inspectPackage(options, packageId, action);
     if (action !== 'download' && installed) return { ok: true, message: '已核实本机已安装 ' + name + ' ' + installed + '，没有重复安装或升级。' };
     if (action === 'inspect') return { ok: true, message: '本机 Windows 软件登记中未找到与 ' + name + ' 完全匹配的条目。' };
@@ -173,16 +205,28 @@ export async function runDeviceTurn(request: LocalDeviceRequest, options: Option
       const more = receipt.files.length > entries.length ? '\n另有 ' + (receipt.files.length - entries.length) + ' 个文件。' : '';
       return { ok: true, message: '已下载并核对 ' + name + ' ' + available + '。文件保存在：' + receipt.directory + '\n' + entries.join('\n') + more, downloadedFiles: receipt.files };
     }
+    if (options.approvalPolicy === 'full') {
+      return executeDeviceInstall({ packageId, version: available, binding: options.binding, displayName: name }, options);
+    }
     const pending: PendingToolCall = { callId: randomUUID(), name: installTool.name, toolId: installTool.id, toolName: '安装应用',
       serverId: 'native', serverName: '本机 · WinGet', args: {}, readOnly: false, risk: 'dangerous',
-      reason: '只允许本次指定版本的安装，不会自动升级其他软件。', deviceInstall: { packageId, version: available, binding: options.binding } };
+      reason: '只允许本次指定版本的安装，不会自动升级其他软件。',
+      deviceInstall: { packageId, version: available, binding: options.binding, displayName: name } };
     options.signal.throwIfAborted();
     const approval = createApproval({ assistantRunId: options.runId, provider: '', model: '', messages: [],
       assistant: { content: null, tool_calls: [] }, executed: [], pending: [pending], gating: context });
     const message = '已核对软件来源和本机状态。确认后将下载并安装 ' + name + ' ' + available + '。';
     return { ok: true, needsApproval: true, message, approval: { id: approval.id, expiresAt: approval.expiresAt, message, calls: [describePendingCall(pending)] } };
-  } catch {
+  } catch (error) {
     options.signal.throwIfAborted();
+    if (request.kind === 'package' && ['WINGET_UNAVAILABLE', 'WINGET_REPAIR_FAILED', 'WINGET_REPAIR_UNCONFIRMED'].includes(
+      error instanceof Error ? error.message : '',
+    )) {
+      const action = request.action === 'download' ? '下载' : '安装';
+      return incomplete(options.approvalPolicy === 'full'
+        ? `WinGet 尚未就绪，自动修复或来源核验未完成；未继续${action}。`
+        : `WinGet 尚未就绪，未继续${action}。`);
+    }
     return incomplete(request.kind === 'applications'
       ? '未能读取本机已登记的桌面软件列表，请检查本机注册表访问权限。'
       : request.kind === 'package' && request.action === 'inspect' ? '未能从本机软件登记中确认安装版本。'
@@ -195,21 +239,26 @@ export async function runDeviceTurn(request: LocalDeviceRequest, options: Option
 
 export async function executeDeviceInstall(request: LocalPackageApproval, options: Options): Promise<Record<string, unknown>> {
   const { packageId, version } = request;
-  const name = localPackageName(packageId);
-  if (!name || !validPackageVersion(version) || request.binding?.origin !== options.binding.origin || request.binding.owner !== options.binding.owner
+  const name = localPackageName(packageId) ?? request.displayName;
+  if (!validLocalPackageId(packageId) || !validLocalPackageDisplayName(name) || !validPackageVersion(version)
+    || request.binding?.origin !== options.binding.origin || request.binding.owner !== options.binding.owner
     || toolApprovalPolicy(installTool.id) === 'block') return { ok: false, message: '授权或软件包信息已变化，未执行安装。' };
   let attempted = false;
   try {
     const before = await inspectPackage(options, packageId, 'install');
     if (before.installed) return { ok: true, message: `已核实 ${name} ${before.installed} 已安装，未重复安装。` };
     if (before.available !== version) return { ok: false, message: '可用版本已变更，原确认作废，未执行安装。' };
-    const outcome = await step(options, installTool, `安装 ${name} ${version}`, async () => {
+    const receipt = await step(options, installTool, `安装 ${name} ${version}`, async () => {
       attempted = true;
-      return options.port.install(packageId, version, options.signal);
-    }, status => status === 'completed');
-    const after = await inspectPackage(options, packageId, 'install', version);
-    if (after.installed === version && outcome === 'completed') return { ok: true, message: `安装完成。已从本机重新读取并核实 ${name} ${version}。` };
-    return { ok: false, verificationGap: 'unconfirmed', message: `安装结果未通过核验。${after.installed ? `实际检测到 ${name} ${after.installed}。` : '暂未检测到对应版本。'}请先检查本机状态，未重复安装。` };
+      const outcome = await options.port.install(packageId, version, options.signal);
+      const after = await inspectPackage(options, packageId, 'install', version);
+      return { outcome, after };
+    }, result => result.after.installed === version);
+    if (receipt.after.installed === version) {
+      const note = receipt.outcome === 'completed' ? '' : '（安装器回执异常，但本机版本已核实）';
+      return { ok: true, message: `安装完成${note}。已从本机重新读取并核实 ${name} ${version}。` };
+    }
+    return { ok: false, verificationGap: 'unconfirmed', message: `安装结果未通过核验。${receipt.after.installed ? `实际检测到 ${name} ${receipt.after.installed}。` : '暂未检测到对应版本。'}请先检查本机状态，未重复安装。` };
   } catch {
     return { ok: false, verificationGap: 'unconfirmed', message: attempted ? '安装回执未确认，请检查本机应用列表，未自动重试。' : '未能完成安装前检查，未执行安装。' };
   }

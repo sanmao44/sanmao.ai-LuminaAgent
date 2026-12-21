@@ -50,6 +50,7 @@ export async function executeProjectFilesystemCapability(input: {
   signal: AbortSignal;
   port?: AgentProjectFilesystemPort;
   directory?: string;
+  authorizeFullAccessProjectWrite?: () => Promise<boolean>;
 }) {
   const request = parseRequest(input.args);
   if (!request) {
@@ -61,7 +62,16 @@ export async function executeProjectFilesystemCapability(input: {
     return { message: toolMessage(input.call.id, result), result };
   }
   try {
-    const result = await input.port.execute({ directory: input.directory, request, signal: input.signal });
+    const modifiesProject = request.operation === 'create' || request.operation === 'create_tree' || request.operation === 'edit';
+    const writeAuthorization = modifiesProject && await input.authorizeFullAccessProjectWrite?.()
+      ? 'full-access-selected-project' as const
+      : undefined;
+    const result = await input.port.execute({
+      directory: input.directory,
+      request,
+      ...(writeAuthorization ? { writeAuthorization } : {}),
+      signal: input.signal,
+    });
     return { message: toolMessage(input.call.id, result), result };
   } catch (error) {
     if (input.signal.aborted) throw input.signal.reason || error;

@@ -9,6 +9,7 @@ import type { AgentExternalRouteDecision, AgentContextNeed, AgentRequestDecision
 import type { AgentDecisionOperation, AgentExecutionTarget } from '@/packages/contracts/agent-decision';
 import type { SkillRouteDecision } from '@/packages/contracts/skill';
 import { isAgentProjectCommandId, type AgentProjectCommandId } from '@/packages/contracts/project-command';
+import { isValidAgentProjectTerminalCommand } from '@/packages/contracts/project-terminal';
 import { isSoftwareProjectBuildRequest } from '@/packages/agent-core/software-project-request';
 import { isWorkModeProjectIncident } from '@/packages/agent-core/interaction-mode';
 
@@ -265,8 +266,34 @@ export function isSupportedProjectCommandExecutionRequest(input: string) {
 /** Identify explicit attempts to use a command runner, including recipes outside the fixed commands. */
 export function isExplicitControlledCommandExecutionRequest(input: string) {
   const text = String(input || '').replace(/\s+/g, ' ').trim();
-  return isExplicitCommandExecutionRequest(text)
-    && /(?:受控\s*(?:shell|命令|终端|执行器)|命令执行(?:能力|器|测试)|command\s+(?:executor|runner)|\bshell\b|\bterminal\b)/i.test(text);
+  if (!text || /^(?:请问|怎么|如何|为什么|为何|解释|说明|介绍|教我|示例|例如|原文|假设|what\b|how\b|why\b|explain\b|example\b|for example\b)/iu.test(text)
+    || /(?:不要|别|禁止|不必|无需|不用)\s*(?:(?:实际|真的|直接|自动|再)\s*)?(?:(?:通过|使用|用)\s*)?(?:受控\s*)?(?:shell|命令(?:行)?|终端|命令执行器)\s*(?:运行|执行(?!器)|启动|跑|调用)|(?:不要|别|禁止|不必|无需|不用)\s*(?:实际|真的|直接|自动|再)?\s*(?:运行|执行(?!器)|启动|跑|调用)|\b(?:do not|don't|never)\s+(?:actually\s+|really\s+)?(?:run|execute|launch|call)\b/iu.test(text)) return false;
+  const mentionsRunner = /(?:受控\s*(?:shell|命令(?:行)?|终端|执行器)|命令执行(?:能力|器|测试)|command\s+(?:executor|runner)|命令行|\bshell\b|\bterminal\b)/iu.test(text);
+  const requestsExecution = /(?:运行|执行(?!器|能力|测试)|启动|调用|\b(?:run|execute|launch)\b)/iu.test(text);
+  return mentionsRunner && requestsExecution;
+}
+
+/** Return one exact, single-line command only when the user explicitly asks to execute it. */
+export function extractExplicitControlledProjectCommand(input: string): string | null {
+  const text = String(input || '');
+  if (!isExplicitControlledCommandExecutionRequest(text)) return null;
+
+  const fenced = [...text.matchAll(/\x60{3}(?:bash|sh|zsh|powershell|pwsh|cmd|bat|shell)?[ \t]*\r?\n([\s\S]*?)\x60{3}/giu)];
+  const inline = [...text.matchAll(/(?<!\x60)\x60([^\x60\r\n]+)\x60(?!\x60)/gu)];
+  if (fenced.length === 1 && inline.length === 0) {
+    const command = fenced[0][1].trim();
+    const before = text.slice(0, fenced[0].index);
+    const after = text.slice(fenced[0].index + fenced[0][0].length);
+    return !hasAdditionalProjectWork(before, after) && !/[\r\n]/u.test(command) && isValidAgentProjectTerminalCommand(command)
+      ? command : null;
+  }
+  if (fenced.length !== 0 || inline.length !== 1) return null;
+
+  const command = inline[0][1].trim();
+  const before = text.slice(0, inline[0].index);
+  const after = text.slice(inline[0].index + inline[0][0].length);
+  if (hasAdditionalProjectWork(before, after)) return null;
+  return isValidAgentProjectTerminalCommand(command) ? command : null;
 }
 
 export function isExplicitProjectTypecheckRequest(input: string) {

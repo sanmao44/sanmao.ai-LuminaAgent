@@ -3942,6 +3942,7 @@ html[data-motion="on"] .models-page .model-group-head>.workspace-icon{transition
 .agent-progress-step-mark{display:inline-grid;place-items:center;width:15px;height:15px;flex:none;border-radius:50%;background:var(--success-soft);color:var(--success);font-size:10px;font-weight:800}
 .agent-progress-steps li[data-status="failed"] .agent-progress-step-mark{background:var(--danger-soft);color:var(--danger)}
 .agent-progress-steps li[data-status="cancelled"] .agent-progress-step-mark{background:var(--panel-3);color:var(--muted)}
+.agent-progress-current{margin:6px 0 0;color:var(--muted);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
 .agent-progress-summary{margin:9px 0 0;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);color:var(--muted);font-size:12px}
 .agent-progress-summary>summary{cursor:pointer;padding:8px 10px;color:var(--accent-text);font-weight:750}
 .agent-progress-summary .agent-progress-steps{margin:0;padding:0 10px 10px 26px}

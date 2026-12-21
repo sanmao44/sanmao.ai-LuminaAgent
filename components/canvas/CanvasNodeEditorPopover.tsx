@@ -61,7 +61,7 @@ import {
   canvasImageRequestOperation,
 } from "@/lib/canvas/image-reference-request";
 import { modelSupportsCapabilityRequirements } from "@/lib/model-picker";
-import { MAX_IMAGE_REFERENCES, type ImageRequestMode } from "@/packages/contracts/creative";
+import { MAX_IMAGE_REFERENCES } from "@/packages/contracts/creative";
 import { getVideoModelLimits, type VideoModelInputContext } from "@/lib/video-model-limits";
 import type { ModelCapability } from "@/lib/types";
 import { canvasMentionOption } from "@/components/canvas/mention-options";
@@ -239,6 +239,12 @@ function CanvasNodeEditorPopover({
 }: CanvasNodeEditorPopoverProps) {
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const promptRef = useRef<HTMLDivElement | null>(null);
+  const data = node.data;
+  const isOutpaintSource = data.imageOperation?.operation === "outpaint" && !maskState?.url;
+  const canUseCurrentImageAsReference = node.type === "media"
+    && data.kind === "image"
+    && Boolean(data.url)
+    && !branchDraft;
   const [position, setPosition] = useState({
     left: 18,
     top: 86,
@@ -253,7 +259,7 @@ function CanvasNodeEditorPopover({
   const [oneTakeDurationOpen, setOneTakeDurationOpen] = useState(false);
   const [useCurrentImageAsReference, setUseCurrentImageAsReference] = useState(
     (node.data.imageOperation?.operation === "outpaint" && !maskState?.url)
-      || canvasCurrentImageReferenceDefault(currentImageReference, Boolean(maskState?.url)),
+      || canvasCurrentImageReferenceDefault(currentImageReference, Boolean(maskState?.url), canUseCurrentImageAsReference),
   );
   const [excludedProjectReferenceAssetIds, setExcludedProjectReferenceAssetIds] = useState<string[]>([]);
   const projectReferenceAssetKey = projectVisualReferences.map((reference) => reference.assetId).join("\n");
@@ -261,8 +267,6 @@ function CanvasNodeEditorPopover({
   const [imageDockPanel, setImageDockPanel] = useState<"params" | "variant" | null>(null);
   const imageDockParamsRef = useRef<HTMLDivElement | null>(null);
   const imageDockFileRef = useRef<HTMLInputElement | null>(null);
-  const data = node.data;
-  const isOutpaintSource = data.imageOperation?.operation === "outpaint" && !maskState?.url;
   const audioNode = node.type === "media" && data.kind === "audio";
   const threeDNode = node.type === "media" && data.kind === "3d";
   const isUpscaleNode = node.type === "upscale";
@@ -294,11 +298,6 @@ function CanvasNodeEditorPopover({
   const readyOneTakeReferences = editorReferences.filter(isCanvasReadyImageSource);
   const inPlaceVideo = canvasVideoTargetHasImageReference(document, node);
   const branchReferences = branchDraft?.references || [];
-  const canUseCurrentImageAsReference =
-    node.type === "media" &&
-    data.kind === "image" &&
-    Boolean(data.url) &&
-    !branchDraft;
   const variantRequirements = node.type === "generator" ? variantRequirementsFor(node) : [];
   const imageParams = isImageNode && editorParams && editorParams.kind === "image" ? editorParams : null;
   const imageQualityLabel = imageParams
@@ -628,9 +627,9 @@ function CanvasNodeEditorPopover({
 
   useEffect(() => {
     setUseCurrentImageAsReference(
-      isOutpaintSource || canvasCurrentImageReferenceDefault(currentImageReference, Boolean(maskState?.url)),
+      isOutpaintSource || canvasCurrentImageReferenceDefault(currentImageReference, Boolean(maskState?.url), canUseCurrentImageAsReference),
     );
-  }, [currentImageReference, isOutpaintSource, maskState?.url, node.id]);
+  }, [canUseCurrentImageAsReference, currentImageReference, isOutpaintSource, maskState?.url, node.id]);
 
   async function optimizeEditorPrompt() {
     if (!visibleEditorPrompt.trim()) return;
@@ -1041,23 +1040,6 @@ function CanvasNodeEditorPopover({
                           : "已关闭，本次不提交当前图片"}
                     </small>
                   </span>
-                </label>
-              )}
-              {imageParams && imageReferenceIds.size > 0 && !imageParams.mask && !isOutpaintSource && (
-                <label className="canvas-image-reference-mode">
-                  <span>参考图用途</span>
-                  <select
-                    aria-label="参考图用途"
-                    value={imageParams.imageRequestMode || "auto"}
-                    onChange={(event) => onEditorParamsChange(node, {
-                      ...imageParams,
-                      imageRequestMode: event.currentTarget.value as ImageRequestMode,
-                    })}
-                  >
-                    <option value="auto">自动（单图优先改图）</option>
-                    <option value="edit">改图（保留原图主体）</option>
-                    <option value="reference-generate">参考生成（允许重构）</option>
-                  </select>
                 </label>
               )}
               {node.type === "generator" && (

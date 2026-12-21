@@ -114,6 +114,8 @@ export type McpCapabilityFollowupOptions = {
   readOnlyToolNames?: readonly string[];
   /** Permit one different project-terminal command only after a verified nonzero exit in full-access mode. */
   terminalCommandRecovery?: { toolName: string; failureCode: string };
+  /** Exact native project writer available only inside the current authorized project. */
+  projectWriteToolName?: string;
   /**
    * Build one deterministic, policy-approved project recovery call after a
    * confirmed recoverable project-terminal failure. The returned call still goes
@@ -442,6 +444,7 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
   const attemptedFailedCalls: ToolRuntimeCall[] = [];
   const attemptedReflectionToolNames = new Set<string>();
   let reflectionCallAttempts = 0;
+  let successfulProjectFileRepairCount = 0;
   type TerminalCommandFailureAttempt = {
     call: ToolRuntimeCall;
     lastRetryAfterSuccessCount: number;
@@ -591,11 +594,17 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         && (!failedToolNames.has(name) || (terminalCommandFailure && name === options.terminalCommandRecovery?.toolName))
         && (!attemptedReflectionToolNames.has(name) || (terminalCommandFailure && name === options.terminalCommandRecovery?.toolName)))
       : [];
+    const projectWriteCandidates = terminalCommandFailure && primaryFailure.callId
+      && !terminalCommandPolicyBlockedCallIds.has(primaryFailure.callId)
+      && options.projectWriteToolName
+      && allowedNames.has(options.projectWriteToolName)
+      && (!attemptedReflectionToolNames.has(options.projectWriteToolName) || successfulProjectFileRepairCount > 0)
+      ? [options.projectWriteToolName] : [];
     const planUpdateCandidates = terminalCommandFailure && failures.every((failure) => failure.callId
       && !terminalCommandPolicyBlockedCallIds.has(failure.callId))
       && options.planUpdateToolName && allowedNames.has(options.planUpdateToolName)
       ? [options.planUpdateToolName] : [];
-    const candidates = terminalCommandFailure ? [...terminalFallbackCandidates, ...planUpdateCandidates]
+    const candidates = terminalCommandFailure ? [...terminalFallbackCandidates, ...projectWriteCandidates, ...planUpdateCandidates]
       : readOnlyCandidates.length ? readOnlyCandidates : terminalFallbackCandidates;
     const totalRecoveries = attemptedFailedCalls.length + reflectionCallAttempts + pendingRecoveries.length;
     if (totalRecoveries >= MAX_MCP_RECOVERIES_PER_TURN
@@ -634,7 +643,7 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         category,
         toolNames: candidates,
         instruction: terminalCommandFailure
-          ? '刚才的 project_terminal 命令已在当前项目 OS 沙箱中明确以非零退出码结束。' + projectFailureRecoveryHint(primaryFailure) + ' 依据工具消息中的筛选诊断，先选择一个不同的、最小必要的项目内命令来修复或定位问题；成功后重新运行原失败的验证命令，依据新输出继续“修复—验证”。不得原样重放失败命令（除非期间已有成功的修复命令）、仅改空白/大小写或扩大目录范围。npm、pnpm、Yarn、Python、Go 与 Rust 依赖只有在 Project Terminal 已验证可信锁文件并生成固定恢复调用时才会联网取回；普通终端命令仍断网。不得自行改用其他联网命令。每次明确非零退出都最多触发一次新的不同修复命令，恢复次数受本轮剩余预算约束，不得把未核验结果说成成功。超时、取消、沙箱错误或未知退出状态不得走此恢复路径。 剩余恢复尝试 ' + remaining + ' 次。'
+          ? '刚才的 project_terminal 命令已在当前项目 OS 沙箱中明确以非零退出码结束。' + projectFailureRecoveryHint(primaryFailure) + ' 依据工具消息中的筛选诊断，优先使用当前授权项目的 project_files_write 精确修复目标文件；只有需要实际执行或项目文件工具不适用时，才选择不同的、最小必要的项目内命令来修复或定位问题。修复成功后重新运行原失败的验证命令，依据新输出继续“修复—验证”。不得原样重放失败命令（除非期间已有成功的修复步骤）、仅改空白/大小写或扩大目录范围。npm、pnpm、Yarn、Python、Go 与 Rust 依赖只有在 Project Terminal 已验证可信锁文件并生成固定恢复调用时才会联网取回；普通终端命令仍断网。不得自行改用其他联网命令。每次明确非零退出都最多触发一次新的修复尝试，恢复次数受本轮剩余预算约束，不得把未核验结果说成成功。超时、取消、沙箱错误或未知退出状态不得走此恢复路径。剩余恢复尝试 ' + remaining + ' 次。'
           : terminalFallbackCandidates.length
             ? base.instruction + ' 本轮也提供了本地 project_terminal 兜底：优先选择能直接完成原目标的只读工具；若没有匹配的只读工具，再检查当前授权项目的脚本、依赖或已安装 CLI，并只提出最小必要命令。不得把本机命令冒充远端服务结果或扩大项目范围；终端命令按当前授权策略执行，完全访问只在 OS 沙箱内自动运行。剩余恢复尝试 ' + remaining + ' 次。'
             : base.instruction + ' 剩余恢复尝试 ' + remaining + ' 次。',
@@ -944,9 +953,11 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
       if (isReflectionAttempt && (!recoveryPlan || calls.length !== acceptedCalls.length
         || acceptedCalls.some((call) => !call.function?.name
           || (!readOnlyToolNames.has(call.function.name) && !fallbackToolNames.has(call.function.name)
+            && !(call.function.name === options.projectWriteToolName && Boolean(recoveryPlan?.toolNames.includes(call.function.name)))
             && !(call.function.name === options.planUpdateToolName && Boolean(recoveryPlan?.toolNames.includes(call.function.name))))
           || !call.id || seenCallIds.has(call.id))
-        || (acceptedCalls.some((call) => fallbackToolNames.has(String(call.function?.name || ''))
+          || (acceptedCalls.some((call) => fallbackToolNames.has(String(call.function?.name || ''))
+            || call.function?.name === options.projectWriteToolName
           || call.function?.name === options.planUpdateToolName) && acceptedCalls.length !== 1)
         || (terminalCommandRecoveryActive && terminalCommandFailedCall !== undefined && acceptedCalls.some((call) => call.function?.name === options.terminalCommandRecovery?.toolName && sameProjectTerminalCommand(call, terminalCommandFailedCall))))) {
         recovery.state = 'stopped';
@@ -982,6 +993,10 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
           && !automaticObservationCallIds.has(String(call.id || ''))) {
           successfulTerminalCommandCount += 1;
         }
+        if (call.function.name === options.projectWriteToolName && hasSuccessfulMcpReceipt(call, execution.results)) {
+          successfulProjectFileRepairCount += 1;
+          successfulTerminalCommandCount += 1;
+        }
       }
       if (terminalVerificationAttempt) {
         const verificationSucceeded = gap() !== 'unconfirmed' && !execution.stalled && !execution.deferredCalls.length && !execution.failures.length
@@ -1006,6 +1021,7 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         if (recoverySucceeded) {
           const recoveredTerminalCall = acceptedCalls.length === 1 ? acceptedCalls[0] : undefined;
           const terminalRecovery = acceptedCalls.length === 1 && recoveredTerminalCall?.function?.name === options.terminalCommandRecovery?.toolName;
+          const projectFileRepair = acceptedCalls.length === 1 && recoveredTerminalCall?.function?.name === options.projectWriteToolName;
           if (terminalCommandFailedCall?.id && terminalCommandPolicyBlockedCallIds.has(terminalCommandFailedCall.id)
             && recoveredTerminalCall?.id && terminalRecovery
             && isWindowsScriptPolicyWrapperRecovery(terminalCommandFailedCall, recoveredTerminalCall)) {
@@ -1026,6 +1042,8 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
             ? '你已依据真实工具回执更新剩余计划。现在按更新后的计划继续执行；不要重跑失败的命令，先完成计划中的修复步骤，再运行原验收命令并依据真实输出复核。'
             : terminalRecovery
             ? 'project_terminal 修复/替代命令已在当前项目 OS 沙箱中成功返回。此回执只证明这一条命令成功，不代表原任务完成。若它用于修复或准备，请重新运行原失败的验证命令；读取真实结果后继续修复—验证，直到目标完成或达到本轮预算。不要重跑已成功的修复命令，也不要虚报。'
+            : projectFileRepair
+            ? 'project_files_write 已在当前授权项目内完成并读回核验。该回执只证明项目文件已修改，不代表原任务完成；现在重新运行原失败的验证命令，读取真实结果后继续修复—验证，不要虚报。'
             : '只读替代调用已返回成功回执。保留之前所有成功结果，继续完成原任务剩余步骤；不得把只读回执当成写操作或最终效果已验证。';
           scheduleNextRecovery();
         } else if (!execution.failures.length) {

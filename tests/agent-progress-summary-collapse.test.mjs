@@ -150,6 +150,43 @@ test('the live composer stays compact and the settled reply retains its collapse
   assert.doesNotMatch(markup, /private error|internal_tool_name|99/);
 });
 
+test('a live AgentRun shows its authoritative current plan step before any tool receipt exists', () => {
+  const executionPlan = readAgentExecutionPlanSummary({
+    revision: 1,
+    status: 'running',
+    objective: '修复上传功能',
+    currentStepId: 'write-and-verify',
+    acceptanceCriteria: ['修复写入项目并通过测试'],
+    steps: [
+      { id: 'inspect', kind: 'inspect', label: '检查项目现状', purpose: '定位上传问题', status: 'completed' },
+      { id: 'write-and-verify', kind: 'execute', label: '写入修复并运行测试', purpose: '修复后复验', status: 'running' },
+    ],
+  });
+  const markup = render({ executionPlan, live: true, collapsible: true });
+
+  assert.match(markup, /当前步骤：写入修复并运行测试/u);
+  assert.doesNotMatch(markup, /修复上传功能|定位上传问题|execution-plan-card|<details/u);
+});
+
+test('a live plan step does not duplicate an existing command or workspace receipt', () => {
+  const executionPlan = readAgentExecutionPlanSummary({
+    revision: 1,
+    status: 'running',
+    objective: '修复上传功能',
+    currentStepId: 'write-and-verify',
+    acceptanceCriteria: [],
+    steps: [{ id: 'write-and-verify', kind: 'execute', label: '写入修复并运行测试', purpose: '复验', status: 'running' }],
+  });
+  const markup = render({
+    executionPlan,
+    live: true,
+    commandSteps: [{ ...command, state: 'running', exitCode: null, stdout: '', durationMs: 0 }],
+  });
+
+  assert.doesNotMatch(markup, /当前步骤：/u);
+  assert.match(markup, /执行中 · 检查项目/u);
+});
+
 test('verification from another plan revision stays historical and does not mark new criteria', () => {
   const executionPlan = readAgentExecutionPlanSummary({
     revision: 2, status: 'running', objective: '更新登录体验', acceptanceCriteria: ['登录页符合新规范'],

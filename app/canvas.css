@@ -1315,10 +1315,6 @@ html[data-theme="dark"] .canvas-workspace{
 .canvas-current-image-reference-copy{display:grid;min-width:0;gap:2px;line-height:1.15}
 .canvas-current-image-reference-copy b{overflow:hidden;color:var(--text);font-size:8px;font-weight:850;text-overflow:ellipsis;white-space:nowrap}
 .canvas-current-image-reference-copy small{overflow:hidden;color:var(--muted);font-size:7px;text-overflow:ellipsis;white-space:nowrap}
-.canvas-image-reference-mode{display:inline-flex;align-items:center;gap:7px;min-width:0;min-height:31px;padding:4px 8px;border:1px solid var(--line);border-radius:10px;background:color-mix(in srgb,var(--panel-2) 84%,transparent);color:var(--muted)}
-.canvas-image-reference-mode>span{font-size:8px;font-weight:800;white-space:nowrap}
-.canvas-image-reference-mode select{min-width:0;max-width:210px;border:0;background:transparent;color:var(--text);font-size:8px;font-weight:750;outline:none}
-.canvas-image-reference-mode select:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
 .canvas-node-editor-popover .canvas-node-editor-prompt-wrap{padding:12px;border:1px solid color-mix(in srgb,var(--accent) 20%,var(--line));border-radius:16px;background:linear-gradient(145deg,color-mix(in srgb,var(--accent-soft) 38%,var(--panel-2)),color-mix(in srgb,var(--panel-2) 92%,var(--panel)));box-shadow:inset 0 1px 0 color-mix(in srgb,#fff 5%,transparent)}
 .canvas-node-editor-popover .canvas-node-editor-prompt-label{margin:0 1px 8px}
 .canvas-node-editor-popover .canvas-node-editor-prompt-label span{font-size:9px}
@@ -1355,8 +1351,6 @@ html[data-theme="dark"] .canvas-workspace{
 @media(max-width:420px){
   .canvas-node-editor-popover.is-image-dock .canvas-node-editor-dock-chips{flex-wrap:wrap}
   .canvas-current-image-reference-toggle{flex:1 1 100%;max-width:none}
-  .canvas-image-reference-mode{flex:1 1 100%}
-  .canvas-image-reference-mode select{max-width:none;flex:1}
   .canvas-current-image-reference-copy small{white-space:normal}
 }
 

@@ -68,6 +68,7 @@ function harness(options = {}) {
       },
       generateImage: async (_provider, _model, input, _signal, submission) => { calls.generations.push(input); calls.generationSubmissions.push(submission); return options.generationImages || []; },
       imageDownloadAuth: () => undefined,
+      is65535Provider: provider => provider?.platform === "65535" || /65535\.space/i.test(provider?.baseUrl || "") || /65535\.space/i.test(provider?.videoBaseUrl || ""),
       isProviderEndpointNotFound: error => error?.providerFailureKind === 'http' && error?.providerStatus === 404,
     },
     '@/lib/store': {

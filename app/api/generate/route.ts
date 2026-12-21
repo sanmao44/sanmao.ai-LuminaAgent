@@ -1,4 +1,4 @@
-import { editImage, generateImage, imageDownloadAuth, imageMimeFromBytes, isProviderEndpointNotFound, ProviderImageFormatError } from '@/lib/providers';
+import { editImage, generateImage, imageDownloadAuth, imageMimeFromBytes, is65535Provider, isProviderEndpointNotFound, ProviderImageFormatError } from '@/lib/providers';
 import { getPublicState, getRuntimeImageModelCandidates, getRuntimeImageModelForCapabilities, getRuntimeImageModelForCapability, markProviderCredentialFailure } from '@/lib/store';
 import { appendGenerationLog, finishGenerationLog, startGenerationLog } from '@/lib/generation-log';
 import { persistGenerationResult } from '@/lib/generation-persistence';
@@ -195,8 +195,7 @@ export async function POST(request: Request) {
       ? getCangyuanImageModelProfile(selectedGenerationRuntime.model.rawId)
       : null;
     requestedImageTask = parsedImageParameters.value.imageTask;
-    const selectedIs65535 = selectedGenerationRuntime?.provider.platform === '65535'
-      || /65535\.space/i.test(`${selectedGenerationRuntime?.provider.baseUrl || ''} ${selectedGenerationRuntime?.provider.videoBaseUrl || ''}`);
+    const selectedIs65535 = Boolean(selectedGenerationRuntime && is65535Provider(selectedGenerationRuntime.provider));
     const selectedBanana3 = Boolean(selectedIs65535 && is65535Banana3Model(selectedGenerationRuntime?.model.rawId || ''));
     requiresLayeredComposite = Boolean(requestedImageTask && selectedBanana3);
     if (requestedImageTask && (requestedModelId === 'auto' || !selectedBanana3)) {
@@ -340,8 +339,7 @@ export async function POST(request: Request) {
             : '没有可用的生图模型。请先到“模型库”勾选一个图片模型。';
       return Response.json({ error }, { status: 400 });
     }
-    const runtimeIs65535 = runtime.provider.platform === '65535'
-      || /65535\.space/i.test(String(runtime.provider.baseUrl || '') + ' ' + String(runtime.provider.videoBaseUrl || ''));
+    const runtimeIs65535 = is65535Provider(runtime.provider);
     const runtimeIs65535GptImage2N = runtimeIs65535 && is65535GptImage2NModel(runtime.model.rawId);
     if (runtimeIs65535GptImage2N) {
       const requestedResolution = String(parsedImageParameters.value.resolution || body.resolution || '').trim().toUpperCase();
@@ -479,7 +477,7 @@ export async function POST(request: Request) {
         runtimeProviderId = candidate.provider.id;
         downloadAuthForResult = imageDownloadAuth(candidate.provider);
         requiresLayeredComposite = Boolean(requestedImageTask
-          && candidate.provider.platform === '65535'
+          && is65535Provider(candidate.provider)
           && is65535Banana3Model(candidate.model.rawId));
         if (imageOperation !== 'edit') return generateImage(candidate.provider, candidate.model.rawId, input, requestController.signal, { idempotencyKey: providerIdempotencyKey });
         try {
@@ -516,7 +514,7 @@ export async function POST(request: Request) {
     providerFinishedAt = Date.now();
     let generatedImages = normalizedImages;
     if (requestedImageTask) {
-      requiresLayeredComposite = runtime.provider.platform === '65535'
+      requiresLayeredComposite = is65535Provider(runtime.provider)
         && is65535Banana3Model(runtime.model.rawId);
       if (!requiresLayeredComposite) throw new Error('当前服务商没有返回 Banana 3 分层结果，已停止散开发图层。');
       layerCompositionAttempted = true;

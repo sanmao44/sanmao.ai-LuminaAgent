@@ -16,6 +16,9 @@ const packages = [
 ] as const;
 
 export const localPackageName = (id: string) => packages.find(([packageId]) => id === packageId)?.[1];
+export const validLocalPackageId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/u.test(id);
+export const validLocalPackageDisplayName = (name: unknown): name is string => typeof name === 'string'
+  && name.trim().length > 0 && name.length <= 160 && !/[\p{Cc}\p{Cf}]/u.test(name);
 export function matchesInstalledPackage(id: string, displayName: string) {
   return packages.find(([packageId]) => packageId === id)?.some(alias => compact(alias) === compact(displayName)) ?? false;
 }
@@ -64,6 +67,40 @@ function matchPackage(text: string): LocalDeviceRequest | undefined {
   if (install) return packageRequest(install[1], 'install');
   const download = text.match(/^(?:下载|获取)(.+)$/u);
   if (download) return packageRequest(download[1], 'download');
+}
+function unknownPackageRequest(raw: string): LocalDeviceRequest | undefined {
+  const text = stripConversationalLead(raw);
+  const install = /^(?:在(?:我的)?电脑上)?(?:下载[并和再]?安装|安装|装一下|装上)(?:一下|一个)?(.+?)(?:到(?:我的)?(?:电脑|本机)上?)?$/u.exec(text);
+  const downloadOnly = /^(?:只|仅|单独)?下载(.+?)(?:[，,、]?(?:不要安装|不需要安装|无需安装|暂时(?:先)?不(?:要)?安装|先不(?:要)?安装|不用安装|但别安装))$/u.exec(text);
+  const download = /^(?:下载|获取)(.+)$/u.exec(text);
+  const englishInstall = /^(?:please\s+)?(?:download and install|install)\s+(.+?)(?:\s+to\s+(?:my\s+)?(?:desktop|downloads?))?$/iu.exec(text);
+  const englishDownload = /^(?:please\s+)?download\s+(.+?)(?:\s+to\s+(?:my\s+)?(?:desktop|downloads?))?$/iu.exec(text);
+  const match = install ? { value: install[1], action: 'install' as const }
+    : downloadOnly ? { value: downloadOnly[1], action: 'download' as const }
+      : download ? { value: download[1], action: 'download' as const }
+        : englishInstall ? { value: englishInstall[1], action: 'install' as const }
+          : englishDownload ? { value: englishDownload[1], action: 'download' as const } : undefined;
+  if (!match) return;
+  let query = match.value.trim()
+    .replace(/(?:的)?(?:离线)?安装(?:程序包|程序|包|文件|器)$/u, '')
+    .replace(/\s*(?:installer|installation(?: package)?|setup(?:\.exe?)?)$/iu, '')
+    .replace(/(?:的)?(?:官方版|最新版|官方|最新)$/u, '')
+    .replace(/^(?:the|a|an)\s+/iu, '')
+    .replace(/^(?:windows|pc|桌面|电脑)版/u, '')
+    .replace(/(?:的)?(?:(?:windows|pc|桌面|电脑)版)?(?:应用程序|客户端|应用|软件|程序)$/u, '')
+    .trim();
+  const unsupportedDownloadDestination = match.action === 'download'
+    && /(?:到\s*[a-z]\s*(?:盘|[:：])|\bto\s+(?:my\s+)?(?:disk|drive)\b)/iu.test(raw);
+  if (query.length < 2 || query.length > 80 || unsupportedDownloadDestination || /[\p{Cc}\p{Cf}`'"“”《》<>/\\;|&]/u.test(query)
+    || /(?:^|\s)--?|\.(?:exe|msi|bat|cmd)$/iu.test(query)
+    || /(?:视频|图片|网页|网站|内容|技能|skills?)$/iu.test(query)
+    || /(?:和|与|及|、|,|，|\s+(?:and|or)\s+)/iu.test(query)
+    || /(?:并(?:运行|启动|打开)|然后(?:运行|启动|打开)|再(?:运行|启动|打开)|and\s+(?:run|launch|open)|then\s+(?:run|launch|open))/iu.test(query)
+    || /^(?:软件|应用|应用程序|程序|浏览器|software|application|app|program|browser)$/iu.test(query)) return;
+  const location = match.action === 'download' ? downloadLocation.exec(raw) : null;
+  const destination: LocalDownloadDestination = location?.[1] === '桌面' || location?.[2]?.toLowerCase() === 'desktop' ? 'desktop' : 'downloads';
+  return { kind: 'package', packageQuery: query, action: match.action,
+    ...(match.action === 'download' && destination === 'desktop' ? { destination } : {}) };
 }
 function diskQuestionTail(value: string) {
   return /^(?:的)?(?:还剩下?|还剩余|还有|剩余|剩下|剩|可用|有|总|已用|可用的)?(?:多少|多大)?(?:可用|剩余|空闲|可用的)?(?:存储空间|磁盘空间|硬盘空间|空间|容量|存储|内存)?(?:还剩多少|还有多少|是多少|有多少|有多大|多大|情况|多少|吗)?$/u.test(value);
@@ -128,6 +165,8 @@ export function selectLocalDeviceRequest(value: unknown, context: LocalDeviceReq
     const packageRequestResult = packageRequest(englishDownload[1], 'download');
     if (packageRequestResult) return packageRequestResult;
   }
+  const dynamicPackage = unknownPackageRequest(raw);
+  if (dynamicPackage) return dynamicPackage;
   const disk = diskRequest(text, raw);
   if (disk) return disk;
   const followUp = followUpDrive(raw);

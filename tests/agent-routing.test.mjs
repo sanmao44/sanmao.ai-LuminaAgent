@@ -296,6 +296,21 @@ test('explicit command execution is distinct from filesystem discovery and comma
   assert.equal(routing.isExplicitControlledCommandExecutionRequest('怎么运行 npm run typecheck？'), false);
 });
 
+test('controlled terminal requests accept arbitrary explicit commands and extract only one exact command', () => {
+  const request = '请在当前项目使用受控终端运行 \x60node --version\x60，并告诉我真实输出。';
+  assert.equal(routing.isExplicitControlledCommandExecutionRequest(request), true);
+  assert.equal(routing.extractExplicitControlledProjectCommand(request), 'node --version');
+
+  const fenced = '请通过受控终端执行：\n\x60\x60\x60powershell\nGet-Command node\n\x60\x60\x60';
+  assert.equal(routing.extractExplicitControlledProjectCommand(fenced), 'Get-Command node');
+  assert.equal(routing.extractExplicitControlledProjectCommand('通过受控终端运行 \x60node --version\x60，之后修复错误并复测。'), null);
+  assert.equal(routing.extractExplicitControlledProjectCommand('通过受控终端运行 \x60node --version\x60 和 \x60git status\x60。'), null);
+  assert.equal(routing.isExplicitControlledCommandExecutionRequest('怎么用受控终端运行 \x60node --version\x60？'), false);
+  assert.equal(routing.isExplicitControlledCommandExecutionRequest('不要通过受控终端运行 \x60node --version\x60。'), false);
+  assert.equal(routing.isExplicitControlledCommandExecutionRequest('示例：通过受控终端运行 \x60node --version\x60。'), false);
+  assert.equal(routing.isExplicitControlledCommandExecutionRequest('我想了解受控终端和命令执行能力。'), false);
+});
+
 test('a fixed script shortcut never swallows the rest of a task or a discussion', () => {
   for (const text of [
     '运行 npm test，失败就修复并复测', '在当前项目运行 npm test，若失败请修复并复测',

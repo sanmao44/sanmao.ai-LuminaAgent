@@ -778,6 +778,67 @@ test('full-access terminal recovery repeats repair and verification until the co
   assert.equal(outcome.recoveredCalls.some((call) => call.successfulCallId === 'terminal-loop-verify-2'), true);
 });
 
+test('confirmed project command failures can repair through the authorized project writer, then retest', async () => {
+  const failed = toolCall('writer-recovery-check', 'project_terminal', { command: 'node check.cjs' });
+  const repair = toolCall('writer-recovery-edit', 'project_files_write', {
+    operation: 'create', path: '.repair-marker', content: 'fixed',
+  });
+  const retest = toolCall('writer-recovery-retest', 'project_terminal', { command: 'node check.cjs' });
+  const executions = [];
+  let modelCalls = 0;
+  const failure = terminalExitFailure(failed, 1);
+  const outcome = await runMcpCapabilityFollowup({
+    messages: [{ role: 'assistant', tool_calls: [failed] }, toolReceipt(failed, false, {
+      errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 1,
+    })],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async (calls) => {
+        executions.push(...calls.map((call) => ({ name: call.function.name, args: JSON.parse(call.function.arguments) })));
+        return {
+          results: calls.map((call) => call.function.name === 'project_files_write'
+            ? toolReceipt(call, true, { verified: true })
+            : toolReceipt(call, true, { exitCode: 0 })),
+          deferredCalls: [], stalled: false, failures: [],
+        };
+      },
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [{ function: { name: 'project_files_write' } }],
+    recoveryFallbackTools: [{ function: { name: 'project_terminal' } }],
+    fallbackToolNames: ['project_terminal'],
+    terminalCommandRecovery: { toolName: 'project_terminal', failureCode: 'PROJECT_TERMINAL_EXIT_NONZERO' },
+    projectWriteToolName: 'project_files_write',
+    maxSteps: 6,
+    maxCalls: 5,
+    failureRecovery: true,
+    verification: { plan: { objective: '运行 node check.cjs', acceptanceCriteria: [] }, projectWork: true, terminalName: 'project_terminal', tools: [] },
+    priorBatch: {
+      calls: [failed],
+      execution: {
+        results: [toolReceipt(failed, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 1 })],
+        deferredCalls: [], stalled: false, failures: [failure],
+      },
+    },
+    shouldContinue: () => true,
+    callModel: async () => {
+      modelCalls += 1;
+      if (modelCalls === 1) return { content: null, tool_calls: [repair] };
+      if (modelCalls === 2) return { content: null, tool_calls: [retest] };
+      return { content: '项目文件已修复，原检查复测通过。', tool_calls: [] };
+    },
+  });
+
+  assert.equal(outcome.stopReason, 'no_tool_calls');
+  assert.equal(outcome.text, '项目文件已修复，原检查复测通过。');
+  assert.equal(modelCalls, 3);
+  assert.deepEqual(executions, [
+    { name: 'project_files_write', args: { operation: 'create', path: '.repair-marker', content: 'fixed' } },
+    { name: 'project_terminal', args: { command: 'node check.cjs' } },
+  ]);
+  assert.equal(outcome.recoveredCalls.length, 1);
+});
+
 test('a resolved terminal failure can be checked again after a later edit invalidates its pass', async () => {
   const cmd = (id, command) => toolCall(id, 'project_terminal', { command });
   const failed = cmd('first', 'npm test');

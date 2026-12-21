@@ -146,7 +146,7 @@ test('project write permission is independent from local command approval', asyn
   let changed;
   const componentProps = props({ setProjectWriteAccess: async (...args) => { changed = args; } });
   const tree = renderTree(componentProps);
-  const [writeButton] = findElements(tree, (element) => element.props?.className === 'agent-project-write-trigger');
+  const [writeButton] = findElements(tree, (element) => String(element.props?.className || '').includes('agent-project-write-trigger'));
 
   assert.ok(writeButton);
   assert.equal(writeButton.props['aria-pressed'], false);
@@ -154,6 +154,19 @@ test('project write permission is independent from local command approval', asyn
   writeButton.props.onClick();
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(changed, [directory, true]);
+});
+
+test('full access makes the selected authorized project writable without a second file permission toggle', () => {
+  hookValues = [];
+  filesystem = { working: false, loading: false, ready: true, status: null, enable: async () => {} };
+  const tree = renderTree(props({ approvalPolicy: 'full' }));
+  const [writeButton] = findElements(tree, (element) => String(element.props?.className || '').includes('agent-project-write-trigger'));
+
+  assert.equal(writeButton.props['aria-pressed'], true);
+  assert.equal(writeButton.props.disabled, true);
+  assert.match(writeButton.props['aria-label'], /完全访问可写/u);
+  assert.match(writeButton.props['aria-description'], /当前已授权项目.*自动读写/u);
+  assert.match(renderToStaticMarkup(tree), /本轮自动可写/u);
 });
 
 test('fixed-check permission is grouped with project controls and disabled when no project is selected', async () => {
@@ -167,7 +180,7 @@ test('fixed-check permission is grouped with project controls and disabled when 
   assert.ok(toggle);
   assert.equal(toggle.props['aria-pressed'], false);
   assert.match(toggle.props['aria-label'], /固定检查权限：每次确认/u);
-  assert.match(toggle.props['aria-description'], /固定检查.*通用终端命令默认逐条审批.*完全访问.*系统沙箱.*自动执行/u);
+  assert.match(toggle.props['aria-description'], /固定检查.*开启「完全访问」后.*系统沙箱.*自动执行/u);
   assert.equal(toggle.props.children[1].props.children, '固定检查：确认');
   toggle.props.onClick();
   await new Promise((resolve) => setImmediate(resolve));

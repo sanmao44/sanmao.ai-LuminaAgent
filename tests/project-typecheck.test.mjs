@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
-const { createProjectTypecheckPort, trustedCompilerPath } = createTsRequire(process.cwd())('./lib/agent/project-typecheck');
+const { createProjectTypecheckPort, projectFilesystemWriteRoots, trustedCompilerPath } = createTsRequire(process.cwd())('./lib/agent/project-typecheck');
 
 function fixtureDirectory(t) {
   const parent = realpathSync.native(os.tmpdir());
@@ -35,6 +35,17 @@ function createProject(parent, name, source = 'const ready: boolean = true;\nvoi
 function selectProject(port, instruction, cwd) {
   return port.selectDirectory({ instruction, cwd, authorizedRoots: port.listAuthorizedRoots() });
 }
+
+test('full access allows writes only in the exact authorized project root', (t) => {
+  const parent = fixtureDirectory(t);
+  const project = createProject(parent, 'project');
+  const other = createProject(parent, 'other');
+
+  assert.deepEqual(projectFilesystemWriteRoots(project, [], [], { enabled: true, authorizedRoots: [project] }), [project]);
+  assert.deepEqual(projectFilesystemWriteRoots(project, [], [], { enabled: true, authorizedRoots: [other] }), []);
+  assert.deepEqual(projectFilesystemWriteRoots(project, [], [], { enabled: false, authorizedRoots: [project] }), []);
+  assert.deepEqual(projectFilesystemWriteRoots(project, [], [], { enabled: false, authorizedRoots: [] }), []);
+});
 
 test('quotes and Chinese punctuation select the exact project directory', (t) => {
   const root = fixtureDirectory(t);

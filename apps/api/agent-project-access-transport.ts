@@ -18,9 +18,15 @@ export function assistantRunOwner(request: Request) {
 
 export function browserBinding(request: Request) {
   try {
-    // The local launchers opt in and bind to loopback. A default HTTP/LAN
-    // deployment must not grant execution merely because Host says localhost.
-    if (networkMode() !== 'local' || !isLocalLifecycleEnabled() || !isLoopbackRequest(request) || !isAdminRequest(request)
+    const mode = networkMode();
+    const loopback = isLoopbackRequest(request);
+    const admin = isAdminRequest(request);
+    // Local mode is enabled by the host launcher. In LAN mode, only the
+    // authenticated host browser may bind local project and device access.
+    const hostExecutionEnabled = mode === 'local'
+      ? isLocalLifecycleEnabled()
+      : mode === 'lan' && loopback && admin;
+    if (!hostExecutionEnabled || !loopback || !admin
       || request.headers.get('sec-fetch-site') !== 'same-origin') return null;
     const url = new URL(request.url);
     const host = request.headers.get('host') || url.host;

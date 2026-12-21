@@ -28,7 +28,8 @@ test('project access is local, browser-bound, temporary and independently revoca
   const load = createTsRequire(process.cwd());
   const { addFilesystemRoot, readFilesystemRootEntries, removeFilesystemRoot } = load('./lib/mcp/filesystem-roots');
   const project = addFilesystemRoot(projectDir, { write: true })[0];
-  const { assistantRunOwner, handleAgentProjectAccessRequest, projectGrantForTurn } = load('./apps/api/agent-project-access-transport');
+  const { assistantRunOwner, browserBinding, handleAgentProjectAccessRequest, projectGrantForTurn } = load('./apps/api/agent-project-access-transport');
+  const { adminCookie } = load('./lib/auth');
   const { AGENT_PROJECT_GRANT_HEADER } = load('./packages/contracts/project-command');
   const origin = 'http://127.0.0.1:3210';
   const request = (method, { site = 'same-origin', cookie = 'browser=one', body, headers = {} } = {}) => new Request(origin + '/api/agent/project-access', {
@@ -63,8 +64,23 @@ test('project access is local, browser-bound, temporary and independently revoca
   assert.equal((await (await handleAgentProjectAccessRequest(request('GET'))).json()).available, false);
   process.env.SANMAO_LIFECYCLE = '1';
   process.env.SANMAO_NETWORK_MODE = 'lan';
-  assert.equal((await handleAgentProjectAccessRequest(request('POST', { body: { directory: project } }))).status, 403);
+  assert.equal((await handleAgentProjectAccessRequest(request('POST', { body: { directory: project } }))).status, 403,
+    'LAN mode without an admin cookie cannot bind local execution');
+  process.env.SANMAO_ADMIN_PASSWORD = 'fixture-lan-password';
+  const lanAdminCookie = adminCookie(new Request(origin + '/', { headers: { host: '127.0.0.1:3210' } })).split(';')[0];
+  const hostLanRequest = request('GET', { cookie: `browser=one; ${lanAdminCookie}` });
+  assert.ok(browserBinding(hostLanRequest), 'the authenticated host browser may use local execution in LAN mode');
+  assert.equal((await (await handleAgentProjectAccessRequest(hostLanRequest)).json()).available, true);
+  const remoteOrigin = 'http://192.0.2.18:3210';
+  const remoteLanRequest = new Request(remoteOrigin + '/api/agent/project-access', { headers: {
+    host: '192.0.2.18:3210', origin: remoteOrigin, 'sec-fetch-site': 'same-origin', cookie: lanAdminCookie,
+  } });
+  assert.equal(browserBinding(remoteLanRequest), null, 'a remote LAN browser cannot bind host execution even with an admin cookie');
+  assert.equal((await (await handleAgentProjectAccessRequest(remoteLanRequest)).json()).available, false);
+  assert.equal(browserBinding(request('GET', { cookie: `browser=one; ${lanAdminCookie}`, headers: { 'x-forwarded-for': '192.0.2.18' } })), null,
+    'forwarded remote clients cannot spoof a loopback host');
   process.env.SANMAO_NETWORK_MODE = 'local';
+  process.env.SANMAO_ADMIN_PASSWORD = '';
 
   const first = await grant();
   assert.equal(assistantRunOwner(request('GET', { cookie: first.cookie })), assistantRunOwner(request('GET')));

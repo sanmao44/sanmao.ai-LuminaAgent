@@ -121,6 +121,24 @@
   flex-wrap: wrap;
 }
 
+.activeStatus {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  max-width: min(520px, 100%);
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.activeStatusLabel {
+  flex: 0 0 auto;
+  color: var(--text);
+  font-weight: 600;
+}
+
 .connection {
   display: inline-flex;
   align-items: center;

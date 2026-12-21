@@ -57,6 +57,7 @@ export interface ToolExecutionAdapterBindings {
   projectTerminalDirectory?: string;
   projectFilesystem?: AgentProjectFilesystemPort;
   projectFilesystemDirectory?: string;
+  authorizeFullAccessProjectWrite?: () => Promise<boolean>;
   onProjectTerminalStep?: (step: AgentCommandStep) => void;
   assetDiscovery?: AgentAssetDiscoveryPort;
   agentPlanUpdate?: AgentPlanUpdatePort;
@@ -64,7 +65,7 @@ export interface ToolExecutionAdapterBindings {
 export type ToolCallRun = { results: ChatMessage[]; deferred?: true; stalled?: true };
 export type ToolExecutionAdapterDependencies = ToolExecutionAdapterBindings & { state: ToolRuntimeState };
 export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDependencies) {
-  const { state, observer, toolExecutionKind, mcpTools, toolDefinitions = mcpTools, reportToolProgress, agentToolProgress, latest, requestController, normalizeGeneratedFile, deliverGeneratedFile, skillContext, skillPorts, skillInstaller, canvasDocument, parseToolArguments, validateCanvasPatch, imagePorts, mcpPorts, artifactInfrastructure, saveArtifactToProject, agentRunId, executionPublicState, videoDownload, deliverVideoToProject, videoStoragePath, projectCommand, projectTerminal, projectTerminalJobs, projectTerminalDirectory, projectFilesystem, projectFilesystemDirectory, onProjectTerminalStep, assetDiscovery, agentPlanUpdate } = dependencies;
+  const { state, observer, toolExecutionKind, mcpTools, toolDefinitions = mcpTools, reportToolProgress, agentToolProgress, latest, requestController, normalizeGeneratedFile, deliverGeneratedFile, skillContext, skillPorts, skillInstaller, canvasDocument, parseToolArguments, validateCanvasPatch, imagePorts, mcpPorts, artifactInfrastructure, saveArtifactToProject, agentRunId, executionPublicState, videoDownload, deliverVideoToProject, videoStoragePath, projectCommand, projectTerminal, projectTerminalJobs, projectTerminalDirectory, projectFilesystem, projectFilesystemDirectory, authorizeFullAccessProjectWrite, onProjectTerminalStep, assetDiscovery, agentPlanUpdate } = dependencies;
   return async (input: { call: ToolRuntimeCall; policy: ToolPolicyDecision; args: Record<string, unknown>; executionContext?: unknown }): Promise<ToolCallRun> => {
     const { call, policy, args } = input;
     const executionContext = input.executionContext as { stepCalls: readonly ToolCall[]; callIndex: number } | undefined;
@@ -193,6 +194,7 @@ export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDep
           signal: requestController.signal,
           port: projectFilesystem,
           directory: projectFilesystemDirectory,
+          authorizeFullAccessProjectWrite,
         });
         results.push(execution.message);
         return { results };

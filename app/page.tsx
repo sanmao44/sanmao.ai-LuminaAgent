@@ -9556,8 +9556,12 @@ export default function Page() {
                                                                 message.role === 'assistant' && message.images?.length ? _jsx(AgentImageReview, { images: message.images }) : null,
                                                                 message.role === 'assistant' && /*#__PURE__*/ _jsx(AgentProgressSummary, {
                                                                     collapsible: true,
-                                                                    live: message.pending || message.retrying,
-                                                                    executionPlan: message.executionPlan,
+                                                                    live: message.pending || message.retrying || !!(
+                                                                        activeAssistantRunStatus
+                                                                        && activeAssistantRunStatus.runId === message.assistantRun?.runId
+                                                                        && ['running', 'pausing', 'paused', 'waiting_for_input', 'waiting_for_approval', 'executing_approval', 'cancelling'].includes(activeAssistantRunStatus.state)
+                                                                    ),
+                                                                    executionPlan: activeAssistantRunStatus?.runId && activeAssistantRunStatus.runId === message.assistantRun?.runId ? activeAssistantRunStatus.executionPlan || message.executionPlan : message.executionPlan,
                                                                     verificationSummary: message.verificationSummary,
                                                                     commandSteps: message.commandSteps,
                                                                     steps: message.activity?.steps?.length ? message.activity.steps : message.progressSteps
@@ -9964,7 +9968,7 @@ export default function Page() {
                                                                 /*#__PURE__*/ _jsxs("div", {
                                                                     className: "composer-utility-group",
                                                                     children: [
-                                                                        /*#__PURE__*/ _jsx(AgentProjectAccessControl, { ...projectAccess, directory: agentProjectDirectory, onSelectDirectory: (directory)=>handleAgentProjectChange(directory, activeChatId, projectSelectionDraftScope) }, activeChatId),
+                                                                        /*#__PURE__*/ _jsx(AgentProjectAccessControl, { ...projectAccess, directory: agentProjectDirectory, approvalPolicy: state.settings.mcpApprovalPolicy || 'trusted', onSelectDirectory: (directory)=>handleAgentProjectChange(directory, activeChatId, projectSelectionDraftScope) }, activeChatId),
                                                                         /*#__PURE__*/ _jsx(AgentTerminalPanel, { ref: agentTerminalPanelRef, directory: agentProjectDirectory, projectReady: agentTerminalProjectReady, showLauncher: false, onSessionActiveChange: setAgentTerminalSessionActive }),
                                                                         /*#__PURE__*/ _jsx(AgentComposerMoreMenu, {
                                                                             Icon: Icon,

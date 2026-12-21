@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd());
-const { defaultWritableProjectForAgentWork, isSoftwareProjectBuildRequest, priorSoftwareProjectBuildRequest } = load('./packages/agent-core/software-project-request');
+const { defaultWritableProjectForAgentWork, isSoftwareProjectBuildRequest, priorAgentProjectWorkRequest, priorSoftwareProjectBuildRequest } = load('./packages/agent-core/software-project-request');
 const { isAgentExplicitProjectCodeWorkRequest } = load('./packages/agent-core/interaction-mode');
 const projectExecution = load('./lib/agent/project-terminal-fallback');
 const { htmlFileRequirementIssues, isTextFileFallbackRequested, isHtmlFileGenerationRequested, makeTextFileFallbackCall } = load('./lib/agent/text-file-fallback');
@@ -53,6 +53,31 @@ test('software build corrections retain the original project task and do not ask
     { role: 'assistant', content: 'TypeScript 是……' },
     { role: 'user', content: '都要，继续做。' },
   ] }), null, 'an unrelated intervening request must not revive stale project work');
+});
+
+test('work-mode failure follow-up resumes the previous authorized project-code task', () => {
+  const projectTask = '请读取当前项目代码，找出明显 Bug 并修复，然后运行相关测试。';
+  const followUp = '可是我已经切换到工作模式了，但它还是不行。';
+  const messages = [
+    { role: 'user', content: projectTask },
+    { role: 'assistant', content: '我已切换到工作模式，接下来会直接执行项目任务。' },
+    { role: 'user', content: followUp },
+  ];
+  assert.equal(priorAgentProjectWorkRequest({ requestText: followUp, messages }), projectTask);
+  assert.equal(priorSoftwareProjectBuildRequest({ requestText: followUp, messages }), null);
+  assert.equal(defaultWritableProjectForAgentWork({
+    requestText: followUp, interactionMode: 'work', messages: messages.slice(0, -1), writableProjects: ['/work'],
+  }), '/work');
+  assert.equal(defaultWritableProjectForAgentWork({
+    requestText: followUp, interactionMode: 'work', messages: messages.slice(0, -1), writableProjects: ['/one', '/two'],
+  }), null, 'continuation must not broaden an ambiguous filesystem grant');
+  assert.equal(priorAgentProjectWorkRequest({ requestText: followUp, messages: [
+    ...messages.slice(0, 1),
+    { role: 'assistant', content: '我会处理这个项目。' },
+    { role: 'user', content: '换个话题，介绍一下 TypeScript。' },
+    { role: 'assistant', content: 'TypeScript 是……' },
+    { role: 'user', content: followUp },
+  ] }), null, 'an unrelated user task must not revive older project work');
 });
 
 test('software creation without a workspace enters the actual HTML artifact and verification lane', () => {

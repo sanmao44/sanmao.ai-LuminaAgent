@@ -589,7 +589,8 @@ export function describePendingCall(call: PendingToolCall): AgentApprovalCall {
     ...(call.projectTypecheck ? { operation: { type: 'project-typecheck', directory: call.projectTypecheck.directory } } : {}),
     ...(call.projectCommand ? { operation: { type: 'project-command', commandId: call.projectCommand.commandId, directory: call.projectCommand.directory } } : {}),
     ...(call.projectTerminal ? { operation: { type: 'project-terminal', directory: call.projectTerminal.directory, command: call.projectTerminal.command } } : {}),
-    ...(call.deviceInstall ? { operation: { type: 'install-package', packageId: call.deviceInstall.packageId, version: call.deviceInstall.version } } : {}),
+    ...(call.deviceInstall ? { operation: { type: 'install-package', packageId: call.deviceInstall.packageId,
+      version: call.deviceInstall.version, ...(call.deviceInstall.displayName ? { displayName: call.deviceInstall.displayName } : {}) } } : {}),
     ...(call.hyperframes ? { operation: { type: 'hyperframes-render', project: call.hyperframes.project, output: call.hyperframes.output } } : {}),
   };
 }

@@ -37,8 +37,8 @@ export function resolveCanvasImageRequestOperation(input: {
   modelId?: string;
   models?: readonly RegistryModel[];
 }): ImageRequestOperation {
-  if (input.hasMask) return "edit";
   if (input.requestMode !== "auto") return input.requestMode;
+  if (input.hasMask) return "edit";
   if (input.imageReferenceCount < 1) return "generate";
   if (input.imageReferenceCount > 1) return "reference-generate";
 
@@ -215,17 +215,18 @@ export function prepareCanvasImageReferenceRequest(input: {
 }
 
 export function canvasImageRequestOperation(
-  params: Partial<Pick<ImageCreationSettings, "mask" | "imageRequestMode" | "model">>,
+  params: Partial<Pick<ImageCreationSettings, "mask" | "model">>,
   options: {
+    requestMode?: ImageRequestMode;
     useCurrentImageAsReference?: boolean;
     imageReferenceCount?: number;
     models?: readonly RegistryModel[];
   } = {},
 ): ImageRequestMode {
-  const requestMode = params.imageRequestMode || "auto";
+  const requestMode = options.requestMode || "auto";
+  if (requestMode !== "auto") return requestMode;
   const hasMask = Boolean(params.mask && options.useCurrentImageAsReference !== false);
   if (hasMask) return "edit";
-  if (requestMode !== "auto") return requestMode;
   if (options.imageReferenceCount === undefined) return "auto";
   return resolveCanvasImageRequestOperation({
     requestMode,
@@ -239,6 +240,8 @@ export function canvasImageRequestOperation(
 export function canvasCurrentImageReferenceDefault(
   preference: boolean | undefined,
   hasLocalEditMask: boolean,
+  hasCurrentImage = false,
 ) {
-  return preference ?? hasLocalEditMask;
+  if (preference !== undefined) return preference;
+  return hasLocalEditMask || hasCurrentImage;
 }

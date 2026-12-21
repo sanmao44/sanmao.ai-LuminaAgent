@@ -28,6 +28,8 @@ export type AgentProjectFilesystemPort = {
   execute(input: {
     directory: string;
     request: AgentProjectFilesystemRequest;
+    /** Server-derived, request-local permission for the exact selected project root. */
+    writeAuthorization?: 'full-access-selected-project';
     signal?: AbortSignal;
   }): Promise<AgentProjectFilesystemResult>;
 };
