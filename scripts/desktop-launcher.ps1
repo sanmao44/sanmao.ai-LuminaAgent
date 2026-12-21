@@ -129,6 +129,25 @@ function Set-SanmaoLanFormStyle([System.Windows.Forms.Form]$form, [int]$width, [
   $form.ClientSize = New-Object System.Drawing.Size($width, $height)
 }
 
+function Set-SanmaoLanRoundedCorners([System.Windows.Forms.Control]$control, [int]$radius) {
+  if (-not $control -or $radius -le 0 -or $control.Width -le 0 -or $control.Height -le 0) { return }
+  $diameter = [Math]::Min($radius * 2, [Math]::Min($control.Width, $control.Height))
+  if ($diameter -le 1) { return }
+
+  $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+  $path.AddArc(0, 0, $diameter, $diameter, 180, 90)
+  $path.AddArc(($control.Width - $diameter), 0, $diameter, $diameter, 270, 90)
+  $path.AddArc(($control.Width - $diameter), ($control.Height - $diameter), $diameter, $diameter, 0, 90)
+  $path.AddArc(0, ($control.Height - $diameter), $diameter, $diameter, 90, 90)
+  $path.CloseFigure()
+
+  $roundedRegion = New-Object System.Drawing.Region($path)
+  $previousRegion = $control.Region
+  $control.Region = $roundedRegion
+  if ($previousRegion) { $previousRegion.Dispose() }
+  $path.Dispose()
+}
+
 function New-SanmaoLanHeader([int]$width, [string]$section, [string]$state, [System.Drawing.Color]$stateColor) {
   $header = New-Object System.Windows.Forms.Panel
   $header.Size = New-Object System.Drawing.Size($width, 76)
@@ -187,6 +206,9 @@ function New-SanmaoLanHeader([int]$width, [string]$section, [string]$state, [Sys
   $badge.Location = New-Object System.Drawing.Point(($width - 116), 25)
 
   $header.Controls.AddRange(@($accentLine, $brandMark, $brand, $subtitle, $badge))
+  Set-SanmaoLanRoundedCorners $accentLine 1
+  Set-SanmaoLanRoundedCorners $brandMark 8
+  Set-SanmaoLanRoundedCorners $badge 12
   return $header
 }
 
@@ -594,6 +616,7 @@ function Show-SanmaoStartupForm([string]$message) {
   $progressFill.Size = New-Object System.Drawing.Size(0, 14)
   $progressFill.Location = New-Object System.Drawing.Point(0, 0)
   $progressTrack.Controls.Add($progressFill)
+  Set-SanmaoLanRoundedCorners $progressTrack 7
 
   $note = New-Object System.Windows.Forms.Label
   $note.Text = $ui.StartingNote
@@ -678,7 +701,17 @@ function Update-SanmaoStartupForm([string]$message, [int]$percent = 0) {
   if ($script:StartingStatus) { $script:StartingStatus.Text = $message }
   if ($script:StartingPercentLabel) { $script:StartingPercentLabel.Text = "$percent%" }
   if ($script:StartingProgressFill -and $script:StartingProgressTrack) {
-    $script:StartingProgressFill.Width = [int][Math]::Round($script:StartingProgressTrack.Width * $percent / 100)
+    $fillWidth = [int][Math]::Round($script:StartingProgressTrack.Width * $percent / 100)
+    if ($script:StartingProgressFill.Width -ne $fillWidth) {
+      $script:StartingProgressFill.Width = $fillWidth
+      if ($fillWidth -gt 0) {
+        Set-SanmaoLanRoundedCorners $script:StartingProgressFill 7
+      } else {
+        $previousRegion = $script:StartingProgressFill.Region
+        $script:StartingProgressFill.Region = $null
+        if ($previousRegion) { $previousRegion.Dispose() }
+      }
+    }
   }
   if ($script:StartingTimeLabel -and $script:StartingProgressStartedAt) {
     $now = [DateTime]::UtcNow
