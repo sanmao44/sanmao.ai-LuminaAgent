@@ -7,6 +7,7 @@ type TooltipState = {
   left: number;
   top: number;
   placement: "top" | "bottom";
+  preferredPlacement?: "top";
   anchorLeft: number;
   anchorTop: number;
   anchorBottom: number;
@@ -29,13 +30,15 @@ export default function GlobalHoverTooltips() {
     const left = Math.max(margin + bounds.width / 2, Math.min(maxLeft, tooltip.anchorLeft));
     const aboveSpace = tooltip.anchorTop - gap - margin;
     const belowSpace = window.innerHeight - margin - tooltip.anchorBottom - gap;
-    const placement: TooltipState["placement"] = aboveSpace >= bounds.height
-      ? "top"
-      : belowSpace >= bounds.height
-        ? "bottom"
-        : aboveSpace >= belowSpace ? "top" : "bottom";
+    const placement: TooltipState["placement"] = tooltip.preferredPlacement ?? (
+      aboveSpace >= bounds.height
+        ? "top"
+        : belowSpace >= bounds.height
+          ? "bottom"
+          : aboveSpace >= belowSpace ? "top" : "bottom"
+    );
     const top = placement === "top"
-      ? Math.max(margin + bounds.height, tooltip.anchorTop - gap)
+      ? Math.max(tooltip.preferredPlacement ? bounds.height : margin + bounds.height, tooltip.anchorTop - gap)
       : Math.min(window.innerHeight - margin - bounds.height, Math.max(margin, tooltip.anchorBottom + gap));
 
     if (
@@ -56,15 +59,49 @@ export default function GlobalHoverTooltips() {
     let activeElement: HTMLElement | null = null;
     let showTimer: number | undefined;
 
+    const hasVisibleText = (element: HTMLElement) => /[\p{L}\p{N}]/u.test(element.innerText);
+    const isTextTruncated = (element: HTMLElement) => {
+      const style = window.getComputedStyle(element);
+      const lineClamp = style.getPropertyValue("-webkit-line-clamp") || style.getPropertyValue("line-clamp");
+      return (
+        (style.textOverflow === "ellipsis" && element.scrollWidth > element.clientWidth + 1) ||
+        (Boolean(lineClamp && lineClamp !== "none") && element.scrollHeight > element.clientHeight + 1)
+      );
+    };
+    const shortTooltipLimit = (element: HTMLElement) => {
+      const style = window.getComputedStyle(element);
+      const lineClamp = style.getPropertyValue("-webkit-line-clamp") || style.getPropertyValue("line-clamp");
+      return lineClamp && lineClamp !== "none" || element.tagName === "P" || element.tagName === "BLOCKQUOTE" ? 48 : 80;
+    };
+
+    const isCloseTooltip = (value: string | null | undefined) => Boolean(value?.trim().startsWith("关闭"));
+    const isCloseAction = (element: HTMLElement) => isCloseTooltip(element.getAttribute("aria-label")) || isCloseTooltip(element.getAttribute("title"));
+
     const syncActionTooltip = (element: HTMLElement) => {
       if (element === activeElement) return;
       const label = element.getAttribute("aria-label")?.trim();
       const currentTitle = element.getAttribute("title");
       const generatedTitle = generatedActionTitles.get(element);
-      const hasVisibleText = /[\p{L}\p{N}]/u.test(element.innerText);
+      if (isCloseAction(element)) {
+        if (currentTitle !== null) element.removeAttribute("title");
+        element.removeAttribute("data-tooltip");
+        generatedActionTitles.delete(element);
+        return;
+      }
+      const visibleText = hasVisibleText(element);
 
-      if (element.hasAttribute("data-tooltip") || element.matches(".sidebar-toggle") || hasVisibleText) {
+      if (element.closest("[data-global-tooltip-disabled]") || element.hasAttribute("data-tooltip") || element.matches(".sidebar-toggle")) {
+        if (currentTitle !== null && (element.closest("[data-global-tooltip-disabled]") || element.hasAttribute("data-tooltip"))) {
+          element.removeAttribute("title");
+        }
         if (generatedTitle !== undefined && currentTitle === generatedTitle) element.removeAttribute("title");
+        generatedActionTitles.delete(element);
+        return;
+      }
+
+      if (visibleText) {
+        const titleIsTooLong = (currentTitle?.trim().length || 0) > 80;
+        if (currentTitle !== null && (!isTextTruncated(element) || titleIsTooLong)) element.removeAttribute("title");
         generatedActionTitles.delete(element);
         return;
       }
@@ -101,9 +138,17 @@ export default function GlobalHoverTooltips() {
 
     const syncTruncatedTextTooltip = (element: HTMLElement) => {
       if (element === activeElement) return;
-      if (element.hasAttribute("data-tooltip")) {
+      if (isCloseAction(element)) {
         if (observedTextElements.delete(element)) resizeObserver?.unobserve(element);
         removeGeneratedTextTitle(element);
+        if (element.hasAttribute("title")) element.removeAttribute("title");
+        element.removeAttribute("data-tooltip");
+        return;
+      }
+      if (element.closest("[data-global-tooltip-disabled]") || element.closest("[data-tooltip]")) {
+        if (observedTextElements.delete(element)) resizeObserver?.unobserve(element);
+        removeGeneratedTextTitle(element);
+        if (element.hasAttribute("title")) element.removeAttribute("title");
         return;
       }
       const style = window.getComputedStyle(element);
@@ -128,10 +173,14 @@ export default function GlobalHoverTooltips() {
         (hasLineClamp && element.scrollHeight > element.clientHeight + 1);
       const text = (element.textContent || "").replace(/\s+/g, " ").trim();
       const fullText = text || element.getAttribute("aria-label")?.trim() || "";
-      const maxTooltipLength =
-        hasLineClamp || element.tagName === "P" || element.tagName === "BLOCKQUOTE"
-          ? 48
-          : 80;
+      if (isCloseTooltip(fullText)) {
+        if (observedTextElements.delete(element)) resizeObserver?.unobserve(element);
+        removeGeneratedTextTitle(element);
+        if (element.hasAttribute("title")) element.removeAttribute("title");
+        element.removeAttribute("data-tooltip");
+        return;
+      }
+      const maxTooltipLength = shortTooltipLimit(element);
       const shouldShowTooltip = isTruncated && fullText.length > 0 && fullText.length <= maxTooltipLength;
       const currentTitle = element.getAttribute("title");
       const generatedTitle = generatedTextTitles.get(element);
@@ -157,9 +206,38 @@ export default function GlobalHoverTooltips() {
       }
     };
 
+    const syncVisibleTextTooltip = (element: HTMLElement) => {
+      if (element === activeElement) return;
+      if (isCloseAction(element)) {
+        if (element.hasAttribute("title")) element.removeAttribute("title");
+        element.removeAttribute("data-tooltip");
+        generatedActionTitles.delete(element);
+        generatedTextTitles.delete(element);
+        return;
+      }
+      const visibleText = hasVisibleText(element);
+      if (element.hasAttribute("data-tooltip") && visibleText && !isTextTruncated(element)) {
+        element.removeAttribute("data-tooltip");
+      }
+      if (element.closest("[data-tooltip]")) return;
+      const isDisabled = Boolean(element.closest("[data-global-tooltip-disabled]"));
+      if (!isDisabled && !visibleText) return;
+
+      const textLength = (element.textContent || "").replace(/\s+/g, " ").trim().length;
+      const titleLength = element.getAttribute("title")?.trim().length || 0;
+      const limit = shortTooltipLimit(element);
+      if (!isDisabled && isTextTruncated(element) && textLength <= limit && titleLength <= limit) return;
+
+      if (element.hasAttribute("title")) element.removeAttribute("title");
+      generatedActionTitles.delete(element);
+      generatedTextTitles.delete(element);
+    };
+
     const syncElement = (element: Element) => {
       if (!(element instanceof HTMLElement)) return;
+      if (element === activeElement && isCloseAction(element)) dismissTooltip();
       if (element.matches(ACTION_SELECTOR)) syncActionTooltip(element);
+      syncVisibleTextTooltip(element);
       syncTruncatedTextTooltip(element);
     };
 
@@ -190,7 +268,8 @@ export default function GlobalHoverTooltips() {
       if (!(target instanceof Element)) return null;
       const element = target.closest<HTMLElement>(TOOLTIP_SELECTOR);
       if (!(element instanceof HTMLElement)) return null;
-      if (element.closest("[data-tooltip]")) return null;
+      if (isCloseAction(element) || element.closest("[data-tooltip]") || element.closest("[data-global-tooltip-disabled]")) return null;
+      if (hasVisibleText(element) && (!isTextTruncated(element) || (element.textContent || "").trim().length > shortTooltipLimit(element))) return null;
       return element;
     };
 
@@ -234,9 +313,10 @@ export default function GlobalHoverTooltips() {
         }
         const rect = element.getBoundingClientRect();
         const center = rect.left + rect.width / 2;
-        const placement: TooltipState["placement"] = rect.top > 56 ? "top" : "bottom";
+        const preferredPlacement = element.getAttribute("data-global-tooltip-placement") === "top" ? "top" : undefined;
+        const placement: TooltipState["placement"] = preferredPlacement ?? (rect.top > 56 ? "top" : "bottom");
         const top = placement === "top" ? Math.max(8, rect.top - 8) : Math.min(window.innerHeight - 8, rect.bottom + 8);
-        setTooltip({ text, left: center, top, placement, anchorLeft: center, anchorTop: rect.top, anchorBottom: rect.bottom });
+        setTooltip({ text, left: center, top, placement, preferredPlacement, anchorLeft: center, anchorTop: rect.top, anchorBottom: rect.bottom });
       }, 420);
     };
 
@@ -291,7 +371,7 @@ export default function GlobalHoverTooltips() {
       childList: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ["aria-label", "class", "data-tooltip"],
+      attributeFilter: ["aria-label", "class", "data-tooltip", "title", "data-global-tooltip-disabled", "data-global-tooltip-placement"],
     });
     document.addEventListener("pointerover", handlePointerOver);
     document.addEventListener("pointerout", handlePointerOut);

@@ -2807,7 +2807,7 @@ export default function CanvasAgentDock({
           <button type="button" onClick={clearSession} title="新建对话" aria-label="新建对话">
             <WorkspaceIcon name="plus" size={16} />
           </button>
-          <button type="button" onClick={() => onToggle(false)} title="收起 Agent 助手" aria-label="收起 Agent 助手">
+          <button type="button" onClick={() => onToggle(false)} title="收起 Agent 助手" aria-label="收起 Agent 助手" data-global-tooltip-placement="top">
             <WorkspaceIcon name="minus" size={16} />
           </button>
         </div>

@@ -14,8 +14,9 @@
   font-family: inherit;
   font-size: 12px;
   line-height: 1.45;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
+  overflow-wrap: normal;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   pointer-events: none;
   transform: translate(-50%, -100%);
 }

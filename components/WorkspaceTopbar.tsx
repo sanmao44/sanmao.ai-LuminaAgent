@@ -73,20 +73,20 @@ export default function WorkspaceTopbar({
         </button>
       </nav>
       <div className="top-actions">
-        <span className={`topbar-sync-status ${syncTone}`} role="status" aria-live="polite" aria-label={syncTitle} title={`${syncTitle}。${syncStatus === 'conflict' ? '系统会自动重试同步。' : syncStatus === 'error' ? '请检查本地服务后重试。' : ''}`}>
+        <span className={`topbar-sync-status ${syncTone}`} role="status" aria-live="polite" aria-label={syncTitle}>
           <span className="topbar-status-dot" aria-hidden="true" />
           <span className="topbar-sync-copy"><strong>工作区</strong><small>{syncLabel}</small></span>
         </span>
-        <button type="button" className={`ui-control topbar-task-status ${section === 'logs' ? 'active' : ''}`} onClick={onGoTasks} aria-label={`打开任务记录，${taskTitle}`} title={taskTitle} aria-live="polite">
+        <button type="button" className={`ui-control topbar-task-status ${section === 'logs' ? 'active' : ''}`} onClick={onGoTasks} aria-label={`打开任务记录，${taskTitle}`} aria-live="polite">
           <span className={`topbar-status-dot ${taskTone}`} aria-hidden="true" />
           <Icon name="logs" size={18} />
           <span className="topbar-task-copy"><strong>任务记录</strong><small>{taskLabel}</small></span>
         </button>
         {agentSources}
-        <Link href="/canvas" className="super-canvas-entry" aria-label="超级画布" data-tooltip="超级画布 · 无限画布" onClick={onCanvasClick}>
+        <Link href="/canvas" className="super-canvas-entry" aria-label="超级画布" onClick={onCanvasClick}>
           <Icon name="canvas" size={18} /><span>超级画布</span>
         </Link>
-        <button type="button" className="ui-control ui-control--icon theme-toggle" aria-label={theme === 'light' ? '切换深色主题' : '切换浅色主题'} onClick={onToggleTheme}>
+        <button type="button" className="ui-control ui-control--icon theme-toggle" aria-label={theme === 'light' ? '切换深色主题' : '切换浅色主题'} data-global-tooltip-disabled onClick={onToggleTheme}>
           <Icon name={theme === 'light' ? 'moon' : 'sun'} size={16} /><span>{theme === 'light' ? '深色' : '浅色'}</span>
         </button>
       </div>

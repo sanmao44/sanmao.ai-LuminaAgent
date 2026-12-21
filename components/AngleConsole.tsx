@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-id';
 
 import WorkspaceIcon from '@/components/WorkspaceIcon';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -801,7 +802,7 @@ function ThreeCameraPreview({ camera, output, theme, humanMode, customHumanFile,
             guideRenderer.setSize(captureOutput.width, captureOutput.height, false);
             guideRenderer.render(scene, guideCamera);
             const dataUrl = guideRenderer.domElement.toDataURL('image/webp', 0.9);
-            return { id: `angle-guide-${crypto.randomUUID()}`, kind: 'image', name: `中性构图导引-${captureOutput.width}x${captureOutput.height}.webp`, url: dataUrl, dataUrl };
+            return { id: `angle-guide-${createClientUuid()}`, kind: 'image', name: `中性构图导引-${captureOutput.width}x${captureOutput.height}.webp`, url: dataUrl, dataUrl };
           } finally {
             scene.background = savedBackground;
             scene.overrideMaterial = savedOverride;
@@ -1578,7 +1579,7 @@ export default function AngleConsole({ theme, reference, initialCamera, initialC
   };
   return <section className="angle-page angle-viewpoint-console" onPaste={handlePaste} onDragStart={(event) => { if ((event.target as HTMLElement).closest('img')) event.preventDefault(); }} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); const files = Array.from(event.dataTransfer.files || []).filter((file) => file.type.startsWith('image/')); if (files.length) { replaceReferenceFiles(files); onNotify(`已添加 ${files.length} 张参考图`); } }}>
     <header className="angle-console-topbar">
-      <div className="angle-console-brand-group"><button type="button" className="angle-brand" onClick={onExit} title="返回 SANMAO.AI"><div className="angle-logo"><img src="/brand-mark.png" alt="" /></div><div><b>ANGLE CONTROL</b><small>CAMERA VIEW GENERATOR</small></div></button><button type="button" className="angle-exit-button" onClick={onExit} title="返回 SANMAO.AI"><span className="angle-exit-icon" aria-hidden="true"><svg viewBox="0 0 18 18" focusable="false"><path d="M8 4.5 4.5 8 8 11.5" /><path d="M4.8 8H13.5" /></svg></span><span className="angle-exit-label">返回 SANMAO.AI</span></button></div>
+      <div className="angle-console-brand-group"><button type="button" className="angle-brand" onClick={onExit}><div className="angle-logo"><img src="/brand-mark.png" alt="" /></div><div><b>ANGLE CONTROL</b><small>CAMERA VIEW GENERATOR</small></div></button><button type="button" className="angle-exit-button" onClick={onExit}><span className="angle-exit-icon" aria-hidden="true"><svg viewBox="0 0 18 18" focusable="false"><path d="M8 4.5 4.5 8 8 11.5" /><path d="M4.8 8H13.5" /></svg></span><span className="angle-exit-label">返回 SANMAO.AI</span></button></div>
       <div className="angle-console-actions">
         {onSaveAsNode && <button type="button" className="angle-top-button angle-top-save" onClick={() => onSaveAsNode({ camera, cameraStart, subjectType: viewpoint.subjectType, cameraMode: viewpoint.mode, lighting: viewpoint.lighting, angleNote: note, angleGuide: viewpoint.guide && viewpoint.changeView, output: angleOutput })} disabled={busy}>保存为节点</button>}
         <button type="button" className="angle-top-button angle-top-help" onClick={() => setHelpOpen(true)} aria-haspopup="dialog" aria-expanded={helpOpen}><span aria-hidden="true">?</span>使用说明</button>

@@ -92,7 +92,6 @@ export default function ProviderList({
                 type="button"
                 disabled={!isManualModelProvider(provider)}
                 onClick={() => onOpenManualModelDialog(provider)}
-                title="手动登记模型"
               >
                 手动添加模型
               </button>

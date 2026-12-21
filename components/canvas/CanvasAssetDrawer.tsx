@@ -501,6 +501,7 @@ export default function CanvasAssetDrawer({
               onClick={() => setDrawerCollapsed(true)}
               aria-label="收起资产中心"
               title="收起为窄轨"
+              data-global-tooltip-placement="top"
             >
               <WorkspaceIcon name="minus" size={16} />
             </button>
@@ -511,10 +512,11 @@ export default function CanvasAssetDrawer({
               aria-label={expanded ? "还原资产中心" : "展开资产中心"}
               aria-pressed={expanded}
               title={expanded ? "还原面板" : "展开资产中心"}
+              data-global-tooltip-placement="top"
             >
               <WorkspaceIcon name={expanded ? "shrink" : "full"} size={16} />
             </button>
-            <button type="button" onClick={onClose} aria-label="关闭资产中心">
+            <button type="button" onClick={onClose} aria-label="关闭资产中心" data-global-tooltip-disabled>
               <WorkspaceIcon name="close" size={16} />
             </button>
           </div>
