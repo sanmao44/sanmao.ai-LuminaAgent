@@ -19,12 +19,9 @@ test('Suno SU2 music payload fixes n=1 and only emits its documented options', (
 });
 
 test('Suno utility workflows map model-specific URL, task, timing, and stem fields', () => {
-  assert.deepEqual(provider.buildCangyuanMusicPayload('suno-extend-audio', {
+  assert.throws(() => provider.buildCangyuanMusicPayload('suno-extend-audio', {
     prompt: 'continue with a soft piano outro', uploadUrl: 'https://cdn.example.test/source.mp3', continueAt: '32.5',
-  }), {
-    model: 'suno-extend-audio', prompt: 'continue with a soft piano outro', n: 1,
-    upload_url: 'https://cdn.example.test/source.mp3', continue_at: '32.5',
-  });
+  }), /已停止新建任务/);
   assert.deepEqual(provider.buildCangyuanMusicPayload('suno-mashup', {
     prompt: 'combine a piano piece with soft strings',
     uploadUrls: ['https://cdn.example.test/a.mp3', 'https://cdn.example.test/b.mp3'],
@@ -71,23 +68,18 @@ test('Suno utility workflows map model-specific URL, task, timing, and stem fiel
     model: 'suno-add-instrumental', prompt: 'add a light piano accompaniment', n: 1,
     upload_url: 'https://cdn.example.test/vocal.mp3', tags: 'piano, gentle',
   });
-  assert.throws(() => provider.buildCangyuanMusicPayload('suno-extend-audio', {
-    prompt: 'extend', uploadUrl: 'http://127.0.0.1/song.mp3',
+  assert.throws(() => provider.buildCangyuanMusicPayload('suno-add-instrumental', {
+    prompt: 'add accompaniment', uploadUrl: 'http://127.0.0.1/song.mp3',
   }), /公网音频地址/);
 });
 
-test('Suno v6 payload maps all documented creation fields without sending references', () => {
+test('Suno v6 payload maps documented creation fields without sending references', () => {
   assert.deepEqual(provider.buildCangyuanMusicPayload('suno-v6', {
-    prompt: 'Dream pop with soft synths', title: 'Night Drive', style_text: 'dream pop', instrumental: false,
-    duration: 180, n: 1, audioWeight: 0.4, negativeTags: 'metal', personaId: 'persona-1',
-    personaModel: 'future-compatible-model', styleWeight: 0.7, version: 'v6-wild', vocalGender: 'f',
-    weirdnessConstraint: 0.2,
+    prompt: 'Dream pop with soft synths', title: 'Night Drive', style_text: 'dream pop',
+    instrumental: true, n: 1,
   }), {
     model: 'suno-v6', prompt: 'Dream pop with soft synths', n: 1,
-    instrumental: false,
-    title: 'Night Drive', style_text: 'dream pop', duration: 180, audio_weight: 0.4,
-    negative_tags: 'metal', personaId: 'persona-1', personaModel: 'future-compatible-model',
-    style_weight: 0.7, version: 'v6-wild', vocal_gender: 'f', weirdness_constraint: 0.2,
+    title: 'Night Drive', style_text: 'dream pop', instrumental: true,
   });
 });
 
@@ -179,20 +171,20 @@ test('music payload rejects unprofiled models, unsupported fields, and values ou
   assert.throws(() => provider.buildCangyuanMusicPayload('suno-v6', { prompt: 'Song', n: 2 }), /n 目前只支持 1/);
   assert.throws(() => provider.buildCangyuanMusicPayload('suno-v6', { prompt: 'Song', duration: 9 }), /10–360/);
   assert.throws(() => provider.buildCangyuanMusicPayload('suno-v6', { prompt: 'Song', styleWeight: 1.1 }), /0–1/);
-  assert.throws(() => provider.buildCangyuanMusicPayload('suno-v6', { prompt: 'Song', version: '  ' }), /生成版本不能为空/);
+  assert.throws(() => provider.buildCangyuanMusicPayload('suno-v6', { prompt: 'Song', version: '  ' }), /不支持这些音乐参数.*version/);
   assert.throws(() => provider.buildCangyuanMusicPayload('suno-v6', { prompt: 'Song', vocalGender: '  ' }), /人声类型不能为空/);
   assert.throws(() => provider.buildCangyuanMusicPayload('suno-v6', { prompt: 'Song', referenceImage: 'https://example.test/a.png' }), /未支持的音乐参数/);
   assert.throws(() => provider.buildCangyuanMusicPayload('su2-suno-v6', { prompt: 'Song', sourceTaskId: 'job-1' }), /不支持这些音乐参数/);
   assert.throws(() => provider.buildCangyuanMusicPayload('suno-v6', { prompt: 'Song', sourceTaskId: 'job-1' }), /不支持这些音乐参数/);
   assert.throws(() => provider.buildCangyuanMusicPayload('suno-v6', { prompt: 'Song', sourceAudioId: 'audio-1' }), /不支持这些音乐参数/);
   assert.throws(() => provider.buildCangyuanMusicPayload('suno-v6', { prompt: 'Song', sourceTrack: 0 }), /不支持这些音乐参数/);
-  assert.throws(() => provider.buildCangyuanMusicPayload('suno-extend-audio', { uploadUrl: 'https://cdn.example.test/source.mp3' }), /请输入音乐生成描述/);
+  assert.throws(() => provider.buildCangyuanMusicPayload('suno-extend-audio', { uploadUrl: 'https://cdn.example.test/source.mp3' }), /已停止新建任务/);
   assert.throws(() => provider.buildCangyuanMusicPayload('suno-replace-section', {
     prompt: 'bridge', sourceTaskId: 'job-1', infillStartS: '20', infillEndS: '10',
   }), /infillEndS 必须大于/);
   assert.throws(() => provider.buildCangyuanMusicPayload('suno-extend-audio', {
     prompt: 'bridge', uploadUrl: 'https://cdn.example.test/source.mp3', continueAt: 20,
-  }), /continueAt 必须是字符串/);
+  }), /已停止新建任务/);
   assert.throws(() => provider.buildCangyuanMusicPayload('suno-stem', {
     audioUrl: 'https://cdn.example.test/song.wav', stemType: 'split_stem_advanced', stemName: '  ',
   }), /高级分轨必须填写轨道名称/);
@@ -201,10 +193,10 @@ test('music payload rejects unprofiled models, unsupported fields, and values ou
   }), /sourceTrack 必须是 0–11/);
 });
 
-test('Suno music suggestions remain open to server-supported values', () => {
-  assert.deepEqual(provider.buildCangyuanMusicPayload('suno-v6', {
+test('prompt music suggestions preserve server-supported values', () => {
+  assert.deepEqual(provider.buildCangyuanMusicPayload('mureka-v9.5', {
     prompt: 'Song', version: ' future-v7 ', vocalGender: ' future-voice ',
-  }), { model: 'suno-v6', prompt: 'Song', n: 1, version: 'future-v7', vocal_gender: 'future-voice' });
+  }), { model: 'mureka-v9.5', prompt: 'Song', n: 1, version: 'future-v7', vocalGender: 'future-voice' });
   assert.deepEqual(provider.buildCangyuanMusicPayload('suno-stem', {
     audioUrl: 'https://cdn.example.test/track.wav', stemType: ' future-separation ',
   }), { model: 'suno-stem', n: 1, audio_url: 'https://cdn.example.test/track.wav', type: 'future-separation' });
@@ -239,7 +231,7 @@ test('Suno persona requires and maps its documented extraction fields', () => {
   }), /必须提供 sourceTaskId/);
 });
 
-test('Lyria and Suno SFX emit only their documented music options', () => {
+test('Lyria emits documented options and retired Suno SFX rejects new tasks', () => {
   assert.deepEqual(provider.buildCangyuanMusicPayload('lyria-3-pro', {
     prompt: 'cinematic strings', title: 'Northbound', lyrics: 'Hold the light', instrumental: false,
     duration: 184, seed: 12, bpm: 92, audio_format: 'wav', n: 1,
@@ -247,19 +239,16 @@ test('Lyria and Suno SFX emit only their documented music options', () => {
     model: 'lyria-3-pro', prompt: 'cinematic strings', n: 1, instrumental: false,
     title: 'Northbound', lyrics: 'Hold the light', duration: 184, seed: 12, bpm: 92, audio_format: 'wav',
   });
-  assert.deepEqual(provider.buildCangyuanMusicPayload('suno-sfx', {
+  assert.throws(() => provider.buildCangyuanMusicPayload('suno-sfx', {
     prompt: 'a wooden door closes', sound_key: 'custom-key', sound_loop: true, sound_tempo: 82.5, version: 'v8-experimental',
-  }), {
-    model: 'suno-sfx', prompt: 'a wooden door closes', n: 1,
-    sound_key: 'custom-key', sound_loop: true, sound_tempo: 82.5, version: 'v8-experimental',
-  });
+  }), /已停止新建任务/);
 });
 
-test('Lyria and Suno SFX validate their documented ranges and do not accept each other model fields', () => {
+test('Lyria validates ranges and retired Suno SFX rejects new tasks', () => {
   assert.throws(() => provider.buildCangyuanMusicPayload('lyria-3.5', { prompt: 'song', duration: 301 }), /5–300/);
   assert.throws(() => provider.buildCangyuanMusicPayload('lyria-3.5', { prompt: 'song', bpm: 29 }), /30–300/);
   assert.throws(() => provider.buildCangyuanMusicPayload('lyria-3.5', { prompt: 'song', style_text: 'pop' }), /不支持这些音乐参数/);
-  assert.throws(() => provider.buildCangyuanMusicPayload('suno-sfx', { prompt: 'rain', lyrics: 'lyrics' }), /不支持这些音乐参数/);
+  assert.throws(() => provider.buildCangyuanMusicPayload('suno-sfx', { prompt: 'rain', lyrics: 'lyrics' }), /已停止新建任务/);
 });
 
 test('music input bounds follow the documented model profile and do not invent workflow text limits', () => {
@@ -269,14 +258,13 @@ test('music input bounds follow the documented model profile and do not invent w
   assert.throws(() => provider.buildCangyuanMusicPayload('lyria-3.5', { prompt: 'song', duration: 4 }), /5–300/);
   assert.throws(() => provider.buildCangyuanMusicPayload('lyria-3.5', { prompt: 'song', seed: 2_147_483_648 }), /固定生成编号.*0–2147483647/);
 
-  assert.equal(provider.buildCangyuanMusicPayload('suno-v6', { prompt: 'song', duration: 360 }).duration, 360);
-  assert.throws(() => provider.buildCangyuanMusicPayload('suno-v6', { prompt: 'song', duration: 361 }), /10–360/);
-  assert.throws(() => provider.buildCangyuanMusicPayload('suno-v6', { prompt: 'song', style_text: 'x'.repeat(1_001) }), /最多 1000 个字符/);
+  assert.equal(provider.buildCangyuanMusicPayload('suno-v6', { prompt: 'song', duration: 360, instrumental: true, sunoPreview: true }).duration, 360);
+  assert.throws(() => provider.buildCangyuanMusicPayload('suno-v6', { prompt: 'song', duration: 361, instrumental: true, sunoPreview: true }), /10–360/);
+  assert.throws(() => provider.buildCangyuanMusicPayload('suno-v6', { prompt: 'song', style_text: 'x'.repeat(201) }), /最多 200 个字符/);
 
-  const longStyle = provider.buildCangyuanMusicPayload('suno-extend-audio', {
+  assert.throws(() => provider.buildCangyuanMusicPayload('suno-extend-audio', {
     prompt: 'continue', style_text: 'x'.repeat(1_001), uploadUrl: 'https://cdn.example.test/source.wav',
-  });
-  assert.equal(longStyle.style_text.length, 1_001);
+  }), /已停止新建任务/);
 
   const longLyrics = provider.buildCangyuanMusicPayload('suno-replace-section', {
     prompt: 'replace', lyrics: 'x'.repeat(20_001), sourceTaskId: 'source-job', infillStartS: '1', infillEndS: '3',
@@ -284,48 +272,31 @@ test('music input bounds follow the documented model profile and do not invent w
   assert.equal(longLyrics.lyrics.length, 20_001);
 });
 
-test('Tripo3D payload applies documented defaults and requires an image for its default mode', () => {
-  assert.deepEqual(provider.buildCangyuanThreeDPayload('tripo3d', { prompt: 'A wooden boat', mode: 'text-to-3d' }), {
-    model: 'tripo3d', prompt: 'A wooden boat', mode: 'text-to-3d', texture: 'standard', pbr: false,
-  });
-  assert.throws(() => provider.buildCangyuanThreeDPayload('tripo3d', { prompt: 'A wooden boat' }), /必须提供公网图片地址/);
-  assert.deepEqual(provider.buildCangyuanThreeDPayload('tripo3d', {
-    prompt: 'A wooden boat', imageUrl: 'https://cdn.example.test/boat.png',
-  }), {
-    model: 'tripo3d', prompt: 'A wooden boat', mode: 'image-to-3d',
-    image_url: 'https://cdn.example.test/boat.png', texture: 'standard', pbr: false,
-  });
-  assert.deepEqual(provider.buildCangyuanThreeDPayload('tripo3d', {
-    prompt: 'A wooden boat', mode: 'image-to-3d', imageUrl: 'https://cdn.example.test/boat.png', texture: 'HD', pbr: true,
-  }), {
-    model: 'tripo3d', prompt: 'A wooden boat', mode: 'image-to-3d',
-    image_url: 'https://cdn.example.test/boat.png', texture: 'HD', pbr: true,
-  });
+test('retired Tripo3D model rejects new generation tasks', () => {
+  assert.throws(() => provider.buildCangyuanThreeDPayload('tripo3d', {
+    prompt: 'A wooden boat', mode: 'text-to-3d',
+  }), /已停止新建任务/);
 });
 
-test('Tripo3D requires a prompt in both generation modes', () => {
-  assert.throws(() => provider.buildCangyuanThreeDPayload('tripo3d', {
+test('Tripo v3.1 accepts image-only input and requires a prompt for text generation', () => {
+  assert.deepEqual(provider.buildCangyuanThreeDPayload('tripo3d-v3.1', {
     prompt: '', mode: 'image-to-3d', imageUrl: 'https://cdn.example.test/boat.png',
-  }), /必须提供物体描述/);
-  assert.deepEqual(provider.buildCangyuanThreeDPayload('tripo3d', {
-    prompt: 'A carved wooden boat', mode: 'image-to-3d', imageUrl: 'https://cdn.example.test/boat.png',
   }), {
-    model: 'tripo3d', prompt: 'A carved wooden boat', mode: 'image-to-3d', image_url: 'https://cdn.example.test/boat.png',
-    texture: 'standard', pbr: false,
+    model: 'tripo3d-v3.1', mode: 'image-to-3d', image_url: 'https://cdn.example.test/boat.png',
   });
-  assert.throws(() => provider.buildCangyuanThreeDPayload('tripo3d', {
+  assert.throws(() => provider.buildCangyuanThreeDPayload('tripo3d-v3.1', {
     prompt: '', mode: 'text-to-3d',
   }), /必须提供物体描述/);
 });
 
 test('Tripo3D payload rejects unsupported URL, enum, type, and model-name variants', () => {
-  assert.throws(() => provider.buildCangyuanThreeDPayload('tripo3d', { prompt: 'Boat', mode: 'image-to-3d' }), /公网图片地址/);
-  assert.throws(() => provider.buildCangyuanThreeDPayload('tripo3d', { prompt: 'Boat', mode: 'text-to-3d', imageUrl: 'https://cdn.example.test/a.png' }), /不能同时/);
-  assert.throws(() => provider.buildCangyuanThreeDPayload('tripo3d', { prompt: 'Boat', imageUrl: 'data:image/png;base64,AA==' }), /公网图片地址/);
-  assert.throws(() => provider.buildCangyuanThreeDPayload('tripo3d', { prompt: 'Boat', imageUrl: 'https://192.168.1.12/boat.png' }), /公网图片地址/);
-  assert.throws(() => provider.buildCangyuanThreeDPayload('tripo3d', { prompt: 'Boat', mode: 'text-to-3d', texture: '' }), /texture 必须/);
-  assert.throws(() => provider.buildCangyuanThreeDPayload('tripo3d', { prompt: 'Boat', mode: 'text-to-3d', pbr: 'false' }), /pbr 必须/);
-  assert.throws(() => provider.buildCangyuanThreeDPayload('tripo3d', { prompt: 'Boat', mode: 'text-to-3d', imageUrl: 42 }), /imageUrl 必须/);
+  assert.throws(() => provider.buildCangyuanThreeDPayload('tripo3d-v3.1', { prompt: 'Boat', mode: 'image-to-3d' }), /公网图片地址/);
+  assert.throws(() => provider.buildCangyuanThreeDPayload('tripo3d-v3.1', { prompt: 'Boat', mode: 'text-to-3d', imageUrl: 'https://cdn.example.test/a.png' }), /不能同时/);
+  assert.throws(() => provider.buildCangyuanThreeDPayload('tripo3d-v3.1', { prompt: 'Boat', imageUrl: 'data:image/png;base64,AA==' }), /公网图片地址/);
+  assert.throws(() => provider.buildCangyuanThreeDPayload('tripo3d-v3.1', { prompt: 'Boat', imageUrl: 'https://192.168.1.12/boat.png' }), /公网图片地址/);
+  assert.throws(() => provider.buildCangyuanThreeDPayload('tripo3d-v3.1', { prompt: 'Boat', mode: 'text-to-3d', texture: '' }), /texture 必须/);
+  assert.throws(() => provider.buildCangyuanThreeDPayload('tripo3d-v3.1', { prompt: 'Boat', mode: 'text-to-3d', pbr: 'false' }), /pbr 必须/);
+  assert.throws(() => provider.buildCangyuanThreeDPayload('tripo3d-v3.1', { prompt: 'Boat', mode: 'text-to-3d', imageUrl: 42 }), /imageUrl 必须/);
   assert.throws(() => provider.buildCangyuanThreeDPayload('Tripo3D', { prompt: 'Boat' }), /精确公共模型名/);
   assert.throws(() => provider.buildCangyuanThreeDPayload('other-3d', { prompt: 'Boat', mode: 'text-to-3d' }), /模型尚未接入/);
 });
@@ -346,9 +317,9 @@ test('Tripo v3.1 and P models build documented text, image, and multiview payloa
       front: 'https://cdn.example.test/front.png', left: 'https://cdn.example.test/left.png',
     },
   }), {
-    model: 'tripo3d-p2', mode: 'multiview-to-3d', inputs: {
-      front: 'https://cdn.example.test/front.png', left: 'https://cdn.example.test/left.png',
-    },
+    model: 'tripo3d-p2', mode: 'multiview-to-3d', inputs: [
+      { front: 'https://cdn.example.test/front.png' }, { left: 'https://cdn.example.test/left.png' },
+    ],
   });
 });
 
@@ -412,7 +383,7 @@ test('Trellis sends its documented image-only payload and preserves model-specif
   });
   assert.deepEqual(provider.buildCangyuanThreeDPayload('trellis', {
     prompt: 'optional guidance', imageUrl: 'http://cdn.example.test/object.png',
-  }), { model: 'trellis', prompt: 'optional guidance', image_url: 'http://cdn.example.test/object.png' });
+  }), { model: 'trellis', image_url: 'http://cdn.example.test/object.png' });
 });
 
 test('Trellis image generation accepts an omitted optional prompt', () => {
@@ -432,7 +403,7 @@ test('Trellis rejects missing or non-public images and incompatible Tripo option
   assert.throws(() => provider.buildCangyuanThreeDPayload('trellis', { prompt: '', imageUrl: 'https://cdn.example.test/a.png', seed: 7 }), /seed 必须是非空字符串/);
   assert.throws(() => provider.buildCangyuanThreeDPayload('trellis', { prompt: '', imageUrl: 'https://cdn.example.test/a.png', seed: '' }), /seed 必须是非空字符串/);
   assert.throws(() => provider.buildCangyuanThreeDPayload('trellis', { prompt: '', imageUrl: 'https://cdn.example.test/a.png', ssSamplingSteps: 51 }), /1–50/);
-  assert.throws(() => provider.buildCangyuanThreeDPayload('tripo3d', { prompt: '', mode: 'text-to-3d' }), /必须提供物体描述/);
+  assert.throws(() => provider.buildCangyuanThreeDPayload('tripo3d-v3.1', { prompt: '', mode: 'text-to-3d' }), /必须提供物体描述/);
 });
 
 test('Cangyuan adapter submits only the media contract and polls the matching task endpoint', async () => {
@@ -445,11 +416,11 @@ test('Cangyuan adapter submits only the media contract and polls the matching ta
       return new Response(JSON.stringify({ id: 'remote-3d', status: 'queued' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     },
   };
-  const submitted = await provider.submitCangyuanMediaTask(client, '3d', 'tripo3d', { prompt: 'A wooden boat', mode: 'text-to-3d' });
+  const submitted = await provider.submitCangyuanMediaTask(client, '3d', 'tripo3d-v3.1', { prompt: 'A wooden boat', mode: 'text-to-3d' });
   assert.equal(submitted.id, 'remote-3d');
   assert.equal(submitted.status, 'pending');
   assert.equal(calls[0].url, 'https://direct-api.cangyuansuanli.cn/v1/3d/generations');
-  assert.deepEqual(JSON.parse(calls[0].init.body), { model: 'tripo3d', prompt: 'A wooden boat', mode: 'text-to-3d', texture: 'standard', pbr: false });
+  assert.deepEqual(JSON.parse(calls[0].init.body), { model: 'tripo3d-v3.1', prompt: 'A wooden boat', mode: 'text-to-3d' });
   assert.equal(calls[0].init.headers.Authorization, 'Bearer test-key');
 
   await provider.pollCangyuanMediaTask(client, '3d', 'remote-3d');

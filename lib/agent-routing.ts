@@ -273,6 +273,34 @@ export function isExplicitControlledCommandExecutionRequest(input: string) {
   return mentionsRunner && requestsExecution;
 }
 
+function extractUnquotedControlledProjectCommand(text: string): string | null {
+  const prefixes = [
+    /(?:(?:通过|使用|用)\s*)?(?:受控\s*)?(?:shell|命令(?:行)?|终端|命令执行器)(?:中|里)?\s*(?:运行|执行(?!器)|启动|跑|调用)\s*(?:命令\s*)?(?:[:：]\s*)?/giu,
+    /(?:use|using|via|in)\s+(?:the\s+)?(?:controlled\s+)?(?:shell|terminal)\s+to\s+(?:run|execute|launch)\s*/giu,
+  ];
+  const matches = prefixes.flatMap((pattern) => [...text.matchAll(pattern)]);
+  if (matches.length !== 1) return null;
+
+  const prefix = matches[0];
+  let command = text.slice(prefix.index + prefix[0].length).trim();
+  let after = '';
+  const reportSuffixes = [
+    /(?:\s*(?:[,，]\s*)?(?:并\s*)?(?:请\s*)?(?:告诉我|报告|提供|返回|贴出|显示|给出|汇报)(?:真实|实际)?(?:的)?(?:终端)?(?:输出|结果|退出码|状态)(?:给我)?[。！？.!?]*)$/u,
+    /(?:\s*,?\s*(?:and\s+)?(?:tell|show|report|provide|return)\s+me\s+(?:the\s+)?(?:actual\s+|real\s+)?(?:output|result|exit code|status)[.!?]*)$/iu,
+  ];
+  const report = reportSuffixes.map((pattern) => pattern.exec(command)).find(Boolean);
+  if (report?.index !== undefined) {
+    after = report[0];
+    command = command.slice(0, report.index).trim();
+  }
+  command = command.replace(/[。！？.!?]+$/u, '').trim();
+  if (!command || !/^[\x20-\x7e]+$/u.test(command)
+    || /[;&|<>]/u.test(command) || /\b(?:and|then)\b/iu.test(command)) return null;
+
+  const before = text.slice(0, prefix.index);
+  return !hasAdditionalProjectWork(before, after) && isValidAgentProjectTerminalCommand(command) ? command : null;
+}
+
 /** Return one exact, single-line command only when the user explicitly asks to execute it. */
 export function extractExplicitControlledProjectCommand(input: string): string | null {
   const text = String(input || '');
@@ -287,6 +315,7 @@ export function extractExplicitControlledProjectCommand(input: string): string |
     return !hasAdditionalProjectWork(before, after) && !/[\r\n]/u.test(command) && isValidAgentProjectTerminalCommand(command)
       ? command : null;
   }
+  if (fenced.length === 0 && inline.length === 0) return extractUnquotedControlledProjectCommand(text);
   if (fenced.length !== 0 || inline.length !== 1) return null;
 
   const command = inline[0][1].trim();

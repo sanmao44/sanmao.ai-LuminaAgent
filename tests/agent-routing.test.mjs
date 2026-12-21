@@ -301,10 +301,17 @@ test('controlled terminal requests accept arbitrary explicit commands and extrac
   assert.equal(routing.isExplicitControlledCommandExecutionRequest(request), true);
   assert.equal(routing.extractExplicitControlledProjectCommand(request), 'node --version');
 
+  assert.equal(routing.extractExplicitControlledProjectCommand(
+    '请在当前项目使用受控终端运行 npm run check，并告诉我真实输出。'), 'npm run check');
+  assert.equal(routing.extractExplicitControlledProjectCommand(
+    '请通过受控终端执行命令：Get-Command node。'), 'Get-Command node');
+
   const fenced = '请通过受控终端执行：\n\x60\x60\x60powershell\nGet-Command node\n\x60\x60\x60';
   assert.equal(routing.extractExplicitControlledProjectCommand(fenced), 'Get-Command node');
   assert.equal(routing.extractExplicitControlledProjectCommand('通过受控终端运行 \x60node --version\x60，之后修复错误并复测。'), null);
   assert.equal(routing.extractExplicitControlledProjectCommand('通过受控终端运行 \x60node --version\x60 和 \x60git status\x60。'), null);
+  assert.equal(routing.extractExplicitControlledProjectCommand('通过受控终端运行 npm run check，然后修复失败并复测。'), null);
+  assert.equal(routing.extractExplicitControlledProjectCommand('通过受控终端运行 npm run check 和 git status。'), null);
   assert.equal(routing.isExplicitControlledCommandExecutionRequest('怎么用受控终端运行 \x60node --version\x60？'), false);
   assert.equal(routing.isExplicitControlledCommandExecutionRequest('不要通过受控终端运行 \x60node --version\x60。'), false);
   assert.equal(routing.isExplicitControlledCommandExecutionRequest('示例：通过受控终端运行 \x60node --version\x60。'), false);

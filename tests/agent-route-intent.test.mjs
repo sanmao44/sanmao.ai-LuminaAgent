@@ -8340,7 +8340,7 @@ test('an exact command requested through the controlled terminal runs without mo
 
   const result = await agent.post([{
     role: 'user',
-    content: '请在当前项目使用受控终端运行 \x60node --version\x60，并告诉我真实输出。',
+    content: '请在当前项目使用受控终端运行 node --version，并告诉我真实输出。',
   }], { projectDirectory: root });
 
   assert.equal(result.message, 'node --version 已执行，真实输出是 22.11.0。', JSON.stringify({ commands, finalReplyCalls, receiptContent, modelCalls: agent.modelCalls.length, result }));

@@ -190,11 +190,8 @@ export default function GlobalHoverTooltips() {
       if (!(target instanceof Element)) return null;
       const element = target.closest<HTMLElement>(TOOLTIP_SELECTOR);
       if (!(element instanceof HTMLElement)) return null;
-      const title = element.getAttribute("title");
-      const isGeneratedTitle = title !== null && (
-        generatedActionTitles.get(element) === title || generatedTextTitles.get(element) === title
-      );
-      return isGeneratedTitle ? element : null;
+      if (element.closest("[data-tooltip]")) return null;
+      return element;
     };
 
     const tooltipTextFor = (element: HTMLElement) =>

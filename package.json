@@ -9,7 +9,7 @@
     "dev": "next dev --webpack -p 3210",
     "build": "node scripts/build-app.mjs",
     "start": "node scripts/start-app.mjs",
-    "test": "node --test --test-concurrency=4 tests/*.test.mjs",
+    "test": "node --test --test-concurrency=2 tests/*.test.mjs",
     "smoke:product": "node --test tests/smoke/product-smoke.test.mjs",
     "typecheck": "tsc --noEmit --incremental false",
     "validate:update": "node scripts/validate-update-manifest.mjs --strict",

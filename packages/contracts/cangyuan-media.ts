@@ -502,7 +502,8 @@ function validateMusicRange(modelId: string, label: string, value: number | unde
   if (value === undefined || !range) return;
   const [minimum, maximum] = range;
   if (minimum !== undefined && maximum !== undefined) {
-    if (value < minimum || value > maximum) throw new Error(`${modelId} 的${label}必须在 ${minimum}–${maximum}${unit ? ` ${unit}` : ''} 之间`);
+    const range = `${minimum}–${maximum}${unit.trim() ? ` ${unit.trim()}` : ' '}`;
+    if (value < minimum || value > maximum) throw new Error(`${modelId} 的${label}必须在 ${range}之间`);
     return;
   }
   if (minimum !== undefined && value < minimum) throw new Error(`${modelId} 的${label}不能小于 ${minimum}${unit}`);
