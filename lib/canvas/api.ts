@@ -926,12 +926,14 @@ export async function generateCanvasImage(input: {
   const taskId = String(result.taskId || input.taskId || '').trim();
   if (!taskId) throw new Error(result.message || '服务商已接收任务，正在生成，请勿重复提交。');
   const deadline = Date.now() + 30 * 60 * 1000;
+  let lastAcceptedTaskRecoveryAt = 0;
+  let acceptedTaskRecoveryFailures = 0;
   while (Date.now() < deadline) {
     if (input.signal?.aborted) throw input.signal.reason || new Error('GENERATION_CANCELLED');
     await waitForCanvasImagePoll(2000, input.signal);
-    let status: { log?: { status?: string; imageUrls?: string[]; imageLayerSets?: Array<ImageLayerSet | null>; error?: string; operation?: ImageRequestOperation } | null };
+    let status: { log?: { status?: string; imageUrls?: string[]; imageLayerSets?: Array<ImageLayerSet | null>; error?: string; operation?: ImageRequestOperation; providerTaskId?: string; providerPlatform?: string; providerName?: string } | null };
     try {
-      status = await request<{ log?: { status?: string; imageUrls?: string[]; imageLayerSets?: Array<ImageLayerSet | null>; error?: string; operation?: ImageRequestOperation } | null }>(`/api/generation-logs?taskId=${encodeURIComponent(taskId)}`, { signal: input.signal });
+      status = await request<{ log?: { status?: string; imageUrls?: string[]; imageLayerSets?: Array<ImageLayerSet | null>; error?: string; operation?: ImageRequestOperation; providerTaskId?: string; providerPlatform?: string; providerName?: string } | null }>(`/api/generation-logs?taskId=${encodeURIComponent(taskId)}`, { signal: input.signal });
     } catch (error) {
       if (input.signal?.aborted) throw input.signal.reason || error;
       const recovered = await recoverAcceptedImageTask(error);
@@ -941,6 +943,48 @@ export async function generateCanvasImage(input: {
     const log = status.log;
     const images = canvasImageTaskOutputImages(log);
     if (images.length) return { ...result, pending: false, images, ...(log?.operation ? { operation: log.operation } : {}) };
+    if (log?.status === 'pending') {
+      const providerTaskId = String(log.providerTaskId || '').trim();
+      const is65535Task = Boolean(providerTaskId && (log.providerPlatform === '65535' || log.providerName?.trim() === '65535'));
+      if (is65535Task && Date.now() - lastAcceptedTaskRecoveryAt >= 10_000) {
+        lastAcceptedTaskRecoveryAt = Date.now();
+        let recoveryError = '';
+        try {
+          const response = await fetch('/api/generation-logs/recover', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ logId: taskId }),
+            signal: input.signal,
+            cache: 'no-store',
+          });
+          const recovery = await response.json().catch(() => null) as { status?: string; message?: string; error?: string } | null;
+          if (recovery?.status === 'error') {
+            recoveryError = recovery.message || recovery.error || '查询已接受的 65535 图片任务失败。';
+          } else if (response.status >= 400 && response.status < 500) {
+            recoveryError = recovery?.message || recovery?.error || `自动查询 65535 图片任务失败（HTTP ${response.status}）。`;
+          } else if (!response.ok || !recovery || !['pending', 'success'].includes(String(recovery.status || ''))) {
+            throw new Error(recovery?.message || recovery?.error || `自动查询 65535 图片任务失败（HTTP ${response.status}）。`);
+          } else {
+            acceptedTaskRecoveryFailures = 0;
+          }
+        } catch (error) {
+          if (input.signal?.aborted) throw input.signal.reason || error;
+          acceptedTaskRecoveryFailures += 1;
+          if (acceptedTaskRecoveryFailures >= 3) {
+            throw new Error('自动查询 65535 图片任务连续失败 3 次；任务仍保留在生成记录中，可稍后从记录面板继续查询。');
+          }
+        }
+        if (recoveryError) throw new Error(recoveryError);
+
+        const recoveredLog = await getCanvasAgentGeneration(taskId, input.signal).catch(() => null);
+        const recoveredImages = canvasImageTaskOutputImages(recoveredLog);
+        if (recoveredImages.length) {
+          return { ...result, pending: false, images: recoveredImages, ...(recoveredLog?.operation ? { operation: recoveredLog.operation } : {}) };
+        }
+        if (recoveredLog?.status === 'error') throw new Error(recoveredLog.error || '生图失败');
+      }
+      continue;
+    }
     if (log?.status === 'error') throw new Error(log.error || '生图失败');
   }
   const pendingError = new Error(result.message || '服务商仍在生成，任务已保留，请勿重复提交。') as Error & { generationPending?: boolean; taskId?: string };

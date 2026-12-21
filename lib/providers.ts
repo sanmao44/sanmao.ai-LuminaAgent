@@ -1506,6 +1506,8 @@ export function build65535ImageTaskRequest(rawModelId: string, input: ImageModel
     throw new Error('规划复杂度仅支持 65535 GPT Image 2.6 系列，允许 low、medium 或 high。');
   }
   const references = input.references || [];
+  const responseFormat = input.responseFormat
+    ?? (/^gpt-image-2\.5(?:$|[-_.])/i.test(rawModelId.trim()) ? 'b64_json' : undefined);
   if (task && references.length > 1) throw new Error('Banana 3 分层模式最多接受一张参考图。');
   const aspect = String(input.aspectRatio || '').trim();
   const size = input.sizeMode === 'custom' && Number(input.width) > 0 && Number(input.height) > 0
@@ -1538,7 +1540,7 @@ export function build65535ImageTaskRequest(rawModelId: string, input: ImageModel
       ...(resolution && !['自动', 'AUTO'].includes(resolution) && input.sizeMode !== 'custom' ? { resolution: resolution.toLowerCase() } : {}),
       ...(input.quality && !['自动', 'auto'].includes(input.quality) && !isGptImage2N && !task ? { quality: input.quality } : {}),
       ...(input.count && input.count > 1 && !isGptImage2N ? { n: input.count } : {}),
-      ...(input.responseFormat ? { response_format: input.responseFormat } : {}),
+      ...(responseFormat ? { response_format: responseFormat } : {}),
       ...(references.length === 1
         ? { image: references[0] }
         : references.length > 1

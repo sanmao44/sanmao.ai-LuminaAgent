@@ -3179,7 +3179,7 @@ html:not([data-theme="light"]) .canvas-group-label-layer>.canvas-group-world-lab
   display:none;
 }
 .canvas-node-editor-popover.is-image-dock .canvas-node-editor-dock-params-wrap>.canvas-node-editor-dock-popover.canvas-node-editor-dock-drawer.is-params .canvas-node-editor-dock-drawer-body{
-  overflow:auto;
+  overflow:visible;
 }
 @keyframes canvas-dock-params-in{from{opacity:0;transform:translateY(5px) scale(.985)}to{opacity:1;transform:none}}
 @media(max-width:720px){

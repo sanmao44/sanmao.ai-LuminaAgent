@@ -1,5 +1,5 @@
 import { isVideoDownloadBrowserSession, type VideoDownloadBrowserSession } from '../packages/contracts/video-download';
-import { defaultAgentImageFollowUps, sanitizeAgentFollowUps, type AgentFollowUpSuggestion } from '../packages/contracts/agent';
+import { sanitizeAgentFollowUps, type AgentFollowUpSuggestion } from '../packages/contracts/agent';
 import { decideWebAccess } from '../packages/agent-core/web-intent';
 export { agentResearchBeforeDelivery } from '../packages/agent-core/web-intent';
 import { isAgentFeedback, isCapabilityQuestion, isCreativeSimulation, isMcpServiceManagementInstruction, isMcpUsageQuestion, isPromptOnlyRequest } from './agent-intent';
@@ -209,10 +209,8 @@ export function isChatDirectionHeading(line: string) {
 }
 
 /**
- * Resolve direction text or the safe image defaults used when the transport
- * has no usable structured follow-ups. Ordinary chat deliberately stays empty
- * when the model did not provide a current, answer-specific direction list;
- * injecting a generic template makes unrelated replies look identical.
+ * Resolve only answer-specific direction text. Empty image replies must not
+ * invent generic edit prompts that imply the model inspected the image.
  */
 export function fallbackAgentFollowUps(message: {
   role?: string;
@@ -220,8 +218,7 @@ export function fallbackAgentFollowUps(message: {
   images?: unknown[];
 }, kind: 'chat' | 'image'): AgentFollowUpSuggestion[] {
   if (message?.role && message.role !== 'assistant') return [];
-  const hasImage = kind === 'image' && Array.isArray(message?.images) && message.images.length > 0;
-  if (!String(message?.content || '').trim() && !hasImage) return [];
+  if (!String(message?.content || '').trim()) return [];
   const prompts = kind === 'image' ? extractAgentDirections(message.content || '') : extractChatDirections(message.content || '');
   if (prompts.length) {
     return sanitizeAgentFollowUps(prompts.map((prompt, index) => ({
@@ -231,9 +228,6 @@ export function fallbackAgentFollowUps(message: {
       kind: kind === 'image' ? 'image-edit' : 'question',
       risk: kind === 'image' ? 'confirm' : 'none',
     })));
-  }
-  if (kind === 'image') {
-    return hasImage ? defaultAgentImageFollowUps() : [];
   }
   return [];
 }

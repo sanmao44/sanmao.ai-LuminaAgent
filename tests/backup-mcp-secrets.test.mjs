@@ -23,6 +23,7 @@ async function fixture(t, backend) {
     SANMAO_IMAGE_STORAGE_PATH: path.join(root, 'images'),
     SANMAO_VIDEO_STORAGE_PATH: path.join(root, 'videos'),
     SANMAO_AUDIO_STORAGE_PATH: path.join(root, 'audio'),
+    SANMAO_MEDIA_ROOT: path.join(root, 'media-root'),
     SANMAO_MASTER_KEY: undefined,
     SANMAO_SNAPSHOT_MIN_FREE_BYTES: '0',
   };

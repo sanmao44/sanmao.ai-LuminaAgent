@@ -736,7 +736,7 @@ export default function CanvasAssetDrawer({
                       aria-label={`将${asset.name}添加到画布`}
                       onClick={() => onAdd(asset)}
                     >
-                      <WorkspaceIcon name="plus" size={14} /> 画布
+                      <WorkspaceIcon name="plus" size={14} />
                     </button>
                     <button
                       type="button"
@@ -745,16 +745,16 @@ export default function CanvasAssetDrawer({
                       aria-label={canReference ? `将${asset.name}作为参考素材` : "添加参考前请先选择节点或对象组"}
                       onClick={() => onReference(asset)}
                     >
-                      <WorkspaceIcon name="link" size={14} /> 参考
+                      <WorkspaceIcon name="link" size={14} />
                     </button>
                     {asset.kind === "image" && <button
                       type="button"
                       className={isProjectReference ? "active" : ""}
-                      title="设为项目默认参考"
+                      title={isProjectReference ? "从项目默认参考中移除" : "设为项目默认参考"}
                       aria-pressed={isProjectReference}
                       aria-label={`${isProjectReference ? "移除" : "设为"}${asset.name}的项目默认参考`}
                       onClick={() => onSetProjectReference(asset)}
-                    ><WorkspaceIcon name="star" size={14} /> 项目</button>}
+                    ><WorkspaceIcon name="star" size={14} /></button>}
                     <button
                       type="button"
                       title="在画布中定位此资产"

@@ -1,5 +1,5 @@
 const MEDIA_CHUNK_BYTES = 1_900_000;
-const MAX_MEDIA_BYTES = 30 * 1024 * 1024;
+const MAX_MEDIA_BYTES = 50 * 1024 * 1024;
 const USAGE_BUCKET_MS = 15 * 60 * 1000;
 const USAGE_WINDOW_MS = 24 * 60 * 60 * 1000;
 const MAX_UPLOAD_BYTES_PER_WINDOW = 300 * 1024 * 1024;
@@ -109,7 +109,7 @@ export async function storeMedia(database, id, body, mime, expiresAt, now = Date
       totalBytes += result.value.byteLength;
       if (totalBytes > MAX_MEDIA_BYTES) {
         await reader.cancel();
-        throw Object.assign(new Error('媒体不能超过 30 MiB（本站上传限制）'), { status: 413 });
+        throw Object.assign(new Error('媒体不能超过 50 MiB（本站上传限制）'), { status: 413 });
       }
 
       let offset = 0;

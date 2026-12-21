@@ -186,8 +186,8 @@ export function classifyAudioModelPurpose(input: AudioModelClassificationInput):
 
 function cangyuanCatalogPurposes(modelId: string): AudioModelPurpose[] {
   const id = String(modelId || '').split('/').pop()?.split(':').pop()?.toLowerCase() || '';
-  if (id === 'elevenlabs-voice-changer') return ['voice-conversion', 'music'];
-  if (id === 'elevenlabs-audio-isolation') return ['audio-isolation', 'music'];
+  if (id === 'elevenlabs-voice-changer') return ['voice-conversion'];
+  if (id === 'elevenlabs-audio-isolation') return ['audio-isolation'];
   if (id === 'minimax-audio-voice-isolator') return ['audio-isolation'];
   if (getSpeechModelProfile(id, 'cangyuan')) return ['speech'];
   if (id === 'muse-asr' || id === 'gemini-stt' || id === 'gemini-3.5-transcribe') return ['transcription'];

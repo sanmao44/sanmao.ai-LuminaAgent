@@ -225,3 +225,37 @@ html[data-theme="dark"] .canvas-asset-drawer .canvas-asset-new-collection-icon {
   .canvas-asset-drawer.is-expanded .canvas-asset-new-collection { margin-inline: 10px; }
   .canvas-asset-drawer.is-expanded .canvas-asset-results { padding-inline: 10px; }
 }
+
+/* Asset-card actions stay icon-only and keep a balanced four-column layout. */
+.canvas-asset-drawer .canvas-global-asset-actions {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-flow: row;
+  align-items: stretch;
+  gap: 5px;
+}
+.canvas-asset-drawer .canvas-global-asset-actions > :is(button, a) {
+  display: grid;
+  place-items: center;
+  width: auto;
+  min-width: 0;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+}
+.canvas-asset-drawer .canvas-global-asset-actions > :nth-child(-n+2),
+.canvas-asset-drawer .canvas-global-asset-actions > :nth-child(n+3) {
+  grid-column: auto;
+  flex: none;
+}
+.canvas-asset-drawer.is-expanded .canvas-global-asset-actions > :is(button, a) {
+  height: 32px;
+  min-height: 32px;
+}
+@media (max-width: 720px) {
+  .canvas-asset-drawer .canvas-global-asset-actions > :is(button, a),
+  .canvas-asset-drawer.is-expanded .canvas-global-asset-actions > :is(button, a) {
+    height: 44px;
+    min-height: 44px;
+  }
+}

@@ -23,8 +23,8 @@ const TYPESCRIPT_DIAGNOSTIC = /^(.+?\.(?:[cm]?[jt]sx?))\((\d+),(\d+)\): error (T
 const NPM_ERROR_CODE = /^npm error code ([A-Z0-9_]{2,64})$/iu;
 const MAX_FAILURE_DETAILS = 12;
 
-function typeScriptRepairTargets(output: string, directory: string): AgentProjectRepairTarget[] {
-  const root = directory.replace(/\\/gu, '/').replace(/\/+$/u, '');
+function typeScriptRepairTargets(output: string, directory?: string): AgentProjectRepairTarget[] {
+  const root = (directory || '').replace(/\\/gu, '/').replace(/\/+$/u, '');
   const windowsRoot = /^[A-Za-z]:\//u.test(root) || root.startsWith('//');
   const targets: AgentProjectRepairTarget[] = [];
   const seen = new Set<string>();
@@ -62,7 +62,7 @@ function projectFailureClassification(
   command: string | undefined,
   output: string,
   categories: string[],
-  directory: string,
+  directory?: string,
 ): { failureKind?: AgentProjectFailureKind; dependencyRuntime?: AgentProjectDependencyRuntime; missingCommand?: string; repairTargets?: AgentProjectRepairTarget[] } {
   const missingCommandMatch = /(?:^|\n)\s*(?:[A-Za-z0-9_-]+:\s+\d+:\s*)?([A-Za-z0-9][A-Za-z0-9._-]{0,79}):\s*(?:not found|command not found)\b/iu.exec(output)
     || /(?:The term\s+|^\s*)(?:'|")?([A-Za-z0-9][A-Za-z0-9._-]{0,79})(?:'|")?\s+is not recognized as (?:the name of )?(?:a cmdlet|an internal or external command)/imu.exec(output);

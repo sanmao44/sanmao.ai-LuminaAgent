@@ -129,23 +129,132 @@ function Set-SanmaoLanFormStyle([System.Windows.Forms.Form]$form, [int]$width, [
   $form.ClientSize = New-Object System.Drawing.Size($width, $height)
 }
 
-function Set-SanmaoLanRoundedCorners([System.Windows.Forms.Control]$control, [int]$radius) {
-  if (-not $control -or $radius -le 0 -or $control.Width -le 0 -or $control.Height -le 0) { return }
-  $diameter = [Math]::Min($radius * 2, [Math]::Min($control.Width, $control.Height))
-  if ($diameter -le 1) { return }
+function New-SanmaoLanRoundedPath([single]$x, [single]$y, [single]$width, [single]$height, [single]$radius) {
+  if ($width -le 0 -or $height -le 0 -or $radius -le 0) { return $null }
+  $diameter = [Math]::Min($radius * 2, [Math]::Min($width, $height))
+  if ($diameter -le 1) { return $null }
 
   $path = New-Object System.Drawing.Drawing2D.GraphicsPath
-  $path.AddArc(0, 0, $diameter, $diameter, 180, 90)
-  $path.AddArc(($control.Width - $diameter), 0, $diameter, $diameter, 270, 90)
-  $path.AddArc(($control.Width - $diameter), ($control.Height - $diameter), $diameter, $diameter, 0, 90)
-  $path.AddArc(0, ($control.Height - $diameter), $diameter, $diameter, 90, 90)
+  $path.AddArc($x, $y, $diameter, $diameter, 180, 90)
+  $path.AddArc(($x + $width - $diameter), $y, $diameter, $diameter, 270, 90)
+  $path.AddArc(($x + $width - $diameter), ($y + $height - $diameter), $diameter, $diameter, 0, 90)
+  $path.AddArc($x, ($y + $height - $diameter), $diameter, $diameter, 90, 90)
   $path.CloseFigure()
+  return $path
+}
 
-  $roundedRegion = New-Object System.Drawing.Region($path)
-  $previousRegion = $control.Region
-  $control.Region = $roundedRegion
-  if ($previousRegion) { $previousRegion.Dispose() }
-  $path.Dispose()
+function Draw-SanmaoLanRoundedFill(
+  [System.Drawing.Graphics]$graphics,
+  [single]$x,
+  [single]$y,
+  [single]$width,
+  [single]$height,
+  [single]$radius,
+  [System.Drawing.Color]$color
+) {
+  $path = New-SanmaoLanRoundedPath $x $y $width $height $radius
+  if (-not $path) { return }
+  $brush = New-Object System.Drawing.SolidBrush($color)
+  try {
+    $graphics.FillPath($brush, $path)
+  } finally {
+    $brush.Dispose()
+    $path.Dispose()
+  }
+}
+
+function Add-SanmaoLanRoundedPaint(
+  [System.Windows.Forms.Panel]$control,
+  [System.Drawing.Color]$paintColor,
+  [int]$radius,
+  [System.Drawing.Color]$borderColor = [System.Drawing.Color]::Transparent
+) {
+  $handler = {
+    param($sender, $eventArgs)
+    $graphics = $eventArgs.Graphics
+    $previousSmoothingMode = $graphics.SmoothingMode
+    $previousPixelOffsetMode = $graphics.PixelOffsetMode
+    try {
+      $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+      $graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+      $currentColor = $paintColor
+      if ($sender.Tag -and $sender.Tag.PSObject.Properties['IsDisabled']) {
+        if ($sender.Tag.IsDisabled) {
+          $currentColor = $sender.Tag.DisabledColor
+        } elseif ($sender.Tag.IsPressed) {
+          $currentColor = $sender.Tag.PressedColor
+        } elseif ($sender.Tag.IsHovered) {
+          $currentColor = $sender.Tag.HoverColor
+        }
+      }
+      Draw-SanmaoLanRoundedFill $graphics 0 0 $sender.ClientSize.Width $sender.ClientSize.Height $radius $currentColor
+      if ($borderColor.A -gt 0) {
+        $outline = New-SanmaoLanRoundedPath 0.5 0.5 ($sender.ClientSize.Width - 1) ($sender.ClientSize.Height - 1) $radius
+        if ($outline) {
+          $pen = New-Object System.Drawing.Pen($borderColor, 1)
+          try {
+            $graphics.DrawPath($pen, $outline)
+          } finally {
+            $pen.Dispose()
+            $outline.Dispose()
+          }
+        }
+      }
+    } finally {
+      $graphics.SmoothingMode = $previousSmoothingMode
+      $graphics.PixelOffsetMode = $previousPixelOffsetMode
+    }
+  }.GetNewClosure()
+  $control.Add_Paint($handler)
+}
+
+function New-SanmaoLanRoundedImage([string]$path, [int]$width, [int]$height, [int]$radius) {
+  $sourceImage = $null
+  $bitmap = $null
+  $mask = $null
+  $sourceGraphics = $null
+  $maskGraphics = $null
+  $maskPath = $null
+  $maskBrush = $null
+  try {
+    $sourceImage = [System.Drawing.Image]::FromFile($path)
+    $bitmap = New-Object System.Drawing.Bitmap($width, $height, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $sourceGraphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    $sourceGraphics.Clear([System.Drawing.Color]::Transparent)
+    $sourceGraphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $sourceGraphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+    $sourceGraphics.DrawImage($sourceImage, (New-Object System.Drawing.Rectangle(0, 0, $width, $height)))
+
+    $mask = New-Object System.Drawing.Bitmap($width, $height, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $maskGraphics = [System.Drawing.Graphics]::FromImage($mask)
+    $maskGraphics.Clear([System.Drawing.Color]::Transparent)
+    $maskGraphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $maskGraphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+    $maskPath = New-SanmaoLanRoundedPath 0 0 $width $height $radius
+    $maskBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::White)
+    $maskGraphics.FillPath($maskBrush, $maskPath)
+
+    for ($pixelY = 0; $pixelY -lt $height; $pixelY++) {
+      for ($pixelX = 0; $pixelX -lt $width; $pixelX++) {
+        $pixel = $bitmap.GetPixel($pixelX, $pixelY)
+        $maskAlpha = $mask.GetPixel($pixelX, $pixelY).A
+        $alpha = [int][Math]::Round($pixel.A * $maskAlpha / 255.0)
+        $bitmap.SetPixel($pixelX, $pixelY, [System.Drawing.Color]::FromArgb($alpha, $pixel.R, $pixel.G, $pixel.B))
+      }
+    }
+
+    $roundedBitmap = $bitmap
+    $bitmap = $null
+    return $roundedBitmap
+  } finally {
+    if ($maskBrush) { $maskBrush.Dispose() }
+    if ($maskPath) { $maskPath.Dispose() }
+    if ($maskGraphics) { $maskGraphics.Dispose() }
+    if ($mask) { $mask.Dispose() }
+    if ($sourceGraphics) { $sourceGraphics.Dispose() }
+    if ($sourceImage) { $sourceImage.Dispose() }
+    if ($bitmap) { $bitmap.Dispose() }
+  }
 }
 
 function New-SanmaoLanHeader([int]$width, [string]$section, [string]$state, [System.Drawing.Color]$stateColor) {
@@ -157,26 +266,29 @@ function New-SanmaoLanHeader([int]$width, [string]$section, [string]$state, [Sys
   $accentLine = New-Object System.Windows.Forms.Panel
   $accentLine.Dock = 'Bottom'
   $accentLine.Height = 3
-  $accentLine.BackColor = $script:LanColors.Accent
+  $accentLine.BackColor = $script:LanColors.Header
 
   $brandMark = New-Object System.Windows.Forms.PictureBox
-  $brandMark.BackColor = [System.Drawing.Color]::FromArgb(5, 5, 5)
+  $brandMark.BackColor = $script:LanColors.Header
   $brandMark.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::Zoom
   $brandMark.Size = New-Object System.Drawing.Size(34, 34)
   $brandMark.Location = New-Object System.Drawing.Point(28, 21)
   $brandX = 28
   $subtitleX = 30
   if (Test-Path -LiteralPath $script:LanBrandMarkPath -PathType Leaf) {
-    $sourceImage = $null
     try {
-      $sourceImage = [System.Drawing.Image]::FromFile($script:LanBrandMarkPath)
-      $brandMark.Image = New-Object System.Drawing.Bitmap($sourceImage)
+      $brandMark.Image = New-SanmaoLanRoundedImage $script:LanBrandMarkPath 34 34 8
       $brandX = 74
       $subtitleX = 76
+      $brandMark.Add_Disposed({
+        param($sender, $eventArgs)
+        if ($sender.Image) {
+          $sender.Image.Dispose()
+          $sender.Image = $null
+        }
+      })
     } catch {
       $brandMark.Visible = $false
-    } finally {
-      if ($sourceImage) { $sourceImage.Dispose() }
     }
   } else {
     $brandMark.Visible = $false
@@ -196,19 +308,24 @@ function New-SanmaoLanHeader([int]$width, [string]$section, [string]$state, [Sys
   $subtitle.AutoSize = $true
   $subtitle.Location = New-Object System.Drawing.Point($subtitleX, 48)
 
-  $badge = New-Object System.Windows.Forms.Label
-  $badge.Text = $state
-  $badge.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
-  $badge.ForeColor = [System.Drawing.Color]::White
-  $badge.BackColor = $stateColor
-  $badge.Font = New-Object System.Drawing.Font('Segoe UI', 8, [System.Drawing.FontStyle]::Bold)
+  $badge = New-Object System.Windows.Forms.Panel
+  $badge.BackColor = $script:LanColors.Header
   $badge.Size = New-Object System.Drawing.Size(88, 25)
   $badge.Location = New-Object System.Drawing.Point(($width - 116), 25)
+  $badge.AccessibleName = $state
+
+  $badgeText = New-Object System.Windows.Forms.Label
+  $badgeText.Text = $state
+  $badgeText.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+  $badgeText.ForeColor = [System.Drawing.Color]::White
+  $badgeText.BackColor = [System.Drawing.Color]::Transparent
+  $badgeText.Font = New-Object System.Drawing.Font('Segoe UI', 8, [System.Drawing.FontStyle]::Bold)
+  $badgeText.Dock = 'Fill'
+  $badge.Controls.Add($badgeText)
 
   $header.Controls.AddRange(@($accentLine, $brandMark, $brand, $subtitle, $badge))
-  Set-SanmaoLanRoundedCorners $accentLine 1
-  Set-SanmaoLanRoundedCorners $brandMark 8
-  Set-SanmaoLanRoundedCorners $badge 12
+  Add-SanmaoLanRoundedPaint $accentLine $script:LanColors.Accent 1
+  Add-SanmaoLanRoundedPaint $badge $stateColor 12
   return $header
 }
 
@@ -216,28 +333,88 @@ function Set-SanmaoLanButton([System.Windows.Forms.Button]$button, [bool]$primar
   $button.FlatStyle = 'Flat'
   $button.FlatAppearance.BorderSize = 0
   $button.UseVisualStyleBackColor = $false
+  $button.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::Transparent
+  $button.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::Transparent
+  $button.BackColor = [System.Drawing.Color]::Transparent
   $button.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
   $button.Cursor = [System.Windows.Forms.Cursors]::Hand
+
   if ($primary) {
-    $button.BackColor = $script:LanColors.Accent
+    $normalColor = $script:LanColors.Accent
+    $hoverColor = $script:LanColors.AccentHover
+    $pressedColor = $script:LanColors.AccentHover
     $button.ForeColor = [System.Drawing.Color]::White
-    $button.FlatAppearance.MouseOverBackColor = $script:LanColors.AccentHover
-    $button.FlatAppearance.MouseDownBackColor = $script:LanColors.AccentHover
   } else {
-    $button.BackColor = [System.Drawing.Color]::White
+    $normalColor = [System.Drawing.Color]::White
+    $hoverColor = $script:LanColors.Track
+    $pressedColor = $script:LanColors.Border
     $button.ForeColor = $script:LanColors.Ink
-    $button.FlatAppearance.BorderSize = 1
-    $button.FlatAppearance.BorderColor = $script:LanColors.Border
-    $button.FlatAppearance.MouseOverBackColor = $script:LanColors.Track
-    $button.FlatAppearance.MouseDownBackColor = $script:LanColors.Border
   }
+
+  $buttonSurface = New-Object System.Windows.Forms.Panel
+  $buttonSurface.Location = $button.Location
+  $buttonSurface.Size = $button.Size
+  $buttonSurface.BackColor = $script:LanColors.Window
+  $buttonSurface.AccessibleName = $button.Text
+  $buttonSurface.AccessibleRole = [System.Windows.Forms.AccessibleRole]::PushButton
+  $buttonSurface.Tag = [pscustomobject]@{
+    HoverColor = $hoverColor
+    PressedColor = $pressedColor
+    DisabledColor = $script:LanColors.Track
+    IsHovered = $false
+    IsPressed = $false
+    IsDisabled = -not $button.Enabled
+  }
+  Add-SanmaoLanRoundedPaint $buttonSurface $normalColor 12
+
+  $button.Location = New-Object System.Drawing.Point(0, 0)
+  $button.Dock = 'Fill'
+  $buttonSurface.Controls.Add($button)
+  $button.Add_MouseEnter({
+    $buttonSurface.Tag.IsHovered = $true
+    $buttonSurface.Invalidate()
+  }.GetNewClosure())
+  $button.Add_MouseLeave({
+    $buttonSurface.Tag.IsHovered = $false
+    $buttonSurface.Tag.IsPressed = $false
+    $buttonSurface.Invalidate()
+  }.GetNewClosure())
+  $button.Add_MouseDown({
+    param($sender, $eventArgs)
+    if ($eventArgs.Button -eq [System.Windows.Forms.MouseButtons]::Left) {
+      $buttonSurface.Tag.IsPressed = $true
+      $buttonSurface.Invalidate()
+    }
+  }.GetNewClosure())
+  $button.Add_MouseUp({
+    $buttonSurface.Tag.IsPressed = $false
+    $buttonSurface.Invalidate()
+  }.GetNewClosure())
+  $button.Add_EnabledChanged({
+    $buttonSurface.Tag.IsDisabled = -not $button.Enabled
+    $buttonSurface.Invalidate()
+  }.GetNewClosure())
+  return $buttonSurface
 }
 
 function Set-SanmaoLanTextBox([System.Windows.Forms.TextBox]$box) {
   $box.BackColor = [System.Drawing.Color]::White
   $box.ForeColor = $script:LanColors.Ink
-  $box.BorderStyle = 'FixedSingle'
+  $box.BorderStyle = 'None'
   $box.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+
+  $boxSurface = New-Object System.Windows.Forms.Panel
+  $boxSurface.Location = $box.Location
+  $boxSurface.Size = $box.Size
+  $boxSurface.BackColor = $script:LanColors.Window
+  $box.Location = New-Object System.Drawing.Point(4, 3)
+  $box.Size = New-Object System.Drawing.Size(
+    [Math]::Max(1, $boxSurface.Width - 8),
+    [Math]::Max(1, $boxSurface.Height - 6)
+  )
+  $boxSurface.Controls.Add($box)
+  Add-SanmaoLanRoundedPaint $boxSurface ([System.Drawing.Color]::White) 12 $script:LanColors.Border
+  return $boxSurface
 }
 
 function Test-SanmaoLanPasswordFile {
@@ -320,7 +497,7 @@ function Show-SanmaoLanPasswordDialog {
   $passwordBox.UseSystemPasswordChar = $true
   $passwordBox.Size = New-Object System.Drawing.Size(390, 26)
   $passwordBox.Location = New-Object System.Drawing.Point(140, 208)
-  Set-SanmaoLanTextBox $passwordBox
+  $passwordBoxSurface = Set-SanmaoLanTextBox $passwordBox
 
   $confirmLabel = New-Object System.Windows.Forms.Label
   $confirmLabel.Text = $ui.ConfirmLabel
@@ -333,27 +510,27 @@ function Show-SanmaoLanPasswordDialog {
   $confirmBox.UseSystemPasswordChar = $true
   $confirmBox.Size = New-Object System.Drawing.Size(390, 26)
   $confirmBox.Location = New-Object System.Drawing.Point(140, 247)
-  Set-SanmaoLanTextBox $confirmBox
+  $confirmBoxSurface = Set-SanmaoLanTextBox $confirmBox
 
   $startButton = New-Object System.Windows.Forms.Button
   $startButton.Text = $ui.StartButton
   $startButton.Size = New-Object System.Drawing.Size(120, 34)
   $startButton.Location = New-Object System.Drawing.Point(290, 304)
   $startButton.DialogResult = [System.Windows.Forms.DialogResult]::None
-  Set-SanmaoLanButton $startButton $true
+  $startButtonSurface = Set-SanmaoLanButton $startButton $true
 
   $cancelButton = New-Object System.Windows.Forms.Button
   $cancelButton.Text = $ui.CancelButton
   $cancelButton.Size = New-Object System.Drawing.Size(100, 34)
   $cancelButton.Location = New-Object System.Drawing.Point(420, 304)
   $cancelButton.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
-  Set-SanmaoLanButton $cancelButton $false
+  $cancelButtonSurface = Set-SanmaoLanButton $cancelButton $false
 
   $form.AcceptButton = $startButton
   $form.CancelButton = $cancelButton
   $form.Controls.AddRange(@(
-    $header, $eyebrow, $title, $description, $passwordLabel, $passwordBox,
-    $confirmLabel, $confirmBox, $startButton, $cancelButton
+    $header, $eyebrow, $title, $description, $passwordLabel, $passwordBoxSurface,
+    $confirmLabel, $confirmBoxSurface, $startButtonSurface, $cancelButtonSurface
   ))
 
   $startButton.Add_Click({
@@ -511,32 +688,32 @@ function Show-SanmaoLanAccessDialog([int]$port) {
   $addressBox.Text = $urlText
   $addressBox.Size = New-Object System.Drawing.Size(540, 62)
   $addressBox.Location = New-Object System.Drawing.Point(30, 239)
-  Set-SanmaoLanTextBox $addressBox
+  $addressBoxSurface = Set-SanmaoLanTextBox $addressBox
 
   $copyButton = New-Object System.Windows.Forms.Button
   $copyButton.Text = $ui.CopyButton
   $copyButton.Size = New-Object System.Drawing.Size(110, 34)
   $copyButton.Location = New-Object System.Drawing.Point(240, 326)
   $copyButton.Enabled = $urls.Count -gt 0
-  Set-SanmaoLanButton $copyButton $false
+  $copyButtonSurface = Set-SanmaoLanButton $copyButton $false
 
   $openButton = New-Object System.Windows.Forms.Button
   $openButton.Text = $ui.OpenButton
   $openButton.Size = New-Object System.Drawing.Size(130, 34)
   $openButton.Location = New-Object System.Drawing.Point(360, 326)
-  Set-SanmaoLanButton $openButton $true
+  $openButtonSurface = Set-SanmaoLanButton $openButton $true
 
   $closeButton = New-Object System.Windows.Forms.Button
   $closeButton.Text = $ui.CloseButton
   $closeButton.Size = New-Object System.Drawing.Size(100, 34)
   $closeButton.Location = New-Object System.Drawing.Point(500, 326)
   $closeButton.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
-  Set-SanmaoLanButton $closeButton $false
+  $closeButtonSurface = Set-SanmaoLanButton $closeButton $false
 
   $form.CancelButton = $closeButton
   $form.Controls.AddRange(@(
-    $header, $eyebrow, $title, $description, $addressLabel, $addressBox,
-    $copyButton, $openButton, $closeButton
+    $header, $eyebrow, $title, $description, $addressLabel, $addressBoxSurface,
+    $copyButtonSurface, $openButtonSurface, $closeButtonSurface
   ))
 
   $copyButton.Add_Click({
@@ -607,16 +784,36 @@ function Show-SanmaoStartupForm([string]$message) {
   $time.Location = New-Object System.Drawing.Point(140, 185)
 
   $progressTrack = New-Object System.Windows.Forms.Panel
-  $progressTrack.BackColor = $script:LanColors.Track
+  $progressTrack.BackColor = $script:LanColors.Window
   $progressTrack.Size = New-Object System.Drawing.Size(500, 14)
   $progressTrack.Location = New-Object System.Drawing.Point(30, 226)
-
-  $progressFill = New-Object System.Windows.Forms.Panel
-  $progressFill.BackColor = $script:LanColors.Accent
-  $progressFill.Size = New-Object System.Drawing.Size(0, 14)
-  $progressFill.Location = New-Object System.Drawing.Point(0, 0)
-  $progressTrack.Controls.Add($progressFill)
-  Set-SanmaoLanRoundedCorners $progressTrack 7
+  $progressTrack.Tag = [pscustomobject]@{
+    Percent = 0
+    FillColor = $script:LanColors.Accent
+  }
+  $trackColor = $script:LanColors.Track
+  $progressTrack.Add_Paint({
+    param($sender, $eventArgs)
+    $graphics = $eventArgs.Graphics
+    $previousSmoothingMode = $graphics.SmoothingMode
+    $previousPixelOffsetMode = $graphics.PixelOffsetMode
+    try {
+      $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+      $graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+      $width = $sender.ClientSize.Width
+      $height = $sender.ClientSize.Height
+      Draw-SanmaoLanRoundedFill $graphics 0 0 $width $height 7 $trackColor
+      $state = $sender.Tag
+      $percent = [Math]::Max(0, [Math]::Min(100, [int]$state.Percent))
+      $fillWidth = [int][Math]::Round($width * $percent / 100)
+      if ($fillWidth -gt 0) {
+        Draw-SanmaoLanRoundedFill $graphics 0 0 $fillWidth $height 7 $state.FillColor
+      }
+    } finally {
+      $graphics.SmoothingMode = $previousSmoothingMode
+      $graphics.PixelOffsetMode = $previousPixelOffsetMode
+    }
+  }.GetNewClosure())
 
   $note = New-Object System.Windows.Forms.Label
   $note.Text = $ui.StartingNote
@@ -628,7 +825,7 @@ function Show-SanmaoStartupForm([string]$message) {
 
   $form.Controls.AddRange(@($header, $eyebrow, $title, $status, $percent, $time, $progressTrack, $note))
   $script:StartingProgressTrack = $progressTrack
-  $script:StartingProgressFill = $progressFill
+
   $script:StartingPercentLabel = $percent
   $script:StartingTimeLabel = $time
   $script:StartingProgressStartedAt = [DateTime]::UtcNow
@@ -700,18 +897,14 @@ function Update-SanmaoStartupForm([string]$message, [int]$percent = 0) {
   $percent = [Math]::Max(0, [Math]::Min(100, $percent))
   if ($script:StartingStatus) { $script:StartingStatus.Text = $message }
   if ($script:StartingPercentLabel) { $script:StartingPercentLabel.Text = "$percent%" }
-  if ($script:StartingProgressFill -and $script:StartingProgressTrack) {
-    $fillWidth = [int][Math]::Round($script:StartingProgressTrack.Width * $percent / 100)
-    if ($script:StartingProgressFill.Width -ne $fillWidth) {
-      $script:StartingProgressFill.Width = $fillWidth
-      if ($fillWidth -gt 0) {
-        Set-SanmaoLanRoundedCorners $script:StartingProgressFill 7
-      } else {
-        $previousRegion = $script:StartingProgressFill.Region
-        $script:StartingProgressFill.Region = $null
-        if ($previousRegion) { $previousRegion.Dispose() }
-      }
+  if ($script:StartingProgressTrack) {
+    $script:StartingProgressTrack.Tag.Percent = $percent
+    if ($percent -ge 100) {
+      $script:StartingProgressTrack.Tag.FillColor = $script:LanColors.Success
+    } else {
+      $script:StartingProgressTrack.Tag.FillColor = $script:LanColors.Accent
     }
+    $script:StartingProgressTrack.Invalidate()
   }
   if ($script:StartingTimeLabel -and $script:StartingProgressStartedAt) {
     $now = [DateTime]::UtcNow
@@ -738,9 +931,7 @@ function Update-SanmaoStartupForm([string]$message, [int]$percent = 0) {
     if ($percent -ge 100) { $remainingText = '启动完成' }
     $script:StartingTimeLabel.Text = "已用 $elapsedText  ·  $remainingText"
   }
-  if ($percent -ge 100 -and $script:StartingProgressFill) {
-    $script:StartingProgressFill.BackColor = $script:LanColors.Success
-  }
+
   if ($script:StartingForm) { [System.Windows.Forms.Application]::DoEvents() }
 }
 
@@ -752,7 +943,7 @@ function Close-SanmaoStartupForm {
     $script:StartingStatus = $null
   }
   $script:StartingProgressTrack = $null
-  $script:StartingProgressFill = $null
+
   $script:StartingPercentLabel = $null
   $script:StartingTimeLabel = $null
 }

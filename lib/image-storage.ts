@@ -10,6 +10,7 @@ import { writeDurableMediaFile } from './media-file-storage';
 import { isSvgImageBytes } from './svg-image';
 
 const MAX_STORED_IMAGE_BYTES = 100 * 1024 * 1024;
+const GENERATED_IMAGE_DOWNLOAD_TIMEOUT_MS = 120_000;
 
 export type ImageDownloadAuth = {
   headers: Record<string, string>;
@@ -145,13 +146,13 @@ function canUseDownloadAuth(url: string, auth?: ImageDownloadAuth) {
   }
 }
 
-async function fetchImageResponse(url: string, downloadAuth?: ImageDownloadAuth, timeoutMs = 30_000) {
+async function fetchImageResponse(url: string, downloadAuth: ImageDownloadAuth | undefined, signal: AbortSignal) {
   let currentUrl = url;
   for (let redirectCount = 0; redirectCount <= 3; redirectCount++) {
     const headers = canUseDownloadAuth(currentUrl, downloadAuth) ? downloadAuth!.headers : undefined;
     const request = async () => fetch(currentUrl, {
       ...(headers ? { headers } : {}),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
       cache: 'no-store',
       redirect: 'manual',
     });
@@ -179,7 +180,7 @@ async function fetchImageResponse(url: string, downloadAuth?: ImageDownloadAuth,
     if (!response) throw lastError instanceof Error ? lastError : new Error('下载服务商图片失败：未收到响应');
     if ((response.status === 401 || response.status === 403) && headers) {
       const unauthenticated = await fetch(currentUrl, {
-        signal: AbortSignal.timeout(timeoutMs),
+        signal,
         cache: 'no-store',
         redirect: 'manual',
       });
@@ -208,20 +209,21 @@ function unwrappedRelayImageUrl(url: string) {
   return '';
 }
 
-async function fetchReadableImageResponse(url: string, downloadAuth?: ImageDownloadAuth, timeoutMs = 30_000) {
+async function fetchReadableImageResponse(url: string, downloadAuth?: ImageDownloadAuth, timeoutMs = GENERATED_IMAGE_DOWNLOAD_TIMEOUT_MS) {
   const relayed = () => unwrappedRelayImageUrl(url);
+  const signal = AbortSignal.timeout(timeoutMs);
   let response: Response;
   try {
-    response = await fetchImageResponse(url, downloadAuth, timeoutMs);
+    response = await fetchImageResponse(url, downloadAuth, signal);
   } catch (error) {
     const inner = relayed();
     if (!inner) throw error;
-    return fetchImageResponse(inner, downloadAuth, timeoutMs);
+    return fetchImageResponse(inner, downloadAuth, signal);
   }
   if (response.ok) return response;
   const inner = relayed();
   if (!inner) return response;
-  const retried = await fetchImageResponse(inner, downloadAuth, timeoutMs);
+  const retried = await fetchImageResponse(inner, downloadAuth, signal);
   return retried.ok ? retried : response;
 }
 
@@ -258,7 +260,7 @@ function imageReferenceFromPayload(value: unknown, key = '', depth = 0): { url?:
   return null;
 }
 
-async function readImagePayload(value: unknown, sourceUrl: string, downloadAuth: ImageDownloadAuth | undefined, depth: number, timeoutMs = 30_000): Promise<{ buffer: Buffer; mime: string; ext: string }> {
+async function readImagePayload(value: unknown, sourceUrl: string, downloadAuth: ImageDownloadAuth | undefined, depth: number, timeoutMs = GENERATED_IMAGE_DOWNLOAD_TIMEOUT_MS): Promise<{ buffer: Buffer; mime: string; ext: string }> {
   if (typeof value !== 'string') throw invalidImageError();
   const reference = value.trim();
   if (reference.startsWith('data:image/')) {
@@ -285,7 +287,7 @@ async function readImagePayload(value: unknown, sourceUrl: string, downloadAuth:
   throw invalidImageError();
 }
 
-async function readImageBuffer(url: string, downloadAuth?: ImageDownloadAuth, depth = 0, timeoutMs = 30_000): Promise<{ buffer: Buffer; mime: string; ext: string }> {
+async function readImageBuffer(url: string, downloadAuth?: ImageDownloadAuth, depth = 0, timeoutMs = GENERATED_IMAGE_DOWNLOAD_TIMEOUT_MS): Promise<{ buffer: Buffer; mime: string; ext: string }> {
   if (url.startsWith('data:image/')) {
     const match = url.match(/^data:([^;,]+)(;base64)?,([\s\S]*)$/i);
     if (!match) throw invalidImageError();
@@ -323,7 +325,7 @@ async function readImageBuffer(url: string, downloadAuth?: ImageDownloadAuth, de
 }
 
 /** Read and validate a provider image using the same trusted-host rules as local archival. */
-export async function loadGeneratedImageBuffer(url: string, downloadAuth?: ImageDownloadAuth, timeoutMs = 30_000) {
+export async function loadGeneratedImageBuffer(url: string, downloadAuth?: ImageDownloadAuth, timeoutMs = GENERATED_IMAGE_DOWNLOAD_TIMEOUT_MS) {
   return readImageBuffer(url, downloadAuth, 0, timeoutMs);
 }
 

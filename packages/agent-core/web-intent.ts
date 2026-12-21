@@ -41,8 +41,9 @@ function requestsLookup(text: string) {
 // A changing subject alone is not a request. Accept a real question, a request to
 // report facts, or a compact search phrase such as “上海天气” or “本周英超赛程”.
 const factRequest = /^(?:请(?:你)?|帮我|给我|麻烦你?)?\s*(?:推送|告诉我|播报|列出|看看|看一下|推荐|我想(?:知道|了解|看)|show me\b|tell me\b)/iu;
-const topicQuery = /^(?!我|你|他|她|它|这|那|看|听|不|别)[\p{L}\d. -]{0,30}(?:新闻|快讯|天气|空气质量|股价|汇率|报价|赛程|比分|更新日志|官方公告|票价|油价|推荐|民宿|酒店|景点|路线|weather|news|exchange rate|stock price)[。！!]*$/iu;
-const publicEvidence = /(?:新闻|消息|报道|动态|快讯|天气|空气质量|股价|汇率|报价|赛程|比分|选举|发布会|更新日志|官方公告|票价|油价|\b(?:weather|news|exchange rate|stock price)\b)/iu;
+const topicQuery = /^(?!我|你|他|她|它|这|那|看|听|不|别)[\p{L}\d. -]{0,30}(?:新闻|讯息|资讯|快讯|动态|进展|更新|天气|空气质量|股价|汇率|报价|赛程|比分|更新日志|官方公告|票价|油价|推荐|民宿|酒店|景点|路线|weather|news|exchange rate|stock price)[。！!]*$/iu;
+const publicEvidence = /(?:新闻|讯息|资讯|消息|报道|动态|进展|更新|快讯|天气|空气质量|股价|汇率|报价|赛程|比分|选举|发布会|更新日志|官方公告|票价|油价|\b(?:weather|news|exchange rate|stock price)\b)/iu;
+const namedCurrentUpdate = /^(?:(?!我|你|他|她|它|这|那|目前|现在|当前|今天|最近|最新)[\p{Script=Han}]{2,8}|[A-Z][\p{L}\d._-]{1,39})(?:的)?\s*(?:最新|近期|最近)(?:动态|消息|进展|更新)[。！!？?]*$/u;
 const publicSubject = /(?:公司|机构|品牌|型号|政策|法规|国家|总统|总理|创始人|演员|导演|价格|上市|召回|发布|上映|地震|\b(?:ceo|api|release|pricing)\b)/iu;
 const freshness = /(?:今天|今日|实时|最新|近期|本周|本月|今年|最近|截至|\b(?:current|recent|latest|today)\b)/iu;
 const publicEvent = /(?:去世|逝世|病逝|失踪|辞职|离任|任职|当选|获奖|下架|宕机|谣言|辟谣|还活着|上市|召回)/u;
@@ -50,7 +51,7 @@ const question = /[?？]|(?:多少|哪[个些里家]|是[谁否]|有何|怎么�
 const comparison = /(?:对比|比较|优缺点|哪个更好|哪个好|\b(?:vs|versus|compare|comparison)\b)/iu;
 const recommendation = /(?:值得买|帮我选购|推荐.{1,20}(?:店|酒店|电脑|手机|机票|路线|景点|餐厅)|性价比|排行榜|\b(?:worth buying|recommend a hotel)\b)/iu;
 const creative = /(?:生图|画图|绘图|改图|修图|海报|插画|提示词|prompt|代码|编程|脚本|文件|附件|总结|概括|改写|润色|翻译|摘要|整理成|数学题|公式|推导|证明|教程|步骤|怎么做|如何制作|设计方案|写一|帮我写|仿写|\b(?:summarize|rewrite|translate|write)\b)/iu;
-const followUp = /^(?:那|那么)?(?:(?:他|她|它|这个人|那个人|该人物|该事件|这件事|这个消息|该消息)(?:现在|目前|后来|之后|最近)?(?:怎么样|如何|还在吗|还好吗|是否还在|的情况|的进展|是真的吗|属实吗|呢)|(?:后来|之后|现在|目前|最近)(?:怎么样|如何|呢)|结果呢|进展呢|真的吗|真的假的)[。！？?!]*$/u;
+const followUp = /^(?:那|那么)?(?:(?:他|她|它|这个人|那个人|该人物|该事件|这件事|这个消息|该消息)(?:现在|目前|后来|之后|最近)?(?:怎么样|如何|还在吗|还好吗|是否还在|的情况|的进展|是真的吗|属实吗|呢)|(?:最新|近期|最近)(?:动态|消息|进展|更新)(?:呢)?|(?:后来|之后|现在|目前|最近)(?:怎么样|如何|呢)|结果呢|进展呢|真的吗|真的假的)[。！？?!]*$/u;
 const factualCorrection = /(?:你(?:的|刚才的|之前的)?(?:回答|回复).{0,16}(?:不对|错误|有误|不准确)|(?:按|根据)(?:最新|当前).{0,12}(?:资料|消息|信息|来源).{0,10}(?:核实|查证|确认)|(?:重新|再)(?:核实|查证|检索|搜索)(?:最新资料|当前信息)?)/u;
 const normalize = (value: string) => value.replace(/\s+/gu, ' ').trim();
 
@@ -68,7 +69,7 @@ function publicReason(text: string, confirmingClaim = false): AgentWebDecisionRe
   if (requestsLookup(text) || /(?:请|并|并且|并附上|给我|提供|附上)(?:给出|提供)?(?:来源链接|出处|参考来源|官方来源)/u.test(text)) return 'explicit-search';
   if (creative.test(text) || isDirectAnswerTask(text) || stableConceptPattern.test(text) || conversationalPattern.test(text)) return;
   if (generalConceptPattern.test(text) && !freshness.test(text)) return;
-  const asking = question.test(text) || factRequest.test(text) || topicQuery.test(text);
+  const asking = question.test(text) || factRequest.test(text) || topicQuery.test(text) || namedCurrentUpdate.test(text);
   if (publicEvent.test(text) && (asking || confirmingClaim)) return 'fact-verification';
   if (recommendation.test(text)) return 'recommendation';
   if (asking && strongLocationPattern.test(text)) return 'location-sensitive';

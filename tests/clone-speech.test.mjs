@@ -128,10 +128,17 @@ test('model-specific speech fields are forwarded only when documented', async ()
 test('models without a per-model field contract send only the shared model and input fields', async () => {
   const stub = stubFetch(() => audioResponse(mp3, 'audio/mpeg'));
   try {
-    for (const model of ['seed-tts-3.0', 'deepseek-tools-tts', 'qwen3-tts']) {
+    for (const model of ['seed-tts-3.0', 'qwen3-tts']) {
       await speech.synthesizeSpeech(cangyuanRuntime(model), { text: `${model} 公共字段` });
       assert.deepEqual(stub.calls.at(-1).body, { model, input: `${model} 公共字段` });
     }
+    assert.equal(stub.calls.length, 2);
+    await speech.synthesizeSpeech(cangyuanRuntime('deepseek-tools-tts'), {
+      text: 'DeepSeek TTS 字段', voice: 'tide', format: 'pcm',
+    });
+    assert.deepEqual(stub.calls.at(-1).body, {
+      text: 'DeepSeek TTS 字段', voice_id: 'tide', format: 'pcm', filter_markdown: true,
+    });
     assert.equal(stub.calls.length, 3);
     await assert.rejects(() => speech.synthesizeSpeech(cangyuanRuntime('seed-tts-3.0'), {
       text: '不猜音色', voice: '001',

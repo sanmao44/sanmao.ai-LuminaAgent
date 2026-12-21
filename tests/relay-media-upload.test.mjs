@@ -91,7 +91,7 @@ test('self-hosted signed media read route serves only supported media MIME types
   assert.equal(unsupported.status, 404);
 });
 
-test('shared relay rate limits fall through to the running free tunnel and small images can be inlined', async () => {
+test('ordinary shared relay throttles do not bypass limits, while explicit capacity exhaustion can use the tunnel', async () => {
   const environmentKeys = [
     'SANMAO_RELAY_MODE', 'SANMAO_RELAY_FAILOVER_ENABLED', 'SANMAO_DEFAULT_MEDIA_RELAY_URL',
     'SANMAO_MEDIA_RELAY_UPLOAD_TOKEN', 'SANMAO_DATA_DIR', 'SANMAO_PUBLIC_BASE_URL', 'SANMAO_RELAY_PUBLIC_BASE_URL',
@@ -102,6 +102,7 @@ test('shared relay rate limits fall through to the running free tunnel and small
   const sharedRelay = 'https://shared-relay.example';
   const backupRelay = 'https://backup-relay.trycloudflare.com';
   const requests = [];
+  let sharedError = '上传过于频繁，请稍后重试';
   try {
     mkdirSync(path.join(dataDir, 'free-relay'), { recursive: true });
     writeFileSync(path.join(dataDir, 'free-relay', 'public-url.txt'), backupRelay + '\n');
@@ -116,7 +117,7 @@ test('shared relay rate limits fall through to the running free tunnel and small
       const url = String(input);
       requests.push({ url, init });
       if (url === sharedRelay + '/api/relay/media') {
-        return new Response(JSON.stringify({ error: '上传过于频繁，请稍后重试' }), {
+        return new Response(JSON.stringify({ error: sharedError }), {
           status: 429,
           headers: { 'content-type': 'application/json', 'retry-after': '60' },
         });
@@ -132,6 +133,12 @@ test('shared relay rate limits fall through to the running free tunnel and small
 
     const { getInlineImageFallbackDataUrl, preparePublicMediaUrl } = createTsRequire(process.cwd())('./lib/signed-media');
     const input = 'data:image/png;base64,' + PNG;
+
+    await assert.rejects(() => preparePublicMediaUrl(input, 'image'), /上传过于频繁/u);
+    assert.deepEqual(requests.map((request) => request.url), [sharedRelay + '/api/relay/media']);
+
+    requests.length = 0;
+    sharedError = '共享免费中转容量已用完，请稍后重试';
     const uploaded = await preparePublicMediaUrl(input, 'image');
 
     assert.equal(uploaded, backupRelay + '/api/relay/media/signed-token');

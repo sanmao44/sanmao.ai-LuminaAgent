@@ -540,10 +540,11 @@ async function uploadToPublicMediaRelayUncached(data: Buffer, mime: string, kind
       if (!response.ok || typeof payload.url !== 'string') {
         const mediaLabel = kind === 'audio' ? '音频' : kind === 'video' ? '视频' : '图片';
         const message = typeof payload.error === 'string' ? payload.error : response.status === 429 ? '上传过于频繁，请稍后重试' : `${mediaLabel}不符合中转服务要求`;
-        const sharedRelayRateLimited = endpoint === defaultMediaRelayUrl()
+        const sharedRelayCapacityExhausted = endpoint === defaultMediaRelayUrl()
           && automaticRelayFailoverEnabled()
-          && response.status === 429;
-        if (sharedRelayRateLimited) {
+          && response.status === 429
+          && /(?:共享免费中转容量|shared relay (?:capacity|quota))[^。！？]{0,40}(?:已用完|不足|耗尽|exhausted|full)/iu.test(message);
+        if (sharedRelayCapacityExhausted) {
           markRelayFailure(endpoint);
           continue;
         }
