@@ -693,20 +693,20 @@ function Show-SanmaoLanAccessDialog([int]$port) {
   $copyButton = New-Object System.Windows.Forms.Button
   $copyButton.Text = $ui.CopyButton
   $copyButton.Size = New-Object System.Drawing.Size(110, 34)
-  $copyButton.Location = New-Object System.Drawing.Point(240, 326)
+  $copyButton.Location = New-Object System.Drawing.Point(210, 326)
   $copyButton.Enabled = $urls.Count -gt 0
   $copyButtonSurface = Set-SanmaoLanButton $copyButton $false
 
   $openButton = New-Object System.Windows.Forms.Button
   $openButton.Text = $ui.OpenButton
   $openButton.Size = New-Object System.Drawing.Size(130, 34)
-  $openButton.Location = New-Object System.Drawing.Point(360, 326)
+  $openButton.Location = New-Object System.Drawing.Point(330, 326)
   $openButtonSurface = Set-SanmaoLanButton $openButton $true
 
   $closeButton = New-Object System.Windows.Forms.Button
   $closeButton.Text = $ui.CloseButton
   $closeButton.Size = New-Object System.Drawing.Size(100, 34)
-  $closeButton.Location = New-Object System.Drawing.Point(500, 326)
+  $closeButton.Location = New-Object System.Drawing.Point(470, 326)
   $closeButton.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
   $closeButtonSurface = Set-SanmaoLanButton $closeButton $false
 

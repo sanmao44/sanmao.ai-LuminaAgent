@@ -50,6 +50,14 @@ function renderSunoV6Options(options) {
   }));
 }
 
+function renderPromptMusicOptions(options) {
+  return renderToStaticMarkup(createElement(CangyuanMusicOptionsFields, {
+    profile: getCangyuanMusicModelProfile('mureka-v9.5'),
+    options,
+    onChange: () => undefined,
+  }));
+}
+
 function renderSfxOptions(options) {
   return renderToStaticMarkup(createElement(CangyuanMusicOptionsFields, {
     profile: getCangyuanMusicModelProfile('suno-sfx'),
@@ -80,7 +88,7 @@ test('Suno stem UI makes type optional and only requires a track name for advanc
 });
 
 test('audio-node option layout renders every registered music and sound-effect model profile', () => {
-  assert.equal(CANGYUAN_MUSIC_MODEL_PROFILE_LIST.length, 32);
+  assert.equal(CANGYUAN_MUSIC_MODEL_PROFILE_LIST.length, 33);
 
   for (const profile of CANGYUAN_MUSIC_MODEL_PROFILE_LIST) {
     const markup = renderToStaticMarkup(createElement(CangyuanMusicOptionsFields, {
@@ -115,8 +123,8 @@ test('ElevenLabs audio processing controls expose billing duration, uploads, and
   }
 });
 
-test('Suno v6 persona model presents Chinese presets while keeping provider values', () => {
-  const markup = renderSunoV6Options({});
+test('prompt music profiles present Chinese persona presets while keeping provider values', () => {
+  const markup = renderPromptMusicOptions({});
 
   assert.match(markup, /人格类型/);
   assert.match(markup, /data-value="style_persona">风格人格/);
@@ -125,8 +133,8 @@ test('Suno v6 persona model presents Chinese presets while keeping provider valu
   assert.doesNotMatch(markup, /Persona 模型|Persona ID/);
 });
 
-test('Suno v6 persona model keeps a custom provider value editable', () => {
-  const markup = renderSunoV6Options({ personaModel: 'future-compatible-model' });
+test('prompt music profiles keep a custom persona value editable', () => {
+  const markup = renderPromptMusicOptions({ personaModel: 'future-compatible-model' });
 
   assert.match(markup, /data-value="__custom_persona_model__">自定义/);
   assert.match(markup, /自定义人格类型/);
@@ -170,7 +178,7 @@ test('Lyria canvas options keep every parameter visible in a compact two-column 
 
 test('music option controls take their limits from the selected model profile', () => {
   const sunoV6 = renderSunoV6Options({ duration: 10, style_text: 'dream pop', sunoPreview: true, lyrics: 'stay with me' });
-  assert.match(sunoV6, /maxLength="1000"[^>]*>dream pop</);
+  assert.match(sunoV6, /maxLength="200"[^>]*>dream pop</);
   assert.match(sunoV6, /type="number" min="10" max="360" step="1"[^>]*value="10"/);
   assert.match(sunoV6, /请求数量参数固定为 1；实际结果通常返回 2 首/);
   assert.doesNotMatch(sunoV6, /单次固定生成 1 首/);
@@ -200,7 +208,7 @@ test('Suno sound effect keys show Chinese names and keep accepted values unchang
 });
 
 test('music UI translates recommended versions and preserves custom server-supported choices', () => {
-  const markup = renderSunoV6Options({ version: 'future-v7', vocalGender: 'future-voice', sunoPreview: true, lyrics: 'stay with me' });
+  const markup = renderPromptMusicOptions({ version: 'future-v7', vocalGender: 'future-voice', sunoPreview: true, lyrics: 'stay with me' });
   assert.match(markup, /data-value="v6">自然人声/);
   assert.match(markup, /data-value="v6-wild">大胆明亮/);
   assert.match(markup, /data-value="v6-mini">快速轻量/);

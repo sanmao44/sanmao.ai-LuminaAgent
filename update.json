@@ -9,7 +9,7 @@
     "https://gh-proxy.com/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.112/SANMAO.AI-0.7.112.zip",
     "https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.112/SANMAO.AI-0.7.112.zip"
   ],
-  "sha256": "2867366939719bd30fdec6b9b9b585c961a09d4adff057f02774487f44581569",
+  "sha256": "a0ee9a0b89c2039ce0b82e3dedbc60ba1e7801c5b88e3d11b870635917f5a43e",
   "notes": [
     "新增 Agent 规划模式、计划确认和项目任务续跑，改进执行计划、权限控制与工具结果交接。",
     "增强 Agent 长任务执行与恢复，降低模型故障、进程重启和中断后状态丢失或重复执行的风险。",

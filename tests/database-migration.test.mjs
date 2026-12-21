@@ -503,17 +503,25 @@ test('backup restore closes rollback window and preserves restored SQLite data',
   const previousImageStorage = process.env.SANMAO_IMAGE_STORAGE_PATH;
   const previousVideoStorage = process.env.SANMAO_VIDEO_STORAGE_PATH;
   const previousAudioStorage = process.env.SANMAO_AUDIO_STORAGE_PATH;
+  const previousMediaRoot = process.env.SANMAO_MEDIA_ROOT;
   const previousSnapshotMinFree = process.env.SANMAO_SNAPSHOT_MIN_FREE_BYTES;
   process.env.SANMAO_DATA_DIR = root;
   process.env.SANMAO_PROVIDER_CONFIG_DIR = root;
   process.env.SANMAO_IMAGE_STORAGE_PATH = path.join(root, 'images');
   process.env.SANMAO_VIDEO_STORAGE_PATH = path.join(root, 'videos');
   process.env.SANMAO_AUDIO_STORAGE_PATH = path.join(root, 'audio');
+  process.env.SANMAO_MEDIA_ROOT = path.join(root, 'media-root');
   process.env.SANMAO_SNAPSHOT_MIN_FREE_BYTES = '0';
   try {
     await writeFile(path.join(root, 'workspace.json'), JSON.stringify({ ...workspace(), clientId: 'before' }));
     await migration.migrateLegacyStorageToSqlite({ dataDir: root, providerConfigDir: root, now: () => '2026-01-01T00:00:00.000Z' });
-    const backup = createTsRequire(process.cwd())('./lib/backup-application-service');
+    const baseLoad = createTsRequire(process.cwd());
+    const isolatedMediaPaths = { ...baseLoad('./lib/media-paths'), knownMediaRoots: () => [] };
+    const mediaPathsModule = path.resolve(process.cwd(), 'lib/media-paths');
+    const backup = createTsRequire(process.cwd(), {
+      '@/lib/media-paths': isolatedMediaPaths,
+      [mediaPathsModule]: isolatedMediaPaths,
+    })('./lib/backup-application-service');
     const restoredWorkspace = { ...workspace(), clientId: 'restored' };
     const exported = await backup.createBackupExport({ workspace: restoredWorkspace }, 'test-password', 'content');
     await backup.restoreBackupArchive(exported.encrypted, 'test-password');
@@ -530,6 +538,8 @@ test('backup restore closes rollback window and preserves restored SQLite data',
     else process.env.SANMAO_VIDEO_STORAGE_PATH = previousVideoStorage;
     if (previousAudioStorage === undefined) delete process.env.SANMAO_AUDIO_STORAGE_PATH;
     else process.env.SANMAO_AUDIO_STORAGE_PATH = previousAudioStorage;
+    if (previousMediaRoot === undefined) delete process.env.SANMAO_MEDIA_ROOT;
+    else process.env.SANMAO_MEDIA_ROOT = previousMediaRoot;
     if (previousSnapshotMinFree === undefined) delete process.env.SANMAO_SNAPSHOT_MIN_FREE_BYTES;
     else process.env.SANMAO_SNAPSHOT_MIN_FREE_BYTES = previousSnapshotMinFree;
     await rm(root, { recursive: true, force: true });

@@ -137,8 +137,8 @@ test('the live composer stays compact and the settled reply retains its collapse
   assert.doesNotMatch(liveMarkup, /execution-plan-card/u, 'a live execution plan must not stretch the composer');
   const markup = render(props);
 
-  assert.match(markup, /<details class="execution-plan-card">/);
-  assert.doesNotMatch(markup, /<details class="execution-plan-card"[^>]*open=/u, 'settled plans stay collapsed by default');
+  assert.match(markup, /^<details><summary>/u);
+  assert.doesNotMatch(markup, /<details[^>]*\bopen(?:\s|=|>)/u, 'settled plans stay collapsed by default');
   assert.match(markup, /修复入口并运行测试/);
   assert.match(markup, /测试通过/);
   assert.match(markup, /已由测试验证/);

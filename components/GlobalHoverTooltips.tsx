@@ -1,19 +1,51 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 type TooltipState = {
   text: string;
   left: number;
   top: number;
   placement: "top" | "bottom";
+  anchorLeft: number;
+  anchorTop: number;
+  anchorBottom: number;
 };
 
 const ACTION_SELECTOR = 'button[aria-label], a[aria-label], [role="button"][aria-label]';
-const TOOLTIP_SELECTOR = `[title], ${ACTION_SELECTOR}`;
+const TOOLTIP_SELECTOR = "[title]";
 
 export default function GlobalHoverTooltips() {
   const [tooltip, setTooltip] = useState<TooltipState | null>(null);
+  const tooltipRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (!tooltip || !tooltipRef.current) return;
+
+    const bounds = tooltipRef.current.getBoundingClientRect();
+    const margin = 12;
+    const gap = 8;
+    const maxLeft = window.innerWidth - margin - bounds.width / 2;
+    const left = Math.max(margin + bounds.width / 2, Math.min(maxLeft, tooltip.anchorLeft));
+    const aboveSpace = tooltip.anchorTop - gap - margin;
+    const belowSpace = window.innerHeight - margin - tooltip.anchorBottom - gap;
+    const placement: TooltipState["placement"] = aboveSpace >= bounds.height
+      ? "top"
+      : belowSpace >= bounds.height
+        ? "bottom"
+        : aboveSpace >= belowSpace ? "top" : "bottom";
+    const top = placement === "top"
+      ? Math.max(margin + bounds.height, tooltip.anchorTop - gap)
+      : Math.min(window.innerHeight - margin - bounds.height, Math.max(margin, tooltip.anchorBottom + gap));
+
+    if (
+      Math.abs(left - tooltip.left) < 0.5 &&
+      Math.abs(top - tooltip.top) < 0.5 &&
+      placement === tooltip.placement
+    ) return;
+
+    setTooltip((current) => current === tooltip ? { ...current, left, top, placement } : current);
+  }, [tooltip]);
 
   useEffect(() => {
     const generatedActionTitles = new WeakMap<HTMLElement, string>();
@@ -29,6 +61,13 @@ export default function GlobalHoverTooltips() {
       const label = element.getAttribute("aria-label")?.trim();
       const currentTitle = element.getAttribute("title");
       const generatedTitle = generatedActionTitles.get(element);
+      const hasVisibleText = /[\p{L}\p{N}]/u.test(element.innerText);
+
+      if (element.hasAttribute("data-tooltip") || element.matches(".sidebar-toggle") || hasVisibleText) {
+        if (generatedTitle !== undefined && currentTitle === generatedTitle) element.removeAttribute("title");
+        generatedActionTitles.delete(element);
+        return;
+      }
 
       if (generatedTitle !== undefined) {
         if (currentTitle !== generatedTitle) {
@@ -62,6 +101,11 @@ export default function GlobalHoverTooltips() {
 
     const syncTruncatedTextTooltip = (element: HTMLElement) => {
       if (element === activeElement) return;
+      if (element.hasAttribute("data-tooltip")) {
+        if (observedTextElements.delete(element)) resizeObserver?.unobserve(element);
+        removeGeneratedTextTitle(element);
+        return;
+      }
       const style = window.getComputedStyle(element);
       const lineClamp = style.getPropertyValue("-webkit-line-clamp") || style.getPropertyValue("line-clamp");
       const hasLineClamp = Boolean(lineClamp && lineClamp !== "none");
@@ -145,7 +189,12 @@ export default function GlobalHoverTooltips() {
     const findTooltipElement = (target: EventTarget | null) => {
       if (!(target instanceof Element)) return null;
       const element = target.closest<HTMLElement>(TOOLTIP_SELECTOR);
-      return element instanceof HTMLElement ? element : null;
+      if (!(element instanceof HTMLElement)) return null;
+      const title = element.getAttribute("title");
+      const isGeneratedTitle = title !== null && (
+        generatedActionTitles.get(element) === title || generatedTextTitles.get(element) === title
+      );
+      return isGeneratedTitle ? element : null;
     };
 
     const tooltipTextFor = (element: HTMLElement) =>
@@ -187,12 +236,10 @@ export default function GlobalHoverTooltips() {
           return;
         }
         const rect = element.getBoundingClientRect();
-        const halfWidth = Math.min(180, Math.max(0, (window.innerWidth - 24) / 2));
         const center = rect.left + rect.width / 2;
-        const left = Math.max(12 + halfWidth, Math.min(window.innerWidth - 12 - halfWidth, center));
         const placement: TooltipState["placement"] = rect.top > 56 ? "top" : "bottom";
         const top = placement === "top" ? Math.max(8, rect.top - 8) : Math.min(window.innerHeight - 8, rect.bottom + 8);
-        setTooltip({ text, left, top, placement });
+        setTooltip({ text, left: center, top, placement, anchorLeft: center, anchorTop: rect.top, anchorBottom: rect.bottom });
       }, 420);
     };
 
@@ -247,7 +294,7 @@ export default function GlobalHoverTooltips() {
       childList: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ["aria-label", "class"],
+      attributeFilter: ["aria-label", "class", "data-tooltip"],
     });
     document.addEventListener("pointerover", handlePointerOver);
     document.addEventListener("pointerout", handlePointerOut);
@@ -276,6 +323,7 @@ export default function GlobalHoverTooltips() {
 
   return tooltip ? (
     <div
+      ref={tooltipRef}
       className="global-hover-tooltip"
       role="tooltip"
       data-placement={tooltip.placement}

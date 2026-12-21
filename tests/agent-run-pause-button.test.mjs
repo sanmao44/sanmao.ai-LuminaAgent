@@ -124,7 +124,7 @@ test('interrupted job offers status-only recovery, including non-replayable requ
 test('active AgentRun states expose a compact live lifecycle status', () => {
   for (const state of ['running', 'pausing', 'paused']) {
     const html = render(state, { showLifecycleControls: false });
-    assert.match(html, /class="active-status" role="status" aria-live="polite"/u);
+    assert.match(html, /role="status" aria-live="polite"/u);
     assert.doesNotMatch(html, /execution-plan-card|<details/u);
   }
 });

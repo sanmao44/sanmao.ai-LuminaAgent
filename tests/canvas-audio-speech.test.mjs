@@ -18,6 +18,7 @@ const speechOptionsModule = createTsRequire(process.cwd(), {
   '@/components/audio/SpeechVoiceRegistration': () => null,
 })('./components/audio/SpeechAdvancedOptions');
 const speechOptions = Object.assign(speechOptionsModule.default, {
+  speechAdvancedDraftError: speechOptionsModule.speechAdvancedDraftError,
   speechDialogueDraftError: speechOptionsModule.speechDialogueDraftError,
 });
 

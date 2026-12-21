@@ -97,6 +97,7 @@ function loadTsModules(baseDir, overrides, outputByFile) {
     cache.set(file, module);
     const localRequire = (next) => {
       const normalizedNext = normalizePath(next);
+      if (normalizedNext.endsWith('.css')) return {};
       if (Object.prototype.hasOwnProperty.call(overrides, normalizedNext)) return overrides[normalizedNext];
       if (aliasFile(normalizedNext)) return load(normalizedNext);
       return normalizedNext.startsWith('.') || path.isAbsolute(normalizedNext)

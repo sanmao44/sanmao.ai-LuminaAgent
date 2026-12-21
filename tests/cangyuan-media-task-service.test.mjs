@@ -96,7 +96,7 @@ function createHarness(overrides = {}) {
     resolveModel: async (modelId, kind) => {
       resolvedKinds.push({ modelId, kind });
       if (overrides.resolveModel) return overrides.resolveModel(modelId, kind, runtime);
-      if (kind === '3d' && !overrides.runtime) return { ...runtime, model: { ...runtime.model, rawId: 'tripo3d', displayName: 'Tripo3D' } };
+      if (kind === '3d' && !overrides.runtime) return { ...runtime, model: { ...runtime.model, rawId: 'tripo3d-v3.1', displayName: 'Tripo3D' } };
       return runtime;
     },
     resolveProvider: async () => overrides.resolveProvider ? overrides.resolveProvider(providerConfig) : providerConfig,
@@ -195,9 +195,7 @@ test('music service only accepts exact documented model ids and stores validated
   } });
   const input = {
     prompt: 'ambient synth', title: 'Night Drive', style_text: 'dream pop', instrumental: false,
-    duration: 180, n: 1, audioWeight: 0.4, negativeTags: 'metal', personaId: 'persona-1',
-    personaModel: 'future-compatible-model', styleWeight: 0.7, version: 'v6-mini', vocalGender: 'f',
-    weirdnessConstraint: 0.2,
+    duration: 180, n: 1, taskType: 'lyrics_to_music', lyrics: 'night drive', sunoPreview: true, negativeTags: 'metal', styleWeight: 0.7, vocalGender: 'f', weirdnessConstraint: 0.2,
   };
   const task = await sunoV6.service.create({ kind: 'music', modelId: 'suno-v6', idempotencyKey: 'full-contract', input });
   assert.deepEqual(task.input, input);
@@ -337,11 +335,11 @@ test('concurrent requests with one idempotency key create and submit only one ta
 test('3D model-specific parameters are whitelisted before task persistence', async () => {
   const tripo = createHarness({ runtime: {
     provider: { id: 'provider-1', platform: 'cangyuan', baseUrl: 'https://direct-api.cangyuansuanli.cn/v1', apiKey: 'test-key' },
-    model: { id: 'model-1', rawId: 'tripo3d', displayName: 'Tripo3D', capabilities: ['3d-generate'] },
+    model: { id: 'model-1', rawId: 'tripo3d-v3.1', displayName: 'Tripo3D', capabilities: ['3d-generate'] },
   } });
   const task = await tripo.service.create({
     kind: '3d', modelId: 'model-1', idempotencyKey: 'tripo-image',
-    input: { prompt: 'wooden boat', mode: 'image-to-3d', imageUrl: 'https://cdn.example.test/boat.png', texture: 'HD', pbr: true },
+    input: { prompt: 'wooden boat', mode: 'image-to-3d', imageUrl: 'https://cdn.example.test/boat.png', texture: true, pbr: true },
   });
   assert.equal(task.status, 'pending');
   assert.equal(tripo.submitted[0].input.imageUrl, 'https://cdn.example.test/boat.png');
@@ -456,7 +454,7 @@ test('Trellis rejects non-string or empty seeds before task persistence', async 
 test('Tripo3D default image mode refuses a missing public image before task persistence', async () => {
   const tripo = createHarness({ runtime: {
     provider: { id: 'provider-1', platform: 'cangyuan', baseUrl: 'https://direct-api.cangyuansuanli.cn/v1', apiKey: 'test-key' },
-    model: { id: 'tripo-model', rawId: 'tripo3d', displayName: 'Tripo3D', capabilities: ['3d-generate'] },
+    model: { id: 'tripo-model', rawId: 'tripo3d-v3.1', displayName: 'Tripo3D', capabilities: ['3d-generate'] },
   } });
 
   await assert.rejects(
@@ -470,7 +468,7 @@ test('Tripo3D default image mode refuses a missing public image before task pers
 test('Tripo3D text mode requires a prompt before task persistence', async () => {
   const tripo = createHarness({ runtime: {
     provider: { id: 'provider-1', platform: 'cangyuan', baseUrl: 'https://direct-api.cangyuansuanli.cn/v1', apiKey: 'test-key' },
-    model: { id: 'tripo-model', rawId: 'tripo3d', displayName: 'Tripo3D', capabilities: ['3d-generate'] },
+    model: { id: 'tripo-model', rawId: 'tripo3d-v3.1', displayName: 'Tripo3D', capabilities: ['3d-generate'] },
   } });
 
   await assert.rejects(
@@ -481,32 +479,34 @@ test('Tripo3D text mode requires a prompt before task persistence', async () => 
   assert.equal(tripo.submitted.length, 0);
 });
 
-test('Tripo3D image mode requires both a prompt and a public image', async () => {
+test('Tripo3D image mode requires a public image and accepts an optional prompt', async () => {
   const tripo = createHarness({ runtime: {
     provider: { id: 'provider-1', platform: 'cangyuan', baseUrl: 'https://direct-api.cangyuansuanli.cn/v1', apiKey: 'test-key' },
-    model: { id: 'tripo-model', rawId: 'tripo3d', displayName: 'Tripo3D', capabilities: ['3d-generate'] },
+    model: { id: 'tripo-model', rawId: 'tripo3d-v3.1', displayName: 'Tripo3D', capabilities: ['3d-generate'] },
   } });
 
-  await assert.rejects(
-    tripo.service.create({ kind: '3d', modelId: 'tripo-model', idempotencyKey: 'tripo-image-no-prompt', input: { prompt: '', mode: 'image-to-3d', imageUrl: 'https://cdn.example.test/boat.png' } }),
-    /必须提供物体描述/,
-  );
-  assert.equal(tripo.repository.records.length, 0);
-  assert.equal(tripo.submitted.length, 0);
+  const imageTask = await tripo.service.create({
+    kind: '3d', modelId: 'tripo-model', idempotencyKey: 'tripo-image-no-prompt',
+    input: { prompt: '', mode: 'image-to-3d', imageUrl: 'https://cdn.example.test/boat.png' },
+  });
+  assert.equal(imageTask.status, 'pending');
+  assert.equal(tripo.submitted[0].input.prompt, '');
+  assert.equal(tripo.submitted[0].input.imageUrl, 'https://cdn.example.test/boat.png');
 
   await assert.rejects(
     tripo.service.create({ kind: '3d', modelId: 'tripo-model', idempotencyKey: 'tripo-image-no-url', input: { prompt: 'A carved wooden boat', mode: 'image-to-3d' } }),
     /必须提供公网图片地址/,
   );
-  assert.equal(tripo.repository.records.length, 0);
-  assert.equal(tripo.submitted.length, 0);
+  assert.equal(tripo.repository.records.length, 1);
+  assert.equal(tripo.submitted.length, 1);
 
-  const task = await tripo.service.create({
+  const describedTask = await tripo.service.create({
     kind: '3d', modelId: 'tripo-model', idempotencyKey: 'tripo-image-with-prompt',
     input: { prompt: 'A carved wooden boat', mode: 'image-to-3d', imageUrl: 'https://cdn.example.test/boat.png' },
   });
-  assert.equal(task.status, 'pending');
-  assert.equal(tripo.submitted.length, 1);
-  assert.equal(tripo.submitted[0].input.prompt, 'A carved wooden boat');
-  assert.equal(tripo.submitted[0].input.imageUrl, 'https://cdn.example.test/boat.png');
+  assert.equal(describedTask.status, 'pending');
+  assert.equal(tripo.repository.records.length, 2);
+  assert.equal(tripo.submitted.length, 2);
+  assert.equal(tripo.submitted[1].input.prompt, 'A carved wooden boat');
+  assert.equal(tripo.submitted[1].input.imageUrl, 'https://cdn.example.test/boat.png');
 });

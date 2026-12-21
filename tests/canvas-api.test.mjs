@@ -755,7 +755,7 @@ test('canvas rejects excess reference media before uploading or generating', asy
   }
 });
 
-test('canvas Cangyuan video omits unsupported stale basic controls', async () => {
+test('canvas Cangyuan video preserves supported aspect and resolution while omitting stale audio', async () => {
   let payload;
   await withFetch(async (_input, options) => {
     payload = JSON.parse(options.body);
@@ -764,7 +764,7 @@ test('canvas Cangyuan video omits unsupported stale basic controls', async () =>
     prompt: 'two speakers discussing a story', modelRawId: 'mu1-muse-podcast',
     videoTransport: 'cangyuan-videos', duration: 120, aspect: '9:16', resolution: '1080p', audio: true,
   }));
-  assert.deepEqual(payload.input, { prompt: 'two speakers discussing a story', seconds: 120, referenceImages: [] });
+  assert.deepEqual(payload.input, { prompt: 'two speakers discussing a story', seconds: 120, aspectRatio: '9:16', resolution: '1080p', referenceImages: [] });
 });
 
 test('canvas Cangyuan video seed rejects fractional and unsafe values before submission', async () => {

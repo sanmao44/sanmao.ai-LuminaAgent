@@ -40,8 +40,21 @@ async function fixture(t, backend) {
     else process.env[key] = value;
   }
   let protectionPoints = 0;
+  const baseLoad = createTsRequire(process.cwd());
+  const legacyMediaRoots = { image: path.join(root, 'legacy-media', 'images'), video: path.join(root, 'legacy-media', 'videos'), audio: path.join(root, 'legacy-media', 'audio') };
+  const isolatedMediaPaths = { ...baseLoad('./lib/media-paths'), knownMediaRoots: (kind) => [legacyMediaRoots[kind]] };
+  const mediaPathsModule = path.resolve(process.cwd(), 'lib/media-paths');
+  const isolatedRoots = (kind, directory) => (configuredPath, cwd = process.cwd()) => [path.resolve(cwd, configuredPath?.trim() || path.join(root, directory)), legacyMediaRoots[kind]];
+  const isolatedImageStorage = { ...baseLoad('./lib/image-storage'), getStorageRoots: isolatedRoots('image', 'images') };
+  const isolatedVideoStorage = { ...baseLoad('./lib/video-storage'), getVideoStorageRoots: isolatedRoots('video', 'videos') };
+  const isolatedAudioStorage = { ...baseLoad('./lib/audio-storage'), getAudioStorageRoots: isolatedRoots('audio', 'audio') };
   const load = createTsRequire(process.cwd(), {
-    // Snapshot publication has its own tests; keep this fixture about portable archives.
+    // The test checks portable archives, not user-level media registries or snapshots.
+    '@/lib/media-paths': isolatedMediaPaths,
+    [mediaPathsModule]: isolatedMediaPaths,
+    '@/lib/image-storage': isolatedImageStorage,
+    '@/lib/video-storage': isolatedVideoStorage,
+    '@/lib/audio-storage': isolatedAudioStorage,
     '@/lib/local-snapshots': { SNAPSHOT_DURABLE_FILES: ['video-tasks.json'], createLocalSnapshotUnderLock: async () => { protectionPoints += 1; } },
   });
   const sqlite = load('./lib/database/sqlite');
@@ -76,7 +89,7 @@ async function fixture(t, backend) {
     try { return JSON.parse(await readFile(mcpPath, 'utf8')); }
     catch (error) { if (error.code === 'ENOENT') return null; throw error; }
   };
-  return { root, load, setMcp, getMcp, protectionPoints: () => protectionPoints, service: load('./lib/backup-application-service') };
+  return { root, load, setMcp, getMcp, legacyMediaRoots, protectionPoints: () => protectionPoints, service: load('./lib/backup-application-service') };
 }
 
 async function exportedArchive(t, f, mode, transport) {
@@ -93,6 +106,21 @@ async function restore(f, encrypted, transport) {
   return f.service.restoreBackupArchiveFile(upload, password, encrypted.length);
 }
 
+test('portable backup includes active media roots and excludes registered legacy roots', async (t) => {
+  const f = await fixture(t, 'json');
+  const activeImage = path.join(f.root, 'images', 'active.png');
+  const legacyImage = path.join(f.legacyMediaRoots.image, 'legacy.png');
+  await mkdir(path.dirname(activeImage), { recursive: true });
+  await mkdir(path.dirname(legacyImage), { recursive: true });
+  await writeFile(activeImage, Buffer.from('active image'));
+  await writeFile(legacyImage, Buffer.from('legacy image'));
+  const encrypted = await exportedArchive(t, f, 'content', 'buffer');
+  const archive = f.load('./lib/backup-archive');
+  const crypto = f.load('./lib/backup-crypto');
+  const entries = archive.extractBackupArchive(crypto.decryptBackupPayload(encrypted, password));
+  assert.equal(entries.some((entry) => entry.name === 'images/active.png'), true);
+  assert.equal(entries.some((entry) => entry.name === 'images/legacy.png'), false);
+});
 for (const backend of ['json', 'sqlite']) {
   for (const transport of ['buffer', 'file']) {
     test(`${backend}/${transport}: content export omits MCP secrets and restore preserves device MCP`, async (t) => {
