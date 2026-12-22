@@ -55,6 +55,7 @@ type TerminalDependencies = {
   findRustToolchainRoot?: (dataDirectory: string, platform?: NodeJS.Platform, arch?: NodeJS.Architecture) => Promise<string | undefined>;
 };
 
+
 async function prepareToolchainUnderSupervisor(input: Parameters<PrepareToolchainUnderSupervisor>[0]) {
   await input.onStarted?.(input.id, input.setup);
   const processHandle = await spawnProjectTerminalSupervisorProcess({

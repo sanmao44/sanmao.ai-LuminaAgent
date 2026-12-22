@@ -24,7 +24,7 @@ export type ToolPermissions =
 export type ToolSource = 'native' | 'mcp' | 'plugin';
 
 /** 能力标签：供 Agent 侧做行为分支，不参与下发判断。 */
-export type ToolTag = 'artifact' | 'archive' | 'image' | 'file' | 'project-filesystem' | 'project-git-review' | 'project-worktree' | 'video' | 'web' | 'skill' | 'tabbit' | 'mcp' | 'mcp-admin' | 'canvas' | 'command' | 'plan';
+export type ToolTag = 'artifact' | 'archive' | 'image' | 'file' | 'project-filesystem' | 'project-git-review' | 'project-worktree' | 'project-worktree-create' | 'video' | 'web' | 'skill' | 'tabbit' | 'mcp' | 'mcp-admin' | 'canvas' | 'command' | 'plan';
 
 /**
  * 工具风险等级，口径按任务书 §9：
@@ -67,6 +67,8 @@ export type ToolGatingContext = {
   projectGitReview?: boolean;
   /** This turn explicitly asks to inspect registered Git worktrees in the selected project. */
   projectWorktreeInventory?: boolean;
+  /** This turn explicitly asks to create and use an isolated Git worktree. */
+  projectWorktreeCreate?: boolean;
   /** 本轮允许在已选且可写项目中创建或编辑源码。 */
   projectFilesystemWrite?: boolean;
   /** A multi-step AgentRun may revise its uncompleted execution plan. */
@@ -129,6 +131,7 @@ export const TOOL_GATE = {
   projectFilesystemRead: (context: ToolGatingContext) => Boolean(context.projectFilesystemRead),
   projectGitReview: (context: ToolGatingContext) => Boolean(context.projectGitReview),
   projectWorktreeInventory: (context: ToolGatingContext) => Boolean(context.projectWorktreeInventory),
+  projectWorktreeCreate: (context: ToolGatingContext) => Boolean(context.projectWorktreeCreate),
   projectFilesystemWrite: (context: ToolGatingContext) => Boolean(context.projectFilesystemWrite),
   planUpdate: (context: ToolGatingContext) => Boolean(context.agentPlanUpdate),
   video: (context: ToolGatingContext) => Boolean(context.videoDownload),

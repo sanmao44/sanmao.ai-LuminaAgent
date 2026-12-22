@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createTsRequireSuite } from './ts-require.mjs';
@@ -18,6 +20,7 @@ const filesystemRoots = requireTs('./mcp/filesystem-roots');
 const { createProjectTypecheckPort } = requireTs('./agent/project-typecheck');
 const { createProjectCommandPort } = requireTs('./agent/project-command');
 const { createProjectTerminalPort } = requireTs('./agent/project-terminal');
+const { projectWorktreeInfrastructure } = requireTs('./agent/project-worktree-infrastructure');
 const { createProjectTerminalSandboxRunner } = requireTs('./agent/project-terminal-sandbox');
 const { createAgentProjectFilesystemPort } = requireTs('./agent/project-filesystem');
 const { PROJECT_OBSERVATION_COMMAND } = requireTs('./agent/project-observation-command');
@@ -103,6 +106,7 @@ function harness(options = {}) {
               };
             },
           },
+          projectWorktree: projectWorktreeInfrastructure,
           provider: {
             chatCompletion: providerApi.chatCompletion,
             chatCompletionStream: providerApi.chatCompletionStream,
@@ -7996,6 +8000,165 @@ test('explicit Git worktree inventory uses the project terminal through the nati
   assert.equal(result.message, '已从项目 Git 元数据读取 worktree 清单。', JSON.stringify({ result, modelCalls: agent.modelCalls.length, commands: commands.map(({ request }) => request.command) }));
   assert.equal(commands.length, 2);
   assert.ok(commands.every(({ request, runOptions }) => request.directory === root && runOptions.readOnly === true));
+});
+
+test('explicit Git worktree creation executes in the project and switches later terminal calls into it', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-agent-worktree-create-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(path.join(root, 'README.md'), 'worktree fixture\n');
+  const git = (directory, ...args) => execFileSync('git', args, { cwd: directory, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  git(root, 'init', '--quiet');
+  git(root, 'config', 'user.name', 'SANMAO Test');
+  git(root, 'config', 'user.email', 'sanmao-test@example.invalid');
+  git(root, 'add', '--', 'README.md');
+  git(root, 'commit', '--quiet', '-m', 'fixture');
+  const commands = [];
+  const projectTerminalPort = {
+    listAuthorizedRoots: () => [root],
+    validateDirectory: (directory, roots) => {
+      const resolved = path.resolve(directory);
+      const relative = path.relative(root, resolved);
+      const contained = relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`));
+      return roots.includes(root) && contained && existsSync(resolved)
+        ? { ok: true, directory: resolved }
+        : { ok: false, directory: resolved };
+    },
+    snapshotWorkspace: async (directory) => ({
+      version: 1,
+      directoryKey: createHash('sha256').update(path.resolve(directory)).digest('hex'),
+      complete: true,
+      files: [],
+    }),
+    run: async (request, runOptions) => {
+      commands.push({ request, runOptions });
+      const args = request.command.trim().split(/\s+/u).slice(1);
+      try {
+        const stdout = execFileSync('git', args, { cwd: request.directory, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+        return { ...request, exitCode: 0, stdout, stderr: '', durationMs: 1, timedOut: false, cancelled: false, outputTruncated: false };
+      } catch (error) {
+        const failure = error && typeof error === 'object' ? error : {};
+        return { ...request, exitCode: typeof failure.status === 'number' ? failure.status : 1,
+          stdout: String(failure.stdout || ''), stderr: String(failure.stderr || ''), durationMs: 1,
+          timedOut: false, cancelled: false, outputTruncated: false };
+      }
+    },
+  };
+  const agent = harness({
+    filesystemRoots: [root],
+    filesystemWriteRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    projectTerminalPort,
+    reply: (payload) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      const terminalResult = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'verify-agent-worktree');
+      if (terminalResult) {
+        assert.match(terminalResult.content || '', /"ok":true/u);
+        return { content: '已创建 worktree，并在新工作区运行 Git 验证。' };
+      }
+      const createResult = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'create-agent-worktree');
+      if (createResult) {
+        assert.match(createResult.content || '', /"created":true/u);
+        assert.match(createResult.content || '', /"relativePath":"\.sanmao-agent-worktrees\/agent-/u);
+        assert.ok(offered.includes('project_terminal'), JSON.stringify({ offered }));
+        return { content: null, tool_calls: [{ id: 'verify-agent-worktree', type: 'function', function: {
+          name: 'project_terminal', arguments: JSON.stringify({ command: 'git rev-parse --show-toplevel' }),
+        } }] };
+      }
+      if (!offered.includes('project_worktree_create')) return { content: '按工具计划执行。' };
+      assert.ok(offered.includes('project_terminal'), JSON.stringify({ offered }));
+      assert.match(payload.messages.find((message) => message.role === 'system')?.content || '', /必须先单独调用 project_worktree_create/u);
+      return { content: null, tool_calls: [{ id: 'create-agent-worktree', type: 'function', function: {
+        name: 'project_worktree_create', arguments: '{}',
+      } }] };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '请在当前项目创建一个 Git worktree，并在里面运行 git rev-parse --show-toplevel' }], {
+    projectDirectory: root, interactionMode: 'work', runId: 'managed-worktree-route-test',
+  });
+  assert.match(result.message, /已创建 worktree/u, JSON.stringify({ result, modelCalls: agent.modelCalls.map(({ payload }) => ({ toolNames: payload.tools?.map((tool) => tool.function.name), toolChoice: payload.tool_choice, system: payload.messages.find((message) => message.role === 'system')?.content?.slice(-500) })), commands: commands.map(({ request, runOptions }) => ({ request, readOnly: runOptions.readOnly })) }));
+  assert.equal(commands.filter(({ request }) => request.command.includes('worktree add')).length, 1);
+  const verifyCall = commands.find(({ request }) => request.command === 'git rev-parse --show-toplevel'
+    && request.directory !== root);
+  assert.ok(verifyCall, JSON.stringify(commands.map(({ request }) => request)));
+  assert.equal(realpathSync(git(verifyCall.request.directory, 'rev-parse', '--show-toplevel').trim()), realpathSync(verifyCall.request.directory));
+});
+
+test('worktree creation-only requests expose only the create tool and do not run follow-up commands', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-agent-worktree-create-only-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(path.join(root, 'README.md'), 'worktree fixture\n');
+  const git = (directory, ...args) => execFileSync('git', args, { cwd: directory, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  git(root, 'init', '--quiet');
+  git(root, 'config', 'user.name', 'SANMAO Test');
+  git(root, 'config', 'user.email', 'sanmao-test@example.invalid');
+  git(root, 'add', '--', 'README.md');
+  git(root, 'commit', '--quiet', '-m', 'fixture');
+  const commands = [];
+  const projectTerminalPort = {
+    listAuthorizedRoots: () => [root],
+    validateDirectory: (directory, roots) => {
+      const resolved = path.resolve(directory);
+      const relative = path.relative(root, resolved);
+      const contained = relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`));
+      return roots.includes(root) && contained && existsSync(resolved)
+        ? { ok: true, directory: resolved }
+        : { ok: false, directory: resolved };
+    },
+    snapshotWorkspace: async (directory) => ({
+      version: 1,
+      directoryKey: createHash('sha256').update(path.resolve(directory)).digest('hex'),
+      complete: true,
+      files: [],
+    }),
+    run: async (request, runOptions) => {
+      commands.push({ request, runOptions });
+      const args = request.command.trim().split(/\s+/u).slice(1);
+      try {
+        const stdout = execFileSync('git', args, { cwd: request.directory, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+        return { ...request, exitCode: 0, stdout, stderr: '', durationMs: 1, timedOut: false, cancelled: false, outputTruncated: false };
+      } catch (error) {
+        const failure = error && typeof error === 'object' ? error : {};
+        return { ...request, exitCode: typeof failure.status === 'number' ? failure.status : 1,
+          stdout: String(failure.stdout || ''), stderr: String(failure.stderr || ''), durationMs: 1,
+          timedOut: false, cancelled: false, outputTruncated: false };
+      }
+    },
+  };
+  const agent = harness({
+    filesystemRoots: [root],
+    filesystemWriteRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    projectTerminalPort,
+    reply: (payload) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      const createResult = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'create-only-agent-worktree');
+      if (createResult && !offered.includes('project_worktree_create')) {
+        assert.match(createResult.content || '', /"created":true/u);
+        return { content: '已创建 Git worktree。' };
+      }
+      if (!offered.includes('project_worktree_create')) return { content: '按工具计划执行。' };
+      if (!createResult) {
+        assert.deepEqual(offered, ['project_worktree_create']);
+        assert.match(payload.messages.find((message) => message.role === 'system')?.content || '', /不要自行附加终端命令/u);
+        return { content: null, tool_calls: [{ id: 'create-only-agent-worktree', type: 'function', function: {
+          name: 'project_worktree_create', arguments: '{}',
+        } }] };
+      }
+      assert.match(createResult.content || '', /"created":true/u);
+      return { content: '已创建 Git worktree。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '请在当前项目创建一个 Git worktree' }], {
+    projectDirectory: root, interactionMode: 'work', runId: 'managed-worktree-create-only-test',
+  });
+  assert.equal(result.message, '已创建 Git worktree。');
+  assert.equal(commands.filter(({ request }) => request.command.includes('worktree add')).length, 1);
+  assert.ok(commands.every(({ request }) => request.command.startsWith('git ')), JSON.stringify(commands.map(({ request }) => request.command)));
+  assert.equal(commands.some(({ request }) => request.command.endsWith('rev-parse --show-toplevel') && request.directory !== root), true,
+    'creation verifies the target worktree but does not execute an additional model-requested command');
+  assert.equal(commands.filter(({ request }) => request.directory !== root).length, 1);
 });
 
 test('project worktree inventory remains unavailable in ordinary conversation mode', async (t) => {

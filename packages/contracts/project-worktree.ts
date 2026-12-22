@@ -19,3 +19,22 @@ export type AgentProjectWorktreeInventoryResult =
       message?: string;
     }
   | { ok: false; error: string; errorCode: string };
+
+export type AgentProjectWorktreeCreateResult =
+  | {
+      ok: true;
+      created: boolean;
+      relativePath: string;
+      branch: string;
+      baseCommit: string;
+      message: string;
+    }
+  | { ok: false; error: string; errorCode: string };
+
+/** Host-specific canonical paths and stable AgentRun worktree identity. */
+export type AgentProjectWorktreeInfrastructurePort = {
+  canonicalPath(value: string): string | null;
+  pathKey(value: string): string;
+  isWithin(parent: string, child: string): boolean;
+  reserve(runId: string, projectDirectory: string): { relativePath: string; branch: string; targetDirectory: string } | null;
+};

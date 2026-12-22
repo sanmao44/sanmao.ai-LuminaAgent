@@ -208,6 +208,8 @@ export default function GlobalHoverTooltips() {
 
     const syncVisibleTextTooltip = (element: HTMLElement) => {
       if (element === activeElement) return;
+      // ModelPicker keeps its own full-label tooltip on both canvas and main composer triggers.
+      if (element.matches(".model-picker-trigger")) return;
       if (isCloseAction(element)) {
         if (element.hasAttribute("title")) element.removeAttribute("title");
         element.removeAttribute("data-tooltip");

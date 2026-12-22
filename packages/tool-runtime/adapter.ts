@@ -21,6 +21,8 @@ import { executeProjectTerminalCapability } from './project-terminal-capability'
 import { executeProjectTerminalJobCancelCapability, executeProjectTerminalJobDetachCapability, executeProjectTerminalJobsCapability } from './project-terminal-jobs-capability';
 import { executeProjectGitReviewCapability, type ProjectGitReviewScope } from './project-git-review-capability';
 import { executeProjectWorktreeInventoryCapability } from './project-worktree-inventory-capability';
+import { executeProjectWorktreeCreateCapability } from './project-worktree-create-capability';
+import type { AgentProjectWorktreeInfrastructurePort } from '../contracts/project-worktree';
 import { executeProjectFilesystemCapability } from './project-filesystem-capability';
 import { executeAssetDiscoveryCapability } from './asset-discovery-capability';
 import type { AgentAssetDiscoveryPort } from '../contracts/asset-discovery';
@@ -55,10 +57,12 @@ export interface ToolExecutionAdapterBindings {
   videoStoragePath?: string;
   projectCommand?: AgentProjectCommandPort;
   projectTerminal?: AgentProjectTerminalPort;
+  projectWorktree?: AgentProjectWorktreeInfrastructurePort;
   projectTerminalJobs?: AgentProjectTerminalJobsPort;
   projectTerminalDirectory?: string;
   projectGitReviewScope?: ProjectGitReviewScope;
   projectWorkspaceBaseline?: AgentProjectWorkspaceSnapshot | null;
+  onProjectWorktreeCreated?: (directory: string, baseline: AgentProjectWorkspaceSnapshot | null) => void;
   projectFilesystem?: AgentProjectFilesystemPort;
   projectFilesystemDirectory?: string;
   authorizeFullAccessProjectWrite?: () => Promise<boolean>;
@@ -69,7 +73,9 @@ export interface ToolExecutionAdapterBindings {
 export type ToolCallRun = { results: ChatMessage[]; deferred?: true; stalled?: true };
 export type ToolExecutionAdapterDependencies = ToolExecutionAdapterBindings & { state: ToolRuntimeState };
 export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDependencies) {
-  const { state, observer, toolExecutionKind, mcpTools, toolDefinitions = mcpTools, reportToolProgress, agentToolProgress, latest, requestController, normalizeGeneratedFile, deliverGeneratedFile, skillContext, skillPorts, skillInstaller, canvasDocument, parseToolArguments, validateCanvasPatch, imagePorts, mcpPorts, artifactInfrastructure, saveArtifactToProject, agentRunId, executionPublicState, videoDownload, deliverVideoToProject, videoStoragePath, projectCommand, projectTerminal, projectTerminalJobs, projectTerminalDirectory, projectFilesystem, projectFilesystemDirectory, authorizeFullAccessProjectWrite, onProjectTerminalStep, assetDiscovery, agentPlanUpdate } = dependencies;
+  const { state, observer, toolExecutionKind, mcpTools, toolDefinitions = mcpTools, reportToolProgress, agentToolProgress, latest, requestController, normalizeGeneratedFile, deliverGeneratedFile, skillContext, skillPorts, skillInstaller, canvasDocument, parseToolArguments, validateCanvasPatch, imagePorts, mcpPorts, artifactInfrastructure, saveArtifactToProject, agentRunId, executionPublicState, videoDownload, deliverVideoToProject, videoStoragePath, projectCommand, projectTerminal, projectWorktree, projectTerminalJobs, projectTerminalDirectory, projectFilesystem, projectFilesystemDirectory, authorizeFullAccessProjectWrite, onProjectTerminalStep, assetDiscovery, agentPlanUpdate } = dependencies;
+  let activeProjectTerminalDirectory = projectTerminalDirectory;
+  let activeProjectWorkspaceBaseline = dependencies.projectWorkspaceBaseline;
   return async (input: { call: ToolRuntimeCall; policy: ToolPolicyDecision; args: Record<string, unknown>; executionContext?: unknown }): Promise<ToolCallRun> => {
     const { call, policy, args } = input;
     const executionContext = input.executionContext as { stepCalls: readonly ToolCall[]; callIndex: number } | undefined;
@@ -79,10 +85,23 @@ export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDep
     const results: ChatMessage[] = [];
       const kind = toolExecutionKind(call?.function?.name, toolDefinitions);
       reportToolProgress(agentToolProgress(kind, String(call?.function?.name || ''), policy.tool?.mcp));
+      if (kind === 'project-worktree-create') {
+        const execution = await executeProjectWorktreeCreateCapability({
+          call, signal: requestController.signal, port: projectTerminal, directory: projectTerminalDirectory,
+          runId: agentRunId, worktree: projectWorktree, onStep: onProjectTerminalStep,
+        });
+        if (execution.result.ok && 'workingDirectory' in execution) {
+          activeProjectTerminalDirectory = execution.workingDirectory;
+          activeProjectWorkspaceBaseline = execution.workspaceBaseline;
+          dependencies.onProjectWorktreeCreated?.(execution.workingDirectory, execution.workspaceBaseline);
+        }
+        results.push(execution.message);
+        return { results };
+      }
       if (kind === 'project-git-review') {
         const execution = await executeProjectGitReviewCapability({
-          call, signal: requestController.signal, port: projectTerminal, directory: projectTerminalDirectory,
-          scope: dependencies.projectGitReviewScope || 'agent-run', baseline: dependencies.projectWorkspaceBaseline,
+          call, signal: requestController.signal, port: projectTerminal, directory: activeProjectTerminalDirectory,
+          scope: dependencies.projectGitReviewScope || 'agent-run', baseline: activeProjectWorkspaceBaseline,
           onStep: onProjectTerminalStep,
         });
         results.push(execution.message);
@@ -90,7 +109,7 @@ export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDep
       }
       if (kind === 'project-worktree-inventory') {
         const execution = await executeProjectWorktreeInventoryCapability({
-          call, signal: requestController.signal, port: projectTerminal, directory: projectTerminalDirectory,
+          call, signal: requestController.signal, port: projectTerminal, directory: activeProjectTerminalDirectory,
           onStep: onProjectTerminalStep,
         });
         results.push(execution.message);
@@ -167,7 +186,7 @@ export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDep
           const execution = await executeProjectTerminalCapability({
             call, args, signal: requestController.signal, port: projectTerminal,
             jobs: projectTerminalJobs, owner: agentRunId,
-            directory: projectTerminalDirectory, receipt,
+            directory: activeProjectTerminalDirectory, receipt,
             background: args.background === true,
           });
           results.push(execution.message);
@@ -176,7 +195,7 @@ export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDep
         if (call.function.name === 'project_terminal_jobs') {
           const execution = await executeProjectTerminalJobsCapability({
             call, args, signal: requestController.signal, owner: agentRunId,
-            terminal: projectTerminal, jobs: projectTerminalJobs, directory: projectTerminalDirectory,
+            terminal: projectTerminal, jobs: projectTerminalJobs, directory: activeProjectTerminalDirectory,
           });
           results.push(execution.message);
           return { results };
@@ -184,7 +203,7 @@ export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDep
         if (call.function.name === 'project_terminal_job_cancel') {
           const execution = await executeProjectTerminalJobCancelCapability({
             call, args, owner: agentRunId, terminal: projectTerminal, jobs: projectTerminalJobs,
-            directory: projectTerminalDirectory,
+            directory: activeProjectTerminalDirectory,
           });
           results.push(execution.message);
           return { results };
@@ -192,7 +211,7 @@ export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDep
         if (call.function.name === 'project_terminal_job_detach') {
           const execution = await executeProjectTerminalJobDetachCapability({
             call, args, owner: agentRunId, terminal: projectTerminal, jobs: projectTerminalJobs,
-            directory: projectTerminalDirectory,
+            directory: activeProjectTerminalDirectory,
           });
           results.push(execution.message);
           return { results };

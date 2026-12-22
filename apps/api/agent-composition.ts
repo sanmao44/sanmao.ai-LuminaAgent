@@ -119,7 +119,9 @@ import type { ModelBilling } from '@/lib/types';
 import type { AgentProjectCommandPort } from '@/packages/contracts/project-command';
 import { createProjectCommandPort } from '@/lib/agent/project-command';
 import type { AgentProjectTerminalPort } from '@/packages/contracts/project-terminal';
+import type { AgentProjectWorktreeInfrastructurePort } from '@/packages/contracts/project-worktree';
 import { createProjectTerminalPort } from '@/lib/agent/project-terminal';
+import { projectWorktreeInfrastructure } from '@/lib/agent/project-worktree-infrastructure';
 import type { AgentProjectTerminalJobsPort } from '@/packages/contracts/project-terminal';
 import { projectTerminalJobsPort } from '@/lib/agent/project-terminal-jobs';
 import type { AgentProjectFilesystemPort } from '@/packages/contracts/project-filesystem';
@@ -176,6 +178,7 @@ export type AgentApplicationInfrastructure = {
   projectTypecheck: AgentProjectTypecheckPort;
   projectCommand: AgentProjectCommandPort;
   projectTerminal: AgentProjectTerminalPort;
+  projectWorktree: AgentProjectWorktreeInfrastructurePort;
   projectTerminalJobs?: AgentProjectTerminalJobsPort;
   projectRetest?: ProjectRetestPort;
   device?: LocalDevicePort;
@@ -368,6 +371,7 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
     projectTypecheck: createProjectTypecheckPort({ listAuthorizedRoots: listFilesystemRoots }),
     projectCommand: createProjectCommandPort({ listAuthorizedRoots: listFilesystemRoots }),
     projectTerminal: createProjectTerminalPort({ listAuthorizedRoots: listFilesystemRoots }),
+    projectWorktree: projectWorktreeInfrastructure,
     projectTerminalJobs: projectTerminalJobsPort,
     projectRetest,
     device: localDevicePort,

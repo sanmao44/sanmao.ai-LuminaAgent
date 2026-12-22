@@ -42,11 +42,12 @@ const cases = {
   project_files_write: [{ operation: 'create_tree', path: 'demo', files: [{ path: 'src/index.ts', content: 'export {}' }] }, { operation: 'create_tree', path: 'demo', files: [] }],
   project_git_review: [{}, { unexpected: true }],
   project_worktree_inventory: [{}, { unexpected: true }],
+  project_worktree_create: [{}, { path: '../outside', branch: 'user-controlled' }],
   agent_plan_update: [{ reason: '工具结果改变后续步骤', steps: [{ id: 'review', kind: 'review', label: '复核', purpose: '按工具回执复核', expectedOutputs: ['复核回执'], dependsOn: [] }] }, { reason: '', steps: [] }],
 };
 
-test('all twenty-three built-in tool schemas convert and validate representative inputs', () => {
-  assert.equal(TOOL_REGISTRY.length, 23);
+test('all twenty-four built-in tool schemas convert and validate representative inputs', () => {
+  assert.equal(TOOL_REGISTRY.length, 24);
   assert.deepEqual(Object.keys(cases).sort(), TOOL_REGISTRY.map((tool) => tool.name).sort());
 
   for (const definition of TOOL_REGISTRY) {

@@ -175,6 +175,7 @@ test('uncertain submission and safe-looking image checkpoint with no receipt bot
       assert.equal((await runs.resumeInterruptedAgentAssistantRun(owner, runId, noModel, noModel)).status, 409);
     } finally {
       unblock();
+      await until(primary.readAgentAssistantRun, runId, (state) => state?.run.state === 'interrupted');
     }
   }
 });
