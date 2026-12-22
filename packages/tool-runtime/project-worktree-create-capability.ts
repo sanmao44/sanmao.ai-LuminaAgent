@@ -1,6 +1,6 @@
 import type { AgentCommandReceipt } from '../contracts/local-command';
 import { readAgentProjectWorkspaceSnapshot, type AgentProjectTerminalPort, type AgentProjectWorkspaceSnapshot } from '../contracts/project-terminal';
-import type { AgentProjectWorktreeCreateResult, AgentProjectWorktreeInfrastructurePort } from '../contracts/project-worktree';
+import { readAgentProjectWorktreeIdentity, type AgentProjectWorktreeCreateResult, type AgentProjectWorktreeIdentity, type AgentProjectWorktreeInfrastructurePort } from '../contracts/project-worktree';
 import type { ChatMessage } from '../contracts/chat';
 import type { ToolRuntimeCall } from './runtime';
 
@@ -76,9 +76,16 @@ export async function executeProjectWorktreeCreateCapability(input: {
   directory?: string;
   runId?: string | null;
   worktree?: AgentProjectWorktreeInfrastructurePort;
+  /** Resume mode may reuse an existing registered worktree but must never create one. */
+  existingOnly?: boolean;
+  expectedIdentity?: AgentProjectWorktreeIdentity;
   onStep?: AgentCommandReceipt['onStep'];
 }) {
   const { call, port, directory } = input;
+  const expectedIdentity = input.expectedIdentity === undefined ? undefined : readAgentProjectWorktreeIdentity(input.expectedIdentity);
+  if (input.expectedIdentity !== undefined && !expectedIdentity) {
+    return failure(call.id, '保存的 worktree 身份格式无效；没有切换执行目录。', 'PROJECT_WORKTREE_IDENTITY_INVALID');
+  }
   const runId = typeof input.runId === 'string' && input.runId.trim() ? input.runId.trim() : '';
   const worktree = input.worktree;
   if (!port || !directory || !runId || runId.length > 512) {
@@ -97,6 +104,12 @@ export async function executeProjectWorktreeCreateCapability(input: {
     return failure(call.id, '平台生成的 worktree 路径超出已授权项目；没有创建。', 'PROJECT_PATH_REJECTED');
   }
   const { relativePath, branch, targetDirectory } = reservation;
+  if (expectedIdentity && (expectedIdentity.relativePath !== relativePath || expectedIdentity.branch !== branch)) {
+    return failure(call.id, '保存的 worktree 身份与本 AgentRun 不匹配；没有切换执行目录。', 'PROJECT_WORKTREE_IDENTITY_MISMATCH');
+  }
+  if (!worktree.validateCreateTarget(authorizedProjectDirectory, relativePath)) {
+    return failure(call.id, 'worktree 目标路径中的现有目录包含符号链接、重解析点或非目录文件；没有创建。', 'PROJECT_WORKTREE_TARGET_PATH_INVALID');
+  }
 
   const run = async (command: string, suffix: string, readOnly: boolean, cwd = authorizedProjectDirectory) => {
     const receipt: AgentCommandReceipt | undefined = input.onStep
@@ -147,12 +160,25 @@ export async function executeProjectWorktreeCreateCapability(input: {
     if (!targetRoot || worktree.pathKey(targetRoot) !== worktree.pathKey(targetDirectory)) {
       return failure(call.id, '已登记的 worktree 未通过仓库根目录复核；没有切换到该目录。', 'PROJECT_WORKTREE_TARGET_INVALID');
     }
+    if (expectedIdentity) {
+      const base = expectedIdentity.baseCommit;
+      const baseResult = await run(`${GIT_PREFIX} rev-parse --verify HEAD`, 'verify-saved-base', true, targetDirectory);
+      const head = baseResult?.stdout.trim().toLowerCase();
+      const resolvesBase = head && await run(`${GIT_PREFIX} merge-base --is-ancestor ${base} HEAD`, 'verify-saved-base-ancestor', true, targetDirectory);
+      if (!head || !/^[a-f0-9]{40,64}$/u.test(head) || !resolvesBase) {
+        return failure(call.id, 'worktree 的保存基准提交无法复核；没有恢复到该工作区。', 'PROJECT_WORKTREE_BASE_INVALID');
+      }
+    }
     const result: AgentProjectWorktreeCreateResult = {
       ok: true, created: false, relativePath, branch, baseCommit: current.head.slice(0, 12),
       message: '本 AgentRun 对应的 worktree 已存在，已复核 Git 登记并继续复用。新 worktree 基于提交创建，原工作区未提交的改动不会自动复制。',
     };
     return { message: toolMessage(call.id, result), result, workingDirectory: targetDirectory,
-      workspaceBaseline: await snapshotWorkspace(port, targetDirectory) };
+      workspaceBaseline: await snapshotWorkspace(port, targetDirectory),
+      worktreeIdentity: { relativePath, branch, baseCommit: expectedIdentity?.baseCommit || current.head.slice(0, 12) } };
+  }
+  if (input.existingOnly) {
+    return failure(call.id, '原 AgentRun 的 worktree 不存在或未登记；为保持隔离，没有退回主工作区，也没有重建目录。', 'PROJECT_WORKTREE_RESUME_MISSING');
   }
   if (branchInUse) return failure(call.id, '平台生成的 AgentRun 分支已在其他 worktree 使用；没有切换或覆盖分支。', 'PROJECT_WORKTREE_BRANCH_CONFLICT');
 
@@ -167,7 +193,8 @@ export async function executeProjectWorktreeCreateCapability(input: {
     return failure(call.id, 'Git worktree 创建后未通过登记复核；没有把该目录设为本轮执行区。', 'PROJECT_WORKTREE_VERIFY_FAILED');
   }
   const targetSelection = port.validateDirectory(targetDirectory, selectedRoots);
-  if (!targetSelection.ok || targetSelection.directory !== targetDirectory) {
+  if (!targetSelection.ok || targetSelection.directory !== targetDirectory
+    || !worktree.validateCreateTarget(authorizedProjectDirectory, relativePath)) {
     return failure(call.id, 'Git 已登记 worktree，但项目沙箱未授权新目录；本轮不会在其中执行。', 'PROJECT_WORKTREE_TARGET_NOT_AUTHORIZED');
   }
   const targetRootResult = await run(ROOT_COMMAND, 'verify-root', true, targetDirectory);
@@ -180,5 +207,6 @@ export async function executeProjectWorktreeCreateCapability(input: {
     message: 'Git 已创建并复核该 worktree。本 AgentRun 后续项目终端命令将运行在此目录。它基于当前提交创建，原工作区未提交的改动不会自动复制。',
   };
   return { message: toolMessage(call.id, result), result, workingDirectory: targetDirectory,
-    workspaceBaseline: await snapshotWorkspace(port, targetDirectory) };
+    workspaceBaseline: await snapshotWorkspace(port, targetDirectory),
+    worktreeIdentity: { relativePath, branch, baseCommit: expectedIdentity?.baseCommit || current.head.slice(0, 12) } };
 }

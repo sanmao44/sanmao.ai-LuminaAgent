@@ -3,6 +3,7 @@ import type { AgentContextCompactionSnapshot } from '../../packages/contracts/ag
 import type { AgentProjectWorkspaceSnapshot } from '../../packages/contracts/project-terminal';
 import type { AgentWorkspaceChangeStep } from '../../packages/contracts/agent-execution-step';
 import type { AgentAssistantToolRecoveryReceipt } from '../../packages/contracts/agent-recovery';
+import type { AgentProjectWorktreeIdentity } from '../../packages/contracts/project-worktree';
 
 export type AgentAssistantCheckpointInput = {
   phase: 'before_tool' | 'after_tool' | 'waiting' | 'terminal';
@@ -31,6 +32,8 @@ export type AgentAssistantExecutionControl = {
     checkpoint?: AgentAssistantCheckpointInput;
     /** Private bounded evidence for safe interrupted-run continuation. */
     toolReceipt?: Omit<AgentAssistantToolRecoveryReceipt, 'sequence'>;
+    /** Private identity of the active AgentRun worktree, retained across later tool checkpoints. */
+    projectWorktreeIdentity?: AgentProjectWorktreeIdentity;
     /** Opaque bounded context; the Agent Application owns its schema. */
     executionContext?: unknown;
     beforePause?: () => Promise<void>;

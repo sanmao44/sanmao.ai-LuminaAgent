@@ -25,6 +25,7 @@ import type { AgentExecutionStep, AgentExecutionStepListener } from '@/packages/
 import type { AgentWorkspaceChangeStep } from '@/packages/contracts/agent-execution-step';
 import type { AgentProjectWorkspaceSnapshot } from '@/packages/contracts/project-terminal';
 import { readAgentProjectWorkspaceSnapshot } from '@/packages/contracts/project-terminal';
+import { readAgentProjectWorktreeIdentity } from '@/packages/contracts/project-worktree';
 import { applicationJson, publicModelInputErrorForCode, type AgentApplicationOutput, type AgentAssistantExecutionControl } from './agent-application-contract';
 import type { AgentHttpInput } from './agent-http-contract';
 
@@ -89,6 +90,9 @@ export type AgentAssistantRunExecutionRecord = {
   requestReplaySafe?: boolean;
   /** Private, bounded tool receipts; never projected into the public run reply. */
   toolReceipts?: AgentAssistantToolRecoveryReceipt[];
+  /** Private identity is retained after later tool receipts replace the latest checkpoint receipt. */
+  projectWorktreeIdentity?: import('@/packages/contracts/project-worktree').AgentProjectWorktreeIdentity;
+  projectWorktreeResumeRequired?: true;
   projectMutationFingerprints?: AgentAssistantProjectMutationFingerprint[];
   projectReadbackRequired?: boolean;
   projectReadbackTarget?: AgentAssistantProjectReadbackTarget;
@@ -296,7 +300,7 @@ function canContinueProjectRecovery(record: AgentAssistantRunExecutionRecord) {
     && typeof record.inputSnapshot.projectDirectory === 'string'
     && record.projectRecoveryHistorySafe === true
     && agentRecoveryHistoryCanContinue(receipts || [], record.checkpoint, true, true)
-    && receipts?.some((receipt) => receipt.projectResult?.kind === 'terminal' || receipt.projectResult?.kind === 'filesystem') === true;
+    && receipts?.some((receipt) => receipt.projectResult?.kind === 'terminal' || receipt.projectResult?.kind === 'filesystem' || receipt.projectResult?.kind === 'worktree' || receipt.projectResult?.kind === 'worktree-apply') === true;
 }
 
 function replayBarrier(current: AgentAssistantRunExecutionRecord, patch: Partial<AgentAssistantRunExecutionRecord>) {
@@ -713,10 +717,14 @@ function buildInputSnapshot(body: Record<string, unknown>): SnapshotBuildResult 
   return { capability: 'text_only', snapshot };
 }
 
-function inputFromSnapshot(snapshot: AgentAssistantRunReviewSnapshot, checkpoint: AgentAssistantRunCheckpoint | undefined, completedToolCalls: number, runId: string, signal: AbortSignal, executionContext?: AgentExecutionContext, recoveryReceipts?: unknown, mutationFingerprints?: readonly AgentAssistantProjectMutationFingerprint[], projectReadbackRequired?: boolean, projectReadbackTarget?: AgentAssistantProjectReadbackTarget): AgentHttpInput {
+function inputFromSnapshot(snapshot: AgentAssistantRunReviewSnapshot, checkpoint: AgentAssistantRunCheckpoint | undefined, completedToolCalls: number, runId: string, signal: AbortSignal, executionContext?: AgentExecutionContext, recoveryReceipts?: unknown, mutationFingerprints?: readonly AgentAssistantProjectMutationFingerprint[], projectReadbackRequired?: boolean, projectReadbackTarget?: AgentAssistantProjectReadbackTarget, projectWorktreeIdentity?: unknown, worktreeResumeRequired?: boolean): AgentHttpInput {
   const { version: _version, ...body } = snapshot;
   const receipts = readAgentAssistantToolRecoveryReceipts(recoveryReceipts) || [];
-  const projectRecovery = body.interactionMode === 'work' && typeof body.projectDirectory === 'string' && receipts.some((receipt) => receipt.projectResult?.kind === 'terminal' || receipt.projectResult?.kind === 'filesystem');
+  const worktreeIdentity = readAgentProjectWorktreeIdentity(projectWorktreeIdentity);
+  const projectWorktreeResumeRequired = worktreeResumeRequired === true || projectWorktreeIdentity !== undefined
+    || checkpoint?.toolName === 'project_worktree_create'
+    || receipts.some((receipt) => receipt.projectResult?.kind === 'worktree' || receipt.projectResult?.kind === 'worktree-apply');
+  const projectRecovery = body.interactionMode === 'work' && typeof body.projectDirectory === 'string' && receipts.some((receipt) => receipt.projectResult?.kind === 'terminal' || receipt.projectResult?.kind === 'filesystem' || receipt.projectResult?.kind === 'worktree' || receipt.projectResult?.kind === 'worktree-apply');
   const instruction = !checkpoint
     ? '这是原 AgentRun 的安全续跑：此前尚未启动任何工具，也没有已提交的外部操作。直接根据原始用户输入继续；所有工具仍须遵守当前授权和审批策略。'
     : checkpoint.phase === 'waiting'
@@ -735,6 +743,8 @@ function inputFromSnapshot(snapshot: AgentAssistantRunReviewSnapshot, checkpoint
     ...(checkpoint?.outputDigest ? { outputDigest: checkpoint.outputDigest } : {}),
     ...(executionContext ? { executionContext } : {}),
     ...(toolReceipts?.length ? { toolReceipts } : {}),
+    ...(worktreeIdentity ? { projectWorktree: worktreeIdentity } : {}),
+    ...(projectWorktreeResumeRequired ? { projectWorktreeResumeRequired: true as const } : {}),
     ...(mutationFingerprints?.length ? { projectMutationFingerprints: [...mutationFingerprints].slice(-128) } : {}),
     ...(projectReadbackRequired ? { projectReadbackRequired: true } : {}),
     ...(projectReadbackRequired && projectReadbackTarget ? { projectReadbackTarget } : {}),
@@ -1025,6 +1035,9 @@ function launchLiveRun(
       const toolReceipt = checkpoint && options.toolReceipt
         ? readAgentAssistantToolRecoveryReceipt({ ...options.toolReceipt, sequence: checkpoint.sequence })
         : undefined;
+      const projectWorktreeIdentity = options.projectWorktreeIdentity === undefined
+        ? undefined : readAgentProjectWorktreeIdentity(options.projectWorktreeIdentity);
+      if (options.projectWorktreeIdentity !== undefined && !projectWorktreeIdentity) throw new Error('Invalid AgentRun worktree identity checkpoint');
       const toolReceipts = toolReceipt
         ? appendAgentAssistantToolRecoveryReceipt(live.record.toolReceipts, toolReceipt)
         : undefined;
@@ -1048,6 +1061,10 @@ function launchLiveRun(
           && !live.record.projectMutationFingerprints?.some((item) => item.toolName === mutation.toolName && item.inputDigest === mutation.inputDigest));
       const recoveryPatch = {
         ...(toolReceipts ? { toolReceipts } : {}),
+        ...(toolReceipt?.projectResult?.kind === 'worktree' ? { projectWorktreeIdentity: toolReceipt.projectResult } : {}),
+        ...(projectWorktreeIdentity ? { projectWorktreeIdentity } : {}),
+        ...((projectWorktreeIdentity || toolReceipt?.projectResult?.kind === 'worktree' || live.record.projectWorktreeResumeRequired)
+          ? { projectWorktreeResumeRequired: true as const } : {}),
         ...(projectMutationFingerprints ? { projectMutationFingerprints } : {}),
         ...(toolReceipt ? { projectReadbackRequired, projectReadbackTarget } : {}),
         projectRecoveryHistorySafe,
@@ -1655,7 +1672,7 @@ async function resumeInterruptedAgentAssistantRunByOwnerHash(
     }
     const liveRun = imageReceipt && deliverImage
       ? launchLiveRun(claimed, { body: { managedRun: true, runId }, signal }, (_input, execution) => deliverImage(imageReceipt, execution.signal))
-      : launchLiveRun(claimed, inputFromSnapshot(inputSnapshot!, record.checkpoint, claimed.completedToolCalls, claimed.runId, signal, record.executionContext, record.toolReceipts, record.projectMutationFingerprints, record.projectReadbackRequired, record.projectReadbackTarget), invoke, readJob);
+      : launchLiveRun(claimed, inputFromSnapshot(inputSnapshot!, record.checkpoint, claimed.completedToolCalls, claimed.runId, signal, record.executionContext, record.toolReceipts, record.projectMutationFingerprints, record.projectReadbackRequired, record.projectReadbackTarget, record.projectWorktreeIdentity, record.projectWorktreeResumeRequired), invoke, readJob);
     return { ok: true, reply: replyOf(liveRun.record) };
   } finally {
     interruptedResumeInFlight.delete(found.id);
@@ -1786,10 +1803,14 @@ export async function reconcileInterruptedAgentAssistantRuns(
     page: 1,
     pageSize: MAX_AGENT_RUN_RECOVERY_CANDIDATES,
     maxPageSize: MAX_AGENT_RUN_RECOVERY_CANDIDATES,
-    matches: (record) => (isActive(record.state) && !hasLiveExecutionLease(record, now))
-      || (record.state === 'interrupted' && record.backgroundResumeEligible === true
-        && (!hasSafeAutomaticContinuation(record)
-          || Date.parse(record.continuationRecovery!.nextAttemptAt) <= now)),
+    matches: (record) => {
+      if (isActive(record.state)) return !hasLiveExecutionLease(record, now);
+      if (record.state !== 'interrupted' || record.backgroundResumeEligible !== true
+        || record.recovery !== 'safe_to_continue') return false;
+      const job = mcpJobAtCheckpoint(record);
+      if (job) return Boolean(readJob) && record.mcpJobAutoResumeUsed !== true;
+      return Boolean(resumeSafeRequest) && canAutomaticallyResumeSafeRequest(record);
+    },
   });
   const result: AgentAssistantRunReconciliationResult = {
     considered: tasks.length,

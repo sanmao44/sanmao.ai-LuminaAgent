@@ -205,3 +205,46 @@ test('Tool Runtime adapter routes background project terminals into durable jobs
   assert.equal(started?.command, 'node --version');
   assert.equal(JSON.parse(output.results[0].content).background, true);
 });
+
+test('Tool Runtime blocks every resumed tool call when worktree identity is missing', async () => {
+  const { createToolExecutionAdapter } = load('./packages/tool-runtime/adapter');
+  let terminalCalls = 0;
+  const directory = 'C:\\authorized\\project';
+  const terminal = {
+    listAuthorizedRoots: () => ['C:\\authorized'],
+    validateDirectory: (candidate) => candidate === directory ? { ok: true, directory } : { ok: false, directory: candidate },
+    run: async () => { terminalCalls += 1; throw new Error('must not run'); },
+  };
+  const state = {
+    generatedFiles: [], mcpToolCallCount: 0, mcpTurnBudget: 0, usedMcpTools: [], browserUses: [],
+    browserRecoveryNeeded: false, generated: [], browserDownloadCount: 0, stalledMcpReason: '',
+    batchItems: [], generations: [], recentPageText: '', skillToolCalls: 0, skillInstalls: 0,
+    generatedArtifactCount: 0, usedSkills: [],
+  };
+  const execute = createToolExecutionAdapter({
+    state,
+    toolExecutionKind: () => 'command',
+    mcpTools: [],
+    reportToolProgress: () => {},
+    agentToolProgress: () => null,
+    requestController: new AbortController(),
+    normalizeGeneratedFile: () => null,
+    skillContext: {},
+    skillInstaller: { kind: 'agent', name: 'test', detail: 'test' },
+    parseToolArguments: (raw) => JSON.parse(raw || '{}'),
+    mcpPorts: {}, imagePorts: {}, artifactInfrastructure: {},
+    validateCanvasPatch: () => ({ ok: true }),
+    agentRunId: 'run-worktree-resume-missing',
+    executionPublicState: { settings: {} },
+    projectTerminal: terminal,
+    projectWorktreeResumeRequired: true,
+    projectTerminalDirectory: directory,
+  });
+  const call = { id: 'resume-blocked-command', function: { name: projectTerminalTool.name, arguments: JSON.stringify({ command: 'node --version' }) } };
+  const policy = { allowed: true, reason: '', name: projectTerminalTool.name, source: 'native', permissions: projectTerminalTool.permissions, tool: projectTerminalTool };
+  const output = await execute({ call, policy, args: { command: 'node --version' } });
+  assert.equal(output.stalled, true);
+  assert.equal(JSON.parse(output.results[0].content).errorCode, 'PROJECT_WORKTREE_RESUME_UNVERIFIABLE');
+  assert.equal(terminalCalls, 0);
+  assert.equal(state.stalledMcpReason, 'PROJECT_WORKTREE_RESUME_UNVERIFIABLE');
+});

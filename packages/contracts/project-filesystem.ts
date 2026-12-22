@@ -30,6 +30,8 @@ export type AgentProjectFilesystemPort = {
     request: AgentProjectFilesystemRequest;
     /** Server-derived, request-local permission for the exact selected project root. */
     writeAuthorization?: 'full-access-selected-project';
+    /** Original selected root anchoring a full-access grant for an AgentRun worktree. */
+    authorizationRoot?: string;
     signal?: AbortSignal;
   }): Promise<AgentProjectFilesystemResult>;
 };

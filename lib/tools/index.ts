@@ -15,6 +15,7 @@ import { projectFilesReadTool, projectFilesWriteTool } from './project-filesyste
 import { projectGitReviewTool } from './project-git-review';
 import { projectWorktreeInventoryTool } from './project-worktree-inventory';
 import { projectWorktreeCreateTool } from './project-worktree-create';
+import { projectWorktreeApplyTool } from './project-worktree-apply';
 import { agentPlanUpdateTool } from './plan';
 
 export * from './registry';
@@ -48,6 +49,7 @@ export const TOOL_REGISTRY: readonly ToolDefinition[] = [
   projectGitReviewTool,
   projectWorktreeInventoryTool,
   projectWorktreeCreateTool,
+  projectWorktreeApplyTool,
   agentPlanUpdateTool,
 ];
 

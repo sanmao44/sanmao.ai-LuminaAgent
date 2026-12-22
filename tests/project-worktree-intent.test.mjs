@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
-const { isProjectWorktreeCreateRequest, isProjectWorktreeInventoryRequest } = createTsRequire(process.cwd())('./packages/agent-core/project-worktree-intent');
+const { isProjectWorktreeCreateRequest, isProjectWorktreeInventoryRequest, isProjectWorktreeApplyRequest } = createTsRequire(process.cwd())('./packages/agent-core/project-worktree-intent');
 
 test('routes explicit worktree creation requests but not explanation or planning questions', () => {
   for (const request of [
@@ -41,4 +41,21 @@ test('does not route ordinary questions or requests that mutate worktrees', () =
     '查看当前工作区里有哪些文件',
     '',
   ]) assert.equal(isProjectWorktreeInventoryRequest(request), false, request);
+});
+
+test('routes explicit requests to apply worktree changes back to the selected project', () => {
+  for (const [request, hasActiveWorktree] of [
+    ['把当前 AgentRun 的 worktree 改动带回原项目', false],
+    ['把这些改动应用到当前项目', true],
+    ['将隔离工作区里的修改同步回主工作区', false],
+    ['apply the worktree changes to the current project', false],
+  ]) assert.equal(isProjectWorktreeApplyRequest(request, hasActiveWorktree), true, request);
+  for (const request of [
+    '如何把 worktree 改动带回当前项目？',
+    '不要把 worktree 改动应用到当前项目',
+    '只查看 worktree 改动，不需要写回原项目',
+    '把改动应用到这里',
+    '把这些改动应用到当前项目',
+    '',
+  ]) assert.equal(isProjectWorktreeApplyRequest(request), false, request);
 });
