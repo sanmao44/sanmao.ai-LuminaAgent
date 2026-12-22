@@ -1,4 +1,5 @@
 "use client";
+import { createClientUuid } from "@/lib/client-id";
 
 import { useEffect } from "react";
 
@@ -81,7 +82,7 @@ export default function LocalLifecycle() {
         if (!response.ok) throw new Error(`Lifecycle probe failed: ${response.status}`);
         const data = await response.json() as { enabled?: unknown };
         if (cancelled || data.enabled !== true) return;
-        sessionId = crypto.randomUUID();
+        sessionId = createClientUuid();
         active = true;
         retryAttempt = 0;
         startHeartbeat();

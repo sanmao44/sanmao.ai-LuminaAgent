@@ -30,6 +30,7 @@ import { useImageStudioDraft } from '@/components/creation/useImageStudioDraft';
 import RuntimeServiceControl from '@/components/RuntimeServiceControl';
 import SettingsWorkspace from '@/components/settings/SettingsWorkspace';
 import ImageStorageSettings from '@/components/settings/ImageStorageSettings';
+import { createClientUuid } from '@/lib/client-id';
 import { saveImagesToDirectory } from '@/lib/browser-image-directory';
 import { defaultResponsesPath, getProviderPreset, normalizeResponsesPath, providerPresets } from '@/lib/provider-presets';
 import { agnesBillingLabel } from '@/lib/agnes';
@@ -311,7 +312,7 @@ function emptyProviderForm() {
     };
 }
 function uid(prefix = 'id') {
-    return `${prefix}-${crypto.randomUUID()}`;
+    return `${prefix}-${createClientUuid()}`;
 }
 function followUpsForMessage(value, sourceMessageId) {
     if (!Array.isArray(value)) return null;

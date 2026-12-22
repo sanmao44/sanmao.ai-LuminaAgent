@@ -24,7 +24,7 @@ export type ToolPermissions =
 export type ToolSource = 'native' | 'mcp' | 'plugin';
 
 /** 能力标签：供 Agent 侧做行为分支，不参与下发判断。 */
-export type ToolTag = 'artifact' | 'archive' | 'image' | 'file' | 'project-filesystem' | 'video' | 'web' | 'skill' | 'tabbit' | 'mcp' | 'mcp-admin' | 'canvas' | 'command' | 'plan';
+export type ToolTag = 'artifact' | 'archive' | 'image' | 'file' | 'project-filesystem' | 'project-git-review' | 'project-worktree' | 'video' | 'web' | 'skill' | 'tabbit' | 'mcp' | 'mcp-admin' | 'canvas' | 'command' | 'plan';
 
 /**
  * 工具风险等级，口径按任务书 §9：
@@ -63,6 +63,10 @@ export type ToolGatingContext = {
   projectTerminalExecution?: boolean;
   /** 本轮允许读取或搜索已选项目中的源码。 */
   projectFilesystemRead?: boolean;
+  /** This turn may inspect Git diffs through fixed read-only commands in the selected project. */
+  projectGitReview?: boolean;
+  /** This turn explicitly asks to inspect registered Git worktrees in the selected project. */
+  projectWorktreeInventory?: boolean;
   /** 本轮允许在已选且可写项目中创建或编辑源码。 */
   projectFilesystemWrite?: boolean;
   /** A multi-step AgentRun may revise its uncompleted execution plan. */
@@ -123,6 +127,8 @@ export const TOOL_GATE = {
   /** 有选中项目时才下发；执行本身仍逐次审批。 */
   projectTerminal: (context: ToolGatingContext) => Boolean(context.projectTerminalExecution),
   projectFilesystemRead: (context: ToolGatingContext) => Boolean(context.projectFilesystemRead),
+  projectGitReview: (context: ToolGatingContext) => Boolean(context.projectGitReview),
+  projectWorktreeInventory: (context: ToolGatingContext) => Boolean(context.projectWorktreeInventory),
   projectFilesystemWrite: (context: ToolGatingContext) => Boolean(context.projectFilesystemWrite),
   planUpdate: (context: ToolGatingContext) => Boolean(context.agentPlanUpdate),
   video: (context: ToolGatingContext) => Boolean(context.videoDownload),

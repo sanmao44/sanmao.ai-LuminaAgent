@@ -6,6 +6,9 @@ import { agentCommandTimeoutMs } from '@/packages/contracts/local-command';
 import { isFixedPythonDependencyRestoreCommand, runProjectTerminalCommandInSandbox, type ProjectTerminalSandboxRunner } from './project-terminal-sandbox';
 import { PROJECT_OBSERVATION_COMMAND } from './project-observation-command';
 import { commandStepPreview } from './command-step-preview';
+import { ensureBunToolchain, findBunToolchain, type BunToolchainResult } from './bun-toolchain-runtime';
+import { bunInvocationFor, bunToolchainMissing, requestedBunVersion } from './project-terminal-bun';
+import { bunLockfileHasOnlyPublicNpmPackages } from './project-terminal-bun-lockfile';
 import { ensureGoToolchain, type GoToolchainResult } from './go-toolchain-runtime';
 import { ensureDotnetToolchain, type DotnetToolchainResult } from './dotnet-toolchain-runtime';
 import { ensurePythonToolchain, findPythonToolchain, type PythonToolchainResult } from './python-toolchain-runtime';
@@ -19,7 +22,7 @@ import { listFilesystemRoots } from '@/lib/mcp/filesystem-roots';
 import { resolveLocalDataDir } from '@/lib/data-paths';
 import { readProjectTerminalSupervisorSnapshot, spawnProjectTerminalSupervisorProcess } from './project-terminal-supervisor-client';
 import type { AgentProjectTerminalSupervisorToolchainSetup } from '@/packages/contracts/project-terminal';
-import { AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_ENTRIES, AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_FILE_BYTES, AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_FILES, AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_TOTAL_BYTES, readAgentProjectWorkspaceSnapshot, isFixedCargoDependencyRestoreCommand, isValidAgentProjectTerminalCommand, PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND, PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, projectPnpmDependencyRestoreCommand, projectYarnDependencyRestoreCommand, type AgentProjectPackageManager, type AgentProjectTerminalPort, type AgentProjectWorkspaceSnapshot } from '@/packages/contracts/project-terminal';
+import { AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_ENTRIES, AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_FILE_BYTES, AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_FILES, AGENT_PROJECT_WORKSPACE_SNAPSHOT_MAX_TOTAL_BYTES, readAgentProjectWorkspaceSnapshot, isFixedBunDependencyRestoreCommand, isFixedCargoDependencyRestoreCommand, isValidAgentProjectTerminalCommand, PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND, PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, projectBunDependencyRestoreCommand, projectPnpmDependencyRestoreCommand, projectYarnDependencyRestoreCommand, type AgentProjectPackageManager, type AgentProjectTerminalPort, type AgentProjectWorkspaceSnapshot } from '@/packages/contracts/project-terminal';
 
 type PreparedToolchain = {
   kind: AgentProjectTerminalSupervisorToolchainSetup['kind'];
@@ -41,6 +44,8 @@ type TerminalDependencies = {
   runSandboxedCommand?: ProjectTerminalSandboxRunner;
   prepareToolchainUnderSupervisor?: PrepareToolchainUnderSupervisor;
   getDataDirectory?: () => string;
+  ensureBunToolchain?: (options: Parameters<typeof ensureBunToolchain>[0]) => Promise<BunToolchainResult>;
+  findBunToolchain?: typeof findBunToolchain;
   ensureGoToolchain?: (options: Parameters<typeof ensureGoToolchain>[0]) => Promise<GoToolchainResult>;
   ensureDotnetToolchain?: (options: Parameters<typeof ensureDotnetToolchain>[0]) => Promise<DotnetToolchainResult>;
   ensurePythonToolchain?: (options: Parameters<typeof ensurePythonToolchain>[0]) => Promise<PythonToolchainResult>;
@@ -115,6 +120,8 @@ const WORKSPACE_SNAPSHOT_EXCLUDED_DIRECTORIES = new Set([
   'out', 'target', 'vendor', 'playwright-report', 'test-results',
 ]);
 const ALTERNATIVE_PACKAGE_LOCKFILES = ['pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb'] as const;
+const BUN_ALTERNATIVE_PACKAGE_LOCKFILES = ['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb'] as const;
+const BUN_UNSUPPORTED_CONFIG_FILES = ['bunfig.toml', '.bunfig.toml'] as const;
 const ALTERNATIVE_PYTHON_LOCKFILES = ['uv.lock', 'poetry.lock', 'Pipfile', 'Pipfile.lock', 'pylock.toml', 'pdm.lock'] as const;
 
 export function projectNpmRestoreCommand(platform: NodeJS.Platform = process.platform) {
@@ -558,6 +565,26 @@ function trustedPnpmManagerVersion(directory: string) {
   }
 }
 
+function trustedBunManagerVersion(directory: string) {
+  try {
+    const manifest = regularProjectFile(directory, 'package.json');
+    const lockfile = regularProjectFile(directory, 'bun.lock');
+    if (!manifest || !lockfile || !projectRegistryConfigurationIsPublic(directory)
+      || BUN_ALTERNATIVE_PACKAGE_LOCKFILES.some(name => projectFileMayExist(directory, name))
+      || BUN_UNSUPPORTED_CONFIG_FILES.some(name => projectFileMayExist(directory, name))) return undefined;
+
+    const packageJson = JSON.parse(readFileSync(manifest, 'utf8')) as unknown;
+    if (!packageJson || typeof packageJson !== 'object' || Array.isArray(packageJson)) return undefined;
+    const record = packageJson as { packageManager?: unknown; workspaces?: unknown };
+    if (typeof record.packageManager !== 'string' || record.workspaces !== undefined) return undefined;
+    const manager = /^bun@(\d{1,3}\.\d{1,3}\.\d{1,4})$/u.exec(record.packageManager);
+    if (!manager || !bunLockfileHasOnlyPublicNpmPackages(readFileSync(lockfile, 'utf8'))) return undefined;
+    return manager[1];
+  } catch {
+    return undefined;
+  }
+}
+
 function npmScriptExists(directory: string, scriptName: string) {
   if (!/^[A-Za-z0-9][A-Za-z0-9:_-]{0,79}$/u.test(scriptName)) return false;
   try {
@@ -578,6 +605,8 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
   const runSandboxedCommand = dependencies.runSandboxedCommand || runProjectTerminalCommandInSandbox;
   const prepareToolchainInSupervisor = dependencies.prepareToolchainUnderSupervisor || prepareToolchainUnderSupervisor;
   const getDataDirectory = dependencies.getDataDirectory || resolveLocalDataDir;
+  const prepareBun = dependencies.ensureBunToolchain || ensureBunToolchain;
+  const findBunRuntime = dependencies.findBunToolchain || findBunToolchain;
   const prepareGoToolchain = dependencies.ensureGoToolchain || ensureGoToolchain;
   const prepareDotnetToolchain = dependencies.ensureDotnetToolchain || ensureDotnetToolchain;
   const preparePythonToolchain = dependencies.ensurePythonToolchain || ensurePythonToolchain;
@@ -588,14 +617,18 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
   const getAutomaticDependencyRestoreCommand = (directory: string, scriptName?: string, packageManager?: AgentProjectPackageManager) => {
     const checked = validateAuthorizedDirectory(directory, getAuthorizedRoots());
     if (!checked.ok || checked.directory !== directory || (scriptName !== undefined && !npmScriptExists(directory, scriptName))) return undefined;
-    if (packageManager !== 'pnpm' && packageManager !== 'yarn' && lockedNpmDependenciesArePublic(directory)) return projectNpmRestoreCommand();
-    if (packageManager !== 'npm') {
+    if ((!packageManager || packageManager === 'npm') && lockedNpmDependenciesArePublic(directory)) return projectNpmRestoreCommand();
+    if (!packageManager || packageManager === 'pnpm') {
       const version = trustedPnpmManagerVersion(directory);
       if (version) return projectPnpmDependencyRestoreCommand(version, process.platform);
     }
-    if (packageManager !== 'npm' && packageManager !== 'pnpm') {
+    if (!packageManager || packageManager === 'yarn') {
       const version = trustedYarnManagerVersion(directory);
       if (version) return projectYarnDependencyRestoreCommand(version, process.platform);
+    }
+    if (!packageManager || packageManager === 'bun') {
+      const version = trustedBunManagerVersion(directory);
+      if (version) return projectBunDependencyRestoreCommand(version);
     }
     return undefined;
   };
@@ -674,6 +707,12 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
         return { command, directory: input.directory, exitCode: null, stdout: '', stderr: '', durationMs: 0, timedOut: false, cancelled: false, outputTruncated: false, error: checked.ok ? '项目目录在等待确认期间发生变化；命令没有启动。' : checked.reason };
       }
       const timeoutMs = agentCommandTimeoutMs(runOptions.timeoutMs);
+      const bunInvocation = bunInvocationFor(command);
+      const bunVersion = bunInvocation ? requestedBunVersion(checked.directory) : undefined;
+      const bunSignal = runOptions.signal || new AbortController().signal;
+      const cachedBunToolchain = bunInvocation && runOptions.preparedToolchain?.kind !== 'bun'
+        ? await findBunRuntime({ dataDir: getDataDirectory(), requestedVersion: bunVersion, signal: bunSignal }).catch(() => null)
+        : null;
       const pythonInvocation = pythonInvocationFor(command, process.platform);
       const requestedMinor = pythonInvocation ? requestedPythonMinor(checked.directory, pythonInvocation) : undefined;
       const pythonSignal = runOptions.signal || new AbortController().signal;
@@ -694,6 +733,8 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
       const npmRegistryRestore = command === getAutomaticDependencyRestoreCommand(checked.directory, undefined, 'npm');
       const pnpmRegistryRestore = command === getAutomaticDependencyRestoreCommand(checked.directory, undefined, 'pnpm');
       const yarnRegistryRestore = command === getAutomaticDependencyRestoreCommand(checked.directory, undefined, 'yarn');
+      const bunRegistryRestore = isFixedBunDependencyRestoreCommand(command)
+        && command === getAutomaticDependencyRestoreCommand(checked.directory, undefined, 'bun');
       const pythonIndexRestore = isFixedPythonDependencyRestoreCommand(command)
         && Boolean(pythonDependencyDirectory(checked.directory))
         && lockedPythonDependenciesArePublic(checked.directory);
@@ -729,7 +770,7 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
       const nugetOfficialRestore = command === PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND
         && Boolean(dotnetPackageCacheDirectory) && trustedDotnetProject(checked.directory);
       const report = (step: Parameters<typeof commandStepPreview>[0]) => runOptions.receipt?.onStep(commandStepPreview(step, true));
-      const sandboxRequest = (goToolchainRootDirectory?: string, dotnetToolchainRootDirectory?: string, pythonToolchainRootDirectory?: string, rustRootDirectory?: string, javaRootDirectory?: string) => ({
+      const sandboxRequest = (goToolchainRootDirectory?: string, dotnetToolchainRootDirectory?: string, pythonToolchainRootDirectory?: string, rustRootDirectory?: string, javaRootDirectory?: string, bunToolchainRootDirectory?: string) => ({
         command: pythonToolchainRootDirectory && pythonInvocation ? commandUsingPrivatePython(command, pythonInvocation) : command,
         directory: checked.directory,
         ...(goModuleCacheDirectory ? { goModuleCacheDirectory } : {}),
@@ -740,9 +781,11 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
         ...(pythonToolchainRootDirectory ? { pythonToolchainRootDirectory } : {}),
         ...(rustRootDirectory ? { rustToolchainRootDirectory: rustRootDirectory, rustToolchainChannel: rustRequest?.channel || 'stable' } : {}),
         ...(javaRootDirectory ? { javaToolchainRootDirectory: javaRootDirectory } : {}),
+        ...(bunToolchainRootDirectory ? { bunToolchainRootDirectory } : {}),
         ...(npmRegistryRestore ? { networkProfile: 'npm-registry' as const }
           : pnpmRegistryRestore ? { networkProfile: 'pnpm-registry' as const }
             : yarnRegistryRestore ? { networkProfile: 'yarn-registry' as const }
+              : bunRegistryRestore ? { networkProfile: 'bun-registry' as const }
               : pythonIndexRestore ? { networkProfile: 'python-pypi' as const }
               : goProxyRestore ? { networkProfile: 'go-proxy' as const }
                 : cargoCratesRestore ? { networkProfile: 'cargo-crates' as const }
@@ -784,6 +827,8 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
         ? runOptions.preparedToolchain.rootDirectory : cachedRustToolchainRoot;
       const preparedJavaRoot = runOptions.preparedToolchain?.kind === 'java'
         ? runOptions.preparedToolchain.rootDirectory : cachedJavaToolchain?.rootDirectory;
+      const preparedBunRoot = runOptions.preparedToolchain?.kind === 'bun'
+        ? runOptions.preparedToolchain.rootDirectory : cachedBunToolchain?.rootDirectory;
       let step = runOptions.preparedToolchain
         ? await runSandboxCommand(sandboxRequest(
           runOptions.preparedToolchain.kind === 'go' ? runOptions.preparedToolchain.rootDirectory : undefined,
@@ -791,8 +836,52 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
           preparedPythonRoot,
           preparedRustRoot,
           preparedJavaRoot,
+          preparedBunRoot,
         ), runOptionsForCommand, runOptions.preparedToolchain)
-        : await runSandboxCommand(sandboxRequest(undefined, undefined, preparedPythonRoot, preparedRustRoot, preparedJavaRoot), runOptionsForCommand);
+        : await runSandboxCommand(sandboxRequest(undefined, undefined, preparedPythonRoot, preparedRustRoot, preparedJavaRoot, preparedBunRoot), runOptionsForCommand);
+      const bunDiagnostic = step.stdout + '\n' + step.stderr;
+      if (bunInvocation && bunToolchainMissing(command, bunDiagnostic) && !runOptions.readOnly && !runOptions.signal?.aborted) {
+        report(step);
+        const setupStartedAt = performance.now();
+        const setupStepId = runOptionsForCommand.id + ':bun-toolchain';
+        const setupReport = (args: string[], state: 'running' | 'succeeded' | 'failed' | 'cancelled', error?: string) => {
+          const setupStep = { id: setupStepId, label: '自动准备 Bun 运行时', executable: 'SANMAO Runtime Manager', args,
+            directory: checked.directory, state, exitCode: state === 'succeeded' ? 0 : state === 'failed' ? 1 : null,
+            durationMs: Math.round(performance.now() - setupStartedAt), stdout: '', stderr: '', outputTruncated: false,
+            ...(error ? { error } : {}) } as const;
+          runOptions.receipt?.onStep(commandStepPreview(setupStep, false));
+        };
+        try {
+          setupReport([bunVersion ? '项目固定 Bun ' + bunVersion + '，检查官方运行时' : 'Bun 缺失，检查官方稳定运行时'], 'running');
+          const setup: AgentProjectTerminalSupervisorToolchainSetup = { kind: 'bun', ...(bunVersion ? { version: bunVersion } : {}) };
+          const onProgress = (progress: ToolchainSetupProgress) => {
+            const stage = progress.stage === 'downloading' ? '下载并校验 Bun ' + progress.version
+              : progress.stage === 'extracting' ? '展开 Bun ' + progress.version : '核验 Bun ' + progress.version;
+            const size = progress.downloadedBytes !== undefined && progress.totalBytes !== undefined
+              ? progress.downloadedBytes + '/' + progress.totalBytes + ' bytes' : '';
+            setupReport([stage, ...(size ? [size] : [])], 'running');
+          };
+          const bunToolchain = await prepareToolchainForRun(
+            setup,
+            setupStepId,
+            bunSignal,
+            onProgress,
+            () => prepareBun({ signal: bunSignal, dataDir: getDataDirectory(), ...(bunVersion ? { requestedVersion: bunVersion } : {}), onProgress }),
+          );
+          setupReport(['Bun 运行时已就绪，正在重跑原命令'], 'succeeded');
+          step = await runSandboxCommand(sandboxRequest(undefined, undefined, undefined, undefined, undefined, bunToolchain.rootDirectory), {
+            ...runOptionsForCommand, id: runOptionsForCommand.id + ':bun-retry',
+          }, { kind: 'bun', rootDirectory: bunToolchain.rootDirectory });
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : '未知错误';
+          const cancelled = runOptions.signal?.aborted === true;
+          setupReport([cancelled ? 'Bun 运行时准备已取消' : 'Bun 运行时准备失败'], cancelled ? 'cancelled' : 'failed', reason);
+          return { command, directory: checked.directory, exitCode: step.exitCode, stdout: step.stdout, stderr: step.stderr,
+            durationMs: step.durationMs + Math.round(performance.now() - setupStartedAt), timedOut: step.state === 'timed_out',
+            cancelled: step.state === 'cancelled' || cancelled, outputTruncated: step.outputTruncated,
+            error: cancelled ? 'Bun 运行时自动准备已取消，原命令没有重跑。' : 'Bun 运行时自动准备失败，原命令未能完成重跑：' + reason };
+        }
+      }
       const pythonDiagnostic = (step.stdout + '\n' + step.stderr).toLowerCase();
       const pythonName = pythonInvocation?.commandName.replace(/\./gu, '\\.');
       const missingPythonCommand = Boolean(pythonInvocation && pythonName && (

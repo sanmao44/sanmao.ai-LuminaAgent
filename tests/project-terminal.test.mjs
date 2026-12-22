@@ -121,6 +121,19 @@ test('only recognized observations enter the model, with no free-form names, scr
   assert.equal(read('npm test', '# tests 1\n# pass 2\n# fail 0'), undefined);
 });
 
+test('Bun package failures enter the existing Node dependency recovery classification', () => {
+  const result = projectTerminalDiagnostics({
+    command: 'bun run build',
+    directory: process.cwd(),
+    exitCode: 1,
+    outputTruncated: false,
+    stdout: "error: Cannot find package 'is-number' from 'src/index.ts'",
+    stderr: '',
+  });
+  assert.equal(result.failureKind, 'missing_dependency');
+  assert.equal(result.dependencyRuntime, 'node');
+});
+
 test('project terminal keeps full output in local receipts and sends only structured diagnostics to the Agent', () => {
   const result = projectTerminalDiagnostics({
     exitCode: 0,
@@ -169,6 +182,38 @@ test('project terminal summarizes TAP and runtime failures while redacting stack
   });
   assert.ok(specReporter.categories.includes('test_failure'));
   assert.deepEqual(specReporter.failureDetails, ['测试失败：renders a missing value']);
+});
+
+test('project terminal gives a safe relative repair target for runtime stack frames', () => {
+  const root = path.join(os.tmpdir(), 'sanmao-agent-project');
+  const file = path.join(root, 'src', 'check.cjs');
+  const result = projectTerminalDiagnostics({
+    command: 'node check.cjs',
+    directory: root,
+    exitCode: 1,
+    outputTruncated: false,
+    stdout: '',
+    stderr: 'Error: project repair marker is missing\n    at Object.<anonymous> (' + file + ':2:45)',
+  });
+
+  assert.deepEqual(result.repairTargets, [{ path: 'src/check.cjs', line: 2, column: 45 }]);
+  assert.match(result.failureDetails.join('\n'), /代码位置：第 2 行，第 45 列/u);
+  assert.doesNotMatch(JSON.stringify(result), /sanmao-agent-project|[A-Za-z]:\\/u);
+});
+
+test('project terminal rejects runtime repair targets outside the selected root', () => {
+  const root = path.join(os.tmpdir(), 'sanmao-repair-root');
+  const outside = path.join(os.tmpdir(), 'sanmao-repair-root-outside', 'check.cjs');
+  const result = projectTerminalDiagnostics({
+    command: 'node check.cjs',
+    directory: root,
+    exitCode: 1,
+    outputTruncated: false,
+    stdout: '',
+    stderr: 'Error: unsafe target fixture\n    at Object.<anonymous> (' + outside + ':2:3)\n    at ../outside.cjs:4:5',
+  });
+
+  assert.equal(result.repairTargets, undefined);
 });
 
 test('project terminal sends bounded compiler diagnostics to the model without exposing source paths or credential values', () => {

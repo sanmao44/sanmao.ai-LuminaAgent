@@ -39,7 +39,7 @@
 | --- | --- | --- | --- |
 | 单次任务计划与验收 | `AgentExecutionPlan` 已保存目标、验收标准、步骤、预算和运行状态；AgentRun 有检查点、恢复、进度与工具结果。普通聊天与 Canvas 持久化显示同一份受限计划视图。代码任务的验收标准现可关联到唯一的测试、构建、类型检查、lint 或复验回执，并按计划版本显示通过、待验或未关联。 | 自然语言标准尚不能全部转成专用的可执行断言；浏览器、视觉和服务商验收仍需各自的真实观察证据。 | Agent Application 继续拥有计划与 AgentRun，UI 只展示同一份运行投影。检查通过只有在相同计划版本且对应命令回执成功时才会标记；关联不唯一或没有受支持检查时保持未关联，不从汇总类别推断通过。 |
 | 对话、计划与工作模式 | 自动、对话、工作模式可保存到本轮、会话历史、队列及恢复快照。2026-12-18 增加计划模式：只有在当前选定项目有读取授权且请求指向项目检查/规划时，才提供 `project_files_read`；服务端只允许此工具，联网、写文件、命令、浏览器、MCP、技能及媒体生成均关闭。侧栏可新建和筛选计划会话。 | 计划模式目前是每轮偏好，不提供工作区 diff、审批策略档位或多工作区隔离；工作模式仍受现有项目授权和审批策略控制。 | 模式只影响当轮能力；队列和恢复保留原模式。通过路由与 Tool Runtime 双重拦截验证计划模式无法调用 reader 以外的工具；无项目读取权时只给说明性计划，不伪称审阅过源码。 |
-| 环境自修复 | 项目 OS 沙箱具备无网络默认策略；可信 npm lockfile、精确固定版本且可信 pnpm v9 / Yarn Classic 与 Berry lockfile、哈希锁定 Python requirements、校验完整的 Go modules、crates.io Cargo.lock 与 NuGet packages.lock.json 可走受限依赖恢复。Agent 能读取失败输出，修改项目文件并复跑受支持的检查。Windows 本机软件可通过已核验的 WinGet 官方源按名称发现；只有名称完全匹配且唯一的包才会进入安装或下载流程。 | 任意系统包、未锁定依赖、未知运行时和网络故障不能安全地一概自动安装；WinGet 搜索歧义、表格格式变化、非 Windows 环境或来源核验失败时不猜包、不安装。 | 继续复用 Project Terminal Port、沙箱 Adapter 和本机设备 Port，按生态增加固定、可审计的恢复策略。验收：合成缺包项目能从真实错误诊断、恢复已锁依赖、重跑原检查并返回通过回执；WinGet 仅在唯一精确名称匹配、官方来源与版本核验成功时执行；来源不可信或策略不支持时不逃逸沙箱、不伪报成功，并说明可执行的下一步。 |
+| 环境自修复 | 项目 OS 沙箱具备无网络默认策略；可信 npm lockfile、精确固定版本且可信 pnpm v9 / Yarn Classic 与 Berry lockfile、哈希锁定 Python requirements、校验完整的 Go modules、crates.io Cargo.lock 与 NuGet packages.lock.json 可走受限依赖恢复。Agent 能读取失败输出，修改项目文件并复跑受支持的检查。Windows 本机软件通过已核验的 WinGet 官方源按名称发现；macOS / Linux 可使用本机现成的 Homebrew 搜索受信任的 core / cask 源。WinGet 与 Homebrew 都只允许精确且唯一的包身份进入安装，安装后会重读本机版本；Homebrew 模糊候选必须由用户明确选择精确包 ID。 | 任意系统包、未锁定依赖、未知运行时和网络故障不能安全地一概自动安装；Homebrew 缺失时，完全访问下明确的软件安装或下载请求会尝试运行固定提交并核验 SHA-256 的官方安装器；只读查询不会安装包管理器。自动准备支持 Linux 和 macOS Apple Silicon，macOS Intel 需要已有 Homebrew；若标准安装目录需要尚未获得的管理员权限，非交互安装会停止。Homebrew 软件包仍限定为官方 Formula / Cask 身份；搜索歧义、来源核验失败和安装结果不明时不猜包、不报告成功，安装不会自动升级。Homebrew 下载只交付缓存目录内的常规文件；缓存目录、符号链接、越界路径、版本变化或超限文件均拒绝交付。 | 继续复用 Project Terminal Port、沙箱 Adapter 和本机设备 Port，按生态增加固定、可审计的恢复策略。验收：合成缺包项目能从真实错误诊断、恢复已锁依赖、重跑原检查并返回通过回执；WinGet 仅在唯一精确名称匹配、官方来源与版本核验成功时执行；Homebrew 仅允许 macOS / Linux 的受支持路径和官方 formula / cask 身份，核验版本后安装并回读结果；来源不可信、包名模糊或策略不支持时不逃逸沙箱、不伪报成功，并说明可执行的下一步。 |
 | 多任务与定时执行 | AgentRun 和 Task Runtime 已分别承载可恢复的执行与专用后台任务。 | 未发现面向任意 Agent 目标的持久化计划/定时任务产品入口；现有任务轮询和本地快照周期操作不等于通用 Agent 调度。 | 定时定义归 Task Runtime / Task Repository；触发时创建普通 AgentRun 并复用原权限、预算、可观测性和恢复策略。验收：重启后仍按时触发；同一时间窗不重复运行；用户可暂停、恢复、取消并看到每次运行与失败原因；用假 Provider 验证，无真实费用。 |
 | 并行代码工作区 | Agent 能在用户授权的项目目录读写和执行；仓库能识别已有 Git worktree 的数据路径。 | 没有由 Agent 管理的 worktree 创建、关联、差异审查与安全回收流程；识别现存 worktree 不代表 Agent 已具备工作区隔离。 | 先为代码任务增加 Git capability / adapter，将 worktree 生命周期绑定 AgentRun，不直接从 UI 调 Git。验收：两个隔离任务可并行运行；主工作区文件不被对方覆盖；测试和差异可查看；失败或取消保留可恢复结果；仅回收由该运行创建且状态已核验的 worktree。 |
 | 权限与信任 | 工具执行由 Tool Runtime 授权；现有“每次确认 / 信任策略 / 完全访问”档位及危险操作审批已有行为边界。 | 权限要继续绑定到具体项目、工具能力和副作用，不能把一次确认扩大为任意电脑、网络或外部账号授权。 | 复用现有 Policy 与审批记录。验收：禁止的路径、网络或外部写入不会因重试、恢复或计划重排而放行；运行界面说明正在访问的资源和等待用户处理的动作。 |
@@ -528,7 +528,43 @@
 
 ### 明确单条命令直达受控终端（2026-12-21）
 
-- 用户明确要求在当前项目受控终端运行一条命令时，Agent 可从单个行内代码或代码块中提取命令，并直接交给 `project_terminal`，不再依赖模型主动选中终端工具。多个命令、夹带其他工作、否定或讲解场景不走此快捷路径。
+- 用户明确要求在当前项目受控终端运行一条命令时，Agent 可从单个行内代码、代码块，或紧跟明确终端执行短语的受约束单行命令中提取命令，并直接交给 `project_terminal`，不再依赖模型主动选中终端工具。无格式命令只接受安全字符集与单条命令；多个命令、shell 运算符、夹带其他工作、否定或讲解场景不走此快捷路径。
 - 该路径仍检查当前项目授权与工具策略，并经过原有审批和项目 OS 沙箱；模型收到真实终端回执后再汇报。不会直接调用宿主 Shell，也不会借此扩大项目范围或审批权限。
-- 定向验证：`tests/agent-routing.test.mjs` 63/63、`tests/project-terminal.test.mjs` 23/23、精确命令 Agent 路由用例通过、TypeScript 检查通过。
-- 全量 `npm run check` 失败：发现项目终端 PowerShell 脚本策略恢复用例、旧 Muse 型号视频用例、`clone-speech` 字段断言、3 项视频时长断言及数据库迁移媒体夹具缺失；因此本轮不能报告全仓检查通过，生产构建未由该检查验证。
+- 定向验证：`tests/agent-routing.test.mjs` 56/56、无格式精确命令 Agent 路由用例 1/1、Agent 恢复套件 24/24 均通过。
+- 本次完整 `npm run check` 通过：类型检查与更新清单验证通过；全仓测试 5,425 项通过、15 项跳过、0 项失败；生产构建和静态页面生成通过。此结果更新了此前记录的全量检查失败状态。
+
+### Bun 运行时缺失时自动准备并重跑（2026-12-21）
+
+- 仅当已授权项目终端确认单条 Bun 命令因运行时缺失而失败时，Agent 才按官方稳定发布元数据选择当前系统/架构资产；项目 package.json 存在精确的 packageManager 版本时优先遵守。下载后核对发布 SHA-256、资产大小与 bun --version，并安装到 SANMAO 私有数据目录，再把该私有目录只读暴露给原沙箱并重跑同一条命令。
+- 后台任务通过现有终端监督器报告下载、展开与核验进度。安装锁每分钟续期；并发任务等待同一安装结果，直到运行时就绪、调用取消或锁续期失败，不因固定十分钟等待上限提前报错。
+- 只读命令与复合命令不会触发运行时准备。本节只记录 Bun 可执行运行时缺失时的自动准备。
+- 定向行为测试 7/7 通过，覆盖官方资产筛选、SHA-256 阻断、私有缓存复用、缺失后同命令重跑、并发安装和不触发安装的边界。临时目录实测从 Bun 官方发布下载、安装并执行 v1.5.0 后自动清理。npm run check 全量通过：5,434 项测试通过、15 项跳过、0 项失败；生产构建成功，生成 78 个静态页面。
+
+### Bun 锁文件依赖自动恢复（2026-12-21）
+
+- 单项目且 package.json 有精确 bun 版本，并使用受限的 bun.lock JSONC v2 时，终端可在缺包或 Bun 脚本执行文件缺失后自动恢复依赖。只接受单工作区、带有效 SRI 的公共 npm 包；私有源、bunfig 配置、冲突锁文件、Git/file 依赖和 bun.lockb 会关闭自动联网恢复。
+- 恢复命令固定为 bun install，启用冻结锁文件、禁用脚本和环境文件、不保存锁文件，并锁定 npm 官方注册表。沙箱使用临时缓存和隔离的 npm/Bun 用户配置；只有该固定命令可获得专用网络档案，成功后 Agent 继续原任务核验。
+- JSONC 解析有大小、深度和节点上限，并拒绝重复键；锁文件每个 npm 包条目都要有合法版本、可信注册表来源和有效 SRI。
+- 定向测试 39/40 通过、1 项按环境条件跳过、0 项失败；npm run typecheck 通过。全量 npm run check 通过：5,439 项测试通过、15 项按条件跳过、0 项失败；生产构建及 78 个静态页面生成通过。git diff --check 通过。
+
+### Homebrew 缺失时自动准备（2026-12-21）
+
+- 完全访问下的本机软件安装请求会检查 Homebrew；缺失时只从固定的 Homebrew/install Git 提交下载官方安装脚本，并校验固定 SHA-256 后以 `NONINTERACTIVE=1` 执行。脚本不接收用户命令或包名，安装完成后重新运行 `brew --version` 才继续原软件查找与安装。
+- 只读检查和被策略阻止的动作不会安装包管理器；完全访问下明确的软件安装或下载请求可尝试准备 Homebrew，普通审批策略仍会走原本的目标软件安装确认。系统不会弹出命令行密码提示；若标准安装目录需要尚未获得的管理员权限，则停止并说明，目标软件不执行。Linux 和 macOS Apple Silicon 可自动尝试准备；macOS Intel 只能使用已有 Homebrew。
+- 软件包下载会按精确 Homebrew Formula / Cask 身份校验版本，执行 brew fetch --retry，只把缓存目录内的常规文件复制到新的 Downloads 或 Desktop 交付目录，并重新计算文件大小与 SHA-256。
+- 官方安装脚本绑定 commit `6e00322e1cb8d4a9f048a35857771ab8a3f4eb00` 及 SHA-256 `1a3e980f037257256f665a6dd3a67091d6f760e62459ea73c1bbd2e454c6530b`。来源校验失败、网络超时、安装器失败或安装后版本核验失败均不继续安装目标软件。
+- 定向行为测试验证脚本来源完整性、平台门控、完全访问边界、缺失时启动安装器并复核版本，也覆盖精确下载参数、目标版本复查、缓存路径边界和真实文件交付。没有在本机 macOS/Linux 上安装 Homebrew；真实管理员权限和真实公式安装仍需对应主机环境验证。
+
+### 主 Agent Git 差异自审（2026-12-22）
+
+- 主 Agent 工作任务通过只读 project_git_review 读取真实 Git 状态、暂存区和工作区差异。普通任务依据 AgentRun 开始时的项目快照限定本轮改动；用户明确要求审查时可检查当前已授权项目。固定 Git 命令经 Tool Runtime 与 Project Terminal 执行，不调用外部 diff/textconv、不写文件、不联网；敏感路径和疑似凭据行隐藏，输出有上限，快照或差异不完整时明确返回不可完整复核。
+- 工具只在主 Agent 工作执行路径开放；对话、计划模式和 Canvas 节点不开放。每次 Git 检查沿用 AgentRun 命令步骤记录。
+- 定向验证通过：Git 审查、工具 schema、注册表与 selector 合计 30/30；Go、Cargo、NuGet 与 Python 依赖恢复路由 6/6；node node_modules/typescript/bin/tsc --noEmit --incremental false；npm run validate:update；git diff --check。
+- 全仓 npm test：5,433 通过、36 跳过、7 失败。失败为 3 项 HyperFrames、1 项 Anthropic SDK spawn EFTYPE、3 项 FFmpeg 转码用例；当前 node_modules 的锁文件恢复未完成，FFmpeg 可执行文件缺失。完整构建未运行，不能报告 npm run check 通过。
+
+### Agent Git worktree 只读盘点（2026-12-22）
+
+- 主 Agent 仅在用户明确询问 Git worktree/工作树清单或状态、当前不是对话/计划/Canvas 节点模式且项目目录仍获授权时，下发 `project_worktree_inventory`。它经 Tool Runtime 调用项目终端执行固定的 `git rev-parse --show-toplevel` 与 `git worktree list --porcelain -z`，两条命令都标为只读并进入现有命令步骤记录。
+- 结果来自 Git 实际登记状态，包含当前项目标记、仓库内相对位置或项目外路径已隐藏的标签、分支、HEAD 短哈希、locked/prunable 状态。绝对路径与 lock reason 不返回；截断或格式异常时标记不完整，禁止据此声称可安全回收。该能力不创建、切换、删除或修剪 worktree。
+- 这只是 worktree 生命周期的首个可用切片；AgentRun 关联、创建隔离工作区、在隔离区执行/审查及仅回收本轮创建的 worktree 仍待完成。
+- 验证：`tests/project-worktree-inventory.test.mjs`、`tests/project-worktree-intent.test.mjs`、Agent 路由与工具注册/schema/selector 定向组通过；全量检查结果见本轮交付记录。

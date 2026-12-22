@@ -23,7 +23,7 @@ const downloadTool = { ...capability('device_download', '下载并核对本机�
 const inspect = capability('device_package', '核对本机安装状态与软件包版本');
 const localVersion: ToolDefinition = { ...inspect, description: '读取本机登记的软件版本', permissions: ['process'] };
 const packageSearch: ToolDefinition = { ...inspect, id: 'native:device_package_search', name: 'device_package_search',
-  description: '在已核验的 WinGet 官方源中按名称查找软件包', permissions: ['process', 'network'] };
+  description: '在本机受信任软件源中按名称查找软件包', permissions: ['process', 'network'] };
 const facts = capability('device_facts', '读取本机设备信息');
 const applicationInventory: ToolDefinition = { ...capability('device_applications', '读取本机已登记的桌面软件清单'), permissions: ['process'] as const };
 const gib = (bytes: number) => `${(bytes / 2 ** 30).toFixed(2)} GiB`;
@@ -124,6 +124,7 @@ function deviceFacts(request: Extract<LocalDeviceRequest, { kind: 'system' }>, o
   return request.detail === 'all' ? Object.values(details).join('  \n') : details[request.detail];
 }
 export async function runDeviceTurn(request: LocalDeviceRequest, options: Options & { runId: string }): Promise<Record<string, unknown>> {
+  const packageManagerName = options.port.packageManager === 'homebrew' ? 'Homebrew' : 'WinGet';
   try {
     if (request.kind === 'disk') {
       const drives = request.drives ?? [request.drive];
@@ -155,24 +156,39 @@ export async function runDeviceTurn(request: LocalDeviceRequest, options: Option
       return { ok: true, message: summary + '。' + scope + '\n' + visible.join('\n') + omitted };
     }
     const { action } = request;
+    const manager = packageManagerName;
+    if (options.port.packageManager === 'homebrew' && options.port.preparePackageManager) {
+      const canPrepareForPackageAction = (action === 'install' || action === 'download') && options.approvalPolicy === 'full'
+        && toolApprovalPolicy(action === 'install' ? installTool.id : downloadTool.id) !== 'block'
+        && (!('packageQuery' in request) || toolApprovalPolicy(packageSearch.id) !== 'block' && Boolean(options.port.resolvePackage));
+      await step(options, canPrepareForPackageAction ? action === 'install' ? installTool : downloadTool : packageSearch,
+        canPrepareForPackageAction ? '检查并准备 Homebrew' : '检查本机 Homebrew',
+        () => options.port.preparePackageManager!(options.signal, { installIfMissing: canPrepareForPackageAction }));
+    }
     let packageId: string;
     let name: string | undefined;
     if ('packageQuery' in request) {
       if (toolApprovalPolicy(packageSearch.id) === 'block' || !options.port.resolvePackage) {
         return incomplete('软件包发现能力不可用或已停用，未继续安装或下载。');
       }
-      const lookup = await step(options, packageSearch, '在已核验的 WinGet 源中查找“' + request.packageQuery + '”',
+      const lookup = await step(options, packageSearch, '在本机受信任软件源中查找“' + request.packageQuery + '”',
         () => options.port.resolvePackage!(request.packageQuery, options.signal));
       if (!lookup || typeof lookup.complete !== 'boolean' || !Array.isArray(lookup.matches) || lookup.matches.length > 50
-        || lookup.matches.some(candidate => !validLocalPackageId(candidate?.packageId) || !validLocalPackageDisplayName(candidate?.name))) {
-        return incomplete('WinGet 返回的软件包身份信息不完整，无法安全核对；未执行安装或下载。');
+        || lookup.matches.some(candidate => !validLocalPackageId(candidate?.packageId) || !validLocalPackageDisplayName(candidate?.name)
+          || candidate?.exactMatch !== undefined && typeof candidate.exactMatch !== 'boolean')) {
+        return incomplete('软件源返回的软件包身份信息不完整，无法安全核对；未执行安装或下载。');
       }
-      if (!lookup.complete) return incomplete('WinGet 搜索结果达到安全上限，无法确认唯一软件包；未执行安装或下载。请补充更完整的软件名称。');
+      if (!lookup.complete) return incomplete('软件源搜索结果达到安全上限，无法确认唯一软件包；未执行安装或下载。请补充更完整的软件名称。');
       const candidates = lookup.matches;
+      if (candidates.some(candidate => candidate.exactMatch === false)) {
+        const detail = '只找到名称相近的候选项，请核对并回复一个精确包 ID 后继续：\n'
+          + candidates.slice(0, 5).map(candidate => '- ' + candidate.name + ' (' + candidate.packageId + ')').join('\n');
+        return incomplete(detail + ' 未执行安装或下载。');
+      }
       if (candidates.length !== 1) {
         const detail = candidates.length
-          ? '找到多个同名软件包，请回复其中一个精确包 ID 后继续：\n' + candidates.slice(0, 5).map(candidate => '- ' + candidate.name + ' (' + candidate.packageId + ')').join('\n')
-          : '官方 WinGet 源中没有找到名称完全匹配的软件包。';
+          ? '找到多个候选软件包，请回复其中一个精确包 ID 后继续：\n' + candidates.slice(0, 5).map(candidate => '- ' + candidate.name + ' (' + candidate.packageId + ')').join('\n')
+          : '受信任软件源中没有找到匹配的软件包。';
         return incomplete(detail + ' 未执行安装或下载。');
       }
       packageId = candidates[0].packageId;
@@ -186,13 +202,13 @@ export async function runDeviceTurn(request: LocalDeviceRequest, options: Option
       return incomplete(action === 'download' ? '本机下载策略不允许此次操作，未下载。' : '本机安装策略不允许此次操作，未执行安装。');
     }
     if (toolApprovalPolicy(inspect.id) === 'block') return incomplete('本机软件版本检查已停用，未执行操作。');
-    if (options.approvalPolicy === 'full' && options.port.preparePackageManager) {
+    if (options.approvalPolicy === 'full' && options.port.packageManager !== 'homebrew' && options.port.preparePackageManager) {
       const tool = action === 'install' ? installTool : downloadTool;
-      await step(options, tool, '检查并准备本机 WinGet 包管理器', () => options.port.preparePackageManager!(options.signal));
+      await step(options, tool, `检查并准备本机 ${manager} 包管理器`, () => options.port.preparePackageManager!(options.signal));
     }
     const { installed, available } = await inspectPackage(options, packageId, action);
     if (action !== 'download' && installed) return { ok: true, message: '已核实本机已安装 ' + name + ' ' + installed + '，没有重复安装或升级。' };
-    if (action === 'inspect') return { ok: true, message: '本机 Windows 软件登记中未找到与 ' + name + ' 完全匹配的条目。' };
+    if (action === 'inspect') return { ok: true, message: '本机软件登记中未找到与 ' + name + ' 完全匹配的条目。' };
     if (!available) return incomplete(action === 'download' ? '没有核实可用的精确版本，未开始下载。' : '没有核实可用的精确版本，未安装。');
     if (action === 'download') {
       const receipt = await step(options, downloadTool, '下载并校验 ' + name + ' ' + available, () => options.port.download(packageId, available, options.signal, request.destination), isVerifiedPackageDownload);
@@ -209,7 +225,7 @@ export async function runDeviceTurn(request: LocalDeviceRequest, options: Option
       return executeDeviceInstall({ packageId, version: available, binding: options.binding, displayName: name }, options);
     }
     const pending: PendingToolCall = { callId: randomUUID(), name: installTool.name, toolId: installTool.id, toolName: '安装应用',
-      serverId: 'native', serverName: '本机 · WinGet', args: {}, readOnly: false, risk: 'dangerous',
+      serverId: 'native', serverName: '本机 · ' + manager, args: {}, readOnly: false, risk: 'dangerous',
       reason: '只允许本次指定版本的安装，不会自动升级其他软件。',
       deviceInstall: { packageId, version: available, binding: options.binding, displayName: name } };
     options.signal.throwIfAborted();
@@ -219,9 +235,28 @@ export async function runDeviceTurn(request: LocalDeviceRequest, options: Option
     return { ok: true, needsApproval: true, message, approval: { id: approval.id, expiresAt: approval.expiresAt, message, calls: [describePendingCall(pending)] } };
   } catch (error) {
     options.signal.throwIfAborted();
-    if (request.kind === 'package' && ['WINGET_UNAVAILABLE', 'WINGET_REPAIR_FAILED', 'WINGET_REPAIR_UNCONFIRMED'].includes(
-      error instanceof Error ? error.message : '',
-    )) {
+    const code = error instanceof Error ? error.message : '';
+    if (request.kind === 'package' && code === 'HOMEBREW_BOOTSTRAP_PRIVILEGE_REQUIRED') {
+      const actionLabel = request.action === 'download' ? '下载' : '安装';
+      return incomplete('已尝试准备 Homebrew，但系统没有提供所需的管理员权限；未继续' + actionLabel + '目标软件。请先在系统中授权管理员权限后重试。');
+    }
+    if (request.kind === 'package' && code === 'HOMEBREW_BOOTSTRAP_UNSUPPORTED') {
+      return incomplete('当前系统或架构不受 Homebrew 自动安装器支持；未继续安装目标软件。');
+    }
+    if (request.kind === 'package' && code === 'HOMEBREW_UNAVAILABLE') {
+      const canPrepare = options.approvalPolicy === 'full' && (request.action === 'install' || request.action === 'download');
+      const actionLabel = request.action === 'download' ? '下载' : '安装';
+      return incomplete(canPrepare
+        ? `Homebrew 未能准备就绪；未继续${actionLabel}目标软件。请检查网络、系统架构和安装器权限后重试。`
+        : '本机未检测到 Homebrew。只有完全访问下明确要求的软件安装或下载任务会自动尝试准备包管理器；当前未安装系统组件。');
+    }
+    if (request.kind === 'package' && code === 'HOMEBREW_CASK_UNSUPPORTED') {
+      return incomplete('Linux 本机只支持 Homebrew Formula，Cask 仅支持 macOS；未执行安装。');
+    }
+    if (request.kind === 'package' && code.startsWith('HOMEBREW_')) {
+      return incomplete('Homebrew 未能核实软件来源、版本或安装结果；未把操作报告为成功。请检查本机 Homebrew 与网络状态。');
+    }
+    if (request.kind === 'package' && ['WINGET_UNAVAILABLE', 'WINGET_REPAIR_FAILED', 'WINGET_REPAIR_UNCONFIRMED'].includes(code)) {
       const action = request.action === 'download' ? '下载' : '安装';
       return incomplete(options.approvalPolicy === 'full'
         ? `WinGet 尚未就绪，自动修复或来源核验未完成；未继续${action}。`
@@ -231,8 +266,8 @@ export async function runDeviceTurn(request: LocalDeviceRequest, options: Option
       ? '未能读取本机已登记的桌面软件列表，请检查本机注册表访问权限。'
       : request.kind === 'package' && request.action === 'inspect' ? '未能从本机软件登记中确认安装版本。'
       : request.kind === 'package' && request.action === 'download'
-        ? '未能核实软件来源或本机下载目录；没有确认安装包已下载。请检查 Windows 应用安装程序与网络。'
-        : request.kind === 'package' ? '未能核实本机安装状态或 WinGet 来源。未执行安装，请检查 Windows 应用安装程序与网络。'
+        ? '未能核实软件来源或本机下载目录；没有确认安装包已下载。请检查本机软件源与网络。'
+        : request.kind === 'package' ? `未能核实本机安装状态或 ${packageManagerName} 来源。未执行安装，请检查本机软件源与网络。`
           : '未能读取指定设备信息，请检查盘符和本机访问权限。');
   }
 }

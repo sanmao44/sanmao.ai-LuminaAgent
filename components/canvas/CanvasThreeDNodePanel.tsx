@@ -1,4 +1,5 @@
 "use client";
+import { createClientUuid } from "@/lib/client-id";
 
 import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -207,7 +208,7 @@ export default function CanvasThreeDNodePanel({
       });
       const response = await fetch("/api/cangyuan/3d", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
+        headers: { "Content-Type": "application/json", "Idempotency-Key": createClientUuid() },
         body: JSON.stringify(request),
         cache: "no-store",
       });

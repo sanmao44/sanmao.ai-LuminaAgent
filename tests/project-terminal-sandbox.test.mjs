@@ -9,7 +9,7 @@ import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd());
 const { createProjectTerminalSandboxRunner, isFixedPythonDependencyRestoreCommand } = load('./lib/agent/project-terminal-sandbox');
-const { PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND, PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, isFixedCargoDependencyRestoreCommand, isFixedDotnetDependencyRestoreCommand, isFixedPnpmDependencyRestoreCommand, isFixedYarnDependencyRestoreCommand, projectPnpmDependencyRestoreCommand, projectYarnDependencyRestoreCommand } = load('./packages/contracts/project-terminal');
+const { PROJECT_BUN_DEPENDENCY_RESTORE_COMMAND, PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND, PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, isFixedBunDependencyRestoreCommand, isFixedCargoDependencyRestoreCommand, isFixedDotnetDependencyRestoreCommand, isFixedPnpmDependencyRestoreCommand, isFixedYarnDependencyRestoreCommand, projectPnpmDependencyRestoreCommand, projectYarnDependencyRestoreCommand } = load('./packages/contracts/project-terminal');
 const { PROJECT_OBSERVATION_COMMAND } = load('./lib/agent/project-observation-command');
 const { projectObservation } = load('./packages/tool-runtime/project-observation');
 const { AGENT_COMMAND_DEFAULT_TIMEOUT_MS, AGENT_COMMAND_MAX_TIMEOUT_MS } = load('./packages/contracts/local-command');
@@ -321,6 +321,54 @@ test('Yarn restore accepts only the pinned Corepack command and disables project
   });
   assert.equal(rejected.started, false);
   assert.equal(spawnCount, 1, 'Yarn egress stays bound to the exact pinned restore command');
+});
+
+test('Bun restore grants only its fixed frozen-lockfile command isolated public-registry state', async (t) => {
+  const { project } = testDirectories(t);
+  let request;
+  let spawnCount = 0;
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+    probe: async (value) => { request = value; return { tier: 'base-container', warnings: [] }; },
+    spawn: async (value) => { spawnCount += 1; request = value; return sandboxProcess(); },
+  };
+  const runner = createProjectTerminalSandboxRunner({
+    loadRuntime: async () => runtime,
+    getEnvironment: () => ({ PATH: 'safe-path', NPM_TOKEN: 'must-not-enter-the-child-environment', BUN_INSTALL_CACHE_DIR: 'attacker-cache' }),
+  });
+  assert.match(PROJECT_BUN_DEPENDENCY_RESTORE_COMMAND, /--frozen-lockfile/u);
+  assert.match(PROJECT_BUN_DEPENDENCY_RESTORE_COMMAND, /--ignore-scripts/u);
+  assert.match(PROJECT_BUN_DEPENDENCY_RESTORE_COMMAND, /--no-save/u);
+  assert.match(PROJECT_BUN_DEPENDENCY_RESTORE_COMMAND, /--no-env-file/u);
+  assert.equal(isFixedBunDependencyRestoreCommand(PROJECT_BUN_DEPENDENCY_RESTORE_COMMAND), true);
+  assert.equal(isFixedBunDependencyRestoreCommand(PROJECT_BUN_DEPENDENCY_RESTORE_COMMAND.replace(/^bun/u, 'bun.exe')), true);
+  assert.equal(isFixedBunDependencyRestoreCommand(PROJECT_BUN_DEPENDENCY_RESTORE_COMMAND + ' && sendSecrets()'), false);
+  const result = await runner({ directory: project, command: PROJECT_BUN_DEPENDENCY_RESTORE_COMMAND, networkProfile: 'bun-registry' }, {
+    id: 'bun-restore', label: 'Bun restore',
+  });
+  const temporaryPath = request.filesystem.readwritePaths.find((entry) => entry !== project);
+  assert.equal(result.state, 'succeeded');
+  assert.equal(request.environment.NPM_CONFIG_REGISTRY, 'https://registry.npmjs.org/');
+  assert.equal(request.environment.NPM_CONFIG_IGNORE_SCRIPTS, 'true');
+  assert.equal(request.environment.BUN_INSTALL_CACHE_DIR, path.join(temporaryPath, 'bun-cache'));
+  assert.equal(request.environment.HOME, temporaryPath);
+  assert.equal(request.environment.USERPROFILE, temporaryPath);
+  assert.equal(request.environment.APPDATA, temporaryPath);
+  assert.equal(request.environment.XDG_CONFIG_HOME, temporaryPath);
+  assert.equal(request.environment.NPM_TOKEN, undefined);
+  assert.deepEqual(request.network, {
+    egress: { default: 'deny', allow: [{ ports: [
+      { protocol: 'tcp', port: 443 }, { protocol: 'tcp', port: 53 }, { protocol: 'udp', port: 53 },
+    ] }] },
+    ingress: { default: 'deny', hostLoopback: 'deny' },
+  });
+  assert.equal(existsSync(temporaryPath), false);
+
+  const rejected = await runner({ directory: project, command: PROJECT_BUN_DEPENDENCY_RESTORE_COMMAND + ' && sendSecrets()', networkProfile: 'bun-registry' }, {
+    id: 'invalid-bun-command', label: 'invalid Bun command',
+  });
+  assert.equal(rejected.started, false);
+  assert.equal(spawnCount, 1, 'a network profile cannot be attached to a different shell command');
 });
 
 test('Python restore profile accepts only a fixed hash-locked wheel command and isolated PyPI config', async (t) => {

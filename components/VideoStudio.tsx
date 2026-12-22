@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-id';
 
 import WorkspaceIcon from "@/components/WorkspaceIcon";
 import WorkspaceEmptyArt from "@/components/WorkspaceEmptyArt";
@@ -1416,7 +1417,7 @@ export default function VideoStudio({ models, providers, defaultModelId, promptP
       }
       const response = await fetch('/api/video/generate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': createClientUuid() },
         body: JSON.stringify({ model: modelId, ...compressedInput }),
       });
       const data = await response.json().catch(() => ({}));

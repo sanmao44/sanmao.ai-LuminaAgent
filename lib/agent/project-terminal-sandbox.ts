@@ -5,9 +5,10 @@ import { StringDecoder } from 'node:string_decoder';
 import { writeFileSync } from 'node:fs';
 import { agentCommandTimeoutMs, type AgentCommandStep, type AgentCommandStepListener } from '@/packages/contracts/local-command';
 import { resolveLocalDataDir } from '@/lib/data-paths';
-import { isFixedCargoDependencyRestoreCommand, isFixedDotnetDependencyRestoreCommand, isFixedPnpmDependencyRestoreCommand, isFixedYarnDependencyRestoreCommand, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, type AgentProjectTerminalSupervisorSpawnRequest, type AgentProjectTerminalJobOutputChannel, type AgentProjectTerminalOutputListener, type AgentProjectTerminalRequest } from '@/packages/contracts/project-terminal';
+import { isFixedBunDependencyRestoreCommand, isFixedCargoDependencyRestoreCommand, isFixedDotnetDependencyRestoreCommand, isFixedPnpmDependencyRestoreCommand, isFixedYarnDependencyRestoreCommand, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, type AgentProjectTerminalSupervisorSpawnRequest, type AgentProjectTerminalJobOutputChannel, type AgentProjectTerminalOutputListener, type AgentProjectTerminalRequest } from '@/packages/contracts/project-terminal';
 import { trustedDotnetProject } from './project-terminal-dotnet';
 import { validateRustToolchainRoot } from './rust-toolchain-runtime';
+import { validateBunToolchainRoot } from './bun-toolchain-runtime';
 import { projectProcessEnvironment } from './project-command';
 import { spawnProjectTerminalSupervisorProcess } from './project-terminal-supervisor-client';
 import { canonicalProjectTerminalDirectory as localDirectory, nonSymlinkProjectTerminalDirectory as localNonSymlinkDirectory, projectTerminalEnvironment as safeEnvironment, projectTerminalPathInside as isInside, projectTerminalPathsOverlap as overlaps, projectTerminalReadonlyPaths as toolReadPaths } from './project-terminal-sandbox-policy';
@@ -20,7 +21,7 @@ type SandboxProcessHandle = Pick<MxcProcess, 'standardOutput' | 'standardError' 
 export type ProjectTerminalSandboxStep = AgentCommandStep & { started: boolean };
 export type ProjectTerminalSandboxRequest = AgentProjectTerminalRequest & {
   /** Set only by the infrastructure adapter after validating an ecosystem-specific locked restore. */
-  networkProfile?: 'npm-registry' | 'pnpm-registry' | 'yarn-registry' | 'python-pypi' | 'go-proxy' | 'cargo-crates' | 'nuget-official';
+  networkProfile?: 'npm-registry' | 'pnpm-registry' | 'yarn-registry' | 'bun-registry' | 'python-pypi' | 'go-proxy' | 'cargo-crates' | 'nuget-official';
   /** Private per-project module cache supplied by the infrastructure adapter; never model-controlled. */
   goModuleCacheDirectory?: string;
   /** Verified Go installation under the SANMAO data directory; never model-controlled. */
@@ -37,6 +38,8 @@ export type ProjectTerminalSandboxRequest = AgentProjectTerminalRequest & {
   rustToolchainRootDirectory?: string;
   /** Verified JDK installation under SANMAO's private data directory; never model-controlled. */
   javaToolchainRootDirectory?: string;
+  /** Verified Bun runtime installed in SANMAO's private data directory; never model-controlled. */
+  bunToolchainRootDirectory?: string;
   /** Rustup channel validated from the authorized project's toolchain manifest. */
   rustToolchainChannel?: string;
 };
@@ -250,6 +253,12 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
         error: 'Yarn 依赖恢复网络策略只允许固定的 Corepack 与 Yarn 版本锁定安装命令；没有启动进程。',
       });
     }
+    if (input.networkProfile === 'bun-registry' && (!isFixedBunDependencyRestoreCommand(input.command) || options.readOnly)) {
+      return terminalStep(base, false, 'failed', {
+        durationMs: Math.round(performance.now() - createdAt),
+        error: 'Bun 依赖恢复网络策略只允许固定的冻结锁文件安装命令；没有启动进程。',
+      });
+    }
     if (input.networkProfile === 'python-pypi' && (!isFixedPythonDependencyRestoreCommand(input.command) || options.readOnly)) {
       return terminalStep(base, false, 'failed', {
         durationMs: Math.round(performance.now() - createdAt),
@@ -266,6 +275,8 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
     const pythonRuntimePath = pythonToolchainRootDirectory ? pythonRuntimeExecutable(pythonToolchainRootDirectory, getPlatform()) : undefined;
     const javaToolchainRootDirectory = input.javaToolchainRootDirectory ? localNonSymlinkDirectory(input.javaToolchainRootDirectory) : undefined;
     const javaRuntime = javaToolchainRootDirectory ? javaRuntimeBin(javaToolchainRootDirectory, getPlatform()) : undefined;
+    const bunRuntime = input.bunToolchainRootDirectory
+      ? validateBunToolchainRoot(input.bunToolchainRootDirectory, getDataDirectory(), getPlatform(), process.arch) : undefined;
     const rustToolchainRootDirectory = input.rustToolchainRootDirectory
       ? await validateRustToolchainRoot(input.rustToolchainRootDirectory, getDataDirectory(), getPlatform()) : undefined;
     if (input.goModuleCacheDirectory && (!dataDirectory || !goModuleCacheDirectory || !isInside(goModuleCacheDirectory, dataDirectory))) {
@@ -310,6 +321,12 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
       return terminalStep(base, false, 'failed', {
         durationMs: Math.round(performance.now() - createdAt),
         error: 'Java JDK 必须位于 SANMAO.AI 私有数据目录并包含有效 java 可执行文件；命令没有启动。',
+      });
+    }
+    if (input.bunToolchainRootDirectory && (!dataDirectory || !bunRuntime || !isInside(bunRuntime.rootDirectory, dataDirectory))) {
+      return terminalStep(base, false, 'failed', {
+        durationMs: Math.round(performance.now() - createdAt),
+        error: 'Bun 运行时必须位于 SANMAO.AI 私有数据目录并通过入口校验；命令没有启动。',
       });
     }
     if (input.rustToolchainRootDirectory && (!dataDirectory || !rustToolchainRootDirectory
@@ -418,6 +435,7 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
         environment.JAVA_HOME = javaToolchainRootDirectory;
         environment.PATH = [javaRuntime.bin, environment.PATH || ''].filter(Boolean).join(path.delimiter);
       }
+      if (bunRuntime) environment.PATH = [bunRuntime.rootDirectory, environment.PATH || ''].filter(Boolean).join(path.delimiter);
       if (rustToolchainRootDirectory) {
         const cargoHome = path.join(rustToolchainRootDirectory, 'cargo');
         const rustupHome = path.join(rustToolchainRootDirectory, 'rustup');
@@ -474,7 +492,7 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
           environment.PATH = [goBinDirectory, environment.PATH || ''].filter(Boolean).join(path.delimiter);
         }
       }
-      if (input.networkProfile === 'npm-registry' || input.networkProfile === 'pnpm-registry' || input.networkProfile === 'yarn-registry') {
+      if (input.networkProfile === 'npm-registry' || input.networkProfile === 'pnpm-registry' || input.networkProfile === 'yarn-registry' || input.networkProfile === 'bun-registry') {
         const emptyUserNpmConfig = path.join(tempDirectory, 'empty-user.npmrc');
         const emptyGlobalNpmConfig = path.join(tempDirectory, 'empty-global.npmrc');
         writeFileSync(emptyUserNpmConfig, '', { flag: 'wx' });
@@ -490,6 +508,13 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
         environment.npm_config_registry = 'https://registry.npmjs.org/';
         environment.npm_config_userconfig = emptyUserNpmConfig;
         environment.npm_config_globalconfig = emptyGlobalNpmConfig;
+      }
+      if (input.networkProfile === 'bun-registry') {
+        environment.HOME = tempDirectory;
+        environment.USERPROFILE = tempDirectory;
+        environment.APPDATA = tempDirectory;
+        environment.XDG_CONFIG_HOME = tempDirectory;
+        environment.BUN_INSTALL_CACHE_DIR = path.join(tempDirectory, 'bun-cache');
       }
       if (input.networkProfile === 'pnpm-registry') {
         environment.PNPM_CONFIG_HOME = tempDirectory;
@@ -552,8 +577,8 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
         process.platform === 'win32' ? { containerType: 'processcontainer' } : undefined,
       );
       const readonlyCandidates = options.readOnly
-        ? [...discovered.readonlyPaths, ...mediaToolDirectories, input.directory, ...(goModuleCacheDirectory ? [goModuleCacheDirectory] : []), ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(cargoCacheDirectory ? [cargoCacheDirectory] : []), ...(dotnetPackageCacheDirectory ? [dotnetPackageCacheDirectory] : []), ...(dotnetToolchainRootDirectory ? [dotnetToolchainRootDirectory] : []), ...(pythonToolchainRootDirectory ? [pythonToolchainRootDirectory] : []), ...(rustToolchainRootDirectory ? [rustToolchainRootDirectory] : []), ...(javaToolchainRootDirectory ? [javaToolchainRootDirectory] : [])]
-        : [...discovered.readonlyPaths, ...mediaToolDirectories, ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(dotnetToolchainRootDirectory ? [dotnetToolchainRootDirectory] : []), ...(pythonToolchainRootDirectory ? [pythonToolchainRootDirectory] : []), ...(rustToolchainRootDirectory ? [rustToolchainRootDirectory] : []), ...(javaToolchainRootDirectory ? [javaToolchainRootDirectory] : [])];
+        ? [...discovered.readonlyPaths, ...mediaToolDirectories, input.directory, ...(goModuleCacheDirectory ? [goModuleCacheDirectory] : []), ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(cargoCacheDirectory ? [cargoCacheDirectory] : []), ...(dotnetPackageCacheDirectory ? [dotnetPackageCacheDirectory] : []), ...(dotnetToolchainRootDirectory ? [dotnetToolchainRootDirectory] : []), ...(pythonToolchainRootDirectory ? [pythonToolchainRootDirectory] : []), ...(rustToolchainRootDirectory ? [rustToolchainRootDirectory] : []), ...(javaToolchainRootDirectory ? [javaToolchainRootDirectory] : []), ...(bunRuntime ? [bunRuntime.rootDirectory] : [])]
+        : [...discovered.readonlyPaths, ...mediaToolDirectories, ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(dotnetToolchainRootDirectory ? [dotnetToolchainRootDirectory] : []), ...(pythonToolchainRootDirectory ? [pythonToolchainRootDirectory] : []), ...(rustToolchainRootDirectory ? [rustToolchainRootDirectory] : []), ...(javaToolchainRootDirectory ? [javaToolchainRootDirectory] : []), ...(bunRuntime ? [bunRuntime.rootDirectory] : [])];
       const readonlyPaths = toolReadPaths(readonlyCandidates, writablePaths);
       const request: Parameters<MxcRuntime['spawn']>[0] = {
         containment: { type: 'process' },

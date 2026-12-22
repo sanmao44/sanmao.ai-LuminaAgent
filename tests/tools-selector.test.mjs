@@ -64,6 +64,8 @@ test('内置工具的风险分级固定，改级别必须是有意为之', () =>
       project_terminal_job_detach: 'dangerous',
       project_files_read: 'read',
       project_files_write: 'write',
+      project_git_review: 'read',
+      project_worktree_inventory: 'read',
       agent_plan_update: 'write',
     },
   );

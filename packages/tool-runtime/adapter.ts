@@ -14,11 +14,13 @@ import { executeSkillCapability } from './skill-capability';
 import { executeArtifactCapability, type ArtifactCapabilityInfrastructure } from './artifact-capability';
 import { executeProjectCommandCapability } from './project-command-capability';
 import type { AgentProjectCommandPort } from '../contracts/project-command';
-import type { AgentProjectTerminalJobsPort, AgentProjectTerminalPort } from '../contracts/project-terminal';
+import type { AgentProjectTerminalJobsPort, AgentProjectTerminalPort, AgentProjectWorkspaceSnapshot } from '../contracts/project-terminal';
 import type { AgentProjectFilesystemPort } from '../contracts/project-filesystem';
 import type { AgentCommandReceipt, AgentCommandStep } from '../contracts/local-command';
 import { executeProjectTerminalCapability } from './project-terminal-capability';
 import { executeProjectTerminalJobCancelCapability, executeProjectTerminalJobDetachCapability, executeProjectTerminalJobsCapability } from './project-terminal-jobs-capability';
+import { executeProjectGitReviewCapability, type ProjectGitReviewScope } from './project-git-review-capability';
+import { executeProjectWorktreeInventoryCapability } from './project-worktree-inventory-capability';
 import { executeProjectFilesystemCapability } from './project-filesystem-capability';
 import { executeAssetDiscoveryCapability } from './asset-discovery-capability';
 import type { AgentAssetDiscoveryPort } from '../contracts/asset-discovery';
@@ -55,6 +57,8 @@ export interface ToolExecutionAdapterBindings {
   projectTerminal?: AgentProjectTerminalPort;
   projectTerminalJobs?: AgentProjectTerminalJobsPort;
   projectTerminalDirectory?: string;
+  projectGitReviewScope?: ProjectGitReviewScope;
+  projectWorkspaceBaseline?: AgentProjectWorkspaceSnapshot | null;
   projectFilesystem?: AgentProjectFilesystemPort;
   projectFilesystemDirectory?: string;
   authorizeFullAccessProjectWrite?: () => Promise<boolean>;
@@ -75,6 +79,23 @@ export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDep
     const results: ChatMessage[] = [];
       const kind = toolExecutionKind(call?.function?.name, toolDefinitions);
       reportToolProgress(agentToolProgress(kind, String(call?.function?.name || ''), policy.tool?.mcp));
+      if (kind === 'project-git-review') {
+        const execution = await executeProjectGitReviewCapability({
+          call, signal: requestController.signal, port: projectTerminal, directory: projectTerminalDirectory,
+          scope: dependencies.projectGitReviewScope || 'agent-run', baseline: dependencies.projectWorkspaceBaseline,
+          onStep: onProjectTerminalStep,
+        });
+        results.push(execution.message);
+        return { results };
+      }
+      if (kind === 'project-worktree-inventory') {
+        const execution = await executeProjectWorktreeInventoryCapability({
+          call, signal: requestController.signal, port: projectTerminal, directory: projectTerminalDirectory,
+          onStep: onProjectTerminalStep,
+        });
+        results.push(execution.message);
+        return { results };
+      }
       if (kind === 'plan-update') {
         const execution = executeAgentPlanUpdateCapability({ callId: call.id, args, signal: requestController.signal, port: agentPlanUpdate });
         results.push(execution.message);

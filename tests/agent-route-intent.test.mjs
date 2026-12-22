@@ -7956,6 +7956,63 @@ test('local file requests read the authorized project natively when Filesystem M
   assert.equal(agent.modelCalls.length, 2, 'the file receipt is returned to the model for its requested summary');
 });
 
+test('explicit Git worktree inventory uses the project terminal through the native Tool Runtime', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-agent-worktree-inventory-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const commands = [];
+  const agent = harness({
+    filesystemRoots: [root],
+    describeProviderFailure: (error) => error instanceof Error ? error.message : String(error),
+    runProjectTerminal: async (request, runOptions) => {
+      commands.push({ request, runOptions });
+      const stdout = request.command.includes('rev-parse --show-toplevel')
+        ? root + '\n'
+        : `worktree ${root}\0HEAD ${'a'.repeat(40)}\0branch refs/heads/main\0\0`;
+      runOptions.receipt?.onStep?.({ id: 'worktree-inventory-step', label: 'Git worktree 只读盘点', executable: 'git', args: [],
+        directory: root, state: 'succeeded', exitCode: 0, durationMs: 1, stdout, stderr: '', outputTruncated: false, started: true });
+      return { command: request.command, directory: root, exitCode: 0, stdout, stderr: '', durationMs: 1,
+        timedOut: false, cancelled: false, outputTruncated: false };
+    },
+    reply: (payload, count) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      if (count === 1) {
+        assert.ok(offered.includes('project_worktree_inventory'), JSON.stringify({ offered, system: payload.messages.find((message) => message.role === 'system')?.content?.slice(-500) }));
+        assert.equal(offered.includes('project_terminal'), false, 'the request does not open a general command tool');
+        assert.equal(offered.includes('project_files_write'), false);
+        const system = payload.messages.find((message) => message.role === 'system')?.content || '';
+        assert.match(system, /project_worktree_inventory 获取真实只读结果/u);
+        return { content: null, tool_calls: [{ id: 'worktree-list', type: 'function', function: {
+          name: 'project_worktree_inventory', arguments: '{}',
+        } }] };
+      }
+      const result = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'worktree-list');
+      assert.match(result?.content || '', /"complete":true/u);
+      assert.match(result?.content || '', /"current":true/u);
+      return { content: '已从项目 Git 元数据读取 worktree 清单。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '列出当前 Git worktree 清单' }], { projectDirectory: root, interactionMode: 'work' });
+  assert.equal(result.message, '已从项目 Git 元数据读取 worktree 清单。', JSON.stringify({ result, modelCalls: agent.modelCalls.length, commands: commands.map(({ request }) => request.command) }));
+  assert.equal(commands.length, 2);
+  assert.ok(commands.every(({ request, runOptions }) => request.directory === root && runOptions.readOnly === true));
+});
+
+test('project worktree inventory remains unavailable in ordinary conversation mode', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-agent-worktree-chat-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const agent = harness({
+    filesystemRoots: [root],
+    reply: (payload) => {
+      assert.equal((payload.tools || []).some((tool) => tool.function.name === 'project_worktree_inventory'), false);
+      return { content: 'Git worktree 是 Git 管理的独立工作目录。' };
+    },
+  });
+  const result = await agent.post([{ role: 'user', content: '查看 Git worktree 状态' }], { projectDirectory: root, interactionMode: 'conversation' });
+  assert.match(result.message, /独立工作目录/u);
+  assert.equal(agent.projectTerminalCalls.length, 0);
+});
+
 test('project build diagnostics get a command-line fallback when Filesystem MCP is unavailable', async (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-project-repair-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -8398,7 +8455,7 @@ test('explicit command request falls back through the project sandbox adapter wh
     },
   });
 
-  const result = await agent.post([{ role: 'user', content: '请在当前项目里用命令行运行 node --version，并告诉我真实结果。' }], { projectDirectory: root });
+  const result = await agent.post([{ role: 'user', content: '请在当前项目里用命令行运行 node --version，并确认当前项目的 Node 版本是否满足 package.json 要求，然后告诉我真实结果。' }], { projectDirectory: root });
 
   assert.equal(fallbackPromptSeen, true, 'the application must enter the dedicated project CLI recovery turn');
   assert.equal(result.message, '项目命令已在 OS 沙箱中执行并返回成功退出码。');
@@ -8590,8 +8647,10 @@ test('full-access missing npm script executable restores trusted locked dependen
   assert.deepEqual(restoreScripts, ['check'], 'eligibility is bound to the exact declared npm script');
   assert.equal(restoreRuns, 1);
   assert.equal(checkRuns, 2, 'the exact failed project check is rerun after install');
-  assert.deepEqual(sandboxCommands.map(({ command }) => command), ['npm run check', restoreCommand, 'npm run check']);
-  assert.equal(sandboxCommands[1].networkProfile, 'npm-registry', 'only the fixed locked restore receives dependency network access');
+  assert.equal(sandboxCommands.length, 4);
+  assert.ok(sandboxCommands[0].command.startsWith('node -e '));
+  assert.deepEqual(sandboxCommands.slice(1).map(({ command }) => command), ['npm run check', restoreCommand, 'npm run check']);
+  assert.equal(sandboxCommands[2].networkProfile, 'npm-registry', 'only the fixed locked restore receives dependency network access');
 });
 
 test('full-access missing pnpm script executable bootstraps the pinned package manager and retests the original script', async (t) => {
@@ -8656,8 +8715,10 @@ test('full-access missing pnpm script executable bootstraps the pinned package m
   assert.deepEqual(restoreManagers, [['check', 'pnpm']], 'recovery is bound to the exact declared pnpm script and manager');
   assert.equal(restoreRuns, 1);
   assert.equal(checkRuns, 2, 'the exact original pnpm project check is rerun after install');
-  assert.deepEqual(sandboxCommands.map(({ command }) => command), ['pnpm run check', restoreCommand, 'pnpm run check']);
-  assert.equal(sandboxCommands[1].networkProfile, 'pnpm-registry', 'only the fixed pinned pnpm restore receives dependency egress');
+  assert.equal(sandboxCommands.length, 4);
+  assert.ok(sandboxCommands[0].command.startsWith('node -e '));
+  assert.deepEqual(sandboxCommands.slice(1).map(({ command }) => command), ['pnpm run check', restoreCommand, 'pnpm run check']);
+  assert.equal(sandboxCommands[2].networkProfile, 'pnpm-registry', 'only the fixed pinned pnpm restore receives dependency egress');
 });
 
 test('full-access missing Yarn script executable bootstraps pinned Corepack and retests the original script', async (t) => {
@@ -8721,8 +8782,10 @@ test('full-access missing Yarn script executable bootstraps pinned Corepack and 
   assert.deepEqual(restoreManagers, [['check', 'yarn']], 'recovery is bound to the exact declared Yarn script and manager');
   assert.equal(restoreRuns, 1);
   assert.equal(checkRuns, 2, 'the exact original Yarn project check is rerun after install');
-  assert.deepEqual(sandboxCommands.map(({ command }) => command), ['yarn run check', restoreCommand, 'yarn run check']);
-  assert.equal(sandboxCommands[1].networkProfile, 'yarn-registry', 'only the fixed Yarn restore receives dependency egress');
+  assert.equal(sandboxCommands.length, 4);
+  assert.ok(sandboxCommands[0].command.startsWith('node -e '));
+  assert.deepEqual(sandboxCommands.slice(1).map(({ command }) => command), ['yarn run check', restoreCommand, 'yarn run check']);
+  assert.equal(sandboxCommands[2].networkProfile, 'yarn-registry', 'only the fixed Yarn restore receives dependency egress');
 });
 
 test('full-access Python dependency failures with a hashed requirements lock install wheels and retest', async (t) => {
@@ -8783,8 +8846,10 @@ test('full-access Python dependency failures with a hashed requirements lock ins
   assert.deepEqual(restoreEligibility, ['python app.py']);
   assert.equal(restoreRuns, 1);
   assert.equal(pythonRuns, 2);
-  assert.deepEqual(sandboxCommands.map(({ command }) => command), ['python app.py', restoreCommand, 'python app.py']);
-  assert.equal(sandboxCommands[1].networkProfile, 'python-pypi');
+  assert.equal(sandboxCommands.length, 4);
+  assert.ok(sandboxCommands[0].command.startsWith('node -e '));
+  assert.deepEqual(sandboxCommands.slice(1).map(({ command }) => command), ['python app.py', restoreCommand, 'python app.py']);
+  assert.equal(sandboxCommands[2].networkProfile, 'python-pypi');
 });
 
 test('full-access Go dependency failures restore verified modules and retest the original command', async (t) => {
@@ -8854,10 +8919,12 @@ test('full-access Go dependency failures restore verified modules and retest the
   assert.deepEqual(restoreEligibility, ['go test ./...']);
   assert.equal(restoreRuns, 1);
   assert.equal(goRuns, 2);
-  assert.deepEqual(sandboxCommands.map(({ command }) => command), ['go test ./...', 'go mod download', 'go test ./...']);
-  assert.equal(sandboxCommands[1].networkProfile, 'go-proxy', 'only the validated restore gets proxy access');
-  assert.equal(sandboxCommands[0].networkProfile, undefined);
-  assert.equal(sandboxCommands[2].networkProfile, undefined);
+  assert.equal(sandboxCommands.length, 4);
+  assert.ok(sandboxCommands[0].command.startsWith('node -e '));
+  assert.deepEqual(sandboxCommands.slice(1).map(({ command }) => command), ['go test ./...', 'go mod download', 'go test ./...']);
+  assert.equal(sandboxCommands[2].networkProfile, 'go-proxy', 'only the validated restore gets proxy access');
+  assert.equal(sandboxCommands[1].networkProfile, undefined);
+  assert.equal(sandboxCommands[3].networkProfile, undefined);
 });
 
 test('full-access Cargo dependency failures fetch locked crates and retest the original command', async (t) => {
@@ -8925,13 +8992,15 @@ test('full-access Cargo dependency failures fetch locked crates and retest the o
   assert.deepEqual(restoreEligibility, ['cargo test --all-targets']);
   assert.equal(restoreRuns, 1);
   assert.equal(cargoRuns, 2);
-  assert.deepEqual(sandboxCommands.map(({ command }) => command), [
+  assert.equal(sandboxCommands.length, 4);
+  assert.ok(sandboxCommands[0].command.startsWith('node -e '));
+  assert.deepEqual(sandboxCommands.slice(1).map(({ command }) => command), [
     'cargo test --all-targets', PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND, 'cargo test --all-targets',
   ]);
-  assert.equal(sandboxCommands[1].networkProfile, 'cargo-crates');
-  assert.equal(sandboxCommands[0].networkProfile, undefined);
-  assert.equal(sandboxCommands[2].networkProfile, undefined);
-  assert.equal(sandboxCommands[1].cargoCacheDirectory, sandboxCommands[2].cargoCacheDirectory);
+  assert.equal(sandboxCommands[2].networkProfile, 'cargo-crates');
+  assert.equal(sandboxCommands[1].networkProfile, undefined);
+  assert.equal(sandboxCommands[3].networkProfile, undefined);
+  assert.equal(sandboxCommands[2].cargoCacheDirectory, sandboxCommands[3].cargoCacheDirectory);
 });
 
 test('full-access NuGet dependency failures restore a verified lockfile and retest the original command', async (t) => {
@@ -8996,13 +9065,15 @@ test('full-access NuGet dependency failures restore a verified lockfile and rete
   assert.deepEqual(restoreEligibility, ['dotnet test Fixture.csproj']);
   assert.equal(restoreRuns, 1);
   assert.equal(dotnetRuns, 2);
-  assert.deepEqual(sandboxCommands.map(({ command }) => command), [
+  assert.equal(sandboxCommands.length, 4);
+  assert.ok(sandboxCommands[0].command.startsWith('node -e '));
+  assert.deepEqual(sandboxCommands.slice(1).map(({ command }) => command), [
     'dotnet test Fixture.csproj', PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND, 'dotnet test Fixture.csproj',
   ]);
-  assert.equal(sandboxCommands[1].networkProfile, 'nuget-official');
-  assert.equal(sandboxCommands[0].networkProfile, undefined);
-  assert.equal(sandboxCommands[2].networkProfile, undefined);
-  assert.equal(sandboxCommands[1].dotnetPackageCacheDirectory, sandboxCommands[2].dotnetPackageCacheDirectory);
+  assert.equal(sandboxCommands[2].networkProfile, 'nuget-official');
+  assert.equal(sandboxCommands[1].networkProfile, undefined);
+  assert.equal(sandboxCommands[3].networkProfile, undefined);
+  assert.equal(sandboxCommands[2].dotnetPackageCacheDirectory, sandboxCommands[3].dotnetPackageCacheDirectory);
 });
 test('direct Python project commands preserve terminal approval and do not start early', async (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-python-command-approval-'));
@@ -9056,7 +9127,9 @@ test('a failed Python package restore is never automatically repeated', async (t
 
   assert.equal(restoreRuns, 1);
   assert.equal(pythonRuns, 1);
-  assert.deepEqual(sandboxCommands, ['python app.py', restoreCommand]);
+  assert.equal(sandboxCommands.length, 3);
+  assert.ok(sandboxCommands[0].startsWith('node -e '));
+  assert.deepEqual(sandboxCommands.slice(1), ['python app.py', restoreCommand]);
   assert.equal(result.resultState, 'partial');
   assert.match(result.message, /原先失败的验证命令尚未复测通过/u);
 });

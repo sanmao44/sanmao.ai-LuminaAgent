@@ -12,6 +12,8 @@ import { videoDownloadTool } from './video';
 import { projectTerminalTool } from './terminal';
 import { projectTerminalJobsTool, projectTerminalJobCancelTool, projectTerminalJobDetachTool } from './terminal-jobs';
 import { projectFilesReadTool, projectFilesWriteTool } from './project-filesystem';
+import { projectGitReviewTool } from './project-git-review';
+import { projectWorktreeInventoryTool } from './project-worktree-inventory';
 import { agentPlanUpdateTool } from './plan';
 
 export * from './registry';
@@ -42,6 +44,8 @@ export const TOOL_REGISTRY: readonly ToolDefinition[] = [
   projectTerminalJobDetachTool,
   projectFilesReadTool,
   projectFilesWriteTool,
+  projectGitReviewTool,
+  projectWorktreeInventoryTool,
   agentPlanUpdateTool,
 ];
 

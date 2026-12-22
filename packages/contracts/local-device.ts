@@ -1,6 +1,7 @@
 export type LocalDownloadDestination = 'downloads' | 'desktop';
-export type LocalPackageCandidate = { packageId: string; name: string };
+export type LocalPackageCandidate = { packageId: string; name: string; exactMatch?: boolean };
 export type LocalPackageLookup = { matches: LocalPackageCandidate[]; complete: boolean };
+export type LocalPackageManager = 'winget' | 'homebrew';
 /** Server-owned native operations. No host command line or arbitrary path. */
 export type LocalDeviceRequest =
   | { kind: 'disk'; drive?: string; drives?: string[] }
@@ -21,10 +22,11 @@ export type LocalPackageDownload = {
   files: Array<{ path: string; size: number; sha256: string }>;
 };
 export type LocalDevicePort = {
+  packageManager?: LocalPackageManager;
   disk(drive: string | undefined, signal: AbortSignal): Promise<{ root: string; available: number; free: number; total: number }>;
   applications(signal: AbortSignal): Promise<string[]>;
   system(): { cpu: string; threads: number; os: string; uptime: number; memory: number; freeMemory: number };
-  preparePackageManager?(signal: AbortSignal): Promise<void>;
+  preparePackageManager?(signal: AbortSignal, options?: { installIfMissing?: boolean }): Promise<void>;
   resolvePackage?(query: string, signal: AbortSignal): Promise<LocalPackageLookup>;
   inspect(packageId: string, signal: AbortSignal, purpose?: 'inspect' | 'install' | 'download'): Promise<LocalPackageState>;
   install(packageId: string, version: string, signal: AbortSignal): Promise<'completed' | 'failed' | 'unknown'>;

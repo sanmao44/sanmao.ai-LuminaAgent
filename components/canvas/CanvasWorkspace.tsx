@@ -1,4 +1,5 @@
 "use client";
+import { createClientUuid } from "@/lib/client-id";
 
 import WorkspaceIcon from "@/components/WorkspaceIcon";
 import {
@@ -4693,7 +4694,7 @@ export default function SuperCanvas() {
   );
   const newProject = useCallback(async () => {
     if (!await persistCurrentCanvas()) return notify(describeCanvasSaveFailure(), "error");
-    const id = `canvas_${crypto.randomUUID()}`;
+    const id = `canvas_${createClientUuid()}`;
     const project: CanvasProject = {
       id,
       projectId: creativeProjectIdForCanvas(id),
