@@ -179,10 +179,9 @@ function readOsRelease() {
   try { return readFileSync('/etc/os-release', 'utf8'); } catch { return ''; }
 }
 
-function hasDesktopSessionContext(env: NodeJS.ProcessEnv) {
+function hasDesktopSessionContext(env: NodeJS.ProcessEnv, uid: number | null | undefined = process.getuid?.()) {
   if (env.DISPLAY || env.XAUTHORITY || env.XDG_RUNTIME_DIR || env.DBUS_SESSION_BUS_ADDRESS) return true;
-  const uid = process.getuid?.();
-  return uid !== undefined && existsSync(`/run/user/${uid}`);
+  return uid !== undefined && uid !== null && existsSync(`/run/user/${uid}`);
 }
 
 /** Verify and, when needed, install the pinned HCU Linux desktop prerequisites. */
@@ -190,7 +189,8 @@ export async function ensureLinuxDesktopDependencies(options: LinuxDesktopRepair
   const platform = dependencies.platform ?? process.platform;
   if (platform !== 'linux') return { repaired: false, missing: [] };
   const env = dependencies.env ?? process.env;
-  if (!hasDesktopSessionContext(env)) throw new Error('桌面控制要求 SANMAO.AI 服务运行在已登录用户的 Linux 图形会话中；当前进程没有找到 DISPLAY、D-Bus 或用户会话目录，无法定位本机桌面。');
+  const uid = dependencies.uid === undefined ? process.getuid?.() : dependencies.uid;
+  if (!hasDesktopSessionContext(env, uid)) throw new Error('桌面控制要求 SANMAO.AI 服务运行在已登录用户的 Linux 图形会话中；当前进程没有找到 DISPLAY、D-Bus 或用户会话目录，无法定位本机桌面。');
 
   const run = dependencies.runCommand ?? runCommand;
   const inspect = dependencies.inspect ?? inspectLinuxDependencies;
@@ -212,7 +212,7 @@ export async function ensureLinuxDesktopDependencies(options: LinuxDesktopRepair
   const runPrivileged = (command: string, args: readonly string[]) => {
     const executable = findExecutable(command, env);
     if (!executable) throw new Error(`找不到系统包管理器 ${command}。`);
-    return runAsAdministrator(executable, args, env, dependencies.uid ?? process.getuid?.(), run, options.signal, (chunk) => log(`[系统包管理器] ${chunk}`), findExecutable);
+    return runAsAdministrator(executable, args, env, uid, run, options.signal, (chunk) => log(`[系统包管理器] ${chunk}`), findExecutable);
   };
   try {
     if (plan.refreshArgs) await runPrivileged(plan.manager, plan.refreshArgs);

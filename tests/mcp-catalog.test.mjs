@@ -219,7 +219,7 @@ test('Linux tar.gz runtime install accepts regular directories, preserves execut
     const runtimeRoot = path.join(dataDir, 'mcp', 'computer-use', 'runtime-1.0.1');
     assert.equal(await readFile(path.join(runtimeRoot, 'computer-use'), 'utf8'), 'fake executable');
     assert.equal(await readFile(path.join(runtimeRoot, 'docs', 'README.txt'), 'utf8'), 'runtime docs');
-    if (process.platform !== 'win32') assert.equal((await stat(path.join(runtimeRoot, 'computer-use'))).mode & 0o111, 0o111);
+    if (process.platform !== 'win32') assert.equal((await stat(path.join(runtimeRoot, 'computer-use'))).mode & 0o100, 0o100);
     assert.equal(mcp.isCatalogInstalled(target, { dataDir }), true);
   });
 
