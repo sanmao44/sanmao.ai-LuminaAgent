@@ -8398,7 +8398,7 @@ test('explicit command request falls back through the project sandbox adapter wh
     },
   });
 
-  const result = await agent.post([{ role: 'user', content: '请在当前项目里用命令行运行 node --version，并告诉我真实结果。' }], { projectDirectory: root });
+  const result = await agent.post([{ role: 'user', content: '请在当前项目里用受控终端运行一条命令，检查 Node 版本并告诉我真实结果。' }], { projectDirectory: root });
 
   assert.equal(fallbackPromptSeen, true, 'the application must enter the dedicated project CLI recovery turn');
   assert.equal(result.message, '项目命令已在 OS 沙箱中执行并返回成功退出码。');
